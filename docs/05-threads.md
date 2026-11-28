@@ -481,6 +481,33 @@ in a terminal as before.
 
 The caps are settings per target (Advanced), and can be raised or switched off.
 
+### Discovery off for one project (P428)
+
+**Proposed.** Right-clicking a project's header (a long press on the phone) offers **Disable
+thread discovery for this project**. From then on `yaacd` does not index conversations YAAC
+did not start (`originKind` other than `yaac`) whose folder is in that project, by the same
+rule that files threads under projects ([below](#which-project-a-thread-belongs-to)). The item
+then reads **Resume thread discovery for this project**, which turns discovery back on.
+
+- **On the target.** The setting is kept in `projects.json` with the project, since discovery
+  runs there, so every window and phone sees the same state and label. It is changed with
+  `project/setDiscovery` (an operation id; a failure or a lost answer is said, never re-sent).
+  A project from an older `yaacd` says nothing about discovery and has no such item.
+- **Off.** A scan skips the project's conversations: they are not filed, and they do not use
+  up the number cap, which fills from other projects. Ones already indexed leave the index
+  (`thread/removed`) unless the caps would keep them anyway — started from YAAC or by an agent,
+  pinned, muted or archived, running or needing the user, part of a live orchestration — or the
+  user put them there (a [move](#moving-a-thread-to-another-project)), has one open, or brought
+  one in by id. Nothing is deleted from the harness or forgotten; a harness sub-agent follows
+  its parent.
+- **Nothing is out of reach** still: looking one up by id, and **Show older**, find them as
+  beyond the caps.
+- **On again.** The project's conversations come back at once where YAAC still knows them, and
+  a scan starts at once for the rest, under the caps as anywhere.
+- The project's header stays in the sidebar while discovery is off, even with no thread
+  listed in it, so it can be turned on again there. Deleting the project lets its
+  conversations fall to wherever the matching rule puts them now.
+
 ## Sidebar grouping
 
 Three levels — machine (origin), project, worktree — each independently switchable at any

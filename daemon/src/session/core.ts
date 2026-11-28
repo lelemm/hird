@@ -679,7 +679,8 @@ export class Core {
    * (docs/05-threads.md#discovery-is-capped-by-age-and-by-number): the harness is asked newest
    * first and stops early; a conversation YAAC did not create is indexed only within both caps,
    * unless something keeps it. An index that holds more than the caps is trimmed by the same
-   * rules. A failed or partial scan removes and trims nothing.
+   * rules. A failed or partial scan removes and trims nothing. A conversation in a project
+   * whose thread discovery is off (P428) is never within the caps, and does not use them up.
    */
   async scanInstance(instance: Instance): Promise<void> {
     const provider = instance.provider;
@@ -692,12 +693,15 @@ export class Core {
     // Threads the caps never cut do not use up the number cap, so the harness is asked for
     // that many more: the top `numCap` capped ones are then always within what it lists.
     const kept = this.allThreads().filter((t) => t.record.instance === id && this.neverCut(t)).length;
+    // With a project's discovery off (P428) the harness cannot tell which conversations count,
+    // so it is not asked to stop at a number; the age cap still bounds the listing.
+    const someOff = this.projects.discoveryOff().length > 0;
     let cursor: string | null | undefined = null;
     let complete = true;
     const seen: NativeThreadInfo[] = [];
     try {
       for (let pages = 0; pages < 10000; pages++) {
-        const page = await provider.scanThreads({ cursor, limit: 100, ...(ageCap ? { activeSince: ageCap } : {}), ...(numCap ? { max: numCap + kept } : {}) });
+        const page = await provider.scanThreads({ cursor, limit: 100, ...(ageCap ? { activeSince: ageCap } : {}), ...(numCap && !someOff ? { max: numCap + kept } : {}) });
         if (this.caps !== caps) return;
         seen.push(...page.threads);
         if (page.complete === false) complete = false;
@@ -718,9 +722,25 @@ export class Core {
     // parent is (within the caps or kept) and it is itself recent enough — at most `numCap`
     // of them per parent, newest first.
     const newestFirst = (a: NativeThreadInfo, b: NativeThreadInfo) => (a.updatedAt < b.updatedAt ? 1 : a.updatedAt > b.updatedAt ? -1 : 0);
+    // In a project whose discovery is off (P428). A sub-agent follows its parent below.
+    const off = new Set<string>();
+    if (someOff) {
+      for (const info of seen) {
+        if (info.parent || keptNow(info)) continue;
+        const known = this.threadByNative(id, info.native);
+        if (known && !known.record.metadataPending) {
+          if (this.discoveryOff(known)) off.add(info.native);
+          continue;
+        }
+        const repo = info.cwd && fs.existsSync(info.cwd) ? await this.repoOf(info.cwd) : null;
+        if (this.caps !== caps) return;
+        if (this.folderDiscoveryOff(info.cwd, repo)) off.add(info.native);
+      }
+    }
     const candidates = seen
       .filter((info) => !info.parent)
       .filter((info) => !keptNow(info))
+      .filter((info) => !off.has(info.native))
       .filter((info) => !ageCap || info.updatedAt >= ageCap)
       .sort(newestFirst);
     const within = new Set((numCap ? candidates.slice(0, numCap) : candidates).map((i) => i.native));
@@ -812,10 +832,32 @@ export class Core {
   }
 
   /** Whether a thread is in the index (listed to clients). */
-  private listed(rt: ThreadRuntime): boolean {
+  private listed(rt: ThreadRuntime, depth = 0): boolean {
     if (this.channels.threadHasPending(rt.id)) return true;
     if (rt.record.metadataPending) return this.metadataFailed(rt) && rt.pendingRequestCount() > 0;
-    return !rt.record.capped || !!rt.record.broughtIn || this.neverCut(rt) || this.isOpen(rt);
+    if (this.neverCut(rt) || this.isOpen(rt)) return true;
+    if (this.discoveryOff(rt, depth)) return false;
+    return !rt.record.capped || !!rt.record.broughtIn;
+  }
+
+  /**
+   * P428: a conversation YAAC did not start, in a project whose thread discovery is off, that
+   * the user did not move there (D144) or bring in by id. A harness sub-agent (D151) follows
+   * its parent: out of the index when its parent is. What `neverCut` keeps is decided before.
+   */
+  private discoveryOff(rt: ThreadRuntime, depth = 0): boolean {
+    if (this.projects.discoveryOff().length === 0) return false;
+    const r = rt.record;
+    if (r.originKind === "yaac" || r.spawnedBy || r.placement || r.broughtIn) return false;
+    const parent = depth < 8 ? this.subagentParent(rt) : undefined;
+    if (parent && parent !== rt) return !parent.deleted && !this.listed(parent, depth + 1);
+    return this.folderDiscoveryOff(r.cwd, r.repo ?? null);
+  }
+
+  /** Whether the project a folder belongs to (the matching rule) has its discovery off (P428). */
+  private folderDiscoveryOff(folder: string, repo: RepoLocation | null): boolean {
+    if (!folder) return false;
+    return matchProject(this.projects.list(), { folder, repo })?.discovery === "disabled";
   }
 
   // ── Discovery caps, lookup by id, older threads ────────────────────────────────────────
@@ -1185,9 +1227,32 @@ export class Core {
     });
   }
 
+  /**
+   * `project/setDiscovery` (P428): off, conversations YAAC did not start in the project leave
+   * the index unless something keeps them (`neverCut`, open, moved there, brought in by id) —
+   * nothing is deleted from the harness; on, they come back. Either way a scan follows: it
+   * files what discovery cut as capped and fills the number cap, or brings the project's
+   * conversations in again.
+   */
+  async projectSetDiscovery(p: { opId: string; projectId: string; enabled: boolean }): Promise<{ project: Project }> {
+    return this.ops.run("project/setDiscovery", p.opId, async () => {
+      if (typeof p.enabled !== "boolean") throw notActed("invalid_params", "enabled must be true or false");
+      if (!this.projects.get(p.projectId)) throw notActed("invalid_params", `no project ${String(p.projectId)} on this target`);
+      const changed = this.projects.setDiscovery(p.projectId, p.enabled);
+      const project = this.projects.list().find((x) => x.id === p.projectId)!;
+      if (changed) {
+        this.projectsChanged();
+        void this.scanAll();
+      }
+      return { project };
+    });
+  }
+
   async projectDelete(p: { opId: string; projectId: string }): Promise<void> {
     await this.ops.run("project/delete", p.opId, async () => {
-      if (!this.projects.get(p.projectId)) throw notActed("invalid_params", `no project ${String(p.projectId)} on this target`);
+      const project = this.projects.get(p.projectId);
+      if (!project) throw notActed("invalid_params", `no project ${String(p.projectId)} on this target`);
+      const wasOff = project.discovery === "disabled";
       this.projects.delete(p.projectId);
       // Threads moved into it (D144) go back to where their folders put them.
       for (const rt of this.threads.values()) {
@@ -1196,6 +1261,8 @@ export class Core {
         rt.saveRecord();
       }
       this.projectsChanged();
+      // Its conversations fall to another project, whose discovery decides (P428).
+      if (wasOff) void this.scanAll();
       return {};
     });
   }

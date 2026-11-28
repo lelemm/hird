@@ -1291,6 +1291,17 @@ impl Inner {
                 self.ready.push_back(result(id, json!({ "project": project })));
                 self.projects_changed(target);
             }
+            m::PROJECT_SET_DISCOVERY => {
+                let pid = p.get("projectId").and_then(Value::as_str).unwrap_or("").to_owned();
+                let on = p.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+                let value = if on { yaac_protocol::ProjectDiscovery::Enabled } else { yaac_protocol::ProjectDiscovery::Disabled };
+                if let Some(list) = self.fleet.projects.get_mut(target) {
+                    list.iter_mut().filter(|x| x.id.as_str() == pid).for_each(|x| x.discovery = Some(value.clone()));
+                }
+                let project = self.fleet.projects.get(target).and_then(|l| l.iter().find(|x| x.id.as_str() == pid)).cloned();
+                self.ready.push_back(result(id, json!({ "project": project })));
+                self.projects_changed(target);
+            }
             m::FORGE_PRS | m::FORGE_PREPARE | m::FORGE_PR_CREATE => self.forge(id, target, method, p),
             _ => self.ready.push_back(error(id, ErrorCode::MethodNotFound, method)),
         }

@@ -1000,6 +1000,20 @@ impl AppState {
         }
     }
 
+    /// A project by its window id (`<target>/<id>`).
+    pub fn project(&self, id: &str) -> Option<&crate::projects::Project> {
+        self.projects.iter().find(|p| p.id == id)
+    }
+
+    /// The discovery item of a section header's project (P428): label, the value it sets,
+    /// and the project's window id. `None` for a header that is no user project, or whose
+    /// `yaacd` cannot change it.
+    pub fn header_discovery(&self, header: &crate::sidebar::Header) -> Option<(&'static str, bool, String)> {
+        let id = header.project.as_ref()?;
+        let (label, enabled) = self.project(id)?.discovery_item()?;
+        Some((label, enabled, id.clone()))
+    }
+
     /// Replace one target's projects (from `project/list` or `project/updated`).
     pub fn set_projects(&mut self, target: &TargetId, projects: Vec<yaac_protocol::Project>) {
         self.projects.retain(|p| &p.target != target);

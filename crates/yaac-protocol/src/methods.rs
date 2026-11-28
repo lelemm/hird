@@ -533,6 +533,9 @@ catalogue! {
         /// Rename a project.
         ProjectRename = "project/rename" as PROJECT_RENAME:
             t::ProjectRenameParams => t::ProjectResult, HostToDaemon, request Control, response Control, op;
+        /// Turn thread discovery off or on for one project (P428).
+        ProjectSetDiscovery = "project/setDiscovery" as PROJECT_SET_DISCOVERY:
+            t::ProjectSetDiscoveryParams => t::ProjectResult, HostToDaemon, request Control, response Control, op;
         /// Delete a project; its folder and threads are untouched.
         ProjectDelete = "project/delete" as PROJECT_DELETE:
             t::ProjectDeleteParams => t::Empty, HostToDaemon, request Control, response Control, op;

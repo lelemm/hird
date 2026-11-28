@@ -76,6 +76,11 @@ export function userProjectRef(p: Project): ProjectRef {
   return ref;
 }
 
+/** A project as clients see it: discovery on unless the file says off (P428). */
+function wire(p: Project): Project {
+  return { ...p, discovery: p.discovery === "disabled" ? "disabled" : "enabled" };
+}
+
 interface StoreFile {
   projects: Project[];
 }
@@ -93,8 +98,24 @@ export class ProjectStore {
     this.data = loaded && Array.isArray(loaded.projects) ? loaded : { projects: [] };
   }
 
+  /** Every project, by name, as clients see it: `discovery` is always said (P428). */
   list(): Project[] {
-    return [...this.data.projects].sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+    return [...this.data.projects].sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id)).map(wire);
+  }
+
+  /** The projects whose thread discovery is off (P428); empty, as it usually is, costs nothing. */
+  discoveryOff(): Project[] {
+    return this.data.projects.filter((p) => p.discovery === "disabled");
+  }
+
+  /** Turns one project's thread discovery off or on; whether anything changed. Kept in the file only when off. */
+  setDiscovery(id: string, enabled: boolean): boolean {
+    const p = this.require(id);
+    if ((p.discovery !== "disabled") === enabled) return false;
+    if (enabled) delete p.discovery;
+    else p.discovery = "disabled";
+    this.save();
+    return true;
   }
 
   get(id: unknown): Project | undefined {
@@ -113,14 +134,14 @@ export class ProjectStore {
     if (crossTargetKey) p.crossTargetKey = crossTargetKey;
     this.data.projects.push(p);
     this.save();
-    return p;
+    return wire(p);
   }
 
   rename(id: string, name: string): Project {
     const p = this.require(id);
     p.name = name;
     this.save();
-    return p;
+    return wire(p);
   }
 
   setRepo(id: string, repo: RepoLocation | null): boolean {

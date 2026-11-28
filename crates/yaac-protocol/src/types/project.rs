@@ -5,6 +5,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{OpId, ProjectId, RepoLocation, TargetPath, Timestamp};
+use crate::macros::open_enum;
 
 /// A project.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -25,6 +26,22 @@ pub struct Project {
     pub cross_target_key: Option<String>,
     /// Creation time.
     pub created_at: Timestamp,
+    /// Whether `yaacd` discovers conversations YAAC did not start in this project (P428).
+    /// Always sent by a `yaacd` that has `project/setDiscovery`; absent from an older one,
+    /// which then offers no way to change it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discovery: Option<ProjectDiscovery>,
+}
+
+open_enum! {
+    /// Thread discovery in one project (P428).
+    pub enum ProjectDiscovery fallback Other {
+        /// Conversations YAAC did not start are indexed under the discovery caps, as anywhere.
+        Enabled = "enabled",
+        /// Conversations YAAC did not start are not indexed here; ones already indexed that
+        /// nothing keeps leave the index (they are not deleted from the harness).
+        Disabled = "disabled",
+    }
 }
 
 /// `project/list`.
@@ -77,7 +94,22 @@ pub struct ProjectDeleteParams {
     pub project_id: ProjectId,
 }
 
-/// Result of `project/create` and `project/rename`.
+/// `project/setDiscovery` (P428): turn thread discovery off or back on for one project. Off,
+/// conversations YAAC did not start whose folder is in the project are no longer indexed, and
+/// those already indexed that nothing keeps leave the index; on, the next scan (started at
+/// once) brings them back under the discovery caps.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectSetDiscoveryParams {
+    /// Operation id.
+    pub op_id: OpId,
+    /// The project.
+    pub project_id: ProjectId,
+    /// Discover threads in it (true) or not (false).
+    pub enabled: bool,
+}
+
+/// Result of `project/create`, `project/rename` and `project/setDiscovery`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectResult {
