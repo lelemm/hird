@@ -14,7 +14,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { Address, MeshBudget, MeshLimits, MeshMessage, MeshPeer, Receipt, RosterEntry, SpawnedThread, ThreadState, TurnId } from "../protocol/generated/types.js";
-import { ensureDir, readJson, writeJsonAtomic } from "../util/fsx.js";
+import { ensureDir, readJson, removeQuietly, renameReplacing, writeJsonAtomic } from "../util/fsx.js";
 
 /** A message's life on this target. */
 export interface MessageRecord {
@@ -236,10 +236,16 @@ export class MeshStore {
     const fd = fs.openSync(tmp, "r");
     fs.fsyncSync(fd);
     fs.closeSync(fd);
+    // Windows does not replace a file that has an open handle: ours is closed for the swap.
     fs.closeSync(this.fd);
-    fs.renameSync(tmp, this.logFile);
-    this.fd = fs.openSync(this.logFile, "a", 0o600);
-    this.lines = this.records.size;
+    try {
+      renameReplacing(tmp, this.logFile);
+      this.lines = this.records.size;
+    } catch {
+      removeQuietly(tmp); // the log is kept whole; compaction is retried on a later start
+    } finally {
+      this.fd = fs.openSync(this.logFile, "a", 0o600);
+    }
   }
 
   get(id: string): MessageRecord | undefined {

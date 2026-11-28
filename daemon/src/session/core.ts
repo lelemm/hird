@@ -1583,6 +1583,15 @@ export class Core {
     return rt.openJournal(this.opts.journal, false);
   }
 
+  /** Folds completed items' delta runs; a failure is logged, never thrown. */
+  private compactJournal(rt: ThreadRuntime): void {
+    try {
+      this.journalOf(rt).compact();
+    } catch (e) {
+      this.opts.log(`thread ${rt.id}: journal compaction failed, journal kept whole: ${(e as Error)?.message ?? e}`);
+    }
+  }
+
   private append(rt: ThreadRuntime, event: ThreadEvent, meta?: JournalEntry["meta"], durable = false): JournalEntry {
     if (event.type !== "itemDelta") this.flushDeltas(rt);
     const entry = this.journalOf(rt).append(event, meta, durable);
@@ -4127,10 +4136,12 @@ export class Core {
         rt.waiting.clear();
         rt.saveRuntime();
         if (hadDriver) this.appendControl(rt);
-        this.journalOf(rt).compact();
         rt.record.updatedAt = nowIso();
         rt.saveRecord();
         this.updateIndex(rt);
+        // Last of the bookkeeping, and never fatal: compaction is an optimisation, and a failed
+        // one leaves the journal whole (on Windows it once aborted the turn's completion here).
+        this.compactJournal(rt);
         this.activity.emit();
         this.mesh?.turnCompleted(rt, ev.turnId, status, ev.error ?? null);
         if (rt.canDispatch()) this.afterIdle(rt);
