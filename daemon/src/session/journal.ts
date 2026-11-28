@@ -6,12 +6,16 @@
 // (`throughSeq`); events at or below the lowest acknowledged position are trimmed; a size
 // ceiling trims the oldest as a last resort. A corrupt journal is started afresh in a new
 // epoch, so clients holding the old epoch get a `reset`.
+//
+// Compaction and trimming rewrite the file (temp file, then rename over it). They are
+// optimisations: a rewrite that fails is logged and leaves the journal whole and as it was, and
+// it never throws into the caller (a turn's completion, an acknowledgement, an append).
 
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { Item, ThreadEvent } from "../protocol/generated/types.js";
 import { applyDelta, clone, eventItemId } from "./items.js";
-import { ensureDir, readJson, writeJsonAtomic } from "../util/fsx.js";
+import { ensureDir, fsio, readJson, removeQuietly, renameReplacing, writeJsonAtomic } from "../util/fsx.js";
 
 /** Who the event concerns for per-client rendering (control is relative to the receiver). */
 export interface EntryMeta {
@@ -47,11 +51,16 @@ export interface JournalOptions {
   ceilingBytes: number;
   /** A client not seen for this long no longer holds the journal back. */
   ackRetentionMs: number;
+  /** After a rewrite fails, the next one is not tried for this long. */
+  rewriteRetryMs?: number;
+  /** Where a failed rewrite is reported (once until one succeeds again). */
+  log?: (line: string) => void;
 }
 
 export const DEFAULT_JOURNAL_OPTIONS: JournalOptions = {
   ceilingBytes: 8 * 1024 * 1024,
   ackRetentionMs: 7 * 24 * 3600 * 1000,
+  rewriteRetryMs: 10_000,
 };
 
 export class Journal {
@@ -63,6 +72,10 @@ export class Journal {
   private readonly eventsFile: string;
   private readonly metaFile: string;
   private listeners = new Set<(entry: JournalEntry) => void>();
+  /** No rewrite is tried before this time (one failed recently). */
+  private rewriteRetryAt = 0;
+  private rewriteFailing = false;
+  private closed = false;
 
   private constructor(
     readonly dir: string,
@@ -90,6 +103,9 @@ export class Journal {
       metaBroken = true;
     }
     const eventsFile = path.join(dir, "events.jsonl");
+    // A rewrite's temp file is never the journal: the rename is the commit point, so a temp
+    // file still here is from a rewrite that did not happen.
+    removeQuietly(`${eventsFile}.tmp`);
     const hasEvents = fs.existsSync(eventsFile) && fs.statSync(eventsFile).size > 0;
     if (!meta) {
       if (metaBroken || hasEvents) {
@@ -149,7 +165,7 @@ export class Journal {
     }
     const last = this.list.at(-1);
     if (last && lastSeqOf(last) > this.meta.headSeq) this.meta.headSeq = lastSeqOf(last);
-    this.fd = fs.openSync(this.eventsFile, "a", 0o600);
+    this.fd = fsio.openSync(this.eventsFile, "a", 0o600);
   }
 
   get epoch(): number {
@@ -191,8 +207,10 @@ export class Journal {
     const entry: JournalEntry = { seq: this.meta.headSeq + 1, event };
     if (meta) entry.meta = meta;
     const line = `${JSON.stringify(entry)}\n`;
-    fs.writeSync(this.fd!, line);
-    if (durable) fs.fsyncSync(this.fd!);
+    // Reopened here if a rewrite could not reopen it.
+    this.fd ??= fsio.openSync(this.eventsFile, "a", 0o600);
+    fs.writeSync(this.fd, line);
+    if (durable) fs.fsyncSync(this.fd);
     this.meta.headSeq = entry.seq;
     this.list.push(entry);
     const size = Buffer.byteLength(line, "utf8");
@@ -240,7 +258,8 @@ export class Journal {
 
   /**
    * Replaces each completed item's contiguous runs of `itemDelta`/`itemUpdated` events with
-   * one `itemUpdated` snapshot covering the run. Returns how many events were folded away.
+   * one `itemUpdated` snapshot covering the run. Returns how many events were folded away
+   * (0 when the rewrite failed: the journal is then left as it was).
    */
   compact(): number {
     const completed = new Set<string>();
@@ -270,7 +289,7 @@ export class Journal {
       out.push(e);
       i++;
     }
-    if (folded > 0) this.rewrite(out);
+    if (folded > 0 && !this.rewrite(out)) return 0;
     return folded;
   }
 
@@ -326,24 +345,73 @@ export class Journal {
     this.rewrite(this.list.slice(drop));
   }
 
-  private rewrite(entries: JournalEntry[]): void {
+  /**
+   * Replaces the events file with `entries`. Returns false when that did not happen: the file
+   * and the in-memory list are then unchanged (the meta file may already carry a trim point
+   * the file has not caught up with, which is the conservative side). Never throws.
+   */
+  private rewrite(entries: JournalEntry[], now = Date.now()): boolean {
+    if (now < this.rewriteRetryAt) return false;
     const lines = entries.map((e) => `${JSON.stringify(e)}\n`);
     const tmp = `${this.eventsFile}.tmp`;
-    const fd = fs.openSync(tmp, "w", 0o600);
     try {
-      fs.writeSync(fd, lines.join(""));
-      fs.fsyncSync(fd);
-    } finally {
-      fs.closeSync(fd);
+      const fd = fsio.openSync(tmp, "w", 0o600);
+      try {
+        fs.writeSync(fd, lines.join(""));
+        fs.fsyncSync(fd);
+      } finally {
+        fsio.closeSync(fd);
+      }
+      // Meta first: if we crash between the two, headSeq/trim point are still conservative.
+      this.writeMeta();
+    } catch (e) {
+      removeQuietly(tmp);
+      this.rewriteFailed(e, now);
+      return false;
     }
-    // Meta first: if we crash between the two, headSeq/trim point are still conservative.
-    this.writeMeta();
-    fs.renameSync(tmp, this.eventsFile);
-    if (this.fd !== null) fs.closeSync(this.fd);
-    this.fd = fs.openSync(this.eventsFile, "a", 0o600);
+    // Windows does not replace a file while any handle to it is open, and libuv's rename has
+    // no POSIX semantics, so our own append handle has to be closed for the swap.
+    this.closeFd();
+    let swapped = false;
+    try {
+      renameReplacing(tmp, this.eventsFile);
+      swapped = true;
+    } catch (e) {
+      removeQuietly(tmp);
+      this.rewriteFailed(e, now);
+    }
+    try {
+      // Whichever file now holds the journal: the new one, or the old one left whole.
+      this.fd = fsio.openSync(this.eventsFile, "a", 0o600);
+    } catch {
+      /* append reopens it */
+    }
+    if (!swapped) return false;
     this.list = entries;
     this.sizes = lines.map((l) => Buffer.byteLength(l, "utf8"));
     this.bytes = this.sizes.reduce((a, b) => a + b, 0);
+    if (this.rewriteFailing) {
+      this.rewriteFailing = false;
+      this.opts.log?.(`journal ${this.dir}: rewriting works again`);
+    }
+    return true;
+  }
+
+  private rewriteFailed(e: unknown, now: number): void {
+    this.rewriteRetryAt = now + (this.opts.rewriteRetryMs ?? 0);
+    if (this.rewriteFailing) return;
+    this.rewriteFailing = true;
+    this.opts.log?.(`journal ${this.dir}: could not rewrite the events file, kept it whole: ${(e as Error)?.message ?? e}`);
+  }
+
+  private closeFd(): void {
+    if (this.fd === null) return;
+    try {
+      fsio.closeSync(this.fd);
+    } catch {
+      /* already unusable */
+    }
+    this.fd = null;
   }
 
   writeMeta(): void {
@@ -351,21 +419,19 @@ export class Journal {
   }
 
   close(): void {
-    if (this.fd !== null) {
-      try {
-        this.writeMeta();
-      } catch {
-        /* the directory may be gone (thread deleted) */
-      }
-      fs.closeSync(this.fd);
-      this.fd = null;
+    if (this.closed) return;
+    this.closed = true;
+    try {
+      this.writeMeta();
+    } catch {
+      /* the directory may be gone (thread deleted) */
     }
+    this.closeFd();
   }
 
   /** Deletes the journal's files (thread deleted). */
   destroy(): void {
-    if (this.fd !== null) fs.closeSync(this.fd);
-    this.fd = null;
+    this.closeFd();
     fs.rmSync(this.dir, { recursive: true, force: true });
   }
 }

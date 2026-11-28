@@ -646,6 +646,15 @@ yaacd:  { mode: "replay", epoch: 3, fromSeq: 399, headSeq: 431, control: "free" 
 - **Ceiling.** A per-thread size cap trims the oldest events as a last resort. That can turn a
   replay into a `reset`; it cannot lose conversation content where the harness keeps the
   transcript.
+- **Rewrites never cost a turn (P426).** Compaction and trimming rewrite the events file: a
+  temporary file, then a rename over it. Windows refuses to replace a file while any handle to
+  it is open (libuv's rename has no POSIX semantics), so `yaacd` closes its own append handle
+  for the swap and reopens it after, and retries a held file briefly (about 150 ms). A rewrite
+  that still fails leaves the events file whole and as it was, removes its temporary file, is
+  logged once until one succeeds, and is not tried again for 10 s; it never throws into a
+  turn's completion, an acknowledgement or an append. A turn's completion saves the thread
+  record and the index before it compacts. A leftover temporary file is removed when the
+  journal is opened: the rename is the commit point, so it never holds the journal.
 
 ## The thread index
 

@@ -139,7 +139,7 @@ export class Daemon implements FrozenCoreHost {
       log: (l) => this.log(l),
       coalesceMs: config.coalesceMs ?? 25,
       coalesceBytes: config.coalesceBytes ?? 8 * 1024,
-      journal: { ...DEFAULT_JOURNAL_OPTIONS, ...config.journal },
+      journal: { ...DEFAULT_JOURNAL_OPTIONS, log: (l) => this.log(l), ...config.journal },
       cleanStart,
       ...(config.tempDir ? { tempDir: config.tempDir } : {}),
       ...(config.controlRefreshMs !== undefined ? { controlRefreshMs: config.controlRefreshMs } : {}),
