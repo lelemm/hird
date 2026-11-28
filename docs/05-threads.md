@@ -299,6 +299,39 @@ A process that was idle when `yaacd` died ends by itself (its input is closed); 
 few seconds for that. Its own MCP tools (the mesh) died with the old `yaacd`, so an orphan that
 calls one gets an error — it cannot be re-attached.
 
+### A turn whose harness is gone (P425)
+
+*Proposed.* A thread never shows **Running** for a turn no harness process runs. That
+happened on a machine that crashed seconds after a worker was spawned: the Claude Code
+session file and the thread's journal had not reached the disk. After the restart, the next
+message resumed the session. Claude Code exited at once ("No conversation found with session
+ID …"), but its prompt had already gone into the dead process's input. So a turn began that
+nothing would ever end, and Stop could not end it either.
+
+- **A prompt the harness never takes is a failed start, with the harness's reason.** This
+  covers a harness that fails to start, a process that ends before it takes the prompt, and a
+  launch hook that fails. Once its process has ended, yaacd hands it nothing more (its input is
+  closed), so no turn begins on a dead process. `spawn_thread` fails with the reason, and no
+  worker is created. The user's send fails with the reason. A queued message of the user's
+  stays queued, paused, with a notice. An agent's message gets a *failed* receipt with the
+  reason after at most three definite refusals, and a notice says so in the recipient's thread.
+  A refusal is definite: the harness never took the message. Retrying it is not a blind retry.
+  If the process queued the message and only then ended, the outcome is unknown: the message
+  is shown and never re-sent.
+- **A process that ends mid-turn ends the turn** as *failed*, with the process's error or its
+  last line of stderr, including before the turn's first event.
+- **Stop on a turn the harness is not running.** If the turn has not ended after the stop wait,
+  yaacd asks the harness which turn it runs (`runningTurn`). Only a definite "none" ends the
+  turn: *failed*, "the harness is not running this turn: its process ended without saying
+  so". `stop_thread` then reports *stopped*. Without a way to ask, or without an answer, it
+  stays *did not respond*. The user's Stop does the same, in the background. Nothing is sent
+  again (invariant 10). The thread is then usable: held after `stop_thread`, like any stopped
+  thread.
+- **A turn's opening is on disk first.** Its `turnStarted` and its prompt (the user's message
+  or the agent messages) are fsynced in the journal: one fsync per turn. On restart, a turn the
+  journal shows started and not ended is reconciled like a running one, even if the runtime
+  file lost it: interrupted, unless the harness still runs it.
+
 **Decided: when unsure, take over.** A thread is read-only only on **positive evidence** that
 someone else is using it — a turn running that `yaacd` did not start, or a harness that
 reports another live holder. When `yaacd` simply cannot tell, the thread is treated as free

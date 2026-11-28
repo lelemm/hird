@@ -452,6 +452,8 @@ export class FakeProvider implements HarnessProvider {
   async startThread(params: StartThreadParams, input: ProviderInput): Promise<{ thread: NativeId; turn: TurnId }> {
     const native = this.next("fk-");
     if (params.beforeFirstPrompt) await params.beforeFirstPrompt(native, native);
+    const failed = parseScript(input.text).steps.find((s) => s.k === "spawnFail");
+    if (failed) throw new Error(failed.message);
     const now = nowIso();
     const firstText = input.text.split("\n").find((l) => l.trim() && !l.startsWith("/fake")) ?? input.text;
     this.store.threads[native] = {
@@ -513,6 +515,8 @@ export class FakeProvider implements HarnessProvider {
   }
 
   private async beginTurn(native: NativeId, input: ProviderInput, origin: TurnOrigin, fast: boolean | null, cwd: string | null = null, given?: Step[]): Promise<TurnId> {
+    const failed = given ? undefined : parseScript(input.text).steps.find((s) => s.k === "spawnFail");
+    if (failed) throw new Error(failed.message);
     const t = this.thread(native);
     t.turns += 1;
     const turnId = `turn-${t.turns}`;
@@ -695,6 +699,11 @@ export class FakeProvider implements HarnessProvider {
             break;
           case "crash":
             break; // handled when the turn was accepted
+          case "vanish":
+            // Its process is gone: the turn is forgotten, and nothing says it ended.
+            for (const [rid, r] of this.requests) if (r.turnId === turnId) this.requests.delete(rid);
+            this.live.delete(native);
+            return;
           case "crashOnAnswer":
             mods.crashOnAnswer = true;
             break;

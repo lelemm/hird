@@ -263,6 +263,8 @@ class Live {
   closing = false;
   /** Its event stream ended: the process is gone. */
   ended = false;
+  /** Why it ended, when it ended on its own (the stream's error, or its last stderr line). */
+  endedWhy: string | null = null;
   stderrTail = "";
   translator: LiveTranslator;
   /** The settings the query is running with. */
@@ -1114,6 +1116,10 @@ export class ClaudeProvider implements HarnessProvider {
     for (const command of live.peerCommands.values()) command.acknowledge(new InputOutcomeUnknown(failure ?? "the Claude Code process closed during peer delivery"));
     live.peerCommands.clear();
     live.ended = true;
+    live.endedWhy = failure ?? (live.stderrTail.trim().split("\n").pop() || null);
+    // Nothing more can be handed to it: a prompt pushed now would start a turn no process
+    // runs, a turn that would never end (a resumed session Claude Code cannot find, say).
+    live.input.end();
     if (live.pid !== null) {
       this.ownPids.set(live.pid, Date.now());
       this.children.remove(live.pid);
@@ -1136,7 +1142,7 @@ export class ClaudeProvider implements HarnessProvider {
     this.publishCommands(live);
     if (live.turn) {
       if (live.turn.compact && !live.turn.interrupting) live.turn.compact.connectionLost = true;
-      const detail = failure ?? (live.stderrTail.trim().split("\n").pop() || null);
+      const detail = live.endedWhy;
       const why = live.closing ? "the Claude Code process was closed" : "the Claude Code process ended";
       this.finishTurn(live, live.turn.interrupting ? "interrupted" : "failed", detail ? `${why}: ${detail}` : why, null);
     }
@@ -1752,17 +1758,25 @@ export class ClaudeProvider implements HarnessProvider {
     // the native peer command's uuid as the turn id when Claude reports it has started.
     const message = input.mesh?.some((m) => m.task) ? null : this.peerMessage(live, input, turnId);
     if (message) {
-      if (!await this.enqueuePeer(live, turnId, message)) throw new Error("Claude Code closed its input stream");
+      if (!await this.enqueuePeer(live, turnId, message)) throw this.notTaken(live);
       if (!live.turn && live.peerCommands.has(turnId)) this.beginTurn(live, turnId, input.origin);
+      // It queued the message and then its process ended: whether it ran is not known.
+      else if (!live.turn && live.ended) throw new InputOutcomeUnknown(`Claude Code's process ended right after it queued the message${live.endedWhy ? `: ${live.endedWhy}` : ""}`);
       return turnId;
     }
     live.ours.add(turnId);
     if (!live.input.push({ type: "user", message: { role: "user", content }, parent_tool_use_id: null, uuid: turnId as SDKUserMessage["uuid"] })) {
       live.ours.delete(turnId);
-      throw new Error("Claude Code closed its input stream");
+      throw this.notTaken(live);
     }
     this.beginTurn(live, turnId, input.origin);
     return turnId;
+  }
+
+  /** A prompt the process never took: its input was closed, or the process had ended. */
+  private notTaken(live: Live): Error {
+    if (!live.ended) return new Error("Claude Code closed its input stream");
+    return new Error(`Claude Code's process ended before it took the prompt${live.endedWhy ? `: ${live.endedWhy}` : ""}`);
   }
 
   async workerSessionId(native: NativeId): Promise<string> {
@@ -1827,6 +1841,7 @@ export class ClaudeProvider implements HarnessProvider {
     if (live.turn || live.hasQueuedPeer()) throw new Error("a turn or peer command is already running in this Claude Code session");
     const turnId = opUuid(opId);
     if (live.ours.has(turnId)) throw new InputOutcomeUnknown("this shell command was already handed to Claude Code");
+    if (live.ended) throw this.notTaken(live);
     live.ours.add(turnId);
     const turn = this.beginTurn(live, turnId, "user");
     const stop = new AbortController();
@@ -1864,12 +1879,16 @@ export class ClaudeProvider implements HarnessProvider {
   async compact(thread: NativeId): Promise<void> {
     const live = await this.ensureLive(thread, []);
     if (live.turn) throw new Error("a turn is already running in this Claude Code session");
+    if (live.ended) throw this.notTaken(live);
     const turnId = randomUUID();
     const turn = this.beginTurn(live, turnId, "user");
     const compact: NonNullable<TurnState["compact"]> = { confirmed: false, error: null, connectionLost: false };
     turn.compact = compact;
     live.ours.add(turnId);
-    live.input.push({ type: "user", message: { role: "user", content: "/compact" }, parent_tool_use_id: null, uuid: turnId as SDKUserMessage["uuid"] });
+    if (!live.input.push({ type: "user", message: { role: "user", content: "/compact" }, parent_tool_use_id: null, uuid: turnId as SDKUserMessage["uuid"] })) {
+      this.finishTurn(live, "failed", this.notTaken(live).message, null);
+      throw this.notTaken(live);
+    }
     await turn.ended;
     if (compact.connectionLost && !compact.confirmed) throw new CompactionUnconfirmed(compact.error ?? "Claude Code ended before compaction was confirmed");
     if (compact.error || !compact.confirmed) throw new Error(compact.error ?? "Claude Code did not confirm compaction");

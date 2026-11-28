@@ -2022,6 +2022,8 @@ export class Mesh implements CoreMeshHooks {
           const n = (r.dispatchErrors ?? 0) + 1;
           if (n >= 3) {
             this.updateReceipt(r, { status: "failed", detail: `the harness refused it: ${error.message}` }, { inState: "failed", dispatchErrors: n });
+            // Said in the recipient's thread too, not only in the sender's receipt.
+            this.noticeItem(rt, "warning", `A message from ${this.labelOf(r.message.from)} could not be delivered (${error.message}). It will not be sent again automatically.`);
           } else this.store.update(id, { inState: "pending", dispatchErrors: n });
         }
       },

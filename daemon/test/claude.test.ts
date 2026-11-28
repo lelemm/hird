@@ -120,7 +120,14 @@ class StubQuery implements SdkQuery {
   async accountInfo() {
     return { email: "someone@example.invalid" };
   }
+  /** Set: the process ends at once with this error (a session it cannot resume, say). */
+  exitAtStart: string | null = null;
   async initializationResult() {
+    if (this.exitAtStart !== null) {
+      // The SDK rejects this once the process has exited, after its stream has ended.
+      await new Promise((r) => setTimeout(r, 20));
+      throw new Error(this.exitAtStart);
+    }
     return { pid: this.pid, claude_code_version: this.version };
   }
   async getSettings() {
@@ -145,9 +152,16 @@ class StubSdk implements ClaudeSdk {
   programmatic = new Set<string>();
   messages: Record<string, SessionMessage[]> = {};
   readonly calls: Array<[string, unknown[]]> = [];
+  /** The next query's process ends at once with this error. */
+  exitNext: string | null = null;
   query(params: { prompt: AsyncIterable<SDKUserMessage>; options: Options }): SdkQuery {
     const q = new StubQuery(params.options, params.prompt, MODELS, this.version);
     this.queries.push(q);
+    if (this.exitNext !== null) {
+      q.exitAtStart = this.exitNext;
+      this.exitNext = null;
+      q.crash(q.exitAtStart);
+    }
     return q;
   }
   async listSessions(o?: { includeProgrammatic?: boolean }) {
@@ -922,6 +936,50 @@ test("a process that dies with a request open expires the request and fails the 
   assert.ok(order.indexOf("requestExpired") < order.indexOf("turnCompleted"));
   assert.deepEqual(r.provider.liveThreads(), []);
   await r.provider.dispose();
+});
+
+test("a resumed session whose process ends before it takes the prompt: startTurn fails with the reason, and no turn starts", async () => {
+  const r = rig();
+  try {
+    const { thread, q } = await startedThread(r);
+    q.push(result());
+    await until(() => of(r.events, "turnCompleted").length === 1, "first turn");
+    q.end(); // its process ends while idle: the next message resumes the session
+    await until(() => r.provider.liveThreads().length === 0, "closed");
+    // What Claude Code does when the session file is empty (lost in a crash of the machine).
+    r.sdk.exitNext = `No conversation found with session ID: ${thread}`;
+    const mesh = input("Start your task now", { origin: "mesh", mesh: [{ id: "m_1", kind: "message", from: "t/x", fromLabel: "Parent", text: "Start your task now" }] });
+    await assert.rejects(r.provider.startTurn(thread, mesh, {}), /process ended before it took the prompt: No conversation found/);
+    assert.equal(r.sdk.queries.at(-1)!.options.resume, thread);
+    assert.equal(of(r.events, "turnStarted").length, 1, "no turn began on the dead process");
+    assert.equal(await r.provider.runningTurn(thread), null);
+    // A later message opens a new process and runs normally.
+    const turn = await r.provider.startTurn(thread, input("again"), {});
+    const q3 = r.sdk.queries.at(-1)!;
+    await q3.nextUser();
+    q3.push(result());
+    const done = await until(() => of(r.events, "turnCompleted").find((e) => e.turnId === turn), "the later turn");
+    assert.equal(done.status, "completed");
+  } finally {
+    await r.provider.dispose();
+  }
+});
+
+test("a first turn whose process ends before its first event fails with the reason", async () => {
+  const r = rig();
+  try {
+    const { thread, turn, q } = await startedThread(r);
+    q.crash("Claude Code process exited with code 1");
+    const done = await until(() => of(r.events, "turnCompleted")[0], "turn end");
+    assert.equal(done.turnId, turn);
+    assert.equal(done.status, "failed");
+    assert.match(done.error ?? "", /the Claude Code process ended: Claude Code process exited with code 1/);
+    assert.equal(await r.provider.runningTurn(thread), null);
+    // The ended process is no longer the thread's query: the next message opens a new one.
+    assert.deepEqual(r.provider.liveThreads(), []);
+  } finally {
+    await r.provider.dispose();
+  }
 });
 
 test("interrupt stops the turn and expires its open requests", async () => {
