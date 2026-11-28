@@ -73,15 +73,35 @@ impl SavedHub {
         }
     }
 
-    /// The name shown: This PC (also when its hub lives in one of its WSL distros), else the
-    /// hub's machine name, the label, the address's machine.
+    /// The label the user gave it (Add a hub, Rename…), when there is one.
+    pub(crate) fn label(&self) -> Option<&str> {
+        self.label.as_deref().map(str::trim).filter(|l| !l.is_empty())
+    }
+
+    /// The name shown: the label the user gave it, else [`Self::own_name`].
     pub(crate) fn name(&self) -> String {
-        let named = || self.host_name.clone().filter(|n| !n.is_empty()).or_else(|| self.label.clone().filter(|l| !l.is_empty()));
+        self.label().map_or_else(|| self.own_name(), str::to_owned)
+    }
+
+    /// The hub's own name, without the label: This PC (also when its hub lives in one of its
+    /// WSL distros), else the hub's machine name from `hub/hello`, else the address's machine.
+    pub(crate) fn own_name(&self) -> String {
+        let named = || self.host_name.clone().filter(|n| !n.is_empty());
         match (self.bridge(), &self.address) {
             (Some(TargetTransport::Wsl(w)), _) => format!("This PC (in WSL: {})", w.distro),
             (Some(TargetTransport::Ssh(s)), _) => named().unwrap_or_else(|| s.host.clone()),
             (_, None) => "This PC".to_owned(),
             (_, Some(address)) => named().unwrap_or_else(|| crate::attach::machine_name(address).to_owned()),
+        }
+    }
+
+    /// The line under the name: the hub's own name when a label is shown instead (unless they
+    /// read the same), then how it is reached.
+    pub(crate) fn detail(&self) -> String {
+        let own = self.own_name();
+        match self.label() {
+            Some(l) if !l.eq_ignore_ascii_case(&own) => format!("{own} · {}", self.address_text()),
+            _ => self.address_text(),
         }
     }
 
@@ -248,6 +268,19 @@ impl SavedHubs {
         Ok(self.hubs.len() - 1)
     }
 
+    /// Renames the saved hub with this [`SavedHub::key`]: `label`, trimmed; empty goes back to
+    /// the hub's own name. Saved; `false` when no such hub is saved.
+    pub(crate) fn rename(&mut self, key: &str, label: &str) -> bool {
+        let Some(h) = self.hubs.iter_mut().find(|h| h.key() == key) else { return false };
+        let label = label.trim();
+        let label = (!label.is_empty()).then(|| label.to_owned());
+        if h.label != label {
+            h.label = label;
+            self.save();
+        }
+        true
+    }
+
     /// Whether `index` can be removed: not the attached hub (switch away first), never the last.
     pub(crate) fn removable(&self, index: usize) -> bool {
         index < self.hubs.len() && index != self.selected && self.hubs.len() > 1
@@ -305,7 +338,8 @@ impl SavedHubs {
         entry.hub_id = Some(hub_id.to_owned());
         if matches!(via, Some(TargetTransport::Local(_))) {
             // Back on this PC's Windows: the local socket again.
-            (entry.address, entry.via, entry.label, entry.host_name) = (None, None, None, None);
+            // The label stays: it is the user's name for this hub, wherever it runs (P412).
+            (entry.address, entry.via, entry.host_name) = (None, None, None);
         } else {
             entry.via = via.filter(|v| matches!(v, TargetTransport::Wsl(_) | TargetTransport::Ssh(_))).cloned();
             entry.address = address.clone();
@@ -337,7 +371,6 @@ impl SavedHubs {
         let entry = &mut self.hubs[index];
         entry.address = None;
         entry.via = None;
-        entry.label = None;
         entry.host_name = None;
         let keep = entry.clone();
         let mut i = 0;
@@ -489,6 +522,48 @@ mod tests {
         assert!(hubs.current().is_local());
         assert_eq!(hubs.current().hub_id.as_deref(), Some("h-pc"));
         assert_eq!(hubs.current().name(), "This PC");
+    }
+
+    #[test]
+    fn a_label_wins_over_the_hubs_own_name() {
+        let mut hubs = SavedHubs::in_memory(vec![SavedHub::local(), SavedHub { label: Some("Home".into()), ..remote("100.68.99.0:47380", None) }], 1);
+        assert_eq!(hubs.current().name(), "Home");
+        hubs.hello(Some("h-home"), Some("CPC-leand-G6SKX"));
+        let c = hubs.current();
+        assert_eq!((c.name().as_str(), c.own_name().as_str()), ("Home", "CPC-leand-G6SKX"), "the hub's hello does not replace the label");
+        assert_eq!(c.detail(), "CPC-leand-G6SKX · 100.68.99.0:47380");
+        assert_eq!(initial(&hubs.hubs, 1), "H", "the badge follows the label");
+        // No label: the hub's own name, and the detail is the address alone.
+        let plain = SavedHub { host_name: Some("DESK".into()), ..remote("desk:47380", None) };
+        assert_eq!((plain.name().as_str(), plain.detail().as_str()), ("DESK", "desk:47380"));
+        // A blank label is no label; one that reads as the hub's own name is not repeated.
+        assert_eq!(SavedHub { label: Some("  ".into()), ..plain.clone() }.name(), "DESK");
+        assert_eq!(SavedHub { label: Some("desk".into()), ..plain }.detail(), "desk:47380");
+        // This PC can be labelled too.
+        assert_eq!(SavedHub { label: Some("Office".into()), ..SavedHub::local() }.detail(), "This PC · This computer's hub");
+    }
+
+    #[test]
+    fn rename_is_saved_and_survives_a_restart_and_a_move() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut hubs = SavedHubs::load(dir.path());
+        hubs.add("box", "").unwrap();
+        assert!(hubs.select(1));
+        hubs.hello(Some("h-box"), Some("BOX-PC"));
+        assert_eq!(hubs.current().name(), "BOX-PC");
+        assert!(hubs.rename("box:47380", "  Work  "));
+        assert!(!hubs.rename("gone:47380", "x"), "no such hub");
+        let mut again = SavedHubs::load(dir.path());
+        assert_eq!((again.current().label.as_deref(), again.current().name().as_str()), (Some("Work"), "Work"));
+        // It moves: the entry keeps its label, here and back on this PC's Windows.
+        assert!(again.moved("h-box", "100.64.0.9", "newbox", None));
+        assert_eq!((again.current().name().as_str(), again.current().own_name().as_str()), ("Work", "newbox"));
+        assert!(again.moved("h-box", "100.64.0.9:47380", "PC", Some(&TargetTransport::Local(yaac_protocol::attach::LocalTransport {}))));
+        assert_eq!(SavedHubs::load(dir.path()).current().name(), "Work");
+        // Empty: the hub's own name again.
+        let key = again.current().key();
+        assert!(again.rename(&key, ""));
+        assert_eq!(SavedHubs::load(dir.path()).current().name(), "This PC");
     }
 
     #[test]

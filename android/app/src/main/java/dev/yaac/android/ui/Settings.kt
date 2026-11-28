@@ -103,7 +103,7 @@ fun SettingsScreen(view: JsonElement?, send: (String, Any?) -> Unit, onChangeHub
                                 T(when {
                                     sel.hub == null -> "Running the demo"
                                     n > 1 -> "$n hubs · showing ${sel.name}"
-                                    else -> "Connected to ${sel.hub.address}"
+                                    else -> "Connected to ${if (sel.saved?.label != null) sel.fullName else sel.saved?.address}"
                                 }, type.small, c.muted)
                             }
                         }

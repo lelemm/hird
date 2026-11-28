@@ -58,8 +58,15 @@ data class Connection(val mode: String, val hub: String? = null, val scenario: S
  */
 class HubRuntime(val key: String, val hub: Hub?, val connection: Connection, val controller: Controller) {
     val store: ViewStore get() = controller.store
-    /** The hub's name: `shell.hub.name` from its hello, else its label, else its host. */
-    val name: String get() = hub?.let { HubNames.display(it, store.view("shell")["hub"]["name"].text) } ?: "Demo"
+    /** The hub as saved now: a rename (or a move) updates the list, not this runtime. */
+    val saved: Hub? get() = hub?.let { YaacRuntime.hubs.byId(key) ?: it }
+    private val reported: String? get() = store.view("shell")["hub"]["name"].text
+    /** The hub's name: its label when it has one, else `shell.hub.name` from its hello, else its host. */
+    val name: String get() = saved?.let { HubNames.display(it, reported) } ?: "Demo"
+    /** Under the name: the hub's own name when the label is shown instead, then its address. */
+    val detail: String? get() = saved?.let { HubNames.detail(it, reported) }
+    /** The name with the detail, on one line ("Not connected to …"). */
+    val fullName: String get() = saved?.let { HubNames.full(it, reported) } ?: name
     /** The prefix of this hub's phone-local keys (left-off marks); "" for the pre-P404 hub. */
     val localKey: String get() = if (hub == null || hub.legacy) "" else hub.id + "|"
     val state: HubState get() {
@@ -136,6 +143,17 @@ object YaacRuntime {
         Connection.saveMode(context, "hub")
         startHubs(context)
         return next.current
+    }
+
+    /**
+     * Renames a saved hub ([label] empty: the hub's own name). Saved with the list; the name
+     * follows everywhere it is shown (badge, lists, notifications), the attach is not touched.
+     */
+    fun renameHub(context: Context, id: String, label: String?) {
+        val next = hubs.rename(id, label)
+        if (next === hubs) return
+        save(context, next)
+        dev.yaac.android.notify.Notifier.renamed(context.applicationContext)
     }
 
     /** Removes a hub: its attach ends (never the hub), its notifications and data go. */

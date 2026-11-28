@@ -129,12 +129,15 @@ hub reaches another, and each hub still sees one ordinary client.
   `hostName` (the PC's name) ([02](02-architecture.md#attaching-over-tailscale)). The shell view
   shows them as `hub.id`, `hub.name` and `hub.address` (the address the controller dials). Two saved
   addresses that answer with the same `hubId` are one hub. An older hub sends neither field, and
-  the phone then knows that hub by its address and the label the user gave it.
+  the phone then knows that hub by its address. **A label the user gave the hub wins (P427):**
+  it is the hub's name everywhere, and `hub.name` (else the host) is then shown beside it as the
+  hub's own name; without a label, `hub.name` is the name.
 - **On screen (P406).** One hub is shown at a time, with its own list, threads, Settings and
   theme; the others run hidden (`shell.visible` hidden: their hubs stream no open thread). A badge
   with the selected hub's initial is attached left of the YAAC mark, only when more than one hub
   is saved; a drop-down switches between hubs and shows each hub's name, address, connection and
-  which one is selected. **Settings → Hubs…** adds, removes and retries hubs. Every hub's requests
+  which one is selected. **Settings → Hubs…** adds, renames, removes and retries hubs (a long press on a row of the
+  drop-down renames too). Every hub's requests
   raise notifications, tagged with the hub's name; opening one switches to its hub and opens the
   thread, and its Allow once / Deny go to that hub. A call stays with its hub when another is
   selected. Details in [07](07-ui.md#several-hubs-on-android).

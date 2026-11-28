@@ -116,7 +116,7 @@ pub(crate) fn hub_switcher(ui: &mut egui::Ui, app: &mut YaacApp, actions: &mut V
                     ui.horizontal(|ui| {
                         crate::settings::hub_badge(ui, &p, &h.initial, h.selected);
                         ui.label(egui::RichText::new(&h.name).font(theme::bold(size::UI)));
-                        ui.label(widgets::secondary(format!("{} · {}", h.address, h.status), &p));
+                        ui.label(widgets::secondary(format!("{} · {}", h.detail, h.status), &p));
                         if h.selected {
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label("✓"));
                         }

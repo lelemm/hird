@@ -237,6 +237,8 @@ pub(crate) struct UiState {
     /// egui's confirmations: Transfer, Remove this hub, Start the hub here again.
     pub transfer_confirm: bool,
     pub hub_remove_confirm: Option<usize>,
+    /// Settings → Hubs… → Rename…: the hub's key and the label as typed (egui inline, WPF dialog).
+    pub hub_rename: Option<(String, String)>,
     pub reclaim_confirm: bool,
     pub theme: ThemeChoice,
     pub themes: std::sync::Arc<yaac_core::themes::Catalog>,
@@ -408,6 +410,7 @@ impl UiState {
             hub_add: (String::new(), String::new()),
             transfer_confirm: false,
             hub_remove_confirm: None,
+            hub_rename: None,
             reclaim_confirm: false,
             theme,
             themes: Default::default(),
@@ -715,6 +718,8 @@ pub(crate) enum Action {
     SelectHub(usize),
     /// Settings → Hubs… → Add: the address and an optional label.
     AddHub(String, String),
+    /// Settings → Hubs… → Rename…: the hub's key and its new label ("" uses the hub's own name).
+    RenameHub(String, String),
     RemoveHub(usize),
     /// Attach to the selected hub again now.
     RetryHub,
@@ -1847,6 +1852,14 @@ impl YaacApp {
                     }
                     #[cfg(not(feature = "hub"))]
                     let _ = (address, label);
+                }
+                Action::RenameHub(key, label) => {
+                    #[cfg(feature = "hub")]
+                    if let Some(d) = &mut self.desk_hubs {
+                        d.saved.rename(&key, &label);
+                    }
+                    #[cfg(not(feature = "hub"))]
+                    let _ = (key, label);
                 }
                 Action::RemoveHub(index) => {
                     #[cfg(feature = "hub")]

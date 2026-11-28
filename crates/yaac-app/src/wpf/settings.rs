@@ -1186,6 +1186,8 @@ fn hubs_page(app: &YaacApp) -> Value {
             if !h.selected {
                 actions.push(args(action("hubs.select", "Switch to this hub", true), json!({ "index": h.index })));
             }
+            actions.push(args(with(action("hubs.rename", "Rename…", true), json!({ "detail": "The name shown for this hub here; empty uses the hub's own name." })),
+                json!({ "key": h.key })));
             if h.retry {
                 actions.push(args(action("hubs.retry", "Retry", true), json!({ "index": h.index })));
             }
@@ -1200,13 +1202,13 @@ fn hubs_page(app: &YaacApp) -> Value {
                 "confirm": { "title": format!("Remove {}?", h.name), "text": "This window forgets the hub. The hub itself, its threads and its targets are not touched.", "ok": "Remove" }
             })), json!({ "index": h.index })));
             json!({ "id": format!("hub-{}", h.index), "label": if h.selected { format!("✓ {}", h.name) } else { h.name.clone() },
-                "detail": h.address, "status": h.status, "tone": if h.retry { "warning" } else { "" }, "actions": actions })
+                "detail": h.detail, "status": h.status, "tone": if h.retry { "warning" } else { "" }, "actions": actions })
         }).collect();
         let add = json!({ "id": "add", "layout": "form",
             "detail": "A hub on another computer, by its Tailscale name or address. That hub must allow clients over Tailscale (Settings → Android on that computer).",
             "status": app.hub_add_error(), "tone": "error",
             "fields": [with(field("address", "Address", "", "desk or desk.tailnet.ts.net:47380"), json!({ "required": true })),
-                field("label", "Label (optional)", "", "Work PC")],
+                field("label", "Label (optional)", "", "Shown instead of the PC's name")],
             "actions": [submit(with(action("hubs.add", "Add hub", true), json!({ "kind": "primary" })), true)] });
         return json!({
             "detail": "This window is attached to one hub at a time. Switching detaches from the current hub; its turns keep running.",
@@ -1747,6 +1749,15 @@ pub(super) fn command(
         "advanced.always" => Action::SetAlways(checked(values)?),
         "hubs.select" => Action::SelectHub(index(values)?),
         "hubs.remove" => Action::RemoveHub(index(values)?),
+        "hubs.rename" => {
+            #[cfg(feature = "hub")]
+            {
+                let key = string(values, "key");
+                let row = app.hub_rows().into_iter().find(|h| h.key == key).ok_or("That hub is no longer saved.")?;
+                app.ui.hub_rename = Some((row.key, row.label));
+            }
+            return Ok(());
+        }
         "hubs.retry" => Action::RetryHub,
         "hubs.reclaim" => Action::ReclaimHub,
         "hubs.add" => Action::AddHub(string(values, "address").to_owned(), string(values, "label").to_owned()),
@@ -2367,6 +2378,19 @@ mod tests {
         assert_eq!((select["id"].as_str(), select["values"]["index"].as_u64()), (Some("hubs.select"), Some(1)));
         command(&mut app, &mut None, "settings.action", &json!({ "id": "hubs.add", "values": { "address": "", "label": "" } })).unwrap();
         assert!(view(&app, None)["sections"][1]["rows"][0]["status"].as_str().unwrap().contains("Tailscale name"));
+
+        // Rename…: a dialog with the label; the label wins over the hub's own name, empty goes back.
+        let rename = rows[1]["actions"].as_array().unwrap().iter().find(|a| a["id"] == "hubs.rename").unwrap();
+        command(&mut app, &mut None, "settings.action", &json!({ "id": "hubs.rename", "values": rename["values"] })).unwrap();
+        let dialog = crate::wpf::dialogs::view(&app);
+        assert_eq!((dialog["id"].as_str(), dialog["fields"][0]["value"].as_str()), (Some("hubRename"), Some("Lab")));
+        crate::wpf::dialogs::command(&mut app, "dialog.submit", &json!({ "id": "hubRename", "values": { "label": " Home " } })).unwrap();
+        assert!(app.ui.hub_rename.is_none());
+        assert_eq!(crate::wpf::hubs_view(&app)["list"][1]["name"], "Home");
+        assert_eq!(crate::wpf::hubs_view(&app)["badge"], "T");
+        command(&mut app, &mut None, "settings.action", &json!({ "id": "hubs.rename", "values": rename["values"] })).unwrap();
+        crate::wpf::dialogs::command(&mut app, "dialog.submit", &json!({ "id": "hubRename", "values": { "label": "" } })).unwrap();
+        assert_eq!(crate::wpf::hubs_view(&app)["list"][1]["name"], "lab");
 
         // Transfer hub to…: ineligible targets greyed with why; Transfer only once one is picked.
         app.ui.settings_page = Page::Advanced;

@@ -46,6 +46,15 @@ pub(super) fn view(app: &YaacApp) -> Value {
             "Rename",
             vec![field("title", "Name", title)],
         )
+    } else if let Some(row) = u.hub_rename.as_ref().and_then(|(key, _)| app.hub_rows().into_iter().find(|h| h.key == *key)) {
+        let label = u.hub_rename.as_ref().map_or("", |(_, l)| l.as_str());
+        form(
+            "hubRename",
+            &format!("Rename {}", row.name),
+            &format!("The name this window shows for the hub. Leave it empty to use the hub's own name ({}).", row.own_name),
+            "Rename",
+            vec![field("label", "Label", label)],
+        )
     } else if let Some(d) = &u.archive {
         form("archive", &d.title, d.body, "Archive", vec![])
     } else if let Some(d) = &u.delete {
@@ -426,6 +435,7 @@ pub(super) fn command(app: &mut YaacApp, name: &str, p: &Value) -> Result<(), St
         let u = &mut app.ui;
         match id {
             "rename" => u.rename = None,
+            "hubRename" => u.hub_rename = None,
             "archive" => u.archive = None,
             "delete" => u.delete = None,
             "bulkArchive" => u.bulk_archive = None,
@@ -508,6 +518,7 @@ pub(super) fn command(app: &mut YaacApp, name: &str, p: &Value) -> Result<(), St
                 .take()
                 .map(|(key, _)| Action::Rename(key, value.to_owned()))
         }
+        "hubRename" => app.ui.hub_rename.take().map(|(key, _)| Action::RenameHub(key, string(v, "label").to_owned())),
         "archive" => app
             .ui
             .archive
