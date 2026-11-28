@@ -412,6 +412,9 @@ in, and every approval that mode still asks for goes to the user as usual.
   has not ended after a few seconds the result is *did not respond*, and the thread is held
   anyway, so nothing more is sent to it. Where YAAC owns the harness process (Claude Code) it
   ends that process; where it does not (the shared Codex daemon) it cannot, and says so.
+- **If the harness is not running the turn at all** (its process is gone, and nothing said
+  so), the harness's own answer that no turn runs ends the turn as *failed*, with that
+  reason, and the result is *stopped* ([P425](05-threads.md#a-turn-whose-harness-is-gone-p425)).
 - `stop_all` does this for every worker beneath the caller at once.
 
 A pending approval or question in a stopped thread is not answered; it expires with the turn

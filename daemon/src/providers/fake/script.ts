@@ -22,6 +22,10 @@ export type Step =
   | { k: "subagent"; agentType: string; description: string; reply: string; fail: boolean; approve: string | null; background: number | null }
   | { k: "usage" }
   | { k: "crash" }
+  /** The harness process is lost mid-turn: no completion ever comes, and it knows no turn. */
+  | { k: "vanish" }
+  /** The harness fails before its first event: the turn is never accepted. */
+  | { k: "spawnFail"; message: string }
   | { k: "crashOnAnswer" }
   | { k: "resolveElsewhere"; ms: number }
   | { k: "expire"; ms: number }
@@ -147,6 +151,12 @@ export function parseScript(text: string): Script {
         break;
       case "crash":
         steps.push({ k: "crash" });
+        break;
+      case "vanish":
+        steps.push({ k: "vanish" });
+        break;
+      case "spawn-fail":
+        steps.push({ k: "spawnFail", message: rest || "the fake harness exited before it took the prompt" });
         break;
       case "crash-on-answer":
         steps.push({ k: "crashOnAnswer" });

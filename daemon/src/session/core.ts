@@ -116,6 +116,9 @@ async function within(p: Promise<unknown>, ms: number): Promise<boolean> {
 const SNAPSHOT_MAX = 64;
 /** How long a `now` delivery waits for an interrupted turn to end before giving up. */
 const NOW_INTERRUPT_WAIT_MS = 5000;
+/** A running turn whose harness has no such turn (its process is gone), as it is ended. */
+const LOST_TURN = "the harness is not running this turn: its process ended without saying so. YAAC ended the turn; nothing was sent again";
+const LOST_TURN_STOPPED = "its harness was no longer running the turn (its process had ended), so YAAC ended it";
 /** Summaries of older conversations handed out by `thread/older`, so their ids work. */
 const OLDER_MEMO_MAX = 5000;
 const DEFAULT_CAPS: DiscoveryCaps = { autoDiscover: true, enabled: true, maxAgeDays: 30, maxThreads: 50 };
@@ -289,6 +292,16 @@ function controlFor(holder: Holder, clientKey: string): { control: ThreadSummary
 }
 
 const NOW_WHILE_ASKING = "the agent is waiting for an answer to its question or approval; a message can only be queued now (answering the card is what moves it on)";
+
+/** The journal's last turn that started and did not end, if any. */
+function openTurnOf(entries: readonly JournalEntry[]): { turnId: TurnId; origin: TurnOrigin | null } | null {
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const ev = entries[i]!.event;
+    if (ev.type === "turnCompleted") return null;
+    if (ev.type === "turnStarted") return { turnId: ev.turnId, origin: (ev.origin as TurnOrigin | undefined) ?? null };
+  }
+  return null;
+}
 
 function sleepMs(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
@@ -612,11 +625,20 @@ export class Core {
     for (const rt of this.threads.values()) {
       const inst = this.registry.get(rt.record.instance);
       const provider = inst?.provider ?? null;
+      const journal = rt.openJournal(this.opts.journal, false);
+      // The journal can know a running turn the runtime file lost: a crash of the whole
+      // machine loses what had not reached the disk yet. Its last turn started and not ended.
+      if (!rt.activeTurn) {
+        const open = openTurnOf(journal.entries());
+        if (open) {
+          rt.activeTurn = open.turnId;
+          rt.turnOrigin = open.origin;
+        }
+      }
       let survived = false;
       if (rt.activeTurn && provider?.runningTurn) {
         survived = (await provider.runningTurn(rt.record.native).catch(() => null)) === rt.activeTurn;
       }
-      const journal = rt.openJournal(this.opts.journal, false);
       for (const r of rt.requests.values()) {
         // An answer handed over but not confirmed: yaacd cannot tell whether it arrived.
         if (r.state === "submitted") this.setRequestState(rt, r, "unknown", null);
@@ -633,6 +655,7 @@ export class Core {
           this.noticeItem(rt, "warning", "yaacd stopped while handing a queued message to the agent. It may or may not have arrived; it will not be sent again automatically.");
         }
       }
+      if (rt.activeTurn && survived) rt.saveRuntime();
       if (rt.activeTurn && !survived) {
         journal.append({ type: "turnCompleted", turnId: rt.activeTurn, status: "interrupted", error: "yaacd stopped while the turn was running", at: nowIso() });
         rt.activeTurn = null;
@@ -2428,16 +2451,18 @@ export class Core {
     const at = nowIso();
     if (items && items.length > 0) {
       // Mesh input is journaled as what it is (`meshReceived`), never as a user message.
-      for (const raw of items) {
+      // On disk before anything else (one fsync per turn): a crash of the machine right after
+      // the start must not take the prompt with it — the harness may not have saved it either.
+      items.forEach((raw, i) => {
         const item = { ...raw, turnId, startedAt: raw.startedAt ?? at, completedAt: raw.completedAt ?? at } as Item;
         this.append(rt, { type: "itemStarted", item });
-        this.append(rt, { type: "itemCompleted", item });
-      }
+        this.append(rt, { type: "itemCompleted", item }, undefined, i === items.length - 1);
+      });
     } else {
       // The op id lets the window put this in place of its "Sending…" echo (D165).
       const user: Item = { id: `user:${turnId}`, turnId, status: "completed", kind: "userMessage", parts, ...(opId ? { opId } : {}), startedAt: at, completedAt: at };
       this.append(rt, { type: "itemStarted", item: user });
-      this.append(rt, { type: "itemCompleted", item: user });
+      this.append(rt, { type: "itemCompleted", item: user }, undefined, true);
     }
     if (driver) this.appendControl(rt);
     rt.record.updatedAt = nowIso();
@@ -3018,13 +3043,39 @@ export class Core {
     await Promise.race([provider.interrupt(rt.record.native, turn).catch(() => {}), sleepMs(waitMs)]);
     while (rt.activeTurn === turn && Date.now() < deadline) await sleepMs(20);
     if (rt.activeTurn !== turn) return { outcome: "stopped" };
+    // A turn the harness is not running at all (its process is gone) cannot answer a Stop.
+    if (await this.endLostTurn(rt, turn)) return { outcome: "stopped", detail: LOST_TURN_STOPPED };
     if (typeof provider.forceStop === "function") {
       await Promise.race([provider.forceStop(rt.record.native).catch(() => {}), sleepMs(waitMs)]);
       const until = Date.now() + waitMs;
       while (rt.activeTurn === turn && Date.now() < until) await sleepMs(20);
+      if (rt.activeTurn === turn && await this.endLostTurn(rt, turn)) return { outcome: "didNotRespond", detail: "its harness process was ended" };
       return { outcome: "didNotRespond", detail: rt.activeTurn !== turn ? "its harness process was ended" : "ending its harness process did not end the turn either" };
     }
     return { outcome: "didNotRespond", detail: "YAAC does not own this harness's process (it is shared), so it could not end it; the thread is held and nothing more is sent to it" };
+  }
+
+  /**
+   * Ends a running turn the harness itself says it is not running: its process is gone and
+   * nothing said so (no completion will ever come). Only the harness's definite answer counts —
+   * no way to ask, an error, or another turn running: nothing changes. The turn ends as
+   * `failed`, with the reason, through the same path as a completion from the harness; nothing
+   * is sent again (invariant 10).
+   */
+  private async endLostTurn(rt: ThreadRuntime, turn: TurnId): Promise<boolean> {
+    if (rt.activeTurn !== turn) return false;
+    const provider = this.registry.get(rt.record.instance)?.provider;
+    if (!provider?.runningTurn) return false;
+    let running: TurnId | null;
+    try {
+      running = await provider.runningTurn(rt.record.native);
+    } catch {
+      return false;
+    }
+    if (running !== null || rt.activeTurn !== turn) return false;
+    this.opts.log(`turn ${turn} of ${rt.id} is not running in its harness (its process is gone); ended as failed`);
+    this.onProviderEvent(rt.record.instance, { type: "turnCompleted", thread: rt.record.native, turnId: turn, status: "failed", error: LOST_TURN, usage: null, at: nowIso() });
+    return rt.activeTurn !== turn;
   }
 
   /**
@@ -3411,8 +3462,10 @@ export class Core {
   /** Interrupts a thread's running turn on an agent's behalf (`stop_thread`, own workers only). */
   async interruptForAgent(threadId: string): Promise<boolean> {
     const rt = this.requireThread(threadId);
-    if (!rt.activeTurn) return false;
-    await this.provider(rt).interrupt(rt.record.native, rt.activeTurn);
+    const turn = rt.activeTurn;
+    if (!turn) return false;
+    await this.provider(rt).interrupt(rt.record.native, turn);
+    if (rt.activeTurn === turn) void this.endIfLost(rt, turn);
     return true;
   }
 
@@ -3436,6 +3489,14 @@ export class Core {
     this.checkWriter(rt, client, false);
     if (p.hold === true && !rt.record.hold) this.setHold(rt, { label: "the user", at: nowIso() });
     await this.provider(rt).interrupt(rt.record.native, p.turnId);
+    if (rt.activeTurn === p.turnId) void this.endIfLost(rt, p.turnId);
+  }
+
+  /** After a Stop the turn has not answered: once it has had its time, is it running at all? */
+  private async endIfLost(rt: ThreadRuntime, turn: TurnId): Promise<void> {
+    const deadline = Date.now() + NOW_INTERRUPT_WAIT_MS;
+    while (rt.activeTurn === turn && Date.now() < deadline) await sleepMs(50);
+    await this.endLostTurn(rt, turn).catch(() => false);
   }
 
   async turnSteer(client: ClientLink, p: TurnSteerParams): Promise<void> {

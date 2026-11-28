@@ -592,7 +592,9 @@ that was already running keeps the umask it started with until Codex restarts it
 
 What survives what: closing the UI, losing the network, and `yaacd` restarting are all survived.
 The target machine (or WSL distro) shutting down, or the harness process itself dying, is not — the thread then
-shows the turn as interrupted, with whatever the harness saved.
+shows the turn as interrupted (or failed, with the harness's reason), with whatever the harness saved. Never
+as still running: a turn no harness process runs is ended, and its prompt is never lost from the journal
+(each turn's opening is fsynced) ([threads](05-threads.md#a-turn-whose-harness-is-gone-p425), P425).
 
 **A harness process that outlives `yaacd` is still `yaacd`'s** (P385). `yaacd` dying
 uncleanly (a crash, a SIGKILL) does not stop the Claude Code processes it started: one that was

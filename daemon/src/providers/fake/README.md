@@ -57,6 +57,8 @@ Steps run in order.
 | `/fake resolve-elsewhere <ms>` | The *next* request is answered "in a terminal" after `<ms>` (resolved elsewhere). |
 | `/fake expire <ms>` | The *next* request is dropped by the harness after `<ms>` (expired). |
 | `/fake crash-on-answer` | When the *next* request is answered, the yaacd process is killed (SIGKILL) before the harness confirms — the request becomes `unknown`. |
+| `/fake vanish` | The harness process is lost mid-turn: the turn is forgotten (`runningTurn` is null, Stop and `forceStop` find nothing) and no `turnCompleted` ever comes. |
+| `/fake spawn-fail <message>` | The harness fails before its first event: `startThread`/`startTurn` throw `<message>` and no turn is accepted. |
 | `/fake crash` | The yaacd process is killed (SIGKILL) right after the harness accepted the turn — a retried `opId` yields `outcome_unknown`. |
 | `/fake stall` | The turn hangs until interrupted. |
 | `/fake sleep <ms>` | Pause. |
