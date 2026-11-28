@@ -86,8 +86,9 @@ object Notifier {
             }
         }
         s.launch {
-            // The hub's name is in its shell; `foreground` and the selection decide what is on screen.
-            snapshotFlow { listOf(store.view("sidebar"), store.view("shell"), foreground, YaacRuntime.selectedKey, YaacRuntime.running.size) }.distinctUntilChanged()
+            // The hub's name is in its shell and its label in the saved hubs (Rename…);
+            // `foreground` and the selection decide what is on screen.
+            snapshotFlow { listOf(store.view("sidebar"), store.view("shell"), foreground, YaacRuntime.selectedKey, YaacRuntime.running.size, YaacRuntime.hubs) }.distinctUntilChanged()
                 .collect { _ ->
                     val shell = store.view("shell")
                     val feedObj = shell["requests"] as? JsonObject
@@ -98,6 +99,9 @@ object Notifier {
                 }
         }
     }
+
+    /** A hub was renamed: the ongoing notification names it again (its requests follow by themselves). */
+    fun renamed(context: Context) = service(context)
 
     fun detach(context: Context, rt: HubRuntime) {
         val feed = feeds[rt.key]?.takeIf { it.rt === rt } ?: return

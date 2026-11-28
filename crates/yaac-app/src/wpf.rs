@@ -739,7 +739,7 @@ fn hubs_view(app: &YaacApp) -> Value {
     #[cfg(feature = "hub")]
     if app.desk_hubs.is_some() {
         let rows: Vec<Value> = app.hub_rows().into_iter().map(|h| json!({
-            "index": h.index, "name": h.name, "initial": h.initial, "address": h.address,
+            "index": h.index, "name": h.name, "initial": h.initial, "address": h.detail,
             "status": h.status, "selected": h.selected, "retry": h.retry,
         })).collect();
         return json!({ "badge": app.hub_badge(), "list": rows, "reclaim": app.reclaim_line() });

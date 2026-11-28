@@ -72,13 +72,60 @@ class HubsTest {
     }
 
     @Test
-    fun namesPreferTheHubThenTheLabelThenTheHost() {
+    fun namesPreferTheLabelThenTheHubThenTheHost() {
         val h = Hub("desk.tail1234.ts.net:47380", null, 0)
         assertEquals("DESK-PC", HubNames.display(h, "DESK-PC"))
         assertEquals("desk", HubNames.display(h, null))
         assertEquals("Home", HubNames.display(h.copy(label = "Home"), " "))
+        // The label the user typed wins over the name the hub reports in its hello.
+        val home = Hub("100.68.99.0:47380", "Home", 0)
+        assertEquals("Home", HubNames.display(home, "CPC-leand-G6SKX"))
+        assertEquals("CPC-leand-G6SKX", HubNames.own(home, "CPC-leand-G6SKX"))
+        assertEquals("CPC-leand-G6SKX · 100.68.99.0:47380", HubNames.detail(home, "CPC-leand-G6SKX"))
+        assertEquals("Home (CPC-leand-G6SKX · 100.68.99.0:47380)", HubNames.full(home, "CPC-leand-G6SKX"))
+        assertEquals("Home (100.68.99.0 · 100.68.99.0:47380)", HubNames.full(home, null))
+        // No label (or one that reads as the hub's own name): the detail is the address alone.
+        assertEquals("100.68.99.0:47380", HubNames.detail(home.copy(label = null), "CPC"))
+        assertEquals("100.68.99.0:47380", HubNames.detail(home.copy(label = "cpc"), "CPC"))
+        assertEquals("CPC (100.68.99.0:47380)", HubNames.full(home.copy(label = " "), "CPC"))
         assertEquals("100.64.0.2", HubNames.host("100.64.0.2:47380"))
         assertEquals("fd7a::1", HubNames.host("[fd7a::1]:47380"))
+    }
+
+    @Test
+    fun theBadgeInitialFollowsTheLabel() {
+        val hubs = listOf(Hub("a:47380", "Home", 0), Hub("b:47380", null, 1))
+        val names = hubs.zip(listOf("CPC-1", "CPC-2")).map { (h, reported) -> HubNames.display(h, reported) }
+        assertEquals(listOf("H", "C"), HubNames.initials(names))
+    }
+
+    @Test
+    fun renamingIsSavedAndEmptyGoesBackToTheHubsOwnName() {
+        val l = HubList().add("desk")!!.add("lab", "Lab")!!.select("desk:47380")
+        val r = l.rename("desk:47380", "  Home  ")
+        assertEquals("Home", r.byId("desk:47380")!!.label)
+        assertEquals("desk:47380", r.selected)
+        assertEquals(l.hubs.map { it.slot }, r.hubs.map { it.slot })
+        // Stored and read back (a restart).
+        val back = HubList.decode(r.encode())
+        assertEquals(r, back)
+        assertEquals("Home", HubNames.display(back.byId("desk:47380")!!, "DESK-PC"))
+        // Empty: no label, the hub's own name again.
+        val cleared = back.rename("desk:47380", " ")
+        assertNull(cleared.byId("desk:47380")!!.label)
+        assertEquals("DESK-PC", HubNames.display(cleared.byId("desk:47380")!!, "DESK-PC"))
+        assertNull(HubList.decode(cleared.encode()).byId("desk:47380")!!.label)
+        // Nothing to change, or no such hub: the same list.
+        assertTrue(back.rename("desk:47380", "Home") === back)
+        assertTrue(back.rename("gone:47380", "x") === back)
+    }
+
+    @Test
+    fun aRenamedHubKeepsItsLabelWhenItMoves() {
+        val l = HubList().add("desk")!!.rename("desk:47380", "Home")
+        val m = l.applyMoved("desk:47380", HubMove("h1", "box", "box"))!!.list
+        assertEquals("Home", m.byId("desk:47380")!!.label)
+        assertEquals("Home", HubNames.display(m.byId("desk:47380")!!, "box"))
     }
 
     @Test

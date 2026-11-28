@@ -78,7 +78,7 @@ fun ConnectScreen(prefill: String?, adding: Boolean, onConnect: (address: String
             Spacer(Modifier.height(16.dp))
             T("Label (optional)", type.small, c.muted)
             Spacer(Modifier.height(4.dp))
-            Field(label, { label = it }, "Until the hub says its own name", mono = false, uri = false, onGo = connect)
+            Field(label, { label = it }, "Shown instead of the PC's name", mono = false, uri = false, onGo = connect)
         }
         Spacer(Modifier.height(20.dp))
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {

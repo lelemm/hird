@@ -108,7 +108,7 @@ class MainActivity : ComponentActivity() {
                     dev.yaac.android.ui.HubsScreen(onAdd = { adding.value = true }, onLeaveDemo = ::leaveDemo, onClose = { hubsOpen.value = false })
                 }
                 failed != null -> YaacTheme(sel.store.view("shell")) {
-                    ConnectionFailed(sel.connection.takeIf { sel.hub == null } ?: Connection("hub", hub = sel.name), failed,
+                    ConnectionFailed(sel.connection.takeIf { sel.hub == null } ?: Connection("hub", hub = sel.fullName), failed,
                         onRetry = ::retry,
                         onChange = ::openHubs)
                 }
@@ -344,7 +344,7 @@ private fun YaacApp(store: ViewStore, send: (String, Any?) -> Unit, openRequest:
             val conn = YaacRuntime.connection
             // A build mismatch is not "not connected": the card at the bottom explains it.
             if (conn?.mode == "hub" && shell != null && !shell["hub"]["reachable"].flag(true) && !shell["hub"]["mismatch"].flag())
-                HubDown(YaacRuntime.selected?.let { if (YaacRuntime.running.size > 1) "${it.name} (${conn.hub})" else conn.hub } ?: "", shell["status"]["text"].text, onRetry, onHubs)
+                HubDown(YaacRuntime.selected?.let { if (YaacRuntime.running.size > 1 || it.saved?.label != null) it.fullName else conn.hub } ?: "", shell["status"]["text"].text, onRetry, onHubs)
             // Another build than the hub's: offer the hub's app (core/AppUpdates.kt).
             LaunchedEffect(shell) { dev.yaac.android.core.AppUpdates.observe(shell, BuildConfig.VERSION_NAME) }
             if (conn?.mode == "hub") dev.yaac.android.ui.HubBuildOffer(shell["hub"]["pcUpdate"].obj(), navigate, Modifier.align(Alignment.BottomCenter))

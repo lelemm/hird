@@ -11,9 +11,17 @@ use crate::attach::LinkStatus;
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct HubRow {
     pub index: usize,
+    /// [`super::hubs::SavedHub::key`]: what Rename… names it by.
+    pub key: String,
+    /// The label the user gave it, else the hub's own name; the badge's initial comes from it.
     pub name: String,
+    /// The label as saved ("" for none), for Rename….
+    pub label: String,
+    /// The hub's own name when a label is shown instead, for Rename…'s "empty uses …".
+    pub own_name: String,
     pub initial: String,
-    pub address: String,
+    /// Under the name: the hub's own name when it has a label, then how it is reached.
+    pub detail: String,
     /// Connected, Connecting…, Not reachable, Not attached.
     pub status: String,
     pub selected: bool,
@@ -119,9 +127,12 @@ impl YaacApp {
             };
             HubRow {
                 index,
+                key: h.key(),
                 name: h.name(),
+                label: h.label().unwrap_or_default().to_owned(),
+                own_name: h.own_name(),
                 initial: super::hubs::initial(&d.saved.hubs, index),
-                address: h.address_text(),
+                detail: h.detail(),
                 status,
                 selected,
                 removable: d.saved.removable(index),

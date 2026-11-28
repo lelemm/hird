@@ -55,6 +55,16 @@ data class HubList(val hubs: List<Hub> = emptyList(), val selected: String? = nu
         return HubList(hubs + Hub(id, name, slot, address = address), id)
     }
 
+    /**
+     * Renames the hub saved as [id] (Settings → Hubs… → Rename…): [label], trimmed; empty goes
+     * back to the hub's own name. The same list when there is no such hub or nothing changes.
+     */
+    fun rename(id: String, label: String?): HubList {
+        val name = label?.trim()?.ifEmpty { null }
+        if (byId(id)?.let { it.label != name } != true) return this
+        return copy(hubs = hubs.map { if (it.id == id) it.copy(label = name) else it })
+    }
+
     /** What [moved] does to the list: the new list, and the saved hubs it merged away. */
     data class Moved(val list: HubList, val merged: List<Hub>)
 
@@ -131,11 +141,29 @@ data class HubList(val hubs: List<Hub> = emptyList(), val selected: String? = nu
 /** How a hub is named and marked in the badge, the hubs list and notifications. */
 object HubNames {
     /**
-     * The hub's name as the hub reports it (`shell.hub.name`), else the label given when it was
-     * added, else the host: the first DNS label of a name, or the address itself.
+     * The hub's name: the label the user gave it (Add a hub, Rename…), which wins; else the
+     * hub's own name ([own]).
      */
-    fun display(hub: Hub, reported: String?): String =
-        reported?.trim()?.ifEmpty { null } ?: hub.label ?: host(hub.address)
+    fun display(hub: Hub, reported: String?): String = hub.label?.trim()?.ifEmpty { null } ?: own(hub, reported)
+
+    /**
+     * The hub's own name: as the hub reports it (`shell.hub.name`, the PC's name from its hello),
+     * else the host: the first DNS label of a name, or the address itself.
+     */
+    fun own(hub: Hub, reported: String?): String = reported?.trim()?.ifEmpty { null } ?: host(hub.address)
+
+    /**
+     * What is said under the name: the hub's own name when a label is shown instead (and reads
+     * differently), then the address. "CPC-leand-G6SKX · 100.68.99.0:47380".
+     */
+    fun detail(hub: Hub, reported: String?): String {
+        val own = own(hub, reported)
+        val shown = display(hub, reported)
+        return if (shown.equals(own, ignoreCase = true)) hub.address else "$own · ${hub.address}"
+    }
+
+    /** On one line, where there is no line under it: "Home (CPC-leand-G6SKX · 100.68.99.0:47380)". */
+    fun full(hub: Hub, reported: String?): String = "${display(hub, reported)} (${detail(hub, reported)})"
 
     fun host(address: String): String {
         val h = if (address.startsWith("[")) address.substringAfter('[').substringBefore(']')

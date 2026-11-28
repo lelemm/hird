@@ -23,6 +23,16 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -58,7 +68,7 @@ private fun marked(): List<Pair<HubRuntime, String>> {
 /**
  * The selected hub's mark beside the YAAC mark (list) or the title (thread, [subtle]), shown only
  * with more than one hub. A tap opens the hubs: name, address, connection, a check on the one
- * shown; picking one switches the whole window to it.
+ * shown; picking one switches the whole window to it, a long press renames it.
  */
 @Composable
 fun HubBadge(subtle: Boolean = false, size: Dp = if (subtle) 22.dp else 24.dp) {
@@ -70,6 +80,7 @@ fun HubBadge(subtle: Boolean = false, size: Dp = if (subtle) 22.dp else 24.dp) {
     val selected = YaacRuntime.selected
     val mark = marks.firstOrNull { it.first === selected }?.second ?: "?"
     var open by remember { mutableStateOf(false) }
+    var renaming by remember { mutableStateOf<HubRuntime?>(null) }
     val openHubs = LocalOpenHubs.current
     val shape = RoundedCornerShape(6.dp)
     Box {
@@ -81,7 +92,7 @@ fun HubBadge(subtle: Boolean = false, size: Dp = if (subtle) 22.dp else 24.dp) {
         }
         DropdownMenu(open, { open = false }, containerColor = c.raised, tonalElevation = 0.dp, shape = RoundedCornerShape(8.dp)) {
             for ((rt, m) in marks) {
-                HubMenuRow(rt, m, rt === selected) {
+                HubMenuRow(rt, m, rt === selected, onHold = { open = false; renaming = rt }) {
                     open = false
                     YaacRuntime.select(context.applicationContext, rt.key)
                 }
@@ -93,13 +104,14 @@ fun HubBadge(subtle: Boolean = false, size: Dp = if (subtle) 22.dp else 24.dp) {
             }
         }
     }
+    renaming?.let { rt -> RenameHubDialog(rt) { renaming = null } }
 }
 
 @Composable
-private fun HubMenuRow(rt: HubRuntime, mark: String, checked: Boolean, onClick: () -> Unit) {
+private fun HubMenuRow(rt: HubRuntime, mark: String, checked: Boolean, onHold: () -> Unit, onClick: () -> Unit) {
     val c = LocalYaac.current
     val type = LocalType.current
-    Row(Modifier.widthIn(min = 260.dp).clickable(onClick = onClick).heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 6.dp),
+    Row(Modifier.widthIn(min = 260.dp).tapAndHold(onClick, onHold).heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(22.dp).clip(RoundedCornerShape(6.dp)).border(1.dp, c.rule, RoundedCornerShape(6.dp)), contentAlignment = Alignment.Center) {
             T(mark, type.small.copy(fontSize = if (mark.length > 1) 10.sp else 12.sp), c.text, weight = FontWeight.Bold, maxLines = 1)
@@ -113,7 +125,10 @@ private fun HubMenuRow(rt: HubRuntime, mark: String, checked: Boolean, onClick: 
     }
 }
 
-/** "100.64.0.2:47380 · Connected", its state in the state's colour, and its call if it has one. */
+/**
+ * "100.64.0.2:47380 · Connected" (with the hub's own name first when its label is shown: "CPC-1 ·
+ * 100.64.0.2:47380 · Connected"), its state in the state's colour, and its call if it has one.
+ */
 @Composable
 private fun HubDetail(rt: HubRuntime) {
     val c = LocalYaac.current
@@ -124,7 +139,7 @@ private fun HubDetail(rt: HubRuntime) {
     // Two saved addresses that answer with one hubId are one hub (14-android.md#several-hubs-p403).
     val id = rt.store.view("shell")["hub"]["id"].text
     val twin = id?.let { YaacRuntime.ordered.firstOrNull { o -> o !== rt && o.store.view("shell")["hub"]["id"].text == it } }
-    val parts = listOfNotNull(rt.hub?.address, state.label, twin?.let { "Same hub as ${it.name}" }, needs.takeIf { it > 0 }?.let { "$it need you" },
+    val parts = listOfNotNull(rt.detail, state.label, twin?.let { "Same hub as ${it.name}" }, needs.takeIf { it > 0 }?.let { "$it need you" },
         "In a call".takeIf { CallManager.phase.live && CallManager.hubKey == rt.key })
     T(parts.joinToString(" · "), type.small, color, maxLines = 1)
 }
@@ -140,6 +155,7 @@ fun HubsScreen(onAdd: () -> Unit, onLeaveDemo: () -> Unit, onClose: () -> Unit) 
     val type = LocalType.current
     val context = LocalContext.current
     var removing by remember { mutableStateOf<HubRuntime?>(null) }
+    var renaming by remember { mutableStateOf<HubRuntime?>(null) }
     androidx.activity.compose.BackHandler(onBack = onClose)
     Column(Modifier.fillMaxSize().background(c.canvas).statusBarsPadding().navigationBarsPadding()) {
         Row(Modifier.fillMaxWidth().height(56.dp).padding(start = 4.dp, end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -172,6 +188,7 @@ fun HubsScreen(onAdd: () -> Unit, onLeaveDemo: () -> Unit, onClose: () -> Unit) 
                             }
                             HubDetail(rt)
                         }
+                        TextAction("Rename…") { renaming = rt }
                         if (rt.state != HubState.Connected) TextAction("Retry") { YaacRuntime.retry(context.applicationContext, rt.key) }
                         TextAction("Remove", color = c.failure) { removing = rt }
                     }
@@ -186,11 +203,12 @@ fun HubsScreen(onAdd: () -> Unit, onLeaveDemo: () -> Unit, onClose: () -> Unit) 
                 type.small, c.muted, modifier = Modifier.padding(horizontal = 20.dp))
         }
     }
+    renaming?.let { rt -> RenameHubDialog(rt) { renaming = null } }
     removing?.let { rt ->
         AlertDialog(onDismissRequest = { removing = null }, containerColor = c.raised, tonalElevation = 0.dp,
             title = { T("Remove ${rt.name}?", type.heading) },
             text = { T(buildString {
-                append("This phone stops attaching to ${rt.hub?.address}. The hub and its threads are not touched.")
+                append("This phone stops attaching to ${rt.saved?.address}. The hub and its threads are not touched.")
                 if (CallManager.phase.live && CallManager.hubKey == rt.key) append(" The call on it ends.")
             }, type.ui, c.muted) },
             confirmButton = { TextAction("Remove", color = c.failure) {
@@ -199,4 +217,39 @@ fun HubsScreen(onAdd: () -> Unit, onLeaveDemo: () -> Unit, onClose: () -> Unit) 
             } },
             dismissButton = { TextAction("Cancel") { removing = null } })
     }
+}
+
+/**
+ * Rename… a hub (Settings → Hubs…, or a long press in the badge's list): the label this phone
+ * shows instead of the hub's own name. Empty goes back to the hub's own name. Saved with the hubs.
+ */
+@Composable
+fun RenameHubDialog(rt: HubRuntime, onDone: () -> Unit) {
+    val c = LocalYaac.current
+    val type = LocalType.current
+    val context = LocalContext.current
+    val hub = rt.saved ?: return
+    val original = hub.label ?: ""
+    var value by remember { mutableStateOf(TextFieldValue(original, TextRange(0, original.length))) }
+    val focus = remember { FocusRequester() }
+    val own = HubNames.own(hub, rt.store.view("shell")["hub"]["name"].text)
+    fun save() { YaacRuntime.renameHub(context.applicationContext, hub.id, value.text); onDone() }
+    androidx.compose.ui.window.Dialog(onDismissRequest = onDone) {
+        Column(Modifier.clip(RoundedCornerShape(8.dp)).background(c.raised).padding(20.dp)) {
+            T("Rename ${rt.name}", type.title)
+            Box(Modifier.padding(top = 12.dp).fillMaxWidth().clip(RoundedCornerShape(6.dp)).background(c.input).padding(12.dp)) {
+                if (value.text.isEmpty()) T(own, type.ui.copy(fontSize = 15.sp), c.muted, maxLines = 1)
+                BasicTextField(value, { value = it }, singleLine = true, textStyle = type.ui.copy(color = c.text, fontSize = 15.sp), cursorBrush = SolidColor(c.text),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done), keyboardActions = KeyboardActions(onDone = { save() }),
+                    modifier = Modifier.fillMaxWidth().focusRequester(focus))
+            }
+            T("Shown instead of the PC's name on this phone. Empty uses the hub's own name ($own).", type.small, c.muted, modifier = Modifier.padding(top = 6.dp))
+            Row(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.End) {
+                TextAction("Clear") { value = TextFieldValue("") }
+                TextAction("Cancel") { onDone() }
+                PrimaryButton("Save") { save() }
+            }
+        }
+    }
+    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
 }

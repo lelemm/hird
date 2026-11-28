@@ -1816,10 +1816,23 @@ fn hubs_page(ui: &mut egui::Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
                     ui.vertical(|ui| {
                         let name = if h.selected { format!("{}  ✓", h.name) } else { h.name.clone() };
                         ui.label(RichText::new(name).font(theme::bold(size::UI)));
-                        ui.label(widgets::secondary(format!("{} · {}", h.address, h.status), &p));
+                        ui.label(widgets::secondary(format!("{} · {}", h.detail, h.status), &p));
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if app.ui.hub_remove_confirm == Some(h.index) {
+                        if app.ui.hub_rename.as_ref().is_some_and(|(k, _)| *k == h.key) {
+                            // Rename…: the label, inline; empty uses the hub's own name.
+                            let mut save = widgets::primary(ui, &p, "Save", None).clicked();
+                            if widgets::plain(ui, &p, "Cancel", None).clicked() {
+                                app.ui.hub_rename = None;
+                            }
+                            if let Some((_, label)) = &mut app.ui.hub_rename {
+                                let r = widgets::field(ui, &p, label, &format!("Empty: {}", h.own_name), 200.0, false);
+                                save |= r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                            }
+                            if save && let Some((key, label)) = app.ui.hub_rename.take() {
+                                actions.push(Action::RenameHub(key, label));
+                            }
+                        } else if app.ui.hub_remove_confirm == Some(h.index) {
                             if widgets::plain(ui, &p, "Cancel", None).clicked() {
                                 app.ui.hub_remove_confirm = None;
                             }
@@ -1832,6 +1845,10 @@ fn hubs_page(ui: &mut egui::Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
                             let remove = ui.add_enabled_ui(h.removable, |ui| widgets::plain(ui, &p, "Remove", None)).inner;
                             if remove.on_disabled_hover_text("Switch to another hub first.").clicked() {
                                 app.ui.hub_remove_confirm = Some(h.index);
+                            }
+                            if widgets::plain(ui, &p, "Rename…", None).clicked() {
+                                app.ui.hub_remove_confirm = None;
+                                app.ui.hub_rename = Some((h.key.clone(), h.label.clone()));
                             }
                             if h.retry && widgets::plain(ui, &p, "Retry", None).clicked() {
                                 actions.push(Action::RetryHub);
@@ -1853,7 +1870,7 @@ fn hubs_page(ui: &mut egui::Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
             let (address, label) = &mut app.ui.hub_add;
             let r = widgets::field(ui, &p, address, "desk or desk.tailnet.ts.net:47380", 280.0, false);
             add |= r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            widgets::field(ui, &p, label, "Label (optional)", 180.0, false);
+            widgets::field(ui, &p, label, "Label (optional): shown instead of the PC's name", 280.0, false);
             add |= widgets::primary(ui, &p, "Add hub", None).clicked();
         });
         if add && !app.ui.hub_add.0.trim().is_empty() {
