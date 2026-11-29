@@ -60,9 +60,9 @@ Tailscale. The plan is in [plan/android.md](plan/android.md).
 
 ## Parity (P374)
 
-The phone has **the features of the Windows client that make sense on a phone**, and none of its
-own. The design work is how each feature is delivered on a small touch screen. Features with no
-use on a phone (diagnostics and troubleshooting, desktop renderer and window mechanics,
+The phone has **the features of the Windows client that make sense on a phone**, plus controls for
+its own device behavior. The design work is how each feature is delivered on a small touch screen.
+Features with no use on a phone (diagnostics and troubleshooting, desktop renderer and window mechanics,
 desktop-only developer tooling) are marked *not needed on Android* in the list, each with its
 reason. This was the owner's call. The full list, with sources, is in
 [design/android-parity.md](design/android-parity.md). The screens, and the mapping from desktop
@@ -86,6 +86,14 @@ The mechanics that do not exist on a phone map to Android mechanics that do the 
 
 Medium and expanded widths (foldables, tablets) use the desktop's own narrow-window rules, and
 at expanded width the desktop layout as it is.
+
+### Keep the screen on (P431)
+
+**Settings → Keep the screen on while YAAC is open** is below the page list with the other
+phone settings. It defaults to off. Turning it on immediately keeps the screen from timing out
+while the activity is resumed, which uses more battery. Turning it off or leaving the activity
+restores the normal screen timeout. The activity uses Android's window flag. One preference is
+stored on the phone and used across all hubs, including when switching between them.
 
 ## The link (P393)
 

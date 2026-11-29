@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
@@ -41,6 +42,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -67,7 +69,13 @@ private fun title(id: String) = id.replaceFirstChar { it.uppercase() }
  * `settings.action{id, values?}`, `settings.close`.
  */
 @Composable
-fun SettingsScreen(view: JsonElement?, send: (String, Any?) -> Unit, onChangeHub: (() -> Unit)? = null) {
+fun SettingsScreen(
+    view: JsonElement?,
+    send: (String, Any?) -> Unit,
+    onChangeHub: () -> Unit,
+    keepScreenOn: Boolean,
+    onKeepScreenOnChange: (Boolean) -> Unit,
+) {
     val c = LocalYaac.current
     val type = LocalType.current
     val mode = view["mode"].str
@@ -83,7 +91,7 @@ fun SettingsScreen(view: JsonElement?, send: (String, Any?) -> Unit, onChangeHub
             T(when { !settings -> if (mode == "firstRun") "YAAC" else "Update YAAC"; onPage -> title(page); else -> "Settings" }, type.title.copy(fontSize = 19.sp))
         }
         if (settings && !onPage) {
-            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+            Column(Modifier.fillMaxWidth().navigationBarsPadding().verticalScroll(rememberScrollState())) {
                 for (p in Pages) {
                     Row(Modifier.fillMaxWidth().clickable { send("settings.page", mapOf("id" to p)); onPage = true }.heightIn(min = 52.dp).padding(horizontal = 20.dp),
                         verticalAlignment = Alignment.CenterVertically) {
@@ -92,27 +100,26 @@ fun SettingsScreen(view: JsonElement?, send: (String, Any?) -> Unit, onChangeHub
                     }
                 }
                 // Which hubs this phone attaches to (the window's attach target), P404: Android only.
-                if (onChangeHub != null) {
-                    Spacer(Modifier.height(12.dp))
-                    Row(Modifier.fillMaxWidth().clickable(onClick = onChangeHub).heightIn(min = 52.dp).padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            T("Hubs…", type.ui.copy(fontSize = 16.sp))
-                            val rt = dev.yaac.android.core.YaacRuntime
-                            rt.selected?.let { sel ->
-                                val n = rt.running.size
-                                T(when {
-                                    sel.hub == null -> "Running the demo"
-                                    n > 1 -> "$n hubs · showing ${sel.name}"
-                                    else -> "Connected to ${if (sel.saved?.label != null) sel.fullName else sel.saved?.address}"
-                                }, type.small, c.muted)
-                            }
+                Spacer(Modifier.height(12.dp))
+                Row(Modifier.fillMaxWidth().clickable(onClick = onChangeHub).heightIn(min = 52.dp).padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        T("Hubs…", type.ui.copy(fontSize = 16.sp))
+                        val rt = dev.yaac.android.core.YaacRuntime
+                        rt.selected?.let { sel ->
+                            val n = rt.running.size
+                            T(when {
+                                sel.hub == null -> "Running the demo"
+                                n > 1 -> "$n hubs · showing ${sel.name}"
+                                else -> "Connected to ${if (sel.saved?.label != null) sel.fullName else sel.saved?.address}"
+                            }, type.small, c.muted)
                         }
                     }
-                    // This app's build against the hub's, and downloading another (ui/Updates.kt).
-                    UpdatesRow()
-                    VoiceLanguageRow()
-                    LeftOffRow()
                 }
+                // This app's build against the hub's, and downloading another (ui/Updates.kt).
+                UpdatesRow()
+                VoiceLanguageRow()
+                LeftOffRow()
+                KeepScreenOnRow(keepScreenOn, onKeepScreenOnChange)
             }
         } else {
             SettingsPage(view, send)
@@ -530,6 +537,24 @@ private fun LeftOffRow() {
         Column(Modifier.weight(1f)) {
             T("Mark where I left off", type.ui.copy(fontSize = 16.sp))
             T("Open a thread where you stopped reading, with a line above what is new", type.small, c.muted)
+        }
+        Spacer(Modifier.width(12.dp))
+        Switch(on, true)
+    }
+}
+
+@Composable
+private fun KeepScreenOnRow(on: Boolean, onChange: (Boolean) -> Unit) {
+    val c = LocalYaac.current
+    val type = LocalType.current
+    Row(
+        Modifier.fillMaxWidth().toggleable(value = on, role = Role.Switch, onValueChange = onChange)
+            .heightIn(min = 52.dp).padding(horizontal = 20.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            T("Keep the screen on while YAAC is open", type.ui.copy(fontSize = 16.sp))
+            T("The phone won't lock or dim while YAAC is on screen. Uses more battery.", type.small, c.muted)
         }
         Spacer(Modifier.width(12.dp))
         Switch(on, true)
