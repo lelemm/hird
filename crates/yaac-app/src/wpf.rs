@@ -44,6 +44,8 @@ mod transcript;
 mod terminal;
 #[cfg(test)]
 mod shell_tests;
+#[cfg(test)]
+mod background_tests;
 
 #[cfg(windows)]
 fn executable() -> Option<std::path::PathBuf> {

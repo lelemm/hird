@@ -209,6 +209,11 @@
         <DataTrigger Binding="{Binding IsDropTarget}" Value="True">
           <Setter TargetName="Plate" Property="BorderBrush" Value="{DynamicResource YaacUnread}" />
         </DataTrigger>
+        <!-- The background mark (P439) is the two-character prompt, in the code font. -->
+        <DataTrigger Binding="{Binding State.Tone}" Value="background">
+          <Setter TargetName="Mark" Property="FontSize" Value="11" />
+          <Setter TargetName="Mark" Property="FontFamily" Value="Consolas" />
+        </DataTrigger>
         <DataTrigger Binding="{Binding State.Tone}" Value="done">
           <Setter TargetName="Mark" Property="Foreground" Value="{DynamicResource YaacSuccess}" />
           <Setter TargetName="Mark" Property="FontSize" Value="17" />

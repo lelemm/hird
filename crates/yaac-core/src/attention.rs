@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use yaac_protocol::attach::ConnectionStatus;
-use yaac_protocol::ThreadState;
+use yaac_protocol::{RunningCommand, ThreadState};
 
 use crate::hints::RequestKindWord;
 use crate::key::ThreadKey;
@@ -26,6 +26,9 @@ pub enum Mark {
     Paused,
     /// Hourglass.
     Waiting,
+    /// A shell prompt (`>_`): the turn ended, but processes the harness runs in the background
+    /// for this thread still run (P439). The tooltip says how many ([`background_tip`]).
+    Background,
     /// Check.
     Done,
     /// Cross.
@@ -46,6 +49,7 @@ impl Mark {
             Mark::NeedsYou => "needs you",
             Mark::Paused => "paused",
             Mark::Waiting => "waiting",
+            Mark::Background => "background",
             Mark::Done => "done",
             Mark::Failed => "failed",
             Mark::Idle => "",
@@ -62,10 +66,11 @@ impl Mark {
             Mark::Failed => 2,
             Mark::Running => 3,
             Mark::Waiting => 4,
-            Mark::Offline => 5,
-            Mark::Done => 6,
-            Mark::Idle => 7,
-            Mark::Off => 8,
+            Mark::Background => 5,
+            Mark::Offline => 6,
+            Mark::Done => 7,
+            Mark::Idle => 8,
+            Mark::Off => 9,
         }
     }
 }
@@ -215,7 +220,7 @@ pub fn display(state: &AppState, map: &AttentionMap, key: &ThreadKey) -> ThreadD
         Some(Attention::BudgetReached) => Mark::Paused,
         Some(_) => Mark::NeedsYou,
         None => match base_mark(state, key) {
-            Mark::Idle | Mark::Done | Mark::Failed if map.waiting_for_workers.contains(key) => Mark::Waiting,
+            Mark::Idle | Mark::Done | Mark::Failed | Mark::Background if map.waiting_for_workers.contains(key) => Mark::Waiting,
             mark => mark,
         },
     };
@@ -249,10 +254,51 @@ fn base_mark(state: &AppState, key: &ThreadKey) -> Mark {
         ThreadState::Running => Mark::Running,
         ThreadState::NeedsAttention if hints.is_some_and(|h| h.running_turn.is_some()) => Mark::Running,
         ThreadState::Waiting => Mark::Waiting,
-        ThreadState::Done => Mark::Done,
         ThreadState::Failed => Mark::Failed,
+        // The turn is over but its background processes still run (P439).
+        _ if !background_commands(state, key).is_empty() => Mark::Background,
+        ThreadState::Done => Mark::Done,
         _ => Mark::Idle,
     }
+}
+
+/// The processes the thread's harness reports running in the background for it, once its
+/// turn has ended (P439): `ThreadSummary.runningCommands`, which only an adapter that can see
+/// them fills. Empty while a turn runs, and whenever the list cannot be trusted: the target is
+/// not connected or has not refreshed it since connecting, or the thread's store is away.
+pub fn background_commands<'a>(state: &'a AppState, key: &ThreadKey) -> &'a [RunningCommand] {
+    let current = state.target(&key.target).is_some_and(|t| t.connected() && t.commands_current);
+    let Some(s) = state.summary(key).filter(|s| current && s.unavailable.is_none() && s.turn_active != Some(true)) else {
+        return &[];
+    };
+    s.running_commands.as_deref().unwrap_or_default()
+}
+
+/// The background mark's detail (P439): "Waiting on 1 background process: npm run dev", or
+/// "Waiting on 3 background processes". `None` when the thread has none.
+pub fn background_tip(state: &AppState, key: &ThreadKey) -> Option<String> {
+    match background_commands(state, key) {
+        [] => None,
+        [one] => Some(match one.command.lines().map(str::trim).find(|l| !l.is_empty()) {
+            Some(line) => format!("{}: {}", background_tag(1), elide(line, 80)),
+            None => background_tag(1),
+        }),
+        many => Some(background_tag(many.len())),
+    }
+}
+
+/// The header tag of the background mark: the tip without the command.
+pub fn background_tag(count: usize) -> String {
+    if count == 1 { "Waiting on 1 background process".to_owned() } else { format!("Waiting on {count} background processes") }
+}
+
+fn elide(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_owned();
+    }
+    let mut out: String = text.chars().take(max.saturating_sub(1)).collect();
+    out.push('…');
+    out
 }
 
 /// The mark of a target's connection.

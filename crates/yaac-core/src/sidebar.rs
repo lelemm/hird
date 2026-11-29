@@ -90,11 +90,12 @@ impl Default for Ordering {
     }
 }
 
-/// Under "Show only running" (D129): running threads (and those waiting on another agent,
-/// which are at work), plus whatever the float choices keep at the top.
+/// Under "Show only running" (D129): running threads (and those waiting on another agent or
+/// on their background processes, which are at work), plus whatever the float choices keep
+/// at the top.
 fn shown_when_running_only(state: &AppState, map: &AttentionMap, key: &ThreadKey, ordering: Ordering) -> bool {
     let d = display(state, map, key);
-    matches!(d.mark, Mark::Running | Mark::Waiting)
+    matches!(d.mark, Mark::Running | Mark::Waiting | Mark::Background)
         || (ordering.needs_first && d.attention.is_some())
         || (ordering.unseen_first && d.unseen)
 }

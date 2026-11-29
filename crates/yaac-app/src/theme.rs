@@ -135,7 +135,7 @@ impl Palette {
             M::Paused => self.needs,
             M::Failed => self.failed,
             M::Done => self.done,
-            M::Waiting | M::Idle | M::Offline | M::Off => self.text2,
+            M::Waiting | M::Background | M::Idle | M::Offline | M::Off => self.text2,
         }
     }
 

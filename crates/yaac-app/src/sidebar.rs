@@ -1080,6 +1080,7 @@ pub(crate) fn row(ui: &mut egui::Ui, app: &mut YaacApp, s: &Section, r: usize, r
     }
     let cy = rect.top() + 14.0;
     icons::thread_mark(ui.painter(), pos2(rect.left() + 13.0, cy), 15.0, &row.display, &p);
+    mark_tip(ui, &app.client.state, &row.key, &row.display, Rect::from_center_size(pos2(rect.left() + 13.0, cy), egui::Vec2::splat(18.0)));
     let mut title_x = rect.left() + 28.0;
     if row.display.read_only {
         icons::lock(ui.painter(), pos2(title_x + 5.0, cy), 12.0, p.text2);
@@ -1153,6 +1154,17 @@ pub(crate) fn row(ui: &mut egui::Ui, app: &mut YaacApp, s: &Section, r: usize, r
         selection_menu(app, &key, &resp, now, actions);
     } else {
         row_menu(ui, app, &key, &resp, now, actions);
+    }
+}
+
+/// The background mark's detail on hover (P439): how many processes, and the command when
+/// there is one. Hover only, so the row under it still takes the click.
+pub(crate) fn mark_tip(ui: &egui::Ui, state: &yaac_core::state::AppState, key: &yaac_core::ThreadKey, display: &yaac_core::attention::ThreadDisplay, at: Rect) {
+    if display.mark != yaac_core::attention::Mark::Background {
+        return;
+    }
+    if let Some(tip) = yaac_core::attention::background_tip(state, key) {
+        ui.interact(at, egui::Id::unique(("mark-tip", key.to_string())), Sense::hover()).on_hover_text(tip);
     }
 }
 

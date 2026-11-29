@@ -181,6 +181,8 @@ fun rowInfo(r: JsonObject): String {
     val m = marksOf(r)
     return listOfNotNull(
         r["markLabel"].text, m.transfer.takeIf { it.isNotEmpty() }, r["attention"].text,
+        // What the background mark waits on (P439).
+        r["markTip"].text,
         "unread".takeIf { m.unseen }, "read-only".takeIf { r["readOnly"].flag() },
     ).joinToString(" · ")
 }
