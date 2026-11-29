@@ -877,7 +877,7 @@ impl DeskHubs {
         let mut saved = hubs::SavedHubs::load(&local.paths.config_dir);
         let mut moved_here = yaac_hub::paths::moved_tombstone(&local.paths).ok().flatten();
         // A choice that cannot be read is taken as wanted: today's behaviour.
-        if !saved.existed() && moved_here.is_none() && !crate::local_hub::wanted(&local.paths).unwrap_or(true) {
+        if !saved.existed() && moved_here.is_none() && !crate::local_hub::wanted(&local).unwrap_or(true) {
             saved.start_empty();
         }
         if let Some(t) = &mut moved_here {

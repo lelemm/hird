@@ -17,8 +17,10 @@ pub(crate) struct LocalHubUsage {
     pub remote_clients: usize,
 }
 
-/// Whether a hub on this computer is wanted. An existing profile (hub settings or stores) is.
-pub(crate) fn wanted(paths: &HubPaths) -> Result<bool, String> {
+/// Whether a hub on this computer is wanted. An existing profile (hub settings or stores, or
+/// `config`'s login entry) is.
+pub(crate) fn wanted(config: &AttachConfig) -> Result<bool, String> {
+    let paths = &config.paths;
     Ok(paths.settings_file().exists() || paths.cache_file().exists())
 }
 
