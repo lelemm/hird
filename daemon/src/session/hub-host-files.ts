@@ -176,6 +176,8 @@ export function promoteHubFiles(
       }
       promotion.move(path.join(root, name), dest);
     }
+    // An explicit transfer takes the place of this host's previous local hub.
+    promotion.backup(path.join(paths.config, "local-hub.json"), "config/local-hub.json");
     // A machine receiving the hub back may still have its own outbound tombstone.
     const tombstone = path.join(paths.data, "moved.json");
     if (!windows) promotion.backup(tombstone, "data/moved.json");

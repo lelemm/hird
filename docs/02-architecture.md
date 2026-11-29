@@ -72,8 +72,9 @@ is safe because the hub holds no work of its own — turns live in `yaacd` on th
 are journaled there.
 
 On Windows both are one `yaac.exe`, installed per user by an Inno Setup installer that stops
-the window and the hub before an upgrade and starts the hub again after it; the hub's login
-entry is the per-user `Run` value `YAAC hub` ([Installing on Windows](install.md)).
+the window and the hub before an upgrade. Setup restores a wanted local hub with login
+launch enabled through the per-user `Run` value `YAAC hub`. A fresh install leaves the
+local hub off until the user enables it ([Installing YAAC](install.md)).
 
 ### Attaching over Tailscale
 

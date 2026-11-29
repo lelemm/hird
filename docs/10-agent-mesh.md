@@ -27,7 +27,7 @@ each such choice is listed in [pending.md](pending.md) for review.
 | D50 | The host has its own daemon, so all of this works **without the UI open**. Later, that bridge can move to a server, or a server can act as one. |
 | D51 | Whether a chat's agent may work with other agents is a **toggle in that chat's composer** — *allow without asking* or *ask for permission*, starting on *ask* — and the permission prompt sets the **budget**. |
 | D52 | A message from another agent **wakes an idle thread**. |
-| D53 | The hub runs **always, started at login**. |
+| D53 | Once enabled locally, the hub runs **always, started at login** by default. |
 
 ## The picture
 
@@ -638,10 +638,11 @@ Windows), and detaches when the window closes. The hub keeps going.
    window, may be closed          headless, keeps running
 ```
 
-- **Always running (decided).** The hub starts at login and stays up, so a message between
-  machines is delivered whenever it is sent — including one from a thread driven in a terminal
-  outside YAAC. The window starts it if it is somehow not running. A setting turns the
-  start-at-login off for people who do not want a background process.
+- **Always running after opt-in (D53, P435).** A local hub starts at login by default and
+  stays up, so a message between machines is delivered whenever it is sent, including from
+  a thread driven in a terminal outside YAAC. The window starts a wanted local hub when
+  selecting it. The login setting and the choice to run a local hub are separate. See
+  [Choosing a local hub](install.md#choosing-a-local-hub).
 - **One hub.** A lock ensures a single hub per user on the host.
 - **Nothing is lost when it is not running.** Targets keep working; cross-target messages wait
   in the source `yaacd`'s outbox until a hub attaches again.

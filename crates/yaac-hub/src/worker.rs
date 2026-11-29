@@ -23,6 +23,14 @@ pub(crate) struct Stores {
     pub(crate) relay: RelayQueue,
 }
 
+impl Stores {
+    pub(crate) fn checkpoint(&mut self) {
+        let _ = self.relay.checkpoint();
+        let _ = self.drafts.checkpoint();
+        let _ = self.cache.checkpoint();
+    }
+}
+
 type Job = Box<dyn FnOnce(&mut Stores) -> Option<CoreEvent> + Send>;
 
 /// Handle to the worker thread.
@@ -59,9 +67,7 @@ impl Worker {
     pub(crate) fn finish(mut self) -> Option<Stores> {
         self.jobs.take();
         let mut stores = self.thread.take()?.join().ok()?;
-        let _ = stores.relay.checkpoint();
-        let _ = stores.drafts.checkpoint();
-        let _ = stores.cache.checkpoint();
+        stores.checkpoint();
         Some(stores)
     }
 }

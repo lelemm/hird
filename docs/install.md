@@ -35,8 +35,9 @@ Tailscale name or address in **Add a hub**. To save and select it from a termina
 ```
 
 Use `host:port` to override port 47380. The selection is saved for the next launch. Choose
-**This PC** only to run a hub on Arch itself. To update the Linux window, install the archive
-of the matching hub release.
+**Run a hub on this computer** to enable a local hub on Arch. Installing the tarball or
+opening the launcher for the first time leaves the local hub off until that choice is made.
+To update the Linux window, install the archive of the matching hub release.
 
 For a test build from source, set the numeric id from the Windows hub's `yaac.exe --version`
 when compiling. For example, to attach to `yaac 0.1.0+1067`, use workspace version `0.1.0`:
@@ -67,7 +68,8 @@ The hub uses `$XDG_CONFIG_HOME/yaac` and `$XDG_DATA_HOME/yaac` (defaulting to
 `~/.config/yaac` and `~/.local/share/yaac`). Its attach socket is
 `$XDG_RUNTIME_DIR/yaac/hub.sock` or `<data>/run/hub.sock` if there is no XDG runtime
 directory. Use `yaac quit` to stop the hub and `yaac autostart on|off|status` to manage the
-XDG login entry. `yaac autostart sync --start` follows the setting in `hub.json`.
+XDG login entry. `yaac hub` is an explicit start for a manually managed hub.
+`yaac autostart sync --start` applies the login setting only for a wanted local hub.
 
 On a transferred hub, `tailscale` must be on `PATH` and signed in. The hub listens on its
 Tailscale addresses on port 47380 when the Tailscale setting is enabled. On the old host,
@@ -103,10 +105,10 @@ installs inside WSL after the distro is added in **Settings → Targets → WSL*
 | Start menu shortcut **YAAC** | the user's Start menu programs folder |
 | Desktop shortcut (optional, unticked by default) | the user's desktop |
 | Uninstaller | `unins000.exe` beside `yaac.exe`, listed in *Apps & features* for this user (`HKCU\…\Uninstall\{68D966F3-0510-46E4-9581-B0279B70C15D}_is1`) |
-| The hub's login entry | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, value `YAAC hub` = `"<install folder>\yaac.exe" hub` — written by YAAC itself, see below |
+| The hub's login entry | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, value `YAAC hub` = `"<install folder>\yaac.exe" hub --if-wanted` — written by YAAC itself, see below |
 
 The installer writes nothing else. YAAC's own data stays where YAAC keeps it
-([02](02-architecture.md#where-state-lives)): settings and `display.json` in `%APPDATA%\yaac`,
+([02](02-architecture.md#where-state-lives)): settings, `local-hub.json` and `display.json` in `%APPDATA%\yaac`,
 the cache, drafts, relay queue, runtime cache, and YAAC's generated SSH keys and confirmed host
 keys in `%LOCALAPPDATA%\yaac` (`YAAC_CONFIG_DIR` and `YAAC_DATA_DIR` move them).
 
@@ -123,8 +125,10 @@ honoured everywhere):
 | Command | What it does |
 | --- | --- |
 | `yaac quit [--wait-for <exe>]` | Asks the window to close (the tray's *Quit*, through a named event beside the single-instance one), waits until it has, then sends the running hub `hub/shutdown` — it checkpoints its stores and exits; turns keep running on the targets, where `yaacd` journals everything (invariant #8) — and waits for its lock to be released. With `--wait-for`, it then waits until that file can be opened for writing (no process maps it any more). Nothing running: nothing to do. |
-| `yaac autostart on\|off\|status` | Writes, removes, or reports the hub's login entry, pointing at the running executable. |
-| `yaac autostart sync [--start]` | The entry follows the hub's *start at login* setting (`always` in `hub.json`): on → written for this executable (replacing one another copy, such as a development build, wrote); off → removed. When YAAC has never run (no `hub.json`), nothing is written, so the window's first run still shows its first-run page and installs the entry then, as it always has. `--start` then starts the hub detached, as login would, when the entry is on. |
+| `yaac autostart on\|off\|status` | Opts in and enables the login entry, removes the entry, or reports whether it is installed. |
+| `yaac autostart sync [--start]` | For a wanted local hub, applies *start at login* (`always` in `hub.json`) and starts the hub detached if `--start` is given and login launch is on. A fresh profile has no login entry or hub to start. A retired or moved hub stays off. |
+| `yaac hub --activate` | Enables this PC's hub and its login entry, starts it, and reuses any existing data. |
+| `yaac hub --retire` | Checkpoints and stops this PC's hub and removes its login entry. Retains hub data and settings. Refuses while a move or hub update is in progress, or after the hub has moved. |
 | `yaac remove-data` | Deletes YAAC's host-side folders: the config, data, and (if separate) runtime directories. Refuses while the hub runs, and leaves alone a folder that does not look like YAAC's (not named `yaac` and holding none of its files). |
 
 A newer hub refuses `hub/shutdown` from an older build (N14), so the installer always runs
@@ -139,9 +143,10 @@ temporary folder first so the installed file itself is not held open.
    Manager check (`CloseApplications=yes`) is the fallback: interactively it lists the
    program and offers to close it; it never restarts it.
 2. `yaac.exe` is copied in; the shortcuts are written.
-3. `yaac autostart sync --start` runs from the installed copy: the login entry now points at
-   the installed `yaac.exe`, and the hub is running again, so the mesh keeps working without
-   waiting for the next login.
+3. `yaac autostart sync --start` runs from the installed copy. For a wanted local hub with
+   login launch enabled, the entry points to the installed `yaac.exe` and the hub starts
+   again. A fresh install leaves the local hub off. The window asks where to connect when
+   it first opens.
 4. The finish page's **Launch YAAC** (ticked) opens the window. A silent install
    (`/SILENT` or `/VERYSILENT`) does not open it, unless it was given **`/RELAUNCH`** (what the in-app
    updater passes): then the installed `yaac.exe` is started once setup has finished. A setup
@@ -149,6 +154,19 @@ temporary folder first so the installed file itself is not held open.
 
 Installing the same or another version over an existing install follows the same steps, in
 the same folder (the folder of the first install is kept).
+
+## Choosing a local hub
+
+The first-run page offers a hub on this computer or on another computer. Later, **Settings →
+Hubs** can remove or re-add **This PC**. Removing it stops the hub and disconnects its clients,
+including phones over Tailscale. The hub reports its Tailscale setting and attached remote
+client count for the confirmation. Running turns continue in `yaacd` on the targets.
+Re-adding **This PC** reuses its settings, drafts, cache, relay queue and SSH keys.
+
+The choice is saved per user in `local-hub.json` beside the hub settings. When upgrading an
+older profile without that file, existing hub settings, stores or a login entry indicate a
+wanted local hub. A move record suppresses local launch. A hub moved into WSL remains under its
+existing systemd service.
 
 ## Uninstall
 
@@ -342,8 +360,8 @@ marked `attempted`. Setup is started with `/VERYSILENT /SUPPRESSMSGBOXES /NOREST
 /RELAUNCH /LOG=<updates>\install.log`. From there it is an ordinary upgrade
 ([Install and upgrade](#install-and-upgrade)). The installer runs `yaac quit`, which closes the
 window and stops the hub. It replaces `yaac.exe` and the `yaacd` bundle, then starts the hub
-again (`autostart sync --start`) and the window (`/RELAUNCH`). The window starts the hub itself
-when *start at login* is off. Without `/RELAUNCH`, an interactive install is unchanged.
+again through `autostart sync --start` when login launch is enabled. `/RELAUNCH` opens the
+window, which can start a selected, wanted local hub when login launch is off.
 
 With [the hub in this PC's WSL](15-hub-transfer.md#updating-from-a-phone-p432), the size and
 download progress cover both Windows Setup and the Linux hub. The WSL hub verifies the PC's move
