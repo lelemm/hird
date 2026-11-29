@@ -1345,3 +1345,20 @@ test("P344 codex: an explicitly refused shell command ran nothing and is an erro
     await r.done();
   }
 });
+
+test("runningTurn requires definite Codex status before reporting no turn", async () => {
+  const r = await rig();
+  try {
+    r.fake.handlers.set("thread/read", () => ({ thread: { id: THREAD_ID } }));
+    await assert.rejects(r.provider.runningTurn(THREAD_ID), /did not report the thread's current status/);
+    idleThread(r.fake, THREAD_ID, { type: "active" });
+    r.fake.handlers.set("thread/turns/list", () => ({ data: [] }));
+    await assert.rejects(r.provider.runningTurn(THREAD_ID), /without a running turn id/);
+    r.fake.handlers.set("thread/turns/list", () => ({ data: [{ id: TURN_ID, status: "inProgress" }] }));
+    assert.equal(await r.provider.runningTurn(THREAD_ID), TURN_ID);
+    idleThread(r.fake);
+    assert.equal(await r.provider.runningTurn(THREAD_ID), null);
+  } finally {
+    await r.done();
+  }
+});

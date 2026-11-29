@@ -23,6 +23,7 @@ fn message(id: &str, from: &TargetId, to: &TargetId) -> MeshMessage {
         seq: 1,
         root: None,
         delivery: None,
+        report_reminder: None,
     }
 }
 

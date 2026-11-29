@@ -43,13 +43,24 @@ class StubQuery implements SdkQuery {
     prompt: AsyncIterable<SDKUserMessage>,
     private readonly models: SdkModelInfo[],
     private readonly version: string,
+    exitBeforeReading: boolean,
+    exitAfterReading: string | null,
   ) {
     this.model = options.model ?? null;
     this.effort = (options.effort as string | undefined) ?? null;
-    void (async () => {
+    if (!exitBeforeReading) void (async () => {
       for await (const u of prompt) {
         this.users.push(u);
         for (const w of this.userWaiters.splice(0)) w();
+        if (exitAfterReading) {
+          this.crash(exitAfterReading);
+          break;
+        }
+        // Ordinary prompts have no priority or command envelope. Peer and slash command
+        // acknowledgements are driven explicitly by their test.
+        if (!u.priority && u.uuid && !u.isSynthetic) {
+          this.push({ type: "user", uuid: u.uuid, isReplay: true, message: u.message, parent_tool_use_id: null });
+        }
       }
     })();
   }
@@ -154,8 +165,10 @@ class StubSdk implements ClaudeSdk {
   readonly calls: Array<[string, unknown[]]> = [];
   /** The next query's process ends at once with this error. */
   exitNext: string | null = null;
+  exitOnRead: string | null = null;
   query(params: { prompt: AsyncIterable<SDKUserMessage>; options: Options }): SdkQuery {
-    const q = new StubQuery(params.options, params.prompt, MODELS, this.version);
+    const q = new StubQuery(params.options, params.prompt, MODELS, this.version, this.exitNext !== null, this.exitOnRead);
+    this.exitOnRead = null;
     this.queries.push(q);
     if (this.exitNext !== null) {
       q.exitAtStart = this.exitNext;
@@ -1924,6 +1937,41 @@ test("interrupt and take over: a busy terminal gets SIGINT, a background session
     r.cli.agentsList = [{ pid: 5151, sessionId: "t-idle", kind: "interactive", status: "idle" }];
     await r.provider.interruptHolder("t-idle");
     assert.equal(procs.kills.length, 1);
+  } finally {
+    await r.provider.dispose();
+  }
+});
+
+test("a first prompt read by the SDK but never acknowledged by Claude does not start a worker turn", async () => {
+  const r = rig();
+  try {
+    r.sdk.exitOnRead = "CLI exited before reading stdin";
+    await assert.rejects(r.provider.startThread({ cwd: r.dir }, input("worker task", { origin: "mesh" })),
+      (e: Error) => e instanceof InputOutcomeUnknown && /before reading stdin/.test(e.message));
+    assert.equal(r.sdk.queries[0]?.users.length, 1, "the SDK took the prompt from YAAC");
+    assert.equal(of(r.events, "turnStarted").length, 0);
+    assert.equal(r.provider.liveThreads().length, 0);
+  } finally {
+    await r.provider.dispose();
+  }
+});
+
+test("a failed force Stop preserves the Claude turn until the query ends", async () => {
+  const r = rig({
+    processes: {
+      startTime: () => "1",
+      kill: () => { throw Object.assign(new Error("operation not permitted"), { code: "EPERM" }); },
+    },
+  });
+  try {
+    const { thread, turn, q } = await startedThread(r);
+    await assert.rejects(r.provider.forceStop(thread), /operation not permitted/);
+    assert.equal(q.closed, false);
+    assert.equal(await r.provider.runningTurn(thread), turn);
+    assert.equal(of(r.events, "turnCompleted").length, 0);
+    q.end();
+    await until(() => of(r.events, "turnCompleted").length === 1, "confirmed exit");
+    assert.equal(await r.provider.runningTurn(thread), null);
   } finally {
     await r.provider.dispose();
   }

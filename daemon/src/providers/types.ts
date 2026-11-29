@@ -221,6 +221,8 @@ export interface MeshInputMessage {
   text: string;
   /** The first message of a spawned worker: its task from the thread that started it. */
   task?: boolean;
+  /** A daemon notice that can start a turn. */
+  wake?: boolean;
 }
 
 // ── The agent mesh: how a provider offers the `yaac` tools to one thread ────────────────
@@ -458,8 +460,8 @@ export interface HarnessProvider {
   interruptHolder?(thread: NativeId): Promise<void>;
   /**
    * The turn the harness is running in this conversation, if any. Used after a yaacd restart
-   * to tell a turn that survived from one that died with the old process. Absent: turns do
-   * not survive a yaacd restart.
+   * to tell a turn that survived from one that died with the old process. Return null only
+   * when the provider has confirmed no turn is running. Reject when the state is unknown.
    */
   runningTurn?(thread: NativeId): Promise<TurnId | null>;
 

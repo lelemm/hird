@@ -186,13 +186,19 @@ export interface CoreMeshHooks {
   catalogInput?(threadKey: string, text: string, origin: TurnOrigin, continuation: boolean): Promise<string>;
   /** A turn began (journaled already). */
   turnStarted(rt: ThreadRuntime, turnId: TurnId, origin: TurnOrigin): void;
+  /** Record which messages started a turn, before its opening is committed. */
+  turnInput(rt: ThreadRuntime, turnId: TurnId, items: Item[]): void;
   /**
    * A person gave the thread input — a message (started, queued, sent now, steered) or an
    * answer to one of its requests — before it is acted on (D164).
    */
   humanInput?(rt: ThreadRuntime): void;
+  /** Store any automatic reports before closing the turn in the journal. */
+  turnFinishing(rt: ThreadRuntime, turnId: TurnId, status: string, error: string | null): void;
   /** A turn ended (journaled already), before queued work is dispatched. */
-  turnCompleted(rt: ThreadRuntime, turnId: TurnId, status: string, error: string | null): void;
+  turnCompleted(rt: ThreadRuntime, turnId: TurnId): void;
+  /** Supplies daemon-authored notices whose transcript entries have been trimmed. */
+  transcriptNotices(rt: ThreadRuntime): Item[];
   /** An item reached its final state. */
   itemCompleted(rt: ThreadRuntime, item: Item): void;
   /** A request was raised and journaled. */
@@ -623,8 +629,6 @@ export class Core {
   /** Turns and requests that were live when the previous daemon stopped. */
   private async reconcileAfterRestart(): Promise<void> {
     for (const rt of this.threads.values()) {
-      const inst = this.registry.get(rt.record.instance);
-      const provider = inst?.provider ?? null;
       const journal = rt.openJournal(this.opts.journal, false);
       // The journal can know a running turn the runtime file lost: a crash of the whole
       // machine loses what had not reached the disk yet. Its last turn started and not ended.
@@ -635,36 +639,39 @@ export class Core {
           rt.turnOrigin = open.origin;
         }
       }
-      let survived = false;
-      if (rt.activeTurn && provider?.runningTurn) {
-        survived = (await provider.runningTurn(rt.record.native).catch(() => null)) === rt.activeTurn;
+      const turn = rt.activeTurn;
+      const running = turn ? await this.probeRunningTurn(rt, NOW_INTERRUPT_WAIT_MS) : undefined;
+      const ended = turn !== null && running === null && rt.activeTurn === turn;
+      if (turn && rt.activeTurn === turn && running !== turn && !ended) {
+        this.noticeItem(rt, "warning", "YAAC could not verify whether the previous turn is still running. It remains open.");
       }
       for (const r of rt.requests.values()) {
         // An answer handed over but not confirmed: yaacd cannot tell whether it arrived.
         if (r.state === "submitted") this.setRequestState(rt, r, "unknown", null);
-        else if (r.state === "pending" && !survived && r.requestKind !== "meshPermission") this.setRequestState(rt, r, "expired", null);
+        else if (r.state === "pending" && ended && r.turnId === turn && r.requestKind !== "meshPermission") this.setRequestState(rt, r, "expired", null);
       }
       // A queued message handed over when the previous daemon stopped: yaacd cannot tell
       // whether the harness took it. It is shown, never re-sent.
-      const unsure = rt.userQueue.filter((q) => q.dispatching);
-      if (unsure.length > 0) {
-        rt.userQueue = rt.userQueue.filter((q) => !q.dispatching);
-        rt.saveQueue();
-        for (const q of unsure) {
-          this.queueEvent(rt, "removed", q);
-          this.noticeItem(rt, "warning", "yaacd stopped while handing a queued message to the agent. It may or may not have arrived; it will not be sent again automatically.");
-        }
+      for (const q of rt.userQueue.filter((q) => q.dispatching)) {
+        this.uncertainQueued(rt, q, "yaacd stopped during delivery.");
       }
-      if (rt.activeTurn && survived) rt.saveRuntime();
-      if (rt.activeTurn && !survived) {
-        journal.append({ type: "turnCompleted", turnId: rt.activeTurn, status: "interrupted", error: "yaacd stopped while the turn was running", at: nowIso() });
+      if (rt.activeTurn && !ended) rt.saveRuntime();
+      if (rt.activeTurn && ended) {
+        const turnId = rt.activeTurn;
+        const end = journal.entries().findLast(({ event }) => event.type === "turnCompleted" && event.turnId === turnId)?.event;
+        const status = end?.type === "turnCompleted" ? end.status : "interrupted";
+        const error = end?.type === "turnCompleted" ? end.error ?? null : "yaacd stopped while the turn was running";
+        this.mesh?.turnFinishing(rt, turnId, status, error);
+        if (!end) journal.append({ type: "turnCompleted", turnId, status, error, at: nowIso() }, undefined, true);
         rt.activeTurn = null;
         rt.turnOrigin = null;
+        rt.lastStatus = status;
         if (rt.driver) {
           rt.driver = null;
           this.appendControl(rt);
         }
         rt.saveRuntime();
+        this.mesh?.turnCompleted(rt, turnId);
       }
       this.updateIndex(rt);
     }
@@ -1714,6 +1721,11 @@ export class Core {
           if (ev.item?.id) inJournal.add(ev.item.id);
         }
         for (const item of base) if (!inJournal.has(item.id)) p.upsert(this.boundItem(rt, clone(item), false));
+        if (!journal.complete) {
+          for (const item of this.mesh?.transcriptNotices(rt) ?? []) {
+            if (!inJournal.has(item.id)) p.upsert(item);
+          }
+        }
         for (const e of journal.entries()) p.apply(this.restoreJournalEvent(e.event));
         // Requests: yaacd's own records are the authority on their state.
         for (const r of rt.requests.values()) {
@@ -2409,7 +2421,7 @@ export class Core {
         started = await provider.startThread({ cwd, model, effort: p.effort ?? null, mode: p.mode ?? null, fast, ultrafast, beforeFirstPrompt }, input);
       } catch (e) {
         this.finishPendingStart(key);
-        if (launchStoreKey !== undefined && e instanceof InputOutcomeUnknown) throw rpc("outcome_unknown", e.message);
+        if (e instanceof InputOutcomeUnknown) throw rpc("outcome_unknown", e.message);
         throw rpc("provider_unavailable", `${instance.descriptor.displayName} could not start the thread: ${(e as Error).message}`);
       }
       const firstText = parts.find((x) => x.type === "text") as { text?: string } | undefined;
@@ -2450,15 +2462,16 @@ export class Core {
   /** Journals the start of a turn yaacd asked for: `turnStarted`, then the user's message. */
   private turnBegan(rt: ThreadRuntime, turnId: TurnId, origin: TurnOrigin, parts: InputPart[], driver: Driver | null, items?: Item[], opId?: string): void {
     if (rt.activeTurn === turnId) return;
+    if (items) this.mesh?.turnInput(rt, turnId, items);
     rt.expectTurn = null;
     rt.activeTurn = turnId;
     rt.turnOrigin = origin;
     rt.driver = driver;
     rt.lastStatus = null;
     rt.saveRuntime();
-    this.append(rt, { type: "turnStarted", turnId, origin, at: nowIso() });
+    this.append(rt, { type: "turnStarted", turnId, origin, at: nowIso() }, undefined, items?.length === 0);
     const at = nowIso();
-    if (items && items.length > 0) {
+    if (items) {
       // Mesh input is journaled as what it is (`meshReceived`), never as a user message.
       // On disk before anything else (one fsync per turn): a crash of the machine right after
       // the start must not take the prompt with it — the harness may not have saved it either.
@@ -2929,8 +2942,13 @@ export class Core {
       if (blocked()) return null;
       const input = await this.buildInput(rt.uploadsKey, dispatch.input, "mesh", true);
       input.mesh = dispatch.mesh;
-      const accepted = await provider.deliverPeer(rt.record.native, turn, input, () => !blocked() && beforeSend(), beforeFollowOn);
-      if (accepted) {
+      let opened = false;
+      const accepted = await provider.deliverPeer(rt.record.native, turn, input, () => !blocked() && beforeSend(), () => {
+        opened = true;
+        rt.expectTurn = { origin: "mesh", parts: dispatch.input, driver: null, items: dispatch.journalItems ?? [] };
+        beforeFollowOn();
+      });
+      if (accepted && !opened) {
         for (const rawItem of dispatch.journalItems ?? []) {
           const at = nowIso();
           const item = { ...rawItem, turnId: accepted, startedAt: at, completedAt: at } as Item;
@@ -2954,10 +2972,6 @@ export class Core {
     const entry = rt.userQueue[0]!;
     entry.dispatching = true;
     rt.saveQueue();
-    const settle = () => {
-      entry.dispatching = false;
-      rt.saveQueue();
-    };
     const work: Work = {
       origin: "user",
       parts: entry.input,
@@ -2971,17 +2985,37 @@ export class Core {
         this.queueEvent(rt, "delivered", entry, turnId);
       },
       onFailed: (e) => {
-        // The harness refused it: never re-sent blindly; the queue waits for the user.
-        settle();
+        if (!rt.userQueue.includes(entry)) return;
+        if (e instanceof RpcError && e.code === "outcome_unknown") {
+          this.uncertainQueued(rt, entry, e.message);
+          return;
+        }
+        // A definite refusal leaves the message queued for the user.
+        delete entry.dispatching;
+        rt.saveQueue();
         rt.queuePaused = true;
         this.noticeItem(rt, "warning", `A queued message could not be delivered: ${e.message}. It is still queued; edit, send, or cancel it.`);
       },
       resolve: () => {},
-      reject: () => {
-        if (rt.userQueue.includes(entry) && entry.dispatching) settle();
-      },
+      reject: () => {},
     };
     void this.execute(rt, work);
+  }
+
+  private uncertainQueued(rt: ThreadRuntime, entry: QueuedEntry, reason: string): void {
+    const preview = entry.input.flatMap((part) => part.type === "text" ? [part.text] : []).join(" ").trim().slice(0, 200);
+    const item: Item = {
+      id: `notice:queued:${entry.queueId}`, turnId: "", status: "completed", kind: "notice", noticeKind: "warning",
+      text: `Delivery of a queued message is uncertain. It may have arrived and will not be sent again automatically. ${reason}${preview ? `\n\n${preview}` : ""}`,
+    };
+    // Record the outcome before removing the dispatch marker. Recovery never resends
+    // a dispatching entry, including a crash between these writes.
+    if (!this.journalOf(rt).entries().some(({ event }) => event.type === "itemCompleted" && event.item.id === item.id)) {
+      this.append(rt, { type: "itemCompleted", item }, undefined, true);
+    }
+    this.queueEvent(rt, "removed", entry);
+    rt.userQueue = rt.userQueue.filter((q) => q !== entry);
+    rt.saveQueue();
   }
 
   /**
@@ -3039,11 +3073,14 @@ export class Core {
   /**
    * Stops a thread and holds it. The outcome is real: `stopped` (its turn ended),
    * `wasNotRunning`, or `didNotRespond` (the turn had not ended after `waitMs`; then, where
-   * yaacd owns the harness process, that process is ended).
+   * yaacd owns the harness process, it attempts to end it).
    */
   async stopAndHold(rt: ThreadRuntime, hold: ThreadHold, waitMs: number): Promise<{ outcome: "stopped" | "wasNotRunning" | "didNotRespond"; detail?: string }> {
     this.setHold(rt, hold);
-    this.noticeItem(rt, "stopped", `Stopped by ${hold.label}.`);
+    const stopped = (detail?: string) => {
+      this.noticeItem(rt, "stopped", `Stopped by ${hold.label}.`);
+      return { outcome: "stopped" as const, detail };
+    };
     const turn = rt.activeTurn;
     if (!turn) return { outcome: "wasNotRunning" };
     const provider = this.registry.get(rt.record.instance)?.provider;
@@ -3051,17 +3088,22 @@ export class Core {
     const deadline = Date.now() + waitMs;
     await Promise.race([provider.interrupt(rt.record.native, turn).catch(() => {}), sleepMs(waitMs)]);
     while (rt.activeTurn === turn && Date.now() < deadline) await sleepMs(20);
-    if (rt.activeTurn !== turn) return { outcome: "stopped" };
+    if (rt.activeTurn !== turn) return stopped();
     // A turn the harness is not running at all (its process is gone) cannot answer a Stop.
-    if (await this.endLostTurn(rt, turn)) return { outcome: "stopped", detail: LOST_TURN_STOPPED };
+    if (await this.endLostTurn(rt, turn, waitMs)) return stopped(LOST_TURN_STOPPED);
+    if (rt.activeTurn !== turn) return stopped();
     if (typeof provider.forceStop === "function") {
       await Promise.race([provider.forceStop(rt.record.native).catch(() => {}), sleepMs(waitMs)]);
       const until = Date.now() + waitMs;
       while (rt.activeTurn === turn && Date.now() < until) await sleepMs(20);
-      if (rt.activeTurn === turn && await this.endLostTurn(rt, turn)) return { outcome: "didNotRespond", detail: "its harness process was ended" };
-      return { outcome: "didNotRespond", detail: rt.activeTurn !== turn ? "its harness process was ended" : "ending its harness process did not end the turn either" };
+      if (rt.activeTurn === turn) await this.endLostTurn(rt, turn, waitMs);
+      if (rt.activeTurn !== turn) {
+        this.noticeItem(rt, "stopped", `Stopped by ${hold.label}.`);
+        return { outcome: "didNotRespond", detail: "its turn ended after force Stop" };
+      }
+      return { outcome: "didNotRespond", detail: "YAAC could not confirm that the turn ended and the thread remains held" };
     }
-    return { outcome: "didNotRespond", detail: "YAAC does not own this harness's process (it is shared), so it could not end it; the thread is held and nothing more is sent to it" };
+    return { outcome: "didNotRespond", detail: "YAAC does not own this shared harness process. It could not confirm that the turn ended, and the thread remains held" };
   }
 
   /**
@@ -3071,20 +3113,29 @@ export class Core {
    * `failed`, with the reason, through the same path as a completion from the harness; nothing
    * is sent again (invariant 10).
    */
-  private async endLostTurn(rt: ThreadRuntime, turn: TurnId): Promise<boolean> {
+  private async endLostTurn(rt: ThreadRuntime, turn: TurnId, waitMs: number): Promise<boolean> {
     if (rt.activeTurn !== turn) return false;
-    const provider = this.registry.get(rt.record.instance)?.provider;
-    if (!provider?.runningTurn) return false;
-    let running: TurnId | null;
-    try {
-      running = await provider.runningTurn(rt.record.native);
-    } catch {
-      return false;
-    }
+    const running = await this.probeRunningTurn(rt, waitMs);
     if (running !== null || rt.activeTurn !== turn) return false;
     this.opts.log(`turn ${turn} of ${rt.id} is not running in its harness (its process is gone); ended as failed`);
     this.onProviderEvent(rt.record.instance, { type: "turnCompleted", thread: rt.record.native, turnId: turn, status: "failed", error: LOST_TURN, usage: null, at: nowIso() });
     return rt.activeTurn !== turn;
+  }
+
+  private async probeRunningTurn(rt: ThreadRuntime, waitMs: number): Promise<TurnId | null | undefined> {
+    const provider = this.registry.get(rt.record.instance)?.provider;
+    if (!provider?.runningTurn) return undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        provider.runningTurn(rt.record.native),
+        new Promise<undefined>((resolve) => { timer = setTimeout(() => resolve(undefined), waitMs); }),
+      ]);
+    } catch {
+      return undefined;
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   /**
@@ -3133,8 +3184,11 @@ export class Core {
       if (ext.external) {
         rt.dispatching = false;
         this.setExternal(rt, raw);
-        if (work.origin !== "mesh") work.reject(notActed("thread_in_use", `this thread is in use in ${ext.holder ?? "another program"}; it can only be watched`));
-        else rt.queue.unshift(work);
+        if (work.origin !== "mesh") {
+          const err = notActed("thread_in_use", `this thread is in use in ${ext.holder ?? "another program"}; it can only be watched`);
+          work.onFailed?.(err.error);
+          work.reject(err);
+        } else rt.queue.unshift(work);
         return;
       }
       if (work.origin === "mesh") {
@@ -3204,7 +3258,7 @@ export class Core {
       if (rt.canDispatch()) this.afterIdle(rt);
     } catch (e) {
       rt.dispatching = false;
-      const err = handedOver && work.origin === "mesh"
+      const err = handedOver
         ? rpc("outcome_unknown", (e as Error).message)
         : e instanceof NotActed || e instanceof RpcError ? e : rpc("internal_error", (e as Error).message);
       work.onFailed?.(err instanceof NotActed ? err.error : err);
@@ -3292,6 +3346,38 @@ export class Core {
     this.handleProviderEvent(rt.record.instance, { type, thread: rt.record.native, item } as ProviderEvent);
   }
 
+  /** Records a passive mesh notice in the transcript before acknowledging its receipt. */
+  journalMeshNotice(rt: ThreadRuntime, item: Item): void {
+    if (this.journalOf(rt).entries().some(({ event }) => event.type === "itemCompleted" && event.item.id === item.id)) return;
+    this.append(rt, { type: "itemCompleted", item }, undefined, true);
+  }
+
+  /** Recovers opening attribution for a turn started before the mesh saved it explicitly. */
+  meshOpeningItems(rt: ThreadRuntime, turnId: TurnId): Item[] {
+    const entries = this.journalOf(rt).entries();
+    const start = entries.findLastIndex(({ event }) => event.type === "turnStarted" && event.turnId === turnId && event.origin === "mesh");
+    const items: Item[] = [];
+    if (start < 0) return items;
+    for (let i = start + 1; i < entries.length; i++) {
+      const ev = entries[i]!.event;
+      if ((ev.type !== "itemStarted" && ev.type !== "itemCompleted") || ev.item.turnId !== turnId || ev.item.kind !== "meshReceived") break;
+      if (ev.type === "itemCompleted") items.push(ev.item);
+    }
+    return items;
+  }
+
+  lastAgentText(rt: ThreadRuntime, turnId: TurnId, includePartial = false): string {
+    const journal = this.journalOf(rt);
+    const entry = journal.entries().findLast(({ event }) =>
+      (event.type === "itemCompleted" || (includePartial && (event.type === "itemStarted" || event.type === "itemUpdated"))) &&
+      event.item.kind === "agentMessage" && event.item.turnId === turnId);
+    const event = entry?.event;
+    if (event?.type === "itemCompleted" && event.item.kind === "agentMessage") return event.item.text;
+    if (event?.type !== "itemStarted" && event?.type !== "itemUpdated") return "";
+    const item = journal.itemStateAt(event.item.id, journal.headSeq);
+    return item?.kind === "agentMessage" ? item.text : "";
+  }
+
   /** Raises yaacd's own request (`meshPermission`): journaled durably, listed like any request. */
   raiseMeshRequest(threadId: string, request: RaisedRequest): string {
     const rt = this.requireThread(threadId);
@@ -3376,6 +3462,8 @@ export class Core {
     spawnedBy: string;
     /** Resolved by the local mesh attachment. A caller on another target has no local runtime. */
     parent?: ThreadRuntime | null;
+    /** Records the mesh relationship before buffered provider events are published. */
+    onStarted?: (rt: ThreadRuntime, turnId: TurnId) => void;
     agents?: ThreadRecord["agents"] | null;
   }): Promise<{ threadId: string; turnId: TurnId }> {
     const { instance, provider } = this.registry.usable(p.instance);
@@ -3425,9 +3513,13 @@ export class Core {
       true,
       launchStoreKey,
     );
-    this.turnBegan(rt, started.turn, "mesh", p.parts, null, p.journalItems);
-    this.trustNotice(rt, trusted);
-    this.finishPendingStart(key);
+    try {
+      p.onStarted?.(rt, started.turn);
+      this.turnBegan(rt, started.turn, "mesh", p.parts, null, p.journalItems);
+      this.trustNotice(rt, trusted);
+    } finally {
+      this.finishPendingStart(key);
+    }
     return { threadId: rt.id, turnId: started.turn };
   }
 
@@ -3505,7 +3597,9 @@ export class Core {
   private async endIfLost(rt: ThreadRuntime, turn: TurnId): Promise<void> {
     const deadline = Date.now() + NOW_INTERRUPT_WAIT_MS;
     while (rt.activeTurn === turn && Date.now() < deadline) await sleepMs(50);
-    await this.endLostTurn(rt, turn).catch(() => false);
+    if (rt.activeTurn !== turn) return;
+    await this.endLostTurn(rt, turn, NOW_INTERRUPT_WAIT_MS).catch(() => false);
+    if (rt.activeTurn === turn && !rt.deleted) this.noticeItem(rt, "warning", "YAAC could not confirm that the turn ended after Stop. It remains open.");
   }
 
   async turnSteer(client: ClientLink, p: TurnSteerParams): Promise<void> {
@@ -3872,7 +3966,7 @@ export class Core {
       started = await provider.startThread({ cwd: src.record.cwd, model, effort: p.effort ?? null, mode: p.mode ?? null, beforeFirstPrompt }, input);
     } catch (e) {
       this.finishPendingStart(key);
-      if (launchStoreKey !== undefined && e instanceof InputOutcomeUnknown) throw rpc("outcome_unknown", e.message);
+      if (e instanceof InputOutcomeUnknown) throw rpc("outcome_unknown", e.message);
       throw rpc("provider_unavailable", `${dest.descriptor.displayName} could not start the thread: ${(e as Error).message}`);
     }
     const title = `${this.summaryOf(src).title} (fork)`;
@@ -4185,7 +4279,8 @@ export class Core {
         const done: ThreadEvent = { type: "turnCompleted", turnId: ev.turnId, status, at: ev.at ?? nowIso() };
         if (ev.error) done.error = ev.error;
         if (ev.usage) done.usage = ev.usage;
-        this.append(rt, done);
+        this.mesh?.turnFinishing(rt, ev.turnId, status, ev.error ?? null);
+        this.append(rt, done, undefined, true);
         const hadDriver = !!rt.driver;
         if (rt.activeTurn === ev.turnId || rt.activeTurn) {
           rt.activeTurn = null;
@@ -4204,7 +4299,7 @@ export class Core {
         // one leaves the journal whole (on Windows it once aborted the turn's completion here).
         this.compactJournal(rt);
         this.activity.emit();
-        this.mesh?.turnCompleted(rt, ev.turnId, status, ev.error ?? null);
+        this.mesh?.turnCompleted(rt, ev.turnId);
         if (rt.canDispatch()) this.afterIdle(rt);
         // A turn ended in this checkout: its git status may have changed.
         if (rt.record.repo) void this.gitStatus.refresh(rt.record.repo.root, true);
@@ -4221,7 +4316,9 @@ export class Core {
         const wasWaiting = rt.waiting.size > 0;
         if (item.kind === "meshWait" && item.status === "inProgress" && ev.type !== "itemCompleted") rt.waiting.add(item.id);
         else rt.waiting.delete(item.id);
-        this.append(rt, { type: ev.type, item }, undefined, item.kind === "notice" && item.id.startsWith("notice:command:"));
+        const durable = (item.kind === "notice" && item.id.startsWith("notice:command:")) ||
+          (ev.type === "itemCompleted" && item.kind === "agentMessage" && !!rt.record.spawnedBy);
+        this.append(rt, { type: ev.type, item }, undefined, durable);
         if (wasWaiting !== rt.waiting.size > 0) this.updateIndex(rt);
         if (ev.type === "itemCompleted") this.mesh?.itemCompleted(rt, item);
         return;

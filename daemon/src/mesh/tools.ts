@@ -143,6 +143,7 @@ const MESH_TOOLS: ToolDef[] = [
         cwd: str("Working directory on that machine. Default: yours on your own machine; on another machine, the same project's checkout if exactly one is known there."),
         title: str("A short title for the worker."),
         detached: bool("Do not send the worker's final answer back to you."),
+        reportReminder: bool("If this task ends without a report to you, also prompt the worker once to report back. Default: false."),
       },
       required: ["text"],
       additionalProperties: false,
@@ -157,6 +158,7 @@ const MESH_TOOLS: ToolDef[] = [
         to: str("The recipient's address."),
         text: str("The message."),
         inReplyTo: str("The id of the message you are answering, if any."),
+        reportReminder: bool("When this message starts a turn in your own worker, prompt it once to report back if the turn ends without a report to you. Default: false."),
         delivery: {
           type: "string",
           enum: ["queue", "now"],

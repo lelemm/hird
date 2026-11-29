@@ -59,6 +59,9 @@ pub struct MeshMessage {
     /// `queue` (absent) or `now` (docs/10-agent-mesh.md#queued-or-now).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivery: Option<Delivery>,
+    /// Prompt a worker once if this message from its parent starts a turn that ends silently.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub report_reminder: Option<bool>,
 }
 
 open_enum! {
@@ -267,6 +270,9 @@ pub struct SpawnThreadQuery {
     /// Do not send the child's final answer back to the parent.
     #[serde(default)]
     pub detached: bool,
+    /// Prompt the worker once if its initial task ends without a report to its parent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub report_reminder: Option<bool>,
     /// The orchestration root.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub root: Option<Address>,

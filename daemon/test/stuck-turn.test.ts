@@ -160,3 +160,29 @@ test("a turn the journal shows running, though the runtime file lost it, is ende
     fs.rmSync(home, { recursive: true, force: true });
   }
 });
+
+test("stop_thread returns within its probe budget and a late reply cannot end the held turn", { timeout: 5000 }, async () => {
+  const { d, c, done } = await setup();
+  try {
+    const a = await parent(d, c);
+    await call(d, a, "spawn_thread", { title: "Silent status", text: "/fake stall" });
+    const w = await childOf(d, a);
+    const rt = d.core.thread(w)!;
+    const provider = fakeOf(d);
+    const turn = await until(() => rt.activeTurn, "the worker's turn");
+    let respond!: (value: null) => void;
+    const pending = new Promise<null>((resolve) => { respond = resolve; });
+    provider.runningTurn = () => pending;
+    provider.interrupt = async () => {};
+    delete provider.forceStop;
+    const r = await call(d, a, "stop_thread", { thread: addressOf(d, w) });
+    assert.match(r.text, /could not confirm that the turn ended/);
+    assert.equal(rt.activeTurn, turn);
+    assert.ok(rt.record.hold);
+    respond(null);
+    await sleep(40);
+    assert.equal(rt.activeTurn, turn, "a response after Stop's deadline has no effect");
+  } finally {
+    await done();
+  }
+});

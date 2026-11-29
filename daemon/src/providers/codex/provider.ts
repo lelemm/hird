@@ -1096,10 +1096,10 @@ export class CodexProvider implements HarnessProvider {
     if (input.origin === "yaac") {
       return { name: "mode_changed", namespace: "yaac", output: input.text, retain: true };
     }
-    const source = input.mesh?.find((m) => m.kind !== "notice");
+    const source = input.mesh?.find((m) => m.kind !== "notice") ?? input.mesh?.find((m) => m.wake);
     if (!source || input.mesh?.some((m) => m.task) || !supportsPeerInput(serverVersion(this.init?.userAgent), [0, 170, 0])) return null;
     const messages = input.mesh!;
-    const from = messages.every((m) => m.kind === "notice" || m.from === source.from) ? source.from : "yaac";
+    const from = !source.wake && messages.every((m) => m.kind === "notice" || m.from === source.from) ? source.from : "yaac";
     return {
       name: "send_message_to_thread",
       namespace: "codex_app",
@@ -1108,7 +1108,7 @@ export class CodexProvider implements HarnessProvider {
     };
   }
 
-  async deliverPeer(thread: NativeId, turn: TurnId, input: ProviderInput, beforeSend: () => boolean): Promise<TurnId | null> {
+  async deliverPeer(thread: NativeId, turn: TurnId, input: ProviderInput, beforeSend: () => boolean, beforeFollowOn?: () => void): Promise<TurnId | null> {
     const conn = this.conn;
     const st = this.state(thread);
     const output = this.peerOutput(input);
@@ -1127,6 +1127,7 @@ export class CodexProvider implements HarnessProvider {
           st.held = later;
           throw new Error("Codex returned a turn that YAAC could not claim");
         }
+        beforeFollowOn?.();
         this.announceTurn(st, accepted.id, "mesh", 0);
         st.held = later;
       }
@@ -1183,7 +1184,8 @@ export class CodexProvider implements HarnessProvider {
       st.starting = false;
       st.sentClientIds.delete(clientId);
       this.flushHeld(st);
-      if (input.mesh?.length && (!(e instanceof CodexRpcError) || ![-32600, -32601, -32602].includes(e.code ?? 0))) {
+      if (!(e instanceof CodexRpcError) || e.code === undefined || e.code === -32603 ||
+          (input.mesh?.length && ![-32600, -32601, -32602].includes(e.code))) {
         throw new InputOutcomeUnknown((e as Error).message);
       }
       throw e;
@@ -1198,8 +1200,7 @@ export class CodexProvider implements HarnessProvider {
       this.flushHeld(st);
       this.publishControl(st);
       const detail = `Codex joined this input into turn ${turnId}, which was already running`;
-      if (input.mesh?.length) throw new InputOutcomeUnknown(detail);
-      throw new ThreadInUseError(detail);
+      throw new InputOutcomeUnknown(detail);
     }
     st.pendingEffort = null;
     if (o.model) st.model = o.model;
@@ -1210,8 +1211,7 @@ export class CodexProvider implements HarnessProvider {
       if (o.model || effort || o.mode) this.emit({ type: "settingsChanged", thread: st.native, applied: { model: st.model, effort: st.effort, mode: st.mode } });
       this.flushHeld(st);
     } catch (e) {
-      if (input.mesh?.length) throw new InputOutcomeUnknown((e as Error).message);
-      throw e;
+      throw new InputOutcomeUnknown((e as Error).message);
     }
     return turnId;
   }
@@ -1380,16 +1380,18 @@ export class CodexProvider implements HarnessProvider {
   async runningTurn(thread: NativeId): Promise<TurnId | null> {
     const conn = await this.ensure();
     const meta = await this.readThreadMeta(thread);
-    if (!this.isActive(meta.status ?? null)) {
+    const status = meta.status?.type;
+    if (status === "idle" || status === "notLoaded") {
       if (this.persisted.ownTurns[thread]) {
         delete this.persisted.ownTurns[thread];
         this.save();
       }
       return null;
     }
+    if (status !== "active") throw new Error("Codex did not report the thread's current status");
     const page = (await conn.request("thread/turns/list", { threadId: thread, limit: 1, sortDirection: "desc" })) as Paged<Turn>;
     const turn = page.data?.[0];
-    if (!turn || turn.status !== "inProgress") return null;
+    if (!turn?.id || turn.status !== "inProgress") throw new Error("Codex reported an active thread without a running turn id");
     const st = this.state(thread);
     if (this.persisted.ownTurns[thread] === turn.id) {
       // A turn yaacd started before it restarted: adopt it, and follow it again.

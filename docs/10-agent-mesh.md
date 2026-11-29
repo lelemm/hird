@@ -265,7 +265,9 @@ directory, a title, and the first message.
 - It runs in **the mode that corresponds to its parent's** ([below](#the-workers-permission-mode)),
   never in a more permissive one.
 - By default the parent is told when the child finishes: the child's final answer comes back as
-  a message ([delivery](#delivery)). `spawn_thread { detached: true }` turns that off.
+  a result ([delivery](#delivery)). `spawn_thread { detached: true }` disables the automatic
+  first answer. The parent still receives a turn notice if a task it gave the worker ends
+  without a report.
 
 **Waiting for workers (P340).** Between turns, a parent shows the waiting hourglass while
 any worker that sends its result back is running, waiting, or needs the user. The mark
@@ -404,14 +406,16 @@ in, and every approval that mode still asks for goes to the user as usual.
   its mailbox, and any that arrive from other agents, wait; their senders are told it is
   stopped. It runs again when the agent that stopped it — or the user — sends it a message, or
   the user resumes it. Its state is shown as *stopped*, with who stopped it.
-- **The worker is told.** Its transcript gets a notice — "Stopped by *orchestrator*" — so the
+- **The worker is told.** A confirmed stop puts "Stopped by *orchestrator*" in its transcript, so the
   next turn, and the user reading it, know why the work broke off.
 - **A real answer.** The tool reports, per thread: *stopped*, *was not running*, or *did not
   respond*. Across machines it waits for the other daemon's answer instead of reporting "asked".
 - **If the harness does not comply.** The interrupt is a request to the harness. If the turn
   has not ended after a few seconds the result is *did not respond*, and the thread is held
   anyway, so nothing more is sent to it. Where YAAC owns the harness process (Claude Code) it
-  ends that process; where it does not (the shared Codex daemon) it cannot, and says so.
+  attempts to end that process and waits for confirmation. For the shared Codex daemon, the
+  bounded status probe is the last check. If yaacd cannot confirm that the turn ended, it
+  says so and leaves the turn open.
 - **If the harness is not running the turn at all** (its process is gone, and nothing said
   so), the harness's own answer that no turn runs ends the turn as *failed*, with that
   reason, and the result is *stopped* ([P425](05-threads.md#a-turn-whose-harness-is-gone-p425)).
@@ -469,10 +473,30 @@ The user has the same two choices in the chat composer while a turn runs — que
 ```
 
 `kind: "result"` is a child's final answer returning to its parent — sent **once**, for the
-turn the spawn started. Later turns in that child, for instance when the user continues it by
-hand, do not notify the parent again. `kind: "notice"` is YAAC itself speaking — "the thread
+turn the spawn started. Later turns that the parent starts can produce a passive turn notice. `kind: "notice"` is YAAC itself speaking — "the thread
 you were waiting on failed", "that target is offline". A notice is **passive**: it never wakes
 a thread. It is handed over with the recipient's next turn or its next `wait`.
+
+### When a worker ends a turn without reporting (P430, Proposed)
+
+A worker turn started by its direct parent's task or message can end without a reply, including
+when a queued message starts a turn later. When the turn completes, fails, is interrupted, is
+interrupted by an update, or is closed during daemon restart recovery, `yaacd` checks whether
+the worker sent its parent a message during that turn. The usual first-task result also counts
+as a report. Input added to an existing turn and turns started by the user do not trigger this
+check.
+
+If the worker did not report, the parent receives a passive notice from YAAC with the worker's
+title, the terminal status and up to 2 KiB of its last assistant message. An interim answer can
+appear in the notice, so the parent can decide whether to follow up. The notice is stored and
+shown in the parent's transcript as soon as its daemon receives it, and is returned by `wait`.
+It does not start a parent turn. It uses an id derived from the worker and turn id so recovery
+and relay can deduplicate it.
+
+The parent may set `reportReminder: true` on `spawn_thread` or `send_message` for that task or
+message. If the resulting turn ends without reporting, YAAC also queues one attributed
+“Report to your parent” prompt for the worker, subject to the worker's hold and orchestration
+budget. The reminder cannot generate another reminder or notice by itself. The default is off.
 
 ### Identity cannot be forged
 
