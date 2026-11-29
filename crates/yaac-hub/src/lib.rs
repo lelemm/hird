@@ -154,6 +154,8 @@ pub fn run_hub(config: HubConfig) -> Result<HubExit, HubError> {
     if cfg!(windows) && config.seed_local_target {
         settings.ensure_local_target();
     }
+    // A hub moved into this PC's WSL before P429 kept the Windows target's seeded `local`.
+    settings.name_windows_target();
     if settings.client_id.is_none() {
         settings.client_id = Some(yaac_protocol::ClientId::new(settings::new_id("c")));
     }

@@ -117,11 +117,49 @@ pub struct WslRow {
     pub mark: Mark,
 }
 
+/// An action on a row of this PC's Windows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TargetAction {
+    /// Reconnect now.
+    Retry,
+    /// **Update now** (`hub/targets/updateDaemon`): its `yaacd` is older and the hub can update it.
+    UpdateNow,
+    /// Its `yaacd` is older, but the hub cannot update it; why.
+    UpdateUnavailable(String),
+}
+
+/// The heading of the section of this PC's Windows.
+pub const WINDOWS_HEADING: &str = "Windows";
+
+/// This PC's Windows `yaacd`, reached from a hub in one of its WSL distros through
+/// `yaac.exe local-daemon` (transport `windowsInterop`, docs/15-hub-transfer.md#into-this-pcs-wsl).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WindowsRow {
+    /// The target.
+    pub id: TargetId,
+    /// Its name ("This PC (Windows)" once the hub named it, P429).
+    pub name: String,
+    /// `yaac.exe` as the hub in WSL starts it.
+    pub exe: String,
+    /// The state mark.
+    pub mark: Mark,
+    /// "Ready", "Connecting…", "Offline · YAAC for Windows was not found at …", "Off".
+    pub line: String,
+    /// "yaacd 0.1.0+1062 · older than this YAAC; it is updated when idle", when known.
+    pub daemon: Option<String>,
+    /// Enabled (the switch).
+    pub enabled: bool,
+    /// Actions, in order.
+    pub actions: Vec<TargetAction>,
+}
+
 /// The Targets page.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TargetsView {
     /// This computer and whether it is enabled.
     pub local: Option<(TargetId, bool)>,
+    /// This PC's Windows, when the hub runs in one of its WSL distros.
+    pub windows: Vec<WindowsRow>,
     /// SSH connections.
     pub ssh: Vec<SshRow>,
     /// WSL connections.
@@ -202,9 +240,75 @@ fn ssh_row(t: &TargetRecord, record: Option<&SetupRecord>) -> Option<SshRow> {
     Some(SshRow { id: t.entry.id.clone(), name: t.entry.name.to_string(), address, mark, line, switch, actions })
 }
 
+/// The state word of a target that is not SSH: "Ready", "Connecting…", "Off", "Stopped",
+/// "Offline", with the hub's detail after it.
+fn state_line(t: &TargetRecord) -> String {
+    let word = match (&t.entry.state.status, t.entry.enabled) {
+        (_, false) | (ConnectionStatus::Disabled, _) => return "Off".to_owned(),
+        (ConnectionStatus::Connected, _) => "Ready",
+        (ConnectionStatus::Connecting, _) => "Connecting…",
+        (ConnectionStatus::Stopped, _) => "Stopped",
+        (ConnectionStatus::Incompatible, _) => "Incompatible",
+        _ => "Offline",
+    };
+    match t.entry.state.detail.as_deref().filter(|d| !d.is_empty()) {
+        Some(d) => format!("{word} · {d}"),
+        None => word.to_owned(),
+    }
+}
+
+/// The `yaacd` line of a target and its update action, from the hub's report: its build,
+/// whether it is older, an update under way or stuck (docs/02-architecture.md#one-serving-daemon-per-user).
+fn daemon_line(t: &TargetRecord) -> (Option<String>, Option<TargetAction>) {
+    use yaac_protocol::attach::DaemonUpdatePhase;
+    if !t.entry.enabled {
+        return (None, None);
+    }
+    let daemon = t.entry.state.daemon.as_ref();
+    let can = daemon.is_some_and(|d| d.can_update);
+    match t.entry.state.update.as_ref() {
+        Some(u) if u.phase == DaemonUpdatePhase::Updating => return (Some(format!("yaacd {} · updating to {}…", u.from, u.to)), None),
+        Some(u) if u.phase == DaemonUpdatePhase::Stuck => {
+            let why = u.detail.clone().unwrap_or_else(|| format!("not updated to {}", u.to));
+            return (Some(format!("yaacd {} · {why}", u.from)), can.then_some(TargetAction::UpdateNow));
+        }
+        _ => {}
+    }
+    match daemon {
+        Some(d) if d.older && d.can_update => (Some(format!("yaacd {} · older than this YAAC; it is updated when idle", d.build)), Some(TargetAction::UpdateNow)),
+        Some(d) if d.older => (
+            Some(format!("yaacd {} · older than this YAAC", d.build)),
+            Some(TargetAction::UpdateUnavailable("The hub has no newer yaacd to start there.".to_owned())),
+        ),
+        Some(d) => (Some(format!("yaacd {}", d.build)), None),
+        None => (None, None),
+    }
+}
+
+fn windows_row(t: &TargetRecord) -> Option<WindowsRow> {
+    let TargetTransport::WindowsInterop(w) = &t.entry.transport else { return None };
+    let (daemon, update) = daemon_line(t);
+    let mut actions = Vec::new();
+    if t.entry.enabled && !t.connected() && t.entry.state.status != ConnectionStatus::Connecting {
+        actions.push(TargetAction::Retry);
+    }
+    actions.extend(update);
+    Some(WindowsRow {
+        id: t.entry.id.clone(),
+        name: t.entry.name.to_string(),
+        exe: w.exe.clone(),
+        mark: mark_of(t),
+        line: state_line(t),
+        daemon,
+        enabled: t.entry.enabled,
+        actions,
+    })
+}
+
 /// The Targets page.
 pub fn targets_view(state: &AppState) -> TargetsView {
     let mut local = None;
+    let mut windows = Vec::new();
     let mut ssh = Vec::new();
     let mut wsl = Vec::new();
     let mut seen: BTreeSet<String> = BTreeSet::new();
@@ -212,6 +316,7 @@ pub fn targets_view(state: &AppState) -> TargetsView {
         match &t.entry.transport {
             TargetTransport::Local(_) if local.is_none() => local = Some((t.entry.id.clone(), t.entry.enabled)),
             TargetTransport::Ssh(_) => ssh.extend(ssh_row(t, state.ssh_records.get(&t.entry.id))),
+            TargetTransport::WindowsInterop(_) => windows.extend(windows_row(t)),
             TargetTransport::Wsl(w) => {
                 let second = !seen.insert(w.distro.clone());
                 wsl.push(WslRow {
@@ -226,7 +331,7 @@ pub fn targets_view(state: &AppState) -> TargetsView {
             _ => {}
         }
     }
-    TargetsView { local, ssh, wsl }
+    TargetsView { local, windows, ssh, wsl }
 }
 
 // ── WSL: the installed distros ──────────────────────────────────────────────────────────
@@ -659,4 +764,77 @@ pub fn explanation_choices(state: &AppState) -> Vec<(yaac_protocol::ExplanationM
         }
     }
     choices
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+    use yaac_protocol::attach::TargetEntry;
+
+    use super::{TargetAction, WindowsRow, targets_view};
+    use crate::attention::Mark;
+    use crate::state::AppState;
+
+    fn windows(state: serde_json::Value, enabled: bool) -> TargetEntry {
+        serde_json::from_value(json!({
+            "id": "tw", "name": "This PC (Windows)", "transport": { "kind": "windowsInterop", "exe": "/mnt/c/YAAC/yaac.exe" },
+            "enabled": enabled, "state": state
+        }))
+        .unwrap()
+    }
+
+    fn row(state: serde_json::Value, enabled: bool) -> WindowsRow {
+        let mut s = AppState::new();
+        let local: TargetEntry =
+            serde_json::from_value(json!({ "id": "tl", "name": "Ubuntu", "transport": { "kind": "local" }, "enabled": true, "state": { "status": "connected" } })).unwrap();
+        s.set_targets(vec![local, windows(state, enabled)]);
+        let v = targets_view(&s);
+        assert_eq!(v.local.as_ref().map(|l| l.0.as_str()), Some("tl"), "the distro is this hub's own computer");
+        assert!(v.ssh.is_empty() && v.wsl.is_empty());
+        assert_eq!(v.windows.len(), 1, "the PC's Windows is listed, not dropped");
+        v.windows.into_iter().next().unwrap()
+    }
+
+    fn daemon(build: &str, older: bool, can_update: bool) -> serde_json::Value {
+        json!({ "build": build, "older": older, "canUpdate": can_update, "schemaHashMatches": true })
+    }
+
+    #[test]
+    fn the_pcs_windows_target_is_listed_with_its_state_and_yaacd() {
+        let r = row(json!({ "status": "connected", "daemon": daemon("0.1.0+1064", false, false) }), true);
+        assert_eq!((r.name.as_str(), r.exe.as_str()), ("This PC (Windows)", "/mnt/c/YAAC/yaac.exe"));
+        assert_eq!((r.mark, r.line.as_str(), r.enabled), (Mark::Done, "Ready", true));
+        assert_eq!(r.daemon.as_deref(), Some("yaacd 0.1.0+1064"));
+        assert!(r.actions.is_empty());
+    }
+
+    #[test]
+    fn an_older_windows_yaacd_offers_update_now_or_says_why_not() {
+        let r = row(json!({ "status": "connected", "daemon": daemon("0.1.0+1062", true, true) }), true);
+        assert_eq!(r.daemon.as_deref(), Some("yaacd 0.1.0+1062 · older than this YAAC; it is updated when idle"));
+        assert_eq!(r.actions, [TargetAction::UpdateNow]);
+        let r = row(json!({ "status": "connected", "daemon": daemon("0.1.0+1062", true, false) }), true);
+        assert_eq!(r.daemon.as_deref(), Some("yaacd 0.1.0+1062 · older than this YAAC"));
+        assert!(matches!(r.actions.as_slice(), [TargetAction::UpdateUnavailable(why)] if !why.is_empty()), "{:?}", r.actions);
+        let r = row(json!({ "status": "connecting", "daemon": daemon("0.1.0+1062", true, true),
+            "update": { "from": "0.1.0+1062", "to": "0.1.0+1064", "phase": "updating" } }), true);
+        assert_eq!(r.daemon.as_deref(), Some("yaacd 0.1.0+1062 · updating to 0.1.0+1064…"));
+        assert!(r.actions.is_empty(), "nothing to retry or update while it updates");
+        let r = row(json!({ "status": "connected", "daemon": daemon("0.1.0+1062", true, true),
+            "update": { "from": "0.1.0+1062", "to": "0.1.0+1064", "phase": "stuck", "detail": "yaacd 0.1.0+1062 started again" } }), true);
+        assert_eq!(r.daemon.as_deref(), Some("yaacd 0.1.0+1062 · yaacd 0.1.0+1062 started again"));
+        assert_eq!(r.actions, [TargetAction::UpdateNow], "Update now stays the user's choice");
+    }
+
+    #[test]
+    fn an_offline_windows_target_offers_retry_and_an_off_one_only_its_switch() {
+        let r = row(json!({ "status": "offline", "detail": "YAAC for Windows was not found at /mnt/c/YAAC/yaac.exe" }), true);
+        assert_eq!(r.mark, Mark::Offline);
+        assert_eq!(r.line, "Offline · YAAC for Windows was not found at /mnt/c/YAAC/yaac.exe");
+        assert_eq!(r.actions, [TargetAction::Retry]);
+        assert_eq!(r.daemon, None);
+        let r = row(json!({ "status": "disabled" }), false);
+        assert_eq!((r.mark, r.line.as_str(), r.enabled), (Mark::Off, "Off", false));
+        assert!(r.actions.is_empty());
+    }
 }

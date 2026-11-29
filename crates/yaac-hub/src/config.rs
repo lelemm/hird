@@ -119,7 +119,7 @@ impl ConnectorFactory for DefaultConnectors {
                 if !crate::transfer::running_in_wsl() {
                     return Err("This PC's Windows side is reached only from a hub in its WSL".into());
                 }
-                Ok(Arc::new(crate::interop::InteropConnector { exe: w.exe.clone() }))
+                Ok(Arc::new(crate::interop::InteropConnector::new(w.exe.clone())))
             }
             TargetTransport::Wsl(w) => {
                 if !cfg!(windows) && self.wsl.wsl_exe.is_none() {

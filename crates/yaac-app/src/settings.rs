@@ -4,7 +4,7 @@
 use egui::{self, Margin, RichText, pos2, vec2};
 use yaac_core::attention::Mark;
 use yaac_core::components::ComponentStatus;
-use yaac_core::settings::{CHOOSE_DISTRO, DistroOption, DistroPhase, DistroPicker, LEGEND, Page, SshAction, diagnostics, distro_picker, kind_label, providers_view, targets_view};
+use yaac_core::settings::{CHOOSE_DISTRO, DistroOption, DistroPhase, DistroPicker, LEGEND, Page, SshAction, TargetAction, WINDOWS_HEADING, diagnostics, distro_picker, kind_label, providers_view, targets_view};
 use yaac_core::ssh_setup::{Credential, Phase, Revoke, RevokePhase, Secret, SetupRecord, SignInMethod, SshConn, SshSetup, SshSetupBackend, StepLine, StepMark, form_ready};
 use yaac_protocol::attach::{ConnectionStatus, SshTransport, TargetTransport, WslTransport};
 use yaac_protocol::{InstanceId, ModelId, TargetId};
@@ -330,6 +330,54 @@ fn targets(ui: &mut egui::Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
         });
         if let Some(detail) = &target.entry.state.detail {
             ui.label(widgets::secondary(detail, &p));
+        }
+    }
+
+    // This PC's Windows, from a hub in one of its WSL distros (`windowsInterop`, P429).
+    if !v.windows.is_empty() {
+        widgets::heading(ui, WINDOWS_HEADING);
+    }
+    for row in &v.windows {
+        let mut unavailable_reason = None;
+        ui.horizontal(|ui| {
+            ui.set_min_height(34.0);
+            cell(ui, 150.0, RichText::new(&row.name).font(theme::bold(size::UI)));
+            widgets::mark(ui, &p, row.mark, 16.0);
+            ui.label(&row.line);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if widgets::switch(ui, &p, row.enabled).on_hover_text(if row.enabled { "Disable" } else { "Enable" }).clicked() {
+                    actions.push(Action::TargetEnabled(row.id.clone(), !row.enabled));
+                }
+                ui.add_space(12.0);
+                for a in row.actions.iter().rev() {
+                    match a {
+                        TargetAction::Retry => {
+                            if widgets::plain(ui, &p, "Retry", None).clicked() {
+                                actions.push(Action::Retry(row.id.clone()));
+                            }
+                        }
+                        TargetAction::UpdateNow => {
+                            if widgets::plain(ui, &p, "Update now", None).clicked() {
+                                actions.push(Action::UpdateDaemon(row.id.clone()));
+                            }
+                        }
+                        TargetAction::UpdateUnavailable(why) => {
+                            widgets::unavailable(ui, &p, "Update now", "");
+                            unavailable_reason = Some(why.clone());
+                        }
+                    }
+                }
+            });
+        });
+        ui.horizontal(|ui| {
+            ui.add_space(156.0);
+            let facts = row.daemon.iter().cloned().chain(std::iter::once(row.exe.clone())).collect::<Vec<_>>().join(" · ");
+            ui.label(widgets::secondary(facts, &p));
+        });
+        if let Some(r) = unavailable_reason {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                ui.label(widgets::secondary(r, &p));
+            });
         }
     }
 

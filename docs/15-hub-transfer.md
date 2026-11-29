@@ -401,6 +401,19 @@ TODO: Publish a Linux aarch64 hub build.
 
 Target transport: `windowsInterop { exe }`, the PC's Windows `yaacd` reached from its WSL hub.
 
+**Its name and its updates** (P429, *Proposed*). The move names it **This PC (Windows)** when it
+still has the name the Windows hub seeded for its local target (`local`, `local (2)`, …) — in
+the hub in WSL, *local* is the distro — and a hub starting with such a settings file renames it
+the same way; a name the user chose is kept. Its connector declares the `yaacd` build it starts
+(`Connector::daemon_build`): the hub's own daemon build, since `yaac.exe local-daemon` starts
+the bundle of the install, and the hub in WSL is that install's release (the move places this
+build's Linux hub; an update of YAAC for Windows brings the hub to its build, P423). So an
+older Windows `yaacd` is asked to hand over when idle and offers **Update now**, as any local
+one. After the hand-over the next `yaac.exe local-daemon` starts the newer bundle; should the
+install be older after all, the old build serves again and the loop guard shows the update as
+stuck, with why, without asking again. Settings → Targets lists it in its own **Windows**
+section ([07 UI](07-ui.md#targets)).
+
 Attach (window/phone ⇄ hub):
 - `hub/transfer/candidates {}` → `{ candidates: [{ targetId, label, eligible, reason?, warning? }] }`
 - `hub/transfer/start { opId, targetId }` → `{ }` once accepted; then progress notifications.
