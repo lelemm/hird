@@ -37,7 +37,7 @@ Tailscale name or address in **Add a hub**. To save and select it from a termina
 Use `host:port` to override port 47380. The selection is saved for the next launch. Choose
 **Run a hub on this computer** to enable a local hub on Arch. Installing the tarball or
 opening the launcher for the first time leaves the local hub off until that choice is made.
-To update the Linux window, install the archive of the matching hub release.
+For a per-user install, the window can [download and install updates](#updating-on-linux-p436).
 
 For a test build from source, set the numeric id from the Windows hub's `yaac.exe --version`
 when compiling. For example, to attach to `yaac 0.1.0+1067`, use workspace version `0.1.0`:
@@ -242,8 +242,8 @@ sample the Rust parser is tested against):
 `schema` is the format: a reader uses only the schema it knows (a manifest of another one
 offers no update) and ignores fields it does not know, so fields are only ever added.
 `build` is the number the updater compares; each artefact's `version` is its own version with
-the same build id. The desktop updater reads only the installer; the phone uses the `android`
-entry's SHA-256 to check its download.
+the same build id. The Windows updater reads the installer, the Linux desktop updater reads
+`desktop-linux-x86_64`, and the phone uses the `android` entry to check its download.
 
 ## Updating
 
@@ -295,6 +295,34 @@ with a numeric build id checks for updates. Development builds leave the updater
 Settings → **About** → Components has a row **YAAC (latest release)**: the latest
 release's build and whether this YAAC is behind it, or why the latest check is unavailable.
 It also shows when the last check finished in local time, including after a failed check.
+
+### Updating on Linux (P436)
+
+**Proposed.** The Linux egui window checks GitHub at startup and every 10 minutes, with the
+same title-row **Download** icon, progress bar, **Restart to update** action, and release status
+under **Settings → About → Components**. Development builds skip the updater. If the running
+executable or its directory cannot be updated by the current user, Components says *Updates
+come from your package manager.*
+
+- If a remote hub refuses the window because the hub runs a newer release, the mismatch
+  page and title row offer that exact build, even if GitHub lists a newer release as latest.
+  The update is downloaded only after a click. If the hub is older, the window says which
+  build it runs and asks the user to update the hub to the window's build.
+- The worker downloads `yaac-linux-x86_64.tar.gz` under `$XDG_DATA_HOME/yaac/updates` (by
+  default `~/.local/share/yaac/updates`). Each executable path has its own subdirectory.
+  As the bytes arrive the worker checks the manifest's size and SHA-256. It extracts the
+  archive into a temporary staging directory and checks that `yaac --version` prints the
+  release's exact build before recording the verified archive in `pending.json`.
+- **Restart to update** installs on a worker. The updater rechecks the archive, stages it,
+  and atomically renames the new executable over the running executable's path. It also
+  refreshes an existing launcher and icon at the paths above for the standard
+  `~/.local/bin/yaac` install, preserving the launcher's `Exec` line. The window re-execs
+  itself with its original arguments.
+- A verified pending update can also install on the next start. YAAC marks it attempted
+  before replacing files. If the attempt fails, the window reports it with the path to
+  `install.log`. The same pending update is never attempted again. With **This PC**
+  selected, installation waits until the window uses a remote hub, so restarting for an
+  update cannot trigger a local hub handover.
 
 ### Updating with the hub in WSL
 

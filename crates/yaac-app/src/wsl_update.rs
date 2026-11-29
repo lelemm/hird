@@ -67,6 +67,7 @@ impl WslHub {
 
     /// This PC's hub, when it moved into one of its WSL distros (its tombstone, including one
     /// from before `via`).
+    #[cfg(not(target_os = "linux"))]
     pub(crate) fn of_this_pc(paths: &HubPaths) -> Option<Self> {
         let t = yaac_hub::paths::moved_tombstone(paths).ok().flatten()?;
         let via = t.via.or_else(|| crate::wsl_service::via_from_old_tombstone(paths))?;
@@ -191,6 +192,7 @@ pub(crate) fn stop_for_update(hub: &WslHub, from_build: &str, data_dir: &Path, o
 }
 
 /// [`stop_for_update`] for this PC's hub, when it is in WSL: what runs before the installer.
+#[cfg(not(target_os = "linux"))]
 pub(crate) fn before_install(paths: &HubPaths, build: &str) -> Result<(), String> {
     let Some(hub) = WslHub::of_this_pc(paths) else { return Ok(()) };
     stop_for_update(&hub, build, &paths.data_dir, &SystemWsl::new(paths, None), DAEMONS_WAIT)

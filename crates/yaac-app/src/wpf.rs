@@ -712,12 +712,12 @@ fn caption_update_tracks_the_shared_update_phases() {
     assert!(caption_update(&Phase::Idle).is_null());
     assert_eq!(caption_update(&Phase::Available(found.clone()))["action"], "download");
 
-    let progress = caption_update(&Phase::Downloading { found: found.clone(), done: 3, total: 4 });
+    let progress = caption_update(&Phase::Downloading { source: crate::updater::DownloadSource::Latest(found.clone()), done: 3, total: 4 });
     assert!(progress["action"].is_null());
     assert_eq!(progress["progress"], 0.75);
     assert_eq!(progress["tooltip"], "Downloading YAAC 0.1.0+1005 · 75%");
 
-    let failed = caption_update(&Phase::Failed { found, message: "connection closed".into() });
+    let failed = caption_update(&Phase::Failed { source: crate::updater::DownloadSource::Latest(found), message: "connection closed".into() });
     assert_eq!(failed["action"], "download");
     assert!(failed["tooltip"].as_str().unwrap().contains("Try again"));
 

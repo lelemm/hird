@@ -128,7 +128,7 @@ pub(crate) struct Launch {
     pub shell: tray::Shell,
     /// Put an icon in the tray (not for screenshots and tests).
     pub tray: bool,
-    /// The in-app updater (D136): off unless this is the real window on Windows.
+    /// The in-app updater (D136, P436) for the real desktop window.
     pub updater: updater::Updater,
 }
 
@@ -304,6 +304,8 @@ fn run_window(args: &[String]) -> ExitCode {
     }
     #[cfg(feature = "hub")]
     let mut desk_hubs = attach.clone().map(app::DeskHubs::new);
+    #[cfg(all(feature = "hub", target_os = "linux"))]
+    let hub_arg = hub_arg.filter(|_| !updater::resuming_linux_window(BUILD));
     #[cfg(feature = "hub")]
     if let (Some(address), Some(desk)) = (hub_arg, &mut desk_hubs)
         && let Err(e) = desk.saved.select_remote_for_launch(address)
@@ -311,30 +313,36 @@ fn run_window(args: &[String]) -> ExitCode {
         eprintln!("yaac: {e}");
         return ExitCode::FAILURE;
     }
-    // The in-app updater (D136): only the real window on Windows, in YAAC's own updates folder.
-    // A verified update for a newer build that was downloaded earlier is installed now,
-    // instead of starting (the installer starts YAAC again).
+    // Install a previously verified update before opening the window (D136, P436).
     #[cfg(feature = "hub")]
     let updates = attach.as_ref().filter(|_| updater::ENABLED && shots.is_none()).map(|c| c.paths.data_dir.join("updates"));
     #[cfg(not(feature = "hub"))]
     let updates: Option<std::path::PathBuf> = None;
-    // This PC's hub in WSL holds yaac.exe (its `local-daemon`): it is stopped first (P423).
-    #[cfg(feature = "hub")]
-    let hub_paths = attach.as_ref().map(|c| c.paths.clone());
-    let before_install = || -> Result<(), String> {
-        #[cfg(feature = "hub")]
-        if let Some(paths) = &hub_paths {
-            return wsl_update::before_install(paths, BUILD);
-        }
-        Ok(())
-    };
     let updater = match updates {
-        Some(dir) => match updater::at_start(&dir, BUILD, before_install) {
-            updater::AtStart::Exit => return ExitCode::SUCCESS,
-            updater::AtStart::Continue(notice) => updater::Updater::new(updater::Config::github(dir), BUILD, notice),
-        },
-        None if cfg!(target_os = "linux") => updater::Updater::off("Install the matching Linux desktop release to update this window."),
-        None if !updater::ENABLED => updater::Updater::off("updates are offered on Windows only"),
+        #[cfg(not(target_os = "linux"))]
+        Some(dir) => {
+            // This PC's hub in WSL holds yaac.exe and is stopped before Setup (P423).
+            let before_install = || {
+                #[cfg(feature = "hub")]
+                if let Some(c) = &attach {
+                    return wsl_update::before_install(&c.paths, BUILD);
+                }
+                Ok(())
+            };
+            match updater::at_start(&dir, BUILD, before_install) {
+                updater::AtStart::Exit => return ExitCode::SUCCESS,
+                updater::AtStart::Continue(notice) => updater::Updater::new(updater::Config::github(dir), BUILD, notice),
+            }
+        }
+        #[cfg(target_os = "linux")]
+        Some(dir) => {
+            #[cfg(feature = "hub")]
+            let local_selected = desk_hubs.as_ref().is_some_and(app::DeskHubs::local_hub_selected);
+            #[cfg(not(feature = "hub"))]
+            let local_selected = false;
+            updater::Updater::for_linux(&dir, BUILD, local_selected)
+        }
+        None if !updater::ENABLED => updater::Updater::off("updates are offered on Windows and Linux"),
         None => updater::Updater::off("not checked in this window"),
     };
     // The renderer (D128): read before the window exists. Only a real start keeps a display

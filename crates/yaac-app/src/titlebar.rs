@@ -105,7 +105,7 @@ fn resize_edges(ui: &mut egui::Ui, full: Rect) {
 /// verified. Calm and monochrome, like the window buttons. Nothing while there is no update.
 pub(crate) fn update(ui: &mut egui::Ui, full: Rect, p: &Palette, u: &crate::updater::Updater) -> Option<crate::updater::CaptionAction> {
     use crate::updater::CaptionAction;
-    let caption = u.phase.caption()?;
+    let caption = u.caption()?;
     let w = u.title_width();
     let r = Rect::from_min_size(pos2(full.right() - THREAD_CONTROLS_WIDTH - w, full.top()), vec2(w, HEIGHT));
     let clickable = caption.action.is_some();

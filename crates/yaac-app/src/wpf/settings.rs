@@ -1382,12 +1382,14 @@ fn about(app: &YaacApp) -> Value {
     ));
     match &app.updater.phase {
         Phase::Idle => {}
+        #[cfg(all(target_os = "linux", feature = "desktop"))]
+        Phase::Installing(_) => {}
         Phase::Available(found) => components.push(json!({
             "id": "update", "label": format!("YAAC {} is available", found.manifest.version),
             "actions": [with(action("update.download", "Download", true), json!({ "kind": "primary" }))]
         })),
-        Phase::Downloading { found, done, total } => components.push(json!({
-            "id": "update", "label": format!("Downloading YAAC {}…", found.manifest.version),
+        Phase::Downloading { source, done, total } => components.push(json!({
+            "id": "update", "label": format!("Downloading YAAC {}…", source.version()),
             "fields": [{ "id": "progress", "type": "progress", "value": (*total > 0).then(|| (100.0 * *done as f64 / *total as f64).min(100.0)) }]
         })),
         Phase::Ready(pending) => components.push(json!({

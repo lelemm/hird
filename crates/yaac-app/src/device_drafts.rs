@@ -65,6 +65,13 @@ impl DeviceDrafts {
         }
     }
 
+    #[cfg(all(target_os = "linux", feature = "desktop"))]
+    pub(crate) fn finish_writes(&mut self) -> Option<std::thread::JoinHandle<()>> {
+        let (tx, worker) = self.writer.take()?;
+        drop(tx);
+        Some(worker)
+    }
+
     fn apply(&mut self, writes: Vec<(String, Option<Value>)>) -> bool {
         let mut changed = false;
         for (key, value) in writes {
