@@ -25,7 +25,7 @@ default = ["desktop", "glow", "wgpu", "hub"]
 desktop = ["dep:eframe", "dep:rfd", "dep:arboard", "dep:ureq", "dep:cpal"]
 # The real hub: `yaac hub` and attaching to it. Without it the binary runs only `--demo`
 # (a window-only build for UI work).
-hub = ["dep:yaac-hub"]
+hub = ["dep:yaac-hub", "dep:ureq"]
 preview = ["desktop", "dep:yaac-preview"]
 # Both renderers are built in and chosen at start (D128, docs/02-architecture.md#the-renderer):
 # OpenGL through glow, the default (smaller and lighter);

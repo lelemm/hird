@@ -264,7 +264,7 @@ The window cannot start the service by itself as the user (it needs root); the l
 
 ### Updating from the phone
 
-**Proposed** (P403, the owner's request). When the [Android app](14-android.md#what-it-is-p372) runs a
+**Proposed** (P403, P432). When the [Android app](14-android.md#what-it-is-p372) runs a
 **newer** release build than the PC's hub, the phone's **Settings → About** shows **Update YAAC
 on <pc> to build <n>**. After a confirmation, the phone sends the hub `hub/update/request
 { build, opId }` with its own build. That request is part of the attach protocol's
@@ -278,9 +278,9 @@ The hub checks, in this order, and refuses with a reason (never silently):
 | The client attached over Tailscale and was admitted as this host's own login ([02](02-architecture.md#attaching-over-tailscale)). A window on the PC updates itself. | `update_not_allowed` |
 | It said `hub/hello` first (any build). | `hello_required` |
 | The build is a release build, `<version>+<digits>`, and its number is **higher** than the hub's. The hub is a release build too. Never the same build, never a downgrade. | `update_not_newer` |
-| This host can install YAAC this way: the `yaac` binary on Windows supplies the installer. A Linux hub has none. | `update_unsupported` ("not supported on this host") |
+| This host can install YAAC this way. The hub runs on Windows or serves that PC from WSL with a `windowsInterop` target. | `update_unsupported` ("not supported on this host") |
 | No other update is running or installing. | `update_in_progress` |
-| GitHub has the **published** release `v<version>-build.<n>`, whose `manifest.json` names exactly that build and lists an installer. | `update_unavailable` |
+| GitHub has the **published** release `v<version>-build.<n>`, whose `manifest.json` names exactly that build and lists an installer and, for WSL, a Linux hub for its architecture. | `update_unavailable` |
 
 The answer comes once the release is found: `{ build, size }`. The work runs on a thread of the
 hub's own, not on its I/O thread and not in its small upload pool (a download can take minutes).
@@ -293,6 +293,16 @@ marked `attempted`. Setup is started with `/VERYSILENT /SUPPRESSMSGBOXES /NOREST
 window and stops the hub. It replaces `yaac.exe` and the `yaacd` bundle, then starts the hub
 again (`autostart sync --start`) and the window (`/RELAUNCH`). The window starts the hub itself
 when *start at login* is off. Without `/RELAUNCH`, an interactive install is unchanged.
+
+With [the hub in this PC's WSL](15-hub-transfer.md#updating-from-a-phone-p432), the size and
+download progress cover both Windows Setup and the Linux hub. The WSL hub verifies the PC's move
+record and stages Setup under the Windows updates folder, separately from the desktop's pending
+update. The hub releases its Windows bridge and waits up to 15 seconds for
+`yaac.exe local-daemon` to clear before starting per-user Setup through Windows interop. When Setup
+finishes successfully, the hub replaces its Linux binary and exits so systemd can start the new
+build. The hub relaunches the Windows window after releasing its socket. Setup's
+`autostart sync --start` sees the move record and keeps the Windows hub off. Setup failure is
+shown on the phone with the Windows install log path.
 
 Every step goes to every client that said hello, whatever its build, as
 `hub/update/progress { opId, build, phase, done, total, message? }`. The phases are `checking`,

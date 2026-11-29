@@ -10,7 +10,7 @@
 
 use yaac_protocol::OpId;
 use yaac_protocol::attach::host_update::{CHECKING, DOWNLOADING, FAILED, INSTALLING, codes};
-use yaac_protocol::attach::{HostUpdateParams, HostUpdateProgress, HostUpdateResult};
+use yaac_protocol::attach::{ConnectionStatus, HostUpdateParams, HostUpdateProgress, HostUpdateResult, TargetTransport};
 
 use super::{ClientKey, Core, CoreEvent, ErrorObject, Hello, Message, RpcId, Value, attach, build_number, hub_err, parse, to_value};
 use crate::host_update::HostRelease;
@@ -25,6 +25,7 @@ pub(super) struct Running {
     op: OpId,
     build: String,
     phase: &'static str,
+    wsl: bool,
     done: u64,
     total: u64,
     /// The request, answered once the release is found (or not).
@@ -37,7 +38,8 @@ pub(crate) enum Event {
     Found { op: OpId, result: Result<(String, u64), String> },
     Progress { op: OpId, done: u64, total: u64 },
     Failed { op: OpId, message: String },
-    Installing { op: OpId },
+    Installing { op: OpId, ready: Option<std::sync::mpsc::Sender<()>> },
+    WslInstalled { op: OpId },
 }
 
 /// `<version>+<id>` with a numeric id and a version of digits, letters, `.` and `-` only: it
@@ -51,6 +53,19 @@ pub(crate) fn is_release_build(build: &str) -> bool {
 }
 
 impl Core {
+    pub(super) fn wsl_update_running(&self) -> bool {
+        self.host_update.as_ref().is_some_and(|r| r.wsl)
+    }
+
+    pub(super) fn installing_wsl_update(&self) -> bool {
+        self.host_update.as_ref().is_some_and(|r| r.wsl && r.phase == INSTALLING)
+    }
+
+    fn windows_targets(&self) -> Vec<yaac_protocol::TargetId> {
+        self.targets.values().filter(|t| t.def.enabled && matches!(t.def.transport, TargetTransport::WindowsInterop(_)))
+            .map(|t| t.def.id.clone()).collect()
+    }
+
     pub(super) fn host_update_request(&mut self, client: ClientKey, id: &RpcId, params: Value) -> Option<Result<Value, ErrorObject>> {
         let c = self.clients.get(&client)?;
         if !c.remote {
@@ -75,20 +90,24 @@ impl Core {
             return Some(Err(hub_err(codes::NOT_NEWER, format!("This computer already runs YAAC {mine}; it is never moved to an older or the same build ({wanted})."))));
         }
         let Some(installer) = self.cfg.host_installer.clone() else {
-            return Some(Err(hub_err(codes::UNSUPPORTED, "Updating YAAC from the phone is not supported on this host: the installer is for Windows.")));
+            return Some(Err(hub_err(codes::UNSUPPORTED, "Updating YAAC from the phone is not supported on this host.")));
         };
         if let Some(r) = &self.host_update {
             return Some(Err(hub_err(codes::IN_PROGRESS, format!("YAAC {} is already being installed on this computer ({}).", r.build, r.phase))));
         }
+        let wsl = installer.updates_wsl_hub();
+        if wsl && self.transfer.is_some() {
+            return Some(Err(hub_err(codes::IN_PROGRESS, "Wait for the hub move to finish before installing an update.")));
+        }
         let op = p.op_id;
         let build = wanted.to_owned();
-        self.host_update = Some(Running { op: op.clone(), build: build.clone(), phase: CHECKING, done: 0, total: 0, request: Some((client, id.clone())) });
+        self.host_update = Some(Running { op: op.clone(), build: build.clone(), phase: CHECKING, wsl, done: 0, total: 0, request: Some((client, id.clone())) });
         self.host_update_announce();
         let tx = self.tx.clone();
         let send = move |e: Event| {
-            let _ = tx.send(CoreEvent::HostUpdate(e));
+            tx.send(CoreEvent::HostUpdate(e)).is_ok()
         };
-        let started = std::thread::Builder::new().name("yaac-hub-update".into()).spawn(move || run(installer.as_ref(), &op, &build, &send));
+        let started = std::thread::Builder::new().name("yaac-hub-update".into()).spawn(move || run(installer.as_ref(), wsl, &op, &build, &send));
         if let Err(e) = started {
             self.host_update = None;
             return Some(Err(hub_err(codes::UNAVAILABLE, format!("Could not start the update: {e}"))));
@@ -123,14 +142,32 @@ impl Core {
             }
             Event::Failed { op, message } if op == r.op => {
                 let build = r.build.clone();
+                let resume = r.wsl && r.phase == INSTALLING;
                 self.host_update = None;
+                if resume {
+                    for id in self.windows_targets() {
+                        self.start_target(&id);
+                    }
+                }
                 crate::core::log(format!("the update to {build} failed: {message}"));
                 self.host_update_notify(&HostUpdateProgress { op_id: op, build, phase: FAILED.into(), done: 0, total: 0, message: Some(message) });
             }
-            Event::Installing { op } if op == r.op => {
+            Event::Installing { op, ready } if op == r.op => {
                 r.phase = INSTALLING;
                 self.host_update_announce();
+                if let Some(ready) = ready {
+                    let supervisors: Vec<_> = self.windows_targets().iter().filter_map(|id| {
+                        self.stop_target(id, super::state(ConnectionStatus::Offline, Some("YAAC is updating on Windows.".into())))
+                    }).collect();
+                    tokio::spawn(async move {
+                        for supervisor in supervisors {
+                            let _ = supervisor.await;
+                        }
+                        let _ = ready.send(());
+                    });
+                }
             }
+            Event::WslInstalled { op } if op == r.op => self.exit = Some(super::ExitReason::HostUpdated),
             _ => {}
         }
     }
@@ -153,7 +190,7 @@ impl Core {
 }
 
 /// The update thread: find, download and verify, start the installer. Each step once.
-fn run(installer: &dyn crate::host_update::HostInstaller, op: &OpId, build: &str, send: &dyn Fn(Event)) {
+fn run(installer: &dyn crate::host_update::HostInstaller, wsl: bool, op: &OpId, build: &str, send: &dyn Fn(Event) -> bool) {
     let release: HostRelease = match installer.find(build) {
         Ok(r) if r.build == build => r,
         Ok(r) => {
@@ -180,9 +217,22 @@ fn run(installer: &dyn crate::host_update::HostInstaller, op: &OpId, build: &str
         return;
     }
     // Said before the installer starts: it closes the window here within seconds.
-    send(Event::Installing { op: op.clone() });
-    if let Err(message) = installer.install(&release) {
-        send(Event::Failed { op: op.clone(), message });
+    let (ready, paused) = if wsl {
+        let (tx, rx) = std::sync::mpsc::channel();
+        (Some(tx), Some(rx))
+    } else {
+        (None, None)
+    };
+    if !send(Event::Installing { op: op.clone(), ready }) {
+        return;
+    }
+    if paused.is_some_and(|rx| rx.recv().is_err()) {
+        return;
+    }
+    match installer.install(&release) {
+        Err(message) => { send(Event::Failed { op: op.clone(), message }); }
+        Ok(()) if wsl => { send(Event::WslInstalled { op: op.clone() }); }
+        Ok(()) => {}
     }
 }
 
