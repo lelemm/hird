@@ -70,6 +70,9 @@ export class Journal {
   private bytes = 0;
   private fd: number | null = null;
   private readonly eventsFile: string;
+  private readonly fallbackFile: string;
+  private usingFallback = false;
+  private retryAppend: ReturnType<typeof setTimeout> | undefined;
   private readonly metaFile: string;
   private listeners = new Set<(entry: JournalEntry) => void>();
   /** No rewrite is tried before this time (one failed recently). */
@@ -84,6 +87,7 @@ export class Journal {
   ) {
     this.meta = meta;
     this.eventsFile = path.join(dir, "events.jsonl");
+    this.fallbackFile = path.join(dir, "events.append.jsonl");
     this.metaFile = path.join(dir, "meta.json");
   }
 
@@ -128,44 +132,65 @@ export class Journal {
   }
 
   private load(): void {
-    let text = "";
-    try {
-      text = fs.readFileSync(this.eventsFile, "utf8");
-    } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
-    }
-    // A trailing partial line is the remains of a crash mid-write: that event was never
-    // acknowledged or sent, so it is cut off. Any other unreadable line means corruption.
-    const cut = text.endsWith("\n") || text.length === 0 ? text.length : text.lastIndexOf("\n") + 1;
-    const truncateTo = cut < text.length ? Buffer.byteLength(text.slice(0, cut), "utf8") : -1;
-    let corrupt = false;
-    for (const line of text.slice(0, cut).split("\n")) {
-      if (line.length === 0) continue;
-      try {
-        const entry = JSON.parse(line) as JournalEntry;
-        if (typeof entry.seq !== "number" || !entry.event) throw new Error("bad entry");
-        const size = Buffer.byteLength(line, "utf8") + 1;
-        this.list.push(entry);
-        this.sizes.push(size);
-        this.bytes += size;
-      } catch {
-        corrupt = true;
-        break;
-      }
-    }
-    if (corrupt) {
+    if (!this.loadEntries(this.eventsFile) || !this.loadEntries(this.fallbackFile)) {
       Journal.setAside(this.eventsFile);
+      Journal.setAside(this.fallbackFile);
       this.list = [];
       this.sizes = [];
       this.bytes = 0;
       this.meta = { epoch: this.meta.epoch + 1, headSeq: 0, trimmedThrough: 0, complete: false, acks: {} };
       this.writeMeta();
-    } else if (truncateTo >= 0) {
-      fs.truncateSync(this.eventsFile, truncateTo);
     }
     const last = this.list.at(-1);
-    if (last && lastSeqOf(last) > this.meta.headSeq) this.meta.headSeq = lastSeqOf(last);
-    this.fd = fsio.openSync(this.eventsFile, "a", 0o600);
+    if (last) this.meta.headSeq = Math.max(this.meta.headSeq, lastSeqOf(last));
+    // The swap commits the trim. Recover the boundary if a crash kept the previous meta.
+    this.meta.trimmedThrough = this.list[0] ? this.list[0].seq - 1 : this.meta.headSeq;
+    if (this.meta.trimmedThrough > 0) this.meta.complete = false;
+    try {
+      if (fs.existsSync(this.fallbackFile)) {
+        // The fallback may contain events beyond the primary file, even after a failed swap.
+        this.fd = fsio.openSync(this.fallbackFile, "a", 0o600);
+        this.usingFallback = true;
+        this.scheduleAppendRecovery();
+      } else {
+        this.fd = fsio.openSync(this.eventsFile, "a", 0o600);
+      }
+    } catch (e) {
+      if (fs.existsSync(this.fallbackFile)) throw e;
+      this.fd = fsio.openSync(this.fallbackFile, "a", 0o600);
+      this.usingFallback = true;
+      this.scheduleAppendRecovery();
+    }
+  }
+
+  private loadEntries(file: string): boolean {
+    let text: string;
+    try {
+      text = fs.readFileSync(file, "utf8");
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+      return true;
+    }
+    // Cut off a partial last line left by a crash mid-write.
+    const cut = text.endsWith("\n") ? text.length : text.lastIndexOf("\n") + 1;
+    const alreadyMerged = this.list.at(-1);
+    for (const line of text.slice(0, cut).split("\n")) {
+      if (!line) continue;
+      try {
+        const entry = JSON.parse(line) as JournalEntry;
+        if (typeof entry.seq !== "number" || !entry.event) return false;
+        // A crash can leave the fallback in place after successfully merging it.
+        if (alreadyMerged && entry.seq <= lastSeqOf(alreadyMerged)) continue;
+        const size = Buffer.byteLength(line, "utf8") + 1;
+        this.list.push(entry);
+        this.sizes.push(size);
+        this.bytes += size;
+      } catch {
+        return false;
+      }
+    }
+    if (cut < text.length) fs.truncateSync(file, Buffer.byteLength(text.slice(0, cut), "utf8"));
+    return true;
   }
 
   get epoch(): number {
@@ -207,16 +232,15 @@ export class Journal {
     const entry: JournalEntry = { seq: this.meta.headSeq + 1, event };
     if (meta) entry.meta = meta;
     const line = `${JSON.stringify(entry)}\n`;
-    // Reopened here if a rewrite could not reopen it.
-    this.fd ??= fsio.openSync(this.eventsFile, "a", 0o600);
-    fs.writeSync(this.fd, line);
-    if (durable) fs.fsyncSync(this.fd);
+    if (this.fd === null) throw new Error("journal is closed");
+    fs.writeFileSync(this.fd, line);
+    if (durable || this.usingFallback) fs.fsyncSync(this.fd);
     this.meta.headSeq = entry.seq;
     this.list.push(entry);
     const size = Buffer.byteLength(line, "utf8");
     this.sizes.push(size);
     this.bytes += size;
-    if (this.bytes > this.opts.ceilingBytes) this.enforceCeiling();
+    if (!this.usingFallback && this.bytes > this.opts.ceilingBytes) this.enforceCeiling();
     for (const l of [...this.listeners]) l(entry);
     return entry;
   }
@@ -262,6 +286,7 @@ export class Journal {
    * (0 when the rewrite failed: the journal is then left as it was).
    */
   compact(): number {
+    if (this.usingFallback) return 0;
     const completed = new Set<string>();
     for (const e of this.list) if (e.event.type === "itemCompleted") completed.add(e.event.item.id);
     const out: JournalEntry[] = [];
@@ -299,7 +324,11 @@ export class Journal {
     const prev = this.meta.acks[client];
     this.meta.acks[client] = { seq: Math.min(Math.max(seq, prev?.seq ?? 0), this.meta.headSeq), at: now };
     this.trimToAcks(now);
-    this.writeMeta();
+    try {
+      this.writeMeta();
+    } catch (e) {
+      this.rewriteFailed(e);
+    }
   }
 
   /** Marks a client as seen, without moving its position. */
@@ -320,15 +349,17 @@ export class Journal {
 
   /** Drops every event at or below `seq`. */
   trimThrough(seq: number): void {
+    if (this.usingFallback) return;
     const idx = this.indexAfter(seq);
     // A compacted entry straddling `seq` is kept whole; the trim point is what is really gone.
     const kept = this.list.slice(idx);
     const firstKept = kept[0];
     const trimmed = firstKept ? Math.min(seq, firstKept.seq - 1) : Math.min(seq, this.meta.headSeq);
     if (trimmed <= this.meta.trimmedThrough && idx === 0) return;
-    this.meta.trimmedThrough = Math.max(this.meta.trimmedThrough, trimmed);
-    this.meta.complete = false;
-    this.rewrite(kept);
+    if (this.rewrite(kept)) {
+      this.meta.trimmedThrough = Math.max(this.meta.trimmedThrough, trimmed);
+      this.meta.complete = false;
+    }
   }
 
   private enforceCeiling(): void {
@@ -340,65 +371,90 @@ export class Journal {
     }
     if (drop === 0) return;
     const through = lastSeqOf(this.list[drop - 1]!);
-    this.meta.trimmedThrough = Math.max(this.meta.trimmedThrough, through);
-    this.meta.complete = false;
-    this.rewrite(this.list.slice(drop));
+    this.trimThrough(through);
   }
 
   /**
-   * Replaces the events file with `entries`. Returns false when that did not happen: the file
-   * and the in-memory list are then unchanged (the meta file may already carry a trim point
-   * the file has not caught up with, which is the conservative side). Never throws.
+   * Replaces the events file. Keep a second, appendable file open across the swap so the
+   * next event can be persisted even if Windows denies reopening the primary file.
    */
-  private rewrite(entries: JournalEntry[], now = Date.now()): boolean {
-    if (now < this.rewriteRetryAt) return false;
+  private rewrite(entries: JournalEntry[]): boolean {
+    if (Date.now() < this.rewriteRetryAt) return false;
     const lines = entries.map((e) => `${JSON.stringify(e)}\n`);
     const tmp = `${this.eventsFile}.tmp`;
     try {
       const fd = fsio.openSync(tmp, "w", 0o600);
       try {
-        fs.writeSync(fd, lines.join(""));
+        fs.writeFileSync(fd, lines.join(""));
         fs.fsyncSync(fd);
       } finally {
         fsio.closeSync(fd);
       }
-      // Meta first: if we crash between the two, headSeq/trim point are still conservative.
+      // Persist the head before a swap can remove its last entry.
       this.writeMeta();
+      if (!this.usingFallback) {
+        // A leftover fallback must be removed before this rewrite can trim its entries.
+        fs.rmSync(this.fallbackFile, { force: true });
+        const fallback = fsio.openSync(this.fallbackFile, "a", 0o600);
+        this.closeFd();
+        this.fd = fallback;
+        this.usingFallback = true;
+      }
     } catch (e) {
       removeQuietly(tmp);
-      this.rewriteFailed(e, now);
+      this.rewriteFailed(e);
       return false;
     }
-    // Windows does not replace a file while any handle to it is open, and libuv's rename has
-    // no POSIX semantics, so our own append handle has to be closed for the swap.
-    this.closeFd();
     let swapped = false;
     try {
       renameReplacing(tmp, this.eventsFile);
       swapped = true;
     } catch (e) {
       removeQuietly(tmp);
-      this.rewriteFailed(e, now);
+      this.rewriteFailed(e);
     }
+    if (swapped) {
+      this.list = entries;
+      this.sizes = lines.map((l) => Buffer.byteLength(l, "utf8"));
+      this.bytes = this.sizes.reduce((a, b) => a + b, 0);
+    }
+    // After a failed recovery swap the fallback may still hold the only copy of events.
     try {
-      // Whichever file now holds the journal: the new one, or the old one left whole.
-      this.fd = fsio.openSync(this.eventsFile, "a", 0o600);
-    } catch {
-      /* append reopens it */
+      if (swapped || (this.fd !== null && fs.fstatSync(this.fd).size === 0)) {
+        const primary = fsio.openSync(this.eventsFile, "a", 0o600);
+        this.closeFd();
+        this.fd = primary;
+        this.usingFallback = false;
+        removeQuietly(this.fallbackFile);
+      }
+    } catch (e) {
+      this.rewriteFailed(e);
     }
-    if (!swapped) return false;
-    this.list = entries;
-    this.sizes = lines.map((l) => Buffer.byteLength(l, "utf8"));
-    this.bytes = this.sizes.reduce((a, b) => a + b, 0);
-    if (this.rewriteFailing) {
+    if (this.usingFallback) this.scheduleAppendRecovery();
+    else if (swapped && this.rewriteFailing) {
       this.rewriteFailing = false;
       this.opts.log?.(`journal ${this.dir}: rewriting works again`);
     }
-    return true;
+    return swapped;
   }
 
-  private rewriteFailed(e: unknown, now: number): void {
-    this.rewriteRetryAt = now + (this.opts.rewriteRetryMs ?? 0);
+  private scheduleAppendRecovery(): void {
+    if (this.retryAppend || this.closed) return;
+    this.retryAppend = setTimeout(() => {
+      this.retryAppend = undefined;
+      if (!this.usingFallback) return;
+      this.rewrite(this.list);
+      if (this.usingFallback) this.scheduleAppendRecovery();
+      else {
+        this.trimToAcks(Date.now());
+        if (this.bytes > this.opts.ceilingBytes) this.enforceCeiling();
+      }
+    }, Math.max(20, this.rewriteRetryAt - Date.now()));
+    this.retryAppend.unref();
+  }
+
+  private rewriteFailed(e: unknown): void {
+    this.rewriteRetryAt = Date.now() + (this.opts.rewriteRetryMs ?? 0);
     if (this.rewriteFailing) return;
     this.rewriteFailing = true;
     this.opts.log?.(`journal ${this.dir}: could not rewrite the events file, kept it whole: ${(e as Error)?.message ?? e}`);
@@ -421,6 +477,7 @@ export class Journal {
   close(): void {
     if (this.closed) return;
     this.closed = true;
+    clearTimeout(this.retryAppend);
     try {
       this.writeMeta();
     } catch {
@@ -431,6 +488,8 @@ export class Journal {
 
   /** Deletes the journal's files (thread deleted). */
   destroy(): void {
+    this.closed = true;
+    clearTimeout(this.retryAppend);
     this.closeFd();
     fs.rmSync(this.dir, { recursive: true, force: true });
   }

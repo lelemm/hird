@@ -197,20 +197,23 @@ interface TurnState {
 }
 
 class InputQueue implements AsyncIterable<SDKUserMessage> {
-  private items: SDKUserMessage[] = [];
+  private items: Array<{ message: SDKUserMessage; taken?: () => void }> = [];
   private waiters: Array<(r: IteratorResult<SDKUserMessage>) => void> = [];
   private ended = false;
 
-  push(m: SDKUserMessage): boolean {
+  push(message: SDKUserMessage, taken?: () => void): boolean {
     if (this.ended) return false;
     const w = this.waiters.shift();
-    if (w) w({ value: m, done: false });
-    else this.items.push(m);
+    if (w) {
+      taken?.();
+      w({ value: message, done: false });
+    } else this.items.push({ message, taken });
     return true;
   }
 
   end(): void {
     this.ended = true;
+    this.items = [];
     for (const w of this.waiters.splice(0)) w({ value: undefined, done: true });
   }
 
@@ -218,7 +221,10 @@ class InputQueue implements AsyncIterable<SDKUserMessage> {
     return {
       next: () => {
         const m = this.items.shift();
-        if (m) return Promise.resolve({ value: m, done: false });
+        if (m) {
+          m.taken?.();
+          return Promise.resolve({ value: m.message, done: false });
+        }
         if (this.ended) return Promise.resolve({ value: undefined, done: true });
         return new Promise((resolve) => this.waiters.push(resolve));
       },
@@ -239,6 +245,7 @@ class Live {
   cancelQueued = false;
   /** Native lifecycle acknowledgements and optional follow-on turns, by command uuid. */
   readonly peerCommands = new Map<string, { acknowledge: (error?: Error) => void; beforeFollowOn?: () => void; started?: boolean; expired?: boolean }>();
+  prompt: { id: string; origin: TurnOrigin; taken: boolean; settle: (error?: Error) => void } | null = null;
   turn: TurnState | null = null;
   readonly requests = new Map<string, Pending>();
   readonly ours = new Set<string>();
@@ -307,7 +314,7 @@ class Live {
   }
 
   busy(): boolean {
-    return this.turn !== null || this.requests.size > 0 || this.background.size > 0 || this.hasQueuedPeer();
+    return this.turn !== null || this.prompt !== null || this.requests.size > 0 || this.background.size > 0 || this.hasQueuedPeer();
   }
 
   /** Whether closing the process now would kill background work. */
@@ -1063,6 +1070,8 @@ export class ClaudeProvider implements HarnessProvider {
       pathToClaudeCodeExecutable: exe,
       env: this.options.env,
       includePartialMessages: true,
+      // Match the CLI's acknowledgement to the submitted UUID, including on older CLIs.
+      extraArgs: { "replay-user-messages": null },
       // Subagents' own text and thinking too, so that each one's transcript streams (D151).
       forwardSubagentText: true,
       ...(resumed ? { resume: native } : { sessionId: native }),
@@ -1120,6 +1129,15 @@ export class ClaudeProvider implements HarnessProvider {
     // Nothing more can be handed to it: a prompt pushed now would start a turn no process
     // runs, a turn that would never end (a resumed session Claude Code cannot find, say).
     live.input.end();
+    const prompt = live.prompt;
+    live.prompt = null;
+    if (prompt) {
+      const error = prompt.taken
+        ? new InputOutcomeUnknown(`Claude Code ended without confirming the prompt${live.endedWhy ? `: ${live.endedWhy}` : ""}`)
+        : this.notTaken(live);
+      prompt.settle(error);
+    }
+
     if (live.pid !== null) {
       this.ownPids.set(live.pid, Date.now());
       this.children.remove(live.pid);
@@ -1181,11 +1199,34 @@ export class ClaudeProvider implements HarnessProvider {
     void this.refreshInfo(live.native);
   }
 
+  private confirmPrompt(live: Live, id: string): boolean {
+    const prompt = live.prompt;
+    if (!prompt || prompt.id !== id) return false;
+    live.prompt = null;
+    if (live.turn) {
+      prompt.settle(new InputOutcomeUnknown("Claude Code took the prompt while a different turn was running"));
+    } else {
+      this.beginTurn(live, id, prompt.origin);
+      prompt.settle();
+    }
+    return true;
+  }
+
   private onMessage(live: Live, m: SDKMessage): void {
     // Emitted by the SDK on the streaming CLI's stdout, absent from SDKMessage.
     const lifecycle = m as unknown as { type: string; command_uuid: string; state: string };
     if (lifecycle.type === "command_lifecycle") {
       const { command_uuid: id, state } = lifecycle;
+      if (live.prompt?.id === id) {
+        if (state === "started") this.confirmPrompt(live, id);
+        if (state === "refused" || state === "discarded" || state === "cancelled") {
+          const prompt = live.prompt;
+          live.prompt = null;
+          live.ours.delete(id);
+          prompt.settle(new Error(`Claude Code ${state} the prompt`));
+        }
+        return;
+      }
       const command = live.peerCommands.get(id);
       if (!command) return;
       if (state === "refused" || state === "discarded" || state === "cancelled") {
@@ -1237,6 +1278,7 @@ export class ClaudeProvider implements HarnessProvider {
       case "user": {
         const content = (m.message as { content?: unknown }).content;
         const uuid = typeof msg.uuid === "string" ? msg.uuid : null;
+        if (uuid && this.confirmPrompt(live, uuid)) return;
         if (uuid && live.ours.has(uuid)) return;
         if ((m as { isReplay?: boolean }).isReplay) return;
         this.ensureTurn(live, uuid ?? undefined);
@@ -1753,6 +1795,8 @@ export class ClaudeProvider implements HarnessProvider {
 
   private async send(live: Live, input: ProviderInput): Promise<TurnId> {
     const content = await this.userContent(input);
+    if (live.closing || live.ended) throw this.notTaken(live);
+    if (live.turn || live.prompt || live.hasQueuedPeer()) throw new Error("a turn or prompt is already running in this Claude Code session");
     const turnId = randomUUID();
     // Spawn tasks use the first-prompt path. A mailbox wake on an existing session uses
     // the native peer command's uuid as the turn id when Claude reports it has started.
@@ -1764,12 +1808,27 @@ export class ClaudeProvider implements HarnessProvider {
       else if (!live.turn && live.ended) throw new InputOutcomeUnknown(`Claude Code's process ended right after it queued the message${live.endedWhy ? `: ${live.endedWhy}` : ""}`);
       return turnId;
     }
+    let settle!: (error?: Error) => void;
+    const confirmed = new Promise<void>((resolve, reject) => {
+      settle = (error) => error ? reject(error) : resolve();
+    });
+    const prompt = { id: turnId, origin: input.origin, taken: false, settle };
+    live.prompt = prompt;
     live.ours.add(turnId);
-    if (!live.input.push({ type: "user", message: { role: "user", content }, parent_tool_use_id: null, uuid: turnId as SDKUserMessage["uuid"] })) {
+    if (!live.input.push({ type: "user", message: { role: "user", content }, parent_tool_use_id: null, uuid: turnId as SDKUserMessage["uuid"] }, () => { prompt.taken = true; })) {
+      live.prompt = null;
       live.ours.delete(turnId);
       throw this.notTaken(live);
     }
-    this.beginTurn(live, turnId, input.origin);
+    const timer = setTimeout(() => {
+      settle(new InputOutcomeUnknown("Claude Code did not confirm the prompt"));
+    }, 30_000);
+    timer.unref();
+    try {
+      await confirmed;
+    } finally {
+      clearTimeout(timer);
+    }
     return turnId;
   }
 
@@ -1804,7 +1863,7 @@ export class ClaudeProvider implements HarnessProvider {
   async startTurn(thread: NativeId, input: ProviderInput, overrides: TurnOverrides): Promise<TurnId> {
     const s = await this.threadSettings(thread);
     const current = this.live.get(thread);
-    if (current?.turn || current?.hasQueuedPeer()) throw new Error("a turn or peer command is already running in this Claude Code session");
+    if (current?.turn || current?.prompt || current?.hasQueuedPeer()) throw new Error("a turn or peer command is already running in this Claude Code session");
     if (overrides.model) s.model = overrides.model;
     if (overrides.effort) s.effort = overrides.effort;
     if (overrides.mode) s.mode = overrides.mode;
@@ -1813,7 +1872,7 @@ export class ClaudeProvider implements HarnessProvider {
     let live = await this.ensureLive(thread, this.attachmentDirs(thread, input));
     live = await this.applySettings(live, s);
     if (input.mesh?.length) await live.pidKnown;
-    if (live.turn || live.hasQueuedPeer()) throw new Error("a turn or peer command is already running in this Claude Code session");
+    if (live.turn || live.prompt || live.hasQueuedPeer()) throw new Error("a turn or peer command is already running in this Claude Code session");
     return this.send(live, input);
   }
 
@@ -1830,7 +1889,7 @@ export class ClaudeProvider implements HarnessProvider {
   async shellCommand(thread: NativeId, command: string, overrides: TurnOverrides, opId: string): Promise<TurnId> {
     const s = await this.threadSettings(thread);
     const current = this.live.get(thread);
-    if (current?.turn || current?.hasQueuedPeer()) throw new Error("a turn or peer command is already running in this Claude Code session");
+    if (current?.turn || current?.prompt || current?.hasQueuedPeer()) throw new Error("a turn or peer command is already running in this Claude Code session");
     if (overrides.model) s.model = overrides.model;
     if (overrides.effort) s.effort = overrides.effort;
     if (overrides.mode) s.mode = overrides.mode;
@@ -1838,7 +1897,7 @@ export class ClaudeProvider implements HarnessProvider {
     this.save();
     let live = await this.ensureLive(thread, []);
     live = await this.applySettings(live, s);
-    if (live.turn || live.hasQueuedPeer()) throw new Error("a turn or peer command is already running in this Claude Code session");
+    if (live.turn || live.prompt || live.hasQueuedPeer()) throw new Error("a turn or peer command is already running in this Claude Code session");
     const turnId = opUuid(opId);
     if (live.ours.has(turnId)) throw new InputOutcomeUnknown("this shell command was already handed to Claude Code");
     if (live.ended) throw this.notTaken(live);
@@ -2322,14 +2381,17 @@ export class ClaudeProvider implements HarnessProvider {
   async forceStop(thread: NativeId): Promise<void> {
     const live = this.live.get(thread);
     if (!live) return;
+    const turn = live.turn;
+    if (!turn) return;
+    await live.pidKnown;
+    if (live.ended || live.turn !== turn || this.live.get(thread) !== live) return;
     const pid = live.pid;
-    this.closeLive(live, "its turn did not stop when interrupted");
-    if (pid !== null) {
-      try {
-        process.kill(pid, "SIGKILL");
-      } catch {
-        /* already gone */
-      }
+    if (pid === null) throw new Error("Claude Code did not report its process ID");
+    const processes = this.options.processes ?? systemProcesses;
+    const child = this.children.get(pid);
+    if (!child || this.children.alive(pid)) {
+      // Keep tracking the query until its stream actually ends, even if the signal throws.
+      processes.kill(pid, "SIGKILL");
     }
   }
 

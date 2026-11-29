@@ -537,7 +537,7 @@ test("a turn that ignores the interrupt is reported as not responding, held anyw
     await sleep(300); // past the `deaf` step
     const r = await call(d, a, "stop_all");
     assert.equal(r.isError, false, r.text);
-    assert.match(r.text, /"Own".*: did not respond — its harness process was ended/);
+    assert.match(r.text, /"Own".*: did not respond — its turn ended after force Stop/);
     assert.match(r.text, /"Shared".*: did not respond — YAAC does not own/);
     assert.ok(fakeOf(d).forceStopped.includes(native(d, own)));
     assert.equal(stateOf(d, sh), "stopped", "held anyway");

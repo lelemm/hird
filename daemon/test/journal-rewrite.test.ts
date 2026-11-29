@@ -64,8 +64,8 @@ function fill(j: Journal, id = "a"): void {
   j.append({ type: "itemCompleted", item: item(id, "one two three four", "completed") } as ThreadEvent);
 }
 
-function onDisk(dir: string): unknown[] {
-  return fs.readFileSync(path.join(dir, "events.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+function onDisk(dir: string, file = "events.jsonl"): Array<{ seq: number }> {
+  return fs.readFileSync(path.join(dir, file), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
 }
 
 function journalIn(dir: string, extra: Partial<JournalOptions> = {}): Journal {
@@ -113,7 +113,8 @@ test("a failed swap keeps the journal whole, does not throw, and is logged once"
   // Once the file can be replaced again, the next rewrite catches up.
   Object.assign(fsio, real);
   j.ack("c1", j.epoch, 3);
-  assert.equal(j.compact() > 0 || j.entries().every((e) => e.event.type !== "itemDelta"), true);
+  assert.equal(j.trimmedThrough, 3);
+  assert.equal(j.entries()[0]?.seq, 4);
   assert.deepEqual(onDisk(dir), JSON.parse(JSON.stringify(j.entries())));
   assert.ok(logs.some((l) => l.includes("works again")), logs.join("\n"));
   j.close();
@@ -199,4 +200,107 @@ test("a turn completes (thread record and index updated) when the journal cannot
   assert.deepEqual(onDisk(path.join(dir, "journal")), JSON.parse(JSON.stringify(journal.entries())));
   await c.close();
   await daemon.stop("test");
+});
+
+test("a question and its turn completion reach the client during an append reopen failure", async () => {
+  const home = tmpHome("yaac-journal-");
+  const daemon = await startDaemon(home, { coalesceMs: 0, coalesceBytes: 1, journal: { rewriteRetryMs: 60_000 } });
+  const c = await client(daemon);
+  try {
+    const { threadId, turnId } = await startThread(c, "/fake say alpha beta gamma delta epsilon zeta eta theta");
+    const rt = daemon.core.thread(threadId)!;
+    const file = path.join(rt.journal!.dir, "events.jsonl");
+    const renames = failEventsRenames();
+    fsio.openSync = (name, flags, mode) => {
+      if (name === file && flags === "a") throw eperm(name, name);
+      return real.openSync(name, flags, mode);
+    };
+    await c.request("thread/subscribe", { threadId, epoch: 1, afterSeq: 0 });
+    await waitTurnDone(c, threadId, turnId);
+    assert.ok(renames.attempts > 0);
+
+    const next = await c.request("turn/start", { opId: opId(), threadId, input: text("/fake ask Continue? | yes | no") });
+    const question = await c.waitEvent(({ event }) => event.type === "itemStarted" && event.item.kind === "request", "question on fallback journal");
+    assert.ok(question.event.type === "itemStarted" && question.event.item.kind === "request");
+    await c.request("request/respond", { opId: opId(), threadId, requestId: question.event.item.requestId,
+      response: { requestKind: "question", answers: { q1: { selected: ["yes"] } } } });
+    await waitTurnDone(c, threadId, next.turnId);
+    assert.equal(rt.activeTurn, null);
+    const fallback = fs.readFileSync(path.join(rt.journal!.dir, "events.append.jsonl"), "utf8");
+    assert.match(fallback, /"requestKind":"question"/);
+    assert.match(fallback, /"type":"turnCompleted"/);
+  } finally {
+    await c.close();
+    await daemon.stop("test");
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("events are durable when both the swap and the append reopen are denied", async () => {
+  const dir = path.join(tmpHome(), "journal");
+  const j = journalIn(dir);
+  fill(j);
+  const entries = j.entries().length;
+  failEventsRenames();
+  fsio.openSync = (file, flags, mode) => {
+    if (file.endsWith("/events.jsonl") && flags === "a") throw eperm(file, file);
+    return real.openSync(file, flags, mode);
+  };
+  assert.equal(j.compact(), 0);
+  j.append({ type: "turnCompleted", turnId: "t1", status: "completed", at: "2026-01-01T00:00:00Z" });
+  j.append({ type: "itemStarted", item: {
+    id: "request:q", turnId: "t2", status: "inProgress", kind: "request",
+    requestId: "q", state: "pending", requestKind: "question", questions: [],
+  } }, undefined, true);
+  assert.equal(onDisk(dir).length, entries);
+  assert.deepEqual(onDisk(dir, "events.append.jsonl").map((e) => e.seq), [entries + 1, entries + 2]);
+  const expected = JSON.parse(JSON.stringify(j.entries()));
+  j.close();
+
+  Object.assign(fsio, real);
+  const reopened = journalIn(dir);
+  try {
+    assert.deepEqual(JSON.parse(JSON.stringify(reopened.entries())), expected, "both files replay in sequence");
+    await until(() => !fs.existsSync(path.join(dir, "events.append.jsonl")), "the append recovery merge");
+    assert.deepEqual(onDisk(dir), expected);
+  } finally {
+    reopened.close();
+  }
+});
+
+test("acks leave replay intact during a failed trim and can retry the same position after backoff", async () => {
+  const dir = path.join(tmpHome(), "journal");
+  const j = journalIn(dir, { rewriteRetryMs: 200 });
+  fill(j);
+  const renames = failEventsRenames();
+  j.ack("c", j.epoch, 3);
+  assert.equal(j.trimmedThrough, 0);
+  assert.equal(j.complete, true);
+  assert.equal(j.canReplay(j.epoch, 0), true);
+  const attempts = renames.attempts;
+  j.ack("c", j.epoch, 3);
+  assert.equal(renames.attempts, attempts);
+  Object.assign(fsio, real);
+  await new Promise((resolve) => setTimeout(resolve, 210));
+  j.ack("c", j.epoch, 3);
+  assert.equal(j.trimmedThrough, 3);
+  assert.equal(j.entries()[0]?.seq, 4);
+  j.close();
+});
+
+test("a locked meta file does not fail an acknowledgement", () => {
+  const dir = path.join(tmpHome(), "journal");
+  const j = journalIn(dir);
+  fill(j);
+  fsio.renameSync = (from, to) => {
+    if (to.endsWith("/meta.json")) throw eperm(from, to);
+    real.renameSync(from, to);
+  };
+  assert.doesNotThrow(() => j.ack("c", j.epoch, 3));
+  assert.equal(j.trimmedThrough, 0);
+  assert.equal(j.entries().length, 6);
+  Object.assign(fsio, real);
+  j.ack("c", j.epoch, 3);
+  assert.equal(j.trimmedThrough, 3);
+  j.close();
 });
