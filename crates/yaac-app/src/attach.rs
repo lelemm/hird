@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 
 use yaac_core::link::HubLink;
 use yaac_hub::HubPaths;
-use yaac_hub::autostart::{Autostart, local_hub_wanted};
+use yaac_hub::autostart::Autostart;
 use yaac_hub::client::HubClient;
 use yaac_protocol::rpc::Message;
 
@@ -334,7 +334,7 @@ fn connect_or_start(config: &AttachConfig, waker: &Waker) -> Result<HubClient, S
             }
         }
     }
-    if !local_hub_wanted(&config.paths, config.autostart.as_ref()).map_err(|e| format!("cannot read the local hub choice: {e}"))? {
+    if !crate::local_hub::wanted(config)? {
         return Err("The local hub has not been enabled on this computer.".into());
     }
     spawn_hub(config).map_err(|e| format!("could not start the hub: {e}"))?;

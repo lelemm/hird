@@ -18,12 +18,11 @@ use crate::attach::{AttachConfig, spawn_hub};
 const STEP: Duration = Duration::from_secs(20);
 const POLL: Duration = Duration::from_millis(25);
 
-pub(crate) fn wanted(paths: &HubPaths) -> Result<bool, String> {
-    if moved(paths)? {
+pub(crate) fn wanted(config: &AttachConfig) -> Result<bool, String> {
+    if moved(&config.paths)? {
         return Ok(false);
     }
-    let entry = login_entry().ok();
-    local_hub_wanted(paths, entry.as_ref()).map_err(choice_error)
+    local_hub_wanted(&config.paths, config.autostart.as_ref()).map_err(choice_error)
 }
 
 /// The installer and login-setting reconciliation use the same choice. A fresh profile
@@ -127,6 +126,7 @@ fn retire_with(paths: &HubPaths, entry: &Autostart, build: &str) -> Result<(), S
     remove_autostart(entry).map_err(|e| e.to_string())
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct LocalHubUsage {
     pub(crate) tailscale_enabled: bool,
     pub(crate) remote_clients: usize,
@@ -266,7 +266,10 @@ mod tests {
             Ok(())
         };
         install_autostart(entry).unwrap();
-        assert!(local_hub_wanted(paths, Some(entry)).unwrap());
+        assert!(wanted(&config).unwrap());
+        let mut separate_profile = config.clone();
+        separate_profile.autostart = None;
+        assert!(!wanted(&separate_profile).unwrap(), "a profile without a configured login entry does not adopt it");
         assert!(sync_with(paths, entry, true, spawn).unwrap());
         assert_eq!(launches.get(), 1);
         remove_autostart(entry).unwrap();
@@ -323,7 +326,7 @@ mod tests {
         assert_eq!(hub.join().unwrap().unwrap().reason, yaac_hub::ExitReason::Shutdown);
         assert!(HubClient::connect(&paths.socket()).is_err());
         assert_eq!(local_hub_choice(paths).unwrap(), Some(false));
-        assert!(!wanted(paths).unwrap());
+        assert!(!wanted(&config).unwrap());
         assert!(!autostart_installed(entry));
         assert_eq!(std::fs::read(paths.settings_file()).unwrap(), settings_before);
         for store in [paths.cache_file(), paths.drafts_file(), paths.relay_file()] {
@@ -334,7 +337,7 @@ mod tests {
 
         let hub = start();
         assert!(HubClient::connect(&paths.socket()).is_ok());
-        assert!(wanted(paths).unwrap());
+        assert!(wanted(&config).unwrap());
         assert!(autostart_installed(entry));
         assert_eq!(std::fs::read(paths.settings_file()).unwrap(), settings_before);
         retire_with(paths, entry, crate::BUILD).unwrap();
