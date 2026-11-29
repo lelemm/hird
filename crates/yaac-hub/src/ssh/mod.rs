@@ -310,6 +310,13 @@ impl Connector for GatedConnector {
     fn describe(&self) -> String {
         self.inner.describe()
     }
+
+    /// Must be passed through: without it the hub treats every SSH target's daemon as
+    /// unknown, never asks an older one to hand over and offers no **Update now** (seen live:
+    /// an SSH target stayed on the older yaacd while the WSL and Windows targets updated).
+    fn daemon_build(&self) -> Option<String> {
+        self.inner.daemon_build()
+    }
 }
 
 /// A user-only directory (created if missing).
@@ -326,6 +333,19 @@ pub(crate) fn private_dir(path: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_ssh_connector_says_which_daemon_build_it_installs() {
+        // The hub asks an older SSH daemon to hand over (and offers Update now) only when the
+        // connector names its bundle's build; the gating wrapper must not hide it.
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = yaac_transport::bootstrap::DaemonBundle { build: "0.1.0+1069-abcdef0123456789".into(), bytes: std::sync::Arc::from(&b"x"[..]), sha256: "00".into() };
+        let ssh = SshDefaults::new(dir.path(), dir.path(), Some(bundle), Vec::new());
+        let t = SshTransport { host: "devbox".into(), port: None, user: Some("dev".into()) };
+        assert_eq!(ssh.connector(&t, None).daemon_build().as_deref(), Some("0.1.0+1069-abcdef0123456789"));
+        let none = SshDefaults::new(dir.path(), dir.path(), None, Vec::new());
+        assert_eq!(none.connector(&t, None).daemon_build(), None);
+    }
 
     #[test]
     fn a_target_and_its_setup_name_the_same_server() {
