@@ -81,7 +81,9 @@ impl Home {
         let socket = config.paths.socket();
         let thread = std::thread::spawn(move || yaac_hub::run_hub(config));
         let deadline = Instant::now() + WAIT;
-        while !socket.exists() {
+        // The socket file appears at bind(), a moment before listen(): wait until a connection
+        // is actually accepted, or a fast client can be refused (seen in CI).
+        while !socket.exists() || HubClient::connect(&socket).is_err() {
             assert!(Instant::now() < deadline, "the hub did not start listening");
             if thread.is_finished() {
                 panic!("the hub exited at start: {:?}", thread.join());
