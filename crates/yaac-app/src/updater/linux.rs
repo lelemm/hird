@@ -196,7 +196,7 @@ impl Install {
             // A second profile can have its own download folder but use this same binary.
             let executable = File::open(&self.exe)
                 .map_err(|e| format!("cannot open the YAAC executable: {e}"))?;
-            flock(&executable, FlockOperation::NonBlockingLockExclusive)
+            let _exe_lock = UpdateLock::acquire(executable)
                 .map_err(|e| format!("cannot lock the YAAC executable: {e}"))?;
             self.check_path()?;
             if !super::verify(p) {
@@ -274,16 +274,31 @@ fn log(dir: &Path, message: &str) {
     }
 }
 
-fn lock(dir: &Path) -> Result<File, String> {
+struct UpdateLock(File);
+
+impl UpdateLock {
+    fn acquire(file: File) -> io::Result<Self> {
+        flock(&file, FlockOperation::NonBlockingLockExclusive)?;
+        Ok(Self(file))
+    }
+}
+
+impl Drop for UpdateLock {
+    fn drop(&mut self) {
+        // A concurrent fork can retain a copy of the descriptor until its child execs.
+        // Unlock the shared file description when this operation ends.
+        let _ = flock(&self.0, FlockOperation::Unlock);
+    }
+}
+
+fn lock(dir: &Path) -> Result<UpdateLock, String> {
     let file = OpenOptions::new()
         .create(true)
         .truncate(false)
         .write(true)
         .open(dir.join("update.lock"))
         .map_err(|e| format!("Cannot open the update lock in {}: {e}", dir.display()))?;
-    flock(&file, FlockOperation::NonBlockingLockExclusive)
-        .map_err(|e| format!("Cannot lock updates in {}: {e}", dir.display()))?;
-    Ok(file)
+    UpdateLock::acquire(file).map_err(|e| format!("Cannot lock updates in {}: {e}", dir.display()))
 }
 
 fn pending(dir: &Path) -> PendingRead {
@@ -314,13 +329,23 @@ pub(super) fn download(
     found: &Found,
     progress: &mut dyn FnMut(u64, u64),
 ) -> Result<Pending, String> {
+    download_with(install, &cfg.dir, found, |size, path| {
+        fetch(cfg, &found.installer_url, size, path, progress)
+    })
+}
+
+fn download_with(
+    install: &Install,
+    dir: &Path,
+    found: &Found,
+    fetch_archive: impl FnOnce(u64, &Path) -> Result<String, String>,
+) -> Result<Pending, String> {
     install.check_path()?;
     let asset = asset(&found.manifest)?;
-    let dir = &cfg.dir;
     fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     let _lock = lock(dir)?;
     let tmp = NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
-    if fetch(cfg, &found.installer_url, asset.size, tmp.path(), progress)? != asset.sha256 {
+    if fetch_archive(asset.size, tmp.path())? != asset.sha256 {
         return Err("the download does not match the release's SHA-256".into());
     }
     let version = found.manifest.label();
@@ -449,7 +474,8 @@ mod tests {
     use super::*;
     use crate::updater::tests::{serve, sha};
     use crate::updater::{
-        CaptionAction, DesktopInstall, Phase, Updater, check_asset, hub_update_target,
+        CaptionAction, DesktopInstall, Phase, Updater, check_asset, hub_update_target, run_worker,
+        save_download,
     };
 
     fn install(root: &Path) -> Install {
@@ -510,51 +536,52 @@ mod tests {
     }
 
     #[test]
+    fn finishing_an_operation_releases_the_lock_with_an_inherited_descriptor_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let held = lock(dir.path()).unwrap();
+        let inherited = held.0.try_clone().unwrap();
+        assert!(lock(dir.path()).is_err());
+        drop(held);
+        let _next = lock(dir.path()).unwrap();
+        drop(inherited);
+    }
+
+    #[test]
     fn verifies_download_size_hash_and_staged_version_before_publishing_pending() {
         let root = tempfile::tempdir().unwrap();
         let install = install(root.path());
         let bytes = archive(9);
-        let server = serve(|_| vec![("/archive/9".into(), 200, bytes.clone())]);
-        let cfg = Config {
-            latest_url: String::new(),
-            dir: root.path().join("updates"),
-            https_only: false,
-            timeout: Duration::from_secs(2),
-        };
-        let manifest = manifest(&server.base, 9, &bytes);
+        let dir = root.path().join("updates");
+        let manifest = manifest("https://example.invalid", 9, &bytes);
         let mut found = Found {
             installer_url: asset(&manifest).unwrap().url.clone(),
             manifest,
         };
+        let download = |found: &Found| {
+            download_with(&install, &dir, found, |size, path| {
+                save_download(bytes.as_slice(), size, path, &mut |_, _| {})
+            })
+        };
         let index = found.manifest.artifacts.len() - 1;
         found.manifest.artifacts[index].size += 1;
-        assert!(
-            download(&install, &cfg, &found, &mut |_, _| {})
-                .unwrap_err()
-                .contains("ended early")
-        );
+        let error = download(&found).unwrap_err();
+        assert!(error.contains("ended early"), "{error}");
         found.manifest.artifacts[index].size -= 1;
         found.manifest.artifacts[index].sha256 = sha(b"wrong archive");
-        assert!(
-            download(&install, &cfg, &found, &mut |_, _| {})
-                .unwrap_err()
-                .contains("SHA-256")
-        );
+        let error = download(&found).unwrap_err();
+        assert!(error.contains("SHA-256"), "{error}");
         found.manifest.artifacts[index].sha256 = sha(&bytes);
         found.manifest.build = 10;
         found.manifest.artifacts[index].version = "0.1.0+10".into();
-        assert!(
-            download(&install, &cfg, &found, &mut |_, _| {})
-                .unwrap_err()
-                .contains("expected yaac 0.1.0+10")
-        );
-        assert!(matches!(pending(&cfg.dir), PendingRead::Missing));
-        assert!(!cfg.dir.join(ARCHIVE).exists());
+        let error = download(&found).unwrap_err();
+        assert!(error.contains("expected yaac 0.1.0+10"), "{error}");
+        assert!(matches!(pending(&dir), PendingRead::Missing));
+        assert!(!dir.join(ARCHIVE).exists());
 
         found.manifest.build = 9;
         found.manifest.artifacts[index].version = "0.1.0+9".into();
-        let update = download(&install, &cfg, &found, &mut |_, _| {}).unwrap();
-        assert!(matches!(pending(&cfg.dir), PendingRead::Found(p) if p == update));
+        let update = download(&found).unwrap();
+        assert!(matches!(pending(&dir), PendingRead::Found(p) if p == update));
         assert_eq!(fs::read(&update.path).unwrap(), bytes);
     }
 
@@ -702,17 +729,29 @@ mod tests {
         let mut updater = Updater::new(cfg, "0.1.0+8", None);
         updater.install = install;
         updater.phase = Phase::Available(latest);
-        updater.start(&egui::Context::default());
+        let (send, requests) = std::sync::mpsc::channel();
+        updater.requests = Some(send);
         assert!(updater.follow_hub(true, Some("0.1.0+9")));
         let caption = updater.caption().unwrap();
         assert!(matches!(caption.action, Some(CaptionAction::Download)));
         assert!(caption.tooltip.contains("Update this window to 0.1.0+9"));
         updater.download();
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while matches!(updater.phase, Phase::Downloading { .. }) && Instant::now() < deadline {
-            updater.poll();
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        assert!(matches!(updater.phase, Phase::Downloading { .. }));
+
+        // Run the queued request to completion. Closing the sender also ends the worker
+        // once the results have been delivered, with no timeout tied to the test machine.
+        drop(updater.requests.take());
+        run_worker(
+            updater.cfg.as_ref().unwrap(),
+            &updater.install,
+            updater.build,
+            &requests,
+            Instant::now,
+            |msg| {
+                updater.tx.send(msg).unwrap();
+            },
+        );
+        updater.poll();
         assert!(
             matches!(&updater.phase, Phase::Ready(p) if p.version == "0.1.0+9"),
             "{updater:?}"

@@ -2870,9 +2870,9 @@ impl YaacApp {
             ui.painter().rect_filled(window, 0.0, p.bg);
             let remote_desktop = self.client.state.hub.last_error.is_some();
             ui.scope_builder(egui::UiBuilder::new().max_rect(rest), |ui| {
-                #[cfg(target_os = "linux")]
+                #[cfg(all(target_os = "linux", feature = "desktop"))]
                 let caption = self.updater.hub_caption();
-                #[cfg(not(target_os = "linux"))]
+                #[cfg(not(all(target_os = "linux", feature = "desktop")))]
                 let caption = None;
                 card_update = crate::first_run::update_needed(ui, &p, message, remote_desktop, caption.as_ref(), &mut actions);
             });

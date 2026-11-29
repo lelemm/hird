@@ -29,7 +29,9 @@ use std::time::{Duration, Instant, SystemTime};
 use sha2::{Digest, Sha256};
 #[cfg(any(feature = "desktop", feature = "hub"))]
 use yaac_core::update::Release;
-use yaac_core::update::{CheckSchedule, Manifest, Offer, Pending, PendingRead, ReleaseCheck, StartDecision, Throttle, decide_start, next_check, offer};
+#[cfg(any(not(target_os = "linux"), feature = "desktop", test))]
+use yaac_core::update::{StartDecision, decide_start};
+use yaac_core::update::{CheckSchedule, Manifest, Offer, Pending, PendingRead, ReleaseCheck, Throttle, next_check, offer};
 
 #[cfg(all(target_os = "linux", feature = "desktop"))]
 mod linux;
@@ -486,7 +488,12 @@ pub(crate) fn fetch(cfg: &Config, url: &str, size: u64, part: &Path, progress: &
     if resp.status().as_u16() != 200 {
         return Err(format!("the download answered HTTP {}", resp.status().as_u16()));
     }
-    let mut body = resp.body_mut().with_config().limit(size.saturating_add(1)).reader();
+    let body = resp.body_mut().with_config().limit(size.saturating_add(1)).reader();
+    save_download(body, size, part, progress)
+}
+
+#[cfg(any(feature = "desktop", feature = "hub"))]
+fn save_download(mut body: impl Read, size: u64, part: &Path, progress: &mut dyn FnMut(u64, u64)) -> Result<String, String> {
     let mut file = std::fs::File::create(part).map_err(|e| format!("cannot write {}: {e}", part.display()))?;
     let mut h = Sha256::new();
     let mut done = 0u64;
