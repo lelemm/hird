@@ -857,6 +857,8 @@ mod tests {
             host_windows: false,
             #[cfg(feature = "hub")]
             attach: None,
+            #[cfg(feature = "hub")]
+            desk_hubs: None,
             display: crate::display::DisplayState::default(),
             shell: crate::tray::Shell::new(),
             tray: false,

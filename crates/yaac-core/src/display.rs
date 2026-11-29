@@ -137,6 +137,8 @@ pub struct Plan {
     pub first: Renderer,
     /// Tried if the first fails to initialise.
     pub fallback: Option<Renderer>,
+    /// A final attempt after both of those fail.
+    pub last: Option<Renderer>,
     /// Why the first is not the user's choice ("… did not finish starting last time").
     pub skipped: Option<String>,
 }
@@ -152,30 +154,35 @@ pub fn plan(choice: Renderer, host: Host, built: Built, crashed: Option<Renderer
             return Plan {
                 first: Renderer::Vulkan,
                 fallback: software,
+                last: None,
                 skipped: Some(format!("{} did not finish starting last time", first.label(host))),
             };
         }
-        return Plan { first, fallback: Some(Renderer::Vulkan), skipped: None };
+        if crashed == Some(Renderer::Vulkan) {
+            return Plan { first, fallback: software, last: None, skipped: None };
+        }
+        let last = software.filter(|&r| crashed != Some(r));
+        return Plan { first, fallback: Some(Renderer::Vulkan), last, skipped: None };
     }
     if first == Renderer::WindowsWpf {
         let auto = Renderer::Auto.resolve(host, built);
         let fallback = (built.wgpu || built.glow).then_some(auto);
         if crashed == Some(first) && let Some(auto) = fallback {
-            return Plan { first: auto, fallback: software, skipped: Some(format!("{} did not finish starting last time", first.label(host))) };
+            return Plan { first: auto, fallback: software, last: None, skipped: Some(format!("{} did not finish starting last time", first.label(host))) };
         }
-        return Plan { first, fallback, skipped: None };
+        return Plan { first, fallback, last: None, skipped: None };
     }
     if first == Renderer::Software {
         let auto = Renderer::Auto.resolve(host, built);
-        return Plan { first, fallback: (auto != Renderer::Software).then_some(auto), skipped: None };
+        return Plan { first, fallback: (auto != Renderer::Software).then_some(auto), last: None, skipped: None };
     }
     if crashed == Some(first)
         && let Some(sw) = software
     {
         let skipped = format!("{} did not finish starting last time", first.label(host));
-        return Plan { first: sw, fallback: Some(first), skipped: Some(skipped) };
+        return Plan { first: sw, fallback: Some(first), last: None, skipped: Some(skipped) };
     }
-    Plan { first, fallback: software, skipped: None }
+    Plan { first, fallback: software, last: None, skipped: None }
 }
 
 /// The renderer that is running, for Settings.
@@ -308,7 +315,7 @@ mod tests {
     #[test]
     fn a_start_tries_the_choice_then_software() {
         let p = plan(Renderer::Direct3D12, Host::Windows, ALL, None);
-        assert_eq!(p, Plan { first: Renderer::Direct3D12, fallback: Some(Renderer::Software), skipped: None });
+        assert_eq!(p, Plan { first: Renderer::Direct3D12, fallback: Some(Renderer::Software), last: None, skipped: None });
         // Automatic is OpenGL through wgpu in a build that has wgpu (D132), else glow.
         assert_eq!(plan(Renderer::Auto, Host::Windows, ALL, None).first, Renderer::WgpuGl);
         assert_eq!(plan(Renderer::Auto, Host::Windows, Built { glow: true, wgpu: false, wpf: false }, None).first, Renderer::Glow);
@@ -317,7 +324,18 @@ mod tests {
         // Without wgpu there is nothing to fall back to.
         assert_eq!(plan(Renderer::Glow, Host::Windows, Built { glow: true, wgpu: false, wpf: false }, None).fallback, None);
         // A choice this host cannot run (a file copied from Windows) is automatic.
-        assert_eq!(plan(Renderer::Direct3D12, Host::Unix, ALL, None).first, Renderer::WgpuGl);
+        assert_eq!(plan(Renderer::Direct3D12, Host::Unix, ALL, None).first, Renderer::Glow);
+    }
+
+    #[test]
+    fn automatic_on_linux_prefers_glow_then_wgpu() {
+        let start = plan(Renderer::Auto, Host::Unix, ALL, None);
+        assert_eq!((start.first, start.fallback, start.last), (Renderer::Glow, Some(Renderer::Vulkan), Some(Renderer::Software)));
+        let after_crash = plan(Renderer::Auto, Host::Unix, ALL, Some(Renderer::Glow));
+        assert_eq!((after_crash.first, after_crash.fallback), (Renderer::Vulkan, Some(Renderer::Software)));
+        assert!(after_crash.skipped.is_some());
+        let after_vulkan_crash = plan(Renderer::Auto, Host::Unix, ALL, Some(Renderer::Vulkan));
+        assert_eq!((after_vulkan_crash.first, after_vulkan_crash.fallback, after_vulkan_crash.last), (Renderer::Glow, Some(Renderer::Software), None));
     }
 
     #[test]
@@ -336,9 +354,9 @@ mod tests {
     fn wpf_is_explicit_migrates_the_legacy_id_and_can_fall_back() {
         let compat = Renderer::WindowsWpf;
         assert_eq!(Renderer::from_id("windows-compat"), Some(compat));
-        assert_eq!(plan(compat, Host::Windows, ALL, None), Plan { first: compat, fallback: Some(Renderer::WgpuGl), skipped: None });
+        assert_eq!(plan(compat, Host::Windows, ALL, None), Plan { first: compat, fallback: Some(Renderer::WgpuGl), last: None, skipped: None });
         assert_eq!(plan(compat, Host::Windows, ALL, Some(compat)).first, Renderer::WgpuGl);
-        assert_eq!(plan(compat, Host::Unix, ALL, None).first, Renderer::WgpuGl);
+        assert_eq!(plan(compat, Host::Unix, ALL, None).first, Renderer::Glow);
         assert_eq!(plan(compat, Host::Windows, Built { wpf: false, ..ALL }, None).first, Renderer::WgpuGl);
     }
 

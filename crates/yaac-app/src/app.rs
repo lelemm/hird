@@ -904,19 +904,23 @@ impl DeskHubs {
 /// A connection to the hub `config` names, and a client and SSH setup backend on it.
 #[cfg(feature = "hub")]
 fn connect_hub(config: AttachConfig, ctx: &egui::Context) -> (HubConn, Client, crate::ssh_hub::HubSsh) {
-    let attach = Arc::new(Mutex::new(HubAttach::start(config.clone(), waker(ctx))));
-    let mut c = hub_client(&attach, config.is_remote());
+    let remote = config.is_remote();
+    let link = if remote {
+        HubAttach::start_with_drafts(config.clone(), waker(ctx))
+    } else {
+        HubAttach::start(config.clone(), waker(ctx))
+    };
+    let attach = Arc::new(Mutex::new(link));
+    let mut c = hub_client(&attach, remote);
+    // Remote drafts stay on this device, even while the store is being read (P393).
+    if remote {
+        c.keep_drafts_on_device(Vec::new());
+    }
     let ssh = std::rc::Rc::new(std::cell::RefCell::new(crate::ssh_hub::SshBridge::new(ctx.clone())));
     let backend = crate::ssh_hub::HubSsh(ssh.clone());
-    // A hub on another machine (the phone, or a desktop on a remote hub): drafts stay on this
-    // device and never cross the link (P393).
-    let device_drafts = config.is_remote().then(|| crate::device_drafts::DeviceDrafts::open(&config.paths.data_dir));
-    if let Some(d) = &device_drafts {
-        c.keep_drafts_on_device(d.stored());
-    }
     let conn = HubConn {
         attach, config, shutdown_sent: false, restarted: false, prefs_loaded: false, prefs_asked: false,
-        next_reattach: None, reattach_delay: REATTACH_FIRST, ssh, device_drafts, moved_followed: false, lost_since: None,
+        next_reattach: None, reattach_delay: REATTACH_FIRST, ssh, device_drafts: None, moved_followed: false, lost_since: None,
     };
     (conn, c, backend)
 }
@@ -1127,7 +1131,11 @@ impl YaacApp {
         #[cfg(feature = "hub")]
         let mut hub = None;
         #[cfg(feature = "hub")]
-        let mut desk_hubs = None;
+        let desk_hubs = launch.desk_hubs.or_else(|| {
+            // Headless controllers can supply a single remote attach. Only local launches
+            // use the desktop's list.
+            launch.attach.clone().filter(|c| !c.is_remote()).map(DeskHubs::new)
+        });
         let (client, demo, scenario, clock, ssh): (Client, Option<DemoHub>, Scenario, Clock, Box<dyn SshSetupBackend>) = match launch.demo {
             Some(s) => {
                 let (c, h) = demo_client(s);
@@ -1135,31 +1143,21 @@ impl YaacApp {
             }
             None => {
                 #[cfg(feature = "hub")]
-                if let Some(config) = launch.attach {
-                    // A desktop window keeps saved hubs (P412); a client of a hub on another
-                    // machine started for one address (the phone's controllers) does not.
-                    let (config, held) = if config.is_remote() {
-                        (config, false)
-                    } else {
-                        let d = DeskHubs::new(config);
-                        let config = d.config();
-                        // This PC's hub in WSL was stopped for an update: it is brought to this
-                        // build before the window attaches (P423, `wsl_hub_upkeep`).
-                        let held = d.saved.needs_choice() || d.stopped_for_update().is_some();
-                        desk_hubs = Some(d);
-                        (config, held)
+                {
+                    let config = match &desk_hubs {
+                        // This PC's hub in WSL may have been stopped for an update (P423).
+                        Some(d) if d.saved.needs_choice() || d.stopped_for_update().is_some() => None,
+                        Some(d) => Some(d.config()),
+                        None => launch.attach,
                     };
-                    if held {
-                        let c = Client::new(Box::new(yaac_core::link::DetachedLink), crate::BUILD, ClientId::new("window"));
-                        (c, None, Scenario::Fleet, Clock::System, Box::new(HubSshPending::default()) as Box<dyn SshSetupBackend>)
-                    } else {
+                    if let Some(config) = config {
                         let (conn, c, backend) = connect_hub(config, &cc.egui_ctx);
                         hub = Some(conn);
                         (c, None, Scenario::Fleet, Clock::System, Box::new(backend) as Box<dyn SshSetupBackend>)
+                    } else {
+                        let c = Client::new(Box::new(yaac_core::link::DetachedLink), crate::BUILD, ClientId::new("window"));
+                        (c, None, Scenario::Fleet, Clock::System, Box::new(HubSshPending::default()) as Box<dyn SshSetupBackend>)
                     }
-                } else {
-                    let c = Client::new(Box::new(yaac_core::link::DetachedLink), crate::BUILD, ClientId::new("window"));
-                    (c, None, Scenario::Fleet, Clock::System, Box::new(HubSshPending::default()))
                 }
                 #[cfg(not(feature = "hub"))]
                 {
@@ -2015,7 +2013,8 @@ impl YaacApp {
     /// new connection, as a window started on that hub would have.
     #[cfg(feature = "hub")]
     pub(crate) fn attach_selected_hub(&mut self) {
-        let Some(config) = self.desk_hubs.as_ref().map(DeskHubs::config) else { return };
+        let Some(desk) = self.desk_hubs.as_ref().filter(|d| !d.saved.needs_choice()) else { return };
+        let config = desk.config();
         self.client.flush_drafts();
         self.keep_device_drafts(true);
         let (conn, client, backend) = connect_hub(config, &self.ctx);
@@ -2104,6 +2103,12 @@ impl YaacApp {
         self.wsl_hub_upkeep();
         let reclaim = self.reclaim_line();
         let Some(h) = &mut self.hub else { return };
+        if let Some(drafts) = h.attach.lock().ok().and_then(|mut a| a.take_device_drafts()) {
+            self.client.keep_drafts_on_device(drafts.stored());
+            h.device_drafts = Some(drafts);
+            // The link can now hand the controller its queued hub/hello result.
+            self.ctx.request_repaint();
+        }
         if let Some(history) = self.client.take_composer_history() {
             let newer = self.ui.composer_history_loading.take().unwrap_or_default();
             if let Ok(history) = history {
@@ -2175,7 +2180,12 @@ impl YaacApp {
                     Some(at) if now >= at => {
                         h.next_reattach = None;
                         h.reattach_delay = (h.reattach_delay * 2).min(REATTACH_MAX);
-                        let attach = Arc::new(Mutex::new(HubAttach::start(h.config.clone(), waker(&self.ctx))));
+                        let link = if h.device_drafts.is_some() {
+                            HubAttach::start(h.config.clone(), waker(&self.ctx))
+                        } else {
+                            HubAttach::start_with_drafts(h.config.clone(), waker(&self.ctx))
+                        };
+                        let attach = Arc::new(Mutex::new(link));
                         self.client.rebind(Box::new(SharedAttach(attach.clone())));
                         h.attach = attach;
                         h.prefs_loaded = false;
@@ -2790,6 +2800,8 @@ pub(crate) mod tests {
             host_windows: false,
             #[cfg(feature = "hub")]
             attach: None,
+            #[cfg(feature = "hub")]
+            desk_hubs: None,
             display: crate::display::DisplayState::default(),
             shell: crate::tray::Shell::new(),
             tray: false,
@@ -2875,6 +2887,7 @@ pub(crate) mod tests {
             shots: None,
             host_windows: false,
             attach: Some(config),
+            desk_hubs: None,
             display: crate::display::DisplayState::default(),
             shell: crate::tray::Shell::new(),
             tray: false,
@@ -2959,6 +2972,7 @@ pub(crate) mod tests {
             shots: None,
             host_windows: false,
             attach: Some(config),
+            desk_hubs: None,
             display: crate::display::DisplayState::default(),
             shell: crate::tray::Shell::new(),
             tray: false,
@@ -2996,10 +3010,11 @@ pub(crate) mod tests {
         let mut app = demo_app(ctx);
         // Nothing listens there: only the connection's device draft store is used.
         let config = AttachConfig::remote("127.0.0.1:9".into(), yaac_hub::HubPaths::under(dir));
-        let (conn, _, _) = connect_hub(config, ctx);
-        let stored = conn.device_drafts.as_ref().unwrap().stored();
+        let drafts = crate::device_drafts::DeviceDrafts::open(&config.paths.data_dir);
+        app.client.keep_drafts_on_device(drafts.stored());
+        let (mut conn, _, _) = connect_hub(config, ctx);
+        conn.device_drafts = Some(drafts);
         app.hub = Some(conn);
-        app.client.keep_drafts_on_device(stored);
         app
     }
 

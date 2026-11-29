@@ -11,6 +11,7 @@
 //! (`via`: `wsl.exe` or `ssh` to `yaac hub-bridge` there); its Tailscale `address` is the
 //! phones' way in. A hub that moved back to the PC's Windows is This PC again.
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -248,7 +249,7 @@ impl SavedHubs {
         let dir = path.parent().unwrap_or_else(|| Path::new("."));
         std::fs::create_dir_all(dir)?;
         let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
-        std::io::Write::write_all(&mut tmp, bytes)?;
+        tmp.write_all(bytes)?;
         tmp.persist(path)?;
         Ok(())
     }
@@ -296,16 +297,19 @@ impl SavedHubs {
     /// Selects or adds a direct Tailscale address from the command line, before the window
     /// opens. A failed write is reported before any connection is attempted.
     #[cfg(feature = "desktop")]
-    pub(crate) fn select_remote_for_launch(config_dir: &Path, address: &str) -> Result<(), String> {
+    pub(crate) fn select_remote_for_launch(&mut self, address: &str) -> Result<(), String> {
         let address = remote_address(address)?;
-        let mut saved = Self::load(config_dir);
-        saved.selected = saved.hubs.iter().position(|h| h.bridge().is_none() && h.address.as_deref() == Some(&address)).unwrap_or_else(|| {
-            saved.hubs.push(SavedHub { address: Some(address), ..Default::default() });
-            saved.hubs.len() - 1
+        self.selected = self.hubs.iter().position(|h| h.bridge().is_none() && h.address.as_deref() == Some(&address)).unwrap_or_else(|| {
+            self.hubs.push(SavedHub { address: Some(address), ..Default::default() });
+            self.hubs.len() - 1
         });
-        let bytes = serde_json::to_vec_pretty(&saved.file()).map_err(|e| e.to_string())?;
-        let path = config_dir.join(FILE);
-        Self::write(&path, &bytes).map_err(|e| format!("Could not save {}: {e}", path.display()))
+        self.chosen = true;
+        let bytes = serde_json::to_vec_pretty(&self.file()).map_err(|e| e.to_string())?;
+        let Some(path) = &self.path else { return Ok(()) };
+        // Supersede a write queued when loading the tombstone, if there was one.
+        self.writer.generation.fetch_add(1, Ordering::SeqCst);
+        let _guard = self.writer.lock.lock().map_err(|e| e.to_string())?;
+        Self::write(path, &bytes).map_err(|e| format!("Could not save {}: {e}", path.display()))
     }
 
     /// Renames the saved hub with this [`SavedHub::key`]: `label`, trimmed; empty goes back to
@@ -492,6 +496,22 @@ mod tests {
         assert_eq!(hubs.selected, 0);
         assert!(!hubs.remove(0), "never the last one");
         assert_eq!(SavedHubs::load(dir.path()).hubs.len(), 1);
+    }
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn a_cli_address_selects_an_existing_entry_without_losing_its_label() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut hubs = SavedHubs::load(dir.path());
+        hubs.add("desk", "Work", false).unwrap();
+        hubs.add("other", "", false).unwrap();
+        assert!(hubs.select(2));
+
+        hubs.select_remote_for_launch("desk:47380").unwrap();
+        let saved = SavedHubs::load(dir.path());
+        assert_eq!(saved.hubs.len(), 3);
+        assert_eq!(saved.current().name(), "Work");
+        assert!(!saved.needs_choice());
     }
 
     #[test]

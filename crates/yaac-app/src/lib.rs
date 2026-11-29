@@ -110,7 +110,6 @@ use yaac_core::demo::Scenario;
 pub const BUILD: &str = concat!(env!("CARGO_PKG_VERSION"), "+", env!("YAAC_BUILD_ID"));
 
 /// How the window starts.
-#[derive(Debug)]
 pub(crate) struct Launch {
     pub demo: Option<Scenario>,
     pub theme: theme::ThemeChoice,
@@ -118,6 +117,9 @@ pub(crate) struct Launch {
     pub host_windows: bool,
     #[cfg(feature = "hub")]
     pub attach: Option<attach::AttachConfig>,
+    /// Saved hubs, loaded before starting the desktop renderer.
+    #[cfg(feature = "hub")]
+    pub desk_hubs: Option<app::DeskHubs>,
     /// The renderer in use and the stored choice (D128).
     pub display: display::DisplayState,
     /// The tray and close behaviour (D127).
@@ -299,8 +301,10 @@ fn run_window(args: &[String]) -> ExitCode {
         return ExitCode::SUCCESS;
     }
     #[cfg(feature = "hub")]
-    if let (Some(address), Some(config)) = (hub_arg, &attach)
-        && let Err(e) = app::hubs::SavedHubs::select_remote_for_launch(&config.paths.config_dir, address)
+    let mut desk_hubs = attach.clone().map(app::DeskHubs::new);
+    #[cfg(feature = "hub")]
+    if let (Some(address), Some(desk)) = (hub_arg, &mut desk_hubs)
+        && let Err(e) = desk.saved.select_remote_for_launch(address)
     {
         eprintln!("yaac: {e}");
         return ExitCode::FAILURE;
@@ -380,7 +384,9 @@ fn run_window(args: &[String]) -> ExitCode {
         shots,
         host_windows,
         #[cfg(feature = "hub")]
-        attach,
+        attach: None,
+        #[cfg(feature = "hub")]
+        desk_hubs,
         display: display::DisplayState::default(),
         shell,
         tray,

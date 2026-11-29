@@ -27,6 +27,8 @@ use yaac_hub::autostart::{Autostart, install_autostart};
 use yaac_hub::client::HubClient;
 use yaac_protocol::rpc::Message;
 
+use crate::device_drafts::DeviceDrafts;
+
 /// Called from a background thread whenever something arrives (the window requests a repaint).
 pub type Waker = Arc<dyn Fn() + Send + Sync>;
 
@@ -120,14 +122,18 @@ impl AttachConfig {
     /// What a client of a hub on another machine says when the builds differ: it never
     /// replaces or restarts that hub (docs/14-android.md), so the hub's own advice (send
     /// `hub/shutdown`, update this window) does not apply. `None` for the local hub.
+    pub fn mismatch_text(&self) -> Option<String> {
+        self.mismatch_text_for(false)
+    }
+
     pub(crate) fn mismatch_text_for(&self, desktop: bool) -> Option<String> {
         if let Some(b) = &self.bridge {
             return Some(format!("The hub on {} is a different YAAC build. Move it back to this PC, or install the same build there.", b.label));
         }
         let address = self.remote.as_deref()?;
-        let client = if desktop { "this computer" } else { "this phone" };
+        let (hub, client) = if desktop { ("the hub", "this computer") } else { ("the PC", "this phone") };
         Some(format!(
-            "The hub on {} is a different YAAC build. Update YAAC on the hub or on {client} so they match.",
+            "The hub on {} is a different YAAC build. Update YAAC on {hub} or on {client} so they match.",
             machine_name(address)
         ))
     }
@@ -153,14 +159,14 @@ mod tests {
     fn a_remote_hubs_build_mismatch_names_the_pc_and_never_suggests_replacing_it() {
         let paths = HubPaths { config_dir: "c".into(), data_dir: "d".into(), runtime_dir: "r".into() };
         let remote = AttachConfig::remote("desk.tailnet.ts.net:47380".into(), paths.clone());
-        let text = remote.mismatch_text_for(false).unwrap();
-        assert_eq!(text, "The hub on desk is a different YAAC build. Update YAAC on the hub or on this phone so they match.");
+        let text = remote.mismatch_text().unwrap();
+        assert_eq!(text, "The hub on desk is a different YAAC build. Update YAAC on the PC or on this phone so they match.");
         assert!(!text.contains("shutdown"));
         assert_eq!(machine_name("100.64.0.7:47380"), "100.64.0.7");
         assert_eq!(machine_name("[fd7a:115c::1]:47380"), "fd7a:115c::1");
         assert_eq!(machine_name("desk"), "desk");
         let local = AttachConfig { paths, exe: PathBuf::new(), autostart: None, start_timeout: Duration::from_secs(1), remote: None, bridge: None };
-        assert!(local.mismatch_text_for(false).is_none());
+        assert!(local.mismatch_text().is_none());
     }
 
     #[test]
@@ -174,7 +180,7 @@ mod tests {
         assert_eq!(args, yaac_hub::transfer::wsl_bridge_argv("Ubuntu", Some("dev")));
         let config = AttachConfig::bridged(b, paths.clone());
         assert!(config.is_remote(), "never started or replaced from here");
-        assert!(config.mismatch_text_for(false).unwrap().contains("Ubuntu (WSL)"));
+        assert!(config.mismatch_text().unwrap().contains("Ubuntu (WSL)"));
 
         // SSH: YAAC's own key for that server when it is here, its known hosts, never prompts.
         let ssh: TargetTransport = serde_json::from_value(serde_json::json!({ "kind": "ssh", "host": "box", "user": "me" })).unwrap();
@@ -214,6 +220,7 @@ struct Slot {
     first_run: bool,
     /// The window-side choices read from the cache file's `ui_state` once connected.
     prefs: Option<Vec<(String, serde_json::Value)>>,
+    device_drafts: Option<DeviceDrafts>,
 }
 
 /// The window's link to the hub.
@@ -376,16 +383,21 @@ fn read_prefs(config: &AttachConfig) -> Vec<(String, serde_json::Value)> {
 impl HubAttach {
     /// Connect (or start the hub) in the background.
     pub fn start(config: AttachConfig, waker: Waker) -> Self {
-        Self::launch(config, waker, false)
+        Self::launch(config, waker, false, false)
+    }
+
+    /// Connect and load this device's draft store on the attach thread.
+    pub(crate) fn start_with_drafts(config: AttachConfig, waker: Waker) -> Self {
+        Self::launch(config, waker, false, true)
     }
 
     /// After the old hub answered `hub/shutdown`: wait for it to let go of its lock, start this
     /// build's hub, and connect to it.
     pub fn restart(config: AttachConfig, waker: Waker) -> Self {
-        Self::launch(config, waker, true)
+        Self::launch(config, waker, true, false)
     }
 
-    fn launch(config: AttachConfig, waker: Waker, after_shutdown: bool) -> Self {
+    fn launch(config: AttachConfig, waker: Waker, after_shutdown: bool, load_drafts: bool) -> Self {
         let slot: Arc<Mutex<Slot>> = Arc::default();
         let s = slot.clone();
         let spawned = std::thread::Builder::new().name("yaac-attach".into()).spawn(move || {
@@ -396,12 +408,14 @@ impl HubAttach {
                 waker();
                 return;
             }
+            let device_drafts = load_drafts.then(|| DeviceDrafts::open(&config.paths.data_dir));
             let outcome = connect_or_start(&config, &waker, &s);
             // The window reads the cache file directly (read-only); the hub is its only writer.
             // A remote hub's cache is on its own machine: nothing is read here.
             let prefs = if config.is_remote() { Vec::new() } else { read_prefs(&config) };
             if let Ok(mut g) = s.lock() {
                 g.prefs = Some(prefs);
+                g.device_drafts = device_drafts;
                 match outcome {
                     Ok(c) => g.client = Some(c),
                     Err(e) => g.error = Some(e),
@@ -438,6 +452,10 @@ impl HubAttach {
         self.slot.lock().ok()?.prefs.take()
     }
 
+    pub(crate) fn take_device_drafts(&mut self) -> Option<DeviceDrafts> {
+        self.slot.lock().ok()?.device_drafts.take()
+    }
+
     fn flush(&mut self) {
         let Ok(g) = self.slot.lock() else { return };
         let Some(c) = &g.client else { return };
@@ -458,6 +476,10 @@ impl HubLink for HubAttach {
     fn poll(&mut self) -> Option<Message> {
         self.flush();
         let g = self.slot.lock().ok()?;
+        // Restore drafts before the reply to hub/hello can open a composer.
+        if g.device_drafts.is_some() {
+            return None;
+        }
         g.client.as_ref()?.try_recv()
     }
 
