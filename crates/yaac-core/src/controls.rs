@@ -3,7 +3,7 @@
 //! at provider kind.
 
 use yaac_protocol::{
-    Capability, ContextUsage, EffortId, EffortInfo, InstanceId, ModeId, ModeInfo, ModelId, ModelInfo,
+    Capability, ContextUsage, EffortId, EffortInfo, InstanceId, ModeId, ModeInfo, ModeTier, ModelId, ModelInfo,
     ProviderDescriptor, ProviderStatus, Support, ThreadEffective, has_capability,
 };
 
@@ -249,16 +249,38 @@ fn effort_choice(efforts: &[EffortInfo], current: Option<&EffortId>, default: Op
     }
 }
 
+/// How a permission tier is named (P437); `None` for a tier this build does not know.
+pub fn tier_name(tier: &ModeTier) -> Option<&'static str> {
+    Some(match tier {
+        ModeTier::ReadOnly => "Read only",
+        ModeTier::Ask => "Ask",
+        ModeTier::Auto => "Auto",
+        ModeTier::FullAccess => "Full access",
+        ModeTier::Other(_) => return None,
+    })
+}
+
+/// A mode as the picker names it (P437): its tier as the main label and the harness's own name
+/// as the detail ("Full access · Bypass permissions"); the tier alone when the two are the same
+/// words; the harness's name alone for a mode without a (known) tier.
+pub fn mode_label(m: &ModeInfo) -> String {
+    match m.tier.as_ref().and_then(tier_name) {
+        Some(tier) if tier.eq_ignore_ascii_case(m.display_name.trim()) => tier.to_owned(),
+        Some(tier) => format!("{tier} · {}", m.display_name),
+        None => m.display_name.clone(),
+    }
+}
+
 fn mode_choice(modes: &[ModeInfo], current: Option<&ModeId>) -> Choice<ModeId> {
     let cur = current.cloned().or_else(|| modes.iter().find(|m| m.is_default).map(|m| m.id.clone()));
     let label = cur
         .as_ref()
-        .map(|id| modes.iter().find(|m| &m.id == id).map_or_else(|| id.to_string(), |m| m.display_name.clone()))
+        .map(|id| modes.iter().find(|m| &m.id == id).map_or_else(|| id.to_string(), mode_label))
         .unwrap_or_else(|| "default".to_owned());
     Choice {
         label: format!("mode: {label}"),
-        options: modes.iter().map(|m| (m.id.clone(), m.display_name.clone(), m.is_default)).collect(),
-        warn: cur.as_ref().is_some_and(|id| modes.iter().any(|m| &m.id == id && m.skips_approvals)),
+        options: modes.iter().map(|m| (m.id.clone(), mode_label(m), m.is_default)).collect(),
+        warn: cur.as_ref().is_some_and(|id| modes.iter().any(|m| &m.id == id && m.never_asks())),
         current: cur,
     }
 }

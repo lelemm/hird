@@ -366,23 +366,29 @@ in, and every approval that mode still asks for goes to the user as usual.
   description of it.
 - **Same provider instance: the same mode id.** A parent following its harness's own default
   (no mode chosen) gets a worker that follows it too.
-- **Another provider: mapped by what the modes mean,** never by id or provider kind. Each
-  provider reports, per mode, `skipsApprovals` and an `autonomy` level
-  ([04](04-providers.md#modes-and-how-permissive-they-are)); `skipsApprovals` counts as the top
-  level. The worker gets the most permissive of its provider's modes that is **no more
-  permissive than the parent's** — on a tie, the one with the parent's id, then the harness
-  default, then the first listed. Bypass on Claude Code becomes Full access on Codex, and the
-  reverse; Codex Auto (`workspace`) becomes Claude Code's Accept edits, since Claude Code's Auto
-  (`judged`) may approve more.
+- **Another provider: the same permission tier (P437, Proposed),** never by id or provider
+  kind. Each provider reports, per mode, a `tier` — Read only, Ask, Auto, Full access
+  ([04](04-providers.md#permission-tiers-p437-proposed)). The worker gets a mode of **its
+  parent's tier**; when its provider has none, a mode of the closest **less** permissive tier it
+  has, never a more permissive one. Among several modes of that tier: the one with the parent's
+  id, then the one whose `autonomy` is closest to the parent's without exceeding it, then the
+  harness default, then the first listed. So Full access is Full access everywhere: Bypass
+  permissions on Claude Code becomes Full access on Codex, and the reverse; Codex Auto becomes
+  Claude Code's Accept edits (both `auto`; Accept edits does not allow more than workspace-write,
+  Claude Code's classifier Auto may); Claude Code's Ask before acting becomes Codex Read only.
+- **Without tiers** (a parent whose `yaacd` is older, or a provider that reports none), the same
+  rule runs on the finer `autonomy` scale (D146, P150): `skipsApprovals` counts as its top
+  level, and the worker gets the most permissive mode no more permissive than the parent's.
 - **Never escalate.** A mode whose provider gives no level is never chosen across providers.
   When the parent's mode cannot be compared, or the worker's provider has nothing as
-  restrictive, no mode is sent: the worker runs in its harness's default mode, and the note
-  says so.
+  restrictive (Claude Code's Plan only, the Read only tier, has no Codex counterpart), no mode
+  is sent: the worker runs in its harness's default mode, and the note says so.
 - **An explicit `mode`** (an id or name from `list_models`) is allowed only up to the parent's
-  level (or the parent's own mode on the same instance); anything more permissive, or not
+  tier (or `autonomy` level, without tiers) (or the parent's own mode on the same instance); anything more permissive, or not
   comparable, is refused with the modes that are allowed. Nothing is started.
 - **Visible.** The spawn result has one line saying which mode the worker runs in and why
-  ("Runs in Bypass permissions, as its parent."), and the worker's transcript starts with the
+  by tier and the harness's name ("Runs in Full access (Bypass permissions), as its parent
+  (which runs in Full access)."), and the worker's transcript starts with the
   same as an `info` notice. The window marks a worker in a never-ask mode exactly as it marks
   any thread in one.
 - **On another target** the caller's `yaacd` sends the parent's mode descriptor
@@ -819,8 +825,8 @@ For an answer made in another client, the card shows the resolution reported by 
 
 ### Changing the mode of a whole orchestration (P356)
 
-Changing a thread's permission mode **to or from a never-ask mode** (`skipsApprovals`: Claude Code
-bypass, Codex full access) while it has workers asks whether to apply the change to every thread
+Changing a thread's permission mode **to or from a never-ask mode** (the Full access tier, P437:
+Claude Code bypass, Codex full access) while it has workers asks whether to apply the change to every thread
 under it. The dialog names the thread, says how many workers (all levels, on every target) the
 change would reach, and lists them; **Apply to all** and **Only this thread** (default **Only
 this thread**). It merges with the existing confirmation for a mode that bypasses approvals, so
@@ -830,7 +836,8 @@ workers will be interrupted for a moment and resumed in the new mode", and marks
 list; workers that change in place or are idle are listed without the mark.
 
 **Apply to all** changes each descendant to the **equivalent mode on its own harness** — the same
-mapping `spawn_thread` uses (never-ask ⇄ never-ask; back to the harness's default asking mode) —
+mapping `spawn_thread` uses (the same tier, P437: Full access ⇄ Full access; back to the
+harness's default asking mode) —
 never anything more permissive than what the user chose. For each descendant:
 
 - **Idle:** the mode is set for its next turn.

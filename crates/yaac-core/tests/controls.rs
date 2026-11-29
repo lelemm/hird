@@ -44,7 +44,11 @@ fn started_thread_shows_what_can_be_changed() {
         }
     }
     assert_eq!(r.effort.unwrap().label, "effort: high");
-    assert_eq!(r.mode.unwrap().label, "mode: ask");
+    let mode = r.mode.unwrap();
+    assert_eq!(mode.label, "mode: Ask");
+    // P437: the tier is the main label, the harness's own name the detail, unless they agree.
+    let labels: Vec<&str> = mode.options.iter().map(|(_, l, _)| l.as_str()).collect();
+    assert_eq!(labels, ["Ask", "Auto", "Full access · bypass permissions"]);
     assert_eq!(r.context_percent, Some(38));
     assert_eq!(r.agents.unwrap().label, "agents: ask", "a chat a person started; ask by default");
     assert!(r.fork);
@@ -92,7 +96,7 @@ fn a_draft_offers_every_instance_and_no_fork_or_meter() {
     assert!(codex.models.iter().find(|m| m.is_default).unwrap().selected);
     assert_eq!(codex.models[0].effort_range.as_deref(), Some("effort: low · high"));
     assert_eq!(r.effort.unwrap().label, "effort: high");
-    assert_eq!(r.mode.unwrap().label, "mode: ask", "the harness's own default");
+    assert_eq!(r.mode.unwrap().label, "mode: Ask", "the harness's own default");
     assert!(!r.fork);
     assert_eq!(r.context_percent, None);
     assert!(r.target_and_folder);
@@ -160,4 +164,21 @@ fn a_worker_has_no_agents_selector() {
     let (c, _) = boot();
     let ControlRowView::Row(r) = row(&c, &threads::billing(), |_| {}) else { panic!() };
     assert!(r.agents.is_none());
+}
+
+#[test]
+fn a_mode_is_named_by_its_tier_and_keeps_its_own_name_without_one() {
+    use yaac_core::controls::mode_label;
+    use yaac_protocol::{ModeId, ModeInfo, ModeTier};
+    let m = |name: &str, tier: Option<ModeTier>| ModeInfo {
+        id: ModeId::new("x"), display_name: name.into(), description: None, is_default: false,
+        skips_approvals: false, autonomy: None, tier,
+    };
+    assert_eq!(mode_label(&m("Bypass permissions", Some(ModeTier::FullAccess))), "Full access · Bypass permissions");
+    assert_eq!(mode_label(&m("Full access", Some(ModeTier::FullAccess))), "Full access");
+    assert_eq!(mode_label(&m("Read only", Some(ModeTier::Ask))), "Ask · Read only");
+    assert_eq!(mode_label(&m("Plan only", Some(ModeTier::ReadOnly))), "Read only · Plan only");
+    assert_eq!(mode_label(&m("Accept edits", Some(ModeTier::Auto))), "Auto · Accept edits");
+    assert_eq!(mode_label(&m("Accept edits", None)), "Accept edits", "an older yaacd: the harness's name");
+    assert_eq!(mode_label(&m("Mine", Some(ModeTier::Other("later".into())))), "Mine", "a tier this build does not know");
 }

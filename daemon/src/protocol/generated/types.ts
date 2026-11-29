@@ -3769,7 +3769,25 @@ export interface ModeInfo {
    * must keep it visibly marked while it is active.
    */
   skipsApprovals?: boolean;
+  /**
+   * The YAAC permission tier this mode belongs to (P437): the provider adapter in `yaacd`
+   * declares it for each of its harness's modes, so that modes of different harnesses can
+   * be named and matched by one security level. The picker shows the tier as the main label
+   * and the harness's own name as the detail; a worker is spawned in the same tier as its
+   * parent. Absent (an older `yaacd`, or a mode the adapter cannot place) is unknown: the
+   * mode keeps its own name and the mesh falls back to `autonomy`.
+   */
+  tier?: ModeTier | null;
 }
+
+/**
+ * A YAAC permission tier (P437), least permissive first. Coarser than [`ModeAutonomy`]:
+ * it is the security level the user picks and that a worker inherits across harnesses.
+ * A value this build does not know is treated as unknown — never compared.
+ *
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type ModeTier = "readOnly" | "ask" | "auto" | "fullAccess";
 
 /**
  * A short model recommendation and its provenance.

@@ -117,13 +117,17 @@ export const BYPASS_MODE: PermissionMode = "bypassPermissions";
 // `autonomy` (D146) restates the SDK's own description of each mode (sdk.d.ts, `PermissionMode`)
 // on the scale every provider shares; the agent mesh compares modes on it. `dontAsk` acts on
 // exactly what the user's rules allow, as `default` does without asking, so it is `ask` too.
-const MODES: Array<ModeInfo & { id: PermissionMode; needsAutoMode?: boolean }> = [
-  { id: "default", displayName: "Ask before acting", isDefault: true, autonomy: "ask" },
-  { id: "acceptEdits", displayName: "Accept edits", description: "File edits are accepted; other actions still ask.", autonomy: "edits" },
-  { id: "plan", displayName: "Plan only", description: "Claude plans and does not change anything.", autonomy: "readOnly" },
-  { id: "dontAsk", displayName: "Don't ask", description: "Anything not already allowed by a rule is denied without asking.", autonomy: "ask" },
-  { id: "auto", displayName: "Auto", description: "A classifier approves or denies each action and asks when unsure.", needsAutoMode: true, autonomy: "judged" },
-  { id: BYPASS_MODE, displayName: "Bypass permissions", description: "Claude acts without asking for any approval.", skipsApprovals: true, autonomy: "full" },
+// `tier` (P437) is the YAAC permission tier the mode belongs to (docs/04-providers.md#permission-
+// tiers-p437-proposed): `plan` reads only; `default` and `dontAsk` never act on anything the
+// user has not allowed; `acceptEdits` and `auto` let some actions proceed on their own; only
+// `bypassPermissions` never asks, so it alone is `fullAccess`.
+export const CLAUDE_MODES: ReadonlyArray<ModeInfo & { id: PermissionMode; needsAutoMode?: boolean }> = [
+  { id: "default", displayName: "Ask before acting", isDefault: true, autonomy: "ask", tier: "ask" },
+  { id: "acceptEdits", displayName: "Accept edits", description: "File edits are accepted; other actions still ask.", autonomy: "edits", tier: "auto" },
+  { id: "plan", displayName: "Plan only", description: "Claude plans and does not change anything.", autonomy: "readOnly", tier: "readOnly" },
+  { id: "dontAsk", displayName: "Don't ask", description: "Anything not already allowed by a rule is denied without asking.", autonomy: "ask", tier: "ask" },
+  { id: "auto", displayName: "Auto", description: "A classifier approves or denies each action and asks when unsure.", needsAutoMode: true, autonomy: "judged", tier: "auto" },
+  { id: BYPASS_MODE, displayName: "Bypass permissions", description: "Claude acts without asking for any approval.", skipsApprovals: true, autonomy: "full", tier: "fullAccess" },
 ];
 
 // ── The mesh hook ────────────────────────────────────────────────────────────────────────
@@ -786,7 +790,7 @@ export class ClaudeProvider implements HarnessProvider {
     if (this.meshAttached) capabilities.push("meshTools");
     if (this.models.some((m) => (m.efforts ?? []).length > 0)) capabilities.push("reasoning");
     const autoMode = models.some((m) => m.supportsAutoMode === true);
-    const modes = MODES.filter((m) => !m.needsAutoMode || autoMode).map(({ needsAutoMode: _n, ...m }) => m as ModeInfo);
+    const modes = CLAUDE_MODES.filter((m) => !m.needsAutoMode || autoMode).map(({ needsAutoMode: _n, ...m }) => m as ModeInfo);
     this.lastProbe = this.result("ready", null, {
       harnessVersion,
       store: { ...store, account: account?.email ?? account?.organization ?? null },
@@ -2011,7 +2015,7 @@ export class ClaudeProvider implements HarnessProvider {
       }
       if (failure) {
         this.log(`permission mode change to ${mode} on a live query failed (${failure}); re-opening it`);
-        const name = MODES.find((m) => m.id === mode)?.displayName ?? mode;
+        const name = CLAUDE_MODES.find((m) => m.id === mode)?.displayName ?? mode;
         const reopened = await this.reopenFor(live, `a permission mode change to ${mode}`, `Switching to ${name} when the background work in this thread finishes.`);
         if (reopened !== live) {
           this.emit({ type: "settingsChanged", thread: reopened.native, applied: await this.applied(reopened) });

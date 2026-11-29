@@ -1013,6 +1013,13 @@ test("codex modes: each says how much it allows unasked, and a thread shows the 
       const expected = m.sandbox === "read-only" ? "ask" : m.sandbox === "workspace-write" ? "workspace" : "full";
       assert.equal(autonomy[m.id], expected, m.id);
     }
+    // The YAAC permission tier of each (P437): read-only asks before editing, so it is Ask.
+    const tier = Object.fromEntries(probe.modes.map((m) => [m.id, m.tier]));
+    for (const m of CODEX_MODES) {
+      const expected = m.sandbox === "read-only" ? "ask" : m.sandbox === "workspace-write" ? "auto" : "fullAccess";
+      assert.equal(tier[m.id], expected, m.id);
+      assert.equal(m.tier === "fullAccess", m.skipsApprovals === true, `${m.id}: Full access is exactly the never-ask mode`);
+    }
     // The settings Codex reports on thread/start (the user's own configuration, no mode sent).
     const full = { approvalPolicy: "never", approvalsReviewer: "user", sandbox: { type: "dangerFullAccess" } };
     idleThread(r.fake, THREAD_ID);

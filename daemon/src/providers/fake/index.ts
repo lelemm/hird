@@ -93,8 +93,8 @@ const MODELS: ModelInfo[] = [
 ];
 
 const MODES: ModeInfo[] = [
-  { id: "fake-ask", displayName: "Fake: ask first", isDefault: true, autonomy: "ask" },
-  { id: "fake-auto", displayName: "Fake: auto", autonomy: "workspace" },
+  { id: "fake-ask", displayName: "Fake: ask first", isDefault: true, autonomy: "ask", tier: "ask" },
+  { id: "fake-auto", displayName: "Fake: auto", autonomy: "workspace", tier: "auto" },
 ];
 
 /** `FAKE_MODES`: a JSON array of modes this instance offers instead of the two above. */

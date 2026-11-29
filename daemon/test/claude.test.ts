@@ -424,6 +424,15 @@ test("probe reports models and their efforts exactly as listed, and closes its q
   assert.equal(autonomy.acceptEdits, "edits");
   assert.equal(autonomy.bypassPermissions, "full");
   if ("auto" in autonomy) assert.equal(autonomy.auto, "judged");
+  // The YAAC permission tier of each (P437): only bypass is Full access.
+  const tier = Object.fromEntries(p.modes.map((m) => [m.id, m.tier]));
+  assert.equal(tier.plan, "readOnly");
+  assert.equal(tier.default, "ask");
+  assert.equal(tier.dontAsk, "ask");
+  assert.equal(tier.acceptEdits, "auto");
+  assert.equal(tier.bypassPermissions, "fullAccess");
+  if ("auto" in tier) assert.equal(tier.auto, "auto");
+  assert.deepEqual(p.modes.filter((m) => m.tier === "fullAccess").map((m) => m.id), ["bypassPermissions"]);
   assert.equal(p.store.account, "someone@example.invalid");
   assert.ok(p.store.key?.startsWith("claude:"));
   const probeQuery = r.sdk.queries[0]!;

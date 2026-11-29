@@ -415,6 +415,39 @@ from what its harness documents for the mode:
 | Codex | Read only → `ask`; Auto → `workspace`; Full access → `full` (and `skipsApprovals`) | The presets' approval policy and sandbox (`on-request` + `read-only` / `workspace-write`; `never` + `danger-full-access`). |
 | Fake | `fake-ask` → `ask`; `fake-auto` → `workspace`; or whatever `FAKE_MODES` says | — |
 
+### Permission tiers (P437, Proposed)
+
+**The owner's request:** one *Full access* tier that means bypass permissions on Claude Code, so
+that a worker on another harness is started at the same security level, whatever that is called
+there. Each `ModeInfo` also carries an optional, open **`tier`** — `readOnly` < `ask` < `auto` <
+`fullAccess` — declared by the provider adapter in `yaacd` for its own harness's modes:
+
+- `readOnly` — it changes nothing (it plans, reads and answers).
+- `ask` — anything that changes something asks first (beyond what the user's own rules allow).
+- `auto` — some changes proceed on their own (file edits, commands inside the workspace, or
+  what a classifier or reviewer approves); the rest asks.
+- `fullAccess` — it never asks for a tool approval. This is the tier P342's automatic approval
+  keys off ([03](03-protocol.md#tool-approvals-in-a-never-ask-mode-p342)) and that the UI
+  confirms before entering; the adapters mark the same modes `skipsApprovals`, which is what a
+  mode without a tier falls back to.
+
+The tier is coarser than `autonomy`, which stays: the mesh uses it to choose between two modes
+of the same tier, and as the whole rule when a mode has no tier (an older `yaacd`, or an
+adapter that cannot place a mode). Absent or unknown is never compared. The window names a mode
+by its tier, with the harness's name as the detail ([07](07-ui.md#the-control-row-under-the-composer)).
+A thread keeps its selected mode id; only how it is named and matched changes. The field is
+additive (no protocol version): an older `yaacd` sends no tier and the window shows the
+harness's names as before.
+
+| Harness | Mode (id, "name") → `tier` | Evidence (installed tools, 2026-11-29) |
+| --- | --- | --- |
+| Claude Code | `plan` "Plan only" → `readOnly`; `default` "Ask before acting", `dontAsk` "Don't ask" → `ask`; `acceptEdits` "Accept edits", `auto` "Auto" → `auto`; `bypassPermissions` "Bypass permissions" → `fullAccess` | `PermissionMode` in the Agent SDK's `sdk.d.ts` 0.3.329: "'default' - Standard behavior, prompts for dangerous operations. 'acceptEdits' - Auto-accept file edit operations. 'bypassPermissions' - Bypass all permission checks … 'plan' - Planning mode, no actual tool execution. 'dontAsk' - Don't prompt for permissions, deny if not pre-approved. 'auto' - Use a model classifier to approve/deny permission prompts." The bundled Claude Code 2.1.329 `--help` lists the same `--permission-mode` choices (`manual` is its alias for `default`). `dontAsk` never acts on anything the user has not allowed, so it is `ask`, not `fullAccess`. |
+| Codex | `codex:read-only` "Read only" → `ask`; `codex:auto` "Auto" → `auto`; `codex:full-access` "Full access" → `fullAccess` | codex-cli 0.172.0: `--sandbox` takes `read-only`, `workspace-write`, `danger-full-access`; `--ask-for-approval` `on-request`, `never`. Its preset texts: Read Only "Codex can read files in the current workspace. Approval is required to edit files or access the internet." (it asks: `ask`, not `readOnly`); Auto "Codex can read and edit files in the current workspace, and run commands. Approval is required to access the internet or edit other files."; Full Access "Codex can edit files outside this workspace and access the internet without asking for approval." Codex's *Approve for me* (auto-review) is not offered by `yaacd`. |
+| Fake | `fake-ask` → `ask`; `fake-auto` → `auto`; or whatever `FAKE_MODES` says | — |
+
+Codex has no `readOnly` tier: a parent in Claude Code's Plan only gets a Codex worker in Codex's
+default mode, with a note, as before ([10](10-agent-mesh.md#the-workers-permission-mode)).
+
 **Codex reports the mode a thread is really in (P152).** `thread/start`, `thread/resume` and
 `thread/fork` answer with the thread's `approvalPolicy`, `approvalsReviewer` and `sandbox`
 (verified with `codex app-server generate-ts`, codex-cli 0.170.0). A thread YAAC started with
@@ -856,7 +889,8 @@ Notes:
 - The modes offered are the SDK's permission modes, **including the one that bypasses all
   permission checks**. That one is reported with `skipsApprovals` set, so the UI asks for
   confirmation before switching to it ([07 UI](07-ui.md#the-control-row-under-the-composer)).
-  Each carries its `autonomy` ([above](#modes-and-how-permissive-they-are)).
+  Each carries its `autonomy` ([above](#modes-and-how-permissive-they-are)) and its `tier`
+  ([P437](#permission-tiers-p437-proposed)); bypass is the only `fullAccess` one.
 - The Claude process is a child of `yaacd`. If `yaacd` dies, so does a turn in progress, and
   any request it was waiting on becomes `expired` — still visible, with its full text.
 - `supportedModels()` reports effort levels per model but has no image-input flag. The Claude

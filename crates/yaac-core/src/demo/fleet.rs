@@ -7,7 +7,7 @@ use yaac_protocol::attach::{ConnectionState, ConnectionStatus, LocalTransport, S
 use yaac_protocol::{
     Address, AppliedSettings, BackendKind, Capability, ContextUsage, Control, DecisionKind, EffortId, EffortInfo, Epoch,
     InstanceId, Item, ItemStatus, MeshBudget, MeshBudgetResult, MeshBudgetUsage, MeshMessageKind, MeshPeer, ModeId,
-    ModeInfo, ModelCapability, ModelId, ModelInfo, OriginKind, ProjectRef, ProviderDescriptor, ProviderKind,
+    ModeInfo, ModeTier, ModelCapability, ModelId, ModelInfo, OriginKind, ProjectRef, ProviderDescriptor, ProviderKind,
     ProviderStatus, ReceiptReason, Seq, StoreIdentity, Support, TargetId, TargetName, TargetPath, ThreadEffective,
     ThreadEvent, ThreadEventParams, ThreadId, ThreadState, ThreadSummary, Timestamp, ToolKind, TurnId, UploadId,
     WorktreeRef, ItemEvent, GitStatus, Project, ProjectId, ProjectKind, HarnessSubagent, SubagentStatus,
@@ -140,9 +140,9 @@ pub(super) fn has_fast(m: &ModelInfo) -> bool {
 
 fn modes() -> Vec<ModeInfo> {
     vec![
-        ModeInfo { id: ModeId::new("ask"), display_name: "ask".into(), description: None, is_default: true, skips_approvals: false, autonomy: None },
-        ModeInfo { id: ModeId::new("auto"), display_name: "auto".into(), description: None, is_default: false, skips_approvals: false, autonomy: None },
-        ModeInfo { id: ModeId::new("bypass"), display_name: "bypass permissions".into(), description: None, is_default: false, skips_approvals: true, autonomy: None },
+        ModeInfo { id: ModeId::new("ask"), display_name: "ask".into(), description: None, is_default: true, skips_approvals: false, autonomy: None, tier: Some(ModeTier::Ask) },
+        ModeInfo { id: ModeId::new("auto"), display_name: "auto".into(), description: None, is_default: false, skips_approvals: false, autonomy: None, tier: Some(ModeTier::Auto) },
+        ModeInfo { id: ModeId::new("bypass"), display_name: "bypass permissions".into(), description: None, is_default: false, skips_approvals: true, autonomy: None, tier: Some(ModeTier::FullAccess) },
     ]
 }
 

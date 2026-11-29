@@ -354,7 +354,7 @@ export type ProviderEvent =
       blocking?: boolean;
       /**
        * The thread's mode when the harness asked, as the provider knows it. yaacd answers a
-       * tool approval itself when this mode `skipsApprovals` (P342).
+       * tool approval itself when this mode is in the `fullAccess` tier (P342, P437).
        */
       mode?: string | null;
       /**
