@@ -266,8 +266,7 @@ directory, a title, and the first message.
   never in a more permissive one.
 - By default the parent is told when the child finishes: the child's final answer comes back as
   a result ([delivery](#delivery)). `spawn_thread { detached: true }` disables the automatic
-  first answer. The parent still receives a turn notice if a task it gave the worker ends
-  without a report.
+  first answer. The parent still receives a passive completion notice for each turn.
 
 **Waiting for workers (P340).** Between turns, a parent shows the waiting hourglass while
 any worker that sends its result back is running, waiting, or needs the user. The mark
@@ -478,31 +477,34 @@ The user has the same two choices in the chat composer while a turn runs — que
   "sentAt": "2026-11-20T18:04:11Z" }
 ```
 
-`kind: "result"` is a child's final answer returning to its parent — sent **once**, for the
-turn the spawn started. Later turns that the parent starts can produce a passive turn notice. `kind: "notice"` is YAAC itself speaking — "the thread
-you were waiting on failed", "that target is offline". A notice is **passive**: it never wakes
-a thread. It is handed over with the recipient's next turn or its next `wait`.
+`kind: "result"` is a child's final answer returning to its parent, sent once for the
+spawn's first task. `kind: "notice"` is YAAC itself speaking, for example when a worker
+finishes or a target is offline. A passive notice is handed over with the recipient's next
+turn or its next `wait`.
 
-### When a worker ends a turn without reporting (P430, Proposed)
+### When a worker finishes a turn (P438, Proposed)
 
-A worker turn started by its direct parent's task or message can end without a reply, including
-when a queued message starts a turn later. When the turn completes, fails, is interrupted, is
-interrupted by an update, or is closed during daemon restart recovery, `yaacd` checks whether
-the worker sent its parent a message during that turn. The usual first-task result also counts
-as a report. Input added to an existing turn and turns started by the user do not trigger this
-check.
+When a thread with a YAAC parent completes, fails, is interrupted, is interrupted by an
+update, or is closed by restart recovery, its direct parent receives a passive notice.
+This applies to turns started by the parent, a person, or another agent, and to turns
+that already included progress messages. The notice gives the worker's name and terminal
+status and quotes up to 2 KiB of its last assistant message.
 
-If the worker did not report, the parent receives a passive notice from YAAC with the worker's
-title, the terminal status and up to 2 KiB of its last assistant message. An interim answer can
-appear in the notice, so the parent can decide whether to follow up. The notice is stored and
-shown in the parent's transcript as soon as its daemon receives it, and is returned by `wait`.
-It does not start a parent turn. It uses an id derived from the worker and turn id so recovery
-and relay can deduplicate it.
+A first-task result takes the place of the notice. If delivery to the parent's harness is
+refused or becomes uncertain, YAAC sends the passive notice and leaves the result's delivery
+receipt intact. For example, a harness can hold the result for its own review. The passive
+notice never starts another parent turn.
+
+The worker's daemon stores the message before closing the turn. The message id is derived
+from the worker and turn id so restart and relay can deduplicate it. For a parent on another
+target the outbox and hub queue carry the notice until the destination daemon can store it.
+The destination shows it in the parent's transcript and returns it in `wait`.
 
 The parent may set `reportReminder: true` on `spawn_thread` or `send_message` for that task or
-message. If the resulting turn ends without reporting, YAAC also queues one attributed
-“Report to your parent” prompt for the worker, subject to the worker's hold and orchestration
-budget. The reminder cannot generate another reminder or notice by itself. The default is off.
+message. If the resulting turn ends without a message to the parent or an automatic result,
+YAAC also queues one attributed “Report to your parent” prompt for the worker, subject to its
+hold and orchestration budget. A turn started by the reminder also produces a passive
+completion notice and cannot schedule another reminder. The default is off.
 
 ### Identity cannot be forged
 

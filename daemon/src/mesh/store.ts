@@ -37,6 +37,8 @@ export interface MessageRecord {
   sender?: string;
   /** The sender's turn when it sent the message. */
   sentTurn?: TurnId;
+  /** Passive completion notice if a stored first-task result fails at the harness boundary. */
+  fallbackNotice?: string;
   /** A daemon notice has been projected into the recipient's transcript. */
   noticeJournaled?: boolean;
   /** The cursor of the `wait` it was offered to. */
@@ -198,17 +200,18 @@ export class MeshStore {
         if (rs?.allowance?.wallClockSecs === OLD_DEFAULT_WALL_CLOCK) rs.allowance.wallClockSecs = NO_TIME_LIMIT;
       }
     }
-    this.load();
+    const incompleteLine = this.load();
     this.fd = fs.openSync(this.logFile, "a", 0o600);
+    if (incompleteLine) fs.writeSync(this.fd, "\n");
     if (this.lines > 2 * this.records.size + 1000) this.compact();
   }
 
-  private load(): void {
+  private load(): boolean {
     let text = "";
     try {
       text = fs.readFileSync(this.logFile, "utf8");
     } catch {
-      return;
+      return false;
     }
     for (const raw of text.split("\n")) {
       if (!raw.trim()) continue;
@@ -226,6 +229,8 @@ export class MeshStore {
         if (r) Object.assign(r, line.patch);
       }
     }
+    // Keep future puts readable even if the last write stopped partway through a line.
+    return text.length > 0 && !text.endsWith("\n");
   }
 
   private append(line: LogLine): void {

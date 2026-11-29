@@ -640,8 +640,11 @@ export class Core {
         }
       }
       const turn = rt.activeTurn;
-      const running = turn ? await this.probeRunningTurn(rt, NOW_INTERRUPT_WAIT_MS) : undefined;
-      const ended = turn !== null && running === null && rt.activeTurn === turn;
+      // A durable ending wins over the runtime file, which may have survived a crash
+      // between journaling the ending and clearing the runner.
+      const end = turn ? journal.entries().findLast(({ event }) => event.type === "turnCompleted" && event.turnId === turn)?.event : undefined;
+      const running = turn && !end ? await this.probeRunningTurn(rt, NOW_INTERRUPT_WAIT_MS) : undefined;
+      const ended = turn !== null && rt.activeTurn === turn && (!!end || running === null);
       if (turn && rt.activeTurn === turn && running !== turn && !ended) {
         this.noticeItem(rt, "warning", "YAAC could not verify whether the previous turn is still running. It remains open.");
       }
@@ -658,7 +661,6 @@ export class Core {
       if (rt.activeTurn && !ended) rt.saveRuntime();
       if (rt.activeTurn && ended) {
         const turnId = rt.activeTurn;
-        const end = journal.entries().findLast(({ event }) => event.type === "turnCompleted" && event.turnId === turnId)?.event;
         const status = end?.type === "turnCompleted" ? end.status : "interrupted";
         const error = end?.type === "turnCompleted" ? end.error ?? null : "yaacd stopped while the turn was running";
         this.mesh?.turnFinishing(rt, turnId, status, error);

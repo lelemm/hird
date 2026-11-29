@@ -73,6 +73,7 @@ const FIND_PAGE = 10;
 
 // Stable ids let older targets relay these as ordinary mesh notices.
 const TURN_REPORT = "m_turn_report_";
+const SPAWN_RESULT = "m_spawn_result_";
 const REPORT_REMINDER = "m_report_reminder_";
 
 function reportNotice(m: MeshMessage): boolean {
@@ -260,6 +261,7 @@ export class Mesh implements CoreMeshHooks {
   start(): void {
     this.started = true;
     for (const r of this.store.all()) {
+      this.reportUnconfirmedResult(r);
       if (!r.inbox) continue;
       this.publishReportNotice(r);
       if (r.inState === "dispatching" && !r.turnId) {
@@ -1515,7 +1517,7 @@ export class Mesh implements CoreMeshHooks {
         mode: modeIn,
         parentMode,
       });
-      return `Started ${this.labelOf(reply.thread.address)}.\nAddress: ${reply.thread.address}\n${reply.modeNote}\n${a.detached === true ? "It is detached: its answer will not come back to you." : "Its final answer to this task will come back to you once, as a result: call wait to receive it."}`;
+      return `Started ${this.labelOf(reply.thread.address)}.\nAddress: ${reply.thread.address}\n${reply.modeNote}\n${a.detached === true ? "It is detached: you will get a passive turn notice." : "Its final answer to this task will come back to you once, as a result: call wait to receive it."}`;
     }
     const projectKey = typeof a.cwd === "string" && a.cwd.trim() ? null : await this.projectKeyOf(rt);
     const r = (await this.hubQuery(caller, targetId!, {
@@ -1541,7 +1543,7 @@ export class Mesh implements CoreMeshHooks {
     // The first message is part of what agents said: record it, consumed by the child's first turn.
     this.store.save();
     const modeNote = r.modeNote ?? "Its mode was not reported (the yaacd there is older): it runs in its harness's default mode there.";
-    return `Started ${this.labelOf(r.thread.address)}.\nAddress: ${r.thread.address}\n${modeNote}\n${a.detached === true ? "It is detached: its answer will not come back to you." : "Its final answer to this task will come back to you once, as a result: call wait to receive it."}`;
+    return `Started ${this.labelOf(r.thread.address)}.\nAddress: ${r.thread.address}\n${modeNote}\n${a.detached === true ? "It is detached: you will get a passive turn notice." : "Its final answer to this task will come back to you once, as a result: call wait to receive it."}`;
   }
 
   /** Starts a worker on this target (for a local caller, or one on another target via `mesh/query`). */
@@ -1737,7 +1739,7 @@ export class Mesh implements CoreMeshHooks {
   }
 
   /** Stores and routes one message from a thread on this target (or about it, for notices). */
-  private send(p: { id?: string; sentTurn?: TurnId; reportReminder?: boolean; from: Address; fromRt: ThreadRuntime | null; to: Address; kind: MeshMessage["kind"]; text: string; inReplyTo?: string | null; root?: Address | null; sentItem: boolean; now?: boolean; senderSkipsApprovals?: boolean }): { id: string; receipt: Receipt } {
+  private send(p: { id?: string; sentTurn?: TurnId; reportReminder?: boolean; fallbackNotice?: string; from: Address; fromRt: ThreadRuntime | null; to: Address; kind: MeshMessage["kind"]; text: string; inReplyTo?: string | null; root?: Address | null; sentItem: boolean; now?: boolean; senderSkipsApprovals?: boolean }): { id: string; receipt: Receipt } {
     const known = p.id && this.store.get(p.id);
     if (known) {
       this.publishReportNotice(known);
@@ -1766,6 +1768,7 @@ export class Mesh implements CoreMeshHooks {
         : { message, inbox: false, outbox: true, outState: "done", receipt: { status: "failed", reason: "unknownAddress", detail: "no such machine in this mesh" }, ...(p.fromRt ? { sender: p.fromRt.id } : {}), storedAt: now };
     }
     if (p.fromRt && p.sentItem) rec.sentTurn = p.sentTurn ?? p.fromRt.activeTurn ?? "";
+    if (p.fallbackNotice) rec.fallbackNotice = p.fallbackNotice;
     this.store.put(rec);
     this.publishReportNotice(rec);
     if (rec.receipt?.reason === "budgetExhausted") this.budgetChanged(message.root);
@@ -1814,11 +1817,25 @@ export class Mesh implements CoreMeshHooks {
     const terminal = state === "offered" || state === "consumed" || state === "failed" || state === "outcomeUnknown";
     const receiptPending = changed && terminal && receipt.status !== "queued" && rec.inbox && !rec.outbox && !this.isLocalAddress(rec.message.from) && rec.message.kind !== "notice";
     this.store.update(rec.message.id, { ...patch, receipt, ...(receiptPending ? { receiptPending: true } : {}) });
+    this.reportUnconfirmedResult(rec);
     if (!changed) return;
     void this.forwardReceipt(rec);
     if (held && rec.inbox) this.budgetChanged(rec.message.root);
     const sender = rec.sender ? this.core.thread(rec.sender) : undefined;
     if (sender && !sender.deleted && rec.sentTurn !== undefined) this.sentItem(sender, rec, "itemUpdated");
+  }
+
+  /** The first-task answer may be held or refused by a harness after the mailbox accepts it. */
+  private reportUnconfirmedResult(rec: MessageRecord): void {
+    const { message, fallbackNotice, receipt } = rec;
+    if (!fallbackNotice || !rec.outbox || !message.id.startsWith(SPAWN_RESULT)) return;
+    if (receipt?.status !== "outcomeUnknown" &&
+        !(receipt?.status === "failed" && receipt.reason !== "threadDeleted" && receipt.reason !== "unknownAddress")) return;
+    this.send({
+      id: TURN_REPORT + message.id.slice(SPAWN_RESULT.length),
+      from: message.from, fromRt: null, to: message.to, kind: "notice",
+      text: fallbackNotice, root: message.root, sentItem: false,
+    });
   }
 
   private async forwardReceipt(rec: MessageRecord): Promise<void> {
@@ -2541,15 +2558,10 @@ export class Mesh implements CoreMeshHooks {
 
   turnFinishing(rt: ThreadRuntime, turnId: TurnId, status: string, error: string | null): void {
     const tm = this.store.peekThread(rt.id);
-    if (!tm) return;
-    const parent = tm.spawnedBy && this.normalise(tm.spawnedBy);
-    const due = tm.notify.filter((n) => n.turnId === turnId);
-    const spawnTurn = tm.spawnTurn === turnId;
-    let input = tm.parentTurn?.id === turnId ? tm.parentTurn : null;
-    if (parent && tm.parentTurn === undefined && rt.turnOrigin === "mesh") {
-      input = this.parentTurnFrom(parent, turnId, this.core.meshOpeningItems(rt, turnId));
-    }
-    if (due.length === 0 && !(parent && (spawnTurn || input))) return;
+    const spawnedBy = rt.record.spawnedBy ?? tm?.spawnedBy;
+    const parent = spawnedBy && this.normalise(spawnedBy);
+    const due = tm?.notify.filter((n) => n.turnId === turnId) ?? [];
+    if (due.length === 0 && !parent) return;
     const last = this.lastText.get(rt.id);
     const answer = last?.turnId === turnId ? last.text : this.core.lastAgentText(rt, turnId);
     const suffix = status === "completed" ? "" : `\n\n(Its turn ${status === "failed" ? `failed${error ? `: ${error}` : ""}` : `ended: ${status}`}.)`;
@@ -2559,28 +2571,37 @@ export class Mesh implements CoreMeshHooks {
       const id = `m_turn_notify_${reportId}_${sha256Hex(n.to).slice(0, 32)}`;
       this.send({ id, from, fromRt: rt, to: n.to, kind: "message", text: `${answer || "(It gave no answer.)"}${suffix}`, root: this.rootOf(rt), sentItem: true, sentTurn: turnId });
     }
-    if (due.length > 0) {
+    if (tm && due.length > 0) {
       tm.notify = tm.notify.filter((n) => n.turnId !== turnId);
       this.store.save();
     }
     if (!parent) return;
-    // The original task still returns its answer. Save resultSent only after the durable send.
-    if (spawnTurn && !tm.detached) {
+    const resultId = SPAWN_RESULT + reportId;
+    const firstTask = tm?.spawnTurn === turnId && !tm.detached;
+    if (!firstTask && this.store.get(resultId)) return;
+    const title = this.core.summaryOf(rt).title.replace(/\s+/g, " ").trim();
+    const preview = this.core.lastAgentText(rt, turnId, true).trim() || answer.trim();
+    const excerpt = preview ? ` Last message: «${clip(preview.replace(/\r?\n/g, "\n> "), 2048)}»` : " It left no message.";
+    const notice = `${title} finished its turn (${status}).${excerpt}`;
+    // A durable first-task result takes the place of the notice unless its handoff fails.
+    if (firstTask) {
       if (!tm.resultSent) {
-        this.send({ id: `m_spawn_result_${reportId}`, from, fromRt: rt, to: parent, kind: "result", text: `${answer || "(It gave no answer.)"}${suffix}`, root: tm.spawnRoot ?? null, sentItem: true, sentTurn: turnId });
+        this.send({ id: resultId, from, fromRt: rt, to: parent, kind: "result",
+          text: `${answer || "(It gave no answer.)"}${suffix}`, fallbackNotice: notice,
+          root: tm.spawnRoot ?? null, sentItem: true, sentTurn: turnId });
         tm.resultSent = true;
         this.store.save();
       }
       return;
     }
-    if ((!input && !spawnTurn) || this.store.all().some((r) => r.sender === rt.id && r.sentTurn === turnId && this.normalise(r.message.to) === parent)) return;
-    const title = this.core.summaryOf(rt).title.replace(/\s+/g, " ").trim();
-    const preview = this.core.lastAgentText(rt, turnId, true).trim() || answer.trim();
-    const excerpt = preview ? ` Its last message: «${clip(preview, 2048).replace(/\r?\n/g, "\n> ")}»` : " It left no message.";
     const root = this.rootOf(rt);
     this.send({ id: TURN_REPORT + reportId, from, fromRt: null, to: parent, kind: "notice",
-      text: `${title} ended its turn (${status}) without reporting back.${excerpt}`, root, sentItem: false });
-    if (input?.reportReminder) {
+      text: notice, root, sentItem: false });
+
+    const remind = tm?.parentTurn?.id === turnId ? tm.parentTurn.reportReminder :
+      tm?.parentTurn === undefined && rt.turnOrigin === "mesh" &&
+      this.parentTurnFrom(parent, turnId, this.core.meshOpeningItems(rt, turnId))?.reportReminder;
+    if (remind && !this.store.all().some((r) => r.sender === rt.id && r.sentTurn === turnId && this.normalise(r.message.to) === parent)) {
       this.send({ id: REPORT_REMINDER + reportId, from: parent, fromRt: null, to: from, kind: "notice",
         text: `Report to your parent: use send_message to ${parent} to summarize what happened in your previous turn and any work still pending.`, root, sentItem: false });
     }
