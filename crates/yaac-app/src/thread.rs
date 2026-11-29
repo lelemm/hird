@@ -196,7 +196,10 @@ pub(crate) fn title_row(ui: &mut egui::Ui, p: &Palette, h: &HeaderView, actions:
     const TAG_PADDING: i8 = 7;
     ui.horizontal_centered(|ui| {
         let gap = ui.spacing().item_spacing.x;
-        widgets::icon(ui, 22.0, |pa, c, d| icons::thread_mark(pa, c, d * 0.95, &h.display, p));
+        let mark = widgets::icon(ui, 22.0, |pa, c, d| icons::thread_mark(pa, c, d * 0.95, &h.display, p));
+        if let Some(tip) = &h.mark_tip {
+            mark.on_hover_text(tip);
+        }
         if h.display.read_only {
             widgets::icon(ui, 18.0, |pa, c, d| icons::lock(pa, c, d, p.text2));
         }

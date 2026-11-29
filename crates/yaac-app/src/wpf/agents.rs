@@ -34,6 +34,7 @@ fn row(app: &YaacApp, row: &AgentRow, now: i64) -> Value {
         "model": row.model, "target": row.target, "origin": row.origin, "subagent": row.subagent,
         "lastAction": row.last_action, "activity": row.activity, "age": row.activity_age(now), "mark": sidebar_view::tone(row.display.mark),
         "markLabel": row.display.mark.word(), "attention": row.display.attention.map(|a| a.word()),
+        "markTip": link.filter(|_| row.display.mark == yaac_core::attention::Mark::Background).and_then(|key| yaac_core::attention::background_tip(&app.client.state, key)),
         "unseen": row.display.unseen, "finished": row.finished, "readOnly": row.display.read_only,
         "fast": row.display.fast, "ultrafast": row.display.ultrafast, "git": git, "actions": actions,
         "logo": logo.map(|(logo, _)| crate::logos::source(logo).0), "logoColor": logo_color, "badge": badge,

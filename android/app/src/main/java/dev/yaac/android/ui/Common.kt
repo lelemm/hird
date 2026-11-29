@@ -80,6 +80,8 @@ fun StateMark(tone: String?, glyph: String? = null, size: Dp = 16.dp, fast: Bool
     when (tone) {
         "running" -> RunningSpinner(if (ultrafast) c["YaacUltrafast"] else if (fast) c["YaacFast"] else c.text, size = size, fast = fast, ultrafast = ultrafast)
         "waiting" -> Icon(YIcon.Hourglass, c.muted, size = size, strokeWidth = 1.8f)
+        // Its turn ended while processes it started still run (P439).
+        "background" -> Icon(YIcon.Prompt, c.muted, size = size, strokeWidth = 2f)
         "needs", "needsYou", "needs you" -> T("!", LocalType.current.title.copy(fontSize = 18.sp), c.failure, weight = FontWeight.Bold)
         "paused" -> Icon(YIcon.Pause, c.muted, size = size * 0.8f)
         "failed" -> Icon(YIcon.Close, c.failure, size = size)

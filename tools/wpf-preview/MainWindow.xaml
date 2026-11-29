@@ -104,6 +104,11 @@
         <DataTrigger Binding="{Binding State.Mark}" Value="">
           <Setter TargetName="Badge" Property="Visibility" Value="Collapsed" />
         </DataTrigger>
+        <!-- The background mark (P439) is the two-character prompt: smaller, in the code font. -->
+        <DataTrigger Binding="{Binding State.Tone}" Value="background">
+          <Setter TargetName="BadgeText" Property="FontSize" Value="7" />
+          <Setter TargetName="BadgeText" Property="FontFamily" Value="Consolas" />
+        </DataTrigger>
         <DataTrigger Binding="{Binding State.Tone}" Value="running">
           <Setter TargetName="Badge" Property="Visibility" Value="Visible" />
           <Setter TargetName="BadgeText" Property="Visibility" Value="Collapsed" />

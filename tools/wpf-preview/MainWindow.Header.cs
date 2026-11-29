@@ -19,6 +19,8 @@ public partial class MainWindow
         "failed" => "×",
         "paused" => "Ⅱ",
         "waiting" => "⌛",
+        // Waiting on its background processes (P439): the shell prompt.
+        "background" => ">_",
         _ => "",
     };
 
@@ -40,6 +42,19 @@ public partial class MainWindow
         var glyph = MarkGlyph(mark);
         ThreadMark.Text = glyph.Length == 0 && Flag(shell, "readOnly") ? "▫" : glyph;
         ThreadMark.Foreground = MarkColor(mark);
+        // The prompt is two characters: smaller, in the code font, so it fits the slot.
+        if (mark == "background")
+        {
+            ThreadMark.FontSize = 14;
+            ThreadMark.FontFamily = new FontFamily("Consolas");
+        }
+        else
+        {
+            ThreadMark.FontSize = 21;
+            ThreadMark.ClearValue(TextBlock.FontFamilyProperty);
+        }
+        var markTip = Text(shell, "markTip");
+        ThreadMarkSlot.ToolTip = markTip.Length == 0 ? null : markTip;
         ThreadMarkSlot.Visibility = Flag(shell, "hasThread") ? Visibility.Visible : Visibility.Collapsed;
         ThreadSpinner.Visibility = mark == "running" ? Visibility.Visible : Visibility.Collapsed;
         ThreadSpinner.Fast = Flag(shell, "fast");

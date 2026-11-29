@@ -33,6 +33,15 @@ pub(super) fn tone(mark: Mark) -> &'static str {
     }
 }
 
+/// A row's hover detail: why it needs the user, or what its background mark waits on (P439).
+pub(super) fn detail(state: &yaac_core::state::AppState, key: &ThreadKey, display: &yaac_core::attention::ThreadDisplay) -> Option<String> {
+    match display.attention {
+        Some(a) => Some(a.word().to_owned()),
+        None if display.mark == Mark::Background => yaac_core::attention::background_tip(state, key),
+        None => None,
+    }
+}
+
 pub(super) fn action(id: &str, label: &str, enabled: bool) -> Value {
     json!({ "id": id, "label": label, "enabled": enabled })
 }
@@ -333,7 +342,7 @@ pub(super) fn view(app: &YaacApp, map: &AttentionMap, selection_epoch: u64) -> V
             json!({
                 "id": r.key.address(), "copyId": yaac_core::thread_menu::copy_id(state, &r.key),
                 "title": r.title, "right": right, "status": display.mark.word(),
-                "tone": tone(display.mark), "detail": display.attention.map(|a| a.word()),
+                "tone": tone(display.mark), "detail": detail(state, &r.key, &display),
                 "selected": r.selected, "unseen": display.unseen, "readOnly": display.read_only,
                 "muted": r.muted, "fast": display.fast, "ultrafast": display.ultrafast, "draggable": moving::can_drag(grouping) && moving::blocked(state, &r.key).is_none(),
                 "actions": menu(app, &r.key), "line2": line2, "badge": badge,

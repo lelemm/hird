@@ -259,6 +259,7 @@ internal sealed class SidebarItemState
     public string Mark => Glyph.Length > 0 ? Glyph : Tone switch
     {
         "waiting" => "⌛",
+        "background" => ">_",
         "needs" or "needsYou" or "needs you" => "!",
         "paused" => "Ⅱ",
         "failed" => "×",

@@ -130,6 +130,7 @@ These exist because the first round of mockups broke each of them.
 | Running | play triangle (the symbol alone — no mark has a circle, D122) | running |
 | **Needs you** | an exclamation mark in the failed colour (D113, D122) | needs you |
 | Waiting on another agent | hourglass | waiting |
+| Waiting on its background processes (P439) | shell prompt `>_` | background |
 | Done | check | done |
 | Failed | cross | failed |
 | Idle | nothing | — (a relative time instead) |

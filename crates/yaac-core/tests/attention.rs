@@ -193,3 +193,67 @@ fn a_permission_prompt_needs_you() {
         "its turn runs, so a message can still be queued behind the answer (D166)");
     assert_eq!(needs_you(&c.state, &map, common::NOW).len(), 3);
 }
+
+#[test]
+fn a_thread_whose_turn_ended_shows_its_background_processes() {
+    use yaac_core::attention::{background_commands, background_tip};
+    use yaac_protocol::{RunningCommand, Timestamp};
+    let (mut c, _) = boot();
+    let key = threads::users();
+    let command = |id: &str, command: &str| RunningCommand {
+        id: id.into(), command: command.into(), observed_at: Timestamp::new("2026-11-23T12:00:00Z"), can_stop: true, controller: None,
+    };
+    let current = |s: &mut yaac_core::state::AppState, key: &yaac_core::ThreadKey, on: bool| {
+        s.targets.iter_mut().find(|t| t.entry.id == key.target).unwrap().commands_current = on;
+    };
+    let s = &mut c.state;
+    current(s, &key, true);
+    let summary = &mut s.threads.get_mut(&key).unwrap().summary;
+    summary.state = ThreadState::Idle;
+    summary.turn_active = Some(false);
+    summary.running_commands = Some(vec![command("a", "npm run dev\n# watch")]);
+    let map = AttentionMap::compute(s);
+    let d = display(s, &map, &key);
+    assert_eq!(d.mark, Mark::Background);
+    assert_eq!(d.mark.word(), "background");
+    assert_eq!(background_tip(s, &key).as_deref(), Some("Waiting on 1 background process: npm run dev"));
+    let h = header(s, &map, &key).unwrap();
+    assert_eq!(h.tag, Some(("Waiting on 1 background process".to_owned(), Tone::Neutral)));
+    assert_eq!(h.mark_tip.as_deref(), Some("Waiting on 1 background process: npm run dev"));
+    let panel = agents_panel(s, &map, &threads::orchestrator()).unwrap();
+    let row = panel.workers.iter().find(|r| r.key.as_ref() == Some(&key)).unwrap();
+    assert_eq!(row.display.mark, Mark::Background);
+    assert_eq!(yaac_core::agents::Liveness::of(row), yaac_core::agents::Liveness::Waiting, "alive: it will be woken");
+
+    // A finished worker is not done while its processes run; two of them are counted.
+    let summary = &mut s.threads.get_mut(&key).unwrap().summary;
+    summary.state = ThreadState::Done;
+    summary.running_commands = Some(vec![command("a", "npm run dev"), command("b", "cargo watch")]);
+    let map = AttentionMap::compute(s);
+    assert_eq!(display(s, &map, &key).mark, Mark::Background);
+    assert_eq!(background_tip(s, &key).as_deref(), Some("Waiting on 2 background processes"));
+
+    // Its next turn: running again, whatever still runs in the background.
+    let summary = &mut s.threads.get_mut(&key).unwrap().summary;
+    summary.state = ThreadState::Running;
+    summary.turn_active = Some(true);
+    let map = AttentionMap::compute(s);
+    assert_eq!(display(s, &map, &key).mark, Mark::Running);
+    assert!(background_commands(s, &key).is_empty());
+    assert_eq!(header(s, &map, &key).unwrap().mark_tip, None);
+
+    // A failure still says so; a list not refreshed since connecting is not trusted.
+    let summary = &mut s.threads.get_mut(&key).unwrap().summary;
+    summary.state = ThreadState::Failed;
+    summary.turn_active = Some(false);
+    assert_eq!(display(s, &AttentionMap::compute(s), &key).mark, Mark::Failed);
+    s.threads.get_mut(&key).unwrap().summary.state = ThreadState::Done;
+    current(s, &key, false);
+    assert_eq!(display(s, &AttentionMap::compute(s), &key).mark, Mark::Done);
+
+    // The processes ended: the mark clears.
+    current(s, &key, true);
+    s.threads.get_mut(&key).unwrap().summary.running_commands = None;
+    assert_eq!(display(s, &AttentionMap::compute(s), &key).mark, Mark::Done);
+    assert_eq!(background_tip(s, &key), None);
+}

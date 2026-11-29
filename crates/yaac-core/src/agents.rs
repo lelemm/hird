@@ -116,7 +116,8 @@ impl Liveness {
         match row.display.mark {
             Mark::NeedsYou | Mark::Paused => Liveness::NeedsYou,
             Mark::Running => Liveness::Running,
-            Mark::Waiting => Liveness::Waiting,
+            // Its harness's background processes will wake it (P439).
+            Mark::Waiting | Mark::Background => Liveness::Waiting,
             Mark::Done | Mark::Failed => Liveness::Finished,
             Mark::Idle => Liveness::Idle,
             Mark::Offline | Mark::Off => Liveness::Stopped,

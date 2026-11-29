@@ -95,6 +95,23 @@ pub struct ThreadSummary {
 `NeedsAttention` means a `request` item is pending: an approval or a question. It is the most
 important state to surface in the sidebar, because an agent is blocked on the user.
 
+**Background processes are not a state (P439, Proposed).** A turn that ends while shell
+processes it started still run leaves the thread `Idle` (or `Done`), with those processes in
+`running_commands` — the live list the harness adapter reports, independent of the turn. The
+window derives the **background** mark from that (`attention::base_mark`): state `Idle` or
+`Done`, no turn active, the list non-empty and current. No protocol change, so an older window
+shows the thread idle and an older `yaacd` that lacks the list shows nothing new. How each
+harness reports them, verified against Claude Code 2.1.332 and Codex 0.172.0:
+
+- **Claude Code**: the SDK's `system/background_tasks_changed` message, a level signal with
+  replace semantics, sent on every start and end. Each `local_bash` task that is not `ambient` is one
+  command. A background `Bash` (`run_in_background`) and a `Monitor` both register as
+  `local_bash` tasks (Monitor with `kind: "monitor"`). When one ends, Claude Code sends the
+  agent a task notification.
+- **Codex**: the app-server's `thread/backgroundTerminals/list` (`itemId`, `processId`,
+  `command`, …), polled every 2 s for loaded threads. The 0.172.0 schema has no
+  notification for a terminal's end.
+
 ## Pull requests
 
 A thread in a git checkout has the pull requests of its **branch** (D119). They are worked

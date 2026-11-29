@@ -80,7 +80,7 @@ fn tone(mark: Mark) -> &'static str {
         Mark::Done => "success",
         Mark::NeedsYou | Mark::Paused => "warning",
         Mark::Failed => "error",
-        Mark::Running | Mark::Waiting => "accent",
+        Mark::Running | Mark::Waiting | Mark::Background => "accent",
         _ => "normal",
     }
 }

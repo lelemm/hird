@@ -91,7 +91,7 @@ pub(super) fn fields(app: &YaacApp, map: &AttentionMap) -> Value {
     json!({
         "title": h.title, "location": h.breadcrumb.join(" · "), "hasThread": true, "threadId": key.address(),
         "showEditor": !h.display.read_only, "readOnly": h.display.read_only, "mark": sidebar_view::tone(h.display.mark),
-        "fast": h.display.fast, "ultrafast": h.display.ultrafast, "tag": tag, "tagTone": tone, "links": links, "banners": banners, "budget": h.budget.is_some(),
+        "fast": h.display.fast, "ultrafast": h.display.ultrafast, "tag": tag, "tagTone": tone, "markTip": h.mark_tip, "links": links, "banners": banners, "budget": h.budget.is_some(),
         // Which limit ran out, in words, beside Continue (so it stays readable when the title
         // is cut short); null without an exhausted budget.
         "budgetReason": agents_panel(state, map, key).and_then(|p| p.budget).filter(|b| b.exhausted).and_then(|b| b.reached()),

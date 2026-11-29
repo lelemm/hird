@@ -98,11 +98,13 @@ fn harness_icon(painter: &egui::Painter, c: egui::Pos2, d: f32, row: &AgentRow, 
         painter.circle_stroke(c, d * 0.62, Stroke::new(1.6, p.unseen));
     }
     harness_mark(painter, c, d, row.kind.as_deref(), row.provider.as_deref(), row.finished, p);
-    if row.display.attention.is_some() || row.display.mark == Mark::Waiting {
+    if row.display.attention.is_some() || matches!(row.display.mark, Mark::Waiting | Mark::Background) {
         let corner = c + vec2(d * 0.38, d * 0.32);
         painter.circle_filled(corner, d * 0.3, p.raised);
         if row.display.attention.is_some() {
             icons::exclaim(painter, corner, d * 0.5, p.failed);
+        } else if row.display.mark == Mark::Background {
+            icons::prompt(painter, corner, d * 0.45, p.mark(Mark::Background));
         } else {
             icons::hourglass(painter, corner, d * 0.5, p.mark(Mark::Waiting));
         }
@@ -534,6 +536,9 @@ fn docked_row(ui: &mut egui::Ui, app: &mut YaacApp, row: &AgentRow, now: i64, ac
     let mut y = rect.top() + 5.0 + DOCK_LINE / 2.0;
     // Line 1: state mark, title, then the state word and the arrow at the right.
     icons::thread_mark(ui.painter(), pos2(left + 7.0, y), 14.0, &row.display, &p);
+    if let Some(key) = &row.key {
+        crate::sidebar::mark_tip(ui, &app.client.state, key, &row.display, Rect::from_center_size(pos2(left + 7.0, y), egui::Vec2::splat(16.0)));
+    }
     let mut rx = draw_activity_age(ui, row, now, right, y, &p);
     if let Some(f) = row.flow {
         arrow(ui.painter(), pos2(rx - 5.0, y), f, &p);

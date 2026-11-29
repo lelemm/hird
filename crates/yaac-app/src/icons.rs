@@ -67,6 +67,8 @@ fn mark_with_speed(p: &Painter, c: Pos2, d: f32, m: Mark, speed: Speed, pal: &Pa
             }
         }
         Mark::Waiting => hourglass(p, c, d, col),
+        // Waiting on its background processes (P439): the terminal prompt, `>_`.
+        Mark::Background => prompt(p, c, d * 0.95, col),
         Mark::Done => {
             let s = r * 0.9;
             p.line(vec![pos2(c.x - s, c.y + s * 0.05), pos2(c.x - s * 0.25, c.y + s * 0.75), pos2(c.x + s, c.y - s * 0.7)], stroke(col, w * 1.6));

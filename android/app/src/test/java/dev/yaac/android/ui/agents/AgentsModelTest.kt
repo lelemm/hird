@@ -130,6 +130,8 @@ class AgentsModelTest {
         val w = json("""{"markLabel":"needs you","attention":"approval","unseen":true,"readOnly":true,"activity":"editing","age":"2 m"}""") as kotlinx.serialization.json.JsonObject
         assertEquals("needs you · approval · unread · read-only", rowInfo(w))
         assertEquals("editing · 2 m", rowActivity(w))
+        val b = json("""{"mark":"background","markLabel":"background","markTip":"Waiting on 1 background process: npm run dev"}""") as kotlinx.serialization.json.JsonObject
+        assertEquals("background · Waiting on 1 background process: npm run dev", rowInfo(b))
     }
 
     private val budget = json(

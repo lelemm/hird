@@ -110,6 +110,9 @@ pub struct HeaderView {
     /// (D164): its budget is used up while its own turn runs or nothing is held back. `None`
     /// when there is nothing to say, or when the tag already says "Paused · budget reached".
     pub budget: Option<yaac_protocol::Address>,
+    /// The mark's hover detail: for the background mark, how many processes still run and
+    /// the command when there is one (P439).
+    pub mark_tip: Option<String>,
 }
 
 /// The header of a thread.
@@ -124,6 +127,9 @@ pub fn header(state: &AppState, map: &AttentionMap, key: &ThreadKey) -> Option<H
             (Some(a), _) => Some((format!("Needs you · {}", a.word()), Tone::NeedsYou)),
             (None, Mark::Running) => Some(("Running".to_owned(), Tone::Running)),
             (None, Mark::Waiting) => Some(("Waiting".to_owned(), Tone::Running)),
+            (None, Mark::Background) => {
+                Some((crate::attention::background_tag(crate::attention::background_commands(state, key).len()), Tone::Neutral))
+            }
             (None, Mark::Failed) => Some(("Failed".to_owned(), Tone::Failed)),
             _ => None,
         }
@@ -222,7 +228,8 @@ pub fn header(state: &AppState, map: &AttentionMap, key: &ThreadKey) -> Option<H
         banners.push(b);
     }
     let budget = (!d.read_only && budget_mark(state, key) == Some(BudgetMark::Reached)).then(|| key.address());
-    Some(HeaderView { display: d, title: s.title.clone(), tag, breadcrumb, links, banners, budget })
+    let mark_tip = (d.mark == Mark::Background).then(|| crate::attention::background_tip(state, key)).flatten();
+    Some(HeaderView { display: d, title: s.title.clone(), tag, breadcrumb, links, banners, budget, mark_tip })
 }
 
 /// The banner about a target's `yaacd`: older (updated when idle, or **Update now**), being

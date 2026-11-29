@@ -43,6 +43,8 @@ enum class YIcon(val path: String, val filled: Boolean = false) {
     Play("M7 4.5l12 7.5-12 7.5z", filled = true),
     PlayLine("M7 4.5l12 7.5-12 7.5z"),
     Pause("M7 5h3v14H7z M14 5h3v14h-3z", filled = true),
+    /** A shell prompt, `>_`: the background mark (P439). */
+    Prompt("M4 17l6-5-6-5 M12 19h8"),
     Hourglass("M5 22h14 M5 2h14 M17 22v-4.17a2 2 0 0 0-.59-1.42L12 12l-4.41 4.41A2 2 0 0 0 7 17.83V22 M7 2v4.17a2 2 0 0 0 .59 1.42L12 12l4.41-4.41A2 2 0 0 0 17 6.17V2"),
     Branch("M6 3v12 M18 9a3 3 0 1 0 0-6a3 3 0 1 0 0 6z M6 21a3 3 0 1 0 0-6a3 3 0 1 0 0 6z M18 9a9 9 0 0 1-9 9"),
     Users("M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2 M9 3a4 4 0 1 0 0 8a4 4 0 1 0 0-8z M22 21v-2a4 4 0 0 0-3-3.87 M16 3.13a4 4 0 0 1 0 7.75"),
