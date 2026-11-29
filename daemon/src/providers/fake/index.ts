@@ -1311,13 +1311,13 @@ export class FakeProvider implements HarnessProvider {
    * `n` conversations "created outside YAAC" last active `daysOld` days ago and earlier (one
    * minute apart, newest first), with no event: as a long-used harness has them on disk.
    */
-  addOldThreads(n: number, daysOld: number, prefix = "old-"): NativeId[] {
+  addOldThreads(n: number, daysOld: number, prefix = "old-", cwd = this.ctx.home): NativeId[] {
     const out: NativeId[] = [];
     const base = Date.now() - daysOld * 86_400_000;
     for (let i = 0; i < n; i++) {
       const native = `${prefix}${i}`;
       const at = new Date(base - i * 60_000).toISOString();
-      this.store.threads[native] = { info: { native, title: `Old conversation ${i}`, preview: "", cwd: this.ctx.home, createdAt: at, updatedAt: at, originKind: "interactive" }, items: [], turns: 0, settings: { model: "fake-large" }, turnLog: [] };
+      this.store.threads[native] = { info: { native, title: `Old conversation ${i}`, preview: "", cwd, createdAt: at, updatedAt: at, originKind: "interactive" }, items: [], turns: 0, settings: { model: "fake-large" }, turnLog: [] };
       out.push(native);
     }
     this.save();

@@ -223,6 +223,9 @@ pub struct Header {
     pub temporary: bool,
     /// The folder of a temporary project, for Create project.
     pub folder: Option<(TargetId, String)>,
+    /// The user project the section is (`projects::Project::id`), for the header's project
+    /// items: thread discovery on or off (P428).
+    pub project: Option<String>,
     /// The machine.
     pub machine: Option<String>,
     /// The machine's connection, shown only when it is not connected: mark and word.
@@ -390,11 +393,13 @@ fn group_of(state: &AppState, key: &ThreadKey, s: &ThreadSummary, g: Grouping) -
     let mut left: Vec<String> = Vec::new();
     let mut temporary = false;
     let mut folder = None;
+    let mut project = None;
     if g.project {
         match state.project_of(key) {
             Some(p) => {
                 id.push_str(&format!("|p:{}", p.id));
                 left.push(p.name.clone());
+                project = Some(p.id.clone());
             }
             None => {
                 id.push_str(&format!("|t:{}:{}", key.target, s.cwd));
@@ -419,9 +424,9 @@ fn group_of(state: &AppState, key: &ThreadKey, s: &ThreadSummary, g: Grouping) -
     let name = state.target_name(&key.target);
     let (connection, older, retry) = if g.machine { connection(state, &key.target) } else { (None, false, false) };
     let header = if left.is_empty() {
-        Header { left: name, machine: None, connection, older_daemon: older, retry, temporary, folder }
+        Header { left: name, machine: None, connection, older_daemon: older, retry, temporary, folder, project }
     } else {
-        Header { left: left.join(" · "), machine: g.machine.then_some(name), connection, older_daemon: older, retry, temporary, folder }
+        Header { left: left.join(" · "), machine: g.machine.then_some(name), connection, older_daemon: older, retry, temporary, folder, project }
     };
     (id, Some(header))
 }
@@ -476,6 +481,7 @@ pub fn sections(state: &AppState, map: &AttentionMap, grouping: Grouping, orderi
         retry: false,
         temporary: false,
         folder: None,
+        project: None,
     };
 
     let mut out = Vec::new();
@@ -552,6 +558,31 @@ pub fn sections(state: &AppState, map: &AttentionMap, grouping: Grouping, orderi
             count: rows.len(),
             rows,
         });
+    }
+    // A project whose thread discovery is off keeps its header when nothing is listed in it,
+    // so that it can be turned on again there (P428).
+    if grouping.project && needle.is_empty() && !ordering.running_only {
+        for p in state.projects.iter().filter(|p| p.discovery == Some(false)) {
+            if groups.values().any(|(h, _)| h.as_ref().and_then(|h| h.project.as_ref()) == Some(&p.id)) {
+                continue;
+            }
+            let mut id = format!("g|p:{}", p.id);
+            if grouping.machine {
+                id.push_str(&format!("|m:{}", p.target));
+            }
+            let (connection, older, retry) = if grouping.machine { connection(state, &p.target) } else { (None, false, false) };
+            let header = Header {
+                left: p.name.clone(),
+                machine: grouping.machine.then(|| state.target_name(&p.target)),
+                connection,
+                older_daemon: older,
+                retry,
+                temporary: false,
+                folder: None,
+                project: Some(p.id.clone()),
+            };
+            groups.insert(id, (Some(header), Vec::new()));
+        }
     }
     let mut groups: Vec<(String, Group)> = groups.into_iter().collect();
     // Groups follow their most recent thread, whatever the order inside them.

@@ -974,6 +974,7 @@ impl Fleet {
             repo: None,
             cross_target_key: None,
             created_at,
+            discovery: Some(yaac_protocol::ProjectDiscovery::Enabled),
         };
         list.push(p.clone());
         self.resolve_projects(target);

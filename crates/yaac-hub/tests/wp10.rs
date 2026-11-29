@@ -39,6 +39,7 @@ fn project(id: &str, name: &str) -> Project {
         repo: None,
         cross_target_key: None,
         created_at: Timestamp::new("2026-01-01T00:00:00Z"),
+        discovery: None,
     }
 }
 

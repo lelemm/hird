@@ -36,6 +36,22 @@ pub struct Project {
     pub folder: String,
     /// Where that folder sits in a repository, when it is in one.
     pub repo: Option<RepoLocation>,
+    /// Whether its `yaacd` discovers threads YAAC did not start in it (P428); `None` from a
+    /// `yaacd` that cannot change it, which then has no menu item for it.
+    pub discovery: Option<bool>,
+}
+
+/// The project header's item that turns thread discovery off (P428).
+pub const DISABLE_DISCOVERY: &str = "Disable thread discovery for this project";
+/// The project header's item that turns it back on.
+pub const RESUME_DISCOVERY: &str = "Resume thread discovery for this project";
+
+impl Project {
+    /// The project header's discovery item (P428): its label and the value it sets, or `None`
+    /// when this project's `yaacd` cannot change it.
+    pub fn discovery_item(&self) -> Option<(&'static str, bool)> {
+        self.discovery.map(|on| if on { (DISABLE_DISCOVERY, false) } else { (RESUME_DISCOVERY, true) })
+    }
 }
 
 impl RepoLocation {
@@ -55,6 +71,12 @@ impl Project {
             target: target.clone(),
             folder: p.folder.to_string(),
             repo: p.repo.as_ref().map(RepoLocation::from_wire),
+            discovery: match p.discovery {
+                Some(yaac_protocol::ProjectDiscovery::Enabled) => Some(true),
+                Some(yaac_protocol::ProjectDiscovery::Disabled) => Some(false),
+                // An older yaacd, or a state this build does not know: nothing to offer.
+                Some(yaac_protocol::ProjectDiscovery::Other(_)) | None => None,
+            },
         }
     }
 }
@@ -125,6 +147,7 @@ mod tests {
             target: TargetId::new("m"),
             folder: folder.to_owned(),
             repo: repo.map(|(r, rel)| RepoLocation { repo: r.to_owned(), relative: rel.to_owned(), checkout: None, root: String::new() }),
+            discovery: Some(true),
         }
     }
 

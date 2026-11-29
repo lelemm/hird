@@ -109,6 +109,39 @@ fn wpf_archive_confirmation_sends_every_selected_thread() {
 
 #[cfg(test)]
 #[test]
+fn wpf_project_header_turns_discovery_off_and_on_again() {
+    use yaac_core::projects::{DISABLE_DISCOVERY, RESUME_DISCOVERY};
+    let ctx = egui::Context::default();
+    let mut app = crate::app::tests::demo_app(&ctx);
+    let key = yaac_core::demo::threads::fix();
+    let project = app.client.state.project_of(&key).unwrap().id.clone();
+    let group = sidebar::section_of(&app.client.state, app.ui.grouping, &key).unwrap();
+    let item = |app: &YaacApp| {
+        let snapshot = view(app, &AttentionMap::compute(&app.client.state), 0);
+        let section = snapshot["sections"].as_array().unwrap().iter().find(|s| s["id"] == group).cloned()?;
+        section["header"]["actions"].as_array().unwrap().iter().find(|a| a["id"] == "section.discovery").map(|a| a["label"].as_str().unwrap().to_owned())
+    };
+    assert_eq!(item(&app).as_deref(), Some(DISABLE_DISCOVERY));
+    command(&mut app, &ctx, "sidebar.action", &json!({ "action": "section.discovery", "sectionId": group })).unwrap();
+    let sent = |app: &YaacApp| app.demo.as_ref().unwrap().requests().into_iter()
+        .filter(|(_, method, _)| method == yaac_protocol::methods::names::PROJECT_SET_DISCOVERY)
+        .map(|(_, _, params)| params["enabled"].as_bool().unwrap()).collect::<Vec<_>>();
+    assert_eq!(sent(&app), [false]);
+    app.pump_demo();
+    assert_eq!(app.client.state.project(&project).unwrap().discovery, Some(false), "project/updated brought the state");
+    // The header stays, even if every thread left it, and now offers to resume.
+    assert_eq!(item(&app).as_deref(), Some(RESUME_DISCOVERY));
+    command(&mut app, &ctx, "sidebar.action", &json!({ "action": "section.discovery", "sectionId": group })).unwrap();
+    assert_eq!(sent(&app), [false, true]);
+    app.pump_demo();
+    assert_eq!(item(&app).as_deref(), Some(DISABLE_DISCOVERY));
+    // A yaacd that cannot change it: no item.
+    app.client.state.projects.iter_mut().for_each(|p| p.discovery = None);
+    assert_eq!(item(&app), None);
+}
+
+#[cfg(test)]
+#[test]
 fn wpf_collapsed_groups_keep_header_actions_and_start_drafts_in_their_checkout() {
     let ctx = egui::Context::default();
     let mut app = crate::app::tests::demo_app(&ctx);
@@ -258,6 +291,13 @@ pub(super) fn view(app: &YaacApp, map: &AttentionMap, selection_epoch: u64) -> V
             if matches!(s.kind, SectionKind::Group | SectionKind::Pinned) && !s.rows.is_empty() {
                 actions.push(action("section.archiveAll", &format!("Archive all ({})…", s.rows.len()), true));
                 actions.push(action("section.muteAll", "Mute all…", true));
+            }
+            // A user project's thread discovery (P428), last.
+            if let Some((label, _, _)) = state.header_discovery(h) {
+                if !actions.is_empty() {
+                    actions.push(action("", "", false));
+                }
+                actions.push(action("section.discovery", label, true));
             }
             json!({
                 "label": h.left, "machine": h.machine, "connection": h.connection.as_ref().map(|(_, s)| s),
@@ -488,7 +528,8 @@ pub(super) fn command(
         | "section.createProject"
         | "section.dismissAll"
         | "section.archiveAll"
-        | "section.muteAll" => section_action(app, id, p),
+        | "section.muteAll"
+        | "section.discovery" => section_action(app, id, p),
         _ => {
             let Some(&(op, _)) = MENU_ACTIONS.iter().find(|(_, menu_id)| *menu_id == id) else {
                 return Err(format!("Unavailable preview menu action {id}"));
@@ -547,6 +588,11 @@ fn section_action(app: &mut YaacApp, id: &str, p: &Value) -> Option<Action> {
             } else {
                 Action::OpenBulkMute(keys)
             });
+        }
+        // What the item says now decides what it does, never a value from an older frame.
+        "section.discovery" => {
+            let (_, on, project) = state.header_discovery(section.header.as_ref()?)?;
+            return Some(Action::ProjectDiscovery(project, on));
         }
         "section.toggle" if crate::sidebar::can_toggle_section(app, &section) => {
             crate::sidebar::toggle_section(app, &section);

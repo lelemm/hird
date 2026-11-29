@@ -214,6 +214,8 @@ enum Call {
     Queue { key: ThreadKey, queue_id: String, op: queue::QueueOp },
     CommandLogs(crate::running_commands::CommandKey),
     CommandStop { view: ThreadKey, command: crate::running_commands::CommandKey },
+    /// `project/setDiscovery` (P428): a failure is said, never sent again.
+    ProjectDiscovery { name: String, enabled: bool },
     Ignore,
 }
 
@@ -1298,6 +1300,8 @@ impl Client {
                 self.mode_reply(batch, root, &key, offline, false);
             }
             Call::Respond { .. } | Call::Ignore | Call::UpdateDaemon(_) | Call::StartTarget(_) => {}
+            // `project/updated` brings the new state to every window.
+            Call::ProjectDiscovery { .. } => {}
             Call::CatalogList => {
                 if let Ok(r) = serde_json::from_value::<yaac_protocol::CatalogSkillsResult>(result) {
                     self.state.catalog_skills = r.skills;
@@ -1613,6 +1617,14 @@ impl Client {
                 }
             }
             Call::SessionDiscovery { write: false, .. } => {}
+            Call::ProjectDiscovery { name, enabled } => {
+                let what = if enabled { "resume" } else { "disable" };
+                if error.code == ErrorCode::OutcomeUnknown {
+                    self.error(None, format!("The target disconnected while changing thread discovery for {name}. Check the project's menu after it reconnects."));
+                } else {
+                    self.error(None, format!("Could not {what} thread discovery for {name}: {}", error.message));
+                }
+            }
             Call::StartTarget(target) => {
                 let name = self.state.target_name(&target);
                 self.error(None, format!("{name} did not start: {}", error.message));
@@ -3052,6 +3064,15 @@ impl Client {
         let op = self.op_id();
         let params = json!({ "opId": op, "projectId": p.wire_id, "name": name });
         self.routed(&p.target, m::PROJECT_RENAME, params, Call::Ignore);
+    }
+
+    /// Turn thread discovery off or back on for a project (`project/setDiscovery`, P428);
+    /// `project/updated` brings the new state. Only for a project whose `yaacd` says it can.
+    pub fn set_project_discovery(&mut self, project_id: &str, enabled: bool) {
+        let Some(p) = self.state.projects.iter().find(|p| p.id == project_id && p.discovery.is_some()).cloned() else { return };
+        let op = self.op_id();
+        let params = json!({ "opId": op, "projectId": p.wire_id, "enabled": enabled });
+        self.routed(&p.target, m::PROJECT_SET_DISCOVERY, params, Call::ProjectDiscovery { name: p.name, enabled });
     }
 
     /// Delete a project (`project/delete`); its threads become temporary projects again.

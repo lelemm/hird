@@ -629,6 +629,8 @@ pub(crate) enum Action {
     /// The Needs-you button or Ctrl+J (D117): open the next thread that needs the user.
     NeedsNext,
     Dismiss(ThreadKey, bool),
+    /// A project header's thread discovery off (false) or on again (true), P428: project id.
+    ProjectDiscovery(String, bool),
     SetPinned(ThreadKey, bool),
     CreateProject(CreateProject),
     DraftProject(u64, String),
@@ -1628,6 +1630,7 @@ impl YaacApp {
                     }
                 }
                 Action::Dismiss(k, d) => self.client.set_dismissed(&k, d),
+                Action::ProjectDiscovery(id, on) => self.client.set_project_discovery(&id, on),
                 Action::SetPinned(k, v) => self.client.set_pinned(&k, v),
                 Action::CreateProject(cp) => {
                     // The draft (if any) is put in the project once the target created it.

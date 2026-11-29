@@ -89,6 +89,7 @@ import type {
   ProjectResolveParams,
   ProjectResolveResult,
   ProjectResult,
+  ProjectSetDiscoveryParams,
   ProviderInstanceAddParams,
   ProviderInstanceListResult,
   ProviderInstanceRemoveParams,
@@ -300,6 +301,7 @@ export const METHODS = {
   PROJECT_LIST: "project/list",
   PROJECT_CREATE: "project/create",
   PROJECT_RENAME: "project/rename",
+  PROJECT_SET_DISCOVERY: "project/setDiscovery",
   PROJECT_DELETE: "project/delete",
   MESH_RELAY: "mesh/relay",
   MESH_DELIVER: "mesh/deliver",
@@ -578,6 +580,8 @@ export interface RequestMap {
   "project/create": { params: ProjectCreateParams; result: ProjectResult };
   /** Rename a project. */
   "project/rename": { params: ProjectRenameParams; result: ProjectResult };
+  /** Turn thread discovery off or on for one project (P428). */
+  "project/setDiscovery": { params: ProjectSetDiscoveryParams; result: ProjectResult };
   /** Delete a project; its folder and threads are untouched. */
   "project/delete": { params: ProjectDeleteParams; result: Empty };
   /** Target → hub: carry a message to another target; answered once durably queued. */
@@ -775,6 +779,7 @@ export const METHOD_INFO: { readonly [M in keyof RequestMap]: MethodInfo } = {
   "project/list": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "project/create": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "project/rename": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
+  "project/setDiscovery": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "project/delete": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "mesh/relay": { direction: "daemonToHost", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "mesh/deliver": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },

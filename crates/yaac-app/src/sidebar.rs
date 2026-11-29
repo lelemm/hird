@@ -870,7 +870,8 @@ fn header(ui: &mut egui::Ui, app: &mut YaacApp, s: &Section, rect: Rect, actions
     // A group's header (and Pinned's) has a menu (D138): right-click it, or the dots shown
     // while the pointer is on it. A temporary project's also offers Create project… (D-29).
     let menu = Menu::Header(s.id.clone());
-    let has_menu = h.temporary || (matches!(s.kind, SectionKind::Group | SectionKind::Pinned) && !s.rows.is_empty());
+    let discovery = app.client.state.header_discovery(h);
+    let has_menu = h.temporary || discovery.is_some() || (matches!(s.kind, SectionKind::Group | SectionKind::Pinned) && !s.rows.is_empty());
     let resp = ui.interact(rect, egui::Id::unique(("header", s.id.as_str(), rect.top().to_bits())), if has_menu || can_toggle { Sense::click() } else { Sense::hover() });
     if can_toggle {
         let name = format!("{} {}", if s.collapsed { "Expand" } else { "Collapse" }, h.left);
@@ -964,6 +965,7 @@ fn header_menu(app: &mut YaacApp, s: &Section, h: &yaac_core::sidebar::Header, r
     let p = app.p;
     let keys: Vec<yaac_core::ThreadKey> = s.rows.iter().map(|r| r.key.clone()).collect();
     let new_thread = new_thread_in_section(app, s);
+    let discovery = app.client.state.header_discovery(h);
     let mut create = None;
     crate::widgets::menu_popup(egui::Popup::from_response(resp), &p)
         .kind(egui::PopupKind::Menu)
@@ -972,6 +974,7 @@ fn header_menu(app: &mut YaacApp, s: &Section, h: &yaac_core::sidebar::Header, r
         .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
         .show(|ui| {
             ui.set_min_width(180.0);
+            let new_thread_shown = new_thread.is_some();
             if let Some(new_thread) = new_thread
                 && widgets::menu_item(ui, &p, "New Thread", None, widgets::ItemKind::Normal).clicked()
             {
@@ -998,6 +1001,15 @@ fn header_menu(app: &mut YaacApp, s: &Section, h: &yaac_core::sidebar::Header, r
                 }
                 if widgets::menu_item(ui, &p, "Mute all…", None, widgets::ItemKind::Normal).clicked() {
                     actions.push(Action::OpenBulkMute(keys.clone()));
+                }
+            }
+            // A user project's thread discovery (P428), last.
+            if let Some((label, on, id)) = &discovery {
+                if !keys.is_empty() || new_thread_shown {
+                    ui.separator();
+                }
+                if widgets::menu_item(ui, &p, label, None, widgets::ItemKind::Normal).clicked() {
+                    actions.push(Action::ProjectDiscovery(id.clone(), *on));
                 }
             }
         });
