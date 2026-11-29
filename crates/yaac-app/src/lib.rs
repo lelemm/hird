@@ -34,6 +34,8 @@ mod device_drafts;
 pub mod wsl_service;
 #[cfg(feature = "hub")]
 mod wsl_update;
+#[cfg(all(target_os = "linux", feature = "hub"))]
+mod wsl_host_update;
 
 mod agents_ui;
 mod app_icon;

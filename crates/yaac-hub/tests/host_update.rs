@@ -9,12 +9,12 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
-use support::{Client, Home, wait_until};
+use support::{Client, FakeDaemon, Home, wait_until};
 use yaac_hub::client::HubClient;
 use yaac_hub::host_update::{HostInstaller, HostRelease};
 use yaac_hub::protocol::{StatusResult, TailscaleAttach, names as ext};
 use yaac_hub::tailnet::{Tailnet, ThisNode};
-use yaac_protocol::attach::{self, HostUpdateProgress, host_update};
+use yaac_protocol::attach::{self, ConnectionStatus, HostUpdateProgress, host_update};
 use yaac_protocol::rpc::Message;
 use yaac_transport::BoxFuture;
 
@@ -40,9 +40,13 @@ struct FakeInstaller {
     calls: Mutex<Vec<String>>,
     /// The download fails with this.
     fail_download: Mutex<Option<String>>,
+    wsl_targets: Option<(FakeDaemon, FakeDaemon)>,
+    fail_install: Mutex<Option<String>>,
 }
 
 impl HostInstaller for FakeInstaller {
+    fn updates_wsl_hub(&self) -> bool { self.wsl_targets.is_some() }
+
     fn find(&self, build: &str) -> Result<HostRelease, String> {
         self.calls.lock().unwrap().push(format!("find {build}"));
         if build == PHONE { Ok(HostRelease { build: build.into(), size: 1000, detail: Box::new(()) }) } else { Err(format!("There is no published release of YAAC {build}.")) }
@@ -57,8 +61,12 @@ impl HostInstaller for FakeInstaller {
         Ok(())
     }
     fn install(&self, release: &HostRelease) -> Result<(), String> {
+        if let Some((windows, linux)) = &self.wsl_targets {
+            wait_until("the Windows target bridge closed", || !windows.connected());
+            assert!(linux.connected(), "the Linux target stays connected until restart");
+        }
         self.calls.lock().unwrap().push(format!("install {}", release.build));
-        Ok(())
+        self.fail_install.lock().unwrap().take().map_or(Ok(()), Err)
     }
 }
 
@@ -216,4 +224,51 @@ fn a_phone_never_stops_the_hub_or_changes_when_it_runs() {
     // The window on the PC still may.
     window.call(ext::SETTINGS_UPDATE, json!({ "always": true })).expect("the PC's window sets it");
     hub.shutdown(); // a local client: allowed
+}
+
+
+#[test]
+fn wsl_update_pauses_windows_recovers_on_failure_and_exits_after_success() {
+    let home = Home::new();
+    let windows = FakeDaemon::new("Windows");
+    let linux = FakeDaemon::new("Linux");
+    home.fakes.add(&windows);
+    home.fakes.add(&linux);
+    let installer = Arc::new(FakeInstaller {
+        wsl_targets: Some((windows.clone(), linux)),
+        fail_install: Mutex::new(Some("local-daemon still holds the install".into())),
+        ..FakeInstaller::default()
+    });
+    let mut config = home.config();
+    config.build = HUB.into();
+    config.tailnet = Arc::new(FakeTailnet);
+    config.tailscale_port = 0;
+    config.host_installer = Some(installer.clone());
+    let mut hub = home.start_with(config);
+    let (window, hi) = hello(HubClient::connect(&hub.socket).unwrap(), HUB);
+    hi.unwrap();
+    let target = window.call(attach::names::TARGETS_ADD, json!({
+        "name": "Windows",
+        "transport": { "kind": "windowsInterop", "exe": "/mnt/c/YAAC/yaac.exe" },
+        "enabled": true,
+    })).unwrap();
+    let windows_id = serde_json::from_value(target["target"]["id"].clone()).unwrap();
+    window.wait_status(&windows_id, ConnectionStatus::Connected);
+    let linux_id = window.add_target("Linux").id;
+    window.wait_status(&linux_id, ConnectionStatus::Connected);
+    let (phone, hi) = hello(HubClient::connect_tcp(listen(&window), || {}).unwrap(), PHONE);
+    hi.unwrap();
+
+    request(&phone, PHONE, "failed-wsl-update").unwrap();
+    wait_until("the Windows failure", || progress(&phone).iter().any(|p| {
+        p.phase == host_update::FAILED && p.message.as_deref() == Some("local-daemon still holds the install")
+    }));
+    window.wait_status(&windows_id, ConnectionStatus::Connected);
+    assert_eq!(windows.connects(), 2);
+
+    request(&phone, PHONE, "successful-wsl-update").unwrap();
+    wait_until("the hub exited after the replacement", || hub.thread.as_ref().unwrap().is_finished());
+    assert_eq!(hub.join().reason, yaac_hub::ExitReason::HostUpdated);
+    assert!(progress(&phone).iter().any(|p| p.phase == host_update::INSTALLING));
+    assert_eq!(installer.calls.lock().unwrap().iter().filter(|c| c.starts_with("install ")).count(), 2);
 }

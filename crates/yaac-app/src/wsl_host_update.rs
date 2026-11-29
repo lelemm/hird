@@ -1,0 +1,797 @@
+//! P432: a phone updates the Windows install and the Linux systemd hub on the same PC.
+
+use std::fs;
+use std::io::{Read, Seek};
+use std::os::unix::fs::PermissionsExt as _;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use base64::Engine as _;
+use yaac_hub::host_update::{HostInstaller, HostRelease};
+use yaac_hub::paths::MovedTombstone;
+use yaac_hub::settings::Settings;
+use yaac_hub::transfer::HubAsset;
+use yaac_protocol::attach::TargetTransport;
+
+use crate::updater::{self, Config, Found, InstallerUi};
+
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
+const WINDOWS_POWERSHELL: &str = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe";
+const LOCAL_APP_DATA: &str =
+    "[Console]::WriteLine([Environment]::GetFolderPath('LocalApplicationData'))";
+
+pub(crate) struct WslHostInstaller {
+    config: Config,
+    bin: PathBuf,
+    hub_id: String,
+    settings_file: PathBuf,
+    run: Arc<Runner>,
+    relaunch: Mutex<Option<(String, String)>>,
+}
+
+// Passing None is reserved for Setup. Once it has started, keep the Windows target paused
+// until we know Setup has released the install folder.
+type Runner = dyn Fn(&str, &[String], Option<Duration>) -> Result<String, String> + Send + Sync;
+
+struct WslRelease {
+    found: Found,
+    hub: HubAsset,
+    prepared: Mutex<Option<Prepared>>,
+}
+
+struct Prepared {
+    data: PathBuf,
+    powershell: String,
+    windows_yaac: String,
+    windows_setup: String,
+    windows_log: String,
+    downloads: tempfile::TempDir,
+    hub: StagedHub,
+}
+
+struct StagedHub(PathBuf);
+
+impl Drop for StagedHub {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+impl WslHostInstaller {
+    pub(crate) fn detect(paths: &yaac_hub::HubPaths) -> Option<Self> {
+        let kernel = fs::read_to_string("/proc/sys/kernel/osrelease").ok()?;
+        if !kernel.to_ascii_lowercase().contains("microsoft") {
+            return None;
+        }
+        let settings_file = paths.settings_file();
+        let settings = Settings::load(&settings_file).ok().flatten()?;
+        windows_target(&settings)?;
+        Some(Self {
+            config: Config::github(paths.data_dir.join("updates")),
+            bin: paths.data_dir.join("bin"),
+            hub_id: settings.hub_id?,
+            settings_file,
+            run: Arc::new(run),
+            relaunch: Mutex::new(None),
+        })
+    }
+
+    /// The old hub has released its socket and lock by the time it relaunches the window.
+    /// The window's usual bridge waits for systemd to start the replacement hub.
+    pub(crate) fn relaunch_window(&self) -> Result<(), String> {
+        if let Some((powershell, exe)) = self.relaunch.lock().unwrap().take() {
+            let script = format!(
+                "$exe = {}; Start-Process -FilePath $exe -WorkingDirectory ([IO.Path]::GetDirectoryName($exe))",
+                ps_literal(&exe)
+            );
+            self.powershell(&powershell, &script, Some(COMMAND_TIMEOUT))?;
+        }
+        Ok(())
+    }
+
+    fn command(&self, program: &str, args: &[&str]) -> Result<String, String> {
+        (self.run)(
+            program,
+            &args.iter().map(|s| (*s).into()).collect::<Vec<_>>(),
+            Some(COMMAND_TIMEOUT),
+        )
+    }
+
+    fn powershell(
+        &self,
+        program: &str,
+        script: &str,
+        timeout: Option<Duration>,
+    ) -> Result<String, String> {
+        (self.run)(program, &powershell_args(script), timeout)
+    }
+
+    fn require_service(&self) -> Result<(), String> {
+        let exe = fs::canonicalize(self.bin.join("yaac"))
+            .map_err(|e| format!("Cannot locate the WSL hub executable: {e}"))?;
+        if std::env::current_exe().ok().as_ref() != Some(&exe) || self.bin.join("yaac").is_symlink()
+        {
+            return Err("The running WSL hub is not the installed bin/yaac.".into());
+        }
+        let properties = self.command(
+            "systemctl",
+            &[
+                "show",
+                "--property=MainPID",
+                "--property=Restart",
+                "yaac-hub.service",
+            ],
+        )?;
+        let pid = format!("MainPID={}", std::process::id());
+        if !properties.lines().any(|line| line == pid)
+            || !properties.lines().any(|line| line == "Restart=on-failure")
+        {
+            return Err(
+                "The running WSL hub needs its yaac-hub.service with Restart=on-failure.".into(),
+            );
+        }
+        Ok(())
+    }
+
+    fn require_moved(&self, data: &Path) -> Result<(), String> {
+        let path = data.join("moved.json");
+        let data = fs::read(&path).map_err(|e| {
+            format!(
+                "Cannot read the Windows hub move record at {}: {e}",
+                path.display()
+            )
+        })?;
+        let moved: MovedTombstone = serde_json::from_slice(&data)
+            .map_err(|e| format!("Invalid Windows hub move record: {e}"))?;
+        let wsl = match &moved.via {
+            Some(TargetTransport::Wsl(wsl)) => Some(wsl.distro.as_str()),
+            None => moved.wsl_distro.as_deref(),
+            _ => None,
+        };
+        if moved.hub_id != self.hub_id
+            || wsl.is_none_or(|distro| {
+                std::env::var("WSL_DISTRO_NAME")
+                    .is_ok_and(|local| !local.eq_ignore_ascii_case(distro))
+            })
+        {
+            return Err("The Windows hub move record does not point to this WSL hub.".into());
+        }
+        Ok(())
+    }
+
+    fn windows_path(&self, path: &Path) -> Result<String, String> {
+        let path = path
+            .to_str()
+            .ok_or("The Windows path is not valid UTF-8.")?;
+        self.command("wslpath", &["-aw", path])
+    }
+
+    fn powershell_path(&self) -> String {
+        // In a system service PATH can contain only Linux directories.
+        self.command("wslpath", &["-u", WINDOWS_POWERSHELL])
+            .ok()
+            .filter(|path| Path::new(path).is_file())
+            .unwrap_or_else(|| "powershell.exe".into())
+    }
+
+    fn install_prepared(&self, prepared: &Prepared) -> Result<(), String> {
+        let exe = &prepared.windows_yaac;
+        self.require_moved(&prepared.data)?;
+        let event = yaac_hub::interop::local_daemon_event(Path::new(exe));
+        self.powershell(
+            &prepared.powershell,
+            &wait_for_daemons_script(&event),
+            Some(crate::wsl_update::DAEMONS_WAIT + COMMAND_TIMEOUT),
+        )?;
+
+        let script = setup_script(&prepared.windows_setup, &prepared.windows_log);
+        self.powershell(&prepared.powershell, &script, None)
+            .map_err(|e| {
+                format!(
+                    "Windows Setup did not report success: {e}. See {} on the PC.",
+                    prepared.windows_log
+                )
+            })?;
+        fs::rename(&prepared.hub.0, self.bin.join("yaac")).map_err(|e| {
+            format!("Windows Setup finished, but the WSL hub could not be replaced: {e}")
+        })?;
+        *self.relaunch.lock().unwrap() = Some((prepared.powershell.clone(), exe.clone()));
+        Ok(())
+    }
+}
+
+impl HostInstaller for WslHostInstaller {
+    fn updates_wsl_hub(&self) -> bool {
+        true
+    }
+
+    fn find(&self, build: &str) -> Result<HostRelease, String> {
+        self.require_service()?;
+        let found = updater::find_build(&self.config, build)?;
+        let hub = updater::hub_from_manifest(&found.manifest, std::env::consts::ARCH)?;
+        let installer_size = found
+            .manifest
+            .installer()
+            .ok_or("The release has no Windows installer.")?
+            .size;
+        let size = installer_size
+            .checked_add(hub.size)
+            .ok_or("The release's combined size is too large.")?;
+        Ok(HostRelease {
+            build: build.to_owned(),
+            size,
+            detail: Box::new(WslRelease {
+                found,
+                hub,
+                prepared: Mutex::new(None),
+            }),
+        })
+    }
+
+    fn download(
+        &self,
+        release: &HostRelease,
+        progress: &mut dyn FnMut(u64, u64),
+    ) -> Result<(), String> {
+        let detail = release
+            .detail
+            .downcast_ref::<WslRelease>()
+            .ok_or("The WSL release is missing.")?;
+        let installer = detail
+            .found
+            .manifest
+            .installer()
+            .ok_or("The release has no Windows installer.")?;
+        let powershell = self.powershell_path();
+        let local = self.powershell(&powershell, LOCAL_APP_DATA, Some(COMMAND_TIMEOUT))?;
+        let mount = self.command("wslpath", &["-u", &local])?;
+        let data = Path::new(&mount).join("yaac");
+        self.require_moved(&data)?;
+        let settings = Settings::load(&self.settings_file).map_err(|e| e.to_string())?;
+        let target = settings
+            .as_ref()
+            .and_then(windows_target)
+            .ok_or("This hub has no Windows interop target.")?;
+        let windows_yaac = self.windows_path(Path::new(target))?;
+        let updates = data.join("updates");
+        fs::create_dir_all(&updates)
+            .map_err(|e| format!("Cannot create the Windows updates folder: {e}"))?;
+        // Keep the Windows window's pending.json and existing download intact.
+        let downloads = tempfile::Builder::new()
+            .prefix("wsl-phone-")
+            .tempdir_in(&updates)
+            .map_err(|e| format!("Cannot stage Windows Setup: {e}"))?;
+        let setup = downloads.path().join("setup.exe");
+        let windows_setup = self.windows_path(&setup)?;
+        let windows_log = self.windows_path(&updates.join("install.log"))?;
+        fetch_verified(
+            &self.config,
+            &detail.found.installer_url,
+            installer.size,
+            &installer.sha256,
+            &setup,
+            &mut |done, _| progress(done, release.size),
+        )
+        .map_err(|e| format!("Windows Setup download failed: {e}"))?;
+
+        let staged = tempfile::NamedTempFile::new_in(&self.bin)
+            .map_err(|e| format!("Cannot stage the new WSL hub: {e}"))?;
+        fetch_verified(
+            &self.config,
+            &detail.hub.url,
+            detail.hub.size,
+            &detail.hub.sha256,
+            staged.path(),
+            &mut |done, _| progress(installer.size + done, release.size),
+        )
+        .map_err(|e| format!("WSL hub download failed: {e}"))?;
+        fs::set_permissions(staged.path(), fs::Permissions::from_mode(0o755))
+            .map_err(|e| format!("Cannot make the new WSL hub executable: {e}"))?;
+        let path = staged
+            .path()
+            .to_str()
+            .ok_or("The staged hub path is not valid UTF-8.")?;
+        let version = self
+            .command(path, &["--version"])
+            .map_err(|e| format!("The new WSL hub did not run: {e}"))?;
+        if version != format!("yaac {}", release.build) {
+            return Err(format!(
+                "The downloaded WSL hub reported {version:?}, expected YAAC {}.",
+                release.build
+            ));
+        }
+        let next = self.bin.join("yaac.new");
+        staged
+            .into_temp_path()
+            .persist_noclobber(&next)
+            .map_err(|e| format!("Cannot stage bin/yaac.new: {e}"))?;
+
+        *detail.prepared.lock().unwrap() = Some(Prepared {
+            data,
+            powershell,
+            windows_yaac,
+            windows_setup,
+            windows_log,
+            downloads,
+            hub: StagedHub(next),
+        });
+        Ok(())
+    }
+
+    fn install(&self, release: &HostRelease) -> Result<(), String> {
+        let detail = release
+            .detail
+            .downcast_ref::<WslRelease>()
+            .ok_or("The WSL release is missing.")?;
+        let prepared = detail
+            .prepared
+            .lock()
+            .unwrap()
+            .take()
+            .ok_or("The update was not downloaded.")?;
+        let setup = prepared.downloads.path().join("setup.exe");
+        let installer = detail
+            .found
+            .manifest
+            .installer()
+            .ok_or("The release has no Windows installer.")?;
+        verify_file(&setup, installer.size, &installer.sha256)?;
+        verify_file(&prepared.hub.0, detail.hub.size, &detail.hub.sha256)?;
+        self.install_prepared(&prepared)
+    }
+}
+
+fn windows_target(settings: &Settings) -> Option<&str> {
+    settings
+        .targets
+        .iter()
+        .find_map(|target| match &target.transport {
+            TargetTransport::WindowsInterop(windows) => Some(windows.exe.as_str()),
+            _ => None,
+        })
+}
+
+fn fetch_verified(
+    config: &Config,
+    url: &str,
+    size: u64,
+    sha: &str,
+    path: &Path,
+    progress: &mut dyn FnMut(u64, u64),
+) -> Result<(), String> {
+    if config.https_only && !url.starts_with("https://") {
+        return Err("The asset address is not HTTPS.".into());
+    }
+    let actual_sha = updater::fetch(config, url, size, path, progress)?;
+    if actual_sha != sha {
+        return Err("The download does not match the release's SHA-256.".into());
+    }
+    Ok(())
+}
+
+fn verify_file(path: &Path, size: u64, sha: &str) -> Result<(), String> {
+    if updater::hash_file(path)
+        .is_ok_and(|(actual_sha, actual_size)| actual_size == size && actual_sha == sha)
+    {
+        Ok(())
+    } else {
+        Err(format!(
+            "The verified download at {} changed on disk.",
+            path.display()
+        ))
+    }
+}
+
+fn ps_literal(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "''"))
+}
+
+fn powershell_args(script: &str) -> Vec<String> {
+    // Windows PowerShell accepts a UTF-16LE encoded script. WSL's Windows argv conversion
+    // then handles no nested quotes, and UTF-8 output makes non-ASCII Windows paths round-trip.
+    let script = format!(
+        "$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.Encoding]::UTF8; {script}"
+    );
+    let bytes: Vec<_> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    [
+        "-NoProfile",
+        "-NonInteractive",
+        "-OutputFormat",
+        "Text",
+        "-EncodedCommand",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .chain([base64::engine::general_purpose::STANDARD.encode(bytes)])
+    .collect()
+}
+
+fn wait_for_daemons_script(event: &str) -> String {
+    let event = ps_literal(event);
+    let seconds = crate::wsl_update::DAEMONS_WAIT.as_secs();
+    format!(
+        r#"
+$timer = [Diagnostics.Stopwatch]::StartNew()
+while ($true) {{
+    try {{ $event = [Threading.EventWaitHandle]::OpenExisting({event}) }}
+    catch [Threading.WaitHandleCannotBeOpenedException] {{ break }}
+    $event.Dispose()
+    if ($timer.Elapsed.TotalSeconds -ge {seconds}) {{
+        throw 'yaac.exe local-daemon still holds the Windows install'
+    }}
+    Start-Sleep -Milliseconds 100
+}}
+"#
+    )
+}
+
+fn setup_script(setup: &str, log: &str) -> String {
+    let mut args = updater::installer_args(InstallerUi::Unattended, Path::new(log));
+    // Setup would relaunch the window before the WSL hub could exit. Relaunch after that
+    // exit instead, so the new window cannot enter the desktop's P423 refresh path.
+    args.retain(|arg| arg != "/RELAUNCH");
+    let log_arg = args.last_mut().unwrap();
+    *log_arg = format!("\"{log_arg}\"");
+    let args = ps_literal(&args.join(" "));
+    let setup = ps_literal(setup);
+    format!(
+        r#"
+$installer = {setup}
+$setup = Start-Process -FilePath $installer -WorkingDirectory ([IO.Path]::GetDirectoryName($installer)) -ArgumentList {args} -WindowStyle Hidden -PassThru
+$setup.WaitForExit()
+if ($setup.ExitCode -ne 0) {{ throw "Setup exited with code $($setup.ExitCode)" }}
+"#
+    )
+}
+
+fn run(program: &str, args: &[String], timeout: Option<Duration>) -> Result<String, String> {
+    // File handles keep output readable even if a Windows child inherits them after launch.
+    let mut out = tempfile::tempfile().map_err(|e| e.to_string())?;
+    let mut err = tempfile::tempfile().map_err(|e| e.to_string())?;
+    let mut child = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(out.try_clone().map_err(|e| e.to_string())?)
+        .stderr(err.try_clone().map_err(|e| e.to_string())?)
+        .spawn()
+        .map_err(|e| format!("Cannot run {program}: {e}"))?;
+    let status = if let Some(timeout) = timeout {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if let Some(status) = child
+                .try_wait()
+                .map_err(|e| format!("Cannot wait for {program}: {e}"))?
+            {
+                break status;
+            }
+            if Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!(
+                    "{program} did not finish within {} seconds",
+                    timeout.as_secs()
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    } else {
+        child
+            .wait()
+            .map_err(|e| format!("Cannot wait for {program}: {e}"))?
+    };
+    let pipe = if status.success() { &mut out } else { &mut err };
+    pipe.rewind().map_err(|e| e.to_string())?;
+    let mut output = Vec::new();
+    pipe.take(64 * 1024)
+        .read_to_end(&mut output)
+        .map_err(|e| e.to_string())?;
+    let output = String::from_utf8_lossy(&output);
+    let output = output.trim_start_matches('\u{feff}').trim();
+    if status.success() {
+        Ok(output.to_owned())
+    } else {
+        Err(format!("{program} exited with {status}: {output}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::updater::tests::{serve, sha};
+
+    const BUILD: &str = "0.1.0+1066";
+    const WINDOWS_YAAC: &str = r"C:\Users\O'Connor\YAAC\yaac.exe";
+    const WINDOWS_LOG: &str = r"C:\Users\O'Connor\AppData\Local\yaac\updates\install log.txt";
+
+    struct Fixture {
+        _root: tempfile::TempDir,
+        data: PathBuf,
+        updater: WslHostInstaller,
+        scripts: Arc<Mutex<Vec<String>>>,
+    }
+
+    fn decode(args: &[String]) -> String {
+        assert_eq!(
+            &args[..5],
+            [
+                "-NoProfile",
+                "-NonInteractive",
+                "-OutputFormat",
+                "Text",
+                "-EncodedCommand"
+            ]
+        );
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(&args[5])
+            .unwrap();
+        let script: Vec<_> = bytes
+            .chunks_exact(2)
+            .map(|b| u16::from_le_bytes([b[0], b[1]]))
+            .collect();
+        String::from_utf16(&script).unwrap()
+    }
+
+    impl Fixture {
+        fn new(fail: Option<&'static str>, version: &'static str) -> Self {
+            let root = tempfile::tempdir().unwrap();
+            let bin = root.path().join("bin");
+            let data = root.path().join("windows/yaac");
+            fs::create_dir_all(&bin).unwrap();
+            fs::create_dir_all(data.join("updates")).unwrap();
+            fs::write(bin.join("yaac"), b"old hub").unwrap();
+            fs::write(data.join("updates/pending.json"), b"desktop pending").unwrap();
+            fs::write(data.join("moved.json"), serde_json::to_vec(&serde_json::json!({
+                "hubId": "hub-1", "wslDistro": std::env::var("WSL_DISTRO_NAME").unwrap_or_else(|_| "Ubuntu".into()), "address": "", "hostName": "PC", "atMs": 0
+            })).unwrap()).unwrap();
+            let scripts = Arc::new(Mutex::new(Vec::new()));
+            let (root_path, recorded, old_hub) =
+                (root.path().to_owned(), scripts.clone(), bin.join("yaac"));
+            let run = Arc::new(
+                move |program: &str, args: &[String], timeout: Option<Duration>| {
+                    if program == "wslpath" {
+                        assert!(timeout.is_some());
+                        return Ok(match args[0].as_str() {
+                            "-u" if args[1] == WINDOWS_POWERSHELL => {
+                                "/missing/powershell.exe".into()
+                            }
+                            "-u" => {
+                                assert_eq!(args[1], r"C:\Users\O'Connor\AppData\Local");
+                                root_path.join("windows").display().to_string()
+                            }
+                            "-aw" if args[1].ends_with("yaac.exe") => WINDOWS_YAAC.into(),
+                            "-aw" if args[1].ends_with("install.log") => WINDOWS_LOG.into(),
+                            "-aw" if args[1].ends_with("setup.exe") => {
+                                r"C:\O'Connor\YAAC Update\setup.exe".into()
+                            }
+                            _ => panic!("unexpected wslpath {args:?}"),
+                        });
+                    }
+                    if args == ["--version"] {
+                        assert_eq!(fs::read(program).unwrap(), b"new hub");
+                        assert_eq!(
+                            fs::metadata(program).unwrap().permissions().mode() & 0o777,
+                            0o755
+                        );
+                        return Ok(version.into());
+                    }
+                    assert_eq!(program, "powershell.exe");
+                    let script = decode(args);
+                    recorded.lock().unwrap().push(script.clone());
+                    if script.contains(LOCAL_APP_DATA) {
+                        return Ok(r"C:\Users\O'Connor\AppData\Local".into());
+                    }
+                    if script.contains("OpenExisting") {
+                        assert_eq!(
+                            timeout,
+                            Some(crate::wsl_update::DAEMONS_WAIT + COMMAND_TIMEOUT)
+                        );
+                        assert!(script.contains(&yaac_hub::interop::local_daemon_event(
+                            Path::new(WINDOWS_YAAC)
+                        )));
+                        assert!(script.contains("local-daemon still holds"));
+                        return if fail == Some("wait") {
+                            Err("local-daemon still holds the Windows install".into())
+                        } else {
+                            Ok(String::new())
+                        };
+                    }
+                    if script.contains("WaitForExit") {
+                        assert_eq!(
+                            fs::read(&old_hub).unwrap(),
+                            b"old hub",
+                            "swap waits for Setup"
+                        );
+                        assert_eq!(timeout, None);
+                        return if fail == Some("setup") {
+                            Err("Setup exited with code 5".into())
+                        } else {
+                            Ok(String::new())
+                        };
+                    }
+                    assert_eq!(fs::read(&old_hub).unwrap(), b"new hub");
+                    assert!(script.contains(
+                        r"$exe = 'C:\Users\O''Connor\YAAC\yaac.exe'; Start-Process -FilePath $exe"
+                    ));
+                    Ok(String::new())
+                },
+            );
+            let settings_file = root.path().join("hub.json");
+            let mut settings = Settings::first_run(false, true);
+            settings.targets.push(yaac_hub::settings::TargetDef {
+                id: yaac_protocol::TargetId::new("windows"),
+                name: yaac_protocol::TargetName::new("Windows"),
+                enabled: true,
+                transport: TargetTransport::WindowsInterop(
+                    yaac_protocol::attach::WindowsInteropTransport {
+                        exe: "/mnt/c/YAAC/yaac.exe".into(),
+                    },
+                ),
+                extra: Default::default(),
+            });
+            settings.save(&settings_file).unwrap();
+            let updater = WslHostInstaller {
+                config: Config {
+                    https_only: false,
+                    ..Config::github(data.join("updates"))
+                },
+                bin,
+                hub_id: "hub-1".into(),
+                settings_file,
+                run,
+                relaunch: Mutex::new(None),
+            };
+            Self {
+                _root: root,
+                data,
+                updater,
+                scripts,
+            }
+        }
+
+        fn download(&self, broken_digest: bool) -> Result<HostRelease, String> {
+            let setup = b"Windows Setup";
+            let hub = b"new hub";
+            let server = serve(|_| {
+                vec![
+                    ("/installer".into(), 200, setup.to_vec()),
+                    ("/hub".into(), 200, hub.to_vec()),
+                ]
+            });
+            let url = &server.base;
+            let setup_hash = sha(setup);
+            let hub_hash = if broken_digest {
+                "0".repeat(64)
+            } else {
+                sha(hub)
+            };
+            let detail = WslRelease {
+                found: Found {
+                    manifest: yaac_core::update::Manifest::parse(&serde_json::json!({
+                        "schema": 1, "version": "0.1.0", "build": 1066, "tag": "v0.1.0-build.1066", "releasedAt": "", "artifacts": [{
+                            "name": "setup.exe", "component": "installer", "version": BUILD, "url": format!("{url}/installer"), "sha256": setup_hash, "size": setup.len()
+                        }]
+                    }).to_string()).unwrap(),
+                    installer_url: format!("{url}/installer"),
+                },
+                hub: HubAsset { url: format!("{url}/hub"), sha256: hub_hash, size: hub.len() as u64 },
+                prepared: Mutex::new(None),
+            };
+            let release = HostRelease {
+                build: BUILD.into(),
+                size: (setup.len() + hub.len()) as u64,
+                detail: Box::new(detail),
+            };
+            let mut progress = Vec::new();
+            let result = self
+                .updater
+                .download(&release, &mut |done, total| progress.push((done, total)));
+            assert_eq!(progress.first(), Some(&(0, release.size)));
+            assert_eq!(progress.last(), Some(&(release.size, release.size)));
+            assert!(progress.windows(2).all(|p| p[0].0 <= p[1].0));
+            result.map(|()| release)
+        }
+
+        fn assert_clean(&self, hub: &[u8]) {
+            assert_eq!(fs::read(self.updater.bin.join("yaac")).unwrap(), hub);
+            assert!(!self.updater.bin.join("yaac.new").exists());
+            let updates = self.data.join("updates");
+            assert_eq!(
+                fs::read(updates.join("pending.json")).unwrap(),
+                b"desktop pending"
+            );
+            assert_eq!(fs::read_dir(updates).unwrap().count(), 1);
+            self.updater.require_moved(&self.data).unwrap();
+        }
+    }
+
+    #[test]
+    fn setup_starts_detached_after_the_bridge_exits_and_hub_is_swapped_after_setup() {
+        let fixture = Fixture::new(None, "yaac 0.1.0+1066");
+        let release = fixture.download(false).unwrap();
+        assert_eq!(
+            fs::read(fixture.updater.bin.join("yaac.new")).unwrap(),
+            b"new hub"
+        );
+        fixture.updater.install(&release).unwrap();
+        fixture.assert_clean(b"new hub");
+        {
+            let scripts = fixture.scripts.lock().unwrap();
+            assert_eq!(scripts.len(), 3);
+            assert!(scripts[1].contains("OpenExisting"));
+            let setup = &scripts[2];
+            assert!(setup.contains(r"$installer = 'C:\O''Connor\YAAC Update\setup.exe'"));
+            assert!(setup.contains(r#"/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- "/LOG=C:\Users\O''Connor\AppData\Local\yaac\updates\install log.txt""#));
+            assert!(setup.contains("Start-Process -FilePath $installer"));
+            assert!(setup.contains("-WindowStyle Hidden -PassThru"));
+            for forbidden in ["-Verb", "-NoNewWindow", "/RELAUNCH"] {
+                assert!(!setup.contains(forbidden));
+            }
+        }
+        fixture.updater.relaunch_window().unwrap();
+        fixture.updater.relaunch_window().unwrap();
+        assert_eq!(fixture.scripts.lock().unwrap().len(), 4);
+    }
+
+    #[test]
+    fn wait_and_setup_failures_keep_the_old_hub_and_do_not_relaunch() {
+        for (fail, reason, calls) in [
+            ("wait", "local-daemon still holds", 2),
+            ("setup", "Setup exited with code 5", 3),
+        ] {
+            let fixture = Fixture::new(Some(fail), "yaac 0.1.0+1066");
+            let release = fixture.download(false).unwrap();
+            let error = fixture.updater.install(&release).unwrap_err();
+            assert!(error.contains(reason), "{error}");
+            fixture.updater.relaunch_window().unwrap();
+            fixture.assert_clean(b"old hub");
+            assert_eq!(fixture.scripts.lock().unwrap().len(), calls);
+        }
+    }
+
+    #[test]
+    fn bad_digest_wrong_build_or_changed_download_cannot_start_setup() {
+        for (bad_hash, version, reason) in [
+            (true, "yaac 0.1.0+1066", "SHA-256"),
+            (false, "yaac 0.1.0+1064", "reported"),
+        ] {
+            let fixture = Fixture::new(None, version);
+            assert!(fixture.download(bad_hash).unwrap_err().contains(reason));
+            fixture.assert_clean(b"old hub");
+            assert_eq!(fixture.scripts.lock().unwrap().len(), 1);
+        }
+        let fixture = Fixture::new(None, "yaac 0.1.0+1066");
+        let release = fixture.download(false).unwrap();
+        fs::write(fixture.updater.bin.join("yaac.new"), b"tampered").unwrap();
+        assert!(
+            fixture
+                .updater
+                .install(&release)
+                .unwrap_err()
+                .contains("changed on disk")
+        );
+        fixture.assert_clean(b"old hub");
+        assert_eq!(fixture.scripts.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn windows_must_still_point_to_this_hub_before_setup() {
+        let fixture = Fixture::new(None, "yaac 0.1.0+1066");
+        let release = fixture.download(false).unwrap();
+        fs::remove_file(fixture.data.join("moved.json")).unwrap();
+        assert!(
+            fixture
+                .updater
+                .install(&release)
+                .unwrap_err()
+                .contains("Windows hub move record")
+        );
+        assert_eq!(
+            fs::read(fixture.updater.bin.join("yaac")).unwrap(),
+            b"old hub"
+        );
+        assert!(!fixture.updater.bin.join("yaac.new").exists());
+        assert_eq!(fixture.scripts.lock().unwrap().len(), 1);
+    }
+}

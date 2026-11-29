@@ -1,5 +1,5 @@
-//! The in-app updater (D136, docs/install.md#updating). Windows only; a build for any other
-//! system compiles it but never starts it, so it never offers an update.
+//! The in-app updater (D136, docs/install.md#updating). The window offers updates on Windows.
+//! The WSL hub also uses the release client when the phone requests an update (P432).
 //!
 //! - **At start**, before the window exists: a verified pending update for a newer build is
 //!   installed instead of starting ([`at_start`]); the decision table is
@@ -19,14 +19,14 @@
 //! carries a generic User-Agent and nothing else.
 
 use std::io::Read;
-#[cfg(feature = "desktop")]
+#[cfg(any(feature = "desktop", feature = "hub"))]
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime};
 
 use sha2::{Digest, Sha256};
-#[cfg(feature = "desktop")]
+#[cfg(any(feature = "desktop", feature = "hub"))]
 use yaac_core::update::Release;
 use yaac_core::update::{CheckSchedule, Manifest, Offer, Pending, PendingRead, ReleaseCheck, StartDecision, Throttle, decide_start, next_check, offer};
 
@@ -64,7 +64,7 @@ impl Config {
     }
 }
 
-#[cfg(feature = "desktop")]
+#[cfg(any(feature = "desktop", feature = "hub"))]
 fn agent(cfg: &Config, body_timeout: Option<Duration>) -> ureq::Agent {
     ureq::Agent::config_builder()
         .user_agent(USER_AGENT)
@@ -80,7 +80,7 @@ fn agent(cfg: &Config, body_timeout: Option<Duration>) -> ureq::Agent {
 }
 
 /// Why a check found nothing. Shown only in Settings → About → Components.
-#[cfg(feature = "desktop")]
+#[cfg(any(feature = "desktop", feature = "hub"))]
 fn describe(e: &ureq::Error) -> String {
     match e {
         ureq::Error::Timeout(_) => "no answer from GitHub (timed out)".into(),
@@ -110,7 +110,7 @@ impl CheckError {
 }
 
 /// The text of a small JSON answer, or why there is none.
-#[cfg(feature = "desktop")]
+#[cfg(any(feature = "desktop", feature = "hub"))]
 fn get_text(agent: &ureq::Agent, url: &str, accept: &str) -> Result<String, CheckError> {
     let mut resp = agent.get(url).header("Accept", accept).call().map_err(|e| describe(&e))?;
     let status = resp.status().as_u16();
@@ -169,8 +169,8 @@ pub(crate) fn release_tag(build: &str) -> Option<String> {
 
 /// The release of exactly `build`, with its manifest and installer (the phone's request,
 /// [`HubInstaller`]). Blocking: run it on a worker.
-#[cfg(feature = "desktop")]
-fn find_build(cfg: &Config, build: &str) -> Result<Found, String> {
+#[cfg(any(feature = "desktop", feature = "hub"))]
+pub(crate) fn find_build(cfg: &Config, build: &str) -> Result<Found, String> {
     let tag = release_tag(build).ok_or_else(|| format!("{build} is not a YAAC release build."))?;
     let base = cfg.latest_url.strip_suffix("/latest").ok_or("the release address is not GitHub's")?;
     let agent = agent(cfg, Some(cfg.timeout * 2));
@@ -188,8 +188,8 @@ fn find_build(cfg: &Config, build: &str) -> Result<Found, String> {
     Ok(Found { manifest, installer_url })
 }
 
-#[cfg(not(feature = "desktop"))]
-fn find_build(_: &Config, _: &str) -> Result<Found, String> {
+#[cfg(not(any(feature = "desktop", feature = "hub")))]
+pub(crate) fn find_build(_: &Config, _: &str) -> Result<Found, String> {
     Err(NO_CLIENT.to_owned())
 }
 
@@ -288,8 +288,13 @@ impl yaac_hub::transfer::TransferHost for HubTransfer {
 #[cfg(feature = "hub")]
 pub(crate) fn hub_asset(cfg: &Config, build: &str, arch: &str) -> Result<yaac_hub::transfer::HubAsset, String> {
     let found = find_build(cfg, build)?;
+    hub_from_manifest(&found.manifest, arch)
+}
+
+#[cfg(feature = "hub")]
+pub(crate) fn hub_from_manifest(manifest: &Manifest, arch: &str) -> Result<yaac_hub::transfer::HubAsset, String> {
     let name = yaac_hub::transfer::hub_asset_name(arch);
-    let asset = found.manifest.asset(&name).ok_or_else(|| format!("YAAC {build} has no hub for {arch} ({name} is not in its release)."))?;
+    let asset = manifest.asset(&name).ok_or_else(|| format!("YAAC {} has no hub for {arch} ({name} is not in its release).", manifest.label()))?;
     Ok(yaac_hub::transfer::HubAsset { url: asset.url.clone(), sha256: asset.sha256.clone(), size: asset.size })
 }
 
@@ -330,7 +335,7 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// SHA-256 of a file, and its size.
-fn hash_file(path: &Path) -> std::io::Result<(String, u64)> {
+pub(crate) fn hash_file(path: &Path) -> std::io::Result<(String, u64)> {
     let mut f = std::fs::File::open(path)?;
     let mut h = Sha256::new();
     let mut buf = vec![0u8; 64 * 1024];
@@ -424,8 +429,8 @@ pub(crate) fn download(cfg: &Config, found: &Found, progress: &mut dyn FnMut(u64
 
 /// Downloads `url` into `part` (at most `size` bytes, exactly `size` expected) and returns its
 /// SHA-256 in hex.
-#[cfg(feature = "desktop")]
-fn fetch(cfg: &Config, url: &str, size: u64, part: &Path, progress: &mut dyn FnMut(u64, u64)) -> Result<String, String> {
+#[cfg(any(feature = "desktop", feature = "hub"))]
+pub(crate) fn fetch(cfg: &Config, url: &str, size: u64, part: &Path, progress: &mut dyn FnMut(u64, u64)) -> Result<String, String> {
     let mut resp = agent(cfg, None).get(url).call().map_err(|e| describe(&e))?;
     if resp.status().as_u16() != 200 {
         return Err(format!("the download answered HTTP {}", resp.status().as_u16()));
@@ -457,10 +462,9 @@ fn fetch(cfg: &Config, url: &str, size: u64, part: &Path, progress: &mut dyn FnM
     Ok(hex(&h.finalize()))
 }
 
-/// A build without the desktop pieces has no HTTPS client: it never offers an update
-/// ([`ENABLED`] is false there), so this only answers why.
-#[cfg(not(feature = "desktop"))]
-fn fetch(_: &Config, _: &str, _: u64, _: &Path, _: &mut dyn FnMut(u64, u64)) -> Result<String, String> {
+/// A build without desktop or hub features has no HTTPS client.
+#[cfg(not(any(feature = "desktop", feature = "hub")))]
+pub(crate) fn fetch(_: &Config, _: &str, _: u64, _: &Path, _: &mut dyn FnMut(u64, u64)) -> Result<String, String> {
     Err(NO_CLIENT.into())
 }
 
@@ -871,7 +875,7 @@ fn run_worker(
 pub(crate) const TITLE_W: f32 = 40.0;
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::io::BufRead;
     use std::net::TcpListener;
     use std::sync::{Arc, Mutex};
@@ -885,13 +889,13 @@ mod tests {
     /// A tiny HTTP/1.1 server on 127.0.0.1. `routes` gets the server's own base URL (so the
     /// release can point at the manifest and the manifest at the installer) and maps a path to
     /// a status and a body. Every request's path and User-Agent are logged.
-    struct Server {
-        base: String,
+    pub(crate) struct Server {
+        pub(crate) base: String,
         log: Log,
         routes: Arc<Mutex<Routes>>,
     }
 
-    fn serve(routes: impl FnOnce(&str) -> Routes) -> Server {
+    pub(crate) fn serve(routes: impl FnOnce(&str) -> Routes) -> Server {
         serve_with_headers(routes, "")
     }
 
@@ -936,7 +940,7 @@ mod tests {
     const LATEST: &str = "/repos/lelemm/yaac/releases/latest";
     const SETUP: &str = "YAAC-Setup-0.1.0-build.7.exe";
 
-    fn sha(bytes: &[u8]) -> String {
+    pub(crate) fn sha(bytes: &[u8]) -> String {
         hex(&Sha256::digest(bytes))
     }
 

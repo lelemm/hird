@@ -21,7 +21,7 @@ pub fn run(build: &str, args: &[String]) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    #[cfg_attr(not(all(windows, feature = "desktop")), allow(unused_mut))]
+    #[cfg_attr(not(any(target_os = "linux", all(windows, feature = "desktop"))), allow(unused_mut))]
     let mut config = match HubConfig::from_env(build) {
         Ok(c) => c,
         Err(e) => {
@@ -39,13 +39,17 @@ pub fn run(build: &str, args: &[String]) -> ExitCode {
             }
         }
     }
-    // A newer phone may ask for its build to be installed here (`hub/update/request`): the
-    // window's updater does the work, so only where it is enabled (Windows). Elsewhere the hub
-    // answers that this host does not support it.
+    // A phone can update a Windows install, including when this PC's hub serves from WSL.
     #[cfg(all(windows, feature = "desktop"))]
     {
         let dir = config.paths.data_dir.join("updates");
         config.host_installer = Some(std::sync::Arc::new(crate::updater::HubInstaller::new(crate::updater::Config::github(dir))));
+    }
+    #[cfg(target_os = "linux")]
+    let wsl_installer = crate::wsl_host_update::WslHostInstaller::detect(&config.paths).map(std::sync::Arc::new);
+    #[cfg(target_os = "linux")]
+    if let Some(installer) = &wsl_installer {
+        config.host_installer = Some(installer.clone());
     }
     // Moving the hub to another machine needs the release lookup (the updater's HTTP client).
     #[cfg(feature = "desktop")]
@@ -54,6 +58,16 @@ pub fn run(build: &str, args: &[String]) -> ExitCode {
         config.transfer_host = Some(std::sync::Arc::new(crate::updater::HubTransfer::new(crate::updater::Config::github(dir))));
     }
     match run_hub(config) {
+        #[cfg(target_os = "linux")]
+        Ok(exit) if exit.reason == yaac_hub::ExitReason::HostUpdated => {
+            if let Some(installer) = &wsl_installer {
+                if let Err(e) = installer.relaunch_window() {
+                    eprintln!("yaac hub: could not relaunch YAAC for Windows: {e}");
+                }
+            }
+            // The existing P416 unit restarts on failure. A clean shutdown still stays stopped.
+            ExitCode::from(75)
+        }
         Ok(_) => ExitCode::SUCCESS,
         Err(HubError::AlreadyRunning(e)) => {
             eprintln!("yaac hub: another hub is already running ({e})");

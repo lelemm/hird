@@ -164,6 +164,8 @@ pub enum ExitReason {
     Signal,
     /// The hub moved to another machine (`hub/transfer/start`, docs/15-hub-transfer.md).
     Moved,
+    /// The WSL hub binary was replaced. Its systemd unit starts the new one.
+    HostUpdated,
 }
 
 pub(crate) fn log(message: impl AsRef<str>) {
@@ -746,8 +748,12 @@ impl Core {
             CoreEvent::InFlight(n) => self.in_flight = n,
             CoreEvent::ViewsChanged { reply, views } => self.on_views_changed(reply, views),
             CoreEvent::ShutdownReady { client, id } => {
-                self.reply(client, id, Ok(json!({})));
-                self.exit = Some(ExitReason::Shutdown);
+                if self.installing_wsl_update() {
+                    self.reply(client, id, Err(hub_err(attach::host_update::codes::IN_PROGRESS, "YAAC is installing an update on this PC.")));
+                } else {
+                    self.reply(client, id, Ok(json!({})));
+                    self.exit = Some(ExitReason::Shutdown);
+                }
             }
             CoreEvent::StoreError(e) => log(format!("store: {e}")),
             CoreEvent::Signal => self.exit = Some(ExitReason::Signal),
@@ -879,6 +885,13 @@ impl Core {
         if remote && method == attach::names::SHUTDOWN {
             // Whatever the builds: a phone never stops or replaces the PC's hub.
             return Some(Err(hub_err(ext::codes::REMOTE_NOT_ALLOWED, "The hub is stopped only from its own computer, never from a client over Tailscale.")));
+        }
+        if (self.installing_wsl_update() && method == attach::names::SHUTDOWN)
+            || (self.wsl_update_running() && matches!(method, attach::names::TARGETS_ADD | attach::names::TARGETS_UPDATE | attach::names::TARGETS_REMOVE | attach::names::TARGETS_ENABLE)) {
+            return Some(Err(hub_err(attach::host_update::codes::IN_PROGRESS, "YAAC is installing an update on this PC.")));
+        }
+        if method == attach::names::TRANSFER_START && self.wsl_update_running() {
+            return Some(Err(hub_err(attach::host_update::codes::IN_PROGRESS, "YAAC is updating the hub in WSL.")));
         }
         match (hello, method) {
             (Hello::Attached | Hello::HubOutdated, attach::names::SHUTDOWN) => {
@@ -1578,16 +1591,18 @@ impl Core {
         }
     }
 
-    fn stop_target(&mut self, id: &TargetId, new: ConnectionState) {
+    fn stop_target(&mut self, id: &TargetId, new: ConnectionState) -> Option<JoinHandle<()>> {
         self.handovers.remove(id);
-        let Some(t) = self.targets.get_mut(id) else { return };
-        if let Some((_, handle, _)) = t.supervisor.take() {
+        let t = self.targets.get_mut(id)?;
+        let handle = t.supervisor.take().map(|(_, handle, _)| {
             handle.abort();
-        }
+            handle
+        });
         if t.conn.is_some() {
             self.on_closed(id, "the target was disabled".into());
         }
         self.set_state(id, new);
+        handle
     }
 
     fn targets_add(&mut self, p: TargetsAddParams) -> Result<Value, ErrorObject> {
@@ -3497,7 +3512,7 @@ impl Core {
         // Lifecycle.
         let busy = self.busy();
         let idle = busy == BusyReasons::default();
-        if self.settings.hub.always || !idle {
+        if self.settings.hub.always || !idle || self.wsl_update_running() {
             self.idle_since = None;
             return;
         }
