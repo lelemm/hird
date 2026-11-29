@@ -184,8 +184,6 @@ pub struct SshDefaults {
     pub ssh_exe: OsString,
     /// `ssh-keygen` (generates YAAC's key).
     pub keygen_exe: OsString,
-    /// `ssh-keyscan` (reads a host key for the user to confirm).
-    pub keyscan_exe: OsString,
     /// The program `ssh` runs as `SSH_ASKPASS`. `None`: this executable (`yaac` answers as
     /// the askpass helper when `YAAC_ASKPASS` is set; see [`askpass::client_main`]).
     pub askpass_exe: Option<PathBuf>,
@@ -223,7 +221,6 @@ impl SshDefaults {
         Self {
             ssh_exe: exe("ssh"),
             keygen_exe: exe("ssh-keygen"),
-            keyscan_exe: exe("ssh-keyscan"),
             askpass_exe: None,
             dir: data_dir.join("ssh"),
             socket_dir: runtime_dir.to_owned(),

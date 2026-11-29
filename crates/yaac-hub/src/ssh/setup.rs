@@ -1,9 +1,9 @@
 //! The steps of SSH Setup, Verify, and Revoke (docs/02-architecture.md#setting-up-an-ssh-connection).
-//! Each is a few short `ssh` (or `ssh-keyscan`, `ssh-keygen`) processes, run by the core on
-//! its I/O thread while it holds the server's setup token ([`super::Gate`]).
+//! Each uses short `ssh` or `ssh-keygen` processes while the hub holds the server's setup token
+//! ([`super::Gate`]).
 //!
 //! ```text
-//! reach      ssh -G (resolve the alias) · ssh-keyscan (the host key, to confirm)
+//! reach      ssh -G (resolve the alias) · ssh without credentials (the host key, to confirm)
 //! trust      the confirmed key → YAAC's known_hosts
 //! probe      ssh BatchMode=yes "echo …"                 works → access was already in place
 //! sign_in    ssh-keygen (YAAC's own key) · ssh with the password or key file → install script:
@@ -33,6 +33,9 @@ const REMOTE: &str = include_str!("remote.sh");
 
 /// How long one session may take.
 const STEP: Duration = Duration::from_secs(90);
+
+/// Also bounds a reach session if the server accepts the SSH `none` authentication method.
+const REACH: Duration = Duration::from_secs(12);
 
 /// A step failed: an error code ([`codes::SSH_FAILED`], [`codes::SSH_UNREACHABLE`]) and the
 /// message to show as-is.
@@ -93,11 +96,15 @@ fn quiet(program: &std::ffi::OsStr) -> Command {
     c
 }
 
-async fn output(mut c: Command, what: &str) -> Result<std::process::Output, Fail> {
-    match tokio::time::timeout(STEP, c.output()).await {
+async fn output(c: Command, what: &str) -> Result<std::process::Output, Fail> {
+    output_within(c, what, STEP).await
+}
+
+async fn output_within(mut c: Command, what: &str, limit: Duration) -> Result<std::process::Output, Fail> {
+    match tokio::time::timeout(limit, c.output()).await {
         Ok(Ok(out)) => Ok(out),
         Ok(Err(e)) => Err(failed(format!("cannot run {what}: {e}"))),
-        Err(_) => Err(unreachable(format!("{what} did not finish within {STEP:?}"))),
+        Err(_) => Err(unreachable(format!("{what} did not finish within {limit:?}"))),
     }
 }
 
@@ -131,55 +138,94 @@ fn algorithm(keytype: &str) -> String {
     }
 }
 
-/// Contact the server: resolve what `ssh` would connect to (`ssh -G` honours
-/// `~/.ssh/config`), then read its host keys and pick the strongest.
+/// Read the plain host key that ssh wrote, keeping ssh's exact name (including any alias or
+/// port). Ignore comments, markers, and incomplete or unreadable entries.
+fn read_host_key(text: &str) -> Option<Scanned> {
+    text.lines().find_map(|line| {
+        let mut fields = line.split_whitespace();
+        let name = fields.next()?;
+        if name.starts_with(['#', '@', '|']) {
+            return None;
+        }
+        let keytype = fields.next()?;
+        let blob = fields.next()?;
+        Some(Scanned {
+            name: name.to_owned(),
+            keytype: keytype.to_owned(),
+            blob: blob.to_owned(),
+            algorithm: algorithm(keytype),
+            fingerprint: fingerprint(blob)?,
+        })
+    })
+}
+
+/// The key exchange uses the system client's KEX defaults. Start with an empty, disposable
+/// trust store and disable configuration, credentials and session channels for this connection.
+fn reach_command(d: &SshDefaults, dir: &Path, hostname: &str, port: u16, alias: Option<&str>) -> Command {
+    let mut c = quiet(&d.ssh_exe);
+    c.current_dir(dir).args(["-F", "none", "-N", "-T"]);
+    for option in [
+        "BatchMode=yes",
+        "PreferredAuthentications=none",
+        "PubkeyAuthentication=no",
+        "IdentityAgent=none",
+        "IdentityFile=none",
+        "StrictHostKeyChecking=accept-new",
+        "UserKnownHostsFile=known_hosts",
+        "GlobalKnownHostsFile=none",
+        "CheckHostIP=no",
+        "HashKnownHosts=no",
+        "UpdateHostKeys=no",
+        "ConnectTimeout=10",
+        "HostKeyAlgorithms=ssh-ed25519,ecdsa-sha2-nistp256,ecdsa-sha2-nistp384,ecdsa-sha2-nistp521,rsa-sha2-512,rsa-sha2-256",
+    ] {
+        c.arg("-o").arg(option);
+    }
+    if let Some(alias) = alias {
+        c.arg("-o").arg(format!("HostKeyAlias={alias}"));
+    }
+    c.arg("-p").arg(port.to_string()).arg("--").arg(hostname);
+    c
+}
+
+/// Resolve the destination the target would use, then capture its host key for confirmation.
 pub(crate) async fn reach(d: &SshDefaults, id: &Ident) -> Result<Scanned, Fail> {
     let mut g = quiet(&d.ssh_exe);
-    g.arg("-G");
-    for o in &d.options {
-        g.arg("-o").arg(o);
-    }
-    g.arg("-p").arg(id.port.to_string());
-    if !id.user.is_empty() {
-        g.arg("-l").arg(&id.user);
-    }
-    g.arg("--").arg(&id.host);
+    g.arg("-G").args(d.target(id).args(SshAuth::Default));
     let out = output(g, "ssh -G").await?;
     if !out.status.success() {
-        return Err(failed(format!("ssh does not accept this host: {}", tail(&out.stderr))));
+        return Err(failed(format!("OpenSSH could not resolve this destination: {}", tail(&out.stderr))));
     }
+
     let config = String::from_utf8_lossy(&out.stdout);
-    let get = |key: &str| config.lines().find_map(|l| l.strip_prefix(key).and_then(|r| r.strip_prefix(' '))).map(str::trim);
-    let hostname = get("hostname").unwrap_or(&id.host).to_owned();
-    let port: u16 = get("port").and_then(|p| p.parse().ok()).unwrap_or(id.port);
-    let alias = get("hostkeyalias").filter(|a| !a.is_empty() && *a != "none").unwrap_or(&hostname).to_owned();
+    let get = |key: &str| config.lines().find_map(|line| line.strip_prefix(key)?.strip_prefix(' ')).map(str::trim);
+    let hostname = get("hostname").unwrap_or(&id.host);
+    let port = get("port").and_then(|port| port.parse().ok()).unwrap_or(id.port);
+    let alias = get("hostkeyalias").filter(|alias| !alias.is_empty());
     if hostname.starts_with('-') {
-        return Err(failed("invalid host name"));
+        return Err(failed("The SSH host name is invalid."));
     }
-    let mut scan = quiet(&d.keyscan_exe);
-    scan.args(["-T", "10", "-t", "ed25519,ecdsa,rsa", "-p"]).arg(port.to_string()).arg(&hostname);
-    let out = output(scan, "ssh-keyscan").await?;
-    let text = String::from_utf8_lossy(&out.stdout);
-    let keys: Vec<(String, String)> = text
-        .lines()
-        .filter(|l| !l.starts_with('#'))
-        .filter_map(|l| {
-            let mut f = l.split_whitespace();
-            let (_host, t, b) = (f.next()?, f.next()?, f.next()?);
-            Some((t.to_owned(), b.to_owned()))
-        })
-        .collect();
-    let pick = ["ssh-ed25519", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521", "ssh-rsa"]
-        .iter()
-        .find_map(|want| keys.iter().find(|(t, _)| t == want))
-        .or_else(|| keys.first());
-    let Some((keytype, blob)) = pick.cloned() else {
-        let why = tail(&out.stderr);
-        return Err(unreachable(if why.is_empty() { format!("{} did not answer on port {port}", id.host) } else { why }));
-    };
-    let fingerprint = fingerprint(&blob).ok_or_else(|| failed("the server sent an unreadable host key"))?;
-    let name = if port == 22 { alias } else { format!("[{alias}]:{port}") };
-    Ok(Scanned { name, algorithm: algorithm(&keytype), keytype, blob, fingerprint })
+
+    let dir = tempfile::Builder::new()
+        .prefix("ssh-reach-")
+        .tempdir_in(&d.socket_dir)
+        .map_err(|e| failed(format!("YAAC could not create a temporary directory for the host key: {e}")))?;
+    let out = output_within(reach_command(d, dir.path(), hostname, port, alias), "OpenSSH host key capture", REACH).await;
+    // A server usually refuses authentication. The temporary file, not the exit status,
+    // tells us whether the key exchange reached the point where ssh could record a key.
+    match std::fs::read_to_string(dir.path().join("known_hosts")) {
+        Ok(text) => read_host_key(&text).ok_or_else(|| failed("OpenSSH recorded an unreadable host key.")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let why = tail(&out?.stderr);
+            let message = if why.is_empty() {
+                format!("OpenSSH did not receive a host key from {hostname} on port {port}.")
+            } else {
+                format!("OpenSSH could not read the host key from {hostname} on port {port}. {why}")
+            };
+            Err(unreachable(message))
+        }
+        Err(e) => Err(failed(format!("YAAC could not read the temporary host key file: {e}"))),
+    }
 }
 
 /// Trust a confirmed host key: add it to YAAC's known-hosts file (never the user's).
@@ -439,13 +485,89 @@ pub(crate) fn forget_key(d: &SshDefaults, id: &Ident) {
 mod tests {
     use super::*;
 
+    const BLOB: &str = "AAAAC3NzaC1lZDI1NTE5AAAAIBV0dJ/eLRkzwSbmXZJ0RVkf3cOVlgvQyWZchnI9H+Fj";
+
     #[test]
     fn fingerprints_match_ssh_keygen() {
-        // `ssh-keygen -lf` of this key prints SHA256:Fl7ERLXUlA6D6rIBC8yZMxYNcQGZbWX8GaUS+z4xDUM.
-        let blob = "AAAAC3NzaC1lZDI1NTE5AAAAIBV0dJ/eLRkzwSbmXZJ0RVkf3cOVlgvQyWZchnI9H+Fj";
-        assert!(fingerprint(blob).unwrap().starts_with("SHA256:"));
-        assert_eq!(fingerprint(blob).unwrap().len(), "SHA256:".len() + 43);
+        assert_eq!(fingerprint(BLOB).as_deref(), Some("SHA256:rkmqODuAZYXVtHMRBbzIDgzgzTnOM5iCm/lHiv7dXbk"));
         assert!(fingerprint("not base64!").is_none());
+    }
+
+    #[test]
+    fn reads_the_plain_host_key_and_keeps_its_known_hosts_name() {
+        let text = format!(
+            "# comment\r\n\r\n@revoked host ssh-ed25519 {BLOB}\r\n|1|salt|hash ssh-ed25519 {BLOB}\r\n\
+            missing ssh-ed25519\r\ninvalid ssh-ed25519 !base64\r\n[2001:db8::2]:2222 ssh-ed25519 {BLOB} comment\r\n"
+        );
+        let key = read_host_key(&text).unwrap();
+        assert_eq!(key.name, "[2001:db8::2]:2222");
+        assert_eq!(key.algorithm, "ED25519");
+        assert_eq!(key.blob, BLOB);
+        assert_eq!(key.fingerprint, fingerprint(BLOB).unwrap());
+        assert!(read_host_key("# no key\nhost ssh-ed25519 !base64\n").is_none());
+    }
+
+    #[test]
+    fn reach_command_uses_the_injected_client_with_isolated_trust_and_no_credentials() {
+        let dir = Path::new("yaac temporary directory");
+        let mut d = SshDefaults::new(dir, dir, None, Vec::new());
+        d.ssh_exe = "fake-ssh".into();
+        d.options = vec!["KexAlgorithms=test-only".into(), "IdentityFile=user-key".into()];
+        let cmd = reach_command(&d, dir, "resolved.example", 2222, Some("key-alias"));
+        let cmd = cmd.as_std();
+        assert_eq!(cmd.get_program(), d.ssh_exe);
+        assert_eq!(cmd.get_current_dir(), Some(dir));
+        let args: Vec<_> = cmd.get_args().map(|arg| arg.to_str().unwrap()).collect();
+        assert_eq!(&args[..4], ["-F", "none", "-N", "-T"]);
+        for option in [
+            "BatchMode=yes",
+            "PreferredAuthentications=none",
+            "PubkeyAuthentication=no",
+            "IdentityAgent=none",
+            "IdentityFile=none",
+            "StrictHostKeyChecking=accept-new",
+            "UserKnownHostsFile=known_hosts",
+            "GlobalKnownHostsFile=none",
+            "UpdateHostKeys=no",
+            "ConnectTimeout=10",
+        ] {
+            assert!(args.windows(2).any(|pair| pair == ["-o", option]), "{option} in {args:?}");
+        }
+        assert_eq!(&args[args.len() - 6..], ["-o", "HostKeyAlias=key-alias", "-p", "2222", "--", "resolved.example"]);
+        assert!(!args.iter().any(|arg| arg.starts_with("KexAlgorithms=") || arg.contains("user-key")));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn reach_reads_the_key_even_when_ssh_exits_with_authentication_refused() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let home = tempfile::tempdir().unwrap();
+        let script = home.path().join("fake-ssh");
+        std::fs::write(&script, format!(r#"#!/bin/sh
+if [ "$1" = -G ]; then
+    printf 'hostname resolved.example\nport 2222\nhostkeyalias key-alias\n'
+    exit 0
+fi
+case "$PWD" in */ssh-reach-*) ;; *) exit 1 ;; esac
+case " $* " in
+  *" HostKeyAlias=key-alias -p 2222 -- resolved.example ")
+    printf 'key-alias ssh-ed25519 {BLOB}\n' > known_hosts
+    echo 'tester: Permission denied (publickey).' >&2
+    exit 255
+    ;;
+esac
+exit 1
+"#)).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut d = SshDefaults::new(home.path(), home.path(), None, Vec::new());
+        d.ssh_exe = script.into();
+        let id = Ident { host: "config-alias".into(), port: 22, user: String::new() };
+        let key = reach(&d, &id).await.unwrap();
+        assert_eq!(key.name, "key-alias");
+        assert_eq!(key.fingerprint, fingerprint(BLOB).unwrap());
+        assert!(!d.known_hosts().exists(), "only confirmation writes the persistent trust store");
+        assert_eq!(home.path().read_dir().unwrap().count(), 1, "only the fake executable remains");
     }
 
     #[test]

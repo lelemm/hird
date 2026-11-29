@@ -20,6 +20,7 @@ fs4 = { version = "0.12", default-features = false, features = ["sync"] }
 sha2 = "0.10"
 socket2 = { version = "0.6", features = ["all"] }
 base64 = "0.22"
+tempfile = "3.10"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 zeroize = { version = "1.8", default-features = false, features = ["alloc"] }
 
@@ -31,7 +32,6 @@ notify-rust = "4.11"
 
 [dev-dependencies]
 tokio = { version = "1.43", default-features = false, features = ["rt", "net", "io-util", "time", "sync", "macros"] }
-tempfile = "3.10"
 
 [lints]
 workspace = true
