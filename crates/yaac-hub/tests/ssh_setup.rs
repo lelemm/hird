@@ -72,7 +72,7 @@ fn bundle() -> Option<yaac_transport::DaemonBundle> {
     std::fs::read(path).ok().map(|b| yaac_transport::DaemonBundle::new("0.0.0-test", b))
 }
 
-/// `fake-ssh`: with a password sign-in (`PubkeyAuthentication=no`), asks `SSH_ASKPASS` as
+/// `fake-ssh`: with a password sign-in (`PreferredAuthentications=keyboard-interactive,password`), asks `SSH_ASKPASS` as
 /// `ssh` does, refuses a wrong password like a server, and otherwise goes on with the test
 /// key; every other session is passed to the real `ssh` unchanged.
 fn password_server(dir: &Path, key: &Path) -> PathBuf {
@@ -81,7 +81,7 @@ fn password_server(dir: &Path, key: &Path) -> PathBuf {
     let text = format!(
         r#"#!/bin/sh
 case " $* " in
-  *" PubkeyAuthentication=no "*)
+  *" PreferredAuthentications=keyboard-interactive,password "*)
     pw=$("$SSH_ASKPASS" "tester@127.0.0.1's password: ") || {{ echo "tester@127.0.0.1: Permission denied (password)." >&2; exit 255; }}
     echo asked >>'{log}'
     [ "$pw" = '{PASSWORD}' ] || {{ echo "tester@127.0.0.1: Permission denied (password)." >&2; exit 255; }}

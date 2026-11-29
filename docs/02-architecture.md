@@ -272,8 +272,8 @@ The `Connector` trait keeps room for an embedded SSH client later, for machines 
 **Decided:** adding an SSH connection is a guided setup that ends in password-less access, and
 YAAC can undo what it set up.
 
-A connection is **host**, **port**, and **user** (plus a display name). The **Setup** button is
-enabled once host and port are filled in. Then:
+A connection is **host**, **port**, and **user** (plus a display name). With a host and a
+valid port, **Setup** reaches the server and asks the user to confirm its host key. Then:
 
 ```
  Setup
@@ -354,7 +354,7 @@ modules); the window only sends the steps and shows their answers (P45).
 
 | Step | Sessions |
 | --- | --- |
-| Reach | `ssh -G` resolves what `ssh` would connect to (aliases, `HostName`, `HostKeyAlias`); `ssh-keyscan` reads the host key; the strongest (Ed25519 first) is shown with its `SHA256:` fingerprint. |
+| Reach | `ssh -G` resolves the target host, port, and any `HostKeyAlias`. A short `ssh` connection to that address uses the system client's default key exchange and prefers Ed25519, followed by ECDSA and RSA with SHA-2. It offers no credentials and opens no session channel. It captures the key in a temporary YAAC-owned `known_hosts` file and shows its `SHA256:` fingerprint for confirmation (P433). |
 | Confirm + probe | The confirmed key goes into **YAAC's own** `known_hosts` (`<data>/ssh/known_hosts`), never the user's (P40). Then `ssh BatchMode=yes … echo` with the user's own setup: works → *already in place*, recorded, Revoke stays disabled. |
 | Sign in + install | `ssh-keygen` makes YAAC's Ed25519 key (`<data>/ssh/keys/<server>/id_ed25519`, user-only). One session signs in with the password (`PubkeyAuthentication=no`) or the key file (`IdentitiesOnly=yes`), and runs the install script: `~/.ssh` `0700` and `authorized_keys` `0600` if missing, the line appended only if its key is absent. The session then **waits** (P42). |
 | Proof | A second login with YAAC's key alone. Works → the waiting session is told `KEEP` and records the line in `~/.yaac/ssh/<id>` on the server; fails → `REMOVE`, and the line is removed and its absence checked. If the hub goes away, the session ends and the server removes the line itself. |

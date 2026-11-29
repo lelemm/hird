@@ -348,7 +348,10 @@ private fun SettingsField(f: JsonObject, prefix: String, drafts: MutableMap<Stri
                 f["placeholder"].text?.takeIf { (drafts[prefix + id] ?: value).isEmpty() }?.let { T(it, type.small, c.muted) }
             }
         }
-        (f["error"].text ?: f["validation"].text)?.let { T(it, type.small, c.failure) }
+        val invalidPort = f["validation"].text == "port" &&
+            (drafts[prefix + id] ?: value).trim().toIntOrNull()?.let { it in 1..65535 } != true
+        val error = f["error"].text ?: if (invalidPort) "Enter a port between 1 and 65535." else null
+        error?.let { T(it, type.small, c.failure) }
     }
 }
 
