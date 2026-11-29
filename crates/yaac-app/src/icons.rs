@@ -80,8 +80,8 @@ fn mark_with_speed(p: &Painter, c: Pos2, d: f32, m: Mark, speed: Speed, pal: &Pa
     }
 }
 
-/// A visible running mark asks for a repaint at about 15 frames a second (P434).
-const SPINNER_FRAME: std::time::Duration = std::time::Duration::from_millis(67);
+/// A visible spinner redraws at about 30 frames a second.
+const SPINNER_FRAME: std::time::Duration = std::time::Duration::from_millis(33);
 
 /// Seconds per turn: slow and calm, but visibly moving.
 const SPINNER_TURN: f64 = 2.5;
