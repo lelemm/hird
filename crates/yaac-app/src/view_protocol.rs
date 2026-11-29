@@ -102,6 +102,7 @@ fn launch(options: Options) -> crate::Launch {
                 shots: None,
                 host_windows: false,
                 attach: Some(crate::attach::AttachConfig::remote(address, paths)),
+                desk_hubs: None,
                 display: crate::display::DisplayState::default(),
                 shell: crate::tray::Shell::new(),
                 tray: false,

@@ -19,8 +19,7 @@ Read in order the first time; each doc stands alone afterwards.
 14. [Android](14-android.md) — *Proposed, post-MVP*: a second client of the hub over Tailscale, with parity with the Windows client
 15. [Hub transfer](15-hub-transfer.md) — *Proposed*: move the hub to a Linux target and switch between saved hubs on desktop
 16. [External dialogs](16-external-dialogs.md) — *Proposed*: a local channel for apps to request user input
-17. [Installing on Windows](install.md) — the per-user setup: where files go, what runs at
-    login, upgrade and uninstall
+17. [Installing YAAC](install.md) — Linux desktop and hub, and the Windows per-user setup
 
 Reference:
 

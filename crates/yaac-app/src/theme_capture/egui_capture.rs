@@ -18,6 +18,8 @@ pub(super) async fn render(theme: ThemeInput, path: &Path) -> Result<(), String>
             host_windows: cfg!(windows),
             #[cfg(feature = "hub")]
             attach: None,
+            #[cfg(feature = "hub")]
+            desk_hubs: None,
             display: Default::default(),
             shell: crate::tray::Shell::new(),
             tray: false,

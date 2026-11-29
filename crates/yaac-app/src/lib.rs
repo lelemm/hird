@@ -1,7 +1,8 @@
 //! `yaac`: the window, and `yaac hub`.
 //!
 //! ```text
-//! yaac                       attach to the hub (starting it if needed) and open the window
+//! yaac                       open the window and attach to the selected hub
+//! yaac --hub <host[:port]>   save and select a remote hub over Tailscale
 //! yaac hub                   run the headless hub (no window, GPU, or font code)
 //! yaac quit | autostart … | remove-data
 //!                            what the Windows installer runs (`install`, docs/install.md)
@@ -109,7 +110,6 @@ use yaac_core::demo::Scenario;
 pub const BUILD: &str = concat!(env!("CARGO_PKG_VERSION"), "+", env!("YAAC_BUILD_ID"));
 
 /// How the window starts.
-#[derive(Debug)]
 pub(crate) struct Launch {
     pub demo: Option<Scenario>,
     pub theme: theme::ThemeChoice,
@@ -117,6 +117,9 @@ pub(crate) struct Launch {
     pub host_windows: bool,
     #[cfg(feature = "hub")]
     pub attach: Option<attach::AttachConfig>,
+    /// Saved hubs, loaded before starting the desktop renderer.
+    #[cfg(feature = "hub")]
+    pub desk_hubs: Option<app::DeskHubs>,
     /// The renderer in use and the stored choice (D128).
     pub display: display::DisplayState,
     /// The tray and close behaviour (D127).
@@ -182,6 +185,7 @@ fn run_window(args: &[String]) -> ExitCode {
     let mut capture_file = None;
     let mut only: Option<Vec<String>> = None;
     let mut renderer_arg: Option<String> = None;
+    let mut hub_arg = None;
     let mut host_windows = cfg!(windows) || std::env::var("YAAC_DEBUG_HOST").is_ok_and(|v| v == "windows");
     let mut i = 0;
     while i < args.len() {
@@ -221,6 +225,14 @@ fn run_window(args: &[String]) -> ExitCode {
                 shots_dir = args.get(i + 1).map(std::path::PathBuf::from);
                 i += 1;
             }
+            "--hub" => {
+                let Some(address) = args.get(i + 1).filter(|a| !a.starts_with('-')) else {
+                    eprintln!("yaac: --hub requires a Tailscale name or address");
+                    return ExitCode::from(2);
+                };
+                hub_arg = Some(address.as_str());
+                i += 1;
+            }
             "--renderer" => {
                 renderer_arg = args.get(i + 1).cloned();
                 i += 1;
@@ -230,12 +242,21 @@ fn run_window(args: &[String]) -> ExitCode {
                 i += 1;
             }
             "--help" | "-h" => {
-                println!("yaac [hub] | yaac --version | yaac quit [--wait-for <exe>] | yaac autostart on|off|status|sync [--start] | yaac remove-data | yaac --demo [fleet|fresh] [--theme dark|light|system] [--host windows|linux] [--screenshots <dir> [--only 01,02]] [--capture-ui <png> [--theme-file <json>]] [--renderer auto|dx12|vulkan|wgpu-gl|glow|software|windows-wpf]");
+                println!("yaac [--hub <host[:port]>] | yaac hub | yaac --version | yaac quit [--wait-for <exe>] | yaac autostart on|off|status|sync [--start] | yaac remove-data | yaac --demo [fleet|fresh] [--theme dark|light|system] [--host windows|linux] [--screenshots <dir> [--only 01,02]] [--capture-ui <png> [--theme-file <json>]] [--renderer auto|dx12|vulkan|wgpu-gl|glow|software|windows-wpf]");
                 return ExitCode::SUCCESS;
             }
             other => eprintln!("ignoring unknown argument {other}"),
         }
         i += 1;
+    }
+    if hub_arg.is_some() && (demo.is_some() || capture_file.is_some() || shots_dir.is_some()) {
+        eprintln!("yaac: --hub requires a live window");
+        return ExitCode::from(2);
+    }
+    #[cfg(not(feature = "hub"))]
+    if hub_arg.is_some() {
+        eprintln!("yaac: this build has no hub support");
+        return ExitCode::FAILURE;
     }
     if let Some(output) = capture_file {
         if demo.is_none() {
@@ -279,6 +300,15 @@ fn run_window(args: &[String]) -> ExitCode {
         eprintln!("yaac: YAAC is already open; showing it");
         return ExitCode::SUCCESS;
     }
+    #[cfg(feature = "hub")]
+    let mut desk_hubs = attach.clone().map(app::DeskHubs::new);
+    #[cfg(feature = "hub")]
+    if let (Some(address), Some(desk)) = (hub_arg, &mut desk_hubs)
+        && let Err(e) = desk.saved.select_remote_for_launch(address)
+    {
+        eprintln!("yaac: {e}");
+        return ExitCode::FAILURE;
+    }
     // The in-app updater (D136): only the real window on Windows, in YAAC's own updates folder.
     // A verified update for a newer build that was downloaded earlier is installed now,
     // instead of starting (the installer starts YAAC again).
@@ -301,6 +331,7 @@ fn run_window(args: &[String]) -> ExitCode {
             updater::AtStart::Exit => return ExitCode::SUCCESS,
             updater::AtStart::Continue(notice) => updater::Updater::new(updater::Config::github(dir), BUILD, notice),
         },
+        None if cfg!(target_os = "linux") => updater::Updater::off("Install the matching Linux desktop release to update this window."),
         None if !updater::ENABLED => updater::Updater::off("updates are offered on Windows only"),
         None => updater::Updater::off("not checked in this window"),
     };
@@ -328,6 +359,7 @@ fn run_window(args: &[String]) -> ExitCode {
     let base = move || eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("YAAC")
+            .with_app_id("yaac")
             // No system title bar: the window draws its own strip (D104, `titlebar`).
             .with_decorations(false)
             .with_resizable(true)
@@ -352,7 +384,9 @@ fn run_window(args: &[String]) -> ExitCode {
         shots,
         host_windows,
         #[cfg(feature = "hub")]
-        attach,
+        attach: None,
+        #[cfg(feature = "hub")]
+        desk_hubs,
         display: display::DisplayState::default(),
         shell,
         tray,

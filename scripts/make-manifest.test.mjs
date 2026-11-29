@@ -68,11 +68,17 @@ test("the Android app is an artefact of its own", () => {
   assert.equal(a.url, "https://github.com/lelemm/yaac/releases/download/v0.1.0/yaac-android-0.1.0-build.1005.apk");
 });
 
-test("the Linux hub has a downloadable and verifiable entry", () => {
+test("the Linux hub and desktop archive have downloadable and verifiable entries", () => {
   const { dir, list } = files();
   const path = join(dir, "yaac-hub-linux-x86_64");
   writeFileSync(path, "hub bytes");
-  const m = makeManifest({ ...base, files: [...list, { component: "hub-linux-x86_64", path }] });
+  const desktop = join(dir, "yaac-linux-x86_64.tar.gz");
+  writeFileSync(desktop, "desktop archive bytes");
+  const m = makeManifest({ ...base, files: [...list, { component: "hub-linux-x86_64", path }, { component: "desktop-linux-x86_64", path: desktop }] });
+  const archive = m.artifacts.find((a) => a.component === "desktop-linux-x86_64");
+  assert.equal(archive.version, "0.1.0+1005");
+  assert.equal(archive.sha256, createHash("sha256").update("desktop archive bytes").digest("hex"));
+  assert.equal(archive.url, "https://github.com/lelemm/yaac/releases/download/v0.1.0/yaac-linux-x86_64.tar.gz");
   const hub = m.artifacts.find((a) => a.name === "yaac-hub-linux-x86_64");
   assert.equal(hub.size, "hub bytes".length);
   assert.equal(hub.sha256, createHash("sha256").update("hub bytes").digest("hex"));

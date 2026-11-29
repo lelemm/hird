@@ -294,6 +294,7 @@ pub(crate) mod tests {
             shots: None,
             host_windows: false,
             attach: Some(config),
+            desk_hubs: None,
             display: crate::display::DisplayState::default(),
             shell: crate::tray::Shell::new(),
             tray: false,
@@ -319,6 +320,68 @@ pub(crate) mod tests {
     fn save_hubs(config_dir: &std::path::Path, hubs: Value) {
         std::fs::create_dir_all(config_dir).unwrap();
         std::fs::write(config_dir.join(super::super::hubs::FILE), serde_json::to_vec(&hubs).unwrap()).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn first_run_waits_for_a_hub_choice_and_saves_the_remote() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = local(dir.path());
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        let hello = json!({ "build": crate::BUILD, "targets": [], "hubId": "h-remote", "hostName": "laptop" });
+        fake_hub(listener, hello, Vec::new());
+        let mut app = window(config.clone());
+
+        assert!(app.desk_hubs.as_ref().unwrap().saved.needs_choice());
+        assert!(app.hub.is_none(), "even an attempt to start This PC would create a HubConn");
+        app.hub_upkeep();
+        assert!(app.hub.is_none());
+        assert!(!config.paths.settings_file().exists());
+
+        app.apply(vec![Action::AddHub(address.clone(), String::new())]);
+        assert_eq!(attached_to(&app).as_deref(), Some(address.as_str()));
+        wait(&mut app, "the first hub did not attach", |app| app.client.state.hub.attached);
+        let saved = super::super::hubs::SavedHubs::load(&config.paths.config_dir);
+        assert_eq!(saved.current().address.as_deref(), Some(address.as_str()));
+        assert!(!config.paths.settings_file().exists());
+        let reopened = window(config);
+        assert_eq!(attached_to(&reopened).as_deref(), Some(address.as_str()));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn first_run_can_select_this_pc_explicitly() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = local(dir.path());
+        let mut app = window(config.clone());
+
+        app.apply(vec![Action::SelectHub(0)]);
+        assert!(app.hub.as_ref().is_some_and(|h| !h.config.is_remote()));
+        let saved = super::super::hubs::SavedHubs::load(&config.paths.config_dir);
+        assert!(saved.current().is_local());
+        assert!(!saved.needs_choice());
+    }
+
+    #[test]
+    fn a_remote_move_uses_its_tailscale_address_even_when_the_hub_says_local() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = local(dir.path());
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let old = listener.local_addr().unwrap().to_string();
+        let next_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let next = next_listener.local_addr().unwrap().to_string();
+        save_hubs(&config.paths.config_dir, json!({ "selected": old, "hubs": [{}, { "address": old }] }));
+        let hello = json!({ "build": crate::BUILD, "targets": [], "hubId": "h-remote", "hostName": "laptop" });
+        let moved = Message::notification(yaac_protocol::attach::names::MOVED,
+            json!({ "hubId": "h-remote", "hostName": "laptop", "address": next, "via": { "kind": "local" } }));
+        fake_hub(listener, hello.clone(), vec![moved]);
+        fake_hub(next_listener, hello, Vec::new());
+        let mut app = window(config);
+
+        wait(&mut app, "the window did not follow the Tailscale address", |app| {
+            attached_to(app).as_deref() == Some(next.as_str()) && app.client.state.hub.attached
+        });
     }
 
     #[test]

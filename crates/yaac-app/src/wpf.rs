@@ -164,6 +164,8 @@ pub(crate) fn demo_launch(scenario: Scenario, theme: ThemeChoice) -> crate::Laun
         host_windows: true,
         #[cfg(feature = "hub")]
         attach: None,
+        #[cfg(feature = "hub")]
+        desk_hubs: None,
         display: crate::display::DisplayState::default(),
         shell: crate::tray::Shell::new(),
         tray: false,

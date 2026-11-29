@@ -11,6 +11,7 @@
 //! (`via`: `wsl.exe` or `ssh` to `yaac hub-bridge` there); its Tailscale `address` is the
 //! phones' way in. A hub that moved back to the PC's Windows is This PC again.
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -139,6 +140,8 @@ pub(crate) struct SavedHubs {
     pub hubs: Vec<SavedHub>,
     pub selected: usize,
     path: Option<PathBuf>,
+    /// A saved choice, as opposed to the default This PC placeholder.
+    chosen: bool,
     /// Tests write synchronously.
     sync_writes: bool,
     writer: Writer,
@@ -178,6 +181,10 @@ pub(crate) fn normalize(address: &str) -> Option<String> {
     }
 }
 
+fn remote_address(address: &str) -> Result<String, String> {
+    normalize(address).ok_or_else(|| "Enter the hub's Tailscale name or address, like desk or desk.tailnet.ts.net:47380.".to_owned())
+}
+
 impl SavedHubs {
     /// The list in `config_dir` (This PC alone when there is no file or it cannot be read).
     pub(crate) fn load(config_dir: &Path) -> Self {
@@ -191,6 +198,7 @@ impl SavedHubs {
     pub(crate) fn in_memory(hubs: Vec<SavedHub>, selected: usize) -> Self {
         let mut s = Self::from_file(File { hubs, selected: None }, None);
         s.selected = selected.min(s.hubs.len() - 1);
+        s.chosen = true;
         s
     }
 
@@ -211,8 +219,11 @@ impl SavedHubs {
         if hubs.is_empty() {
             hubs.push(SavedHub::local());
         }
-        let selected = file.selected.and_then(|k| hubs.iter().position(|h| h.key() == k)).unwrap_or(0);
-        Self { hubs, selected, path, sync_writes: cfg!(test), writer: Writer::default() }
+        let selected = file.selected.and_then(|k| hubs.iter().position(|h| h.key() == k));
+        let saved_remote = hubs.iter().position(|h| !h.is_local());
+        let chosen = selected.is_some() || saved_remote.is_some();
+        let selected = selected.or_else(|| cfg!(target_os = "linux").then_some(saved_remote).flatten()).unwrap_or(0);
+        Self { hubs, selected, chosen, path, sync_writes: cfg!(test), writer: Writer::default() }
     }
 
     /// The hub the window attaches to.
@@ -225,9 +236,27 @@ impl SavedHubs {
         self.hubs.len() > 1
     }
 
+    /// Whether Linux should ask which hub to use before making any connection.
+    pub(crate) fn needs_choice(&self) -> bool {
+        cfg!(target_os = "linux") && !self.chosen
+    }
+
+    fn file(&self) -> File {
+        File { hubs: self.hubs.clone(), selected: Some(self.current().key()) }
+    }
+
+    fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+        let dir = path.parent().unwrap_or_else(|| Path::new("."));
+        std::fs::create_dir_all(dir)?;
+        let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+        tmp.write_all(bytes)?;
+        tmp.persist(path)?;
+        Ok(())
+    }
+
     fn save(&self) {
         let Some(path) = self.path.clone() else { return };
-        let file = File { hubs: self.hubs.clone(), selected: Some(self.current().key()) };
+        let file = self.file();
         let Ok(bytes) = serde_json::to_vec_pretty(&file) else { return };
         let generation = self.writer.generation.fetch_add(1, Ordering::SeqCst) + 1;
         let write = {
@@ -238,13 +267,7 @@ impl SavedHubs {
                 if latest.load(Ordering::SeqCst) != generation {
                     return;
                 }
-                if let Some(dir) = path.parent() {
-                    let _ = std::fs::create_dir_all(dir);
-                }
-                let tmp = path.with_extension("json.tmp");
-                if std::fs::write(&tmp, &bytes).is_ok() {
-                    let _ = std::fs::rename(&tmp, &path);
-                }
+                let _ = Self::write(&path, &bytes);
             }
         };
         if self.sync_writes {
@@ -255,17 +278,38 @@ impl SavedHubs {
     }
 
     /// Adds a hub on another machine. Returns its index, or why it cannot be added.
-    pub(crate) fn add(&mut self, address: &str, label: &str) -> Result<usize, String> {
-        let Some(address) = normalize(address) else {
-            return Err("Enter the hub's Tailscale name or address, like desk or desk.tailnet.ts.net:47380.".to_owned());
-        };
+    pub(crate) fn add(&mut self, address: &str, label: &str, select: bool) -> Result<usize, String> {
+        let address = remote_address(address)?;
         if self.hubs.iter().any(|h| h.address.as_deref() == Some(address.as_str())) {
             return Err(format!("{address} is already saved."));
         }
         let label = label.trim();
         self.hubs.push(SavedHub { address: Some(address), label: (!label.is_empty()).then(|| label.to_owned()), ..Default::default() });
+        let index = self.hubs.len() - 1;
+        if select {
+            self.selected = index;
+            self.chosen = true;
+        }
         self.save();
-        Ok(self.hubs.len() - 1)
+        Ok(index)
+    }
+
+    /// Selects or adds a direct Tailscale address from the command line, before the window
+    /// opens. A failed write is reported before any connection is attempted.
+    #[cfg(feature = "desktop")]
+    pub(crate) fn select_remote_for_launch(&mut self, address: &str) -> Result<(), String> {
+        let address = remote_address(address)?;
+        self.selected = self.hubs.iter().position(|h| h.bridge().is_none() && h.address.as_deref() == Some(&address)).unwrap_or_else(|| {
+            self.hubs.push(SavedHub { address: Some(address), ..Default::default() });
+            self.hubs.len() - 1
+        });
+        self.chosen = true;
+        let bytes = serde_json::to_vec_pretty(&self.file()).map_err(|e| e.to_string())?;
+        let Some(path) = &self.path else { return Ok(()) };
+        // Supersede a write queued when loading the tombstone, if there was one.
+        self.writer.generation.fetch_add(1, Ordering::SeqCst);
+        let _guard = self.writer.lock.lock().map_err(|e| e.to_string())?;
+        Self::write(path, &bytes).map_err(|e| format!("Could not save {}: {e}", path.display()))
     }
 
     /// Renames the saved hub with this [`SavedHub::key`]: `label`, trimmed; empty goes back to
@@ -301,10 +345,11 @@ impl SavedHubs {
 
     /// Selects a hub; `true` when that changed which hub the window attaches to.
     pub(crate) fn select(&mut self, index: usize) -> bool {
-        if index >= self.hubs.len() || index == self.selected {
+        if index >= self.hubs.len() || (index == self.selected && !self.needs_choice()) {
             return false;
         }
         self.selected = index;
+        self.chosen = true;
         self.save();
         true
     }
@@ -361,6 +406,7 @@ impl SavedHubs {
         } else {
             self.hubs.iter().position(|h| h.key() == selected_key).unwrap_or(0)
         };
+        self.chosen = true;
         self.save();
         was_selected && (before.address != keep.address || before.via != keep.via)
     }
@@ -435,9 +481,9 @@ mod tests {
         let mut hubs = SavedHubs::load(dir.path());
         assert_eq!(hubs.hubs, vec![SavedHub::local()]);
         assert!(!hubs.several());
-        assert_eq!(hubs.add("desk", "Work").unwrap(), 1);
-        assert!(hubs.add("desk:47380", "").is_err(), "the same address twice");
-        assert!(hubs.add("", "").is_err());
+        assert_eq!(hubs.add("desk", "Work", false).unwrap(), 1);
+        assert!(hubs.add("desk:47380", "", false).is_err(), "the same address twice");
+        assert!(hubs.add("", "", false).is_err());
         assert!(hubs.several());
         assert!(hubs.select(1));
         assert!(!hubs.select(1), "already selected");
@@ -450,6 +496,22 @@ mod tests {
         assert_eq!(hubs.selected, 0);
         assert!(!hubs.remove(0), "never the last one");
         assert_eq!(SavedHubs::load(dir.path()).hubs.len(), 1);
+    }
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn a_cli_address_selects_an_existing_entry_without_losing_its_label() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut hubs = SavedHubs::load(dir.path());
+        hubs.add("desk", "Work", false).unwrap();
+        hubs.add("other", "", false).unwrap();
+        assert!(hubs.select(2));
+
+        hubs.select_remote_for_launch("desk:47380").unwrap();
+        let saved = SavedHubs::load(dir.path());
+        assert_eq!(saved.hubs.len(), 3);
+        assert_eq!(saved.current().name(), "Work");
+        assert!(!saved.needs_choice());
     }
 
     #[test]
@@ -547,7 +609,7 @@ mod tests {
     fn rename_is_saved_and_survives_a_restart_and_a_move() {
         let dir = tempfile::tempdir().unwrap();
         let mut hubs = SavedHubs::load(dir.path());
-        hubs.add("box", "").unwrap();
+        hubs.add("box", "", false).unwrap();
         assert!(hubs.select(1));
         hubs.hello(Some("h-box"), Some("BOX-PC"));
         assert_eq!(hubs.current().name(), "BOX-PC");

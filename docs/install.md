@@ -1,5 +1,55 @@
 # Installing YAAC
 
+## Linux desktop on Arch
+
+Download `yaac-linux-x86_64.tar.gz` from the same release as the hub. Check the archive's
+size and SHA-256 against its `desktop-linux-x86_64` entry in `manifest.json`. It contains the
+egui desktop binary, an application launcher, and an icon. The binary targets x86_64 Linux
+with glibc 2.35 or later.
+
+In a Hyprland session, use your GPU's EGL/OpenGL and Vulkan drivers (Mesa or the matching
+NVIDIA userspace drivers). The file picker uses `xdg-desktop-portal` and a FileChooser
+backend such as `xdg-desktop-portal-gtk`, which can run alongside
+`xdg-desktop-portal-hyprland`. For rendering in software, install Mesa's CPU drivers.
+
+```sh
+tar -xzf yaac-linux-x86_64.tar.gz
+cd yaac-linux-x86_64
+install -D -m 755 yaac "$HOME/.local/bin/yaac"
+data_dir="${XDG_DATA_HOME:-$HOME/.local/share}"
+install -D -m 644 yaac.desktop "$data_dir/applications/yaac.desktop"
+install -D -m 644 yaac.svg "$data_dir/icons/hicolor/scalable/apps/yaac.svg"
+```
+
+The launcher looks for `yaac` on the session's `PATH`. Include `~/.local/bin` there or set
+`Exec` in the installed desktop entry to the binary's absolute path. If you already use
+`~/.local/bin/yaac` for the headless hub, install the window at a separate path and set
+`Exec` accordingly.
+
+Enable **Settings → Android → Allow the Android client over Tailscale** on the hub's
+computer. Sign into Tailscale with the same account on Arch. Open YAAC and enter the hub's
+Tailscale name or address in **Add a hub**. To save and select it from a terminal:
+
+```sh
+"$HOME/.local/bin/yaac" --hub desk.tailnet.ts.net
+```
+
+Use `host:port` to override port 47380. The selection is saved for the next launch. Choose
+**This PC** only to run a hub on Arch itself. To update the Linux window, install the archive
+of the matching hub release.
+
+For a test build from source, set the numeric id from the Windows hub's `yaac.exe --version`
+when compiling. For example, to attach to `yaac 0.1.0+1067`, use workspace version `0.1.0`:
+
+```sh
+YAAC_BUILD_ID=1067 cargo build --release -p yaac-app --bin yaac
+target/release/yaac --version
+```
+
+Run the build from the matching release source when available. For a local hub with embedded
+daemon deployment, also build the daemon bundle with that id
+(`cd daemon && npm ci && YAAC_BUILD_ID=1067 npm run build`) before running Cargo.
+
 ## Linux hub
 
 The `yaac-hub-linux-x86_64` release asset is the stripped headless hub for x86_64 Linux
@@ -126,12 +176,13 @@ releases are read without a token.
 | `checks` | `ubuntu-latest` | Two parallel jobs run the full Rust workspace suite and the daemon and manifest suites. Rust test builds restore cached dependencies and use a profile without debug symbols. | test results |
 | `build` | `ubuntu-latest` | Runs alongside the checks. Builds the daemon bundle and runs `scripts/build-windows.sh` with MinGW-w64 and the `x86_64-pc-windows-gnu` Rust target. It caches Cargo's release dependencies separately from the Linux test cache. | `yaac.exe` (window and hub, with `yaacd` embedded), `yaacd.mjs`, `yaacd-mcp.mjs`, the exe's `yaac.ico` |
 | `linux-hub` | `ubuntu-22.04` | Uses the same build id, embeds the daemon bundle, and builds with `--no-default-features --features hub`. | `yaac-hub-linux-x86_64` |
+| `linux-desktop` | `ubuntu-22.04` | Builds the default desktop features with the same build id. Packages the binary, launcher and icon. | `yaac-linux-x86_64.tar.gz` |
 | `installer` | `windows-latest` | `ISCC.exe installer\yaac.iss` with the same `/D` defines as `scripts/build-installer.sh`. Inno Setup 6 is preinstalled on GitHub's Windows images (actions/runner-images lists it); the job installs it with Chocolatey only if it is missing | `YAAC-Setup-<version>+<id>.exe` |
 | `android` | `ubuntu-latest` | After `build`: the Rust Android targets, `cargo-ndk`, NDK 27 and the Android 36 platform (sdkmanager on the runner image), `libyaac_android.so` for `arm64-v8a` only (phones; x86_64 is for the emulator and stays out of release APKs) with the same `YAAC_BUILD_ID`, then `./gradlew assembleRelease` signed with the release key from the `ANDROID_*` secrets; the APK's versionCode and signature are checked. Cargo's Android dependencies and Gradle's are cached | `yaac-android-<version>-build.<id>.apk` |
 | `release` | `ubuntu-latest` | After the checks and builds succeed, runs `scripts/make-manifest.mjs`, then `gh release create <tag> … --latest` with the job's `GITHUB_TOKEN` (`contents: write`, this job only) | the release |
 
 A release holds `YAAC-Setup-<version>-build.<id>.exe` (asset names keep to letters, digits,
-`.`, `-` and `_`, which GitHub never renames), `yaac.exe`, `yaac-hub-linux-x86_64`, `yaacd.mjs`, `yaacd-mcp.mjs`,
+`.`, `-` and `_`, which GitHub never renames), `yaac.exe`, `yaac-hub-linux-x86_64`, `yaac-linux-x86_64.tar.gz`, `yaacd.mjs`, `yaacd-mcp.mjs`,
 `yaac-android-<version>-build.<id>.apk` (the Android app; signing and updating it are in
 [android/README.md](../android/README.md#releases-and-updates)), and `manifest.json`. Actions are pinned to commit SHAs.
 

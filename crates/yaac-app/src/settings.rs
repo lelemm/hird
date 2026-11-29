@@ -1911,27 +1911,36 @@ fn hubs_page(ui: &mut egui::Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
             ui.add_space(6.0);
         }
         reclaim_offer(ui, app, actions);
-        widgets::heading(ui, "Add a hub");
-        ui.label(widgets::secondary("A hub on another computer, by its Tailscale name or address. That hub must allow clients over Tailscale (Settings → Android on that computer).", &p));
-        let mut add = false;
-        ui.horizontal(|ui| {
-            let (address, label) = &mut app.ui.hub_add;
-            let r = widgets::field(ui, &p, address, "desk or desk.tailnet.ts.net:47380", 280.0, false);
-            add |= r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            widgets::field(ui, &p, label, "Label (optional): shown instead of the PC's name", 280.0, false);
-            add |= widgets::primary(ui, &p, "Add hub", None).clicked();
-        });
-        if add && !app.ui.hub_add.0.trim().is_empty() {
-            let (address, label) = std::mem::take(&mut app.ui.hub_add);
-            actions.push(Action::AddHub(address, label));
-        }
-        if let Some(e) = app.hub_add_error() {
-            ui.label(RichText::new(e).font(theme::ui(size::SMALL)).color(p.failed));
-        }
+        add_hub_form(ui, app, actions, false);
         return;
     }
     let _ = actions;
     ui.label(widgets::secondary("Hubs are kept by the app on this device.", &p));
+}
+
+#[cfg(feature = "hub")]
+pub(crate) fn add_hub_form(ui: &mut egui::Ui, app: &mut YaacApp, actions: &mut Vec<Action>, first: bool) {
+    let p = app.p;
+    widgets::heading(ui, "Add a hub");
+    ui.label(widgets::secondary("Enter the hub’s Tailscale name or address. On the hub, allow clients over Tailscale in the Android settings.", &p));
+    let mut form = |ui: &mut egui::Ui| {
+        let (address, label) = &mut app.ui.hub_add;
+        let r = widgets::field(ui, &p, address, "Tailscale name or address", 280.0, false);
+        let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        if !first {
+            widgets::field(ui, &p, label, "Label (optional)", 280.0, false);
+        }
+        (widgets::primary(ui, &p, if first { "Connect" } else { "Add hub" }, None).clicked() || enter)
+            && !address.trim().is_empty()
+    };
+    let add = if first { form(ui) } else { ui.horizontal(form).inner };
+    if add {
+        let (address, label) = std::mem::take(&mut app.ui.hub_add);
+        actions.push(Action::AddHub(address, label));
+    }
+    if let Some(e) = app.hub_add_error() {
+        ui.label(RichText::new(e).font(theme::ui(size::SMALL)).color(p.failed));
+    }
 }
 
 /// The small accent square with a hub's initial (the badge left of the YAAC mark).

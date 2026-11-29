@@ -241,6 +241,49 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  linux-desktop:
+    name: Linux desktop (x86_64)
+    needs: build
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    env:
+      YAAC_BUILD_ID: ${{ needs.build.outputs.build }}
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: daemon/package-lock.json
+
+      - name: Daemon bundle for the optional local hub
+        working-directory: daemon
+        run: |
+          npm ci
+          npm run build
+
+      - name: Build and package the desktop window
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          rustup toolchain install stable --profile minimal
+          cargo +stable build --release --locked --target x86_64-unknown-linux-gnu -p yaac-app --bin yaac
+          binary=target/x86_64-unknown-linux-gnu/release/yaac
+          test "$("$binary" --version)" = "yaac $VERSION+$YAAC_BUILD_ID"
+          stage=dist/linux-desktop/yaac-linux-x86_64
+          install -D -m 755 "$binary" "$stage/yaac"
+          install -m 644 installer/linux/yaac.desktop installer/linux/yaac.svg "$stage/"
+          tar -czf dist/linux-desktop/yaac-linux-x86_64.tar.gz -C dist/linux-desktop yaac-linux-x86_64
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-desktop
+          path: dist/linux-desktop/yaac-linux-x86_64.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
   installer:
     name: Installer (Inno Setup, Windows)
     needs: build
@@ -408,7 +451,7 @@ jobs:
 
   release:
     name: Release
-    needs: [checks, build, installer, android, linux-hub]
+    needs: [checks, build, installer, android, linux-hub, linux-desktop]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -440,6 +483,11 @@ jobs:
           name: linux-hub
           path: dist/linux
 
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-desktop
+          path: dist/linux-desktop
+
       # Asset names keep to letters, digits, '.', '-' and '_' (GitHub renames others), so the
       # installer is YAAC-Setup-<version>-build.<id>.exe here.
       - name: Assets and manifest
@@ -453,7 +501,7 @@ jobs:
           mkdir -p dist/release
           setup="dist/release/YAAC-Setup-$VERSION-build.$BUILD.exe"
           cp "dist/setup/YAAC-Setup-$VERSION+$BUILD.exe" "$setup"
-          cp dist/linux/yaac-hub-linux-x86_64 dist/release/
+          cp dist/linux/yaac-hub-linux-x86_64 dist/linux-desktop/yaac-linux-x86_64.tar.gz dist/release/
           cp dist/stage/yaac.exe dist/stage/yaacd.mjs dist/stage/yaacd-mcp.mjs dist/release/
           apk="dist/release/yaac-android-$VERSION-build.$BUILD.apk"
           cp "dist/android/yaac-android-$VERSION-build.$BUILD.apk" "$apk"
@@ -461,7 +509,8 @@ jobs:
             --repo "$GITHUB_REPOSITORY" --out dist/release/manifest.json \
             "installer=$setup" app=dist/release/yaac.exe \
             daemon=dist/release/yaacd.mjs daemon-mcp=dist/release/yaacd-mcp.mjs \
-            "android=$apk" hub-linux-x86_64=dist/release/yaac-hub-linux-x86_64
+            "android=$apk" hub-linux-x86_64=dist/release/yaac-hub-linux-x86_64 \
+            desktop-linux-x86_64=dist/release/yaac-linux-x86_64.tar.gz
           cat dist/release/manifest.json
           (cd dist/release && sha256sum -- *)
 
@@ -475,7 +524,7 @@ jobs:
           TAG: ${{ needs.build.outputs.tag }}
         run: |
           set -eu
-          notes="YAAC $VERSION+$BUILD. Install with YAAC-Setup-$VERSION-build.$BUILD.exe. To try the Windows compatibility renderer, choose Windows WPF in Settings → Window → Renderer, then restart YAAC. The Windows installer includes the WPF runtime. The headless Linux hub is yaac-hub-linux-x86_64. The Android app is yaac-android-$VERSION-build.$BUILD.apk; it attaches only to a hub of this same build. manifest.json lists every file with its SHA-256."
+          notes="YAAC $VERSION+$BUILD. Install with YAAC-Setup-$VERSION-build.$BUILD.exe. To try the Windows compatibility renderer, choose Windows WPF in Settings → Window → Renderer, then restart YAAC. The Windows installer includes the WPF runtime. The headless Linux hub is yaac-hub-linux-x86_64. The Linux desktop window is yaac-linux-x86_64.tar.gz. The Android app is yaac-android-$VERSION-build.$BUILD.apk; it attaches only to a hub of this same build. manifest.json lists every file with its SHA-256."
           gh release create "$TAG" dist/release/* \
             --target "$GITHUB_SHA" \
             --title "YAAC $VERSION+$BUILD" \

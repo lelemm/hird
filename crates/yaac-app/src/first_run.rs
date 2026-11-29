@@ -115,8 +115,31 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, actions: &mut Vec<Actio
     });
 }
 
+/// The Linux window's first hub, before any connection is made.
+#[cfg(feature = "hub")]
+pub(crate) fn choose_hub(ui: &mut egui::Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
+    let p = app.p;
+    let avail = ui.available_size();
+    let width = (avail.x - 36.0).clamp(0.0, 470.0);
+    ui.add_space((avail.y * 0.22).max(24.0));
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        ui.add_space(((avail.x - width - 36.0) / 2.0).max(0.0));
+        card(ui, &p, width, |ui| {
+            crate::settings::add_hub_form(ui, app, actions, true);
+            ui.add_space(16.0);
+            if widgets::plain(ui, &p, "This PC", None)
+                .on_hover_text("Start a hub on this computer")
+                .clicked()
+            {
+                actions.push(Action::SelectHub(0));
+            }
+        });
+    });
+}
+
 /// This window is older than the running hub: say so, and attach to nothing.
-pub(crate) fn update_needed(ui: &mut egui::Ui, p: &Palette, message: &str) {
+pub(crate) fn update_needed(ui: &mut egui::Ui, p: &Palette, message: &str, remote: bool, actions: &mut Vec<Action>) {
     let r = ui.max_rect();
     ui.painter().rect_filled(r, 0.0, p.bg);
     ui.add_space(r.height() * 0.3);
@@ -125,7 +148,13 @@ pub(crate) fn update_needed(ui: &mut egui::Ui, p: &Palette, message: &str) {
         ui.add_space(8.0);
         ui.label(message);
         ui.add_space(4.0);
-        ui.label(widgets::secondary("A newer YAAC is already running on this computer. This window will not attach to it; nothing was changed.", p));
+        if remote {
+            if widgets::plain(ui, p, "Hubs…", None).clicked() {
+                actions.push(Action::SettingsPage(Page::Hubs));
+            }
+        } else {
+            ui.label(widgets::secondary("A newer YAAC is already running on this computer. This window will not attach to it; nothing was changed.", p));
+        }
         ui.add_space(4.0);
     });
 }

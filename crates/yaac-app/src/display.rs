@@ -234,8 +234,8 @@ pub(crate) fn run_window(base: &dyn Fn() -> eframe::NativeOptions, plan: &Plan, 
     let fail_first = env_flag("YAAC_RENDERER_FAIL");
     let launch = RefCell::new(Some(launch));
     let mut why = plan.skipped.clone();
-    let attempts: Vec<Renderer> = std::iter::once(plan.first).chain(plan.fallback).collect();
-    for (i, r) in attempts.iter().copied().enumerate() {
+    let attempts = std::iter::once(plan.first).chain(plan.fallback).chain(plan.last);
+    for (i, r) in attempts.enumerate() {
         let fail = fail_first && i == 0;
         file.starting = Some(r);
         store.save(&file);

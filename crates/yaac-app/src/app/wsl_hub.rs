@@ -20,6 +20,9 @@ impl DeskHubs {
 
     /// The stop for an update recorded for this PC's hub in WSL.
     pub(crate) fn stopped_for_update(&self) -> Option<wsl_update::Marker> {
+        if !self.on_moved_hub() {
+            return None;
+        }
         wsl_update::read_marker(&self.local.paths.data_dir, &self.wsl_hub()?)
     }
 
