@@ -22,7 +22,7 @@ default = ["desktop", "glow", "wgpu", "hub"]
 # (ureq). Without it the crate builds only the window controller that the WPF and
 # Android front ends drive (`view_protocol`); each missing piece is a hook in `platform`.
 # Android and the headless Linux hub build it with `default-features = false, features = ["hub"]`.
-desktop = ["dep:eframe", "dep:rfd", "dep:arboard", "dep:ureq", "dep:cpal", "fontdb/fontconfig"]
+desktop = ["dep:eframe", "dep:rfd", "dep:arboard", "dep:ureq", "dep:cpal", "dep:flate2", "dep:rustix", "dep:tar", "fontdb/fontconfig"]
 # The real hub: `yaac hub` and attaching to it. Without it the binary runs only `--demo`
 # (a window-only build for UI work).
 hub = ["dep:yaac-hub", "dep:ureq"]
@@ -71,13 +71,19 @@ base64 = "0.22"
 # The in-app updater (D136, `updater`, worker threads only): one HTTPS client for GitHub's
 # latest release and the installer download. rustls on ring with the webpki root store, so it
 # cross-compiles to x86_64-pc-windows-gnu with no OpenSSL and no system TLS; no gzip, cookies,
-# or JSON features (serde_json parses). Only a Windows build ever calls it.
+# or JSON features (serde_json parses).
 ureq = { version = "3.5.0", default-features = false, features = ["rustls"], optional = true }
 # The installer's SHA-256, checked against the release manifest (already used by the hub).
 sha2 = "0.10"
 pollster = { version = "1.0.3", optional = true }
 # Font discovery and import (`fonts`). Pure Rust; only the desktop scans the system's fonts.
 fontdb = { version = "0.24", default-features = false, features = ["fs", "memmap"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# The desktop updater reads the release archive and checks install permissions without elevation.
+flate2 = { version = "1.1", optional = true }
+rustix = { version = "1.1", features = ["fs"], optional = true }
+tar = { version = "0.4", default-features = false, optional = true }
 
 [target.'cfg(windows)'.dependencies]
 yaac-winsys = { path = "../yaac-winsys" }

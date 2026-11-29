@@ -187,7 +187,12 @@ pub(crate) fn choose_hub(ui: &mut egui::Ui, app: &mut YaacApp, actions: &mut Vec
 }
 
 /// This window is older than the running hub: say so, and attach to nothing.
-pub(crate) fn update_needed(ui: &mut egui::Ui, p: &Palette, message: &str, remote: bool, actions: &mut Vec<Action>) {
+pub(crate) fn update_needed(
+    ui: &mut egui::Ui, p: &Palette, message: &str, remote: bool,
+    update: Option<&crate::updater::Caption>, actions: &mut Vec<Action>,
+) -> Option<crate::updater::CaptionAction> {
+    use crate::updater::CaptionAction;
+    let mut action = None;
     let r = ui.max_rect();
     ui.painter().rect_filled(r, 0.0, p.bg);
     ui.add_space(r.height() * 0.3);
@@ -196,6 +201,20 @@ pub(crate) fn update_needed(ui: &mut egui::Ui, p: &Palette, message: &str, remot
         ui.add_space(8.0);
         ui.label(message);
         ui.add_space(4.0);
+        if let Some(update) = update {
+            match update.action {
+                Some(button) => {
+                    let label = match button {
+                        CaptionAction::Download => "Download",
+                        CaptionAction::Install => "Restart to update",
+                    };
+                    if widgets::plain(ui, p, label, None).on_hover_text(&update.tooltip).clicked() {
+                        action = Some(button);
+                    }
+                }
+                None => { ui.label(widgets::secondary(&update.tooltip, p)); }
+            }
+        }
         if remote {
             if widgets::plain(ui, p, "Hubs…", None).clicked() {
                 actions.push(Action::SettingsPage(Page::Hubs));
@@ -205,4 +224,5 @@ pub(crate) fn update_needed(ui: &mut egui::Ui, p: &Palette, message: &str, remot
         }
         ui.add_space(4.0);
     });
+    action
 }

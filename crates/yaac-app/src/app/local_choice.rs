@@ -97,6 +97,8 @@ impl DeskHubs {
 impl YaacApp {
     /// The window attaches to no hub (This PC is being retired with nothing to switch to).
     pub(crate) fn detach_from_hub(&mut self) {
+        #[cfg(all(target_os = "linux", feature = "desktop"))]
+        self.updater.follow_hub(false, None);
         self.client.flush_drafts();
         self.keep_device_drafts(true);
         self.hub = None;
@@ -197,7 +199,33 @@ impl YaacApp {
         }
         let hub = &self.client.state.hub;
         if let yaac_core::state::HelloOutcome::WindowOutdated { message } = &hub.outcome {
+            #[cfg(all(target_os = "linux", feature = "desktop"))]
+            if self.updater.follow_hub(true, hub.build.as_deref()) {
+                // The hub answered. Keep its address so the updated window can connect.
+                d.saved.keep_pending();
+                return;
+            }
             let message = message.clone();
+            #[cfg(all(target_os = "linux", feature = "desktop"))]
+            let message = if self.updater.package_managed() {
+                format!("{message} {}", crate::updater::PACKAGE_MANAGED)
+            } else {
+                message
+            };
+            d.saved.drop_pending();
+            d.add_error = Some(message);
+            self.detach_from_hub();
+            return;
+        }
+        #[cfg(all(target_os = "linux", feature = "desktop"))]
+        if let yaac_core::state::HelloOutcome::HubOutdated { hub_build } = &hub.outcome
+            && !hub_build.is_empty()
+        {
+            let message = crate::updater::older_hub_message(hub_build);
+            self.ui.hub_add = (
+                d.saved.current().address.clone().unwrap_or_default(),
+                d.saved.current().label.clone().unwrap_or_default(),
+            );
             d.saved.drop_pending();
             d.add_error = Some(message);
             self.detach_from_hub();

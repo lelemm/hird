@@ -314,6 +314,21 @@ impl SavedHubs {
         }
     }
 
+    #[cfg(all(target_os = "linux", feature = "desktop"))]
+    pub(super) fn restart_save(&self) -> impl FnOnce() -> Result<(), String> + use<> {
+        let path = self.path.clone();
+        let file = self.file();
+        let lock = self.writer.lock.clone();
+        let generation = self.writer.generation.clone();
+        move || {
+            let Some(path) = path else { return Ok(()) };
+            let _guard = lock.lock().map_err(|e| e.to_string())?;
+            generation.fetch_add(1, Ordering::SeqCst);
+            let bytes = serde_json::to_vec_pretty(&file).map_err(|e| e.to_string())?;
+            Self::write(&path, &bytes).map_err(|e| format!("Could not save {}: {e}", path.display()))
+        }
+    }
+
     /// Adds a hub on another machine. Returns its index, or why it cannot be added.
     pub(crate) fn add(&mut self, address: &str, label: &str, select: bool) -> Result<usize, String> {
         let address = remote_address(address)?;

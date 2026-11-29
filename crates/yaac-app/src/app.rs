@@ -930,6 +930,11 @@ impl DeskHubs {
         }
     }
 
+    #[cfg(all(target_os = "linux", feature = "desktop"))]
+    pub(crate) fn local_hub_selected(&self) -> bool {
+        !self.saved.needs_choice() && self.saved.current().is_local()
+    }
+
     /// The selected hub is the one that moved away from this PC.
     pub(crate) fn on_moved_hub(&self) -> bool {
         let hub = self.saved.current();
@@ -1495,6 +1500,10 @@ impl YaacApp {
     }
 
     pub(crate) fn install_update(&mut self) -> Result<(), String> {
+        #[cfg(all(target_os = "linux", feature = "desktop"))]
+        if self.updater.is_linux() {
+            return self.restart_linux_window();
+        }
         // This PC's hub in WSL holds yaac.exe (`local-daemon`): it is stopped first (P423).
         #[cfg(feature = "hub")]
         if self.desk_hubs.as_ref().is_some_and(|d| d.wsl_hub().is_some()) {
@@ -1505,11 +1514,46 @@ impl YaacApp {
         Ok(())
     }
 
+    #[cfg(all(target_os = "linux", feature = "desktop"))]
+    fn restart_linux_window(&mut self) -> Result<(), String> {
+        #[cfg(feature = "hub")]
+        let save_hub = {
+            if self.desk_hubs.as_ref().is_some_and(|d| d.local_hub_selected() || d.local_job.is_some()) {
+                return Err("Switch to a remote hub before restarting this window to update.".into());
+            }
+            if self.desk_hubs.as_ref().is_some_and(|d| d.saved.pending()) {
+                return Err("Wait for the hub to answer before restarting to update.".into());
+            }
+            self.desk_hubs.as_ref().map(|d| d.saved.restart_save())
+        };
+        self.client.flush_drafts();
+        self.keep_device_drafts(false);
+        #[cfg(feature = "hub")]
+        let drafts = self.hub.as_mut().and_then(|h| h.device_drafts.as_mut())
+            .and_then(|d| d.finish_writes());
+        self.updater.restart_linux(move || {
+            #[cfg(feature = "hub")]
+            {
+                if let Some(writer) = drafts {
+                    let _ = writer.join();
+                }
+                if let Some(save) = save_hub {
+                    save()?;
+                }
+            }
+            Ok(())
+        })
+    }
+
     pub(crate) fn quit_window(&mut self) {
         self.shell.quit(&self.ctx);
     }
 
     pub(crate) fn apply(&mut self, actions: Vec<Action>) {
+        #[cfg(all(target_os = "linux", feature = "desktop"))]
+        if matches!(self.updater.phase, crate::updater::Phase::Installing(_)) {
+            return;
+        }
         for a in actions {
             match a {
                 Action::Artifact(key, card, crate::artifacts::Command::Dismiss) => {
@@ -2086,6 +2130,8 @@ impl YaacApp {
     pub(crate) fn attach_selected_hub(&mut self) {
         let Some(desk) = self.desk_hubs.as_ref().filter(|d| !d.saved.needs_choice()) else { return };
         let config = desk.config();
+        #[cfg(all(target_os = "linux", feature = "desktop"))]
+        self.updater.follow_hub(false, None);
         self.client.flush_drafts();
         self.keep_device_drafts(true);
         let (conn, client, backend) = connect_hub(config, &self.ctx);
@@ -2307,6 +2353,9 @@ impl YaacApp {
                 // A hub on another machine is never replaced from here: say what to update.
                 // An older one in this PC's WSL is brought to this build (P423), once.
                 let note = self.desk_hubs.as_ref().and_then(|d| d.wsl_note.clone());
+                #[cfg(all(target_os = "linux", feature = "desktop"))]
+                let note = note.or_else(|| (h.config.is_remote() && !hub_build.is_empty()).then(||
+                    crate::updater::older_hub_message(&hub_build)));
                 self.client.state.hub.last_error = Some(note.or_else(|| h.config.mismatch_text_for(self.desk_hubs.is_some()))
                     .unwrap_or_else(|| format!("The running hub ({hub_build}) could not be replaced by this build.")));
                 if h.config.bridge.is_some() && !hub_build.is_empty() {
@@ -2315,11 +2364,24 @@ impl YaacApp {
             }
             HelloOutcome::WindowOutdated { message } => {
                 let message = h.config.mismatch_text_for(self.desk_hubs.is_some()).unwrap_or(message);
+                #[cfg(all(target_os = "linux", feature = "desktop"))]
+                let hub_build = self.client.state.hub.build.clone();
+                #[cfg(all(target_os = "linux", feature = "desktop"))]
+                let message = if self.updater.follow_hub(h.config.is_remote(), hub_build.as_deref()) {
+                    let build = hub_build.as_deref().expect("exact update needs a build");
+                    format!("The hub runs YAAC {build}. Update this window to {build}.")
+                } else if h.config.is_remote() && self.updater.package_managed() {
+                    format!("{message} {}", crate::updater::PACKAGE_MANAGED)
+                } else {
+                    message
+                };
                 // Attach to nothing: this window is older than the hub.
                 let mut c = Client::new(Box::new(yaac_core::link::DetachedLink), crate::BUILD, ClientId::new("window"));
                 if h.config.is_remote() {
                     c.state.hub.last_error = Some(message.clone());
                 }
+                #[cfg(all(target_os = "linux", feature = "desktop"))]
+                { c.state.hub.build = hub_build; }
                 c.state.hub.outcome = HelloOutcome::WindowOutdated { message };
                 self.browsers = Default::default();
                 self.preview_ui = Default::default();
@@ -2796,6 +2858,7 @@ impl YaacApp {
         #[cfg(not(feature = "hub"))]
         let choosing_hub = false;
         let rest = egui::Rect::from_min_max(egui::pos2(window.left(), window.top() + crate::titlebar::HEIGHT), window.max);
+        let mut card_update = None;
         let previewing = if choosing_hub {
             ui.painter().rect_filled(window, 0.0, p.bg);
             #[cfg(feature = "hub")]
@@ -2807,7 +2870,11 @@ impl YaacApp {
             ui.painter().rect_filled(window, 0.0, p.bg);
             let remote_desktop = self.client.state.hub.last_error.is_some();
             ui.scope_builder(egui::UiBuilder::new().max_rect(rest), |ui| {
-                crate::first_run::update_needed(ui, &p, message, remote_desktop, &mut actions);
+                #[cfg(target_os = "linux")]
+                let caption = self.updater.hub_caption();
+                #[cfg(not(target_os = "linux"))]
+                let caption = None;
+                card_update = crate::first_run::update_needed(ui, &p, message, remote_desktop, caption.as_ref(), &mut actions);
             });
             false
         } else if self.ui.settings {
@@ -2819,7 +2886,7 @@ impl YaacApp {
         crate::shell::window_error_notice(&ctx, self, window.width(), &mut actions);
         crate::titlebar::panes(ui, window, self);
         crate::titlebar::buttons(ui, window, &p);
-        match crate::titlebar::update(ui, window, &p, &self.updater) {
+        match crate::titlebar::update(ui, window, &p, &self.updater).or(card_update) {
             Some(crate::updater::CaptionAction::Download) => self.updater.download(),
             // The installer closes the window and the hub itself (`yaac quit`), so quitting
             // here only saves it the wait; it starts YAAC again when done (`/RELAUNCH`).
