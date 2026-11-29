@@ -1120,3 +1120,138 @@ test("a worker whose turn outlived a yaacd restart still returns its result to i
     fs.rmSync(home, { recursive: true, force: true });
   }
 });
+
+async function spawnReporter(d: Daemon, parent: string): Promise<string> {
+  const spawned = await call(d, parent, "spawn_thread", { title: "Reporter", text: "/fake say initial answer" });
+  assert.equal(spawned.isError, false, spawned.text);
+  const worker = await childOf(d, parent);
+  const result = await until(() => inboxOf(d, parent).find((r) => r.inState === "consumed" && r.message.kind === "result"), "initial result delivered");
+  assert.match(result.message.text, /initial answer/);
+  await untilIdle(d, parent);
+  assert.deepEqual(inboxOf(d, parent).map((r) => r.message.kind), ["result"], "one result and no notice");
+  return worker;
+}
+
+function turnReports(d: Daemon, parent: string) {
+  return inboxOf(d, parent).filter((r) => r.message.kind === "notice" && r.message.text.includes("without reporting back"));
+}
+
+test("a queued parent follow-up produces one attributed, passive report for a silent turn", async () => {
+  const { d, c, done } = await setup();
+  try {
+    const parent = await idleThread(d, c);
+    const worker = await spawnReporter(d, parent);
+    const { turnId } = await c.request("turn/start", { opId: opId(), threadId: worker, input: text("/fake stall") });
+    const body = "I'll check when the suite finishes. " + "é".repeat(1100);
+    const sent = await call(d, parent, "send_message", { to: addressOf(d, worker), text: `/fake say ${body}` });
+    assert.match(sent.text, /^Queued/);
+    await c.request("turn/interrupt", { threadId: worker, turnId });
+    const report = await until(() => turnReports(d, parent)[0], "worker turn report");
+    assert.match(report.message.text, /^Reporter ended its turn \(completed\) without reporting back/);
+    assert.match(report.message.text, /«I'll check when the suite finishes\..*…»$/);
+    assert.ok(Buffer.byteLength(report.message.text.split("«")[1]!.split("»")[0]!) <= 2048);
+    const notices = async () => (await kinds(c, parent, "notice")).filter((n) => n.about === addressOf(d, worker));
+    assert.match((await notices())[0]!.text, /^YAAC: Reporter ended/);
+    assert.equal(fakeOf(d).turnLog(native(d, parent)).length, 2, "the notice did not wake the parent");
+    const wait = await call(d, parent, "wait");
+    assert.match(wait.text, /notice from YAAC about/);
+    assert.ok(wait.text.includes(report.message.text));
+    assert.equal(turnReports(d, parent).length, 1);
+    assert.equal((await notices()).length, 1);
+  } finally {
+    await done();
+  }
+});
+
+test("a worker's in-turn message to its parent suppresses the notice and reminder", async () => {
+  const { d, c, done } = await setup();
+  try {
+    const parent = await idleThread(d, c);
+    const worker = await spawnReporter(d, parent);
+    const sent = await call(d, parent, "send_message", { to: addressOf(d, worker), reportReminder: true,
+      text: `/fake mesh-send ${addressOf(d, parent)} | actual progress\n/fake say done` });
+    assert.equal(sent.isError, false, sent.text);
+    await until(() => inboxOf(d, parent).some((r) => r.message.text === "actual progress"), "worker's reply");
+    await untilIdle(d, worker);
+    assert.equal(turnReports(d, parent).length, 0);
+    assert.equal(inboxOf(d, worker).filter((r) => r.message.kind === "notice").length, 0);
+  } finally {
+    await done();
+  }
+});
+
+test("stopping a worker's follow-up turn reports interruption to a waiting parent", async () => {
+  const { d, c, done } = await setup();
+  try {
+    const parent = await idleThread(d, c);
+    const worker = await spawnReporter(d, parent);
+    const sent = await call(d, parent, "send_message", { to: addressOf(d, worker), text: "/fake say partial progress\n/fake stall" });
+    assert.equal(sent.isError, false, sent.text);
+    await until(async () => (await kinds(c, worker, "agentMessage")).some((m) => m.text === "partial progress"), "interim text");
+    const wait = call(d, parent, "wait", { threads: [addressOf(d, worker)] });
+    const stop = await call(d, parent, "stop_thread", { thread: addressOf(d, worker) });
+    assert.match(stop.text, /stopped/i);
+    assert.match((await wait).text, /notice from YAAC about[\s\S]*ended its turn \(interrupted\)[\s\S]*«partial progress»/);
+    assert.equal(turnReports(d, parent).length, 1);
+  } finally {
+    await done();
+  }
+});
+
+test("an opted-in reminder starts one attributed worker turn", async () => {
+  const { d, c, done } = await setup();
+  try {
+    const parent = await idleThread(d, c);
+    const worker = await spawnReporter(d, parent);
+    const sent = await call(d, parent, "send_message", { to: addressOf(d, worker), text: "/fake say incomplete", reportReminder: true });
+    assert.equal(sent.isError, false, sent.text);
+    const reminder = await until(() => fakeOf(d).received.find((r) => r.thread === native(d, worker) && r.input.text.includes("Report to your parent:")), "reminder prompt");
+    assert.equal(reminder.input.origin, "mesh");
+    assert.match(reminder.input.text, /\[Notice from YAAC/);
+    assert.equal(reminder.input.mesh?.[0]?.kind, "notice");
+    await untilIdle(d, worker);
+    assert.equal(inboxOf(d, worker).filter((r) => r.message.kind === "notice").length, 1);
+    assert.equal(turnReports(d, parent).length, 1, "the reminder's turn did not produce another report");
+  } finally {
+    await done();
+  }
+});
+
+test("restart recovery delivers the interrupted worker turn's report only once", async () => {
+  const home = tmpHome("ym-turn-report-");
+  let d = await startDaemon(home, { mesh: MESH_OPTS });
+  let c = await client(d);
+  const restart = async (afterStop?: () => void) => {
+    await c.close();
+    await d.stop("test restart");
+    afterStop?.();
+    d = await startDaemon(home, { mesh: MESH_OPTS });
+    c = await client(d);
+  };
+  try {
+    const parent = await idleThread(d, c);
+    const worker = await spawnReporter(d, parent);
+    const sent = await call(d, parent, "send_message", { to: addressOf(d, worker), text: "/fake say durable text\n/fake stall" });
+    assert.equal(sent.isError, false, sent.text);
+    await until(async () => (await kinds(c, worker, "agentMessage")).some((m) => m.text === "durable text"), "interim text");
+    const rt = d.core.thread(worker)!;
+    assert.ok(rt.activeTurn);
+    const runtimePath = path.join(rt.dir, "runtime.json");
+    const openRuntime = fs.readFileSync(runtimePath);
+    assert.equal(turnReports(d, parent).length, 0);
+    await restart();
+    const [report] = turnReports(d, parent);
+    assert.equal(turnReports(d, parent).length, 1);
+    assert.match(report!.message.text, /ended its turn \(interrupted\)[\s\S]*«durable text»/);
+    const journal = d.core.thread(parent)!.journal!;
+    journal.trimThrough(journal.headSeq);
+    await restart(() => fs.writeFileSync(runtimePath, openRuntime));
+    assert.deepEqual(turnReports(d, parent).map((r) => r.message.id), [report!.message.id]);
+    assert.equal((await kinds(c, parent, "notice")).filter((n) => n.about === addressOf(d, worker)).length, 1,
+      "the stored notice also survives transcript journal trimming");
+  } finally {
+    await c.close();
+    await d.stop("test");
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});

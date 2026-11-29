@@ -94,7 +94,7 @@ function waitMessages(text: string): { from: string; label: string; id: string; 
     body.length = 0;
   };
   for (const l of lines) {
-    const m = /^--- (result|message|notice from YAAC) from (.*) \(address (\S+), id (\S+)\):$/.exec(l);
+    const m = /^--- (result|message|notice from YAAC) (?:from|about) (.*) \(address (\S+), id (\S+)\):$/.exec(l);
     if (m) {
       flush();
       cur = { kind: m[1]!, label: m[2]!, from: m[3]!, id: m[4]!, text: "" };

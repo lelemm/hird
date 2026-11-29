@@ -221,6 +221,8 @@ export interface MeshInputMessage {
   text: string;
   /** The first message of a spawned worker: its task from the thread that started it. */
   task?: boolean;
+  /** A daemon notice that can start a turn. */
+  wake?: boolean;
 }
 
 // ── The agent mesh: how a provider offers the `yaac` tools to one thread ────────────────

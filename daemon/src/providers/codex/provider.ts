@@ -1096,10 +1096,10 @@ export class CodexProvider implements HarnessProvider {
     if (input.origin === "yaac") {
       return { name: "mode_changed", namespace: "yaac", output: input.text, retain: true };
     }
-    const source = input.mesh?.find((m) => m.kind !== "notice");
+    const source = input.mesh?.find((m) => m.kind !== "notice") ?? input.mesh?.find((m) => m.wake);
     if (!source || input.mesh?.some((m) => m.task) || !supportsPeerInput(serverVersion(this.init?.userAgent), [0, 170, 0])) return null;
     const messages = input.mesh!;
-    const from = messages.every((m) => m.kind === "notice" || m.from === source.from) ? source.from : "yaac";
+    const from = !source.wake && messages.every((m) => m.kind === "notice" || m.from === source.from) ? source.from : "yaac";
     return {
       name: "send_message_to_thread",
       namespace: "codex_app",
@@ -1108,7 +1108,7 @@ export class CodexProvider implements HarnessProvider {
     };
   }
 
-  async deliverPeer(thread: NativeId, turn: TurnId, input: ProviderInput, beforeSend: () => boolean): Promise<TurnId | null> {
+  async deliverPeer(thread: NativeId, turn: TurnId, input: ProviderInput, beforeSend: () => boolean, beforeFollowOn?: () => void): Promise<TurnId | null> {
     const conn = this.conn;
     const st = this.state(thread);
     const output = this.peerOutput(input);
@@ -1127,6 +1127,7 @@ export class CodexProvider implements HarnessProvider {
           st.held = later;
           throw new Error("Codex returned a turn that YAAC could not claim");
         }
+        beforeFollowOn?.();
         this.announceTurn(st, accepted.id, "mesh", 0);
         st.held = later;
       }

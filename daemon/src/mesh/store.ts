@@ -35,6 +35,10 @@ export interface MessageRecord {
   recipient?: string;
   /** The local sender thread id. */
   sender?: string;
+  /** The sender's turn when it sent the message. */
+  sentTurn?: TurnId;
+  /** A daemon notice has been projected into the recipient's transcript. */
+  noticeJournaled?: boolean;
   /** The cursor of the `wait` it was offered to. */
   offered?: string;
   /** The turn that consumed it. */
@@ -61,6 +65,8 @@ export interface ThreadMesh {
   spawnTurn?: TurnId | null;
   detached?: boolean;
   resultSent?: boolean;
+  /** The latest turn whose opening input came from this worker's parent. */
+  parentTurn?: { id: TurnId; reportReminder: boolean } | null;
   /** The root of the turn now running (or last run). */
   currentRoot?: Address | null;
   notify: Array<{ to: Address; turnId: TurnId }>;

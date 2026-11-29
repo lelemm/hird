@@ -1695,9 +1695,9 @@ export class ClaudeProvider implements HarnessProvider {
   }
 
   private peerMessage(live: Live, input: ProviderInput, id: string): SDKUserMessage | null {
-    const source = input.mesh?.find((m) => m.kind !== "notice");
+    const source = input.mesh?.find((m) => m.kind !== "notice") ?? input.mesh?.find((m) => m.wake);
     if (!live.peerInput || !source) return null;
-    const sameSender = input.mesh!.every((m) => m.kind === "notice" || m.from === source.from);
+    const sameSender = !source.wake && input.mesh!.every((m) => m.kind === "notice" || m.from === source.from);
     const from = sameSender ? source.from : "yaac";
     const name = sameSender ? source.fromLabel : "YAAC";
     const fromMode = sameSender && typeof source.senderSkipsApprovals === "boolean"

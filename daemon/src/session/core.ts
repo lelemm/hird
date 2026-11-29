@@ -186,13 +186,19 @@ export interface CoreMeshHooks {
   catalogInput?(threadKey: string, text: string, origin: TurnOrigin, continuation: boolean): Promise<string>;
   /** A turn began (journaled already). */
   turnStarted(rt: ThreadRuntime, turnId: TurnId, origin: TurnOrigin): void;
+  /** Record which messages started a turn, before its opening is committed. */
+  turnInput(rt: ThreadRuntime, turnId: TurnId, items: Item[]): void;
   /**
    * A person gave the thread input — a message (started, queued, sent now, steered) or an
    * answer to one of its requests — before it is acted on (D164).
    */
   humanInput?(rt: ThreadRuntime): void;
+  /** Store any automatic reports before closing the turn in the journal. */
+  turnFinishing(rt: ThreadRuntime, turnId: TurnId, status: string, error: string | null): void;
   /** A turn ended (journaled already), before queued work is dispatched. */
-  turnCompleted(rt: ThreadRuntime, turnId: TurnId, status: string, error: string | null): void;
+  turnCompleted(rt: ThreadRuntime, turnId: TurnId): void;
+  /** Supplies daemon-authored notices whose transcript entries have been trimmed. */
+  transcriptNotices(rt: ThreadRuntime): Item[];
   /** An item reached its final state. */
   itemCompleted(rt: ThreadRuntime, item: Item): void;
   /** A request was raised and journaled. */
@@ -657,14 +663,21 @@ export class Core {
       }
       if (rt.activeTurn && survived) rt.saveRuntime();
       if (rt.activeTurn && !survived) {
-        journal.append({ type: "turnCompleted", turnId: rt.activeTurn, status: "interrupted", error: "yaacd stopped while the turn was running", at: nowIso() });
+        const turnId = rt.activeTurn;
+        const end = journal.entries().findLast(({ event }) => event.type === "turnCompleted" && event.turnId === turnId)?.event;
+        const status = end?.type === "turnCompleted" ? end.status : "interrupted";
+        const error = end?.type === "turnCompleted" ? end.error ?? null : "yaacd stopped while the turn was running";
+        this.mesh?.turnFinishing(rt, turnId, status, error);
+        if (!end) journal.append({ type: "turnCompleted", turnId, status, error, at: nowIso() }, undefined, true);
         rt.activeTurn = null;
         rt.turnOrigin = null;
+        rt.lastStatus = status;
         if (rt.driver) {
           rt.driver = null;
           this.appendControl(rt);
         }
         rt.saveRuntime();
+        this.mesh?.turnCompleted(rt, turnId);
       }
       this.updateIndex(rt);
     }
@@ -1714,6 +1727,11 @@ export class Core {
           if (ev.item?.id) inJournal.add(ev.item.id);
         }
         for (const item of base) if (!inJournal.has(item.id)) p.upsert(this.boundItem(rt, clone(item), false));
+        if (!journal.complete) {
+          for (const item of this.mesh?.transcriptNotices(rt) ?? []) {
+            if (!inJournal.has(item.id)) p.upsert(item);
+          }
+        }
         for (const e of journal.entries()) p.apply(this.restoreJournalEvent(e.event));
         // Requests: yaacd's own records are the authority on their state.
         for (const r of rt.requests.values()) {
@@ -2450,15 +2468,16 @@ export class Core {
   /** Journals the start of a turn yaacd asked for: `turnStarted`, then the user's message. */
   private turnBegan(rt: ThreadRuntime, turnId: TurnId, origin: TurnOrigin, parts: InputPart[], driver: Driver | null, items?: Item[], opId?: string): void {
     if (rt.activeTurn === turnId) return;
+    if (items) this.mesh?.turnInput(rt, turnId, items);
     rt.expectTurn = null;
     rt.activeTurn = turnId;
     rt.turnOrigin = origin;
     rt.driver = driver;
     rt.lastStatus = null;
     rt.saveRuntime();
-    this.append(rt, { type: "turnStarted", turnId, origin, at: nowIso() });
+    this.append(rt, { type: "turnStarted", turnId, origin, at: nowIso() }, undefined, items?.length === 0);
     const at = nowIso();
-    if (items && items.length > 0) {
+    if (items) {
       // Mesh input is journaled as what it is (`meshReceived`), never as a user message.
       // On disk before anything else (one fsync per turn): a crash of the machine right after
       // the start must not take the prompt with it — the harness may not have saved it either.
@@ -2929,8 +2948,13 @@ export class Core {
       if (blocked()) return null;
       const input = await this.buildInput(rt.uploadsKey, dispatch.input, "mesh", true);
       input.mesh = dispatch.mesh;
-      const accepted = await provider.deliverPeer(rt.record.native, turn, input, () => !blocked() && beforeSend(), beforeFollowOn);
-      if (accepted) {
+      let opened = false;
+      const accepted = await provider.deliverPeer(rt.record.native, turn, input, () => !blocked() && beforeSend(), () => {
+        opened = true;
+        rt.expectTurn = { origin: "mesh", parts: dispatch.input, driver: null, items: dispatch.journalItems ?? [] };
+        beforeFollowOn();
+      });
+      if (accepted && !opened) {
         for (const rawItem of dispatch.journalItems ?? []) {
           const at = nowIso();
           const item = { ...rawItem, turnId: accepted, startedAt: at, completedAt: at } as Item;
@@ -3292,6 +3316,38 @@ export class Core {
     this.handleProviderEvent(rt.record.instance, { type, thread: rt.record.native, item } as ProviderEvent);
   }
 
+  /** Records a passive mesh notice in the transcript before acknowledging its receipt. */
+  journalMeshNotice(rt: ThreadRuntime, item: Item): void {
+    if (this.journalOf(rt).entries().some(({ event }) => event.type === "itemCompleted" && event.item.id === item.id)) return;
+    this.append(rt, { type: "itemCompleted", item }, undefined, true);
+  }
+
+  /** Recovers opening attribution for a turn started before the mesh saved it explicitly. */
+  meshOpeningItems(rt: ThreadRuntime, turnId: TurnId): Item[] {
+    const entries = this.journalOf(rt).entries();
+    const start = entries.findLastIndex(({ event }) => event.type === "turnStarted" && event.turnId === turnId && event.origin === "mesh");
+    const items: Item[] = [];
+    if (start < 0) return items;
+    for (let i = start + 1; i < entries.length; i++) {
+      const ev = entries[i]!.event;
+      if ((ev.type !== "itemStarted" && ev.type !== "itemCompleted") || ev.item.turnId !== turnId || ev.item.kind !== "meshReceived") break;
+      if (ev.type === "itemCompleted") items.push(ev.item);
+    }
+    return items;
+  }
+
+  lastAgentText(rt: ThreadRuntime, turnId: TurnId, includePartial = false): string {
+    const journal = this.journalOf(rt);
+    const entry = journal.entries().findLast(({ event }) =>
+      (event.type === "itemCompleted" || (includePartial && (event.type === "itemStarted" || event.type === "itemUpdated"))) &&
+      event.item.kind === "agentMessage" && event.item.turnId === turnId);
+    const event = entry?.event;
+    if (event?.type === "itemCompleted" && event.item.kind === "agentMessage") return event.item.text;
+    if (event?.type !== "itemStarted" && event?.type !== "itemUpdated") return "";
+    const item = journal.itemStateAt(event.item.id, journal.headSeq);
+    return item?.kind === "agentMessage" ? item.text : "";
+  }
+
   /** Raises yaacd's own request (`meshPermission`): journaled durably, listed like any request. */
   raiseMeshRequest(threadId: string, request: RaisedRequest): string {
     const rt = this.requireThread(threadId);
@@ -3376,6 +3432,8 @@ export class Core {
     spawnedBy: string;
     /** Resolved by the local mesh attachment. A caller on another target has no local runtime. */
     parent?: ThreadRuntime | null;
+    /** Records the mesh relationship before buffered provider events are published. */
+    onStarted?: (rt: ThreadRuntime, turnId: TurnId) => void;
     agents?: ThreadRecord["agents"] | null;
   }): Promise<{ threadId: string; turnId: TurnId }> {
     const { instance, provider } = this.registry.usable(p.instance);
@@ -3425,9 +3483,13 @@ export class Core {
       true,
       launchStoreKey,
     );
-    this.turnBegan(rt, started.turn, "mesh", p.parts, null, p.journalItems);
-    this.trustNotice(rt, trusted);
-    this.finishPendingStart(key);
+    try {
+      p.onStarted?.(rt, started.turn);
+      this.turnBegan(rt, started.turn, "mesh", p.parts, null, p.journalItems);
+      this.trustNotice(rt, trusted);
+    } finally {
+      this.finishPendingStart(key);
+    }
     return { threadId: rt.id, turnId: started.turn };
   }
 
@@ -4185,7 +4247,8 @@ export class Core {
         const done: ThreadEvent = { type: "turnCompleted", turnId: ev.turnId, status, at: ev.at ?? nowIso() };
         if (ev.error) done.error = ev.error;
         if (ev.usage) done.usage = ev.usage;
-        this.append(rt, done);
+        this.mesh?.turnFinishing(rt, ev.turnId, status, ev.error ?? null);
+        this.append(rt, done, undefined, true);
         const hadDriver = !!rt.driver;
         if (rt.activeTurn === ev.turnId || rt.activeTurn) {
           rt.activeTurn = null;
@@ -4204,7 +4267,7 @@ export class Core {
         // one leaves the journal whole (on Windows it once aborted the turn's completion here).
         this.compactJournal(rt);
         this.activity.emit();
-        this.mesh?.turnCompleted(rt, ev.turnId, status, ev.error ?? null);
+        this.mesh?.turnCompleted(rt, ev.turnId);
         if (rt.canDispatch()) this.afterIdle(rt);
         // A turn ended in this checkout: its git status may have changed.
         if (rt.record.repo) void this.gitStatus.refresh(rt.record.repo.root, true);
@@ -4221,7 +4284,9 @@ export class Core {
         const wasWaiting = rt.waiting.size > 0;
         if (item.kind === "meshWait" && item.status === "inProgress" && ev.type !== "itemCompleted") rt.waiting.add(item.id);
         else rt.waiting.delete(item.id);
-        this.append(rt, { type: ev.type, item }, undefined, item.kind === "notice" && item.id.startsWith("notice:command:"));
+        const durable = (item.kind === "notice" && item.id.startsWith("notice:command:")) ||
+          (ev.type === "itemCompleted" && item.kind === "agentMessage" && !!rt.record.spawnedBy);
+        this.append(rt, { type: ev.type, item }, undefined, durable);
         if (wasWaiting !== rt.waiting.size > 0) this.updateIndex(rt);
         if (ev.type === "itemCompleted") this.mesh?.itemCompleted(rt, item);
         return;

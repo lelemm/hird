@@ -3174,6 +3174,10 @@ export interface MeshMessage {
    */
   kind: MeshMessageKind;
   /**
+   * Prompt a worker once if this message from its parent starts a turn that ends silently.
+   */
+  reportReminder?: boolean | null;
+  /**
    * The orchestration root this message belongs to.
    */
   root?: Address | null;
@@ -5388,6 +5392,10 @@ export interface SpawnThreadQuery {
    * The caller's project cross-target key (normalised remote URL).
    */
   projectKey?: string | null;
+  /**
+   * Prompt the worker once if its initial task ends without a report to its parent.
+   */
+  reportReminder?: boolean | null;
   /**
    * The orchestration root.
    */

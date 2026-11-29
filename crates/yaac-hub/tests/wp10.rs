@@ -182,6 +182,7 @@ fn a_message_undelivered_past_the_limit_earns_its_sender_one_passive_notice() {
         seq: 1,
         root: None,
         delivery: None,
+        report_reminder: None,
     };
     answer(&alpha, alpha.relay(&m).unwrap()).unwrap();
     wait_until("the notice reaches the sender's target", || alpha.mailbox().iter().any(|n| n.kind == MeshMessageKind::Notice));
