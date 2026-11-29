@@ -575,6 +575,11 @@ fn view(
     let footer = sidebar::hub_footer(state);
     let fresh =
         yaac_core::first_run::is_first_run(state) && matches!(state.selection, Selection::None);
+    // Where the hub runs (P435): the first-run page, before any connection.
+    #[cfg(feature = "hub")]
+    let choosing_hub = app.choosing_hub() && !app.ui.settings;
+    #[cfg(not(feature = "hub"))]
+    let choosing_hub = false;
     let back = navigation::places(app, false);
     let forward = navigation::places(app, true);
     let needs = sidebar::needs_you(state, &attention, app.now()).len();
@@ -583,7 +588,7 @@ fn view(
         "focusSearch": app.ui.focus_search,
         "demo": app.demo.is_some(), "trayOnClose": app.ui.tray_on_close,
         "scenes": Scene::ALL.into_iter().enumerate().map(|(id, s)| json!({ "id": id, "label": s.label() })).collect::<Vec<_>>(),
-        "firstRun": fresh || matches!(state.hub.outcome, yaac_core::state::HelloOutcome::WindowOutdated { .. }),
+        "firstRun": fresh || choosing_hub || matches!(state.hub.outcome, yaac_core::state::HelloOutcome::WindowOutdated { .. }),
         "scenario": scenario_name(app.scenario),
         // `build` is this controller's; `hub.build` the hub's, once its hello answered or refused,
         // and `hub.mismatch` says they differ (the phone offers the hub's app, docs/14-android.md).

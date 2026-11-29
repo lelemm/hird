@@ -28,6 +28,8 @@ pub mod hubmode;
 #[cfg(feature = "hub")]
 pub mod install;
 #[cfg(feature = "hub")]
+mod local_hub;
+#[cfg(feature = "hub")]
 mod ssh_hub;
 #[cfg(feature = "hub")]
 mod device_drafts;

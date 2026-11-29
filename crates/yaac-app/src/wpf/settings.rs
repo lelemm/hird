@@ -158,6 +158,10 @@ pub(super) fn view(app: &YaacApp, target: Option<&TargetId>) -> Value {
         });
     }
     if !app.ui.settings {
+        #[cfg(feature = "hub")]
+        if app.choosing_hub() {
+            return with(choose_hub(app), json!({ "theme": app.ui.theme.id() }));
+        }
         if first_run::is_first_run(&app.client.state)
             && app.client.state.selection == Selection::None
         {
@@ -274,6 +278,63 @@ fn welcome(app: &YaacApp) -> Value {
               "actions": [with(action("first.wsl", "Turn on…", app.host_windows), json!({ "detail": if app.host_windows { "" } else { "Windows only" } }))] }
         ]
     })
+}
+
+/// Where the hub runs (P435), before any connection: the first-run page's two cards.
+#[cfg(feature = "hub")]
+fn choose_hub(app: &YaacApp) -> Value {
+    use crate::app::local_choice::copy;
+    let busy = app.local_hub_busy();
+    let trying = app.hub_trying();
+    let mut here_rows = vec![json!({ "id": "hint", "detail": copy::HERE_HINT })];
+    if let Some(line) = busy {
+        here_rows.push(json!({ "id": "busy", "detail": line }));
+    }
+    if let Some(e) = app.local_hub_error() {
+        here_rows.push(json!({ "id": "error", "status": e, "tone": "error" }));
+    }
+    let (address, label) = &app.ui.hub_add;
+    let connect = with(action("first.connect", copy::ELSEWHERE_BUTTON, busy.is_none() && trying.is_none()), json!({ "kind": "primary" }));
+    let status = trying.clone().or_else(|| app.hub_add_error().map(str::to_owned));
+    let form = json!({ "id": "remote", "layout": "form", "detail": copy::TAILSCALE,
+        "status": status, "tone": if trying.is_some() { "" } else { "error" },
+        "fields": [with(field("address", "Address", address, "desk or desk.tailnet.ts.net:47380"), json!({ "required": true })),
+            field("label", "Label (optional)", label, "Shown instead of the PC's name")],
+        "actions": [submit(connect, false)] });
+    json!({
+        "mode": "firstRun", "title": copy::TITLE, "detail": copy::INTRO,
+        "sections": [
+            { "id": "here", "title": copy::HERE, "detail": copy::HERE_DETAIL, "rows": here_rows,
+              "actions": [primary(action("first.here", copy::HERE_BUTTON, busy.is_none()))] },
+            { "id": "elsewhere", "title": copy::ELSEWHERE, "detail": copy::ELSEWHERE_DETAIL, "rows": [form] }
+        ]
+    })
+}
+
+/// Settings → Hubs → Remove This PC, open: a panel with what happens, the hub to switch to
+/// first, and Remove.
+#[cfg(feature = "hub")]
+fn remove_local_panel(app: &YaacApp) -> Option<Value> {
+    let v = app.remove_local_view()?;
+    let mut rows = vec![json!({ "id": "text", "detail": v.text })];
+    if v.switch_needed {
+        if v.switch_choices.is_empty() {
+            rows.push(json!({ "id": "switch", "detail": "This window is attached to it and no other hub is saved: it will ask where the hub runs again." }));
+        } else {
+            let options = v.switch_choices.iter().map(|(i, name)| action(&i.to_string(), name, true)).collect::<Vec<_>>();
+            rows.push(json!({ "id": "switch", "label": "This window is attached to it. Switch to",
+                "fields": [{ "id": "switchTo", "type": "radio", "action": "hubs.removeLocalSwitch",
+                    "value": v.switch_to.map(|i| i.to_string()), "options": options }] }));
+        }
+    }
+    if let Some(why) = &v.blocked {
+        rows.push(json!({ "id": "blocked", "status": why, "tone": "warning" }));
+    }
+    let ok = v.blocked.is_none() && (v.switch_choices.is_empty() || v.switch_to.is_some());
+    rows.push(json!({ "id": "buttons", "actions": [
+        with(action("hubs.removeLocalConfirm", "Remove", ok), json!({ "kind": "primary" })),
+        cancel("hubs.removeLocalCancel", "Cancel")] }));
+    Some(with(section("removeLocal", &v.title, rows), json!({ "kind": "panel" })))
 }
 
 fn targets(app: &YaacApp) -> Value {
@@ -1219,10 +1280,15 @@ fn hubs_page(app: &YaacApp) -> Value {
                         "text": app.reclaim_confirm_text(),
                         "ok": "Start here" } })), json!({ "index": h.index })));
             }
-            actions.push(args(with(action("hubs.remove", "Remove", h.removable), json!({
-                "detail": if h.selected { "Switch to another hub first." } else { "" },
-                "confirm": { "title": format!("Remove {}?", h.name), "text": "This window forgets the hub. The hub itself, its threads and its targets are not touched.", "ok": "Remove" }
-            })), json!({ "index": h.index })));
+            if h.local {
+                // This PC: its hub is retired; the panel below says what that means (P435).
+                actions.push(action("hubs.removeLocal", "Remove", app.local_hub_busy().is_none()));
+            } else {
+                actions.push(args(with(action("hubs.remove", "Remove", h.removable), json!({
+                    "detail": if h.selected { "Switch to another hub first." } else { "" },
+                    "confirm": { "title": format!("Remove {}?", h.name), "text": "This window forgets the hub. The hub itself, its threads and its targets are not touched.", "ok": "Remove" }
+                })), json!({ "index": h.index })));
+            }
             json!({ "id": format!("hub-{}", h.index), "label": if h.selected { format!("✓ {}", h.name) } else { h.name.clone() },
                 "detail": h.detail, "status": h.status, "tone": if h.retry { "warning" } else { "" }, "actions": actions })
         }).collect();
@@ -1232,9 +1298,25 @@ fn hubs_page(app: &YaacApp) -> Value {
             "fields": [with(field("address", "Address", "", "desk or desk.tailnet.ts.net:47380"), json!({ "required": true })),
                 field("label", "Label (optional)", "", "Shown instead of the PC's name")],
             "actions": [submit(with(action("hubs.add", "Add hub", true), json!({ "kind": "primary" })), true)] });
+        let mut rows = rows;
+        if let Some(line) = app.local_hub_busy() {
+            rows.push(json!({ "id": "localBusy", "detail": line }));
+        }
+        if let Some(e) = app.local_hub_error() {
+            rows.push(json!({ "id": "localError", "status": e, "tone": "error" }));
+        }
+        let mut add_rows = vec![add];
+        if app.can_run_hub_here() {
+            use crate::app::local_choice::copy;
+            add_rows.push(json!({ "id": "runHere", "detail": copy::RUN_HERE_DETAIL,
+                "actions": [action("hubs.runHere", copy::RUN_HERE, true)] }));
+        }
+        let mut sections = vec![section("hubs", "Hubs", rows)];
+        sections.extend(remove_local_panel(app));
+        sections.push(section("addHub", "Add a hub", add_rows));
         return json!({
             "detail": "This window is attached to one hub at a time. Switching detaches from the current hub; its turns keep running.",
-            "sections": [section("hubs", "Hubs", rows), section("addHub", "Add a hub", vec![add])]
+            "sections": sections
         });
     }
     let _ = app;
@@ -1784,6 +1866,12 @@ pub(super) fn command(
         "hubs.retry" => Action::RetryHub,
         "hubs.reclaim" => Action::ReclaimHub,
         "hubs.add" => Action::AddHub(string(values, "address").to_owned(), string(values, "label").to_owned()),
+        "hubs.removeLocal" => Action::RemoveLocalOpen,
+        "hubs.removeLocalSwitch" => Action::RemoveLocalSwitch(string(values, "switchTo").parse().map_err(|_| "Expected a hub.")?),
+        "hubs.removeLocalConfirm" => Action::RemoveLocalConfirm,
+        "hubs.removeLocalCancel" => Action::RemoveLocalCancel,
+        "hubs.runHere" | "first.here" => Action::UseThisComputer,
+        "first.connect" => Action::TryHub(string(values, "address").to_owned(), string(values, "label").to_owned()),
         "hub.transferRefresh" => Action::TransferCandidates,
         "hub.transferTarget" => Action::TransferTarget(TargetId::new(string(values, "transferTarget"))),
         "hub.transferStart" => Action::TransferStart,
@@ -2407,6 +2495,55 @@ mod tests {
 
     #[cfg(feature = "hub")]
     #[test]
+    fn a_fresh_install_shows_where_the_hub_runs_and_this_pc_can_be_removed() {
+        use crate::app::hub_views::tests::{local, window};
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = window(local(dir.path()));
+        let page = view(&app, None);
+        assert_eq!((page["mode"].as_str(), page["title"].as_str()), (Some("firstRun"), Some("Where should YAAC coordinate your agents?")));
+        assert!(page["detail"].as_str().unwrap().contains("The hub is the one place"));
+        let (here, elsewhere) = (&page["sections"][0], &page["sections"][1]);
+        assert_eq!((here["title"].as_str(), elsewhere["title"].as_str()), (Some("On this computer"), Some("On another computer")));
+        assert_eq!(here["actions"][0]["id"], "first.here");
+        let form = &elsewhere["rows"][0];
+        assert_eq!((form["layout"].as_str(), form["actions"][0]["id"].as_str()), (Some("form"), Some("first.connect")));
+        assert!(form["detail"].as_str().unwrap().contains("Tailscale"));
+        // A malformed address is refused on the page, and nothing is attached.
+        command(&mut app, &mut None, "settings.action", &json!({ "id": "first.connect", "values": { "address": "a b", "label": "" } })).unwrap();
+        assert!(view(&app, None)["sections"][1]["rows"][0]["status"].as_str().unwrap().contains("Tailscale name"));
+        assert!(app.hub.is_none());
+        // Settings stays reachable over the page; closing it shows the page again.
+        app.ui.settings = true;
+        assert_eq!(view(&app, None)["mode"], "settings");
+        app.ui.settings = false;
+
+        // This PC chosen, then Remove: a panel with what happens, not a plain confirm.
+        let fake = std::sync::Arc::new(crate::app::hub_views::tests::FakeLocalHub::default());
+        app.desk_hubs.as_mut().unwrap().local_ops = Some(fake.clone());
+        command(&mut app, &mut None, "settings.action", &json!({ "id": "first.here", "values": {} })).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while app.local_hub_busy().is_some() {
+            assert!(std::time::Instant::now() < deadline);
+            app.local_hub_upkeep();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(*fake.activated.lock().unwrap(), 1);
+        app.ui.settings = true;
+        app.ui.settings_page = Page::Hubs;
+        command(&mut app, &mut None, "settings.action", &json!({ "id": "hubs.removeLocal", "values": {} })).unwrap();
+        let page = view(&app, None);
+        let panel = page["sections"].as_array().unwrap().iter().find(|s| s["id"] == "removeLocal").unwrap();
+        assert_eq!((panel["kind"].as_str(), panel["title"].as_str()), (Some("panel"), Some("Remove This PC?")));
+        assert!(panel["rows"][0]["detail"].as_str().unwrap().contains("stops coordinating"));
+        let buttons = panel["rows"].as_array().unwrap().last().unwrap();
+        assert_eq!((buttons["actions"][0]["id"].as_str(), buttons["actions"][0]["enabled"].as_bool()), (Some("hubs.removeLocalConfirm"), Some(true)));
+        command(&mut app, &mut None, "settings.action", &json!({ "id": "hubs.removeLocalCancel", "values": {} })).unwrap();
+        assert!(view(&app, None)["sections"].as_array().unwrap().iter().all(|s| s["id"] != "removeLocal"));
+        assert_eq!(*fake.retired.lock().unwrap(), 0);
+    }
+
+    #[cfg(feature = "hub")]
+    #[test]
     fn the_hubs_page_the_badge_and_transfer_rows_follow_the_controller() {
         use crate::app::hubs::{SavedHub, SavedHubs};
         use yaac_core::state::{HubTransfer, HubTransferPhase};
@@ -2426,8 +2563,9 @@ mod tests {
         assert_eq!(page["page"], "hubs");
         let rows = &page["sections"][0]["rows"];
         assert_eq!(rows[0]["label"], "✓ This PC");
-        let remove = rows[0]["actions"].as_array().unwrap().iter().find(|a| a["id"] == "hubs.remove").unwrap();
-        assert_eq!(remove["enabled"], false, "the attached hub is not removed");
+        let remove = rows[0]["actions"].as_array().unwrap().iter().find(|a| a["id"] == "hubs.removeLocal").unwrap();
+        assert_eq!(remove["enabled"], true, "This PC can be removed: its hub is retired (P435)");
+        assert!(remove.get("confirm").is_none(), "its confirmation is a panel of its own");
         let select = &rows[1]["actions"][0];
         assert_eq!((select["id"].as_str(), select["values"]["index"].as_u64()), (Some("hubs.select"), Some(1)));
         command(&mut app, &mut None, "settings.action", &json!({ "id": "hubs.add", "values": { "address": "", "label": "" } })).unwrap();

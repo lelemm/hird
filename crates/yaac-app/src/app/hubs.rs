@@ -10,6 +10,9 @@
 //! that moved to one of its targets the way it reached that target, without Tailscale
 //! (`via`: `wsl.exe` or `ssh` to `yaac hub-bridge` there); its Tailscale `address` is the
 //! phones' way in. A hub that moved back to the PC's Windows is This PC again.
+//!
+//! The list can be empty (P435): a fresh install has no hub until the user chooses one on the
+//! first-run page, and This PC can be removed. An empty list is that page.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -49,6 +52,10 @@ pub(crate) struct SavedHub {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub via: Option<TargetTransport>,
 }
+
+/// What [`SavedHubs::current`] answers for an empty list. Never attached: an empty list is the
+/// first-run page.
+static NO_HUB: SavedHub = SavedHub { address: None, label: None, hub_id: None, host_name: None, via: None };
 
 impl SavedHub {
     fn local() -> Self {
@@ -140,8 +147,11 @@ pub(crate) struct SavedHubs {
     pub hubs: Vec<SavedHub>,
     pub selected: usize,
     path: Option<PathBuf>,
-    /// A saved choice, as opposed to the default This PC placeholder.
-    chosen: bool,
+    /// `hubs.json` was there and could be read (an existing install, P435).
+    existed: bool,
+    /// The selected hub was added on the first-run page and is kept only once it answers:
+    /// nothing is written until then.
+    pending: bool,
     /// Tests write synchronously.
     sync_writes: bool,
     writer: Writer,
@@ -186,23 +196,35 @@ fn remote_address(address: &str) -> Result<String, String> {
 }
 
 impl SavedHubs {
-    /// The list in `config_dir` (This PC alone when there is no file or it cannot be read).
+    /// The list in `config_dir` (This PC alone when there is no file or it cannot be read; see
+    /// [`Self::existed`]).
     pub(crate) fn load(config_dir: &Path) -> Self {
         let path = config_dir.join(FILE);
-        let file: File = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        Self::from_file(file, Some(path))
+        let file: Option<File> = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok());
+        let existed = file.is_some();
+        Self::from_file(file.unwrap_or_default(), existed, Some(path))
+    }
+
+    /// Whether `hubs.json` was there: an install that already chose its hubs.
+    pub(crate) fn existed(&self) -> bool {
+        self.existed
+    }
+
+    /// A fresh install: no hub until the user chooses one (P435).
+    pub(crate) fn start_empty(&mut self) {
+        self.hubs.clear();
+        self.selected = 0;
     }
 
     /// A list kept in memory only (tests).
     #[cfg(test)]
     pub(crate) fn in_memory(hubs: Vec<SavedHub>, selected: usize) -> Self {
-        let mut s = Self::from_file(File { hubs, selected: None }, None);
-        s.selected = selected.min(s.hubs.len() - 1);
-        s.chosen = true;
+        let mut s = Self::from_file(File { hubs, selected: None }, true, None);
+        s.selected = selected.min(s.hubs.len().saturating_sub(1));
         s
     }
 
-    fn from_file(file: File, path: Option<PathBuf>) -> Self {
+    fn from_file(file: File, existed: bool, path: Option<PathBuf>) -> Self {
         let mut hubs: Vec<SavedHub> = Vec::new();
         for h in file.hubs {
             let h = match &h.address {
@@ -216,19 +238,25 @@ impl SavedHubs {
                 hubs.push(h);
             }
         }
-        if hubs.is_empty() {
+        // No file: This PC, until the window knows whether this is a fresh install. A file
+        // with no hubs is a choice (This PC was removed): the first-run page.
+        if hubs.is_empty() && !existed {
             hubs.push(SavedHub::local());
         }
         let selected = file.selected.and_then(|k| hubs.iter().position(|h| h.key() == k));
         let saved_remote = hubs.iter().position(|h| !h.is_local());
-        let chosen = selected.is_some() || saved_remote.is_some();
         let selected = selected.or_else(|| cfg!(target_os = "linux").then_some(saved_remote).flatten()).unwrap_or(0);
-        Self { hubs, selected, chosen, path, sync_writes: cfg!(test), writer: Writer::default() }
+        Self { hubs, selected, existed, pending: false, path, sync_writes: cfg!(test), writer: Writer::default() }
     }
 
-    /// The hub the window attaches to.
+    /// The hub the window attaches to (an unattached placeholder when the list is empty).
     pub(crate) fn current(&self) -> &SavedHub {
-        &self.hubs[self.selected]
+        self.hubs.get(self.selected).unwrap_or(&NO_HUB)
+    }
+
+    /// Where This PC is in the list, when it is there.
+    pub(crate) fn local_index(&self) -> Option<usize> {
+        self.hubs.iter().position(SavedHub::is_local)
     }
 
     /// Whether the badge and the drop-down are shown.
@@ -236,13 +264,19 @@ impl SavedHubs {
         self.hubs.len() > 1
     }
 
-    /// Whether Linux should ask which hub to use before making any connection.
+    /// No hub is chosen: the first-run page asks where the hub runs, before any connection
+    /// (P435). A hub being tried from that page is not a choice yet either.
     pub(crate) fn needs_choice(&self) -> bool {
-        cfg!(target_os = "linux") && !self.chosen
+        self.hubs.is_empty()
+    }
+
+    /// The selected hub was added on the first-run page and has not answered yet.
+    pub(crate) fn pending(&self) -> bool {
+        self.pending
     }
 
     fn file(&self) -> File {
-        File { hubs: self.hubs.clone(), selected: Some(self.current().key()) }
+        File { hubs: self.hubs.clone(), selected: self.hubs.get(self.selected).map(SavedHub::key) }
     }
 
     fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -255,6 +289,9 @@ impl SavedHubs {
     }
 
     fn save(&self) {
+        if self.pending {
+            return;
+        }
         let Some(path) = self.path.clone() else { return };
         let file = self.file();
         let Ok(bytes) = serde_json::to_vec_pretty(&file) else { return };
@@ -288,10 +325,72 @@ impl SavedHubs {
         let index = self.hubs.len() - 1;
         if select {
             self.selected = index;
-            self.chosen = true;
         }
         self.save();
         Ok(index)
+    }
+
+    /// The first-run page's **Connect**: the hub is selected and tried, and kept (written) only
+    /// once it answers ([`Self::keep_pending`]); [`Self::drop_pending`] forgets it.
+    pub(crate) fn add_pending(&mut self, address: &str, label: &str) -> Result<usize, String> {
+        self.drop_pending();
+        let address = remote_address(address)?;
+        let label = label.trim();
+        self.hubs.push(SavedHub { address: Some(address), label: (!label.is_empty()).then(|| label.to_owned()), ..Default::default() });
+        self.selected = self.hubs.len() - 1;
+        self.pending = true;
+        Ok(self.selected)
+    }
+
+    /// The hub tried from the first-run page answered: keep it.
+    pub(crate) fn keep_pending(&mut self) {
+        if std::mem::take(&mut self.pending) {
+            self.save();
+        }
+    }
+
+    /// The hub tried from the first-run page did not answer: forget it.
+    pub(crate) fn drop_pending(&mut self) {
+        if std::mem::take(&mut self.pending) && self.selected < self.hubs.len() {
+            self.hubs.remove(self.selected);
+            self.selected = 0;
+        }
+    }
+
+    /// This PC comes back (first run's **On this computer**, Settings → Hubs → **Run a hub on
+    /// this computer**): first in the list, selected when `select` or when it is the only hub.
+    pub(crate) fn add_local(&mut self, select: bool) -> usize {
+        self.drop_pending();
+        let index = match self.local_index() {
+            Some(i) => i,
+            None => {
+                self.hubs.insert(0, SavedHub::local());
+                if self.hubs.len() > 1 {
+                    self.selected += 1;
+                }
+                0
+            }
+        };
+        if select || self.hubs.len() == 1 {
+            self.selected = index;
+        }
+        self.save();
+        index
+    }
+
+    /// This PC is removed (its hub was retired): `switch_to` is the hub selected instead when
+    /// This PC was. Removing the only hub leaves the list empty: the first-run page.
+    pub(crate) fn remove_local(&mut self, switch_to: Option<usize>) -> bool {
+        let Some(index) = self.local_index() else { return false };
+        let key = match (index == self.selected, switch_to) {
+            (true, Some(to)) if to != index => self.hubs.get(to).map(SavedHub::key),
+            (true, _) => None,
+            (false, _) => Some(self.current().key()),
+        };
+        self.hubs.remove(index);
+        self.selected = key.and_then(|k| self.hubs.iter().position(|h| h.key() == k)).unwrap_or(0);
+        self.save();
+        true
     }
 
     /// Selects or adds a direct Tailscale address from the command line, before the window
@@ -303,7 +402,7 @@ impl SavedHubs {
             self.hubs.push(SavedHub { address: Some(address), ..Default::default() });
             self.hubs.len() - 1
         });
-        self.chosen = true;
+        self.pending = false;
         let bytes = serde_json::to_vec_pretty(&self.file()).map_err(|e| e.to_string())?;
         let Some(path) = &self.path else { return Ok(()) };
         // Supersede a write queued when loading the tombstone, if there was one.
@@ -326,13 +425,14 @@ impl SavedHubs {
     }
 
     /// Whether `index` can be removed: not the attached hub (switch away first), never the last.
+    /// This PC always can, through [`Self::remove_local`] (its hub is retired first).
     pub(crate) fn removable(&self, index: usize) -> bool {
-        index < self.hubs.len() && index != self.selected && self.hubs.len() > 1
+        index < self.hubs.len() && (self.hubs[index].is_local() || (index != self.selected && self.hubs.len() > 1))
     }
 
-    /// Removes a saved hub (the hub itself is never touched).
+    /// Removes a saved hub on another computer (the hub itself is never touched).
     pub(crate) fn remove(&mut self, index: usize) -> bool {
-        if !self.removable(index) {
+        if !self.removable(index) || self.hubs[index].is_local() {
             return false;
         }
         self.hubs.remove(index);
@@ -345,18 +445,18 @@ impl SavedHubs {
 
     /// Selects a hub; `true` when that changed which hub the window attaches to.
     pub(crate) fn select(&mut self, index: usize) -> bool {
-        if index >= self.hubs.len() || (index == self.selected && !self.needs_choice()) {
+        if index >= self.hubs.len() || index == self.selected {
             return false;
         }
-        self.selected = index;
-        self.chosen = true;
+        self.drop_pending();
+        self.selected = index.min(self.hubs.len().saturating_sub(1));
         self.save();
         true
     }
 
     /// The attached hub answered `hub/hello`: remember its id and machine name.
     pub(crate) fn hello(&mut self, hub_id: Option<&str>, host_name: Option<&str>) {
-        let h = &mut self.hubs[self.selected];
+        let Some(h) = self.hubs.get_mut(self.selected) else { return };
         let id = hub_id.map(str::to_owned).or_else(|| h.hub_id.clone());
         let name = host_name.map(str::to_owned).or_else(|| h.host_name.clone());
         if h.hub_id != id || h.host_name != name {
@@ -373,6 +473,9 @@ impl SavedHubs {
     /// The moved hub is selected when its entry was. Returns whether the attached hub changed
     /// where it is reached.
     pub(crate) fn moved(&mut self, hub_id: &str, address: &str, host_name: &str, via: Option<&TargetTransport>) -> bool {
+        if self.hubs.is_empty() {
+            return false;
+        }
         let address = (!address.is_empty()).then(|| normalize(address).unwrap_or_else(|| address.to_owned()));
         let index = self.hubs.iter().position(|h| h.hub_id.as_deref() == Some(hub_id))
             .or_else(|| self.hubs.iter().position(|h| h.is_local() && h.hub_id.is_none()))
@@ -406,14 +509,16 @@ impl SavedHubs {
         } else {
             self.hubs.iter().position(|h| h.key() == selected_key).unwrap_or(0)
         };
-        self.chosen = true;
         self.save();
         was_selected && (before.address != keep.address || before.via != keep.via)
     }
 
     /// Start the hub here again: the moved hub's entry becomes This PC again, selected.
     pub(crate) fn reclaim(&mut self, hub_id: &str) {
-        let index = self.hubs.iter().position(|h| h.hub_id.as_deref() == Some(hub_id)).unwrap_or(self.selected);
+        if self.hubs.is_empty() {
+            self.hubs.push(SavedHub { hub_id: Some(hub_id.to_owned()), ..SavedHub::local() });
+        }
+        let index = self.hubs.iter().position(|h| h.hub_id.as_deref() == Some(hub_id)).unwrap_or(self.selected.min(self.hubs.len() - 1));
         let entry = &mut self.hubs[index];
         entry.address = None;
         entry.via = None;
@@ -492,10 +597,61 @@ mod tests {
         assert_eq!(again.selected, 1);
         assert_eq!(again.current().address.as_deref(), Some("desk:47380"));
         assert_eq!(again.current().name(), "Work");
-        assert!(hubs.remove(0));
+        assert!(!hubs.remove(0), "This PC goes only through remove_local (its hub is retired)");
+        assert!(hubs.remove_local(None));
         assert_eq!(hubs.selected, 0);
         assert!(!hubs.remove(0), "never the last one");
         assert_eq!(SavedHubs::load(dir.path()).hubs.len(), 1);
+    }
+
+    #[test]
+    fn this_pc_can_be_removed_to_an_empty_list_and_added_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut hubs = SavedHubs::load(dir.path());
+        assert!(!hubs.existed());
+        hubs.hello(Some("h-pc"), Some("PC"));
+        assert!(hubs.existed() || SavedHubs::load(dir.path()).existed(), "written once named");
+        // The attached This PC, no other hub: nothing is left, and that is a choice.
+        assert!(hubs.removable(0));
+        assert!(hubs.remove_local(None));
+        assert!(hubs.needs_choice());
+        assert_eq!(hubs.current(), &NO_HUB);
+        hubs.hello(Some("x"), None);
+        assert!(!hubs.moved("x", "a", "b", None), "nothing to move");
+        let again = SavedHubs::load(dir.path());
+        assert!(again.existed() && again.needs_choice(), "an empty hubs.json is the first-run page, not This PC");
+        // Back: This PC, selected as the only hub.
+        let mut again = again;
+        assert_eq!(again.add_local(false), 0);
+        assert!(again.current().is_local() && !again.needs_choice());
+        // With a remote hub attached, This PC comes back first and the selection stays.
+        let mut two = SavedHubs::in_memory(vec![remote("desk:47380", None)], 0);
+        assert_eq!(two.add_local(false), 0);
+        assert_eq!(two.current().address.as_deref(), Some("desk:47380"));
+        // Removing the attached This PC switches to the hub picked.
+        assert!(two.select(0));
+        assert!(two.remove_local(Some(1)));
+        assert_eq!((two.hubs.len(), two.current().address.as_deref()), (1, Some("desk:47380")));
+    }
+
+    #[test]
+    fn a_hub_tried_from_the_first_run_page_is_written_only_once_it_answers() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut hubs = SavedHubs::load(dir.path());
+        hubs.start_empty();
+        assert!(hubs.needs_choice());
+        assert!(hubs.add_pending("", "").is_err());
+        hubs.add_pending("desk", "Work").unwrap();
+        assert!(hubs.pending() && !hubs.needs_choice());
+        hubs.hello(Some("h"), Some("DESK"));
+        assert!(!dir.path().join(FILE).exists(), "nothing is written while it is tried");
+        hubs.drop_pending();
+        assert!(hubs.needs_choice());
+        hubs.add_pending("desk", "Work").unwrap();
+        hubs.keep_pending();
+        let again = SavedHubs::load(dir.path());
+        assert_eq!((again.hubs.len(), again.current().name().as_str()), (1, "Work"));
+        assert!(again.local_index().is_none(), "no This PC");
     }
 
     #[cfg(feature = "desktop")]

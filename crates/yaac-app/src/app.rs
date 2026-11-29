@@ -237,6 +237,9 @@ pub(crate) struct UiState {
     /// egui's confirmations: Transfer, Remove this hub, Start the hub here again.
     pub transfer_confirm: bool,
     pub hub_remove_confirm: Option<usize>,
+    /// Settings → Hubs → Remove This PC, open (P435).
+    #[cfg(feature = "hub")]
+    pub remove_local: Option<local_choice::RemoveLocal>,
     /// Settings → Hubs… → Rename…: the hub's key and the label as typed (egui inline, WPF dialog).
     pub hub_rename: Option<(String, String)>,
     pub reclaim_confirm: bool,
@@ -410,6 +413,8 @@ impl UiState {
             hub_add: (String::new(), String::new()),
             transfer_confirm: false,
             hub_remove_confirm: None,
+            #[cfg(feature = "hub")]
+            remove_local: None,
             hub_rename: None,
             reclaim_confirm: false,
             theme,
@@ -723,6 +728,19 @@ pub(crate) enum Action {
     /// Settings → Hubs… → Rename…: the hub's key and its new label ("" uses the hub's own name).
     RenameHub(String, String),
     RemoveHub(usize),
+    /// P435: the first-run page's **On this computer**, and Settings → Hubs → **Run a hub on
+    /// this computer**: start the hub here and add This PC.
+    UseThisComputer,
+    /// The first-run page's **Connect**: try the hub at this address (and label); it is saved
+    /// once it answers.
+    TryHub(String, String),
+    /// Settings → Hubs → Remove on This PC: the confirmation opens.
+    RemoveLocalOpen,
+    /// The hub to switch to before This PC is removed (it is the attached hub).
+    RemoveLocalSwitch(usize),
+    RemoveLocalCancel,
+    /// Confirmed: switch away, retire the hub here, forget This PC (its data stays).
+    RemoveLocalConfirm,
     /// Attach to the selected hub again now.
     RetryHub,
     /// The hub moved away and does not answer: start it here again (docs/15-hub-transfer.md).
@@ -782,6 +800,8 @@ pub(crate) mod hubs;
 pub(crate) mod hub_views;
 #[cfg(feature = "hub")]
 mod wsl_hub;
+#[cfg(feature = "hub")]
+pub(crate) mod local_choice;
 
 /// The attachment to a real hub.
 #[cfg(feature = "hub")]
@@ -836,16 +856,30 @@ pub(crate) struct DeskHubs {
     wsl_tried: bool,
     /// Why the hub in WSL is not brought to this build (a development build).
     wsl_note: Option<String>,
+    /// What starts and retires the hub on this computer; `None`: the system's (tests inject).
+    pub(crate) local_ops: Option<Arc<dyn local_choice::LocalHubOps>>,
+    /// The hub on this computer is being started or retired (P435).
+    pub(crate) local_job: Option<local_choice::LocalJob>,
+    /// Why the last start or removal of the hub on this computer failed.
+    pub(crate) local_error: Option<String>,
+    /// Who uses the hub on this computer, for Remove This PC's confirmation.
+    pub(crate) usage: Option<Result<crate::local_hub::LocalHubUsage, String>>,
+    pub(crate) usage_rx: Option<std::sync::mpsc::Receiver<Result<crate::local_hub::LocalHubUsage, String>>>,
 }
 
 #[cfg(feature = "hub")]
 impl DeskHubs {
     /// The saved hubs in the local hub's config dir. A tombstone left by this PC's hub after a
     /// transfer (`moved.json`) moves This PC's entry to the new address, so the window never
-    /// starts a hub that has moved.
+    /// starts a hub that has moved. A fresh install (no `hubs.json`, no tombstone, no hub
+    /// wanted here) has no hub: the first-run page asks (P435).
     pub(crate) fn new(local: AttachConfig) -> Self {
         let mut saved = hubs::SavedHubs::load(&local.paths.config_dir);
         let mut moved_here = yaac_hub::paths::moved_tombstone(&local.paths).ok().flatten();
+        // A choice that cannot be read is taken as wanted: today's behaviour.
+        if !saved.existed() && moved_here.is_none() && !crate::local_hub::wanted(&local.paths).unwrap_or(true) {
+            saved.start_empty();
+        }
         if let Some(t) = &mut moved_here {
             // A tombstone from before `via` (build 1059): a hub in WSL is still reached there.
             if t.via.is_none() {
@@ -853,7 +887,8 @@ impl DeskHubs {
             }
             saved.moved(&t.hub_id, &t.address, &t.host_name, t.via.as_ref());
         }
-        Self { saved, local, moved_here, add_error: None, reclaiming: None, wsl_update: None, wsl_ops: None, wsl_build: crate::BUILD, wsl_checked: false, wsl_tried: false, wsl_note: None }
+        Self { saved, local, moved_here, add_error: None, reclaiming: None, wsl_update: None, wsl_ops: None, wsl_build: crate::BUILD, wsl_checked: false, wsl_tried: false, wsl_note: None,
+            local_ops: None, local_job: None, local_error: None, usage: None, usage_rx: None }
     }
 
     /// Saved hubs on a local hub that is never attached (renderer tests).
@@ -861,7 +896,8 @@ impl DeskHubs {
     pub(crate) fn for_test(saved: hubs::SavedHubs) -> Self {
         let paths = yaac_hub::HubPaths { config_dir: "c".into(), data_dir: "d".into(), runtime_dir: "r".into() };
         let local = AttachConfig { paths, exe: std::path::PathBuf::new(), autostart: None, start_timeout: std::time::Duration::from_secs(1), remote: None, bridge: None };
-        Self { saved, local, moved_here: None, add_error: None, reclaiming: None, wsl_update: None, wsl_ops: None, wsl_build: crate::BUILD, wsl_checked: false, wsl_tried: false, wsl_note: None }
+        Self { saved, local, moved_here: None, add_error: None, reclaiming: None, wsl_update: None, wsl_ops: None, wsl_build: crate::BUILD, wsl_checked: false, wsl_tried: false, wsl_note: None,
+            local_ops: None, local_job: None, local_error: None, usage: None, usage_rx: None }
     }
 
     /// The attach configuration of the selected hub.
@@ -1873,11 +1909,46 @@ impl YaacApp {
                 }
                 Action::RemoveHub(index) => {
                     #[cfg(feature = "hub")]
-                    if let Some(d) = &mut self.desk_hubs {
+                    if self.desk_hubs.as_ref().is_some_and(|d| d.saved.hubs.get(index).is_some_and(hubs::SavedHub::is_local)) {
+                        // This PC: its hub is retired, after a confirmation of its own (P435).
+                        self.remove_local_open();
+                    } else if let Some(d) = &mut self.desk_hubs {
                         d.saved.remove(index);
                     }
                     #[cfg(not(feature = "hub"))]
                     let _ = index;
+                }
+                Action::UseThisComputer => {
+                    #[cfg(feature = "hub")]
+                    self.use_this_computer();
+                }
+                Action::TryHub(address, label) => {
+                    #[cfg(feature = "hub")]
+                    self.try_remote_hub(address, label);
+                    #[cfg(not(feature = "hub"))]
+                    let _ = (address, label);
+                }
+                Action::RemoveLocalOpen => {
+                    #[cfg(feature = "hub")]
+                    self.remove_local_open();
+                }
+                Action::RemoveLocalSwitch(index) => {
+                    #[cfg(feature = "hub")]
+                    if let Some(r) = &mut self.ui.remove_local {
+                        r.switch_to = Some(index);
+                    }
+                    #[cfg(not(feature = "hub"))]
+                    let _ = index;
+                }
+                Action::RemoveLocalCancel => {
+                    #[cfg(feature = "hub")]
+                    {
+                        self.ui.remove_local = None;
+                    }
+                }
+                Action::RemoveLocalConfirm => {
+                    #[cfg(feature = "hub")]
+                    self.remove_local_confirm();
                 }
                 Action::RetryHub => {
                     #[cfg(feature = "hub")]
@@ -2101,6 +2172,7 @@ impl YaacApp {
     fn hub_upkeep(&mut self) {
         self.reclaim_upkeep();
         self.wsl_hub_upkeep();
+        self.local_hub_upkeep();
         let reclaim = self.reclaim_line();
         let Some(h) = &mut self.hub else { return };
         if let Some(drafts) = h.attach.lock().ok().and_then(|mut a| a.take_device_drafts()) {
@@ -2720,7 +2792,7 @@ impl YaacApp {
         };
         crate::titlebar::drag_area(ui, window);
         #[cfg(feature = "hub")]
-        let choosing_hub = self.desk_hubs.as_ref().is_some_and(|d| d.saved.needs_choice());
+        let choosing_hub = self.choosing_hub() && !self.ui.settings;
         #[cfg(not(feature = "hub"))]
         let choosing_hub = false;
         let rest = egui::Rect::from_min_max(egui::pos2(window.left(), window.top() + crate::titlebar::HEIGHT), window.max);
