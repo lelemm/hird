@@ -11,7 +11,9 @@ import { client, FAKE, fakeOf, startDaemon, startThread, text, tmpHome, until, t
 import { childOf, kinds, untilIdle } from "./mesh-helpers.js";
 import type { Daemon } from "../src/session/daemon.js";
 import type { ModeInfo } from "../src/protocol/generated/types.js";
-import { chooseWorkerMode, ModeRefused, rankOf } from "../src/mesh/modes.js";
+import { chooseWorkerMode, exceeds, ModeRefused, neverAsks, rankOf, tierLabel } from "../src/mesh/modes.js";
+import { CLAUDE_MODES } from "../src/providers/claude/index.js";
+import { CODEX_MODES } from "../src/providers/codex/provider.js";
 
 const OTHER = "pi_beta";
 
@@ -30,14 +32,14 @@ const BETA: ModeInfo[] = [
   { id: "b-mystery", displayName: "Beta mystery" },
 ];
 
-async function setup(): Promise<{ d: Daemon; c: TestClient; done: () => Promise<void> }> {
+async function setup(alpha: ModeInfo[] = ALPHA, beta: ModeInfo[] = BETA): Promise<{ d: Daemon; c: TestClient; done: () => Promise<void> }> {
   const home = tmpHome("ysm-");
   fs.writeFileSync(
     path.join(home, "instances.json"),
     JSON.stringify({
       instances: [
-        { id: FAKE, kind: "fake", enabled: true, backend: "auto", implicit: true, env: { FAKE_MODES: JSON.stringify(ALPHA) } },
-        { id: OTHER, kind: "fake", name: "beta", enabled: true, backend: "auto", env: { FAKE_SEED: "0", FAKE_MODES: JSON.stringify(BETA) } },
+        { id: FAKE, kind: "fake", enabled: true, backend: "auto", implicit: true, env: { FAKE_MODES: JSON.stringify(alpha) } },
+        { id: OTHER, kind: "fake", name: "beta", enabled: true, backend: "auto", env: { FAKE_SEED: "0", FAKE_MODES: JSON.stringify(beta) } },
       ],
     }),
   );
@@ -208,4 +210,91 @@ test("the mapping: unknown never compares, the parent's id wins a tie, and a mod
   const none = chooseWorkerMode({ instance: FAKE, id: "a-ask", info: ALPHA[1]! }, { instance: OTHER, displayName: "Bare", modes: [] }, null);
   assert.deepEqual(none, { mode: null, note: "Runs in Bare's default mode: Bare offers no modes to choose from." });
   assert.throws(() => chooseWorkerMode({ instance: FAKE, id: null, info: null }, beta, "b-ask"), ModeRefused, "a parent whose mode is unknown cannot hand out a mode");
+});
+
+// ── Permission tiers (P437), with the real adapters' modes ────────────────────────────────
+
+const CLAUDE = { instance: "claude", displayName: "Claude Code", modes: CLAUDE_MODES.map(({ needsAutoMode: _n, ...m }) => m as ModeInfo) };
+const CODEX = { instance: "codex", displayName: "Codex", modes: CODEX_MODES.map(({ approvalPolicy: _a, sandbox: _s, sandboxPolicy: _p, ...m }) => m as ModeInfo) };
+const claudeMode = (id: string) => ({ instance: "claude", id, info: CLAUDE.modes.find((m) => m.id === id)! });
+const codexMode = (id: string) => ({ instance: "codex", id, info: CODEX.modes.find((m) => m.id === id)! });
+
+test("P437: a Claude Code parent in bypass spawns a Codex worker in Full access, and the reverse", () => {
+  const toCodex = chooseWorkerMode(claudeMode("bypassPermissions"), CODEX, null);
+  assert.equal(toCodex.mode, "codex:full-access");
+  assert.equal(toCodex.note, "Runs in Full access, as its parent (which runs in Full access (Bypass permissions)).");
+  const toClaude = chooseWorkerMode(codexMode("codex:full-access"), CLAUDE, null);
+  assert.equal(toClaude.mode, "bypassPermissions");
+  assert.equal(toClaude.note, "Runs in Full access (Bypass permissions), as its parent (which runs in Full access).");
+});
+
+test("P437: every tier maps to the same tier on the other harness, choosing within it by autonomy", () => {
+  const cases: Array<[ReturnType<typeof claudeMode>, typeof CLAUDE, string]> = [
+    [claudeMode("default"), CODEX, "codex:read-only"],
+    [claudeMode("dontAsk"), CODEX, "codex:read-only"],
+    [claudeMode("acceptEdits"), CODEX, "codex:auto"],
+    [claudeMode("auto"), CODEX, "codex:auto"],
+    [codexMode("codex:read-only"), CLAUDE, "default"],
+    // Auto on Codex: Accept edits allows no more than workspace-write; Claude's classifier would.
+    [codexMode("codex:auto"), CLAUDE, "acceptEdits"],
+  ];
+  for (const [parent, worker, expected] of cases) {
+    const c = chooseWorkerMode(parent, worker, null);
+    assert.equal(c.mode, expected, `${parent.id} → ${worker.displayName}`);
+    assert.match(c.note, /^Runs in (Ask|Auto)\b/, c.note);
+  }
+});
+
+test("P437: a tier the worker's harness lacks maps to the closest less permissive one, never a more permissive one", () => {
+  // Codex has no Read only tier: nothing is as restrictive as Claude's plan mode.
+  const plan = chooseWorkerMode(claudeMode("plan"), CODEX, null);
+  assert.equal(plan.mode, null);
+  assert.match(plan.note, /Codex has no mode as restrictive as its parent's \(Read only \(Plan only\)\)/);
+  // A worker harness without Full access and without Auto: Ask is the closest below.
+  const askOnly = { instance: "x", displayName: "Careful", modes: [
+    { id: "x-ro", displayName: "Look only", tier: "readOnly" },
+    { id: "x-ask", displayName: "Ask me", isDefault: true, tier: "ask" },
+  ] as ModeInfo[] };
+  const c = chooseWorkerMode(claudeMode("bypassPermissions"), askOnly, null);
+  assert.equal(c.mode, "x-ask");
+  assert.equal(c.note, "Runs in Ask (Ask me): the closest Careful mode to its parent's Full access (Bypass permissions) that is no more permissive.");
+});
+
+test("P437: a requested mode is checked by tier; the tier, not the harness's id, decides never-ask", () => {
+  assert.equal(chooseWorkerMode(codexMode("codex:auto"), CLAUDE, "auto").mode, "auto", "the same tier is allowed");
+  assert.throws(() => chooseWorkerMode(codexMode("codex:auto"), CLAUDE, "bypassPermissions"), (e: Error) => e instanceof ModeRefused && /Full access \(Bypass permissions\) is more permissive/.test(e.message));
+  assert.equal(neverAsks({ id: "x", displayName: "x", tier: "fullAccess" }), true);
+  assert.equal(neverAsks({ id: "x", displayName: "x", tier: "auto", skipsApprovals: true }), false, "a tier outranks the flag");
+  assert.equal(neverAsks({ id: "x", displayName: "x", skipsApprovals: true }), true, "without a tier, the flag (an older yaacd)");
+  assert.equal(exceeds(CLAUDE.modes.find((m) => m.id === "auto")!, CODEX.modes.find((m) => m.id === "codex:auto")!), false);
+  assert.equal(tierLabel({ id: "x", displayName: "Mine" }), "Mine", "a mode without a tier keeps its own name");
+  assert.equal(tierLabel({ id: "x", displayName: "Mine", tier: "later" as never }), "Mine", "so does a tier this build does not know");
+});
+
+test("P437: a parent from an older yaacd (no tier) falls back to the autonomy rule", () => {
+  const { tier: _t, ...old } = CODEX.modes.find((m) => m.id === "codex:auto")!;
+  const c = chooseWorkerMode({ instance: "codex", id: old.id, info: old }, CLAUDE, null);
+  assert.equal(c.mode, "acceptEdits", "the most permissive Claude mode at or below workspace autonomy");
+  assert.match(c.note, /^Runs in Auto \(Accept edits\): the closest Claude Code mode to its parent's Auto that is no more permissive\.$/);
+});
+
+test("P437 through the mesh: a Full access parent's worker on another provider runs in that provider's Full access mode", async () => {
+  const tiered = (modes: ModeInfo[], tiers: Record<string, ModeInfo["tier"]>) => modes.map((m) => (tiers[m.id] ? { ...m, tier: tiers[m.id] } : m));
+  const { d, c, done } = await setup(
+    tiered(ALPHA, { "a-plan": "readOnly", "a-ask": "ask", "a-edits": "auto", "a-bypass": "fullAccess" }),
+    tiered(BETA, { "b-ask": "ask", "b-work": "auto", "b-yolo": "fullAccess" }),
+  );
+  try {
+    const parent = await parentIn(d, c, "a-bypass");
+    const r = await spawn(d, parent, { instance: OTHER });
+    assert.equal(r.isError, false, r.text);
+    assert.match(r.text, /Runs in Full access \(Beta full access\), as its parent \(which runs in Full access \(Alpha bypass\)\)\./);
+    const child = await childOf(d, parent);
+    assert.equal(await modeOf(d, child), "b-yolo");
+    const edits = await parentIn(d, c, "a-edits");
+    const r2 = await spawn(d, edits, { instance: OTHER });
+    assert.match(r2.text, /Runs in Auto \(Beta workspace\), as its parent/, "the same tier, even though workspace allows more than edits");
+  } finally {
+    await done();
+  }
 });

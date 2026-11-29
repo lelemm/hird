@@ -1,9 +1,10 @@
 //! Confirming a mode that bypasses approvals (screen 30; docs/07-ui.md, the Mode row).
 //!
-//! Choosing a mode the provider marks `skipsApprovals` does not apply it: it opens a
+//! Choosing a mode that never asks (the `fullAccess` tier, P437; for a mode without a tier, one
+//! the provider marks `skipsApprovals`) does not apply it: it opens a
 //! confirmation naming the thread, the machine, and the folder. Only "Bypass permissions"
 //! applies it; Cancel (the default, also Esc) does nothing. The answer is asked for every time
-//! and never remembered. Which modes count is decided only by `skips_approvals` — never by a
+//! and never remembered. Which modes count is decided only by `ModeInfo::never_asks` — never by a
 //! mode id or a provider kind.
 
 use yaac_protocol::{ModeId, ModeInfo};
@@ -43,15 +44,24 @@ pub struct ModeRecipient {
     pub label: String,
 }
 
-/// Match spawn's preference order: closest safe autonomy, then the same id, the default,
-/// and finally the provider's first choice at that rank. The daemon rechecks at handoff.
+/// Match spawn's rule (P437, docs/10-agent-mesh.md#spawning): the same permission tier, or the
+/// closest less permissive one; within it the parent's id, then the closest autonomy that does
+/// not exceed the source's, the default, and the provider's first listed. Without tiers on both
+/// sides (an older `yaacd`), the same order on the autonomy scale. The daemon rechecks at handoff.
 pub(crate) fn equivalent<'a>(source: &ModeInfo, modes: &'a [ModeInfo], same_instance: bool) -> Option<&'a ModeInfo> {
     if same_instance { return modes.iter().find(|m| m.id == source.id); }
-    let rank = |m: &ModeInfo| if m.skips_approvals { Some(5) } else { m.autonomy.as_ref()?.rank() };
+    let by_tier = source.tier_rank().is_some() && modes.iter().any(|m| m.tier_rank().is_some());
+    let rank = |m: &ModeInfo| if by_tier { m.tier_rank() } else { m.autonomy_rank() };
     let ceiling = rank(source)?;
+    let parent_autonomy = source.autonomy_rank();
     modes.iter().rev().filter_map(|m| {
         let level = rank(m)?;
-        (level <= ceiling).then_some(((level, m.id == source.id, m.is_default), m))
+        let (fits, closeness) = match (by_tier, parent_autonomy, m.autonomy_rank()) {
+            (true, Some(p), Some(a)) if a <= p => (true, i16::from(a)),
+            (true, Some(_), Some(a)) => (false, -i16::from(a)),
+            _ => (true, 0),
+        };
+        (level <= ceiling).then_some(((level, m.id == source.id, fits, closeness, m.is_default), m))
     }).max_by_key(|(score, _)| *score).map(|(_, mode)| mode)
 }
 
@@ -77,7 +87,7 @@ pub(crate) fn tree(state: &AppState, target: &ModeTarget, mode: &ModeId, modes: 
     let current = state.next_settings.get(key).and_then(|s| s.mode.as_ref())
         .or_else(|| state.transcripts.get(key)?.effective.as_ref()?.applied.mode.as_ref())
         .or_else(|| state.summary(key)?.permission_mode.as_ref());
-    if !modes.iter().any(|m| m.skips_approvals && (&m.id == mode || Some(&m.id) == current)) { return None }
+    if !modes.iter().any(|m| m.never_asks() && (&m.id == mode || Some(&m.id) == current)) { return None }
     let source = modes.iter().find(|m| &m.id == mode)?;
     let workers: Vec<_> = state.threads.iter().filter(|(k,_)| crate::copies::depth_below(state, k, key).is_some())
         .map(|(k,row)| {
@@ -102,7 +112,7 @@ pub enum ModePick {
 
 /// Decide what choosing `mode` does, from the modes on offer.
 pub fn pick(modes: &[ModeInfo], target: ModeTarget, mode: ModeId) -> ModePick {
-    if modes.iter().any(|m| m.id == mode && m.skips_approvals) {
+    if modes.iter().any(|m| m.id == mode && m.never_asks()) {
         ModePick::Confirm(PendingModeConfirm { target, mode, chosen: None, workers: Vec::new(), interrupt_root: false })
     } else {
         ModePick::Apply(target, mode)
@@ -185,7 +195,7 @@ pub fn view(state: &AppState, pending: &PendingModeConfirm) -> ConfirmView {
         lines.push(format!("Folder: {f}"));
     }
     if !pending.workers.is_empty() {
-        let skips = chosen.is_some_and(|m| m.skips_approvals);
+        let skips = chosen.is_some_and(ModeInfo::never_asks);
         lines.push(format!("{} workers under this thread (all levels)", pending.workers.len()));
         let count = pending.workers.iter().filter(|r| r.interrupt).count();
         if count > 0 {
@@ -216,5 +226,54 @@ pub fn still_relevant(state: &AppState, pending: &PendingModeConfirm) -> bool {
         (ModeTarget::Thread(k), Selection::Thread(s)) => k == s,
         (ModeTarget::Draft(d), Selection::NewThread(s)) => d == s,
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tier_tests {
+    use super::equivalent;
+    use yaac_protocol::{ModeAutonomy, ModeId, ModeInfo, ModeTier};
+
+    fn m(id: &str, autonomy: ModeAutonomy, tier: Option<ModeTier>, never: bool) -> ModeInfo {
+        ModeInfo { id: ModeId::new(id), display_name: id.into(), description: None, is_default: id == "default" || id == "codex:read-only", skips_approvals: never, autonomy: Some(autonomy), tier }
+    }
+
+    fn claude() -> Vec<ModeInfo> {
+        vec![
+            m("default", ModeAutonomy::Ask, Some(ModeTier::Ask), false),
+            m("acceptEdits", ModeAutonomy::Edits, Some(ModeTier::Auto), false),
+            m("plan", ModeAutonomy::ReadOnly, Some(ModeTier::ReadOnly), false),
+            m("dontAsk", ModeAutonomy::Ask, Some(ModeTier::Ask), false),
+            m("auto", ModeAutonomy::Judged, Some(ModeTier::Auto), false),
+            m("bypassPermissions", ModeAutonomy::Full, Some(ModeTier::FullAccess), true),
+        ]
+    }
+
+    fn codex() -> Vec<ModeInfo> {
+        vec![
+            m("codex:read-only", ModeAutonomy::Ask, Some(ModeTier::Ask), false),
+            m("codex:auto", ModeAutonomy::Workspace, Some(ModeTier::Auto), false),
+            m("codex:full-access", ModeAutonomy::Full, Some(ModeTier::FullAccess), true),
+        ]
+    }
+
+    fn id<'a>(source: &str, from: &[ModeInfo], to: &'a [ModeInfo]) -> Option<&'a str> {
+        let s = from.iter().find(|x| x.id.as_str() == source).unwrap();
+        equivalent(s, to, false).map(|x| x.id.as_str())
+    }
+
+    #[test]
+    fn the_scope_confirmation_maps_modes_by_tier_like_spawn() {
+        let (cl, cx) = (claude(), codex());
+        assert_eq!(id("bypassPermissions", &cl, &cx), Some("codex:full-access"));
+        assert_eq!(id("codex:full-access", &cx, &cl), Some("bypassPermissions"));
+        assert_eq!(id("auto", &cl, &cx), Some("codex:auto"), "the same tier, though its autonomy is higher");
+        assert_eq!(id("codex:auto", &cx, &cl), Some("acceptEdits"), "within a tier, the autonomy that does not exceed");
+        assert_eq!(id("codex:read-only", &cx, &cl), Some("default"));
+        assert_eq!(id("plan", &cl, &cx), None, "Codex has nothing as restrictive");
+        // An older yaacd (no tiers): the autonomy scale, as before.
+        let old: Vec<ModeInfo> = cx.iter().cloned().map(|mut x| { x.tier = None; x }).collect();
+        assert_eq!(id("auto", &cl, &old), Some("codex:auto"));
+        assert_eq!(id("acceptEdits", &cl, &old), Some("codex:read-only"), "workspace allows more than edits");
     }
 }

@@ -1,5 +1,5 @@
 import { Troubleshooter } from "./troubleshoot.js";
-import { chooseWorkerMode, rankOf } from "../mesh/modes.js";
+import { chooseWorkerMode, exceeds, neverAsks } from "../mesh/modes.js";
 import type { ThreadSetModeParams } from "../protocol/generated/types.js";
 import { Terminals } from "./terminals.js";
 import { VoiceSessions } from "../voice/sessions.js";
@@ -2578,9 +2578,7 @@ export class Core {
         { instance, displayName: this.registry.require(instance).descriptor.displayName, modes }, null,
       );
       const mode = modes.find(m => m.id === choice.mode);
-      const ceiling = rankOf(p.mode);
-      const permission = rankOf(mode);
-      if (!mode || (mode.skipsApprovals && p.mode.skipsApprovals !== true) || (ceiling !== null && (permission === null || permission > ceiling))) throw notActed("capability_missing", "No equivalent permission mode is available.");
+      if (!mode || exceeds(mode, p.mode)) throw notActed("capability_missing", "No equivalent permission mode is available.");
       const turn = rt.activeTurn;
       const live = effective.capabilities?.includes("modeChangeLive") && provider.setModeLive;
       const interrupt = !!turn && !live && mode.id !== effective.applied?.mode;
@@ -3455,15 +3453,15 @@ export class Core {
 
   /**
    * Whether yaacd answers this request itself (P342), and with what: only a tool approval, only
-   * while the thread's mode — as the provider says the harness was in when it asked — is one
-   * the provider marks `skipsApprovals`, never one the user's own rule forced, never in a thread
-   * another program holds. Questions, forms, logins and mesh permissions always reach the user.
+   * while the thread's mode — as the provider says the harness was in when it asked — is in the
+   * `fullAccess` tier (P437; a mode without a tier: one the provider marks `skipsApprovals`),
+   * never one the user's own rule forced, never in a thread another program holds. Questions, forms, logins and mesh permissions always reach the user.
    */
   private automaticApproval(rt: ThreadRuntime, req: RaisedRequest, modeId: string | null, userRule: string | null): { answer: RequestResponse; automatic: AutomaticResolution } | null {
     if (req.requestKind !== "approval" || !modeId || userRule) return null;
     const descriptor = this.registry.get(rt.record.instance)?.descriptor;
     const mode = [...(rt.effective?.modes ?? []), ...(descriptor?.modes ?? [])].find((m) => m.id === modeId);
-    if (!mode?.skipsApprovals) return null;
+    if (!mode || !neverAsks(mode)) return null;
     const writer = this.subagentReadOnly(rt) ? this.subagentParent(rt) : rt;
     if (writer?.external.external) return null;
     // The narrowest grant on offer: allow once, else for the session; never "always".

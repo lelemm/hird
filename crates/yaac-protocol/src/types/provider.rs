@@ -130,6 +130,69 @@ pub struct ModeInfo {
     /// never "least" — and a mode with `skipsApprovals` counts as `full` whatever this says.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub autonomy: Option<ModeAutonomy>,
+    /// The YAAC permission tier this mode belongs to (P437): the provider adapter in `yaacd`
+    /// declares it for each of its harness's modes, so that modes of different harnesses can
+    /// be named and matched by one security level. The picker shows the tier as the main label
+    /// and the harness's own name as the detail; a worker is spawned in the same tier as its
+    /// parent. Absent (an older `yaacd`, or a mode the adapter cannot place) is unknown: the
+    /// mode keeps its own name and the mesh falls back to `autonomy`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tier: Option<ModeTier>,
+}
+
+open_enum! {
+    /// A YAAC permission tier (P437), least permissive first. Coarser than [`ModeAutonomy`]:
+    /// it is the security level the user picks and that a worker inherits across harnesses.
+    /// A value this build does not know is treated as unknown — never compared.
+    pub enum ModeTier fallback Other {
+        /// It changes nothing (it plans, reads, and answers).
+        ReadOnly = "readOnly",
+        /// Anything that changes something asks first (apart from what the user's own rules
+        /// already allow).
+        Ask = "ask",
+        /// Some changes proceed on their own (edits, commands in the workspace, or what a
+        /// classifier or reviewer approves); the rest asks.
+        Auto = "auto",
+        /// Everything proceeds; it never asks for a tool approval.
+        FullAccess = "fullAccess",
+    }
+}
+
+impl ModeInfo {
+    /// Whether the harness never asks for a tool approval in this mode (P342, P437): its tier is
+    /// `fullAccess`; a mode without a tier (an older `yaacd`) counts when it `skips_approvals`.
+    pub fn never_asks(&self) -> bool {
+        match &self.tier {
+            Some(t) => *t == ModeTier::FullAccess,
+            None => self.skips_approvals,
+        }
+    }
+
+    /// Its tier's place on the tier scale; `None` when absent or unknown.
+    pub fn tier_rank(&self) -> Option<u8> {
+        self.tier.as_ref()?.rank()
+    }
+
+    /// Its place on the autonomy scale (`skips_approvals` counts as `full`); `None` if unknown.
+    pub fn autonomy_rank(&self) -> Option<u8> {
+        if self.skips_approvals {
+            return ModeAutonomy::Full.rank();
+        }
+        self.autonomy.as_ref()?.rank()
+    }
+}
+
+impl ModeTier {
+    /// Position on the tier scale, least first; `None` for a value this build does not know.
+    pub fn rank(&self) -> Option<u8> {
+        Some(match self {
+            ModeTier::ReadOnly => 0,
+            ModeTier::Ask => 1,
+            ModeTier::Auto => 2,
+            ModeTier::FullAccess => 3,
+            ModeTier::Other(_) => return None,
+        })
+    }
 }
 
 open_enum! {

@@ -57,7 +57,7 @@ import { clip, frameMessages } from "./format.js";
 import { BROWSER_TOOLS, inspectBrowser } from "./browser.js";
 import { createMeshServer, readable } from "./mcp.js";
 import { MeshStore, NO_TIME_LIMIT, type MessageRecord, type RootState } from "./store.js";
-import { chooseWorkerMode, ModeRefused, type ParentMode } from "./modes.js";
+import { chooseWorkerMode, ModeRefused, neverAsks, tierLabel, type ParentMode } from "./modes.js";
 import { identityBlock, TOOLS, TOOL_TIMEOUT_SECS, WAIT_MAX_SECS } from "./tools.js";
 
 /** How long an orchestration counts as live for discovery after a person last acted on it. */
@@ -762,7 +762,7 @@ export class Mesh implements CoreMeshHooks {
         if (hasModelBestUse(d.kind)) lines.push(`    Best used as: ${m.bestUse?.summary ?? "No guidance yet"}`);
 
       }
-      const modes = (d.modes ?? []).map((m) => `${m.id} "${m.displayName}"${m.isDefault ? " (default)" : ""}${m.skipsApprovals ? " (never asks for approval)" : ""}`);
+      const modes = (d.modes ?? []).map((m) => `${m.id} "${tierLabel(m)}"${m.isDefault ? " (default)" : ""}${neverAsks(m) ? " (never asks for approval)" : ""}`);
       if (modes.length > 0) lines.push(`  - modes (for every model of this instance): ${modes.join(", ")}`);
     }
     if (providers.length === 0) lines.push("(no provider instances)");
@@ -1701,7 +1701,7 @@ export class Mesh implements CoreMeshHooks {
     }
     this.checkPairRate(rt, r.address);
     const mode = await this.parentModeOf(rt).catch(() => null);
-    const sent = this.send({ from: this.addressOf(rt.id), fromRt: rt, senderSkipsApprovals: mode?.info ? mode.info.skipsApprovals === true : undefined, to: r.address, kind: "message", text, inReplyTo: typeof a.inReplyTo === "string" ? a.inReplyTo : null, root: this.rootOf(rt), sentItem: true, sentTurn, now, reportReminder: a.reportReminder === true });
+    const sent = this.send({ from: this.addressOf(rt.id), fromRt: rt, senderSkipsApprovals: mode?.info ? neverAsks(mode.info) : undefined, to: r.address, kind: "message", text, inReplyTo: typeof a.inReplyTo === "string" ? a.inReplyTo : null, root: this.rootOf(rt), sentItem: true, sentTurn, now, reportReminder: a.reportReminder === true });
     // A `now` message is acted on at once: report what was done with it.
     if (now) {
       const recipient = this.localOf(r.address);
@@ -1749,7 +1749,7 @@ export class Mesh implements CoreMeshHooks {
     const modeId = effective?.applied?.mode;
     const descriptor = p.fromRt && this.core.registry.get(p.fromRt.record.instance)?.descriptor;
     const mode = modeId && [...(effective?.modes ?? []), ...(descriptor?.modes ?? [])].find((m) => m.id === modeId);
-    const senderSkipsApprovals = p.senderSkipsApprovals ?? (mode ? mode.skipsApprovals === true : undefined);
+    const senderSkipsApprovals = p.senderSkipsApprovals ?? (mode ? neverAsks(mode) : undefined);
     const message: MeshMessage = { id: p.id ?? randomId("m_", 12), from, to, ...(senderSkipsApprovals !== undefined ? { senderSkipsApprovals } : {}), kind: p.kind, text: p.text, sentAt: nowIso(), seq: this.store.nextSeq(from, to), ...(p.inReplyTo ? { inReplyTo: p.inReplyTo } : {}), ...(p.root ? { root: this.normalise(p.root) } : {}), ...(p.now ? { delivery: "now" as const } : {}), ...(p.reportReminder ? { reportReminder: true } : {}) };
     const recipient = this.localOf(to);
     const now = Date.now();

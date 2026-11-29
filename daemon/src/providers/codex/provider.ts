@@ -127,6 +127,11 @@ export interface CodexOptions {
  * them (the presets Codex offers in its interfaces). These are harness settings, not model
  * data. A thread never starts in one unless it is chosen: with no mode, nothing is sent and the
  * thread follows the user's Codex configuration.
+ *
+ * `tier` (P437): Read only asks before editing or using the network ("Approval is required to
+ * edit files or access the internet", codex-cli 0.172.0's preset text), so it is `ask`, not
+ * `readOnly`; Auto acts inside the workspace on its own (`auto`); Full access never asks
+ * (`fullAccess`).
  */
 interface CodexMode extends ModeInfo {
   approvalPolicy: string;
@@ -140,6 +145,7 @@ export const CODEX_MODES: readonly CodexMode[] = [
     displayName: "Read only",
     description: "Codex can read files; it asks before editing, running commands that need more, or using the network.",
     autonomy: "ask",
+    tier: "ask",
     approvalPolicy: "on-request",
     sandbox: "read-only",
     sandboxPolicy: { type: "readOnly", networkAccess: false },
@@ -149,6 +155,7 @@ export const CODEX_MODES: readonly CodexMode[] = [
     displayName: "Auto",
     description: "Codex can read and edit files in the working directory and run commands there; it asks before going beyond it.",
     autonomy: "workspace",
+    tier: "auto",
     approvalPolicy: "on-request",
     sandbox: "workspace-write",
     sandboxPolicy: { type: "workspaceWrite", writableRoots: [], networkAccess: false, excludeTmpdirEnvVar: false, excludeSlashTmp: false },
@@ -159,6 +166,7 @@ export const CODEX_MODES: readonly CodexMode[] = [
     description: "Codex edits files, runs commands, and uses the network anywhere, and never asks.",
     skipsApprovals: true,
     autonomy: "full",
+    tier: "fullAccess",
     approvalPolicy: "never",
     sandbox: "danger-full-access",
     sandboxPolicy: { type: "dangerFullAccess" },

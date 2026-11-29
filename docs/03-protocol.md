@@ -496,8 +496,9 @@ A harness can still ask for a tool approval while the thread is in its never-ask
 Code keeps some checks in `bypassPermissions`. `yaacd` answers those itself; nothing else.
 
 - **Which requests:** only `requestKind: "approval"` raised while the thread's mode — as the
-  provider says the harness was in when it asked — is one the provider marks `skipsApprovals`
-  (Claude Code `bypassPermissions`, Codex *Full access*). Never by provider kind. Questions
+  provider says the harness was in when it asked — is in the Full access tier (`tier:
+  fullAccess`, P437; a mode without a tier: one the provider marks `skipsApprovals`) (Claude
+  Code `bypassPermissions`, Codex *Full access*). Never by provider kind. Questions
   (`AskUserQuestion`, `request_user_input`), forms (elicitations), logins and mesh permission
   requests always reach the user. A mode change back to an asking mode restores prompts from the
   next request on; workers keep the mode they were given (D146).
