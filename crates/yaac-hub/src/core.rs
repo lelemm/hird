@@ -129,6 +129,8 @@ pub(crate) enum CoreEvent {
     ViewsChanged { reply: Option<(ClientKey, RpcId, bool)>, views: Vec<crate::protocol::ThreadView> },
     /// Checkpoint done; answer `hub/shutdown` and stop.
     ShutdownReady { client: ClientKey, id: RpcId },
+    /// Checkpoint and choice write done; answer the retirement request.
+    RetireReady { client: ClientKey, id: RpcId, choice: std::io::Result<()> },
     /// A store job failed (logged; the cache is disposable).
     StoreError(String),
     /// SIGINT / SIGTERM.
@@ -500,6 +502,8 @@ pub(crate) struct Core {
     /// Rate limits of every account on every target (D161).
     limits: limits::LimitsState,
     pub(crate) exit: Option<ExitReason>,
+    shutdown_pending: bool,
+    retiring: bool,
     /// The hub setting `tailscaleAttach`, followed by the Tailscale listener.
     tailscale_on: tokio::sync::watch::Sender<bool>,
     /// Attaching over Tailscale now.
@@ -613,6 +617,8 @@ impl Core {
             handovers: HashMap::new(),
             limits: limits::LimitsState::new(loaded.rate_limits),
             exit: None,
+            shutdown_pending: false,
+            retiring: false,
             tailscale_on: tokio::sync::watch::channel(false).0,
             tailscale: Default::default(),
             host_update: None,
@@ -748,12 +754,21 @@ impl Core {
             CoreEvent::InFlight(n) => self.in_flight = n,
             CoreEvent::ViewsChanged { reply, views } => self.on_views_changed(reply, views),
             CoreEvent::ShutdownReady { client, id } => {
+                self.shutdown_pending = false;
                 if self.installing_wsl_update() {
                     self.reply(client, id, Err(hub_err(attach::host_update::codes::IN_PROGRESS, "YAAC is installing an update on this PC.")));
                 } else {
                     self.reply(client, id, Ok(json!({})));
                     self.exit = Some(ExitReason::Shutdown);
                 }
+            }
+            CoreEvent::RetireReady { client, id, choice } => {
+                self.retiring = false;
+                let result = choice.map(|()| {
+                    self.exit = Some(ExitReason::Shutdown);
+                    json!({})
+                }).map_err(|e| err(ErrorCode::InternalError, format!("could not save the local hub choice: {e}")));
+                self.reply(client, id, result);
             }
             CoreEvent::StoreError(e) => log(format!("store: {e}")),
             CoreEvent::Signal => self.exit = Some(ExitReason::Signal),
@@ -877,6 +892,9 @@ impl Core {
         if let Some(refused) = self.transfer_refuses(method) {
             return Some(Err(refused));
         }
+        if self.retiring && matches!(method, ext::names::LOCAL_RETIRE | attach::names::SHUTDOWN | attach::names::TRANSFER_START | attach::names::UPDATE_REQUEST) {
+            return Some(Err(hub_err("hub_retiring", "This PC's hub is already stopping.")));
+        }
         if method == attach::names::UPDATE_REQUEST {
             // Frozen core: served whatever the client's build (docs/09-compatibility.md).
             return self.host_update_request(client, id, params);
@@ -895,11 +913,10 @@ impl Core {
         }
         match (hello, method) {
             (Hello::Attached | Hello::HubOutdated, attach::names::SHUTDOWN) => {
+                self.shutdown_pending = true;
                 let id = id.clone();
                 self.worker.submit(move |stores| {
-                    let _ = stores.relay.checkpoint();
-                    let _ = stores.drafts.checkpoint();
-                    let _ = stores.cache.checkpoint();
+                    stores.checkpoint();
                     Some(CoreEvent::ShutdownReady { client, id })
                 });
                 return None;
@@ -914,6 +931,32 @@ impl Core {
             }
         }
         match method {
+            ext::names::LOCAL_RETIRE => {
+                if remote {
+                    return Some(Err(hub_err(ext::codes::REMOTE_NOT_ALLOWED, "This hub can only be removed from its own computer.")));
+                }
+                if self.transfer.is_some() {
+                    return Some(Err(hub_err(attach::hub_transfer::codes::MOVING, "Wait for the hub move to finish before removing This PC.")));
+                }
+                if self.host_update.is_some() {
+                    return Some(Err(hub_err(attach::host_update::codes::IN_PROGRESS, "Wait for the update to finish before removing This PC.")));
+                }
+                if self.shutdown_pending {
+                    return Some(Err(hub_err("hub_stopping", "This PC's hub is already stopping.")));
+                }
+                if let Err(e) = parse::<ext::LocalRetireParams>(params) {
+                    return Some(Err(e));
+                }
+                self.retiring = true;
+                let paths = self.cfg.paths.clone();
+                let id = id.clone();
+                self.worker.submit(move |stores| {
+                    stores.checkpoint();
+                    let choice = crate::autostart::save_local_hub_choice(&paths, false);
+                    Some(CoreEvent::RetireReady { client, id, choice })
+                });
+                None
+            }
             attach::names::TARGETS_LIST => Some(Ok(to_value(&TargetsListResult { targets: self.entries() }))),
             attach::names::TRANSFER_CANDIDATES => {
                 self.transfer_candidates(client, id);
@@ -1351,6 +1394,7 @@ impl Core {
             cache_file: self.cfg.paths.cache_file().display().to_string(),
             client_id: self.settings.client_id.clone(),
             tailscale: self.tailscale.clone(),
+            remote_clients: self.clients.values().filter(|c| c.remote && c.hello != Hello::None).count(),
         }
     }
 

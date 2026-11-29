@@ -76,6 +76,8 @@ pub mod names {
     pub const PROJECTS_CHANGED: &str = "hub/projects/changed";
     /// Window → hub: the hub's status (build, attached windows, why it is staying up, files).
     pub const STATUS: &str = "hub/status";
+    /// Local-only: record that this host's hub is disabled, checkpoint and shut down.
+    pub const LOCAL_RETIRE: &str = "hub/local/retire";
     /// Window → hub: read the hub settings.
     pub const SETTINGS_GET: &str = "hub/settings/get";
     /// Window → hub: change the hub settings (a patch).
@@ -283,6 +285,14 @@ pub struct BusyReasons {
     pub uploads: u32,
 }
 
+/// `hub/local/retire` params.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalRetireParams {
+    /// This explicit retirement attempt.
+    pub op_id: OpId,
+}
+
 /// `hub/status` result.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -303,6 +313,9 @@ pub struct StatusResult {
     /// Attaches over Tailscale (docs/02-architecture.md#attaching-over-tailscale).
     #[serde(default)]
     pub tailscale: TailscaleAttach,
+    /// Clients attached over Tailscale that have sent hello, including update-only clients.
+    #[serde(default)]
+    pub remote_clients: usize,
 }
 
 /// Whether the hub accepts attaches over Tailscale (`hub/status`, `hub/tailscale/status`).

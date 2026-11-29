@@ -215,9 +215,11 @@ for (const autostartOff of [false, true]) {
     fs.mkdirSync(settings);
     const tombstone = path.join(data, "moved.json");
     const configPath = path.join(settings, "hub.json");
+    const choicePath = path.join(settings, "local-hub.json");
     const autostartCall = path.join(data, "autostart-call");
     fs.writeFileSync(tombstone, "old tombstone");
     fs.writeFileSync(configPath, "old settings");
+    fs.writeFileSync(choicePath, "false");
     assert.equal((await put(client, "cancel", "config/hub.json", config)).params.message, undefined);
     assert.deepEqual(await client.request("hubHost/abort", { opId: "cancel" }), {});
     assert.equal(fs.existsSync(path.join(data, "transfer-cancel")), false);
@@ -232,12 +234,15 @@ for (const autostartOff of [false, true]) {
     assert.deepEqual(await client.request("hubHost/start", { opId, armOnClose: true }), { armed: true });
     assert.equal(fs.readFileSync(configPath, "utf8"), "old settings");
     assert.equal(fs.existsSync(tombstone), true);
+    assert.equal(fs.readFileSync(choicePath, "utf8"), "false");
     assert.equal(fs.existsSync(autostartCall), false);
     await client.close();
 
     await until(() => fs.existsSync(resultPath), "the Windows transfer result");
     assert.deepEqual(JSON.parse(fs.readFileSync(resultPath, "utf8")), { opId, status: "started" });
     assert.equal(fs.existsSync(tombstone), false);
+    assert.equal(fs.existsSync(choicePath), false);
+    assert.equal(fs.readFileSync(path.join(transferDir, "replaced", "config", "local-hub.json"), "utf8"), "false");
     assert.deepEqual(fs.readFileSync(configPath), transferredConfig);
     assert.equal(fs.readFileSync(path.join(data, "relay.sqlite"), "utf8"), "relay");
     assert.equal(fs.readFileSync(path.join(transferDir, "replaced", "config", "hub.json"), "utf8"), "old settings");

@@ -1,8 +1,7 @@
-//! Starting the hub at login (the hub runs always by default — docs/10-agent-mesh.md, "The
-//! hub").
+//! The local hub choice and its per-user login entry (P435).
 //!
-//! The library never calls these on its own: the application installs the entry on first
-//! run and from its setting. Linux uses an XDG autostart entry,
+//! The application installs the entry when the user enables the local hub or changes its
+//! login setting. Linux uses an XDG autostart entry,
 //! `$XDG_CONFIG_HOME/autostart/yaac-hub.desktop` (else `~/.config/autostart`); the directory
 //! is overridable with `YAAC_AUTOSTART_DIR`, or explicitly through [`Autostart::new`], so
 //! tests never touch the real one.
@@ -14,9 +13,43 @@
 //! macOS reports [`AutostartError::Unsupported`].
 
 use std::ffi::OsString;
-#[cfg(not(windows))]
-use std::path::Path;
 use std::path::PathBuf;
+
+use crate::HubPaths;
+
+/// Reads the explicit per-profile choice. An older profile has no choice file.
+pub fn local_hub_choice(paths: &HubPaths) -> std::io::Result<Option<bool>> {
+    let path = paths.config_dir.join("local-hub.json");
+    match std::fs::read(&path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map(Some).map_err(std::io::Error::other),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Records the choice atomically. The caller holds the hub lock or owns the running hub.
+pub fn save_local_hub_choice(paths: &HubPaths, wanted: bool) -> std::io::Result<()> {
+    crate::paths::ensure_private_dir(&paths.config_dir)?;
+    let path = paths.config_dir.join("local-hub.json");
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, if wanted { "true\n" } else { "false\n" })?;
+    crate::paths::make_private_file(&tmp)?;
+    std::fs::rename(tmp, path)
+}
+
+/// Before the choice was introduced, hub settings, stores or a login entry identify an
+/// existing local hub. An explicit choice takes precedence over all retained data.
+pub fn local_hub_wanted(paths: &HubPaths, login_entry: Option<&Autostart>) -> std::io::Result<bool> {
+    if let Some(wanted) = local_hub_choice(paths)? {
+        return Ok(wanted);
+    }
+    for file in [paths.settings_file(), paths.cache_file(), paths.drafts_file(), paths.relay_file()] {
+        if file.try_exists()? {
+            return Ok(true);
+        }
+    }
+    Ok(login_entry.is_some_and(autostart_installed))
+}
 
 /// The file name of the entry.
 pub const ENTRY_NAME: &str = "yaac-hub.desktop";
@@ -34,7 +67,7 @@ pub struct Autostart {
     pub dir: PathBuf,
     /// The `yaac` binary.
     pub exe: PathBuf,
-    /// Arguments (default: `hub`).
+    /// Arguments (default: `hub --if-wanted`).
     pub args: Vec<String>,
 }
 
@@ -59,9 +92,9 @@ pub enum AutostartError {
 }
 
 impl Autostart {
-    /// An entry in `dir` running `exe hub`.
+    /// An entry in `dir` running `exe hub --if-wanted`.
     pub fn new(dir: impl Into<PathBuf>, exe: impl Into<PathBuf>) -> Self {
-        Self { dir: dir.into(), exe: exe.into(), args: vec!["hub".into()] }
+        Self { dir: dir.into(), exe: exe.into(), args: vec!["hub".into(), "--if-wanted".into()] }
     }
 
     /// From the environment: `YAAC_AUTOSTART_DIR`, else `$XDG_CONFIG_HOME/autostart`, else
@@ -196,7 +229,7 @@ pub fn remove_autostart(autostart: &Autostart) -> Result<(), AutostartError> {
 /// Whether the login entry is installed.
 #[cfg(not(windows))]
 pub fn autostart_installed(autostart: &Autostart) -> bool {
-    Path::new(&autostart.entry()).is_file()
+    autostart.entry().is_file()
 }
 
 #[cfg(all(test, unix, not(target_os = "macos")))]
@@ -211,7 +244,7 @@ mod tests {
         install_autostart(&a).unwrap();
         assert!(autostart_installed(&a));
         let text = std::fs::read_to_string(a.entry()).unwrap();
-        assert!(text.contains("Exec=\"/opt/My Apps/yaac\" hub\n"), "{text}");
+        assert!(text.contains("Exec=\"/opt/My Apps/yaac\" hub --if-wanted\n"), "{text}");
         install_autostart(&a).unwrap(); // idempotent
         remove_autostart(&a).unwrap();
         assert!(!autostart_installed(&a));
@@ -245,7 +278,7 @@ mod windows_tests {
         assert!(!autostart_installed(&a));
         install_autostart(&a).unwrap();
         assert!(autostart_installed(&a));
-        assert_eq!(autostart_command(&a).as_deref(), Some(r#""C:\Program Files\YAAC\yaac.exe" hub"#));
+        assert_eq!(autostart_command(&a).as_deref(), Some(r#""C:\Program Files\YAAC\yaac.exe" hub --if-wanted"#));
         install_autostart(&a).unwrap(); // idempotent
         remove_autostart(&a).unwrap();
         assert!(!autostart_installed(&a));

@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 
 use yaac_core::link::HubLink;
 use yaac_hub::HubPaths;
-use yaac_hub::autostart::{Autostart, install_autostart};
+use yaac_hub::autostart::{Autostart, local_hub_wanted};
 use yaac_hub::client::HubClient;
 use yaac_protocol::rpc::Message;
 
@@ -216,8 +216,6 @@ pub enum LinkStatus {
 struct Slot {
     client: Option<HubClient>,
     error: Option<String>,
-    /// This attach found no settings file: a first run. The login entry was installed.
-    first_run: bool,
     /// The window-side choices read from the cache file's `ui_state` once connected.
     prefs: Option<Vec<(String, serde_json::Value)>>,
     device_drafts: Option<DeviceDrafts>,
@@ -238,7 +236,7 @@ impl std::fmt::Debug for HubAttach {
 /// Starts `yaac hub` detached: its own process group, no terminal, the resolved paths passed
 /// explicitly so it uses exactly the files the window looks at.
 pub fn spawn_hub(config: &AttachConfig) -> std::io::Result<()> {
-    spawn_detached(&config.exe, &["hub".to_owned()], &config.paths)
+    spawn_detached(&config.exe, &["hub".into(), "--if-wanted".into()], &config.paths)
 }
 
 /// Starts `exe args…` detached from the window, with the hub's profile (`YAAC_CONFIG_DIR`,
@@ -309,7 +307,7 @@ fn connect_remote(address: &str, waker: &Waker) -> std::io::Result<HubClient> {
 }
 
 /// Connects to a running hub, or starts one and waits for it to listen.
-fn connect_or_start(config: &AttachConfig, waker: &Waker, slot: &Mutex<Slot>) -> Result<HubClient, String> {
+fn connect_or_start(config: &AttachConfig, waker: &Waker) -> Result<HubClient, String> {
     if config.is_remote() {
         // Another machine's hub: connect or say why; it is never started from here.
         return connect(config, waker).map_err(|e| format!("could not reach the hub: {e}"));
@@ -336,15 +334,8 @@ fn connect_or_start(config: &AttachConfig, waker: &Waker, slot: &Mutex<Slot>) ->
             }
         }
     }
-    // No hub is listening. A missing settings file means this is the first run: the owner
-    // decided the hub starts at login, so the entry is installed now (Settings can turn it off).
-    if !config.paths.settings_file().exists() {
-        if let Some(a) = &config.autostart {
-            let _ = install_autostart(a);
-        }
-        if let Ok(mut s) = slot.lock() {
-            s.first_run = true;
-        }
+    if !local_hub_wanted(&config.paths, config.autostart.as_ref()).map_err(|e| format!("cannot read the local hub choice: {e}"))? {
+        return Err("The local hub has not been enabled on this computer.".into());
     }
     spawn_hub(config).map_err(|e| format!("could not start the hub: {e}"))?;
     let deadline = Instant::now() + config.start_timeout;
@@ -409,7 +400,7 @@ impl HubAttach {
                 return;
             }
             let device_drafts = load_drafts.then(|| DeviceDrafts::open(&config.paths.data_dir));
-            let outcome = connect_or_start(&config, &waker, &s);
+            let outcome = connect_or_start(&config, &waker);
             // The window reads the cache file directly (read-only); the hub is its only writer.
             // A remote hub's cache is on its own machine: nothing is read here.
             let prefs = if config.is_remote() { Vec::new() } else { read_prefs(&config) };
@@ -440,11 +431,6 @@ impl HubAttach {
             (None, Some(e)) => LinkStatus::Failed(e.clone()),
             (None, None) => LinkStatus::Connecting,
         }
-    }
-
-    /// Whether this attach found a first run (and installed the login entry).
-    pub fn first_run(&self) -> bool {
-        self.slot.lock().is_ok_and(|g| g.first_run)
     }
 
     /// The persisted window-side choices, once (after the connection is up).

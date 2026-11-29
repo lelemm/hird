@@ -168,6 +168,8 @@ fn a_newer_phone_updates_the_pc_once_and_nothing_else_gets_through() {
     });
     // Once the installer runs, nothing else is taken.
     assert_eq!(code(request(&phone, PHONE, "op-3")), host_update::codes::IN_PROGRESS);
+    assert_eq!(code(window.call(ext::LOCAL_RETIRE, json!({ "opId": "retire-1" }))), host_update::codes::IN_PROGRESS);
+    assert_eq!(yaac_hub::autostart::local_hub_choice(&home.paths()).unwrap(), None);
     assert_eq!(installer.calls.lock().unwrap().iter().filter(|c| c.starts_with("install")).count(), 1);
     hub.shutdown();
 }

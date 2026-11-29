@@ -244,6 +244,8 @@ fn the_hub_moves_and_lets_go_of_every_target_first() {
     assert_eq!(e.code.as_str(), hub_transfer::codes::MOVING);
     let e = c.call(attach::names::SHUTDOWN, json!({})).unwrap_err();
     assert_eq!(e.code.as_str(), hub_transfer::codes::MOVING);
+    let e = c.call(ext::LOCAL_RETIRE, json!({ "opId": "retire-1" })).unwrap_err();
+    assert_eq!(e.code.as_str(), hub_transfer::codes::MOVING);
     c.call(attach::names::TARGETS_LIST, json!({})).expect("reads are served");
     // Every other target was let go before the new hub was armed; x stays.
     assert_eq!(s.x.hub_host(|h| h.connected_at_start.clone()), [("y".to_owned(), false), ("here".to_owned(), false)]);

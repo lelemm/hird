@@ -8,16 +8,35 @@
 
 use std::process::ExitCode;
 
-use yaac_hub::{HubConfig, HubError, run_hub};
+use yaac_hub::{HubConfig, HubError, run_hub, run_wanted_hub};
+
+use crate::{attach::AttachConfig, local_hub};
 
 /// Run the hub until it exits (idle with nothing attached and `always` off, `hub/shutdown`, a
 /// signal, or a move to another machine). `args`: after `hub`.
 pub fn run(build: &str, args: &[String]) -> ExitCode {
-    let reclaim = match args {
-        [] => false,
-        [flag] if flag == "--reclaim" => true,
+    let (reclaim, only_if_wanted) = match args {
+        [] => (false, false),
+        [flag] if flag == "--reclaim" => (true, false),
+        [flag] if flag == "--if-wanted" => (false, true),
+        [flag] if flag == "--activate" || flag == "--retire" => {
+            let result = AttachConfig::from_env().and_then(|config| {
+                if flag == "--activate" {
+                    local_hub::activate(&config)
+                } else {
+                    local_hub::retire(&config.paths, build)
+                }
+            });
+            return match result {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("yaac hub: {e}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
         _ => {
-            eprintln!("usage: yaac hub [--reclaim]");
+            eprintln!("usage: yaac hub [--activate|--retire|--reclaim]");
             return ExitCode::from(2);
         }
     };
@@ -57,7 +76,8 @@ pub fn run(build: &str, args: &[String]) -> ExitCode {
         let dir = config.paths.data_dir.join("updates");
         config.transfer_host = Some(std::sync::Arc::new(crate::updater::HubTransfer::new(crate::updater::Config::github(dir))));
     }
-    match run_hub(config) {
+    let result = if only_if_wanted { run_wanted_hub(config) } else { run_hub(config) };
+    match result {
         #[cfg(target_os = "linux")]
         Ok(exit) if exit.reason == yaac_hub::ExitReason::HostUpdated => {
             if let Some(installer) = &wsl_installer {
@@ -68,7 +88,7 @@ pub fn run(build: &str, args: &[String]) -> ExitCode {
             // The existing P416 unit restarts on failure. A clean shutdown still stays stopped.
             ExitCode::from(75)
         }
-        Ok(_) => ExitCode::SUCCESS,
+        Ok(_) | Err(HubError::LocalHubDisabled) => ExitCode::SUCCESS,
         Err(HubError::AlreadyRunning(e)) => {
             eprintln!("yaac hub: another hub is already running ({e})");
             ExitCode::SUCCESS

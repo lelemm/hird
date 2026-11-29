@@ -175,14 +175,18 @@ fn yaac_hub_runs_headless_and_the_window_attaches() {
 }
 
 #[test]
-fn the_window_starts_the_hub_when_none_runs_and_installs_autostart_on_first_run() {
+fn the_window_only_starts_a_local_hub_with_an_existing_profile_or_an_explicit_choice() {
     let p = Profile::new();
     let (mut c, a) = attach(p.config());
+    pump_until(&mut c, "local attach to stop", |_| matches!(a.lock().unwrap().status(), LinkStatus::Failed(_)));
+    assert!(!autostart_installed(&p.autostart()));
+    assert!(!p.paths().settings_file().exists());
+
+    p.no_targets();
+    let (mut c, _) = attach(p.config());
     pump_until(&mut c, "hello", |c| c.state.hub.outcome != HelloOutcome::Pending);
     assert_eq!(c.state.hub.outcome, HelloOutcome::Attached);
-    assert!(a.lock().unwrap().first_run());
-    assert!(autostart_installed(&p.autostart()), "first run installs the login entry");
-    assert!(p.var("config").join("hub.json").exists());
+    assert!(!autostart_installed(&p.autostart()), "the existing profile has start at login off");
     c.shutdown_hub();
     pump_until(&mut c, "shutdown", |c| c.state.hub.shutdown_answered);
     wait_gone(&p.paths().socket());

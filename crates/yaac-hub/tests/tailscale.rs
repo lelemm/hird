@@ -86,6 +86,9 @@ fn only_the_hosts_own_login_attaches() {
     let phone = Client { link: HubClient::connect_tcp(addr, || {}).expect("connect over TCP") };
     phone.call(attach::names::HELLO, json!({ "build": BUILD })).expect("hello over Tailscale");
     assert!(matches!(status(&phone), TailscaleAttach::Listening { .. }));
+    assert_eq!(local.call(ext::STATUS, json!({})).unwrap()["remoteClients"], 1);
+    let refused = phone.call(ext::LOCAL_RETIRE, json!({ "opId": "retire-1" })).unwrap_err();
+    assert_eq!(refused.code.as_str(), yaac_hub::protocol::codes::REMOTE_NOT_ALLOWED);
 
     // Logins are e-mail-like: case does not matter.
     *fake.peer.lock().unwrap() = ME.to_uppercase();

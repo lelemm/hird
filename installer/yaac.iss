@@ -8,15 +8,16 @@
 ; - files go to %LOCALAPPDATA%\Programs\YAAC (no directory page; /DIR= still works);
 ; - before replacing or removing yaac.exe, the installed build runs `yaac quit`, which closes
 ;   the window and stops the hub gracefully (hub/shutdown) and waits until the file is free;
-; - the hub's login entry is written by YAAC itself (`yaac autostart sync --start`), never by
-;   this script, so the two cannot disagree;
+; - Setup asks YAAC to restore the wanted local hub and its login entry
+;   (`yaac autostart sync --start`). A fresh profile has no local hub to restore.
+;   YAAC writes the login entry itself;
 ; - uninstalling keeps the user's settings and data unless asked (/REMOVEDATA=yes when silent);
 ; - /RELAUNCH starts the installed yaac.exe when setup finishes, even when silent: the in-app
 ;   updater runs `setup /SILENT /SUPPRESSMSGBOXES /NORESTART /RELAUNCH` (docs/install.md), and
 ;   the hub, when a newer phone asks it to update this computer, the same with /VERYSILENT
 ;   (docs/install.md#updating-from-the-phone). Either way the hub is started again by
-;   `autostart sync --start` (start at login on) and by the relaunched window (always), so the
-;   phone can reattach. Without /RELAUNCH an interactive install is unchanged.
+;   `autostart sync --start` when login launch is enabled. The relaunched window can also
+;   start its selected local hub when login launch is off, so the phone can reattach.
 
 #ifndef AppVersion
   #error Pass /DAppVersion=<version> (scripts/build-installer.sh does)
@@ -88,10 +89,9 @@ Name: "{autoprograms}\YAAC"; Filename: "{app}\yaac.exe"; AppUserModelID: "YAAC.D
 Name: "{autodesktop}\YAAC"; Filename: "{app}\yaac.exe"; Tasks: desktopicon
 
 [Run]
-; The hub's login entry points at this copy (replacing one a development build registered)
-; when the hub's "start at login" setting is on, and the hub is started again as login would.
-; Before the first run of the window nothing is written: the window's first run does it.
-Filename: "{app}\yaac.exe"; Parameters: "autostart sync --start"; WorkingDir: "{app}"; Flags: runhidden; StatusMsg: "Starting the YAAC hub..."
+; A wanted local hub with "start at login" on starts again using this copy.
+; A fresh install leaves the hub off until the user enables it in the window.
+Filename: "{app}\yaac.exe"; Parameters: "autostart sync --start"; WorkingDir: "{app}"; Flags: runhidden; StatusMsg: "Applying YAAC startup settings..."
 Filename: "{app}\yaac.exe"; Description: "{cm:LaunchProgram,YAAC}"; WorkingDir: "{app}"; Flags: nowait postinstall skipifsilent; Check: not RelaunchRequested
 ; /RELAUNCH (the in-app updater, or the hub at the phone's request): an entry without
 ; `postinstall` runs in silent and very silent mode too, after the hub entry above. Starting the

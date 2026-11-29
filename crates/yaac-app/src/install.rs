@@ -2,9 +2,8 @@
 //!
 //! ```text
 //! yaac quit [--wait-for <exe>]   close the window, stop the hub, wait for both to exit
-//! yaac autostart on|off|status   the hub's login entry, pointing at this executable
-//! yaac autostart sync [--start]  the entry follows the hub's "always" setting; --start then
-//!                                starts the hub, as login would, when the entry is on
+//! yaac autostart on|off|status   manage the local hub's login entry
+//! yaac autostart sync [--start]  apply the wanted hub's login setting and optionally start it
 //! yaac remove-data               delete YAAC's own host-side folders (settings, cache, keys)
 //! yaac wsl-hub install|remove    the system service of a hub that moved into this PC's WSL
 //!                                (crate::wsl_service)
@@ -29,11 +28,11 @@ use std::time::{Duration, Instant};
 
 use serde_json::json;
 use yaac_hub::HubPaths;
-use yaac_hub::autostart::{Autostart, autostart_installed, install_autostart, remove_autostart};
+use yaac_hub::autostart::{autostart_installed, remove_autostart};
 use yaac_hub::client::HubClient;
-use yaac_hub::paths::moved_tombstone;
-use yaac_hub::settings::Settings;
 use yaac_protocol::attach::names;
+
+use crate::{attach::AttachConfig, local_hub};
 
 /// How long each step may take.
 const STEP: Duration = Duration::from_secs(20);
@@ -130,17 +129,7 @@ fn stop_hub(paths: &HubPaths, build: &str) -> Result<(), String> {
     // installer runs this with the installed executable, the hub's own build.
     let _ = client.request_blocking(names::HELLO, json!({ "build": build }), STEP);
     client.request_blocking(names::SHUTDOWN, json!({}), STEP).map_err(|e| format!("the hub refused to stop: {}", e.message))?;
-    let deadline = Instant::now() + STEP;
-    loop {
-        if let Ok(lock) = yaac_hub::HubLock::acquire(&paths.lock_file()) {
-            drop(lock);
-            return Ok(());
-        }
-        if Instant::now() >= deadline {
-            return Err("the hub did not exit".into());
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    local_hub::wait_for_hub_lock(paths).map(drop)
 }
 
 /// Waits until `exe` can be opened for writing (no running process maps it any more). A
@@ -167,67 +156,29 @@ fn autostart(args: &[String]) -> ExitCode {
         [cmd, flag] if cmd == "sync" && flag == "--start" => (cmd.as_str(), true),
         _ => return usage(),
     };
-    let exe = match std::env::current_exe() {
-        Ok(e) => e,
-        Err(e) => {
-            eprintln!("yaac: cannot find the yaac binary: {e}");
-            return ExitCode::FAILURE;
+    if !matches!(cmd, "on" | "off" | "status" | "sync") {
+        return usage();
+    }
+    let result = AttachConfig::from_env().and_then(|config| {
+        let entry = config.autostart.as_ref().ok_or("cannot locate the hub's login entry")?;
+        match cmd {
+            "on" => local_hub::enable_at_login(&config).map(|()| true),
+            "off" => remove_autostart(entry).map(|()| false).map_err(|e| e.to_string()),
+            "status" => Ok(autostart_installed(entry)),
+            "sync" => local_hub::sync(&config, start),
+            _ => unreachable!(),
         }
-    };
-    let entry = match Autostart::from_env(exe) {
-        Ok(a) => a,
+    });
+    match result {
+        Ok(on) => {
+            println!("{}", if on { "on" } else { "off" });
+            ExitCode::SUCCESS
+        }
         Err(e) => {
             eprintln!("yaac autostart: {e}");
-            return ExitCode::FAILURE;
+            ExitCode::FAILURE
         }
-    };
-    let want = match cmd {
-        "on" => Some(true),
-        "off" => Some(false),
-        "status" => {
-            println!("{}", if autostart_installed(&entry) { "on" } else { "off" });
-            return ExitCode::SUCCESS;
-        }
-        "sync" => {
-            let paths = match paths() {
-                Ok(p) => p,
-                Err(code) => return code,
-            };
-            match moved_tombstone(&paths) {
-                // Moved, into WSL too: that hub's system service starts it there (P416).
-                Ok(Some(_)) => Some(false),
-                Ok(None) => match Settings::load(&paths.settings_file()) {
-                    Ok(Some(s)) => Some(s.hub.always),
-                    // Never run: the window's first run installs the entry and starts the hub, so
-                    // its first-run page still appears. An entry already there is pointed here.
-                    Ok(None) => autostart_installed(&entry).then_some(true),
-                    Err(e) => {
-                        eprintln!("yaac autostart: {e}");
-                        return ExitCode::FAILURE;
-                    }
-                },
-                Err(e) => {
-                    eprintln!("yaac autostart: cannot read {}: {e}", paths.moved_file().display());
-                    return ExitCode::FAILURE;
-                }
-            }
-        }
-        _ => return usage(),
-    };
-    let result = match want {
-        Some(true) => install_autostart(&entry),
-        Some(false) => remove_autostart(&entry),
-        None => Ok(()),
-    };
-    if let Err(e) = result {
-        eprintln!("yaac autostart: {e}");
-        return ExitCode::FAILURE;
     }
-    println!("{}", if want == Some(true) { "on" } else { "off" });
-    if start && want == Some(true) {
-        return start_hub();
-    }
-    ExitCode::SUCCESS
 }
 
 /// `yaac local-daemon`: this computer's local `yaacd connect` bridge on this process's
@@ -250,25 +201,6 @@ fn local_daemon(args: &[String]) -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("yaac local-daemon: {e}");
-            ExitCode::FAILURE
-        }
-    }
-}
-
-/// Starts `yaac hub` detached, as the login entry would (a hub already running makes the new
-/// one exit at once).
-fn start_hub() -> ExitCode {
-    let config = match crate::attach::AttachConfig::from_env() {
-        Ok(c) => c,
-        Err(e) => {
-            eprintln!("yaac: {e}");
-            return ExitCode::FAILURE;
-        }
-    };
-    match crate::attach::spawn_hub(&config) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(e) => {
-            eprintln!("yaac: could not start the hub: {e}");
             ExitCode::FAILURE
         }
     }
@@ -321,7 +253,7 @@ fn removable(dir: &Path) -> Result<bool, String> {
         return Err("too close to the root of the file system".into());
     }
     let named_yaac = dir.file_name().is_some_and(|n| n.eq_ignore_ascii_case("yaac"));
-    let has_ours = ["hub.json", "display.json", "cache.sqlite", "drafts.sqlite", "relay.sqlite", "hub.lock"].iter().any(|f| dir.join(f).exists());
+    let has_ours = ["hub.json", "local-hub.json", "display.json", "cache.sqlite", "drafts.sqlite", "relay.sqlite", "hub.lock"].iter().any(|f| dir.join(f).exists());
     if named_yaac || has_ours { Ok(true) } else { Err("it holds none of YAAC's files".into()) }
 }
 

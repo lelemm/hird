@@ -88,6 +88,12 @@ pub enum HubError {
     /// does not start here until the tombstone is removed (`yaac hub --reclaim`).
     #[error("this hub moved to {} ({}); start it here again with `yaac hub --reclaim`", .0.host_name, .0.address)]
     Moved(paths::MovedTombstone),
+    /// An automatic launch was requested for a disabled or unconfigured local hub.
+    #[error("the local hub has not been enabled on this computer")]
+    LocalHubDisabled,
+    /// The local hub choice could not be read.
+    #[error("cannot read the local hub choice: {0}")]
+    LocalHubChoice(std::io::Error),
     /// The tombstone could not be read.
     #[error("cannot read {path}: {source}")]
     Tombstone {
@@ -131,6 +137,16 @@ pub enum HubError {
 ///
 /// Fails at once with [`HubError::AlreadyRunning`] if another hub holds the lock.
 pub fn run_hub(config: HubConfig) -> Result<HubExit, HubError> {
+    run(config, false)
+}
+
+/// Automatic launch from a desktop window or the login entry. Checks the user's choice
+/// under the hub lock so a launch queued before retirement cannot start after it.
+pub fn run_wanted_hub(config: HubConfig) -> Result<HubExit, HubError> {
+    run(config, true)
+}
+
+fn run(config: HubConfig, only_if_wanted: bool) -> Result<HubExit, HubError> {
     let paths = config.paths.clone();
     for dir in [&paths.config_dir, &paths.data_dir, &paths.runtime_dir] {
         paths::ensure_private_dir(dir).map_err(|source| HubError::Dir { path: dir.display().to_string(), source })?;
@@ -144,6 +160,13 @@ pub fn run_hub(config: HubConfig) -> Result<HubExit, HubError> {
         Ok(Some(moved)) => return Err(HubError::Moved(moved)),
         Ok(None) => {}
         Err(source) => return Err(HubError::Tombstone { path: paths.moved_file().display().to_string(), source }),
+    }
+
+    if only_if_wanted {
+        let login = std::env::current_exe().ok().and_then(|exe| autostart::Autostart::from_env(exe).ok());
+        if !autostart::local_hub_wanted(&paths, login.as_ref()).map_err(HubError::LocalHubChoice)? {
+            return Err(HubError::LocalHubDisabled);
+        }
     }
 
     let settings_file = paths.settings_file();
