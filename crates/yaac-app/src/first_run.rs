@@ -115,24 +115,72 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, actions: &mut Vec<Actio
     });
 }
 
-/// The Linux window's first hub, before any connection is made.
+/// Where the hub runs, before any connection is made (P435): a fresh install on Windows and
+/// Linux, and a window whose last hub was removed.
 #[cfg(feature = "hub")]
 pub(crate) fn choose_hub(ui: &mut egui::Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
+    use crate::app::local_choice::copy;
     let p = app.p;
     let avail = ui.available_size();
-    let width = (avail.x - 36.0).clamp(0.0, 470.0);
-    ui.add_space((avail.y * 0.22).max(24.0));
+    let card_w = ((avail.x - 120.0) / 2.0).clamp(240.0, 360.0);
+    let total_w = card_w * 2.0 + 16.0 + 2.0 * 36.0;
+    ui.add_space((avail.y * 0.14).max(24.0));
+    ui.vertical_centered(|ui| {
+        ui.set_max_width(total_w.min(avail.x));
+        ui.label(RichText::new(copy::TITLE).font(theme::bold(26.0)));
+        ui.add_space(6.0);
+        ui.label(RichText::new(copy::INTRO).font(theme::ui(size::PROSE)).color(p.text2));
+    });
+    ui.add_space(26.0);
+    let busy = app.local_hub_busy();
+    let trying = app.hub_trying();
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 0.0;
-        ui.add_space(((avail.x - width - 36.0) / 2.0).max(0.0));
-        card(ui, &p, width, |ui| {
-            crate::settings::add_hub_form(ui, app, actions, true);
-            ui.add_space(16.0);
-            if widgets::plain(ui, &p, "This PC", None)
-                .on_hover_text("Start a hub on this computer")
-                .clicked()
+        ui.add_space(((avail.x - total_w) / 2.0).max(0.0));
+        ui.spacing_mut().item_spacing.x = 16.0;
+        ui.style_mut().spacing.item_spacing.y = 6.0;
+        card(ui, &p, card_w, |ui| {
+            ui.label(RichText::new(copy::HERE).font(theme::bold(size::SECTION)));
+            ui.add_space(6.0);
+            ui.label(RichText::new(copy::HERE_DETAIL).color(p.text2));
+            ui.label(widgets::secondary(copy::HERE_HINT, &p));
+            ui.add_space(12.0);
+            if let Some(line) = busy {
+                ui.horizontal(|ui| {
+                    ui.add(egui::Spinner::new().size(14.0));
+                    ui.label(widgets::secondary(line, &p));
+                });
+            } else if widgets::primary(ui, &p, copy::HERE_BUTTON, None).clicked() {
+                actions.push(Action::UseThisComputer);
+            }
+            if let Some(e) = app.local_hub_error() {
+                ui.label(RichText::new(e).font(theme::ui(size::SMALL)).color(p.failed));
+            }
+        });
+        card(ui, &p, card_w, |ui| {
+            ui.label(RichText::new(copy::ELSEWHERE).font(theme::bold(size::SECTION)));
+            ui.add_space(6.0);
+            ui.label(RichText::new(copy::ELSEWHERE_DETAIL).color(p.text2));
+            ui.add_space(8.0);
+            let (address, label) = &mut app.ui.hub_add;
+            let r = widgets::field(ui, &p, address, "Tailscale name or address", card_w - 4.0, false);
+            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            widgets::field(ui, &p, label, "Label (optional)", card_w - 4.0, false);
+            ui.label(widgets::secondary(copy::TAILSCALE, &p));
+            ui.add_space(6.0);
+            if let Some(line) = &trying {
+                ui.horizontal(|ui| {
+                    ui.add(egui::Spinner::new().size(14.0));
+                    ui.label(widgets::secondary(line.as_str(), &p));
+                });
+            } else if (widgets::plain(ui, &p, copy::ELSEWHERE_BUTTON, None).clicked() || enter)
+                && busy.is_none()
+                && !app.ui.hub_add.0.trim().is_empty()
             {
-                actions.push(Action::SelectHub(0));
+                let (address, label) = std::mem::take(&mut app.ui.hub_add);
+                actions.push(Action::TryHub(address, label));
+            }
+            if let Some(e) = app.hub_add_error() {
+                ui.label(RichText::new(e).font(theme::ui(size::SMALL)).color(p.failed));
             }
         });
     });

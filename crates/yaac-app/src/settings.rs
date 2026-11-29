@@ -1892,7 +1892,11 @@ fn hubs_page(ui: &mut egui::Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
                         } else {
                             let remove = ui.add_enabled_ui(h.removable, |ui| widgets::plain(ui, &p, "Remove", None)).inner;
                             if remove.on_disabled_hover_text("Switch to another hub first.").clicked() {
-                                app.ui.hub_remove_confirm = Some(h.index);
+                                if h.local {
+                                    actions.push(Action::RemoveLocalOpen);
+                                } else {
+                                    app.ui.hub_remove_confirm = Some(h.index);
+                                }
                             }
                             if widgets::plain(ui, &p, "Rename…", None).clicked() {
                                 app.ui.hub_remove_confirm = None;
@@ -1910,30 +1914,84 @@ fn hubs_page(ui: &mut egui::Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
             });
             ui.add_space(6.0);
         }
+        remove_local_panel(ui, app, actions);
+        if let Some(line) = app.local_hub_busy() {
+            ui.horizontal(|ui| {
+                ui.add(egui::Spinner::new().size(14.0));
+                ui.label(widgets::secondary(line, &p));
+            });
+        }
+        if let Some(e) = app.local_hub_error() {
+            ui.label(RichText::new(e).font(theme::ui(size::SMALL)).color(p.failed));
+        }
         reclaim_offer(ui, app, actions);
-        add_hub_form(ui, app, actions, false);
+        add_hub_form(ui, app, actions);
+        if app.can_run_hub_here() {
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if widgets::plain(ui, &p, crate::app::local_choice::copy::RUN_HERE, None).clicked() {
+                    actions.push(Action::UseThisComputer);
+                }
+                ui.label(widgets::secondary(crate::app::local_choice::copy::RUN_HERE_DETAIL, &p));
+            });
+        }
         return;
     }
     let _ = actions;
     ui.label(widgets::secondary("Hubs are kept by the app on this device.", &p));
 }
 
+/// Settings → Hubs → Remove This PC: what happens, the hub to switch to first, Remove.
 #[cfg(feature = "hub")]
-pub(crate) fn add_hub_form(ui: &mut egui::Ui, app: &mut YaacApp, actions: &mut Vec<Action>, first: bool) {
+fn remove_local_panel(ui: &mut egui::Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
+    let p = app.p;
+    let Some(v) = app.remove_local_view() else { return };
+    widgets::faint_frame(&p).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.label(RichText::new(&v.title).font(theme::bold(size::UI)));
+        ui.label(widgets::secondary(&v.text, &p));
+        if v.switch_needed {
+            ui.add_space(4.0);
+            if v.switch_choices.is_empty() {
+                ui.label(widgets::secondary("This window is attached to it and no other hub is saved: it will ask where the hub runs again.", &p));
+            } else {
+                ui.label(widgets::secondary("This window is attached to it. Switch to:", &p));
+                for (index, name) in &v.switch_choices {
+                    if ui.radio(v.switch_to == Some(*index), name.as_str()).clicked() {
+                        actions.push(Action::RemoveLocalSwitch(*index));
+                    }
+                }
+            }
+        }
+        if let Some(why) = &v.blocked {
+            ui.label(RichText::new(why).font(theme::ui(size::SMALL)).color(p.needs));
+        }
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            let ok = v.blocked.is_none() && (v.switch_choices.is_empty() || v.switch_to.is_some());
+            if ui.add_enabled_ui(ok, |ui| widgets::primary(ui, &p, "Remove", None)).inner.clicked() {
+                actions.push(Action::RemoveLocalConfirm);
+            }
+            if widgets::plain(ui, &p, "Cancel", None).clicked() {
+                actions.push(Action::RemoveLocalCancel);
+            }
+        });
+    });
+    ui.add_space(6.0);
+}
+
+#[cfg(feature = "hub")]
+pub(crate) fn add_hub_form(ui: &mut egui::Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
     let p = app.p;
     widgets::heading(ui, "Add a hub");
     ui.label(widgets::secondary("Enter the hub’s Tailscale name or address. On the hub, allow clients over Tailscale in the Android settings.", &p));
-    let mut form = |ui: &mut egui::Ui| {
+    let add = ui.horizontal(|ui| {
         let (address, label) = &mut app.ui.hub_add;
         let r = widgets::field(ui, &p, address, "Tailscale name or address", 280.0, false);
         let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-        if !first {
-            widgets::field(ui, &p, label, "Label (optional)", 280.0, false);
-        }
-        (widgets::primary(ui, &p, if first { "Connect" } else { "Add hub" }, None).clicked() || enter)
-            && !address.trim().is_empty()
-    };
-    let add = if first { form(ui) } else { ui.horizontal(form).inner };
+        widgets::field(ui, &p, label, "Label (optional)", 280.0, false);
+        (widgets::primary(ui, &p, "Add hub", None).clicked() || enter) && !address.trim().is_empty()
+    }).inner;
     if add {
         let (address, label) = std::mem::take(&mut app.ui.hub_add);
         actions.push(Action::AddHub(address, label));

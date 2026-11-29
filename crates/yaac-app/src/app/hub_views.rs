@@ -25,6 +25,8 @@ pub(crate) struct HubRow {
     /// Connected, Connecting…, Not reachable, Not attached.
     pub status: String,
     pub selected: bool,
+    /// This PC: Remove retires its hub (P435).
+    pub local: bool,
     pub removable: bool,
     /// Attach again now (the selected hub, when it is not connected).
     pub retry: bool,
@@ -135,6 +137,7 @@ impl YaacApp {
                 detail: h.detail(),
                 status,
                 selected,
+                local: h.is_local(),
                 removable: d.saved.removable(index),
                 retry,
                 reclaim: selected && reclaim,
@@ -322,9 +325,74 @@ pub(crate) mod tests {
         std::fs::write(config_dir.join(super::super::hubs::FILE), serde_json::to_vec(&hubs).unwrap()).unwrap();
     }
 
-    #[cfg(target_os = "linux")]
+    /// Starts and retirements of the hub on this computer, recorded instead of done.
+    #[derive(Default)]
+    pub(crate) struct FakeLocalHub {
+        pub activated: std::sync::Mutex<usize>,
+        pub retired: std::sync::Mutex<usize>,
+        pub refuse: std::sync::Mutex<Option<String>>,
+        pub usage: std::sync::Mutex<crate::local_hub::LocalHubUsage>,
+    }
+
+    impl crate::app::local_choice::LocalHubOps for FakeLocalHub {
+        fn activate(&self, _: &AttachConfig) -> Result<(), String> {
+            *self.activated.lock().unwrap() += 1;
+            Ok(())
+        }
+        fn retire(&self, _: &yaac_hub::HubPaths, _: &str) -> Result<(), String> {
+            if let Some(why) = self.refuse.lock().unwrap().clone() {
+                return Err(why);
+            }
+            *self.retired.lock().unwrap() += 1;
+            Ok(())
+        }
+        fn usage(&self, _: &yaac_hub::HubPaths, _: &str) -> Result<crate::local_hub::LocalHubUsage, String> {
+            Ok(*self.usage.lock().unwrap())
+        }
+    }
+
+    fn with_fake(app: &mut YaacApp) -> std::sync::Arc<FakeLocalHub> {
+        let fake = std::sync::Arc::new(FakeLocalHub::default());
+        app.desk_hubs.as_mut().unwrap().local_ops = Some(fake.clone());
+        fake
+    }
+
+    fn settled(app: &mut YaacApp) {
+        wait(app, "the hub on this computer was not started or stopped", |a| a.desk_hubs.as_ref().unwrap().local_job.is_none());
+    }
+
     #[test]
-    fn first_run_waits_for_a_hub_choice_and_saves_the_remote() {
+    fn a_fresh_install_asks_where_the_hub_runs_and_starts_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = local(dir.path());
+        let mut app = window(config.clone());
+        let fake = with_fake(&mut app);
+
+        assert!(app.choosing_hub(), "the first-run page");
+        assert!(app.desk_hubs.as_ref().unwrap().saved.hubs.is_empty(), "no This PC before it is chosen");
+        assert!(app.hub.is_none(), "even an attempt to start This PC would create a HubConn");
+        app.hub_upkeep();
+        assert!(app.hub.is_none());
+        assert_eq!(*fake.activated.lock().unwrap(), 0);
+        assert!(!config.paths.config_dir.join(super::super::hubs::FILE).exists());
+        assert!(!config.paths.settings_file().exists());
+        let reopened = window(config);
+        assert!(reopened.choosing_hub() && reopened.hub.is_none(), "still a fresh install");
+    }
+
+    #[test]
+    fn an_existing_install_skips_the_page() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = local(dir.path());
+        std::fs::create_dir_all(&config.paths.config_dir).unwrap();
+        std::fs::write(config.paths.settings_file(), b"{}").unwrap();
+        let app = window(config);
+        assert!(!app.choosing_hub());
+        assert!(app.hub.as_ref().is_some_and(|h| !h.config.is_remote()), "This PC, as before");
+    }
+
+    #[test]
+    fn choosing_another_computer_tests_it_saves_it_and_never_starts_a_hub_here() {
         let dir = tempfile::tempdir().unwrap();
         let config = local(dir.path());
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -332,35 +400,136 @@ pub(crate) mod tests {
         let hello = json!({ "build": crate::BUILD, "targets": [], "hubId": "h-remote", "hostName": "laptop" });
         fake_hub(listener, hello, Vec::new());
         let mut app = window(config.clone());
+        let fake = with_fake(&mut app);
 
-        assert!(app.desk_hubs.as_ref().unwrap().saved.needs_choice());
-        assert!(app.hub.is_none(), "even an attempt to start This PC would create a HubConn");
-        app.hub_upkeep();
-        assert!(app.hub.is_none());
-        assert!(!config.paths.settings_file().exists());
-
-        app.apply(vec![Action::AddHub(address.clone(), String::new())]);
+        app.apply(vec![Action::TryHub(address.clone(), "Laptop".into())]);
         assert_eq!(attached_to(&app).as_deref(), Some(address.as_str()));
-        wait(&mut app, "the first hub did not attach", |app| app.client.state.hub.attached);
+        assert!(app.choosing_hub(), "the page stays until it answers");
+        assert!(app.hub_trying().unwrap().contains(&address));
+        assert!(!config.paths.config_dir.join(super::super::hubs::FILE).exists(), "not saved before it answers");
+        wait(&mut app, "the hub did not answer", |app| !app.choosing_hub());
         let saved = super::super::hubs::SavedHubs::load(&config.paths.config_dir);
-        assert_eq!(saved.current().address.as_deref(), Some(address.as_str()));
+        assert_eq!((saved.hubs.len(), saved.current().address.as_deref()), (1, Some(address.as_str())));
+        assert_eq!(saved.current().name(), "Laptop");
+        assert!(saved.local_index().is_none(), "no This PC");
+        assert_eq!(*fake.activated.lock().unwrap(), 0, "no hub was started here");
         assert!(!config.paths.settings_file().exists());
         let reopened = window(config);
         assert_eq!(attached_to(&reopened).as_deref(), Some(address.as_str()));
+        assert!(!reopened.choosing_hub());
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
-    fn first_run_can_select_this_pc_explicitly() {
+    fn a_computer_that_does_not_answer_is_not_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = local(dir.path());
+        // Nothing listens there.
+        let address = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().to_string();
+        let mut app = window(config.clone());
+        app.apply(vec![Action::TryHub(address.clone(), String::new())]);
+        wait(&mut app, "the attempt did not fail", |app| app.hub.is_none());
+        assert!(app.choosing_hub());
+        assert!(app.hub_add_error().unwrap().contains("Could not reach"), "{:?}", app.hub_add_error());
+        assert_eq!(app.ui.hub_add.0, address, "the address stays typed");
+        assert!(!config.paths.config_dir.join(super::super::hubs::FILE).exists());
+    }
+
+    #[test]
+    fn choosing_this_computer_starts_the_hub_here() {
         let dir = tempfile::tempdir().unwrap();
         let config = local(dir.path());
         let mut app = window(config.clone());
+        let fake = with_fake(&mut app);
 
-        app.apply(vec![Action::SelectHub(0)]);
-        assert!(app.hub.as_ref().is_some_and(|h| !h.config.is_remote()));
+        app.apply(vec![Action::UseThisComputer]);
+        assert!(app.local_hub_busy().is_some());
+        settled(&mut app);
+        assert_eq!(*fake.activated.lock().unwrap(), 1);
+        assert!(!app.choosing_hub());
+        assert!(app.hub.as_ref().is_some_and(|h| !h.config.is_remote()), "attached to the local hub");
         let saved = super::super::hubs::SavedHubs::load(&config.paths.config_dir);
-        assert!(saved.current().is_local());
-        assert!(!saved.needs_choice());
+        assert!(saved.current().is_local() && !saved.needs_choice());
+    }
+
+    #[test]
+    fn this_pc_is_removed_after_switching_and_comes_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = local(dir.path());
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        fake_hub(listener, json!({ "build": crate::BUILD, "targets": [], "hubId": "h-lab", "hostName": "lab" }), vec![]);
+        save_hubs(&config.paths.config_dir, json!({ "hubs": [{}, { "address": address, "label": "Lab" }], "selected": "local" }));
+        std::fs::create_dir_all(&config.paths.data_dir).unwrap();
+        std::fs::write(config.paths.data_dir.join("kept"), b"x").unwrap();
+        let mut app = window(config.clone());
+        let fake = with_fake(&mut app);
+        *fake.usage.lock().unwrap() = crate::local_hub::LocalHubUsage { tailscale_enabled: true, remote_clients: 1 };
+        assert_eq!(attached_to(&app), None, "This PC is attached");
+        assert!(app.hub_rows()[0].removable);
+
+        app.apply(vec![Action::RemoveHub(0)]);
+        assert!(app.ui.remove_local.is_some(), "a confirmation first");
+        assert_eq!(*fake.retired.lock().unwrap(), 0);
+        wait(&mut app, "who uses the hub was not asked", |a| a.desk_hubs.as_ref().unwrap().usage.is_some());
+        let v = app.remove_local_view().unwrap();
+        assert!(v.text.contains("stops coordinating") && v.text.contains("will not start at login") && v.text.contains("keeps its data"), "{}", v.text);
+        assert!(v.text.contains("1 client"), "the phones are warned: {}", v.text);
+        assert!(!v.text.contains("agents run"), "never 'agents run here'");
+        assert!(v.switch_needed);
+        assert_eq!((v.switch_choices.clone(), v.switch_to), (vec![(1, "Lab".to_owned())], Some(1)));
+
+        app.apply(vec![Action::RemoveLocalConfirm]);
+        assert_eq!(attached_to(&app).as_deref(), Some(address.as_str()), "switched before the hub here stops");
+        settled(&mut app);
+        assert_eq!(*fake.retired.lock().unwrap(), 1, "the hub here was retired: stopped, no start at login");
+        let saved = super::super::hubs::SavedHubs::load(&config.paths.config_dir);
+        assert_eq!((saved.hubs.len(), saved.current().name().as_str()), (1, "Lab"));
+        assert!(config.paths.data_dir.join("kept").exists(), "its data stays");
+        assert!(app.can_run_hub_here());
+
+        // Run a hub on this computer: back, first in the list; the window stays on Lab.
+        app.apply(vec![Action::UseThisComputer]);
+        settled(&mut app);
+        assert_eq!(*fake.activated.lock().unwrap(), 1);
+        let d = app.desk_hubs.as_ref().unwrap();
+        assert_eq!(d.saved.local_index(), Some(0));
+        assert_eq!(d.saved.current().name(), "Lab");
+        assert_eq!(attached_to(&app).as_deref(), Some(address.as_str()));
+        assert!(!app.can_run_hub_here());
+    }
+
+    #[test]
+    fn removing_the_only_hub_goes_back_to_the_first_run_page() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = local(dir.path());
+        save_hubs(&config.paths.config_dir, json!({ "hubs": [{}], "selected": "local" }));
+        let mut app = window(config.clone());
+        let fake = with_fake(&mut app);
+        app.apply(vec![Action::RemoveHub(0)]);
+        let v = app.remove_local_view().unwrap();
+        assert!(v.switch_needed && v.switch_choices.is_empty());
+        app.apply(vec![Action::RemoveLocalConfirm]);
+        assert!(app.hub.is_none(), "detached before the hub here stops");
+        settled(&mut app);
+        assert_eq!(*fake.retired.lock().unwrap(), 1);
+        assert!(app.choosing_hub());
+        let reopened = window(config);
+        assert!(reopened.choosing_hub() && reopened.hub.is_none(), "an empty list stays a choice");
+    }
+
+    #[test]
+    fn a_refused_removal_keeps_this_pc_and_attaches_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = local(dir.path());
+        save_hubs(&config.paths.config_dir, json!({ "hubs": [{}], "selected": "local" }));
+        let mut app = window(config);
+        let fake = with_fake(&mut app);
+        *fake.refuse.lock().unwrap() = Some("a transfer is running".into());
+        app.apply(vec![Action::RemoveHub(0), Action::RemoveLocalConfirm]);
+        settled(&mut app);
+        assert!(app.local_hub_error().unwrap().contains("a transfer is running"));
+        assert_eq!(app.desk_hubs.as_ref().unwrap().saved.local_index(), Some(0));
+        assert!(app.hub.as_ref().is_some_and(|h| !h.config.is_remote()), "attached to This PC again");
     }
 
     #[test]
@@ -455,7 +624,7 @@ pub(crate) mod tests {
         assert_eq!(app.hub_badge().as_deref(), Some("T"), "two hubs: the badge shows");
         let rows = app.hub_rows();
         assert_eq!((rows[1].name.as_str(), rows[1].status.as_str(), rows[1].selected), ("Lab", "Not attached", false));
-        assert!(!rows[0].removable && rows[1].removable);
+        assert!(rows[0].removable && rows[1].removable, "This PC through its own confirmation (P435)");
 
         app.apply(vec![Action::SelectHub(1)]);
         assert_eq!(attached_to(&app).as_deref(), Some(a_addr.as_str()));
