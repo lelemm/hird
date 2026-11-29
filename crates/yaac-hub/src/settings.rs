@@ -176,6 +176,28 @@ impl Settings {
         });
     }
 
+    /// Names this PC's Windows target, seen from a hub that moved into its WSL (P429): a
+    /// `windowsInterop` target still named as [`Settings::ensure_local_target`] seeded it on
+    /// Windows (`local`, `local (2)`, …) becomes [`WINDOWS_TARGET_NAME`] — there `local` is the
+    /// distro itself. A name the user chose is kept. Whether anything changed.
+    pub(crate) fn name_windows_target(&mut self) -> bool {
+        let mut changed = false;
+        for i in 0..self.targets.len() {
+            let t = &self.targets[i];
+            if !matches!(t.transport, TargetTransport::WindowsInterop(_)) || !seeded_local_name(t.name.as_str()) {
+                continue;
+            }
+            let id = t.id.clone();
+            let name = std::iter::once(WINDOWS_TARGET_NAME.to_owned())
+                .chain((2..).map(|n| format!("{WINDOWS_TARGET_NAME} ({n})")))
+                .find(|name| self.name_is_free(name, Some(&id)))
+                .expect("a unique name");
+            self.targets[i].name = TargetName::new(name);
+            changed = true;
+        }
+        changed
+    }
+
     /// The target with this id.
     pub fn target(&self, id: &TargetId) -> Option<&TargetDef> {
         self.targets.iter().find(|t| &t.id == id)
@@ -186,6 +208,16 @@ impl Settings {
         let wanted = name.trim().to_lowercase();
         !self.targets.iter().any(|t| Some(&t.id) != except && t.name.as_str().trim().to_lowercase() == wanted)
     }
+}
+
+/// The name of this PC's Windows target in a hub that moved into its WSL (P429).
+pub const WINDOWS_TARGET_NAME: &str = "This PC (Windows)";
+
+/// A name [`Settings::ensure_local_target`] gives: `local`, `local (2)`, ….
+fn seeded_local_name(name: &str) -> bool {
+    let name = name.trim();
+    name == "local"
+        || name.strip_prefix("local (").and_then(|r| r.strip_suffix(')')).is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// A new opaque id: `<prefix>` followed by 24 hex digits. Contains no `/`, so it is safe in
@@ -204,4 +236,33 @@ pub fn new_id(prefix: &str) -> String {
     hasher.write_u8(0x5a);
     let low = hasher.finish() & 0xffff_ffff;
     format!("{prefix}{high:016x}{low:08x}")
+}
+
+#[cfg(test)]
+mod tests {
+    use yaac_protocol::attach::{TargetTransport, WindowsInteropTransport, WslTransport};
+    use yaac_protocol::{TargetId, TargetName};
+
+    use super::{Settings, TargetDef, WINDOWS_TARGET_NAME};
+
+    fn def(id: &str, name: &str, transport: TargetTransport) -> TargetDef {
+        TargetDef { id: TargetId::new(id), name: TargetName::new(name), transport, enabled: true, extra: serde_json::Map::new() }
+    }
+
+    #[test]
+    fn the_pcs_windows_target_loses_its_seeded_local_name_but_keeps_one_the_user_chose() {
+        let windows = || TargetTransport::WindowsInterop(WindowsInteropTransport { exe: "/mnt/c/YAAC/yaac.exe".into() });
+        let mut s = Settings::first_run(false, false);
+        s.targets = vec![
+            def("t1", "local", windows()),
+            def("t2", "Ubuntu", TargetTransport::Local(super::LocalTransport {})),
+            def("t3", "local (2)", windows()),
+            def("t4", "My desktop", windows()),
+            def("t5", "local", TargetTransport::Wsl(WslTransport { distro: "Debian".into(), user: None })),
+        ];
+        assert!(s.name_windows_target());
+        let names: Vec<&str> = s.targets.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, [WINDOWS_TARGET_NAME, "Ubuntu", "This PC (Windows) (2)", "My desktop", "local"]);
+        assert!(!s.name_windows_target(), "once named, nothing changes again");
+    }
 }

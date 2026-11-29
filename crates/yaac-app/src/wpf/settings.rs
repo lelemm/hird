@@ -9,7 +9,7 @@ use yaac_core::display::{Host, Renderer, in_use_line, offered};
 use yaac_core::first_run;
 use yaac_core::keys::{Chord, MouseButton, canonical_key, format_chords};
 use yaac_core::prefs::SendKey;
-use yaac_core::settings::{self as model, DistroPicker, SshAction};
+use yaac_core::settings::{self as model, DistroPicker, SshAction, TargetAction};
 use yaac_core::ssh_setup::{
     Credential, Phase, Revoke, RevokePhase, Secret, SetupRecord, SignInMethod, SshConn, SshSetup,
     StepMark, form_ready,
@@ -331,6 +331,28 @@ fn targets(app: &YaacApp) -> Value {
             "actions": [args(toggle("target.enabled", "Enabled", *on, true), json!({ "target": id }))] }));
     }
     sections.push(section("local", "Local", local));
+
+    // This PC's Windows, from a hub in one of its WSL distros (`windowsInterop`, P429).
+    if !v.windows.is_empty() {
+        let rows = v.windows.iter().map(|row| {
+            let context = json!({ "target": row.id });
+            let mut actions = vec![args(toggle("target.enabled", "Enabled", row.enabled, true), context.clone())];
+            actions.extend(row.actions.iter().map(|a| {
+                args(
+                    match a {
+                        TargetAction::Retry => action("target.retry", "Retry", true),
+                        TargetAction::UpdateNow => action("target.updateDaemon", "Update now", true),
+                        TargetAction::UpdateUnavailable(why) => with(action("target.updateDaemon", "Update now", false), json!({ "detail": why })),
+                    },
+                    context.clone(),
+                )
+            }));
+            let detail = row.daemon.iter().cloned().chain(std::iter::once(row.exe.clone())).collect::<Vec<_>>().join(" · ");
+            json!({ "id": format!("windows:{}", row.id), "label": row.name, "status": row.line, "detail": detail,
+                "tone": tone(row.mark), "actions": actions })
+        }).collect();
+        sections.push(section("windows", model::WINDOWS_HEADING, rows));
+    }
 
     let mut ssh = Vec::new();
     if v.ssh.is_empty() {
@@ -1433,6 +1455,7 @@ pub(super) fn command(
         }
         "target.enabled" => Action::TargetEnabled(target_id(app, values)?, checked(values)?),
         "target.retry" => Action::Retry(target_id(app, values)?),
+        "target.updateDaemon" => Action::UpdateDaemon(target_id(app, values)?),
         "target.remove" => {
             let target = target_id(app, values)?;
             if app
@@ -2224,6 +2247,37 @@ fn ssh_config_hosts() -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_pcs_windows_target_is_listed_with_its_yaacd_and_update_now() {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::demo_app(&ctx);
+        let mut entries: Vec<_> = app.client.state.targets.iter().map(|t| t.entry.clone()).collect();
+        entries.push(serde_json::from_value(json!({
+            "id": "tw", "name": "This PC (Windows)", "transport": { "kind": "windowsInterop", "exe": "/mnt/c/YAAC/yaac.exe" },
+            "enabled": true,
+            "state": { "status": "connected", "daemon": { "build": "0.1.0+1062", "older": true, "canUpdate": true, "schemaHashMatches": true } }
+        })).unwrap());
+        app.client.state.set_targets(entries);
+        let page = targets(&app);
+        let windows = page["sections"].as_array().unwrap().iter().find(|s| s["id"] == "windows").expect("a Windows section");
+        assert_eq!(windows["title"], "Windows");
+        let row = &windows["rows"][0];
+        assert_eq!(row["label"], "This PC (Windows)");
+        assert_eq!(row["status"], "Ready");
+        assert_eq!(row["detail"], "yaacd 0.1.0+1062 · older than this YAAC; it is updated when idle · /mnt/c/YAAC/yaac.exe");
+        let ids: Vec<&str> = row["actions"].as_array().unwrap().iter().map(|a| a["id"].as_str().unwrap()).collect();
+        assert_eq!(ids, ["target.enabled", "target.updateDaemon"]);
+        assert_eq!(row["actions"][1]["label"], "Update now");
+        // Update now with a turn in progress there asks first (components::update_now_dialog).
+        let t = TargetId::new("tw");
+        app.client.state.upsert_summary(&t, serde_json::from_value(json!({
+            "id": "a", "instance": "fake", "title": "a", "cwd": "/w", "state": "running", "control": "mine", "originKind": "yaac",
+            "createdAt": "2026-01-01T00:00:00Z", "updatedAt": "2026-01-01T00:00:00Z"
+        })).unwrap());
+        command(&mut app, &mut None, "settings.action", &json!({ "id": "target.updateDaemon", "values": { "target": "tw" } })).unwrap();
+        assert_eq!(app.ui.update_now.as_ref().map(|d| d.target.clone()), Some(t));
+    }
 
     #[test]
     fn on_android_the_notification_page_says_the_settings_are_the_hubs() {

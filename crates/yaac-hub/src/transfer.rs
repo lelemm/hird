@@ -501,6 +501,8 @@ pub fn rewrite_settings(settings: &Settings, dest: &TargetId, this_host: &str, s
     if let Some(known) = ssh_dir.map(|d| d.join("known_hosts")).filter(|k| k.is_file()) {
         files.push(MovedFile { path: known, name: "data/ssh/known_hosts".into() });
     }
+    // This PC's Windows target is no longer the new hub's `local` (P429).
+    out.name_windows_target();
     out.hub.tailscale_attach = true;
     (out, files)
 }
@@ -591,6 +593,7 @@ mod tests {
         let t = |id: &str| new.targets.iter().find(|t| t.id.as_str() == id).unwrap();
         assert!(matches!(t("ubuntu").transport, TargetTransport::Local(_)), "the destination is the new hub's own");
         assert_eq!(t("local").transport, TargetTransport::WindowsInterop(WindowsInteropTransport { exe: exe.into() }));
+        assert_eq!(t("local").name.as_str(), crate::settings::WINDOWS_TARGET_NAME, "named for what it is now");
         assert_eq!(t("debian").transport, settings.targets[2].transport, "wsl.exe works from inside WSL");
         for id in ["local", "ubuntu", "debian", "box"] {
             assert!(t(id).enabled, "{id}");

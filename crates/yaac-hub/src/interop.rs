@@ -29,6 +29,22 @@ pub const BRIDGE_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 pub struct InteropConnector {
     /// `yaac.exe` as WSL sees it (`/mnt/c/…/yaac.exe`).
     pub exe: String,
+    /// The `yaacd` build `<exe> local-daemon` starts when nothing serves on Windows
+    /// ([`Connector::daemon_build`]): YAAC for Windows starts the bundle it was built with
+    /// (`<version>+<id>`, [`crate::config::local_config`]), and the hub in WSL is the same
+    /// release as that install — the move places this build's Linux hub, and an update of YAAC
+    /// for Windows brings the hub to its build (P423). So the hub declares its own daemon build
+    /// ([`InteropConnector::new`]), and an older Windows `yaacd` is updated as any local one is
+    /// (P429). Should the install be older after all, the old build serves again after the
+    /// hand-over and the loop guard shows the update as stuck, with why; it is not asked again.
+    pub build: Option<String>,
+}
+
+impl InteropConnector {
+    /// `<exe> local-daemon`, starting this hub's own daemon build.
+    pub fn new(exe: impl Into<String>) -> Self {
+        Self { exe: exe.into(), build: Some(env!("YAAC_DAEMON_VERSION").to_owned()) }
+    }
 }
 
 impl Connector for InteropConnector {
@@ -54,6 +70,10 @@ impl Connector for InteropConnector {
 
     fn describe(&self) -> String {
         format!("windows: {} {LOCAL_DAEMON_COMMAND}", self.exe)
+    }
+
+    fn daemon_build(&self) -> Option<String> {
+        self.build.clone()
     }
 }
 
@@ -218,6 +238,15 @@ mod tests {
 #[cfg(test)]
 mod local_daemon_tests {
     use super::*;
+
+    #[test]
+    fn the_windows_target_declares_the_hubs_own_daemon_build_so_an_older_one_can_be_updated() {
+        // P429: without a declared build the hub never offers a hand-over (canUpdate false), and
+        // an older Windows yaacd kept serving with no Update now.
+        let c = InteropConnector::new("/mnt/c/YAAC/yaac.exe");
+        assert_eq!(c.daemon_build().as_deref(), Some(env!("YAAC_DAEMON_VERSION")));
+        assert_eq!(c.describe(), "windows: /mnt/c/YAAC/yaac.exe local-daemon");
+    }
 
     #[tokio::test]
     async fn local_daemon_ends_soon_after_its_input_closes() {

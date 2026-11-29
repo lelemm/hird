@@ -631,7 +631,8 @@ connections (invariant #14).
 - **Which build is newer.** Each target's connector names the build it installs and starts
   (`Connector::daemon_build`): for WSL and SSH, the hub's embedded bundle, whose install
   folder is `<version>+<id>-<sha16>` (the build id is in the folder name since P92); for the
-  local target, only a build the configuration declares. The hub hands over only to a
+  local target, only a build the configuration declares; for the PC's Windows from a hub in
+  its WSL (`windowsInterop`), the hub's own daemon build (P429). The hub hands over only to a
   **strictly higher build number** than the serving daemon's; a serving development build
   counts as older than any numbered one, so a release replaces it (P94). No bundle, a
   development bundle, or the same or an older build: no hand-over, and no **Update now**
