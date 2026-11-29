@@ -35,10 +35,19 @@ pub(super) fn is_restart(build: &str) -> bool {
 }
 
 fn reexec(exe: &Path, build: &str) -> io::Error {
-    Command::new(exe)
-        .args(std::env::args_os().skip(1))
-        .env(RESTART, restart_marker(build))
-        .exec()
+    // `exec` only returns on failure; retry briefly on ETXTBSY (see `check_version`).
+    let mut tries = 0;
+    loop {
+        let e = Command::new(exe)
+            .args(std::env::args_os().skip(1))
+            .env(RESTART, restart_marker(build))
+            .exec();
+        if e.raw_os_error() != Some(26) || tries >= 50 {
+            return e;
+        }
+        tries += 1;
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
 }
 
 pub(super) fn asset(manifest: &Manifest) -> Result<&Artifact, String> {
@@ -414,13 +423,26 @@ fn unpack(archive: &Path, dir: &Path) -> io::Result<()> {
 
 fn check_version(exe: &Path, build: &str) -> Result<(), String> {
     let mut out = tempfile::tempfile().map_err(|e| e.to_string())?;
-    let mut child = Command::new(exe)
-        .arg("--version")
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .stdout(out.try_clone().map_err(|e| e.to_string())?)
-        .spawn()
-        .map_err(|e| format!("cannot run the staged YAAC --version: {e}"))?;
+    // A file just written can briefly be "Text file busy" (ETXTBSY): a process another
+    // thread forks at that moment inherits the write descriptor until it execs. Retry the
+    // spawn for a short while rather than failing the update (seen in the full test run).
+    let mut tries = 0;
+    let mut child = loop {
+        let spawned = Command::new(exe)
+            .arg("--version")
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .stdout(out.try_clone().map_err(|e| e.to_string())?)
+            .spawn();
+        match spawned {
+            Ok(child) => break child,
+            Err(e) if e.raw_os_error() == Some(26) && tries < 50 => {
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(e) => return Err(format!("cannot run the staged YAAC --version: {e}")),
+        }
+    };
     let deadline = Instant::now() + Duration::from_secs(10);
     let status = loop {
         if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
