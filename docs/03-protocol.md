@@ -649,12 +649,16 @@ yaacd:  { mode: "replay", epoch: 3, fromSeq: 399, headSeq: 431, control: "free" 
 - **Rewrites never cost a turn (P426).** Compaction and trimming rewrite the events file: a
   temporary file, then a rename over it. Windows refuses to replace a file while any handle to
   it is open (libuv's rename has no POSIX semantics), so `yaacd` closes its own append handle
-  for the swap and reopens it after, and retries a held file briefly (about 150 ms). A rewrite
-  that still fails leaves the events file whole and as it was, removes its temporary file, is
-  logged once until one succeeds, and is not tried again for 10 s; it never throws into a
-  turn's completion, an acknowledgement or an append. A turn's completion saves the thread
-  record and the index before it compacts. A leftover temporary file is removed when the
-  journal is opened: the rename is the commit point, so it never holds the journal.
+  for the swap and retries a held file briefly (about 150 ms). It opens a fallback append file
+  first. If the primary file cannot be reopened, new events are fsynced to the fallback and
+  replayed in sequence across both files. The daemon retries merging them back into the primary
+  file, including after restart. Compaction and trimming wait while the fallback is active.
+  A failed rewrite leaves the previous events file whole and logs once, with a 10 s backoff.
+  The replay boundary moves only when a trim commits. A later acknowledgement at the same
+  position can retry it. A temporary failure to save ack metadata does not fail the
+  acknowledgement. A turn's completion saves the thread record and the index before
+  compaction. Opening the journal removes leftover rewrite temp files. The rename is the
+  commit point.
 
 ## The thread index
 

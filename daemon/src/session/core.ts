@@ -629,8 +629,6 @@ export class Core {
   /** Turns and requests that were live when the previous daemon stopped. */
   private async reconcileAfterRestart(): Promise<void> {
     for (const rt of this.threads.values()) {
-      const inst = this.registry.get(rt.record.instance);
-      const provider = inst?.provider ?? null;
       const journal = rt.openJournal(this.opts.journal, false);
       // The journal can know a running turn the runtime file lost: a crash of the whole
       // machine loses what had not reached the disk yet. Its last turn started and not ended.
@@ -641,28 +639,24 @@ export class Core {
           rt.turnOrigin = open.origin;
         }
       }
-      let survived = false;
-      if (rt.activeTurn && provider?.runningTurn) {
-        survived = (await provider.runningTurn(rt.record.native).catch(() => null)) === rt.activeTurn;
+      const turn = rt.activeTurn;
+      const running = turn ? await this.probeRunningTurn(rt, NOW_INTERRUPT_WAIT_MS) : undefined;
+      const ended = turn !== null && running === null && rt.activeTurn === turn;
+      if (turn && rt.activeTurn === turn && running !== turn && !ended) {
+        this.noticeItem(rt, "warning", "YAAC could not verify whether the previous turn is still running. It remains open.");
       }
       for (const r of rt.requests.values()) {
         // An answer handed over but not confirmed: yaacd cannot tell whether it arrived.
         if (r.state === "submitted") this.setRequestState(rt, r, "unknown", null);
-        else if (r.state === "pending" && !survived && r.requestKind !== "meshPermission") this.setRequestState(rt, r, "expired", null);
+        else if (r.state === "pending" && ended && r.turnId === turn && r.requestKind !== "meshPermission") this.setRequestState(rt, r, "expired", null);
       }
       // A queued message handed over when the previous daemon stopped: yaacd cannot tell
       // whether the harness took it. It is shown, never re-sent.
-      const unsure = rt.userQueue.filter((q) => q.dispatching);
-      if (unsure.length > 0) {
-        rt.userQueue = rt.userQueue.filter((q) => !q.dispatching);
-        rt.saveQueue();
-        for (const q of unsure) {
-          this.queueEvent(rt, "removed", q);
-          this.noticeItem(rt, "warning", "yaacd stopped while handing a queued message to the agent. It may or may not have arrived; it will not be sent again automatically.");
-        }
+      for (const q of rt.userQueue.filter((q) => q.dispatching)) {
+        this.uncertainQueued(rt, q, "yaacd stopped during delivery.");
       }
-      if (rt.activeTurn && survived) rt.saveRuntime();
-      if (rt.activeTurn && !survived) {
+      if (rt.activeTurn && !ended) rt.saveRuntime();
+      if (rt.activeTurn && ended) {
         const turnId = rt.activeTurn;
         const end = journal.entries().findLast(({ event }) => event.type === "turnCompleted" && event.turnId === turnId)?.event;
         const status = end?.type === "turnCompleted" ? end.status : "interrupted";
@@ -2427,7 +2421,7 @@ export class Core {
         started = await provider.startThread({ cwd, model, effort: p.effort ?? null, mode: p.mode ?? null, fast, ultrafast, beforeFirstPrompt }, input);
       } catch (e) {
         this.finishPendingStart(key);
-        if (launchStoreKey !== undefined && e instanceof InputOutcomeUnknown) throw rpc("outcome_unknown", e.message);
+        if (e instanceof InputOutcomeUnknown) throw rpc("outcome_unknown", e.message);
         throw rpc("provider_unavailable", `${instance.descriptor.displayName} could not start the thread: ${(e as Error).message}`);
       }
       const firstText = parts.find((x) => x.type === "text") as { text?: string } | undefined;
@@ -2978,10 +2972,6 @@ export class Core {
     const entry = rt.userQueue[0]!;
     entry.dispatching = true;
     rt.saveQueue();
-    const settle = () => {
-      entry.dispatching = false;
-      rt.saveQueue();
-    };
     const work: Work = {
       origin: "user",
       parts: entry.input,
@@ -2995,17 +2985,37 @@ export class Core {
         this.queueEvent(rt, "delivered", entry, turnId);
       },
       onFailed: (e) => {
-        // The harness refused it: never re-sent blindly; the queue waits for the user.
-        settle();
+        if (!rt.userQueue.includes(entry)) return;
+        if (e instanceof RpcError && e.code === "outcome_unknown") {
+          this.uncertainQueued(rt, entry, e.message);
+          return;
+        }
+        // A definite refusal leaves the message queued for the user.
+        delete entry.dispatching;
+        rt.saveQueue();
         rt.queuePaused = true;
         this.noticeItem(rt, "warning", `A queued message could not be delivered: ${e.message}. It is still queued; edit, send, or cancel it.`);
       },
       resolve: () => {},
-      reject: () => {
-        if (rt.userQueue.includes(entry) && entry.dispatching) settle();
-      },
+      reject: () => {},
     };
     void this.execute(rt, work);
+  }
+
+  private uncertainQueued(rt: ThreadRuntime, entry: QueuedEntry, reason: string): void {
+    const preview = entry.input.flatMap((part) => part.type === "text" ? [part.text] : []).join(" ").trim().slice(0, 200);
+    const item: Item = {
+      id: `notice:queued:${entry.queueId}`, turnId: "", status: "completed", kind: "notice", noticeKind: "warning",
+      text: `Delivery of a queued message is uncertain. It may have arrived and will not be sent again automatically. ${reason}${preview ? `\n\n${preview}` : ""}`,
+    };
+    // Record the outcome before removing the dispatch marker. Recovery never resends
+    // a dispatching entry, including a crash between these writes.
+    if (!this.journalOf(rt).entries().some(({ event }) => event.type === "itemCompleted" && event.item.id === item.id)) {
+      this.append(rt, { type: "itemCompleted", item }, undefined, true);
+    }
+    this.queueEvent(rt, "removed", entry);
+    rt.userQueue = rt.userQueue.filter((q) => q !== entry);
+    rt.saveQueue();
   }
 
   /**
@@ -3063,11 +3073,14 @@ export class Core {
   /**
    * Stops a thread and holds it. The outcome is real: `stopped` (its turn ended),
    * `wasNotRunning`, or `didNotRespond` (the turn had not ended after `waitMs`; then, where
-   * yaacd owns the harness process, that process is ended).
+   * yaacd owns the harness process, it attempts to end it).
    */
   async stopAndHold(rt: ThreadRuntime, hold: ThreadHold, waitMs: number): Promise<{ outcome: "stopped" | "wasNotRunning" | "didNotRespond"; detail?: string }> {
     this.setHold(rt, hold);
-    this.noticeItem(rt, "stopped", `Stopped by ${hold.label}.`);
+    const stopped = (detail?: string) => {
+      this.noticeItem(rt, "stopped", `Stopped by ${hold.label}.`);
+      return { outcome: "stopped" as const, detail };
+    };
     const turn = rt.activeTurn;
     if (!turn) return { outcome: "wasNotRunning" };
     const provider = this.registry.get(rt.record.instance)?.provider;
@@ -3075,17 +3088,22 @@ export class Core {
     const deadline = Date.now() + waitMs;
     await Promise.race([provider.interrupt(rt.record.native, turn).catch(() => {}), sleepMs(waitMs)]);
     while (rt.activeTurn === turn && Date.now() < deadline) await sleepMs(20);
-    if (rt.activeTurn !== turn) return { outcome: "stopped" };
+    if (rt.activeTurn !== turn) return stopped();
     // A turn the harness is not running at all (its process is gone) cannot answer a Stop.
-    if (await this.endLostTurn(rt, turn)) return { outcome: "stopped", detail: LOST_TURN_STOPPED };
+    if (await this.endLostTurn(rt, turn, waitMs)) return stopped(LOST_TURN_STOPPED);
+    if (rt.activeTurn !== turn) return stopped();
     if (typeof provider.forceStop === "function") {
       await Promise.race([provider.forceStop(rt.record.native).catch(() => {}), sleepMs(waitMs)]);
       const until = Date.now() + waitMs;
       while (rt.activeTurn === turn && Date.now() < until) await sleepMs(20);
-      if (rt.activeTurn === turn && await this.endLostTurn(rt, turn)) return { outcome: "didNotRespond", detail: "its harness process was ended" };
-      return { outcome: "didNotRespond", detail: rt.activeTurn !== turn ? "its harness process was ended" : "ending its harness process did not end the turn either" };
+      if (rt.activeTurn === turn) await this.endLostTurn(rt, turn, waitMs);
+      if (rt.activeTurn !== turn) {
+        this.noticeItem(rt, "stopped", `Stopped by ${hold.label}.`);
+        return { outcome: "didNotRespond", detail: "its turn ended after force Stop" };
+      }
+      return { outcome: "didNotRespond", detail: "YAAC could not confirm that the turn ended and the thread remains held" };
     }
-    return { outcome: "didNotRespond", detail: "YAAC does not own this harness's process (it is shared), so it could not end it; the thread is held and nothing more is sent to it" };
+    return { outcome: "didNotRespond", detail: "YAAC does not own this shared harness process. It could not confirm that the turn ended, and the thread remains held" };
   }
 
   /**
@@ -3095,20 +3113,29 @@ export class Core {
    * `failed`, with the reason, through the same path as a completion from the harness; nothing
    * is sent again (invariant 10).
    */
-  private async endLostTurn(rt: ThreadRuntime, turn: TurnId): Promise<boolean> {
+  private async endLostTurn(rt: ThreadRuntime, turn: TurnId, waitMs: number): Promise<boolean> {
     if (rt.activeTurn !== turn) return false;
-    const provider = this.registry.get(rt.record.instance)?.provider;
-    if (!provider?.runningTurn) return false;
-    let running: TurnId | null;
-    try {
-      running = await provider.runningTurn(rt.record.native);
-    } catch {
-      return false;
-    }
+    const running = await this.probeRunningTurn(rt, waitMs);
     if (running !== null || rt.activeTurn !== turn) return false;
     this.opts.log(`turn ${turn} of ${rt.id} is not running in its harness (its process is gone); ended as failed`);
     this.onProviderEvent(rt.record.instance, { type: "turnCompleted", thread: rt.record.native, turnId: turn, status: "failed", error: LOST_TURN, usage: null, at: nowIso() });
     return rt.activeTurn !== turn;
+  }
+
+  private async probeRunningTurn(rt: ThreadRuntime, waitMs: number): Promise<TurnId | null | undefined> {
+    const provider = this.registry.get(rt.record.instance)?.provider;
+    if (!provider?.runningTurn) return undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        provider.runningTurn(rt.record.native),
+        new Promise<undefined>((resolve) => { timer = setTimeout(() => resolve(undefined), waitMs); }),
+      ]);
+    } catch {
+      return undefined;
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   /**
@@ -3157,8 +3184,11 @@ export class Core {
       if (ext.external) {
         rt.dispatching = false;
         this.setExternal(rt, raw);
-        if (work.origin !== "mesh") work.reject(notActed("thread_in_use", `this thread is in use in ${ext.holder ?? "another program"}; it can only be watched`));
-        else rt.queue.unshift(work);
+        if (work.origin !== "mesh") {
+          const err = notActed("thread_in_use", `this thread is in use in ${ext.holder ?? "another program"}; it can only be watched`);
+          work.onFailed?.(err.error);
+          work.reject(err);
+        } else rt.queue.unshift(work);
         return;
       }
       if (work.origin === "mesh") {
@@ -3228,7 +3258,7 @@ export class Core {
       if (rt.canDispatch()) this.afterIdle(rt);
     } catch (e) {
       rt.dispatching = false;
-      const err = handedOver && work.origin === "mesh"
+      const err = handedOver
         ? rpc("outcome_unknown", (e as Error).message)
         : e instanceof NotActed || e instanceof RpcError ? e : rpc("internal_error", (e as Error).message);
       work.onFailed?.(err instanceof NotActed ? err.error : err);
@@ -3567,7 +3597,9 @@ export class Core {
   private async endIfLost(rt: ThreadRuntime, turn: TurnId): Promise<void> {
     const deadline = Date.now() + NOW_INTERRUPT_WAIT_MS;
     while (rt.activeTurn === turn && Date.now() < deadline) await sleepMs(50);
-    await this.endLostTurn(rt, turn).catch(() => false);
+    if (rt.activeTurn !== turn) return;
+    await this.endLostTurn(rt, turn, NOW_INTERRUPT_WAIT_MS).catch(() => false);
+    if (rt.activeTurn === turn && !rt.deleted) this.noticeItem(rt, "warning", "YAAC could not confirm that the turn ended after Stop. It remains open.");
   }
 
   async turnSteer(client: ClientLink, p: TurnSteerParams): Promise<void> {
@@ -3934,7 +3966,7 @@ export class Core {
       started = await provider.startThread({ cwd: src.record.cwd, model, effort: p.effort ?? null, mode: p.mode ?? null, beforeFirstPrompt }, input);
     } catch (e) {
       this.finishPendingStart(key);
-      if (launchStoreKey !== undefined && e instanceof InputOutcomeUnknown) throw rpc("outcome_unknown", e.message);
+      if (e instanceof InputOutcomeUnknown) throw rpc("outcome_unknown", e.message);
       throw rpc("provider_unavailable", `${dest.descriptor.displayName} could not start the thread: ${(e as Error).message}`);
     }
     const title = `${this.summaryOf(src).title} (fork)`;

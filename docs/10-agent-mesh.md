@@ -406,14 +406,16 @@ in, and every approval that mode still asks for goes to the user as usual.
   its mailbox, and any that arrive from other agents, wait; their senders are told it is
   stopped. It runs again when the agent that stopped it — or the user — sends it a message, or
   the user resumes it. Its state is shown as *stopped*, with who stopped it.
-- **The worker is told.** Its transcript gets a notice — "Stopped by *orchestrator*" — so the
+- **The worker is told.** A confirmed stop puts "Stopped by *orchestrator*" in its transcript, so the
   next turn, and the user reading it, know why the work broke off.
 - **A real answer.** The tool reports, per thread: *stopped*, *was not running*, or *did not
   respond*. Across machines it waits for the other daemon's answer instead of reporting "asked".
 - **If the harness does not comply.** The interrupt is a request to the harness. If the turn
   has not ended after a few seconds the result is *did not respond*, and the thread is held
   anyway, so nothing more is sent to it. Where YAAC owns the harness process (Claude Code) it
-  ends that process; where it does not (the shared Codex daemon) it cannot, and says so.
+  attempts to end that process and waits for confirmation. For the shared Codex daemon, the
+  bounded status probe is the last check. If yaacd cannot confirm that the turn ended, it
+  says so and leaves the turn open.
 - **If the harness is not running the turn at all** (its process is gone, and nothing said
   so), the harness's own answer that no turn runs ends the turn as *failed*, with that
   reason, and the result is *stopped* ([P425](05-threads.md#a-turn-whose-harness-is-gone-p425)).

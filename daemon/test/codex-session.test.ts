@@ -393,3 +393,89 @@ test("codex + session layer: early foreign events are journaled before a sub-age
     fs.rmSync(home, { recursive: true, force: true });
   }
 });
+
+test("an unavailable Codex turn probe at startup preserves the running turn and its approval", async () => {
+  const home = tmpHome("yaac-cx-probe-");
+  const fake = await FakeCodex.start(path.join(home, "codex.sock"));
+  const config = { factories: [codexProviderFactory], env: { YAAC_FAKE_PROVIDER: "0", YAAC_CODEX_PROVIDER: "0" } };
+  const thread = { id: "thread-with-approval", cwd: home, status: { type: "idle" } };
+  fake.handlers.set("account/read", () => ({ account: { type: "apiKey" } }));
+  fake.handlers.set("model/list", () => ({ data: [] }));
+  fake.handlers.set("thread/list", () => ({ data: [] }));
+  fake.handlers.set("thread/start", () => ({ thread }));
+  fake.handlers.set("thread/read", () => ({ thread }));
+  fake.handlers.set("turn/start", () => ({ turn: { id: "first", status: "inProgress" } }));
+  let daemon = await startDaemon(home, config);
+  try {
+    const c = await client(daemon);
+    const { instance } = await c.request("providerInstance/add", { opId: opId(), kind: "codex", endpoint: { socket: fake.socket } });
+    const { threadId, turnId } = await c.request("thread/start", { opId: opId(), instance: instance.id, cwd: home, input: text("Wait for approval") });
+    fake.push({ id: 123, method: "item/commandExecution/requestApproval", params: {
+      threadId: thread.id, turnId, itemId: "item", command: "ls", cwd: home,
+    } });
+    await until(() => daemon.core.thread(threadId)?.pendingRequestCount(), "the pending approval");
+    await c.close();
+    await daemon.stop("test restart");
+
+    fake.handlers.set("thread/read", () => ({ __error: { code: -32603, message: "temporarily unavailable" } }));
+    daemon = await startDaemon(home, config);
+    const rt = daemon.core.thread(threadId)!;
+    assert.equal(rt.activeTurn, turnId);
+    assert.equal(rt.pendingRequestCount(), 1);
+    assert.ok(rt.journal!.entries().some(({ event }) => event.type === "itemCompleted" &&
+      event.item.kind === "notice" && event.item.text.includes("could not verify")));
+  } finally {
+    await daemon.stop("test");
+    await fake.close();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("a queued Codex turn whose start reply is lost is shown as uncertain and never sent again after restart", async () => {
+  const home = tmpHome("yaac-cx-queue-");
+  const fake = await FakeCodex.start(path.join(home, "codex.sock"));
+  const config = { factories: [codexProviderFactory], env: { YAAC_FAKE_PROVIDER: "0", YAAC_CODEX_PROVIDER: "0" } };
+  const thread = { id: "queue-thread", cwd: home, status: { type: "idle" } };
+  fake.handlers.set("account/read", () => ({ account: { type: "apiKey" } }));
+  fake.handlers.set("model/list", () => ({ data: [] }));
+  fake.handlers.set("thread/list", () => ({ data: [] }));
+  fake.handlers.set("thread/start", () => ({ thread }));
+  fake.handlers.set("thread/read", () => ({ thread }));
+  fake.handlers.set("thread/resume", () => ({ thread }));
+  const sent: string[] = [];
+  fake.handlers.set("turn/start", (p) => {
+    sent.push(p.input[0].text);
+    if (sent.length === 2) fake.dropConnections();
+    return { turn: { id: `turn-${sent.length}`, status: "inProgress" } };
+  });
+  let daemon = await startDaemon(home, config);
+  try {
+    const c = await client(daemon);
+    const { instance } = await c.request("providerInstance/add", { opId: opId(), kind: "codex", endpoint: { socket: fake.socket } });
+    const { threadId, turnId } = await c.request("thread/start", { opId: opId(), instance: instance.id, cwd: home, input: text("First prompt") });
+    const queued = await c.request("turn/start", { opId: opId(), threadId, input: text("Exactly once"), delivery: "queue" });
+    assert.equal(queued.outcome, "queued");
+    fake.push({ method: "turn/completed", params: { threadId: thread.id, turn: { id: turnId, status: "completed", items: [] } } });
+    const rt = daemon.core.thread(threadId)!;
+    const uncertain = () => rt.journal!.entries().some(({ event }) => event.type === "itemCompleted" &&
+      event.item.kind === "notice" && event.item.text.includes("Delivery of a queued message is uncertain") &&
+      event.item.text.includes("Exactly once"));
+    await until(uncertain, "the uncertain-delivery notice");
+    assert.equal(rt.userQueue.length, 0);
+    await c.close();
+    await daemon.stop("test restart");
+
+    daemon = await startDaemon(home, config);
+    const c2 = await client(daemon);
+    const next = await c2.request("turn/start", { opId: opId(), threadId, input: text("A new message") });
+    assert.equal(next.outcome, "started");
+    assert.deepEqual(sent, ["First prompt", "Exactly once", "A new message"]);
+    assert.ok(daemon.core.thread(threadId)!.journal!.entries().some(({ event }) => event.type === "itemCompleted" &&
+      event.item.kind === "notice" && event.item.text.includes("Exactly once")));
+    await c2.close();
+  } finally {
+    await daemon.stop("test");
+    await fake.close();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
