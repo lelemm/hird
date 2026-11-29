@@ -119,9 +119,12 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, actions: &mut Vec<Actio
 #[cfg(feature = "hub")]
 pub(crate) fn choose_hub(ui: &mut egui::Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
     let p = app.p;
-    ui.add_space((ui.available_height() * 0.22).max(24.0));
-    ui.vertical_centered(|ui| {
-        let width = ui.available_width().min(470.0);
+    let avail = ui.available_size();
+    let width = (avail.x - 36.0).clamp(0.0, 470.0);
+    ui.add_space((avail.y * 0.22).max(24.0));
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        ui.add_space(((avail.x - width - 36.0) / 2.0).max(0.0));
         card(ui, &p, width, |ui| {
             crate::settings::add_hub_form(ui, app, actions, true);
             ui.add_space(16.0);

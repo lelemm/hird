@@ -31,7 +31,7 @@ computer. Sign into Tailscale with the same account on Arch. Open YAAC and enter
 Tailscale name or address in **Add a hub**. To save and select it from a terminal:
 
 ```sh
-"$HOME/.local/bin/yaac" --hub <tailscale-name-or-ip>
+"$HOME/.local/bin/yaac" --hub desk.tailnet.ts.net
 ```
 
 Use `host:port` to override port 47380. The selection is saved for the next launch. Choose

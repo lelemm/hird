@@ -1922,7 +1922,7 @@ fn hubs_page(ui: &mut egui::Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
 pub(crate) fn add_hub_form(ui: &mut egui::Ui, app: &mut YaacApp, actions: &mut Vec<Action>, first: bool) {
     let p = app.p;
     widgets::heading(ui, "Add a hub");
-    ui.label(widgets::secondary("Enter the hub’s Tailscale name or address. That hub must allow clients over Tailscale (Settings → Android).", &p));
+    ui.label(widgets::secondary("Enter the hub’s Tailscale name or address. On the hub, allow clients over Tailscale in the Android settings.", &p));
     let mut form = |ui: &mut egui::Ui| {
         let (address, label) = &mut app.ui.hub_add;
         let r = widgets::field(ui, &p, address, "Tailscale name or address", 280.0, false);
