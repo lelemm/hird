@@ -1,6 +1,7 @@
 package dev.yaac.android
 
 import android.os.Bundle
+import android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -68,6 +69,9 @@ class MainActivity : ComponentActivity() {
     private val hubsOpen = mutableStateOf(false)
     private val adding = mutableStateOf(false)
     private val quit: () -> Unit = { runOnUiThread { finishAndRemoveTask() } }
+    private val displayPreferences by lazy { applicationContext.getSharedPreferences("yaac.display", MODE_PRIVATE) }
+    private var keepScreenOn by mutableStateOf(false)
+    private var resumed = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -120,7 +124,8 @@ class MainActivity : ComponentActivity() {
                         dev.yaac.android.core.LocalHubKey provides sel.localKey,
                         dev.yaac.android.ui.LocalOpenHubs provides ::openHubs,
                     ) {
-                        YaacApp(ctl.store, { name, payload -> dev.yaac.android.ui.pane.ComposerCaret.observe(name, payload); ctl.send(name, payload) }, openRequest, onHubs = ::openHubs, onRetry = ::retry, share = share)
+                        YaacApp(ctl.store, { name, payload -> dev.yaac.android.ui.pane.ComposerCaret.observe(name, payload); ctl.send(name, payload) }, openRequest, onHubs = ::openHubs, onRetry = ::retry, share = share,
+                            keepScreenOn = keepScreenOn, onKeepScreenOnChange = ::changeKeepScreenOn)
                     }
                 }
             }
@@ -228,9 +233,28 @@ class MainActivity : ComponentActivity() {
 
     private fun isDark() = (resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) == android.content.res.Configuration.UI_MODE_NIGHT_YES
 
+    private fun changeKeepScreenOn(enabled: Boolean) {
+        keepScreenOn = enabled
+        updateKeepScreenOn()
+        displayPreferences.edit().putBoolean(KEEP_SCREEN_ON, enabled).apply()
+    }
+
+    private fun updateKeepScreenOn() {
+        if (resumed && keepScreenOn) window.addFlags(FLAG_KEEP_SCREEN_ON)
+        else window.clearFlags(FLAG_KEEP_SCREEN_ON)
+    }
+
     override fun onStart() { super.onStart(); YaacRuntime.visible(true) }
-    override fun onResume() { super.onResume(); dev.yaac.android.notify.Notifier.foreground = true }
+    override fun onResume() {
+        super.onResume()
+        keepScreenOn = displayPreferences.getBoolean(KEEP_SCREEN_ON, false)
+        resumed = true
+        updateKeepScreenOn()
+        dev.yaac.android.notify.Notifier.foreground = true
+    }
     override fun onPause() {
+        resumed = false
+        updateKeepScreenOn()
         dev.yaac.android.notify.Notifier.foreground = false
         // Not focused: no card is on screen, so every request may be notified.
         controller?.send("shell.visibleRequests", mapOf("cards" to emptyList<Any>()))
@@ -246,11 +270,21 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+private const val KEEP_SCREEN_ON = "keepScreenOn"
+
 private enum class Screen { List, Thread }
 
 @Composable
-private fun YaacApp(store: ViewStore, send: (String, Any?) -> Unit, openRequest: androidx.compose.runtime.MutableState<String?>, onHubs: () -> Unit, onRetry: () -> Unit,
-                    share: androidx.compose.runtime.MutableState<dev.yaac.android.core.Share?> = mutableStateOf(null)) {
+private fun YaacApp(
+    store: ViewStore,
+    send: (String, Any?) -> Unit,
+    openRequest: androidx.compose.runtime.MutableState<String?>,
+    onHubs: () -> Unit,
+    onRetry: () -> Unit,
+    share: androidx.compose.runtime.MutableState<dev.yaac.android.core.Share?>,
+    keepScreenOn: Boolean,
+    onKeepScreenOnChange: (Boolean) -> Unit,
+) {
     val shell = store.view("shell")
     YaacTheme(shell) {
         val clipboard: ClipboardManager = LocalClipboardManager.current
@@ -335,7 +369,7 @@ private fun YaacApp(store: ViewStore, send: (String, Any?) -> Unit, openRequest:
             val settingsView = store.view("settings")
             val settingsMode = settingsView["mode"].text
             if (shell["settings"].flag() || settingsMode == "firstRun" || settingsMode == "updateNeeded")
-                dev.yaac.android.ui.SettingsScreen(settingsView, navigate, onHubs)
+                dev.yaac.android.ui.SettingsScreen(settingsView, navigate, onHubs, keepScreenOn, onKeepScreenOnChange)
             // On a phone the WSL cards and the status notice sit over the list; the thread shows
             // the status as a banner and the stopped distro in its composer.
             if (screen == Screen.List) ShellNotices(shell, send)

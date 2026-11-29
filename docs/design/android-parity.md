@@ -129,6 +129,7 @@ Each checkbox is a Windows interaction or observable state for the Android scree
 - [x] **S18** **Desktop** Tray close preference, hide/reopen, needs-you badge/count, Open and Quit while hub runs, foreground existing window on relaunch. [07-ui.md § the tray](../07-ui.md#the-tray) · Mockup frame A21c — Android: foreground service with YAAC · N need you and Quit (A21a, A21b)
 - [x] **S19** **Desktop** Titlebar move, resize, minimize, maximize/restore, close and pane menu. Preserve workspace/attention during changes of available bounds. [titlebar.rs:1](../../crates/yaac-app/src/titlebar.rs#L1) · Mockup frame A04a, A29b — Android: not needed on Android: the system owns the window; rotation keeps the workspace
 - [x] **S20** **Desktop** Demo-only play the story and stream a reply for renderer comparison. [07-ui.md § display](../07-ui.md#display) · Mockup frame A22a — Android: not needed on Android: demo-only renderer comparison; demo scenes are reachable by touch and hold on the mark
+- [ ] **S21** **Android** Keep the screen on while YAAC is open. Off by default, under the Settings page list with the phone's other options. The phone stores one setting across hubs and applies it immediately while the activity is resumed. Built and needs a device check. [14-android.md § keep the screen on](../14-android.md#keep-the-screen-on-p431)
 
 ## Commander, keyboard and accessibility
 
