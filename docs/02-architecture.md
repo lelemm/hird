@@ -870,7 +870,9 @@ Design choices that serve the budget:
   `preview` twice, using a temporary entry point to link the text engine in the second build.
   It measured 31 142 400 bytes before and 33 733 120 bytes after (+2.59 MB).
   Both builds exceeded the 20 MB host binary target above.
-- **Reactive repaint.** egui repaints on input or on an explicit request from the I/O thread.
+- **Reactive repaint.** Input and I/O events wake egui. A visible running mark requests a
+  redraw about every 67 ms (P434), regardless of monitor refresh rate. Idle windows have no
+  animation timer.
 - **Bounded memory by construction.** Only open threads hold transcripts in memory; everything
   else is rows in SQLite. See [07 UI](07-ui.md#rendering-and-memory).
 - **Renderer chosen by measurement, and by the user.** egui offers an OpenGL backend (`glow`)
