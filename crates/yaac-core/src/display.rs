@@ -114,10 +114,10 @@ impl Renderer {
         }
     }
 
-    /// What *Automatic* means in this build: OpenGL through wgpu — the lowest memory and
-    /// near-lowest CPU while things move, measured on Windows (owner, D132) — else glow.
-    pub fn resolve(self, built: Built) -> Renderer {
+    /// Automatic prefers wgpu OpenGL on Windows (D132) and glow on Linux (P434).
+    pub fn resolve(self, host: Host, built: Built) -> Renderer {
         match self {
+            Renderer::Auto if host == Host::Unix && built.glow => Renderer::Glow,
             Renderer::Auto if built.wgpu => Renderer::WgpuGl,
             Renderer::Auto if built.glow => Renderer::Glow,
             other => other,
@@ -145,10 +145,20 @@ pub struct Plan {
 /// reach a first frame, if any.
 pub fn plan(choice: Renderer, host: Host, built: Built, crashed: Option<Renderer>) -> Plan {
     let choice = if choice.offered(host, built) { choice } else { Renderer::Auto };
-    let first = choice.resolve(built);
+    let first = choice.resolve(host, built);
     let software = Renderer::Software.offered(host, built).then_some(Renderer::Software);
+    if host == Host::Unix && first == Renderer::Glow && built.wgpu {
+        if crashed == Some(first) {
+            return Plan {
+                first: Renderer::Vulkan,
+                fallback: software,
+                skipped: Some(format!("{} did not finish starting last time", first.label(host))),
+            };
+        }
+        return Plan { first, fallback: Some(Renderer::Vulkan), skipped: None };
+    }
     if first == Renderer::WindowsWpf {
-        let auto = Renderer::Auto.resolve(built);
+        let auto = Renderer::Auto.resolve(host, built);
         let fallback = (built.wgpu || built.glow).then_some(auto);
         if crashed == Some(first) && let Some(auto) = fallback {
             return Plan { first: auto, fallback: software, skipped: Some(format!("{} did not finish starting last time", first.label(host))) };
@@ -156,7 +166,7 @@ pub fn plan(choice: Renderer, host: Host, built: Built, crashed: Option<Renderer
         return Plan { first, fallback, skipped: None };
     }
     if first == Renderer::Software {
-        let auto = Renderer::Auto.resolve(built);
+        let auto = Renderer::Auto.resolve(host, built);
         return Plan { first, fallback: (auto != Renderer::Software).then_some(auto), skipped: None };
     }
     if crashed == Some(first)

@@ -1145,7 +1145,7 @@ impl YaacApp {
                         let config = d.config();
                         // This PC's hub in WSL was stopped for an update: it is brought to this
                         // build before the window attaches (P423, `wsl_hub_upkeep`).
-                        let held = d.stopped_for_update().is_some();
+                        let held = d.saved.needs_choice() || d.stopped_for_update().is_some();
                         desk_hubs = Some(d);
                         (config, held)
                     };
@@ -1848,9 +1848,18 @@ impl YaacApp {
                 Action::AddHub(address, label) => {
                     #[cfg(feature = "hub")]
                     if let Some(d) = &mut self.desk_hubs {
-                        match d.saved.add(&address, &label) {
-                            Ok(_) => d.add_error = None,
-                            Err(e) => d.add_error = Some(e),
+                        let first_hub = d.saved.needs_choice();
+                        match d.saved.add(&address, &label, first_hub) {
+                            Ok(_) => {
+                                d.add_error = None;
+                                if first_hub {
+                                    self.attach_selected_hub();
+                                }
+                            }
+                            Err(e) => {
+                                d.add_error = Some(e);
+                                self.ui.hub_add = (address, label);
+                            }
                         }
                     }
                     #[cfg(not(feature = "hub"))]
@@ -2115,7 +2124,18 @@ impl YaacApp {
             if !h.moved_followed && let Some(m) = self.client.state.hub.moved.clone() {
                 h.moved_followed = true;
                 let was_local = d.saved.current().is_local();
-                if d.saved.moved(&m.hub_id, &m.address, &m.host_name, m.via.as_ref()) {
+                // A Tailscale client's peer may announce a local socket or bridge on the
+                // hub's own host. Only its Tailscale address is usable from this window.
+                let via = if h.config.remote.is_some() && !d.on_moved_hub() {
+                    if hubs::normalize(&m.address).is_none() {
+                        self.client.state.hub.last_error = Some("The hub moved without a Tailscale address.".into());
+                        return;
+                    }
+                    None
+                } else {
+                    m.via.as_ref()
+                };
+                if d.saved.moved(&m.hub_id, &m.address, &m.host_name, via) {
                     if d.saved.current().is_local() {
                         // Back on this PC's Windows: nothing moved away from here any more.
                         d.moved_here = None;
@@ -2205,14 +2225,14 @@ impl YaacApp {
                 // A hub on another machine is never replaced from here: say what to update.
                 // An older one in this PC's WSL is brought to this build (P423), once.
                 let note = self.desk_hubs.as_ref().and_then(|d| d.wsl_note.clone());
-                self.client.state.hub.last_error = Some(note.or_else(|| h.config.mismatch_text())
+                self.client.state.hub.last_error = Some(note.or_else(|| h.config.mismatch_text_for(self.desk_hubs.is_some()))
                     .unwrap_or_else(|| format!("The running hub ({hub_build}) could not be replaced by this build.")));
                 if h.config.bridge.is_some() && !hub_build.is_empty() {
                     self.wsl_hub_outdated(&hub_build);
                 }
             }
             HelloOutcome::WindowOutdated { message } => {
-                let message = h.config.mismatch_text().unwrap_or(message);
+                let message = h.config.mismatch_text_for(self.desk_hubs.is_some()).unwrap_or(message);
                 // Attach to nothing: this window is older than the hub.
                 let mut c = Client::new(Box::new(yaac_core::link::DetachedLink), crate::BUILD, ClientId::new("window"));
                 if h.config.is_remote() {
@@ -2689,10 +2709,24 @@ impl YaacApp {
             None => ui.max_rect(),
         };
         crate::titlebar::drag_area(ui, window);
-        let previewing = if let HelloOutcome::WindowOutdated { message } = &self.client.state.hub.outcome {
-            let rest = egui::Rect::from_min_max(egui::pos2(window.left(), window.top() + crate::titlebar::HEIGHT), window.max);
+        #[cfg(feature = "hub")]
+        let choosing_hub = self.desk_hubs.as_ref().is_some_and(|d| d.saved.needs_choice());
+        #[cfg(not(feature = "hub"))]
+        let choosing_hub = false;
+        let rest = egui::Rect::from_min_max(egui::pos2(window.left(), window.top() + crate::titlebar::HEIGHT), window.max);
+        let previewing = if choosing_hub {
             ui.painter().rect_filled(window, 0.0, p.bg);
-            ui.scope_builder(egui::UiBuilder::new().max_rect(rest), |ui| crate::first_run::update_needed(ui, &p, message));
+            #[cfg(feature = "hub")]
+            ui.scope_builder(egui::UiBuilder::new().max_rect(rest), |ui| crate::first_run::choose_hub(ui, self, &mut actions));
+            false
+        } else if let HelloOutcome::WindowOutdated { message } = &self.client.state.hub.outcome
+            && !self.ui.settings
+        {
+            ui.painter().rect_filled(window, 0.0, p.bg);
+            let remote_desktop = self.client.state.hub.last_error.is_some();
+            ui.scope_builder(egui::UiBuilder::new().max_rect(rest), |ui| {
+                crate::first_run::update_needed(ui, &p, message, remote_desktop, &mut actions);
+            });
             false
         } else if self.ui.settings {
             crate::settings::show(ui, self, &mut actions);

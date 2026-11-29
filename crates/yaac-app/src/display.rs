@@ -234,8 +234,11 @@ pub(crate) fn run_window(base: &dyn Fn() -> eframe::NativeOptions, plan: &Plan, 
     let fail_first = env_flag("YAAC_RENDERER_FAIL");
     let launch = RefCell::new(Some(launch));
     let mut why = plan.skipped.clone();
-    let attempts: Vec<Renderer> = std::iter::once(plan.first).chain(plan.fallback).collect();
-    for (i, r) in attempts.iter().copied().enumerate() {
+    // Linux tries hardware Vulkan after glow, then allows a CPU adapter to draw the window.
+    let software = (host == Host::Unix && plan.first == Renderer::Glow && plan.fallback == Some(Renderer::Vulkan))
+        .then_some(Renderer::Software);
+    let attempts = std::iter::once(plan.first).chain(plan.fallback).chain(software);
+    for (i, r) in attempts.enumerate() {
         let fail = fail_first && i == 0;
         file.starting = Some(r);
         store.save(&file);

@@ -28,9 +28,9 @@ The host runs up to two processes from one binary:
   closed, so agents on different machines can go on working together
   ([10 Agent mesh](10-agent-mesh.md#the-hub)).
 - **`yaac`** — the window. It attaches to the hub over a user-only local socket, reads the
-  cache for an instant first frame, and paints. Closing it stops nothing. By default closing
-  only hides it in the system tray (D127, [07](07-ui.md#the-tray)); Quit in the tray menu ends
-  the window process, never the hub.
+  cache for an instant first frame, and paints. It can also attach over Tailscale. On Windows,
+  closing hides the window in the system tray by default (D127, [07](07-ui.md#the-tray)).
+  The Linux window closes normally. The hub continues running.
 
 The hub owns desktop request notifications (P355). It retains a subscription on the existing
 target connection for each thread that needs attention. The journal supplies the request id,
@@ -77,7 +77,8 @@ entry is the per-user `Run` value `YAAC hub` ([Installing on Windows](install.md
 
 ### Attaching over Tailscale
 
-The [Android client](14-android.md) attaches to the hub from another device (P373, P377). When
+The [Android client](14-android.md) and [desktop window](07-ui.md#several-hubs-on-desktop)
+attach to the hub from another device (P373, P377, P412, P434). When
 the hub setting **`tailscaleAttach`** is on (**Settings → Android → Allow the Android
 client over Tailscale**, [07](07-ui.md#android); off by default), the hub also accepts attaches
 over TCP, on **port 47380** (`yaac_hub::tailnet::TAILSCALE_ATTACH_PORT`), as well as on its
@@ -874,7 +875,8 @@ Design choices that serve the budget:
   else is rows in SQLite. See [07 UI](07-ui.md#rendering-and-memory).
 - **Renderer chosen by measurement, and by the user.** egui offers an OpenGL backend (`glow`)
   and a `wgpu` backend; both are GPU-accelerated. Both are built in, and the user picks one
-  ([the renderer](#the-renderer)); *Automatic* is OpenGL through wgpu (D132): the lowest memory and near-lowest CPU while things move.
+  ([the renderer](#the-renderer)). *Automatic* is OpenGL through wgpu on Windows (D132) and
+  glow on Linux, with wgpu Vulkan and software available as fallbacks (P434).
 
 **Web preview.** The optional `preview` feature loads Chromium in a dedicated browser host on
 the first tab. The Rust controller releases that process after the last tab closes. The hub
@@ -915,6 +917,10 @@ needed before the attach): the user's choice, and a start marker. Then:
 | the choice is software | software | *Automatic* |
 | the choice is Windows WPF | WPF window | *Automatic* |
 
+On Linux, a glow start that fails to initialise tries wgpu Vulkan, then wgpu software.
+If glow failed to reach its first frame on the preceding start, the next start begins with
+wgpu Vulkan.
+
 "Fails to initialise" is eframe returning an error — no adapter, no device, no OpenGL context
 — and the retry happens in the same process (eframe keeps its event loop for a second
 window). The marker "starting with X" is written before X is initialised and cleared after the
@@ -940,7 +946,7 @@ continuously.
 
 | Renderer | Adapter picked | CPU idle | CPU busy | Working set (idle) | Private bytes (idle) |
 | --- | --- | --- | --- | --- | --- |
-| OpenGL (glow) — *Automatic* | the default OpenGL driver | 0.1 % | 18.8 % | 163 MB | 88 MB |
+| OpenGL (glow) | the default OpenGL driver | 0.1 % | 18.8 % | 163 MB | 88 MB |
 | Direct3D 12 | dedicated GPU | 0.1 % | 2.5 % | 247 MB | 427 MB |
 | Vulkan | dedicated GPU | 0.3 % | 2.3 % | 199 MB | 418 MB |
 | OpenGL (wgpu) | integrated GPU | 0.1 % | 3.5 % | 196 MB | 59 MB |
@@ -950,8 +956,8 @@ continuously.
 promises. While something animates, software rendering is expensive — WARP spreads each frame
 over every core — which is acceptable for a fallback that exists to make YAAC usable on a
 machine with no GPU, and is a reason to keep animations few and slow. `glow` costs more CPU per
-repaint than wgpu on this machine but has the smallest memory, which is why *Automatic* stays
-`glow`. A window hidden in the tray used 0 ms of CPU over 15 s while the demo fleet streamed
+repaint than wgpu on this machine. These measurements predate the Windows default change in
+D132. A window hidden in the tray used 0 ms of CPU over 15 s while the demo fleet streamed
 (it had used 25 % visible). On WSLg the only Vulkan adapter is lavapipe ("llvmpipe"), so
 *Vulkan* and *Software* both run on the CPU there, and Settings says so.
 

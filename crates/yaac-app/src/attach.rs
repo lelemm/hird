@@ -120,13 +120,14 @@ impl AttachConfig {
     /// What a client of a hub on another machine says when the builds differ: it never
     /// replaces or restarts that hub (docs/14-android.md), so the hub's own advice (send
     /// `hub/shutdown`, update this window) does not apply. `None` for the local hub.
-    pub fn mismatch_text(&self) -> Option<String> {
+    pub(crate) fn mismatch_text_for(&self, desktop: bool) -> Option<String> {
         if let Some(b) = &self.bridge {
             return Some(format!("The hub on {} is a different YAAC build. Move it back to this PC, or install the same build there.", b.label));
         }
         let address = self.remote.as_deref()?;
+        let client = if desktop { "this computer" } else { "this phone" };
         Some(format!(
-            "The hub on {} is a different YAAC build. Update YAAC on the PC or on this phone so they match.",
+            "The hub on {} is a different YAAC build. Update YAAC on the hub or on {client} so they match.",
             machine_name(address)
         ))
     }
@@ -152,14 +153,14 @@ mod tests {
     fn a_remote_hubs_build_mismatch_names_the_pc_and_never_suggests_replacing_it() {
         let paths = HubPaths { config_dir: "c".into(), data_dir: "d".into(), runtime_dir: "r".into() };
         let remote = AttachConfig::remote("desk.tailnet.ts.net:47380".into(), paths.clone());
-        let text = remote.mismatch_text().unwrap();
-        assert_eq!(text, "The hub on desk is a different YAAC build. Update YAAC on the PC or on this phone so they match.");
+        let text = remote.mismatch_text_for(false).unwrap();
+        assert_eq!(text, "The hub on desk is a different YAAC build. Update YAAC on the hub or on this phone so they match.");
         assert!(!text.contains("shutdown"));
         assert_eq!(machine_name("100.64.0.7:47380"), "100.64.0.7");
         assert_eq!(machine_name("[fd7a:115c::1]:47380"), "fd7a:115c::1");
         assert_eq!(machine_name("desk"), "desk");
         let local = AttachConfig { paths, exe: PathBuf::new(), autostart: None, start_timeout: Duration::from_secs(1), remote: None, bridge: None };
-        assert!(local.mismatch_text().is_none());
+        assert!(local.mismatch_text_for(false).is_none());
     }
 
     #[test]
@@ -173,7 +174,7 @@ mod tests {
         assert_eq!(args, yaac_hub::transfer::wsl_bridge_argv("Ubuntu", Some("dev")));
         let config = AttachConfig::bridged(b, paths.clone());
         assert!(config.is_remote(), "never started or replaced from here");
-        assert!(config.mismatch_text().unwrap().contains("Ubuntu (WSL)"));
+        assert!(config.mismatch_text_for(false).unwrap().contains("Ubuntu (WSL)"));
 
         // SSH: YAAC's own key for that server when it is here, its known hosts, never prompts.
         let ssh: TargetTransport = serde_json::from_value(serde_json::json!({ "kind": "ssh", "host": "box", "user": "me" })).unwrap();

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=YAAC
+Comment=Work with coding agents
+Exec=yaac
+Icon=yaac
+Terminal=false
+Categories=Development;
+StartupNotify=true
+StartupWMClass=yaac

@@ -22,7 +22,7 @@ default = ["desktop", "glow", "wgpu", "hub"]
 # (ureq). Without it the crate builds only the window controller that the WPF and
 # Android front ends drive (`view_protocol`); each missing piece is a hook in `platform`.
 # Android and the headless Linux hub build it with `default-features = false, features = ["hub"]`.
-desktop = ["dep:eframe", "dep:rfd", "dep:arboard", "dep:ureq", "dep:cpal"]
+desktop = ["dep:eframe", "dep:rfd", "dep:arboard", "dep:ureq", "dep:cpal", "fontdb/fontconfig"]
 # The real hub: `yaac hub` and attaching to it. Without it the binary runs only `--demo`
 # (a window-only build for UI work).
 hub = ["dep:yaac-hub", "dep:ureq"]
