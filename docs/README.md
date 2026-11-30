@@ -16,9 +16,9 @@ Read in order the first time; each doc stands alone afterwards.
 11. [Web preview](11-preview.md) — see a dev server on a target live, through a tunnel on its one connection
 12. [Files and diffs](12-files.md) — the worktree tree with git marks, file and diff tabs, Add to composer
 13. [Terminal](13-terminal.md) — a fast terminal tab on the target: PowerShell on Windows, the login shell on Linux
-14. [Android](14-android.md) — *Proposed, post-MVP*: a second client of the hub over Tailscale, with parity with the Windows client
-15. [Hub transfer](15-hub-transfer.md) — *Proposed*: move the hub to a Linux target and switch between saved hubs on desktop
-16. [External dialogs](16-external-dialogs.md) — *Proposed*: a local channel for apps to request user input
+14. [Android](14-android.md) — *Confirmed, post-MVP*: a second client of the hub over Tailscale
+15. [Hub transfer](15-hub-transfer.md) — *Confirmed*: move the hub to another target and switch between saved hubs on desktop
+16. [External dialogs](16-external-dialogs.md) — *Confirmed*: a local channel for apps to request user input
 17. [Installing YAAC](install.md) — Linux desktop and hub, and the Windows per-user setup
 
 Reference:
@@ -36,6 +36,7 @@ Reference:
 ## Conventions used in these docs
 
 - **Decided** — settled; change only through the decision log.
+- **Confirmed** — a proposal the project owner has accepted.
 - **Proposed** — the current recommendation, not yet confirmed by the project owner.
 - **Open** — a question without an answer yet.
 - **Verify** — an assumption about third-party behaviour that a spike must confirm before we

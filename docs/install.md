@@ -298,7 +298,7 @@ It also shows when the last check finished in local time, including after a fail
 
 ### Updating on Linux (P436)
 
-**Proposed.** The Linux egui window checks GitHub at startup and every 10 minutes, with the
+**Confirmed (P436).** The Linux egui window checks GitHub at startup and every 10 minutes, with the
 same title-row **Download** icon, progress bar, **Restart to update** action, and release status
 under **Settings → About → Components**. Development builds skip the updater. If the running
 executable or its directory cannot be updated by the current user, Components says *Updates
@@ -326,7 +326,7 @@ come from your package manager.*
 
 ### Updating with the hub in WSL
 
-**Proposed** (P423). When this PC's hub moved into one of its WSL distros
+**Confirmed** (P423). When this PC's hub moved into one of its WSL distros
 ([15](15-hub-transfer.md#updating-yaac-with-the-hub-in-wsl-p423)), the hub there runs
 `yaac.exe local-daemon` from the install folder, which keeps Setup from replacing `yaac.exe`.
 So, in step 4 and in the at-start install of step 5:
@@ -361,7 +361,7 @@ The window cannot start the service by itself as the user (it needs root); the l
 
 ### Updating from the phone
 
-**Proposed** (P403, P432). When the [Android app](14-android.md#what-it-is-p372) runs a
+**Confirmed** (P403, P432). When the [Android app](14-android.md#what-it-is-p372) runs a
 **newer** release build than the PC's hub, the phone's **Settings → About** shows **Update YAAC
 on <pc> to build <n>**. After a confirmation, the phone sends the hub `hub/update/request
 { build, opId }` with its own build. That request is part of the attach protocol's

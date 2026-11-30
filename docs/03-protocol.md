@@ -124,7 +124,7 @@ requests. They are items in the thread, answered with `request/respond`
 
 ### Hub transfer
 
-**Proposed (P408–P411).** Linux and Windows daemons advertise `hubHost` in `initialize.features`.
+**Confirmed (P408, P409, P411).** Linux and Windows daemons advertise `hubHost` in `initialize.features`.
 The current hub sends these requests over its existing target connection and uses one
 transfer `opId` throughout the attempt.
 
@@ -174,7 +174,7 @@ use raw data frames on the interactive lane. The notifications are `terminal/tit
 
 ### Voice input
 
-**Proposed (P382, P392).** A target whose `initialize` `features` list `transcription` accepts
+**Confirmed (P382, P392).** A target whose `initialize` `features` list `transcription` accepts
 these. Transcription is a service of an **instance**, not of a thread: an instance that can
 transcribe now has the `transcription` capability, and its descriptor's
 `transcription: { format?, unavailable? }` gives the audio format (or, when it cannot, why). Any
@@ -198,7 +198,7 @@ with the transcriber it chose (`target`, `instance`, `label`) beside the stream.
 
 ### Voice call
 
-**Proposed (P391).** A target whose `initialize` `features` list `voiceCall` accepts these. A
+**Confirmed (P391).** A target whose `initialize` `features` list `voiceCall` accepts these. A
 thread can be called when its effective capabilities contain `voiceCall`. The host is the
 WebRTC peer; only SDP and transcript text cross the wire. Full contract:
 [plan/voice-call.md](plan/voice-call.md).
@@ -257,7 +257,7 @@ hangs up its call, and a dropped target ends it with an error.
 
 ### External dialogs
 
-**Proposed (P417–P420).** A daemon with local channels advertises `channels` in
+**Confirmed (P417–P420).** A daemon with local channels advertises `channels` in
 `initialize.features`. The hub uses its existing target connection. Local integrators use
 the [dedicated local channel endpoint](16-external-dialogs.md#connecting), with newline-delimited
 JSON-RPC 2.0 messages. Channel errors carry integer codes and the YAAC reason in `error.data.reason`.

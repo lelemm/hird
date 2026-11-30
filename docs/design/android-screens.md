@@ -1,7 +1,7 @@
 # Android screens
 
-**Proposed.** This is the brief for the Android client. It is written by Claude together with
-Codex (`gpt-6.2-astra`), and the owner has not reviewed it yet. The mockups are generated from
+**Confirmed for touch mechanics (P375).** Full parity (P374) remains **Proposed**.
+Claude and Codex (`gpt-6.2-astra`) wrote this brief for the Android client. The mockups are generated from
 this brief, under [`mockups/android/`](mockups/android/), and reviewed the same way as the
 desktop set ([review.md](review.md)): two reviewers score Usability, Journeys and Dark/Light,
 and rounds continue until both give every criterion 9 or more.

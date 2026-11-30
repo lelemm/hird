@@ -4,7 +4,7 @@ A web server running on a target — usually a dev server with hot reload (Vite,
 that an agent is changing — can be seen live inside YAAC. The page and its hot-reload socket
 travel over the target's one connection (invariant 1); nothing new is opened to the target.
 
-Design status: **Proposed** (P318–P323). The owner asked for the feature on 2026-11-24 and chose CEF
+Design status: **Confirmed** (P318–P323). The owner asked for the feature on 2026-11-24 and chose CEF
 in off-screen mode, with DevTools in a separate window.
 
 ```
@@ -309,12 +309,16 @@ with an address or port field.
   separately, so a normal YAAC build does not require the CEF SDK. Binary distributions and
   reproducible smoke tests are described in the [crate guide](../crates/yaac-preview/README.md).
 
-### Android (Proposed, P380 and P444)
+<a id="android-proposed-p380-and-p444"></a>
+<a id="android-webview-p380"></a>
 
-Android runs one system **WebView** per live browser tab. The shared Rust controller owns the
-tab list, selection, address and agent tool calls. **+ → Browser** opens the same new-tab ports
-list and toolbar in the Android side pane. At compact width the tab replaces the chat. At
-expanded width the divider splits the side pane and the chat. **Full screen** hides the chat.
+### Android (P380 and P444)
+
+**Confirmed (P380).** Android runs one system **WebView** per live browser tab. The shared Rust
+controller owns the tab list, selection, address and agent tool calls. **+ → Browser** opens the
+same new-tab ports list and toolbar in the Android side pane. At compact width the tab replaces
+the chat. At expanded width the divider splits the side pane and the chat. **Full screen** hides
+the chat.
 
 ```
 WebView ── loopback HTTP(S) / WebSocket ──▶ phone-local SOCKS ── attach ──▶ hub ── tunnel/open ──▶ target

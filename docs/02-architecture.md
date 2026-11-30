@@ -131,7 +131,7 @@ opened for them (invariant 1).
 
 ### Moving the hub
 
-**Proposed (P408–P416).** Desktop and phone clients can move the hub to one of its targets: a
+**Confirmed (P408, P409, P411–P413, P415, P416).** Desktop and phone clients can move the hub to one of its targets: a
 Linux SSH server, one of this PC's WSL distros, or this PC's Windows. Tailscale is only how phones
 reach it; the PC's window reaches it through the target's own path (`wsl.exe` or `ssh` to `yaac
 hub-bridge`, [15](15-hub-transfer.md#the-pcs-window-p415)). The hub uses the target's existing daemon connection for the install and data transfer.

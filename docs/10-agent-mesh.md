@@ -168,7 +168,7 @@ One MCP server, named `yaac`. Few tools, each doing one thing.
 
 | Tool | What it does |
 | --- | --- |
-| `present_artifact` | Present a user-requested generated document or image from this thread's working directory in the thread and its ancestors ([P358](#presenting-generated-files-p358-proposed)). |
+| `present_artifact` | Present a user-requested generated document or image from this thread's working directory in the thread and its ancestors ([P358](#presenting-generated-files-p358-confirmed)). |
 | `whoami` | The caller's own address, title, provider, model, working directory, who spawned it, and its children. |
 | `list_targets` | The machines in this mesh: name, whether each is reachable, and how many threads are active there. Names and counts only — never the threads themselves. |
 | `list_models` | For a target: the provider instances, their enabled models and effort levels, and their permission modes. Codex and Claude models show **Best used as** from official guidance or a user edit. The tool omits models turned off in Settings, GPT‑5.x and earlier GPT models, Claude 4.x, and the 5.0 releases of Sonnet, Opus, and Fable. Worker creation resolves the selected ID against the live catalog. |
@@ -270,7 +270,7 @@ It needs a query, and is paged the same way: ten matches per page, best first, w
 and a cursor for the next ten. An id that looks like an id is tried as one first; anything
 else is a title search.
 
-#### Query deadlines (P443, Proposed)
+#### Query deadlines (P443, Confirmed)
 
 The hub searches its cached index first. For an uncached exact-looking id, it asks the
 connected targets in parallel and keeps the replies received within eight seconds. The
@@ -418,9 +418,9 @@ in, and every approval that mode still asks for goes to the user as usual.
   description of it.
 - **Same provider instance: the same mode id.** A parent following its harness's own default
   (no mode chosen) gets a worker that follows it too.
-- **Another provider: the same permission tier (P437, Proposed),** never by id or provider
+- **Another provider: the same permission tier (P437, Confirmed),** never by id or provider
   kind. Each provider reports, per mode, a `tier` — Read only, Ask, Auto, Full access
-  ([04](04-providers.md#permission-tiers-p437-proposed)). The worker gets a mode of **its
+  ([04](04-providers.md#permission-tiers-p437-confirmed)). The worker gets a mode of **its
   parent's tier**; when its provider has none, a mode of the closest **less** permissive tier it
   has, never a more permissive one. Among several modes of that tier: the one with the parent's
   id, then the one whose `autonomy` is closest to the parent's without exceeding it, then the
@@ -535,7 +535,7 @@ spawn's first task. `kind: "notice"` is YAAC itself speaking, for example when a
 finishes or a target is offline. A passive notice is handed over with the recipient's next
 turn or its next `wait`.
 
-### When a worker finishes a turn (P438, Proposed)
+### When a worker finishes a turn (P438, Confirmed)
 
 When a thread with a YAAC parent completes, fails, is interrupted, is interrupted by an
 update, or is closed by restart recovery, its direct parent receives a passive notice.
@@ -781,7 +781,7 @@ provider-specific, and hidden behind the `MeshTools` capability:
 | Claude Code | Claude Code 2.1.329 and newer launch the same stdio bridge using the Agent SDK's `mcpServersDelivery: "initialize"`. The ticket travels over stdin into the bridge's environment. Older CLIs use an SDK-hosted server until upgraded. |
 | Codex | An MCP server entry in that thread's configuration — `thread/start` accepts per-thread config, under the key `mcp_servers.yaac` — launching a small bridge by absolute path: `yaacd mcp`. The bridge connects back to `yaacd` over its local socket and carries the thread's attachment ticket in its environment. The server's tool timeout is set explicitly. |
 
-### Reconnecting the MCP bridge (P443, Proposed)
+### Reconnecting the MCP bridge (P443, Confirmed)
 
 The harness owns its bridge process. When a Claude turn survives a daemon crash or replacement
 ([P385](05-threads.md#after-yaacd-restarts-p385)), its bridge can keep serving the turn and
@@ -1068,7 +1068,7 @@ receipt from the `meshSent`. Invariant 13 holds: every message is still in both 
 attributed.
 
 
-### Presenting generated files (P358, Proposed)
+### Presenting generated files (P358, Confirmed)
 
 Root agents and workers can call `present_artifact({path, title?})` for a document or image
 generated at the user's request. The tool and each thread's instructions exclude source code
