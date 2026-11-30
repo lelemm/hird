@@ -5,7 +5,7 @@ use std::io;
 use std::time::{Duration, Instant};
 
 use serde_json::json;
-use yaac_hub::autostart::{Autostart, autostart_installed, install_autostart, local_hub_wanted, remove_autostart, save_local_hub_choice};
+use yaac_hub::autostart::{Autostart, autostart_installed, install_autostart, local_hub_wanted, remove_autostart, retire_autostart, save_local_hub_choice};
 use yaac_hub::client::HubClient;
 use yaac_hub::paths::{ensure_private_dir, moved_tombstone};
 use yaac_hub::protocol::{StatusResult, names as ext};
@@ -38,7 +38,7 @@ fn sync_with(paths: &HubPaths, entry: &Autostart, start: bool, spawn: impl FnOnc
     }
     let _operation = operation_lock(paths)?;
     if moved(paths)? || !local_hub_wanted(paths, Some(entry)).map_err(choice_error)? {
-        remove_autostart(entry).map_err(|e| e.to_string())?;
+        retire_autostart(entry).map_err(|e| e.to_string())?;
         return Ok(false);
     }
     let always = settings(paths)?.is_none_or(|s| s.hub.always);
@@ -123,7 +123,8 @@ fn retire_with(paths: &HubPaths, entry: &Autostart, build: &str) -> Result<(), S
             save_local_hub_choice(paths, false).map_err(choice_error)?;
         }
     }
-    remove_autostart(entry).map_err(|e| e.to_string())
+    // The hub has stopped: its user unit goes too (Linux, P455); its data stays.
+    retire_autostart(entry).map_err(|e| e.to_string())
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -222,6 +223,39 @@ fn hello(client: &HubClient, build: &str) -> Result<(), String> {
 
 fn request(client: &HubClient, method: &str, params: serde_json::Value) -> Result<serde_json::Value, String> {
     client.request_blocking(method, params, STEP).map_err(|e| e.message)
+}
+
+/// Linux: starts this PC's hub as its `systemd --user` unit (P455). Installs the unit first,
+/// migrating an XDG login entry to it (enabled at login, like the entry was). `bin/yaac` becomes
+/// this build when there is none, or when it is an older build and no update of it is waiting
+/// to be checked; a hub that updated itself past this window is kept (the window then updates
+/// itself, docs/17-updates.md rule 3).
+#[cfg(target_os = "linux")]
+pub(crate) fn start_service(config: &AttachConfig, entry: &Autostart, service: &yaac_hub::hub_service::LocalService) -> Result<(), String> {
+    let migrate = yaac_hub::autostart::xdg_entry_installed(entry);
+    let pending = yaac_hub::hub_service::record_pending(&config.paths.data_dir);
+    let replace = !pending && replaces_hub_binary(&service.bin().join(yaac_hub::service_update::CURRENT), crate::BUILD);
+    service.place_binary(&config.exe, replace)?;
+    service.install(&config.exe, migrate.then_some(true))?;
+    if migrate {
+        yaac_hub::autostart::remove_xdg_entry(entry).map_err(|e| e.to_string())?;
+    }
+    service.start()
+}
+
+/// The hub binary at `hub` should become `own`: it is missing, unreadable, or not newer.
+#[cfg(target_os = "linux")]
+fn replaces_hub_binary(hub: &std::path::Path, own: &str) -> bool {
+    if !hub.is_file() {
+        return true;
+    }
+    let Ok(out) = std::process::Command::new(hub).arg("--version").stdin(std::process::Stdio::null()).output() else { return true };
+    let text = String::from_utf8_lossy(&out.stdout);
+    match text.trim().strip_prefix("yaac ") {
+        Some(theirs) if theirs == own => false,
+        Some(theirs) => !yaac_core::update::offers_host_update(theirs, Some(own)),
+        None => true,
+    }
 }
 
 fn start_detached(config: &AttachConfig) -> Result<(), String> {

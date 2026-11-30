@@ -3541,6 +3541,20 @@ impl Client {
         self.request(attach::names::UPDATE_REQUEST, json!({ "build": self.build, "opId": op }), Call::HostUpdate);
     }
 
+    /// Asks the hub on this computer to install `build`, newer than this client's own, before
+    /// this window updates itself to it (a Linux window and its local hub service, P455). The
+    /// same request as [`Self::request_host_update`], once per tap.
+    pub fn request_host_update_to(&mut self, build: &str) {
+        if self.state.hub.host_update.as_ref().is_some_and(|u| u.phase.active())
+            || !crate::update::offers_host_update(build, self.state.hub.build.as_deref())
+        {
+            return;
+        }
+        let op = self.op_id();
+        self.state.hub.host_update = Some(HostUpdate { build: build.to_owned(), phase: HostUpdatePhase::Requesting, requested_here: true });
+        self.request(attach::names::UPDATE_REQUEST, json!({ "build": build, "opId": op }), Call::HostUpdate);
+    }
+
     /// Asks the hub where it could move (`hub/transfer/candidates`); the answer replaces the
     /// last one.
     pub fn load_transfer_candidates(&mut self) {

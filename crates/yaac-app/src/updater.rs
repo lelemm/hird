@@ -841,6 +841,15 @@ impl Updater {
         updater
     }
 
+    /// The verified update waiting for "Restart to update" (`<version>+<id>`).
+    #[cfg(all(target_os = "linux", feature = "desktop"))]
+    pub(crate) fn ready_version(&self) -> Option<String> {
+        match &self.phase {
+            Phase::Ready(p) => Some(p.version.clone()),
+            _ => None,
+        }
+    }
+
     #[cfg(all(target_os = "linux", feature = "desktop"))]
     pub(crate) fn is_linux(&self) -> bool {
         matches!(self.install, DesktopInstall::Linux(_))

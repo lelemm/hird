@@ -13,6 +13,7 @@ use serde_json::Value;
 use yaac_protocol::attach::{LocalTransport, TargetTransport, WindowsInteropTransport, WslTransport};
 use yaac_protocol::{OpId, TargetId};
 
+use crate::hub_service::{GUARD_DROP_IN, ROLLBACK_UNIT};
 use crate::protocol::SshRecordKind;
 use crate::settings::Settings;
 pub use crate::transfer_routes::{JumpCandidate, JumpSetup, PreparedJump};
@@ -92,7 +93,7 @@ const SERVICE_ENV: &[&str] = &["HOME", "YAAC_CONFIG_DIR", "YAAC_DATA_DIR", "YAAC
 
 /// A value quoted for a unit directive, including systemd's `%` specifiers (the same rules as
 /// `yaacd`'s `systemd --user` unit).
-fn unit_value(value: &str) -> String {
+pub(crate) fn unit_value(value: &str) -> String {
     let mut out = String::with_capacity(value.len() + 2);
     out.push('"');
     for c in value.chars() {
@@ -134,11 +135,14 @@ pub fn system_unit(service: &yaac_protocol::HubHostWslService) -> Result<String,
         // The hub's socket is under the user's runtime directory, as in a WSL session.
         format!("Wants=user-runtime-dir@{uid}.service"),
         format!("After=user-runtime-dir@{uid}.service network-online.target"),
+    ];
+    out.extend(crate::hub_service::guard_unit_lines());
+    out.extend([
         "[Service]".into(),
         "Type=exec".into(),
         "KillMode=process".into(),
         format!("User={}", service.user),
-    ];
+    ]);
     for entry in &service.environment {
         let Some((key, value)) = entry.split_once('=') else { continue };
         if SERVICE_ENV.contains(&key) && !value.is_empty() {
@@ -147,8 +151,10 @@ pub fn system_unit(service: &yaac_protocol::HubHostWslService) -> Result<String,
     }
     out.extend([
         format!("ExecStart=:{} hub", unit_value(&format!("{}/bin/yaac", data.trim_end_matches('/')))),
-        "Restart=on-failure".into(),
-        "RestartSec=5".into(),
+    ]);
+    // The external rollback (P455): also `Restart=on-failure`, which P416 relies on.
+    out.extend(crate::hub_service::guard_service_lines(data));
+    out.extend([
         "[Install]".into(),
         "WantedBy=multi-user.target".into(),
         String::new(),
@@ -192,7 +198,8 @@ migrate_yaac_service "$@" || exit 1"#
 }
 
 /// The root script that installs the hub's system service: `$1` the unit text, `$2` the hub's
-/// data directory, `$3` the transfer, `$4` the unit directory ([`SYSTEM_UNIT_DIR`]). It waits
+/// data directory, `$3` the transfer, `$4` the unit directory ([`SYSTEM_UNIT_DIR`]), `$5` the
+/// text of its rollback unit ([`crate::hub_service::rollback_unit`], P455; empty: none). It waits
 /// (at most [`PLACED_WAIT_SECS`]) for `yaacd` to have placed the moved files
 /// (`<data>/transfer-<op>.result` saying `placed`), writes the unit, and enables and starts it.
 pub fn install_script() -> String {
@@ -206,6 +213,7 @@ if ! grep -Eq '"status"[[:space:]]*:[[:space:]]*"placed"' "$r"; then echo "yaac 
 if [ ! -x "$d/bin/yaac" ]; then echo "yaac wsl-hub: no hub at $d/bin/yaac" >&2; exit 1; fi
 umask 022
 printf '%s' "$1" > "$u.tmp" && mv -f "$u.tmp" "$u" || exit 1
+if [ -n "$5" ]; then printf '%s' "$5" > "$4/{ROLLBACK_UNIT}.tmp" && mv -f "$4/{ROLLBACK_UNIT}.tmp" "$4/{ROLLBACK_UNIT}" || exit 1; fi
 systemctl daemon-reload || exit 1
 (set -- "$4"; {migrate}) || exit 1
 systemctl enable --now {SERVICE_UNIT}"#,
@@ -222,7 +230,7 @@ pub fn remove_script() -> String {
 if [ -e "$u" ]; then
   {migrate}
   systemctl disable --now {SERVICE_UNIT} || exit 1
-  rm -f "$u" "$u.d/90-yaac-keep-agents.conf"
+  rm -f "$u" "$u.d/90-yaac-keep-agents.conf" "$u.d/{GUARD_DROP_IN}" "$1/{ROLLBACK_UNIT}"
   systemctl daemon-reload || exit 1
 fi
 if systemctl is-active --quiet {SERVICE_UNIT}; then echo "yaac wsl-hub: {SERVICE_UNIT} still runs" >&2; exit 1; fi
@@ -236,7 +244,9 @@ exit 0"#,
 /// root in their own distros without a password or elevation.
 pub fn wsl_service_install_argv(service: &WslService) -> Vec<String> {
     let mut out: Vec<String> = ["-d", &service.distro, "-u", "root", "--exec", "sh", "-c"].map(str::to_owned).into();
-    out.extend([install_script(), "sh".into(), service.unit.clone(), service.data_dir.clone(), service.op.as_str().to_owned(), SYSTEM_UNIT_DIR.into()]);
+    let user = service.unit.lines().find_map(|l| l.strip_prefix("User="));
+    let rollback = crate::hub_service::rollback_unit(&service.data_dir, crate::service_update::Scope::System, user);
+    out.extend([install_script(), "sh".into(), service.unit.clone(), service.data_dir.clone(), service.op.as_str().to_owned(), SYSTEM_UNIT_DIR.into(), rollback]);
     out
 }
 
@@ -830,7 +840,8 @@ mod tests {
         let service = WslService { distro: "Ubuntu".into(), data_dir: "/home/me/.local/share/yaac".into(), unit: "[Unit]\n".into(), op: OpId::new("op-1") };
         let argv = wsl_service_install_argv(&service);
         assert_eq!(&argv[..7], ["-d", "Ubuntu", "-u", "root", "--exec", "sh", "-c"]);
-        assert_eq!(&argv[8..], ["sh", "[Unit]\n", "/home/me/.local/share/yaac", "op-1", SYSTEM_UNIT_DIR]);
+        assert_eq!(&argv[8..13], ["sh", "[Unit]\n", "/home/me/.local/share/yaac", "op-1", SYSTEM_UNIT_DIR]);
+        assert_eq!(argv[13], crate::hub_service::rollback_unit("/home/me/.local/share/yaac", crate::service_update::Scope::System, None));
         let remove = wsl_service_remove_argv("Ubuntu");
         assert_eq!(&remove[..7], ["-d", "Ubuntu", "-u", "root", "--exec", "sh", "-c"]);
         assert_eq!(&remove[8..], ["sh", SYSTEM_UNIT_DIR]);

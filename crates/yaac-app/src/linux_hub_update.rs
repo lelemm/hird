@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use yaac_hub::host_update::{HostInstaller, HostRelease};
+use yaac_hub::hub_service as hs;
 use yaac_hub::service_update::{self as su, Record, Scope, Start, State, Unit};
 use yaac_hub::transfer::HubAsset;
 use yaac_protocol::OpId;
@@ -38,6 +39,9 @@ pub(crate) struct ServiceInstaller {
     own: String,
     /// `$XDG_RUNTIME_DIR`, for a user unit's drop-in.
     runtime_dir: Option<PathBuf>,
+    /// The user's unit directory (`$XDG_CONFIG_HOME/systemd/user`), for adding the rollback
+    /// checker to a user unit written without it.
+    user_unit_dir: Option<PathBuf>,
     pid: u32,
     run: Arc<Runner>,
     staged: Mutex<Option<Staged>>,
@@ -72,6 +76,7 @@ impl ServiceInstaller {
             unit,
             own: own.to_owned(),
             runtime_dir: std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()).map(PathBuf::from),
+            user_unit_dir: yaac_hub::hub_service::LocalService::from_env(paths).map(|s| s.unit_dir),
             pid: std::process::id(),
             run: Arc::new(|program: &str, args: &[String]| crate::wsl_host_update::run(program, args, Some(COMMAND_TIMEOUT))),
             staged: Mutex::new(None),
@@ -124,6 +129,53 @@ impl ServiceInstaller {
     }
 }
 
+impl ServiceInstaller {
+    /// The unit's effective `KillMode` keeps the agents running when the hub exits (P450):
+    /// checked before downloading and again right before the swap.
+    fn require_kill_mode(&self) -> Result<(), String> {
+        let unit = &self.unit.name;
+        let shown = self.systemctl(&["show", "--property=KillMode", unit]).map_err(|e| format!("systemd did not say how {unit} stops: {e}"))?;
+        if hs::kill_mode_keeps_agents(&shown) {
+            return Ok(());
+        }
+        let fix = match self.unit.scope {
+            Scope::User => "Run `yaac hub-service-migrate` on that computer, or add KillMode=process to it.",
+            Scope::System => "Add KillMode=process to it.",
+        };
+        Err(format!("{unit} would stop the running agents when the hub restarts ({}). {fix}", shown.trim()))
+    }
+
+    /// The external rollback (P455): the checker script is written from this (old) build, and a
+    /// user unit that lacks its hooks gets them from a drop-in. A system unit YAAC installed
+    /// carries them already; an older one keeps only the new build's own check.
+    fn ensure_guard(&self) -> Result<(), String> {
+        hs::write_guard(&self.bin).map_err(|e| format!("Cannot write the hub's rollback checker in {}: {e}", self.bin.display()))?;
+        let unit = self.unit.name.clone();
+        let shown = || self.systemctl(&["show", "--property=ExecStartPre", "--property=OnFailure", &unit]);
+        if shown().is_ok_and(|s| hs::has_guard(&s)) {
+            return Ok(());
+        }
+        let (Scope::User, Some(dir)) = (self.unit.scope, &self.user_unit_dir) else {
+            eprintln!("yaac hub: {unit} has no rollback checker; only the new build's own check guards this update");
+            return Ok(());
+        };
+        let data = self.data.to_string_lossy();
+        let dropins = dir.join(format!("{unit}.d"));
+        let write = || -> std::io::Result<()> {
+            fs::create_dir_all(&dropins)?;
+            fs::write(dir.join(hs::ROLLBACK_UNIT), hs::rollback_unit(&data, Scope::User, None))?;
+            fs::write(dropins.join(hs::GUARD_DROP_IN), hs::guard_drop_in(&data))
+        };
+        write().map_err(|e| format!("Cannot add the rollback checker to {unit}: {e}"))?;
+        self.systemctl(&["daemon-reload"]).map_err(|e| format!("systemctl --user daemon-reload failed: {e}"))?;
+        if shown().is_ok_and(|s| hs::has_guard(&s)) {
+            Ok(())
+        } else {
+            Err(format!("The rollback checker is not effective on {unit} after {}.", dropins.join(hs::GUARD_DROP_IN).display()))
+        }
+    }
+}
+
 impl HostInstaller for ServiceInstaller {
     fn restarts_hub(&self) -> bool {
         true
@@ -141,6 +193,7 @@ impl HostInstaller for ServiceInstaller {
                 self.unit.name
             ));
         }
+        self.require_kill_mode()?;
         let manifest = updater::find_manifest(&self.config, build)?;
         let hub = updater::hub_from_manifest(&manifest, std::env::consts::ARCH)?;
         Ok(HostRelease { build: build.to_owned(), size: hub.size, detail: Box::new(LinuxRelease { hub }) })
@@ -185,6 +238,8 @@ impl HostInstaller for ServiceInstaller {
             return Err(format!("The verified download at {} changed on disk; it was deleted.", staged.0.display()));
         }
         self.ensure_restart()?;
+        self.require_kill_mode()?;
+        self.ensure_guard()?;
         // Before anything changes: whatever happens next is finished or known to be uncertain.
         let record = Record {
             op_id: op.clone(), from: self.own.clone(), to: release.build.clone(), scope: self.unit.scope,
@@ -220,6 +275,11 @@ pub(crate) fn at_start(paths: &yaac_hub::HubPaths, own: &str) -> Startup {
         }
     };
     let before = record.clone();
+    // The service's checker rolled this update back before the old build started (P455).
+    let record = match (&record, hs::GuardNote::read(data)) {
+        (Some(r), Some(note)) => hs::apply_guard_note(r, &note).or(record),
+        _ => record,
+    };
     match su::at_start(record, own) {
         Start::Nothing => Startup::Run { guard: None, report: None },
         Start::Check(r) => {
@@ -302,6 +362,10 @@ mod tests {
 
     /// `restart`: what `systemctl show` says before and after a daemon-reload.
     fn fixture(scope: Scope, restart: [&'static str; 2], version: &'static str) -> Fixture {
+        fixture_with(scope, restart, version, "process")
+    }
+
+    fn fixture_with(scope: Scope, restart: [&'static str; 2], version: &'static str, kill_mode: &'static str) -> Fixture {
         let root = tempfile::tempdir().unwrap();
         let data = root.path().join("data");
         let bin = data.join("bin");
@@ -322,6 +386,13 @@ mod tests {
                 reloaded.store(true, std::sync::atomic::Ordering::SeqCst);
                 return Ok(String::new());
             }
+            if args.iter().any(|a| a == "--property=KillMode") {
+                return Ok(format!("KillMode={kill_mode}\n"));
+            }
+            if args.iter().any(|a| a == "--property=ExecStartPre") {
+                let guarded = data_dir.parent().unwrap().join("units/yaac-hub.service.d").join(hs::GUARD_DROP_IN).exists();
+                return Ok(if guarded { "ExecStartPre={ argv[]=/bin/sh /d/bin/yaac-hub-guard pre /d }\nOnFailure=yaac-hub-rollback.service\n".into() } else { "ExecStartPre=\nOnFailure=\n".into() });
+            }
             let policy = restart[usize::from(reloaded.load(std::sync::atomic::Ordering::SeqCst))];
             Ok(format!("MainPID=4242\nRestart={policy}\n"))
         });
@@ -332,6 +403,7 @@ mod tests {
             unit: Unit { scope, name: "yaac-hub.service".into() },
             own: OLD.into(),
             runtime_dir: Some(root.path().join("run")),
+            user_unit_dir: Some(root.path().join("units")),
             pid: 4242,
             run,
             staged: Mutex::new(None),
@@ -384,7 +456,47 @@ mod tests {
             "--user show --property=MainPID --property=Restart yaac-hub.service",
             "--user daemon-reload",
             "--user show --property=MainPID --property=Restart yaac-hub.service",
+            "--user show --property=KillMode yaac-hub.service",
+            "--user show --property=ExecStartPre --property=OnFailure yaac-hub.service",
+            "--user daemon-reload",
+            "--user show --property=ExecStartPre --property=OnFailure yaac-hub.service",
         ]);
+        // The external rollback: the checker from this (old) build, and the hooks on the unit.
+        assert_eq!(fs::read_to_string(f.installer.bin.join(hs::GUARD_FILE)).unwrap(), hs::GUARD_SCRIPT);
+        let data = f.installer.data.to_string_lossy().into_owned();
+        let units = f.root.path().join("units");
+        assert_eq!(fs::read_to_string(units.join("yaac-hub.service.d").join(hs::GUARD_DROP_IN)).unwrap(), hs::guard_drop_in(&data));
+        assert_eq!(fs::read_to_string(units.join(hs::ROLLBACK_UNIT)).unwrap(), hs::rollback_unit(&data, Scope::User, None));
+    }
+
+    #[test]
+    fn a_unit_whose_kill_mode_would_stop_the_agents_is_refused_before_the_download_and_the_swap() {
+        let f = fixture_with(Scope::User, ["on-failure", "on-failure"], "yaac 0.1.0+1066", "control-group");
+        let e = f.installer.find(NEW).err().unwrap();
+        assert!(e.contains("would stop the running agents") && e.contains("hub-service-migrate"), "{e}");
+        let server = server();
+        let release = f.release(&server, None);
+        f.installer.download(&release, &mut |_, _| {}).unwrap();
+        let e = f.installer.install_op(&release, &OpId::new("op-k".to_owned())).unwrap_err();
+        assert!(e.contains("KillMode=process"), "{e}");
+        assert_eq!(f.bin("yaac").as_deref(), Some(&b"old hub"[..]));
+        assert!(f.record().is_none(), "refused before anything was recorded");
+    }
+
+    #[test]
+    fn the_old_build_reports_what_the_services_checker_rolled_back() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = yaac_hub::HubPaths::under(root.path());
+        fs::create_dir_all(paths.data_dir.join("bin")).unwrap();
+        let record = Record {
+            op_id: OpId::new("op-g".to_owned()), from: OLD.into(), to: NEW.into(), scope: Scope::User,
+            unit: "yaac-hub.service".into(), state: State::Restarting, at_ms: su::now_ms(), message: None,
+        };
+        su::write_record(&paths.data_dir, &record).unwrap();
+        fs::write(paths.data_dir.join(hs::GUARD_NOTE), "op=op-g\nstarts=2\nrolledBack=did not start or stopped before it answered\n").unwrap();
+        let Startup::Run { guard: None, report: Some(report) } = at_start(&paths, OLD) else { panic!("reported") };
+        assert!(report.message.unwrap().contains("build 1066 did not start or stopped before it answered, so the hub's service went back to build 1063"));
+        assert_eq!(su::read_record(&paths.data_dir).unwrap().unwrap().state, State::RolledBack);
     }
 
     #[test]
@@ -396,7 +508,11 @@ mod tests {
         f.installer.install_op(&release, &OpId::new("op-2".to_owned())).unwrap();
         assert_eq!(f.bin("yaac").as_deref(), Some(&b"new hub"[..]));
         assert!(!f.drop_in().exists());
-        assert_eq!(*f.calls.lock().unwrap(), ["show --property=MainPID --property=Restart yaac-hub.service"]);
+        assert_eq!(*f.calls.lock().unwrap(), [
+            "show --property=MainPID --property=Restart yaac-hub.service",
+            "show --property=KillMode yaac-hub.service",
+            "show --property=ExecStartPre --property=OnFailure yaac-hub.service",
+        ]);
         assert_eq!(f.record().unwrap().scope, Scope::System);
     }
 

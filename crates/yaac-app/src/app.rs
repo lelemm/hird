@@ -879,6 +879,10 @@ pub(crate) struct DeskHubs {
     /// Who uses the hub on this computer, for Remove This PC's confirmation.
     pub(crate) usage: Option<Result<crate::local_hub::LocalHubUsage, String>>,
     pub(crate) usage_rx: Option<std::sync::mpsc::Receiver<Result<crate::local_hub::LocalHubUsage, String>>>,
+    /// Linux: "Restart to update" asked the hub on this computer to update to this build first
+    /// (`hub/update/request`, P455); the window restarts once that hub runs it.
+    #[cfg_attr(not(all(target_os = "linux", feature = "desktop")), allow(dead_code))]
+    pub(crate) local_update: Option<String>,
 }
 
 #[cfg(feature = "hub")]
@@ -907,7 +911,7 @@ impl DeskHubs {
             }
         }
         Self { saved, local, moved_here, startup_move, add_error: None, reclaiming: None, wsl_update: None, wsl_ops: None, wsl_build: crate::BUILD, wsl_checked: false, wsl_tried: false, wsl_note: None,
-            local_ops: None, local_job: None, local_error: None, usage: None, usage_rx: None }
+            local_ops: None, local_job: None, local_error: None, usage: None, usage_rx: None, local_update: None }
     }
 
     /// Saved hubs on a local hub that is never attached (renderer tests).
@@ -916,7 +920,7 @@ impl DeskHubs {
         let paths = yaac_hub::HubPaths { config_dir: "c".into(), data_dir: "d".into(), runtime_dir: "r".into() };
         let local = AttachConfig { paths, exe: std::path::PathBuf::new(), autostart: None, start_timeout: std::time::Duration::from_secs(1), remote: None, bridge: None, expected_hub_id: None };
         Self { saved, local, moved_here: None, startup_move: None, add_error: None, reclaiming: None, wsl_update: None, wsl_ops: None, wsl_build: crate::BUILD, wsl_checked: false, wsl_tried: false, wsl_note: None,
-            local_ops: None, local_job: None, local_error: None, usage: None, usage_rx: None }
+            local_ops: None, local_job: None, local_error: None, usage: None, usage_rx: None, local_update: None }
     }
 
     /// The attach configuration of the selected hub.
@@ -1134,6 +1138,14 @@ impl std::fmt::Debug for YaacApp {
 }
 
 /// The host's UTC offset now. Read in the window, never in core (D91).
+/// The user's systemd manager runs (its private socket exists): the hub here can run as its
+/// `systemd --user` unit (P455). A file check, so the UI thread never waits on `systemctl`.
+#[cfg(all(target_os = "linux", feature = "desktop", feature = "hub"))]
+fn user_manager_running() -> bool {
+    std::env::var_os("XDG_RUNTIME_DIR").filter(|d| !d.is_empty())
+        .is_some_and(|d| std::path::Path::new(&d).join("systemd").join("private").exists())
+}
+
 pub(crate) fn host_zone() -> yaac_core::time::Zone {
     yaac_core::time::Zone::new(chrono::Local::now().offset().local_minus_utc())
 }
@@ -1580,12 +1592,79 @@ impl YaacApp {
         Ok(())
     }
 
+    /// "Restart to update" with This PC selected (P455): the hub here goes first, so a window
+    /// restart never meets an older local hub. A hub run by its systemd unit is asked to update
+    /// to the window's new build (`hub/update/request`, the P453 path; agents keep running) and
+    /// the window restarts once it runs it ([`Self::poll_local_update`]). A hub started by hand
+    /// or by an XDG entry is replaced by the restarted window, which starts it as the
+    /// `systemd --user` unit with its own build (the migration). `Ok(true)`: restart now.
+    #[cfg(all(target_os = "linux", feature = "desktop", feature = "hub"))]
+    fn local_hub_ready_for_window_update(&mut self) -> Result<bool, String> {
+        use yaac_protocol::attach::HubKind;
+        let label = self.updater.ready_version().ok_or("no update is ready")?;
+        let hub = &self.client.state.hub;
+        if hub.build.as_deref().is_some_and(|b| b == label || yaac_core::update::offers_host_update(b, Some(&label))) {
+            return Ok(true);
+        }
+        match hub.hub_kind {
+            Some(HubKind::UserUnit | HubKind::SystemUnit) if hub.attached => {
+                if self.desk_hubs.as_ref().is_some_and(|d| d.local_update.is_some()) {
+                    return Err("The hub on this computer is already being updated.".into());
+                }
+                self.client.request_host_update_to(&label);
+                self.client.notice(format!("Updating the hub on this computer to YAAC {label} first; this window restarts once it runs it."));
+                if let Some(d) = self.desk_hubs.as_mut() {
+                    d.local_update = Some(label);
+                }
+                Ok(false)
+            }
+            Some(HubKind::UserUnit | HubKind::SystemUnit) => Err("Wait for the hub on this computer to answer before restarting to update.".into()),
+            _ if user_manager_running() => Ok(true),
+            _ => Err("Switch to a remote hub before restarting this window to update.".into()),
+        }
+    }
+
+    #[cfg(all(target_os = "linux", feature = "desktop", not(feature = "hub")))]
+    fn local_hub_ready_for_window_update(&mut self) -> Result<bool, String> {
+        Ok(true)
+    }
+
+    /// The hub on this computer, asked to update before this window ([`Self::
+    /// local_hub_ready_for_window_update`]), runs the new build (the window is refused as
+    /// older): restart to it; or it failed: say so, once (invariant 10).
+    #[cfg(all(target_os = "linux", feature = "desktop", feature = "hub"))]
+    pub(crate) fn poll_local_update(&mut self) {
+        let Some(label) = self.desk_hubs.as_ref().and_then(|d| d.local_update.clone()) else { return };
+        let hub = &self.client.state.hub;
+        let failed = hub.host_update.as_ref().filter(|u| u.build == label).and_then(|u| match &u.phase {
+            yaac_core::state::HostUpdatePhase::Failed(why) => Some(why.clone()),
+            _ => None,
+        });
+        let arrived = hub.build.as_deref() == Some(label.as_str());
+        if failed.is_none() && !arrived {
+            return;
+        }
+        if let Some(d) = self.desk_hubs.as_mut() {
+            d.local_update = None;
+        }
+        let result = match failed {
+            Some(why) => Err(format!("The hub on this computer was not updated, so this window was not either: {why}")),
+            None => self.install_update(),
+        };
+        if let Err(e) = result {
+            self.updater.notice = Some(e);
+        }
+    }
+
     #[cfg(all(target_os = "linux", feature = "desktop"))]
     fn restart_linux_window(&mut self) -> Result<(), String> {
         #[cfg(feature = "hub")]
         let save_hub = {
-            if self.desk_hubs.as_ref().is_some_and(|d| d.local_hub_selected() || d.local_job.is_some()) {
-                return Err("Switch to a remote hub before restarting this window to update.".into());
+            if self.desk_hubs.as_ref().is_some_and(|d| d.local_job.is_some()) {
+                return Err("Wait for the hub on this computer to start or stop before restarting to update.".into());
+            }
+            if self.desk_hubs.as_ref().is_some_and(|d| d.local_hub_selected()) && !self.local_hub_ready_for_window_update()? {
+                return Ok(());
             }
             if self.desk_hubs.as_ref().is_some_and(|d| d.saved.pending()) {
                 return Err("Wait for the hub to answer before restarting to update.".into());
@@ -2002,8 +2081,12 @@ impl YaacApp {
                         && let Some(a) = &h.config.autostart
                     {
                         // The login entry follows the setting (the hub keeps running either way
-                        // while a window is attached).
-                        let _ = if on { yaac_hub::autostart::install_autostart(a) } else { yaac_hub::autostart::remove_autostart(a) };
+                        // while a window is attached). On a worker: on Linux it can be the hub's
+                        // systemd unit (P455), which asks `systemctl`.
+                        let a = a.clone();
+                        let _ = std::thread::Builder::new().name("yaac-login-entry".into()).spawn(move || {
+                            let _ = if on { yaac_hub::autostart::install_autostart(&a) } else { yaac_hub::autostart::remove_autostart(&a) };
+                        });
                     }
                 }
                 Action::ClearCache => self.client.clear_cache(),
@@ -3057,6 +3140,8 @@ impl YaacApp {
         crate::shell::window_error_notice(&ctx, self, window.width(), &mut actions);
         crate::titlebar::panes(ui, window, self);
         crate::titlebar::buttons(ui, window, &p);
+        #[cfg(all(target_os = "linux", feature = "desktop", feature = "hub"))]
+        self.poll_local_update();
         match crate::titlebar::update(ui, window, &p, &self.updater).or(card_update) {
             Some(crate::updater::CaptionAction::Download) => self.updater.download(),
             // The installer closes the window and the hub itself (`yaac quit`), so quitting

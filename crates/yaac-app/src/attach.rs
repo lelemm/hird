@@ -101,7 +101,10 @@ impl AttachConfig {
     pub fn from_env() -> Result<Self, String> {
         let paths = HubPaths::from_env().map_err(|e| e.to_string())?;
         let exe = std::env::current_exe().map_err(|e| format!("cannot find the yaac binary: {e}"))?;
-        let autostart = Autostart::from_env(exe.clone()).ok();
+        // On Linux the login entry is the hub's `systemd --user` unit where the manager answers
+        // (P455), else XDG autostart.
+        let service = if cfg!(target_os = "linux") { yaac_hub::hub_service::LocalService::from_env(&paths) } else { None };
+        let autostart = Autostart::from_env(exe.clone()).ok().map(|a| a.with_service(service));
         Ok(Self { paths, exe, autostart, start_timeout: Duration::from_secs(8), remote: None, bridge: None, expected_hub_id: None })
     }
 
@@ -258,6 +261,13 @@ impl std::fmt::Debug for HubAttach {
 /// Starts `yaac hub` detached: its own process group, no terminal, the resolved paths passed
 /// explicitly so it uses exactly the files the window looks at.
 pub fn spawn_hub(config: &AttachConfig) -> std::io::Result<()> {
+    // Linux with a user manager: the hub runs as its unit (P455), never as the window's child.
+    #[cfg(target_os = "linux")]
+    if let Some(entry) = &config.autostart
+        && let Some(service) = entry.active_service()
+    {
+        return crate::local_hub::start_service(config, entry, service).map_err(std::io::Error::other);
+    }
     spawn_detached(&config.exe, &["hub".into(), "--if-wanted".into()], &config.paths)
 }
 

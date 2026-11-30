@@ -82,6 +82,10 @@ pub fn run(build: &str, args: &[String]) -> ExitCode {
         config.host_installer = Some(std::sync::Arc::new(crate::updater::HubInstaller::new(crate::updater::Config::github(dir))));
     }
     #[cfg(target_os = "linux")]
+    {
+        config.hub_kind = Some(linux_hub_kind(&std::fs::read_to_string("/proc/self/cgroup").unwrap_or_default(), in_wsl()));
+    }
+    #[cfg(target_os = "linux")]
     let wsl_installer = crate::wsl_host_update::WslHostInstaller::detect(&config.paths).map(std::sync::Arc::new);
     #[cfg(target_os = "linux")]
     if let Some(installer) = &wsl_installer {
@@ -134,6 +138,27 @@ pub fn run(build: &str, args: &[String]) -> ExitCode {
     }
 }
 
+/// What runs this Linux hub (`hub/hello`'s `hubKind`, P455): its unit's manager from its
+/// cgroup; a system unit inside WSL is the WSL hub (P416). Anything else is standalone.
+#[cfg(target_os = "linux")]
+fn linux_hub_kind(cgroup: &str, wsl: bool) -> yaac_protocol::attach::HubKind {
+    use yaac_hub::service_update::{Scope, unit_from_cgroup};
+    use yaac_protocol::attach::HubKind;
+    match unit_from_cgroup(cgroup).map(|u| u.scope) {
+        Some(Scope::User) => HubKind::UserUnit,
+        Some(Scope::System) if wsl => HubKind::Wsl,
+        Some(Scope::System) => HubKind::SystemUnit,
+        None => HubKind::Standalone,
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn in_wsl() -> bool {
+    std::env::var_os("WSL_DISTRO_NAME").is_some_and(|v| !v.is_empty())
+        || std::path::Path::new("/proc/sys/fs/binfmt_misc/WSLInterop").exists()
+        || std::fs::read_to_string("/proc/sys/kernel/osrelease").is_ok_and(|r| r.to_ascii_lowercase().contains("microsoft"))
+}
+
 /// Upgrade the installed Linux user unit without stopping it. The XDG login launcher
 /// is separate. Ordinary desktop installs need no running systemd user manager.
 #[cfg(target_os = "linux")]
@@ -158,4 +183,22 @@ pub(crate) fn migrate_user_service() -> Result<(), String> {
         return Err(format!("cannot migrate {}: {}", unit.display(), stderr.trim()));
     }
     Ok(())
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::linux_hub_kind;
+    use yaac_protocol::attach::HubKind;
+
+    #[test]
+    fn the_hub_says_what_runs_it() {
+        let user = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/yaac-hub.service\n";
+        assert_eq!(linux_hub_kind(user, false), HubKind::UserUnit);
+        assert_eq!(linux_hub_kind(user, true), HubKind::UserUnit);
+        let system = "0::/system.slice/yaac-hub.service\n";
+        assert_eq!(linux_hub_kind(system, true), HubKind::Wsl);
+        assert_eq!(linux_hub_kind(system, false), HubKind::SystemUnit);
+        assert_eq!(linux_hub_kind("0::/user.slice/user-1000.slice/session-3.scope\n", false), HubKind::Standalone);
+        assert_eq!(linux_hub_kind("", true), HubKind::Standalone);
+    }
 }

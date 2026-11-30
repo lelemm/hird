@@ -37,6 +37,9 @@ Tailscale name or address in **Add a hub**. To open a window on a specific hub f
 Use `host:port` to override port 47380. The address applies to this launch only. Choose
 **Run a hub on this computer** to enable a local hub on Arch. Installing the tarball or
 opening the launcher for the first time leaves the local hub off until that choice is made.
+The local hub then runs as the `systemd --user` unit `yaac-hub.service` from a copy of YAAC at
+`<data>/bin/yaac`. Without a user manager it uses XDG autostart instead
+([17](17-updates.md#on-this-computer-on-linux)).
 For a per-user install, the window can [download and install updates](#updating-on-linux-p436).
 
 For a test build from source, set the numeric id from the Windows hub's `yaac.exe --version`
@@ -68,12 +71,16 @@ The hub uses `$XDG_CONFIG_HOME/yaac` and `$XDG_DATA_HOME/yaac` (defaulting to
 `~/.config/yaac` and `~/.local/share/yaac`). Its attach socket is
 `$XDG_RUNTIME_DIR/yaac/hub.sock` or `<data>/run/hub.sock` if there is no XDG runtime
 directory. Use `yaac quit` to stop the hub and `yaac autostart on|off|status` to manage the
-XDG login entry. `yaac hub` is an explicit start for a manually managed hub.
-`yaac autostart sync --start` applies the login setting only for a wanted local hub.
+login entry. The login entry is the hub's `systemd --user` unit where the user manager answers,
+else the XDG entry; `off` disables the unit but keeps it installed. `yaac hub` is an explicit
+start for a manually managed hub. `yaac autostart sync --start` applies the login setting only
+for a wanted local hub, and migrates an XDG entry to the unit
+([17](17-updates.md#on-this-computer-on-linux)).
 
-A hub run by a systemd unit from `<data>/bin/yaac` (what a transfer sets up) is updated from
-any window or phone with **Update YAAC on <pc>** ([below](#updating-a-linux-hub-service-p453)); a
-hub started by hand is updated by hand.
+A hub run by a systemd unit from `<data>/bin/yaac` (what a transfer and **On this computer**
+set up) is updated from any window or phone with **Update YAAC on <pc>**
+([below](#updating-a-linux-hub-service-p453)); a hub started by hand is updated by hand. `hub/hello`
+says which it is (`hubKind`, [17](17-updates.md#what-runs-the-hub)).
 
 On a transferred hub, `tailscale` must be on `PATH` and signed in. The hub listens on its
 Tailscale addresses on port 47380 when the Tailscale setting is enabled. On the old host,
@@ -193,7 +200,8 @@ Re-adding **This PC** reuses its settings, drafts, cache, relay queue and SSH ke
 The choice is saved per user in `local-hub.json` beside the hub settings. When upgrading an
 older profile without that file, existing hub settings, stores or a login entry indicate a
 wanted local hub. A move record suppresses local launch. A hub moved into WSL remains under its
-existing systemd service.
+existing systemd service. On Linux, removing **This PC** also disables and deletes the hub's
+`systemd --user` unit, its rollback unit and YAAC's drop-ins; `<data>` (with `bin/yaac`) stays.
 
 ## Uninstall
 
@@ -347,9 +355,16 @@ come from your package manager.*
   itself with its original arguments.
 - A verified pending update can also install on the next start. YAAC marks it attempted
   before replacing files. If the attempt fails, the window reports it with the path to
-  `install.log`. The same pending update is never attempted again. With **This PC**
-  selected, installation waits until the window uses a remote hub, so restarting for an
-  update cannot trigger a local hub handover.
+  `install.log`. The same pending update is never attempted again.
+- With **This PC** selected (P455), **Restart to update** updates the hub here first when it
+  is a systemd service (`hubKind` `userUnit`/`systemUnit`). The window sends
+  `hub/update/request` for the downloaded build and the hub takes the
+  [P453 path](#updating-a-linux-hub-service-p453); agents keep running. The window restarts once
+  the hub runs that build, and stays as it is if the hub's update fails. A hub started by hand
+  or by XDG autostart is replaced by the restarted window and becomes the `systemd --user` unit.
+  Without a user manager, installation waits until the window uses a remote hub. An update
+  pending at startup is still not installed with This PC selected.
+  [17](17-updates.md#a-linux-window-and-the-hub-on-the-same-computer).
 
 ### Updating with the hub in WSL
 
@@ -488,7 +503,8 @@ instead.
 
 1. **Find.** The release of exactly that build and its `manifest.json`, which must list
    `yaac-hub-linux-<arch>`. A system unit must restart on failure (`Restart=on-failure` or
-   `always`); without it the request is refused before anything is downloaded.
+   `always`); without it the request is refused before anything is downloaded. So is a unit
+   whose effective `KillMode` is not `process` (P455): the restart would stop the agents.
 2. **Download and verify.** Into a temporary file in `<data>/bin`, checking size and SHA-256
    against the manifest as the bytes arrive; the file is closed, made executable and run with
    `--version`, which must print `yaac <build>`. Only then is it `bin/yaac.new`. A failure
@@ -497,18 +513,28 @@ instead.
    `$XDG_RUNTIME_DIR/systemd/user/<unit>.d/50-yaac-update.conf` (`Restart=on-failure`,
    `RestartSec=2`) and `systemctl --user daemon-reload`. It lasts until the user's manager
    stops. Only the restart policy is set; the unit's `KillMode` is never touched.
-4. **Record, then swap.** `<data>/hub-update.json` is written (`restarting`, with the request's
+4. **Checker.** `KillMode=process` is checked again. The old build writes the rollback checker
+   `<data>/bin/yaac-hub-guard`. A user unit without its hooks gets the drop-in
+   `~/.config/systemd/user/yaac-hub.service.d/60-yaac-rollback.conf` and
+   `yaac-hub-rollback.service`, followed by a reload
+   ([17](17-updates.md#rollback-that-does-not-depend-on-the-new-build)).
+5. **Record, then swap.** `<data>/hub-update.json` is written (`restarting`, with the request's
    `opId`, both builds and the unit) and synced **before** anything changes. Then `bin/yaac`
    is hard-linked to `bin/yaac.prev` and `bin/yaac.new` is renamed over `bin/yaac`, so
    `bin/yaac` is always a whole binary.
-5. **Restart.** The hub says `installing`, releases its socket and lock, and exits with status
+6. **Restart.** The hub says `installing`, releases its socket and lock, and exits with status
    75; systemd starts the new binary.
-6. **Check.** The new build marks the record `checking` first thing, then says `hub/hello` to
+7. **Check.** The new build marks the record `checking` first thing, then says `hub/hello` to
    its own socket. An answer with its build within 120 s makes the record `succeeded`.
-7. **Roll back.** A new build that does not answer in time, or stops with an error, renames
+8. **Roll back.** A new build that does not answer in time, or stops with an error, renames
    `bin/yaac.prev` back over `bin/yaac` (`rolledBack`, with why) and exits 75, so systemd
    starts the old build. A new build that systemd starts again while the record still says
-   `checking` (it crashed) rolls back at once.
+   `checking` (it crashed) rolls back at once. Independently of the new build, the unit's
+   checker restores `bin/yaac.prev` in three cases:
+   - a second start before the record settled (the build never exec'd or crashed);
+   - 150 s without it settling (the build hangs; it is killed);
+   - the unit failed, including the start limit (`OnFailure=`, which then starts the unit
+     again).
 
 Clients reattach as after any hub restart: the phone and a remote window with their usual
 backoff. On the new build the update is done. On the old build the hub sends each client, after

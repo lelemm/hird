@@ -457,7 +457,13 @@ binary, verifies size and SHA-256 against the manifest, runs its `--version`, gi
 swaps the binary (keeping `bin/yaac.prev`) and exits 75 for systemd to start the new build. The
 new build checks that it answers on its own socket and otherwise rolls back to `bin/yaac.prev`.
 A system unit (a hub in WSL without a Windows target) needs its P416 `Restart=on-failure` and is
-used as it is. Details and the client side: [install](install.md#updating-a-linux-hub-service-p453).
+used as it is. Before the swap the hub checks that the unit's effective `KillMode` is
+`process`. It writes the rollback checker `<data>/bin/yaac-hub-guard` and, for a user unit
+without them, adds the checker's hooks (P455). The WSL hub's system unit carries those hooks
+from install: `ExecStartPre`/`ExecStartPost` and `OnFailure=yaac-hub-rollback.service`. The
+install script writes the rollback unit beside it, and **Start the hub here again** removes it.
+Details and the client side: [install](install.md#updating-a-linux-hub-service-p453),
+[17](17-updates.md#linux-hub-host-p455).
 
 ## The PC's window (P415)
 
