@@ -856,6 +856,11 @@ fn dispatch(
             }
             None
         }
+        // The embedder draws only with its own fonts (P445): list the hub's, never copy them.
+        "shell.customFonts" => {
+            app.fonts.set_renders(payload.get("render").and_then(Value::as_bool).unwrap_or(true));
+            None
+        }
         "shell.inputMode" => {
             if let Some(mode) = yaac_core::input::InputMode::from_id(string(payload, "mode")) {
                 app.ui.input = mode;

@@ -73,6 +73,10 @@ struct Config {
     requests: Option<bool>,
     #[serde(default)]
     browser_host: Option<bool>,
+    /// Whether the app draws text with custom fonts (P445). The Android app does not: it lists
+    /// the hub's fonts without copying them. Absent: it does.
+    #[serde(default)]
+    custom_fonts: Option<bool>,
 }
 
 fn options(json: &str) -> Result<Options, String> {
@@ -93,7 +97,7 @@ fn options(json: &str) -> Result<Options, String> {
     let input = c.input.unwrap_or_else(|| "touch".into());
     // The app raises its own notifications from the hub's request list unless told not to.
     let requests = c.requests.unwrap_or(true);
-    Ok(Options { mode, theme: c.theme.unwrap_or_else(|| "dark".into()), input, requests, platform: "android".into(), browser_host: c.browser_host.unwrap_or(false) })
+    Ok(Options { mode, theme: c.theme.unwrap_or_else(|| "dark".into()), input, requests, platform: "android".into(), browser_host: c.browser_host.unwrap_or(false), custom_fonts: c.custom_fonts.unwrap_or(true) })
 }
 
 struct Live {
@@ -283,6 +287,8 @@ mod tests {
         assert!(matches!(hub.mode, Mode::Hub { ref address, .. } if address == "desk.tailnet.ts.net:7461"));
         assert!(options(r#"{"mode":"hub","dataDir":"/data/x"}"#).unwrap_err().contains("hubAddress"));
         assert!(options(r#"{"mode":"hub","hubAddress":"h:1"}"#).unwrap_err().contains("dataDir"));
+        assert!(hub.custom_fonts, "an embedder that does not say draws custom fonts");
+        assert!(!options(r#"{"mode":"demo","customFonts":false}"#).unwrap().custom_fonts);
         assert!(options(r#"{"mode":"window"}"#).is_err());
         assert!(options("nope").is_err());
     }

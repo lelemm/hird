@@ -80,6 +80,7 @@ fn controller(hub: &Hub, data_dir: PathBuf) -> ViewController {
         requests: true,
         platform: "android".into(),
         browser_host: false,
+        custom_fonts: false,
     })
     .unwrap()
 }

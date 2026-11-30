@@ -45,6 +45,9 @@ pub struct HubFont {
     pub file: String,
     /// Bytes.
     pub size: u64,
+    /// The families in it, for a client that lists it without copying it.
+    #[serde(default)]
+    pub families: Vec<String>,
 }
 
 #[derive(Debug, Default)]

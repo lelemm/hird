@@ -261,6 +261,7 @@ fn the_phone_link_typing_and_streaming() {
         requests: true,
         platform: "android".into(),
         browser_host: false,
+        custom_fonts: false,
     };
     let mut f = Frames { controller: ViewController::start(options.clone()).unwrap(), composer: Value::Null, seen: Vec::new() };
     f.command("shell.visible", json!({ "shown": true }));
