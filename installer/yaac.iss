@@ -71,9 +71,9 @@ RestartApplications=no
 Name: desktopicon; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Files]
-Source: "{#SourceDir}\cef\*"; DestDir: "{app}\cef"; Flags: ignoreversion recursesubdirs createallsubdirs
+; Keep yaac.exe first so PrepareToInstall can extract it from the solid archive without CEF.
 Source: "{#SourceDir}\yaac.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#SourceDir}\yaac.exe"; DestName: "yaac-maintenance.exe"; Flags: dontcopy
+Source: "{#SourceDir}\cef\*"; DestDir: "{app}\cef"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#SourceDir}\yaacd.mjs"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\runtime\node.exe"; DestDir: "{app}\runtime"; Flags: ignoreversion
 Source: "{#SourceDir}\runtime\mermaid\*"; DestDir: "{app}\runtime\mermaid"; Flags: ignoreversion
@@ -191,9 +191,9 @@ begin
     Result := RunInstalled('setup-maintenance ' + Params);
     Exit;
   end;
-  ToolExe := ExpandConstant('{tmp}\yaac-maintenance.exe');
+  ToolExe := ExpandConstant('{tmp}\yaac.exe');
   if not FileExists(ToolExe) then
-    ExtractTemporaryFile('yaac-maintenance.exe');
+    ExtractTemporaryFile('yaac.exe');
   Result := -1;
   if Exec(ToolExe, 'setup-maintenance ' + Params, ExpandConstant('{tmp}'),
     SW_HIDE, ewWaitUntilTerminated, Code) then
