@@ -1550,7 +1550,7 @@ fn host_update_view(pc: &str, own: &str, hub: &yaac_core::state::HubState) -> Op
         }
     }));
     let mut row = json!({ "id": "pc", "label": format!("YAAC on {pc}"),
-        "detail": format!("{pc} runs YAAC {}; this phone runs {own}.", hub.build.as_deref().unwrap_or("?")) });
+        "detail": format!("{pc} runs YAAC {}; this device runs {own}.", hub.build.as_deref().unwrap_or("?")) });
     match update.map(|u| &u.phase) {
         None => row["actions"] = json!([button()]),
         Some(P::Requesting) => row["status"] = json!(format!("Asking {pc} to update…")),
@@ -1559,7 +1559,7 @@ fn host_update_view(pc: &str, own: &str, hub: &yaac_core::state::HubState) -> Op
             row["fields"] = json!([{ "id": "progress", "type": "progress", "value": (*total > 0).then(|| (100.0 * *done as f64 / *total as f64).min(100.0)) }]);
         }
         Some(P::Installing) => row["status"] = json!(format!("{pc} is installing YAAC {own} and restarting its hub.")),
-        Some(P::Restarting) => row["status"] = json!(format!("{pc} is updating… This phone reconnects when it is back.")),
+        Some(P::Restarting) => row["status"] = json!(format!("{pc} is updating… This device reconnects when it is back.")),
         Some(P::Other(phase)) => row["status"] = json!(format!("{pc}: {phase}")),
         Some(P::Succeeded(message)) => row["status"] = json!(message),
         Some(P::Failed(why)) => {
