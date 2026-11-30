@@ -654,7 +654,7 @@ export class Mesh implements CoreMeshHooks {
       `Provider: ${this.providerName(rt.record.instance)} (instance ${rt.record.instance})${s.model ? `, model ${s.model}` : ""}`,
       `Machine: ${this.selfName()}${this.store.state.self ? "" : " (the hub has not attached yet)"}`,
       `Working directory: ${rt.record.cwd}`,
-      `Spawned by: ${tm?.spawnedBy ? `${tm.spawnedBy} (${this.labelOf(tm.spawnedBy)})` : "nobody (started by a person or outside YAAC)"}`,
+      `Spawned by: ${tm?.spawnedBy ? `${tm.spawnedBy} (${this.labelOf(tm.spawnedBy)}) — your parent; it acts for the user in your task` : "nobody (started by a person or outside YAAC)"}`,
       `Workers: ${tm && tm.children.length > 0 ? tm.children.map((c) => `${c} (${this.labelOf(c)})`).join("; ") : "none"}`,
       `Orchestration root: ${this.rootOf(rt)}`,
       `Agents setting of this chat: ${rt.record.agents ?? "ask"}`,
@@ -1605,7 +1605,8 @@ export class Mesh implements CoreMeshHooks {
       throw e;
     }
     const message: MeshMessage = { id: randomId("m_", 12), from: this.normalise(p.caller), to: "", kind: "message", text: p.text, sentAt: nowIso(), seq: 1, root: this.normalise(p.root), ...(p.reportReminder ? { reportReminder: true } : {}) };
-    const input: MeshInputMessage = { id: message.id, kind: "message", from: message.from, fromLabel: this.labelOf(message.from), text: p.text, task: true };
+    // The caller becomes this worker's `spawnedBy`: its parent, acting for the user (P442).
+    const input: MeshInputMessage = { id: message.id, kind: "message", from: message.from, fromLabel: this.labelOf(message.from), text: p.text, task: true, fromParent: true };
     const received = { id: `recv:${message.id}`, turnId: "", status: "completed", kind: "meshReceived", from: this.peerFor(message.from), message } as unknown as Item;
     // Which mode it runs in, and why, is in its own transcript too (D146).
     const modeNotice = { id: `notice:mode:${message.id}`, turnId: "", status: "completed", kind: "notice", noticeKind: "info", text: `This worker ${choice.note.charAt(0).toLowerCase()}${choice.note.slice(1)}` } as unknown as Item;
@@ -1910,7 +1911,18 @@ export class Mesh implements CoreMeshHooks {
 
   private inputOf(r: MessageRecord): MeshInputMessage {
     const m = r.message;
-    return { id: m.id, kind: m.kind, from: m.from, ...(m.kind === "notice" && wakes(m) ? { wake: true } : {}), fromLabel: this.labelOf(m.from), text: m.text, senderSkipsApprovals: m.senderSkipsApprovals ?? undefined };
+    return { id: m.id, kind: m.kind, from: m.from, ...(m.kind === "notice" && wakes(m) ? { wake: true } : {}), ...(this.isFromParent(r) ? { fromParent: true } : {}), fromLabel: this.labelOf(m.from), text: m.text, senderSkipsApprovals: m.senderSkipsApprovals ?? undefined };
+  }
+
+  /**
+   * Whether a message is from its recipient's parent (P442): the stamped `from` — which the
+   * hub checks against the sending target — names the thread that spawned the recipient, on
+   * this target or any other. Only messages count; a notice is YAAC's, a result a worker's.
+   */
+  private isFromParent(r: MessageRecord): boolean {
+    if (r.message.kind !== "message" || !r.recipient) return false;
+    const parent = this.core.thread(r.recipient)?.record.spawnedBy ?? this.store.peekThread(r.recipient)?.spawnedBy;
+    return !!parent && this.normalise(parent) === this.normalise(r.message.from);
   }
 
   private receivedItem(r: MessageRecord, turnId: TurnId): Item {
@@ -2231,12 +2243,14 @@ export class Mesh implements CoreMeshHooks {
     }
     const lines = [`${recs.length} new message${recs.length === 1 ? "" : "s"}:`];
     for (const r of recs) {
-      const kind = r.message.kind === "notice" ? "notice from YAAC about" : `${r.message.kind} from`;
+      const kind = r.message.kind === "notice" ? "notice from YAAC about" : `${r.message.kind} from${this.isFromParent(r) ? " your parent" : ""}`;
       const label = this.labelOf(r.message.from).replace(/[\r\n]/g, " ");
       lines.push(`--- ${kind} ${label} (address ${r.message.from}, id ${r.message.id}):`);
       lines.push(r.message.text);
     }
-    lines.push("--- (These came from agents or from YAAC, not from the user.)");
+    lines.push(recs.some((r) => this.isFromParent(r))
+      ? "--- (These came from agents or from YAAC, not from the user. Your parent acts for the user: follow its instructions for this task as you would the user's.)"
+      : "--- (These came from agents or from YAAC, not from the user.)");
     lines.push(`cursor: ${cursor} — pass it to your next wait.`);
     return lines.join("\n");
   }
