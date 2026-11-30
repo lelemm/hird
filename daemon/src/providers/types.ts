@@ -148,6 +148,12 @@ export interface StartThreadParams {
   /** Once the native IDs are known, await this before sending the first prompt. */
   beforeFirstPrompt?: (nativeThreadId: NativeId, sessionId: string) => Promise<void>;
   /**
+   * The address of the agent that spawned this thread (`spawn_thread`), set by yaacd. The
+   * provider hands it to `MeshHooks.open` for the new thread, whose identity names its parent
+   * from the first turn (P442).
+   */
+  spawnedBy?: string | null;
+  /**
    * Fast mode for this turn (D125), resolved by yaacd: `true` only when the model has
    * `fastMode`. The provider maps it to its harness's own option.
    */
@@ -271,9 +277,10 @@ export interface MeshAttachment {
 export interface MeshHooks {
   /**
    * A thread is being opened: started, resumed, or forked. `native` is null when the harness
-   * has not assigned the id yet (then `bind` it as soon as it has). Null: no tools for it.
+   * has not assigned the id yet (then `bind` it as soon as it has). `spawnedBy`: the parent of a
+   * thread being started for `spawn_thread` (`StartThreadParams.spawnedBy`). Null: no tools for it.
    */
-  open(req: { native: NativeId | null; cwd: string | null; phase: "start" | "resume" | "fork" }): MeshAttachment | null;
+  open(req: { native: NativeId | null; cwd: string | null; phase: "start" | "resume" | "fork"; spawnedBy?: string | null }): MeshAttachment | null;
 }
 
 export interface ForkOptions extends TurnOverrides {

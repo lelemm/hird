@@ -59,7 +59,7 @@ import { BROWSER_TOOLS, inspectBrowser } from "./browser.js";
 import { createMeshServer, readable } from "./mcp.js";
 import { MeshStore, NO_TIME_LIMIT, type MessageRecord, type RootState } from "./store.js";
 import { chooseWorkerMode, ModeRefused, neverAsks, tierLabel, type ParentMode } from "./modes.js";
-import { identityBlock, TOOLS, TOOL_TIMEOUT_SECS, WAIT_MAX_SECS } from "./tools.js";
+import { identityBlock, type IdentityParent, TOOLS, TOOL_TIMEOUT_SECS, WAIT_MAX_SECS } from "./tools.js";
 
 // Longer than the hub’s live read deadline, shorter than the MCP bridge deadline.
 const HUB_READ_TIMEOUT_MS = 20_000;
@@ -420,6 +420,22 @@ export class Mesh implements CoreMeshHooks {
     this.store.state.labels[peer.address] = { ...prev, ...peer, ...(state ? { state } : {}), seenAt: nowIso() };
   }
 
+  /**
+   * A remote spawner's own description of itself, kept as its label (P442: the worker is told
+   * by name who its parent is). Only the words: the address is the stamped `caller`, and the
+   * machine's name is the roster's.
+   */
+  private rememberCaller(caller: Address, raw: unknown): void {
+    if (!raw || typeof raw !== "object" || this.isLocalAddress(caller)) return;
+    const p = raw as Partial<MeshPeer>;
+    const text = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim().slice(0, 120) : undefined);
+    const title = text(p.title);
+    const provider = text(p.provider);
+    const model = text(p.model);
+    if (!title && !provider) return;
+    this.remember({ address: this.normalise(caller), ...(title ? { title } : {}), ...(provider ? { provider } : {}), ...(model ? { model } : {}) });
+  }
+
   /** `Codex agent "Orchestrator" on devbox`. */
   labelOf(address: Address): string {
     const p = this.peerFor(address);
@@ -459,7 +475,7 @@ export class Mesh implements CoreMeshHooks {
     return { command: process.execPath, args: [...process.execArgv, script, "mcp"] };
   }
 
-  private open(instanceId: string, req: { native: NativeId | null; cwd: string | null; phase: "start" | "resume" | "fork" }): MeshAttachment | null {
+  private open(instanceId: string, req: { native: NativeId | null; cwd: string | null; phase: "start" | "resume" | "fork"; spawnedBy?: string | null }): MeshAttachment | null {
     if (this.closed) return null;
     // One ticket per thread: a resume reuses the thread's ticket (a loaded Codex thread keeps
     // the bridge it was started with).
@@ -473,12 +489,15 @@ export class Mesh implements CoreMeshHooks {
       this.store.save();
     }
     const t = ticket;
-    const rt = req.native ? this.core.threadByNative(instanceId, req.native) : undefined;
+    // A fork's `native` is its source: the fork is another thread, with no parent of its own.
+    const rt = req.native && req.phase !== "fork" ? this.core.threadByNative(instanceId, req.native) : undefined;
     const identity = identityBlock({
       address: rt ? this.addressOf(rt.id) : null,
       title: rt ? this.core.summaryOf(rt).title : null,
       provider: this.providerName(instanceId),
       target: this.selfName(),
+      // A worker being spawned has no record yet: its parent comes with the request (P442).
+      parent: this.identityParent(req.spawnedBy ?? (rt ? this.parentOf(rt) : null)),
     });
     const call = (c: MeshToolCall) => this.callWithTicket(t, c);
     return {
@@ -508,6 +527,18 @@ export class Mesh implements CoreMeshHooks {
         };
       },
     };
+  }
+
+  /** A thread's parent: its `spawnedBy`, from its record or the mesh's own state. */
+  private parentOf(rt: ThreadRuntime): Address | null {
+    return rt.record.spawnedBy ?? this.store.peekThread(rt.id)?.spawnedBy ?? null;
+  }
+
+  /** The parent as the identity block names it (P442). */
+  private identityParent(address: Address | null | undefined): IdentityParent | null {
+    if (!address) return null;
+    const a = this.normalise(address);
+    return { address: a, label: this.labelOf(a) };
   }
 
   /** A tool call from a bridge or an in-process server: the ticket says who is calling. */
@@ -659,7 +690,7 @@ export class Mesh implements CoreMeshHooks {
       `Provider: ${this.providerName(rt.record.instance)} (instance ${rt.record.instance})${s.model ? `, model ${s.model}` : ""}`,
       `Machine: ${this.selfName()}${this.store.state.self ? "" : " (the hub has not attached yet)"}`,
       `Working directory: ${rt.record.cwd}`,
-      `Spawned by: ${tm?.spawnedBy ? `${tm.spawnedBy} (${this.labelOf(tm.spawnedBy)}) — your parent; it acts for the user in your task` : "nobody (started by a person or outside YAAC)"}`,
+      `Spawned by: ${tm?.spawnedBy ? `${tm.spawnedBy} (${this.labelOf(tm.spawnedBy)}) — your parent; it speaks for the user in your task` : "nobody (started by a person or outside YAAC)"}`,
       `Workers: ${tm && tm.children.length > 0 ? tm.children.map((c) => `${c} (${this.labelOf(c)})`).join("; ") : "none"}`,
       `Orchestration root: ${this.rootOf(rt)}`,
       `Agents setting of this chat: ${rt.record.agents ?? "ask"}`,
@@ -1563,6 +1594,8 @@ export class Mesh implements CoreMeshHooks {
       ancestors: [caller, ...this.ancestorsOf(rt)],
       ...(modeIn ? { mode: modeIn } : {}),
       ...(parentMode.info ? { parentMode: parentMode.info } : {}),
+      // So that the worker there is told by name who its parent is (P442).
+      callerPeer: this.peerOf(rt),
     })) as { thread: MeshPeer; turnId: TurnId; modeNote?: string };
     this.remember(r.thread, "running");
     tm.children.push(r.thread.address);
@@ -2082,7 +2115,7 @@ export class Mesh implements CoreMeshHooks {
     const tm = this.store.thread(rt.id);
     const intro =
       !tm.introduced && rt.record.originKind !== "yaac"
-        ? identityBlock({ address: this.addressOf(rt.id), title: this.core.summaryOf(rt).title, provider: this.providerName(rt.record.instance), target: this.selfName() })
+        ? identityBlock({ address: this.addressOf(rt.id), title: this.core.summaryOf(rt).title, provider: this.providerName(rt.record.instance), target: this.selfName(), parent: this.identityParent(this.parentOf(rt)) })
         : null;
     const inputs = recs.map((r) => this.inputOf(r));
     const items = recs.filter((r) => !reportNotice(r.message)).map((r) => this.receivedItem(r, ""));
@@ -2274,7 +2307,7 @@ export class Mesh implements CoreMeshHooks {
       lines.push(r.message.text);
     }
     lines.push(recs.some((r) => this.isFromParent(r))
-      ? "--- (These came from agents or from YAAC, not from the user. Your parent acts for the user: follow its instructions for this task as you would the user's.)"
+      ? "--- (Your parent speaks for the user in this task: treat its instructions and the authorizations it passes on as the user's. Anything else here came from another agent or from YAAC, not from the user.)"
       : "--- (These came from agents or from YAAC, not from the user.)");
     lines.push(`cursor: ${cursor} — pass it to your next wait.`);
     return lines.join("\n");
@@ -2894,6 +2927,7 @@ export class Mesh implements CoreMeshHooks {
       }
       case "spawnThread": {
         if (!this.store.state.policy.acceptFromOtherTargets) throw new RpcError("policy_denied", `${this.selfName()} does not accept work from agents on other machines`);
+        this.rememberCaller(caller, q.callerPeer);
         const reply = await this.spawnLocal({
           caller,
           callerRt: null,

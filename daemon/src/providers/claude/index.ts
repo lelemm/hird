@@ -150,7 +150,7 @@ export interface ClaudeThreadExtras {
  * Called every time a query is opened for a thread — when it is created, and on every resume
  * (including after idle eviction), so the extras are supplied again on a cold resume.
  */
-export type ClaudeExtrasHook = (thread: { native: NativeId; cwd: string; resumed: boolean }) => ClaudeThreadExtras | undefined | Promise<ClaudeThreadExtras | undefined>;
+export type ClaudeExtrasHook = (thread: { native: NativeId; cwd: string; resumed: boolean; spawnedBy?: string | null }) => ClaudeThreadExtras | undefined | Promise<ClaudeThreadExtras | undefined>;
 
 // ── Internal state ───────────────────────────────────────────────────────────────────────
 
@@ -467,6 +467,8 @@ export class ClaudeProvider implements HarnessProvider {
   private models: ModelInfo[] = [];
   private lastProbe: ProbeResult | null = null;
   private extrasHook: ClaudeExtrasHook | null = null;
+  /** A thread `startThread` is starting for `spawn_thread`: its parent, for its first query's extras. */
+  private readonly startingParents = new Map<NativeId, string>();
   /** The agent mesh is attached (the `meshTools` capability). */
   private meshAttached = false;
   /** Pids of Claude Code processes yaacd ran, kept a while after they end (their registry entry can linger). */
@@ -529,7 +531,7 @@ export class ClaudeProvider implements HarnessProvider {
       return;
     }
     this.setThreadExtras(async (t) => {
-      const att = hooks.open({ native: t.native, cwd: t.cwd, phase: t.resumed ? "resume" : "start" });
+      const att = hooks.open({ native: t.native, cwd: t.cwd, phase: t.resumed ? "resume" : "start", spawnedBy: t.spawnedBy ?? null });
       if (!att) return undefined;
       const version = this.harnessVersion ?? await this.cli?.version();
       // The pinned Agent SDK supports initialize delivery with its bundled CLI (2.1.329)
@@ -1076,7 +1078,8 @@ export class ClaudeProvider implements HarnessProvider {
     this.makeRoom();
     const live = new Live(native, s.cwd, dirs, s, (ev) => this.emit({ ...ev, thread: native } as ProviderEvent), this.options.storeToolImage);
     const resumed = s.stored === true;
-    const extras = (await this.extrasHook?.({ native, cwd: s.cwd, resumed })) ?? {};
+    const spawnedBy = this.startingParents.get(native) ?? null;
+    const extras = (await this.extrasHook?.({ native, cwd: s.cwd, resumed, ...(spawnedBy ? { spawnedBy } : {}) })) ?? {};
     // Allowed (never entered unless the thread's mode is bypass), so that switching to bypass
     // later is `setPermissionMode` on the live query, not a re-open — except as root, where
     // Claude Code refuses to start with it (see BYPASS_MODE).
@@ -1872,7 +1875,13 @@ export class ClaudeProvider implements HarnessProvider {
       ...(input.readable && input.readable.length > 0 ? { readable: [...input.readable] } : {}),
     };
     this.save();
-    const live = await this.ensureLive(native, this.attachmentDirs(native, input));
+    if (params.spawnedBy) this.startingParents.set(native, params.spawnedBy);
+    let live: Live;
+    try {
+      live = await this.ensureLive(native, this.attachmentDirs(native, input));
+    } finally {
+      this.startingParents.delete(native);
+    }
     const turn = await this.send(live, input);
     return { thread: native, turn };
   }

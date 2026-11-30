@@ -3553,7 +3553,7 @@ export class Core {
       const model = this.newThreadModel(instance, p.model);
       advertisedModel = model ?? instance.descriptor.models?.find((m) => m.isDefault)?.id ?? null;
       started = await provider.startThread({
-        cwd: p.cwd, model, effort: p.effort ?? null, mode: p.mode ?? null,
+        cwd: p.cwd, model, effort: p.effort ?? null, mode: p.mode ?? null, spawnedBy: p.spawnedBy,
         ...(beforeFirstPrompt ? { beforeFirstPrompt } : {}),
       }, input);
     } catch (e) {
