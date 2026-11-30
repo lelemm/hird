@@ -274,8 +274,10 @@ export function meshFrames(text: string): FramedDelivery | null {
     const body = after.slice(0, e.index).replace(/^\(quoted\) /gm, "");
     if (h[1]) {
       const what = h[1] === "Task" ? "Task" : h[1] === "Result" ? "Result" : "Message";
-      heads.push(`${what} from ${h[2]}`);
-      bodies.push(`${what} from ${h[2]}:\n${body}`);
+      // The agent reads "your parent"; the person reading the transcript sees "parent" (P442).
+      const who = h[2]!.replace(/^your parent /, "parent ");
+      heads.push(`${what} from ${who}`);
+      bodies.push(`${what} from ${who}:\n${body}`);
     } else if (h[3]) {
       heads.push(`Notice about ${h[3]}`);
       bodies.push(`Notice from YAAC about ${h[3]}:\n${body}`);

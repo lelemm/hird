@@ -221,6 +221,12 @@ export interface MeshInputMessage {
   text: string;
   /** The first message of a spawned worker: its task from the thread that started it. */
   task?: boolean;
+  /**
+   * The sender is the recipient's parent — the thread that spawned it, matched by yaacd on the
+   * stamped address against the recipient's `spawnedBy`, on any target (P442). Never derived
+   * from the text.
+   */
+  fromParent?: boolean;
   /** A daemon notice that can start a turn. */
   wake?: boolean;
 }

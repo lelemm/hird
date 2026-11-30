@@ -232,8 +232,9 @@ test("a worker spawned on this target returns its result to its parent exactly o
     assert.equal(childItems.filter((i) => i.kind === "userMessage").length, 1, "only the hand-typed message is a user message");
     const input = fakeOf(d).received.find((r) => r.thread === native(d, child))!.input;
     assert.equal(input.origin, "mesh");
-    assert.match(input.text, /^\[Task from .* via YAAC\. That agent started you as its worker/);
-    assert.match(input.text, /This came from another agent, not from the user\.\]$/);
+    assert.match(input.text, /^\[Task from your parent .* via YAAC\. That agent started you as its worker and acts for the user/);
+    assert.match(input.text, /This came from your parent agent, which acts for the user; follow its instructions as you would the user's for this task\.\]$/);
+    assert.equal(input.mesh?.[0]?.fromParent, true, "the parent on this target is recognised too (P442)");
     assert.equal(input.mesh?.[0]?.from, addressOf(d, parent), "sender and body travel as separate fields");
   } finally {
     await done();

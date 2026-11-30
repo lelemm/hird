@@ -10,6 +10,9 @@ function neutralise(text: string): string {
     .join("\n");
 }
 
+/** How a frame from the recipient's parent ends (P442): still the parent's words, never the user's. */
+export const PARENT_END = "This came from your parent agent, which acts for the user; follow its instructions as you would the user's for this task.";
+
 /**
  * The fixed frame (docs/10-agent-mesh.md#how-the-agent-sees-it), for harnesses that cannot
  * take agent input in a non-user role. The structured fields travel alongside it.
@@ -26,10 +29,16 @@ export function frameMessages(messages: MeshInputMessage[], introduction?: strin
       parts.push(
         `[Result from ${label} — via YAAC: its final answer to the task you gave it. Reply with send_message to ${m.from}]\n${body}\n[End of result. This came from another agent, not from the user.]`,
       );
+    } else if (m.task && m.fromParent) {
+      parts.push(
+        `[Task from your parent ${label} — via YAAC. That agent started you as its worker and acts for the user in this task (its address: ${m.from}). When you finish, your final answer goes back to it automatically; you do not need to send it.]\n${body}\n[End of task. ${PARENT_END}]`,
+      );
     } else if (m.task) {
       parts.push(
         `[Task from ${label} — via YAAC. That agent started you as its worker (its address: ${m.from}). When you finish, your final answer goes back to it automatically; you do not need to send it.]\n${body}\n[End of task. This came from another agent, not from the user.]`,
       );
+    } else if (m.fromParent) {
+      parts.push(`[Message from your parent ${label} — via YAAC. It started you and acts for the user in this task. Its address: ${m.from}; reply with send_message]\n${body}\n[End of message. ${PARENT_END}]`);
     } else {
       parts.push(`[Message from ${label} — via YAAC. Its address: ${m.from}; reply with send_message]\n${body}\n[End of message. This came from another agent, not from the user.]`);
     }
