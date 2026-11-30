@@ -26,15 +26,19 @@ use tokio::task::JoinHandle;
 use yaac_transport::BoxFuture;
 
 use crate::core::CoreEvent;
-use crate::protocol::TailscaleAttach;
+use crate::protocol::{RetryingAddress, TailscaleAttach};
 
 /// The TCP port the hub listens on, on its Tailscale addresses only.
 pub const TAILSCALE_ATTACH_PORT: u16 = 47_380;
 
 /// How long one `tailscale` command may take.
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
-/// How often an unavailable Tailscale is asked again while the setting is on.
-const RETRY: Duration = Duration::from_secs(60);
+/// The first wait before trying again an address the hub could not bind, or a Tailscale that
+/// was not available; each failed try doubles it, up to [`RETRY_MAX`].
+const RETRY_FIRST: Duration = Duration::from_secs(1);
+/// The longest wait between tries, and how often Tailscale is asked again for this host's
+/// addresses once the hub listens on all of them.
+pub const RETRY_MAX: Duration = Duration::from_secs(60);
 /// Connections being authorised at once; more are closed at once.
 const MAX_PENDING: usize = 8;
 /// TCP keepalive on both ends: a phone that sleeps or changes network is noticed within
@@ -187,6 +191,8 @@ pub fn parse_whois(whois: &Value) -> Result<String, String> {
 pub(crate) struct Ctx {
     pub tailnet: Arc<dyn Tailnet>,
     pub port: u16,
+    /// The longest wait between tries ([`RETRY_MAX`]).
+    pub retry: Duration,
     pub core: mpsc::UnboundedSender<CoreEvent>,
     pub writers: mpsc::UnboundedSender<JoinHandle<()>>,
 }
@@ -195,86 +201,141 @@ pub(crate) struct Ctx {
 /// state to the core. Never returns.
 pub(crate) async fn run(mut enabled: watch::Receiver<bool>, ctx: Ctx) {
     let ctx = Arc::new(ctx);
-    let report = |status: TailscaleAttach| {
-        let _ = ctx.core.send(CoreEvent::Tailscale(status));
-    };
-    // A retry after `unavailable` keeps showing why until it succeeds (no flicker each minute).
-    let mut retrying = false;
     loop {
         if !*enabled.borrow_and_update() {
-            retrying = false;
-            report(TailscaleAttach::Off);
+            report(&ctx, TailscaleAttach::Off);
             if enabled.changed().await.is_err() {
                 return std::future::pending().await;
             }
             continue;
         }
-        if !retrying {
-            report(TailscaleAttach::Starting);
-        }
-        let bound = tokio::select! {
-            bound = bind(&ctx) => bound,
-            changed = enabled.changed() => {
-                if changed.is_err() { return std::future::pending().await; }
-                continue;
-            }
-        };
-        match bound {
-            Err(reason) => {
-                crate::core::log(format!("not listening on Tailscale: {reason}"));
-                report(TailscaleAttach::Unavailable { reason });
-                tokio::select! {
-                    changed = enabled.changed() => {
-                        if changed.is_err() { return std::future::pending().await; }
-                        retrying = false;
-                    }
-                    () = tokio::time::sleep(RETRY) => retrying = true,
-                }
-            }
-            Ok((listeners, login)) => {
-                retrying = false;
-                let addresses = listeners.iter().filter_map(|l| l.local_addr().ok()).map(|a| a.to_string()).collect::<Vec<_>>();
-                crate::core::log(format!("listening on Tailscale: {}", addresses.join(", ")));
-                report(TailscaleAttach::Listening { addresses, login });
-                // Turning the setting off also closes the connections it let in.
-                let (stop_tx, stop_rx) = watch::channel(false);
-                let pending = Arc::new(AtomicUsize::new(0));
-                let tasks: Vec<JoinHandle<()>> = listeners
-                    .into_iter()
-                    .map(|listener| tokio::spawn(accept_loop(listener, ctx.clone(), stop_rx.clone(), pending.clone())))
-                    .collect();
-                let changed = enabled.changed().await;
-                for task in tasks {
-                    task.abort();
-                }
-                let _ = stop_tx.send(true);
-                if changed.is_err() {
-                    return std::future::pending().await;
-                }
-            }
+        report(&ctx, TailscaleAttach::Starting);
+        if !serve(&mut enabled, &ctx).await {
+            return std::future::pending().await;
         }
     }
 }
 
-/// Asks Tailscale for this host's addresses and binds each one. Succeeds when at least one
-/// is bound.
-async fn bind(ctx: &Ctx) -> Result<(Vec<TcpListener>, String), String> {
-    let node = ctx.tailnet.this_node().await?;
-    let mut listeners = Vec::new();
-    let mut errors = Vec::new();
-    for ip in node.addresses {
-        if ip.is_unspecified() {
-            continue; // never a wildcard address
+fn report(ctx: &Ctx, status: TailscaleAttach) {
+    let _ = ctx.core.send(CoreEvent::Tailscale(status));
+}
+
+/// One address the hub listens on.
+struct Bound {
+    ip: IpAddr,
+    local: SocketAddr,
+    accept: JoinHandle<()>,
+}
+
+/// Listens while the setting stays on. Every Tailscale address of this host that is not bound
+/// yet (in use, or not assigned yet because Tailscale came up after the hub) is tried again,
+/// waiting longer each time up to `ctx.retry`; once every address is bound, Tailscale is asked
+/// again every `ctx.retry` for addresses that appeared or went away. A status is reported only
+/// when it changes. Returns when the setting changes: false when the hub is stopping.
+async fn serve(enabled: &mut watch::Receiver<bool>, ctx: &Arc<Ctx>) -> bool {
+    // Turning the setting off also closes the connections it let in.
+    let (stop_tx, stop_rx) = watch::channel(false);
+    let pending = Arc::new(AtomicUsize::new(0));
+    let mut bound: Vec<Bound> = Vec::new();
+    let mut last: Option<TailscaleAttach> = None;
+    let first = RETRY_FIRST.min(ctx.retry);
+    let mut delay = first;
+    let open = loop {
+        let node = tokio::select! {
+            node = ctx.tailnet.this_node() => node,
+            changed = enabled.changed() => break changed.is_ok(),
+        };
+        let status = match node {
+            // Tailscale did not answer, but the hub already listens: keep what it has.
+            Err(reason) if !bound.is_empty() => {
+                crate::core::log(format!("Tailscale did not list this host's addresses: {reason}"));
+                last.clone().unwrap_or(TailscaleAttach::Starting)
+            }
+            Err(reason) => TailscaleAttach::Unavailable { reason },
+            Ok(node) => {
+                let wanted: Vec<IpAddr> = node.addresses.into_iter().filter(|ip| !ip.is_unspecified()).collect(); // never a wildcard address
+                // An address Tailscale no longer gives this host is not listened on.
+                bound.retain(|b| {
+                    let keep = wanted.contains(&b.ip);
+                    if !keep {
+                        b.accept.abort();
+                    }
+                    keep
+                });
+                let mut retrying = Vec::new();
+                for ip in wanted {
+                    if bound.iter().any(|b| b.ip == ip) {
+                        continue;
+                    }
+                    let addr = SocketAddr::new(ip, ctx.port);
+                    match listen(addr) {
+                        Ok(listener) => {
+                            let local = listener.local_addr().unwrap_or(addr);
+                            let accept = tokio::spawn(accept_loop(listener, ctx.clone(), stop_rx.clone(), pending.clone()));
+                            bound.push(Bound { ip, local, accept });
+                        }
+                        Err(e) => retrying.push(RetryingAddress { address: addr.to_string(), reason: e.to_string() }),
+                    }
+                }
+                if bound.is_empty() {
+                    TailscaleAttach::Unavailable {
+                        reason: if retrying.is_empty() {
+                            "Tailscale has no address for this host.".to_owned()
+                        } else {
+                            let each: Vec<String> = retrying.iter().map(|r| format!("{}: {}", r.address, r.reason)).collect();
+                            format!("Cannot listen on {}.", each.join("; "))
+                        },
+                    }
+                } else {
+                    TailscaleAttach::Listening { addresses: bound.iter().map(|b| b.local.to_string()).collect(), login: node.login, retrying }
+                }
+            }
+        };
+        if last.as_ref() != Some(&status) {
+            match &status {
+                TailscaleAttach::Listening { addresses, retrying, .. } if retrying.is_empty() => {
+                    crate::core::log(format!("listening on Tailscale: {}", addresses.join(", ")));
+                }
+                TailscaleAttach::Listening { addresses, retrying, .. } => {
+                    let each: Vec<String> = retrying.iter().map(|r| format!("{} ({})", r.address, r.reason)).collect();
+                    crate::core::log(format!("listening on Tailscale: {}; retrying {}", addresses.join(", "), each.join(", ")));
+                }
+                TailscaleAttach::Unavailable { reason } => crate::core::log(format!("not listening on Tailscale: {reason}")),
+                _ => {}
+            }
+            report(ctx, status.clone());
         }
-        match TcpListener::bind(SocketAddr::new(ip, ctx.port)).await {
-            Ok(listener) => listeners.push(listener),
-            Err(e) => errors.push(format!("{}: {e}", SocketAddr::new(ip, ctx.port))),
+        let degraded = !matches!(&status, TailscaleAttach::Listening { retrying, .. } if retrying.is_empty());
+        last = Some(status);
+        let wait = if degraded {
+            let wait = delay;
+            delay = (delay * 2).min(ctx.retry);
+            wait
+        } else {
+            delay = first;
+            ctx.retry
+        };
+        tokio::select! {
+            changed = enabled.changed() => break changed.is_ok(),
+            () = tokio::time::sleep(wait) => {}
         }
+    };
+    for b in bound {
+        b.accept.abort();
     }
-    if listeners.is_empty() {
-        return Err(if errors.is_empty() { "Tailscale has no address for this host.".to_owned() } else { format!("Cannot listen on {}.", errors.join("; ")) });
-    }
-    Ok((listeners, node.login))
+    let _ = stop_tx.send(true);
+    open
+}
+
+/// Binds one Tailscale address. On Unix with `SO_REUSEADDR`, so a connection of an earlier
+/// listener still in `TIME_WAIT` never blocks the bind (on Windows that option would let
+/// another socket take the port, and `TIME_WAIT` does not block a bind there anyway).
+fn listen(addr: SocketAddr) -> std::io::Result<TcpListener> {
+    let socket = if addr.is_ipv4() { tokio::net::TcpSocket::new_v4()? } else { tokio::net::TcpSocket::new_v6()? };
+    #[cfg(not(windows))]
+    socket.set_reuseaddr(true)?;
+    socket.bind(addr)?;
+    socket.listen(1024)
 }
 
 async fn accept_loop(listener: TcpListener, ctx: Arc<Ctx>, stop: watch::Receiver<bool>, pending: Arc<AtomicUsize>) {
@@ -371,6 +432,13 @@ mod tests {
             assert_eq!(sock.tcp_keepalive_interval().unwrap(), KEEPALIVE_INTERVAL);
             assert_eq!(sock.tcp_keepalive_retries().unwrap(), KEEPALIVE_PROBES);
         }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_listener_reuses_addresses_in_time_wait() {
+        let listener = listen(SocketAddr::from(([127, 0, 0, 1], 0))).unwrap();
+        assert!(socket2::SockRef::from(&listener).reuse_address().unwrap());
     }
 
     #[test]

@@ -135,10 +135,29 @@ local socket:
   one and releases the subscription when it evicts a transcript.
 - **When it changes.** Turning the setting off stops listening and closes every connection it
   let in. While the setting is on and Tailscale is missing, stopped, logged out, or the
-  addresses cannot be bound, the hub reports why and asks again every minute and whenever the
-  setting is turned on again. The state (`off`, `starting`, `listening` with the addresses and
-  login, `unavailable` with the reason) is in `hub/status` and in the `hub/settings/get` and
+  addresses cannot be bound, the hub reports why and tries again — after 1 s, then twice as
+  long each time, up to a minute — and whenever the setting is turned on again (P451).
+- **Every address, not some.** The hub keeps trying each of this host's Tailscale addresses it
+  is not listening on yet, on the same schedule, while it listens on the others: an address can
+  be in use (EADDRINUSE), or not assigned yet because the hub started before `tailscaled` was
+  ready. Once it listens on all of them it asks Tailscale again every minute, so an address that
+  appears later is bound and one that goes away is let go. The listening sockets are bound with
+  `SO_REUSEADDR` on Unix, so an old connection in `TIME_WAIT` never blocks a bind (Windows does
+  not need it and the option means something else there). Each try is one bind and, at most
+  once a minute while nothing is missing, one `tailscale status`: no busy loop.
+- **Status.** The state (`off`, `starting`, `listening` with the addresses and login,
+  `unavailable` with the reason) is in `hub/status` and in the `hub/settings/get` and
   `hub/settings/update` answers (`tailscale`), and each change is sent as `hub/tailscale/status`.
+  A degraded listener is `listening` with `retrying`: the `address:port`s it is still trying and
+  why the last try failed (an additive field; an older window ignores it). The window shows it
+  as *Listening on IPv6 only — retrying 100.x.y.z:47380 (Address already in use).*
+- **A client never connects to itself.** The hub's port lies in Linux's ephemeral range
+  (32768–60999). With the hub down on the same machine, a client's connect to the host's own
+  Tailscale address can pick 47380 as its source port and connect to itself (TCP simultaneous
+  open). That socket would hold the port and keep the hub from binding it. `HubClient::connect_tcp`
+  checks after every connect: a connection whose local and peer addresses are the same is reset
+  at once (no `TIME_WAIT` left) and reported as *nothing is listening*, like a refused connect.
+  The window's next try waits as usual (1 s, doubling to 30 s).
 
 The `tailscale` command is the one on `PATH`; on Windows the hub also tries
 `C:\Program Files\Tailscale\tailscale.exe`, and on macOS the app bundle's `Tailscale`. It runs

@@ -356,13 +356,29 @@ pub enum TailscaleAttach {
         addresses: Vec<String>,
         /// The host's own Tailscale login, the only one accepted.
         login: String,
+        /// Tailscale addresses of this host the hub could not bind yet (in use, or not yet
+        /// assigned): it keeps trying them, waiting longer each time, up to a minute
+        /// (docs/02-architecture.md#attaching-over-tailscale). Empty: listening on all of them.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        retrying: Vec<RetryingAddress>,
     },
     /// The setting is on but the hub cannot listen (no Tailscale, not running, not logged in,
-    /// or binding failed). The hub tries again every minute and whenever the setting changes.
+    /// or binding failed). The hub tries again, waiting longer each time up to a minute, and
+    /// whenever the setting changes.
     Unavailable {
         /// Why, for the user.
         reason: String,
     },
+}
+
+/// A Tailscale address the hub is not listening on yet ([`TailscaleAttach::Listening`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RetryingAddress {
+    /// The `address:port` the hub tries to bind.
+    pub address: String,
+    /// Why the last try failed, for the user.
+    pub reason: String,
 }
 
 /// `hub/settings/update` params (a patch).

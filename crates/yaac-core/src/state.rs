@@ -448,9 +448,35 @@ pub fn tailscale_status_line(status: &serde_json::Value) -> Option<String> {
         "starting" => Some("Looking for Tailscale on this computer…".to_owned()),
         "listening" => {
             let addresses: Vec<&str> = status.get("addresses").and_then(serde_json::Value::as_array).map(|a| a.iter().filter_map(serde_json::Value::as_str).collect()).unwrap_or_default();
-            Some(format!("Listening on {} for devices signed in to Tailscale as {}.", addresses.join(", "), text("login")))
+            let retrying: Vec<String> = status
+                .get("retrying")
+                .and_then(serde_json::Value::as_array)
+                .map(|r| {
+                    r.iter()
+                        .filter_map(|r| {
+                            let address = r.get("address")?.as_str()?;
+                            Some(match r.get("reason").and_then(serde_json::Value::as_str).filter(|w| !w.is_empty()) {
+                                Some(why) => format!("{address} ({why})"),
+                                None => address.to_owned(),
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            if retrying.is_empty() {
+                return Some(format!("Listening on {} for devices signed in to Tailscale as {}.", addresses.join(", "), text("login")));
+            }
+            // Degraded: some of this host's Tailscale addresses are not bound yet.
+            let family = |v6: bool| addresses.iter().all(|a| a.parse::<std::net::SocketAddr>().is_ok_and(|a| a.is_ipv6() == v6));
+            let only = if family(true) { "IPv6 only".to_owned() } else if family(false) { "IPv4 only".to_owned() } else { format!("{} only", addresses.join(", ")) };
+            Some(format!(
+                "Listening on {only} — retrying {}. Devices signed in to Tailscale as {} can attach on {}.",
+                retrying.join(", "),
+                text("login"),
+                addresses.join(", ")
+            ))
         }
-        "unavailable" => Some(format!("Not available: {} YAAC tries again every minute.", text("reason"))),
+        "unavailable" => Some(format!("Not available: {} YAAC keeps trying, at least every minute.", text("reason"))),
         _ => None,
     }
 }
@@ -1039,5 +1065,36 @@ impl AppState {
     /// Forget arrivals for a thread (it was opened).
     pub fn clear_arrival(&mut self, key: &ThreadKey) {
         self.arrivals.retain(|a| &a.key != key);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tailscale_status_line;
+    use serde_json::json;
+
+    #[test]
+    fn a_tailscale_listener_on_some_addresses_says_what_it_retries() {
+        let full = json!({ "state": "listening", "addresses": ["100.1.2.3:47380", "[fd7a::1]:47380"], "login": "me@example.com" });
+        assert_eq!(
+            tailscale_status_line(&full).unwrap(),
+            "Listening on 100.1.2.3:47380, [fd7a::1]:47380 for devices signed in to Tailscale as me@example.com."
+        );
+        let degraded = json!({
+            "state": "listening", "addresses": ["[fd7a::1]:47380"], "login": "me@example.com",
+            "retrying": [{ "address": "100.1.2.3:47380", "reason": "Address already in use (os error 98)" }]
+        });
+        let line = tailscale_status_line(&degraded).unwrap();
+        assert!(line.starts_with("Listening on IPv6 only — retrying 100.1.2.3:47380 (Address already in use (os error 98))."), "{line}");
+        assert!(line.contains("me@example.com"), "{line}");
+        let v4 = json!({ "state": "listening", "addresses": ["100.1.2.3:47380"], "login": "l", "retrying": [{ "address": "[fd7a::1]:47380", "reason": "" }] });
+        assert!(tailscale_status_line(&v4).unwrap().starts_with("Listening on IPv4 only — retrying [fd7a::1]:47380."));
+    }
+
+    #[test]
+    fn an_unavailable_tailscale_says_why() {
+        let line = tailscale_status_line(&json!({ "state": "unavailable", "reason": "Tailscale is not running." })).unwrap();
+        assert!(line.starts_with("Not available: Tailscale is not running."), "{line}");
+        assert_eq!(tailscale_status_line(&json!({ "state": "off" })), None);
     }
 }
