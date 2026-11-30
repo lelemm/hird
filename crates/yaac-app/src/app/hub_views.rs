@@ -67,6 +67,7 @@ pub(crate) struct TransferProgress {
     pub message: Option<String>,
     pub failed: bool,
     pub running: bool,
+    pub confirm_routes: bool,
 }
 
 /// Where a picked destination is, for the confirmation's wording.
@@ -87,8 +88,8 @@ pub(crate) fn confirm_text(to: &str, kind: MoveKind, warning: Option<&str>) -> (
         MoveKind::Server => format!(
             "YAAC installs itself on {to}, copies the hub's threads, drafts and messages there, and starts the hub there; \
              the hub on this computer stops. Running turns keep going on their targets. This computer's window reaches the \
-             hub over SSH, the way it reached {to}. WSL targets and this computer's own target can only be reached by a hub \
-             on this computer: they stay listed, unavailable, until the hub comes back."
+             hub over SSH. YAAC checks whether the new hub can reach this computer's targets, preparing SSH in WSL if needed. \
+             If any target would be unreachable, YAAC asks before proceeding."
         ),
         MoveKind::IntoWsl => format!(
             "YAAC installs itself in {to}, copies the hub's threads, drafts and messages there, and sets the hub up there as \
@@ -215,6 +216,7 @@ impl YaacApp {
                 message: t.message.clone(),
                 failed: t.phase == HubTransferPhase::Failed,
                 running: t.phase.active(),
+                confirm_routes: t.phase == HubTransferPhase::ConfirmRoutes,
             }
         });
         let kind = |t: &TargetId| match self.client.state.target(t).map(|t| &t.entry.transport) {

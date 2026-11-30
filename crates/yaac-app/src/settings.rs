@@ -656,7 +656,7 @@ fn ssh_panel(ui: &mut egui::Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
             // The connection already exists (its row's "Set up…"): start using it.
             actions.push(Action::TargetEnabled(id.clone(), true));
         } else {
-            let transport = TargetTransport::Ssh(SshTransport { host: conn.host.clone(), port: (conn.port != 22).then_some(conn.port), user: Some(conn.user.clone()) });
+            let transport = TargetTransport::Ssh(SshTransport { host: conn.host.clone(), port: (conn.port != 22).then_some(conn.port), user: Some(conn.user.clone()), via: None });
             actions.push(Action::AddTarget(conn.name, transport));
         }
         // SEAM: the record is window-local (keyed by the name, which the demo hub uses as id).
@@ -1836,7 +1836,16 @@ fn transfer_section(ui: &mut egui::Ui, app: &mut YaacApp, actions: &mut Vec<Acti
     if let Some(progress) = &view.progress {
         ui.add_space(4.0);
         ui.label(RichText::new(&progress.label).font(theme::ui(size::SMALL)).color(if progress.failed { p.failed } else { p.text }));
-        if progress.running {
+        if progress.confirm_routes {
+            ui.horizontal(|ui| {
+                if widgets::primary(ui, &p, "Transfer and disable listed targets", None).clicked() {
+                    actions.push(Action::TransferConfirmRoutes(true));
+                }
+                if widgets::plain(ui, &p, "Cancel transfer", None).clicked() {
+                    actions.push(Action::TransferConfirmRoutes(false));
+                }
+            });
+        } else if progress.running {
             match progress.percent {
                 Some(pct) => { ui.add(egui::ProgressBar::new((pct / 100.0) as f32).desired_width(320.0).show_percentage()); }
                 None => { ui.add(egui::Spinner::new().size(14.0)); }

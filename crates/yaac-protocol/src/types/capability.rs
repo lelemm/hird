@@ -15,6 +15,7 @@ open_enum! {
         PortForward = "portForward",
         /// This target's `yaacd` supports the `hubHost/*` hub transfer methods.
         HubHost = "hubHost",
+        HubHostRoutes = "hubHostRoutes",
         /// This target supports interactive PTY sessions.
         Terminal = "terminal",
         /// Worktree file browser.

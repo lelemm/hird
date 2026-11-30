@@ -37,11 +37,11 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use yaac_protocol::attach::hub_transfer::{self as phases, codes};
-use yaac_protocol::attach::{HubMoved, HubTransferCandidate, HubTransferCandidatesResult, HubTransferProgress, HubTransferStartParams, TargetTransport};
+use yaac_protocol::attach::{HubMoved, HubTransferCandidate, HubTransferCandidatesResult, HubTransferConfirmParams, SshWslHop, HubTransferProgress, HubTransferStartParams, TargetTransport, WslTransport};
 use yaac_protocol::methods::{self, names};
 use yaac_protocol::rpc::{ErrorCode, ErrorObject};
 use yaac_protocol::{
-    Capability, HubHostAbortParams, HubHostInstallParams, HubHostProbeResult, HubHostProgressParams, HubHostPutCompleteParams,
+    Capability, HubHostAbortParams, HubHostCheckRouteParams, HubHostInstallParams, HubHostProbeResult, HubHostReachJumpParams, HubHostProgressParams, HubHostPutCompleteParams,
     HubHostPutParams, HubHostPutResult, HubHostStartParams, HubHostStartResult, OpId, Sha256Hex, StreamId, TargetId,
 };
 
@@ -49,6 +49,8 @@ use super::{ClientKey, Core, CoreEvent, Hello, Message, Pending, RpcId, attach, 
 use crate::drafts::hex;
 use crate::tailnet::ThisNode;
 use crate::transfer::{HUB_ARCHES, HubAsset, WslService, op_id_ok, rewrite_settings};
+
+use crate::transfer_routes::{self as routes, Routes};
 
 /// Progress is announced at most this often while bytes move (and at every phase change).
 const PROGRESS_EVERY: Duration = Duration::from_millis(250);
@@ -82,6 +84,9 @@ struct Put {
 pub(super) enum Ask {
     CandidateProbe { serial: u64 },
     Probe,
+    ReachJump,
+    JumpAddress,
+    Route { target: TargetId },
     Install,
     Put,
     Start,
@@ -95,6 +100,9 @@ pub(crate) enum Event {
     CandidateNode { serial: u64, login: Result<ThisNode, String> },
     /// This hub's Tailscale node, for the transfer.
     Node { op: OpId, login: Result<ThisNode, String> },
+    JumpDiscovered { op: OpId, result: Result<Vec<crate::transfer::JumpCandidate>, String> },
+    JumpPrepared { op: OpId, result: Result<(crate::transfer::PreparedJump, Vec<Staged>), String> },
+    SourceReleased { targets: Vec<TargetId> },
     /// The release asset of this build.
     Asset { op: OpId, result: Result<HubAsset, String> },
     /// The live copy of the cache.
@@ -143,9 +151,27 @@ pub(super) struct Transfer {
     /// Targets this hub closed for the hand-over (reconnected on failure).
     closed: Vec<TargetId>,
     last_progress: Option<Instant>,
+    /// Source targets temporarily paused so the preflight can open its short WSL and SSH sessions.
+    paused: Vec<TargetId>,
+    route_job: Option<tokio::task::JoinHandle<()>>,
+    routes: Routes,
+    jump: Option<JumpCheck>,
+    message: Option<String>,
     /// The new hub's address and host, once known.
     address: Option<String>,
     host_name: String,
+}
+
+#[derive(Debug)]
+struct JumpCheck {
+    setup: crate::transfer::JumpSetup,
+    candidates: VecDeque<(crate::transfer::JumpCandidate, std::net::IpAddr)>,
+    checking: Option<(crate::transfer::JumpCandidate, std::net::IpAddr)>,
+    targets: Vec<(TargetId, SshWslHop)>,
+    waiting: VecDeque<(TargetId, SshWslHop)>,
+    prepared: Option<crate::transfer::PreparedJump>,
+    addresses: VecDeque<std::net::IpAddr>,
+    address: Option<std::net::IpAddr>,
 }
 
 /// A `hub/transfer/candidates` request waiting for its probes.
@@ -278,6 +304,26 @@ fn via(transport: &TargetTransport) -> Option<TargetTransport> {
     }
 }
 
+fn source_wsl(settings: &crate::settings::Settings) -> Option<WslTransport> {
+    if cfg!(windows) { return None; }
+    settings.targets.iter().filter(|t| matches!(t.transport, TargetTransport::Local(_)))
+        .find_map(|t| t.extra.get(routes::RETURN_TRANSPORT).cloned()
+            .and_then(|value| serde_json::from_value::<TargetTransport>(value).ok())
+            .and_then(|transport| match transport {
+                TargetTransport::Wsl(w) => Some(w),
+                TargetTransport::Ssh(s) => {
+                    let via = s.via?;
+                    match via.hop {
+                        SshWslHop::Direct => Some(WslTransport { distro: via.distro, user: s.user }),
+                        SshWslHop::WslExec(w) => Some(w),
+                        SshWslHop::WindowsInterop(_) => None,
+                    }
+                }
+                _ => None,
+            }))
+        .or_else(|| std::env::var("WSL_DISTRO_NAME").ok().filter(|d| !d.is_empty()).map(|distro| WslTransport { distro, user: None }))
+}
+
 /// A consistent copy of a SQLite file, through its own read-only connection (the hub keeps
 /// writing to the original meanwhile).
 fn snapshot_file(src: &Path, dest: &Path) -> Result<(), String> {
@@ -327,13 +373,21 @@ impl Core {
 
     /// During the hand-over, every request that may change state is refused.
     pub(super) fn transfer_refuses(&self, method: &str) -> Option<ErrorObject> {
-        let t = self.transfer.as_ref().filter(|t| t.quiesced)?;
+        let t = self.transfer.as_ref()?;
+        if matches!(method, attach::names::TARGETS_ADD | attach::names::TARGETS_UPDATE | attach::names::TARGETS_REMOVE | attach::names::TARGETS_ENABLE | crate::protocol::names::TARGETS_START) {
+            return Some(hub_err(codes::MOVING, "Finish or cancel the hub transfer before changing targets."));
+        }
+        if !t.quiesced { return None; }
         (!read_only(method)).then(|| hub_err(codes::MOVING, format!("The hub is moving to {}; try again once it is there.", t.label)))
     }
 
     /// This PC's `yaac.exe` as its WSL distros see it, when this hub can move into one.
     fn interop_exe(&self) -> Option<String> {
         self.cfg.transfer_host.as_ref().and_then(|h| h.interop_exe())
+    }
+
+    fn transfer_ssh_dir(&self) -> PathBuf {
+        self.cfg.ssh.as_ref().map_or_else(|| self.cfg.paths.data_dir.join("ssh"), |ssh| ssh.dir.clone())
     }
 
     /// Why this target cannot take the hub, before asking it anything.
@@ -427,6 +481,9 @@ impl Core {
             HubTransferCandidate { target_id, label, eligible: reason.is_none(), reason, warning }
         }).collect();
         self.reply(c.client, c.id, Ok(to_value(&HubTransferCandidatesResult { candidates })));
+        if self.transfer.as_ref().is_some_and(|t| t.phase == phases::CONFIRM_ROUTES) {
+            self.transfer_announce(true);
+        }
     }
 
     // ── hub/transfer/start ──────────────────────────────────────────────────────────────
@@ -482,6 +539,11 @@ impl Core {
             last_progress: None,
             address: None,
             host_name,
+            paused: Vec::new(),
+            route_job: None,
+            routes: Routes::new(),
+            jump: None,
+            message: None,
         });
         crate::core::log(format!("transfer {} to {}: started", p.op_id.as_str(), p.target_id));
         self.reply(client, id.clone(), Ok(json!({})));
@@ -495,6 +557,19 @@ impl Core {
         let op = p.op_id;
         self.this_node(move |login| Event::Node { op, login });
         None
+    }
+
+    pub(super) fn transfer_confirm(&mut self, params: Value) -> Result<Value, ErrorObject> {
+        let p: HubTransferConfirmParams = parse(params)?;
+        if !self.transfer.as_ref().is_some_and(|t| t.op == p.op_id && t.phase == phases::CONFIRM_ROUTES) {
+            return Err(hub_err(codes::UNAVAILABLE, "This transfer is no longer waiting for route confirmation."));
+        }
+        if p.accept {
+            self.transfer_install();
+        } else {
+            self.transfer_fail("Transfer cancelled.".into());
+        }
+        Ok(json!({}))
     }
 
     /// An answer from X (or a candidate).
@@ -522,6 +597,28 @@ impl Core {
                 }
                 Err(e) => self.transfer_fail(format!("The target could not be checked: {e}")),
             },
+            Ask::ReachJump => {
+                if outcome.is_ok() {
+                    let jump = self.transfer.as_mut().unwrap().jump.as_mut().unwrap();
+                    let (mut candidate, address) = jump.checking.take().expect("reachable candidate");
+                    candidate.addresses.retain(|candidate| *candidate != address);
+                    candidate.addresses.insert(0, address);
+                    jump.setup.selected = Some(candidate);
+                    self.transfer_provision_jump();
+                } else {
+                    self.transfer_find_jump();
+                }
+            }
+            Ask::JumpAddress => match outcome {
+                Ok(_) => self.transfer_plan_hops(),
+                Err(reason) => self.transfer_probe_address(Some(reason)),
+            },
+            Ask::Route { target } => {
+                if let Err(reason) = outcome {
+                    self.transfer.as_mut().unwrap().routes.insert(target.clone(), Err(reason));
+                }
+                self.transfer_probe_hop();
+            }
             Ask::Install => match outcome {
                 Ok(_) => self.transfer_live_copy(),
                 Err(e) => self.transfer_fail(format!("The hub could not be installed there: {e}")),
@@ -587,6 +684,38 @@ impl Core {
                 self.transfer.as_mut().unwrap().login = Some(login);
                 self.transfer_checked();
             }
+            Event::JumpDiscovered { op, result } if op_matches(&self.transfer, &op) => {
+                let t = self.transfer.as_mut().unwrap();
+                t.route_job = None;
+                match result {
+                    Ok(candidates) => {
+                        let jump = t.jump.as_mut().unwrap();
+                        for candidate in candidates {
+                            jump.candidates.extend(candidate.addresses.iter().map(|address| (candidate.clone(), *address)));
+                        }
+                        self.transfer_find_jump();
+                    }
+                    Err(reason) => self.transfer_jump_failed(reason),
+                }
+            }
+            Event::JumpPrepared { op, result } if op_matches(&self.transfer, &op) => match result {
+                Ok((prepared, files)) => {
+                    let t = self.transfer.as_mut().unwrap();
+                    t.route_job = None;
+                    let jump = t.jump.as_mut().unwrap();
+                    jump.addresses = prepared.addresses.iter().copied().collect();
+                    jump.prepared = Some(prepared);
+                    t.queue.extend(files);
+                    t.message = Some("Checking SSH and interop from the destination…".into());
+                    self.transfer_announce(true);
+                    self.transfer_next_put();
+                }
+                Err(reason) => {
+                    self.transfer.as_mut().unwrap().route_job = None;
+                    self.transfer_jump_failed(reason);
+                }
+            },
+            Event::SourceReleased { targets } => self.transfer_resume_targets(&targets),
             Event::Asset { op, result } if op_matches(&self.transfer, &op) => match result {
                 Ok(asset) => {
                     let t = self.transfer.as_mut().unwrap();
@@ -670,14 +799,198 @@ impl Core {
                 Err(reason) => return self.transfer_fail(reason),
             }
         }
-        let arch = probe.arch.clone();
         t.address = address(probe, mine);
         t.windows = probe.os == WINDOWS;
+        self.transfer_prepare_routes();
+    }
+
+    fn transfer_prepare_routes(&mut self) {
+        let ssh_dir = self.transfer_ssh_dir();
+        let t = self.transfer.as_mut().unwrap();
+        let dest = &self.targets[&t.target].def.transport;
+        let source = source_wsl(&self.settings);
+        let native_windows = matches!(dest, TargetTransport::WindowsInterop(_));
+        if t.wsl.is_some() || (native_windows && source.is_some()) {
+            return self.transfer_install();
+        }
+        t.routes = routes::native_routes(&self.settings, dest);
+        let exe = self.cfg.transfer_host.as_ref().and_then(|host| host.interop_exe());
+        let distro = source.filter(|_| exe.is_none());
+        let native = if native_windows {
+            Vec::new()
+        } else {
+            routes::wsl_targets(&self.settings, exe.as_deref(), distro.as_ref())
+                .into_iter().filter(|(id, _)| id != &t.target).collect()
+        };
+        for local in self.settings.targets.iter().filter(|target| target.enabled && matches!(target.transport, TargetTransport::Local(_))
+            && !native.iter().any(|(id, _)| id == &target.id)) {
+            let previous = local.extra.get(routes::RETURN_TRANSPORT).cloned().and_then(|v| serde_json::from_value(v).ok());
+            let from_return = previous.filter(|transport| match transport {
+                TargetTransport::Ssh(ssh) if ssh.via.is_some() => true,
+                TargetTransport::Ssh(ssh) => {
+                    let id = crate::ssh::Ident::from_transport(ssh);
+                    self.settings.ssh.iter().any(|r| crate::ssh::Ident::from_params(&r.conn) == id && r.record.kind == crate::protocol::SshRecordKind::InstalledByYaac)
+                        && self.cfg.ssh.as_ref().is_some_and(|config| config.key(&id).is_file())
+                }
+                _ => false,
+            });
+            t.routes.insert(local.id.clone(), from_return.ok_or_else(|| "The current hub has no portable SSH route to this target.".into()));
+        }
+        if native.is_empty() {
+            return self.transfer_routes_checked();
+        }
+        let dest_checks_routes = self.targets[&t.target].conn.as_ref().and_then(|c| c.session.features())
+            .is_some_and(|features| features.allows(&Capability::HubHostRoutes));
+        if !dest_checks_routes {
+            t.routes.extend(native.into_iter().map(|(id, _)| (id, Err("Update YAAC on the destination to verify WSL SSH routes.".into()))));
+            return self.transfer_routes_checked();
+        }
+        let Some(host) = self.cfg.transfer_host.clone() else {
+            t.routes.extend(native.into_iter().map(|(id, _)| (id, Err("SSH route preparation is unavailable in this hub.".into()))));
+            return self.transfer_routes_checked();
+        };
+        let op = t.op.clone();
+        // Give each authorized key its own identity independently of the client-supplied opId.
+        let identity = format!("jump-{}", hex(&Sha256::digest(super::new_id("jump").as_bytes())));
+        let addresses = t.login.as_ref().and_then(|n| n.as_ref().ok()).map(|n| n.addresses.clone()).unwrap_or_default();
+        let setup = crate::transfer::JumpSetup { identity, ssh_dir,
+            keygen: self.cfg.ssh.as_ref().map(|ssh| ssh.keygen_exe.clone()).unwrap_or_else(|| if cfg!(windows) { "ssh-keygen.exe".into() } else { "ssh-keygen".into() }),
+            distros: native.iter().filter_map(|(_, hop)| match hop { SshWslHop::WslExec(w) => Some(w.clone()), _ => None }).collect(), addresses, selected: None };
+        t.jump = Some(JumpCheck { setup: setup.clone(), candidates: VecDeque::new(), checking: None, targets: native,
+            waiting: VecDeque::new(), prepared: None, addresses: VecDeque::new(), address: None });
+        t.message = Some("Looking for a WSL SSH server on the source PC…".into());
+        let ids: Vec<_> = self.targets.iter().filter(|(id, target)| **id != t.target && target.supervisor.is_some()
+            && matches!(target.def.transport, TargetTransport::Wsl(_) | TargetTransport::Local(_) | TargetTransport::WindowsInterop(_)))
+            .map(|(id, _)| id.clone()).collect();
+        let handles: Vec<_> = ids.iter().filter_map(|id| self.stop_target(id, state(
+            yaac_protocol::attach::ConnectionStatus::Offline, Some("Checking its route for the hub transfer.".into())))).collect();
+        self.transfer.as_mut().unwrap().paused = ids;
+        self.transfer_announce(true);
+        let tx = self.tx.clone();
+        let job = tokio::spawn(async move {
+            for handle in handles { let _ = handle.await; }
+            let result = host.discover_jump(setup).await;
+            let _ = tx.send(CoreEvent::Transfer(Event::JumpDiscovered { op, result }));
+        });
+        self.transfer.as_mut().unwrap().route_job = Some(job);
+    }
+
+    fn transfer_find_jump(&mut self) {
+        let t = self.transfer.as_mut().unwrap();
+        let jump = t.jump.as_mut().unwrap();
+        let Some((candidate, address)) = jump.candidates.pop_front() else {
+            return self.transfer_provision_jump();
+        };
+        let params = HubHostReachJumpParams { host: address.to_string(), host_key: candidate.host_key.clone() };
+        jump.checking = Some((candidate, address));
+        let target = t.target.clone();
+        if !self.send::<methods::HubHostReachJump>(&target, &params, Pending::Transfer(Ask::ReachJump)) {
+            return self.transfer_fail("The connection to the destination dropped during route discovery.".into());
+        }
+        self.flush(&target);
+    }
+
+    fn transfer_provision_jump(&mut self) {
+        let t = self.transfer.as_mut().unwrap();
+        let setup = t.jump.as_ref().unwrap().setup.clone();
+        let op = t.op.clone();
+        let host = self.cfg.transfer_host.clone().expect("source has a transfer host");
+        t.message = Some("Preparing SSH in the source PC’s WSL distro. YAAC starts or installs OpenSSH there if needed.".into());
+        self.transfer_announce(true);
+        let tx = self.tx.clone();
+        let job = tokio::spawn(async move {
+            let result = async {
+                let jump = host.prepare_jump(setup.clone()).await?;
+                let files = routes::files(&setup.ssh_dir, &setup.identity).map(|file| staged(&file.name, file.path)).collect::<Result<_, _>>()?;
+                Ok((jump, files))
+            }.await;
+            let _ = tx.send(CoreEvent::Transfer(Event::JumpPrepared { op, result }));
+        });
+        self.transfer.as_mut().unwrap().route_job = Some(job);
+    }
+
+    fn transfer_check_route(&mut self, hop: &SshWslHop, ask: Ask) {
+        let t = self.transfer.as_ref().unwrap();
+        let jump = t.jump.as_ref().unwrap();
+        let params = HubHostCheckRouteParams { op_id: t.op.clone(), identity: jump.setup.identity.clone(),
+            host: jump.address.unwrap().to_string(), user: jump.prepared.as_ref().unwrap().user.clone(), command: routes::probe_command(hop) };
+        let target = t.target.clone();
+        if !self.send::<methods::HubHostCheckRoute>(&target, &params, Pending::Transfer(ask)) {
+            return self.transfer_fail("The connection to the destination dropped during route checking.".into());
+        }
+        self.flush(&target);
+    }
+
+    fn transfer_probe_address(&mut self, reason: Option<String>) {
+        let jump = self.transfer.as_mut().unwrap().jump.as_mut().unwrap();
+        jump.address = jump.addresses.pop_front();
+        if jump.address.is_none() {
+            let distro = jump.prepared.as_ref().unwrap().distro.clone();
+            let why = reason.unwrap_or_else(|| "No SSH address was available.".into());
+            return self.transfer_jump_failed(format!("Could not reach WSL distro {distro} over SSH from the destination. {why}"));
+        }
+        self.transfer_check_route(&SshWslHop::Direct, Ask::JumpAddress);
+    }
+
+    fn transfer_plan_hops(&mut self) {
+        let t = self.transfer.as_mut().unwrap();
+        let jump = t.jump.as_mut().unwrap();
+        let proposed = routes::jump_routes(&jump.targets, jump.prepared.as_ref().unwrap(), &jump.setup.identity, jump.address.unwrap());
+        for (id, result) in &proposed {
+            let Ok(TargetTransport::Ssh(ssh)) = result else { unreachable!("expected an SSH jump route") };
+            let hop = &ssh.via.as_ref().unwrap().hop;
+            if !matches!(hop, SshWslHop::Direct) {
+                jump.waiting.push_back((id.clone(), hop.clone()));
+            }
+        }
+        t.routes.extend(proposed);
+        self.transfer_probe_hop();
+    }
+
+    fn transfer_probe_hop(&mut self) {
+        let jump = self.transfer.as_mut().unwrap().jump.as_mut().unwrap();
+        let Some((target, hop)) = jump.waiting.pop_front() else {
+            return self.transfer_routes_checked();
+        };
+        self.transfer_check_route(&hop, Ask::Route { target });
+    }
+
+    fn transfer_jump_failed(&mut self, reason: String) {
+        let t = self.transfer.as_mut().unwrap();
+        let jump = t.jump.as_ref().unwrap();
+        t.routes.extend(jump.targets.iter().map(|(id, _)| (id.clone(), Err(reason.clone()))));
+        self.transfer_routes_checked();
+    }
+
+    fn transfer_routes_checked(&mut self) {
+        let t = self.transfer.as_mut().unwrap();
+        let paused = std::mem::take(&mut t.paused);
+        let failures: Vec<_> = self.settings.targets.iter().filter_map(|target| {
+            let Err(reason) = t.routes.get(&target.id)? else { return None };
+            Some(format!("• {} — {reason}", target.name))
+        }).collect();
+        self.transfer_resume_targets(&paused);
+        if failures.is_empty() {
+            return self.transfer_install();
+        }
+        let t = self.transfer.as_mut().unwrap();
+        t.phase = phases::CONFIRM_ROUTES;
+        t.message = Some(format!("These targets will be disabled if the hub moves:\n{}", failures.join("\n")));
+        self.transfer_announce(true);
+    }
+
+    /// Find the release asset (Windows already has this build installed).
+    fn transfer_install(&mut self) {
+        let t = self.transfer.as_mut().unwrap();
+        t.phase = phases::CHECKING;
+        t.message = None;
+        let arch = t.probe.as_ref().unwrap().arch.clone();
         if t.windows {
             return self.transfer_live_copy();
         }
         let Some(host) = self.cfg.transfer_host.clone() else { return self.transfer_fail("This build of YAAC cannot move its hub.".into()) };
         let op = t.op.clone();
+        self.transfer_announce(true);
         let build = self.cfg.build.clone();
         let tx = self.tx.clone();
         let started = std::thread::Builder::new().name("yaac-hub-transfer".into()).spawn(move || {
@@ -717,7 +1030,11 @@ impl Core {
             return;
         }
         let Some(file) = t.queue.pop_front() else {
-            return if t.quiesced { self.transfer_arm() } else { self.transfer_quiesce() };
+            return match t.phase {
+                phases::CHECKING if t.jump.is_some() => self.transfer_probe_address(None),
+                _ if t.quiesced => self.transfer_arm(),
+                _ => self.transfer_quiesce(),
+            };
         };
         let params = HubHostPutParams { op_id: t.op.clone(), name: file.name.clone(), size: file.size, sha256: Sha256Hex::new(file.sha256.clone()) };
         t.put = Some(Put { file, stream: None, offset: 0, reading: false, closed: false });
@@ -761,10 +1078,11 @@ impl Core {
         (t.phase, t.done, t.total) = (phases::HANDING_OVER, None, None);
         let (x, label, op, dir) = (t.target.clone(), t.label.clone(), t.op.clone(), t.dir.clone());
         let interop_exe = t.wsl.as_ref().map(|(_, exe)| exe.clone());
-        let from_wsl = crate::transfer::running_in_wsl().then(|| std::env::var("WSL_DISTRO_NAME").ok()).flatten().filter(|d| !d.is_empty());
-        let to = match (&interop_exe, t.windows) {
+        let from_wsl = source_wsl(&self.settings);
+        let native_windows = matches!(self.targets[&x].def.transport, TargetTransport::WindowsInterop(_));
+        let to = match (&interop_exe, native_windows) {
             (Some(exe), _) => crate::transfer::Destination::IntoWsl { interop_exe: exe },
-            (None, true) => crate::transfer::Destination::ToWindows { from_wsl: from_wsl.as_deref() },
+            (None, true) => crate::transfer::Destination::ToWindows { from_wsl: from_wsl.as_ref() },
             (None, false) => crate::transfer::Destination::Remote,
         };
         self.transfer_announce(true);
@@ -773,8 +1091,14 @@ impl Core {
             self.stop_target(id, state(yaac_protocol::attach::ConnectionStatus::Offline, Some(format!("The hub is moving to {label}."))));
         }
         self.transfer.as_mut().unwrap().closed = others;
-        let ssh_dir = self.cfg.ssh.as_ref().map(|s| s.dir.clone());
-        let (settings, files) = rewrite_settings(&self.settings, &x, &self.cfg.host_name, ssh_dir.as_deref(), &to);
+        let ssh_dir = self.transfer_ssh_dir();
+        let transfer = self.transfer.as_ref().unwrap();
+        let routes = &transfer.routes;
+        let (settings, mut files) = rewrite_settings(&self.settings, &x, &transfer.host_name, Some(&ssh_dir), &to, routes);
+        if let Some(jump) = transfer.jump.as_ref().filter(|j| j.prepared.is_some()) {
+            let staged = format!("data/ssh/keys/{}/", jump.setup.identity);
+            files.retain(|file| !file.name.starts_with(&staged));
+        }
         let json = serde_json::to_vec_pretty(&settings).map(|mut v| {
             v.push(b'\n');
             v
@@ -883,6 +1207,15 @@ impl Core {
         self.exit = Some(super::ExitReason::Moved);
     }
 
+    fn transfer_resume_targets(&mut self, targets: &[TargetId]) {
+        for id in targets {
+            if self.targets.get(id).is_some_and(|t| t.def.enabled && t.supervisor.is_none()) {
+                self.set_state(id, state(yaac_protocol::attach::ConnectionStatus::Connecting, None));
+                self.start_target(id);
+            }
+        }
+    }
+
     /// Before the tombstone: abort on X, reconnect the targets, report why. Nothing moved.
     fn transfer_fail(&mut self, reason: String) {
         let Some(t) = self.transfer.take() else { return };
@@ -896,11 +1229,16 @@ impl Core {
             self.send::<methods::HubHostAbort>(&x, &params, Pending::Transfer(Ask::Abort));
             self.flush(&x);
         }
-        for id in &t.closed {
-            if self.targets.get(id).is_some_and(|t| t.def.enabled && t.supervisor.is_none()) {
-                self.set_state(id, state(yaac_protocol::attach::ConnectionStatus::Connecting, None));
-                self.start_target(id);
-            }
+        self.transfer_resume_targets(&t.closed);
+        if let Some(job) = t.route_job {
+            let tx = self.tx.clone();
+            job.abort();
+            tokio::spawn(async move {
+                let _ = job.await;
+                let _ = tx.send(CoreEvent::Transfer(Event::SourceReleased { targets: t.paused }));
+            });
+        } else {
+            self.transfer_resume_targets(&t.paused);
         }
         let dir = t.dir.clone();
         self.pool.submit(move || {
@@ -940,7 +1278,7 @@ impl Core {
         if let Some(put) = &t.put {
             done = Some(t.sent + put.offset);
         }
-        let progress = HubTransferProgress { op_id: t.op.clone(), target_id: t.target.clone(), phase: t.phase.into(), done, total: t.total, message: None };
+        let progress = HubTransferProgress { op_id: t.op.clone(), target_id: t.target.clone(), phase: t.phase.into(), done, total: t.total, message: t.message.clone() };
         self.transfer_notify_all(&Message::notification(attach::names::TRANSFER_PROGRESS, to_value(&progress)));
     }
 

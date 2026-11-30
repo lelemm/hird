@@ -13,6 +13,7 @@ export const HUB_CONFIG = "config/hub.json";
 const DATABASES = ["data/cache.sqlite", "data/relay.sqlite", "data/drafts.sqlite"];
 const FILE_COMPONENT = "(?!\\.{1,2}(?:/|$))[A-Za-z0-9._@-]{1,255}";
 const KEY_FILE = new RegExp(`^data/(?:keys/${FILE_COMPONENT}|ssh/keys/${FILE_COMPONENT}/id_ed25519(?:\\.pub)?)(?![\\s\\S])`);
+const JUMP_PIN = /^data\/ssh\/keys\/jump-[0-9a-f]{64}\/known_hosts(?![\s\S])/;
 const FIXED_FILES = [HUB_BINARY, HUB_CONFIG, ...DATABASES, "data/ssh/known_hosts"];
 
 export function validateTransferId(opId: string): void {
@@ -22,7 +23,7 @@ export function validateTransferId(opId: string): void {
 }
 
 export function validateTransferFile(name: string, size: number, sha256: string): void {
-  if (typeof name !== "string" || !(FIXED_FILES.includes(name) || KEY_FILE.test(name))) {
+  if (typeof name !== "string" || !(FIXED_FILES.includes(name) || KEY_FILE.test(name) || JUMP_PIN.test(name))) {
     throw new RpcError("invalid_params", "invalid hub transfer file name");
   }
   if (!Number.isSafeInteger(size) || size < 0 || typeof sha256 !== "string" || sha256.length !== 64 || /[^0-9a-f]/.test(sha256)) {

@@ -52,6 +52,8 @@ pub struct SshTarget {
     pub known_hosts: Option<PathBuf>,
     /// Extra `-o` options (tests: `-F none`-style isolation is done with these).
     pub options: Vec<String>,
+    /// Use only the supplied host pin and identity.
+    pub pinned: bool,
 }
 
 /// How a session signs in.
@@ -87,6 +89,7 @@ impl SshTarget {
             user: user.filter(|u| !u.is_empty()),
             known_hosts: None,
             options: Vec::new(),
+            pinned: false,
         }
     }
 
@@ -100,6 +103,9 @@ impl SshTarget {
     /// Every argument before the remote command, ending with `-- <host>`.
     pub fn args(&self, auth: SshAuth<'_>) -> Vec<OsString> {
         let mut o: Vec<String> = vec!["-T".into()];
+        if self.pinned {
+            o.extend(["-F".into(), "none".into()]);
+        }
         let mut opt = |v: &str| {
             o.push("-o".into());
             o.push(v.to_owned());
@@ -123,7 +129,14 @@ impl SshTarget {
             opt(fixed);
         }
         if let Some(file) = &self.known_hosts {
-            opt(&format!("UserKnownHostsFile={} ~/.ssh/known_hosts ~/.ssh/known_hosts2", quoted_path(file)));
+            if self.pinned {
+                opt(&format!("UserKnownHostsFile={}", quoted_path(file)));
+                opt("GlobalKnownHostsFile=none");
+                opt("IdentityAgent=none");
+                opt("HostKeyAlgorithms=ssh-ed25519");
+            } else {
+                opt(&format!("UserKnownHostsFile={} ~/.ssh/known_hosts ~/.ssh/known_hosts2", quoted_path(file)));
+            }
         }
         match auth {
             SshAuth::Default => opt("BatchMode=yes"),
@@ -203,6 +216,8 @@ pub struct SshConfig {
     pub identity: Option<PathBuf>,
     /// The POSIX shell that runs stage 0 on the server.
     pub shell: String,
+    /// Continue through the WSL SSH server into another target.
+    pub hop: Option<SshHop>,
     /// The daemon to install when the server lacks its build.
     pub bundle: Option<DaemonBundle>,
     /// Variables stage 0 exports before anything runs (`YAAC_` names only).
@@ -216,8 +231,21 @@ pub struct SshConfig {
 impl SshConfig {
     /// A connection to `target` with the defaults.
     pub fn new(target: SshTarget, bundle: Option<DaemonBundle>) -> Self {
-        Self { target, identity: None, shell: "sh".into(), bundle, env: Vec::new(), timeouts: Stage0Timeouts::default(), runtime: None }
+        Self { target, identity: None, shell: "sh".into(), hop: None, bundle, env: Vec::new(), timeouts: Stage0Timeouts::default(), runtime: None }
     }
+}
+
+#[derive(Clone, Debug)]
+pub enum SshHop {
+    WslDirect,
+    Wsl { distro: String, user: Option<String> },
+    Windows { exe: String, build: String },
+}
+
+/// Quote arguments for the remote POSIX login shell.
+pub fn remote_exec(argv: &[String]) -> String {
+    let args = argv.iter().map(|arg| format!("'{}'", arg.replace('\'', "'\\''"))).collect::<Vec<_>>().join(" ");
+    format!("exec {args}")
 }
 
 /// Spawns the one `ssh` child and completes stage 0. See the module docs.
@@ -240,6 +268,15 @@ impl SshConnector {
     async fn open(&self) -> Result<Stream, ConnectError> {
         let config = &self.config;
         let what = format!("SSH server {}", config.target.label());
+        let auth = config.identity.as_deref().map_or(SshAuth::Default, SshAuth::Key);
+        if let Some(SshHop::Windows { exe, .. }) = &config.hop {
+            let mut child = config.target.command(auth, &remote_exec(&[exe.clone(), "local-daemon".into()]))
+                .stderr(Stdio::inherit()).spawn().map_err(|source| ConnectError::Spawn { what: self.describe(), source })?;
+            let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+                return Err(ConnectError::Other("the child's standard streams were not captured".into()));
+            };
+            return Ok(Stream { reader: Box::new(stdout), writer: Box::new(stdin), child: crate::ChildGuard::process(child) });
+        }
         let Some(bundle) = &config.bundle else {
             return Err(ConnectError::NotInstalled(
                 "this build of YAAC carries no yaacd bundle to install (build it with `npm run build` in daemon/ before building YAAC)".into(),
@@ -249,13 +286,20 @@ impl SshConnector {
         if let Some(name) = config.runtime.as_ref().and_then(RuntimeSource::name) {
             env.push(("YAAC_RUNTIME_VERSION".into(), name.to_owned()));
         }
-        let auth = config.identity.as_deref().map_or(SshAuth::Default, SshAuth::Key);
+        let (remote, input) = match &config.hop {
+            Some(SshHop::WslDirect) => (remote_exec(&crate::wsl::startup_argv(&env)), &[][..]),
+            Some(SshHop::Wsl { distro, user }) => {
+                let argv = crate::wsl::exec_argv(distro, user.as_deref(), &crate::wsl::startup_argv(&env));
+                (remote_exec(&argv), &[][..])
+            }
+            _ => (stage0_remote_command(&config.shell, &env), STAGE0.as_bytes()),
+        };
         let child = config
             .target
-            .command(auth, &stage0_remote_command(&config.shell, &env))
+            .command(auth, &remote)
             .spawn()
             .map_err(|source| ConnectError::Spawn { what: self.describe(), source })?;
-        bootstrap_child(child, STAGE0.as_bytes(), bundle, config.runtime.as_ref(), &what, config.timeouts, explain).await
+        bootstrap_child(child, input, bundle, config.runtime.as_ref(), &what, config.timeouts, explain).await
     }
 }
 
@@ -270,7 +314,10 @@ impl Connector for SshConnector {
     }
 
     fn daemon_build(&self) -> Option<String> {
-        self.config.bundle.as_ref().map(|b| b.build.clone())
+        match &self.config.hop {
+            Some(SshHop::Windows { build, .. }) => Some(build.clone()),
+            _ => self.config.bundle.as_ref().map(|b| b.build.clone()),
+        }
     }
 }
 

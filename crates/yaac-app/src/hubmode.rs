@@ -70,12 +70,9 @@ pub fn run(build: &str, args: &[String]) -> ExitCode {
     if let Some(installer) = &wsl_installer {
         config.host_installer = Some(installer.clone());
     }
-    // Moving the hub to another machine needs the release lookup (the updater's HTTP client).
-    #[cfg(feature = "desktop")]
-    {
-        let dir = config.paths.data_dir.join("updates");
-        config.transfer_host = Some(std::sync::Arc::new(crate::updater::HubTransfer::new(crate::updater::Config::github(dir))));
-    }
+    // A hub moved to Linux or WSL uses the headless binary and must be able to move again.
+    let dir = config.paths.data_dir.join("updates");
+    config.transfer_host = Some(std::sync::Arc::new(crate::updater::HubTransfer::new(crate::updater::Config::github(dir))));
     let result = if only_if_wanted { run_wanted_hub(config) } else { run_hub(config) };
     match result {
         #[cfg(target_os = "linux")]

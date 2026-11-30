@@ -117,6 +117,8 @@ pub struct HubHost {
     pub calls: Vec<(String, Value)>,
     /// Files received and verified, by name, in order of completion (a re-put replaces).
     pub staged: Vec<(String, Vec<u8>)>,
+    /// One route command containing this text is refused by the destination.
+    pub fail_route: Option<(String, String)>,
     /// A put of this name completes with this error.
     pub fail_put: Option<(String, String)>,
     /// Hold the answer to `hubHost/start` until [`FakeDaemon::release_start`].
@@ -672,6 +674,14 @@ impl FakeDaemon {
                 s.hub_host.calls.push((m.to_owned(), params.clone()));
                 match m {
                     names::HUB_HOST_PROBE => Ok(s.hub_host.probe.clone().unwrap_or_else(default_probe)),
+                    names::HUB_HOST_REACH_JUMP => Ok(json!({})),
+                    names::HUB_HOST_CHECK_ROUTE => {
+                        if let Some((_, reason)) = s.hub_host.fail_route.as_ref().filter(|(needle, _)| params["command"].as_str().is_some_and(|cmd| cmd.contains(needle))) {
+                            Err(ErrorObject::new(ErrorCode::InternalError, reason))
+                        } else {
+                            Ok(json!({}))
+                        }
+                    }
                     names::HUB_HOST_INSTALL => {
                         out.push(Message::notification(names::HUB_HOST_PROGRESS, json!({ "opId": params["opId"], "done": params["size"], "total": params["size"] })));
                         Ok(json!({ "path": "/home/tester/.local/share/yaac/bin/yaac" }))

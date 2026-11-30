@@ -10,11 +10,12 @@
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
-use yaac_protocol::attach::{LocalTransport, TargetTransport, WindowsInteropTransport};
+use yaac_protocol::attach::{LocalTransport, TargetTransport, WindowsInteropTransport, WslTransport};
 use yaac_protocol::{OpId, TargetId};
 
 use crate::protocol::SshRecordKind;
 use crate::settings::Settings;
+pub use crate::transfer_routes::{JumpCandidate, JumpSetup, PreparedJump};
 
 /// The hub binary for one platform, as the release `manifest.json` of this hub's build lists
 /// it (`yaac-hub-linux-<arch>`).
@@ -34,6 +35,14 @@ pub trait TransferHost: Send + Sync {
     /// The Linux hub binary of exactly `build` for `arch` (`x86_64`, `aarch64`). An error is a
     /// sentence for the user.
     fn hub_asset(&self, build: &str, arch: &str) -> Result<HubAsset, String>;
+    /// Discover existing SSH listeners and read the authoritative WSL host keys locally.
+    fn discover_jump(&self, setup: JumpSetup) -> yaac_transport::BoxFuture<'static, Result<Vec<JumpCandidate>, String>> {
+        Box::pin(crate::transfer_routes::discover(setup))
+    }
+    /// Prepare the source PC's WSL SSH route once its target streams have closed.
+    fn prepare_jump(&self, setup: JumpSetup) -> yaac_transport::BoxFuture<'static, Result<PreparedJump, String>> {
+        Box::pin(crate::transfer_routes::prepare(setup))
+    }
     /// Turns this computer's start-at-login of the hub off (the hub has moved).
     fn stop_autostart(&self) -> Result<(), String>;
     /// This PC's `yaac.exe` as a hub inside one of its WSL distros sees it
@@ -371,6 +380,18 @@ pub fn ssh_bridge_remote() -> String {
     format!("exec sh -c '{}'", bridge_script().replace('\'', r"'\''"))
 }
 
+/// Run the hub bridge through the same SSH hop used for the target.
+pub fn ssh_bridge_remote_for(ssh: &yaac_protocol::attach::SshTransport) -> String {
+    use yaac_protocol::attach::SshWslHop;
+    let args = match ssh.via.as_ref().map(|v| &v.hop) {
+        Some(SshWslHop::WslExec(w)) => yaac_transport::wsl::exec_argv(
+            &w.distro, w.user.as_deref(), &["sh".into(), "-c".into(), bridge_script()]),
+        Some(SshWslHop::WindowsInterop(w)) => vec![w.exe.clone(), crate::interop::HUB_BRIDGE_COMMAND.into()],
+        _ => return ssh_bridge_remote(),
+    };
+    yaac_transport::ssh::remote_exec(&args)
+}
+
 /// How long the service install waits for `yaacd` to place the moved hub's files, in seconds.
 pub const PLACED_WAIT_SECS: u32 = 120;
 
@@ -408,6 +429,7 @@ pub const HUB_ARCHES: &[&str] = &["x86_64"];
 
 /// `extra` field of a target the new hub cannot reach (P410): why, for the user.
 pub const UNREACHABLE_FIELD: &str = "movedUnreachable";
+const MOVED_TO_FIELD: &str = "movedTo";
 /// `extra` field of an SSH target that used the user's own key or agent (P410): it needs a
 /// sign-in on the new hub.
 pub const SIGN_IN_FIELD: &str = "signInAgain";
@@ -425,13 +447,13 @@ pub struct MovedFile {
 /// Where the hub goes, for [`rewrite_settings`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Destination<'a> {
-    /// Another machine (an SSH server): this PC's WSL and Windows targets are unreachable there.
+    /// Another computer. Native targets use the separately verified routes.
     Remote,
     /// One of this PC's WSL distros; this PC's `yaac.exe` as the distro sees it.
     IntoWsl { interop_exe: &'a str },
     /// This PC's Windows (a `windowsInterop` target, or a Windows target with YAAC installed).
     /// `from_wsl`: this hub runs in that PC's WSL distro, which its new hub reaches as `wsl`.
-    ToWindows { from_wsl: Option<&'a str> },
+    ToWindows { from_wsl: Option<&'a WslTransport> },
 }
 
 /// The new hub's settings (P410), and YAAC's own files to copy with them.
@@ -445,11 +467,12 @@ pub enum Destination<'a> {
 /// - Other SSH targets stay. One YAAC set up with its own key (and the key is here) keeps it:
 ///   the key is copied. One that used the user's own key or agent is marked
 ///   [`SIGN_IN_FIELD`]; the user's keys are never copied.
-/// - WSL targets and this computer's local target cannot be reached from the new machine: they
-///   stay, disabled, marked [`UNREACHABLE_FIELD`].
+/// - Confirmed route failures retain their original target and the error in [`UNREACHABLE_FIELD`].
 /// - `hubId` and `clientId` are kept; attaching over Tailscale is turned on (every client is
 ///   remote now).
-pub fn rewrite_settings(settings: &Settings, dest: &TargetId, this_host: &str, ssh_dir: Option<&Path>, to: &Destination<'_>) -> (Settings, Vec<MovedFile>) {
+pub(crate) fn rewrite_settings(settings: &Settings, dest: &TargetId, destination_host: &str, ssh_dir: Option<&Path>, to: &Destination<'_>, routes: &crate::transfer_routes::Routes) -> (Settings, Vec<MovedFile>) {
+    use crate::transfer_routes::{RETURN_TRANSPORT, files as jump_files};
+    let mut jumps = std::collections::BTreeSet::new();
     let interop_exe = match to {
         Destination::IntoWsl { interop_exe } => Some(*interop_exe),
         _ => None,
@@ -458,13 +481,36 @@ pub fn rewrite_settings(settings: &Settings, dest: &TargetId, this_host: &str, s
     let mut out = settings.clone();
     let mut files = Vec::new();
     for t in &mut out.targets {
-        if &t.id == dest {
-            t.transport = TargetTransport::Local(LocalTransport {});
+        let is_destination = &t.id == dest;
+        if is_destination {
+            if matches!(t.transport, TargetTransport::Ssh(_) | TargetTransport::Wsl(_)) {
+                t.extra.insert(RETURN_TRANSPORT.into(), serde_json::to_value(&t.transport).expect("transport serializes"));
+            }
             t.extra.remove(SIGN_IN_FIELD);
             t.extra.remove(UNREACHABLE_FIELD);
-            continue;
+            t.extra.remove(MOVED_TO_FIELD);
+        } else if let Some(result) = routes.get(&t.id) {
+            match result {
+                Ok(transport) => {
+                    t.transport.clone_from(transport);
+                    t.extra.remove(SIGN_IN_FIELD);
+                    t.extra.remove(UNREACHABLE_FIELD);
+                    t.extra.remove(MOVED_TO_FIELD);
+                }
+                Err(reason) => {
+                    t.enabled = false;
+                    t.extra.insert(UNREACHABLE_FIELD.into(), Value::String(reason.clone()));
+                    t.extra.insert(MOVED_TO_FIELD.into(), Value::String(destination_host.into()));
+                    continue;
+                }
+            }
         }
         match &t.transport {
+            TargetTransport::Ssh(s) if let Some(via) = &s.via => {
+                if jumps.insert(via.identity.clone()) && let Some(dir) = ssh_dir {
+                    files.extend(jump_files(dir, &via.identity).filter(|f| f.path.is_file()));
+                }
+            }
             TargetTransport::Ssh(s) => {
                 let ident = crate::ssh::Ident::from_transport(s);
                 let own = settings.ssh.iter().find(|e| crate::ssh::Ident::from_params(&e.conn) == ident).is_some_and(|e| e.record.kind == SshRecordKind::InstalledByYaac);
@@ -478,26 +524,34 @@ pub fn rewrite_settings(settings: &Settings, dest: &TargetId, this_host: &str, s
                         }
                         files.push(MovedFile { path: key, name });
                     }
-                    None => {
+                    None if !is_destination => {
                         t.extra.insert(SIGN_IN_FIELD.into(), Value::String("Sign in again on the new hub: YAAC never copies your own SSH keys.".into()));
                     }
+                    None => {}
                 }
             }
+            _ if is_destination || routes.contains_key(&t.id) => {}
             TargetTransport::Wsl(_) | TargetTransport::WindowsInterop(_) if interop_exe.is_some() => {}
             TargetTransport::Local(_) if let Some(exe) = interop_exe => {
                 t.transport = TargetTransport::WindowsInterop(WindowsInteropTransport { exe: exe.to_owned() });
             }
             TargetTransport::Wsl(_) if to_windows => {}
-            TargetTransport::Local(_) if let Destination::ToWindows { from_wsl: Some(distro) } = to => {
-                t.transport = TargetTransport::Wsl(yaac_protocol::attach::WslTransport { distro: (*distro).to_owned(), user: None });
+            TargetTransport::Local(_) if let Destination::ToWindows { from_wsl: Some(wsl) } = to => {
+                t.transport = TargetTransport::Wsl((*wsl).clone());
             }
-            TargetTransport::Wsl(_) | TargetTransport::Local(_) | TargetTransport::WindowsInterop(_) => {
+            TargetTransport::Wsl(_) | TargetTransport::Local(_) | TargetTransport::WindowsInterop(_) if t.enabled => {
                 t.enabled = false;
-                t.extra.insert(UNREACHABLE_FIELD.into(), Value::String(format!("On {this_host}: reachable only by a hub on that PC.")));
+                t.extra.insert(UNREACHABLE_FIELD.into(), Value::String("This target needs a hub on its own PC.".into()));
+                t.extra.insert(MOVED_TO_FIELD.into(), Value::String(destination_host.into()));
             }
-            TargetTransport::Unknown(_) => {}
+            _ => {}
+        }
+        if is_destination {
+            t.transport = TargetTransport::Local(LocalTransport {});
         }
     }
+    let mut seen = std::collections::HashSet::new();
+    files.retain(|file| seen.insert(file.name.clone()));
     if let Some(known) = ssh_dir.map(|d| d.join("known_hosts")).filter(|k| k.is_file()) {
         files.push(MovedFile { path: known, name: "data/ssh/known_hosts".into() });
     }
@@ -562,7 +616,7 @@ mod tests {
         std::fs::write(key_dir.join("id_ed25519.pub"), "public").unwrap();
         std::fs::write(ssh_dir.join("known_hosts"), "hosts").unwrap();
 
-        let (new, files) = rewrite_settings(&settings, &TargetId::new("x"), "my-pc", Some(&ssh_dir), &Destination::Remote);
+        let (new, files) = rewrite_settings(&settings, &TargetId::new("x"), "my-pc", Some(&ssh_dir), &Destination::Remote, &Default::default());
         assert_eq!(new.hub_id.as_deref(), Some("h1"));
         assert!(new.hub.tailscale_attach);
         let t = |id: &str| new.targets.iter().find(|t| t.id.as_str() == id).unwrap();
@@ -570,13 +624,54 @@ mod tests {
         assert!(t("x").enabled);
         for id in ["local", "wsl"] {
             assert!(!t(id).enabled, "{id}");
-            assert_eq!(t(id).extra[UNREACHABLE_FIELD], "On my-pc: reachable only by a hub on that PC.");
+            assert_eq!(t(id).extra[UNREACHABLE_FIELD], "This target needs a hub on its own PC.");
+            assert_eq!(t(id).extra[MOVED_TO_FIELD], "my-pc");
         }
         assert!(t("own").enabled && !t("own").extra.contains_key(SIGN_IN_FIELD));
         assert!(t("user").enabled && t("user").extra.contains_key(SIGN_IN_FIELD));
         let names: Vec<&str> = files.iter().map(|f| f.name.as_str()).collect();
         let slug = ident.slug();
         assert_eq!(names, [format!("data/ssh/keys/{slug}/id_ed25519.pub"), format!("data/ssh/keys/{slug}/id_ed25519"), "data/ssh/known_hosts".into()]);
+    }
+
+    #[test]
+    fn remote_move_keeps_windows_and_both_distros_and_can_restore_native_routes() {
+        use crate::transfer_routes::{PreparedJump, jump_routes, native_routes, wsl_targets};
+        use yaac_protocol::attach::{SshWslHop, WslTransport};
+
+        let mut settings = Settings::first_run(false, true);
+        let windows = TargetId::new("windows");
+        let ubuntu = TargetId::new("ubuntu");
+        let debian = TargetId::new("debian");
+        let arch = TargetId::new("arch");
+        let debian_wsl = WslTransport { distro: "Debian".into(), user: Some("worker".into()) };
+        settings.targets = vec![
+            def("windows", TargetTransport::Local(LocalTransport {})),
+            def("ubuntu", TargetTransport::Wsl(WslTransport { distro: "Ubuntu".into(), user: None })),
+            def("debian", TargetTransport::Wsl(debian_wsl.clone())),
+            def("arch", ssh("arch")),
+        ];
+        let host = "100.64.8.4".parse().unwrap();
+        let jump = PreparedJump { distro: "Ubuntu".into(), user: "dev".into(), default_user: true, addresses: vec![host] };
+        let exe = "/mnt/c/Program Files/YAAC/yaac.exe";
+        let routes = jump_routes(&wsl_targets(&settings, Some(exe), None), &jump, "jump-test", host);
+        let (moved, _) = rewrite_settings(&settings, &arch, "old-pc", None, &Destination::Remote, &routes);
+        assert_eq!(moved.targets.iter().map(|t| &t.id).collect::<Vec<_>>(), [&windows, &ubuntu, &debian, &arch]);
+        assert!(moved.targets.iter().all(|t| t.enabled && !t.extra.contains_key(UNREACHABLE_FIELD)));
+        assert!(matches!(moved.target(&arch).unwrap().transport, TargetTransport::Local(_)));
+        for (target, expected) in [
+            (&ubuntu, SshWslHop::Direct),
+            (&debian, SshWslHop::WslExec(debian_wsl.clone())),
+            (&windows, SshWslHop::WindowsInterop(WindowsInteropTransport { exe: exe.into() })),
+        ] {
+            let TargetTransport::Ssh(ssh) = &moved.target(target).unwrap().transport else { panic!("missing SSH route") };
+            assert_eq!(ssh.host, "100.64.8.4");
+            assert_eq!(ssh.user.as_deref(), Some("dev"));
+            assert_eq!(ssh.via.as_ref().unwrap().hop, expected);
+        }
+        let returned = native_routes(&moved, &moved.target(&windows).unwrap().transport);
+        assert_eq!(returned[&debian], Ok(TargetTransport::Wsl(debian_wsl)));
+        assert_eq!(returned[&ubuntu], Ok(TargetTransport::Wsl(WslTransport { distro: "Ubuntu".into(), user: Some("dev".into()) })));
     }
 
     #[test]
@@ -589,7 +684,7 @@ mod tests {
             def("box", ssh("box")),
         ];
         let exe = "/mnt/c/Users/me/AppData/Local/Programs/YAAC/yaac.exe";
-        let (new, files) = rewrite_settings(&settings, &TargetId::new("ubuntu"), "my-pc", None, &Destination::IntoWsl { interop_exe: exe });
+        let (new, files) = rewrite_settings(&settings, &TargetId::new("ubuntu"), "my-pc", None, &Destination::IntoWsl { interop_exe: exe }, &Default::default());
         let t = |id: &str| new.targets.iter().find(|t| t.id.as_str() == id).unwrap();
         assert!(matches!(t("ubuntu").transport, TargetTransport::Local(_)), "the destination is the new hub's own");
         assert_eq!(t("local").transport, TargetTransport::WindowsInterop(WindowsInteropTransport { exe: exe.into() }));
@@ -613,7 +708,7 @@ mod tests {
             def("debian", serde_json::from_value(serde_json::json!({ "kind": "wsl", "distro": "Debian" })).unwrap()),
             def("box", ssh("box")),
         ];
-        let (new, _) = rewrite_settings(&settings, &TargetId::new("windows"), "my-pc", None, &Destination::ToWindows { from_wsl: Some("Ubuntu") });
+        let (new, _) = rewrite_settings(&settings, &TargetId::new("windows"), "my-pc", None, &Destination::ToWindows { from_wsl: Some(&WslTransport { distro: "Ubuntu".into(), user: None }) }, &Default::default());
         let t = |id: &str| new.targets.iter().find(|t| t.id.as_str() == id).unwrap();
         assert!(matches!(t("windows").transport, TargetTransport::Local(_)), "Windows is the new hub's own");
         assert_eq!(t("ubuntu").transport, TargetTransport::Wsl(yaac_protocol::attach::WslTransport { distro: "Ubuntu".into(), user: None }));
@@ -622,7 +717,7 @@ mod tests {
             assert!(t(id).enabled && !t(id).extra.contains_key(UNREACHABLE_FIELD), "{id}");
         }
         // From an SSH server: its own local target is not reachable from Windows.
-        let (new, _) = rewrite_settings(&settings, &TargetId::new("windows"), "box", None, &Destination::ToWindows { from_wsl: None });
+        let (new, _) = rewrite_settings(&settings, &TargetId::new("windows"), "box", None, &Destination::ToWindows { from_wsl: None }, &Default::default());
         assert!(!new.targets[0].enabled && new.targets[0].extra.contains_key(UNREACHABLE_FIELD));
     }
 

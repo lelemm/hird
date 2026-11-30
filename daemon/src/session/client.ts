@@ -5,7 +5,7 @@
 // run of deltas for one item is collapsed into one `itemUpdated` snapshot whose `throughSeq`
 // names the last event it replaces (docs/03-protocol.md#backpressure).
 
-import type { HubHostAbortParams, HubHostInstallParams, HubHostPutParams, HubHostStartParams, JournalPosition } from "../protocol/generated/types.js";
+import type { HubHostAbortParams, HubHostCheckRouteParams, HubHostReachJumpParams, HubHostInstallParams, HubHostPutParams, HubHostStartParams, JournalPosition } from "../protocol/generated/types.js";
 import { discoverPorts } from "./preview-ports.js";
 import { shells } from "./terminal-shells.js";
 import { Tunnels } from "./tunnels.js";
@@ -110,6 +110,10 @@ export class ClientSession implements SessionHandler, ClientLink {
         return {};
       case METHODS.HUB_HOST_PROBE:
         return this.hubHost().probe();
+      case METHODS.HUB_HOST_REACH_JUMP:
+        return this.hubHost().reachJump(p as unknown as HubHostReachJumpParams);
+      case METHODS.HUB_HOST_CHECK_ROUTE:
+        return this.hubHost().checkRoute(this.view, p as unknown as HubHostCheckRouteParams);
       case METHODS.HUB_HOST_INSTALL:
         return this.hubHost().install(this.view, p as unknown as HubHostInstallParams);
       case METHODS.HUB_HOST_PUT:

@@ -751,6 +751,7 @@ pub(crate) enum Action {
     TransferTarget(TargetId),
     /// Confirmed: move the hub to the picked target.
     TransferStart,
+    TransferConfirmRoutes(bool),
     FsList(TargetId, String),
     /// `skills/list` for a composer's picker; `true`: ask again (Retry).
     Skills(yaac_core::skills::SkillScopeKey, bool),
@@ -2009,6 +2010,7 @@ impl YaacApp {
                 }
                 Action::TransferCandidates => self.client.load_transfer_candidates(),
                 Action::TransferTarget(target) => self.ui.transfer_target = Some(target),
+                Action::TransferConfirmRoutes(accept) => self.client.confirm_hub_transfer(accept),
                 Action::TransferStart => {
                     let eligible = self.ui.transfer_target.as_ref().filter(|t| {
                         self.client.state.hub.transfer_candidates.as_ref().and_then(|c| c.as_ref().ok())
@@ -2249,9 +2251,29 @@ impl YaacApp {
                 let was_local = d.saved.current().is_local();
                 // A Tailscale client's peer may announce a local socket or bridge on the
                 // hub's own host. Only its Tailscale address is usable from this window.
-                let via = if h.config.remote.is_some() && !d.on_moved_hub() {
+                use yaac_protocol::attach::{LocalTransport, SshWslHop, TargetTransport, WslTransport};
+                let mut native = None;
+                let mut missing_jump_key = false;
+                if let Some(TargetTransport::Ssh(ssh)) = &m.via
+                    && let Some(jump) = &ssh.via
+                {
+                    let defaults = yaac_hub::ssh::SshDefaults::new(&d.local.paths.data_dir, &d.local.paths.runtime_dir, None, Vec::new());
+                    missing_jump_key = !defaults.has_jump_key(jump);
+                    if cfg!(windows) && !missing_jump_key && d.on_moved_hub() {
+                        native = match &jump.hop {
+                            SshWslHop::Direct => Some(TargetTransport::Wsl(WslTransport { distro: jump.distro.clone(), user: ssh.user.clone() })),
+                            SshWslHop::WslExec(w) => Some(TargetTransport::Wsl(w.clone())),
+                            SshWslHop::WindowsInterop(w) if yaac_hub::transfer::windows_to_wsl_path(&d.local.exe.to_string_lossy())
+                                .is_some_and(|exe| exe.eq_ignore_ascii_case(&w.exe)) => Some(TargetTransport::Local(LocalTransport {})),
+                            _ => None,
+                        };
+                    }
+                }
+                let via = if native.is_some() {
+                    native.as_ref()
+                } else if (h.config.remote.is_some() && !d.on_moved_hub()) || missing_jump_key {
                     if hubs::normalize(&m.address).is_none() {
-                        self.client.state.hub.last_error = Some("The hub moved without a Tailscale address.".into());
+                        self.client.state.hub.last_error = Some("The hub moved without a Tailscale address or a bridge this window can use.".into());
                         return;
                     }
                     None

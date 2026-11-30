@@ -53,6 +53,7 @@ pub mod settings;
 pub mod ssh;
 pub mod tailnet;
 pub mod transfer;
+mod transfer_routes;
 mod worker;
 
 use std::time::Duration;

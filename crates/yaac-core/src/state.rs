@@ -346,6 +346,7 @@ pub enum HubTransferPhase {
     /// Sent; not accepted yet.
     Requesting,
     Checking,
+    ConfirmRoutes,
     Installing,
     Copying,
     HandingOver,
@@ -362,6 +363,7 @@ impl HubTransferPhase {
         use yaac_protocol::attach::hub_transfer as p;
         match phase {
             p::CHECKING => Self::Checking,
+            p::CONFIRM_ROUTES => Self::ConfirmRoutes,
             p::INSTALLING => Self::Installing,
             p::COPYING => Self::Copying,
             p::HANDING_OVER => Self::HandingOver,
@@ -381,6 +383,7 @@ impl HubTransferPhase {
         match self {
             Self::Requesting => "Starting the transfer…".into(),
             Self::Checking => "Checking the machine…".into(),
+            Self::ConfirmRoutes => "Some targets will be unreachable".into(),
             Self::Installing => "Installing YAAC there…".into(),
             Self::Copying => "Copying the hub's data…".into(),
             Self::HandingOver => "Handing over…".into(),
