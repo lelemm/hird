@@ -77,7 +77,7 @@ class TranscriptStates {
     fun of(thread: String, row: String) = map.getOrPut("$thread\u0000$row") { RowState() }
 }
 
-private val CardKinds = setOf("artifact", "request", "approval", "permission", "question", "form", "budget", "dialog")
+private val CardKinds = setOf("workflow", "artifact", "request", "approval", "permission", "question", "form", "budget", "dialog")
 private val ActivityKinds = setOf("call", "tool", "activity", "worked", "changes")
 
 /**
@@ -219,10 +219,11 @@ private fun HandoffRow(row: JsonObject) {
 private fun CardRow(row: JsonObject, state: RowState, submit: (ActionItem, Boolean) -> Unit) {
     val c = LocalYaac.current
     val type = LocalType.current
-    val edge = if (row["kind"].str == "artifact") c.rule else c.tone(row["tone"].text, c.warning)
+    val workflow = row["kind"].str == "workflow"
+    val edge = if (workflow || row["kind"].str == "artifact") c.rule else c.tone(row["tone"].text, c.warning)
     Row(Modifier.fillMaxWidth().padding(vertical = 8.dp).clip(RoundedCornerShape(6.dp)).background(c.card).height(IntrinsicSize.Min)) {
         Box(Modifier.width(3.dp).fillMaxHeight().background(edge))
-        Column(Modifier.weight(1f).padding(horizontal = 14.dp, vertical = 12.dp)) {
+        Column(Modifier.weight(1f).padding(horizontal = if (workflow) 10.dp else 14.dp, vertical = if (workflow) 8.dp else 12.dp)) {
             // A worker's request mirrored here (P354): who asked, and Go to the original.
             row["taskPeer"].obj()?.let { peer ->
                 Row(Modifier.padding(bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -243,6 +244,16 @@ private fun CardRow(row: JsonObject, state: RowState, submit: (ActionItem, Boole
                     T(lines[0], type.ui.copy(fontSize = 15.sp), c.muted); T(lines[1], type.ui.copy(fontSize = 15.sp))
                 } else Body(row, row["kind"].str, type.ui.copy(fontSize = 15.sp))
             }
+            if (workflow) {
+                T(row["workflowState"].str, type.small, c.muted, modifier = Modifier.padding(top = 3.dp))
+                for (phase in row["phases"].objects) {
+                    T(phase["label"].str, type.small, weight = FontWeight.SemiBold, modifier = Modifier.padding(top = 5.dp))
+                    for (agent in phase["agents"].objects) {
+                        T("${agent["label"].str} · ${agent["summary"].str}", type.small)
+                    }
+                }
+                row["result"].text?.let { T(it, type.small, modifier = Modifier.padding(top = 6.dp)) }
+            }
             Details(row, state, submit)
             Attachments(row, submit)
             DisableSelection { Questions(row, state); Fields(row, state) }
@@ -253,7 +264,7 @@ private fun CardRow(row: JsonObject, state: RowState, submit: (ActionItem, Boole
             row["status"].text?.let { Spacer(Modifier.height(6.dp)); T(it, type.small, c.tone(row["tone"].text, c.muted)) }
             Spacer(Modifier.height(4.dp))
             // Decisions on a request stack full width; an artifact's actions share one row.
-            Actions(row, submit, stacked = row["kind"].str != "artifact")
+            Actions(row, submit, stacked = !workflow && row["kind"].str != "artifact")
         }
     }
 }

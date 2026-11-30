@@ -183,6 +183,8 @@ open_enum! {
         /// thread that started it (`ThreadSummary.subagent` and `spawnedBy`, D151): a Claude
         /// Code subagent, a Codex sub-agent.
         SubagentThreads = "subagentThreads",
+        /// Inline workflow progress and its per-run Stop action.
+        WorkflowCards = "workflowCards",
         /// Can search the web.
         WebSearch = "webSearch",
         /// Per-turn diff of file changes.

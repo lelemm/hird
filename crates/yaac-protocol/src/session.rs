@@ -165,7 +165,7 @@ impl ClientSession {
         Self::start(local, client, false)
     }
 
-    fn start(local: ProtocolRange, client: ClientInfo, offer_chunks: bool) -> Self {
+    fn start(local: ProtocolRange, client: ClientInfo, offer_extensions: bool) -> Self {
         let mut session = Self {
             local,
             phase: Phase::Failed,
@@ -173,10 +173,10 @@ impl ClientSession {
             pending: HashMap::new(),
             out: Scheduler::new(),
             decoder: message_chunks::Decoder::new(false),
-            offered_message_chunks: offer_chunks,
+            offered_message_chunks: offer_extensions,
             message_chunks: false,
         };
-        let params = InitializeParams { protocol: local, client, message_chunks: offer_chunks.then_some(true) };
+        let params = InitializeParams { protocol: local, client, message_chunks: offer_extensions.then_some(true), workflow_cards: offer_extensions.then_some(true) };
         let params = serde_json::to_value(params).unwrap_or(Value::Null);
         let id = session.queue_request(names::INITIALIZE, params, Class::Control).expect("initialize fits a frame");
         session.phase = Phase::Handshake { id };

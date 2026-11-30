@@ -549,9 +549,9 @@ fn guess(cache: &mut std::collections::HashMap<u64, (u64, f32, f32)>, ident: u64
         }
         Block::Folded { .. } | Block::TurnChanges { .. } => return 22.0,
         Block::Worked { .. } => return crate::messages::WORKED_LINE,
-        Block::Copy { .. } | Block::Card { .. } => return 60.0,
+        Block::Copy { .. } => return 60.0,
         _ if flat => return 60.0,
-        Block::User { index } | Block::Task { index } | Block::Prose { index } | Block::Handoff { index } => *index,
+        Block::User { index } | Block::Task { index } | Block::Prose { index } | Block::Handoff { index } | Block::Card { index } => *index,
     };
     let rev = t.item_rev(index);
     if let Some((r, w, h)) = cache.get(&ident)
@@ -578,6 +578,14 @@ fn guess(cache: &mut std::collections::HashMap<u64, (u64, f32, f32)>, ident: u64
         // "From …" above a frame.
         (Block::Task { .. }, _) => 24.0 + 20.0 + text(m.width - 28.0, &message_text(item).unwrap_or_default()),
         (Block::Handoff { .. }, ItemBody::Handoff(h)) => text(m.width, h.transcript.as_deref().unwrap_or("")) + 34.0,
+        (Block::Card { .. }, ItemBody::ToolCall(tool)) if let Some(card) = &tool.workflow => {
+            let rows = card.phases.iter().map(|phase| phase.agents.len() + 1).sum::<usize>();
+            let guess_text = |s: &str| text(m.width - 28.0, s);
+            60.0 + lines(rows) * 21.0
+                + card.description.as_deref().map_or(0.0, guess_text)
+                + card.result.as_deref().map_or(0.0, guess_text)
+        }
+        (Block::Card { .. }, _) => 60.0,
         _ => text(m.width, &message_text(item).unwrap_or_default()),
     };
     cache.insert(ident, (rev, m.width, h));

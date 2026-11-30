@@ -686,7 +686,7 @@ export interface BrowserTypeParams {
  *
  * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
  */
-export type Capability = "channels" | "portForward" | "hubHost" | "hubHostRoutes" | "terminal" | "fileView" | "budgetTimeLimit" | "transcription" | "voiceCall" | "voiceCallLanguage" | "modeChangeLive" | "threadList" | "threadRead" | "threadResume" | "threadFork" | "forkKeepChildren" | "threadForkAtTurn" | "threadRename" | "threadArchive" | "threadDelete" | "threadTakeOver" | "threadTakeOverInterrupt" | "threadCheckControl" | "threadMove" | "threadMoveWorkingDirectory" | "followExternal" | "folderTrust" | "configurableHome" | "modelBestUse" | "modelAvailability" | "commandExplanations" | "streamText" | "streamReasoning" | "interrupt" | "steer" | "compact" | "userShellCommand" | "rewindConversation" | "rewindFiles" | "approvals" | "userQuestions" | "userForms" | "modes" | "modelSwitch" | "effortSwitch" | "imageInput" | "documentInput" | "nativeFileMentions" | "audioInput" | "reasoning" | "reasoningSummary" | "fastMode" | "ultrafastMode" | "tokenUsage" | "contextUsage" | "rateLimits" | "modelList" | "meshTools" | "troubleshoot" | "plan" | "slashCommands" | "skills" | "inlineSkills" | "subagents" | "subagentThreads" | "webSearch" | "fileDiffs";
+export type Capability = "channels" | "portForward" | "hubHost" | "hubHostRoutes" | "terminal" | "fileView" | "budgetTimeLimit" | "transcription" | "voiceCall" | "voiceCallLanguage" | "modeChangeLive" | "threadList" | "threadRead" | "threadResume" | "threadFork" | "forkKeepChildren" | "threadForkAtTurn" | "threadRename" | "threadArchive" | "threadDelete" | "threadTakeOver" | "threadTakeOverInterrupt" | "threadCheckControl" | "threadMove" | "threadMoveWorkingDirectory" | "followExternal" | "folderTrust" | "configurableHome" | "modelBestUse" | "modelAvailability" | "commandExplanations" | "streamText" | "streamReasoning" | "interrupt" | "steer" | "compact" | "userShellCommand" | "rewindConversation" | "rewindFiles" | "approvals" | "userQuestions" | "userForms" | "modes" | "modelSwitch" | "effortSwitch" | "imageInput" | "documentInput" | "nativeFileMentions" | "audioInput" | "reasoning" | "reasoningSummary" | "fastMode" | "ultrafastMode" | "tokenUsage" | "contextUsage" | "rateLimits" | "modelList" | "meshTools" | "troubleshoot" | "plan" | "slashCommands" | "skills" | "inlineSkills" | "subagents" | "subagentThreads" | "workflowCards" | "webSearch" | "fileDiffs";
 
 /**
  * Complete bundle staged on a target on demand.
@@ -2650,6 +2650,10 @@ export interface InitializeParams {
    * The protocol versions the client speaks.
    */
   protocol: ProtocolRange;
+  /**
+   * This client can display the optional workflow field on tool calls.
+   */
+  workflowCards?: boolean | null;
 }
 
 /**
@@ -7276,6 +7280,10 @@ export interface ToolCallItem {
    * What kind of tool.
    */
   tool: ToolKind;
+  /**
+   * Structured workflow progress at this tool call. Older readers can display its title.
+   */
+  workflow?: WorkflowCard | null;
 }
 
 /**
@@ -8092,6 +8100,51 @@ export interface WaitTarget {
    * Its live state.
    */
   state: ThreadState;
+}
+
+/**
+ * A plain-text agent row with duration when the harness reports enough timing information.
+ */
+export interface WorkflowAgent {
+  durationMs?: number | null;
+  label: string;
+  state: WorkflowState;
+}
+
+/**
+ * A workflow run shown in place at its original tool call.
+ */
+export interface WorkflowCard {
+  canStop?: boolean;
+  description?: string | null;
+  name: string;
+  phases: WorkflowPhase[];
+  result?: string | null;
+  state: WorkflowState;
+}
+
+/**
+ * A named phase and the agents belonging to it, in display order.
+ */
+export interface WorkflowPhase {
+  agents: WorkflowAgent[];
+  label: string;
+}
+
+/**
+ * Lifecycle state of a workflow or one of its agents.
+ *
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type WorkflowState = "running" | "done" | "failed" | "stopped";
+
+/**
+ * `workflow/stop`: stop the workflow launched by a transcript tool call.
+ */
+export interface WorkflowStopParams {
+  itemId: ItemId;
+  opId: OpId;
+  threadId: ThreadId;
 }
 
 /**

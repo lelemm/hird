@@ -143,7 +143,7 @@ fn nothing_but_the_frozen_calls_is_sent_before_the_handshake() {
     let params = TurnInterruptParams { thread_id: ThreadId::new("t"), turn_id: TurnId::new("u"), hold: None };
     assert!(matches!(session.request::<methods::TurnInterrupt>(&params), Err(SessionError::NotReady(_))));
     assert!(session.request::<methods::DaemonStatus>(&Empty {}).is_ok(), "daemon/status is always allowed");
-    assert!(session.request::<methods::Initialize>(&InitializeParams { protocol: SUPPORTED, client: client(), message_chunks: None }).is_err());
+    assert!(session.request::<methods::Initialize>(&InitializeParams { protocol: SUPPORTED, client: client(), message_chunks: None, workflow_cards: None }).is_err());
 }
 
 #[test]

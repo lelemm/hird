@@ -214,13 +214,14 @@ class StubSdk implements ClaudeSdk {
 }
 
 class StubCli implements ClaudeCli {
+  configDir = "/home/user/.claude";
   agentsList: AgentEntry[] | Error = [];
   loggedIn = true;
   async version() {
     return "stub-version";
   }
   async authStatus() {
-    return { loggedIn: this.loggedIn, configDirectory: "/home/user/.claude" };
+    return { loggedIn: this.loggedIn, configDirectory: this.configDir };
   }
   async agents() {
     if (this.agentsList instanceof Error) throw this.agentsList;
@@ -2020,6 +2021,95 @@ test("a failed force Stop preserves the Claude turn until the query ends", async
     q.end();
     await until(() => of(r.events, "turnCompleted").length === 1, "confirmed exit");
     assert.equal(await r.provider.runningTurn(thread), null);
+  } finally {
+    await r.provider.dispose();
+  }
+});
+
+test("Claude Workflow updates its tool call from the 2.1.332 journal and stops the exact task", async () => {
+  const r = rig();
+  r.cli.configDir = r.dir;
+  await r.provider.probe();
+  const { thread, q } = await startedThread(r);
+  try {
+    const taskId = "workflow-task";
+    const toolId = "workflow-call";
+    const runId = "wf_redacted";
+    const session = path.join(r.dir, "projects", "fixture", thread);
+    const journal = path.join(session, "subagents", "workflows", runId, "journal.jsonl");
+    const record = path.join(session, "workflows", `${runId}.json`);
+    fs.mkdirSync(path.dirname(journal), { recursive: true });
+    fs.mkdirSync(path.dirname(record), { recursive: true });
+    const fixture = fs.readFileSync(path.join(FIXTURES, "workflow-2.1.332.jsonl"), "utf8").trim().split("\n");
+    fs.writeFileSync(journal, [fixture[0], '{"type":"future"}', "{broken", fixture[1], ""].join("\n"));
+
+    const call = { type: "tool_use", name: "Workflow", id: toolId, input: { script: "redacted" } };
+    const launchResult = { type: "tool_result", tool_use_id: toolId, content: `Workflow launched in background. Task ID: ${taskId}\nSummary: Two checks\nRun ID: ${runId}\n` };
+    const assistant = { type: "assistant", uuid: "assistant", message: { content: [call] } };
+    const user = { type: "user", uuid: "launch-result", message: { content: [launchResult] } };
+    q.push(assistant,
+      bgTasks([{ task_id: taskId, task_type: "local_workflow" }]),
+      { type: "system", subtype: "task_started", task_type: "local_workflow", task_id: taskId, tool_use_id: toolId, workflow_name: "Two checks" },
+      user, result());
+    const cards = () => of(r.events, "itemUpdated").flatMap(({ item }) =>
+      item.id === toolId && item.kind === "toolCall" && item.workflow ? [item.workflow] : []);
+    const running = await until(() => cards().at(-1), "running workflow card");
+    assert.equal(running.state, "running");
+    assert.equal(running.name, "Two checks");
+    assert.equal(running.canStop, true);
+    assert.deepEqual(running.phases, [{ label: "Inputs", agents: [{ label: "First check", state: "running" }] }]);
+    await until(() => r.events.some(e => e.type === "turnCompleted" && e.thread === thread), "parent turn ended");
+
+    fs.appendFileSync(journal, [fixture[2], fixture[3], ""].join("\n"));
+    q.push({ type: "system", subtype: "task_progress", task_id: taskId, workflow_progress: [
+      { type: "workflow_agent", agentId: "a1111111111111111", durationMs: 1250 },
+    ] });
+    const progressed = await until(() => cards().at(-1)?.phases.length === 2 ? cards().at(-1) : undefined, "second phase");
+    assert.deepEqual(progressed.phases, [
+      { label: "Inputs", agents: [{ label: "First check", state: "done", durationMs: 1250 }] },
+      { label: "Review", agents: [{ label: "Second check", state: "running" }] },
+    ]);
+    const count = cards().length;
+    q.push({ type: "system", subtype: "task_progress", task_id: taskId, workflow_progress: [
+      { type: "workflow_agent", agentId: "a1111111111111111", durationMs: 1250 },
+    ] });
+    await new Promise(resolve => setTimeout(resolve, 450));
+    assert.equal(cards().length, count, "identical visible state produces no update");
+
+    assert.equal(await r.provider.stopWorkflow(thread, taskId), false);
+    assert.equal(await r.provider.stopWorkflow(thread, toolId), true);
+    assert.equal(await r.provider.stopWorkflow(thread, toolId), false);
+    assert.deepEqual(q.calls.filter(([name]) => name === "stopTask"), [["stopTask", taskId]]);
+    fs.writeFileSync(record, JSON.stringify({ workflowName: "Two checks", summary: "Two checks", status: "killed", result: null }));
+    q.push({ type: "system", subtype: "task_updated", task_id: taskId, patch: { status: "killed" } },
+      { type: "system", subtype: "task_notification", task_id: taskId, status: "stopped" }, bgTasks([]));
+    const stopped = await until(() => cards().at(-1)?.state === "stopped" ? cards().at(-1) : undefined, "stopped workflow");
+    assert.equal(stopped.canStop, false);
+    assert.equal(stopped.phases[1]?.agents[0]?.state, "stopped");
+
+    r.sdk.messages[thread] = [assistant, user] as SessionMessage[];
+    // A completed run has its final result in the run record, even after the host is away.
+    fs.appendFileSync(journal, fixture[4] + "\n");
+    fs.writeFileSync(record, JSON.stringify({ workflowName: "Two checks", status: "completed", result: { answer: 10 } }));
+    const historical = async () => (await r.provider.readThread(thread, {})).items.find(item => item.id === toolId);
+    const done = await historical();
+    assert.equal(done?.kind, "toolCall");
+    if (done?.kind !== "toolCall") return;
+    assert.equal(done.workflow?.state, "done");
+    assert.equal(done.workflow?.result, '{\n  "answer": 10\n}');
+    assert.equal(done.workflow?.canStop, false);
+
+    fs.writeFileSync(record, JSON.stringify({ status: "failed", error: "Error: test failure\n    at runner" }));
+    const failed = await historical();
+    assert.equal(failed?.kind === "toolCall" && failed.workflow?.result, "Error: test failure");
+
+    fs.writeFileSync(journal, "{garbled\n");
+    const degraded = await historical();
+    assert.equal(degraded?.kind === "toolCall" && degraded.workflow, undefined);
+    assert.equal(degraded?.kind === "toolCall" && degraded.title, "Workflow");
+    fs.unlinkSync(journal);
+    const missing = await historical();
+    assert.equal(missing?.kind === "toolCall" && missing.workflow, undefined);
   } finally {
     await r.provider.dispose();
   }

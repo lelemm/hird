@@ -1,0 +1,5 @@
+{"type":"launched"}
+{"type":"started","key":"v2:1111111111111111111111111111111111111111111111111111111111111111","agentId":"a1111111111111111","label":"First check","phase":"Inputs"}
+{"type":"started","key":"v2:2222222222222222222222222222222222222222222222222222222222222222","agentId":"a2222222222222222","label":"Second check","phase":"Review"}
+{"type":"result","key":"v2:1111111111111111111111111111111111111111111111111111111111111111","agentId":"a1111111111111111","result":{"answer":4},"remoteControlDeviceReport":false,"toolsUsed":["StructuredOutput"]}
+{"type":"result","key":"v2:2222222222222222222222222222222222222222222222222222222222222222","agentId":"a2222222222222222","result":{"answer":6},"remoteControlDeviceReport":false,"toolsUsed":["StructuredOutput"]}

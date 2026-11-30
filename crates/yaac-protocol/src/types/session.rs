@@ -39,6 +39,9 @@ pub struct InitializeParams {
     /// Whether the client accepts the optional oversized-message extension.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message_chunks: Option<bool>,
+    /// This client can display the optional workflow field on tool calls.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow_cards: Option<bool>,
 }
 
 /// The daemon's build and on-disk state format.

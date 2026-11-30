@@ -2,8 +2,8 @@
 //! conversation first"): the user's messages and the agent's prose at full size; everything
 //! else is **activity** — one muted line each, consecutive lines sitting
 //! together as a run, a long run folded into one summary line. What needs the user is never
-//! collapsed: requests and the budget notice are the only cards. Reasoning with text opens
-//! by default within its run.
+//! collapsed. Workflow runs, requests and the budget notice each have an inline card.
+//! Reasoning with text opens by default within its run.
 //!
 //! Expansion is view state kept in [`Expansion`]; this module decides what each item becomes.
 
@@ -542,6 +542,7 @@ pub fn blocks(state: &AppState, map: &AttentionMap, key: &ThreadKey, expansion: 
             }
             ItemBody::AgentMessage(_) => Some(Block::Prose { index }),
             ItemBody::Request(_) => Some(Block::Card { index }),
+            ItemBody::ToolCall(_) if crate::workflow::card(state, key, item).is_some() => Some(Block::Card { index }),
             ItemBody::Notice(n) if n.notice_kind == NoticeKind::BudgetExhausted => Some(Block::Card { index }),
             ItemBody::Handoff(_) => Some(Block::Handoff { index }),
             _ => None,
@@ -707,6 +708,7 @@ mod tests {
             exit_code: None,
             cwd: None,
             agent_call: None,
+            workflow: None,
             skill: skill.map(|n| SkillLoad { name: n.to_owned() }),
             images: vec![],
             source: None,

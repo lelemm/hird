@@ -5,7 +5,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Address, Capability, EffortId, EffortInfo, InputPart, InstanceId, ModeId, ModeInfo, ModelId, OpId,
+    Address, Capability, EffortId, EffortInfo, InputPart, InstanceId, ItemId, ModeId, ModeInfo, ModelId, OpId,
     PageCursor, ProjectId, Support, SyncToken, TargetPath, ThreadId, Timestamp, TurnId,
 };
 use crate::macros::open_enum;
@@ -1203,6 +1203,15 @@ pub struct CommandLogsResult {
     pub output: Option<String>,
     #[serde(default)]
     pub truncated: bool,
+}
+
+/// `workflow/stop`: stop the workflow launched by a transcript tool call.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowStopParams {
+    pub op_id: OpId,
+    pub thread_id: ThreadId,
+    pub item_id: ItemId,
 }
 
 /// `command/stop`: stop one process on its owning thread.

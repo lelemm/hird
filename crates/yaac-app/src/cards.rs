@@ -23,9 +23,58 @@ pub(crate) fn show(ui: &mut egui::Ui, v: &mut View<'_>, viewing: &ThreadKey, key
     let item = &t.items()[index];
     match &item.body {
         ItemBody::Request(r) => request(ui, v, viewing, key, t, item, r, now, actions),
+        ItemBody::ToolCall(_) => {
+            if let Some(card) = yaac_core::workflow::card(v.state, key, item) {
+                workflow(ui, v, key, item, card, actions);
+            }
+        }
         ItemBody::Notice(n) => budget(ui, v, key, &n.text, item, actions),
         _ => {}
     }
+}
+
+fn workflow(ui: &mut egui::Ui, v: &View<'_>, key: &ThreadKey, item: &yaac_protocol::Item, card: &yaac_protocol::WorkflowCard, actions: &mut Vec<Action>) {
+    use yaac_protocol::WorkflowState;
+    let p = v.p;
+    let edge = match card.state {
+        WorkflowState::Running => p.running,
+        WorkflowState::Failed => p.failed,
+        WorkflowState::Done => p.done,
+        _ => p.text2,
+    };
+    widgets::card(ui, &p, edge, |ui| {
+        ui.label(egui::RichText::new(&card.name).font(theme::bold(size::UI + 0.5)));
+        ui.label(widgets::secondary(yaac_core::workflow::label(&card.state), &p));
+        if let Some(description) = &card.description {
+            ui.label(description);
+        }
+        for phase in &card.phases {
+            ui.label(egui::RichText::new(&phase.label).font(theme::bold(size::UI)));
+            for agent in &phase.agents {
+                let status = yaac_core::workflow::agent_summary(&agent.state, agent.duration_ms);
+                ui.label(format!("{} · {status}", agent.label));
+            }
+        }
+        if let Some(result) = &card.result {
+            ui.add_space(4.0);
+            ui.label(result);
+        }
+        if yaac_core::workflow::can_stop(v.state, key, &item.id) {
+            if v.ui.workflow_stop_confirm.as_ref().is_some_and(|(thread, id)| thread == key && id == &item.id) {
+                ui.label("Stop this workflow and its running agents?");
+                ui.horizontal_wrapped(|ui| {
+                    if widgets::primary(ui, &p, "Stop workflow", None).clicked() {
+                        actions.push(Action::WorkflowStop(key.clone(), item.id.clone()));
+                    }
+                    if widgets::plain(ui, &p, "Cancel", None).clicked() {
+                        actions.push(Action::WorkflowStopCancel(key.clone(), item.id.clone()));
+                    }
+                });
+            } else if widgets::plain(ui, &p, "Stop workflow", None).clicked() {
+                actions.push(Action::WorkflowStopAsk(key.clone(), item.id.clone()));
+            }
+        }
+    });
 }
 
 fn budget(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, text: &str, item: &yaac_protocol::Item, actions: &mut Vec<Action>) {

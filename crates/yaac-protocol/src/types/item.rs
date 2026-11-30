@@ -117,6 +117,9 @@ pub struct ToolCallItem {
     /// not know this field shows the tool call as an ordinary one, under its readable title.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_call: Option<AgentCall>,
+    /// Structured workflow progress at this tool call. Older readers can display its title.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow: Option<WorkflowCard>,
     /// The call loaded a skill's instructions, and the harness confirmed it: set by `yaacd`
     /// only on a completed call (Claude Code's `Skill` tool result; for Codex, a successful read
     /// of a `SKILL.md` it listed). The title then reads "Skill loaded" or "Read skill
@@ -130,6 +133,49 @@ pub struct ToolCallItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<ToolCallSource>,
     /// How long it ran, in milliseconds, when the harness says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+}
+
+open_enum! {
+    /// Lifecycle state of a workflow or one of its agents.
+    pub enum WorkflowState fallback Unknown {
+        Running = "running",
+        Done = "done",
+        Failed = "failed",
+        Stopped = "stopped",
+    }
+}
+
+/// A workflow run shown in place at its original tool call.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowCard {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    pub state: WorkflowState,
+    pub phases: Vec<WorkflowPhase>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<String>,
+    #[serde(default)]
+    pub can_stop: bool,
+}
+
+/// A named phase and the agents belonging to it, in display order.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowPhase {
+    pub label: String,
+    pub agents: Vec<WorkflowAgent>,
+}
+
+/// A plain-text agent row with duration when the harness reports enough timing information.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowAgent {
+    pub label: String,
+    pub state: WorkflowState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<u64>,
 }

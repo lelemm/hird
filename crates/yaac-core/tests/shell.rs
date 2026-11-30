@@ -124,6 +124,7 @@ fn earlier_commands_are_this_threads_bang_messages_user_run_items_and_queued_one
         exit_code: Some(0),
         cwd: None,
         agent_call: None,
+        workflow: None,
         skill: None,
         images: vec![],
         source: Some(yaac_protocol::ToolCallSource::UserShell),

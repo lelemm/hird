@@ -120,6 +120,7 @@ pub(crate) struct UiState {
     pub pill_drag: Option<f32>,
     pub pill_wait_for_exit: bool,
     pub ultrafast_confirm: Option<DraftRef>,
+    pub workflow_stop_confirm: Option<(ThreadKey, ItemId)>,
     /// The Archived section is open.
     pub archived_open: bool,
     /// The Mute dialog.
@@ -353,6 +354,7 @@ impl UiState {
             pill_drag: None,
             pill_wait_for_exit: false,
             ultrafast_confirm: None,
+            workflow_stop_confirm: None,
             archived_open: false,
             mute: None,
             sidebar_to_end: false,
@@ -588,6 +590,9 @@ pub(crate) enum Action {
     ToggleCommands(ThreadKey),
     CommandLogs(ThreadKey, String),
     CommandStop(ThreadKey, String),
+    WorkflowStopAsk(ThreadKey, ItemId),
+    WorkflowStopCancel(ThreadKey, ItemId),
+    WorkflowStop(ThreadKey, ItemId),
     QueueCancel(ThreadKey, String),
     /// Send a queued message now.
     QueuePromote(ThreadKey, String),
@@ -1628,6 +1633,22 @@ impl YaacApp {
                 }
                 Action::CommandLogs(key, id) => self.client.toggle_command_log(&key, &id),
                 Action::CommandStop(key, id) => self.client.stop_command(&key, &id),
+                Action::WorkflowStopAsk(key, id) => {
+                    if yaac_core::workflow::can_stop(&self.client.state, &key, &id) {
+                        self.ui.workflow_stop_confirm = Some((key, id));
+                    }
+                }
+                Action::WorkflowStopCancel(key, id) => {
+                    if self.ui.workflow_stop_confirm.as_ref() == Some(&(key, id)) {
+                        self.ui.workflow_stop_confirm = None;
+                    }
+                }
+                Action::WorkflowStop(key, id) => {
+                    if self.ui.workflow_stop_confirm.as_ref() == Some(&(key.clone(), id.clone())) {
+                        self.ui.workflow_stop_confirm = None;
+                        self.client.stop_workflow(&key, &id);
+                    }
+                }
                 Action::QueueCancel(k, q) => self.client.queue_cancel(&k, &q),
                 Action::QueuePromote(k, q) => {
                     self.client.queue_promote(&k, &q);
