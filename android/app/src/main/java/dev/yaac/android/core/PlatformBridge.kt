@@ -52,8 +52,6 @@ object PlatformBridge {
     private const val TAG = "yaac-bridge"
     /** The controller refuses larger files; a copy stops one byte past it. */
     private const val MAX_COPY = 64L * 1024 * 1024 + 1
-    /** A folder import (a skill) copies at most this many files. */
-    private const val MAX_FOLDER_FILES = 2000
 
     private val main = Handler(Looper.getMainLooper())
     private val sequence = AtomicInteger()
@@ -130,7 +128,11 @@ object PlatformBridge {
         return copyIn(uri)
     }
 
-    /** A folder (a skill to import), copied with what is under it. */
+    /**
+     * A folder (a skill to import, P445), copied with what is under it within the skill
+     * catalog's limits ([FolderBudget]): the controller reads the copy and refuses a folder over
+     * them with the desktop's words. A folder that cannot be read says why.
+     */
     @JvmStatic
     fun pickFolder(title: String): String? {
         val tree = launch(ActivityResultContracts.OpenDocumentTree(), null) ?: return null
@@ -139,10 +141,11 @@ object PlatformBridge {
         val name = safeName(queryName(DocumentsContract.buildDocumentUriUsingTree(tree, root)) ?: "folder")
         val dest = File(freshDir(context), name)
         return try {
-            copyTree(context, tree, root, dest, intArrayOf(0))
+            copyTree(context, tree, root, dest, FolderBudget())
             dest.absolutePath
         } catch (e: Exception) {
             Log.w(TAG, "could not copy the folder", e)
+            message("Couldn't read the folder", e.message ?: "The folder could not be read from this phone's storage.")
             null
         }
     }
@@ -310,31 +313,34 @@ object PlatformBridge {
         }
     }
 
-    private fun copyLimited(input: InputStream, output: OutputStream) {
+    private fun copyLimited(input: InputStream, output: OutputStream, limit: Long = MAX_COPY): Long {
         val buffer = ByteArray(64 * 1024)
-        var left = MAX_COPY
+        var left = limit
         while (left > 0) {
             val n = input.read(buffer, 0, minOf(buffer.size.toLong(), left).toInt())
             if (n < 0) break
             output.write(buffer, 0, n)
             left -= n
         }
+        return limit - left
     }
 
-    private fun copyTree(context: Context, tree: Uri, id: String, dest: File, count: IntArray) {
+    private fun copyTree(context: Context, tree: Uri, id: String, dest: File, budget: FolderBudget) {
         dest.mkdirs()
         val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, id)
         val columns = arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME, DocumentsContract.Document.COLUMN_MIME_TYPE)
         context.contentResolver.query(children, columns, null, null, null)?.use { c ->
-            while (c.moveToNext()) {
+            while (c.moveToNext() && !budget.over) {
                 val childId = c.getString(0)
                 val name = safeName(c.getString(1) ?: continue)
                 if (c.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR) {
-                    copyTree(context, tree, childId, File(dest, name), count)
+                    if (budget.enter(name)) copyTree(context, tree, childId, File(dest, name), budget)
                 } else {
-                    if (++count[0] > MAX_FOLDER_FILES) throw IllegalStateException("the folder has too many files")
+                    val room = budget.nextFile() ?: return
                     val uri = DocumentsContract.buildDocumentUriUsingTree(tree, childId)
-                    context.contentResolver.openInputStream(uri)?.use { i -> File(dest, name).outputStream().use { o -> copyLimited(i, o) } }
+                    context.contentResolver.openInputStream(uri)?.use { i ->
+                        File(dest, name).outputStream().use { o -> budget.copied(copyLimited(i, o, room)) }
+                    }
                 }
             }
         }
@@ -343,9 +349,7 @@ object PlatformBridge {
     private fun mimeOf(extension: String): String =
         MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension.lowercase()) ?: "application/octet-stream"
 
-    /** The document picker's types for these extensions, or everything if one is unknown. */
-    private fun mimeTypes(extensions: Array<String>): Array<String> {
-        val types = extensions.map { MimeTypeMap.getSingleton().getMimeTypeFromExtension(it.lowercase()) }
-        return if (types.isEmpty() || types.any { it == null }) arrayOf("*/*") else types.filterNotNull().distinct().toTypedArray()
-    }
+    /** The document picker's types for these extensions ([ImportPickers.mimeTypes]). */
+    private fun mimeTypes(extensions: Array<String>): Array<String> =
+        ImportPickers.mimeTypes(extensions.toList()) { MimeTypeMap.getSingleton().getMimeTypeFromExtension(it) }
 }

@@ -403,13 +403,14 @@ impl DraftStore {
         Ok(())
     }
 
-    /// Device drafts have no row in the hub. Reclaim old bytes even if the hub stays running,
+    /// Device drafts have no row in the hub, nor do imports left unfinished (`import/…`, P445).
+    /// Reclaim old bytes even if the hub stays running,
     /// keeping blobs that are currently feeding a target upload.
     pub(crate) fn expire_device_blobs(&mut self, uploading: &HashSet<String>) -> Result<(), DraftsError> {
         let cutoff = now_ms() - DEVICE_BLOB_MAX_AGE_MS;
         let expired: Vec<String> = {
             let mut stmt = self.conn.prepare(
-                "SELECT blob_id FROM draft_blobs WHERE draft_key GLOB 'device/*' AND created_at < ?1",
+                "SELECT blob_id FROM draft_blobs WHERE (draft_key GLOB 'device/*' OR draft_key GLOB 'import/*') AND created_at < ?1",
             )?;
             let rows = stmt.query_map([cutoff], |r| r.get(0))?;
             rows.collect::<Result<_, _>>()?

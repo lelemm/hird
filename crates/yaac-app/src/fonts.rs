@@ -10,6 +10,8 @@ use std::{
     path::{Path, PathBuf},
     sync::{Arc, mpsc},
 };
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use yaac_core::client::{HubFont, ImportOutcome};
 use yaac_core::prefs::FontPrefs;
 
 pub(crate) const SAMPLE: &str = "Aa Bb · Rotação · 0123";
@@ -61,14 +63,29 @@ type Preview = (Role, String);
 
 enum Request {
     Apply(FontPrefs, Option<Preview>),
-    Import(Role),
+    /// Pick a font file; `hub`: send it to the hub (P445) instead of keeping it here.
+    Import(Role, bool),
+    /// The hub's fonts: load the ones already in this computer's folder, answer the others.
+    Sync(Vec<HubFont>),
+    /// A hub font copied here (`bytes`), or already in the folder (`None`): load it, and
+    /// select it for `select`.
+    Have(HubFont, Option<Vec<u8>>, Option<Role>),
 }
 enum Reply {
     Catalog(Vec<Choice>),
     Applied(FontPrefs, Option<Preview>, FontDefinitions, [NativeFont; 2]),
     Imported(Role, String),
     Error(String),
+    /// A picked font for the hub: its name, size and base64 pieces.
+    Upload(Role, String, u64, Vec<String>),
+    /// Hub fonts this computer's folder lacks.
+    Missing(Vec<HubFont>),
+    /// The picker was closed without a file.
+    Cancelled,
 }
+
+/// A hub font being copied here: what is known of it and the bytes so far.
+type Fetch = (HubFont, Vec<u8>);
 
 #[derive(Default)]
 pub(crate) struct Fonts {
@@ -81,6 +98,15 @@ pub(crate) struct Fonts {
     pub(crate) catalog_ready: bool,
     pub(crate) native: [NativeFont; 2],
     pub(crate) error: Option<String>,
+    /// A font sent to the hub: its import token and the control it is for (P445).
+    uploading: Option<(u64, Role)>,
+    /// A font the hub stored for this window's import: selected once it is here.
+    select: Option<(String, Role)>,
+    /// Hub fonts to copy here, and the one being read.
+    missing: Vec<HubFont>,
+    fetching: Option<Fetch>,
+    /// A picked font for the hub, to send.
+    pending_upload: Option<(Role, String, u64, Vec<String>)>,
 }
 
 impl Fonts {
@@ -100,11 +126,96 @@ impl Fonts {
         self.worker = Some((send, recv));
     }
 
-    pub(crate) fn import(&mut self, role: Role, ctx: &egui::Context) {
+    /// **Import font…**: through the hub when attached to one (`hub`), so every client gets
+    /// it (P445); kept here otherwise (the demo). One import at a time.
+    pub(crate) fn import(&mut self, role: Role, hub: bool, ctx: &egui::Context) {
         self.start(ctx);
+        if self.uploading.is_some() {
+            return;
+        }
         self.error = None;
+        if hub {
+            // Token 0 is never an import's: it holds the place while the picker is open.
+            self.uploading = Some((0, role));
+        }
+        self.send(Request::Import(role, hub));
+    }
+
+    /// Takes an import's outcome when it is this font import's; answers it back otherwise.
+    pub(crate) fn import_outcome(&mut self, outcome: ImportOutcome) -> Option<ImportOutcome> {
+        let Some((token, role)) = self.uploading.filter(|(token, _)| *token == outcome.token) else { return Some(outcome) };
+        debug_assert_eq!(token, outcome.token);
+        self.uploading = None;
+        match outcome.result.map(serde_json::from_value::<HubFont>) {
+            Ok(Ok(font)) => {
+                self.select = Some((font.id.clone(), role));
+                // Here already (the hub's own computer), or copied once `hub/fonts/changed`
+                // lists it.
+                self.send(Request::Have(font, None, Some(role)));
+            }
+            Ok(Err(e)) => self.error = Some(e.to_string()),
+            Err(failure) => self.error = Some(failure.message),
+        }
+        None
+    }
+
+    /// Whether a font is on its way to the hub.
+    pub(crate) fn importing(&self) -> bool {
+        self.uploading.is_some()
+    }
+
+    fn send(&self, request: Request) {
         if let Some((send, _)) = &self.worker {
-            let _ = send.send(Request::Import(role));
+            let _ = send.send(request);
+        }
+    }
+
+    /// The hub's side (P445): sends a picked font, follows its import, and keeps a copy here of
+    /// every font the hub keeps. Only while the worker runs (Settings open, or a chosen font).
+    pub(crate) fn hub_upkeep(&mut self, client: &mut yaac_core::client::Client) {
+        if self.worker.is_none() {
+            return;
+        }
+        if !client.state.hub.attached {
+            if self.pending_upload.take().is_some() {
+                self.uploading = None;
+                self.error = Some("Not connected to the hub. The font was not imported.".into());
+            }
+            return;
+        }
+        if client.hub_fonts_changed() {
+            client.list_hub_fonts();
+        }
+        if let Some(Ok(fonts)) = client.take_hub_fonts() {
+            self.send(Request::Sync(fonts));
+        }
+        for (id, offset, piece) in client.take_font_pieces() {
+            let Some((font, bytes)) = self.fetching.as_mut().filter(|(f, b)| f.id == id && b.len() as u64 == offset) else { continue };
+            let chunk = piece.ok().and_then(|v| v.get("dataBase64").and_then(serde_json::Value::as_str).and_then(|d| STANDARD.decode(d).ok()));
+            match chunk {
+                Some(chunk) if !chunk.is_empty() && (bytes.len() + chunk.len()) as u64 <= font.size => {
+                    bytes.extend(chunk);
+                    if bytes.len() as u64 == font.size {
+                        let (font, bytes) = self.fetching.take().expect("fetching");
+                        let select = self.select.as_ref().filter(|(id, _)| *id == font.id).map(|(_, role)| *role);
+                        self.send(Request::Have(font, Some(bytes), select));
+                    } else {
+                        client.read_hub_font(font, bytes.len() as u64);
+                    }
+                }
+                // The font changed or went: it is listed again on the next change.
+                _ => self.fetching = None,
+            }
+        }
+        if self.fetching.is_none()
+            && let Some(font) = self.missing.pop()
+        {
+            client.read_hub_font(&font, 0);
+            self.fetching = Some((font, Vec::new()));
+        }
+        if let Some((role, name, size, chunks)) = self.pending_upload.take() {
+            let token = client.import_font(&name, size, chunks);
+            self.uploading = Some((token, role));
         }
     }
 
@@ -134,8 +245,22 @@ impl Fonts {
                     self.choices = choices;
                     self.catalog_ready = true;
                 }
-                Reply::Imported(role, key) => role.set(prefs, key),
-                Reply::Error(error) => self.error = Some(error),
+                Reply::Imported(role, key) => {
+                    if self.select.as_ref().is_some_and(|(_, r)| *r == role) {
+                        self.select = None;
+                    }
+                    role.set(prefs, key);
+                }
+                Reply::Error(error) => {
+                    self.uploading = self.uploading.filter(|(token, _)| *token != 0);
+                    self.error = Some(error);
+                }
+                Reply::Cancelled => self.uploading = self.uploading.filter(|(token, _)| *token != 0),
+                Reply::Upload(role, name, size, chunks) => self.pending_upload = Some((role, name, size, chunks)),
+                Reply::Missing(fonts) => {
+                    let fetching = self.fetching.as_ref().map(|(f, _)| f.id.clone());
+                    self.missing = fonts.into_iter().filter(|f| Some(&f.id) != fetching.as_ref()).collect();
+                }
                 Reply::Applied(selection, preview, definitions, native)
                     if selection == *prefs && preview == self.preview =>
                 {
@@ -318,25 +443,24 @@ fn worker(commands: mpsc::Receiver<Request>, send: impl Fn(Reply)) {
                     [normal, code].map(|face| face.map(|f| f.native.clone()).unwrap_or_default());
                 send(Reply::Applied(prefs, preview, definitions, native));
             }
-            Request::Import(role) => {
+            Request::Import(role, hub) => {
                 let Some(path) = crate::platform::pick_file(
                     None,
                     Some(crate::platform::Filter { name: "Font files", extensions: &["ttf", "otf", "ttc", "otc"] }),
                 ) else {
+                    send(Reply::Cancelled);
                     continue;
                 };
+                if hub {
+                    match read_for_hub(&path) {
+                        Ok((name, size, chunks)) => send(Reply::Upload(role, name, size, chunks)),
+                        Err(error) => send(Reply::Error(error)),
+                    }
+                    continue;
+                }
                 match import_font(root.as_deref(), &path) {
                     Ok(folder) => {
-                        db.load_fonts_dir(&folder);
-                        let (choices, next) = catalog(&db, root.as_deref());
-                        faces = next;
-                        let id = choices
-                            .iter()
-                            .find(|choice| {
-                                faces[&choice.id].native.folder.as_ref() == Some(&folder)
-                            })
-                            .map(|choice| choice.id.clone());
-                        send(Reply::Catalog(choices));
+                        let id = adopt(&mut db, root.as_deref(), &mut faces, &folder, &send);
                         if let Some(id) = id {
                             send(Reply::Imported(role, id));
                         }
@@ -344,8 +468,99 @@ fn worker(commands: mpsc::Receiver<Request>, send: impl Fn(Reply)) {
                     Err(error) => send(Reply::Error(error)),
                 }
             }
+            Request::Sync(fonts) => {
+                let Some(root) = root.as_deref() else { continue };
+                let mut missing = Vec::new();
+                for font in fonts {
+                    let folder = root.join(&font.id);
+                    if folder.join(&font.file).is_file() {
+                        if !has_folder(&faces, &folder) {
+                            adopt(&mut db, Some(root), &mut faces, &folder, &send);
+                        }
+                    } else {
+                        missing.push(font);
+                    }
+                }
+                send(Reply::Missing(missing));
+            }
+            Request::Have(font, bytes, select) => {
+                let Some(root) = root.as_deref() else { continue };
+                let folder = root.join(&font.id);
+                if let Some(bytes) = bytes
+                    && let Err(error) = keep_copy(&folder, &font, &bytes)
+                {
+                    send(Reply::Error(error));
+                    continue;
+                }
+                if !folder.join(&font.file).is_file() {
+                    // Not on this computer yet: the hub's list brings it.
+                    continue;
+                }
+                let id = if has_folder(&faces, &folder) {
+                    faces.iter().find(|(_, face)| face.native.folder.as_ref() == Some(&folder)).map(|(id, _)| id.clone())
+                } else {
+                    adopt(&mut db, Some(root), &mut faces, &folder, &send)
+                };
+                if let (Some(role), Some(id)) = (select, id) {
+                    send(Reply::Imported(role, id));
+                }
+            }
         }
     }
+}
+
+fn has_folder(faces: &BTreeMap<String, Face>, folder: &Path) -> bool {
+    faces.values().any(|face| face.native.folder.as_deref() == Some(folder))
+}
+
+/// Loads a font folder, sends the new catalog, and answers the choice it added.
+fn adopt(db: &mut Database, root: Option<&Path>, faces: &mut BTreeMap<String, Face>, folder: &Path, send: &impl Fn(Reply)) -> Option<String> {
+    db.load_fonts_dir(folder);
+    let (choices, next) = catalog(db, root);
+    *faces = next;
+    let id = choices
+        .iter()
+        .find(|choice| faces[&choice.id].native.folder.as_deref() == Some(folder))
+        .map(|choice| choice.id.clone());
+    send(Reply::Catalog(choices));
+    id
+}
+
+/// A picked font for the hub (P445): its name, size and base64 pieces. Only what the picker
+/// filters on is checked here; the hub validates it as the desktop does.
+fn read_for_hub(source: &Path) -> Result<(String, u64, Vec<String>), String> {
+    use std::io::Read as _;
+    const MAX_BYTES: u64 = 64 * 1024 * 1024;
+    let name = source.file_name().and_then(|n| n.to_str()).ok_or("Font file names must be UTF-8.")?.to_owned();
+    let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+    if !matches!(ext.as_str(), "ttf" | "otf" | "ttc" | "otc") {
+        return Err("Choose a TTF, OTF, TTC or OTC font file.".into());
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(source)
+        .and_then(|file| file.take(MAX_BYTES + 1).read_to_end(&mut bytes))
+        .map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > MAX_BYTES {
+        return Err("Font files can be up to 64 MiB.".into());
+    }
+    let chunks = bytes.chunks(yaac_core::attachments::BLOB_CHUNK_MAX).map(|c| STANDARD.encode(c)).collect();
+    Ok((name, bytes.len() as u64, chunks))
+}
+
+/// Keeps a copy of a hub font in this computer's folder, as the hub keeps it.
+fn keep_copy(folder: &Path, font: &HubFont, bytes: &[u8]) -> Result<(), String> {
+    if format!("{:x}", Sha256::digest(bytes)) != font.id {
+        return Err("A font copied from the hub did not match. It will be copied again when the hub's fonts change.".into());
+    }
+    let dest = folder.join(&font.file);
+    if dest.is_file() {
+        return Ok(());
+    }
+    fs::create_dir_all(folder).map_err(|e| e.to_string())?;
+    let mut temporary = tempfile::NamedTempFile::new_in(folder).map_err(|e| e.to_string())?;
+    temporary.write_all(bytes).map_err(|e| e.to_string())?;
+    temporary.persist(dest).map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 fn import_font(root: Option<&Path>, source: &Path) -> Result<PathBuf, String> {
@@ -415,5 +630,34 @@ mod tests {
             db.with_face_data(face.regular, |bytes, _| bytes == data)
                 .unwrap()
         );
+    }
+
+    /// A font sent to the hub goes in bounded pieces, and the copy a client keeps of a hub
+    /// font is the hub's own layout, refused when its bytes are not the font's (P445).
+    #[test]
+    fn a_font_for_the_hub_is_sent_in_pieces_and_a_copy_lands_where_the_hub_keeps_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let data = include_bytes!("../assets/fonts/CaskaydiaCoveNerdFontMono-Regular.ttf");
+        let picked = temp.path().join("Caskaydia.TTF");
+        fs::write(&picked, data).unwrap();
+        let (name, size, chunks) = read_for_hub(&picked).unwrap();
+        assert_eq!((name.as_str(), size), ("Caskaydia.TTF", data.len() as u64));
+        let joined: Vec<u8> = chunks.iter().flat_map(|c| STANDARD.decode(c).unwrap()).collect();
+        assert_eq!(joined, data);
+        assert!(chunks.iter().all(|c| STANDARD.decode(c).unwrap().len() <= yaac_core::attachments::BLOB_CHUNK_MAX));
+        let text = temp.path().join("notes.txt");
+        fs::write(&text, b"x").unwrap();
+        assert_eq!(read_for_hub(&text).unwrap_err(), "Choose a TTF, OTF, TTC or OTC font file.");
+
+        let root = temp.path().join("fonts");
+        let id = format!("{:x}", Sha256::digest(data));
+        let font = HubFont { id: id.clone(), file: "font.ttf".into(), size: data.len() as u64 };
+        assert!(keep_copy(&root.join(&id), &font, b"tampered").is_err());
+        keep_copy(&root.join(&id), &font, data).unwrap();
+        // Where the desktop's own Import font… puts the same file.
+        assert_eq!(import_font(Some(&root), &picked).unwrap(), root.join(&id));
+        assert_eq!(fs::read(root.join(&id).join("font.ttf")).unwrap(), data);
+        #[cfg(feature = "hub")]
+        assert_eq!(yaac_hub::imports::store_font(&root, &name, data).unwrap().id, id);
     }
 }

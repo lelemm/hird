@@ -1,6 +1,6 @@
 # 14 — Android
 
-**Proposed** (P372–P375, P403, P405, P406). Post-MVP ([01](01-overview.md#mvp-scope)). This design was agreed
+**Proposed** (P372–P375, P403, P405, P406; imports from the phone confirmed, P445). Post-MVP ([01](01-overview.md#mvp-scope)). This design was agreed
 between a Claude thread and a Codex Astra thread, from the owner's direction. It is waiting for
 the owner to review it.
 
@@ -172,9 +172,33 @@ and offer a switch. Loopback previews travel through the hub on the target's exi
 connection. Public pages use Android's network. See [Web preview](11-preview.md#android-proposed-p380-and-p444)
 and [host selection](11-preview.md#host-selection-proposed-p444).
 
+## Importing from the phone (Confirmed, P445)
+
+Themes, fonts and skill folders can be imported from the phone's own storage, as on the PC:
+**Settings → Appearance → Import JSON…** and **Import font…**, and **Settings → Skills → Import
+folder…**. Each opens Android's system picker (the Storage Access Framework): a document picker
+for a theme or a font, a folder picker for a skill. The phone sends what was picked to the hub
+over the attach it already has — no other connection (invariants 1 and 14) — and the hub
+validates it with the desktop's rules and stores it exactly where an import on the PC goes, so
+every client has it:
+
+| Import | Sent as | The hub keeps it | Other clients |
+| --- | --- | --- | --- |
+| Theme | `hub/themes/import` with the file's text | in the `theme` window choice, selected | `hub/uiState/changed` |
+| Font | the bytes in the draft blob store (`import/<opId>`), then `hub/fonts/import` | `<data>/fonts/<sha256>/font.<ext>` | `hub/fonts/changed`; a client on another computer copies it (`hub/fonts/read`) |
+| Skill folder | the bundle in `hub/catalog/skill/save` | the skill catalog (P370) | `hub/catalog/skillsChanged` |
+
+Each import carries an operation id. A refusal shows the hub's words; an answer lost with the
+connection says the import may or may not have been stored, and YAAC never sends it again by
+itself (invariant 10). The picked skill folder is copied without `.git` and only up to the
+catalog's limits, so a larger one is refused with the desktop's message. The details are in
+[07 → Importing from the phone](07-ui.md#importing-from-the-phone).
+
+**SSH key files are not taken from the phone.** YAAC never copies the user's own keys
+(invariant 12). In an SSH sign-in on the phone, the key file is a path on the hub's computer,
+where the hub reads it, and the field says so.
+
 ## Open points
 
-- Key files, themes, fonts and skill folders imported from the phone's storage must be sent to the
-  hub. Today the desktop reads them on the host.
 - Delivering notifications in the background: Android's limits on foreground services must be
   checked on real phones.

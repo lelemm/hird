@@ -150,6 +150,29 @@ pub mod names {
     /// Window → hub: forget a blob (its chip was removed) ([`super::BlobRef`] → `{}`).
     pub const BLOB_DELETE: &str = "hub/drafts/blob/delete";
 
+    // ── Imports from any client (P445, docs/07-ui.md#importing-from-the-phone) ──────────────
+    // A theme, a font or a skill picked on a device that is not the hub's (the phone) is stored
+    // by the hub exactly as an import on the hub's computer, so every client sees it. Bytes come
+    // over the attach link; a font's through the draft blob store first.
+    /// Client → hub: add a theme to the stored library and select it
+    /// ([`super::ThemeImportParams`] → [`super::UiStateChangedParams`]). The hub validates it
+    /// as the desktop does; a duplicate name keeps the existing entry and is refused.
+    pub const THEMES_IMPORT: &str = "hub/themes/import";
+    /// Client → hub: store a font from a complete blob ([`super::FontImportParams`] →
+    /// [`super::HubFont`]). The blob is deleted whatever the outcome.
+    pub const FONTS_IMPORT: &str = "hub/fonts/import";
+    /// Client → hub: the fonts imported into YAAC on the hub's computer (`{}` →
+    /// [`super::FontsListResult`]).
+    pub const FONTS_LIST: &str = "hub/fonts/list";
+    /// Client → hub: a bounded piece of an imported font ([`super::FontReadParams`] →
+    /// [`super::FontReadResult`]), for a client to keep its own copy.
+    pub const FONTS_READ: &str = "hub/fonts/read";
+    /// Hub → every client: a font was imported; list the fonts again (`{}`).
+    pub const FONTS_CHANGED: &str = "hub/fonts/changed";
+    /// Hub → every client: the hub changed a stored window choice itself (a theme import)
+    /// ([`super::UiStateChangedParams`]).
+    pub const UI_STATE_CHANGED: &str = "hub/uiState/changed";
+
     // ── SSH setup, verify, and revoke (docs/02-architecture.md#setting-up-an-ssh-connection) ──
     // Each runs short `ssh` sessions from the hub, one after another, and only while the
     // server's target has no live connection (refused with `target_connected` otherwise).
@@ -916,6 +939,88 @@ pub struct BlobListParams {
 pub struct BlobListResult {
     /// Complete blobs, oldest first.
     pub blobs: Vec<DraftBlob>,
+}
+
+/// The draft key a client stores an import's bytes under (`hub/drafts/blob/begin`):
+/// `import/<opId>`. Such blobs belong to no draft; the hub deletes one when it is imported,
+/// and sweeps the ones left behind as it does a device's.
+pub fn import_blob_key(op: &OpId) -> String {
+    format!("import/{}", op.as_str())
+}
+
+/// `hub/themes/import` params.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThemeImportParams {
+    /// The operation (invariant 10): a result that never arrived is shown as unknown, and the
+    /// import is not sent again by itself.
+    pub op_id: OpId,
+    /// The theme file's text (UTF-8 JSON, at most 16 KiB).
+    pub json: String,
+}
+
+/// `hub/uiState/changed` params, and the `hub/themes/import` result: a stored window choice
+/// and its new value.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UiStateChangedParams {
+    /// Key (`theme`).
+    pub key: String,
+    /// The stored value.
+    pub value: Value,
+}
+
+/// `hub/fonts/import` params.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FontImportParams {
+    /// The operation; also the blob's key ([`import_blob_key`]).
+    pub op_id: OpId,
+    /// A complete blob holding the font file; its name gives the extension.
+    pub blob_id: String,
+}
+
+/// A font imported into YAAC on the hub's computer: `<data>/fonts/<id>/<file>`, as the
+/// desktop's Import font… stores it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HubFont {
+    /// The folder: the file's SHA-256, lowercase hex.
+    pub id: String,
+    /// The file in it (`font.ttf`, `font.otf`, `font.ttc`).
+    pub file: String,
+    /// Bytes.
+    pub size: u64,
+}
+
+/// `hub/fonts/list` result.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FontsListResult {
+    /// Every imported font, by id.
+    pub fonts: Vec<HubFont>,
+}
+
+/// `hub/fonts/read` params.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FontReadParams {
+    /// The font's id.
+    pub id: String,
+    /// Its file.
+    pub file: String,
+    /// The first byte wanted.
+    pub offset: u64,
+}
+
+/// `hub/fonts/read` result: at most [`BLOB_CHUNK_MAX`] bytes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FontReadResult {
+    /// The bytes from `offset`, standard base64.
+    pub data_base64: String,
+    /// The file's size.
+    pub size: u64,
 }
 
 /// Absent = `None`, `null` = `Some(None)`, a value = `Some(Some(value))`.

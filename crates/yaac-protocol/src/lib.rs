@@ -35,6 +35,7 @@ pub mod message_chunks;
 pub mod methods;
 pub mod rpc;
 pub mod schedule;
+pub mod themes;
 pub mod session;
 pub mod transcription;
 pub mod types;

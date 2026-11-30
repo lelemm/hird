@@ -35,6 +35,20 @@ pub mod hub_names {
     pub const UI_STATE_SET: &str = "hub/uiState/set";
     /// Read `ui_state` values (a client on another machine than the hub).
     pub const UI_STATE_GET: &str = "hub/uiState/get";
+    /// The hub changed a stored window choice itself (a theme import, P445).
+    pub const UI_STATE_CHANGED: &str = "hub/uiState/changed";
+    /// Imports stored by the hub for every client (P445): a theme, a font from a blob, the
+    /// fonts it keeps, a piece of one, and that they changed.
+    pub const THEMES_IMPORT: &str = "hub/themes/import";
+    pub const FONTS_IMPORT: &str = "hub/fonts/import";
+    pub const FONTS_LIST: &str = "hub/fonts/list";
+    pub const FONTS_READ: &str = "hub/fonts/read";
+    pub const FONTS_CHANGED: &str = "hub/fonts/changed";
+    /// The draft blob store, which an imported font's bytes cross first.
+    pub const BLOB_BEGIN: &str = "hub/drafts/blob/begin";
+    pub const BLOB_APPEND: &str = "hub/drafts/blob/append";
+    pub const BLOB_END: &str = "hub/drafts/blob/end";
+    pub const BLOB_DELETE: &str = "hub/drafts/blob/delete";
     // SEAM (D92): the hub's view preferences — pin, mute (with `mutedUntil`), dismiss — kept
     // on the user's computer, not on the thread. The attach methods are being added to
     // `yaac-protocol` by the daemon/hub package; until they land, their names live here and
@@ -100,6 +114,15 @@ pub mod hub_names {
 enum Call {
     /// `hub/inbox/list` (P418).
     Inboxes,
+    /// An import through the hub (P445, `client/imports.rs`): a theme; a font's blob begun,
+    /// a piece of it, all of it; the font stored; the hub's fonts; a piece of one.
+    ImportTheme(u64),
+    ImportBlobBegin { token: u64, op: OpId, chunks: Vec<String> },
+    ImportBlobStep(u64),
+    ImportBlobEnd { token: u64, op: OpId },
+    ImportFont(u64),
+    FontsList,
+    FontRead { id: String, offset: u64 },
     /// `inbox/respond`: an answer to an inbox dialog.
     InboxRespond { target: TargetId, request_id: RequestId },
     /// `inbox/list` asked of the target itself (Check latest status).
@@ -221,6 +244,8 @@ enum Call {
 }
 
 mod forge;
+mod imports;
+pub use imports::{HubFont, ImportFailure, ImportOutcome};
 mod inbox;
 mod limits;
 mod queue;
@@ -318,6 +343,10 @@ pub struct Client {
     preview_replies: Vec<(RpcId, Result<Value, String>)>,
     troubleshoot_reply: Option<(RpcId, Result<yaac_protocol::TroubleshootResult, String>)>,
     catalog_reply: Option<(RpcId, Result<Value, String>)>,
+    /// Imports through the hub and the hub's fonts (P445).
+    imports: imports::Imports,
+    /// Window choices the hub changed itself (`hub/uiState/changed`), oldest first.
+    ui_state_changes: Vec<(String, Value)>,
     terminal_notes: Vec<(String, Value)>,
     /// The running dictation (docs/plan/voice.md), and the last one's words until taken.
     dictation: Option<crate::voice::Dictation>,
@@ -418,6 +447,8 @@ impl Client {
             preview_replies: Vec::new(),
             troubleshoot_reply: None,
             catalog_reply: None,
+            imports: Default::default(),
+            ui_state_changes: Vec::new(),
             terminal_notes: Vec::new(),
             dictation: None,
             dictation_outcome: None,
@@ -950,6 +981,12 @@ impl Client {
         self.request(method, params, Call::CatalogEdit(RpcId::Number(self.next_id)))
     }
 
+    /// Window choices the hub changed itself (a theme imported on another client), to apply
+    /// as stored values.
+    pub fn take_ui_state_changes(&mut self) -> Vec<(String, Value)> {
+        std::mem::take(&mut self.ui_state_changes)
+    }
+
     /// Collect an edit reply without blocking the window.
     pub fn take_catalog_reply(&mut self) -> Option<(RpcId, Result<Value, String>)> {
         self.catalog_reply.take()
@@ -1092,6 +1129,8 @@ impl Client {
 
     fn on_result(&mut self, call: Call, result: Value) {
         match call {
+            Call::ImportTheme(_) | Call::ImportBlobBegin { .. } | Call::ImportBlobStep(_) | Call::ImportBlobEnd { .. }
+            | Call::ImportFont(_) | Call::FontsList | Call::FontRead { .. } => self.on_import_result(call, result),
             Call::Hello => {
                 let Ok(hello) = serde_json::from_value::<HelloResult>(result) else { return };
                 self.host_update_after_hello(&hello.build);
@@ -1136,6 +1175,7 @@ impl Client {
                 }
                 self.restore_drafts();
                 self.catalog_list();
+                self.hub_fonts_may_have_changed();
                 self.load_inboxes();
                 self.load_rate_limits();
                 self.load_ssh_records();
@@ -1658,6 +1698,8 @@ impl Client {
             self.state.hub.index_pending.remove(target);
         }
         match call {
+            Call::ImportTheme(_) | Call::ImportBlobBegin { .. } | Call::ImportBlobStep(_) | Call::ImportBlobEnd { .. }
+            | Call::ImportFont(_) | Call::FontsList | Call::FontRead { .. } => self.on_import_error(call, error),
             Call::HistoryTail { read, .. } => self.on_error(*read, error),
             Call::SessionDiscovery { write: true, .. } => {
                 if error.code == ErrorCode::OutcomeUnknown {
@@ -1995,6 +2037,12 @@ impl Client {
                 }
             }
             attach::names::CATALOG_SKILLS_CHANGED => self.catalog_list(),
+            hub_names::FONTS_CHANGED => self.hub_fonts_may_have_changed(),
+            hub_names::UI_STATE_CHANGED => {
+                if let (Some(key), Some(value)) = (params.get("key").and_then(Value::as_str), params.get("value")) {
+                    self.ui_state_changes.push((key.to_owned(), value.clone()));
+                }
+            }
             "hub/approvals/settings" => {
                 if let Ok(models) = serde_json::from_value(params) { self.state.hub.explanations = models; }
             }

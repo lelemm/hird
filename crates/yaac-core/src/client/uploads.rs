@@ -573,7 +573,7 @@ fn new_thread_meta(d: &NewThreadDraft) -> Value {
 }
 
 /// Bytes a padded standard base64 string decodes to.
-fn decoded_len(b64: &str) -> u64 {
+pub(super) fn decoded_len(b64: &str) -> u64 {
     let pad = b64.bytes().rev().take_while(|b| *b == b'=').count();
     (b64.len() / 4 * 3).saturating_sub(pad) as u64
 }

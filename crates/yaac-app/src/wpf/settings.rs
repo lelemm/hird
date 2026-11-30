@@ -374,7 +374,7 @@ fn targets(app: &YaacApp) -> Value {
         }));
     }
     if let Some(panel) = &app.ui.set.ssh {
-        sections.push(ssh_panel(panel));
+        sections.push(ssh_panel(app, panel));
     }
     if let Some(panel) = &app.ui.set.revoke {
         sections.push(revoke_panel(app, panel));
@@ -539,7 +539,7 @@ fn wsl(app: &YaacApp, targets: Vec<model::WslRow>) -> Value {
     section("wsl", "WSL", rows)
 }
 
-fn ssh_panel(panel: &SshPanel) -> Value {
+fn ssh_panel(app: &YaacApp, panel: &SshPanel) -> Value {
     let phase = &panel.setup.phase;
     let editable = matches!(phase, Phase::Form | Phase::Unreached(_));
     let input = |id, label, value, placeholder| {
@@ -605,7 +605,7 @@ fn ssh_panel(panel: &SshPanel) -> Value {
                 );
             } else {
                 fields.extend([
-                    with(field("keyPath", "Key file", &panel.key_path, "Choose a key file"), json!({ "type": "file", "required": true })),
+                    key_file_field(app, &panel.key_path),
                     json!({ "id": "passphrase", "label": "Passphrase (optional)", "type": "password",
                         "detail": "YAAC uses the file and passphrase once to install its own key." })
                 ]);
@@ -919,6 +919,18 @@ fn providers(app: &YaacApp, target: Option<&TargetId>) -> Value {
 }
 
 
+/// The SSH sign-in's key file. It is read by the hub, on its computer: on the phone the field
+/// takes a path there and says so, and nothing is picked from the phone's storage — YAAC never
+/// copies the user's own keys (invariant 12, P445).
+fn key_file_field(app: &YaacApp, path: &str) -> Value {
+    if app.ui.platform == yaac_core::input::Platform::Android {
+        let pc = app.hub_machine().unwrap_or_else(|| "the PC".into());
+        return with(field("keyPath", &format!("Key file on {pc}"), path, "~/.ssh/id_ed25519"), json!({ "type": "text", "required": true,
+            "detail": format!("A path on {pc}, where the hub reads it. Keys are not sent from this phone: YAAC never copies your own keys.") }));
+    }
+    with(field("keyPath", "Key file", path, "Choose a key file"), json!({ "type": "file", "required": true }))
+}
+
 fn appearance(app: &YaacApp) -> Value {
     let theme = app.ui.theme.id();
     let default_size = crate::theme::size::UI;
@@ -945,16 +957,16 @@ fn appearance(app: &YaacApp) -> Value {
         { "id": "font-families", "title": "Fonts", "detail": (!app.fonts.catalog_ready).then_some("Loading installed fonts…"), "rows": [
             { "id": "normal-font", "layout": "inline", "fontSample": format!("{}\n{}", crate::fonts::SAMPLE, crate::fonts::NERD_SAMPLE),
                 "fields": [{"id": "font", "label": "Normal font", "type": "choice", "sample": format!("{}\n{}", crate::fonts::SAMPLE, crate::fonts::NERD_SAMPLE), "value": value(crate::fonts::Role::Normal), "action": "appearance.normalFont", "options": choices}],
-                "actions": [action("appearance.importNormal", "Import font…", true)]
+                "actions": [action("appearance.importNormal", "Import font…", !app.fonts.importing())]
             },
             { "id": "code-font", "layout": "inline", "fontSample": format!("{}\n{}", crate::fonts::CODE_SAMPLE, crate::fonts::NERD_SAMPLE), "codeFontSample": true,
                 "fields": [{"id": "font", "label": "Code font", "type": "choice", "sample": format!("{}\n{}", crate::fonts::CODE_SAMPLE, crate::fonts::NERD_SAMPLE), "codeFont": true, "value": value(crate::fonts::Role::Code), "action": "appearance.codeFont", "options": choices}],
-                "actions": [action("appearance.importCode", "Import font…", true)]
+                "actions": [action("appearance.importCode", "Import font…", !app.fonts.importing())]
             },
-            { "id": "font-error", "label": app.fonts.error }
+            { "id": "font-error", "label": if app.fonts.importing() { Some("Sending the font to the hub…".to_owned()) } else { app.fonts.error.clone() } }
         ] },
         {"id":"custom-themes","title":"Custom themes","detail":app.theme_import.error,
-         "actions":[action("appearance.importTheme","Import JSON…",true)],
+         "actions":[action("appearance.importTheme","Import JSON…",!app.theme_import.importing())],
          "cards":app.ui.themes.entries.values().map(|t| {
             let mut card = app.theme_import.wpf_card(t, app.ui.theme == ThemeChoice::Custom && app.ui.themes.selected == t.name);
             // The phone cannot render the desktop's offscreen demo; it draws the preview itself
