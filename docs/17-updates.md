@@ -65,3 +65,12 @@ A UI may have **several saved hubs**, on different builds. Every attach route is
    - **Uninstalling on Windows with the hub moved into WSL** offers to remove that WSL hub
      service too. Data is kept by default, and the uninstaller says that the Windows target
      stops being reachable.
+
+## The Android app
+
+The phone's cards for each rule, with one hub or several, are described in
+[14](14-android.md) (Updates) and [android/README.md](../android/README.md#releases-and-updates).
+The owner's report that led to this page: a phone older than its updated PC said only that the
+builds differ. Its refused controller dropped the hub's build (the copy was Linux-only), so no
+card could name the build to install. Every client now keeps it (`refused_client`, tested in
+`a_refused_older_client_still_reports_the_hubs_build` and `UpdateCardsTest`).

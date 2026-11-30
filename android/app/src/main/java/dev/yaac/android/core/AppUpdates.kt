@@ -76,6 +76,40 @@ object AppUpdates {
         }
     }
 
+    /**
+     * The newest published build, found silently by [checkLatest]: the coordinator's
+     * `latestBuild` (rule 4). Null until found, and after a failed check.
+     */
+    var latestBuild: BuildLabel? by mutableStateOf(null)
+        private set
+
+    /** Looks up the latest release in the background, with no state shown (docs/17-updates.md rule 4). */
+    fun checkLatest() {
+        worker.execute {
+            val build = runCatching { Updates.parseRelease(get(Updates.LATEST))?.build }.getOrNull()
+            main.post { latestBuild = build }
+        }
+    }
+
+    /**
+     * Update this phone to exactly [build] (rules 3 and 4): find that build's release, then
+     * download and check its APK, one tap. Never retried by itself (invariant 10).
+     */
+    fun downloadUpdate(context: Context, build: String) {
+        val label = BuildLabel.parse(build) ?: run { post(State.Failed("$build is not a YAAC release build.")); return }
+        val dir = File(context.applicationContext.cacheDir, "updates")
+        post(State.Checking("Looking for YAAC $label…"))
+        worker.execute {
+            val found = runCatching { findFor(label) }
+                .getOrElse { State.Failed("Could not reach GitHub: ${it.message ?: it.javaClass.simpleName}") }
+            if (found !is State.Found) { post(found); return@execute }
+            post(State.Downloading(found.build, 0, found.apk.size))
+            post(runCatching { fetch(dir, found) }.getOrElse {
+                State.Failed("The download failed: ${it.message ?: it.javaClass.simpleName}")
+            })
+        }
+    }
+
     private fun findLatest(): State {
         val release = Updates.parseRelease(get(Updates.LATEST)) ?: return State.Failed("GitHub answered with no release.")
         main.post { latest = release }

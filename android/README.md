@@ -84,22 +84,34 @@ signed with a debug key. Android refuses to update an app with one signed by ano
 before installing the first release-signed APK, uninstall YAAC from the phone once (the saved
 hub and settings go with it; the hub keeps everything else). Later releases update in place.
 
-**Updating from the phone** (`core/Updates.kt` for the pure logic, tested in `UpdatesTest`;
-`core/AppUpdates.kt` for the network and the installer; `ui/Updates.kt`). The controller puts
-its own build in `shell.build` and the hub's in `shell.hub.build` (from the hello, or from the
-hub's `window_outdated` refusal), with `shell.hub.mismatch` when they differ. Then a card offers
-**Download YAAC <hub build> for this phone**: the APK of the release of the hub's build (`GET
-/repos/lelemm/yaac/releases/tags/v<version>-build.<id>`, else the release list), never the
-latest. When the hub's build is older than the app, the card says that Android installs it only
-after an uninstall, and that updating the PC instead keeps the app. **Settings → Check for
-updates** (below the pages) looks up the hub's build when attached, and also shows the latest
-release (`/releases/latest`, no token, `User-Agent: yaac-updater`), offered only with the
-warning that it will not attach until the PC runs it too. A download goes to
-`cache/updates/` with a progress bar, is checked against the asset's size and the manifest's
-SHA-256, and is handed to the system installer (`ACTION_VIEW` through the FileProvider,
-`REQUEST_INSTALL_PACKAGES`). The first time, Android asks to allow YAAC to install unknown apps:
-the app opens that setting, and the user taps **Install** again on return. Nothing downloads or
-installs without a tap.
+**Updating** ([docs/17-updates.md](../docs/17-updates.md)). The pieces:
+- `core/UpdateCards.kt`, tested in `UpdateCardsTest`, turns the coordinator's answer into cards.
+- `core/AppUpdates.kt` does the network and the installer.
+- `ui/Updates.kt` draws the cards.
+- `core/Updates.kt` holds the build labels.
+
+Each saved hub's controller puts its own build in `shell.build` and the hub's in
+`shell.hub.build`. The hub's build comes from the hello, or from the hub's `window_outdated`
+refusal, which the refused controller keeps. `UpdateCards.observations` hands
+`[{id: slot, name, build}]` to `NativeController.updateOffers(own, hubs, latestBuild)`.
+`latestBuild` comes from `AppUpdates.checkLatest()`, run once per start and on **Settings →
+Check for updates**. The answer `{ui, hubs}` becomes:
+- **the phone card**, *Update YAAC on this phone to build N*. Its one tap runs
+  `AppUpdates.downloadUpdate(build)`: the exact build's release, then the APK to
+  `cache/updates/` with a progress bar, checked against `manifest.json`. The system installer
+  then opens by itself (`ACTION_VIEW` through the FileProvider, `REQUEST_INSTALL_PACKAGES`). If
+  YAAC may not install apps yet, the card says so. **Allow installing** opens Android's setting,
+  and the installer opens once the user comes back with it allowed.
+- **a hub card** for each hub with an `offer`, which is that hub controller's own
+  `shell.hub.pcUpdate` row: the button with its confirmation, each step, or the refusal's reason.
+  A row with an outcome stays after the offer goes, so the user sees how it ended.
+- **a yaacd row** for each `shell.updates.daemons` entry. **Update now** sends
+  `updates.daemonNow {id}` to that hub's controller, after a confirmation when
+  `requiresConfirmation` is set.
+
+The cards sit at the bottom of the window, over the list or the *Update YAAC* page, and again in
+Settings. **Later** hides them until the offer changes. Nothing is downloaded, installed or
+requested without a tap, and a failure is shown, never retried.
 
 ## Transports
 
@@ -144,7 +156,7 @@ The UI does not know which transport carries the frames (`core/Transport.kt`).
 | `ui/Connect.kt` | The connection screen (first launch, Add a hub) and the failed-connection screen. |
 | `ui/Strip.kt` | The strip at medium width (A04). |
 | `notify/Notifier.kt`, `notify/YaacService.kt` | A21: the foreground service ("Keep running in the background", `shell.trayOnClose`) with the ongoing "YAAC · N need you" and Quit; one sticky high-importance notification per thread that needs you, withdrawn when answered anywhere, summarised from two up. Every hub's controller is followed (P406): ids, groups and summaries are per hub, the hub's name is the subtext when there are several, Open and Allow once / Deny carry the hub and go to it (opening switches the window to it), and the ongoing notification sums the hubs with a line per hub. |
-| `core/Updates.kt`, `core/AppUpdates.kt`, `ui/Updates.kt` | Releases and updates: build labels and APK selection (unit-tested), the download and the installer, the hub-build card and Settings → Check for updates. |
+| `core/Updates.kt`, `core/UpdateCards.kt`, `core/AppUpdates.kt`, `ui/Updates.kt` | Releases and updates: build labels and APK selection, the update cards from the coordinator's offers (both unit-tested), the download and the installer, the cards and Settings → Check for updates. |
 | `core/PlatformBridge.kt` | A2's platform hooks (pickers, clipboard, URLs); `init` runs before the controller starts. |
 | `ui/SidePane.kt` | The side pane (A23, A24): its state (file documents in chunks, terminal screens, `filesChange`, paste confirmation, `terminalReadPaste`, notices), the tab strip (pinned Chat, icons, marks, overflow, full screen, Rename), the Files tree. |
 | `ui/pane/FilePane.kt`, `ui/pane/TerminalPane.kt` | A file or diff tab; a terminal tab. |

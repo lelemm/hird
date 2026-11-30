@@ -2509,7 +2509,8 @@ impl YaacApp {
             }
             HelloOutcome::WindowOutdated { message } => {
                 let message = h.config.mismatch_text_for(self.desk_hubs.is_some()).unwrap_or(message);
-                #[cfg(all(target_os = "linux", feature = "desktop"))]
+                // The hub's build, read from its refusal: every client keeps it (the phone offers
+                // that exact build's app from it, docs/17-updates.md rule 3).
                 let hub_build = self.client.state.hub.build.clone();
                 #[cfg(all(target_os = "linux", feature = "desktop"))]
                 let message = if self.updater.follow_hub(h.config.is_remote(), hub_build.as_deref()) {
@@ -2521,13 +2522,7 @@ impl YaacApp {
                     message
                 };
                 // Attach to nothing: this window is older than the hub.
-                let mut c = Client::new(Box::new(yaac_core::link::DetachedLink), crate::BUILD, ClientId::new("window"));
-                if h.config.is_remote() {
-                    c.state.hub.last_error = Some(message.clone());
-                }
-                #[cfg(all(target_os = "linux", feature = "desktop"))]
-                { c.state.hub.build = hub_build; }
-                c.state.hub.outcome = HelloOutcome::WindowOutdated { message };
+                let c = refused_client(message, hub_build, h.config.is_remote());
                 self.browsers = Default::default();
                 self.preview_ui = Default::default();
                 self.browser_agent = Default::default();
@@ -3092,6 +3087,20 @@ impl YaacApp {
         self.apply(actions);
         self.persist_prefs();
     }
+}
+
+/// The detached client a window keeps once the hub refused its hello as older
+/// (`window_outdated`). It keeps the hub's build on every platform: the phone's card offers
+/// exactly that build's app from `shell.hub.build`, and dropping it (as before on Android) left
+/// the phone with no way to update.
+pub(crate) fn refused_client(message: String, hub_build: Option<String>, remote: bool) -> Client {
+    let mut c = Client::new(Box::new(yaac_core::link::DetachedLink), crate::BUILD, ClientId::new("window"));
+    if remote {
+        c.state.hub.last_error = Some(message.clone());
+    }
+    c.state.hub.build = hub_build;
+    c.state.hub.outcome = HelloOutcome::WindowOutdated { message };
+    c
 }
 
 #[cfg(test)]
