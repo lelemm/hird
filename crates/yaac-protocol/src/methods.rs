@@ -262,6 +262,12 @@ catalogue! {
         /// Read the facts that determine whether this target can host the hub.
         HubHostProbe = "hubHost/probe" as HUB_HOST_PROBE:
             t::HubHostProbeParams => t::HubHostProbeResult, HostToDaemon, request Control, response Control;
+        /// Check whether an SSH server presents the source's locally read host key.
+        HubHostReachJump = "hubHost/reachJump" as HUB_HOST_REACH_JUMP:
+            t::HubHostReachJumpParams => t::HubHostReachJumpResult, HostToDaemon, request Control, response Control;
+        /// Check a proposed target route from the destination using staged credentials.
+        HubHostCheckRoute = "hubHost/checkRoute" as HUB_HOST_CHECK_ROUTE:
+            t::HubHostCheckRouteParams => t::HubHostCheckRouteResult, HostToDaemon, request Control, response Control;
         /// Download and verify the hub binary on the target.
         HubHostInstall = "hubHost/install" as HUB_HOST_INSTALL:
             t::HubHostInstallParams => t::HubHostInstallResult, HostToDaemon, request Control, response Control, op;

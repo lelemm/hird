@@ -237,13 +237,29 @@ impl WslConnector {
         if let Some(name) = config.runtime.as_ref().and_then(RuntimeSource::name) {
             env.push(("YAAC_RUNTIME_VERSION".into(), name.to_owned()));
         }
-        let mut argv = vec!["sh".into(), "-c".into(), WSL_STARTUP.into(), "yaac-wsl-startup".into()];
-        argv.extend(stage0_argv(&env));
+        let argv = startup_argv(&env);
         let child = wsl_command(&config.wsl_exe, &config.distro, config.user.as_deref(), &argv)
             .spawn()
             .map_err(|source| ConnectError::Spawn { what: self.describe(), source })?;
         bootstrap_child(child, &[], bundle, config.runtime.as_ref(), &what, config.timeouts, |_| None).await
     }
+}
+
+pub(crate) fn startup_argv(env: &[(String, String)]) -> Vec<String> {
+    let mut argv = vec!["sh".into(), "-c".into(), WSL_STARTUP.into(), "yaac-wsl-startup".into()];
+    argv.extend(stage0_argv(env));
+    argv
+}
+
+/// Run a command in another distro from a Linux process on the same Windows PC.
+pub fn exec_argv(distro: &str, user: Option<&str>, argv: &[String]) -> Vec<String> {
+    let mut args = vec!["/mnt/c/Windows/System32/wsl.exe".into(), "-d".into(), distro.into()];
+    if let Some(user) = user {
+        args.extend(["-u".into(), user.into()]);
+    }
+    args.push("--exec".into());
+    args.extend_from_slice(argv);
+    args
 }
 
 impl Connector for WslConnector {

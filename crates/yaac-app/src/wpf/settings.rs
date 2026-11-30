@@ -115,6 +115,7 @@ pub(super) fn upkeep(app: &mut YaacApp, target: Option<&TargetId>) {
                 host: conn.host.clone(),
                 port: (conn.port != 22).then_some(conn.port),
                 user: Some(conn.user.clone()),
+                via: None,
             };
             actions.push(Action::AddTarget(
                 conn.name.clone(),
@@ -1246,7 +1247,12 @@ fn transfer_rows(app: &YaacApp) -> Vec<Value> {
         if let Some(p) = &view.progress {
             let mut progress = json!({ "id": "transferProgress", "label": p.label, "status": p.message,
                 "tone": if p.failed { "error" } else { "" } });
-            if p.running {
+            if p.confirm_routes {
+                progress["actions"] = json!([
+                    with(action("hub.transferAcceptRoutes", "Transfer and disable listed targets", true), json!({ "kind": "primary" })),
+                    action("hub.transferCancelRoutes", "Cancel transfer", true)
+                ]);
+            } else if p.running {
                 progress["fields"] = json!([{ "id": "progress", "type": "progress", "value": p.percent }]);
             }
             rows.push(progress);
@@ -1877,6 +1883,8 @@ pub(super) fn command(
         "hub.transferRefresh" => Action::TransferCandidates,
         "hub.transferTarget" => Action::TransferTarget(TargetId::new(string(values, "transferTarget"))),
         "hub.transferStart" => Action::TransferStart,
+        "hub.transferAcceptRoutes" => Action::TransferConfirmRoutes(true),
+        "hub.transferCancelRoutes" => Action::TransferConfirmRoutes(false),
         "advanced.clearCache" => Action::ClearCache,
         "about.releases" => Action::OpenUrl(format!("{REPOSITORY}/releases")),
         "about.source" => Action::OpenUrl(REPOSITORY.to_owned()),

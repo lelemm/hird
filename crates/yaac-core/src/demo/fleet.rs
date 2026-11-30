@@ -260,7 +260,7 @@ fn target(id: &str, name: &str, transport: TargetTransport, status: ConnectionSt
 }
 
 fn ssh(host: &str) -> TargetTransport {
-    TargetTransport::Ssh(SshTransport { host: host.to_owned(), port: None, user: None })
+    TargetTransport::Ssh(SshTransport { host: host.to_owned(), port: None, user: None, via: None })
 }
 
 impl Fleet {
@@ -598,7 +598,7 @@ impl Fleet {
                 target("devbox", "devbox", ssh("devbox.example.com"), ConnectionStatus::Connected, None, true),
                 target("gpu-box", "gpu-box", ssh("gpu-box.example.com"), ConnectionStatus::Connected, None, true),
                 target("staging", "staging", ssh("staging.example.com"), ConnectionStatus::Offline, Some("last seen 3h ago"), true),
-                target("legacy", "legacy", TargetTransport::Ssh(SshTransport { host: "legacy.example.com".into(), port: None, user: Some("deploy".into()) }), ConnectionStatus::Disabled, None, false),
+                target("legacy", "legacy", TargetTransport::Ssh(SshTransport { host: "legacy.example.com".into(), port: None, user: Some("deploy".into()), via: None }), ConnectionStatus::Disabled, None, false),
                 target(
                     "wsl-ubuntu",
                     "wsl: Ubuntu",

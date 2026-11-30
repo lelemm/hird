@@ -168,3 +168,26 @@ pub struct HubHostProgressParams {
     pub done: u64,
     pub total: u64,
 }
+
+/// Verify the staged SSH credential and a command through the proposed hop, from the destination.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct HubHostCheckRouteParams {
+    pub op_id: OpId,
+    pub identity: String,
+    pub host: String,
+    pub user: String,
+    pub command: String,
+}
+
+pub type HubHostCheckRouteResult = Empty;
+
+/// Check whether this destination sees the SSH host key read directly from a source WSL distro.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct HubHostReachJumpParams {
+    pub host: String,
+    pub host_key: String,
+}
+
+pub type HubHostReachJumpResult = Empty;

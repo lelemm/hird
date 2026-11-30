@@ -7,6 +7,7 @@ import * as path from "node:path";
 import { test, type TestContext } from "node:test";
 import { UPLOAD_WINDOW } from "../src/session/uploads.js";
 import { sha256Hex } from "../src/util/fsx.js";
+import type { run } from "../src/util/exec.js";
 import { startDaemon, TestClient, tmpHome, until } from "./helpers.js";
 
 const linuxTest = { skip: process.platform !== "linux" };
@@ -23,6 +24,7 @@ async function fixture(t: TestContext, options: {
   tailscale?: boolean;
   windows?: { running?: boolean; autostartOff?: boolean; noExe?: boolean };
   systemdSystem?: boolean;
+  runRouteProbeForTests?: typeof run;
 } = {}) {
   const root = tmpHome("yaac-hub-host-");
   const commands = path.join(root, "commands");
@@ -87,6 +89,7 @@ if (args === "hub-info") {
       PATH: options.tailscale === false ? commands : commands + path.delimiter + process.env.PATH,
     },
     hubHost: {
+      runRouteProbeForTests: options.runRouteProbeForTests,
       allowHttpForTests: options.http, probePortForTests: options.probePort ?? 0, wslInteropPathForTests: wslInteropPath,
       systemdMarkerForTests: systemdMarker, platformForTests: options.windows ? "win32" : undefined,
     },
@@ -108,6 +111,36 @@ async function put(client: TestClient, opId: string, name: string, bytes: Buffer
   if (bytes.length) client.sendData(stream, bytes);
   return until(() => client.notifications.find((n) => n.method === "hubHost/putComplete" && n.params.stream === stream));
 }
+
+test("routing checks pin the source WSL SSH server and use only the staged credential", linuxTest, async (t) => {
+  const host = "100.64.8.4";
+  const hostKey = "A".repeat(68);
+  const identity = "jump-" + "a".repeat(64);
+  const command = "printf '%s\n' yaac-route-ok";
+  const calls: { program: string; args: string[] }[] = [];
+  const { client, daemon } = await fixture(t, {
+    runRouteProbeForTests: async (program, args) => {
+      calls.push({ program, args });
+      const stdout = program === "ssh-keyscan" ? [host, "ssh-ed25519", hostKey].join(" ") + "\n" : "yaac-route-ok\n";
+      return { code: 0, stdout, stderr: "" };
+    },
+  });
+  assert.deepEqual(await client.request("hubHost/reachJump", { host, hostKey }), {});
+  await assert.rejects(client.request("hubHost/reachJump", { host, hostKey: "B".repeat(68) }), /SSH host key/);
+  const params = { opId: "move", identity, host, user: "dev", command };
+  await assert.rejects(client.request("hubHost/checkRoute", params), /have not been staged/);
+  const prefix = "data/ssh/keys/" + identity;
+  await put(client, "move", prefix + "/id_ed25519", Buffer.from("fixture"));
+  await put(client, "move", prefix + "/known_hosts", Buffer.from([host, "ssh-ed25519", hostKey].join(" ") + "\n"));
+  const observer = await TestClient.connect(daemon.socketPath);
+  t.after(() => observer.close());
+  await observer.initialize();
+  await assert.rejects(observer.request("hubHost/checkRoute", params), /have not been staged/);
+  assert.deepEqual(await client.request("hubHost/checkRoute", params), {});
+  assert.equal(calls.at(-1)?.program, "ssh");
+  assert.ok(calls.at(-1)?.args.includes("IdentityAgent=none"));
+  assert.deepEqual(calls.at(-1)?.args.slice(-5), ["-l", "dev", "--", host, command]);
+});
 
 test("probe reports Tailscale, port and newest recorded transfer", linuxTest, async (t) => {
   const port = net.createServer();

@@ -49,6 +49,7 @@ import type {
   GitFileDiffParams,
   GitFileDiffResult,
   HubHostAbortParams,
+  HubHostCheckRouteParams,
   HubHostInstallParams,
   HubHostInstallResult,
   HubHostProbeResult,
@@ -56,6 +57,7 @@ import type {
   HubHostPutCompleteParams,
   HubHostPutParams,
   HubHostPutResult,
+  HubHostReachJumpParams,
   HubHostStartParams,
   HubHostStartResult,
   InboxListResult,
@@ -217,6 +219,8 @@ export const METHODS = {
   DIAGNOSTICS_GET: "diagnostics/get",
   DIAGNOSTICS_TROUBLESHOOT: "diagnostics/troubleshoot",
   HUB_HOST_PROBE: "hubHost/probe",
+  HUB_HOST_REACH_JUMP: "hubHost/reachJump",
+  HUB_HOST_CHECK_ROUTE: "hubHost/checkRoute",
   HUB_HOST_INSTALL: "hubHost/install",
   HUB_HOST_PUT: "hubHost/put",
   HUB_HOST_START: "hubHost/start",
@@ -412,6 +416,10 @@ export interface RequestMap {
   "diagnostics/troubleshoot": { params: TroubleshootParams; result: TroubleshootResult };
   /** Read the facts that determine whether this target can host the hub. */
   "hubHost/probe": { params: Empty; result: HubHostProbeResult };
+  /** Check whether an SSH server presents the source's locally read host key. */
+  "hubHost/reachJump": { params: HubHostReachJumpParams; result: Empty };
+  /** Check a proposed target route from the destination using staged credentials. */
+  "hubHost/checkRoute": { params: HubHostCheckRouteParams; result: Empty };
   /** Download and verify the hub binary on the target. */
   "hubHost/install": { params: HubHostInstallParams; result: HubHostInstallResult };
   /** Open a credited data stream for one staged transfer file. */
@@ -695,6 +703,8 @@ export const METHOD_INFO: { readonly [M in keyof RequestMap]: MethodInfo } = {
   "diagnostics/get": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "bulk" },
   "diagnostics/troubleshoot": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "bulk" },
   "hubHost/probe": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
+  "hubHost/reachJump": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
+  "hubHost/checkRoute": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "hubHost/install": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "hubHost/put": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "hubHost/start": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },

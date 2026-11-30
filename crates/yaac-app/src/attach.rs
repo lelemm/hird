@@ -80,7 +80,7 @@ impl Bridge {
             }
             TargetTransport::Ssh(t) => {
                 let defaults = yaac_hub::ssh::SshDefaults::new(&local.data_dir, &local.runtime_dir, None, Vec::new());
-                let args = defaults.command_args(t, &yaac_hub::transfer::ssh_bridge_remote());
+                let args = defaults.command_args(t, &yaac_hub::transfer::ssh_bridge_remote_for(t));
                 Some(Self { program: defaults.ssh_exe, args, label: yaac_hub::ssh::Ident::from_transport(t).label() })
             }
             _ => None,

@@ -165,6 +165,7 @@ enum Call {
     TransferCandidates,
     /// `hub/transfer/start` for this attempt.
     TransferStart(OpId),
+    TransferConfirm,
     TargetChanged,
     /// **Update now** (`hub/targets/updateDaemon`) for this target.
     UpdateDaemon(TargetId),
@@ -1222,6 +1223,7 @@ impl Client {
                     t.phase = HubTransferPhase::Checking;
                 }
             }
+            Call::TransferConfirm => {}
             Call::TargetChanged => {
                 self.request(attach::names::TARGETS_LIST, json!({}), Call::Targets);
             }
@@ -1839,6 +1841,7 @@ impl Client {
                     });
                 }
             }
+            Call::TransferConfirm => self.error(None, error.message.clone()),
             Call::ForkPreview { key, instance } => {
                 self.state.fork_previews.insert((key, instance), ForkPreviewState::Failed(error.message.clone()));
             }
@@ -3359,6 +3362,12 @@ impl Client {
         });
         let params = attach::HubTransferStartParams { op_id: op.clone(), target_id: target.clone() };
         self.request(attach::names::TRANSFER_START, serde_json::to_value(params).unwrap_or_default(), Call::TransferStart(op));
+    }
+
+    pub fn confirm_hub_transfer(&mut self, accept: bool) {
+        let Some(op_id) = self.state.hub.transfer.as_ref().filter(|t| t.phase == HubTransferPhase::ConfirmRoutes).and_then(|t| t.op_id.clone()) else { return };
+        let params = attach::HubTransferConfirmParams { op_id, accept };
+        self.request(attach::names::TRANSFER_CONFIRM, serde_json::to_value(params).unwrap_or_default(), Call::TransferConfirm);
     }
 
     fn on_transfer_progress(&mut self, params: Value) {

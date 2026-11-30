@@ -76,6 +76,11 @@ impl SavedHub {
     pub(crate) fn key(&self) -> String {
         match self.bridge() {
             Some(TargetTransport::Wsl(w)) => format!("wsl:{}", w.distro.to_lowercase()),
+            Some(TargetTransport::Ssh(s)) if s.via.is_some() => {
+                use sha2::{Digest as _, Sha256};
+                let route = serde_json::to_vec(s).expect("SSH transport serializes");
+                format!("ssh-wsl:{:x}", Sha256::digest(route))
+            }
             Some(TargetTransport::Ssh(s)) => format!("ssh:{}", yaac_hub::ssh::Ident::from_transport(s).label()),
             _ => self.address.clone().unwrap_or_else(|| LOCAL_KEY.to_owned()),
         }

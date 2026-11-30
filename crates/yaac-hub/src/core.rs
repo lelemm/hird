@@ -963,6 +963,7 @@ impl Core {
                 None
             }
             attach::names::TRANSFER_START => self.transfer_start(client, id, params),
+            attach::names::TRANSFER_CONFIRM => Some(self.transfer_confirm(params)),
             attach::names::RATE_LIMITS_GET => Some(parse(params).and_then(|p| self.limits_get(&p))),
             attach::names::TARGETS_ADD => Some(parse(params).and_then(|p| self.targets_add(p))),
             attach::names::TARGETS_UPDATE => Some(parse(params).and_then(|p| self.targets_update(p))),

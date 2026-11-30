@@ -261,7 +261,12 @@ impl SshDefaults {
         let ident = Ident::from_transport(transport);
         let key = self.key(&ident);
         let auth = if key.is_file() { yaac_transport::ssh::SshAuth::Key(&key) } else { yaac_transport::ssh::SshAuth::Default };
-        let mut args = self.target(&ident).args(auth);
+        let mut args = if let Some(via) = &transport.via {
+            let (target, key) = self.jump_target(&ident, via);
+            target.args(yaac_transport::ssh::SshAuth::Key(&key))
+        } else {
+            self.target(&ident).args(auth)
+        };
         args.push(remote.into());
         args
     }
@@ -283,7 +288,31 @@ impl SshDefaults {
         config.shell.clone_from(&self.shell);
         config.env.clone_from(&self.env);
         config.runtime.clone_from(&self.runtime);
+        if let Some(via) = &transport.via {
+            let (target, key) = self.jump_target(&ident, via);
+            config.target = target;
+            config.identity = Some(key);
+            config.hop = match &via.hop {
+                yaac_protocol::attach::SshWslHop::Direct => Some(yaac_transport::ssh::SshHop::WslDirect),
+                yaac_protocol::attach::SshWslHop::WslExec(w) => Some(yaac_transport::ssh::SshHop::Wsl { distro: w.distro.clone(), user: w.user.clone() }),
+                yaac_protocol::attach::SshWslHop::WindowsInterop(w) => Some(yaac_transport::ssh::SshHop::Windows { exe: w.exe.clone(), build: env!("YAAC_DAEMON_VERSION").into() }),
+            };
+        }
         Arc::new(GatedConnector { inner: SshConnector::new(config), gate: self.gate.clone(), ident })
+    }
+
+    /// Whether this profile has the dedicated key required by a transferred route.
+    pub fn has_jump_key(&self, via: &yaac_protocol::attach::SshWslVia) -> bool {
+        crate::transfer_routes::key_dir(&self.dir, &via.identity)
+            .is_some_and(|dir| dir.join("id_ed25519").is_file())
+    }
+
+    fn jump_target(&self, ident: &Ident, via: &yaac_protocol::attach::SshWslVia) -> (SshTarget, PathBuf) {
+        let dir = crate::transfer_routes::key_dir(&self.dir, &via.identity).unwrap_or_else(|| self.dir.join("invalid-jump-identity"));
+        let mut target = self.target(ident);
+        target.known_hosts = Some(dir.join("known_hosts"));
+        target.pinned = true;
+        (target, dir.join("id_ed25519"))
     }
 }
 
@@ -341,7 +370,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let bundle = yaac_transport::bootstrap::DaemonBundle { build: "0.1.0+1069-abcdef0123456789".into(), bytes: std::sync::Arc::from(&b"x"[..]), sha256: "00".into() };
         let ssh = SshDefaults::new(dir.path(), dir.path(), Some(bundle), Vec::new());
-        let t = SshTransport { host: "devbox".into(), port: None, user: Some("dev".into()) };
+        let t = SshTransport { host: "devbox".into(), port: None, user: Some("dev".into()), via: None };
         assert_eq!(ssh.connector(&t, None).daemon_build().as_deref(), Some("0.1.0+1069-abcdef0123456789"));
         let none = SshDefaults::new(dir.path(), dir.path(), None, Vec::new());
         assert_eq!(none.connector(&t, None).daemon_build(), None);
@@ -349,7 +378,7 @@ mod tests {
 
     #[test]
     fn a_target_and_its_setup_name_the_same_server() {
-        let t = SshTransport { host: " devbox ".into(), port: None, user: Some("dev".into()) };
+        let t = SshTransport { host: " devbox ".into(), port: None, user: Some("dev".into()), via: None };
         let p = SshConnParams { host: "devbox".into(), port: Some(22), user: Some("dev".into()) };
         assert_eq!(Ident::from_transport(&t), Ident::from_params(&p));
         let other = SshConnParams { host: "devbox".into(), port: Some(22), user: None };

@@ -41,6 +41,8 @@ struct FakeHost {
     calls: Mutex<Vec<String>>,
     /// `yaac.exe` as WSL sees it: this hub can move into the PC's WSL.
     interop: Option<String>,
+    /// Fixture for preparation. None represents a distro that could not be prepared.
+    jump: Option<yaac_hub::transfer::JumpCandidate>,
 }
 
 const ASSET_SHA: &str = "abababababababababababababababababababababababababababababababab";
@@ -56,6 +58,21 @@ impl TransferHost for FakeHost {
     }
     fn interop_exe(&self) -> Option<String> {
         self.interop.clone()
+    }
+    fn discover_jump(&self, _setup: yaac_hub::transfer::JumpSetup) -> BoxFuture<'static, Result<Vec<yaac_hub::transfer::JumpCandidate>, String>> {
+        let candidate = self.jump.clone();
+        Box::pin(async move { Ok(candidate.into_iter().collect()) })
+    }
+    fn prepare_jump(&self, setup: yaac_hub::transfer::JumpSetup) -> BoxFuture<'static, Result<yaac_hub::transfer::PreparedJump, String>> {
+        Box::pin(async move {
+            let Some(selected) = setup.selected else { return Err("OpenSSH could not be installed in the default distro.".into()) };
+            let dir = setup.ssh_dir.join("keys").join(setup.identity);
+            std::fs::create_dir_all(&dir).unwrap();
+            for file in ["id_ed25519", "id_ed25519.pub", "known_hosts"] {
+                std::fs::write(dir.join(file), b"fixture").unwrap();
+            }
+            Ok(yaac_hub::transfer::PreparedJump { distro: selected.distro, user: "tester".into(), default_user: true, addresses: selected.addresses })
+        })
     }
     fn install_wsl_service(&self, service: &WslService) -> Result<(), String> {
         let unit = service.unit.lines().find(|l| l.starts_with("ExecStart=")).unwrap_or_default();
@@ -160,6 +177,15 @@ impl Heard {
     }
 }
 
+fn confirm_routes(c: &Client, heard: &mut Heard, op: &str, accept: bool) -> String {
+    wait_until("the route confirmation", || {
+        heard.take(c);
+        heard.phases().contains(&hub_transfer::CONFIRM_ROUTES)
+    });
+    c.call(attach::names::TRANSFER_CONFIRM, json!({ "opId": op, "accept": accept })).unwrap();
+    heard.progress.iter().find(|p| p.phase == hub_transfer::CONFIRM_ROUTES).unwrap().message.clone().unwrap()
+}
+
 fn calls(d: &FakeDaemon) -> Vec<String> {
     d.hub_host(|h| h.calls.iter().map(|(m, _)| m.clone()).collect())
 }
@@ -238,6 +264,7 @@ fn the_hub_moves_and_lets_go_of_every_target_first() {
     assert_eq!(e.code.as_str(), hub_transfer::codes::IN_PROGRESS);
 
     let mut heard = Heard::default();
+    confirm_routes(&c, &mut heard, "op-1", true);
     wait_until("the arming", || calls(&s.x).contains(&names::HUB_HOST_START.to_owned()));
     // Handing over: nothing that changes state is taken, reads still are.
     let e = c.call(ext::UI_STATE_SET, json!({ "key": "collapsed", "value": [] })).unwrap_err();
@@ -297,7 +324,7 @@ fn the_hub_moves_and_lets_go_of_every_target_first() {
     let exit = hub.join();
     assert_eq!(exit.reason, ExitReason::Moved);
     heard.take(&c);
-    assert_eq!(heard.phases(), [hub_transfer::CHECKING, hub_transfer::INSTALLING, hub_transfer::COPYING, hub_transfer::HANDING_OVER, hub_transfer::MOVED]);
+    assert_eq!(heard.phases(), [hub_transfer::CHECKING, hub_transfer::CONFIRM_ROUTES, hub_transfer::CHECKING, hub_transfer::INSTALLING, hub_transfer::COPYING, hub_transfer::HANDING_OVER, hub_transfer::MOVED]);
     assert!(heard.progress.iter().all(|p| p.op_id.as_str() == "op-1" && p.target_id == x));
     assert_eq!(heard.moved.len(), 1);
     assert_eq!(heard.moved[0].address, "100.64.0.7:47380");
@@ -332,6 +359,7 @@ fn a_failure_before_the_hand_over_moves_nothing() {
 
     c.call(attach::names::TRANSFER_START, json!({ "opId": "op-1", "targetId": x })).unwrap();
     let mut heard = Heard::default();
+    confirm_routes(&c, &mut heard, "op-1", true);
     wait_until("the failure", || {
         heard.take(&c);
         heard.progress.iter().any(|p| p.phase == hub_transfer::FAILED)
@@ -504,6 +532,10 @@ fn the_hub_moves_to_this_pcs_windows_without_tailscale() {
 
     c.call(attach::names::TRANSFER_START, json!({ "opId": "op-win", "targetId": w })).unwrap();
     let mut heard = Heard::default();
+    let in_wsl = yaac_hub::transfer::running_in_wsl() && std::env::var("WSL_DISTRO_NAME").is_ok_and(|d| !d.is_empty());
+    if !in_wsl {
+        confirm_routes(&c, &mut heard, "op-win", true);
+    }
     let mut hub = hub;
     assert_eq!(hub.join().reason, ExitReason::Moved);
     heard.take(&c);
@@ -523,10 +555,78 @@ fn the_hub_moves_to_this_pcs_windows_without_tailscale() {
     assert!(matches!(moved.target(&w).unwrap().transport, TargetTransport::Local(_)));
     // This hub's own computer: its distro again when it runs in WSL, else out of reach.
     let own_there = moved.target(&own).unwrap();
-    if yaac_hub::transfer::running_in_wsl() && std::env::var("WSL_DISTRO_NAME").is_ok_and(|d| !d.is_empty()) {
+    if in_wsl {
         assert!(matches!(&own_there.transport, TargetTransport::Wsl(t) if Some(t.distro.clone()) == std::env::var("WSL_DISTRO_NAME").ok()));
         assert!(own_there.enabled);
     } else {
         assert!(!own_there.enabled && own_there.extra.contains_key(UNREACHABLE_FIELD));
     }
+}
+
+#[test]
+fn remote_move_checks_each_hop_before_staging_hub_data_and_waits_for_exact_losses() {
+    let mut s = setup();
+    s.host = Arc::new(FakeHost {
+        interop: Some("/mnt/c/YAAC/yaac.exe".into()),
+        jump: Some(yaac_hub::transfer::JumpCandidate { distro: "Ubuntu".into(), addresses: vec!["100.64.8.4".parse().unwrap()], host_key: "fixture".into() }),
+        ..FakeHost::default()
+    });
+    s.x.set_features(vec![Capability::HubHost, Capability::HubHostRoutes]);
+    s.x.hub_host(|h| {
+        h.fail_route = Some(("Debian".into(), "WSL interop refused this user".into()));
+        h.hold_start = true;
+    });
+    let mut hub = s.home.start_with(config(&s, HUB));
+    let c = client(&hub, HUB);
+    let (x, _, here, ubuntu) = targets(&c);
+    let debian = add(&c, "Debian work", &json!({ "kind": "wsl", "distro": "Debian", "user": "work" })).id;
+    c.call(attach::names::TRANSFER_START, json!({ "opId": "route-1", "targetId": x })).unwrap();
+    let mut heard = Heard::default();
+    wait_until("a route decision", || {
+        heard.take(&c);
+        heard.phases().contains(&hub_transfer::CONFIRM_ROUTES)
+    });
+    assert!(!calls(&s.x).contains(&names::HUB_HOST_INSTALL.to_owned()));
+    assert!(!calls(&s.x).contains(&names::HUB_HOST_START.to_owned()));
+    assert!(yaac_hub::paths::moved_tombstone(&s.home.paths()).unwrap().is_none());
+    assert!(c.call(attach::names::TRANSFER_CONFIRM, json!({ "opId": "different", "accept": true })).is_err());
+    let losses = confirm_routes(&c, &mut heard, "route-1", true);
+    assert_eq!(losses.lines().filter(|line| line.starts_with('•')).collect::<Vec<_>>(), ["• Debian work — WSL interop refused this user"]);
+    wait_until("the hand-over", || calls(&s.x).contains(&names::HUB_HOST_START.to_owned()));
+    let settings: Settings = s.x.hub_host(|h| {
+        let data = &h.staged.iter().find(|(name, _)| name == "config/hub.json").unwrap().1;
+        serde_json::from_slice(data).unwrap()
+    });
+    assert!(settings.target(&ubuntu).unwrap().enabled);
+    assert!(settings.target(&here).unwrap().enabled);
+    let lost = settings.target(&debian).unwrap();
+    assert!(!lost.enabled);
+    assert_eq!(lost.extra[UNREACHABLE_FIELD], "WSL interop refused this user");
+    assert_eq!(lost.extra["movedTo"], "x");
+    assert_eq!(calls(&s.x).iter().filter(|method| method.as_str() == names::HUB_HOST_CHECK_ROUTE).count(), 3);
+    s.x.release_start();
+    wait_until("the move", || {
+        heard.take(&c);
+        !heard.moved.is_empty()
+    });
+    hub.join();
+}
+
+#[test]
+fn failed_preflight_can_be_cancelled_without_installing_or_moving() {
+    let mut s = setup();
+    Arc::get_mut(&mut s.host).unwrap().interop = Some("/mnt/c/YAAC/yaac.exe".into());
+    s.x.set_features(vec![Capability::HubHost, Capability::HubHostRoutes]);
+    let hub = s.home.start_with(config(&s, HUB));
+    let c = client(&hub, HUB);
+    let (x, _, here, _) = targets(&c);
+    c.call(attach::names::TRANSFER_START, json!({ "opId": "route-2", "targetId": x })).unwrap();
+    let mut heard = Heard::default();
+    let losses = confirm_routes(&c, &mut heard, "route-2", false);
+    assert!(losses.contains("OpenSSH could not be installed in the default distro."));
+    wait_until("the abort", || calls(&s.x).last().is_some_and(|m| m == names::HUB_HOST_ABORT));
+    assert_eq!(calls(&s.x), [names::HUB_HOST_PROBE, names::HUB_HOST_ABORT]);
+    assert!(yaac_hub::paths::moved_tombstone(&s.home.paths()).unwrap().is_none());
+    c.wait_status(&here, attach::ConnectionStatus::Connected);
+    hub.shutdown();
 }

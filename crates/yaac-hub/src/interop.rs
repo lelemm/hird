@@ -148,14 +148,15 @@ pub fn local_daemon_event(exe: &std::path::Path) -> String {
 /// closes. The PC's window runs it through `wsl.exe` or `ssh` to reach a hub that moved there
 /// (docs/15-hub-transfer.md#the-pcs-window), so the hub sees an ordinary local attach: the
 /// socket is the user's own, as for every local client.
-#[cfg(unix)]
 pub fn serve_hub_bridge(socket: &std::path::Path, wait: std::time::Duration) -> Result<(), String> {
     let rt = tokio::runtime::Builder::new_current_thread().enable_io().enable_time().build().map_err(|e| e.to_string())?;
-    rt.block_on(bridge(socket, wait, tokio::io::stdin(), tokio::io::stdout()))
+    let result = rt.block_on(bridge(socket, wait, tokio::io::stdin(), tokio::io::stdout()));
+    // A standard-input read can still be blocked after the hub closes the pipe.
+    rt.shutdown_background();
+    result
 }
 
 /// [`serve_hub_bridge`] between any two streams.
-#[cfg(unix)]
 async fn bridge(
     socket: &std::path::Path,
     wait: std::time::Duration,
@@ -164,13 +165,21 @@ async fn bridge(
 ) -> Result<(), String> {
     let deadline = tokio::time::Instant::now() + wait;
     let stream = loop {
-        match tokio::net::UnixStream::connect(socket).await {
+        #[cfg(unix)]
+        let connection = tokio::net::UnixStream::connect(socket).await;
+        #[cfg(windows)]
+        let connection = tokio::net::windows::named_pipe::ClientOptions::new().open(socket.as_os_str());
+        match connection {
             Ok(s) => break s,
             Err(e) if tokio::time::Instant::now() >= deadline => return Err(format!("no hub at {}: {e}", socket.display())),
             Err(_) => tokio::time::sleep(std::time::Duration::from_millis(200)).await,
         }
     };
-    let (mut reader, mut writer) = stream.into_split();
+    #[cfg(windows)]
+    if !yaac_winsys::owned_by_current_user(&stream).map_err(|e| e.to_string())? {
+        return Err("the hub pipe belongs to another user".into());
+    }
+    let (mut reader, mut writer) = tokio::io::split(stream);
     let up = async move {
         let _ = tokio::io::copy(&mut input, &mut writer).await;
         let _ = writer.shutdown().await;
@@ -186,13 +195,6 @@ async fn bridge(
         () = async { up.await; std::future::pending::<()>().await } => {}
     }
     Ok(())
-}
-
-/// Only a Linux hub is reached through a bridge.
-#[cfg(not(unix))]
-pub fn serve_hub_bridge(socket: &std::path::Path, wait: std::time::Duration) -> Result<(), String> {
-    let _ = (socket, wait);
-    Err("the hub bridge runs where the hub listens on a Unix socket".into())
 }
 
 #[cfg(all(test, unix))]

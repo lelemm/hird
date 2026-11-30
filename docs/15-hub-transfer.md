@@ -1,6 +1,6 @@
 # 15 — Moving the hub to another machine, and several hubs on desktop
 
-**Proposed** (P408–P413, P415, P416; P414 is superseded by P416).
+**Proposed** (P408–P413, P415, P416, P440; P414 is superseded by P416).
 
 > **The owner's rule.** Hub transfer → the hub must be on one of the targets (Windows / WSL /
 > SSH). Android usage → Tailscale with the hub.
@@ -33,7 +33,10 @@ the renderers only draw ([07](07-ui.md#several-hubs-on-desktop)):
 - **Transfer hub to…** asks `hub/transfer/candidates` each time Settings → Advanced is shown
   (and on **Refresh**). Ineligible targets are greyed with their reason. **Transfer hub…** is
   enabled once an eligible one is picked and no transfer runs; it asks for confirmation and sends
-  one `hub/transfer/start` with a new opId. A refusal or an unknown outcome is shown and never
+  one `hub/transfer/start` with a new opId. For a move to another PC, YAAC checks the routes
+  from the destination before installing or copying hub state. If any enabled target would be
+  lost, the progress area lists its name and reason and asks whether to proceed or cancel.
+  A refusal or an unknown outcome is shown and never
   re-sent (invariant 10). Every client shows the progress, whoever started it.
 - **`hub/moved`**: the saved entry with that `hubId` (else This PC) takes the new way in, any
   other entry for the same hub or way in is dropped, and the window attaches there. The first
@@ -78,8 +81,8 @@ whether phones can reach the hub there:
 - Not eligible: the hub's own computer ("This is the hub's own computer."), a disconnected
   target ("Connect it first."), a `yaacd` without `hubHost` ("Update YAAC on that target
   first."), another OS ("The hub runs on Linux or Windows; X is …"). A development build cannot
-  move to Linux (there is no release binary). A Linux hub, which has no release lookup, cannot
-  move to Linux either ("This build of YAAC cannot move its hub.").
+  move to Linux (there is no release binary). Desktop and headless hubs can look up the
+  Linux hub binary for their own release.
 
 ## How it works (P409)
 
@@ -89,6 +92,7 @@ old hub has let go of all of them.
 
 1. **Probe** — `hubHost/probe` to `yaacd` on X: os, arch, Tailscale status (`tailscale status
    --json`: running, login name, Tailscale IPs), whether 47380 is free, whether a hub runs there.
+   For a move to another PC, the [route preflight](#keeping-the-old-pcs-targets-p440) runs next.
 2. **Install** — `hubHost/install {opId, url, sha256, size}`: `yaacd` on X downloads the Linux hub
    binary of **the hub's exact build** from the GitHub release (the URL and hash come from the
    release `manifest.json`, asset `yaac-hub-linux-<arch>`), checks size and SHA-256, and puts it in
@@ -183,19 +187,51 @@ request carries the transfer's `opId`.
   used the user's own key or agent stays but is marked "Sign in again on the new hub" (YAAC never
   copies the user's keys). In `hub.json` the mark is the target's `signInAgain` field (a
   sentence).
-- **WSL** targets and the PC's **local** Windows target cannot be reached from Linux: they stay in
-  the list, disabled, with "On <pc>: reachable only by a hub on that PC" (the target's
-  `movedUnreachable` field). Their threads stay in
-  their `yaacd` journals; moving the hub back brings them back.
-- **To this PC's Windows** (from a hub in its WSL): X becomes `local`, the old hub's own `local`
-  target becomes `wsl {distro}` again (`WSL_DISTRO_NAME`; from an SSH server it is unreachable
-  as above), and the other WSL and SSH targets stay.
+- For a move to another PC, usable routes planned in preflight replace the transports of the
+  source PC's Windows and WSL targets, keeping each target's id and enable setting. If the
+  user accepts a failed route, that target keeps its id and original transport, is disabled,
+  and records the reason as `movedUnreachable` and the destination host as `movedTo`. Its daemon
+  keeps its journals and turns.
+- **Back to the PC**: Windows becomes local when it receives the hub. The other targets on
+  that PC use native WSL transports again. When a distro receives the hub, Windows uses
+  `windowsInterop`. The former hub can regain its previous SSH transport and YAAC-generated
+  credential. A hub that starts on a machine with no portable route back to itself requires
+  explicit consent to leave that target disabled.
 - **Into this PC's WSL** they stay usable. The other distros keep `transport: wsl`: a hub inside
   WSL finds `wsl.exe` through interop (`/mnt/c/Windows/System32/wsl.exe`, else `wsl.exe` on
   `PATH`, else `YAAC_WSL_EXE`). The PC's local target becomes `transport: windowsInterop, exe:
   "/mnt/c/…/yaac.exe"` (this PC's `yaac.exe` under WSL's default automount root), same id.
 - `hubId` and `clientId` are kept (clients recognise the same hub; each `yaacd` sees the same
   client); `hostName` becomes X's; `tailscaleAttach` is on.
+
+## Keeping the old PC's targets (P440)
+
+Before the hand-over the old hub pauses its affected source connections. It reads SSH host
+keys directly in the source PC's running WSL distros. The destination's `yaacd` compares
+the keys it sees over the network. YAAC uses one WSL distro whose key the destination can
+see, or the PC's default distro when it finds none. If needed it uses
+`wsl.exe -d <distro> -u root` to install OpenSSH with the distro's package manager and enable
+its systemd service. These short WSL commands run after the affected streams close. YAAC
+adds only its dedicated public key to the jump user's `authorized_keys`. It pins the distro's
+host key for this identity and stages only the files it owns over the destination's existing
+daemon connection.
+
+The destination signs in with the staged key and tests every route. The SSH server's own
+target uses its normal WSL startup. Other distros use `wsl.exe -d <distro> [-u <user>]`
+over SSH, and the Windows target uses `yaac.exe local-daemon` through interop. There is one
+stream per target. Windows needs no listener, elevation or firewall configuration from YAAC.
+The old hub reopens its paused streams when preflight finishes. The hand-over only starts
+after success or explicit confirmation of the listed failures.
+
+The preflight tries the PC's Tailscale address and any Tailscale address in the distro. The
+destination must be able to reach the distro's SSH listener. With mirrored networking the
+PC's Tailscale address can work subject to tailnet and WSL firewall policy. With default NAT
+the Windows address does not forward inbound SSH by itself. A reachable Tailscale address
+inside WSL works when the tailnet admits it. YAAC leaves Windows forwarding and firewall
+settings alone. The WSL SSH route needs that distro running. A systemd service alone cannot
+keep WSL running, and an SSH connection cannot boot a stopped distro. See
+[WSL networking](https://learn.microsoft.com/windows/wsl/networking) and
+[systemd in WSL](https://learn.microsoft.com/windows/wsl/systemd).
 
 ## Into this PC's WSL (P416)
 
@@ -396,7 +432,9 @@ Windows. The saved hub keeps it (`hubs.json`), so a later start attaches the sam
     YAAC's known hosts, and YAAC's own key for that server when it is on the PC. Else the
     user's `ssh` defaults. The remote command is `exec sh -c '<data>/bin/yaac hub-bridge'`. **YAAC's own
     key stays on the PC** after the move for this bridge. It is still only the key YAAC generated
-    for that server (invariant 12); nothing else is copied or kept.
+    for that server (invariant 12). If transfer reaches the destination through a WSL SSH
+    hop, the bridge runs through that hop too. The source Windows window uses its native
+    socket or WSL bridge on return when it recognizes the dedicated route.
 - The entry is **This PC (in WSL: Ubuntu)** for a hub in this PC's WSL, else the server's name.
   Under it, how it is reached and the phones' address ("phones: no Tailscale there yet" when
   there is none). Such a hub is never started, stopped or replaced from the window (like a
@@ -425,6 +463,8 @@ TODO: Publish a Linux aarch64 hub build.
 ## Contracts (names; the types are in `yaac-protocol`)
 
 Target transport: `windowsInterop { exe }`, the PC's Windows `yaacd` reached from its WSL hub.
+A transferred WSL SSH route uses `ssh { host, user, via: { identity, distro, hop } }`.
+The hop has kind `direct`, `wslExec { distro, user? }`, or `windowsInterop { exe }`.
 
 **Its name and its updates** (P429, *Proposed*). The move names it **This PC (Windows)** when it
 still has the name the Windows hub seeded for its local target (`local`, `local (2)`, …) — in
@@ -442,8 +482,10 @@ section ([07 UI](07-ui.md#targets)).
 Attach (window/phone ⇄ hub):
 - `hub/transfer/candidates {}` → `{ candidates: [{ targetId, label, eligible, reason?, warning? }] }`
 - `hub/transfer/start { opId, targetId }` → `{ }` once accepted; then progress notifications.
+- `hub/transfer/confirm { opId, accept }` → `{ }` once the waiting route decision is accepted.
+  A mismatched or completed operation id is refused.
 - notification `hub/transfer/progress { opId, targetId, phase, done?, total?, message? }`,
-  phase ∈ `checking | installing | copying | handingOver | moved | failed`.
+  phase ∈ `checking | confirmRoutes | installing | copying | handingOver | moved | failed`.
 - notification `hub/moved { hubId, address, hostName, via? }` — sent just before the old hub
   exits. `address` is empty without Tailscale there; `via` is the target's transport (`wsl`,
   `ssh`) or `local` (the PC's Windows).
@@ -458,6 +500,9 @@ Daemon (hub ⇄ `yaacd` on X):
   `environment` holds `KEY=value` entries for the unit (`HOME`, the `YAAC_*_DIR` dirs,
   `YAAC_HOME`, `PATH`).
 - `lastTransfer` is `{ opId, status, message? }` with `status` of `started`, `placed` or `failed`.
+- `hubHost/reachJump { host, hostKey }` checks the WSL listener against the host key read on
+  the source PC. `hubHost/checkRoute { opId, identity, host, user, command }` signs in with
+  the pinned, staged key and checks the proposed hop. Both are additive under `hubHostRoutes`.
 - `hubHost/install { opId, url, sha256, size }` → `{ path }`
 - notification `hubHost/progress { opId, done, total }` reports download progress in bytes.
 - `hubHost/put { opId, name, size, sha256 }` → `{ stream, credit }`. Send data frames on

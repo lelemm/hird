@@ -276,6 +276,8 @@ pub mod names {
     pub const UPDATE_PROGRESS: &str = "hub/update/progress";
     /// Client → hub: list transfer targets and their eligibility ([`super::HubTransferCandidatesResult`]).
     pub const TRANSFER_CANDIDATES: &str = "hub/transfer/candidates";
+    /// Client → hub: decide whether to proceed despite route failures.
+    pub const TRANSFER_CONFIRM: &str = "hub/transfer/confirm";
     /// Client → hub: accept a transfer attempt ([`super::HubTransferStartParams`]).
     pub const TRANSFER_START: &str = "hub/transfer/start";
     /// Hub → clients: [`super::HubTransferProgress`].
@@ -531,6 +533,14 @@ pub struct HubTransferStartParams {
     pub target_id: TargetId,
 }
 
+/// Decision on the route failures presented for this transfer attempt.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HubTransferConfirmParams {
+    pub op_id: crate::OpId,
+    pub accept: bool,
+}
+
 /// `hub/transfer/start` result: the attempt was accepted. Progress follows separately.
 pub type HubTransferStartResult = Empty;
 
@@ -556,6 +566,7 @@ pub struct HubTransferProgress {
 /// The phases of [`HubTransferProgress`].
 pub mod hub_transfer {
     pub const CHECKING: &str = "checking";
+    pub const CONFIRM_ROUTES: &str = "confirmRoutes";
     pub const INSTALLING: &str = "installing";
     pub const COPYING: &str = "copying";
     pub const HANDING_OVER: &str = "handingOver";
@@ -627,6 +638,26 @@ pub struct SshTransport {
     /// User, when not the default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user: Option<String>,
+    /// A route installed by hub transfer through the old PC's WSL SSH server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via: Option<SshWslVia>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SshWslVia {
+    /// A dedicated YAAC identity and host pin shared by this PC's routes.
+    pub identity: String,
+    pub distro: String,
+    pub hop: SshWslHop,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum SshWslHop {
+    Direct,
+    WslExec(WslTransport),
+    WindowsInterop(WindowsInteropTransport),
 }
 
 /// A WSL target: *user in a distro*.

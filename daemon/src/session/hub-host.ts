@@ -8,7 +8,7 @@ import { spawn } from "node:child_process";
 import type { ConnectionView } from "../protocol/connection.js";
 import { NOTIFICATIONS } from "../protocol/generated/constants.js";
 import type {
-  HubHostAbortParams, HubHostInstallParams, HubHostInstallResult, HubHostLastTransfer, HubHostProbeResult,
+  HubHostAbortParams, HubHostCheckRouteParams, HubHostReachJumpParams, HubHostInstallParams, HubHostInstallResult, HubHostLastTransfer, HubHostProbeResult,
   HubHostProgressParams, HubHostPutCompleteParams, HubHostPutParams, HubHostPutResult, HubHostStartParams,
   HubHostStartResult, HubHostTailscale, HubHostWslService,
 } from "../protocol/generated/types.js";
@@ -36,6 +36,7 @@ const WINDOWS_TAILSCALE = "C:\\Program Files\\Tailscale\\tailscale.exe";
 export interface HubHostOptions {
   /** Allow a fixture server to deliver a hub binary over HTTP. */
   allowHttpForTests?: boolean;
+  runRouteProbeForTests?: typeof run;
   /** Keep test binds away from the real attach port. */
   probePortForTests?: number;
   /** Make WSL detection independent of the machine running the tests. */
@@ -378,6 +379,52 @@ export class HubHost {
       this.settle(transfer, pending, message);
       throw new RpcError("hub_transfer_failed", message);
     }
+  }
+
+  async reachJump({ host, hostKey }: HubHostReachJumpParams): Promise<Record<string, never>> {
+    if (typeof host !== "string" || !net.isIP(host) || typeof hostKey !== "string" || !/^[a-zA-Z0-9+/]{68}$/.test(hostKey)) {
+      throw new RpcError("invalid_params", "invalid WSL jump address or host key");
+    }
+    const probe = this.options.runRouteProbeForTests ?? run;
+    const result = await probe(this.platform === "win32" ? "ssh-keyscan.exe" : "ssh-keyscan", [
+      "-T", "3", "-t", "ed25519", host,
+    ], { env: this.env, timeoutMs: 5_000, maxBytes: 16_384 });
+    if (result.code !== 0 || !result.stdout.split(/\r?\n/).some((line) => {
+      const [, type, key] = line.trim().split(/\s+/);
+      return type === "ssh-ed25519" && key === hostKey;
+    })) {
+      throw new RpcError("hub_transfer_failed", "The destination could not see that WSL distro's SSH host key.");
+    }
+    return {};
+  }
+
+  async checkRoute(owner: ConnectionView, { opId, identity, host, user, command }: HubHostCheckRouteParams): Promise<Record<string, never>> {
+    validateTransferId(opId);
+    if (typeof identity !== "string" || identity.length !== 69 || !/^jump-[0-9a-f]{64}$/.test(identity)
+        || typeof host !== "string" || !net.isIP(host)
+        || typeof user !== "string" || !/^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$/.test(user) || user === "root"
+        || typeof command !== "string" || !command.length || command.length > 4096) {
+      throw new RpcError("invalid_params", "invalid WSL SSH route");
+    }
+    const transfer = this.transfers.get(opId);
+    const prefix = `data/ssh/keys/${identity}`;
+    if (!transfer || transfer.owner !== owner || transfer.state !== "staging"
+        || !transfer.files.has(`${prefix}/id_ed25519`) || !transfer.files.has(`${prefix}/known_hosts`)) {
+      throw new RpcError("hub_transfer_failed", "the WSL SSH identity and host pin have not been staged");
+    }
+    const dir = path.join(transfer.root, prefix);
+    const key = path.join(dir, "id_ed25519");
+    const pin = path.join(dir, "known_hosts").replaceAll("\\", "/");
+    const probe = this.options.runRouteProbeForTests ?? run;
+    const result = await probe(this.platform === "win32" ? "ssh.exe" : "ssh", [
+      "-F", "none", "-T", "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none",
+      "-o", "StrictHostKeyChecking=yes", "-o", "HostKeyAlgorithms=ssh-ed25519", "-o", "GlobalKnownHostsFile=none",
+      "-o", `UserKnownHostsFile="${pin}"`, "-o", "ConnectTimeout=5", "-i", key, "-l", user, "--", host, command,
+    ], { env: this.env, timeoutMs: 20_000, maxBytes: 16_384 });
+    if (result.code !== 0 || !result.stdout.split(/\r?\n/).includes("yaac-route-ok")) {
+      throw new RpcError("hub_transfer_failed", result.stderr.trim().slice(0, 500) || result.failure || "The SSH hop did not answer.");
+    }
+    return {};
   }
 
   async put(owner: ConnectionView, { opId, name, size, sha256 }: HubHostPutParams): Promise<HubHostPutResult> {
