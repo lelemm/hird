@@ -340,6 +340,12 @@ cat > "$n" || fail "cannot write $n"
 chmod 755 "$n" || fail "cannot make $n executable"
 if [ "$#" -ge 5 ]; then
   [ "$("$n" --version)" = "yaac $5" ] || fail "the new hub reports an unexpected build"
+  current=$("$b/yaac" --version 2>/dev/null) || fail "cannot determine the installed WSL hub build"
+  if [ "$current" = "yaac $5" ]; then rm -f "$n"; exit 0; fi
+  case "${{current##*+}}" in
+    ''|*[!0-9]*) ;;
+    *) if [ "${{current##*+}}" -gt "${{5##*+}}" ]; then rm -f "$n"; exit 0; fi ;;
+  esac
   printf '%s' "$4" > "$b/yaac-hub-guard.tmp" && chmod 755 "$b/yaac-hub-guard.tmp" &&
     mv -f "$b/yaac-hub-guard.tmp" "$b/yaac-hub-guard" || fail "cannot install the rollback checker"
   ln -f "$b/yaac" "$b/yaac.prev" || fail "cannot keep the previous hub binary"

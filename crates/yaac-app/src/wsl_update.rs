@@ -223,6 +223,7 @@ pub(crate) enum Seen<'a> {
     /// [`MARKER`]: it was stopped for an update by `from_build`.
     Stopped { from_build: &'a str },
     /// It answered `hub/hello` as `hub_build`.
+    #[cfg(test)]
     Answered { hub_build: &'a str },
 }
 
@@ -240,7 +241,7 @@ pub(crate) enum Next {
 
 /// What a window of `window_build` does about `hub` after an update. Only an older hub is
 /// replaced, and only with this window's own build from its release (`can_fetch`).
-pub(crate) fn after_update(window_build: &str, can_fetch: bool, hub: &WslHub, seen: Seen<'_>) -> Next {
+pub(crate) fn after_update(window_build: &str, can_fetch: bool, _hub: &WslHub, seen: Seen<'_>) -> Next {
     use yaac_core::update::build_number;
     let ours = build_number(window_build);
     let refresh = Next::Refresh { build: window_build.to_owned() };
@@ -249,12 +250,13 @@ pub(crate) fn after_update(window_build: &str, can_fetch: bool, hub: &WslHub, se
             (Some(o), Some(f)) if f < o && can_fetch => refresh,
             _ => Next::Start,
         },
+        #[cfg(test)]
         Seen::Answered { hub_build } => match (ours, build_number(hub_build)) {
             (Some(o), Some(h)) if h < o && can_fetch => refresh,
-            (Some(o), Some(h)) if h < o => Next::Leave(Some(format!("The hub in {} is YAAC {hub_build}; this window cannot take YAAC {window_build} from the releases.", hub.label()))),
+            (Some(o), Some(h)) if h < o => Next::Leave(Some(format!("The hub in {} is YAAC {hub_build}; this window cannot take YAAC {window_build} from the releases.", _hub.label()))),
             (None, _) if hub_build != window_build => Next::Leave(Some(format!(
                 "This is a development build of YAAC ({window_build}): the hub in {} (YAAC {hub_build}) is updated only from releases.",
-                hub.label()
+                _hub.label()
             ))),
             _ => Next::Leave(None),
         },

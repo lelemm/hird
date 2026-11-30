@@ -245,7 +245,7 @@ pub(crate) fn find_build(_: &Config, _: &str) -> Result<Found, String> {
 // ── The hub's side: a newer phone asks for its build (docs/install.md#updating-from-the-phone) ──
 
 /// What the hub runs for `hub/update/request` on Windows: the same release lookup, download,
-/// SHA-256 check and installer as the window's updater, into the same updates folder, with the
+/// SHA-256 check and installer as the window's updater, in a separate staging folder, with the
 /// installer unattended. The hub calls it on a thread of its own.
 #[cfg(feature = "hub")]
 pub(crate) struct HubInstaller {
@@ -604,7 +604,7 @@ fn spawn_installer(dir: &Path, p: &Pending, ui: InstallerUi, native_hub_op: Opti
     }
     if !verify(p) {
         discard(dir);
-        return Err("The verified Windows Setup changed on disk.".into());
+        return Err("The downloaded Windows Setup failed manifest verification.".into());
     }
     write_pending(dir, &Pending { attempted: true, ..p.clone() }).map_err(|e| format!("cannot write {PENDING}: {e}"))?;
     let mut cmd = std::process::Command::new(&p.path);
@@ -622,7 +622,7 @@ fn spawn_installer(dir: &Path, p: &Pending, ui: InstallerUi, native_hub_op: Opti
         }
         cmd.creation_flags(0);
         if !verify(p) {
-            return Err("The verified Windows Setup changed on disk.".into());
+            return Err("The downloaded Windows Setup failed manifest verification.".into());
         }
     }
     cmd.spawn().map_err(|e| format!("could not start the installer: {e}"))
