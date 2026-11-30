@@ -420,3 +420,10 @@ mod tests {
         assert_eq!(sink.flush().unwrap_err().kind(), io::ErrorKind::BrokenPipe);
     }
 }
+
+/// Resolves the published Android APK on a platform worker.
+#[cfg(feature = "hub")]
+pub fn resolve_android_update(build: Option<&str>) -> Result<String, String> {
+    let a = crate::updater::android_artifact(build)?;
+    Ok(serde_json::json!({ "build": a.version, "name": a.name, "url": a.url, "size": a.size, "sha256": a.sha256 }).to_string())
+}

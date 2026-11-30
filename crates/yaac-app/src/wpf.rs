@@ -596,16 +596,19 @@ fn view(
     let back = navigation::places(app, false);
     let forward = navigation::places(app, true);
     let needs = sidebar::needs_you(state, &attention, app.now()).len();
+    let offers = app.update_offers();
+    let daemons = yaac_core::update::daemon_offers(state);
     let mut shell = json!({
         "settings": app.ui.settings,
         "focusSearch": app.ui.focus_search,
         "demo": app.demo.is_some(), "trayOnClose": app.ui.tray_on_close,
         "scenes": Scene::ALL.into_iter().enumerate().map(|(id, s)| json!({ "id": id, "label": s.label() })).collect::<Vec<_>>(),
-        "firstRun": fresh || choosing_hub || matches!(state.hub.outcome, yaac_core::state::HelloOutcome::WindowOutdated { .. }),
+        "firstRun": fresh || choosing_hub || matches!(state.hub.outcome, yaac_core::state::HelloOutcome::WindowOutdated { .. } | yaac_core::state::HelloOutcome::HubOutdated { .. }),
         "scenario": scenario_name(app.scenario),
         // `build` is this controller's; `hub.build` the hub's, once its hello answered or refused,
         // and `hub.mismatch` says they differ (the phone offers the hub's app, docs/14-android.md).
         "build": crate::BUILD,
+        "updates": { "ui": offers.ui, "hubs": offers.hubs, "daemons": daemons },
         "hub": {
             "reachable": footer.reachable, "up": footer.up, "down": footer.down,
             "attached": state.hub.attached, "unreachable": app.hub_unreachable(),
@@ -662,7 +665,7 @@ fn view(
             "sidebarWidth": app.ui.sidebar.width,
             "dockWidth": app.ui.agents_width,
         })),
-        ("captionUpdate".into(), caption_update(&app.updater.phase)),
+        ("captionUpdate".into(), caption_update(app.updater.caption())),
         (
             "sidebar".into(),
             sidebar_view::view(app, &attention, selection_epoch),
@@ -706,9 +709,9 @@ fn feed_location(payload: &Value) -> Option<yaac_protocol::attach::RequestLocati
     })
 }
 
-fn caption_update(phase: &crate::updater::Phase) -> Value {
+fn caption_update(caption: Option<crate::updater::Caption>) -> Value {
     use crate::updater::CaptionAction;
-    let Some(caption) = phase.caption() else { return Value::Null };
+    let Some(caption) = caption else { return Value::Null };
     let action = match caption.action {
         Some(CaptionAction::Download) => Some("download"),
         Some(CaptionAction::Install) => Some("install"),
@@ -725,22 +728,22 @@ fn caption_update_tracks_the_shared_update_phases() {
 
     let manifest = Manifest::parse(include_str!("../../../scripts/testdata/manifest.sample.json")).unwrap();
     let found = Found { installer_url: manifest.installer().unwrap().url.clone(), manifest };
-    assert!(caption_update(&Phase::Idle).is_null());
-    assert_eq!(caption_update(&Phase::Available(found.clone()))["action"], "download");
+    assert!(caption_update(Phase::Idle.caption()).is_null());
+    assert_eq!(caption_update(Phase::Available(found.clone()).caption())["action"], "download");
 
-    let progress = caption_update(&Phase::Downloading { source: crate::updater::DownloadSource::Latest(found.clone()), done: 3, total: 4 });
+    let progress = caption_update(Phase::Downloading { source: crate::updater::DownloadSource::Latest(found.clone()), done: 3, total: 4 }.caption());
     assert!(progress["action"].is_null());
     assert_eq!(progress["progress"], 0.75);
     assert_eq!(progress["tooltip"], "Downloading YAAC 0.1.0+1005 · 75%");
 
-    let failed = caption_update(&Phase::Failed { source: crate::updater::DownloadSource::Latest(found), message: "connection closed".into() });
+    let failed = caption_update(Phase::Failed { source: crate::updater::DownloadSource::Latest(found), message: "connection closed".into() }.caption());
     assert_eq!(failed["action"], "download");
     assert!(failed["tooltip"].as_str().unwrap().contains("Try again"));
 
     let pending = Pending {
         build: 1005, version: "0.1.0+1005".into(), path: "setup.exe".into(), sha256: String::new(), size: 0, attempted: false,
     };
-    let ready = caption_update(&Phase::Ready(pending));
+    let ready = caption_update(Phase::Ready(pending).caption());
     assert_eq!(ready["action"], "install");
     assert!(ready["tooltip"].as_str().unwrap().contains("Restart to update"));
 }
@@ -825,6 +828,12 @@ fn dispatch(
         cmd if cmd.starts_with("commander.") => return navigation::command(app, ctx, cmd, payload),
         "shell.needs" => Some(Action::NeedsNext),
         "shell.stream" => Some(Action::StreamReply),
+        "updates.daemonNow" => {
+            let id = yaac_protocol::TargetId::from(string(payload, "id"));
+            yaac_core::update::daemon_offers(&app.client.state).into_iter()
+                .find(|offer| offer.id == id && offer.can_update_now)
+                .map(|offer| Action::ConfirmUpdateDaemon(offer.id))
+        }
         "shell.update" => match string(payload, "action") {
             "download" => {
                 app.updater.download();

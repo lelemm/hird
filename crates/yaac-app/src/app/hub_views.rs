@@ -187,6 +187,19 @@ impl YaacApp {
             .or_else(|| self.remote_pc())
     }
 
+    /// A desktop attaches to one hub at a time. Selecting an inactive hub opens its own
+    /// confirmation and update progress on that route.
+    pub(crate) fn other_hub_updates(&self) -> Vec<(usize, String)> {
+        let Some(desk) = &self.desk_hubs else { return Vec::new() };
+        self.update_offers().hubs.into_iter().enumerate()
+            .filter(|(index, _)| *index != desk.saved.selected)
+            .filter_map(|(index, offer)| {
+                let build = yaac_core::update::build_number(offer.offer.as_deref()?)?;
+                let name = offer.hub.name?;
+                Some((index, format!("Update YAAC on {name} to build {build}")))
+            }).collect()
+    }
+
     /// The saved hubs, for the drop-down and Settings → Hubs (empty outside a desktop window).
     pub(crate) fn hub_rows(&self) -> Vec<HubRow> {
         let Some(d) = &self.desk_hubs else { return Vec::new() };

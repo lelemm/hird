@@ -28,7 +28,9 @@ use std::time::{Duration, Instant, SystemTime};
 
 use sha2::{Digest, Sha256};
 #[cfg(any(feature = "desktop", feature = "hub"))]
-use yaac_core::update::Release;
+use yaac_core::update::{Release, ReleasePage, resolve_exact, resolve_latest};
+#[cfg(test)]
+use yaac_core::update::release_tag;
 #[cfg(any(not(target_os = "linux"), feature = "desktop", test))]
 use yaac_core::update::{StartDecision, decide_start};
 use yaac_core::update::{CheckSchedule, Manifest, Offer, Pending, PendingRead, ReleaseCheck, Throttle, next_check, offer};
@@ -132,7 +134,7 @@ impl CheckError {
 
 /// The text of a small JSON answer, or why there is none.
 #[cfg(any(feature = "desktop", feature = "hub"))]
-fn get_text(agent: &ureq::Agent, url: &str, accept: &str) -> Result<String, CheckError> {
+fn get_text(agent: &ureq::Agent, url: &str, accept: &str) -> Result<Option<ReleasePage>, CheckError> {
     let mut resp = agent.get(url).header("Accept", accept).call().map_err(|e| describe(&e))?;
     let status = resp.status().as_u16();
     let header = |name: &str| resp.headers().get(name).and_then(|v| v.to_str().ok());
@@ -146,12 +148,14 @@ fn get_text(agent: &ureq::Agent, url: &str, accept: &str) -> Result<String, Chec
         });
     }
     if status == 404 {
-        return Err("no release has been published yet".to_owned().into());
+        return Ok(None);
     }
     if status != 200 {
         return Err(format!("GitHub answered HTTP {status}").into());
     }
-    resp.body_mut().with_config().limit(1 << 20).read_to_string().map_err(|e| describe(&e).into())
+    let has_next = header("link").is_some_and(|link| link.split(',').any(|part| part.contains("rel=\"next\"")));
+    let body = resp.body_mut().with_config().limit(2 << 20).read_to_string().map_err(|e| describe(&e))?;
+    Ok(Some(ReleasePage { body, has_next }))
 }
 
 /// What the check found: a release manifest and the desktop asset's download URL
@@ -170,61 +174,30 @@ fn check(cfg: &Config) -> Result<Found, CheckError> {
 
 #[cfg(feature = "desktop")]
 fn check_asset(cfg: &Config, install: &DesktopInstall, exact: Option<&str>) -> Result<Found, CheckError> {
-    let agent = agent(cfg, Some(cfg.timeout * 2));
-    let release = match exact {
-        #[cfg(target_os = "linux")]
-        Some(build) => linux_release(cfg, &agent, build)?,
-        #[cfg(not(target_os = "linux"))]
-        Some(_) => return Err("exact build lookup is unavailable".to_owned().into()),
-        None => Release::parse(&get_text(&agent, &cfg.latest_url, "application/vnd.github+json")?)?,
-    };
-    let url = release.asset_url(yaac_core::update::MANIFEST_NAME).ok_or_else(|| format!("release {} has no manifest", release.tag_name))?;
-    let manifest = Manifest::parse(&get_text(&agent, url, "application/json")?)?;
-    if let Some(build) = exact && manifest.label() != build {
-        return Err(format!("Release {} contains YAAC {}, expected {build}.", release.tag_name, manifest.label()).into());
-    }
+    let (release, manifest) = resolve_release(cfg, exact)?;
     let asset = install.asset(&manifest)?;
     let installer_url = release.asset_url(&asset.name).unwrap_or(&asset.url).to_owned();
     Ok(Found { manifest, installer_url })
 }
 
-#[cfg(all(target_os = "linux", feature = "desktop"))]
-fn linux_release(cfg: &Config, agent: &ureq::Agent, build: &str) -> Result<Release, CheckError> {
-    let tag = release_tag(build).ok_or_else(|| format!("{build} is not a YAAC release build."))?;
-    let base = cfg.latest_url.strip_suffix("/latest").ok_or_else(|| "the release address is not GitHub's".to_owned())?;
-    let accept = "application/vnd.github+json";
-    match get_text(agent, &format!("{base}/tags/{tag}"), accept) {
-        Err(e) if e.message == "no release has been published yet" => {
-            // The release workflow also accepts custom tags. Find those by the release title,
-            // then check the manifest's exact build just as for the normal tag.
-            #[derive(serde::Deserialize)]
-            struct NamedRelease {
-                name: Option<String>,
-                #[serde(flatten)]
-                release: Release,
-            }
-            let list: Vec<NamedRelease> = serde_json::from_str(&get_text(agent, base, accept)?)
-                .map_err(|e| format!("not a GitHub release list: {e}"))?;
-            let name = format!("YAAC {build}");
-            list.into_iter().find(|r| r.name.as_deref() == Some(&name))
-                .map(|r| r.release).ok_or_else(|| format!("There is no published release of YAAC {build}.").into())
-        }
-        other => Ok(Release::parse(&other?)?),
+#[cfg(any(feature = "desktop", feature = "hub"))]
+fn resolve_release(cfg: &Config, exact: Option<&str>) -> Result<(Release, Manifest), CheckError> {
+    let agent = agent(cfg, Some(cfg.timeout * 2));
+    let get = |url: &str, accept: &str| get_text(&agent, url, accept);
+    match exact {
+        Some(build) => resolve_exact(&cfg.latest_url, build, get),
+        None => resolve_latest(&cfg.latest_url, get),
     }
+}
+
+#[cfg(not(feature = "desktop"))]
+fn check_asset(_: &Config, _: &DesktopInstall, _: Option<&str>) -> Result<Found, CheckError> {
+    Err(NO_CLIENT.to_owned().into())
 }
 
 #[cfg(not(feature = "desktop"))]
 fn check(_: &Config) -> Result<Found, CheckError> {
     Err(NO_CLIENT.to_owned().into())
-}
-
-/// The release tag of a build the workflow tagged itself: `0.1.0+1060` → `v0.1.0-build.1060`
-/// (docs/install.md#releases). `None` unless it is a release build whose version is plain
-/// digits, letters, `.` and `-` (it goes into a URL).
-pub(crate) fn release_tag(build: &str) -> Option<String> {
-    let (version, id) = build.split_once('+')?;
-    let plain = version.starts_with(|c: char| c.is_ascii_digit()) && version.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-');
-    (plain && !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())).then(|| format!("v{version}-build.{id}"))
 }
 
 /// The release of exactly `build`, with its manifest and installer (the phone's request,
@@ -240,26 +213,28 @@ pub(crate) fn find_build(cfg: &Config, build: &str) -> Result<Found, String> {
 
 /// The release of exactly `build` and its manifest, whatever assets it has (a Linux hub
 /// updating itself needs only its own, P453). Blocking: run it on a worker.
-#[cfg(all(target_os = "linux", feature = "hub"))]
+#[cfg(feature = "hub")]
 pub(crate) fn find_manifest(cfg: &Config, build: &str) -> Result<Manifest, String> {
     find_release(cfg, build).map(|(_, manifest)| manifest)
 }
 
 #[cfg(any(feature = "desktop", feature = "hub"))]
 fn find_release(cfg: &Config, build: &str) -> Result<(Release, Manifest), String> {
-    let tag = release_tag(build).ok_or_else(|| format!("{build} is not a YAAC release build."))?;
-    let base = cfg.latest_url.strip_suffix("/latest").ok_or("the release address is not GitHub's")?;
-    let agent = agent(cfg, Some(cfg.timeout * 2));
-    let release = match get_text(&agent, &format!("{base}/tags/{tag}"), "application/vnd.github+json") {
-        Err(e) if e.message.contains("no release") => return Err(format!("There is no published release of YAAC {build}.")),
-        other => Release::parse(&other.map_err(|e| e.message)?)?,
-    };
-    let url = release.asset_url(yaac_core::update::MANIFEST_NAME).ok_or_else(|| format!("release {tag} has no manifest"))?;
-    let manifest = Manifest::parse(&get_text(&agent, url, "application/json").map_err(|e| e.message)?)?;
-    if manifest.label() != build {
-        return Err(format!("release {tag} is YAAC {}, not {build}", manifest.label()));
+    resolve_release(cfg, Some(build)).map_err(|e| e.message)
+}
+
+#[cfg(feature = "hub")]
+pub(crate) fn android_artifact(build: Option<&str>) -> Result<yaac_core::update::Artifact, String> {
+    let (release, manifest) = resolve_release(&Config::github(PathBuf::new()), build).map_err(|e| e.message)?;
+    let label = manifest.label();
+    let mut apk = manifest.component("android").cloned().ok_or_else(|| format!("YAAC {label} has no unique Android APK in its manifest."))?;
+    if apk.version != label || !apk.name.ends_with(".apk") {
+        return Err(format!("YAAC {label} lists an invalid Android APK."));
     }
-    Ok((release, manifest))
+    if let Some(url) = release.asset_url(&apk.name) {
+        apk.url = url.to_owned();
+    }
+    Ok(apk)
 }
 
 #[cfg(not(any(feature = "desktop", feature = "hub")))]
@@ -395,8 +370,8 @@ impl yaac_hub::transfer::TransferHost for HubTransfer {
 /// PC's WSL after an update (P423). An error is a sentence for the user.
 #[cfg(feature = "hub")]
 pub(crate) fn hub_asset(cfg: &Config, build: &str, arch: &str) -> Result<yaac_hub::transfer::HubAsset, String> {
-    let found = find_build(cfg, build)?;
-    hub_from_manifest(&found.manifest, arch)
+    let manifest = find_manifest(cfg, build)?;
+    hub_from_manifest(&manifest, arch)
 }
 
 #[cfg(feature = "hub")]
@@ -501,7 +476,9 @@ pub(crate) fn discard(dir: &Path) {
 /// A pending update already downloaded and verified for this release, if there is one.
 fn already_downloaded(dir: &Path, m: &Manifest) -> Option<Pending> {
     match read_pending(dir) {
-        PendingRead::Found(p) if p.build == m.build && !p.attempted && m.installer().is_some_and(|i| i.sha256 == p.sha256) && verify(&p) => Some(p),
+        PendingRead::Found(p) if p.version == m.label() && p.build == m.build && !p.attempted
+            && m.installer().is_some_and(|i| i.sha256 == p.sha256 && i.size == p.size && p.path.file_name().is_some_and(|n| n == i.name.as_str()))
+            && verify(&p) => Some(p),
         _ => None,
     }
 }
@@ -626,6 +603,7 @@ fn spawn_installer(dir: &Path, p: &Pending, ui: InstallerUi, native_hub_op: Opti
         return Err("The pending Windows installer changed or was already attempted.".into());
     }
     if !verify(p) {
+        discard(dir);
         return Err("The verified Windows Setup changed on disk.".into());
     }
     write_pending(dir, &Pending { attempted: true, ..p.clone() }).map_err(|e| format!("cannot write {PENDING}: {e}"))?;
@@ -718,7 +696,6 @@ impl DesktopInstall {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum DownloadSource {
     Latest(Found),
-    #[cfg(all(target_os = "linux", feature = "desktop"))]
     Hub(String),
 }
 
@@ -726,7 +703,6 @@ impl DownloadSource {
     fn label(&self) -> std::borrow::Cow<'_, str> {
         match self {
             Self::Latest(found) => found.manifest.label().into(),
-            #[cfg(all(target_os = "linux", feature = "desktop"))]
             Self::Hub(build) => build.as_str().into(),
         }
     }
@@ -734,7 +710,6 @@ impl DownloadSource {
     pub(crate) fn version(&self) -> &str {
         match self {
             Self::Latest(found) => &found.manifest.version,
-            #[cfg(all(target_os = "linux", feature = "desktop"))]
             Self::Hub(build) => build,
         }
     }
@@ -756,7 +731,6 @@ pub(crate) enum Phase {
     StoppingHub { pending: Pending, label: String },
     /// The download failed; clicking tries again.
     Failed { source: DownloadSource, message: String },
-    #[cfg(all(target_os = "linux", feature = "desktop"))]
     Installing(String),
 }
 
@@ -776,7 +750,6 @@ impl Phase {
     fn busy(&self) -> bool {
         match self {
             Self::Downloading { .. } | Self::StoppingHub { .. } => true,
-            #[cfg(all(target_os = "linux", feature = "desktop"))]
             Self::Installing(_) => true,
             _ => false,
         }
@@ -794,7 +767,6 @@ impl Phase {
             Self::Ready(pending) => (format!("YAAC {} is downloaded · Restart to update", pending.version), Some(CaptionAction::Install), 0.0),
             Self::StoppingHub { pending, label } => (format!("Stopping the hub in {label} to install YAAC {}…", pending.version), None, 0.0),
             Self::Failed { source, message } => (format!("The download of YAAC {} failed: {message} · Try again", source.label()), Some(CaptionAction::Download), 0.0),
-            #[cfg(all(target_os = "linux", feature = "desktop"))]
             Self::Installing(build) => (format!("Installing YAAC {build}…"), None, 1.0),
         };
         Some(Caption { tooltip, action, progress })
@@ -814,7 +786,7 @@ enum Msg {
     Progress(u64, u64),
     Downloaded(Result<Pending, String>),
     RefreshDeferred,
-    WslSetupStarted(Result<(), String>),
+    WindowsInstalled { result: Result<(), String>, ready: Option<Pending>, reattach: bool },
     #[cfg(all(target_os = "linux", feature = "desktop"))]
     InstallFailed { error: String, ready: Option<Pending> },
 }
@@ -830,10 +802,9 @@ enum Request {
 pub(crate) struct Updater {
     cfg: Option<Config>,
     install: DesktopInstall,
-    #[cfg(all(target_os = "linux", feature = "desktop"))]
     hub_build: Option<String>,
-    #[cfg(all(target_os = "linux", feature = "desktop"))]
     latest: Option<Found>,
+    allow_latest: bool,
     pub check: ReleaseCheck,
     pub last_checked: Option<SystemTime>,
     pub phase: Phase,
@@ -864,10 +835,9 @@ impl Updater {
         Self {
             cfg: None,
             install: DesktopInstall::Windows,
-            #[cfg(all(target_os = "linux", feature = "desktop"))]
             hub_build: None,
-            #[cfg(all(target_os = "linux", feature = "desktop"))]
             latest: None,
+            allow_latest: true,
             check: ReleaseCheck::Off(why.to_owned()), last_checked: None, phase: Phase::Idle, notice: None, build: crate::BUILD, tx, rx, requests: None, refreshing: false, quit: false, reattach: false }
     }
 
@@ -904,16 +874,12 @@ impl Updater {
         matches!(self.install, DesktopInstall::Linux(_))
     }
 
-    #[cfg(all(target_os = "linux", feature = "desktop"))]
-    pub(crate) fn follow_hub(&mut self, remote: bool, hub: Option<&str>) -> bool {
-        let target = if self.cfg.is_some() && self.is_linux() {
-            hub_update_target(self.build, remote, hub)
-        } else {
-            None
-        };
+    pub(crate) fn follow_hub(&mut self, hub: Option<&str>, allow_latest: bool) -> bool {
+        let target = hub.filter(|build| self.cfg.is_some() && yaac_core::update::offers_host_update(build, Some(self.build)));
         if self.hub_build.as_deref() != target {
             self.hub_build = target.map(str::to_owned);
         }
+        self.allow_latest = allow_latest;
         target.is_some()
     }
 
@@ -922,7 +888,6 @@ impl Updater {
         matches!(&self.check, ReleaseCheck::Off(reason) if reason == PACKAGE_MANAGED)
     }
 
-    #[cfg(all(target_os = "linux", feature = "desktop"))]
     pub(crate) fn hub_caption(&self) -> Option<Caption> {
         self.hub_build.as_ref()?;
         self.caption()
@@ -930,7 +895,6 @@ impl Updater {
 
     /// An exact hub offer takes precedence over the latest release, even if a different
     /// release was already downloaded. An operation already in flight is allowed to finish.
-    #[cfg(all(target_os = "linux", feature = "desktop"))]
     fn hub_offer(&self) -> Option<&str> {
         let build = self.hub_build.as_deref()?;
         match &self.phase {
@@ -942,26 +906,25 @@ impl Updater {
     }
 
     pub(crate) fn caption(&self) -> Option<Caption> {
-        #[cfg(all(target_os = "linux", feature = "desktop"))]
-        {
-            if let Some(build) = self.hub_offer() {
-                return Some(Caption { tooltip: format!("The hub runs YAAC {build}. Update this window to {build} · Download"), action: Some(CaptionAction::Download), progress: 0.0 });
-            }
-            if self.stale_hub_failure() {
-                return self.latest_offer().map(latest_caption);
-            }
+        if let Some(build) = self.hub_offer() {
+            let id = yaac_core::update::build_number(build)?;
+            return Some(Caption { tooltip: format!("Update YAAC (this window) to build {id}"), action: Some(CaptionAction::Download), progress: 0.0 });
         }
-        self.phase.caption()
+        if self.stale_hub_failure() {
+            return self.latest_offer().map(latest_caption);
+        }
+        if self.hub_build.is_none() && !self.allow_latest && !self.phase.busy() {
+            return None;
+        }
+        self.phase.caption().or_else(|| self.latest_offer().map(latest_caption))
     }
 
-    #[cfg(all(target_os = "linux", feature = "desktop"))]
     fn stale_hub_failure(&self) -> bool {
         matches!(&self.phase, Phase::Failed { source: DownloadSource::Hub(build), .. } if self.hub_build.as_ref() != Some(build))
     }
 
-    #[cfg(all(target_os = "linux", feature = "desktop"))]
     fn latest_offer(&self) -> Option<&Found> {
-        self.latest.as_ref().filter(|f| offer(self.build, f.manifest.build) == Offer::Newer)
+        self.latest.as_ref().filter(|f| self.allow_latest && offer(self.build, f.manifest.build) == Offer::Newer)
     }
 
     fn latest_phase(build: &str, found: Found) -> Phase {
@@ -1002,14 +965,9 @@ impl Updater {
                     match result {
                         Ok(found) => {
                             self.check = ReleaseCheck::Latest { version: found.manifest.version.clone(), build: found.manifest.build };
-                            // A click during the check queues the installer the user chose.
-                            #[cfg(all(target_os = "linux", feature = "desktop"))]
-                            {
-                                self.latest = Some(found.clone());
-                                // Keep an exact-build error visible until the user retries.
-                                if matches!(&self.phase, Phase::Failed { source: DownloadSource::Hub(_), .. }) && !self.stale_hub_failure() {
-                                    continue;
-                                }
+                            self.latest = Some(found.clone());
+                            if matches!(&self.phase, Phase::Failed { source: DownloadSource::Hub(_), .. }) && !self.stale_hub_failure() {
+                                continue;
                             }
                             if !self.phase.busy() {
                                 self.phase = ready.map_or_else(|| Self::latest_phase(self.build, found), Phase::Ready);
@@ -1035,17 +993,15 @@ impl Updater {
                     self.notice = Some(error);
                     self.phase = ready.map_or_else(|| self.latest.clone().map_or(Phase::Idle, |found| Self::latest_phase(self.build, found)), Phase::Ready);
                 }
-                Msg::WslSetupStarted(result) => {
-                    let Phase::StoppingHub { pending, .. } = &self.phase else { continue };
-                    let pending = pending.clone();
+                Msg::WindowsInstalled { result, ready, reattach } => {
                     match result {
                         Ok(()) => self.quit = true,
                         Err(e) => {
                             self.notice = Some(e);
-                            self.reattach = true;
+                            self.reattach = reattach;
                         }
                     }
-                    self.phase = Phase::Ready(pending);
+                    self.phase = ready.map_or(Phase::Idle, Phase::Ready);
                 }
             }
         }
@@ -1066,25 +1022,20 @@ impl Updater {
     /// Queues the offered download on the updater worker.
     pub(crate) fn download(&mut self) {
         let Some(requests) = &self.requests else { return };
-        #[cfg(all(target_os = "linux", feature = "desktop"))]
-        let exact = self.hub_offer().map(|build| DownloadSource::Hub(build.to_owned()));
-        #[cfg(not(all(target_os = "linux", feature = "desktop")))]
-        let exact: Option<DownloadSource> = None;
-        let source = exact.or_else(|| {
-            #[cfg(all(target_os = "linux", feature = "desktop"))]
-            if self.stale_hub_failure() {
-                return self.latest_offer().cloned().map(DownloadSource::Latest);
-            }
+        if self.phase.busy() || (matches!(self.phase, Phase::Ready(_)) && self.hub_offer().is_none()) {
+            return;
+        }
+        let source = self.hub_offer().map(|build| DownloadSource::Hub(build.to_owned())).or_else(|| {
             match &self.phase {
-                Phase::Available(found) => Some(DownloadSource::Latest(found.clone())),
-                Phase::Failed { source, .. } => Some(source.clone()),
-                _ => None,
+                Phase::Available(found) if self.allow_latest => Some(DownloadSource::Latest(found.clone())),
+                Phase::Failed { source: DownloadSource::Hub(build), .. } if self.hub_build.as_ref() == Some(build) => Some(DownloadSource::Hub(build.clone())),
+                Phase::Failed { source: DownloadSource::Latest(found), .. } if self.allow_latest => Some(DownloadSource::Latest(found.clone())),
+                _ => self.latest_offer().cloned().map(DownloadSource::Latest),
             }
         });
         let Some(source) = source else { return };
         let total = match &source {
             DownloadSource::Latest(found) => self.install.asset(&found.manifest).map_or(0, |a| a.size),
-            #[cfg(all(target_os = "linux", feature = "desktop"))]
             DownloadSource::Hub(_) => 0,
         };
         if requests.send(Request::Download(source.clone())).is_ok() {
@@ -1097,39 +1048,52 @@ impl Updater {
     #[cfg(all(target_os = "linux", feature = "desktop"))]
     pub(crate) fn restart_linux(&mut self, flush: impl FnOnce() -> Result<(), String> + Send + 'static) -> Result<(), String> {
         let (Some(requests), Phase::Ready(p)) = (&self.requests, &self.phase) else { return Err("no update is ready".into()) };
-        if self.hub_offer().is_some() {
-            return Err("Download the hub's build to update this window.".into());
-        }
+        self.check_install_offer(p)?;
         requests.send(Request::Install(p.clone(), Box::new(flush))).map_err(|_| "the update worker has stopped")?;
         self.phase = Phase::Installing(p.version.clone());
         Ok(())
     }
 
-    /// Runs the downloaded installer; the caller then quits the window.
-    pub(crate) fn install(&mut self) -> Result<(), String> {
-        let (Some(cfg), Phase::Ready(p)) = (&self.cfg, &self.phase) else { return Err("no update is ready".into()) };
-        run_installer(&cfg.dir, p)
+    fn check_install_offer(&self, pending: &Pending) -> Result<(), String> {
+        match self.hub_build.as_deref() {
+            Some(build) if build == pending.version => Ok(()),
+            None if self.allow_latest => Ok(()),
+            _ => Err("Download the offered build before restarting to update.".into()),
+        }
     }
 
-    /// "Restart to update" while this PC's hub runs in WSL (`label`, P423): `stop` runs on a
-    /// worker, and only when it succeeds is the installer started; then [`Self::take_quit`]
-    /// says so. When it fails the update stays ready, why is the notice, and
-    /// [`Self::take_reattach`] says so.
+    /// Verifies and starts Windows Setup on a worker.
+    pub(crate) fn install(&mut self, ctx: &egui::Context) -> Result<(), String> {
+        self.start_windows_install(ctx, None, || Ok(()))
+    }
+
     pub(crate) fn install_after(&mut self, ctx: &egui::Context, label: String, stop: impl FnOnce() -> Result<(), String> + Send + 'static) -> Result<(), String> {
+        self.start_windows_install(ctx, Some(label), stop)
+    }
+
+    fn start_windows_install(&mut self, ctx: &egui::Context, label: Option<String>, stop: impl FnOnce() -> Result<(), String> + Send + 'static) -> Result<(), String> {
         let (Some(cfg), Phase::Ready(p)) = (&self.cfg, &self.phase) else { return Err("no update is ready".into()) };
+        self.check_install_offer(p)?;
         let dir = cfg.dir.clone();
         let pending = p.clone();
-        let for_worker = pending.clone();
+        let staged = pending.clone();
+        let reattach = label.is_some();
         let (tx, ctx) = (self.tx.clone(), ctx.clone());
         std::thread::Builder::new()
-            .name("yaac-update-stop-hub".into())
+            .name("yaac-install-update".into())
             .spawn(move || {
-                let result = stop().and_then(|()| run_installer(&dir, &for_worker));
-                let _ = tx.send(Msg::WslSetupStarted(result));
+                let (result, ready) = match stop() {
+                    Err(e) => (Err(e), Some(staged)),
+                    Ok(()) => (run_installer(&dir, &staged), None),
+                };
+                let _ = tx.send(Msg::WindowsInstalled { result, ready, reattach });
                 ctx.request_repaint();
             })
-            .map_err(|e| format!("could not stop the hub in {label}: {e}"))?;
-        self.phase = Phase::StoppingHub { pending, label };
+            .map_err(|e| format!("could not start the update worker: {e}"))?;
+        self.phase = match label {
+            Some(label) => Phase::StoppingHub { pending, label },
+            None => Phase::Installing(pending.version),
+        };
         Ok(())
     }
 
@@ -1154,16 +1118,7 @@ impl Updater {
 
     /// The width the title row gives the update item (0 when there is none).
     pub(crate) fn title_width(&self) -> f32 {
-        #[cfg(all(target_os = "linux", feature = "desktop"))]
-        {
-            if self.hub_offer().is_some() {
-                return TITLE_W;
-            }
-            if self.stale_hub_failure() {
-                return if self.latest_offer().is_some() { TITLE_W } else { 0.0 };
-            }
-        }
-        if matches!(self.phase, Phase::Idle) { 0.0 } else { TITLE_W }
+        if self.caption().is_some() { TITLE_W } else { 0.0 }
     }
 }
 
@@ -1202,7 +1157,6 @@ fn run_worker(
                 let result = (|| {
                     let found = match source {
                         DownloadSource::Latest(found) => found,
-                        #[cfg(all(target_os = "linux", feature = "desktop"))]
                         DownloadSource::Hub(build) => check_asset(cfg, install, Some(&build)).map_err(|e| e.message)?,
                     };
                     match install {
@@ -1249,12 +1203,6 @@ fn run_worker(
         rate_limit = found.as_ref().err().map_or(Duration::ZERO, |e| e.rate_limit_delay(checked_at));
         notify(Msg::Checked(found, ready, checked_at));
     }
-}
-
-#[cfg(all(target_os = "linux", feature = "desktop"))]
-fn hub_update_target<'a>(running: &str, remote: bool, hub: Option<&'a str>) -> Option<&'a str> {
-    let build = hub.filter(|_| remote)?;
-    (release_tag(build).is_some() && yaac_core::update::offers_host_update(build, Some(running))).then_some(build)
 }
 
 #[cfg(all(target_os = "linux", feature = "desktop"))]
@@ -1596,6 +1544,29 @@ pub(crate) mod tests {
         if cfg!(unix) {
             assert!(matches!(r, AtStart::Continue(Some(ref m)) if m.contains("could not be installed")), "{r:?}");
         }
+    }
+
+    #[test]
+    fn windows_restart_to_update_checks_the_setup_again_before_launch() {
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path().join("updates");
+        let server = fake_host(BYTES, None);
+        let mut updater = Updater::new(config(&server, &dir), "0.1.0+6", None);
+        let pending = pending_in(&dir, 7, false);
+        updater.phase = Phase::Ready(pending.clone());
+
+        // Same size, different bytes, after it was downloaded and marked Ready.
+        std::fs::write(&pending.path, vec![b'x'; BYTES.len()]).unwrap();
+        updater.install(&egui::Context::default()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while updater.phase.busy() {
+            assert!(Instant::now() < deadline, "the install check did not finish");
+            std::thread::sleep(Duration::from_millis(5));
+            updater.poll();
+        }
+        assert!(updater.notice.as_deref().unwrap().contains("failed manifest verification"));
+        assert!(!updater.take_quit());
+        assert!(matches!(read_pending(&dir), PendingRead::Missing));
     }
 
     #[test]
