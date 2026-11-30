@@ -83,9 +83,10 @@ if [ -e "$unit" ] || [ -e "$login_entry" ] || [ -S "$socket" ]; then
 fi
 hub_stopped=1
 if [ "$hub_here" -eq 1 ] && [ ! -f "$data_dir/moved.json" ]; then
-    # The app owns the hub, its systemd user unit and its login entry. Retire checkpoints the
-    # hub, stops it and marks it not wanted here; `autostart off` removes the unit (and its
-    # rollback guard) or the XDG login entry. Data is kept; agents on the targets keep running.
+    # The app owns the hub, its systemd user unit and its login entry. Retire (as removing
+    # This PC) checkpoints the hub, stops it, marks it not wanted here and removes its unit,
+    # rollback unit and drop-ins; `autostart off` then makes sure nothing starts it at login.
+    # Data is kept; agents on the targets keep running.
     if [ -x "$bin" ] && "$bin" hub --retire; then
         say "Stopped the hub on this computer; its data was kept."
     else
