@@ -47,6 +47,9 @@ pub(crate) struct SavedHub {
     /// The hub's machine name, from its last `hub/hello`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_name: Option<String>,
+    /// The build it last reported in hello, kept when another hub is selected.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build: Option<String>,
     /// A hub that moved to one of the PC's targets: how this window reaches it without
     /// Tailscale (`hub/moved`'s `via`: `wsl` or `ssh`). Then `address` is only shown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -55,7 +58,7 @@ pub(crate) struct SavedHub {
 
 /// What [`SavedHubs::current`] answers for an empty list. Never attached: an empty list is the
 /// first-run page.
-static NO_HUB: SavedHub = SavedHub { address: None, label: None, hub_id: None, host_name: None, via: None };
+static NO_HUB: SavedHub = SavedHub { address: None, label: None, hub_id: None, host_name: None, build: None, via: None };
 
 impl SavedHub {
     fn local() -> Self {
@@ -546,6 +549,15 @@ impl SavedHubs {
             if self.launch.as_ref().and_then(|launch| launch.temporary.as_ref()) != Some(&h.key()) {
                 self.save();
             }
+        }
+    }
+
+    /// Remember a build observed on a verified attach route.
+    pub(crate) fn record_build(&mut self, key: &str, build: &str) {
+        let Some(hub) = self.hubs.iter_mut().find(|h| h.key() == key) else { return };
+        if hub.build.as_deref() != Some(build) {
+            hub.build = Some(build.to_owned());
+            self.save();
         }
     }
 

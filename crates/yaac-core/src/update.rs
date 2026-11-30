@@ -50,8 +50,8 @@ pub struct Artifact {
 pub const INSTALLER: &str = "installer";
 
 impl Manifest {
-    /// Parses and checks a manifest: the schema this build reads, a build number, an
-    /// installer, and well-formed sizes and hashes.
+    /// Parses and checks a manifest: the schema this build reads, a build number,
+    /// and well-formed sizes and hashes. Callers require their own component.
     pub fn parse(text: &str) -> Result<Self, String> {
         let m: Self = serde_json::from_str(text).map_err(|e| format!("not a release manifest: {e}"))?;
         if m.schema != MANIFEST_SCHEMA {
@@ -71,15 +71,19 @@ impl Manifest {
                 return Err(format!("{:?}: not a file name", a.name));
             }
         }
-        if m.installer().is_none() {
-            return Err("the release has no installer".into());
-        }
         Ok(m)
     }
 
     /// The installer artefact.
     pub fn installer(&self) -> Option<&Artifact> {
-        self.artifacts.iter().find(|a| a.component == INSTALLER)
+        self.component(INSTALLER)
+    }
+
+    /// The unique artifact for a component.
+    pub fn component(&self, component: &str) -> Option<&Artifact> {
+        let mut entries = self.artifacts.iter().filter(|a| a.component == component);
+        let entry = entries.next()?;
+        entries.next().is_none().then_some(entry)
     }
 
     /// Looks up a release asset by its file name, including the architecture for Linux hubs.
@@ -102,6 +106,10 @@ fn is_sha256(s: &str) -> bool {
 pub struct Release {
     pub tag_name: String,
     #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub draft: bool,
+    #[serde(default)]
     pub assets: Vec<ReleaseAsset>,
 }
 
@@ -123,17 +131,233 @@ impl Release {
     }
 }
 
+/// The exact build's workflow tag. Build labels must be safe to use in a URL.
+pub fn release_tag(build: &str) -> Option<String> {
+    let (version, id) = build.split_once('+')?;
+    let plain = version.starts_with(|c: char| c.is_ascii_digit())
+        && version.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-');
+    (plain && !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()) && id.parse::<u64>().is_ok_and(|n| n > 0))
+        .then(|| format!("v{version}-build.{id}"))
+}
+
+pub const GITHUB_JSON: &str = "application/vnd.github+json";
+
+/// Release metadata fetched by the caller. Missing is an HTTP 404; `has_next` comes from
+/// GitHub's Link header and applies to release lists.
+#[derive(Debug)]
+pub struct ReleasePage {
+    pub body: String,
+    pub has_next: bool,
+}
+
+fn release_manifest<E: From<String>>(
+    release: &Release,
+    get: &mut impl FnMut(&str, &str) -> Result<Option<ReleasePage>, E>,
+) -> Result<Manifest, E> {
+    let url = release.asset_url(MANIFEST_NAME).ok_or_else(|| format!("release {} has no manifest", release.tag_name))?;
+    let page = get(url, "application/json")?.ok_or_else(|| format!("release {} has no manifest", release.tag_name))?;
+    Ok(Manifest::parse(&page.body)?)
+}
+
+/// Finds the exact build using both release tag forms and the paginated published release
+/// list. Only the manifest can establish the build's identity.
+pub fn resolve_exact<E: From<String>>(
+    latest_url: &str,
+    build: &str,
+    mut get: impl FnMut(&str, &str) -> Result<Option<ReleasePage>, E>,
+) -> Result<(Release, Manifest), E> {
+    let tag = release_tag(build).ok_or_else(|| format!("{build} is not a YAAC release build."))?;
+    let (version, _) = build.split_once('+').expect("validated by release_tag");
+    let plain = format!("v{version}");
+    let base = latest_url.strip_suffix("/latest").ok_or_else(|| "invalid release endpoint".to_owned())?;
+    let title = format!("YAAC {build}");
+    let mut seen = std::collections::HashSet::new();
+    let mut mismatch = None;
+    // Try both known tag forms first. Repository lists also find explicitly named custom tags.
+    // Keep the same fetch callback for metadata and manifests.
+    for wanted in [&tag, &plain] {
+        if let Some(page) = get(&format!("{base}/tags/{wanted}"), GITHUB_JSON)?
+            && let Some(found) = inspect_release(Release::parse(&page.body)?, build, &mut seen, &mut mismatch, &mut get)?
+        {
+            return Ok(found);
+        }
+    }
+    for page in 1.. {
+        let Some(list) = get(&format!("{base}?per_page=100&page={page}"), GITHUB_JSON)? else { break };
+        let releases: Vec<Release> = serde_json::from_str(&list.body).map_err(|e| format!("not a GitHub release list: {e}"))?;
+        for release in releases {
+            if (release.tag_name == tag || release.tag_name == plain || release.name.as_deref() == Some(&title))
+                && let Some(found) = inspect_release(release, build, &mut seen, &mut mismatch, &mut get)?
+            {
+                return Ok(found);
+            }
+        }
+        if !list.has_next {
+            break;
+        }
+    }
+    Err(mismatch.unwrap_or_else(|| format!("There is no published release of YAAC {build}.")).into())
+}
+
+fn inspect_release<E: From<String>>(
+    release: Release,
+    build: &str,
+    seen: &mut std::collections::HashSet<String>,
+    mismatch: &mut Option<String>,
+    get: &mut impl FnMut(&str, &str) -> Result<Option<ReleasePage>, E>,
+) -> Result<Option<(Release, Manifest)>, E> {
+    if release.draft || !seen.insert(release.tag_name.clone()) {
+        return Ok(None);
+    }
+    let manifest = release_manifest(&release, get)?;
+    if manifest.label() == build {
+        return Ok(Some((release, manifest)));
+    }
+    *mismatch = Some(format!("release {} is YAAC {}, expected {build}", release.tag_name, manifest.label()));
+    Ok(None)
+}
+
+/// Reads the latest published release and its manifest using the same validation as exact lookup.
+pub fn resolve_latest<E: From<String>>(
+    latest_url: &str,
+    mut get: impl FnMut(&str, &str) -> Result<Option<ReleasePage>, E>,
+) -> Result<(Release, Manifest), E> {
+    let page = get(latest_url, GITHUB_JSON)?.ok_or_else(|| "no release has been published yet".to_owned())?;
+    let release = Release::parse(&page.body)?;
+    if release.draft {
+        return Err("the latest release is a draft".to_owned().into());
+    }
+    let manifest = release_manifest(&release, &mut get)?;
+    Ok((release, manifest))
+}
+
 /// A build's number: the `<id>` of `<version>+<id>` when it is a number. `None` for a
 /// development build (`+dev…`), which has no order and never updates itself.
 pub fn build_number(build: &str) -> Option<u64> {
     build.split_once('+').and_then(|(_, id)| id.trim().parse().ok())
 }
 
-/// Whether a client on another computer (the phone) offers to update the hub's computer to
-/// its own build: both are release builds and the client's is newer (never a downgrade;
-/// docs/install.md#updating-from-the-phone).
+/// Older hubs identify their build in the frozen hello refusal's message.
+pub fn refused_by_build(message: &str) -> Option<String> {
+    let (_, rest) = message.split_once("running hub (")?;
+    let (build, _) = rest.split_once(')')?;
+    (!build.is_empty() && !build.contains(char::is_whitespace)).then(|| build.to_owned())
+}
+
+/// Build observations for saved hubs. The controller may keep the last confirmed build
+/// while disconnected.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HubBuild {
+    pub id: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub build: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum BuildRelation {
+    UiBehind,
+    HubBehind,
+    Equal,
+    Unknown,
+}
+
+fn release_number(build: &str) -> Option<u64> {
+    release_tag(build)?;
+    build_number(build)
+}
+
+fn relation(own: &str, hub: Option<&str>) -> BuildRelation {
+    use std::cmp::Ordering;
+    match (release_number(own), hub.and_then(release_number)) {
+        (Some(own), Some(hub)) => match own.cmp(&hub) {
+            Ordering::Less => BuildRelation::UiBehind,
+            Ordering::Greater => BuildRelation::HubBehind,
+            Ordering::Equal => BuildRelation::Equal,
+        },
+        _ => BuildRelation::Unknown,
+    }
+}
+
+/// Whether the client can offer its exact build to this hub. The route does not affect
+/// eligibility. The hub itself answers whether its host supports updating.
 pub fn offers_host_update(own: &str, hub: Option<&str>) -> bool {
-    matches!((build_number(own), hub.and_then(build_number)), (Some(mine), Some(theirs)) if mine > theirs)
+    relation(own, hub) == BuildRelation::HubBehind
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum UpdateSource {
+    Hub,
+    Github,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct UiOffer {
+    pub build: String,
+    pub source: UpdateSource,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct HubOffer {
+    #[serde(flatten)]
+    pub hub: HubBuild,
+    pub relation: BuildRelation,
+    pub offer: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct UpdateOffers {
+    pub ui: Option<UiOffer>,
+    pub hubs: Vec<HubOffer>,
+}
+
+/// The newest observed hub takes precedence over GitHub. Check GitHub only for a further
+/// update once the installed client and all saved hubs have reached the same build.
+pub fn coordinate(own: &str, hubs: impl IntoIterator<Item = HubBuild>, latest: Option<&str>) -> UpdateOffers {
+    let hubs: Vec<_> = hubs.into_iter().map(|hub| {
+        let relation = relation(own, hub.build.as_deref());
+        let offer = (relation == BuildRelation::HubBehind).then(|| own.to_owned());
+        HubOffer { hub, relation, offer }
+    }).collect();
+    let newest = hubs.iter().filter(|h| h.relation == BuildRelation::UiBehind)
+        .filter_map(|h| h.hub.build.as_deref()).max_by_key(|b| build_number(b));
+    let ui = if let Some(build) = newest {
+        Some(UiOffer { build: build.to_owned(), source: UpdateSource::Hub })
+    } else if hubs.iter().all(|h| h.relation == BuildRelation::Equal)
+        && let Some(build) = latest.filter(|b| relation(own, Some(b)) == BuildRelation::UiBehind)
+    {
+        Some(UiOffer { build: build.to_owned(), source: UpdateSource::Github })
+    } else {
+        None
+    };
+    UpdateOffers { ui, hubs }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DaemonOffer {
+    pub id: yaac_protocol::TargetId,
+    pub name: String,
+    pub status: String,
+    pub can_update_now: bool,
+    pub requires_confirmation: bool,
+}
+
+pub fn daemon_offers(state: &crate::state::AppState) -> Vec<DaemonOffer> {
+    use crate::header::{Banner, daemon_banner};
+    state.targets.iter().filter_map(|t| {
+        let entry = &t.entry;
+        let name = entry.name.as_str();
+        let Banner::OlderDaemon { text, update_now } = daemon_banner(&entry.id, &entry.state, name)? else { return None };
+        let can_update_now = update_now.is_some();
+        Some(DaemonOffer {
+            id: entry.id.clone(), name: name.to_owned(), status: text,
+            can_update_now, requires_confirmation: can_update_now,
+        })
+    }).collect()
 }
 
 /// Time between release checks while the window runs (D145).
@@ -340,10 +564,97 @@ mod tests {
         assert!(edit(&|v| v["build"] = 0.into()).is_err());
         assert!(edit(&|v| v["artifacts"][0]["sha256"] = "abc".into()).unwrap_err().contains("SHA-256"));
         assert!(edit(&|v| v["artifacts"][0]["name"] = "../evil.exe".into()).is_err());
-        assert!(edit(&|v| v["artifacts"][0]["component"] = "app".into()).unwrap_err().contains("installer"));
+        assert!(edit(&|v| v["artifacts"][0]["component"] = "app".into()).unwrap().installer().is_none());
         assert!(Manifest::parse("<html>").is_err());
         // Fields added later are ignored.
         assert!(edit(&|v| v["notes"] = "new".into()).is_ok());
+    }
+
+    fn candidate(tag: &str, build: Option<&str>, manifest: &str) -> serde_json::Value {
+        serde_json::json!({
+            "tag_name": tag, "name": build.map(|b| format!("YAAC {b}")),
+            "assets": [{"name": "manifest.json", "browser_download_url": manifest}]
+        })
+    }
+
+    #[test]
+    fn resolves_workflow_and_plain_tags_using_the_manifest() {
+        const BASE: &str = "https://example.org/releases";
+        let latest = format!("{BASE}/latest");
+        for tag in ["v0.1.0-build.1005", "v0.1.0"] {
+            let release = candidate(tag, None, "/matching-manifest");
+            let resolved = resolve_exact::<String>(&latest, "0.1.0+1005", |url, _| {
+                let body = if url == "/matching-manifest" {
+                    SAMPLE.to_owned()
+                } else if url == format!("{BASE}/tags/{tag}") {
+                    release.to_string()
+                } else {
+                    return Ok(None);
+                };
+                Ok(Some(ReleasePage { body, has_next: false }))
+            }).unwrap();
+            assert_eq!(resolved.0.tag_name, tag);
+            assert_eq!(resolved.1.label(), "0.1.0+1005");
+        }
+    }
+
+    #[test]
+    fn exact_lookup_follows_pages_and_refuses_a_manifest_for_a_different_build() {
+        const BASE: &str = "https://example.org/releases";
+        let latest = format!("{BASE}/latest");
+        let build = "0.1.0+1005";
+        let direct = candidate("v0.1.0-build.1005", Some(build), "/wrong-manifest");
+        let page1 = serde_json::json!([candidate("v0.2.0", None, "/unrelated")]);
+        let page2 = serde_json::json!([candidate("v0.1.0", None, "/matching-manifest")]);
+        let wrong = SAMPLE.replace("1005", "1004");
+        let mut requested = Vec::new();
+        for expected in [false, true] {
+            requested.clear();
+            let result = resolve_exact::<String>(&latest, build, |url, _| {
+                requested.push(url.to_owned());
+                let body = match url {
+                    "/wrong-manifest" => wrong.clone(),
+                    "/matching-manifest" => SAMPLE.to_owned(),
+                    _ if url.ends_with("/tags/v0.1.0-build.1005") => direct.to_string(),
+                    _ if url.ends_with("page=1") => page1.to_string(),
+                    _ if expected && url.ends_with("page=2") => page2.to_string(),
+                    _ => return Ok(None),
+                };
+                Ok(Some(ReleasePage { body, has_next: url.ends_with("page=1") }))
+            });
+            assert!(requested.iter().any(|url| url.ends_with("page=2")));
+            if expected {
+                assert_eq!(result.unwrap().1.label(), build);
+            } else {
+                assert!(result.unwrap_err().contains("YAAC 0.1.0+1004, expected 0.1.0+1005"));
+            }
+        }
+    }
+
+    #[test]
+    fn coordinator_chooses_an_exact_hub_first_then_updates_older_hubs() {
+        let hub = |id: &str, build: Option<&str>| HubBuild { id: id.into(), name: None, build: build.map(str::to_owned) };
+        let routes = [
+            hub("local", Some("0.1.0+1004")),
+            hub("wsl", Some("0.1.0+1008")),
+            hub("tailscale", Some("0.1.0+1007")),
+        ];
+        let latest = Some("0.1.0+1009");
+        let offers = coordinate("0.1.0+1005", routes.clone(), latest);
+        assert_eq!(offers.ui.unwrap(), UiOffer { build: "0.1.0+1008".into(), source: UpdateSource::Hub });
+        assert_eq!(offers.hubs.iter().map(|h| h.relation).collect::<Vec<_>>(), [BuildRelation::HubBehind, BuildRelation::UiBehind, BuildRelation::UiBehind]);
+        assert_eq!(offers.hubs[0].offer.as_deref(), Some("0.1.0+1005"));
+
+        assert!(coordinate("0.1.0+1008", routes.clone(), latest).ui.is_none());
+        let offers = coordinate("0.1.0+1009", routes.clone(), latest);
+        assert!(offers.hubs.iter().all(|h| h.offer.as_deref() == Some("0.1.0+1009")));
+
+        let equal = routes.clone().map(|h| hub(&h.id, Some("0.1.0+1008")));
+        assert_eq!(coordinate("0.1.0+1008", equal.clone(), latest).ui.unwrap().source, UpdateSource::Github);
+        assert!(coordinate("0.1.0+1008", equal, Some("0.1.0+1008")).ui.is_none());
+        let unknown = coordinate("0.1.0+1008", [hub("unknown", None)], latest);
+        assert!(unknown.ui.is_none() && unknown.hubs[0].relation == BuildRelation::Unknown);
+        assert!(coordinate("0.1.0+dev", routes, latest).ui.is_none());
     }
 
     #[test]

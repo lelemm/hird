@@ -173,9 +173,32 @@ pub(crate) fn pc_update(pc: &str, own: &str, hub: &yaac_core::state::HubState) -
 }
 
 impl YaacApp {
-    /// **Update YAAC on <pc>** for the attached hub on another computer.
+    /// **Update YAAC on <pc>** for the currently selected attach route.
     pub(crate) fn pc_update_view(&self) -> Option<PcUpdate> {
-        pc_update(&self.remote_pc()?, crate::BUILD, &self.client.state.hub)
+        pc_update(&self.update_hub_name()?, crate::BUILD, &self.client.state.hub)
+    }
+
+    /// The label for an update to the current hub, local socket or bridge included.
+    pub(crate) fn update_hub_name(&self) -> Option<String> {
+        if self.hub.is_none() && self.client.state.hub.build.is_none() {
+            return None;
+        }
+        self.desk_hubs.as_ref().map(|d| d.saved.current().name())
+            .or_else(|| self.client.state.hub.host_name.clone())
+            .or_else(|| self.remote_pc())
+    }
+
+    /// A desktop attaches to one hub at a time. Selecting an inactive hub opens its own
+    /// confirmation and update progress on that route.
+    pub(crate) fn other_hub_updates(&self) -> Vec<(usize, String)> {
+        let Some(desk) = &self.desk_hubs else { return Vec::new() };
+        self.update_offers().hubs.into_iter().enumerate()
+            .filter(|(index, _)| *index != desk.saved.selected)
+            .filter_map(|(index, offer)| {
+                let build = yaac_core::update::build_number(offer.offer.as_deref()?)?;
+                let name = offer.hub.name?;
+                Some((index, format!("Update YAAC on {name} to build {build}")))
+            }).collect()
     }
 
     /// The saved hubs, for the drop-down and Settings → Hubs (empty outside a desktop window).

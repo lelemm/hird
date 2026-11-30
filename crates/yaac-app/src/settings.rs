@@ -1563,7 +1563,45 @@ fn advanced(ui: &mut egui::Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
     #[cfg(feature = "hub")]
     {
         reclaim_offer(ui, app, actions);
+        if let Some(offer) = app.update_offers().ui
+            && let Some(caption) = app.updater.caption()
+        {
+            let label = match caption.action {
+                Some(crate::updater::CaptionAction::Download) => match offer.source {
+                    yaac_core::update::UpdateSource::Hub => format!("Update YAAC (this window) to build {}", yaac_core::update::build_number(&offer.build).unwrap_or_default()),
+                    yaac_core::update::UpdateSource::Github => "Update YAAC".to_owned(),
+                },
+                Some(crate::updater::CaptionAction::Install) => "Restart to update".to_owned(),
+                None => caption.tooltip.clone(),
+            };
+            if caption.action.is_none() {
+                ui.label(widgets::secondary(label, &p));
+            } else if widgets::primary(ui, &p, &label, None).on_hover_text(caption.tooltip).clicked() {
+                match caption.action {
+                    Some(crate::updater::CaptionAction::Download) => app.updater.download(),
+                    Some(crate::updater::CaptionAction::Install) => {
+                        if let Err(e) = app.install_update() {
+                            app.updater.notice = Some(e);
+                        }
+                    }
+                    None => {}
+                }
+            }
+        }
+        for daemon in yaac_core::update::daemon_offers(&app.client.state) {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(widgets::secondary(&daemon.status, &p));
+                if daemon.can_update_now && widgets::plain(ui, &p, "Update now", None).clicked() {
+                    actions.push(Action::UpdateDaemon(daemon.id));
+                }
+            });
+        }
         pc_update_section(ui, app, actions);
+        for (index, label) in app.other_hub_updates() {
+            if widgets::plain(ui, &p, &label, None).on_hover_text("Switch to this hub to review the update.").clicked() {
+                actions.push(Action::SelectHub(index));
+            }
+        }
         transfer_section(ui, app, actions);
     }
     widgets::heading(ui, "Cache");
@@ -1782,7 +1820,7 @@ pub(crate) fn wsl_update_offer(ui: &mut egui::Ui, app: &mut YaacApp, actions: &m
 /// Settings → Advanced → Hub → **Update YAAC on <pc>** (P453): the hub on another computer
 /// is older than this window.
 #[cfg(feature = "hub")]
-fn pc_update_section(ui: &mut egui::Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
+pub(crate) fn pc_update_section(ui: &mut egui::Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
     let p = app.p;
     let Some(view) = app.pc_update_view() else {
         app.ui.pc_update_confirm = false;

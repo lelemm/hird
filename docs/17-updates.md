@@ -88,6 +88,11 @@ Android runs one controller per saved hub. It passes their `shell.hub` records (
 slot as `id` if needed) to `NativeController.updateOffers(ownBuild, hubsJson, latestBuild)`.
 The result has the same `ui` and `hubs` fields. Its UI action updates this phone to `ui.build`
 and each hub action goes to that hub's controller. Daemon rows and actions come from the
-individual controller's `shell.updates.daemons`. When any known hub is newer, the UI offer uses
+individual controller's `shell.updates.daemons`. After confirmation, Android sends
+`updates.daemonNow {id}` to that controller. When any known hub is newer, the UI offer uses
 the highest hub build. Older hubs can be updated after the UI reaches that build. With equal
 hub builds a newer verified GitHub release can be offered to the UI.
+
+The desktop keeps the last observed build for each saved route. It refreshes inactive local
+socket and Tailscale routes in the background and observes a bridged hub through its normal
+attach when selected. Unknown builds cannot establish that every saved hub is equal.
