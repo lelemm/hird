@@ -8,6 +8,37 @@ import org.junit.Test
 
 class HubsTest {
     @Test
+    fun a_failed_address_follows_the_same_identity_and_preserves_the_phone_entry() {
+        val saved = HubList().add("laptop", "Home")!!.add("other")!!.add("arch")!!
+        val old = "laptop:47380"
+        val arch = "arch:47380"
+        val known = saved.hello(old, "h-stable", "laptop").select(old)
+        val reloaded = HubList.decode(known.encode())
+        assertEquals("h-stable", reloaded.current?.hubId)
+
+        assertNull(reloaded.findMove(old) { HubList.Answer("h-unrelated", "other", emptyList()) })
+        val moved = reloaded.findMove(old) { hub ->
+            if (hub.address == arch) HubList.Answer("h-stable", "arch", emptyList()) else null
+        }!!
+        val result = reloaded.applyMoved(old, moved)!!
+        assertEquals(old, result.list.current?.id)
+        assertEquals(arch, result.list.current?.address)
+        assertEquals("Home", result.list.current?.label)
+        assertEquals(reloaded.current?.slot, result.list.current?.slot)
+        assertEquals(listOf(arch), result.merged.map { it.address })
+        assertNull(reloaded.applyMoved(old, moved.copy(hubId = "h-unrelated")))
+    }
+
+    @Test
+    fun a_bare_address_requires_the_destinations_move_record() {
+        val saved = HubList().add("100.91.112.95")!!.add("arch")!!
+        val old = "100.91.112.95:47380"
+        assertNull(saved.findMove(old) { HubList.Answer("h-hub", "arch", emptyList()) })
+        val move = saved.findMove(old) { HubList.Answer("h-hub", "arch", listOf(old)) }
+        assertEquals(HubMove("h-hub", "arch:47380", "arch"), move)
+    }
+
+    @Test
     fun addingSelectsAndNormalizes() {
         val one = HubList().add("desk")!!
         assertEquals("desk:47380", one.selected)

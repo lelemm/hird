@@ -253,10 +253,13 @@ fn run(config: HubConfig, only_if_wanted: bool) -> Result<HubExit, HubError> {
         listener.remove();
         let (worker, clients) = core.finish();
         drop(clients);
-        // Let each window's writer send what is queued (the `hub/shutdown` answer).
-        while let Ok(writer) = writers_rx.try_recv() {
-            let _ = tokio::time::timeout(Duration::from_millis(500), writer).await;
-        }
+        // Drain all clients concurrently, including the final hub/moved or shutdown answer.
+        let drain = async {
+            while let Ok(writer) = writers_rx.try_recv() {
+                let _ = writer.await;
+            }
+        };
+        let _ = tokio::time::timeout(Duration::from_secs(2), drain).await;
         // Give aborted supervisors a moment to drop their streams (killing the children).
         tokio::time::sleep(Duration::from_millis(20)).await;
         drop(rx);

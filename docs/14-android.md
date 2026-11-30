@@ -1,6 +1,6 @@
 # 14 — Android
 
-**Confirmed** (P372, P373, P375, P403, P405, P406, P445). Post-MVP ([01](01-overview.md#mvp-scope)).
+**Confirmed** (P372, P373, P375, P403, P405, P406, P445, P452). Post-MVP ([01](01-overview.md#mvp-scope)).
 Full Windows parity (P374) remains **Proposed**.
 
 ## What it is (P372)
@@ -138,7 +138,8 @@ hub reaches another, and each hub still sees one ordinary client.
   reattaching) wins: it is kept over the stored value and written to the hub once they are in.
 - **Which hub is which.** `hub/hello` names the hub: `hubId` (stable per hub install) and
   `hostName` (the PC's name) ([02](02-architecture.md#attaching-over-tailscale)). The shell view
-  shows them as `hub.id`, `hub.name` and `hub.address` (the address the controller dials). Two saved
+  shows them as `hub.id`, `hub.name` and `hub.address` (the address the controller dials). The app
+  remembers the identity and host name when a saved hub answers. Two saved
   addresses that answer with the same `hubId` are one hub. An older hub sends neither field, and
   the phone then knows that hub by its address. **A label the user gave the hub wins (P427):**
   it is the hub's name everywhere, and `hub.name` (else the host) is then shown beside it as the
@@ -152,7 +153,7 @@ hub reaches another, and each hub still sees one ordinary client.
   raise notifications, tagged with the hub's name; opening one switches to its hub and opens the
   thread, and its Allow once / Deny go to that hub. A call stays with its hub when another is
   selected. Details in [07](07-ui.md#several-hubs-on-android).
-- **When the hub moves (P412).** A hub moved to another machine ([15](15-hub-transfer.md)) sends
+- **When the hub moves (P412, P452).** A hub moved to another machine ([15](15-hub-transfer.md)) sends
   `hub/moved {hubId, address, hostName}` before it exits; the controller shows it as
   `shell.hub.movedTo`. The phone then changes that saved hub's address to the new one and keeps
   everything else: its key (the address it was first saved with), slot, label, data directory
@@ -160,8 +161,11 @@ hub reaches another, and each hub still sees one ordinary client.
   saved hub at the new address, or answering with the same `hubId`, is the same hub: it is merged
   in (its label is used when the moved one has none; its attach and data go) and the selection
   follows. The hub's controller is then started again on the new address and attaches once the new
-  hub is up; a call on that hub ends with the old controller. Transfer itself is in **Settings →
-  Advanced → Hub**, as on the PC.
+  hub is up; a call on that hub ends with the old controller. A stale endpoint can also answer
+  with its move record. If the address cannot be reached, the app checks other saved
+  controllers' current hellos for its recorded `hubId`, or the recorded old address when that
+  entry has no ID. It follows a verified match and shows *‹old› moved to ‹host›; switched*.
+  Transfer itself is in **Settings → Advanced → Hub**, as on the PC.
 - **Cost.** Each saved hub is an attach and a controller kept running (some MB of native memory
   and the radio waking for its frames) whether or not it is shown — the price of its
   notifications. Remove a hub you no longer use.

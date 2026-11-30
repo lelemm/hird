@@ -258,38 +258,56 @@ pub(crate) mod tests {
     /// A hub on `listener` for one connection: answers `hub/hello` with `hello`, then sends
     /// `after_hello`; every other request gets `{}`.
     fn fake_hub(listener: TcpListener, hello: Value, after_hello: Vec<Message>) {
+        fake_hub_accepts(listener, hello, after_hello, 1);
+    }
+
+    fn fake_hub_accepts(listener: TcpListener, hello: Value, after_hello: Vec<Message>, accepts: usize) {
         std::thread::spawn(move || {
-            let Ok((mut stream, _)) = listener.accept() else { return };
-            stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
-            let mut decoder = FrameDecoder::new();
-            let mut buf = [0; 8192];
-            let send = |stream: &mut std::net::TcpStream, m: &Message| {
-                let mut bytes = Vec::new();
-                encode_message_frame(&serde_json::to_vec(m).unwrap(), &mut bytes).unwrap();
-                stream.write_all(&bytes).is_ok()
-            };
-            loop {
-                let Ok(size) = stream.read(&mut buf) else { return };
-                if size == 0 { return }
-                let Ok(frames) = decoder.decode(&buf[..size]) else { return };
-                for frame in frames {
-                    let Frame::Message(bytes) = frame else { continue };
-                    let Ok(Message::Request { id, method, .. }) = serde_json::from_slice(&bytes) else { continue };
-                    let hello_now = method == yaac_protocol::attach::names::HELLO;
-                    let result = if hello_now { hello.clone() } else { json!({}) };
-                    if !send(&mut stream, &Message::Response { id, result }) { return }
-                    if hello_now {
-                        for m in &after_hello {
-                            if !send(&mut stream, m) { return }
-                        }
-                    }
-                }
+            for _ in 0..accepts {
+                let Ok((stream, _)) = listener.accept() else { return };
+                let (hello, after_hello) = (hello.clone(), after_hello.clone());
+                std::thread::spawn(move || answer_hello(stream, hello, after_hello));
             }
         });
     }
 
+    fn answer_hello(mut stream: std::net::TcpStream, hello: Value, after_hello: Vec<Message>) {
+        stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        let mut decoder = FrameDecoder::new();
+        let mut buf = [0; 8192];
+        let send = |stream: &mut std::net::TcpStream, m: &Message| {
+            let mut bytes = Vec::new();
+            encode_message_frame(&serde_json::to_vec(m).unwrap(), &mut bytes).unwrap();
+            stream.write_all(&bytes).is_ok()
+        };
+        loop {
+            let Ok(size) = stream.read(&mut buf) else { return };
+            if size == 0 { return }
+            let Ok(frames) = decoder.decode(&buf[..size]) else { return };
+            for frame in frames {
+                let Frame::Message(bytes) = frame else { continue };
+                let Ok(Message::Request { id, method, .. }) = serde_json::from_slice(&bytes) else { continue };
+                let hello_now = method == yaac_protocol::attach::names::HELLO;
+                let result = if hello_now { hello.clone() } else { json!({}) };
+                let reply = if hello_now && result.get("hubMoved").is_some() {
+                    Message::Error { id: Some(id), error: yaac_protocol::rpc::ErrorObject::new(
+                        yaac_protocol::rpc::ErrorCode::from_wire(yaac_protocol::attach::HUB_MOVED), "The hub moved."
+                    ).with_data(result["hubMoved"].clone()) }
+                } else {
+                    Message::Response { id, result }
+                };
+                if !send(&mut stream, &reply) { return }
+                if hello_now {
+                    for m in &after_hello {
+                        if !send(&mut stream, m) { return }
+                    }
+                }
+            }
+        }
+    }
+
     pub(crate) fn local(dir: &std::path::Path) -> AttachConfig {
-        AttachConfig { paths: yaac_hub::HubPaths::under(dir), exe: PathBuf::new(), autostart: None, start_timeout: Duration::from_millis(200), remote: None, bridge: None }
+        AttachConfig { paths: yaac_hub::HubPaths::under(dir), exe: PathBuf::new(), autostart: None, start_timeout: Duration::from_millis(200), remote: None, bridge: None, expected_hub_id: None }
     }
 
     pub(crate) fn window(config: AttachConfig) -> YaacApp {
@@ -649,6 +667,63 @@ pub(crate) mod tests {
         app.apply(vec![Action::RemoveHub(2)]);
         app.apply(vec![Action::RemoveHub(1)]);
         assert_eq!(app.desk_hubs.as_ref().unwrap().saved.hubs.len(), 2, "the attached hub is not removed");
+    }
+
+    #[test]
+    fn a_refused_address_follows_only_a_verified_saved_hub() {
+        for remember_old_id in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let config = local(dir.path());
+            let old = TcpListener::bind("127.0.0.1:0").unwrap();
+            let wrong = TcpListener::bind("127.0.0.1:0").unwrap();
+            let destination = TcpListener::bind("127.0.0.1:0").unwrap();
+            let old = {
+                let address = old.local_addr().unwrap().to_string();
+                drop(old);
+                address
+            };
+            let wrong_address = wrong.local_addr().unwrap().to_string();
+            let new_address = destination.local_addr().unwrap().to_string();
+            fake_hub(wrong, json!({ "build": crate::BUILD, "targets": [], "hubId": "h-unrelated" }), vec![]);
+            fake_hub_accepts(destination, json!({
+                "build": crate::BUILD, "targets": [], "hubId": "h-kept", "hostName": "newbox",
+                "movedFrom": if remember_old_id { vec![] } else { vec![old.clone()] }
+            }), vec![], 2);
+            let old_id = remember_old_id.then_some("h-kept");
+            save_hubs(&config.paths.config_dir, json!({
+                "hubs": [{ "address": old, "hubId": old_id, "hostName": "oldbox" },
+                         { "address": wrong_address }, { "address": new_address }],
+                "selected": old,
+            }));
+            let mut app = window(config.clone());
+            wait(&mut app, "the window did not follow the matching hub", |a|
+                a.client.state.hub.attached && attached_to(a).as_deref() == Some(new_address.as_str()));
+            assert!(app.client.errors.iter().any(|e| e.text == "oldbox moved to newbox; switched"));
+            let saved = super::super::hubs::SavedHubs::load(&config.paths.config_dir);
+            assert_eq!(saved.current().address.as_deref(), Some(new_address.as_str()));
+            assert_eq!(saved.current().hub_id.as_deref(), Some("h-kept"));
+        }
+    }
+
+    #[test]
+    fn a_stale_address_can_answer_hello_with_its_move_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = local(dir.path());
+        let stale = TcpListener::bind("127.0.0.1:0").unwrap();
+        let arrival = TcpListener::bind("127.0.0.1:0").unwrap();
+        let old_address = stale.local_addr().unwrap().to_string();
+        let new_address = arrival.local_addr().unwrap().to_string();
+        fake_hub(stale, json!({ "hubMoved": {
+            "hubId": "h-kept", "address": new_address, "hostName": "destination",
+            "via": { "kind": "local" }
+        } }), vec![]);
+        fake_hub(arrival, json!({ "build": crate::BUILD, "targets": [], "hubId": "h-kept" }), vec![]);
+        save_hubs(&config.paths.config_dir, json!({
+            "hubs": [{ "address": old_address }], "selected": old_address,
+        }));
+        let mut app = window(config);
+        wait(&mut app, "the window did not follow the redirect", |a|
+            a.client.state.hub.attached && attached_to(a).as_deref() == Some(new_address.as_str()));
     }
 
     #[test]

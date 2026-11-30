@@ -78,6 +78,7 @@ impl Profile {
             start_timeout: Duration::from_secs(15),
             remote: None,
             bridge: None,
+            expected_hub_id: None,
         }
     }
 

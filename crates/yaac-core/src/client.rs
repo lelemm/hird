@@ -308,6 +308,7 @@ pub struct Client {
     /// runs, because `yaacd` remembers them and answers a repeated id with the old outcome.
     run: String,
     build: String,
+    expected_hub_id: Option<String>,
     warm: Vec<ThreadKey>,
     /// Errors that have not been dismissed.
     pub errors: Vec<ClientError>,
@@ -429,6 +430,7 @@ impl Client {
             ops: 0,
             run: String::new(),
             build: build.into(),
+            expected_hub_id: None,
             warm: Vec::new(),
             errors: Vec::new(),
             next_error: 0,
@@ -482,6 +484,25 @@ impl Client {
         c.state.client_id = Some(client_id);
         c.hello();
         c
+    }
+
+    /// Pin a saved hub's identity before processing its hello.
+    pub fn expect_hub(&mut self, id: Option<String>) {
+        self.expected_hub_id = id.filter(|id| !id.is_empty());
+    }
+
+    /// Show a dismissible window-wide notice.
+    pub fn notice(&mut self, text: impl Into<String>) {
+        self.error(None, text);
+    }
+
+    fn record_hub_move(&mut self, value: Value) {
+        let Ok(moved) = serde_json::from_value::<attach::HubMoved>(value) else { return };
+        if !moved.hub_id.is_empty()
+            && self.expected_hub_id.as_ref().is_none_or(|id| id == &moved.hub_id)
+        {
+            self.state.hub.moved = Some(moved);
+        }
     }
 
     fn hello(&mut self) {
@@ -1163,6 +1184,13 @@ impl Client {
             | Call::ImportFont(_) | Call::FontsList | Call::FontRead { .. } => self.on_import_result(call, result),
             Call::Hello => {
                 let Ok(hello) = serde_json::from_value::<HelloResult>(result) else { return };
+                if let Some(expected) = &self.expected_hub_id
+                    && hello.hub_id.as_ref() != Some(expected)
+                {
+                    self.state.hub.last_error = Some("This address answered as a different hub.".into());
+                    return;
+                }
+                self.expected_hub_id = hello.hub_id.clone().filter(|id| !id.is_empty());
                 self.host_update_after_hello(&hello.build);
                 if hello.build != self.build {
                     // The hub accepted the hello but is another build: only `hub/shutdown` is
@@ -1192,6 +1220,7 @@ impl Client {
                 }
                 self.state.hub.hub_id = hello.hub_id;
                 self.state.hub.host_name = hello.host_name;
+                self.state.hub.moved_from = hello.moved_from;
                 self.state.hub.build = Some(hello.build);
                 self.request(hub_names::SETTINGS_GET, json!({}), Call::HubSettings);
                 self.request(hub_names::VIEW_GET, json!({}), Call::View);
@@ -1944,6 +1973,12 @@ impl Client {
                         HelloOutcome::WindowOutdated { message: error.message.clone() }
                     }
                     hub_names::HUB_OUTDATED => HelloOutcome::HubOutdated { hub_build: String::new() },
+                    attach::HUB_MOVED => {
+                        if let Some(data) = &error.data {
+                            self.record_hub_move(data.clone());
+                        }
+                        HelloOutcome::Pending
+                    }
                     _ => HelloOutcome::Pending,
                 };
                 self.state.hub.last_error = Some(error.message.clone());
@@ -2065,11 +2100,7 @@ impl Client {
         match method {
             attach::names::UPDATE_PROGRESS => self.on_host_update_progress(params),
             attach::names::TRANSFER_PROGRESS => self.on_transfer_progress(params),
-            attach::names::MOVED => {
-                if let Ok(moved) = serde_json::from_value::<attach::HubMoved>(params) {
-                    self.state.hub.moved = Some(moved);
-                }
-            }
+            attach::names::MOVED => self.record_hub_move(params),
             attach::names::BROWSER_HOST_CHANGED => {
                 if let Ok(state) = serde_json::from_value::<attach::BrowserHostState>(params) {
                     let key = ThreadKey { target: state.target.clone(), thread: state.thread_id.clone() };

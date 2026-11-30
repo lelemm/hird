@@ -1094,7 +1094,14 @@ impl Core {
         let ssh_dir = self.transfer_ssh_dir();
         let transfer = self.transfer.as_ref().unwrap();
         let routes = &transfer.routes;
-        let (settings, mut files) = rewrite_settings(&self.settings, &x, &transfer.host_name, Some(&ssh_dir), &to, routes);
+        let (mut settings, mut files) = rewrite_settings(&self.settings, &x, &transfer.host_name, Some(&ssh_dir), &to, routes);
+        if let crate::protocol::TailscaleAttach::Listening { addresses, .. } = &self.tailscale {
+            for address in addresses {
+                if !settings.moved_from.contains(address) {
+                    settings.moved_from.push(address.clone());
+                }
+            }
+        }
         if let Some(jump) = transfer.jump.as_ref().filter(|j| j.prepared.is_some()) {
             let staged = format!("data/ssh/keys/{}/", jump.setup.identity);
             files.retain(|file| !file.name.starts_with(&staged));

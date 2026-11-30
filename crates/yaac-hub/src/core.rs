@@ -1468,6 +1468,7 @@ impl Core {
             client_id: self.settings.client_id.clone(),
             hub_id: self.settings.hub_id.clone(),
             host_name: Some(self.cfg.host_name.clone()).filter(|n| !n.is_empty()),
+            moved_from: self.settings.moved_from.clone(),
         }))
     }
 

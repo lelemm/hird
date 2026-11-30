@@ -54,6 +54,8 @@ pub struct AttachConfig {
     /// replaced from here, like a remote hub. For a hub in this PC's WSL the bridge's `wsl.exe`
     /// boots the distro when it is stopped, and its system service starts the hub (P416).
     pub bridge: Option<Bridge>,
+    /// The identity this route must answer with before attaching.
+    pub expected_hub_id: Option<String>,
 }
 
 /// A command whose standard streams reach a hub that moved to one of this PC's targets.
@@ -100,18 +102,18 @@ impl AttachConfig {
         let paths = HubPaths::from_env().map_err(|e| e.to_string())?;
         let exe = std::env::current_exe().map_err(|e| format!("cannot find the yaac binary: {e}"))?;
         let autostart = Autostart::from_env(exe.clone()).ok();
-        Ok(Self { paths, exe, autostart, start_timeout: Duration::from_secs(8), remote: None, bridge: None })
+        Ok(Self { paths, exe, autostart, start_timeout: Duration::from_secs(8), remote: None, bridge: None, expected_hub_id: None })
     }
 
     /// A hub on another machine at `address` (`host:port`); `paths` holds this client's files.
     pub fn remote(address: String, paths: HubPaths) -> Self {
-        Self { paths, exe: PathBuf::new(), autostart: None, start_timeout: Duration::from_secs(10), remote: Some(address), bridge: None }
+        Self { paths, exe: PathBuf::new(), autostart: None, start_timeout: Duration::from_secs(10), remote: Some(address), bridge: None, expected_hub_id: None }
     }
 
     /// A hub that moved to one of this PC's targets, through `bridge`; `paths` holds this
     /// client's files.
     pub fn bridged(bridge: Bridge, paths: HubPaths) -> Self {
-        Self { paths, exe: PathBuf::new(), autostart: None, start_timeout: Duration::from_secs(25), remote: None, bridge: Some(bridge) }
+        Self { paths, exe: PathBuf::new(), autostart: None, start_timeout: Duration::from_secs(25), remote: None, bridge: Some(bridge), expected_hub_id: None }
     }
 
     /// Whether the hub is not this PC's local one (never started or replaced by this client).
@@ -165,7 +167,7 @@ mod tests {
         assert_eq!(machine_name("100.64.0.7:47380"), "100.64.0.7");
         assert_eq!(machine_name("[fd7a:115c::1]:47380"), "fd7a:115c::1");
         assert_eq!(machine_name("desk"), "desk");
-        let local = AttachConfig { paths, exe: PathBuf::new(), autostart: None, start_timeout: Duration::from_secs(1), remote: None, bridge: None };
+        let local = AttachConfig { paths, exe: PathBuf::new(), autostart: None, start_timeout: Duration::from_secs(1), remote: None, bridge: None, expected_hub_id: None };
         assert!(local.mismatch_text().is_none());
     }
 
@@ -309,6 +311,21 @@ fn connect(config: &AttachConfig, waker: &Waker) -> std::io::Result<HubClient> {
         Some(address) => connect_remote(address, waker),
         None => HubClient::connect_with_waker(&config.paths.socket(), move || w()),
     }
+}
+
+/// Ask a saved address its identity without starting a hub or opening any SSH/WSL bridge.
+pub(crate) fn probe_hub(config: &AttachConfig) -> Option<yaac_protocol::attach::HelloResult> {
+    if config.bridge.is_some() {
+        return None;
+    }
+    let waker: Waker = Arc::new(|| {});
+    let link = connect(config, &waker).ok()?;
+    let result = link.request_blocking(
+        yaac_protocol::attach::names::HELLO,
+        serde_json::json!({ "build": crate::BUILD }),
+        Duration::from_secs(3),
+    ).ok()?;
+    serde_json::from_value(result).ok()
 }
 
 /// Resolves `host:port` (a Tailscale name or an address) and connects to the first address

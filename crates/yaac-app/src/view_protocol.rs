@@ -31,7 +31,7 @@ pub enum Mode {
     /// A hub on another machine at `address` (`host:port`, its Tailscale attach listener).
     /// `data_dir` holds this client's own files.
     #[cfg(feature = "hub")]
-    Hub { address: String, data_dir: std::path::PathBuf },
+    Hub { address: String, data_dir: std::path::PathBuf, expected_hub_id: Option<String> },
 }
 
 /// How the controller starts.
@@ -94,18 +94,20 @@ fn launch(options: Options) -> crate::Launch {
     match options.mode {
         Mode::Demo(scenario) => crate::wpf::demo_launch(scenario, theme),
         #[cfg(feature = "hub")]
-        Mode::Hub { address, data_dir } => {
+        Mode::Hub { address, data_dir, expected_hub_id } => {
             let paths = yaac_hub::HubPaths {
                 config_dir: data_dir.join("config"),
                 data_dir: data_dir.clone(),
                 runtime_dir: data_dir.join("run"),
             };
+            let mut attach = crate::attach::AttachConfig::remote(address, paths);
+            attach.expected_hub_id = expected_hub_id;
             crate::Launch {
                 demo: None,
                 theme,
                 shots: None,
                 host_windows: false,
-                attach: Some(crate::attach::AttachConfig::remote(address, paths)),
+                attach: Some(attach),
                 desk_hubs: None,
                 display: crate::display::DisplayState::default(),
                 shell: crate::tray::Shell::new(),

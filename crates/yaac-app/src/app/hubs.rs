@@ -86,6 +86,16 @@ impl SavedHub {
         }
     }
 
+    /// A live hello can prove an existing identity or an address recorded by the transfer.
+    pub(super) fn matches_hello(&self, hello: &yaac_protocol::attach::HelloResult) -> bool {
+        let Some(id) = hello.hub_id.as_deref().filter(|id| !id.is_empty()) else { return false };
+        match &self.hub_id {
+            Some(expected) => expected == id,
+            None => self.bridge().is_none() && self.address.as_ref().is_some_and(|address|
+                hello.moved_from.iter().filter_map(|a| normalize(a)).any(|a| a.eq_ignore_ascii_case(address))),
+        }
+    }
+
     /// The label the user gave it (Add a hub, Rename…), when there is one.
     pub(crate) fn label(&self) -> Option<&str> {
         self.label.as_deref().map(str::trim).filter(|l| !l.is_empty())
@@ -147,6 +157,13 @@ struct Writer {
     generation: Arc<AtomicU64>,
 }
 
+#[derive(Debug)]
+struct LaunchSelection {
+    saved: Option<String>,
+    previous: Option<String>,
+    temporary: Option<String>,
+}
+
 /// The saved hubs and which one the window attaches to.
 pub(crate) struct SavedHubs {
     pub hubs: Vec<SavedHub>,
@@ -160,6 +177,9 @@ pub(crate) struct SavedHubs {
     /// Tests write synchronously.
     sync_writes: bool,
     writer: Writer,
+    /// Exact persisted key, including profiles whose selection was implicit.
+    stored_selection: Option<String>,
+    launch: Option<LaunchSelection>,
 }
 
 impl std::fmt::Debug for SavedHubs {
@@ -248,10 +268,11 @@ impl SavedHubs {
         if hubs.is_empty() && !existed {
             hubs.push(SavedHub::local());
         }
-        let selected = file.selected.and_then(|k| hubs.iter().position(|h| h.key() == k));
+        let stored_selection = file.selected;
+        let selected = stored_selection.as_ref().and_then(|k| hubs.iter().position(|h| h.key() == *k));
         let saved_remote = hubs.iter().position(|h| !h.is_local());
         let selected = selected.or_else(|| cfg!(target_os = "linux").then_some(saved_remote).flatten()).unwrap_or(0);
-        Self { hubs, selected, existed, pending: false, path, sync_writes: cfg!(test), writer: Writer::default() }
+        Self { hubs, selected, existed, pending: false, path, sync_writes: cfg!(test), writer: Writer::default(), stored_selection, launch: None }
     }
 
     /// The hub the window attaches to (an unattached placeholder when the list is empty).
@@ -281,7 +302,13 @@ impl SavedHubs {
     }
 
     fn file(&self) -> File {
-        File { hubs: self.hubs.clone(), selected: self.hubs.get(self.selected).map(SavedHub::key) }
+        match &self.launch {
+            None => File { hubs: self.hubs.clone(), selected: self.hubs.get(self.selected).map(SavedHub::key) },
+            Some(launch) => File {
+                hubs: self.hubs.iter().filter(|h| launch.temporary.as_ref() != Some(&h.key())).cloned().collect(),
+                selected: launch.saved.clone(),
+            },
+        }
     }
 
     fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -293,12 +320,13 @@ impl SavedHubs {
         Ok(())
     }
 
-    fn save(&self) {
+    fn save(&mut self) {
         if self.pending {
             return;
         }
-        let Some(path) = self.path.clone() else { return };
         let file = self.file();
+        self.stored_selection.clone_from(&file.selected);
+        let Some(path) = self.path.clone() else { return };
         let Ok(bytes) = serde_json::to_vec_pretty(&file) else { return };
         let generation = self.writer.generation.fetch_add(1, Ordering::SeqCst) + 1;
         let write = {
@@ -413,22 +441,49 @@ impl SavedHubs {
         true
     }
 
-    /// Selects or adds a direct Tailscale address from the command line, before the window
-    /// opens. A failed write is reported before any connection is attempted.
+    /// Selects a direct Tailscale address for this launch.
     #[cfg(feature = "desktop")]
     pub(crate) fn select_remote_for_launch(&mut self, address: &str) -> Result<(), String> {
         let address = remote_address(address)?;
+        let saved = self.stored_selection.clone();
+        let previous = self.hubs.get(self.selected).map(SavedHub::key);
+        let mut temporary = None;
         self.selected = self.hubs.iter().position(|h| h.bridge().is_none() && h.address.as_deref() == Some(&address)).unwrap_or_else(|| {
+            temporary = Some(address.clone());
             self.hubs.push(SavedHub { address: Some(address), ..Default::default() });
             self.hubs.len() - 1
         });
-        self.pending = false;
-        let bytes = serde_json::to_vec_pretty(&self.file()).map_err(|e| e.to_string())?;
-        let Some(path) = &self.path else { return Ok(()) };
-        // Supersede a write queued when loading the tombstone, if there was one.
-        self.writer.generation.fetch_add(1, Ordering::SeqCst);
-        let _guard = self.writer.lock.lock().map_err(|e| e.to_string())?;
-        Self::write(path, &bytes).map_err(|e| format!("Could not save {}: {e}", path.display()))
+        self.launch = Some(LaunchSelection { saved, previous, temporary });
+        Ok(())
+    }
+
+    /// Keep probing read-only until a different saved route proves it is the same hub.
+    pub(super) fn accept_candidate(&mut self, key: &str, hello: &yaac_protocol::attach::HelloResult) -> bool {
+        let old = self.current();
+        let Some(index) = self.hubs.iter().position(|h| h.key() == key) else { return false };
+        if index == self.selected || !old.matches_hello(hello)
+            || self.hubs[index].hub_id.as_ref().is_some_and(|id| Some(id) != hello.hub_id.as_ref())
+        {
+            return false;
+        }
+        let old_key = old.key();
+        let old_label = old.label.clone();
+        // Remember the identity at the retired address as well, including for stale launch flags.
+        self.hubs[self.selected].hub_id.clone_from(&hello.hub_id);
+        self.selected = index;
+        self.hubs[index].hub_id.clone_from(&hello.hub_id);
+        self.hubs[index].host_name.clone_from(&hello.host_name);
+        if self.hubs[index].label.is_none() {
+            self.hubs[index].label = old_label;
+        }
+        if let Some(launch) = &mut self.launch
+            && launch.previous.as_ref() == Some(&old_key)
+        {
+            launch.saved = Some(key.to_owned());
+            launch.previous.clone_from(&launch.saved);
+        }
+        self.save();
+        true
     }
 
     /// Renames the saved hub with this [`SavedHub::key`]: `label`, trimmed; empty goes back to
@@ -465,11 +520,17 @@ impl SavedHubs {
 
     /// Selects a hub; `true` when that changed which hub the window attaches to.
     pub(crate) fn select(&mut self, index: usize) -> bool {
-        if index >= self.hubs.len() || index == self.selected {
+        if index >= self.hubs.len() || (index == self.selected && self.launch.is_none()) {
             return false;
         }
+        let key = self.hubs[index].key();
         self.drop_pending();
-        self.selected = index.min(self.hubs.len().saturating_sub(1));
+        if let Some(launch) = self.launch.take()
+            && let Some(temporary) = launch.temporary.filter(|temp| temp != &key)
+        {
+            self.hubs.retain(|hub| hub.key() != temporary);
+        }
+        self.selected = self.hubs.iter().position(|hub| hub.key() == key).unwrap_or(0);
         self.save();
         true
     }
@@ -482,7 +543,9 @@ impl SavedHubs {
         if h.hub_id != id || h.host_name != name {
             h.hub_id = id;
             h.host_name = name;
-            self.save();
+            if self.launch.as_ref().and_then(|launch| launch.temporary.as_ref()) != Some(&h.key()) {
+                self.save();
+            }
         }
     }
 
@@ -496,13 +559,30 @@ impl SavedHubs {
         if self.hubs.is_empty() {
             return false;
         }
-        let address = (!address.is_empty()).then(|| normalize(address).unwrap_or_else(|| address.to_owned()));
+        let address = normalize(address);
         let index = self.hubs.iter().position(|h| h.hub_id.as_deref() == Some(hub_id))
-            .or_else(|| self.hubs.iter().position(|h| h.is_local() && h.hub_id.is_none()))
-            .unwrap_or(self.selected);
+            .or_else(|| self.hubs.iter().position(|h| h.is_local() && h.hub_id.is_none()));
+        index.is_some_and(|index| self.move_entry(index, hub_id, address.as_deref(), host_name, via))
+    }
+
+    pub(super) fn moved_current(&mut self, hub_id: &str, address: &str, host_name: &str, via: Option<&TargetTransport>) -> bool {
+        if self.current().hub_id.as_deref().is_some_and(|id| id != hub_id)
+            || self.hubs.is_empty()
+        {
+            return false;
+        }
+        let address = normalize(address);
+        self.move_entry(self.selected, hub_id, address.as_deref(), host_name, via)
+    }
+
+    fn move_entry(&mut self, index: usize, hub_id: &str, address: Option<&str>, host_name: &str, via: Option<&TargetTransport>) -> bool {
+        if address.is_none() && !matches!(via, Some(TargetTransport::Wsl(_) | TargetTransport::Ssh(_) | TargetTransport::Local(_))) {
+            return false;
+        }
+        let address = address.map(str::to_owned);
         let was_selected = index == self.selected;
         let before = self.hubs[index].clone();
-        let entry = &mut self.hubs[index];
+        let mut entry = before.clone();
         entry.hub_id = Some(hub_id.to_owned());
         if matches!(via, Some(TargetTransport::Local(_))) {
             // Back on this PC's Windows: the local socket again.
@@ -515,14 +595,40 @@ impl SavedHubs {
                 entry.host_name = Some(host_name.to_owned());
             }
         }
-        let keep = self.hubs[index].clone();
+        let keep = entry;
         let keep_key = keep.key();
+        let old_key = before.key();
         let selected_key = self.current().key();
+        let conflict = self.hubs.iter().enumerate().any(|(other, h)|
+            other != index && h.key() == keep_key && h.hub_id.as_deref().is_some_and(|id| id != hub_id));
+        if conflict {
+            return false;
+        }
+        self.hubs[index] = keep.clone();
+        if let Some(launch) = &mut self.launch {
+            if launch.temporary.as_ref() == Some(&old_key) {
+                if let Some(other) = self.hubs.iter().enumerate().position(|(i, h)| i != index && h.key() == keep_key) {
+                    self.hubs[other].hub_id = keep.hub_id.clone();
+                    self.hubs.remove(index);
+                    self.selected = if other > index { other - 1 } else { other };
+                    launch.temporary = None;
+                } else {
+                    launch.temporary = Some(keep_key);
+                }
+                return before.address != keep.address || before.via != keep.via;
+            }
+            if launch.previous.as_ref() == Some(&old_key) || self.hubs.iter().any(|h|
+                launch.previous.as_ref() == Some(&h.key()) && h.hub_id.as_deref() == Some(hub_id))
+            {
+                launch.saved = Some(keep_key.clone());
+                launch.previous.clone_from(&launch.saved);
+            }
+        }
         let mut i = 0;
         self.hubs.retain(|h| {
             let this = i;
             i += 1;
-            this == index || !(h.hub_id.as_deref() == Some(hub_id) || h.key() == keep_key || (address.is_some() && h.address == address))
+            this == index || !(h.hub_id.as_deref() == Some(hub_id) || h.key() == keep_key || (h.hub_id.is_none() && address.is_some() && h.address == address))
         });
         self.selected = if was_selected {
             self.hubs.iter().position(|h| *h == keep).unwrap_or(0)
@@ -535,6 +641,11 @@ impl SavedHubs {
 
     /// Start the hub here again: the moved hub's entry becomes This PC again, selected.
     pub(crate) fn reclaim(&mut self, hub_id: &str) {
+        if let Some(temporary) = self.launch.take().and_then(|launch| launch.temporary) {
+            let active = self.current().key();
+            self.hubs.retain(|hub| hub.key() != temporary);
+            self.selected = self.hubs.iter().position(|hub| hub.key() == active).unwrap_or(0);
+        }
         if self.hubs.is_empty() {
             self.hubs.push(SavedHub { hub_id: Some(hub_id.to_owned()), ..SavedHub::local() });
         }
@@ -684,10 +795,22 @@ mod tests {
         assert!(hubs.select(2));
 
         hubs.select_remote_for_launch("desk:47380").unwrap();
+        assert_eq!(hubs.current().name(), "Work");
+        hubs.hello(Some("h-desk"), Some("DESK"));
         let saved = SavedHubs::load(dir.path());
         assert_eq!(saved.hubs.len(), 3);
-        assert_eq!(saved.current().name(), "Work");
-        assert!(!saved.needs_choice());
+        assert_eq!(saved.current().key(), "other:47380");
+        assert_eq!(saved.hubs[1].hub_id.as_deref(), Some("h-desk"));
+
+        let mut next = SavedHubs::load(dir.path());
+        let before = std::fs::read(dir.path().join(FILE)).unwrap();
+        next.select_remote_for_launch("one-off").unwrap();
+        next.hello(Some("h-one-off"), Some("One off"));
+        assert_eq!(std::fs::read(dir.path().join(FILE)).unwrap(), before);
+        next.rename("desk:47380", "Office");
+        let again = SavedHubs::load(dir.path());
+        assert_eq!(again.current().key(), "other:47380");
+        assert!(!again.hubs.iter().any(|h| h.key() == "one-off:47380"));
     }
 
     #[test]

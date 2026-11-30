@@ -1,6 +1,6 @@
 # 15 — Moving the hub to another machine, and several hubs on desktop
 
-**Confirmed** (P408, P409, P411–P413, P415, P416, P440). The configuration rewrite (P410)
+**Confirmed** (P408, P409, P411–P413, P415, P416, P440, P452). The configuration rewrite (P410)
 remains **Proposed**. P416 supersedes P414.
 
 > **The owner's rule.** Hub transfer → the hub must be on one of the targets (Windows / WSL /
@@ -39,10 +39,11 @@ the renderers only draw ([07](07-ui.md#several-hubs-on-desktop)):
   lost, the progress area lists its name and reason and asks whether to proceed or cancel.
   A refusal or an unknown outcome is shown and never
   re-sent (invariant 10). Every client shows the progress, whoever started it.
-- **`hub/moved`**: the saved entry with that `hubId` (else This PC) takes the new way in, any
+- **`hub/moved`**: the attached hub's entry takes the new way in, any
   other entry for the same hub or way in is dropped, and the window attaches there. The first
   attempts fail until the new hub listens, and the normal reattach backoff (1 s, doubling, at most
-  30 s) carries on. The window follows `via`, never Tailscale ([P415](#the-pcs-window-p415)). With
+  30 s) carries on. The source computer's window follows `via` ([P415](#the-pcs-window-p415)).
+  An ordinary Tailscale window follows `address`, since `via` describes a route from the source. With
   `via: local` (back on this PC's Windows) the entry is This PC again, and the window waits for
   the tombstone to go before it attaches over the local socket. An older hub sends no `via`:
   the window then uses `address`, and the moved This PC entry *becomes* the remote one.
@@ -57,6 +58,30 @@ the renderers only draw ([07](07-ui.md#several-hubs-on-desktop)):
   answered for 20 seconds. After a confirmation it removes the tombstone
   (`remove_moved_tombstone`), turns the entry back into This PC, and attaches to the local hub,
   which starts as usual.
+
+## Following the hub after a move (P452)
+
+`--hub <host[:port]>` chooses the address for one window launch, in egui and WPF. A new
+command-line address is temporary. The flag leaves the saved list and its selection in
+`hubs.json` intact.
+
+The old hub queues `hub/moved {hubId, address, hostName, via}` for every client that sent
+`hub/hello`, including clients that did not start the transfer. The hub gives their writers time
+to flush before it exits. The staged `hub.json` keeps `hubId` and adds the source's Tailscale
+listener addresses to `movedFrom`. The destination reports those addresses in `hub/hello`.
+
+The source computer's window reads its local `moved.json`. Clients also understand a
+`hub_moved` answer to `hub/hello` with the same fields as the notification. The transferred hub
+exits and stays stopped on its old host.
+
+When the saved address answers nothing, the window tries the other saved direct attach routes
+and any already-running local hub. The phone checks the live hellos of its other saved
+controllers. A candidate must answer with the failed hub's recorded `hubId`. If the old entry
+has no ID, the candidate must identify its old address in `movedFrom`. A bare address left by an
+older transfer can lack both kinds of evidence. In that case it stays selected until the user
+chooses another saved hub or the old endpoint answers with a move record. Discovery does not
+start hubs, open new SSH or WSL sessions, or replay requests. A verified change is saved and
+shown as *‹old› moved to ‹host›; switched*.
 
 ## Which targets can take the hub (P408)
 
@@ -173,8 +198,8 @@ request carries the transfer's `opId`.
   with a message. **Start the hub here again** is `yaac hub --reclaim`, which deletes the
   tombstone and runs the hub. The window can also call
   `yaac_hub::paths::remove_moved_tombstone` and then start the hub as usual.
-- The hub exits with `ExitReason::Moved` after `hub/moved` reaches every client that said hello,
-  whatever its build, and X's connection is closed.
+- The hub exits with `ExitReason::Moved` after queuing `hub/moved` for every client that said
+  hello, whatever its build, closing X's connection and draining the attached writers.
 - **Not yet**: streaming the binary when X cannot reach GitHub; deleting YAAC's key from the PC
   after the hand-over; a time limit on an unanswered `hubHost/*` request (the transfer waits,
   and the user sees the phase it is in).

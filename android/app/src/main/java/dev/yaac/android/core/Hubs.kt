@@ -13,7 +13,7 @@ import kotlinx.serialization.json.JsonPrimitive
  * the hub an install from before P404 was attached to: its controller keeps the app's root data
  * directory, so nothing it stored is lost on the upgrade.
  */
-data class Hub(val id: String, val label: String? = null, val slot: Int, val legacy: Boolean = false, val address: String = id)
+data class Hub(val id: String, val label: String? = null, val slot: Int, val legacy: Boolean = false, val address: String = id, val hubId: String? = null, val hostName: String? = null)
 
 /** `hub/moved` as the controller shows it (`shell.hub.movedTo`): where the hub now listens. */
 data class HubMove(val hubId: String?, val address: String, val hostName: String?) {
@@ -65,6 +65,32 @@ data class HubList(val hubs: List<Hub> = emptyList(), val selected: String? = nu
         return copy(hubs = hubs.map { if (it.id == id) it.copy(label = name) else it })
     }
 
+    /** Store the identity only from a completed hello, and keep it across process restarts. */
+    fun hello(id: String, hubId: String?, hostName: String?): HubList {
+        val hub = byId(id) ?: return this
+        if (hubId.isNullOrBlank() || (hub.hubId != null && hub.hubId != hubId)) return this
+        val updated = hub.copy(hubId = hubId, hostName = hostName ?: hub.hostName)
+        if (updated == hub) return this
+        return copy(hubs = hubs.map { if (it.id == id) updated else it })
+    }
+
+    /** A currently attached saved route, as verified by its hello. */
+    data class Answer(val hubId: String?, val hostName: String?, val movedFrom: List<String>)
+
+    /** Look for a reachable saved route only when the old one has failed. */
+    fun findMove(id: String, answer: (Hub) -> Answer?): HubMove? {
+        val old = byId(id) ?: return null
+        val ordered = hubs.filter { it.id != id }.sortedBy { old.hubId == null || it.hubId != old.hubId }
+        return ordered.firstNotNullOfOrNull { candidate ->
+            val hello = answer(candidate) ?: return@firstNotNullOfOrNull null
+            val identity = hello.hubId?.takeIf { it.isNotBlank() } ?: return@firstNotNullOfOrNull null
+            val same = old.hubId?.let { it == identity } ?: hello.movedFrom.any {
+                Connection.normalize(it)?.equals(old.address, ignoreCase = true) == true
+            }
+            if (same) HubMove(identity, candidate.address, hello.hostName) else null
+        }
+    }
+
     /** What [moved] does to the list: the new list, and the saved hubs it merged away. */
     data class Moved(val list: HubList, val merged: List<Hub>)
 
@@ -79,9 +105,16 @@ data class HubList(val hubs: List<Hub> = emptyList(), val selected: String? = nu
     fun applyMoved(id: String, move: HubMove, hubIdOf: (Hub) -> String? = { null }): Moved? {
         val hub = byId(id) ?: return null
         val address = Connection.normalize(move.address) ?: return null
-        val same = hubs.filter { it !== hub && (it.address == address || (move.hubId != null && hubIdOf(it) == move.hubId)) }
+        if (hub.hubId != null && hub.hubId != move.hubId) return null
+        val destination = byAddress(address)?.takeUnless { it === hub }
+        val destinationIdentity = destination?.let { hubIdOf(it) ?: it.hubId }
+        if (destinationIdentity != null && destinationIdentity != move.hubId) return null
+        val same = hubs.filter {
+            it !== hub && (it === destination || (move.hubId != null && (hubIdOf(it) ?: it.hubId) == move.hubId))
+        }
         if (address == hub.address && same.isEmpty()) return null
-        val moved = hub.copy(address = address, label = hub.label ?: same.firstNotNullOfOrNull { it.label })
+        val moved = hub.copy(address = address, label = hub.label ?: same.firstNotNullOfOrNull { it.label },
+            hubId = move.hubId, hostName = move.hostName ?: destination?.hostName)
         val rest = hubs.filter { it !in same }.map { if (it === hub) moved else it }
         val sel = if (same.any { it.id == selected }) hub.id else selected
         return Moved(HubList(rest, sel), same)
@@ -106,6 +139,8 @@ data class HubList(val hubs: List<Hub> = emptyList(), val selected: String? = nu
                 if (h.id != h.address) put("key", JsonPrimitive(h.id))
                 put("slot", JsonPrimitive(h.slot))
                 h.label?.let { put("label", JsonPrimitive(it)) }
+                h.hubId?.let { put("hubId", JsonPrimitive(it)) }
+                h.hostName?.let { put("hostName", JsonPrimitive(it)) }
                 if (h.legacy) put("legacy", JsonPrimitive(true))
             })
         }),
@@ -125,7 +160,8 @@ data class HubList(val hubs: List<Hub> = emptyList(), val selected: String? = nu
                 val slot = h["slot"].int ?: return@mapNotNull null
                 if (id in ids || address in addresses || slot in slots) return@mapNotNull null
                 ids += id; addresses += address; slots += slot
-                Hub(id, h["label"].text, slot, h["legacy"].flag(), address)
+                Hub(id, h["label"].text, slot, h["legacy"].flag(), address,
+                    h["hubId"].text?.takeIf { it.isNotBlank() }, h["hostName"].text)
             }
             return HubList(hubs, o["selected"].text?.takeIf { id -> hubs.any { it.id == id } } ?: hubs.firstOrNull()?.id)
         }

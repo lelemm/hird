@@ -115,3 +115,22 @@ fn hub_moved_is_kept_for_the_window() {
     let moved = c.state.hub.moved.clone().unwrap();
     assert_eq!((moved.hub_id.as_str(), moved.address.as_str(), moved.host_name.as_str()), ("h-pc", "100.64.0.9:47380", "box"));
 }
+
+#[test]
+fn a_moved_hello_is_accepted_only_for_the_expected_identity() {
+    for (id, accepted) in [("h-pc", true), ("h-unrelated", false)] {
+        let hub = Hub::default();
+        let mut client = Client::new(Box::new(hub.clone()), BUILD, ClientId::new("window"));
+        client.expect_hub(Some("h-pc".into()));
+        hub.inbox.lock().unwrap().clear();
+        let (request, _) = hub.requests(names::HELLO).remove(0);
+        hub.push(Message::Error {
+            id: Some(request),
+            error: ErrorObject::new(ErrorCode::from_wire(yaac_protocol::attach::HUB_MOVED), "The hub moved.")
+                .with_data(json!({ "hubId": id, "address": "100.64.0.9:47380", "hostName": "box" })),
+        });
+        client.pump();
+        assert_eq!(client.state.hub.moved.is_some(), accepted);
+        assert!(!client.state.hub.attached);
+    }
+}
