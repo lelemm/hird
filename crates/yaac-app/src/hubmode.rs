@@ -40,6 +40,17 @@ pub fn run(build: &str, args: &[String]) -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    // A Linux hub run by a systemd unit replaces its own binary (P453). First of all, before
+    // anything that could fail: a new build checks that it answers, and one that stopped
+    // before it did is rolled back here.
+    #[cfg(target_os = "linux")]
+    let (check, report) = match yaac_hub::HubPaths::from_env() {
+        Ok(paths) => match crate::linux_hub_update::at_start(&paths, build) {
+            crate::linux_hub_update::Startup::Exit(code) => return code,
+            crate::linux_hub_update::Startup::Run { guard, report } => (guard, report),
+        },
+        Err(_) => (None, None),
+    };
     #[cfg_attr(not(any(target_os = "linux", all(windows, feature = "desktop"))), allow(unused_mut))]
     let mut config = match HubConfig::from_env(build) {
         Ok(c) => c,
@@ -76,10 +87,25 @@ pub fn run(build: &str, args: &[String]) -> ExitCode {
     if let Some(installer) = &wsl_installer {
         config.host_installer = Some(installer.clone());
     }
+    #[cfg(target_os = "linux")]
+    {
+        use crate::linux_hub_update as service;
+        if wsl_installer.is_none() && let Some(installer) = service::ServiceInstaller::detect(&config.paths, build) {
+            config.host_installer = Some(std::sync::Arc::new(installer));
+        }
+        config.host_update_report = report;
+        if let Some(guard) = &check {
+            service::start_check(guard.clone(), config.paths.socket(), build);
+        }
+    }
     // A hub moved to Linux or WSL uses the headless binary and must be able to move again.
     let dir = config.paths.data_dir.join("updates");
     config.transfer_host = Some(std::sync::Arc::new(crate::updater::HubTransfer::new(crate::updater::Config::github(dir))));
     let result = if only_if_wanted { run_wanted_hub(config) } else { run_hub(config) };
+    #[cfg(target_os = "linux")]
+    if let Some(code) = check.as_ref().and_then(|guard| crate::linux_hub_update::after_run(guard, &result)) {
+        return code;
+    }
     match result {
         #[cfg(target_os = "linux")]
         Ok(exit) if exit.reason == yaac_hub::ExitReason::HostUpdated => {
@@ -88,8 +114,9 @@ pub fn run(build: &str, args: &[String]) -> ExitCode {
                     eprintln!("yaac hub: could not relaunch YAAC for Windows: {e}");
                 }
             }
-            // The existing P416 unit restarts on failure. A clean shutdown still stays stopped.
-            ExitCode::from(75)
+            // The P416 unit restarts on failure, and so does a Linux service hub's unit (P453,
+            // with a runtime drop-in where it had no policy). A clean shutdown stays stopped.
+            ExitCode::from(yaac_hub::service_update::RESTART_EXIT)
         }
         Ok(_) | Err(HubError::LocalHubDisabled) => ExitCode::SUCCESS,
         Err(HubError::AlreadyRunning(e)) => {

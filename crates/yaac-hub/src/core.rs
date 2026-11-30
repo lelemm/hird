@@ -169,7 +169,8 @@ pub enum ExitReason {
     Signal,
     /// The hub moved to another machine (`hub/transfer/start`, docs/15-hub-transfer.md).
     Moved,
-    /// The WSL hub binary was replaced. Its systemd unit starts the new one.
+    /// The hub's binary was replaced (in WSL, P432; a Linux service, P453). Its systemd unit
+    /// starts the new one.
     HostUpdated,
 }
 
@@ -931,7 +932,14 @@ impl Core {
     fn on_client_request(&mut self, client: ClientKey, id: &RpcId, method: &str, params: Value) -> Option<Result<Value, ErrorObject>> {
         let hello = self.clients.get(&client).map_or(Hello::None, |c| c.hello);
         if method == attach::names::HELLO {
-            return Some(self.on_hello(client, params));
+            let result = self.on_hello(client, params);
+            if self.cfg.host_update_report.is_none() {
+                return Some(result);
+            }
+            // The answer first, then how the last update ended.
+            self.reply(client, id.clone(), result);
+            self.host_update_report(client);
+            return None;
         }
         if let Some(refused) = self.transfer_refuses(method) {
             return Some(Err(refused));

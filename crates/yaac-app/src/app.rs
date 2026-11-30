@@ -244,6 +244,8 @@ pub(crate) struct UiState {
     /// Settings → Hubs… → Rename…: the hub's key and the label as typed (egui inline, WPF dialog).
     pub hub_rename: Option<(String, String)>,
     pub reclaim_confirm: bool,
+    /// Settings → Advanced → Hub → Update YAAC on <pc>…, confirming (P453).
+    pub pc_update_confirm: bool,
     pub theme: ThemeChoice,
     pub themes: std::sync::Arc<yaac_core::themes::Catalog>,
     pub font_size: f32,
@@ -419,6 +421,7 @@ impl UiState {
             remove_local: None,
             hub_rename: None,
             reclaim_confirm: false,
+            pc_update_confirm: false,
             theme,
             themes: Default::default(),
             font_size: theme::size::UI,
@@ -750,6 +753,9 @@ pub(crate) enum Action {
     RetryHub,
     /// The hub moved away and does not answer: start it here again (docs/15-hub-transfer.md).
     ReclaimHub,
+    /// Confirmed: bring the hub on another computer to this window's build
+    /// (`hub/update/request`, P453). Once per click, never sent again by itself.
+    UpdatePc,
     /// Settings → Advanced → Hub → Transfer hub to…: ask for the candidates again.
     TransferCandidates,
     /// The destination picked in the drop-down.
@@ -2093,6 +2099,7 @@ impl YaacApp {
                     #[cfg(feature = "hub")]
                     self.reclaim_hub();
                 }
+                Action::UpdatePc => self.client.request_host_update(),
                 Action::TransferCandidates => self.client.load_transfer_candidates(),
                 Action::TransferTarget(target) => self.ui.transfer_target = Some(target),
                 Action::TransferConfirmRoutes(accept) => self.client.confirm_hub_transfer(accept),

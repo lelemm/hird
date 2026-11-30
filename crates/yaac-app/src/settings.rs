@@ -1563,6 +1563,7 @@ fn advanced(ui: &mut egui::Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
     #[cfg(feature = "hub")]
     {
         reclaim_offer(ui, app, actions);
+        pc_update_section(ui, app, actions);
         transfer_section(ui, app, actions);
     }
     widgets::heading(ui, "Cache");
@@ -1775,6 +1776,45 @@ pub(crate) fn wsl_update_offer(ui: &mut egui::Ui, app: &mut YaacApp, actions: &m
     ui.label(RichText::new(line).font(theme::ui(size::SMALL)).color(p.needs));
     if widgets::primary(ui, &p, "Retry", None).clicked() {
         actions.push(Action::RetryHub);
+    }
+}
+
+/// Settings → Advanced → Hub → **Update YAAC on <pc>** (P453): the hub on another computer
+/// is older than this window.
+#[cfg(feature = "hub")]
+fn pc_update_section(ui: &mut egui::Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
+    let p = app.p;
+    let Some(view) = app.pc_update_view() else {
+        app.ui.pc_update_confirm = false;
+        return;
+    };
+    ui.add_space(10.0);
+    ui.label(widgets::secondary(view.detail.as_str(), &p));
+    if let Some(status) = &view.status {
+        let color = if view.failed { p.failed } else { p.text };
+        ui.label(RichText::new(status).font(theme::ui(size::SMALL)).color(color));
+    }
+    if let Some(percent) = view.percent {
+        ui.add(egui::ProgressBar::new((percent / 100.0) as f32).desired_width(260.0));
+    }
+    let Some(button) = &view.button else {
+        app.ui.pc_update_confirm = false;
+        return;
+    };
+    if app.ui.pc_update_confirm {
+        ui.label(RichText::new(view.confirm.0.as_str()).font(theme::bold(size::UI)));
+        ui.label(widgets::secondary(view.confirm.1.as_str(), &p));
+        ui.horizontal(|ui| {
+            if widgets::primary(ui, &p, "Update", None).clicked() {
+                app.ui.pc_update_confirm = false;
+                actions.push(Action::UpdatePc);
+            }
+            if widgets::plain(ui, &p, "Cancel", None).clicked() {
+                app.ui.pc_update_confirm = false;
+            }
+        });
+    } else if widgets::primary(ui, &p, button, None).clicked() {
+        app.ui.pc_update_confirm = true;
     }
 }
 

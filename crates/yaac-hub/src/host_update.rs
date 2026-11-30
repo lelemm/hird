@@ -5,8 +5,9 @@
 //! The hub decides whether a request is allowed (from an admitted Tailscale peer, for a build
 //! newer than its own, one at a time) and reports progress; finding the release, downloading
 //! and verifying the installer, and starting it are a [`HostInstaller`], which the `yaac`
-//! binary supplies on Windows and when serving this PC from WSL. A hub
-//! without one answers that this host does not support it. Tests supply a fake.
+//! binary supplies on Windows, when serving this PC from WSL, and for a Linux hub run by a
+//! systemd unit ([`crate::service_update`], P453). A hub without one answers that this host
+//! does not support it. Tests supply a fake.
 //!
 //! Every method of a [`HostInstaller`] blocks; the hub calls them on a thread of its own,
 //! never on its I/O thread.
@@ -33,6 +34,15 @@ pub trait HostInstaller: Send + Sync {
     /// pause its Windows interop targets before install and exit for systemd after success.
     fn updates_wsl_hub(&self) -> bool { false }
 
+    /// After a successful [`HostInstaller::install`] the hub exits
+    /// ([`crate::ExitReason::HostUpdated`]) so that its service starts the new binary: the WSL
+    /// hub (P432) and a Linux hub run by systemd (P453).
+    fn restarts_hub(&self) -> bool { self.updates_wsl_hub() }
+
+    /// A window on the hub's own computer may ask too. Off where the window updates itself and
+    /// the hub with it (Windows); on for a Linux hub run by systemd, which nothing else updates.
+    fn local_clients(&self) -> bool { false }
+
     /// The published release of exactly `build` (`<version>+<id>`), with an installer asset
     /// in its `manifest.json`. An error is a sentence for the user.
     fn find(&self, build: &str) -> Result<HostRelease, String>;
@@ -43,4 +53,11 @@ pub trait HostInstaller: Send + Sync {
     /// handles the restart. With a WSL hub, this waits for Windows Setup and replaces the
     /// Linux binary before returning success.
     fn install(&self, release: &HostRelease) -> Result<(), String>;
+
+    /// [`HostInstaller::install`] for the request `op` (one tap): an installer that records
+    /// the outcome before it changes anything keys the record by it.
+    fn install_op(&self, release: &HostRelease, op: &yaac_protocol::OpId) -> Result<(), String> {
+        let _ = op;
+        self.install(release)
+    }
 }

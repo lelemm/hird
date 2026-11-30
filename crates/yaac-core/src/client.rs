@@ -3590,12 +3590,13 @@ impl Client {
         let requested_here = self.state.hub.host_update.as_ref().is_some_and(|u| u.requested_here && u.build == p.build);
         let changed = self.state.hub.host_update.as_ref().is_none_or(|u| std::mem::discriminant(&u.phase) != std::mem::discriminant(&next));
         if !requested_here && changed {
-            // A window on the PC: say what is about to happen before the installer closes it.
+            // A window on the PC, or another client: say what is about to happen before the
+            // installer closes it or the hub restarts. A phone or a window on another computer asked.
             let number = crate::update::build_number(&p.build).map_or(p.build.clone(), |n| n.to_string());
             match &next {
-                HostUpdatePhase::Installing => self.error(None, format!("Updating YAAC to build {number}, requested from your phone. YAAC closes and starts again in a moment.")),
-                HostUpdatePhase::Failed(why) => self.error(None, format!("The update to YAAC build {number}, requested from your phone, failed: {why}")),
-                _ => self.error(None, format!("Updating YAAC to build {number}, requested from your phone.")),
+                HostUpdatePhase::Installing => self.error(None, format!("Updating YAAC to build {number}, requested from another device. YAAC closes and starts again in a moment.")),
+                HostUpdatePhase::Failed(why) => self.error(None, format!("The update to YAAC build {number}, requested from another device, failed: {why}")),
+                _ => self.error(None, format!("Updating YAAC to build {number}, requested from another device.")),
             }
         }
         self.state.hub.host_update = Some(HostUpdate { build: p.build, phase: next, requested_here });
@@ -3608,7 +3609,7 @@ impl Client {
             self.state.hub.host_update = None;
         } else {
             u.phase = HostUpdatePhase::Failed(format!(
-                "The PC came back on YAAC {hub}: the update did not go in. The installer's log is install.log in YAAC's updates folder on the PC."
+                "The PC came back on YAAC {hub}: the update did not go in. On Windows, the installer's log is install.log in YAAC's updates folder on the PC."
             ));
         }
     }

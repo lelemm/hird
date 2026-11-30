@@ -446,6 +446,19 @@ service needs no root command, Windows elevation or firewall prompt during a pho
 Setup's `autostart sync --start` still reads the move record, so the hub stays in WSL.
 Target daemons and their journals persist through both the bridge pause and the hub restart.
 
+## Updating a Linux hub service (P453)
+
+A hub that moved to a Linux machine runs from `<data>/bin/yaac` under `yaacd`'s user unit
+`yaac-hub.service` (no restart policy; `Type=exec`). When a client newer than it sends
+`hub/update/request`, the hub (`yaac-app/src/linux_hub_update.rs`,
+`yaac_hub::service_update`) downloads exactly that build's `yaac-hub-linux-<arch>` next to its
+binary, verifies size and SHA-256 against the manifest, runs its `--version`, gives a user unit
+`Restart=on-failure` through a runtime drop-in, records the update in `<data>/hub-update.json`,
+swaps the binary (keeping `bin/yaac.prev`) and exits 75 for systemd to start the new build. The
+new build checks that it answers on its own socket and otherwise rolls back to `bin/yaac.prev`.
+A system unit (a hub in WSL without a Windows target) needs its P416 `Restart=on-failure` and is
+used as it is. Details and the client side: [install](install.md#updating-a-linux-hub-service-p453).
+
 ## The PC's window (P415)
 
 The PC's window reaches a moved hub **without Tailscale**, the way it reaches the target the hub
@@ -487,7 +500,8 @@ The release builds `yaac` for `x86_64-unknown-linux-gnu` with `--no-default-feat
 hub` as the stripped release asset `yaac-hub-linux-x86_64` and lists it in `manifest.json`
 with its size and SHA-256. `yaac hub` runs headless and uses the local XDG socket and the
 same Tailscale admission as on Windows (`tailscale` on `PATH`). The binary also supports
-`yaac quit`, `yaac autostart`, `yaac hub-bridge`, and `yaac --version`. On Windows,
+`yaac quit`, `yaac autostart`, `yaac hub-bridge`, and `yaac --version`. Run by a systemd unit,
+it updates itself at a client's request ([P453](#updating-a-linux-hub-service-p453)). On Windows,
 `yaac hub-info` prints `{build, configDir, dataDir, runtimeDir, running, moved}` for `yaacd`.
 
 The release embeds `yaacd.mjs`. On the new local target one stage 0 process reuses the

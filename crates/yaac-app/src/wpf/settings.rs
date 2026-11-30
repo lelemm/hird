@@ -1502,9 +1502,9 @@ fn host_update_view(pc: &str, own: &str, hub: &yaac_core::state::HubState) -> Op
         "kind": "primary",
         "confirm": {
             "title": format!("Update YAAC on {pc}?"),
-            "text": format!("{pc} downloads YAAC {own} from GitHub and installs it. YAAC closes there, \
-                and running turns keep going on the targets. Its hub and window start again on the new build, \
-                and this phone reconnects by itself."),
+            "text": format!("{pc} downloads YAAC {own} from GitHub, checks it, and installs it. Its hub (and on \
+                Windows its window) starts again on the new build; a Linux hub whose new build does not answer goes \
+                back to the old one. Running turns keep going on the targets, and this phone reconnects by itself."),
             "ok": "Update"
         }
     }));
@@ -1517,7 +1517,7 @@ fn host_update_view(pc: &str, own: &str, hub: &yaac_core::state::HubState) -> Op
             row["status"] = json!(format!("{pc} is downloading YAAC {own}…"));
             row["fields"] = json!([{ "id": "progress", "type": "progress", "value": (*total > 0).then(|| (100.0 * *done as f64 / *total as f64).min(100.0)) }]);
         }
-        Some(P::Installing) => row["status"] = json!(format!("{pc} is installing YAAC {own}. It closes YAAC and starts it again.")),
+        Some(P::Installing) => row["status"] = json!(format!("{pc} is installing YAAC {own} and restarting its hub.")),
         Some(P::Restarting) => row["status"] = json!(format!("{pc} is updating… This phone reconnects when it is back.")),
         Some(P::Other(phase)) => row["status"] = json!(format!("{pc}: {phase}")),
         Some(P::Failed(why)) => {

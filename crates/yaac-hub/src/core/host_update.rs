@@ -26,6 +26,8 @@ pub(super) struct Running {
     build: String,
     phase: &'static str,
     wsl: bool,
+    /// The hub exits once the installer succeeds (WSL, a Linux service).
+    restarts: bool,
     done: u64,
     total: u64,
     /// The request, answered once the release is found (or not).
@@ -39,7 +41,8 @@ pub(crate) enum Event {
     Progress { op: OpId, done: u64, total: u64 },
     Failed { op: OpId, message: String },
     Installing { op: OpId, ready: Option<std::sync::mpsc::Sender<()>> },
-    WslInstalled { op: OpId },
+    /// Installed; the hub exits for its service to start the new binary.
+    Installed { op: OpId },
 }
 
 /// `<version>+<id>` with a numeric id and a version of digits, letters, `.` and `-` only: it
@@ -58,7 +61,7 @@ impl Core {
     }
 
     pub(super) fn installing_wsl_update(&self) -> bool {
-        self.host_update.as_ref().is_some_and(|r| r.wsl && r.phase == INSTALLING)
+        self.host_update.as_ref().is_some_and(|r| (r.wsl || r.restarts) && r.phase == INSTALLING)
     }
 
     fn windows_targets(&self) -> Vec<yaac_protocol::TargetId> {
@@ -68,8 +71,8 @@ impl Core {
 
     pub(super) fn host_update_request(&mut self, client: ClientKey, id: &RpcId, params: Value) -> Option<Result<Value, ErrorObject>> {
         let c = self.clients.get(&client)?;
-        if !c.remote {
-            return Some(Err(hub_err(codes::NOT_ALLOWED, "Only the Android client, attached over Tailscale, asks the hub to update this computer. A window here updates itself.")));
+        if !c.remote && !self.cfg.host_installer.as_ref().is_some_and(|i| i.local_clients()) {
+            return Some(Err(hub_err(codes::NOT_ALLOWED, "Only a client attached over Tailscale asks the hub to update this computer. A window here updates itself.")));
         }
         if c.hello == Hello::None {
             return Some(Err(hub_err(super::ext::codes::HELLO_REQUIRED, "send hub/hello first")));
@@ -96,18 +99,19 @@ impl Core {
             return Some(Err(hub_err(codes::IN_PROGRESS, format!("YAAC {} is already being installed on this computer ({}).", r.build, r.phase))));
         }
         let wsl = installer.updates_wsl_hub();
-        if wsl && self.transfer.is_some() {
+        let restarts = installer.restarts_hub();
+        if (wsl || restarts) && self.transfer.is_some() {
             return Some(Err(hub_err(codes::IN_PROGRESS, "Wait for the hub move to finish before installing an update.")));
         }
         let op = p.op_id;
         let build = wanted.to_owned();
-        self.host_update = Some(Running { op: op.clone(), build: build.clone(), phase: CHECKING, wsl, done: 0, total: 0, request: Some((client, id.clone())) });
+        self.host_update = Some(Running { op: op.clone(), build: build.clone(), phase: CHECKING, wsl, restarts, done: 0, total: 0, request: Some((client, id.clone())) });
         self.host_update_announce();
         let tx = self.tx.clone();
         let send = move |e: Event| {
             tx.send(CoreEvent::HostUpdate(e)).is_ok()
         };
-        let started = std::thread::Builder::new().name("yaac-hub-update".into()).spawn(move || run(installer.as_ref(), wsl, &op, &build, &send));
+        let started = std::thread::Builder::new().name("yaac-hub-update".into()).spawn(move || run(installer.as_ref(), wsl, restarts, &op, &build, &send));
         if let Err(e) = started {
             self.host_update = None;
             return Some(Err(hub_err(codes::UNAVAILABLE, format!("Could not start the update: {e}"))));
@@ -167,8 +171,22 @@ impl Core {
                     });
                 }
             }
-            Event::WslInstalled { op } if op == r.op => self.exit = Some(super::ExitReason::HostUpdated),
+            Event::Installed { op } if op == r.op => self.exit = Some(super::ExitReason::HostUpdated),
             _ => {}
+        }
+    }
+
+    /// After a client's `hub/hello`: how the last update of this hub's binary ended, when it
+    /// failed or was rolled back a short while ago ([`crate::service_update::report`]).
+    pub(super) fn host_update_report(&self, client: ClientKey) {
+        let Some(progress) = self.cfg.host_update_report.as_ref() else { return };
+        let Some(record) = crate::service_update::read_record(&self.cfg.paths.data_dir).ok().flatten()
+            .filter(|r| r.op_id == progress.op_id) else { return };
+        if self.host_update.is_some() || crate::service_update::report(&record, crate::service_update::now_ms()).is_none() {
+            return;
+        }
+        if let Some(c) = self.clients.get(&client).filter(|c| c.hello != Hello::None) {
+            let _ = c.tx.send(Message::notification(attach::names::UPDATE_PROGRESS, to_value(progress)));
         }
     }
 
@@ -190,7 +208,7 @@ impl Core {
 }
 
 /// The update thread: find, download and verify, start the installer. Each step once.
-fn run(installer: &dyn crate::host_update::HostInstaller, wsl: bool, op: &OpId, build: &str, send: &dyn Fn(Event) -> bool) {
+fn run(installer: &dyn crate::host_update::HostInstaller, wsl: bool, restarts: bool, op: &OpId, build: &str, send: &dyn Fn(Event) -> bool) {
     let release: HostRelease = match installer.find(build) {
         Ok(r) if r.build == build => r,
         Ok(r) => {
@@ -229,9 +247,9 @@ fn run(installer: &dyn crate::host_update::HostInstaller, wsl: bool, op: &OpId, 
     if paused.is_some_and(|rx| rx.recv().is_err()) {
         return;
     }
-    match installer.install(&release) {
+    match installer.install_op(&release, op) {
         Err(message) => { send(Event::Failed { op: op.clone(), message }); }
-        Ok(()) if wsl => { send(Event::WslInstalled { op: op.clone() }); }
+        Ok(()) if wsl || restarts => { send(Event::Installed { op: op.clone() }); }
         Ok(()) => {}
     }
 }

@@ -22,6 +22,7 @@
 //! | [`relay`] | The durable mesh relay queue (own file, own migrations). |
 //! | [`notify`] | Desktop notifications for pending requests outside the focused window. |
 //! | [`host_update`] | Updating YAAC on this computer at a newer phone's request (`hub/update/request`). |
+//! | [`service_update`] | A Linux hub run by systemd replacing its own binary: the outcome record, the swap, the check and the rollback (P453). |
 //! | [`tailnet`] | Attaching over Tailscale: the listener on this host's Tailscale addresses, and who may attach. |
 //! | [`transfer`] | Moving the hub to another machine (`hub/transfer/*`): the binary's hook and the rewritten `hub.json`. |
 //!
@@ -38,6 +39,7 @@ mod core;
 pub mod drafts;
 pub mod find;
 pub mod host_update;
+pub mod service_update;
 pub mod imports;
 pub mod interop;
 mod limits;

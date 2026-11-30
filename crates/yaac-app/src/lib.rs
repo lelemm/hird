@@ -39,6 +39,8 @@ pub mod wsl_service;
 mod wsl_update;
 #[cfg(all(target_os = "linux", feature = "hub"))]
 mod wsl_host_update;
+#[cfg(all(target_os = "linux", feature = "hub"))]
+mod linux_hub_update;
 
 mod agents_ui;
 mod app_icon;
