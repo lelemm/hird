@@ -498,7 +498,7 @@ mod tests {
     use super::*;
     use crate::updater::tests::{serve, sha};
     use crate::updater::{
-        CaptionAction, DesktopInstall, Phase, Updater, check_asset, hub_update_target, run_worker,
+        CaptionAction, DesktopInstall, Phase, Updater, check_asset, run_worker,
         save_download,
     };
 

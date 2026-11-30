@@ -153,10 +153,11 @@ pub struct ReleasePage {
 fn release_manifest<E: From<String>>(
     release: &Release,
     get: &mut impl FnMut(&str, &str) -> Result<Option<ReleasePage>, E>,
-) -> Result<Manifest, E> {
-    let url = release.asset_url(MANIFEST_NAME).ok_or_else(|| format!("release {} has no manifest", release.tag_name))?;
-    let page = get(url, "application/json")?.ok_or_else(|| format!("release {} has no manifest", release.tag_name))?;
-    Ok(Manifest::parse(&page.body)?)
+) -> Result<Result<Manifest, String>, E> {
+    let missing = || format!("release {} has no manifest", release.tag_name);
+    let Some(url) = release.asset_url(MANIFEST_NAME) else { return Ok(Err(missing())) };
+    let Some(page) = get(url, "application/json")? else { return Ok(Err(missing())) };
+    Ok(Manifest::parse(&page.body))
 }
 
 /// Finds the exact build using both release tag forms and the paginated published release
@@ -209,11 +210,11 @@ fn inspect_release<E: From<String>>(
     if release.draft || !seen.insert(release.tag_name.clone()) {
         return Ok(None);
     }
-    let manifest = release_manifest(&release, get)?;
-    if manifest.label() == build {
-        return Ok(Some((release, manifest)));
-    }
-    *mismatch = Some(format!("release {} is YAAC {}, expected {build}", release.tag_name, manifest.label()));
+    match release_manifest(&release, get)? {
+        Ok(manifest) if manifest.label() == build => return Ok(Some((release, manifest))),
+        Ok(manifest) => mismatch.get_or_insert_with(|| format!("release {} is YAAC {}, expected {build}", release.tag_name, manifest.label())),
+        Err(why) => mismatch.get_or_insert(why),
+    };
     Ok(None)
 }
 
@@ -227,7 +228,7 @@ pub fn resolve_latest<E: From<String>>(
     if release.draft {
         return Err("the latest release is a draft".to_owned().into());
     }
-    let manifest = release_manifest(&release, &mut get)?;
+    let manifest = release_manifest(&release, &mut get)??;
     Ok((release, manifest))
 }
 
