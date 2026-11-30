@@ -200,6 +200,21 @@ object PlatformBridge {
         return start(intent)
     }
 
+    /** The current page gets just the user-selected URIs. */
+    internal fun pickBrowserFiles(types: Array<String>, multiple: Boolean): Array<Uri>? {
+        val accepted = types.filter { '/' in it }.toTypedArray().ifEmpty { arrayOf("*/*") }
+        return if (multiple) launch(ActivityResultContracts.OpenMultipleDocuments(), accepted)?.toTypedArray()
+        else launch(ActivityResultContracts.OpenDocument(), accepted)?.let { arrayOf(it) }
+    }
+
+    internal fun shareBrowserDownload(file: File, mime: String?): Boolean {
+        val app = app ?: return false
+        val uri = FileProvider.getUriForFile(app, "${app.packageName}.yaac.files", file)
+        val send = Intent(Intent.ACTION_SEND).setType(mime?.takeIf { '/' in it } ?: "application/octet-stream")
+            .putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        return start(Intent.createChooser(send, file.name))
+    }
+
     // ---- Helpers ----------------------------------------------------------------------------
 
     private fun start(intent: Intent): Boolean {

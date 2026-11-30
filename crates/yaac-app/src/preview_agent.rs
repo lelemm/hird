@@ -105,6 +105,20 @@ impl Agent {
         next
     }
 
+    fn step_external(
+        &mut self,
+        client: &mut Client,
+        browsers: &mut crate::preview_controller::Browsers,
+        now: Instant,
+    ) -> Option<Duration> {
+        let acting = browsers.external_calls(client, now);
+        for (key, id) in &acting {
+            self.mark(client, browsers, key, *id, now);
+        }
+        self.expire_marks(browsers, now, &acting).into_iter()
+            .chain(browsers.external_deadline(now)).min()
+    }
+
     /// Build without the browser host: no window here can serve the call, so the hub offers
     /// it to another window (or answers `no_window`) — unless the embedder has its own host
     /// (Android, P380), which carries the calls out.
@@ -116,11 +130,7 @@ impl Agent {
         now: Instant,
     ) -> Option<Duration> {
         if browsers.external.is_some() {
-            let acting = browsers.external_calls(client, now);
-            for (key, id) in &acting {
-                self.mark(client, browsers, key, *id, now);
-            }
-            return self.expire_marks(browsers, now, &acting);
+            return self.step_external(client, browsers, now);
         }
         for (rpc, _) in client.take_browser_calls() {
             client.answer_browser_call(
@@ -240,6 +250,9 @@ mod engine {
             driver: &mut dyn Driver,
             now: Instant,
         ) -> Option<Duration> {
+            if browsers.external.is_some() {
+                return self.step_external(client, browsers, now);
+            }
             let calls = client.take_browser_calls();
             let (answers, next) = self.run(client, browsers, driver, calls, now);
             for (rpc, outcome) in answers {

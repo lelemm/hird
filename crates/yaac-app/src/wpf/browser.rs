@@ -149,6 +149,7 @@ impl BrowserPipe {
             "project": thread.and_then(|key| client.state.project_of(key)).map(|p| &p.folder),
             "discovering": area.is_some_and(|a| !a.ports_discovered),
             "reason": reason,
+            "host": thread.and_then(|key| client.browser_host(key)),
             "filesReason": files::reason(client, thread),
             "files": self.files.view(area, browsers.side_by_side),
             "external": reason.is_some() && thread.is_some_and(|k| preview_controller::supported(client, k)),
@@ -258,6 +259,10 @@ impl BrowserPipe {
         }
         let browsers = &mut app.browsers;
         match command {
+            "browser.hostSelect" => {
+                let device = serde_json::from_value(payload["device"].clone()).map_err(|_| "Unknown browser device")?;
+                app.client.select_browser_host(&thread, device);
+            }
             "browser.new" => {
                 browsers.new_tab(&app.client, &thread)?;
             }

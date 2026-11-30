@@ -113,7 +113,7 @@ impl Default for BrowserArea {
 
 pub(crate) enum Pending {
     /// A `hub/preview/tunnel` for a connection of the external host's proxy.
-    Tunnel(u64),
+    Tunnel(u64, u64),
     File(FileRequest),
     Proxy(ThreadKey, u64),
     External(ThreadKey, u64, Url),
@@ -171,6 +171,19 @@ pub(crate) fn address(input: &str) -> Result<Url, String> {
         return Err("Enter an HTTP or HTTPS address".into());
     }
     Ok(url)
+}
+
+fn target_local(url: &Url) -> bool {
+    match url.host() {
+        Some(url::Host::Domain(name)) => {
+            let name = name.trim_end_matches('.');
+            name == "localhost" || name.ends_with(".localhost")
+        }
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback() || ip.is_unspecified() || ip.is_link_local(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback() || ip.is_unspecified() || ip.is_unicast_link_local()
+            || ip.to_ipv4_mapped().is_some_and(|ip| ip.is_loopback() || ip.is_unspecified() || ip.is_link_local()),
+        None => false,
+    }
 }
 
 /// URL of the listener as reached from the target.
@@ -459,6 +472,10 @@ impl Browsers {
 
     /// Open only a snapshot prepared by the host; normal navigation still validates user input.
     pub(crate) fn artifact(&mut self, client: &mut Client, key: &ThreadKey, file: &std::path::Path, name: String) -> Result<(), String> {
+        if self.external.is_some() || client.browser_host(key).is_some_and(|host| !host.here) {
+            return Err("Open the HTML document with the system file viewer".into());
+        }
+        client.claim_browser_host(key);
         let url = Url::parse(ARTIFACT_URL).expect("static document URL");
         let id = self.new_tab(client, key)?;
         self.tab_mut(key, id).expect("new tab").snapshot = Some(ArtifactSnapshot { path: file.to_owned(), name });
@@ -475,7 +492,12 @@ impl Browsers {
         if !supported(client, key) {
             return Err("Target port forwarding unavailable".into());
         }
-        self.load_url(client, key, id, address(input)?)
+        let url = address(input)?;
+        if client.browser_host(key).is_some_and(|host| !host.here) {
+            return Err("Switch the browser to this device first".into());
+        }
+        client.claim_browser_host(key);
+        self.load_url(client, key, id, url)
     }
 
     fn load_url(&mut self, client: &mut Client, key: &ThreadKey, id: u64, url: Url) -> Result<(), String> {
@@ -551,6 +573,14 @@ impl Browsers {
         id: u64,
     ) -> Result<(), String> {
         let input = self.tab_mut(key, id).ok_or("Tab closed")?.url.clone();
+        if self.external.is_some() {
+            let url = address(&input)?;
+            if target_local(&url) {
+                return Err("Open this target address in the integrated browser".into());
+            }
+            crate::browser::open(url.as_str());
+            return Ok(());
+        }
         self.forward(client, key, id, &input)
     }
 
@@ -567,13 +597,7 @@ impl Browsers {
     pub(crate) fn external_link(&mut self, client: &mut Client, key: &ThreadKey, input: &str) {
         let Ok(url) = Url::parse(input) else { return };
         if !matches!(url.scheme(), "http" | "https") { return; }
-        let target_local = match url.host() {
-            Some(url::Host::Domain(name)) => name == "localhost" || name.ends_with(".localhost"),
-            Some(url::Host::Ipv4(ip)) => ip.is_loopback() || ip.is_unspecified(),
-            Some(url::Host::Ipv6(ip)) => ip.is_loopback() || ip.is_unspecified(),
-            None => false,
-        };
-        if target_local {
+        if target_local(&url) {
             if let Err(error) = self.external_address(client, key, url.as_str()) { self.notice = Some(error); }
         } else {
             crate::browser::open(url.as_str());
@@ -606,6 +630,25 @@ impl Browsers {
     }
 
     pub(crate) fn tick(&mut self, client: &mut Client, visible: Option<&ThreadKey>, now: Instant) -> Option<Duration> {
+        if self.external.is_some() {
+            client.register_browser(attach::BrowserDevice::Phone);
+        }
+        #[cfg(feature = "preview")]
+        if self.external.is_none() && self.checked && self.host_error.is_none() {
+            client.register_browser(attach::BrowserDevice::Pc);
+        }
+        if let Some(key) = visible {
+            client.watch_browser(key);
+        }
+        // Closing loaded tabs revokes their local page state when another client takes over.
+        // Keep empty new-tab pages so the user can still inspect and change the host.
+        let revoked: Vec<_> = self.areas.iter().filter(|(key, _)| client.browser_host(key).is_some_and(|s| !s.here))
+            .flat_map(|(key, area)| area.tabs.iter().filter(|t| t.kind == TabKind::Browser && !t.url.is_empty())
+                .map(move |t| (key.clone(), t.id)))
+            .collect();
+        for (key, id) in revoked {
+            self.close(&key, id);
+        }
         // Replies first (a terminal's stream becomes known), then the terminals' output, which
         // may have arrived in the same batch.
         let wake = self.file_wake.clone();
@@ -630,10 +673,14 @@ impl Browsers {
                 continue;
             };
             match Some(pending) {
-                Some(Pending::Tunnel(conn)) => {
+                Some(Pending::Tunnel(instance, conn)) => {
                     let code = result.as_ref().err().filter(|e| e.to_lowercase().contains("refused")).map(|_| "connection_refused");
-                    if let Some(proxy) = self.external.as_mut().and_then(|h| h.proxy.as_mut()) {
+                    if let Some(proxy) = self.external.as_mut().and_then(|h| h.proxy.as_mut()).filter(|p| p.id() == instance) {
                         proxy.opened(client, conn, result, code);
+                    } else if let Ok(value) = result
+                        && let Ok(opened) = serde_json::from_value::<attach::PreviewTunnelResult>(value)
+                    {
+                        client.preview_request(attach::names::PREVIEW_TUNNEL_CLOSE, json!({ "stream": opened.stream }));
                     }
                 }
                 Some(Pending::File(request)) => self.file_reply(client, request, result),

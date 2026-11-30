@@ -195,3 +195,83 @@ fn the_target_reads_catalog_metadata_and_bundles_even_after_the_window_closes() 
     assert!(packet["skill"]["files"][0]["dataBase64"].as_str().unwrap().len() > 100);
     hub.shutdown();
 }
+
+#[test]
+fn browser_ownership_defaults_to_pc_switches_to_the_phone_and_never_replays_a_call() {
+    let home = Home::new();
+    let daemon = FakeDaemon::new("target");
+    home.fakes.add(&daemon);
+    let hub = home.start();
+    let pc = hub.client();
+    let target = pc.add_target("target").id;
+    pc.wait_status(&target, ConnectionStatus::Connected);
+    let phone = hub.client();
+
+    fn update(window: &Client, params: Value) {
+        window.link.send(Message::notification(attach::names::BROWSER_HOST, params)).unwrap();
+        window.call(attach::names::PREVIEW_LIST, json!({})).unwrap();
+    }
+    fn place(window: &Client) -> Value {
+        let mut result = None;
+        wait_until("browser host state", || {
+            result = window.drain().into_iter().filter_map(|m| match m {
+                Message::Notification { method, params } if method == attach::names::BROWSER_HOST_CHANGED => Some(params),
+                _ => None,
+            }).last();
+            result.is_some()
+        });
+        result.unwrap()
+    }
+
+    update(&phone, json!({"kind": "register", "device": "phone"}));
+    update(&pc, json!({"kind": "register", "device": "pc"}));
+    update(&phone, json!({"kind": "watch", "target": target, "threadId": "thread-with-tabs"}));
+    let before = place(&phone);
+    assert_eq!(before["device"], "pc");
+    assert_eq!(before["here"], false);
+    assert_eq!(before["phoneAvailable"], true);
+
+    let pending = list_tabs(&daemon);
+    let (stale, _) = request(&pc);
+    update(&phone, json!({"kind": "select", "target": target, "threadId": "thread-with-tabs", "device": "phone"}));
+    assert_eq!(answer(&daemon, pending).unwrap_err().code, ErrorCode::OutcomeUnknown);
+    let selected = place(&phone);
+    assert_eq!(selected["device"], "phone");
+    assert_eq!(selected["here"], true);
+    // A late answer on the old host cannot complete a call on the new host.
+    pc.link.send(Message::Response { id: stale, result: json!({"kind": "list", "tabs": []}) }).unwrap();
+
+    let next = daemon.originate(methods::names::BROWSER_CALL, json!({
+        "threadId": "thread-with-tabs", "action": {"kind": "open", "url": "5173"}
+    })).unwrap();
+    let (id, params) = request(&phone);
+    assert_eq!(params["target"], json!(target));
+    assert_eq!(params["action"], json!({"kind": "open", "url": "5173"}));
+    assert!(pc.drain().iter().all(|msg| !matches!(msg, Message::Request { .. })));
+    phone.link.send(Message::Response { id, result: json!({
+        "kind": "open", "tab": "1", "url": "http://localhost:5173/", "title": "Preview", "loading": false
+    }) }).unwrap();
+    assert_eq!(answer(&daemon, next).unwrap()["tab"], "1");
+
+    let other = daemon.originate(methods::names::BROWSER_CALL, json!({
+        "threadId": "other-thread", "action": {"kind": "list"}
+    })).unwrap();
+    let (id, params) = request(&pc);
+    assert_eq!(params["threadId"], "other-thread");
+    pc.link.send(Message::Response { id, result: json!({"kind": "list", "tabs": []}) }).unwrap();
+    answer(&daemon, other).unwrap();
+
+    drop(phone);
+    update(&pc, json!({"kind": "watch", "target": target, "threadId": "thread-with-tabs"}));
+    let mut state = place(&pc);
+    if state["device"] == "phone" {
+        state = place(&pc);
+    }
+    assert_eq!(state["device"], "pc");
+    assert_eq!(state["here"], true);
+    let peer = list_tabs(&daemon);
+    let (id, _) = request(&pc);
+    pc.link.send(Message::Response { id, result: json!({"kind": "list", "tabs": []}) }).unwrap();
+    answer(&daemon, peer).unwrap();
+    hub.shutdown();
+}

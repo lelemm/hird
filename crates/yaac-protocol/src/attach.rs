@@ -248,6 +248,8 @@ pub mod names {
     /// Hub → window theme request.
     pub const THEME_CALL: &str = "hub/theme/call";
     /// Hub → window browser request.
+    pub const BROWSER_HOST: &str = "hub/browser/host";
+    pub const BROWSER_HOST_CHANGED: &str = "hub/browser/hostChanged";
     pub const BROWSER_CALL: &str = "hub/browser/call";
     /// Preview listener management.
     pub const PREVIEW_PROXY: &str = "hub/preview/proxy";
@@ -392,6 +394,35 @@ pub struct HubVoiceStartResult {
 /// Voice call request or notification on the window–hub link: the target-side payload with
 /// the target beside it (`callId` unchanged).
 pub type TargetVoiceCall<P> = TargetTerminal<P>;
+
+/// A client capable of running the integrated browser.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum BrowserDevice {
+    Pc,
+    Phone,
+}
+
+/// Browser ownership messages on the attach link.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase", tag = "kind")]
+pub enum BrowserHostUpdate {
+    Register { device: BrowserDevice },
+    Watch { target: TargetId, thread_id: crate::ThreadId },
+    Select { target: TargetId, thread_id: crate::ThreadId, device: BrowserDevice },
+    Claim { target: TargetId, thread_id: crate::ThreadId },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserHostState {
+    pub target: TargetId,
+    pub thread_id: crate::ThreadId,
+    pub device: Option<BrowserDevice>,
+    pub here: bool,
+    pub phone_available: bool,
+    pub pc_available: bool,
+}
 
 /// `hub/hello` params.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

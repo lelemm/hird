@@ -193,6 +193,7 @@ object YaacRuntime {
         val rt = running[key] ?: return
         val previous = selected
         selectedKey = key
+        BrowserHost.select(rt.controller, key)
         if (rt.hub != null && hubs.selected != key) save(context, hubs.select(key))
         if (previous != null && previous !== rt) {
             previous.controller.send("shell.visibleRequests", mapOf("cards" to emptyList<Any>()))
@@ -264,6 +265,7 @@ object YaacRuntime {
             }
         }
         ctl.start()
+        if (native) BrowserHost.enable(ctl)
         // The foreground service is this client's tray (P375), so "Keep running in the
         // background" (trayOnClose) applies. Every hub starts hidden until it is selected.
         ctl.send("shell.ready", mapOf("tray" to true))
@@ -281,7 +283,10 @@ object YaacRuntime {
         // A voice call ends with its controller (`call.end` goes before the controller stops).
         CallManager.controllerStopping(rt.controller)
         dev.yaac.android.notify.Notifier.detach(context.applicationContext, rt)
-        if (selectedKey == key) selectedKey = null
+        if (selectedKey == key) {
+            selectedKey = null
+            BrowserHost.select(null)
+        }
         rt.controller.stop()
     }
 

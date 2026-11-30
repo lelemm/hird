@@ -484,17 +484,17 @@ warning. A24d the panel under the composer. A24e a `!` command in the transcript
 
 *Covers: 11 Web preview; B01–B10.*
 
-- The **Browser** tab: back, forward, reload / stop, the address field (`5173`, `:5173`), **Open in
-  browser**, **Inspect**, **Full screen**.
+- The **Browser** tab has back, forward, reload / stop, the address field (`5173`, `:5173`),
+  **Open in browser** for public URLs, and **Full screen**. **Browser on phone** or **Browser on
+  PC** shows where agent browser calls go and offers a switch.
 - A new tab lists the target's discovered ports (process and project), or says there are none or
   the target is offline.
 - Tabs show the agent mark while an agent drives them. **Full screen** hides the chat but keeps
   the tab row, with **Chat** pinned first and marked when the chat has new activity.
-- **Inspect** opens DevTools for the tab, as a full-height sheet, with element picking.
 - JavaScript alert / confirm / prompt, and a page's file chooser (the document picker).
 
 **Frames:** A25a a page in the browser tab. A25b the new-tab ports list. A25c full screen with the
-pinned Chat marked. A25d DevTools. A25e a JavaScript prompt.
+pinned Chat marked. A25e a JavaScript prompt.
 
 ### A26 — Images, diagrams and delivered files
 
@@ -565,9 +565,6 @@ touch. A second frame adds the side pane with a diff beside the chat.
 
 ## Open points (for the owner)
 
-- **The browser host.** On desktop, the browser tabs that agents drive are hosted by the window
-  (CEF). On Android they would be hosted by a WebView in the app. With both clients attached,
-  which window hosts an agent's tab?
 - **Key files and imports** come from the phone's own storage and are sent to the hub. Today the
   desktop reads them on the host.
 - **The renderer row** under Window: Android has one renderer, so the row shows only what is in

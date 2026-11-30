@@ -7,6 +7,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -61,7 +62,7 @@ import kotlinx.serialization.json.JsonElement
 fun ThreadScreen(
     shell: JsonElement?, transcript: JsonElement?, composer: JsonElement?, agents: JsonElement?, sidebar: JsonElement?, history: JsonElement?,
     states: TranscriptStates, send: (String, Any?) -> Unit, onBack: () -> Unit, onNeeds: () -> Unit, showBack: Boolean = true,
-    browser: JsonElement? = null, side: SidePaneState? = null,
+    browser: JsonElement? = null, side: SidePaneState? = null, expanded: Boolean = false,
 ) {
     var addingSide by remember { mutableStateOf(false) }
     var visibleApproval by remember { mutableStateOf<String?>(null) }
@@ -79,17 +80,7 @@ fun ThreadScreen(
     // The open visit's "Unread from here" clear, for the composer below the transcript.
     val unreadClear = remember(threadId) { arrayOf<() -> Unit>({}) }
 
-    Column(Modifier.fillMaxSize().background(c.canvas).statusBarsPadding().imePadding()) {
-        Header(shell, onBack.takeIf { showBack }, onNeeds, send, { headerSheet = true },
-            onAddSide = { addingSide = true }.takeIf { browser != null && browser["tabs"].objects.isEmpty() },
-            // With an approval on screen the Commander offers its Allow / Deny rows (WPF sends the focused card).
-            onCommander = { send("commander.open", mapOf("card" to visibleApproval, "threadId" to visibleApproval?.let { threadId })) }) { threadMenu = true }
-        // The side pane's tabs (Files, Terminal, Browser) beside the chat, at compact width.
-        if (browser != null) SideTabs(browser, shell["threadId"].str, send, addingSide, side) { addingSide = it }
-        Spacer(Modifier.height(4.dp))
-        if (browser != null && side != null && !showsChat(browser, side)) {
-            SideContent(browser, shell["threadId"].str, side, send, Modifier.weight(1f))
-        } else {
+    val chat: @Composable ColumnScope.() -> Unit = {
         for (b in shell["banners"].objects) Banner(b, shell["threadId"].str, send)
         shell["status"].obj()?.let { st ->
             st["text"].text?.let { text ->
@@ -227,6 +218,24 @@ fun ThreadScreen(
                 Composer(composer, { cmd, payload -> if (cmd == "composer.send" || cmd == "composer.sendNow") unreadClear[0](); send(cmd, payload) }, history, logo)
             }
         }
+    }
+
+    Column(Modifier.fillMaxSize().background(c.canvas).statusBarsPadding().imePadding()) {
+        Header(shell, onBack.takeIf { showBack }, onNeeds, send, { headerSheet = true },
+            onAddSide = { addingSide = true }.takeIf { browser != null && browser["tabs"].objects.isEmpty() },
+            // With an approval on screen the Commander offers its Allow / Deny rows (WPF sends the focused card).
+            onCommander = { send("commander.open", mapOf("card" to visibleApproval, "threadId" to visibleApproval?.let { threadId })) }) { threadMenu = true }
+        // The side pane's tabs (Files, Terminal, Browser) beside the chat, at compact width.
+        if (browser != null) SideTabs(browser, shell["threadId"].str, send, addingSide, side) { addingSide = it }
+        Spacer(Modifier.height(4.dp))
+        val sideVisible = browser != null && side != null && !showsChat(browser, side)
+        when {
+            sideVisible && expanded && !browser["fullScreen"].flag() ->
+                SideSplit(browser, shell["threadId"].str, side!!, send, Modifier.weight(1f)) {
+                    Column(Modifier.fillMaxSize(), content = chat)
+                }
+            sideVisible -> SideContent(browser, shell["threadId"].str, side!!, send, Modifier.weight(1f))
+            else -> Column(Modifier.weight(1f).fillMaxWidth(), content = chat)
         }
     }
 

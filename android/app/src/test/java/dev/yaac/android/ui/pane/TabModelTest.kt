@@ -40,6 +40,14 @@ class TabModelTest {
     }
 
     @Test
+    fun browserIdentifiesAgentActivityAndPageErrors() {
+        val tab = tab("""{"id":3,"kind":"browser","title":"Preview","agentLogo":"M1 1","error":"Could not connect"}""")
+        assertEquals(TabMark.Failed, tab.mark)
+        assertEquals("M1 1", tab.agentLogo)
+        assertEquals("Browser, Preview, failed, agent active, selected", Tabs.describe(tab, true))
+    }
+
+    @Test
     fun renameSavesCancelsAndClears() {
         assertEquals(mapOf("name" to "build"), Rename.data("bash", " build "))
         assertNull(Rename.data("bash", "bash"))

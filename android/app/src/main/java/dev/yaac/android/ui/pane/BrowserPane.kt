@@ -1,0 +1,164 @@
+package dev.yaac.android.ui.pane
+
+import android.widget.FrameLayout
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import dev.yaac.android.core.BrowserHost
+import dev.yaac.android.core.BrowserPlacement
+import dev.yaac.android.core.BrowserRoute
+import dev.yaac.android.core.YaacRuntime
+import dev.yaac.android.core.flag
+import dev.yaac.android.core.get
+import dev.yaac.android.core.objects
+import dev.yaac.android.core.str
+import dev.yaac.android.core.text
+import dev.yaac.android.ui.LocalType
+import dev.yaac.android.ui.LocalYaac
+import dev.yaac.android.ui.T
+import dev.yaac.android.ui.TextAction
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+
+@Composable
+internal fun BrowserPane(browser: JsonElement?, tab: JsonObject, thread: String, id: Long, send: (String, Any?) -> Unit) {
+    val colors = LocalYaac.current
+    val type = LocalType.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    val url = tab["url"].str
+    val loading = tab["loading"].flag()
+    val host = browser["host"]
+    val placement = BrowserPlacement(host["device"].text, host["here"].flag(), host["phoneAvailable"].flag(), host["pcAvailable"].flag())
+    val demo = YaacRuntime.connection?.mode == "demo"
+    val here = placement.here || (demo && host["device"].text == null)
+    var editing by remember(thread, id) { mutableStateOf(false) }
+    var address by remember(thread, id) { mutableStateOf(url) }
+    var submitted by remember(thread, id) { mutableStateOf(false) }
+    LaunchedEffect(url) {
+        if (!editing || submitted) address = url
+        submitted = false
+    }
+
+    fun navigate(to: String) {
+        if (here && to.isNotBlank()) {
+            submitted = true
+            keyboard?.hide()
+            send("browser.navigate", mapOf("thread" to thread, "tab" to id, "data" to mapOf("url" to to)))
+        }
+    }
+    fun history(action: String) {
+        send("browser.history", mapOf("thread" to thread, "tab" to id, "history" to action))
+    }
+
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            T(if (demo) "Browser on phone" else placement.label, type.small, colors.muted, modifier = Modifier.weight(1f))
+            placement.switchTo?.let { device ->
+                TextAction(if (device == "pc") "Use PC" else "Use this phone", style = type.small) {
+                    send("browser.hostSelect", mapOf("thread" to thread, "device" to device))
+                }
+            }
+        }
+        if (!here) return@Column
+
+        Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            BrowserButton(PaneGlyph.Back, "Back", tab["back"].flag()) { history("back") }
+            BrowserButton(PaneGlyph.Forward, "Forward", tab["forward"].flag()) { history("forward") }
+            BrowserButton(if (loading) PaneGlyph.Close else PaneGlyph.Reload, if (loading) "Stop loading" else "Reload", url.isNotEmpty()) {
+                history(if (loading) "stop" else "reload")
+            }
+            BasicTextField(address, { address = it }, singleLine = true, textStyle = type.ui.copy(color = colors.text),
+                cursorBrush = SolidColor(colors.text),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
+                keyboardActions = KeyboardActions(onGo = { navigate(address) }),
+                modifier = Modifier.weight(1f).heightIn(min = 42.dp).clip(RoundedCornerShape(6.dp))
+                    .background(colors.input).semantics { contentDescription = "Browser address" }
+                    .onFocusChanged { editing = it.isFocused }.onPreviewKeyEvent {
+                        if (it.type == KeyEventType.KeyDown && it.key == Key.Enter) { navigate(address); true } else false
+                    },
+                decorationBox = { field ->
+                    Box(Modifier.padding(horizontal = 10.dp), contentAlignment = Alignment.CenterStart) {
+                        if (address.isEmpty()) T("URL or port", type.ui, colors.muted, maxLines = 1)
+                        field()
+                    }
+                })
+            if (BrowserRoute.forUrl(url) == BrowserRoute.Direct) {
+                BrowserButton(PaneGlyph.External, "Open in browser", true) { send("browser.external", mapOf("thread" to thread, "tab" to id)) }
+            }
+        }
+        tab["error"].text?.let { T(it, type.small, colors.failure, modifier = Modifier.padding(10.dp)) }
+        if (url.isNotEmpty()) {
+            AndroidView(
+                factory = ::FrameLayout,
+                modifier = Modifier.fillMaxSize().padding(top = 4.dp),
+                onReset = BrowserHost::detach,
+                onRelease = BrowserHost::detach,
+                update = { BrowserHost.attach(id, it) },
+            )
+        } else {
+            val ports = browser["ports"].objects
+            LazyColumn(Modifier.fillMaxSize().padding(horizontal = 10.dp)) {
+                item {
+                    T(browser["reason"].text ?: browser["portsError"].text ?: when {
+                        browser["discovering"].flag() -> "Looking for listening ports…"
+                        ports.isEmpty() -> "No listening ports found"
+                        else -> "Listening on ${browser["machine"].str}"
+                    }, type.small, colors.muted, modifier = Modifier.padding(vertical = 12.dp))
+                }
+                items(ports) { port ->
+                    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).clickable { navigate(port["url"].str) }.padding(10.dp)) {
+                        T(port["url"].str, type.mono)
+                        listOfNotNull(port["command"].text, port["cwd"].text).joinToString(" · ").takeIf(String::isNotEmpty)?.let {
+                            T(it, type.small, colors.muted, maxLines = 2)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BrowserButton(icon: PaneGlyph, label: String, enabled: Boolean, click: () -> Unit) {
+    val colors = LocalYaac.current
+    Box(Modifier.size(42.dp).clip(RoundedCornerShape(6.dp)).clickable(enabled = enabled, onClick = click)
+        .semantics { contentDescription = label }, contentAlignment = Alignment.Center) {
+        PaneIcon(icon, if (enabled) colors.text else colors.muted.copy(alpha = 0.45f))
+    }
+}

@@ -26,6 +26,7 @@ public partial class BrowserView : UserControl
     private bool chatMarked;
     private string chatTone = "";
     private Border? selectedTab;
+    private JsonElement browserHost;
     private string filesReason = "Open a thread to use Files.";
     private TerminalPane? terminal;
     private string terminalReason = "Open a thread to use Terminal.";
@@ -227,6 +228,9 @@ public partial class BrowserView : UserControl
         var tabs = state.GetProperty("tabs");
         tabState = tabs.Clone();
         tabReason = Text(state, "reason");
+        browserHost = state.TryGetProperty("host", out var host) ? host.Clone() : default;
+        if (tabReason.Length == 0 && Text(browserHost, "device").Length > 0 && !Flag(browserHost, "here"))
+            tabReason = "Switch the browser to this PC first";
         filesReason = Text(state, "filesReason");
         terminalReason = Text(state, "terminalReason");
         terminalShells = state.TryGetProperty("shells", out var shells) ? shells.Clone() : default;
@@ -322,6 +326,20 @@ public partial class BrowserView : UserControl
         var menu = new ContextMenu { PlacementTarget = target,
             Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom };
         Add("Browser", tabReason, OpenNewTab);
+        var device = Text(browserHost, "device");
+        if (device.Length > 0)
+        {
+            menu.Items.Add(new MenuItem { Header = device == "phone" ? "Browser on phone" : "Browser on PC", IsEnabled = false });
+            var here = Flag(browserHost, "here");
+            var switchTo = here && Flag(browserHost, "phoneAvailable") ? "phone"
+                : !here && Flag(browserHost, "pcAvailable") ? "pc" : "";
+            if (switchTo.Length > 0)
+            {
+                var item = new MenuItem { Header = switchTo == "phone" ? "Use phone for browser" : "Use this PC for browser" };
+                item.Click += (_, _) => Command?.Invoke("browser.hostSelect", new { thread, device = switchTo });
+                menu.Items.Add(item);
+            }
+        }
         Add("Files", filesReason, () => Command?.Invoke("files.new", new { thread }));
         var shells = terminalShells;
         if (shells.ValueKind == JsonValueKind.Array && shells.GetArrayLength() > 1 && terminalReason.Length == 0)

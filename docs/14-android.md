@@ -163,10 +163,17 @@ hub reaches another, and each hub still sees one ordinary client.
   and the radio waking for its frames) whether or not it is shown — the price of its
   notifications. Remove a hub you no longer use.
 
+## Browser (Proposed, P444)
+
+Open **+ → Browser** in a thread. Android uses system WebView tabs in the shared side pane.
+The hub routes agent browser tools to one client per thread, defaulting to a capable PC and
+falling back to the phone. **Browser on phone** and **Browser on PC** show the current choice
+and offer a switch. Loopback previews travel through the hub on the target's existing
+connection. Public pages use Android's network. See [Web preview](11-preview.md#android-proposed-p380-and-p444)
+and [host selection](11-preview.md#host-selection-proposed-p444).
+
 ## Open points
 
-- The browser host. On desktop, the tabs that agents drive live in the window. Which client hosts
-  them when both are attached?
 - Key files, themes, fonts and skill folders imported from the phone's storage must be sent to the
   hub. Today the desktop reads them on the host.
 - Delivering notifications in the background: Android's limits on foreground services must be

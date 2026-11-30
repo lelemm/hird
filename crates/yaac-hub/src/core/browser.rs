@@ -2,7 +2,9 @@
 
 use std::collections::{HashMap, VecDeque};
 
-use yaac_protocol::BrowserCallParams;
+use super::Key;
+use yaac_protocol::attach::{BrowserDevice, BrowserHostState, BrowserHostUpdate};
+use yaac_protocol::{BrowserAction, BrowserCallParams};
 
 use super::{
     ClientKey, Core, Duration, ErrorCode, ErrorObject, Hello, Instant, Message, RpcId, TargetId,
@@ -13,6 +15,7 @@ const ANSWER_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Debug)]
 struct Call {
+    thread: Key,
     source: TargetId,
     generation: u64,
     peer_id: RpcId,
@@ -32,6 +35,7 @@ struct Pending {
 #[derive(Debug, Default)]
 pub(super) struct BrowserCalls {
     serial: u64,
+    owners: HashMap<Key, ClientKey>,
     pending: HashMap<RpcId, Pending>,
 }
 
@@ -44,6 +48,14 @@ impl Core {
         params: BrowserCallParams,
     ) {
         let thread_id = params.thread_id.clone();
+        let thread = (source.clone(), thread_id.clone());
+        if matches!(params.action, BrowserAction::Open(_))
+            && let Some(owner) = self.browser_owner(&thread)
+            && !self.browser.owners.contains_key(&thread)
+        {
+            self.browser.owners.insert(thread.clone(), owner);
+            self.publish_browser_host(&thread);
+        }
         let payload = to_value(&attach::BrowserCallParams {
             target: source.clone(),
             call: params,
@@ -57,6 +69,123 @@ impl Core {
             names::BROWSER_CALL,
             attach::names::BROWSER_CALL,
         );
+    }
+
+    fn browser_device(&self, device: BrowserDevice, preferred: ClientKey) -> Option<ClientKey> {
+        self.clients
+            .iter()
+            .filter(|(_, c)| c.hello == Hello::Attached && c.browser_device == Some(device))
+            .map(|(&id, _)| id)
+            .min_by_key(|&id| (id != preferred, id))
+    }
+
+    fn browser_owner(&self, key: &Key) -> Option<ClientKey> {
+        self.browser
+            .owners
+            .get(key)
+            .copied()
+            .or_else(|| self.browser_device(BrowserDevice::Pc, ClientKey::MAX))
+            .or_else(|| self.browser_device(BrowserDevice::Phone, ClientKey::MAX))
+    }
+
+    fn send_browser_host(&self, client: ClientKey, key: &Key) {
+        let owner = self.browser_owner(key);
+        let state = BrowserHostState {
+            target: key.0.clone(),
+            thread_id: key.1.clone(),
+            device: owner.and_then(|id| self.clients.get(&id)?.browser_device),
+            here: owner == Some(client),
+            phone_available: self.browser_device(BrowserDevice::Phone, client).is_some(),
+            pc_available: self.browser_device(BrowserDevice::Pc, client).is_some(),
+        };
+        self.send_to(
+            client,
+            Message::notification(attach::names::BROWSER_HOST_CHANGED, to_value(&state)),
+        );
+    }
+
+    fn publish_browser_host(&self, key: &Key) {
+        for (&client, c) in &self.clients {
+            if c.hello == Hello::Attached && c.browser_device.is_some() {
+                self.send_browser_host(client, key);
+            }
+        }
+    }
+
+    fn refresh_browser_watches(&self) {
+        for (&id, c) in &self.clients {
+            if let Some(key) = &c.browser_watch {
+                self.send_browser_host(id, key);
+            }
+        }
+    }
+
+    pub(super) fn browser_host_update(&mut self, client: ClientKey, update: BrowserHostUpdate) {
+        let Some(c) = self
+            .clients
+            .get_mut(&client)
+            .filter(|c| c.hello == Hello::Attached)
+        else {
+            return;
+        };
+        match update {
+            BrowserHostUpdate::Register { device } => {
+                if c.browser_device.replace(device) != Some(device) {
+                    self.refresh_browser_watches();
+                }
+            }
+            BrowserHostUpdate::Watch { target, thread_id } => {
+                if c.browser_device.is_some() {
+                    let key = (target, thread_id);
+                    c.browser_watch = Some(key.clone());
+                    self.send_browser_host(client, &key);
+                }
+            }
+            BrowserHostUpdate::Claim { target, thread_id } => {
+                let key = (target, thread_id);
+                if self.targets.contains_key(&key.0) && self.browser_owner(&key) == Some(client) {
+                    self.browser.owners.insert(key, client);
+                }
+            }
+            BrowserHostUpdate::Select {
+                target,
+                thread_id,
+                device,
+            } => {
+                let key = (target, thread_id);
+                if c.browser_device.is_none() || !self.targets.contains_key(&key.0) {
+                    return;
+                }
+                let Some(owner) = self.browser_device(device, client) else {
+                    self.send_browser_host(client, &key);
+                    return;
+                };
+                let previous = self.browser_owner(&key);
+                self.browser.owners.insert(key.clone(), owner);
+                if let Some(previous) = previous.filter(|&old| old != owner) {
+                    let calls: Vec<_> = self
+                        .browser
+                        .pending
+                        .extract_if(|_, p| {
+                            p.window == previous
+                                && p.call.thread == key
+                                && p.call.peer_method == names::BROWSER_CALL
+                        })
+                        .map(|(_, p)| p.call)
+                        .collect();
+                    for call in calls {
+                        self.finish_browser(
+                            call,
+                            Err(err(
+                                ErrorCode::OutcomeUnknown,
+                                "The browser host changed during the request",
+                            )),
+                        );
+                    }
+                }
+                self.publish_browser_host(&key);
+            }
+        }
     }
 
     pub(super) fn route_theme(
@@ -101,7 +230,13 @@ impl Core {
             })
             .collect();
         windows.sort_unstable();
+        if peer_method == names::BROWSER_CALL
+            && let Some(owner) = self.browser_owner(&thread)
+        {
+            windows.retain(|&(_, _, id)| id == owner);
+        }
         self.offer_browser(Call {
+            thread,
             source: source.clone(),
             generation,
             peer_id,
@@ -174,6 +309,16 @@ impl Core {
     }
 
     pub(super) fn browser_window_closed(&mut self, window: ClientKey) {
+        let released: Vec<_> = self
+            .browser
+            .owners
+            .extract_if(|_, owner| *owner == window)
+            .map(|(key, _)| key)
+            .collect();
+        for key in released {
+            self.publish_browser_host(&key);
+        }
+        self.refresh_browser_watches();
         let calls: Vec<_> = self
             .browser
             .pending
