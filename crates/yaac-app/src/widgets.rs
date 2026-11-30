@@ -59,9 +59,17 @@ fn button(ui: &mut Ui, p: &Palette, label: &str, key: Option<&str>, filled: bool
 fn button_with(ui: &mut Ui, p: &Palette, label: &str, key: Option<&str>, filled: bool, color: Option<Color32>, id: Option<egui::Id>) -> Response {
     let font = if filled { theme::bold(size::UI) } else { theme::ui(size::UI) };
     let key_font = theme::ui(size::SMALL);
-    let tw = text_size(ui, label, &font);
+    let fg = if filled { p.on_primary } else { color.unwrap_or(p.text) };
     let kw = key.map_or(0.0, |k| if k == "Enter" { 14.0 + 10.0 } else { text_size(ui, k, &key_font).x + 10.0 });
     let pad = vec2(12.0, 5.0);
+    // A label wider than the space the button is given wraps inside it rather than widening
+    // its card (a harness's long decision label).
+    let room = (ui.max_rect().width() - kw - pad.x * 2.0).max(40.0);
+    let galley = ui.fonts_mut(|f| {
+        let g = f.layout_no_wrap(label.to_owned(), font.clone(), fg);
+        if g.size().x > room { f.layout(label.to_owned(), font, fg, room) } else { g }
+    });
+    let tw = galley.size();
     let size = vec2(tw.x + kw + pad.x * 2.0, (tw.y + pad.y * 2.0).max(28.0));
     let (rect, resp) = match id {
         Some(id) => {
@@ -71,14 +79,12 @@ fn button_with(ui: &mut Ui, p: &Palette, label: &str, key: Option<&str>, filled:
         None => ui.allocate_exact_size(size, Sense::click()),
     };
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-    let fg = if filled { p.on_primary } else { color.unwrap_or(p.text) };
     if filled {
         let fill = if resp.hovered() { p.primary.gamma_multiply(0.88) } else { p.primary };
         ui.painter().rect_filled(rect, 5.0, fill);
     } else if resp.hovered() || resp.has_focus() {
         ui.painter().rect_filled(rect, 5.0, p.faint);
     }
-    let galley = ui.fonts_mut(|f| f.layout_no_wrap(label.to_owned(), font, fg));
     let y = rect.center().y - galley.size().y / 2.0;
     ui.painter().galley(pos2(rect.left() + pad.x, y), galley, fg);
     if let Some(k) = key {
