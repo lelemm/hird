@@ -57,3 +57,18 @@ class ImportsTest {
         assertNull(budget.nextFile())
     }
 }
+
+class ControllerConfigTest {
+    private fun parse(s: String) = kotlinx.serialization.json.Json.parseToJsonElement(s) as kotlinx.serialization.json.JsonObject
+
+    @Test
+    fun thePhoneNeverAsksForCustomFontFiles() {
+        val hub = parse(controllerConfig(Connection("hub", hub = "desk:47380"), "/data/hubs/1"))
+        assertEquals("false", hub["customFonts"].toString())
+        assertEquals("\"desk:47380\"", hub["hubAddress"].toString())
+        assertEquals("\"/data/hubs/1\"", hub["dataDir"].toString())
+        val demo = parse(controllerConfig(Connection("demo"), null))
+        assertEquals("false", demo["customFonts"].toString())
+        assertEquals("\"fleet\"", demo["scenario"].toString())
+    }
+}

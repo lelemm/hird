@@ -49,9 +49,8 @@ pub fn store_font(root: &Path, name: &str, bytes: &[u8]) -> Result<HubFont, Stri
     if bytes.len() as u64 > MAX_FONT_BYTES {
         return Err("Font files can be up to 64 MiB.".into());
     }
-    let mut validation = fontdb::Database::new();
-    let source = std::sync::Arc::new(bytes.to_vec());
-    if validation.load_font_source(fontdb::Source::Binary(source)).is_empty() {
+    let families = families(bytes);
+    if families.is_empty() {
         return Err("YAAC could not read a font in this file.".into());
     }
     let id = format!("{:x}", Sha256::digest(bytes));
@@ -64,7 +63,23 @@ pub fn store_font(root: &Path, name: &str, bytes: &[u8]) -> Result<HubFont, Stri
         temporary.write_all(bytes).map_err(|e| e.to_string())?;
         temporary.persist(&dest).map_err(|e| e.to_string())?;
     }
-    Ok(HubFont { id, file, size: bytes.len() as u64 })
+    Ok(HubFont { id, file, size: bytes.len() as u64, families })
+}
+
+/// The families in a font file, as the window's font list names them (each face's first
+/// family, once each); empty when it holds no font.
+fn families(bytes: &[u8]) -> Vec<String> {
+    let mut db = fontdb::Database::new();
+    db.load_font_source(fontdb::Source::Binary(std::sync::Arc::new(bytes.to_vec())));
+    let mut names: Vec<String> = Vec::new();
+    for face in db.faces() {
+        if let Some((name, _)) = face.families.first()
+            && !names.contains(name)
+        {
+            names.push(name.clone());
+        }
+    }
+    names
 }
 
 fn font_id(id: &str) -> bool {
@@ -79,8 +94,8 @@ pub fn list_fonts(root: &Path) -> Vec<HubFont> {
         .filter_map(|entry| {
             let id = entry.file_name().into_string().ok().filter(|id| font_id(id))?;
             FONT_FILES.iter().find_map(|file| {
-                let meta = std::fs::metadata(entry.path().join(file)).ok().filter(std::fs::Metadata::is_file)?;
-                Some(HubFont { id: id.clone(), file: (*file).to_owned(), size: meta.len() })
+                let bytes = std::fs::read(entry.path().join(file)).ok()?;
+                Some(HubFont { id: id.clone(), file: (*file).to_owned(), size: bytes.len() as u64, families: families(&bytes) })
             })
         })
         .collect();
@@ -134,6 +149,8 @@ mod tests {
         assert_eq!(store_font(&root, "fake.ttf", b"not a font").unwrap_err(), "YAAC could not read a font in this file.");
         let font = store_font(&root, "Mono.TTF", FONT).unwrap();
         assert_eq!(font.file, "font.ttf");
+        assert_eq!(font.families.len(), 1);
+        assert!(font.families[0].contains("Caskaydia"), "{:?}", font.families);
         assert_eq!(font.size, FONT.len() as u64);
         assert_eq!(std::fs::read(root.join(&font.id).join("font.ttf")).unwrap(), FONT);
         assert_eq!(store_font(&root, "again.ttf", FONT).unwrap(), font);

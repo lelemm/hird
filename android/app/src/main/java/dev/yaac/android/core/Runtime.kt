@@ -244,9 +244,9 @@ object YaacRuntime {
         val native = c.mode != "tcp" && NativeController.packaged()
         val transport = when {
             c.mode == "tcp" || !native -> TcpTransport(c.tcpHost ?: BuildConfig.DEV_HOST, c.tcpPort)
-            c.mode == "hub" -> NativeTransport(jsonOf("mode" to "hub", "hubAddress" to c.hub, "dataDir" to dataDir(hub!!), "theme" to (c.theme ?: "system")).toString())
+            c.mode == "hub" -> NativeTransport(controllerConfig(c, dataDir(hub!!)))
             // `crates/yaac-android`: demo runs a scenario without a hub.
-            else -> NativeTransport(jsonOf("mode" to "demo", "scenario" to c.scenario, "theme" to (c.theme ?: "dark")).toString())
+            else -> NativeTransport(controllerConfig(c, null))
         }
         if (android.util.Log.isLoggable("yaac-dump", android.util.Log.DEBUG))
             store.dump = java.io.File(context.cacheDir, "frames-${hub?.slot ?: key}.ndjson").apply { delete() }
@@ -299,3 +299,14 @@ object YaacRuntime {
 
 /** The selected hub's prefix for phone-local keys (left-off marks), provided by the activity. */
 val LocalHubKey = androidx.compose.runtime.staticCompositionLocalOf { "" }
+
+/**
+ * The native controller's start config (`crates/yaac-android`): a hub's address and data
+ * directory, or a demo scenario. The app draws text only with its bundled fonts, so it says
+ * `customFonts: false`: the controller lists the hub's imported fonts and never copies their
+ * files to the phone (P445).
+ */
+internal fun controllerConfig(c: Connection, dataDir: String?): String = when (c.mode) {
+    "hub" -> jsonOf("mode" to "hub", "hubAddress" to c.hub, "dataDir" to dataDir, "theme" to (c.theme ?: "system"), "customFonts" to false)
+    else -> jsonOf("mode" to "demo", "scenario" to c.scenario, "theme" to (c.theme ?: "dark"), "customFonts" to false)
+}.toString()

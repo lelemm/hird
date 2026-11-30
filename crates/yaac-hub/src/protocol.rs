@@ -991,6 +991,10 @@ pub struct HubFont {
     pub file: String,
     /// Bytes.
     pub size: u64,
+    /// The families in the file (each face's first name), so a client that does not draw
+    /// custom fonts can list them without copying the file.
+    #[serde(default)]
+    pub families: Vec<String>,
 }
 
 /// `hub/fonts/list` result.

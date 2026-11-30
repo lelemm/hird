@@ -107,9 +107,45 @@ pub(crate) struct Fonts {
     fetching: Option<Fetch>,
     /// A picked font for the hub, to send.
     pending_upload: Option<(Role, String, u64, Vec<String>)>,
+    /// The embedder draws only with its own fonts (the Android app, P445): the hub's fonts are
+    /// listed, never copied here.
+    list_only: bool,
+    /// The worker's catalog, and the hub's fonts listed without their files.
+    catalog: Vec<Choice>,
+    listed: Vec<Choice>,
+    /// A font imported while listing only: selected at the next pump.
+    imported: Option<(Role, String)>,
+}
+
+/// The choices a hub's fonts give, named as this window's list names an imported font.
+fn listed_choices(fonts: &[HubFont]) -> Vec<Choice> {
+    fonts
+        .iter()
+        .flat_map(|font| font.families.iter().map(move |family| Choice {
+            id: format!("import:{}:{family}", font.id),
+            label: format!("{family} (imported)"),
+            native: NativeFont { name: family.clone(), folder: None },
+        }))
+        .collect()
 }
 
 impl Fonts {
+    /// Whether the embedder draws text with the chosen fonts (`shell.customFonts`, P445).
+    /// Without, the hub's fonts are listed and never copied here.
+    pub(crate) fn set_renders(&mut self, renders: bool) {
+        self.list_only = !renders;
+        self.missing.clear();
+        self.fetching = None;
+    }
+
+    /// The worker's catalog with the listed hub fonts it lacks, by label.
+    fn merge_choices(&mut self) {
+        let mut choices = self.catalog.clone();
+        choices.extend(self.listed.iter().filter(|l| !self.catalog.iter().any(|c| c.id == l.id)).cloned());
+        choices.sort_by_cached_key(|choice| choice.label.to_lowercase());
+        self.choices = choices;
+    }
+
     pub(crate) fn start(&mut self, ctx: &egui::Context) {
         if self.worker.is_some() {
             return;
@@ -147,6 +183,17 @@ impl Fonts {
         debug_assert_eq!(token, outcome.token);
         self.uploading = None;
         match outcome.result.map(serde_json::from_value::<HubFont>) {
+            Ok(Ok(font)) if self.list_only => {
+                // Not copied here: selected by the name the hub's list gives it.
+                let choices = listed_choices(std::slice::from_ref(&font));
+                self.imported = choices.first().map(|c| (role, c.id.clone()));
+                for choice in choices {
+                    if !self.listed.iter().any(|l| l.id == choice.id) {
+                        self.listed.push(choice);
+                    }
+                }
+                self.merge_choices();
+            }
             Ok(Ok(font)) => {
                 self.select = Some((font.id.clone(), role));
                 // Here already (the hub's own computer), or copied once `hub/fonts/changed`
@@ -187,7 +234,12 @@ impl Fonts {
             client.list_hub_fonts();
         }
         if let Some(Ok(fonts)) = client.take_hub_fonts() {
-            self.send(Request::Sync(fonts));
+            if self.list_only {
+                self.listed = listed_choices(&fonts);
+                self.merge_choices();
+            } else {
+                self.send(Request::Sync(fonts));
+            }
         }
         for (id, offset, piece) in client.take_font_pieces() {
             let Some((font, bytes)) = self.fetching.as_mut().filter(|(f, b)| f.id == id && b.len() as u64 == offset) else { continue };
@@ -236,13 +288,18 @@ impl Fonts {
 
     pub(crate) fn pump(&mut self, prefs: &mut FontPrefs, ctx: &egui::Context) -> bool {
         let mut changed = false;
-        let Some((send, recv)) = &self.worker else {
+        if let Some((role, id)) = self.imported.take() {
+            role.set(prefs, id);
+        }
+        let Some((_, recv)) = &self.worker else {
             return false;
         };
-        while let Ok(reply) = recv.try_recv() {
+        let replies: Vec<Reply> = recv.try_iter().collect();
+        for reply in replies {
             match reply {
                 Reply::Catalog(choices) => {
-                    self.choices = choices;
+                    self.catalog = choices;
+                    self.merge_choices();
                     self.catalog_ready = true;
                 }
                 Reply::Imported(role, key) => {
@@ -275,7 +332,7 @@ impl Fonts {
         if *prefs != self.requested || self.preview != self.requested_preview {
             self.requested = prefs.clone();
             self.requested_preview = self.preview.clone();
-            let _ = send.send(Request::Apply(prefs.clone(), self.preview.clone()));
+            self.send(Request::Apply(prefs.clone(), self.preview.clone()));
         }
         changed
     }
@@ -651,7 +708,7 @@ mod tests {
 
         let root = temp.path().join("fonts");
         let id = format!("{:x}", Sha256::digest(data));
-        let font = HubFont { id: id.clone(), file: "font.ttf".into(), size: data.len() as u64 };
+        let font = HubFont { id: id.clone(), file: "font.ttf".into(), size: data.len() as u64, families: Vec::new() };
         assert!(keep_copy(&root.join(&id), &font, b"tampered").is_err());
         keep_copy(&root.join(&id), &font, data).unwrap();
         // Where the desktop's own Import font… puts the same file.
@@ -659,5 +716,57 @@ mod tests {
         assert_eq!(fs::read(root.join(&id).join("font.ttf")).unwrap(), data);
         #[cfg(feature = "hub")]
         assert_eq!(yaac_hub::imports::store_font(&root, &name, data).unwrap().id, id);
+    }
+
+    /// An embedder that draws only with its own fonts (the Android app, P445) lists the hub's
+    /// fonts by family and never reads one; a font it imports is selected by that name.
+    #[test]
+    fn a_client_that_does_not_draw_custom_fonts_lists_the_hubs_without_copying_them() {
+        use yaac_core::client::Client;
+        use yaac_protocol::ClientId;
+        use yaac_protocol::rpc::Message;
+
+        type Shared<T> = std::rc::Rc<std::cell::RefCell<T>>;
+        struct Wire(Shared<Vec<Message>>, Shared<std::collections::VecDeque<Message>>);
+        impl yaac_core::link::HubLink for Wire {
+            fn send(&mut self, m: Message) { self.0.borrow_mut().push(m); }
+            fn poll(&mut self) -> Option<Message> { self.1.borrow_mut().pop_front() }
+        }
+        let sent: Shared<Vec<Message>> = Default::default();
+        let inbox: Shared<std::collections::VecDeque<Message>> = Default::default();
+        let mut client = Client::new(Box::new(Wire(sent.clone(), inbox.clone())), "b", ClientId::new("phone"));
+        client.state.hub.attached = true;
+        let mut fonts = Fonts::default();
+        fonts.set_renders(false);
+        // A worker that is never asked anything here (its catalog would be the phone's own).
+        let (send, _commands) = mpsc::channel();
+        let (_events, recv) = mpsc::channel();
+        fonts.worker = Some((send, recv));
+        let request = |method: &str| sent.borrow().iter().rev().find_map(|m| match m {
+            Message::Request { id, method: m, .. } if m == method => Some(id.clone()),
+            _ => None,
+        });
+        inbox.borrow_mut().push_back(Message::notification("hub/fonts/changed", serde_json::json!({})));
+        client.pump();
+        fonts.hub_upkeep(&mut client);
+        let list = request("hub/fonts/list").expect("the fonts are listed when the hub's fonts change");
+        let font = serde_json::json!({ "id": "ab".repeat(32), "file": "font.ttf", "size": 9, "families": ["Iosevka", "Iosevka Term"] });
+        inbox.borrow_mut().push_back(Message::Response { id: list, result: serde_json::json!({ "fonts": [font] }) });
+        client.pump();
+        fonts.hub_upkeep(&mut client);
+        let labels: Vec<&str> = fonts.choices.iter().map(|c| c.label.as_str()).collect();
+        assert_eq!(labels, ["Iosevka (imported)", "Iosevka Term (imported)"]);
+        assert_eq!(fonts.choices[0].id, format!("import:{}:Iosevka", "ab".repeat(32)));
+        assert!(request("hub/fonts/read").is_none(), "nothing is copied");
+
+        // Its own import: selected by the listed name, still without reading the file.
+        fonts.uploading = Some((7, Role::Code));
+        let stored = serde_json::json!({ "id": "cd".repeat(32), "file": "font.otf", "size": 3, "families": ["Fira Code"] });
+        assert!(fonts.import_outcome(yaac_core::client::ImportOutcome { token: 7, result: Ok(stored) }).is_none());
+        let mut prefs = FontPrefs::default();
+        fonts.pump(&mut prefs, &egui::Context::default());
+        assert_eq!(prefs.code, format!("import:{}:Fira Code", "cd".repeat(32)));
+        assert!(fonts.choices.iter().any(|c| c.label == "Fira Code (imported)"));
+        assert!(request("hub/fonts/read").is_none());
     }
 }

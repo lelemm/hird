@@ -52,6 +52,10 @@ pub struct Options {
     /// The embedder runs its own browser host (Android WebViews, P380): the controller sends
     /// it `browserHost` and `browserHostCall` frames and runs the tunnel proxy for it.
     pub browser_host: bool,
+    /// The embedder draws text with the fonts the user chose (the desktop renderers). One that
+    /// draws only with its own (the Android app) lists the hub's imported fonts without
+    /// copying them (P445).
+    pub custom_fonts: bool,
 }
 
 /// One controller, running on its own thread. Every method takes `&self` and the type is
@@ -123,6 +127,9 @@ impl ViewController {
         if options.platform == "android" {
             let platform = json!({ "command": "shell.platform", "payload": { "platform": "android" } });
             let _ = input.send(Input::Command(platform));
+        }
+        if !options.custom_fonts {
+            let _ = input.send(Input::Command(json!({ "command": "shell.customFonts", "payload": { "render": false } })));
         }
         if options.input == "touch" {
             // Read before any other command; the first frame is drawn before it, for pointer.
@@ -231,7 +238,7 @@ mod tests {
 
     /// The first frame a fresh demo-fleet controller emits, without any command.
     fn first_frame_through_channel() -> Value {
-        let controller = ViewController::start(Options { mode: Mode::Demo(Scenario::Fleet), theme: "dark".into(), input: "pointer".into(), requests: false, platform: String::new(), browser_host: false }).unwrap();
+        let controller = ViewController::start(Options { mode: Mode::Demo(Scenario::Fleet), theme: "dark".into(), input: "pointer".into(), requests: false, platform: String::new(), browser_host: false, custom_fonts: true }).unwrap();
         let frame = controller.wait_frame(Duration::from_secs(60)).expect("a first frame");
         controller.stop();
         serde_json::from_str(&frame).unwrap()
@@ -257,7 +264,7 @@ mod tests {
 
     #[test]
     fn commands_reach_the_controller_and_the_last_frame_says_it_stopped() {
-        let controller = ViewController::start(Options { mode: Mode::Demo(Scenario::Fleet), theme: "light".into(), input: "pointer".into(), requests: false, platform: String::new(), browser_host: false }).unwrap();
+        let controller = ViewController::start(Options { mode: Mode::Demo(Scenario::Fleet), theme: "light".into(), input: "pointer".into(), requests: false, platform: String::new(), browser_host: false, custom_fonts: true }).unwrap();
         assert!(controller.wait_frame(Duration::from_secs(60)).is_some());
         assert!(controller.command("not json").is_err());
         controller.command(r#"{"command":"shell.settings","payload":{}}"#).unwrap();
@@ -304,7 +311,7 @@ mod tests {
         let plain = first_frame_through_channel();
         assert!(plain["views"]["shell"].get("requests").is_none(), "the WPF frames do not change");
 
-        let options = Options { mode: Mode::Demo(Scenario::Fleet), theme: "dark".into(), input: "touch".into(), requests: true, platform: String::new(), browser_host: false };
+        let options = Options { mode: Mode::Demo(Scenario::Fleet), theme: "dark".into(), input: "touch".into(), requests: true, platform: String::new(), browser_host: false, custom_fonts: true };
         let controller = ViewController::start(options).unwrap();
         let mut shell = Value::Null;
         assert!(shell_until(&controller, &mut shell, |_, s| s["requests"]["items"].as_array().is_some_and(|i| !i.is_empty())));
@@ -342,7 +349,7 @@ mod tests {
 
     #[test]
     fn the_side_pane_scene_puts_a_screenshot_a_diagram_and_published_files_in_the_transcript() {
-        let controller = ViewController::start(Options { mode: Mode::Demo(Scenario::Fleet), theme: "dark".into(), input: "touch".into(), requests: false, platform: "android".into(), browser_host: false }).unwrap();
+        let controller = ViewController::start(Options { mode: Mode::Demo(Scenario::Fleet), theme: "dark".into(), input: "touch".into(), requests: false, platform: "android".into(), browser_host: false, custom_fonts: true }).unwrap();
         let scene = yaac_core::demo::Scene::ALL.iter().position(|s| *s == yaac_core::demo::Scene::SidePanes).unwrap();
         controller.command(&json!({ "command": "shell.scene", "payload": { "id": scene } }).to_string()).unwrap();
         let users = yaac_core::demo::threads::users().address();
@@ -362,7 +369,7 @@ mod tests {
     /// file request, the diff worker and the document encoder all reach the loop).
     #[test]
     fn a_diff_opened_from_the_tree_arrives_without_another_command() {
-        let controller = ViewController::start(Options { mode: Mode::Demo(Scenario::Fleet), theme: "dark".into(), input: "touch".into(), requests: false, platform: "android".into(), browser_host: false }).unwrap();
+        let controller = ViewController::start(Options { mode: Mode::Demo(Scenario::Fleet), theme: "dark".into(), input: "touch".into(), requests: false, platform: "android".into(), browser_host: false, custom_fonts: true }).unwrap();
         let send = |c: &str, p: Value| controller.command(&json!({ "command": c, "payload": p }).to_string()).unwrap();
         let scene = yaac_core::demo::Scene::ALL.iter().position(|s| *s == yaac_core::demo::Scene::SidePanes).unwrap();
         send("shell.scene", json!({ "id": scene }));

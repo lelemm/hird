@@ -185,12 +185,14 @@ every client has it:
 | Import | Sent as | The hub keeps it | Other clients |
 | --- | --- | --- | --- |
 | Theme | `hub/themes/import` with the file's text | in the `theme` window choice, selected | `hub/uiState/changed` |
-| Font | the bytes in the draft blob store (`import/<opId>`), then `hub/fonts/import` | `<data>/fonts/<sha256>/font.<ext>` | `hub/fonts/changed`; a client on another computer copies it (`hub/fonts/read`) |
+| Font | the bytes in the draft blob store (`import/<opId>`), then `hub/fonts/import` | `<data>/fonts/<sha256>/font.<ext>` | `hub/fonts/changed`; a PC on another computer copies it (`hub/fonts/read`) |
 | Skill folder | the bundle in `hub/catalog/skill/save` | the skill catalog (P370) | `hub/catalog/skillsChanged` |
 
 Each import carries an operation id. A refusal shows the hub's words; an answer lost with the
 connection says the import may or may not have been stored, and YAAC never sends it again by
-itself (invariant 10). The picked skill folder is copied without `.git` and only up to the
+itself (invariant 10). The phone draws only with its bundled fonts, so it never downloads a font
+file: it lists the hub's fonts by family (the controller starts with `customFonts: false`), and
+choosing one sets the shared font choice the PCs draw with. The picked skill folder is copied without `.git` and only up to the
 catalog's limits, so a larger one is refused with the desktop's message. The details are in
 [07 → Importing from the phone](07-ui.md#importing-from-the-phone).
 
