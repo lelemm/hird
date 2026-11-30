@@ -73,7 +73,7 @@ fn only_the_hosts_own_login_attaches() {
 
     let answer = set(&local, true);
     assert_eq!(answer["settings"]["tailscaleAttach"], json!(true));
-    let TailscaleAttach::Listening { addresses, login } = wait_for(&local, "the Tailscale listener", |s| matches!(s, TailscaleAttach::Listening { .. })) else { unreachable!() };
+    let TailscaleAttach::Listening { addresses, login, .. } = wait_for(&local, "the Tailscale listener", |s| matches!(s, TailscaleAttach::Listening { .. })) else { unreachable!() };
     assert_eq!(login, ME);
     assert_eq!(addresses.len(), 1);
     let addr: SocketAddr = addresses[0].parse().expect("an address:port");
@@ -131,5 +131,75 @@ fn a_missing_tailscale_is_a_status_not_a_crash() {
     wait_for(&local, "listening once Tailscale is there", |s| matches!(s, TailscaleAttach::Listening { .. }));
     let notes: Vec<_> = local.drain().into_iter().filter(|m| matches!(m, yaac_protocol::rpc::Message::Notification { method, .. } if method == ext::TAILSCALE_STATUS)).collect();
     assert!(!notes.is_empty(), "hub/tailscale/status notifications reach the window");
+    hub.shutdown();
+}
+
+/// A tailnet whose addresses for this host the test changes as it goes.
+#[derive(Clone)]
+struct Addresses(Arc<Mutex<Vec<IpAddr>>>);
+
+impl Tailnet for Addresses {
+    fn this_node(&self) -> BoxFuture<'static, Result<ThisNode, String>> {
+        let addresses = self.0.lock().unwrap().clone();
+        Box::pin(async move { Ok(ThisNode { addresses, login: ME.into() }) })
+    }
+
+    fn login_of(&self, _peer: IpAddr) -> BoxFuture<'static, Result<String, String>> {
+        Box::pin(async move { Ok(ME.to_owned()) })
+    }
+}
+
+fn listening(s: &TailscaleAttach) -> (Vec<String>, Vec<String>) {
+    match s {
+        TailscaleAttach::Listening { addresses, retrying, .. } => (addresses.clone(), retrying.iter().map(|r| r.address.clone()).collect()),
+        _ => (Vec::new(), Vec::new()),
+    }
+}
+
+/// One Tailscale address in use (or not assigned yet) while another binds: the hub listens on
+/// the one it has, says it is retrying the other, and picks it up once it is free. Addresses
+/// that appear later are picked up too, and ones that go away are let go. Only loopback
+/// addresses on a free port: never the real Tailscale address or port.
+#[test]
+fn an_address_that_cannot_be_bound_yet_is_retried() {
+    let one = IpAddr::from([127, 0, 0, 1]);
+    let two = IpAddr::from([127, 0, 0, 2]);
+    let three = IpAddr::from([127, 0, 0, 3]);
+    // Something else holds the port on the second address.
+    let blocker = std::net::TcpListener::bind((two, 0)).expect("127.0.0.2 is a loopback address");
+    let port = blocker.local_addr().unwrap().port();
+    let a = |ip: IpAddr| SocketAddr::new(ip, port).to_string();
+
+    let home = Home::new();
+    let tailnet = Addresses(Arc::new(Mutex::new(vec![one, two])));
+    let mut config = home.config();
+    config.tailnet = Arc::new(tailnet.clone());
+    config.tailscale_port = port;
+    config.tailscale_retry = std::time::Duration::from_millis(200);
+    let hub = home.start_with(config);
+    let local = hub.client();
+    set(&local, true);
+
+    let degraded = wait_for(&local, "listening on the free address only", |s| listening(s) == (vec![a(one)], vec![a(two)]));
+    let TailscaleAttach::Listening { retrying, .. } = &degraded else { unreachable!() };
+    assert!(!retrying[0].reason.is_empty(), "says why: {degraded:?}");
+    // The window reads it in this shape (yaac_core::state::tailscale_status_line).
+    let wire = serde_json::to_value(&degraded).unwrap();
+    assert_eq!(wire["retrying"][0]["address"], json!(a(two)), "{wire}");
+
+    // Freed: the hub binds it on a later try, without the setting being touched.
+    drop(blocker);
+    wait_for(&local, "listening on both addresses", |s| listening(s) == (vec![a(one), a(two)], vec![]));
+    Client { link: HubClient::connect_tcp(SocketAddr::new(two, port), || {}).expect("the late address accepts") }
+        .call(attach::names::HELLO, json!({ "build": BUILD }))
+        .expect("hello on the late address");
+
+    // An address Tailscale gives this host later is picked up; one it takes away is let go.
+    tailnet.0.lock().unwrap().push(three);
+    wait_for(&local, "listening on the new address", |s| listening(s).0.len() == 3);
+    tailnet.0.lock().unwrap().retain(|ip| *ip != three);
+    wait_for(&local, "the old address let go", |s| listening(s) == (vec![a(one), a(two)], vec![]));
+    wait_until("nothing listens on the old address", || std::net::TcpListener::bind((three, port)).is_ok());
+
     hub.shutdown();
 }

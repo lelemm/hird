@@ -240,6 +240,10 @@ pub struct HubConfig {
     /// The port of the Tailscale attach listener ([`crate::tailnet::TAILSCALE_ATTACH_PORT`];
     /// tests use `0`, any free port).
     pub tailscale_port: u16,
+    /// The longest wait between tries of the Tailscale listener: binding an address it is not
+    /// listening on yet, and asking Tailscale again for this host's addresses
+    /// ([`crate::tailnet::RETRY_MAX`]; tests shorten it).
+    pub tailscale_retry: std::time::Duration,
     /// Installs another YAAC build on this computer when a newer phone asks
     /// (`hub/update/request`, [`crate::host_update`]). `None`: this host does not support it
     /// (the default; the `yaac` binary supplies one on Windows).
@@ -380,6 +384,7 @@ impl HubConfig {
             wsl_distros: Arc::new(DefaultWslLister::default()),
             tailnet: Arc::new(crate::tailnet::TailscaleCli::default()),
             tailscale_port: crate::tailnet::TAILSCALE_ATTACH_PORT,
+            tailscale_retry: crate::tailnet::RETRY_MAX,
             host_installer: None,
             transfer_host: None,
         }

@@ -218,11 +218,12 @@ fn run(config: HubConfig, only_if_wanted: bool) -> Result<HubExit, HubError> {
         let core_handles_signals = config.handle_signals;
         let tailnet = config.tailnet.clone();
         let tailscale_port = config.tailscale_port;
+        let tailscale_retry = config.tailscale_retry;
         let pool = pool::Pool::start(config.pool_threads, &tx)?;
         let mut core = Core::new(config, settings, worker, pool, tx.clone(), loaded);
         let (writers_tx, mut writers_rx) = mpsc::unbounded_channel();
         let reason = {
-            let tailscale = tailnet::run(core.tailscale_switch(), tailnet::Ctx { tailnet, port: tailscale_port, core: tx.clone(), writers: writers_tx.clone() });
+            let tailscale = tailnet::run(core.tailscale_switch(), tailnet::Ctx { tailnet, port: tailscale_port, retry: tailscale_retry, core: tx.clone(), writers: writers_tx.clone() });
             tokio::pin!(tailscale);
             let serve = server::serve(&listener, tx.clone(), writers_tx);
             tokio::pin!(serve);

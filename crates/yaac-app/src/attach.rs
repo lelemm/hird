@@ -170,6 +170,26 @@ mod tests {
     }
 
     #[test]
+    fn an_unreachable_hub_is_said_once() {
+        // A remote hub that is not listening (a free loopback port; never Tailscale's).
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let paths = HubPaths { config_dir: "c".into(), data_dir: "d".into(), runtime_dir: "r".into() };
+        let remote = AttachConfig::remote(format!("127.0.0.1:{port}"), paths);
+        let waker: Waker = Arc::new(|| {});
+        let Err(why) = connect_or_start(&remote, &waker) else { panic!("nothing listens there") };
+        let line = unreachable_line(&why);
+        assert_eq!(line.to_lowercase().matches("could not reach the hub").count(), 1, "{line}");
+        assert!(line.starts_with("Could not reach the hub: "), "{line}");
+        // Whoever composed `why`, the prefix is never doubled.
+        assert_eq!(
+            unreachable_line("could not reach the hub: Connection refused (os error 111)"),
+            "Could not reach the hub: Connection refused (os error 111)"
+        );
+        assert_eq!(unreachable_line("Could not reach the hub: Could not reach the hub: x"), "Could not reach the hub: x");
+        assert_eq!(unreachable_line("the old hub did not exit"), "Could not reach the hub: the old hub did not exit");
+    }
+
+    #[test]
     fn the_window_reaches_a_moved_hub_the_way_it_reached_its_target() {
         use yaac_protocol::attach::TargetTransport;
         let dir = tempfile::tempdir().unwrap();
@@ -306,11 +326,23 @@ fn connect_remote(address: &str, waker: &Waker) -> std::io::Result<HubClient> {
     Err(last)
 }
 
+/// The line the window shows when it cannot attach: "Could not reach the hub: " and why, once,
+/// even when `why` already starts that way.
+pub(crate) fn unreachable_line(why: &str) -> String {
+    const PREFIX: &str = "could not reach the hub";
+    let mut why = why.trim();
+    while why.len() >= PREFIX.len() && why.is_char_boundary(PREFIX.len()) && why[..PREFIX.len()].eq_ignore_ascii_case(PREFIX) {
+        why = why[PREFIX.len()..].trim_start_matches(':').trim_start();
+    }
+    format!("Could not reach the hub: {why}")
+}
+
 /// Connects to a running hub, or starts one and waits for it to listen.
 fn connect_or_start(config: &AttachConfig, waker: &Waker) -> Result<HubClient, String> {
     if config.is_remote() {
         // Another machine's hub: connect or say why; it is never started from here.
-        return connect(config, waker).map_err(|e| format!("could not reach the hub: {e}"));
+        // Only why: the window says "Could not reach the hub: …" itself ([`unreachable_line`]).
+        return connect(config, waker).map_err(|e| e.to_string());
     }
     if let Ok(c) = connect(config, waker) {
         return Ok(c);

@@ -175,7 +175,7 @@ impl HubClient {
     /// closes the connection at once unless this device is on the hub host's own Tailscale login.
     /// Calls `waker` whenever a message arrives or the connection closes.
     pub fn connect_tcp(addr: std::net::SocketAddr, waker: impl Fn() + Send + 'static) -> std::io::Result<Self> {
-        let stream = std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(10))?;
+        let stream = tcp_connect(addr, None)?;
         stream.set_nodelay(true)?;
         crate::tailnet::keep_alive(&socket2::SockRef::from(&stream))?;
         let reader = stream.try_clone()?;
@@ -400,5 +400,54 @@ pub fn connect_or_start(
             Err(e) if Instant::now() >= deadline => return Err(e),
             Err(_) => std::thread::sleep(Duration::from_millis(20)),
         }
+    }
+}
+
+/// Connects to a hub's Tailscale listener. A connection whose two ends are the same
+/// `address:port` is refused as "not reachable" and closed: with the hub down on this very
+/// machine, a connect can pick the hub's port as its own source port (it lies in the ephemeral
+/// range on Linux) and connect to itself, which would hold the port the hub needs. `local`
+/// binds the source first (tests only).
+pub(crate) fn tcp_connect(addr: std::net::SocketAddr, local: Option<std::net::SocketAddr>) -> std::io::Result<std::net::TcpStream> {
+    let socket = socket2::Socket::new(socket2::Domain::for_address(addr), socket2::Type::STREAM, Some(socket2::Protocol::TCP))?;
+    if let Some(local) = local {
+        socket.bind(&local.into())?;
+    }
+    socket.connect_timeout(&addr.into(), Duration::from_secs(10))?;
+    if socket.local_addr()?.as_socket() == socket.peer_addr()?.as_socket() {
+        // Closed with a reset, not a FIN: nothing is left in TIME_WAIT on the hub's port.
+        let _ = socket.set_linger(Some(Duration::ZERO));
+        drop(socket);
+        return Err(std::io::Error::new(std::io::ErrorKind::ConnectionRefused, format!("nothing is listening on {addr}")));
+    }
+    Ok(socket.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// With nothing listening, a connect whose source is the destination's own address and
+    /// port reaches itself (TCP simultaneous open). The client refuses it and keeps nothing,
+    /// so the port is free for the hub at once.
+    #[test]
+    fn a_connection_to_itself_is_refused_and_closed() {
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+        let err = tcp_connect(addr, Some(addr)).expect_err("a self-connect is never kept");
+        #[cfg(target_os = "linux")]
+        {
+            assert_eq!(err.kind(), std::io::ErrorKind::ConnectionRefused, "{err}");
+            assert!(err.to_string().contains("nothing is listening"), "{err}");
+        }
+        let _ = err;
+        std::net::TcpListener::bind(addr).expect("the port is free again for the hub");
+    }
+
+    #[test]
+    fn an_ordinary_connection_is_kept() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let stream = tcp_connect(listener.local_addr().unwrap(), None).expect("connects");
+        assert_ne!(stream.local_addr().unwrap(), stream.peer_addr().unwrap());
     }
 }

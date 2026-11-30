@@ -2379,7 +2379,7 @@ impl YaacApp {
             }
         }
         if let LinkStatus::Failed(e) = &status {
-            self.client.state.hub.last_error = Some(format!("Could not reach the hub: {e}"));
+            self.client.state.hub.last_error = Some(crate::attach::unreachable_line(e));
         }
         // Where the window says it cannot reach the hub, say what can be done about a moved one.
         if let Some(line) = reclaim {

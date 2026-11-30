@@ -21,6 +21,10 @@ only its Tailscale addresses, and admits only devices of its own Tailscale login
 `tailscale whois` before anything is read. So the local socket's guarantees (user-only, the same
 owner) hold for the phone too. It is off until the user turns on **Settings → Android → Allow
 the Android client over Tailscale** ([02](02-architecture.md#attaching-over-tailscale), P377).
+The hub keeps trying every one of its Tailscale addresses it could not bind yet, and picks up
+ones that appear later; until then it says *Listening on IPv6 only — retrying 100.x…*. The
+phone's connect (the same `HubClient::connect_tcp`) never keeps a connection to itself, and an
+unreachable hub is shown as *Could not reach the hub:* and why, once (P450).
 
 **Versions.** The window and the hub are always the same build, but a phone updates on its
 own. When the builds differ, the attach adapts through the dialect layer, as `yaacd` does
