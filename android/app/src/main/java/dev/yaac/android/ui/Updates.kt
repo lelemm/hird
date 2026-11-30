@@ -11,101 +11,186 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import kotlinx.serialization.json.JsonObject
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import dev.yaac.android.core.AppUpdates
 import dev.yaac.android.core.AppUpdates.State
-import dev.yaac.android.core.Updates
+import dev.yaac.android.core.FrameJson
+import dev.yaac.android.core.NativeController
+import dev.yaac.android.core.UpdateCards
+import dev.yaac.android.core.UpdateCards.Card
+import dev.yaac.android.core.YaacRuntime
+import dev.yaac.android.core.get
+import dev.yaac.android.core.text
 
 /**
- * The phone and the hub run different builds (`shell.hub.mismatch`): offer the app of the hub's
- * build. Drawn over the list or the Update YAAC page, at the bottom.
+ * The update cards (docs/17-updates.md; the model is `core/UpdateCards.kt`): this phone to the
+ * newest hub's build or a newer release, **Update YAAC on <pc>** for each older hub, and each
+ * hub's `yaacd`s waiting for idle. They come from every saved hub, not only the one shown.
  */
 @Composable
-fun HubBuildOffer(pcUpdate: JsonObject?, send: (String, Any?) -> Unit, modifier: Modifier = Modifier) {
-    val hub = AppUpdates.hubBuild ?: return
-    if (!AppUpdates.hubMismatch) return
-    val c = LocalYaac.current
-    val type = LocalType.current
-    val drafts = remember { mutableStateMapOf<String, String>() }
-    Column(modifier.fillMaxWidth().navigationBarsPadding().padding(12.dp).clip(RoundedCornerShape(8.dp)).background(c.raised).padding(16.dp)) {
-        T("This phone runs YAAC ${AppUpdates.ownBuild ?: "?"}; the hub runs YAAC $hub.", type.ui.copy(fontSize = 15.sp))
-        // The phone is newer: the PC can install its build (P403). The button is here because a
-        // phone the hub does not attach may not reach Settings → About.
-        if (pcUpdate != null) {
-            SettingsRow(pcUpdate, "pc.", drafts, send)
-            T("Or put this phone on the PC's build:", type.small, c.muted, modifier = Modifier.padding(top = 12.dp))
-        }
-        if (Updates.needsUninstall(hub, AppUpdates.ownBuild))
-            T("That build is older than this app: Android installs it only after YAAC is uninstalled. Updating YAAC on the PC instead keeps this app.",
-                type.small, c.muted, modifier = Modifier.padding(top = 4.dp))
-        Box(Modifier.padding(top = 8.dp)) { Progress(hub, forHub = true) }
+fun rememberUpdateCards(): List<Card> {
+    val hubs = YaacRuntime.ordered.filter { it.hub != null }.map { UpdateCards.HubShell(it.key, it.name, it.store.view("shell")) }
+    val own = AppUpdates.ownBuild?.toString()
+    val latest = AppUpdates.latestBuild?.toString()
+    val observed = UpdateCards.observations(hubs)
+    // A frame from a hub means the controller library is loaded (on the frame thread): asking
+    // the coordinator is then a pure, quick call (invariant 7), made only when its input changes.
+    val loaded = hubs.any { it.shell != null } && NativeController.packaged()
+    val offers = remember(own, observed, latest, loaded) {
+        if (own == null || !loaded || !NativeController.available) null
+        else runCatching { FrameJson.parseToJsonElement(NativeController.updateOffers(own, observed, latest)) }.getOrNull()
+    }
+    return UpdateCards.cards(offers, hubs)
+}
+
+/** Looks for a newer release once per process, when the first hub has answered (rule 4). */
+@Composable
+fun CheckLatestOnce() {
+    val attached = YaacRuntime.ordered.any { it.hub != null && it.store.view("shell") != null }
+    LaunchedEffect(attached) {
+        if (attached && !latestAsked) { latestAsked = true; AppUpdates.checkLatest() }
     }
 }
 
-/** Settings (below the pages): Check for updates, with the hub-matching build first. */
+private var latestAsked = false
+
+/**
+ * The cards over the list and the update page, at the bottom. **Later** hides them until what
+ * is offered changes; a download in progress or ready is never hidden.
+ */
+@Composable
+fun UpdateCardsOverlay(modifier: Modifier = Modifier) {
+    CheckLatestOnce()
+    val cards = rememberUpdateCards()
+    val busy = AppUpdates.state !is State.Idle
+    val signature = UpdateCards.signature(cards)
+    var hidden by rememberSaveable { mutableStateOf<String?>(null) }
+    if (cards.isEmpty() && !busy) return
+    if (hidden == signature && !busy) return
+    val c = LocalYaac.current
+    val type = LocalType.current
+    Column(modifier.fillMaxWidth().navigationBarsPadding().padding(12.dp).heightIn(max = 460.dp).clip(RoundedCornerShape(8.dp))
+        .background(c.raised).verticalScroll(rememberScrollState()).padding(16.dp)) {
+        UpdateCardList(cards, phoneCardAlways = busy)
+        if (!busy) TextAction("Later", modifier = Modifier.padding(top = 4.dp)) { hidden = signature }
+    }
+}
+
+/** Settings: Check for updates, then the same cards. */
 @Composable
 fun UpdatesRow() {
     val c = LocalYaac.current
     val type = LocalType.current
-    val s = AppUpdates.state
-    val context = LocalContext.current.applicationContext
+    val cards = rememberUpdateCards()
     Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
-        Row(Modifier.fillMaxWidth().clickable(enabled = s !is State.Checking && s !is State.Downloading) { AppUpdates.check(forHub = AppUpdates.hubBuild != null) }
-            .heightIn(min = 52.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().clickable { AppUpdates.checkLatest() }.heightIn(min = 52.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 T("Check for updates", type.ui.copy(fontSize = 16.sp))
-                T("This app ${AppUpdates.ownBuild ?: "?"}" + (AppUpdates.hubBuild?.let { " · hub $it" } ?: ""), type.small, c.muted)
+                val hubs = YaacRuntime.ordered.filter { it.hub != null }
+                val builds = hubs.mapNotNull { rt -> rt.store.view("shell")["hub"]["build"].text?.let { if (hubs.size > 1) "${rt.name} $it" else "hub $it" } }
+                T((listOf("This app ${AppUpdates.ownBuild ?: "?"}") + builds).joinToString(" · ")
+                    + (AppUpdates.latestBuild?.let { " · latest $it" } ?: ""), type.small, c.muted)
             }
         }
-        T("The phone must run the same build as the PC's hub. Update both together.", type.small, c.muted)
-        if (s !is State.Idle) Box(Modifier.padding(top = 8.dp)) { Progress(AppUpdates.hubBuild, forHub = AppUpdates.hubBuild != null) }
-        // With the hub's build found (or no hub), the latest release is offered too, with the warning.
-        val latest = AppUpdates.latest
-        val latestBuild = latest?.build
-        if (latest != null && latestBuild != null && latestBuild != AppUpdates.hubBuild && latestBuild != AppUpdates.ownBuild && (s is State.Found && s.forHub || s is State.None)) {
-            val apk = Updates.apk(latest, latestBuild)
-            if (apk != null) Column(Modifier.padding(top = 10.dp)) {
-                T("The latest release is YAAC $latestBuild." + (AppUpdates.hubBuild?.let { " It will not connect to the hub ($it) until the PC runs it too." } ?: ""),
-                    type.small, if (AppUpdates.hubBuild != null) c.failure else c.muted)
-                TextAction("Download YAAC $latestBuild anyway") {
-                    AppUpdates.download(context, State.Found(latestBuild, latest, apk, forHub = false))
-                }
-            }
-        }
+        if (cards.isEmpty() && AppUpdates.state is State.Idle)
+            T("Everything is on the same build.", type.small, c.muted)
+        else UpdateCardList(cards, phoneCardAlways = AppUpdates.state !is State.Idle)
         Box(Modifier.height(12.dp))
     }
 }
 
-/** What [AppUpdates.state] says, with its one next action. */
 @Composable
-private fun Progress(hub: dev.yaac.android.core.BuildLabel?, forHub: Boolean) {
+private fun UpdateCardList(cards: List<Card>, phoneCardAlways: Boolean) {
+    val type = LocalType.current
+    val c = LocalYaac.current
+    val hubCount = YaacRuntime.ordered.count { it.hub != null }
+    val phone = cards.filterIsInstance<Card.Phone>().firstOrNull()
+    if (phone != null) PhoneCard(phone, hubCount)
+    else if (phoneCardAlways) PhoneProgress(null)
+    for (card in cards.filterIsInstance<Card.Hub>()) {
+        val rt = YaacRuntime.running[card.key] ?: continue
+        val drafts = remember(card.key) { mutableStateMapOf<String, String>() }
+        Column(Modifier.fillMaxWidth().padding(top = 12.dp)) {
+            T("Update YAAC on ${card.name}", type.ui.copy(fontSize = 15.sp))
+            val row = card.row
+            // The hub controller's own row: the button with its confirmation, then each step
+            // the hub reports, or the reason it refused (an unsupported host says why).
+            if (row != null) SettingsRow(row, "pc.${card.key}.", drafts) { cmd, payload -> rt.controller.send(cmd, payload) }
+            else T("${card.name} runs YAAC ${card.hubBuild ?: "?"}. The button appears once it has answered.", type.small, c.muted)
+        }
+    }
+    val daemons = cards.filterIsInstance<Card.Daemon>()
+    if (daemons.isNotEmpty()) Column(Modifier.fillMaxWidth().padding(top = 12.dp)) {
+        for (d in daemons) DaemonRow(d, hubCount)
+    }
+}
+
+@Composable
+private fun PhoneCard(card: Card.Phone, hubCount: Int) {
+    val type = LocalType.current
+    val c = LocalYaac.current
+    Column(Modifier.fillMaxWidth()) {
+        T(UpdateCards.phoneTitle(card), type.ui.copy(fontSize = 15.sp))
+        T(UpdateCards.phoneDetail(card, AppUpdates.ownBuild, hubCount), type.small, c.muted, modifier = Modifier.padding(top = 2.dp))
+        Box(Modifier.padding(top = 8.dp)) { PhoneProgress(card) }
+    }
+}
+
+/**
+ * Downloading and installing this phone's build: one tap starts it. The installer opens by
+ * itself when the APK is checked. The first time, Android's "Install unknown apps" setting
+ * comes first: YAAC opens it, and once the user allows it and comes back, the installer opens.
+ */
+@Composable
+private fun PhoneProgress(card: Card.Phone?) {
     val c = LocalYaac.current
     val type = LocalType.current
     val context = LocalContext.current
-    when (val s = AppUpdates.state) {
-        State.Idle -> if (forHub && hub != null) PrimaryButton("Download YAAC $hub for this phone") { AppUpdates.check(forHub = true) }
+    var installWhenReady by rememberSaveable { mutableStateOf(false) }
+    var canInstall by remember { mutableStateOf(AppUpdates.canInstall(context)) }
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle) {
+        val observer = LifecycleEventObserver { _, e -> if (e == Lifecycle.Event.ON_RESUME) canInstall = AppUpdates.canInstall(context) }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+    val s = AppUpdates.state
+    // The tap that started the download also installs: once ready and allowed, open the installer.
+    LaunchedEffect(s, canInstall, installWhenReady) {
+        if (installWhenReady && canInstall && s is State.Ready) {
+            installWhenReady = false
+            (context as? Activity)?.let { AppUpdates.install(it, s) }
+        }
+    }
+    val start = { b: String -> installWhenReady = true; AppUpdates.downloadUpdate(context.applicationContext, b) }
+    when (s) {
+        State.Idle -> card?.let { PrimaryButton("Update") { start(it.build.toString()) } }
         is State.Checking -> T(s.what, type.ui, c.muted)
-        is State.Found -> Column {
-            if (!s.forHub) {
-                T("YAAC ${s.build} is the latest release." + if (s.build == AppUpdates.ownBuild) " This app is up to date." else "", type.ui)
-                if (AppUpdates.hubBuild == null) T("Install it only if the PC's hub runs YAAC ${s.build} too.", type.small, c.muted)
-            }
-            if (s.build != AppUpdates.ownBuild)
-                PrimaryButton("Download YAAC ${s.build} (${mb(s.apk.size)})", modifier = Modifier.padding(top = 6.dp)) { AppUpdates.download(context.applicationContext, s) }
+        is State.Found -> PrimaryButton("Download YAAC ${s.build} (${mb(s.apk.size)})") {
+            installWhenReady = true; AppUpdates.download(context.applicationContext, s)
         }
         is State.None -> Column {
             T(s.message, type.ui, c.muted)
-            TextAction("Check again") { AppUpdates.check(forHub) }
+            card?.let { TextAction("Try again") { start(it.build.toString()) } }
         }
         is State.Downloading -> Column {
             T("Downloading YAAC ${s.build}… ${mb(s.done)}" + if (s.total > 0) " of ${mb(s.total)}" else "", type.ui)
@@ -114,19 +199,48 @@ private fun Progress(hub: dev.yaac.android.core.BuildLabel?, forHub: Boolean) {
             }
         }
         is State.Ready -> Column {
-            T("YAAC ${s.build} is downloaded.", type.ui)
-            if (!AppUpdates.canInstall(context))
-                T("Android asks once to allow YAAC to install apps: allow it, come back, and tap Install again.", type.small, c.muted)
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 6.dp)) {
+            T("YAAC ${s.build} is downloaded and checked.", type.ui)
+            if (!canInstall) {
+                T("Android needs your permission once: allow YAAC under \"Install unknown apps\", then come back. The installer opens by itself.",
+                    type.small, c.muted, modifier = Modifier.padding(top = 2.dp))
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 6.dp)) {
+                    PrimaryButton("Allow installing") { installWhenReady = true; (context as? Activity)?.let { AppUpdates.install(it, s) } }
+                    TextAction("Later") { installWhenReady = false; AppUpdates.dismiss() }
+                }
+            } else Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 6.dp)) {
                 PrimaryButton("Install") { (context as? Activity)?.let { AppUpdates.install(it, s) } }
-                TextAction("Later") { AppUpdates.dismiss() }
+                TextAction("Later") { installWhenReady = false; AppUpdates.dismiss() }
             }
         }
+        // Never retried by itself (invariant 10): the user decides.
         is State.Failed -> Column {
             T(s.message, type.ui, c.failure)
-            TextAction("Try again") { AppUpdates.check(forHub) }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                card?.let { TextAction("Try again") { start(it.build.toString()) } }
+                TextAction("Dismiss") { installWhenReady = false; AppUpdates.dismiss() }
+            }
         }
     }
+}
+
+/** yaacd on a target waits for idle (rule 2); **Update now** asks first when agents are running. */
+@Composable
+private fun DaemonRow(d: Card.Daemon, hubCount: Int) {
+    val c = LocalYaac.current
+    val type = LocalType.current
+    var confirming by remember { mutableStateOf(false) }
+    val send = { YaacRuntime.running[d.key]?.controller?.send("updates.daemonNow", mapOf("id" to d.id)); Unit }
+    Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        T((if (hubCount > 1) "${d.name}: " else "") + d.status.ifEmpty { "yaacd on ${d.target} will update when idle." },
+            type.small, c.muted, modifier = Modifier.weight(1f))
+        if (d.canUpdateNow) TextAction("Update now") { if (d.requiresConfirmation) confirming = true else send() }
+    }
+    // The controller's words (how many turns it interrupts); a fallback only for an older one.
+    if (confirming) androidx.compose.material3.AlertDialog(onDismissRequest = { confirming = false }, containerColor = c.raised, tonalElevation = 0.dp,
+        title = { T(d.confirm?.title ?: "Update yaacd on ${d.target} now?", type.heading) },
+        text = { T(d.confirm?.text ?: "Turns running on ${d.target} are interrupted. Waiting updates it as soon as it is idle.", type.ui, c.muted) },
+        confirmButton = { TextAction("Update now", color = c.failure) { confirming = false; send() } },
+        dismissButton = { TextAction("Cancel") { confirming = false } })
 }
 
 private fun mb(bytes: Long): String = "%.1f MB".format(bytes / 1_048_576.0)

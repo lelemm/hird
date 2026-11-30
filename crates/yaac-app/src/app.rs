@@ -2564,13 +2564,9 @@ impl YaacApp {
                 } else {
                     message
                 };
-                // The hello's exact build remains available to all renderers after detaching.
-                let mut c = Client::new(Box::new(yaac_core::link::DetachedLink), crate::BUILD, ClientId::new("window"));
-                if h.config.is_remote() {
-                    c.state.hub.last_error = Some(message.clone());
-                }
-                c.state.hub.build = hub_build;
-                c.state.hub.outcome = HelloOutcome::WindowOutdated { message };
+                // Attach to nothing: this window is older than the hub. The refused client
+                // keeps the hub's build on every platform (`refused_client`).
+                let c = refused_client(message, hub_build, h.config.is_remote());
                 self.browsers = Default::default();
                 self.preview_ui = Default::default();
                 self.browser_agent = Default::default();
@@ -3170,6 +3166,20 @@ impl YaacApp {
         self.apply(actions);
         self.persist_prefs();
     }
+}
+
+/// The detached client a window keeps once the hub refused its hello as older
+/// (`window_outdated`). It keeps the hub's build on every platform: the phone's card offers
+/// exactly that build's app from `shell.hub.build`, and dropping it (as before on Android) left
+/// the phone with no way to update.
+pub(crate) fn refused_client(message: String, hub_build: Option<String>, remote: bool) -> Client {
+    let mut c = Client::new(Box::new(yaac_core::link::DetachedLink), crate::BUILD, ClientId::new("window"));
+    if remote {
+        c.state.hub.last_error = Some(message.clone());
+    }
+    c.state.hub.build = hub_build;
+    c.state.hub.outcome = HelloOutcome::WindowOutdated { message };
+    c
 }
 
 #[cfg(test)]

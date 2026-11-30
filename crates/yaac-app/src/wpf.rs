@@ -761,6 +761,61 @@ fn a_wpf_pill_move_updates_the_window_preference_and_agents_view() {
     }
 }
 
+/// The owner's bug (docs/17-updates.md rule 3): a phone older than its hub was refused, kept a
+/// detached client without the hub's build, and its shell said only "a different build" with
+/// no way to update. The refused client keeps the build, so the phone's card offers it.
+#[cfg(test)]
+#[test]
+fn a_refused_older_client_still_reports_the_hubs_build() {
+    let ctx = egui::Context::default();
+    let mut app = crate::app::tests::demo_app(&ctx);
+    app.client = crate::app::refused_client("The hub on desk is a different YAAC build.".into(), Some("0.1.0+1100".into()), true);
+    let mut md = markdown_view::MarkdownView::default();
+    let mut preview = markdown_view::MarkdownView::default();
+    let frame = view(&app, None, None, 0, &mut md, &mut preview, None);
+    let shell = &frame["shell"];
+    assert_eq!(shell["hub"]["build"], "0.1.0+1100");
+    assert_eq!(shell["hub"]["mismatch"], true);
+    assert_eq!(shell["firstRun"], true, "the update page covers the window");
+}
+
+/// Rule 2 end to end (docs/17-updates.md): a `yaacd` waiting for idle is in
+/// `shell.updates.daemons`, and the phone's confirmed **Update now** (`updates.daemonNow`)
+/// asks the hub to update that target's daemon at once.
+#[cfg(test)]
+#[test]
+fn update_now_from_the_phone_asks_the_hub_to_update_that_daemon() {
+    #[derive(Clone, Default)]
+    struct Recording(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+    impl yaac_core::link::HubLink for Recording {
+        fn send(&mut self, message: yaac_protocol::rpc::Message) {
+            self.0.lock().unwrap().push(serde_json::to_string(&message).unwrap());
+        }
+        fn poll(&mut self) -> Option<yaac_protocol::rpc::Message> { None }
+    }
+    let ctx = egui::Context::default();
+    let mut app = crate::app::tests::demo_app(&ctx);
+    let sent = Recording::default();
+    let mut client = yaac_core::client::Client::new(Box::new(sent.clone()), crate::BUILD, yaac_protocol::ClientId::new("window"));
+    client.state.hub.outcome = yaac_core::state::HelloOutcome::Attached;
+    client.state.set_targets(serde_json::from_value(json!([{ "id": "devbox", "name": "devbox", "transport": { "kind": "local" }, "enabled": true,
+        "state": { "status": "connected", "daemon": { "build": "0.1.0+40", "older": true, "canUpdate": true, "schemaHashMatches": true } } }])).unwrap());
+    app.client = client;
+    let mut md = markdown_view::MarkdownView::default();
+    let mut preview = markdown_view::MarkdownView::default();
+    let frame = view(&app, None, None, 0, &mut md, &mut preview, None);
+    let daemon = &frame["shell"]["updates"]["daemons"][0];
+    assert_eq!(daemon["id"], "devbox");
+    assert_eq!(daemon["status"], "yaacd on devbox will update when idle.");
+    assert_eq!(daemon["canUpdateNow"], true);
+    assert_eq!(daemon["requiresConfirmation"], false, "no turn runs there");
+
+    sent.0.lock().unwrap().clear();
+    dispatch(&mut app, &ctx, &mut None, "updates.daemonNow", &json!({ "id": "devbox" })).unwrap();
+    let sent = sent.0.lock().unwrap();
+    assert!(sent.iter().any(|m| m.contains(yaac_protocol::attach::names::TARGETS_UPDATE_DAEMON) && m.contains("devbox")), "{sent:?}");
+}
+
 fn hubs_view(app: &YaacApp) -> Value {
     #[cfg(feature = "hub")]
     if app.desk_hubs.is_some() {

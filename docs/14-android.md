@@ -30,22 +30,34 @@ unreachable hub is shown as *Could not reach the hub:* and why, once (P451).
 own. When the builds differ, the attach adapts through the dialect layer, as `yaacd` does
 ([09](09-compatibility.md)). A phone never stops, replaces or restarts the hub. The hub enforces
 this: `hub/shutdown` and the start-at-login and idle-exit settings are refused from a client
-over Tailscale (`remote_not_allowed`). The phone shows that setting read-only. It can do one
-thing when it is newer: ask the PC to install the phone's build. **Update YAAC on <pc> to build
-<n>** appears only when both are release builds and the phone's number is higher (P403), in
-Settings → About and on the card that says the builds differ. That card is what the phone shows
-while the hub is older (not "Not connected": the hub answered), and the phone keeps attaching
-again after a drop so the request can reach the hub. A phone older than the hub is refused and
-does not retry. After a confirmation, the hub downloads that release's installer, verifies it,
-and runs it. The phone follows the progress, shows *"<pc> is updating…"* once the connection
-drops, and attaches again on the matching build. This uses the frozen `hub/update/request`
+over Tailscale (`remote_not_allowed`). The phone shows that setting read-only. When it is newer
+than a hub, it can ask that PC to install the phone's build with the frozen `hub/update/request`
 ([09](09-compatibility.md#the-frozen-core), [install](install.md#updating-from-the-phone)).
 
-**Updates.** Until dialects across builds exist, the phone must run the hub's exact build. Each
-release carries the Android app, signed with one release key, and the phone offers the APK of
-**the hub's build** when they differ, and Check for updates in Settings (the latest release only
-with the warning that it needs the PC on the same build). Nothing is downloaded or installed
-without a tap; the system installer does the install. Details in
+**Updates** follow [17](17-updates.md) (P454). The phone works the same with one saved hub or
+several. Every saved hub's controller reports its build, and the controller's coordinator
+(`NativeController.updateOffers`) decides what to offer. The phone draws the result as cards at
+the bottom of the window and in **Settings → Check for updates**:
+- **A hub is newer (rule 3): Update YAAC on this phone to build N.** N is the newest hub's build,
+  never older than any hub. One tap downloads that exact APK, checks it against the release's
+  `manifest.json`, and opens the system installer. The first time, the card walks through
+  Android's "Install unknown apps" for YAAC, and the installer opens on return. A phone refused
+  by its hub (`window_outdated`) shows this card over the *Update YAAC* page. The refused
+  controller keeps the hub's build for this; it used to drop it, and the phone could then only
+  say the builds differ.
+- **This phone is newer than a hub (rule 1): Update YAAC on <pc>**, one card per older hub, for
+  any kind of hub (Windows, WSL, a Linux service). The button, its confirmation and each step
+  are the hub's own row (`shell.hub.pcUpdate`, P403/P432/P453). A hub that cannot update says
+  why. The outcome stays on the card, and nothing is retried.
+- **All on one build, GitHub newer (rule 4): Update YAAC on this phone** to that release first.
+  The phone checks the latest release once per start and on Check for updates. Afterwards each
+  hub gets its card under rule 1.
+- **yaacd waiting (rule 2):** after a hub update, each target whose `yaacd` waits for idle shows
+  *yaacd on <target> will update when idle*. **Update now** asks first when it would interrupt
+  a turn (`shell.updates.daemons`, `updates.daemonNow`).
+
+**Later** hides the cards until the offer changes. A download never hides. Nothing is
+downloaded, installed or requested without a tap. Details in
 [android/README.md](../android/README.md#releases-and-updates).
 
 **Two clients, one owner.** The window and the phone are the same user. Everything that already

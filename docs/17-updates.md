@@ -88,7 +88,9 @@ update worker, passing an exact label or null for latest. On success it receives
 The controller exposes `shell.updates` with `ui` (null or `{build, source}`, with source
 `hub` or `github`), `hubs` (each `{id, name, build, relation, offer}`, with relation
 `uiBehind`, `hubBehind`, `equal`, or `unknown`; offer is null or the exact build to request),
-and `daemons` (each `{id, name, status, canUpdateNow, requiresConfirmation}`).
+and `daemons` (each `{id, name, status, canUpdateNow, requiresConfirmation, confirm}`;
+`requiresConfirmation` holds only while turns run on the target, and `confirm` is then the
+`{title, text}` to ask with, saying how many turns **Update now** interrupts).
 The existing hub progress row and update commands carry the request outcome and confirmation.
 `hub/update/request {build, opId}` is the same frozen request after hello on every route, including
 when hello reports a mismatch. Unsupported hosts return a reason.
@@ -125,3 +127,12 @@ update before confirmation. Older hubs may omit the field.
   session-local event. A bridge from before the event can be released through the WSL service's
   P416 maintenance session. Uninstall offers to disable and remove that service separately,
   keeps its data, and tells the user the Windows target becomes unreachable.
+
+## The Android app
+
+The phone's cards for each rule, with one hub or several, are described in
+[14](14-android.md) (Updates) and [android/README.md](../android/README.md#releases-and-updates).
+The owner's report that led to this page: a phone older than its updated PC said only that the
+builds differ. Its refused controller dropped the hub's build (the copy was Linux-only), so no
+card could name the build to install. Every client now keeps it (`refused_client`, tested in
+`a_refused_older_client_still_reports_the_hubs_build` and `UpdateCardsTest`).

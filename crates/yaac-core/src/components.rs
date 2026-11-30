@@ -167,6 +167,34 @@ mod tests {
         serde_json::from_value(json!({ "id": id, "name": id, "transport": { "kind": "local" }, "enabled": enabled, "state": state })).unwrap()
     }
 
+    /// `shell.updates.daemons` (docs/17-updates.md rule 2): **Update now** asks first only
+    /// when it would interrupt turns, with this dialog's words.
+    #[test]
+    fn a_waiting_daemon_asks_before_updating_now_only_while_turns_run() {
+        let mut s = AppState::new();
+        s.hub.outcome = HelloOutcome::Attached;
+        s.set_targets(vec![serde_json::from_value(json!({ "id": "devbox", "name": "devbox", "transport": { "kind": "local" }, "enabled": true,
+            "state": { "status": "connected", "daemon": { "build": "0.1.0+40", "older": true, "canUpdate": true, "schemaHashMatches": true } } })).unwrap()]);
+        let idle = crate::update::daemon_offers(&s);
+        assert_eq!(idle.len(), 1);
+        assert_eq!(idle[0].status, "yaacd on devbox will update when idle.");
+        assert!(idle[0].can_update_now);
+        assert!(!idle[0].requires_confirmation, "nothing to interrupt");
+        assert!(idle[0].confirm.is_none());
+
+        let target = yaac_protocol::TargetId::new("devbox");
+        s.upsert_summary(&target, serde_json::from_value(json!({
+            "id": "t1", "title": "Busy", "instance": "fake", "cwd": "/work", "state": "running",
+            "control": "free", "originKind": "interactive", "createdAt": "2026-11-27T00:00:00Z", "updatedAt": "2026-11-27T00:00:00Z"
+        })).unwrap());
+        let busy = &crate::update::daemon_offers(&s)[0];
+        assert!(busy.requires_confirmation);
+        let v = serde_json::to_value(busy).unwrap();
+        assert_eq!(v["requiresConfirmation"], true);
+        assert_eq!(v["confirm"]["title"], "Update yaacd on devbox now?");
+        assert!(v["confirm"]["text"].as_str().unwrap().starts_with("1 turn is in progress on devbox."));
+    }
+
     #[test]
     fn the_window_the_hub_and_each_targets_daemon_are_listed_and_older_ones_counted() {
         let mut s = AppState::new();

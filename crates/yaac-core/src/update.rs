@@ -344,7 +344,17 @@ pub struct DaemonOffer {
     pub name: String,
     pub status: String,
     pub can_update_now: bool,
+    /// Turns are running on the target: **Update now** interrupts them, so it asks first,
+    /// with [`confirm`](Self::confirm)'s words (`components::update_now_dialog`).
     pub requires_confirmation: bool,
+    pub confirm: Option<DaemonConfirm>,
+}
+
+/// The question **Update now** asks while turns run on the target.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct DaemonConfirm {
+    pub title: String,
+    pub text: String,
 }
 
 pub fn daemon_offers(state: &crate::state::AppState) -> Vec<DaemonOffer> {
@@ -354,9 +364,11 @@ pub fn daemon_offers(state: &crate::state::AppState) -> Vec<DaemonOffer> {
         let name = entry.name.as_str();
         let Banner::OlderDaemon { text, update_now } = daemon_banner(&entry.id, &entry.state, name)? else { return None };
         let can_update_now = update_now.is_some();
+        let confirm = can_update_now.then(|| crate::components::update_now_dialog(state, &entry.id)).flatten()
+            .map(|d| DaemonConfirm { title: d.title, text: d.body });
         Some(DaemonOffer {
             id: entry.id.clone(), name: name.to_owned(), status: text,
-            can_update_now, requires_confirmation: can_update_now,
+            can_update_now, requires_confirmation: confirm.is_some(), confirm,
         })
     }).collect()
 }
