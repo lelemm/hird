@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use egui::{self, Color32, Galley, Pos2, Rect, Response, Sense, Ui, text::CCursor, text_selection::CCursorRange};
 use yaac_core::ThreadKey;
-use yaac_core::selection::{Drag, Selection, TextPos, Texts, Unit, copy_text};
+use yaac_core::selection::{Block, Clicks, Drag, Selection, TextPos, Texts, Unit, block_at, copy_text, word_at};
 
 /// One galley drawn this frame.
 #[derive(Clone, Debug)]
@@ -23,6 +23,8 @@ struct Placed {
     part: usize,
     pos: Pos2,
     galley: Arc<Galley>,
+    /// What a triple click selects here.
+    block: Block,
 }
 
 impl Placed {
@@ -38,6 +40,21 @@ impl Placed {
     fn end(&self) -> TextPos {
         TextPos::new(self.unit, self.part, self.galley.text().chars().count())
     }
+
+    /// The character under `p` (not the nearest caret: the one whose box holds the pointer).
+    fn char_at(&self, p: Pos2) -> usize {
+        let c = self.galley.cursor_from_pos(p - self.pos);
+        let left = self.galley.pos_from_cursor(c).min.x + self.pos.x;
+        if p.x < left { c.index.0.saturating_sub(1) } else { c.index.0 }
+    }
+
+    /// The word (`clicks` 2) or paragraph, line, or list item (3) under `p`.
+    fn unit_at(&self, p: Pos2, clicks: u32) -> (TextPos, TextPos) {
+        let text = self.galley.text();
+        let at = self.char_at(p);
+        let (a, b) = if clicks >= 3 { block_at(text, at, self.block) } else { word_at(text, at) };
+        (TextPos::new(self.unit, self.part, a), TextPos::new(self.unit, self.part, b))
+    }
 }
 
 /// The transcript's selection state (view state, per window).
@@ -51,6 +68,10 @@ pub(crate) struct TextSel {
     texts: Texts,
     /// Units drawn as one tinted block when they lie inside a selection (cards).
     pub whole: BTreeMap<Unit, Rect>,
+    /// Double and triple clicks, counted at the press.
+    clicks: Clicks,
+    /// How many clicks the current press is, and where it went down.
+    press: (u32, Pos2),
 }
 
 impl TextSel {
@@ -68,7 +89,9 @@ impl TextSel {
         self.drag.selection.filter(|s| !s.is_empty())
     }
 
-    fn nearest(&self, p: Pos2) -> Option<TextPos> {
+    /// The text position nearest `p`, and the word or paragraph there when a drag goes by
+    /// `clicks` > 1 (just the position between rows and past the ends).
+    fn nearest(&self, p: Pos2, clicks: u32) -> Option<(TextPos, (TextPos, TextPos))> {
         if self.frame.is_empty() {
             return None;
         }
@@ -79,16 +102,18 @@ impl TextSel {
             .filter(|g| g.rect().y_range().contains(p.y))
             .min_by(|a, b| a.rect().distance_to_pos(p).total_cmp(&b.rect().distance_to_pos(p)));
         if let Some(g) = on_row {
-            return Some(g.at(p));
+            let t = g.at(p);
+            return Some((t, if clicks > 1 { g.unit_at(p, clicks) } else { (t, t) }));
         }
         // Between rows or past the ends: the end of the last text above, or the start of the
         // first.
         let mut sorted: Vec<&Placed> = self.frame.iter().collect();
         sorted.sort_by_key(|g| (g.unit, g.part));
-        match sorted.iter().rev().find(|g| g.rect().top() <= p.y) {
-            Some(g) => Some(g.end()),
-            None => sorted.first().map(|g| TextPos::new(g.unit, g.part, 0)),
-        }
+        let t = match sorted.iter().rev().find(|g| g.rect().top() <= p.y) {
+            Some(g) => g.end(),
+            None => TextPos::new(sorted[0].unit, sorted[0].part, 0),
+        };
+        Some((t, (t, t)))
     }
 
     /// Where `unit`'s first part was drawn this frame (tests drive the pointer there).
@@ -97,8 +122,8 @@ impl TextSel {
         self.frame.iter().find(|g| g.unit == unit && g.part == 0).map(Placed::rect)
     }
 
-    fn exact(&self, p: Pos2) -> Option<TextPos> {
-        self.frame.iter().find(|g| g.rect().expand2(egui::vec2(0.0, 1.0)).contains(p)).map(|g| g.at(p))
+    fn exact(&self, p: Pos2) -> Option<&Placed> {
+        self.frame.iter().find(|g| g.rect().expand2(egui::vec2(0.0, 1.0)).contains(p))
     }
 
     /// After the frame's text is drawn: pointer input, the copy shortcut, and keeping the
@@ -109,7 +134,7 @@ impl TextSel {
             self.texts.insert(u, parts);
         }
         let before = self.drag.selection;
-        let (pressed, down, released, pos, copy, escape) = ui.input(|i| {
+        let (pressed, down, released, pos, copy, escape, shift, time) = ui.input(|i| {
             (
                 i.pointer.primary_pressed(),
                 i.pointer.primary_down(),
@@ -117,15 +142,29 @@ impl TextSel {
                 i.pointer.interact_pos(),
                 i.events.iter().any(|e| matches!(e, egui::Event::Copy | egui::Event::Cut)),
                 i.key_pressed(egui::Key::Escape),
+                i.modifiers.shift,
+                i.time,
             )
         });
+        let (delay, slop) = ui.ctx().options(|o| (o.input_options.max_double_click_delay, o.input_options.max_click_dist));
         // A press on something drawn over the transcript (its right-click menu, a popup, a
         // dialog) is not a press on the text: it neither starts nor clears a selection, so the
         // menu's Copy still has one to copy.
         let over = pos.and_then(|p| ui.ctx().layer_id_at(p)).is_some_and(|l| l != ui.layer_id());
         if pressed && !over {
-            let on_text = pos.filter(|p| area.contains(*p)).and_then(|p| self.exact(p));
-            self.drag.press(on_text);
+            let p = pos.unwrap_or_default();
+            let n = self.clicks.press(time, [p.x, p.y], delay, slop);
+            self.press = (n, p);
+            let hit = Some(p).filter(|p| area.contains(*p)).and_then(|p| self.exact(p));
+            let on_text = hit.map(|g| g.at(p));
+            match (hit, on_text) {
+                (Some(_), Some(t)) if shift => self.drag.shift_press(t),
+                (Some(g), _) if n > 1 => {
+                    let (a, b) = g.unit_at(p, n);
+                    self.drag.press_unit(a, b);
+                }
+                _ => self.drag.press(on_text),
+            }
             if on_text.is_some() {
                 // One selection at a time: drop egui's own label selection.
                 ui.ctx().plugin::<egui::text_selection::LabelSelectionState>().lock().clear_selection();
@@ -133,12 +172,14 @@ impl TextSel {
         } else if down
             && self.drag.dragging()
             && let Some(p) = pos
-            && let Some(t) = self.nearest(p)
+            && let Some((t, unit)) = self.nearest(p, if self.drag.by_units() { self.press.0 } else { 1 })
         {
-            self.drag.moved(t);
+            self.drag.moved_by(t, unit);
         }
         if released {
             self.drag.release();
+            let p = pos.unwrap_or(self.press.1);
+            self.clicks.release(time, [p.x, p.y], p.distance(self.press.1) <= slop);
         }
         if escape && self.selection().is_some() {
             self.drag.clear();
@@ -210,6 +251,11 @@ impl SelCx<'_> {
 
     /// Paint `galley` at `pos` with its share of the selection, and register it.
     pub(crate) fn paint(&mut self, ui: &Ui, pos: Pos2, galley: Arc<Galley>, fallback: Color32) {
+        self.paint_as(ui, pos, galley, fallback, Block::Paragraph);
+    }
+
+    /// [`SelCx::paint`] for text whose triple click selects `block` (a code block's line).
+    fn paint_as(&mut self, ui: &Ui, pos: Pos2, galley: Arc<Galley>, fallback: Color32, block: Block) {
         let parts = self.ts.frame_texts.entry(self.unit).or_default();
         let part = parts.len();
         parts.push(galley.text().to_owned());
@@ -222,14 +268,27 @@ impl SelCx<'_> {
             egui::text_selection::visuals::paint_text_selection(&mut shown, ui.visuals(), &range, None);
         }
         ui.painter().galley(pos, shown, fallback);
-        self.ts.frame.push(Placed { unit: self.unit, part, pos, galley });
+        self.ts.frame.push(Placed { unit: self.unit, part, pos, galley, block });
     }
 
     /// A text block in the layout (like a label), selectable.
     pub(crate) fn label(&mut self, ui: &mut Ui, galley: Arc<Galley>, fallback: Color32) -> Response {
+        self.label_as(ui, galley, fallback, Block::Paragraph)
+    }
+
+    fn label_as(&mut self, ui: &mut Ui, galley: Arc<Galley>, fallback: Color32, block: Block) -> Response {
         let (rect, resp) = ui.allocate_exact_size(galley.size(), Sense::hover());
-        self.paint(ui, rect.min, galley, fallback);
+        self.paint_as(ui, rect.min, galley, fallback, block);
         resp.on_hover_cursor(egui::CursorIcon::Text)
+    }
+
+    /// A code block's text: a triple click selects one line of it.
+    pub(crate) fn code(&mut self, ui: &mut Ui, mut job: egui::text::LayoutJob, fallback: Color32) -> Response {
+        if job.wrap.max_width.is_infinite() {
+            job.wrap.max_width = ui.available_width();
+        }
+        let g = ui.fonts_mut(|f| f.layout_job(job));
+        self.label_as(ui, g, fallback, Block::Line)
     }
 
     /// A layout job as a selectable label, wrapped to the available width.
@@ -280,6 +339,11 @@ mod tests {
 
     /// One frame drawing `units` (a virtualised window onto TEXTS) with `events`.
     fn frame(ctx: &egui::Context, ts: &mut TextSel, units: &[usize], events: Vec<Event>, t: f64) -> egui::FullOutput {
+        frame_with(ctx, ts, units, events, t, egui::Modifiers::NONE)
+    }
+
+    fn frame_with(ctx: &egui::Context, ts: &mut TextSel, units: &[usize], mut events: Vec<Event>, t: f64, modifiers: egui::Modifiers) -> egui::FullOutput {
+        events.insert(0, Event::ModifiersChanged(modifiers));
         let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))), events, time: Some(t), ..Default::default() };
         let mut out = ctx.run_ui(input, |ui| {
             ts.begin(&key());
@@ -358,5 +422,91 @@ mod tests {
         let esc = Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
         frame(&ctx, &mut ts, &[0, 1, 2], vec![esc], 0.7);
         assert!(ts.selection().is_none());
+    }
+
+    /// The middle of character `ch` of `unit`'s first part, as drawn.
+    fn char_pos(ts: &TextSel, unit: usize, ch: usize) -> Pos2 {
+        let g = ts.frame.iter().find(|g| g.unit.item == unit).unwrap();
+        let a = g.galley.pos_from_cursor(CCursor::new(egui::text::CharIndex(ch)));
+        let b = g.galley.pos_from_cursor(CCursor::new(egui::text::CharIndex(ch + 1)));
+        g.pos + vec2((a.min.x + b.min.x) / 2.0, a.center().y)
+    }
+
+    fn click(ctx: &egui::Context, ts: &mut TextSel, units: &[usize], p: Pos2, n: usize, t: f64, shift: bool) {
+        let modifiers = egui::Modifiers { shift, ..Default::default() };
+        for k in 0..n {
+            #[allow(clippy::cast_precision_loss, reason = "a few clicks")]
+            let t = t + k as f64 * 0.1;
+            let down = Event::PointerButton { pos: p, button: PointerButton::Primary, pressed: true, modifiers };
+            let up = Event::PointerButton { pos: p, button: PointerButton::Primary, pressed: false, modifiers };
+            frame_with(ctx, ts, units, vec![Event::PointerMoved(p), down], t, modifiers);
+            frame_with(ctx, ts, units, vec![up], t + 0.03, modifiers);
+        }
+    }
+
+    fn selected(ctx: &egui::Context, ts: &mut TextSel, units: &[usize], t: f64) -> Option<String> {
+        copied(&frame(ctx, ts, units, vec![Event::Copy], t))
+    }
+
+    #[test]
+    fn a_double_click_selects_the_word_a_triple_click_the_paragraph_and_shift_extends() {
+        let ctx = egui::Context::default();
+        let mut ts = TextSel::default();
+        let units = [0, 1, 2, 3];
+        frame(&ctx, &mut ts, &units, vec![], 0.0);
+        // "Fourth item: the length prefix ..." — "length" starts at 17.
+        let p = char_pos(&ts, 3, 19);
+        click(&ctx, &mut ts, &units, p, 2, 1.0, false);
+        assert_eq!(selected(&ctx, &mut ts, &units, 1.5).as_deref(), Some("length"));
+        // A third click (in time) selects the paragraph.
+        click(&ctx, &mut ts, &units, p, 3, 3.0, false);
+        assert_eq!(selected(&ctx, &mut ts, &units, 3.5).as_deref(), Some(TEXTS[3]));
+        // Double-click "decoder" in the first message, then shift-click into the third.
+        let w = char_pos(&ts, 0, 32);
+        click(&ctx, &mut ts, &units, w, 2, 5.0, false);
+        assert_eq!(selected(&ctx, &mut ts, &units, 5.5).as_deref(), Some("decoder"));
+        let e = char_pos(&ts, 2, 5);
+        click(&ctx, &mut ts, &units, e, 1, 7.0, true);
+        let got = selected(&ctx, &mut ts, &units, 7.5).unwrap();
+        assert!(got.starts_with("decoder.\n\nRan cargo test") && got.ends_with("\n\nThird"), "{got:?}");
+        // Slow clicks are single clicks: no selection.
+        click(&ctx, &mut ts, &units, p, 1, 9.0, false);
+        click(&ctx, &mut ts, &units, p, 1, 10.0, false);
+        assert!(ts.selection().is_none());
+    }
+
+    #[test]
+    fn a_triple_click_in_a_code_block_selects_the_line() {
+        const CODE: &str = "fn main() {\n    let x = 1;\n}";
+        let ctx = egui::Context::default();
+        let mut ts = TextSel::default();
+        let draw = |ctx: &egui::Context, ts: &mut TextSel, events: Vec<Event>, t: f64| {
+            let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))), events, time: Some(t), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                ts.begin(&key());
+                let mut job = egui::text::LayoutJob::default();
+                job.append(CODE, 0.0, egui::TextFormat { font_id: FontId::monospace(14.0), color: Color32::WHITE, ..Default::default() });
+                SelCx { ts, unit: Unit::new(0, 0) }.code(ui, job, Color32::WHITE);
+                let area = ui.max_rect();
+                ts.end(ui, area, |_| vec![(Unit::new(0, 0), vec![CODE.to_owned()])]);
+            });
+            out.textures_delta.clear();
+            copied(&out)
+        };
+        draw(&ctx, &mut ts, vec![], 0.0);
+        let p = char_pos(&ts, 0, 18);
+        for k in 0..3 {
+            let t = 1.0 + f64::from(k) * 0.1;
+            draw(&ctx, &mut ts, vec![Event::PointerMoved(p), press(p, true)], t);
+            draw(&ctx, &mut ts, vec![press(p, false)], t + 0.03);
+        }
+        assert_eq!(draw(&ctx, &mut ts, vec![Event::Copy], 2.0).as_deref(), Some("    let x = 1;"));
+        // Two clicks: the identifier.
+        for k in 0..2 {
+            let t = 4.0 + f64::from(k) * 0.1;
+            draw(&ctx, &mut ts, vec![Event::PointerMoved(p), press(p, true)], t);
+            draw(&ctx, &mut ts, vec![press(p, false)], t + 0.03);
+        }
+        assert_eq!(draw(&ctx, &mut ts, vec![Event::Copy], 5.0).as_deref(), Some("let"));
     }
 }

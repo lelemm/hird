@@ -588,7 +588,7 @@ pub(crate) fn code_block(ui: &mut egui::Ui, sc: &mut SelCx<'_>, text: &str, p: &
             let ng = ui.fonts_mut(|f| f.layout_job(numbers));
             let (r, _) = ui.allocate_exact_size(ng.size(), egui::Sense::hover());
             ui.painter().galley(r.min, ng, p.text2);
-            sc.job(ui, code, p.text);
+            sc.code(ui, code, p.text);
         });
     });
     let id = ui.scope_id().with(("code-copy", sc.unit, text.len()));
