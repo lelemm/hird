@@ -46,6 +46,7 @@ JSON
   fs.writeFileSync(path.join(commands, "systemctl"), options.systemd ? `#!/bin/sh
 case "$*" in
 "--user show-environment") printf checked > "$YAAC_TEST_HUB_DATA/systemd-check"; exit 0 ;;
+"--user daemon-reload") exit 0 ;;
 "--user enable --now yaac-hub.service")
   sleep 0.8
   printf systemd > "$YAAC_TEST_HUB_DATA/marker"
@@ -399,7 +400,9 @@ test("abort disarms and a user systemd manager is the sole starter when availabl
   assert.equal(daemon.isStopping, false);
   assert.equal(fs.readFileSync(path.join(data, "marker"), "utf8"), "systemd");
   const unit = path.join(settings, "..", "systemd", "user", "yaac-hub.service");
-  assert.ok(fs.readFileSync(unit, "utf8").includes(`${path.join(data, "bin", "yaac")}" hub`));
+  const text = fs.readFileSync(unit, "utf8");
+  assert.ok(text.includes(`${path.join(data, "bin", "yaac")}" hub`));
+  assert.match(text, /\[Service\]\nType=exec\nKillMode=process\n/);
 });
 
 test("startHub false places the files on close without invoking the hub or configuring autostart", linuxTest, async (t) => {

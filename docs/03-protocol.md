@@ -145,7 +145,8 @@ Linux daemons also accept `bin/yaac`.
 The daemon discards incomplete files when the transfer is aborted or the connection closes.
 
 Linux uses the hub's XDG profile and, with `startHub: true`, starts `yaac-hub.service` when a
-systemd user manager is available. Otherwise it uses YAAC's autostart command or starts the hub
+systemd user manager is available. The unit uses `KillMode=process` (P450), so its local
+daemon and running agents survive a hub restart. Otherwise Linux uses YAAC's autostart command or starts the hub
 detached with output in `hub.log`. Windows gets its profile directories from `%YAAC_EXE% hub-info`
 and stages files under the reported `dataDir`. After promotion, it deletes `dataDir/moved.json`
 so the hub can start on that PC again. With `startHub: true`, it calls

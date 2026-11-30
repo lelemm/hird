@@ -600,7 +600,7 @@ export class HubHost {
       autostart: paths.autostart,
       file: path.join(paths.configHome, "systemd", "user", serviceName),
       content: [
-        "[Unit]", "Description=YAAC hub", "[Service]", "Type=exec",
+        "[Unit]", "Description=YAAC hub", "[Service]", "Type=exec", "KillMode=process",
         ...this.serviceEnvironment(paths).map((entry) => `Environment=${unitValue(entry)}`),
         `ExecStart=:${unitValue(bin)} hub`,
         "[Install]", "WantedBy=default.target", "",
@@ -608,6 +608,7 @@ export class HubHost {
     } : undefined;
     promoteHubFiles(transfer.root, transfer.files, paths, { service });
     if (systemd) {
+      checkRun("systemctl --user daemon-reload", await run("systemctl", ["--user", "daemon-reload"], options));
       checkRun("systemctl --user enable --now", await run("systemctl", ["--user", "enable", "--now", serviceName], options));
     } else if (transfer.startHub) {
       const status = await run(bin, ["autostart", "status"], options);

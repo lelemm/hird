@@ -121,6 +121,7 @@ impl WslHostInstaller {
                 "show",
                 "--property=MainPID",
                 "--property=Restart",
+                "--property=KillMode",
                 "yaac-hub.service",
             ],
         )?;
@@ -131,6 +132,9 @@ impl WslHostInstaller {
             return Err(
                 "The running WSL hub needs its yaac-hub.service with Restart=on-failure.".into(),
             );
+        }
+        if !properties.lines().any(|line| line == "KillMode=process") {
+            return Err("Update YAAC for Windows from the desktop window first to migrate the WSL hub service and keep running agents alive.".into());
         }
         Ok(())
     }
