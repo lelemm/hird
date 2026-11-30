@@ -35,5 +35,11 @@ object NativeController {
     /** Waits up to [timeoutMs] for the next view frame. Called on a background thread only. */
     external fun waitFrame(handle: Long, timeoutMs: Long): String?
 
+    /** Resolves the manifest entry on the update worker. A null build checks the latest release. */
+    external fun resolveUpdate(build: String?): String
+
+    /** Computes update offers across this phone's saved hub controllers. */
+    external fun updateOffers(ownBuild: String, hubsJson: String, latestBuild: String?): String
+
     external fun stop(handle: Long)
 }

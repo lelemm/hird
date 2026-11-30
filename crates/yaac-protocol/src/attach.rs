@@ -496,8 +496,8 @@ pub enum HubKind {
 // shown as they are.
 
 /// `hub/update/request`: install YAAC `build` on the hub's computer (window, hub and the
-/// `yaacd` bundle). Only from a client admitted over Tailscale, only for a build newer than
-/// the hub's, and only one attempt per request: an uncertain outcome is never sent again.
+/// `yaacd` bundle). Accepted after hello on any attach route and only for a build newer
+/// than the hub's. An uncertain outcome is never sent again.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HostUpdateParams {
@@ -543,6 +543,7 @@ pub mod host_update {
     pub const DOWNLOADING: &str = "downloading";
     pub const INSTALLING: &str = "installing";
     pub const FAILED: &str = "failed";
+    pub const SUCCEEDED: &str = "succeeded";
 
     /// Error codes of `hub/update/request`.
     pub mod codes {

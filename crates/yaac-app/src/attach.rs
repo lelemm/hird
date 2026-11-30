@@ -338,6 +338,27 @@ pub(crate) fn probe_hub(config: &AttachConfig) -> Option<yaac_protocol::attach::
     serde_json::from_value(result).ok()
 }
 
+/// Observe an inactive saved route without launching the hub or opening a target bridge.
+pub(crate) fn probe_build(config: &AttachConfig) -> Option<String> {
+    if config.bridge.is_some() {
+        return None;
+    }
+    let waker: Waker = Arc::new(|| {});
+    let link = connect(config, &waker).ok()?;
+    match link.request_blocking(
+        yaac_protocol::attach::names::HELLO,
+        serde_json::json!({ "build": crate::BUILD }),
+        Duration::from_secs(3),
+    ) {
+        Ok(result) => {
+            let hello: yaac_protocol::attach::HelloResult = serde_json::from_value(result).ok()?;
+            config.expected_hub_id.as_ref().is_none_or(|id| hello.hub_id.as_ref() == Some(id)).then_some(hello.build)
+        }
+        Err(e) if e.code.as_str() == yaac_hub::protocol::codes::WINDOW_OUTDATED => yaac_core::update::refused_by_build(&e.message),
+        Err(_) => None,
+    }
+}
+
 /// Resolves `host:port` (a Tailscale name or an address) and connects to the first address
 /// that answers.
 fn connect_remote(address: &str, waker: &Waker) -> std::io::Result<HubClient> {

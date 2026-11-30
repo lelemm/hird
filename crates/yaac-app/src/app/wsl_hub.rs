@@ -32,15 +32,22 @@ impl DeskHubs {
 }
 
 impl YaacApp {
-    /// "Restart to update" with this PC's hub in WSL: the window lets go of the hub, the hub's
-    /// service is stopped there on a worker, and only then does the updater run the installer
-    /// (and the window quit). If it cannot be stopped the update stays ready, the notice says
-    /// why, and the window attaches again ([`Self::wsl_hub_upkeep`]).
+    /// Use the live WSL service's own update request for both steps. A legacy or unavailable
+    /// service uses the P423 installer preflight and resumes from its marker after Setup.
     pub(super) fn install_update_after_wsl_hub(&mut self) -> Result<(), String> {
         let Some(d) = &self.desk_hubs else { return Err("no hub".into()) };
         let Some(hub) = d.wsl_hub() else { return Err("no hub in WSL".into()) };
-        if !matches!(self.updater.phase, crate::updater::Phase::Ready(_)) {
-            return Err("no update is ready".into());
+        let wanted = self.updater.windows_update_build()?;
+        let state = &self.client.state.hub;
+        if d.on_moved_hub()
+            && state.hub_kind == Some(yaac_protocol::attach::HubKind::Wsl)
+            && (state.attached || matches!(state.outcome, yaac_core::state::HelloOutcome::HubOutdated { .. }))
+            && yaac_core::update::offers_host_update(wanted, state.build.as_deref())
+        {
+            if self.client.request_host_update_to(wanted.to_owned()) {
+                return Ok(());
+            }
+            return Err("An update of this WSL hub is already running.".into());
         }
         let (ops, data_dir, build) = (d.wsl_ops(None), d.local.paths.data_dir.clone(), d.wsl_build);
         let label = hub.label();
@@ -93,7 +100,14 @@ impl YaacApp {
                     self.attach_selected_hub();
                     return;
                 }
-                Some(Err(e)) => p.state = State::Failed(e),
+                Some(Err(e)) => {
+                    let message = if wsl_update::read_marker(&d.local.paths.data_dir, &p.hub).is_some() && p.build.is_some() {
+                        format!("Windows Setup finished. {e}. Choose Retry to recover the WSL hub.")
+                    } else {
+                        e
+                    };
+                    p.state = State::Failed(message);
+                }
             }
             let line = p.line();
             if self.client.state.hub.last_error.as_deref() != Some(line.as_str()) {
@@ -105,6 +119,13 @@ impl YaacApp {
             d.wsl_checked = true;
             if let Some(m) = d.stopped_for_update() {
                 d.wsl_tried = true;
+                use crate::windows_update_record::{Outcome, Record};
+                if let Some(record) = Record::read(&d.local.paths.data_dir).filter(|r| r.build == d.wsl_build && matches!(r.wsl, Some(Outcome::Failed | Outcome::Running))) {
+                    let why = record.message.unwrap_or_else(|| "the outcome is uncertain".into());
+                    let message = format!("Windows Setup finished. The WSL hub update needs attention because {why}. Choose Retry to recover the WSL hub.");
+                    d.wsl_update = Some(Progress { hub: m.hub, build: Some(record.build), state: State::Failed(message) });
+                    return;
+                }
                 self.begin_wsl_update(Seen::Stopped { from_build: &m.from_build });
             }
         }
@@ -112,7 +133,8 @@ impl YaacApp {
 
     /// The bridged hub in this PC's WSL answered as `hub_build` (another build than this
     /// window's): an older one is brought to this build, once by itself (then **Retry**).
-    pub(super) fn wsl_hub_outdated(&mut self, hub_build: &str) {
+    #[cfg(test)]
+    fn wsl_hub_outdated(&mut self, hub_build: &str) {
         let Some(d) = &mut self.desk_hubs else { return };
         if d.wsl_tried || d.wsl_update.is_some() || !d.on_moved_hub() || d.wsl_hub().is_none() {
             return;
@@ -128,6 +150,7 @@ impl YaacApp {
         let build = match wsl_update::after_update(d.wsl_build, ops.can_fetch(), &hub, seen) {
             Next::Refresh { build } => Some(build),
             Next::Start => None,
+            #[cfg(test)]
             Next::Leave(note) => {
                 d.wsl_note = note;
                 if self.hub.is_none() {
@@ -238,7 +261,9 @@ mod tests {
         until(&mut app, "the refresh did not finish", |a| a.wsl_update_line().is_none());
         assert!(app.hub.is_some(), "attached again");
         assert_eq!(*ops.fetched.lock().unwrap(), [OURS], "this window's own build");
-        assert_eq!(ops.argvs(), [wsl_place_hub_argv("Ubuntu", None, "abc", 3), wsl_service_restart_argv("Ubuntu")]);
+        let argv = ops.argvs();
+        assert!(argv[0].starts_with(&wsl_place_hub_argv("Ubuntu", None, "abc", 3)));
+        assert_eq!(argv[1], wsl_service_restart_argv("Ubuntu"));
         assert!(app.desk_hubs.as_ref().unwrap().stopped_for_update().is_none(), "done once");
     }
 
@@ -298,6 +323,23 @@ mod tests {
         std::fs::write(updates.join("pending.json"), serde_json::to_vec(&pending).unwrap()).unwrap();
         app.updater.phase = crate::updater::Phase::Ready(pending);
         updates
+    }
+
+    #[test]
+    fn restart_to_update_asks_the_admitted_wsl_hub_to_service_both_binaries() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = moved_into_wsl(dir.path());
+        let ops = Arc::new(FakeWsl::default());
+        let mut app = window(&config, &ops);
+        ready(&mut app, dir.path());
+        app.client.state.hub.attached = true;
+        app.client.state.hub.hub_kind = Some(yaac_protocol::attach::HubKind::Wsl);
+        app.client.state.hub.build = Some("0.1.0+1063".into());
+        app.install_update().unwrap();
+        let update = app.client.state.hub.host_update.unwrap();
+        assert_eq!(update.build, OURS);
+        assert_eq!(update.phase, yaac_core::state::HostUpdatePhase::Requesting);
+        assert!(ops.argvs().is_empty(), "the request goes through the existing hub attachment");
     }
 
     #[test]

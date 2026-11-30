@@ -16,6 +16,9 @@ use yaac_transport::{BoxFuture, ChildGuard, ConnectCtx, ConnectError, Connector,
 /// `yaac.exe local-daemon`.
 pub const LOCAL_DAEMON_COMMAND: &str = "local-daemon";
 
+/// Setup and Uninstall hold this per-session gate while replacing the Windows files.
+pub const SETUP_BRIDGE_RELEASE: &str = r"Local\YAAC.Setup.BridgeRelease";
+
 /// `yaac hub-bridge`: standard streams to the hub's local socket.
 pub const HUB_BRIDGE_COMMAND: &str = "hub-bridge";
 
@@ -87,18 +90,30 @@ pub const LOCAL_DAEMON_GRACE: std::time::Duration = std::time::Duration::from_se
 /// describes it and copies bytes between it and this process's standard streams until either
 /// side closes. Returns when the bridge is gone, or [`LOCAL_DAEMON_GRACE`] after the input
 /// closed.
-pub fn serve_local_daemon(local: LocalConfig) -> Result<(), String> {
+pub fn serve_local_daemon(local: LocalConfig, release_requested: impl Fn() -> bool) -> Result<(), String> {
     let rt = tokio::runtime::Builder::new_current_thread().enable_io().enable_time().build().map_err(|e| e.to_string())?;
     let result = rt.block_on(async move {
-        let mut local = local;
-        // Our standard error goes back to the hub in WSL, which shows it in the target's log.
-        local.inherit_stderr = true;
-        let connector = LocalConnector::new(local);
-        let stream = connector.connect(&ConnectCtx::default()).await.map_err(|e| e.to_string())?;
-        let Stream { reader, writer, child } = stream;
-        pump(tokio::io::stdin(), tokio::io::stdout(), reader, writer, LOCAL_DAEMON_GRACE).await;
-        drop(child);
-        Ok(())
+        let release = async {
+            while !release_requested() {
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+        };
+        let bridge = async {
+            let mut local = local;
+            // Our standard error goes back to the hub in WSL, which shows it in the target's log.
+            local.inherit_stderr = true;
+            let connector = LocalConnector::new(local);
+            let stream = connector.connect(&ConnectCtx::default()).await.map_err(|e| e.to_string())?;
+            let Stream { reader, writer, child } = stream;
+            pump(tokio::io::stdin(), tokio::io::stdout(), reader, writer, LOCAL_DAEMON_GRACE).await;
+            drop(child);
+            Ok(())
+        };
+        tokio::select! {
+            biased;
+            () = release => Ok(()),
+            result = bridge => result,
+        }
     });
     // A read of standard input may still be waiting (the bridge ended first): never wait for it.
     rt.shutdown_background();
@@ -225,6 +240,60 @@ mod tests {
         let mut back = Vec::new();
         window.read_to_end(&mut back).await.unwrap();
         assert_eq!(back, b">hello");
+    }
+
+    #[tokio::test]
+    async fn a_build_mismatch_can_request_an_update_through_the_bridge() {
+        use serde_json::{Value, json};
+        use std::sync::Arc;
+        use yaac_protocol::attach::{host_update, names};
+        use yaac_protocol::frame::{Frame, FrameDecoder};
+
+        struct NoTargets;
+        impl crate::config::ConnectorFactory for NoTargets {
+            fn connector(&self, _: &crate::settings::TargetDef) -> Result<Arc<dyn Connector>, String> {
+                Err("this test has no targets".into())
+            }
+        }
+
+        async fn reply(window: &mut tokio::io::DuplexStream, id: u64, method: &str, params: Value) -> Value {
+            let request = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
+            window.write_all(&Frame::Message(serde_json::to_vec(&request).unwrap()).encode().unwrap()).await.unwrap();
+            let mut decoder = FrameDecoder::new();
+            let mut buf = [0u8; 2048];
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                loop {
+                    let n = window.read(&mut buf).await.unwrap();
+                    assert!(n > 0);
+                    decoder.push(&buf[..n]);
+                    while let Some(Frame::Message(bytes)) = decoder.next_frame().unwrap() {
+                        let value: Value = serde_json::from_slice(&bytes).unwrap();
+                        if value["id"] == id {
+                            return value;
+                        }
+                    }
+                }
+            }).await.expect("hub answered over the bridge")
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let paths = crate::HubPaths::under(dir.path());
+        let socket = paths.socket();
+        let mut cfg = crate::HubConfig::new("0.1.0+5", paths, Arc::new(NoTargets));
+        cfg.seed_local_target = false;
+        cfg.handle_signals = false;
+        cfg.tailscale_port = 0;
+        let hub = std::thread::spawn(move || crate::run_hub(cfg).unwrap());
+
+        let (mut window, window_end) = tokio::io::duplex(8192);
+        let (input, output) = tokio::io::split(window_end);
+        let bridge = tokio::spawn(async move { bridge(&socket, std::time::Duration::from_secs(5), input, output).await });
+        assert_eq!(reply(&mut window, 1, names::HELLO, json!({ "build": "0.1.0+6" })).await["result"]["build"], "0.1.0+5");
+        let update = reply(&mut window, 2, names::UPDATE_REQUEST, json!({ "build": "0.1.0+6", "opId": "bridge-update" })).await;
+        assert_eq!(update["error"]["code"], host_update::codes::UNSUPPORTED);
+        reply(&mut window, 3, names::SHUTDOWN, json!({})).await;
+        hub.join().unwrap();
+        bridge.await.unwrap().unwrap();
     }
 
     #[tokio::test]

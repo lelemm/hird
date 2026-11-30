@@ -246,7 +246,7 @@ pub fn daemon_banner(target: &TargetId, state: &ConnectionState, name: &str) -> 
         _ => {
             let d = daemon.filter(|d| d.older)?;
             let text = if d.can_update {
-                format!("{name} is running an older YAAC daemon ({}). It will be updated when idle.", d.build)
+                format!("yaacd on {name} will update when idle.")
             } else {
                 format!("{name} is running an older YAAC daemon ({}).", d.build)
             };
@@ -496,7 +496,7 @@ mod tests {
         assert_eq!(
             banner(older(true)),
             Some(Banner::OlderDaemon {
-                text: "devbox is running an older YAAC daemon (0.1.0+40). It will be updated when idle.".into(),
+                text: "yaacd on devbox will update when idle.".into(),
                 update_now: Some(TargetId::new("t1")),
             })
         );

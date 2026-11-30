@@ -275,7 +275,17 @@ jobs:
           stage=dist/linux-desktop/yaac-linux-x86_64
           install -D -m 755 "$binary" "$stage/yaac"
           install -m 644 installer/linux/yaac.desktop installer/linux/yaac.svg "$stage/"
+          install -m 755 installer/linux/install.sh installer/linux/uninstall.sh "$stage/"
           tar -czf dist/linux-desktop/yaac-linux-x86_64.tar.gz -C dist/linux-desktop yaac-linux-x86_64
+
+      # install.sh then uninstall.sh in a temporary HOME, with a stand-in binary and with the
+      # archive just built (docs/17-updates.md rule 6). Seconds, not CPU-bound.
+      - name: Test install.sh and uninstall.sh
+        run: |
+          shellcheck -s sh installer/linux/install.sh installer/linux/uninstall.sh scripts/test-linux-install.sh
+          check=$(mktemp -d)
+          tar -xzf dist/linux-desktop/yaac-linux-x86_64.tar.gz -C "$check"
+          sh scripts/test-linux-install.sh "$check/yaac-linux-x86_64"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

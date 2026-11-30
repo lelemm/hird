@@ -933,7 +933,7 @@ impl Core {
         let hello = self.clients.get(&client).map_or(Hello::None, |c| c.hello);
         if method == attach::names::HELLO {
             let result = self.on_hello(client, params);
-            if self.cfg.host_update_report.is_none() {
+            if self.cfg.host_update_report.is_none() && self.cfg.platform_update_report.is_none() {
                 return Some(result);
             }
             // The answer first, then how the last update ended.

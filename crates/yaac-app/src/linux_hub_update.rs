@@ -181,10 +181,6 @@ impl HostInstaller for ServiceInstaller {
         true
     }
 
-    fn local_clients(&self) -> bool {
-        true
-    }
-
     fn find(&self, build: &str) -> Result<HostRelease, String> {
         let policy = self.restart_policy()?;
         if self.unit.scope == Scope::System && !su::restarts_on_failure(&policy) {

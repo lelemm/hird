@@ -229,8 +229,9 @@ pub fn remove_script() -> String {
         r#"u="$1/{SERVICE_UNIT}"
 if [ -e "$u" ]; then
   {migrate}
+  if [ -e "$1/{ROLLBACK_UNIT}" ]; then systemctl stop {ROLLBACK_UNIT} || exit 1; fi
   systemctl disable --now {SERVICE_UNIT} || exit 1
-  rm -f "$u" "$u.d/90-yaac-keep-agents.conf" "$u.d/{GUARD_DROP_IN}" "$1/{ROLLBACK_UNIT}"
+  rm -f "$u" "$u.d/90-yaac-keep-agents.conf" "$u.d/{GUARD_DROP_IN}" "$1/{ROLLBACK_UNIT}" || exit 1
   systemctl daemon-reload || exit 1
 fi
 if systemctl is-active --quiet {SERVICE_UNIT}; then echo "yaac wsl-hub: {SERVICE_UNIT} still runs" >&2; exit 1; fi
@@ -244,8 +245,8 @@ exit 0"#,
 /// root in their own distros without a password or elevation.
 pub fn wsl_service_install_argv(service: &WslService) -> Vec<String> {
     let mut out: Vec<String> = ["-d", &service.distro, "-u", "root", "--exec", "sh", "-c"].map(str::to_owned).into();
-    let user = service.unit.lines().find_map(|l| l.strip_prefix("User="));
-    let rollback = crate::hub_service::rollback_unit(&service.data_dir, crate::service_update::Scope::System, user);
+    let rollback = service.unit.lines().find_map(|l| l.strip_prefix("User=")).map_or_else(String::new, |user|
+        crate::hub_service::rollback_unit(&service.data_dir, crate::service_update::Scope::System, Some(user)));
     out.extend([install_script(), "sh".into(), service.unit.clone(), service.data_dir.clone(), service.op.as_str().to_owned(), SYSTEM_UNIT_DIR.into(), rollback]);
     out
 }
@@ -258,17 +259,56 @@ pub fn wsl_service_remove_argv(distro: &str) -> Vec<String> {
     out
 }
 
+/// Add rollback hooks to a P416 unit already installed on this PC. Its original unit
+/// contains the quoted executable path and user; the system manager still runs the checker
+/// under that user. Runs only during the existing P416 root maintenance session.
+fn migrate_wsl_guard_script() -> String {
+    use crate::hub_service::{add_guard_script, guard_drop_in, rollback_unit};
+    const DATA: &str = "/YAAC_DATA_PLACEHOLDER";
+    const USER: &str = "YAAC_USER_PLACEHOLDER";
+    let drop_in = guard_drop_in(DATA).replace(DATA, "$data");
+    let rollback = rollback_unit(DATA, crate::service_update::Scope::System, Some(USER))
+        .replace(DATA, "$data").replace(USER, "$user");
+    format!(
+        r#"(
+unit="$1/{SERVICE_UNIT}"
+[ -f "$unit" ] || exit 1
+data=$(sed -n 's|^ExecStart=:"\(.*\)/bin/yaac" hub$|\1|p' "$unit")
+user=$(sed -n 's/^User=//p' "$unit")
+case "$data" in /*) ;; *) echo "yaac: cannot find the WSL hub installation directory in $unit" >&2; exit 1;; esac
+case "$user" in ''|*[!a-zA-Z0-9._$-]*) echo "yaac: cannot find the WSL hub user in $unit" >&2; exit 1;; esac
+dropin=$(cat <<YAAC_DROPIN
+{drop_in}
+YAAC_DROPIN
+)
+rollback=$(cat <<YAAC_ROLLBACK
+{rollback}
+YAAC_ROLLBACK
+)
+set -- "$1" "$dropin" "$rollback"
+{add_guard}
+) || exit 1"#,
+        add_guard = add_guard_script(),
+    )
+}
+
 /// The root script that stops the hub's service before YAAC for Windows is updated (P423): the
 /// hub there runs this PC's `yaac.exe local-daemon` through interop, which holds the file the
 /// installer replaces. The service stays enabled. It fails if the service still runs afterwards.
 pub fn stop_script() -> String {
+    stop_script_in(SYSTEM_UNIT_DIR)
+}
+
+fn stop_script_in(unit_dir: &str) -> String {
     format!(
-        r#"set -- "{SYSTEM_UNIT_DIR}"
+        r#"set -- "{unit_dir}"
 {migrate}
-systemctl stop {SERVICE_UNIT} 2>/dev/null
+{guard}
+systemctl stop {SERVICE_UNIT} || exit 1
 if systemctl is-active --quiet {SERVICE_UNIT}; then echo "yaac: {SERVICE_UNIT} still runs" >&2; exit 1; fi
 exit 0"#,
         migrate = migrate_service_script(),
+        guard = migrate_wsl_guard_script(),
     )
 }
 
@@ -298,7 +338,22 @@ cat > "$n" || fail "cannot write $n"
 [ "$(wc -c < "$n" | tr -d ' ')" = "$2" ] || fail "the hub copied into WSL is not $2 bytes"
 [ "$(sha256sum "$n" | cut -d' ' -f1)" = "$1" ] || fail "the hub copied into WSL does not match its SHA-256"
 chmod 755 "$n" || fail "cannot make $n executable"
-"$n" --version >/dev/null 2>&1 || fail "the new hub does not run in this distro"
+if [ "$#" -ge 5 ]; then
+  [ "$("$n" --version)" = "yaac $5" ] || fail "the new hub reports an unexpected build"
+  current=$("$b/yaac" --version 2>/dev/null) || fail "cannot determine the installed WSL hub build"
+  if [ "$current" = "yaac $5" ]; then rm -f "$n"; exit 0; fi
+  case "${{current##*+}}" in
+    ''|*[!0-9]*) ;;
+    *) if [ "${{current##*+}}" -gt "${{5##*+}}" ]; then rm -f "$n"; exit 0; fi ;;
+  esac
+  printf '%s' "$4" > "$b/yaac-hub-guard.tmp" && chmod 755 "$b/yaac-hub-guard.tmp" &&
+    mv -f "$b/yaac-hub-guard.tmp" "$b/yaac-hub-guard" || fail "cannot install the rollback checker"
+  ln -f "$b/yaac" "$b/yaac.prev" || fail "cannot keep the previous hub binary"
+  printf '%s' "$3" > "$d/hub-update.json.tmp" &&
+    mv -f "$d/hub-update.json.tmp" "$d/hub-update.json" || fail "cannot record the WSL hub restart"
+else
+  "$n" --version >/dev/null 2>&1 || fail "the new hub does not run in this distro"
+fi
 mv -f "$n" "$b/yaac" || fail "cannot replace $b/yaac""#
     )
 }
@@ -840,8 +895,9 @@ mod tests {
         let service = WslService { distro: "Ubuntu".into(), data_dir: "/home/me/.local/share/yaac".into(), unit: "[Unit]\n".into(), op: OpId::new("op-1") };
         let argv = wsl_service_install_argv(&service);
         assert_eq!(&argv[..7], ["-d", "Ubuntu", "-u", "root", "--exec", "sh", "-c"]);
-        assert_eq!(&argv[8..13], ["sh", "[Unit]\n", "/home/me/.local/share/yaac", "op-1", SYSTEM_UNIT_DIR]);
-        assert_eq!(argv[13], crate::hub_service::rollback_unit("/home/me/.local/share/yaac", crate::service_update::Scope::System, None));
+        assert_eq!(&argv[8..], ["sh", "[Unit]\n", "/home/me/.local/share/yaac", "op-1", SYSTEM_UNIT_DIR, ""]);
+        let valid = WslService { unit: "User=me\n".into(), ..service.clone() };
+        assert!(wsl_service_install_argv(&valid).last().unwrap().contains("User=me"));
         let remove = wsl_service_remove_argv("Ubuntu");
         assert_eq!(&remove[..7], ["-d", "Ubuntu", "-u", "root", "--exec", "sh", "-c"]);
         assert_eq!(&remove[8..], ["sh", SYSTEM_UNIT_DIR]);
@@ -875,7 +931,7 @@ mod tests {
         std::fs::create_dir_all(bin).unwrap();
         let fake = bin.join("systemctl");
         let code = if active { 0 } else { 3 };
-        std::fs::write(&fake, format!("#!/bin/sh\necho \"$*\" >> '{}'\ncase \"$1\" in is-active) exit {code};; show) printf 'LoadState=loaded\\nKillMode=process\\n';; esac\nexit 0\n", log.display())).unwrap();
+        std::fs::write(&fake, format!("#!/bin/sh\necho \"$*\" >> '{}'\ncase \"$1\" in is-active) exit {code};; show) printf 'LoadState=loaded\\nKillMode=process\\nExecStartPre=yaac-hub-guard\\nOnFailure=yaac-hub-rollback.service\\n';; esac\nexit 0\n", log.display())).unwrap();
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 
@@ -940,13 +996,23 @@ mod tests {
     fn the_stop_and_restart_scripts_check_the_service_afterwards() {
         let dir = tempfile::tempdir().unwrap();
         let (bin, log) = (dir.path().join("bin"), dir.path().join("log"));
+        let legacy_unit = r#"User=me
+ExecStart=:"/home/me/a b/bin/yaac" hub
+"#;
+        std::fs::write(dir.path().join(SERVICE_UNIT), legacy_unit).unwrap();
+        let stop = stop_script_in(dir.path().to_str().unwrap());
         fake_systemctl(&bin, &log, false);
-        let (ok, err) = run_script(&stop_script(), &[], &bin);
+        let (ok, err) = run_script(&stop, &[], &bin);
         assert!(ok, "{err}");
-        assert_eq!(std::fs::read_to_string(&log).unwrap(), format!("show -p LoadState -p KillMode {SERVICE_UNIT}\nstop {SERVICE_UNIT}\nis-active --quiet {SERVICE_UNIT}\n"));
+        let calls = std::fs::read_to_string(&log).unwrap();
+        assert!(calls.ends_with(&format!("stop {SERVICE_UNIT}\nis-active --quiet {SERVICE_UNIT}\n")));
+        let rollback = std::fs::read_to_string(dir.path().join(ROLLBACK_UNIT)).unwrap();
+        assert!(rollback.contains("User=me") && rollback.contains(r#""/home/me/a b/bin/yaac-hub-guard""#), "{rollback}");
+        let dropin = std::fs::read_to_string(dir.path().join(format!("{SERVICE_UNIT}.d/{GUARD_DROP_IN}"))).unwrap();
+        assert!(dropin.contains(r#""/home/me/a b/bin/yaac-hub-guard""#), "{dropin}");
         // Still running afterwards: a failure, so the installer is not run.
         fake_systemctl(&bin, &log, true);
-        let (ok, err) = run_script(&stop_script(), &[], &bin);
+        let (ok, err) = run_script(&stop, &[], &bin);
         assert!(!ok && err.contains("still runs"), "{err}");
         std::fs::remove_file(&log).unwrap();
         let (ok, err) = run_script(&restart_script(), &[], &bin);

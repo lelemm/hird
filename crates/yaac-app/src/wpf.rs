@@ -596,20 +596,24 @@ fn view(
     let back = navigation::places(app, false);
     let forward = navigation::places(app, true);
     let needs = sidebar::needs_you(state, &attention, app.now()).len();
+    let offers = app.update_offers();
+    let daemons = yaac_core::update::daemon_offers(state);
     let mut shell = json!({
         "settings": app.ui.settings,
         "focusSearch": app.ui.focus_search,
         "demo": app.demo.is_some(), "trayOnClose": app.ui.tray_on_close,
         "scenes": Scene::ALL.into_iter().enumerate().map(|(id, s)| json!({ "id": id, "label": s.label() })).collect::<Vec<_>>(),
-        "firstRun": fresh || choosing_hub || matches!(state.hub.outcome, yaac_core::state::HelloOutcome::WindowOutdated { .. }),
+        "firstRun": fresh || choosing_hub || matches!(state.hub.outcome, yaac_core::state::HelloOutcome::WindowOutdated { .. } | yaac_core::state::HelloOutcome::HubOutdated { .. }),
         "scenario": scenario_name(app.scenario),
         // `build` is this controller's; `hub.build` the hub's, once its hello answered or refused,
         // and `hub.mismatch` says they differ (the phone offers the hub's app, docs/14-android.md).
         "build": crate::BUILD,
+        "updates": { "ui": offers.ui, "hubs": offers.hubs, "daemons": daemons },
         "hub": {
             "reachable": footer.reachable, "up": footer.up, "down": footer.down,
             "attached": state.hub.attached, "unreachable": app.hub_unreachable(),
             "movedFrom": state.hub.moved_from,
+            "hubKind": state.hub.hub_kind,
             "build": state.hub.build,
             // Which hub this is (docs/14-android.md#several-hubs): its stable id and machine
             // name from `hub/hello` (null from an older hub), and the address dialled.
@@ -661,7 +665,7 @@ fn view(
             "sidebarWidth": app.ui.sidebar.width,
             "dockWidth": app.ui.agents_width,
         })),
-        ("captionUpdate".into(), caption_update(&app.updater.phase)),
+        ("captionUpdate".into(), caption_update(app.updater.caption())),
         (
             "sidebar".into(),
             sidebar_view::view(app, &attention, selection_epoch),
@@ -705,9 +709,9 @@ fn feed_location(payload: &Value) -> Option<yaac_protocol::attach::RequestLocati
     })
 }
 
-fn caption_update(phase: &crate::updater::Phase) -> Value {
+fn caption_update(caption: Option<crate::updater::Caption>) -> Value {
     use crate::updater::CaptionAction;
-    let Some(caption) = phase.caption() else { return Value::Null };
+    let Some(caption) = caption else { return Value::Null };
     let action = match caption.action {
         Some(CaptionAction::Download) => Some("download"),
         Some(CaptionAction::Install) => Some("install"),
@@ -724,22 +728,22 @@ fn caption_update_tracks_the_shared_update_phases() {
 
     let manifest = Manifest::parse(include_str!("../../../scripts/testdata/manifest.sample.json")).unwrap();
     let found = Found { installer_url: manifest.installer().unwrap().url.clone(), manifest };
-    assert!(caption_update(&Phase::Idle).is_null());
-    assert_eq!(caption_update(&Phase::Available(found.clone()))["action"], "download");
+    assert!(caption_update(Phase::Idle.caption()).is_null());
+    assert_eq!(caption_update(Phase::Available(found.clone()).caption())["action"], "download");
 
-    let progress = caption_update(&Phase::Downloading { source: crate::updater::DownloadSource::Latest(found.clone()), done: 3, total: 4 });
+    let progress = caption_update(Phase::Downloading { source: crate::updater::DownloadSource::Latest(found.clone()), done: 3, total: 4 }.caption());
     assert!(progress["action"].is_null());
     assert_eq!(progress["progress"], 0.75);
     assert_eq!(progress["tooltip"], "Downloading YAAC 0.1.0+1005 · 75%");
 
-    let failed = caption_update(&Phase::Failed { source: crate::updater::DownloadSource::Latest(found), message: "connection closed".into() });
+    let failed = caption_update(Phase::Failed { source: crate::updater::DownloadSource::Latest(found), message: "connection closed".into() }.caption());
     assert_eq!(failed["action"], "download");
     assert!(failed["tooltip"].as_str().unwrap().contains("Try again"));
 
     let pending = Pending {
         build: 1005, version: "0.1.0+1005".into(), path: "setup.exe".into(), sha256: String::new(), size: 0, attempted: false,
     };
-    let ready = caption_update(&Phase::Ready(pending));
+    let ready = caption_update(Phase::Ready(pending).caption());
     assert_eq!(ready["action"], "install");
     assert!(ready["tooltip"].as_str().unwrap().contains("Restart to update"));
 }
@@ -755,6 +759,61 @@ fn a_wpf_pill_move_updates_the_window_preference_and_agents_view() {
         let map = AttentionMap::compute(&app.client.state);
         assert_eq!(agents::view(&app, &map, None)["pillPosition"], json!(expected));
     }
+}
+
+/// The owner's bug (docs/17-updates.md rule 3): a phone older than its hub was refused, kept a
+/// detached client without the hub's build, and its shell said only "a different build" with
+/// no way to update. The refused client keeps the build, so the phone's card offers it.
+#[cfg(test)]
+#[test]
+fn a_refused_older_client_still_reports_the_hubs_build() {
+    let ctx = egui::Context::default();
+    let mut app = crate::app::tests::demo_app(&ctx);
+    app.client = crate::app::refused_client("The hub on desk is a different YAAC build.".into(), Some("0.1.0+1100".into()), true);
+    let mut md = markdown_view::MarkdownView::default();
+    let mut preview = markdown_view::MarkdownView::default();
+    let frame = view(&app, None, None, 0, &mut md, &mut preview, None);
+    let shell = &frame["shell"];
+    assert_eq!(shell["hub"]["build"], "0.1.0+1100");
+    assert_eq!(shell["hub"]["mismatch"], true);
+    assert_eq!(shell["firstRun"], true, "the update page covers the window");
+}
+
+/// Rule 2 end to end (docs/17-updates.md): a `yaacd` waiting for idle is in
+/// `shell.updates.daemons`, and the phone's confirmed **Update now** (`updates.daemonNow`)
+/// asks the hub to update that target's daemon at once.
+#[cfg(test)]
+#[test]
+fn update_now_from_the_phone_asks_the_hub_to_update_that_daemon() {
+    #[derive(Clone, Default)]
+    struct Recording(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+    impl yaac_core::link::HubLink for Recording {
+        fn send(&mut self, message: yaac_protocol::rpc::Message) {
+            self.0.lock().unwrap().push(serde_json::to_string(&message).unwrap());
+        }
+        fn poll(&mut self) -> Option<yaac_protocol::rpc::Message> { None }
+    }
+    let ctx = egui::Context::default();
+    let mut app = crate::app::tests::demo_app(&ctx);
+    let sent = Recording::default();
+    let mut client = yaac_core::client::Client::new(Box::new(sent.clone()), crate::BUILD, yaac_protocol::ClientId::new("window"));
+    client.state.hub.outcome = yaac_core::state::HelloOutcome::Attached;
+    client.state.set_targets(serde_json::from_value(json!([{ "id": "devbox", "name": "devbox", "transport": { "kind": "local" }, "enabled": true,
+        "state": { "status": "connected", "daemon": { "build": "0.1.0+40", "older": true, "canUpdate": true, "schemaHashMatches": true } } }])).unwrap());
+    app.client = client;
+    let mut md = markdown_view::MarkdownView::default();
+    let mut preview = markdown_view::MarkdownView::default();
+    let frame = view(&app, None, None, 0, &mut md, &mut preview, None);
+    let daemon = &frame["shell"]["updates"]["daemons"][0];
+    assert_eq!(daemon["id"], "devbox");
+    assert_eq!(daemon["status"], "yaacd on devbox will update when idle.");
+    assert_eq!(daemon["canUpdateNow"], true);
+    assert_eq!(daemon["requiresConfirmation"], false, "no turn runs there");
+
+    sent.0.lock().unwrap().clear();
+    dispatch(&mut app, &ctx, &mut None, "updates.daemonNow", &json!({ "id": "devbox" })).unwrap();
+    let sent = sent.0.lock().unwrap();
+    assert!(sent.iter().any(|m| m.contains(yaac_protocol::attach::names::TARGETS_UPDATE_DAEMON) && m.contains("devbox")), "{sent:?}");
 }
 
 fn hubs_view(app: &YaacApp) -> Value {
@@ -824,6 +883,12 @@ fn dispatch(
         cmd if cmd.starts_with("commander.") => return navigation::command(app, ctx, cmd, payload),
         "shell.needs" => Some(Action::NeedsNext),
         "shell.stream" => Some(Action::StreamReply),
+        "updates.daemonNow" => {
+            let id = yaac_protocol::TargetId::from(string(payload, "id"));
+            yaac_core::update::daemon_offers(&app.client.state).into_iter()
+                .find(|offer| offer.id == id && offer.can_update_now)
+                .map(|offer| Action::ConfirmUpdateDaemon(offer.id))
+        }
         "shell.update" => match string(payload, "action") {
             "download" => {
                 app.updater.download();

@@ -434,6 +434,8 @@ pub enum HostUpdatePhase {
     Restarting,
     /// Refused or failed, with why. Nothing is tried again without a new tap.
     Failed(String),
+    /// The host reported completion after the hub restarted.
+    Succeeded(String),
     /// A phase this build does not know, as the hub named it.
     Other(String),
 }
@@ -441,7 +443,7 @@ pub enum HostUpdatePhase {
 impl HostUpdatePhase {
     /// Running: a second tap is not offered, and a lost connection is attached again.
     pub fn active(&self) -> bool {
-        !matches!(self, Self::Failed(_))
+        !matches!(self, Self::Failed(_) | Self::Succeeded(_))
     }
 }
 

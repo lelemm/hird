@@ -384,9 +384,10 @@ private fun YaacApp(
             // A build mismatch is not "not connected": the card at the bottom explains it.
             if (conn?.mode == "hub" && shell != null && !shell["hub"]["reachable"].flag(true) && !shell["hub"]["mismatch"].flag())
                 HubDown(YaacRuntime.selected?.let { if (YaacRuntime.running.size > 1 || it.saved?.label != null) it.fullName else conn.hub } ?: "", shell["status"]["text"].text, onRetry, onHubs)
-            // Another build than the hub's: offer the hub's app (core/AppUpdates.kt).
+            // Builds that differ, across every saved hub (docs/17-updates.md): this phone to the
+            // newest hub's build, each older hub to this phone's, yaacd waiting for idle.
             LaunchedEffect(shell) { dev.yaac.android.core.AppUpdates.observe(shell, BuildConfig.VERSION_NAME) }
-            if (conn?.mode == "hub") dev.yaac.android.ui.HubBuildOffer(shell["hub"]["pcUpdate"].obj(), navigate, Modifier.align(Alignment.BottomCenter))
+            if (conn?.mode == "hub") dev.yaac.android.ui.UpdateCardsOverlay(Modifier.align(Alignment.BottomCenter))
             store.status?.let { s ->
                 Box(Modifier.fillMaxWidth().statusBarsPadding().padding(top = 60.dp).align(Alignment.TopCenter), contentAlignment = Alignment.Center) {
                     T(s, LocalType.current.small, c.muted)

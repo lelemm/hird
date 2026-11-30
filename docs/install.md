@@ -2,29 +2,84 @@
 
 ## Linux desktop on Arch
 
-Download `yaac-linux-x86_64.tar.gz` from the same release as the hub. Check the archive's
-size and SHA-256 against its `desktop-linux-x86_64` entry in `manifest.json`. It contains the
-egui desktop binary, an application launcher, and an icon. The binary targets x86_64 Linux
-with glibc 2.35 or later.
+Download `yaac-linux-x86_64.tar.gz` from the same release as the hub, and that release's
+`manifest.json`. The archive holds the egui desktop binary, an application launcher, an icon,
+`install.sh` and `uninstall.sh`. The binary targets x86_64 Linux with glibc 2.35 or later.
 
 In a Hyprland session, use your GPU's EGL/OpenGL and Vulkan drivers (Mesa or the matching
 NVIDIA userspace drivers). The file picker uses `xdg-desktop-portal` and a FileChooser
 backend such as `xdg-desktop-portal-gtk`, which can run alongside
 `xdg-desktop-portal-hyprland`. For rendering in software, install Mesa's CPU drivers.
 
+### Install from zero
+
+With `manifest.json` in the same directory as the archive:
+
 ```sh
 tar -xzf yaac-linux-x86_64.tar.gz
-cd yaac-linux-x86_64
-install -D -m 755 yaac "$HOME/.local/bin/yaac"
-data_dir="${XDG_DATA_HOME:-$HOME/.local/share}"
-install -D -m 644 yaac.desktop "$data_dir/applications/yaac.desktop"
-install -D -m 644 yaac.svg "$data_dir/icons/hicolor/scalable/apps/yaac.svg"
+./yaac-linux-x86_64/install.sh
 ```
 
-The launcher looks for `yaac` on the session's `PATH`. Include `~/.local/bin` there or set
-`Exec` in the installed desktop entry to the binary's absolute path. If you already use
-`~/.local/bin/yaac` for the headless hub, install the window at a separate path and set
-`Exec` accordingly.
+`install.sh` runs as you, never as root (17-updates rule 6). It:
+
+- checks the archive's size and SHA-256 against its `desktop-linux-x86_64` entry in
+  `manifest.json` (using `python3` or `jq`), and checks that the binary prints that build's
+  `yaac --version`. If the check fails, it installs nothing. Without a manifest beside the
+  archive, it says the archive was not checked. To check it by hand, compare
+  `wc -c` and `sha256sum` of the archive with the manifest entry. `--no-verify` skips the
+  check.
+- installs `~/.local/bin/yaac`, `$XDG_DATA_HOME/applications/yaac.desktop` and
+  `$XDG_DATA_HOME/icons/hicolor/scalable/apps/yaac.svg` (`$XDG_DATA_HOME` defaults to
+  `~/.local/share`). Each file is renamed into place over a temporary copy. The launcher's
+  `Exec` is the binary's absolute path, so it works when the session's `PATH` lacks
+  `~/.local/bin`. It never adds an argument such as `--hub`.
+- copies `uninstall.sh` to `$XDG_DATA_HOME/yaac/uninstall.sh`. It records the four files in
+  `$XDG_DATA_HOME/yaac/installed-files`, and the uninstaller removes only these.
+- refreshes the desktop and icon caches with `update-desktop-database` and
+  `gtk-update-icon-cache`, if they are installed.
+- never creates, starts or restarts a hub, and never touches settings or data. It prints what
+  it did and how to start YAAC: from the application launcher, or `~/.local/bin/yaac`.
+
+If you already use `~/.local/bin/yaac` for a manually installed headless hub, the window's
+binary replaces it. It is the same program with a window.
+
+### Upgrade
+
+Run the new archive's `install.sh` the same way. It is idempotent, and on an existing install
+it acts as an upgrade: it says which build it replaced. An open window keeps its build until
+restarted. On an upgrade it runs the new build's `yaac autostart sync`, so the app updates a
+wanted local hub's login start (its systemd user unit, or the XDG entry). It does not restart
+that hub. A newer window offers **Update YAAC on this computer** (rule 1). The window's own
+updater ([P436](#updating-on-linux-p436)) updates the same three paths in place. It keeps the
+absolute `Exec` line, so the two ways of updating can be mixed.
+
+### Remove
+
+```sh
+~/.local/share/yaac/uninstall.sh            # keeps settings and data
+~/.local/share/yaac/uninstall.sh --purge    # also deletes them, after typing "delete"
+```
+
+The archive's own `uninstall.sh` works the same way. If a hub runs or is set up on this
+computer (its systemd user unit, its XDG login entry, or its socket), the uninstaller asks the
+app to stop it: `yaac hub --retire` (as removing **This PC** in Settings → Hubs, which also
+removes the hub's unit files), then `yaac autostart off`. The agents on the targets keep running. Only if the app cannot do that
+does it disable the unit and remove the unit files YAAC writes (`yaac-hub.service`,
+`yaac-hub-rollback.service`, the `60-yaac-rollback.conf` and `90-yaac-keep-agents.conf`
+drop-ins) and the login entry. It
+then removes the files listed in `installed-files`, and nothing else.
+
+Settings (`$XDG_CONFIG_HOME/yaac`) and data (`$XDG_DATA_HOME/yaac`) are kept unless `--purge`
+is given. `--purge` asks for confirmation, or takes `--yes` instead. It refuses if the hub
+might still be running. `~/.yaac`, the agent daemon a hub uses to run agents on this computer,
+is always kept, because a hub elsewhere may use this computer as an SSH target. Delete it by
+hand if no hub does. Hubs on other computers are not touched.
+
+`scripts/test-linux-install.sh` tests install, upgrade, the manifest check, uninstall and
+`--purge` in a temporary `HOME`. With an extracted archive as its argument, it also installs and
+removes the real binary. CI runs it on every Linux desktop build.
+
+### Using it
 
 Enable **Settings → Android → Allow the Android client over Tailscale** on the hub's
 computer. Sign into Tailscale with the same account on Arch. Open YAAC and enter the hub's
@@ -171,11 +226,11 @@ temporary folder first so the installed file itself is not held open.
 
 ## Install and upgrade
 
-1. **Before any file is replaced** (`PrepareToInstall`), if YAAC is already installed: the
-   installed build runs `yaac quit --wait-for <install folder>\yaac.exe`. The window closes
-   and the hub stops gracefully. If something still holds the file, Inno Setup's Restart
-   Manager check (`CloseApplications=yes`) is the fallback: interactively it lists the
-   program and offers to close it; it never restarts it.
+1. **Before any file is replaced** (`PrepareToInstall`), Setup signals the Windows interop
+   bridge to release the installed `yaac.exe`. It closes the Windows window and native hub
+   with the installed build's `yaac quit`. If a legacy bridge still holds the file, the
+   installer uses a short WSL maintenance session to release it and reports any error. The
+   installer runs per user.
 2. `yaac.exe` is copied in; the shortcuts are written.
 3. `yaac autostart sync --start` runs from the installed copy. For a wanted local hub with
    login launch enabled, the entry points to the installed `yaac.exe` and the hub starts
@@ -205,17 +260,18 @@ existing systemd service. On Linux, removing **This PC** also disables and delet
 
 ## Uninstall
 
-1. The user is asked **"Also remove YAAC's settings and data?"**, default **No**. A silent
-   uninstall keeps the data unless given `/REMOVEDATA=yes`.
-2. The installed build runs `yaac quit --wait-for …` (window closed, hub stopped), then
-   `yaac autostart off` (the login entry is removed), then, if asked, `yaac remove-data`.
-3. The program files, shortcuts, and the *Apps & features* entry are removed.
-
-**Kept by default:** everything in `%APPDATA%\yaac` and `%LOCALAPPDATA%\yaac` — targets and
-settings, the cache, drafts, the relay queue, and YAAC's generated SSH keys — so a later
-install picks up where this one left off. **Never touched, either way:** anything on a target
-(its `~/.yaac`, the line YAAC added to `authorized_keys` — use *Revoke* before uninstalling to
-remove that), and the user's own `~/.ssh` (invariant #12).
+1. If this PC's hub moved to WSL, the uninstaller asks **Also remove the YAAC hub service in
+   WSL <distro>?**. The default is **No**. A silent uninstall removes the service only with
+   `/REMOVEWSLHUB=yes`. The WSL hub's data is kept in either case. The Windows target becomes
+   unreachable once its installation is removed.
+2. The uninstaller separately asks **Also remove YAAC's settings and data?**. The default is
+   **No**. A silent uninstall keeps the Windows data unless given `/REMOVEDATA=yes`.
+3. It closes YAAC, releases the interop bridge and turns off the native login entry. If
+   requested, it disables the WSL unit and removes its files through a short
+   `wsl.exe -d <distro> -u root` session. Windows elevation is unnecessary.
+4. Setup removes the program files, shortcuts and the *Apps & features* entry. The Windows
+   profile remains available for reinstall unless the user selected data removal. The user's
+   own SSH configuration and each target's files remain in place.
 
 ## Releases
 
@@ -368,89 +424,55 @@ come from your package manager.*
 
 ### Updating with the hub in WSL
 
-**Confirmed** (P423). When this PC's hub moved into one of its WSL distros
-([15](15-hub-transfer.md#updating-yaac-with-the-hub-in-wsl-p423)), the hub there runs
-`yaac.exe local-daemon` from the install folder, which keeps Setup from replacing `yaac.exe`.
-So, in step 4 and in the at-start install of step 5:
+When the PC's hub runs in WSL, the interop bridge uses the installed Windows `yaac.exe`.
+Setup holds a session-local event to release that bridge and keep it from opening a replacement
+connection during the install. Setup also supports older bridges through the existing
+[P416 maintenance session](15-hub-transfer.md#into-this-pcs-wsl-p416).
 
-- The window lets go of the hub and stops `yaac-hub.service` in the distro as root
-  (`wsl.exe -d <d> -u root`), then waits up to 15 s for every `yaac.exe local-daemon` of this
-  install to exit. Before the stop it adds a drop-in to a legacy WSL unit, reloads systemd
-  and verifies `KillMode=process`. The title row says *"Stopping the hub in Ubuntu (WSL) to install YAAC …"*.
-- If it cannot be stopped, or a `local-daemon` stays, the installer is **not** run: the service
-  is started again, the update stays downloaded, and the reason is shown once.
-- The new window brings the hub in WSL to its own build: it downloads `yaac-hub-linux-<arch>`
-  of that build from the release (size and SHA-256 checked), puts it in place in the distro
-  atomically (`bin/yaac.new`, checked, renamed over `bin/yaac`), and restarts the service.
-  *"Updating the hub in WSL (Ubuntu) to build N…"* is shown meanwhile; a failure is shown with
-  **Retry**. Development builds skip this and say so.
+When the Windows window is attached to its WSL hub, it can ask that service to run both steps
+of the exact-build update. If the hub is unavailable or predates this path, the window stages
+the operation before Setup so its replacement knows which WSL service was stopped. The preflight preserves running agents, adds rollback hooks to a
+legacy unit, and waits for the Windows executable to be released before starting Setup. The
+updated window verifies the Linux hub binary of the same build, replaces it in WSL and restarts
+the unit. If Setup finished and the WSL step failed, YAAC shows both outcomes and offers
+**Retry**. After an interruption YAAC reports the uncertain step before offering recovery.
 
-**First upgrade from a build before P450.** Apply a drop-in before using that build's desktop
-or phone updater, whose restart runs before the new build takes over. After detaching the
-Windows window from the WSL hub, run from PowerShell as the Windows user, replacing
-`Ubuntu` with the distro name:
-
-```powershell
-wsl.exe -d Ubuntu -u root -- systemctl edit yaac-hub.service
-```
-
-Save the following text in the drop-in and confirm that
-`wsl.exe -d Ubuntu -u root -- systemctl show -p KillMode yaac-hub.service` prints
-`KillMode=process`. The edit reloads systemd while the hub is still running.
-
-```ini
-[Service]
-KillMode=process
-```
-
-**By hand** (a PC on a build before the desktop updater handled WSL, e.g. 1062 → 1063). In PowerShell, as the user
-(replace `Ubuntu` and the build):
-
-```powershell
-& "$env:LOCALAPPDATA\Programs\YAAC\yaac.exe" quit      # closes the window
-wsl.exe -d Ubuntu -u root -- systemctl stop yaac-hub
-Get-CimInstance Win32_Process -Filter "Name='yaac.exe'" | Select ProcessId,CommandLine   # none left
-# run the installer (YAAC-Setup-….exe of the release)
-wsl.exe -d Ubuntu -- sh -c 'd=${YAAC_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/yaac}; cd "$d/bin" &&
-  curl -fL -o yaac.new https://github.com/lelemm/yaac/releases/download/v0.1.0-build.1063/yaac-hub-linux-x86_64 &&
-  sha256sum yaac.new && chmod 755 yaac.new && ./yaac.new --version && mv -f yaac.new yaac'
-# compare the SHA-256 with yaac-hub-linux-x86_64 in that release's manifest.json first
-wsl.exe -d Ubuntu -u root -- systemctl start yaac-hub
-```
-
-The window cannot start the service by itself as the user (it needs root); the last line does.
+An admitted client can also request the WSL hub's update on [any attach route](17-updates.md).
+If Windows already runs the requested build, this installs only the WSL hub binary.
 
 ### Updating from the phone
 
-**Confirmed** (P403, P432). When the [Android app](14-android.md#what-it-is-p372) runs a
-**newer** release build than the PC's hub, the phone's **Settings → About** shows **Update YAAC
-on <pc> to build <n>**. After a confirmation, the phone sends the hub `hub/update/request
-{ build, opId }` with its own build. That request is part of the attach protocol's
-[frozen core](09-compatibility.md#the-frozen-core), so the older hub accepts it even though it
-refuses everything else from a client of another build.
+[The shared update coordinator](17-updates.md) offers **Update YAAC on <pc> to build <n>**
+when a phone or desktop window runs a newer release build than that hub. The action sends
+`hub/update/request { build, opId }` after confirmation. The local socket, `hub-bridge`, and
+Tailscale all use the same request. It is part of the attach protocol's
+[frozen core](09-compatibility.md#the-frozen-core) and can be used after a build mismatch.
 
-The hub checks, in this order, and refuses with a reason (never silently):
+If a hub is newer, the phone instead offers **Update YAAC on this phone to build N**.
+With several saved hubs the phone targets the newest observed hub. It downloads the APK
+from that exact build's manifest, checks its size and SHA-256 again before opening the
+Android installer, and asks for permission to install apps if needed. Once the phone and
+its hubs agree on a build, it can offer a newer GitHub release.
 
 | Check | Refusal |
 | --- | --- |
-| The client attached over Tailscale and was admitted as this host's own login ([02](02-architecture.md#attaching-over-tailscale)). A window on the PC updates itself. A Linux hub run by systemd also takes the request from a window on its own computer (P453). | `update_not_allowed` |
-| It said `hub/hello` first (any build). | `hello_required` |
-| The build is a release build, `<version>+<digits>`, and its number is **higher** than the hub's. The hub is a release build too. Never the same build, never a downgrade. | `update_not_newer` |
-| This host can install YAAC this way. The hub runs on Windows, serves that PC from WSL with a `windowsInterop` target, or is the main process of a systemd unit running `<data>/bin/yaac` on Linux (P453). | `update_unsupported` ("not supported on this host") |
+| The client said `hub/hello` first, on any attach route. | `hello_required` |
+| Both builds are release builds, `<version>+<digits>`, and the requested build number is **higher** than the hub's. | `update_not_newer` |
+| The host can install YAAC this way. It runs on Windows, serves that PC from WSL with a `windowsInterop` target, or runs as a supported Linux systemd service. | `update_unsupported` |
 | No other update is running or installing. | `update_in_progress` |
-| GitHub has the **published** release `v<version>-build.<n>`, whose `manifest.json` names exactly that build and lists an installer and, for WSL, a Linux hub for its architecture. | `update_unavailable` |
+| An exact release has a manifest with the requested build and its host's required artifacts. Lookup accepts `v<version>` and `v<version>-build.<n>` and follows the release list's pages. | `update_unavailable` |
 
 The answer comes once the release is found: `{ build, size }`. The work runs on a thread of the
 hub's own, not on its I/O thread and not in its small upload pool (a download can take minutes).
 It uses the window updater's code (`yaac-app/src/updater.rs`, `HubInstaller`): the installer is
-downloaded into the same `%LOCALAPPDATA%\yaac\updates\`. Its size and SHA-256 are checked
-against that release's manifest as the bytes arrive. Only then is `pending.json` written and
-marked `attempted`. Setup is started with `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-
-/RELAUNCH /LOG=<updates>\install.log`. From there it is an ordinary upgrade
+downloaded into `%LOCALAPPDATA%\yaac\hub-updates\`, separate from the window's downloads.
+Its size and SHA-256 are checked against that release's manifest during download and again
+just before launching Setup. Then YAAC marks `pending.json` as `attempted`. Setup is started with `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-
+/RELAUNCH /LOG=<hub-updates>\install.log`. From there it is an ordinary upgrade
 ([Install and upgrade](#install-and-upgrade)). The installer runs `yaac quit`, which closes the
 window and stops the hub. It replaces `yaac.exe` and the `yaacd` bundle, then starts the hub
-again through `autostart sync --start` when login launch is enabled. `/RELAUNCH` opens the
-window, which can start a selected, wanted local hub when login launch is off.
+again if the hub is wanted, then `/RELAUNCH` opens the window. The update record reports
+completion when the new hub answers. Native Windows Setup has no rollback step.
 
 With [the hub in this PC's WSL](15-hub-transfer.md#updating-from-a-phone-p432), the size and
 download progress cover both Windows Setup and the Linux hub. The WSL hub verifies the PC's move
@@ -460,11 +482,12 @@ update. The hub releases its Windows bridge and waits up to 15 seconds for
 finishes successfully, the hub replaces its Linux binary and exits so systemd can start the new
 build. The hub relaunches the Windows window after releasing its socket. Setup's
 `autostart sync --start` sees the move record and keeps the Windows hub off. Setup failure is
-shown on the phone with the Windows install log path.
+shown with the Windows install log path. If only the WSL step fails, the client reports that
+Setup finished and offers another explicit update of the WSL hub.
 
 Every step goes to every client that said hello, whatever its build, as
 `hub/update/progress { opId, build, phase, done, total, message? }`. The phases are `checking`,
-`downloading`, `installing` and `failed`:
+`downloading`, `installing`, `succeeded` and `failed`:
 
 - **The phone** shows the step and the download's progress. When the connection drops while
   installing, it shows *"<pc> is updating…"* and attaches again with its usual backoff, even
@@ -568,8 +591,8 @@ is serving, stage 0 starts the newest installed build.
 The hub then moves the target over: when the serving `yaacd` has a lower build number than
 the bundle it just installed, it asks it to hand over when idle (`daemon/handover`), sees the
 stream end, reconnects over the same single path, and stage 0 starts the newest installed
-build. **Update now** on the thread banner does the same at once, interrupting running turns
-(asking first when there are any). A pair of builds is asked at most once; if the old build
+build. **Update now** in **Settings → Advanced → Hub** and on the thread banner does the same at
+once, with a confirmation when it interrupts running turns. A pair of builds is asked at most once; if the old build
 comes back, the target's row in Components says so instead of asking again
 ([how the hub does it](02-architecture.md#one-serving-daemon-per-user), P91–P93).
 

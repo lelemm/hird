@@ -1970,7 +1970,7 @@ impl Client {
                     hub_names::WINDOW_OUTDATED => {
                         // The refusal names the hub's build; a phone uses it to offer the
                         // matching app (docs/14-android.md, Updates).
-                        self.state.hub.build = refused_by_build(&error.message);
+                        self.state.hub.build = crate::update::refused_by_build(&error.message);
                         HelloOutcome::WindowOutdated { message: error.message.clone() }
                     }
                     hub_names::HUB_OUTDATED => HelloOutcome::HubOutdated { hub_build: String::new() },
@@ -3531,28 +3531,21 @@ impl Client {
     /// docs/install.md#updating-from-the-phone). Once per tap: nothing while one runs, and
     /// never sent again by itself. Only when [`crate::update::offers_host_update`] holds.
     pub fn request_host_update(&mut self) {
-        if self.state.hub.host_update.as_ref().is_some_and(|u| u.phase.active())
-            || !crate::update::offers_host_update(&self.build, self.state.hub.build.as_deref())
-        {
-            return;
-        }
-        let op = self.op_id();
-        self.state.hub.host_update = Some(HostUpdate { build: self.build.clone(), phase: HostUpdatePhase::Requesting, requested_here: true });
-        self.request(attach::names::UPDATE_REQUEST, json!({ "build": self.build, "opId": op }), Call::HostUpdate);
+        self.request_host_update_to(self.build.clone());
     }
 
-    /// Asks the hub on this computer to install `build`, newer than this client's own, before
-    /// this window updates itself to it (a Linux window and its local hub service, P455). The
-    /// same request as [`Self::request_host_update`], once per tap.
-    pub fn request_host_update_to(&mut self, build: &str) {
+    /// A desktop updating its own PC through its WSL hub can request the exact build it has
+    /// selected for Windows Setup. The same request then services both installations.
+    pub fn request_host_update_to(&mut self, build: String) -> bool {
         if self.state.hub.host_update.as_ref().is_some_and(|u| u.phase.active())
-            || !crate::update::offers_host_update(build, self.state.hub.build.as_deref())
+            || !crate::update::offers_host_update(&build, self.state.hub.build.as_deref())
         {
-            return;
+            return false;
         }
         let op = self.op_id();
-        self.state.hub.host_update = Some(HostUpdate { build: build.to_owned(), phase: HostUpdatePhase::Requesting, requested_here: true });
+        self.state.hub.host_update = Some(HostUpdate { build: build.clone(), phase: HostUpdatePhase::Requesting, requested_here: true });
         self.request(attach::names::UPDATE_REQUEST, json!({ "build": build, "opId": op }), Call::HostUpdate);
+        true
     }
 
     /// Asks the hub where it could move (`hub/transfer/candidates`); the answer replaces the
@@ -3600,6 +3593,7 @@ impl Client {
             phase::DOWNLOADING => HostUpdatePhase::Downloading { done: p.done, total: p.total },
             phase::INSTALLING => HostUpdatePhase::Installing,
             phase::FAILED => HostUpdatePhase::Failed(p.message.unwrap_or_else(|| "The update failed.".into())),
+            phase::SUCCEEDED => HostUpdatePhase::Succeeded(p.message.unwrap_or_else(|| "The update finished.".into())),
             other => HostUpdatePhase::Other(other.to_owned()),
         };
         let requested_here = self.state.hub.host_update.as_ref().is_some_and(|u| u.requested_here && u.build == p.build);
@@ -3611,6 +3605,7 @@ impl Client {
             match &next {
                 HostUpdatePhase::Installing => self.error(None, format!("Updating YAAC to build {number}, requested from another device. YAAC closes and starts again in a moment.")),
                 HostUpdatePhase::Failed(why) => self.error(None, format!("The update to YAAC build {number}, requested from another device, failed: {why}")),
+                HostUpdatePhase::Succeeded(_) => {},
                 _ => self.error(None, format!("Updating YAAC to build {number}, requested from another device.")),
             }
         }
@@ -3980,12 +3975,6 @@ struct FindPage {
 
 /// The hub's build in its `window_outdated` refusal: "This window (<ours>) is older than the
 /// running hub (<theirs>). Update YAAC." The text is the only place a refusal carries it.
-fn refused_by_build(message: &str) -> Option<String> {
-    let rest = &message[message.find("running hub (")? + "running hub (".len()..];
-    let build = &rest[..rest.find(')')?];
-    (!build.is_empty() && !build.contains(char::is_whitespace)).then(|| build.to_owned())
-}
-
 #[derive(serde::Deserialize)]
 struct FindHit {
     target: TargetId,
