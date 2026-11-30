@@ -90,7 +90,8 @@ internal fun BrowserPane(browser: JsonElement?, tab: JsonObject, thread: String,
         Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             T(if (demo) "Browser on phone" else placement.label, type.small, colors.muted, modifier = Modifier.weight(1f))
             placement.switchTo?.let { device ->
-                TextAction(if (device == "pc") "Use PC" else "Use this phone", style = type.small) {
+                TextAction(if (device == "pc") "Use PC" else "Use this phone",
+                    modifier = dev.yaac.android.ui.LocalBrowserInput.current?.switchRegion() ?: Modifier, style = type.small) {
                     send("browser.hostSelect", mapOf("thread" to thread, "device" to device))
                 }
             }

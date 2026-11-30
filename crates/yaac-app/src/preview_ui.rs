@@ -561,6 +561,7 @@ pub(crate) fn pane_menu(ui: &mut egui::Ui, app: &mut YaacApp, key: Option<&Threa
 
 /// Act on the + menu's choice for a thread.
 pub(crate) fn add_pane_tab(app: &mut YaacApp, key: &ThreadKey, choice: PaneChoice) {
+    app.client.browser_interaction(Some(key));
     match choice {
         PaneChoice::Files => {
             let _ = app.browsers.open_file_tab(&mut app.client, key, TabKind::Files, false);

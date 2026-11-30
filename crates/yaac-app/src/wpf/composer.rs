@@ -793,6 +793,7 @@ pub(super) fn command(app: &mut YaacApp, name: &str, p: &Value) -> Result<(), St
             {
                 return Ok(());
             }
+            app.client.browser_interaction(thread.as_ref());
             match &draft {
                 DraftRef::Thread(k) => {
                     if let Some(edit) = app.client.state.queue_edits.get_mut(k) {

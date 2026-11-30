@@ -574,14 +574,15 @@ impl Cache {
         Ok(summary.as_deref().map(serde_json::from_str).transpose()?)
     }
 
-    /// Every thread's last known state, for the hub's lifecycle.
-    pub fn thread_states(&self) -> Result<Vec<(TargetId, ThreadId, ThreadState)>, CacheError> {
-        let mut stmt = self.conn.prepare("SELECT target_id, thread_id, state FROM threads")?;
+    /// Every thread's last known state and parent, for hub lifecycle and browser routing.
+    pub fn thread_states(&self) -> Result<Vec<(TargetId, ThreadId, ThreadState, Option<yaac_protocol::Address>)>, CacheError> {
+        let mut stmt = self.conn.prepare("SELECT target_id, thread_id, state, json_extract(summary, '$.spawnedBy') FROM threads")?;
         let rows = stmt.query_map([], |r| {
             Ok((
                 TargetId::new(r.get::<_, String>(0)?),
                 ThreadId::new(r.get::<_, String>(1)?),
                 ThreadState::from_wire(&r.get::<_, String>(2)?),
+                r.get::<_, Option<String>>(3)?.map(yaac_protocol::Address),
             ))
         })?;
         Ok(rows.collect::<Result<_, _>>()?)

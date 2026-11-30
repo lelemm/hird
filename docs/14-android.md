@@ -163,14 +163,15 @@ hub reaches another, and each hub still sees one ordinary client.
   and the radio waking for its frames) whether or not it is shown — the price of its
   notifications. Remove a hub you no longer use.
 
-## Browser (Proposed, P444)
+## Browser (Confirmed, P444)
 
 Open **+ → Browser** in a thread. Android uses system WebView tabs in the shared side pane.
-The hub routes agent browser tools to one client per thread, defaulting to a capable PC and
-falling back to the phone. **Browser on phone** and **Browser on PC** show the current choice
-and offer a switch. Loopback previews travel through the hub on the target's existing
-connection. Public pages use Android's network. See [Web preview](11-preview.md#android-proposed-p380-and-p444)
-and [host selection](11-preview.md#host-selection-proposed-p444).
+The hub routes agent browser tools to the capable attached client where the user last
+interacted with that thread. A worker without input of its own follows its parent's host.
+**Browser on phone** and **Browser on PC** show the current host and offer a switch.
+Interaction on the other device moves the host back. Loopback previews travel through the hub on the target's existing
+connection. Public pages use Android's network. See [Web preview](11-preview.md#android-p380-and-p444)
+and [host selection](11-preview.md#host-selection-confirmed-p444).
 
 ## Open points
 

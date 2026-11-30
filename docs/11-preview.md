@@ -189,7 +189,7 @@ for both front ends, through the DevTools protocol of each tab inside the browse
   call on that tab waits and then times out. Agents never answer page dialogs.
 
 The hub sends a browser call to the thread's selected host when a capable client has
-registered (see [Host selection](#host-selection-proposed-p444)). The legacy window fallback
+registered (see [Host selection](#host-selection-confirmed-p444)). The legacy window fallback
 applies to clients that have not registered the browser-host capability.
 
 The daemon immediately reports `no_window` if no host is attached. The hub can return
@@ -309,7 +309,7 @@ with an address or port field.
   separately, so a normal YAAC build does not require the CEF SDK. Binary distributions and
   reproducible smoke tests are described in the [crate guide](../crates/yaac-preview/README.md).
 
-### Android (Proposed, P380 and P444)
+### Android (P380 and P444)
 
 Android runs one system **WebView** per live browser tab. The shared Rust controller owns the
 tab list, selection, address and agent tool calls. **+ → Browser** opens the same new-tab ports
@@ -350,24 +350,27 @@ WebView ── public HTTP(S) ──▶ Android network
   Android network capture uses WebView callbacks and document Resource Timing, whose
   cross-origin and cache limitations apply.
 
-### Host selection (Proposed, P444)
+### Host selection (Confirmed, P444)
 
-The hub chooses one browser host for each target and thread. A capable PC is the default when
-attached. Otherwise a capable phone can host. Navigating on the current host, an agent's open
-request, or an explicit switch pins that client until another switch or detachment. **Browser on phone** or
-**Browser on PC** appears in the phone's browser and the side pane's **+** menu. Choose **Use
-this phone** or **Use PC** to move the host. The desktop **+** menu also offers the switch.
+The hub chooses one attached, browser-capable client for each target and thread. A phone or PC
+window takes the host when the user opens or selects the thread, types, sends, answers a request,
+or interacts with its transcript, side pane or browser. Repaints, notifications arriving in the
+background and a thread becoming visible after reattach leave the host as it was.
 
-A switch closes loaded browser tabs on the previous host. The new host starts with its own
+A thread without input on a capable attached client follows the host of its `spawnedBy` parent.
+If there is no parent host, the hub uses the capable attached client with the latest user input
+anywhere. With no input history, any capable attached client can host.
+
+**Browser on phone** or **Browser on PC** appears in the phone's browser and in the side pane's
+**+** menu on both platforms. The switch moves the host immediately. The next interaction with
+that thread on the other device moves it back.
+
+A handoff closes loaded browser tabs on the previous host. The new host starts with its own
 browser state, with separate page ids, history and cookies. Files and terminals stay on the
-client that opened them. The hub stops sending browser calls to the previous host immediately.
-An outstanding call there receives an uncertain outcome and is never replayed. Disconnecting
-the selected host releases its selection, so a new call goes to the available default host.
+client that opened them. An in-flight call on the previous host returns an error and is never
+replayed. When a host detaches, the hub resolves the thread again from the remaining clients.
 
-Clients register their device capability, watch the selected thread and request a switch with
-`hub/browser/host`. The hub sends `hub/browser/hostChanged` on the attach link. Agent calls
+Clients register their capability, watch their selected thread, and report user input and manual
+switches with `hub/browser/host`. Clients debounce input on the existing attach link without
+requesting a repaint. The hub sends `hub/browser/hostChanged` when placement changes. Agent calls
 and results keep the existing `hub/browser/call` contract.
-
-## Later
-
-- More items in the title bar's **+** menu.

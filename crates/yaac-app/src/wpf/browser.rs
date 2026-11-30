@@ -257,6 +257,12 @@ impl BrowserPipe {
         if command.starts_with("files.") {
             return self.files.command(app, &thread, id, command, data, payload);
         }
+        if matches!(command, "browser.new" | "browser.openExternal" | "browser.chat"
+            | "browser.select" | "browser.navigate" | "browser.history" | "browser.close"
+            | "browser.inspect" | "browser.external" | "browser.fullScreen")
+        {
+            app.client.browser_interaction(Some(&thread));
+        }
         let browsers = &mut app.browsers;
         match command {
             "browser.hostSelect" => {

@@ -9,11 +9,15 @@ use yaac_protocol::methods;
 use yaac_protocol::rpc::{ErrorCode, ErrorObject, Message, RpcId};
 
 fn list_tabs(daemon: &FakeDaemon) -> i64 {
+    list_thread_tabs(daemon, "thread-with-tabs")
+}
+
+fn list_thread_tabs(daemon: &FakeDaemon, thread: &str) -> i64 {
     daemon
         .originate(
             methods::names::BROWSER_CALL,
             json!({
-                "threadId": "thread-with-tabs",
+                "threadId": thread,
                 "action": { "kind": "list" },
             }),
         )
@@ -196,8 +200,35 @@ fn the_target_reads_catalog_metadata_and_bundles_even_after_the_window_closes() 
     hub.shutdown();
 }
 
+fn update(window: &Client, params: Value) {
+    window.link.send(Message::notification(attach::names::BROWSER_HOST, params)).unwrap();
+    window.call(attach::names::PREVIEW_LIST, json!({})).unwrap();
+}
+
+fn place(window: &Client, thread: &str, here: bool) -> Value {
+    let mut result = None;
+    wait_until("browser host state", || {
+        result = window.drain().into_iter().find_map(|m| match m {
+            Message::Notification { method, params }
+                if method == attach::names::BROWSER_HOST_CHANGED
+                    && params["threadId"] == thread && params["here"] == here => Some(params),
+            _ => None,
+        });
+        result.is_some()
+    });
+    result.unwrap()
+}
+
+fn served_by(daemon: &FakeDaemon, thread: &str, window: &Client) {
+    let peer = list_thread_tabs(daemon, thread);
+    let (id, params) = request(window);
+    assert_eq!(params["threadId"], thread);
+    window.link.send(Message::Response { id, result: json!({"kind": "list", "tabs": []}) }).unwrap();
+    answer(daemon, peer).unwrap();
+}
+
 #[test]
-fn browser_ownership_defaults_to_pc_switches_to_the_phone_and_never_replays_a_call() {
+fn browser_host_tracks_input_per_thread_and_watches_are_passive() {
     let home = Home::new();
     let daemon = FakeDaemon::new("target");
     home.fakes.add(&daemon);
@@ -206,72 +237,128 @@ fn browser_ownership_defaults_to_pc_switches_to_the_phone_and_never_replays_a_ca
     let target = pc.add_target("target").id;
     pc.wait_status(&target, ConnectionStatus::Connected);
     let phone = hub.client();
-
-    fn update(window: &Client, params: Value) {
-        window.link.send(Message::notification(attach::names::BROWSER_HOST, params)).unwrap();
-        window.call(attach::names::PREVIEW_LIST, json!({})).unwrap();
-    }
-    fn place(window: &Client) -> Value {
-        let mut result = None;
-        wait_until("browser host state", || {
-            result = window.drain().into_iter().filter_map(|m| match m {
-                Message::Notification { method, params } if method == attach::names::BROWSER_HOST_CHANGED => Some(params),
-                _ => None,
-            }).last();
-            result.is_some()
-        });
-        result.unwrap()
-    }
-
-    update(&phone, json!({"kind": "register", "device": "phone"}));
     update(&pc, json!({"kind": "register", "device": "pc"}));
-    update(&phone, json!({"kind": "watch", "target": target, "threadId": "thread-with-tabs"}));
-    let before = place(&phone);
-    assert_eq!(before["device"], "pc");
-    assert_eq!(before["here"], false);
-    assert_eq!(before["phoneAvailable"], true);
+    update(&phone, json!({"kind": "register", "device": "phone"}));
+
+    update(&phone, json!({"kind": "interact", "target": target, "threadId": "build"}));
+    update(&pc, json!({"kind": "interact", "target": target, "threadId": "review"}));
+    served_by(&daemon, "build", &phone);
+    served_by(&daemon, "review", &pc);
+    served_by(&daemon, "unvisited", &pc);
+
+    // Watching after reattach and opening a page without input do not steal the host.
+    update(&pc, json!({"kind": "watch", "target": target, "threadId": "build"}));
+    assert_eq!(place(&pc, "build", false)["device"], "phone");
+    update(&pc, json!({"kind": "claim", "target": target, "threadId": "build"}));
+    served_by(&daemon, "build", &phone);
+
+    update(&phone, json!({"kind": "activity"}));
+    served_by(&daemon, "unvisited", &phone);
+    served_by(&daemon, "review", &pc);
+    update(&pc, json!({"kind": "interact", "target": target, "threadId": "build"}));
+    served_by(&daemon, "build", &pc);
+    hub.shutdown();
+}
+
+#[test]
+fn unvisited_workers_follow_their_parent_on_another_target() {
+    let home = Home::new();
+    let parent = FakeDaemon::new("parent");
+    let worker = FakeDaemon::new("worker");
+    worker.add_thread("child");
+    home.fakes.add(&parent);
+    home.fakes.add(&worker);
+    let hub = home.start();
+    let pc = hub.client();
+    let parent_target = pc.add_target("parent").id;
+    let worker_target = pc.add_target("worker").id;
+    pc.wait_status(&parent_target, ConnectionStatus::Connected);
+    pc.wait_status(&worker_target, ConnectionStatus::Connected);
+    let phone = hub.client();
+    update(&pc, json!({"kind": "register", "device": "pc"}));
+    update(&phone, json!({"kind": "register", "device": "phone"}));
+
+    let mut summary = support::fake_daemon::summary("child");
+    summary.spawned_by = Some(yaac_protocol::Address::new(&parent_target, &"root".into()));
+    worker.originate_notification_thread_updated(&summary);
+    wait_until("worker lineage in the hub index", || {
+        home.cache().threads(&worker_target).unwrap().iter().any(|s| s.spawned_by == summary.spawned_by)
+    });
+
+    update(&phone, json!({"kind": "interact", "target": parent_target, "threadId": "root"}));
+    update(&pc, json!({"kind": "interact", "target": worker_target, "threadId": "different"}));
+    served_by(&worker, "child", &phone);
+    update(&pc, json!({"kind": "select", "target": parent_target, "threadId": "root", "device": "pc"}));
+    served_by(&worker, "child", &pc);
+    update(&phone, json!({"kind": "interact", "target": worker_target, "threadId": "child"}));
+    served_by(&worker, "child", &phone);
+    served_by(&parent, "root", &pc);
+    hub.shutdown();
+}
+
+#[test]
+fn manual_handoff_moves_the_host_until_input_on_the_other_client_and_never_replays() {
+    let home = Home::new();
+    let daemon = FakeDaemon::new("target");
+    home.fakes.add(&daemon);
+    let hub = home.start();
+    let pc = hub.client();
+    let target = pc.add_target("target").id;
+    pc.wait_status(&target, ConnectionStatus::Connected);
+    let phone = hub.client();
+    update(&pc, json!({"kind": "register", "device": "pc"}));
+    update(&phone, json!({"kind": "register", "device": "phone"}));
+    let thread = "thread-with-tabs";
+    update(&pc, json!({"kind": "interact", "target": target, "threadId": thread}));
 
     let pending = list_tabs(&daemon);
     let (stale, _) = request(&pc);
-    update(&phone, json!({"kind": "select", "target": target, "threadId": "thread-with-tabs", "device": "phone"}));
+    update(&pc, json!({"kind": "select", "target": target, "threadId": thread, "device": "phone"}));
     assert_eq!(answer(&daemon, pending).unwrap_err().code, ErrorCode::OutcomeUnknown);
-    let selected = place(&phone);
-    assert_eq!(selected["device"], "phone");
-    assert_eq!(selected["here"], true);
-    // A late answer on the old host cannot complete a call on the new host.
+    assert_eq!(place(&pc, thread, false)["device"], "phone");
+    assert_eq!(place(&phone, thread, true)["device"], "phone");
+    assert!(phone.drain().iter().all(|msg| !matches!(msg, Message::Request { .. })));
     pc.link.send(Message::Response { id: stale, result: json!({"kind": "list", "tabs": []}) }).unwrap();
 
-    let next = daemon.originate(methods::names::BROWSER_CALL, json!({
-        "threadId": "thread-with-tabs", "action": {"kind": "open", "url": "5173"}
-    })).unwrap();
-    let (id, params) = request(&phone);
-    assert_eq!(params["target"], json!(target));
-    assert_eq!(params["action"], json!({"kind": "open", "url": "5173"}));
-    assert!(pc.drain().iter().all(|msg| !matches!(msg, Message::Request { .. })));
-    phone.link.send(Message::Response { id, result: json!({
-        "kind": "open", "tab": "1", "url": "http://localhost:5173/", "title": "Preview", "loading": false
-    }) }).unwrap();
-    assert_eq!(answer(&daemon, next).unwrap()["tab"], "1");
+    update(&pc, json!({"kind": "interact", "target": target, "threadId": "another-thread"}));
+    served_by(&daemon, thread, &phone);
+    let pending = list_tabs(&daemon);
+    request(&phone);
+    update(&pc, json!({"kind": "interact", "target": target, "threadId": thread}));
+    assert_eq!(answer(&daemon, pending).unwrap_err().code, ErrorCode::OutcomeUnknown);
+    assert_eq!(place(&phone, thread, false)["device"], "pc");
+    served_by(&daemon, thread, &pc);
+    hub.shutdown();
+}
 
-    let other = daemon.originate(methods::names::BROWSER_CALL, json!({
-        "threadId": "other-thread", "action": {"kind": "list"}
-    })).unwrap();
-    let (id, params) = request(&pc);
-    assert_eq!(params["threadId"], "other-thread");
-    pc.link.send(Message::Response { id, result: json!({"kind": "list", "tabs": []}) }).unwrap();
-    answer(&daemon, other).unwrap();
+#[test]
+fn detaching_a_browser_host_falls_back_to_the_remaining_input_history() {
+    let home = Home::new();
+    let daemon = FakeDaemon::new("target");
+    home.fakes.add(&daemon);
+    let hub = home.start();
+    let pc = hub.client();
+    let target = pc.add_target("target").id;
+    pc.wait_status(&target, ConnectionStatus::Connected);
+    let phone = hub.client();
+    let other_pc = hub.client();
+    update(&pc, json!({"kind": "register", "device": "pc"}));
+    update(&phone, json!({"kind": "register", "device": "phone"}));
+    update(&other_pc, json!({"kind": "register", "device": "pc"}));
 
+    let thread = "thread-with-tabs";
+    update(&pc, json!({"kind": "interact", "target": target, "threadId": thread}));
+    update(&phone, json!({"kind": "interact", "target": target, "threadId": thread}));
+    update(&other_pc, json!({"kind": "activity"}));
+    update(&pc, json!({"kind": "watch", "target": target, "threadId": thread}));
+    assert_eq!(place(&pc, thread, false)["device"], "phone");
+
+    let pending = list_tabs(&daemon);
+    request(&phone);
     drop(phone);
-    update(&pc, json!({"kind": "watch", "target": target, "threadId": "thread-with-tabs"}));
-    let mut state = place(&pc);
-    if state["device"] == "phone" {
-        state = place(&pc);
-    }
-    assert_eq!(state["device"], "pc");
-    assert_eq!(state["here"], true);
-    let peer = list_tabs(&daemon);
-    let (id, _) = request(&pc);
-    pc.link.send(Message::Response { id, result: json!({"kind": "list", "tabs": []}) }).unwrap();
-    answer(&daemon, peer).unwrap();
+    assert_eq!(answer(&daemon, pending).unwrap_err().code, ErrorCode::InternalError);
+    assert_eq!(place(&pc, thread, true)["device"], "pc");
+    served_by(&daemon, thread, &pc);
+    served_by(&daemon, "unvisited", &other_pc);
     hub.shutdown();
 }

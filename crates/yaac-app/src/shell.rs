@@ -13,6 +13,12 @@ use crate::widgets;
 /// folds back to the pill (screen 21).
 pub(crate) const NARROW: f32 = 1000.0;
 
+pub(crate) fn browser_keyboard_input(event: &egui::Event) -> bool {
+    matches!(event, egui::Event::Key { pressed: true, .. } | egui::Event::Text(_)
+        | egui::Event::Copy | egui::Event::Cut | egui::Event::Paste(_) | egui::Event::PasteImage(_)
+        | egui::Event::Ime(egui::ImeEvent::Commit(_) | egui::ImeEvent::DeleteSurrounding { .. }))
+}
+
 pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, now: i64, actions: &mut Vec<Action>) -> bool {
     app.ui.visible_requests.clear();
     let p = app.p;
@@ -46,6 +52,22 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, now
     let side = egui::Rect::from_min_max(full.min, egui::pos2(full.left() + side_w, full.bottom()));
     let right = if docked && !pane { egui::Rect::from_min_max(egui::pos2(full.right() - app.ui.agents_width.min(full.width() * 0.4), full.top()), full.max) } else { egui::Rect::NOTHING };
     let center = egui::Rect::from_min_max(egui::pos2(side.right(), full.top()), egui::pos2(if docked && !pane { right.left() } else { full.right() }, full.bottom()));
+    // Use raw input, since a click in blank transcript space also counts. This runs before
+    // the thread widgets consume keys, and never reports hover, focus, or streamed content.
+    if ui.input(|i| i.focused) && !egui::Popup::is_any_open(ui.ctx()) {
+        let search_focused = ui.memory(|m| m.has_focus(crate::sidebar::search_field_id()));
+        let in_thread = |pos: egui::Pos2| pos.y >= full.top() + crate::titlebar::HEIGHT
+            && (center.contains(pos) || right.contains(pos));
+        let input = ui.input(|i| i.events.iter().rev().find_map(|event| match event {
+            egui::Event::PointerButton { pos, pressed: true, .. } => Some(in_thread(*pos)),
+            egui::Event::MouseWheel { .. } => Some(i.pointer.hover_pos().is_some_and(in_thread)),
+            _ if browser_keyboard_input(event) => Some(!search_focused && app.ui.commander.is_none()),
+            _ => None,
+        }));
+        if let Some(in_thread) = input {
+            app.client.browser_interaction(selected.as_ref().filter(|_| in_thread));
+        }
+    }
     let hair = egui::Stroke::new(1.0, p.border);
     ui.painter().rect_filled(side, 0.0, p.panel);
     // The window's top row is its title bar (D104): the sidebar's and the thread's first rows
