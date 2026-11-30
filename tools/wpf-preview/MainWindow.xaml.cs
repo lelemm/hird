@@ -36,6 +36,7 @@ public partial class MainWindow : Window
             previewCursor = new Cursor(stream, scaleWithDpi: true);
         InitializeRail();
         InitializeBrowser();
+        PreviewMouseWheel += (_, _) => ReportBrowserInput(ThreadContent.IsMouseOver);
         Title = demo ? "YAAC · WPF demo" : "YAAC";
         if (tray) this.tray = WindowTray.TryCreate(ShowFromTray, QuitWindow);
         SidebarPane.Command += (command, payload) =>
@@ -658,8 +659,15 @@ public partial class MainWindow : Window
         UpdateTerminalTip();
     }
 
+    private void ReportBrowserInput(bool inThread)
+    {
+        bool threadVisible = !SettingsPane.IsVisible && !CommanderOverlay.IsVisible && !ImageOverlay.IsVisible;
+        Send("shell.browserInteraction", new { threadId = inThread && threadVisible ? headerKey : "" });
+    }
+
     private void WindowKey(object sender, KeyEventArgs args)
     {
+        ReportBrowserInput(ThreadContent.IsKeyboardFocusWithin);
         var key = args.Key == Key.System ? args.SystemKey : args.Key;
         if (ImageOverlay.IsVisible)
         {
@@ -726,6 +734,7 @@ public partial class MainWindow : Window
 
     private void WindowMouse(object sender, MouseButtonEventArgs args)
     {
+        ReportBrowserInput(ThreadContent.IsMouseOver);
         if (SettingsPane.IsRecordingShortcut || CommanderOverlay.IsVisible || ImageOverlay.IsVisible ||
             BrowserPane.IsMouseOver) return;
         var logical = args.ChangedButton switch

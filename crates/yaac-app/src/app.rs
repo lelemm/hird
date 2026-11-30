@@ -1343,6 +1343,7 @@ impl YaacApp {
         self.ui.nav_menu = None;
         match e.place {
             Place::Thread(k) => {
+                self.client.browser_interaction(Some(&k));
                 self.open_here(&k, None);
                 self.ui.focus_card = None;
                 self.ui.scroll_end = e.anchor.is_none();
@@ -1572,17 +1573,26 @@ impl YaacApp {
                     self.ui.scroll_to = None;
                     self.ui.restore = None;
                 }
-                Action::Open(k) => self.open(&k, None),
+                Action::Open(k) => {
+                    self.client.browser_interaction(Some(&k));
+                    self.open(&k, None);
+                }
                 Action::TypeHere => self.type_here(),
-                Action::OpenAt(k, i) => self.open(&k, i),
+                Action::OpenAt(k, i) => {
+                    self.client.browser_interaction(Some(&k));
+                    self.open(&k, i);
+                }
                 Action::OpenRequest(k) => {
                     let copy = self.client.state.selected_thread()
                         .filter(|a| !self.ui.settings && self.browsers.chat_visible(a))
                         .and_then(|a| yaac_core::copies::open_copy_of(&self.client.state, a, &k));
                     let item = if let Some(copy) = copy {
+                        let viewing = self.client.state.selected_thread().cloned();
+                        self.client.browser_interaction(viewing.as_ref());
                         self.ui.restore = None;
                         Some(copy.id())
                     } else {
+                        self.client.browser_interaction(Some(&k));
                         self.open(&k, None);
                         self.pending_card(&k)
                     };
@@ -1590,6 +1600,7 @@ impl YaacApp {
                     self.ui.focus_card = item;
                 }
                 Action::Respond { viewing, key, request, response, summary } => {
+                    self.client.browser_interaction(Some(&viewing));
                     self.client.respond_from(&viewing, &key, &request, &response, summary);
                     self.ui.dialog_drafts.remove(&(key.target.clone(), key.thread.clone(), request.clone()));
                     self.ui.questions.remove(&(key, request));
@@ -2086,6 +2097,7 @@ impl YaacApp {
     }
 
     fn send_composer_message(&mut self, key: &ThreadKey, now: bool) {
+        self.client.browser_interaction(Some(key));
         let message = self.client.draft(&DraftRef::Thread(key.clone()))
             .filter(|draft| !yaac_core::compose::is_compact_command(&draft.text)
                 && !self.client.state.queue_edits.contains_key(key)
@@ -2684,6 +2696,7 @@ impl YaacApp {
                 self.open(&worker, Some(item.clone()));
                 (worker, item)
             };
+            self.client.browser_interaction(Some(&key));
             self.ui.scroll_to = Some(focus.clone());
             self.ui.focus_card = Some(focus);
             if !self.browsers.chat_visible(&key) { self.browsers.select_chat(&key); }
@@ -2900,6 +2913,13 @@ impl YaacApp {
             });
             false
         } else if self.ui.settings {
+            if ctx.input(|i| i.focused && i.events.iter().any(|event| {
+                crate::shell::browser_keyboard_input(event) || matches!(
+                    event, egui::Event::PointerButton { pressed: true, .. } | egui::Event::MouseWheel { .. }
+                )
+            })) {
+                self.client.browser_interaction(None);
+            }
             crate::settings::show(ui, self, &mut actions);
             false
         } else {

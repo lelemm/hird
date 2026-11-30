@@ -574,7 +574,7 @@ impl std::fmt::Debug for Core {
 pub(crate) struct Loaded {
     pub(crate) positions: Vec<(TargetId, ThreadId, JournalPosition)>,
     pub(crate) tokens: Vec<(TargetId, SyncToken)>,
-    pub(crate) states: Vec<(TargetId, ThreadId, ThreadState)>,
+    pub(crate) states: Vec<(TargetId, ThreadId, ThreadState, Option<yaac_protocol::Address>)>,
     pub(crate) in_flight: u64,
     /// Threads the user keeps (pinned or muted in the view store), per target.
     pub(crate) kept: Vec<(TargetId, ThreadId)>,
@@ -593,6 +593,16 @@ impl Core {
         tx: mpsc::UnboundedSender<CoreEvent>,
         loaded: Loaded,
     ) -> Self {
+        let mut parents = Vec::new();
+        let thread_states = loaded.states.into_iter().map(|(target, thread, state, parent)| {
+            let key = (target, thread);
+            if let Some(parent) = parent
+                && let (Some(target), Some(thread)) = (parent.target(), parent.thread())
+            {
+                parents.push((key.clone(), (target, thread)));
+            }
+            (key, state)
+        }).collect();
         let mut core = Self {
             cfg,
             settings,
@@ -605,7 +615,7 @@ impl Core {
             committed: HashMap::new(),
             tokens: loaded.tokens.into_iter().collect(),
             notifications: Default::default(),
-            thread_states: loaded.states.into_iter().map(|(t, th, s)| ((t, th), s)).collect(),
+            thread_states,
             batch: BTreeMap::new(),
             in_flight: loaded.in_flight,
             supervisors: Arc::new(AtomicU64::new(0)),
@@ -628,7 +638,7 @@ impl Core {
             voice_calls: Default::default(),
             attach_tunnels: Default::default(),
             previews: preview::Previews::default(),
-            browser: browser::BrowserCalls::default(),
+            browser: browser::BrowserCalls::with_parents(parents),
             pool,
             starts: HashMap::new(),
             ssh: ssh::SshState::default(),
@@ -1815,6 +1825,7 @@ impl Core {
         self.stop_target(&p.id, state(ConnectionStatus::Disabled, None));
         self.preview_removed(&p.id);
         self.targets.remove(&p.id);
+        self.browser_target_removed(&p.id);
         let id = p.id.clone();
         self.notifications.remove_target(&id);
         self.inbox_target_removed(&id);
@@ -2475,7 +2486,9 @@ impl Core {
             self.note_state(id, summary);
         }
         for removed in &result.removed {
-            self.thread_states.remove(&(id.clone(), removed.clone()));
+            let key = (id.clone(), removed.clone());
+            self.thread_states.remove(&key);
+            self.browser_thread_removed(&key);
             self.view_thread_removed(id, removed);
         }
         self.tokens.insert(id.clone(), result.token.clone());
@@ -2507,7 +2520,9 @@ impl Core {
                 });
             }
             Inbound::ThreadRemoved(p) => {
-                self.thread_states.remove(&(id.clone(), p.thread_id.clone()));
+                let key = (id.clone(), p.thread_id.clone());
+                self.thread_states.remove(&key);
+                self.browser_thread_removed(&key);
                 self.view_thread_removed(id, &p.thread_id);
                 self.tokens.insert(id.clone(), p.token.clone());
                 let target = id.clone();
@@ -3577,6 +3592,7 @@ impl Core {
     /// Watch the journal of every blocked thread, including while its window is closed.
     fn note_state(&mut self, target: &TargetId, summary: &yaac_protocol::ThreadSummary) {
         let key = (target.clone(), summary.id.clone());
+        self.browser_lineage(key.clone(), summary.spawned_by.as_ref());
         let before = self.thread_states.insert(key.clone(), summary.state.clone());
         if before.as_ref().is_some_and(turn_going) && !turn_going(&summary.state) {
             self.turn_ended(key.clone());

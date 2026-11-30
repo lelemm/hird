@@ -1,10 +1,10 @@
 //! Route daemon browser calls to a window on the attach connection.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use super::Key;
+use yaac_protocol::BrowserCallParams;
 use yaac_protocol::attach::{BrowserDevice, BrowserHostState, BrowserHostUpdate};
-use yaac_protocol::{BrowserAction, BrowserCallParams};
 
 use super::{
     ClientKey, Core, Duration, ErrorCode, ErrorObject, Hello, Instant, Message, RpcId, TargetId,
@@ -35,8 +35,24 @@ struct Pending {
 #[derive(Debug, Default)]
 pub(super) struct BrowserCalls {
     serial: u64,
-    owners: HashMap<Key, ClientKey>,
+    activity_serial: u64,
+    activity: HashMap<ClientKey, u64>,
+    interactions: HashMap<Key, HashMap<ClientKey, u64>>,
+    overrides: HashMap<Key, ClientKey>,
+    parents: HashMap<Key, Key>,
+    // Watches, agent calls and clients that may have local tabs. Keep the last resolved
+    // owner so changes to a parent or the global fallback also revoke background tabs.
+    owners: HashMap<Key, Option<ClientKey>>,
     pending: HashMap<RpcId, Pending>,
+}
+
+impl BrowserCalls {
+    pub(super) fn with_parents(parents: impl IntoIterator<Item = (Key, Key)>) -> Self {
+        Self {
+            parents: parents.into_iter().collect(),
+            ..Self::default()
+        }
+    }
 }
 
 impl Core {
@@ -48,14 +64,6 @@ impl Core {
         params: BrowserCallParams,
     ) {
         let thread_id = params.thread_id.clone();
-        let thread = (source.clone(), thread_id.clone());
-        if matches!(params.action, BrowserAction::Open(_))
-            && let Some(owner) = self.browser_owner(&thread)
-            && !self.browser.owners.contains_key(&thread)
-        {
-            self.browser.owners.insert(thread.clone(), owner);
-            self.publish_browser_host(&thread);
-        }
         let payload = to_value(&attach::BrowserCallParams {
             target: source.clone(),
             call: params,
@@ -79,17 +87,64 @@ impl Core {
             .min_by_key(|&id| (id != preferred, id))
     }
 
-    fn browser_owner(&self, key: &Key) -> Option<ClientKey> {
-        self.browser
-            .owners
-            .get(key)
-            .copied()
-            .or_else(|| self.browser_device(BrowserDevice::Pc, ClientKey::MAX))
-            .or_else(|| self.browser_device(BrowserDevice::Phone, ClientKey::MAX))
+    fn browser_capable(&self, client: ClientKey) -> bool {
+        self.clients
+            .get(&client)
+            .is_some_and(|c| c.hello == Hello::Attached && c.browser_device.is_some())
     }
 
-    fn send_browser_host(&self, client: ClientKey, key: &Key) {
-        let owner = self.browser_owner(key);
+    fn browser_default(&self) -> Option<ClientKey> {
+        self.clients
+            .keys()
+            .copied()
+            .filter(|&client| self.browser_capable(client))
+            .max_by_key(|client| {
+                (
+                    self.browser.activity.get(client),
+                    std::cmp::Reverse(*client),
+                )
+            })
+    }
+
+    fn browser_owner(&self, key: &Key, fallback: Option<ClientKey>) -> Option<ClientKey> {
+        let mut current = key;
+        let mut seen = HashSet::new();
+        loop {
+            if let Some(&owner) = self.browser.overrides.get(current)
+                && self.browser_capable(owner)
+            {
+                return Some(owner);
+            }
+            if let Some(owner) = self.browser.interactions.get(current).and_then(|clients| {
+                clients
+                    .iter()
+                    .filter(|&(&id, _)| self.browser_capable(id))
+                    .max_by_key(|&(_, at)| at)
+                    .map(|(&id, _)| id)
+            }) {
+                return Some(owner);
+            }
+            let Some(parent) = self.browser.parents.get(current) else {
+                break;
+            };
+            if !seen.insert(current) {
+                break;
+            }
+            current = parent;
+        }
+        fallback
+    }
+
+    fn track_browser_host(&mut self, key: &Key) -> Option<ClientKey> {
+        if let Some(owner) = self.browser.owners.get(key) {
+            return *owner;
+        }
+        let owner = self.browser_owner(key, self.browser_default());
+        self.browser.owners.insert(key.clone(), owner);
+        owner
+    }
+
+    fn send_browser_host(&self, client: ClientKey, key: &Key, owner: Option<ClientKey>) {
         let state = BrowserHostState {
             target: key.0.clone(),
             thread_id: key.1.clone(),
@@ -104,19 +159,85 @@ impl Core {
         );
     }
 
-    fn publish_browser_host(&self, key: &Key) {
-        for (&client, c) in &self.clients {
-            if c.hello == Hello::Attached && c.browser_device.is_some() {
-                self.send_browser_host(client, key);
+    fn refresh_browser_hosts(&mut self, availability_changed: bool) {
+        let fallback = self.browser_default();
+        let changes: Vec<_> = self
+            .browser
+            .owners
+            .iter()
+            .filter_map(|(key, &previous)| {
+                let owner = self.browser_owner(key, fallback);
+                (owner != previous || availability_changed).then(|| (key.clone(), previous, owner))
+            })
+            .collect();
+        for (key, previous, owner) in changes {
+            self.browser.owners.insert(key.clone(), owner);
+            for (&client, c) in &self.clients {
+                if c.hello == Hello::Attached
+                    && (c.browser_watch.as_ref() == Some(&key)
+                        || (previous != owner && [previous, owner].contains(&Some(client))))
+                {
+                    self.send_browser_host(client, &key, owner);
+                }
+            }
+            if previous == owner {
+                continue;
+            }
+            let calls: Vec<_> = self
+                .browser
+                .pending
+                .extract_if(|_, p| {
+                    Some(p.window) != owner
+                        && p.call.thread == key
+                        && p.call.peer_method == names::BROWSER_CALL
+                })
+                .map(|(_, p)| p.call)
+                .collect();
+            for call in calls {
+                self.finish_browser(
+                    call,
+                    Err(err(
+                        ErrorCode::OutcomeUnknown,
+                        "The browser host changed during the request",
+                    )),
+                );
             }
         }
     }
 
-    fn refresh_browser_watches(&self) {
-        for (&id, c) in &self.clients {
-            if let Some(key) = &c.browser_watch {
-                self.send_browser_host(id, key);
+    pub(super) fn browser_lineage(&mut self, key: Key, parent: Option<&yaac_protocol::Address>) {
+        let parent = parent.and_then(|address| Some((address.target()?, address.thread()?)));
+        if self.browser.parents.get(&key) == parent.as_ref() {
+            return;
+        }
+        if let Some(parent) = parent {
+            self.browser.parents.insert(key, parent);
+        } else {
+            self.browser.parents.remove(&key);
+        }
+        self.refresh_browser_hosts(false);
+    }
+
+    fn browser_activity(&mut self, client: ClientKey, key: Option<Key>) {
+        let previous_default = self.browser_default();
+        self.browser.activity_serial += 1;
+        let at = self.browser.activity_serial;
+        self.browser.activity.insert(client, at);
+        let mut thread_changed = false;
+        if let Some(key) = key {
+            let previous = self.browser_owner(&key, previous_default);
+            if self.browser_capable(client) {
+                self.browser.overrides.remove(&key);
             }
+            self.browser
+                .interactions
+                .entry(key.clone())
+                .or_default()
+                .insert(client, at);
+            thread_changed = self.browser_owner(&key, previous_default) != previous;
+        }
+        if thread_changed || self.browser_default() != previous_default {
+            self.refresh_browser_hosts(false);
         }
     }
 
@@ -131,22 +252,30 @@ impl Core {
         match update {
             BrowserHostUpdate::Register { device } => {
                 if c.browser_device.replace(device) != Some(device) {
-                    self.refresh_browser_watches();
+                    self.refresh_browser_hosts(true);
                 }
             }
             BrowserHostUpdate::Watch { target, thread_id } => {
                 if c.browser_device.is_some() {
                     let key = (target, thread_id);
                     c.browser_watch = Some(key.clone());
-                    self.send_browser_host(client, &key);
+                    let owner = self.track_browser_host(&key);
+                    self.send_browser_host(client, &key, owner);
                 }
             }
-            BrowserHostUpdate::Claim { target, thread_id } => {
-                let key = (target, thread_id);
-                if self.targets.contains_key(&key.0) && self.browser_owner(&key) == Some(client) {
-                    self.browser.owners.insert(key, client);
+            BrowserHostUpdate::Track { target, thread_id } => {
+                // Track tabs opened locally, including by older windows. Opening a page
+                // programmatically grants no ownership.
+                if self.targets.contains_key(&target) {
+                    self.track_browser_host(&(target, thread_id));
                 }
             }
+            BrowserHostUpdate::Interact { target, thread_id } => {
+                if self.targets.contains_key(&target) {
+                    self.browser_activity(client, Some((target, thread_id)));
+                }
+            }
+            BrowserHostUpdate::Activity => self.browser_activity(client, None),
             BrowserHostUpdate::Select {
                 target,
                 thread_id,
@@ -156,34 +285,13 @@ impl Core {
                 if c.browser_device.is_none() || !self.targets.contains_key(&key.0) {
                     return;
                 }
-                let Some(owner) = self.browser_device(device, client) else {
-                    self.send_browser_host(client, &key);
-                    return;
-                };
-                let previous = self.browser_owner(&key);
-                self.browser.owners.insert(key.clone(), owner);
-                if let Some(previous) = previous.filter(|&old| old != owner) {
-                    let calls: Vec<_> = self
-                        .browser
-                        .pending
-                        .extract_if(|_, p| {
-                            p.window == previous
-                                && p.call.thread == key
-                                && p.call.peer_method == names::BROWSER_CALL
-                        })
-                        .map(|(_, p)| p.call)
-                        .collect();
-                    for call in calls {
-                        self.finish_browser(
-                            call,
-                            Err(err(
-                                ErrorCode::OutcomeUnknown,
-                                "The browser host changed during the request",
-                            )),
-                        );
-                    }
+                let previous = self.track_browser_host(&key);
+                if let Some(owner) = self.browser_device(device, client) {
+                    self.browser.overrides.insert(key.clone(), owner);
+                    self.refresh_browser_hosts(false);
+                } else {
+                    self.send_browser_host(client, &key, previous);
                 }
-                self.publish_browser_host(&key);
             }
         }
     }
@@ -231,7 +339,7 @@ impl Core {
             .collect();
         windows.sort_unstable();
         if peer_method == names::BROWSER_CALL
-            && let Some(owner) = self.browser_owner(&thread)
+            && let Some(owner) = self.track_browser_host(&thread)
         {
             windows.retain(|&(_, _, id)| id == owner);
         }
@@ -309,16 +417,12 @@ impl Core {
     }
 
     pub(super) fn browser_window_closed(&mut self, window: ClientKey) {
-        let released: Vec<_> = self
-            .browser
-            .owners
-            .extract_if(|_, owner| *owner == window)
-            .map(|(key, _)| key)
-            .collect();
-        for key in released {
-            self.publish_browser_host(&key);
-        }
-        self.refresh_browser_watches();
+        self.browser.activity.remove(&window);
+        self.browser.overrides.retain(|_, owner| *owner != window);
+        self.browser.interactions.retain(|_, clients| {
+            clients.remove(&window);
+            !clients.is_empty()
+        });
         let calls: Vec<_> = self
             .browser
             .pending
@@ -332,6 +436,26 @@ impl Core {
             );
             self.finish_browser(call, Err(error));
         }
+        self.refresh_browser_hosts(true);
+    }
+
+    pub(super) fn browser_thread_removed(&mut self, key: &Key) {
+        self.browser.owners.remove(key);
+        self.browser.overrides.remove(key);
+        self.browser.interactions.remove(key);
+        if self.browser.parents.remove(key).is_some() {
+            self.refresh_browser_hosts(false);
+        }
+    }
+
+    pub(super) fn browser_target_removed(&mut self, target: &TargetId) {
+        self.browser.owners.retain(|(t, _), _| t != target);
+        self.browser.overrides.retain(|(t, _), _| t != target);
+        self.browser.interactions.retain(|(t, _), _| t != target);
+        self.browser
+            .parents
+            .retain(|(t, _), (parent, _)| t != target && parent != target);
+        self.refresh_browser_hosts(false);
     }
 
     pub(super) fn browser_target_closed(&mut self, source: &TargetId) {

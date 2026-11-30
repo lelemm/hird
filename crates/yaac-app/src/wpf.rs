@@ -456,6 +456,14 @@ pub(crate) fn serve(launch: crate::Launch, commands: Connection, mut stdout: imp
             Ok(Input::Command(frame)) => {
                 let command = string(&frame, "command");
                 let payload = &frame["payload"];
+                if command == "shell.browserInteraction" {
+                    let id = optional_string(payload, "threadId");
+                    let key = id.and_then(|id| key(&app, id));
+                    if id.is_none() || key.is_some() {
+                        app.client.browser_interaction(key.as_ref());
+                    }
+                    continue;
+                }
                 if command == "shell.systemTheme" {
                     system_theme = Some(if payload["light"] == true { egui::Theme::Light } else { egui::Theme::Dark });
                     once = true;
@@ -511,6 +519,9 @@ pub(crate) fn serve(launch: crate::Launch, commands: Connection, mut stdout: imp
                 }
                 if command == "composer.edit" {
                     insert = None;
+                }
+                if command == "sidebar.search" {
+                    app.client.browser_interaction(None);
                 }
                 let had_selection = !app.ui.list_sel.is_empty();
                 if let Err(message) = dispatch(
@@ -868,6 +879,10 @@ fn dispatch(
             let current = app.client.state.hub.request_feed.as_ref().map(|f| f.revision);
             let revision = if decision.is_some() { payload["revision"].as_u64() } else { current }
                 .ok_or("No request list from the hub, or no revision")?;
+            if decision.is_some() && !location.is_inbox() {
+                let key = ThreadKey::new(location.target.clone(), location.thread_id.clone());
+                app.client.browser_interaction(Some(&key));
+            }
             app.client.respond_request_feed(&location, revision, decision)?;
             None
         }

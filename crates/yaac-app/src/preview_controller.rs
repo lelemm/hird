@@ -475,7 +475,7 @@ impl Browsers {
         if self.external.is_some() || client.browser_host(key).is_some_and(|host| !host.here) {
             return Err("Open the HTML document with the system file viewer".into());
         }
-        client.claim_browser_host(key);
+        client.track_browser_host(key);
         let url = Url::parse(ARTIFACT_URL).expect("static document URL");
         let id = self.new_tab(client, key)?;
         self.tab_mut(key, id).expect("new tab").snapshot = Some(ArtifactSnapshot { path: file.to_owned(), name });
@@ -496,7 +496,7 @@ impl Browsers {
         if client.browser_host(key).is_some_and(|host| !host.here) {
             return Err("Switch the browser to this device first".into());
         }
-        client.claim_browser_host(key);
+        client.track_browser_host(key);
         self.load_url(client, key, id, url)
     }
 
@@ -642,7 +642,10 @@ impl Browsers {
         }
         // Closing loaded tabs revokes their local page state when another client takes over.
         // Keep empty new-tab pages so the user can still inspect and change the host.
-        let revoked: Vec<_> = self.areas.iter().filter(|(key, _)| client.browser_host(key).is_some_and(|s| !s.here))
+        let handoffs = client.take_browser_revocations();
+        let revoked: Vec<_> = self.areas.iter().filter(|(key, _)| {
+            client.state.hub.reconnecting || handoffs.contains(key) || client.browser_host(key).is_some_and(|s| !s.here)
+        })
             .flat_map(|(key, area)| area.tabs.iter().filter(|t| t.kind == TabKind::Browser && !t.url.is_empty())
                 .map(move |t| (key.clone(), t.id)))
             .collect();

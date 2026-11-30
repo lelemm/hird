@@ -410,7 +410,12 @@ pub enum BrowserHostUpdate {
     Register { device: BrowserDevice },
     Watch { target: TargetId, thread_id: crate::ThreadId },
     Select { target: TargetId, thread_id: crate::ThreadId, device: BrowserDevice },
-    Claim { target: TargetId, thread_id: crate::ThreadId },
+    /// A local tab needs host change notices even while the thread is in the background.
+    #[serde(rename = "claim")]
+    Track { target: TargetId, thread_id: crate::ThreadId },
+    Interact { target: TargetId, thread_id: crate::ThreadId },
+    /// User input outside a thread, used by the hub's global fallback.
+    Activity,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

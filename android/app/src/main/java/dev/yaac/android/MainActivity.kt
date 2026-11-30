@@ -330,15 +330,22 @@ private fun YaacApp(
         LaunchedEffect(openRequest.value) { if (openRequest.value != null) { screen = Screen.Thread; openRequest.value = null } }
         val states = remember { TranscriptStates() }
         val c = LocalYaac.current
+        val settingsView = store.view("settings")
+        val settingsMode = settingsView["mode"].text
+        val settingsCover = shell["settings"].flag() || settingsMode == "firstRun" || settingsMode == "updateNeeded"
+        val input = remember(store) { dev.yaac.android.ui.BrowserInput() }
+        val inputModifier = input.observe(threadId.takeUnless { settingsCover }, send)
         // Landscape puts the navigation bar (and a cutout) at the side: keep content clear of it.
         val sides = androidx.compose.foundation.layout.WindowInsetsSides.Horizontal
-        Box(Modifier.fillMaxSize().background(c.canvas)
+        Box(Modifier.fillMaxSize().background(c.canvas).then(inputModifier)
             .windowInsetsPadding(androidx.compose.foundation.layout.WindowInsets.navigationBars.only(sides))
             .windowInsetsPadding(androidx.compose.foundation.layout.WindowInsets.displayCutout.only(sides))) {
             val thread: @Composable (Modifier, Boolean, Boolean) -> Unit = { m, compact, expanded ->
-                Box(m) {
-                    ThreadScreen(shell, store.view("transcript"), store.view("composer"), store.view("agents"), store.view("sidebar"), store.view("composerMessageHistory"), states, navigate, browser = store.view("browser"), side = side,
-                        onBack = { screen = Screen.List }, onNeeds = { navigate("shell.needs", null) }, showBack = compact, expanded = expanded)
+                Box(m.then(input.threadRegion(threadId.takeUnless { settingsCover }, send))) {
+                    androidx.compose.runtime.CompositionLocalProvider(dev.yaac.android.ui.LocalBrowserInput provides input) {
+                        ThreadScreen(shell, store.view("transcript"), store.view("composer"), store.view("agents"), store.view("sidebar"), store.view("composerMessageHistory"), states, navigate, browser = store.view("browser"), side = side,
+                            onBack = { screen = Screen.List }, onNeeds = { navigate("shell.needs", null) }, showBack = compact, expanded = expanded)
+                    }
                 }
             }
             androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -366,9 +373,7 @@ private fun YaacApp(
             }
             // Settings covers the list and the thread while it is open (`shell.settings`), and
             // first run or a required update takes the whole window.
-            val settingsView = store.view("settings")
-            val settingsMode = settingsView["mode"].text
-            if (shell["settings"].flag() || settingsMode == "firstRun" || settingsMode == "updateNeeded")
+            if (settingsCover)
                 dev.yaac.android.ui.SettingsScreen(settingsView, navigate, onHubs, keepScreenOn, onKeepScreenOnChange)
             // On a phone the WSL cards and the status notice sit over the list; the thread shows
             // the status as a banner and the stopped distro in its composer.

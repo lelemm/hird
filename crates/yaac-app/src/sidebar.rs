@@ -760,11 +760,16 @@ fn footer(ui: &mut egui::Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
     }
 }
 
+pub(crate) fn search_field_id() -> egui::Id {
+    egui::Id::unique("sidebar-search-field")
+}
+
 fn search_field(ui: &mut egui::Ui, app: &mut YaacApp, enabled: bool) {
     let p = app.p;
     let frame = widgets::faint_frame(&p).inner_margin(Margin { left: 30, right: 58, top: 5, bottom: 5 });
     let inner = frame.show(ui, |ui| {
         let te = egui::TextEdit::singleline(&mut app.ui.search)
+            .id(search_field_id())
             .interactive(enabled)
             .frame(egui::Frame::NONE)
             .hint_text("Search…")
