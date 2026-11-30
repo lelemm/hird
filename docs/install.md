@@ -358,8 +358,9 @@ Setup holds a session-local event to release that bridge and keep it from openin
 connection during the install. Setup also supports older bridges through the existing
 [P416 maintenance session](15-hub-transfer.md#into-this-pcs-wsl-p416).
 
-An in-app Windows update can stage the operation before Setup so the next window knows which
-WSL service was stopped. The preflight preserves running agents, adds rollback hooks to a
+When the Windows window is attached to its WSL hub, it can ask that service to run both steps
+of the exact-build update. If the hub is unavailable or predates this path, the window stages
+the operation before Setup so its replacement knows which WSL service was stopped. The preflight preserves running agents, adds rollback hooks to a
 legacy unit, and waits for the Windows executable to be released before starting Setup. The
 updated window verifies the Linux hub binary of the same build, replaces it in WSL and restarts
 the unit. If Setup finished and the WSL step failed, YAAC shows both outcomes and offers

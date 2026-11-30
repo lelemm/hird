@@ -109,8 +109,8 @@ update before confirmation. Older hubs may omit the field.
   shows whether Setup completed and whether the requested hub build answered on reconnect.
 - **WSL.** A live WSL hub verifies both assets and clears the Windows interop bridge before
   Windows Setup. After successful Setup it replaces the Linux hub binary and restarts its
-  service. A Windows desktop update that already installed the requested build needs only the
-  WSL step. The service can restore the previous Linux binary on a failed startup. A failure
+  service. The Windows window can send the same request over its bridge. If Windows already
+  runs the requested build, the operation needs only the WSL step. The service can restore the previous Linux binary on a failed startup. A failure
   after Setup identifies the Windows build as updated and offers recovery for the WSL hub.
 - **Setup and Uninstall.** Both request release of the Windows interop bridge through a
   session-local event. A bridge from before the event can be released through the WSL service's

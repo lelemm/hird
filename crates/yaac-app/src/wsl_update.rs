@@ -236,6 +236,7 @@ pub(crate) enum Next {
     /// the hub from).
     Start,
     /// Nothing; the note, if any, says why.
+    #[cfg(test)]
     Leave(Option<String>),
 }
 

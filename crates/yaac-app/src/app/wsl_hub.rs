@@ -32,15 +32,22 @@ impl DeskHubs {
 }
 
 impl YaacApp {
-    /// "Restart to update" with this PC's hub in WSL: the window lets go of the hub, the hub's
-    /// service is stopped there on a worker, and only then does the updater run the installer
-    /// (and the window quit). If it cannot be stopped the update stays ready, the notice says
-    /// why, and the window attaches again ([`Self::wsl_hub_upkeep`]).
+    /// Use the live WSL service's own update request for both steps. A legacy or unavailable
+    /// service uses the P423 installer preflight and resumes from its marker after Setup.
     pub(super) fn install_update_after_wsl_hub(&mut self) -> Result<(), String> {
         let Some(d) = &self.desk_hubs else { return Err("no hub".into()) };
         let Some(hub) = d.wsl_hub() else { return Err("no hub in WSL".into()) };
-        if !matches!(self.updater.phase, crate::updater::Phase::Ready(_)) {
-            return Err("no update is ready".into());
+        let wanted = self.updater.windows_update_build()?;
+        let state = &self.client.state.hub;
+        if d.on_moved_hub()
+            && state.hub_kind == Some(yaac_protocol::attach::HubKind::Wsl)
+            && (state.attached || matches!(state.outcome, yaac_core::state::HelloOutcome::HubOutdated { .. }))
+            && yaac_core::update::offers_host_update(wanted, state.build.as_deref())
+        {
+            if self.client.request_host_update_to(wanted.to_owned()) {
+                return Ok(());
+            }
+            return Err("An update of this WSL hub is already running.".into());
         }
         let (ops, data_dir, build) = (d.wsl_ops(None), d.local.paths.data_dir.clone(), d.wsl_build);
         let label = hub.label();
@@ -143,6 +150,7 @@ impl YaacApp {
         let build = match wsl_update::after_update(d.wsl_build, ops.can_fetch(), &hub, seen) {
             Next::Refresh { build } => Some(build),
             Next::Start => None,
+            #[cfg(test)]
             Next::Leave(note) => {
                 d.wsl_note = note;
                 if self.hub.is_none() {
@@ -315,6 +323,23 @@ mod tests {
         std::fs::write(updates.join("pending.json"), serde_json::to_vec(&pending).unwrap()).unwrap();
         app.updater.phase = crate::updater::Phase::Ready(pending);
         updates
+    }
+
+    #[test]
+    fn restart_to_update_asks_the_admitted_wsl_hub_to_service_both_binaries() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = moved_into_wsl(dir.path());
+        let ops = Arc::new(FakeWsl::default());
+        let mut app = window(&config, &ops);
+        ready(&mut app, dir.path());
+        app.client.state.hub.attached = true;
+        app.client.state.hub.hub_kind = Some(yaac_protocol::attach::HubKind::Wsl);
+        app.client.state.hub.build = Some("0.1.0+1063".into());
+        app.install_update().unwrap();
+        let update = app.client.state.hub.host_update.unwrap();
+        assert_eq!(update.build, OURS);
+        assert_eq!(update.phase, yaac_core::state::HostUpdatePhase::Requesting);
+        assert!(ops.argvs().is_empty(), "the request goes through the existing hub attachment");
     }
 
     #[test]

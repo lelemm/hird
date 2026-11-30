@@ -1062,6 +1062,13 @@ impl Updater {
         }
     }
 
+    #[cfg(feature = "hub")]
+    pub(crate) fn windows_update_build(&self) -> Result<&str, String> {
+        let Phase::Ready(pending) = &self.phase else { return Err("no update is ready".into()) };
+        self.check_install_offer(pending)?;
+        Ok(&pending.version)
+    }
+
     /// Verifies and starts Windows Setup on a worker.
     pub(crate) fn install(&mut self, ctx: &egui::Context) -> Result<(), String> {
         self.start_windows_install(ctx, None, || Ok(()))

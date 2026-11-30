@@ -381,8 +381,9 @@ replaces the Windows-side keeper of P414.
 
 The Windows executable is also the WSL hub's interop bridge into the Windows target.
 Setup and Uninstall request the bridge to release the file through a Windows session-local
-event. The in-app desktop updater can record a preflight stop when its hub is in WSL, using
-the existing P416 maintenance session. During the stop YAAC migrates the system unit to keep
+event. A window attached to its own WSL host uses the same exact-build update request as a
+remote UI to service both binaries. For a legacy or unavailable hub the desktop updater
+records a preflight stop through the existing P416 maintenance session. During the stop YAAC migrates the system unit to keep
 agents alive and to install the rollback hooks. The window then starts Windows Setup.
 
 When Setup has completed and Windows relaunches, the window reads the marker, verifies the
