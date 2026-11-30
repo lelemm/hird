@@ -34,6 +34,7 @@ import { CODEX_VOICE_FORMAT, VOICE_SOURCE, startCodexDictation } from "./voice.j
 import type { Dictation, DictationEvents, DictationOptions, VoiceCall, VoiceCallEvents, VoiceCallOptions } from "../../voice/types.js";
 import { startCodexVoiceCall } from "./voice-call.js";
 import { randomId, readJson, sha256Hex, writeJsonAtomic } from "../../util/fsx.js";
+import { QUESTION_INSTRUCTIONS, QUESTION_SERVER_NAME, QUESTION_TIMEOUT_SECS } from "../../mesh/user-questions.js";
 import type {
   ExternalControl,
   FolderTrustOutcome,
@@ -255,6 +256,8 @@ interface ThreadState {
   ownInputsPending: number;
   model: string | null;
   effort: string | null;
+  /** The collaboration mode reported by the app-server, separate from permissions. */
+  collaborationMode: string | null;
   /** The mode yaacd last applied (null: the user's Codex configuration). */
   mode: string | null;
   /** Effort chosen at fork time, applied on the next turn (fork takes no effort). */
@@ -371,12 +374,22 @@ export class CodexProvider implements HarnessProvider {
           // The yaac tools are governed by the chat's own Agents toggle and budget (D51), so
           // Codex is told not to ask again for each call (verified live: without it, every
           // call raises "Allow the yaac MCP server to run tool …?").
-          [`mcp_servers.${MESH_SERVER}`]: { command: stdio.command, args: stdio.args, env: stdio.env, tool_timeout_sec: att.toolTimeoutSec, default_tools_approval_mode: "approve" },
+          [`mcp_servers.${MESH_SERVER}`]: { ...stdio, tool_timeout_sec: att.toolTimeoutSec, default_tools_approval_mode: "approve" },
+          [`mcp_servers.${QUESTION_SERVER_NAME}`]: {
+            ...stdio,
+            env: { ...stdio.env, YAAC_MCP_QUESTIONS: "1" },
+            tool_timeout_sec: QUESTION_TIMEOUT_SECS,
+            default_tools_approval_mode: "approve",
+          },
         },
-        developerInstructions: att.identity,
+        developerInstructions: `${att.identity}\n${QUESTION_INSTRUCTIONS}`,
         bind: (native) => att.bind(native),
       };
     });
+  }
+
+  nativeUserQuestionTool(thread: NativeId): string | null {
+    return this.threads.get(thread)?.collaborationMode === "plan" ? "request_user_input" : null;
   }
 
   // ── Connection ───────────────────────────────────────────────────────────────────────────
@@ -543,6 +556,7 @@ export class CodexProvider implements HarnessProvider {
         model: null,
         effort: null,
         mode: null,
+        collaborationMode: null,
         pendingEffort: null,
         cwd: null,
         usageAtStart: undefined,
@@ -623,7 +637,9 @@ export class CodexProvider implements HarnessProvider {
       thread: Thread;
       model?: string;
       reasoningEffort?: string | null;
+      collaborationMode?: { mode: string } | null;
     } & ReportedSettings;
+    st.collaborationMode = r.collaborationMode?.mode ?? st.collaborationMode;
     st.subscribed = true;
     const reported = reportedMode(r);
     if (reported !== undefined) st.mode = reported;
@@ -1387,6 +1403,14 @@ export class CodexProvider implements HarnessProvider {
     return true;
   }
 
+  async wasTurnInterrupted(thread: NativeId, turn: TurnId): Promise<boolean> {
+    const conn = await this.ensure();
+    const { data } = (await conn.request("thread/turns/list", {
+      threadId: thread, limit: 5, sortDirection: "desc",
+    }, 4000)) as Paged<Turn>;
+    return data.some(t => t.id === turn && t.status === "interrupted");
+  }
+
   async runningTurn(thread: NativeId): Promise<TurnId | null> {
     const conn = await this.ensure();
     const meta = await this.readThreadMeta(thread);
@@ -1749,6 +1773,13 @@ export class CodexProvider implements HarnessProvider {
         const info = threadInfo(t, false, this.subagentStatus.get(t.id) ?? null);
         if (info.parent) this.subagentIds.add(t.id);
         this.emit({ type: "threadChanged", info });
+        return;
+      }
+      case "thread/settings/updated": {
+        if (typeof p.threadId !== "string") return;
+        const settings = p.threadSettings as { collaborationMode?: { mode?: unknown } } | undefined;
+        const mode = settings?.collaborationMode?.mode;
+        if (typeof mode === "string") this.state(p.threadId).collaborationMode = mode;
         return;
       }
       case "thread/status/changed": {

@@ -8,6 +8,8 @@
 //
 // Never logs to standard output (that is the MCP channel).
 
+import { randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import type * as net from "node:net";
 import { spawn } from "node:child_process";
 import type { MeshToolCall, MeshToolResult } from "../providers/types.js";
@@ -15,6 +17,7 @@ import { connectDaemonSocket } from "../session/server.js";
 import { BRIDGE_MAGIC } from "./link.js";
 import { serveStdioMcp } from "./stdio-mcp.js";
 import { SERVER_INSTRUCTIONS, SERVER_NAME, TOOLS, TOOL_TIMEOUT_SECS } from "./tools.js";
+import { ASK_USER_QUESTIONS, QUESTION_INSTRUCTIONS, QUESTION_SERVER_NAME, QUESTION_TOOL } from "./user-questions.js";
 
 interface Pending {
   socket: net.Socket;
@@ -92,6 +95,7 @@ class DaemonLink {
   }
 
   async call(call: MeshToolCall): Promise<MeshToolResult> {
+    if (call.tool === ASK_USER_QUESTIONS) return this.ask(call);
     const retryable = RETRYABLE.has(call.tool);
     const deadline = performance.now() + BRIDGE_CALL_MS;
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -108,6 +112,30 @@ class DaemonLink {
       }
     }
     return failed("The connection to yaacd closed before it could answer. Try again once yaacd is available.");
+  }
+
+  private async ask(call: MeshToolCall): Promise<MeshToolResult> {
+    const question = { id: `mq-${randomUUID()}`, resume: false };
+    const until = () => performance.now() + BRIDGE_CALL_MS;
+    const first = await this.waitForSocket(until(), call.signal);
+    if (call.signal?.aborted) return failed("cancelled");
+    if (!first || first.destroyed) return failed("Could not connect to yaacd to ask the user.");
+    const initial = await this.send(first, { ...call, question }, null, false);
+    if (initial) return initial;
+
+    // The original could already be on disk. On a new connection only reattach to that
+    // request. No deadline while a question is open, and no new request after a disconnect.
+    question.resume = true;
+    while (!call.signal?.aborted) {
+      const socket = await this.waitForSocket(until(), call.signal).catch(() => null);
+      if (call.signal?.aborted) break;
+      if (socket && !socket.destroyed) {
+        const result = await this.send(socket, { ...call, args: {}, question }, null, false);
+        if (result) return result;
+      }
+      await delay(1000, undefined, { signal: call.signal }).catch(() => {});
+    }
+    return failed("cancelled");
   }
 
   private waitForSocket(deadline: number, signal?: AbortSignal): Promise<net.Socket | null> {
@@ -129,7 +157,7 @@ class DaemonLink {
     });
   }
 
-  private send(s: net.Socket, call: MeshToolCall, timeoutMs: number, retryable: boolean): Promise<MeshToolResult | null> {
+  private send(s: net.Socket, call: MeshToolCall, timeoutMs: number | null, retryable: boolean): Promise<MeshToolResult | null> {
     return new Promise((resolve) => {
       const id = this.nextId++;
       const finish = (result: MeshToolResult | null) => {
@@ -143,9 +171,9 @@ class DaemonLink {
       };
       const onAbort = () => {
         cancel();
-        finish(failed("The yaac tool call was cancelled."));
+        finish(failed(call.question ? "cancelled" : "The yaac tool call was cancelled."));
       };
-      const timer = setTimeout(() => {
+      const timer = timeoutMs === null ? undefined : setTimeout(() => {
         cancel();
         finish(failed(retryable
           ? "yaacd did not answer this query in time."
@@ -155,7 +183,7 @@ class DaemonLink {
       }, timeoutMs);
       this.pending.set(id, { socket: s, finish });
       call.signal?.addEventListener("abort", onAbort, { once: true });
-      s.write(`${JSON.stringify({ t: "call", id, tool: call.tool, args: call.args, meta: call.meta ?? null })}\n`);
+      s.write(`${JSON.stringify({ t: "call", id, tool: call.tool, args: call.args, meta: call.meta ?? null, question: call.question })}\n`);
     });
   }
 }
@@ -174,7 +202,7 @@ export async function runBridge(env: NodeJS.ProcessEnv, selfArgs: string[]): Pro
     // Claude launches the bridge with its own session markers and messaging credential.
     // yaacd is a separate process for all threads, even if this bridge starts it.
     for (const key of [
-      "YAAC_MCP_TICKET", "CLAUDECODE", "CLAUDE_AGENT_SDK_VERSION", "CLAUDE_PROJECT_DIR",
+      "YAAC_MCP_TICKET", "YAAC_MCP_QUESTIONS", "CLAUDECODE", "CLAUDE_AGENT_SDK_VERSION", "CLAUDE_PROJECT_DIR",
       "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_CHILD_SESSION",
       "CLAUDE_CODE_LAUNCHED_BY_SESSION_IDS", "CLAUDE_CODE_CHILD_NOTES_DIR",
       "CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN",
@@ -184,13 +212,14 @@ export async function runBridge(env: NodeJS.ProcessEnv, selfArgs: string[]): Pro
     child.unref();
   };
   const link = new DaemonLink(socketPath, ticket, startDaemon);
+  const questions = env.YAAC_MCP_QUESTIONS === "1";
   serveStdioMcp({
     input: process.stdin,
     output: process.stdout,
-    name: SERVER_NAME,
+    name: questions ? QUESTION_SERVER_NAME : SERVER_NAME,
     version: "1",
-    instructions: SERVER_INSTRUCTIONS,
-    tools: TOOLS,
+    instructions: questions ? QUESTION_INSTRUCTIONS : SERVER_INSTRUCTIONS,
+    tools: questions ? [QUESTION_TOOL] : TOOLS,
     call: (call) => link.call(call),
     onClose: () => process.exit(0),
   });

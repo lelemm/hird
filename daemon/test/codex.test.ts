@@ -1370,3 +1370,33 @@ test("runningTurn requires definite Codex status before reporting no turn", asyn
     await r.done();
   }
 });
+
+test("codex attaches the foreground question server separately and reports the native tool per mode", async () => {
+  const r = await rig();
+  try {
+    r.provider.attachMesh({ open: () => ({
+      ticket: "ticket", identity: "You are a worker", toolTimeoutSec: 60,
+      bind: () => {}, call: async () => ({ text: "", isError: false }), inProcessServer: () => null,
+      stdio: () => ({ command: "/fixture/yaacd", args: ["mcp"], env: { YAAC_MCP_TICKET: "ticket" } }),
+    }) });
+    r.fake.handlers.set("thread/start", () => ({ thread: { id: THREAD_ID, status: { type: "idle" } } }));
+    r.fake.handlers.set("turn/start", () => ({ turn: { id: TURN_ID, status: "inProgress" } }));
+    await r.provider.startThread({ cwd: "/work/fixture" }, input("go"));
+    const start = r.fake.requests("thread/start")[0]!.params;
+    assert.equal(start.config["mcp_servers.yaac"].tool_timeout_sec, 60);
+    assert.equal(start.config["mcp_servers.yaac_questions"].tool_timeout_sec, Number.MAX_SAFE_INTEGER);
+    assert.equal(start.config["mcp_servers.yaac_questions"].env.YAAC_MCP_QUESTIONS, "1");
+    assert.equal(start.config["features.default_mode_request_user_input"], undefined);
+    assert.match(start.developerInstructions, /ask_user_questions/);
+    assert.equal(r.provider.nativeUserQuestionTool(THREAD_ID), null);
+    const changeMode = (mode: string) => r.fake.push({ method: "thread/settings/updated", params: {
+      threadId: THREAD_ID, threadSettings: { collaborationMode: { mode } },
+    } });
+    changeMode("plan");
+    await until(() => r.provider.nativeUserQuestionTool(THREAD_ID) === "request_user_input");
+    changeMode("default");
+    await until(() => r.provider.nativeUserQuestionTool(THREAD_ID) === null);
+  } finally {
+    await r.done();
+  }
+});

@@ -1,5 +1,7 @@
 import { Troubleshooter } from "./troubleshoot.js";
 import { chooseWorkerMode, exceeds, neverAsks } from "../mesh/modes.js";
+import { BRIDGE_DISCONNECTED } from "../mesh/link.js";
+import { answersByQuestion, validateQuestionAnswers } from "../mesh/user-questions.js";
 import type { ThreadSetModeParams } from "../protocol/generated/types.js";
 import { Terminals } from "./terminals.js";
 import { VoiceSessions } from "../voice/sessions.js";
@@ -22,6 +24,7 @@ import type {
   JournalPosition,
   ModelId,
   ProviderDescriptor,
+  QuestionRequest,
   RequestResolution,
   RequestResponse,
   ThreadEffective,
@@ -406,6 +409,7 @@ export class Core {
   /** The agent mesh, when one is attached (WP7). */
   mesh: CoreMeshHooks | null = null;
   private threads = new Map<string, ThreadRuntime>();
+  private readonly questionWaiters = new Map<RequestRecord, (answer: RequestResponse | null) => void>();
   private byNative = new NativeIndex();
   /** Harness sub-agents (D151) of each parent, by `nativeKey(instance, parent native)`: thread ids. */
   private subagentKids = new Map<string, Set<string>>();
@@ -645,10 +649,23 @@ export class Core {
       const end = turn ? journal.entries().findLast(({ event }) => event.type === "turnCompleted" && event.turnId === turn)?.event : undefined;
       const running = turn && !end ? await this.probeRunningTurn(rt, NOW_INTERRUPT_WAIT_MS) : undefined;
       const ended = turn !== null && rt.activeTurn === turn && (!!end || running === null);
+      let interrupted = end?.type === "turnCompleted" && end.status.startsWith("interrupted");
+      if (ended && !end && turn && [...rt.requests.values()].some(r => r.meshQuestion && r.turnId === turn && r.state === "pending")) {
+        const provider = this.registry.get(rt.record.instance)?.provider;
+        interrupted = (await provider?.wasTurnInterrupted?.(rt.record.native, turn).catch(() => false)) === true;
+      }
       if (turn && rt.activeTurn === turn && running !== turn && !ended) {
         this.noticeItem(rt, "warning", "YAAC could not verify whether the previous turn is still running. It remains open.");
       }
       for (const r of rt.requests.values()) {
+        if (r.meshQuestion) {
+          if (r.state === "pending" && !journal.entries().some(({ event }) => event.type === "itemStarted" && event.item.id === r.itemId)) {
+            this.journalQuestion(rt, r);
+          }
+          if (ended && r.turnId === turn) this.endMeshQuestion(rt, r, interrupted);
+          else if (r.turnId !== rt.activeTurn) this.endMeshQuestion(rt, r, false);
+          continue;
+        }
         // An answer handed over but not confirmed: yaacd cannot tell whether it arrived.
         if (r.state === "submitted") this.setRequestState(rt, r, "unknown", null);
         else if (r.state === "pending" && ended && r.turnId === turn && r.requestKind !== "meshPermission") this.setRequestState(rt, r, "expired", null);
@@ -675,6 +692,7 @@ export class Core {
         rt.saveRuntime();
         this.mesh?.turnCompleted(rt, turnId);
       }
+      for (const r of rt.requests.values()) this.enqueueQuestionFollowup(rt, r);
       this.updateIndex(rt);
     }
   }
@@ -2791,11 +2809,11 @@ export class Core {
   }
 
   /** Queues a user message durably, ahead of queued agent input. */
-  private enqueueUser(rt: ThreadRuntime, parts: InputPart[], overrides: TurnOverrides, driver: Driver | null, opId?: string, shellCommand?: string): QueuedEntry {
+  private enqueueUser(rt: ThreadRuntime, parts: InputPart[], overrides: TurnOverrides, driver: Driver | null, opId?: string, shellCommand?: string, firstId?: string): QueuedEntry {
     const entry: QueuedEntry = {
       ...(shellCommand ? { shellCommand } : {}),
       ...(rt.record.modeSelectionId ? { modeSelectionId: rt.record.modeSelectionId } : {}),
-      queueId: randomId("q_", 10),
+      queueId: firstId ?? randomId("q_", 10),
       input: parts,
       queuedAt: nowIso(),
       ...(overrides.model ? { model: overrides.model } : {}),
@@ -2806,10 +2824,11 @@ export class Core {
       driver,
       ...(opId ? { opId } : {}),
     };
-    rt.userQueue.push(entry);
+    if (firstId) rt.userQueue.unshift(entry);
+    else rt.userQueue.push(entry);
     rt.saveQueue();
     this.queueEvent(rt, "added", entry);
-    this.pump(rt);
+    if (!firstId) this.pump(rt);
     return entry;
   }
 
@@ -3453,6 +3472,91 @@ export class Core {
     return requestId;
   }
 
+  /** Opens a question, or reattaches the original call after its transport reconnects. */
+  askMeshQuestion(
+    rt: ThreadRuntime, requestId: string, body: QuestionRequest | null, signal?: AbortSignal,
+  ): Promise<RequestResponse | null> {
+    if (signal?.aborted) return Promise.resolve(null);
+    let rec = rt.requests.get(requestId);
+    if (!rec) {
+      if (!body) throw rpc("request_not_found", "YAAC could not confirm that this question was recorded.");
+      if (!rt.activeTurn) throw rpc("turn_not_running", "Ask the user from a running turn.");
+      rec = {
+        requestId, itemId: `request:${requestId}`, turnId: rt.activeTurn,
+        requestKind: "question", state: "pending", secretQuestions: [],
+        meshQuestion: { body, openedAt: nowIso() },
+      };
+      rt.requests.set(requestId, rec);
+      rt.saveRequests();
+      this.journalQuestion(rt, rec);
+      this.updateIndex(rt);
+      this.activity.emit();
+      this.mesh?.requestRaised(rt, rec);
+    }
+    const question = rec.meshQuestion;
+    if (!question) throw rpc("request_not_found", "This is not a YAAC question.");
+    if (rec.state === "expired") return Promise.resolve(null);
+    if (question.detached) {
+      const message = rec.state === "resolved"
+        ? "The user answered after the tool call ended. Their answer is sent as their next message."
+        : "The question stays open in YAAC. Its answer will be sent as the user's next message.";
+      throw rpc("question_pending", message);
+    }
+    if (rec.state !== "pending") return Promise.resolve(rec.resolution?.answer ?? null);
+    const pending = rec;
+    return new Promise((resolve) => {
+      // The socket can close before its previous listener observes a replacement connection.
+      this.questionWaiters.get(pending)?.(null);
+      const finish = (answer: RequestResponse | null) => {
+        signal?.removeEventListener("abort", abort);
+        this.questionWaiters.delete(pending);
+        resolve(answer);
+      };
+      const abort = () => {
+        if (signal?.reason === BRIDGE_DISCONNECTED) finish(null);
+        else this.endMeshQuestion(rt, pending, false);
+      };
+      this.questionWaiters.set(pending, finish);
+      signal?.addEventListener("abort", abort, { once: true });
+    });
+  }
+
+  private journalQuestion(rt: ThreadRuntime, rec: RequestRecord): void {
+    const { body, openedAt } = rec.meshQuestion!;
+    const item: Item = {
+      id: rec.itemId, turnId: rec.turnId, kind: "request", status: "inProgress", startedAt: openedAt,
+      requestId: rec.requestId, requestKind: "question", state: "pending", blocking: true, ...body,
+    };
+    this.append(rt, { type: "itemStarted", item }, undefined, true);
+  }
+
+  private endMeshQuestion(rt: ThreadRuntime, rec: RequestRecord, interrupted: boolean): void {
+    if (rec.state !== "pending" || !rec.meshQuestion) return;
+    if (interrupted) this.setRequestState(rt, rec, "expired", null);
+    else if (!rec.meshQuestion.detached) {
+      rec.meshQuestion.detached = true;
+      rt.saveRequests();
+    }
+    this.questionWaiters.get(rec)?.(null);
+  }
+
+  private enqueueQuestionFollowup(rt: ThreadRuntime, rec: RequestRecord): void {
+    const question = rec.meshQuestion;
+    const opId = question?.followupOp;
+    const resolution = rec.resolution;
+    if (!question || !opId || !resolution?.answer) return;
+    const id = `q_${rec.requestId}`;
+    if (!rt.userQueue.some(q => q.queueId === id)) {
+      const answers = answersByQuestion(question.body, resolution.answer);
+      const reply = Object.entries(answers).map(([text, answer]) => `${text}\n${answer}`).join("\n\n");
+      const driver = resolution.clientId ? { key: resolution.clientId, host: resolution.clientHost ?? null } : null;
+      this.enqueueUser(rt, [{ type: "text", text: `Answers to your questions:\n\n${reply}` }], {}, driver, opId, undefined, id);
+    }
+    // The queue owns delivery only after this recovery marker is cleared.
+    delete question.followupOp;
+    rt.saveRequests();
+  }
+
   /**
    * Whether yaacd answers this request itself (P342), and with what: only a tool approval, only
    * while the thread's mode — as the provider says the harness was in when it asked — is in the
@@ -3738,12 +3842,28 @@ export class Core {
       if (!p.response || p.response.requestKind !== rec.requestKind) {
         throw notActed("invalid_params", `the answer must be a ${rec.requestKind} answer`);
       }
+      let questionAnswer: RequestResponse | null = null;
+      if (rec.meshQuestion) {
+        try {
+          questionAnswer = validateQuestionAnswers(rec.meshQuestion.body, p.response);
+        } catch (e) {
+          throw new NotActed(e as RpcError);
+        }
+      }
       // A sub-agent's answer is its parent's orchestration acted on.
       this.mesh?.humanInput?.(writer ?? rt);
       if (rec.requestKind === "meshPermission") {
         // yaacd's own request: answered by the mesh, never by the harness.
         if (!this.mesh) throw notActed("capability_missing", "the agent mesh is not available");
         await this.mesh.respond(rt, rec, p.response, client);
+        return {};
+      }
+      if (rec.meshQuestion && questionAnswer) {
+        if (rec.meshQuestion.detached || rt.activeTurn !== rec.turnId) rec.meshQuestion.followupOp = p.opId;
+        this.resolveOwnRequest(rt, rec, questionAnswer, client);
+        this.questionWaiters.get(rec)?.(questionAnswer);
+        this.enqueueQuestionFollowup(rt, rec);
+        this.pump(rt);
         return {};
       }
       let provider: HarnessProvider;
@@ -4187,6 +4307,7 @@ export class Core {
     this.mesh?.threadRemoved(rt);
     this.voice.endThread(rt.id, "The thread was removed.");
     this.calls.endThread(rt.id, "The thread was removed.");
+    for (const rec of rt.requests.values()) this.questionWaiters.get(rec)?.(null);
     rt.deleted = true;
     for (const w of rt.queue.splice(0)) w.reject(rpc("thread_not_found", "the thread was deleted"));
     if (rt.flushTimer) clearTimeout(rt.flushTimer);
@@ -4332,6 +4453,10 @@ export class Core {
         this.flushDeltas(rt);
         for (const r of rt.requests.values()) {
           if (r.turnId !== ev.turnId) continue;
+          if (r.meshQuestion) {
+            this.endMeshQuestion(rt, r, ev.status === "interrupted");
+            continue;
+          }
           // A mesh permission prompt is yaacd's own, not the harness's: it outlives the turn.
           if (r.requestKind === "meshPermission") continue;
           if (r.state === "pending") this.setRequestState(rt, r, "expired", null);

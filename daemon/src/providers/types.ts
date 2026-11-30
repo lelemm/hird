@@ -245,6 +245,8 @@ export interface MeshToolCall {
   /** What the harness itself says about the call (Codex: `_meta.threadId`). */
   meta?: Record<string, unknown> | null;
   signal?: AbortSignal;
+  /** A bridge-generated identity. Reattaching uses the same identity but never creates a request. */
+  question?: { id: string; resume: boolean };
 }
 
 export interface MeshToolResult {
@@ -477,6 +479,8 @@ export interface HarnessProvider {
    * when the provider has confirmed no turn is running. Reject when the state is unknown.
    */
   runningTurn?(thread: NativeId): Promise<TurnId | null>;
+  /** Positive evidence of interruption for a turn that ended during daemon downtime. */
+  wasTurnInterrupted?(thread: NativeId, turn: TurnId): Promise<boolean>;
 
   // Optional — presence must match the declared capabilities.
   forkThread?(thread: NativeId, opts: ForkOptions): Promise<NativeId>;
@@ -502,6 +506,8 @@ export interface HarnessProvider {
    * implements it declares the `meshTools` capability once attached.
    */
   attachMesh?(hooks: MeshHooks | null): void;
+  /** The usable native user-question tool in this thread's current mode, if any. */
+  nativeUserQuestionTool?(thread: NativeId): string | null;
   /**
    * The account this instance runs as and its rate-limit windows (`rateLimits`, D161), as last
    * reported by the harness; null before anything was. `refresh`: read the harness again when
