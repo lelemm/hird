@@ -269,6 +269,54 @@ pub mod exports {
     }
 
     #[unsafe(no_mangle)]
+    pub extern "system" fn Java_dev_yaac_android_core_NativeController_resolveUpdate<'l>(
+        mut env: JNIEnv<'l>,
+        _this: JObject<'l>,
+        build: JString<'l>,
+    ) -> jstring {
+        guarded(&mut env, std::ptr::null_mut(), |env| {
+            let build = if build.is_null() { None } else {
+                let Some(build) = read(env, &build) else { return std::ptr::null_mut() };
+                Some(build)
+            };
+            match yaac_app::view_protocol::resolve_android_update(build.as_deref()) {
+                Ok(result) => frame(env, Some(result)),
+                Err(e) => {
+                    let _ = env.throw_new(ILLEGAL_STATE, e);
+                    std::ptr::null_mut()
+                }
+            }
+        })
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_dev_yaac_android_core_NativeController_updateOffers<'l>(
+        mut env: JNIEnv<'l>,
+        _this: JObject<'l>,
+        own: JString<'l>,
+        hubs: JString<'l>,
+        latest: JString<'l>,
+    ) -> jstring {
+        guarded(&mut env, std::ptr::null_mut(), |env| {
+            let Some(own) = read(env, &own) else { return std::ptr::null_mut() };
+            let Some(hubs) = read(env, &hubs) else { return std::ptr::null_mut() };
+            let latest = if latest.is_null() { None } else {
+                let Some(latest) = read(env, &latest) else { return std::ptr::null_mut() };
+                Some(latest)
+            };
+            let hubs: Vec<yaac_core::update::HubBuild> = match serde_json::from_str(&hubs) {
+                Ok(hubs) => hubs,
+                Err(e) => {
+                    let _ = env.throw_new(ILLEGAL_ARGUMENT, format!("invalid update observations: {e}"));
+                    return std::ptr::null_mut();
+                }
+            };
+            let offers = yaac_core::update::coordinate(&own, hubs, latest.as_deref());
+            frame(env, serde_json::to_string(&offers).ok())
+        })
+    }
+
+    #[unsafe(no_mangle)]
     pub extern "system" fn Java_dev_yaac_android_core_NativeController_stop<'l>(
         mut env: JNIEnv<'l>,
         _this: JObject<'l>,

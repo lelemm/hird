@@ -402,9 +402,8 @@ come from your package manager.*
   itself with its original arguments.
 - A verified pending update can also install on the next start. YAAC marks it attempted
   before replacing files. If the attempt fails, the window reports it with the path to
-  `install.log`. The same pending update is never attempted again. With **This PC**
-  selected, installation waits until the window uses a remote hub, so restarting for an
-  update cannot trigger a local hub handover.
+  `install.log`. The same pending update is never attempted again. The local hub can be
+  updated separately from **Settings → Advanced → Hub** after the window restarts.
 
 ### Updating with the hub in WSL
 
@@ -462,29 +461,31 @@ The window cannot start the service by itself as the user (it needs root); the l
 
 ### Updating from the phone
 
-**Confirmed** (P403, P432). When the [Android app](14-android.md#what-it-is-p372) runs a
-**newer** release build than the PC's hub, the phone's **Settings → About** shows **Update YAAC
-on <pc> to build <n>**. After a confirmation, the phone sends the hub `hub/update/request
-{ build, opId }` with its own build. That request is part of the attach protocol's
-[frozen core](09-compatibility.md#the-frozen-core), so the older hub accepts it even though it
-refuses everything else from a client of another build.
+[The shared update coordinator](17-updates.md) offers **Update YAAC on <pc> to build <n>**
+when a phone or desktop window runs a newer release build than that hub. The action sends
+`hub/update/request { build, opId }` after confirmation. The local socket, `hub-bridge`, and
+Tailscale all use the same request. It is part of the attach protocol's
+[frozen core](09-compatibility.md#the-frozen-core) and can be used after a build mismatch.
 
-The hub checks, in this order, and refuses with a reason (never silently):
+If a hub is newer, the phone instead offers **Update YAAC on this phone to build N**.
+With several saved hubs the phone targets the newest observed hub. It downloads the APK
+from that exact build's manifest, checks its size and SHA-256 again before opening the
+Android installer, and asks for permission to install apps if needed. Once the phone and
+its hubs agree on a build, it can offer a newer GitHub release.
 
 | Check | Refusal |
 | --- | --- |
-| The client attached over Tailscale and was admitted as this host's own login ([02](02-architecture.md#attaching-over-tailscale)). A window on the PC updates itself. A Linux hub run by systemd also takes the request from a window on its own computer (P453). | `update_not_allowed` |
-| It said `hub/hello` first (any build). | `hello_required` |
-| The build is a release build, `<version>+<digits>`, and its number is **higher** than the hub's. The hub is a release build too. Never the same build, never a downgrade. | `update_not_newer` |
-| This host can install YAAC this way. The hub runs on Windows, serves that PC from WSL with a `windowsInterop` target, or is the main process of a systemd unit running `<data>/bin/yaac` on Linux (P453). | `update_unsupported` ("not supported on this host") |
+| The client said `hub/hello` first, on any attach route. | `hello_required` |
+| Both builds are release builds, `<version>+<digits>`, and the requested build number is **higher** than the hub's. | `update_not_newer` |
+| The host can install YAAC this way. It runs on Windows, serves that PC from WSL with a `windowsInterop` target, or runs as a supported Linux systemd service. | `update_unsupported` |
 | No other update is running or installing. | `update_in_progress` |
-| GitHub has the **published** release `v<version>-build.<n>`, whose `manifest.json` names exactly that build and lists an installer and, for WSL, a Linux hub for its architecture. | `update_unavailable` |
+| An exact release has a manifest with the requested build and its host's required artifacts. Lookup accepts `v<version>` and `v<version>-build.<n>` and follows the release list's pages. | `update_unavailable` |
 
 The answer comes once the release is found: `{ build, size }`. The work runs on a thread of the
 hub's own, not on its I/O thread and not in its small upload pool (a download can take minutes).
 It uses the window updater's code (`yaac-app/src/updater.rs`, `HubInstaller`): the installer is
-downloaded into the same `%LOCALAPPDATA%\yaac\updates\`. Its size and SHA-256 are checked
-against that release's manifest as the bytes arrive. Only then is `pending.json` written and
+downloaded into a pending folder separate from the window's downloads. Its size and SHA-256
+are checked against that release's manifest during download and just before launching Setup. Only then is `pending.json` written and
 marked `attempted`. Setup is started with `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-
 /RELAUNCH /LOG=<updates>\install.log`. From there it is an ordinary upgrade
 ([Install and upgrade](#install-and-upgrade)). The installer runs `yaac quit`, which closes the
@@ -597,8 +598,8 @@ is serving, stage 0 starts the newest installed build.
 The hub then moves the target over: when the serving `yaacd` has a lower build number than
 the bundle it just installed, it asks it to hand over when idle (`daemon/handover`), sees the
 stream end, reconnects over the same single path, and stage 0 starts the newest installed
-build. **Update now** on the thread banner does the same at once, interrupting running turns
-(asking first when there are any). A pair of builds is asked at most once; if the old build
+build. **Update now** in **Settings → Advanced → Hub** and on the thread banner does the same at
+once, with a confirmation when it interrupts running turns. A pair of builds is asked at most once; if the old build
 comes back, the target's row in Components says so instead of asking again
 ([how the hub does it](02-architecture.md#one-serving-daemon-per-user), P91–P93).
 
