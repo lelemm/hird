@@ -132,14 +132,19 @@ fn node(ui: &mut egui::Ui, p: &Palette, n: &DialogNode, draft: &mut DialogDraft,
             }
         }
         DialogNode::Table(t) => {
-            egui::Grid::new(ui.next_auto_id()).striped(true).show(ui, |ui| {
+            // Each column gets at most its share of the card, and a long cell wraps in it: a
+            // table never widens the card.
+            let n = t.columns.len().max(t.rows.iter().map(Vec::len).max().unwrap_or(0)).max(1);
+            #[allow(clippy::cast_precision_loss, reason = "a column count")]
+            let share = ((ui.available_width() - ui.spacing().item_spacing.x * (n - 1) as f32) / n as f32).max(40.0);
+            egui::Grid::new(ui.next_auto_id()).striped(true).max_col_width(share).show(ui, |ui| {
                 for c in &t.columns {
-                    ui.label(RichText::new(c).font(theme::bold(size::UI)));
+                    ui.add(egui::Label::new(RichText::new(c).font(theme::bold(size::UI))).wrap());
                 }
                 ui.end_row();
                 for row in &t.rows {
                     for cell in row {
-                        ui.label(cell);
+                        ui.add(egui::Label::new(cell.as_str()).wrap());
                     }
                     ui.end_row();
                 }
@@ -195,7 +200,7 @@ fn node(ui: &mut egui::Ui, p: &Palette, n: &DialogNode, draft: &mut DialogDraft,
             let mut v = draft.flag(&c.input.id);
             let label = c.input.label.clone().unwrap_or_default();
             let changed = if matches!(n, DialogNode::Toggle(_)) {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     let r = ui.add_enabled_ui(on(&c.input), |ui| widgets::switch(ui, p, v)).inner;
                     ui.label(&label);
                     if r.clicked() {

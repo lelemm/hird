@@ -622,10 +622,14 @@ public sealed class TranscriptRowView : UserControl
 
                 ToggleButton toggle = multi ? new CheckBox() : new RadioButton { GroupName = group };
                 toggle.Tag = $"option:{id}:{optionId}";
-                toggle.Content = Label(label);
+                // The label and its description wrap inside the card, like the dialog radios.
+                var optionContent = new StackPanel();
+                optionContent.Children.Add(Label(label));
+                if (option.Value("detail").OptionalText() is { } optionDetail)
+                    optionContent.Children.Add(Label(optionDetail, color: TranscriptColors.Muted));
+                toggle.Content = optionContent;
                 toggle.Margin = new Thickness(0, 0, 0, 3);
                 toggle.IsEnabled = option.Value("enabled").Flag(true);
-                toggle.ToolTip = option.Value("detail").OptionalText();
                 toggle.IsChecked = toggle.IsEnabled && draft.Selected.Contains(optionId);
                 if (!toggle.IsEnabled)
                     draft.Selected.Remove(optionId);

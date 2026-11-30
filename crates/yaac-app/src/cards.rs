@@ -115,7 +115,7 @@ fn request(ui: &mut egui::Ui, v: &mut View<'_>, viewing: &ThreadKey, key: &Threa
         };
         match &st {
             CardState::Pending { actionable } => {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     widgets::icon(ui, 18.0, |pa, c, d| match &r.body {
                         RequestBody::Approval(_) => icons::terminal(pa, c, d, p.text2),
                         _ => icons::warning(pa, c, d * 0.9, p.needs, p.raised),
@@ -145,7 +145,7 @@ fn request(ui: &mut egui::Ui, v: &mut View<'_>, viewing: &ThreadKey, key: &Threa
                         }
                         command_details(ui, v, a, item.id.as_str(), v.state.project_of(key).map(|p| p.folder.as_str()));
                         if let Some(cwd) = &a.cwd {
-                            ui.horizontal(|ui| {
+                            ui.horizontal_wrapped(|ui| {
                                 widgets::icon(ui, 14.0, |pa, c, d| icons::folder(pa, c, d, p.text2));
                                 ui.label(egui::RichText::new(cwd.as_str()).font(theme::mono(size::MONO)).color(p.text2));
                             });
@@ -258,7 +258,7 @@ fn automatic(ui: &mut egui::Ui, v: &mut View<'_>, item: &yaac_protocol::Item, te
 }
 
 fn header_line(ui: &mut egui::Ui, p: &crate::theme::Palette, text: &str, mark: Option<Mark>) {
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         if let Some(m) = mark {
             widgets::mark(ui, p, m, 16.0);
         }
@@ -323,7 +323,8 @@ fn approval_buttons(
     let keys = decision_keys(decisions);
     let mut card_focused = false;
     let mut responses = Vec::new();
-    ui.horizontal(|ui| {
+    // Buttons that do not fit move to the next line instead of widening the card.
+    ui.horizontal_wrapped(|ui| {
         for (i, d) in decisions.iter().enumerate() {
             let label = d.label.as_str();
             let resp = if keys[i] == Some("Enter") {
@@ -376,7 +377,8 @@ fn question_body(
     let p = v.p;
     let draft = v.ui.questions.entry((key.clone(), r.request_id.clone())).or_default();
     for qq in &q.questions {
-        ui.horizontal(|ui| {
+        // The chip, then the question wrapping beside it and under it, within the card.
+        ui.horizontal_wrapped(|ui| {
             if let Some(h) = &qq.header {
                 egui::Frame::NONE.fill(p.faint).corner_radius(4).inner_margin(egui::Margin::symmetric(7, 2)).show(ui, |ui| {
                     ui.label(egui::RichText::new(h).font(theme::bold(size::SMALL)));
@@ -404,6 +406,9 @@ fn question_body(
                 } else {
                     sel.remove(&o.label);
                 }
+            }
+            if let Some(d) = &o.description {
+                ui.indent(("option-detail", &qq.id, &o.label), |ui| ui.label(widgets::secondary(d, &p)));
             }
         }
         if qq.allow_other || qq.options.is_empty() {

@@ -2145,6 +2145,100 @@ mod tests {
         assert!(app.ui.visible_requests.iter().any(|r| r.target == worker.target && r.thread_id == worker.thread));
     }
 
+    /// The owner's screenshot: a long question ran off the card and the card grew past the
+    /// transcript column. Every request card's free text wraps within the column it is given.
+    #[test]
+    fn request_cards_wrap_long_text_within_the_column() {
+        use yaac_protocol::{ApprovalRequest, ApprovalDecision, DecisionKind, Question, QuestionId, QuestionOption, QuestionRequest, RequestBody, RequestItem, RequestState};
+        let long = "Phone imports (P445): the worker also changed the PC. When the PC window is attached to a hub, its Import JSON… and Import font… now go through the hub too, so a PC import and a phone import land in the same place. Keep that?";
+        let question = RequestBody::Question(QuestionRequest { questions: vec![Question {
+            id: QuestionId::new("pc"),
+            header: Some("PC imports".into()),
+            text: long.into(),
+            options: vec![QuestionOption { label: format!("Keep it · {long}"), description: Some(format!("Description · {long}")), preview: None }],
+            multi_select: false,
+            allow_other: true,
+            secret: false,
+        }] });
+        let decision = |id: &str, kind| ApprovalDecision { id: id.into(), label: format!("{id} · {}", &long[..60]), kind, description: None, accepts_reason: false };
+        let approval = RequestBody::Approval(ApprovalRequest {
+            approval_kind: yaac_protocol::ApprovalKind::Command,
+            title: format!("Run command · {long}"),
+            command: Some(format!("echo {long}")),
+            command_explanation: Some(format!("Explanation · {long}")),
+            cwd: Some(yaac_protocol::TargetPath::new(format!("/home/someone/{}", "very-long-folder-name/".repeat(12)))),
+            changes: vec![],
+            scope: Some(format!("Scope · {long}")),
+            reason: Some(format!("Reason · {long}")),
+            decisions: vec![decision("Allow", DecisionKind::Allow), decision("Allow for session", DecisionKind::AllowSession), decision("Deny", DecisionKind::Deny)],
+            details: None,
+        });
+        let layout = serde_json::from_value(serde_json::json!({ "type": "column", "children": [
+            { "type": "text", "text": format!("Text · {long}") },
+            { "type": "text", "text": format!("Code · {long}"), "style": "code" },
+            { "type": "markdown", "text": format!("Markdown · `code` {long}") },
+            { "type": "radio", "id": "pick", "label": format!("Radio · {long}"),
+              "options": [{ "value": "a", "label": format!("Choice · {long}"), "detail": format!("Detail · {long}") }] },
+            { "type": "toggle", "id": "on", "label": format!("Toggle · {long}") },
+            { "type": "table", "columns": ["Name", "Value"], "rows": [["wide", format!("Cell · {long}")]] },
+            { "type": "row", "children": [{ "type": "button", "id": "go", "label": format!("Button · {}", &long[..90]), "kind": "primary" }] },
+        ]})).unwrap();
+        let dialog = RequestBody::Dialog(yaac_protocol::DialogRequest {
+            title: format!("Dialog · {long}"), layout,
+            source: yaac_protocol::DialogSource { channel_id: "c1".into(), name: "deployer".into() }, channel_open: true,
+        });
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::demo_app(&ctx);
+        let key = threads::users();
+        app.apply(vec![Action::Open(key.clone())]);
+        app.pump_demo();
+        for (id, body) in [("wrap-question", question), ("wrap-approval", approval), ("wrap-dialog", dialog)] {
+            let t = app.client.state.transcripts.get_mut(&key).unwrap();
+            let mut item = t.items().last().unwrap().clone();
+            item.id = id.into();
+            item.status = yaac_protocol::ItemStatus::InProgress;
+            item.body = ItemBody::Request(RequestItem { request_id: yaac_protocol::RequestId::new(id), blocking: true, state: RequestState::Pending, resolution: None, body });
+            let rev = t.revision + 1;
+            t.upsert(item, rev);
+            let index = t.index_of(&id.into()).unwrap();
+            let column = Rect::from_min_size(pos2(100.0, 0.0), vec2(520.0, 4000.0));
+            let mut card = Rect::NOTHING;
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1920.0, 4000.0))), ..Default::default() }, |ui| {
+                ui.scope_builder(UiBuilder::new().max_rect(column), |ui| {
+                    ui.set_width(column.width());
+                    let view = View { p: Palette::DARK, state: &app.client.state, ui: &mut app.ui, md: &mut app.md, images: &mut app.images };
+                    render_block(ui, view, &key, &app.client.state.transcripts[&key], &Block::Card { index }, Unit::new(0, 0), 0, &mut Vec::new());
+                    card = ui.min_rect();
+                });
+            });
+            out.textures_delta.clear();
+            let texts: Vec<_> = out.shapes.iter().filter_map(|s| match &s.shape { egui::Shape::Text(t) if !t.galley.text().is_empty() && t.visual_bounding_rect().is_finite() => Some(t), _ => None }).collect();
+            for t in &texts {
+                assert!(t.visual_bounding_rect().right() <= column.right() + 0.5, "{id}: {:?} runs past the column to {:?}", t.galley.text(), t.visual_bounding_rect());
+            }
+            assert!(card.right() <= column.right() + 0.5, "{id}: the card grew to {} past the column's {}", card.right(), column.right());
+            let wrapped = |needle: &str| texts.iter().any(|t| t.galley.text().contains(needle) && t.galley.rows.len() > 1);
+            match id {
+                "wrap-question" => {
+                    assert!(wrapped("Phone imports (P445)"), "the question wraps");
+                    assert!(texts.iter().any(|t| t.galley.text() == "PC imports"), "the header chip is drawn");
+                    assert!(wrapped("Keep it ·"), "the option wraps");
+                    assert!(wrapped("Description ·"), "the option's description is shown and wraps");
+                }
+                "wrap-dialog" => {
+                    for needle in ["Dialog ·", "Text ·", "Code ·", "Radio ·", "Choice ·", "Detail ·", "Toggle ·", "Button ·", "Cell ·"] {
+                        assert!(wrapped(needle), "{needle} wraps");
+                    }
+                }
+                _ => {
+                    for needle in ["Allow for session ·", "Explanation ·", "Reason ·", "Scope ·", "/home/someone/"] {
+                        assert!(wrapped(needle), "{needle} wraps");
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn a_single_typed_part_keeps_line_breaks_when_the_bubble_is_measured() {
         let text = "First line\nSecond line\nThird line";
