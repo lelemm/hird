@@ -43,6 +43,14 @@ pub fn dispatch(args: &[String], build: &str) -> Option<ExitCode> {
     let code = match args.first().map(String::as_str)? {
         "quit" => quit(rest, build),
         "autostart" => autostart(rest),
+        #[cfg(target_os = "linux")]
+        "hub-service-migrate" if rest.is_empty() => match crate::hubmode::migrate_user_service() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("yaac: {e}");
+                ExitCode::FAILURE
+            }
+        },
         yaac_hub::transfer::WSL_HUB_COMMAND => crate::wsl_service::run(rest),
         yaac_hub::interop::LOCAL_DAEMON_COMMAND => local_daemon(rest),
         "hub-info" => hub_info(rest, build),
@@ -160,6 +168,10 @@ fn autostart(args: &[String]) -> ExitCode {
         return usage();
     }
     let result = AttachConfig::from_env().and_then(|config| {
+        #[cfg(target_os = "linux")]
+        if cmd == "sync" {
+            crate::hubmode::migrate_user_service()?;
+        }
         let entry = config.autostart.as_ref().ok_or("cannot locate the hub's login entry")?;
         match cmd {
             "on" => local_hub::enable_at_login(&config).map(|()| true),

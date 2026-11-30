@@ -136,6 +136,7 @@ pub fn system_unit(service: &yaac_protocol::HubHostWslService) -> Result<String,
         format!("After=user-runtime-dir@{uid}.service network-online.target"),
         "[Service]".into(),
         "Type=exec".into(),
+        "KillMode=process".into(),
         format!("User={}", service.user),
     ];
     for entry in &service.environment {
@@ -155,6 +156,41 @@ pub fn system_unit(service: &yaac_protocol::HubHostWslService) -> Result<String,
     Ok(out.join("\n"))
 }
 
+/// Install a persistent, unit-specific override without stopping the running hub. The caller
+/// passes the manager's local unit directory, followed by `--user` for a user service. Check
+/// the effective setting after reloading, since an administrator's drop-in can override ours.
+pub fn migrate_service_script() -> String {
+    format!(
+        r#"migrate_yaac_service() {{
+  dir="$1"; shift
+  properties=$(systemctl "$@" show -p LoadState -p KillMode {SERVICE_UNIT}) || return 1
+  case "$properties" in
+    *LoadState=not-found*) return 0 ;;
+    *LoadState=loaded*) ;;
+    *) echo "yaac: cannot migrate {SERVICE_UNIT}: $properties" >&2; return 1 ;;
+  esac
+  mode=$(printf '%s\n' "$properties" | sed -n 's/^KillMode=//p')
+  [ "$mode" != process ] || return 0
+
+  dropin="$dir/{SERVICE_UNIT}.d"
+  mkdir -p "$dropin" || return 1
+  tmp=$(mktemp "$dropin/.yaac.XXXXXX") || return 1
+  if ! printf '[Service]\nKillMode=process\n' > "$tmp" ||
+     ! chmod 644 "$tmp" || ! mv -fT "$tmp" "$dropin/90-yaac-keep-agents.conf"; then
+    rm -f "$tmp"
+    return 1
+  fi
+  systemctl "$@" daemon-reload || return 1
+  mode=$(systemctl "$@" show -p KillMode --value {SERVICE_UNIT}) || return 1
+  if [ "$mode" != process ]; then
+    echo "yaac: {SERVICE_UNIT} needs KillMode=process to preserve running agents (effective: $mode)" >&2
+    return 1
+  fi
+}}
+migrate_yaac_service "$@" || exit 1"#
+    )
+}
+
 /// The root script that installs the hub's system service: `$1` the unit text, `$2` the hub's
 /// data directory, `$3` the transfer, `$4` the unit directory ([`SYSTEM_UNIT_DIR`]). It waits
 /// (at most [`PLACED_WAIT_SECS`]) for `yaacd` to have placed the moved files
@@ -171,7 +207,9 @@ if [ ! -x "$d/bin/yaac" ]; then echo "yaac wsl-hub: no hub at $d/bin/yaac" >&2; 
 umask 022
 printf '%s' "$1" > "$u.tmp" && mv -f "$u.tmp" "$u" || exit 1
 systemctl daemon-reload || exit 1
-systemctl enable --now {SERVICE_UNIT}"#
+(set -- "$4"; {migrate}) || exit 1
+systemctl enable --now {SERVICE_UNIT}"#,
+        migrate = migrate_service_script(),
     )
 }
 
@@ -182,12 +220,14 @@ pub fn remove_script() -> String {
     format!(
         r#"u="$1/{SERVICE_UNIT}"
 if [ -e "$u" ]; then
+  {migrate}
   systemctl disable --now {SERVICE_UNIT} || exit 1
-  rm -f "$u"
+  rm -f "$u" "$u.d/90-yaac-keep-agents.conf"
   systemctl daemon-reload || exit 1
 fi
 if systemctl is-active --quiet {SERVICE_UNIT}; then echo "yaac wsl-hub: {SERVICE_UNIT} still runs" >&2; exit 1; fi
-exit 0"#
+exit 0"#,
+        migrate = migrate_service_script(),
     )
 }
 
@@ -213,9 +253,12 @@ pub fn wsl_service_remove_argv(distro: &str) -> Vec<String> {
 /// installer replaces. The service stays enabled. It fails if the service still runs afterwards.
 pub fn stop_script() -> String {
     format!(
-        r#"systemctl stop {SERVICE_UNIT} 2>/dev/null
+        r#"set -- "{SYSTEM_UNIT_DIR}"
+{migrate}
+systemctl stop {SERVICE_UNIT} 2>/dev/null
 if systemctl is-active --quiet {SERVICE_UNIT}; then echo "yaac: {SERVICE_UNIT} still runs" >&2; exit 1; fi
-exit 0"#
+exit 0"#,
+        migrate = migrate_service_script(),
     )
 }
 
@@ -223,9 +266,12 @@ exit 0"#
 /// stop for an update that did not go in (P423). It fails if the service does not run then.
 pub fn restart_script() -> String {
     format!(
-        r#"systemctl restart {SERVICE_UNIT} || exit 1
+        r#"set -- "{SYSTEM_UNIT_DIR}"
+{migrate}
+systemctl restart {SERVICE_UNIT} || exit 1
 if ! systemctl is-active --quiet {SERVICE_UNIT}; then echo "yaac: {SERVICE_UNIT} did not start (systemctl status {SERVICE_UNIT})" >&2; exit 1; fi
-exit 0"#
+exit 0"#,
+        migrate = migrate_service_script(),
     )
 }
 
@@ -753,6 +799,7 @@ mod tests {
     #[test]
     fn the_hubs_system_unit_runs_it_as_the_user_at_every_boot() {
         let unit = system_unit(&service_probe()).unwrap();
+        assert!(unit.contains("[Service]\nType=exec\nKillMode=process\n"));
         let lines: Vec<&str> = unit.lines().collect();
         for want in [
             "User=me",
@@ -817,7 +864,7 @@ mod tests {
         std::fs::create_dir_all(bin).unwrap();
         let fake = bin.join("systemctl");
         let code = if active { 0 } else { 3 };
-        std::fs::write(&fake, format!("#!/bin/sh\necho \"$*\" >> '{}'\ncase \"$1\" in is-active) exit {code};; esac\nexit 0\n", log.display())).unwrap();
+        std::fs::write(&fake, format!("#!/bin/sh\necho \"$*\" >> '{}'\ncase \"$1\" in is-active) exit {code};; show) printf 'LoadState=loaded\\nKillMode=process\\n';; esac\nexit 0\n", log.display())).unwrap();
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 
@@ -844,14 +891,14 @@ mod tests {
         let (ok, err) = run_script(&install_script(), &["[Unit]\nUser=me\n", d, "ok", u], &bin);
         assert!(ok, "{err}");
         assert_eq!(std::fs::read_to_string(units.join(SERVICE_UNIT)).unwrap(), "[Unit]\nUser=me\n");
-        assert_eq!(std::fs::read_to_string(&log).unwrap(), format!("daemon-reload\nenable --now {SERVICE_UNIT}\n"));
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), format!("daemon-reload\nshow -p LoadState -p KillMode {SERVICE_UNIT}\nenable --now {SERVICE_UNIT}\n"));
 
         // Remove: disabled and stopped, the unit gone; nothing to do the second time.
         std::fs::remove_file(&log).unwrap();
         let (ok, err) = run_script(&remove_script(), &[u], &bin);
         assert!(ok, "{err}");
         assert!(!units.join(SERVICE_UNIT).exists());
-        assert_eq!(std::fs::read_to_string(&log).unwrap(), format!("disable --now {SERVICE_UNIT}\ndaemon-reload\nis-active --quiet {SERVICE_UNIT}\n"));
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), format!("show -p LoadState -p KillMode {SERVICE_UNIT}\ndisable --now {SERVICE_UNIT}\ndaemon-reload\nis-active --quiet {SERVICE_UNIT}\n"));
         let (ok, _) = run_script(&remove_script(), &[u], &bin);
         assert!(ok);
         // A hub service that still runs afterwards is a failure.
@@ -885,7 +932,7 @@ mod tests {
         fake_systemctl(&bin, &log, false);
         let (ok, err) = run_script(&stop_script(), &[], &bin);
         assert!(ok, "{err}");
-        assert_eq!(std::fs::read_to_string(&log).unwrap(), format!("stop {SERVICE_UNIT}\nis-active --quiet {SERVICE_UNIT}\n"));
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), format!("show -p LoadState -p KillMode {SERVICE_UNIT}\nstop {SERVICE_UNIT}\nis-active --quiet {SERVICE_UNIT}\n"));
         // Still running afterwards: a failure, so the installer is not run.
         fake_systemctl(&bin, &log, true);
         let (ok, err) = run_script(&stop_script(), &[], &bin);
@@ -893,10 +940,57 @@ mod tests {
         std::fs::remove_file(&log).unwrap();
         let (ok, err) = run_script(&restart_script(), &[], &bin);
         assert!(ok, "{err}");
-        assert_eq!(std::fs::read_to_string(&log).unwrap(), format!("restart {SERVICE_UNIT}\nis-active --quiet {SERVICE_UNIT}\n"));
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), format!("show -p LoadState -p KillMode {SERVICE_UNIT}\nrestart {SERVICE_UNIT}\nis-active --quiet {SERVICE_UNIT}\n"));
         fake_systemctl(&bin, &log, false);
         let (ok, err) = run_script(&restart_script(), &[], &bin);
         assert!(!ok && err.contains("did not start"), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn migration_reloads_without_stopping_and_checks_the_effective_kill_mode() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        let fake = bin.join("systemctl");
+        std::fs::write(&fake, r#"#!/bin/sh
+dir=$(dirname "$(dirname "$0")")
+[ "$1" = --user ] || exit 1
+shift
+case "$*" in
+  'show -p LoadState -p KillMode yaac-hub.service')
+    printf 'LoadState=%s\nKillMode=%s\n' "$(cat "$dir/state")" "$(cat "$dir/mode")" ;;
+  daemon-reload)
+    [ -f "$dir/yaac-hub.service.d/90-yaac-keep-agents.conf" ] || exit 1
+    printf reload >> "$dir/log"
+    if [ ! -f "$dir/conflict" ]; then printf process > "$dir/mode"; fi ;;
+  'show -p KillMode --value yaac-hub.service') cat "$dir/mode" ;;
+  *) exit 1 ;;
+esac
+"#).unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        let state = dir.path().join("state");
+        let mode = dir.path().join("mode");
+        let log = dir.path().join("log");
+        let override_file = dir.path().join("yaac-hub.service.d/90-yaac-keep-agents.conf");
+        let migrate = || run_script(&migrate_service_script(), &[dir.path().to_str().unwrap(), "--user"], &bin);
+        std::fs::write(&mode, "control-group").unwrap();
+        std::fs::write(&state, "not-found").unwrap();
+        assert!(migrate().0);
+        assert!(!override_file.exists());
+
+        std::fs::write(&state, "loaded").unwrap();
+        assert!(migrate().0);
+        assert_eq!(std::fs::read_to_string(&override_file).unwrap(), "[Service]\nKillMode=process\n");
+        assert!(migrate().0);
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), "reload", "migration is idempotent");
+
+        std::fs::write(dir.path().join("conflict"), "").unwrap();
+        std::fs::write(&mode, "mixed").unwrap();
+        let (ok, err) = migrate();
+        assert!(!ok && err.contains("effective: mixed"), "{err}");
     }
 
     #[cfg(unix)]

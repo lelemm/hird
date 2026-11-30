@@ -58,6 +58,12 @@ pub fn run(build: &str, args: &[String]) -> ExitCode {
             }
         }
     }
+    #[cfg(target_os = "linux")]
+    if std::fs::read_to_string("/proc/self/cgroup").is_ok_and(|groups| {
+        groups.lines().any(|line| line.contains(":/user.slice/") && line.ends_with("/yaac-hub.service"))
+    }) && let Err(e) = migrate_user_service() {
+        eprintln!("yaac hub: {e}");
+    }
     // A phone can update a Windows install, including when this PC's hub serves from WSL.
     #[cfg(all(windows, feature = "desktop"))]
     {
@@ -99,4 +105,30 @@ pub fn run(build: &str, args: &[String]) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Upgrade the installed Linux user unit without stopping it. The XDG login launcher
+/// is separate. Ordinary desktop installs need no running systemd user manager.
+#[cfg(target_os = "linux")]
+pub(crate) fn migrate_user_service() -> Result<(), String> {
+    use std::path::PathBuf;
+    let config = std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()).map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
+        .ok_or("cannot locate the systemd user unit directory")?;
+    let dir = config.join("systemd/user");
+    let unit = dir.join(yaac_hub::transfer::SERVICE_UNIT);
+    if !unit.try_exists().map_err(|e| format!("cannot check {}: {e}", unit.display()))? {
+        return Ok(());
+    }
+    let output = std::process::Command::new("sh")
+        .args(["-c", &yaac_hub::transfer::migrate_service_script(), "sh"])
+        .arg(dir)
+        .arg("--user")
+        .output()
+        .map_err(|e| format!("cannot migrate {}: {e}", unit.display()))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("cannot migrate {}: {}", unit.display(), stderr.trim()));
+    }
+    Ok(())
 }

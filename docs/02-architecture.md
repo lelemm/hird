@@ -71,6 +71,22 @@ The window and the hub are always the same build: a newer window restarts an old
 is safe because the hub holds no work of its own — turns live in `yaacd` on the targets and
 are journaled there.
 
+### Restarting the hub
+
+Both the Linux user service and the WSL system service use `KillMode=process` (P450).
+Systemd signals only the main hub PID. On shutdown the hub releases its socket and lock and
+drops its connection bridges. If the hub crashes, those bridges lose their streams. The
+detached `yaacd serve` owns a separate target socket and inherits neither the hub's listener
+nor its lock. It and the Codex daemon, Claude sessions and MCP bridges continue running
+while the new hub connects through a new bridge to the same target socket. Journals supply
+events recorded during that gap.
+
+Windows uses a detached per-user startup and a separate `yaacd serve` as well. Closing the
+hub drops its `yaacd connect` child. In a hub hosted in WSL, `yaac.exe local-daemon` is the
+Windows-side connection bridge, so it also exits when that stream closes. This frees the
+installed executable for Setup while the Windows target's `yaacd serve` and its agents keep
+running. [Hub service migration](install.md#restarting-a-systemd-hub)
+
 On Windows both are one `yaac.exe`, installed per user by an Inno Setup installer that stops
 the window and the hub before an upgrade. Setup restores a wanted local hub with login
 launch enabled through the per-user `Run` value `YAAC hub`. A fresh install leaves the

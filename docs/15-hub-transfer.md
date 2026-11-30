@@ -111,8 +111,8 @@ old hub has let go of all of them.
    (invariant 13).
 5. **Arm** — `hubHost/start {opId, armOnClose: true}`: `yaacd` validates the staging dir and
    replies; it will move staging into `~/.config/yaac` and `~/.local/share/yaac`, enable start at
-   login (`yaac autostart sync --start`, XDG autostart; plus a `systemd --user` unit when systemd
-   is there), and start `yaac hub` detached **only when this connection closes**. So the two hubs
+   login (`yaac autostart sync --start`, XDG autostart; plus a `systemd --user` unit with
+   `KillMode=process` when systemd is there), and start `yaac hub` **only when this connection closes**. So the two hubs
    never hold targets at the same time.
 6. **Hand over** — the old hub writes a **tombstone** `moved.json` in its data dir (`{hubId,
    address, hostName, atMs}`), turns its own start-at-login off, sends every client `hub/moved {hubId,
@@ -318,7 +318,7 @@ replaces the Windows-side keeper of P414.
     moved hub does not answer, and the window offers **Start the hub here again**.
 - **The unit** runs `<dir>/bin/yaac hub` as `yaacd`'s own user (`User=`). It sets `yaacd`'s
   `HOME`, `YAAC_CONFIG_DIR`, `YAAC_DATA_DIR`, `YAAC_RUNTIME_DIR`, `YAAC_HOME` (when set) and
-  `PATH`. So the service, `yaac hub-bridge` in a WSL session and `yaacd` agree on the hub's
+  `PATH`. It sets `KillMode=process` (P450) so local agents survive service restarts. So the service, `yaac hub-bridge` in a WSL session and `yaacd` agree on the hub's
   socket and lock. It has `Wants=`/`After=user-runtime-dir@<uid>.service`, since the socket is
   under `/run/user/<uid>` as in a WSL session. It has `Restart=on-failure`: a crash is restarted;
   a clean exit, `hub/shutdown`, or a hub that finds its own tombstone stays stopped. A phone
@@ -364,8 +364,10 @@ tombstone says the hub is in WSL (`via: wsl`):
 - **Before the installer** ("Restart to update", and a pending update installed at start): the
   window lets go of the hub (no bridge runs, so nothing starts the service again meanwhile),
   writes `<data>/wsl-hub-update.json` (`distro`, `user`, `fromBuild`), and runs `wsl.exe -d <d>
-  -u root --exec sh -c 'systemctl stop yaac-hub.service; …'`
-  (`yaac_hub::transfer::wsl_service_stop_argv`). The script fails if the service still runs.
+  -u root --exec sh -c '…; systemctl stop yaac-hub.service; …'`
+  (`yaac_hub::transfer::wsl_service_stop_argv`). In that same root session YAAC installs a
+  drop-in if needed, reloads systemd, and checks `KillMode=process` before stopping the hub.
+  The script fails if the service still runs.
   Then the window waits up to 15 s until no `yaac.exe local-daemon` of this install runs: each
   one holds the named event `Local\yaac-local-daemon-<hash of its path>`
   (`yaac_hub::interop::local_daemon_event`), and ends 2 s after its standard input closes
@@ -413,7 +415,9 @@ Windows connection. The hub makes one installer attempt per request.
 On success, the hub renames `bin/yaac.new` over `bin/yaac`, drains its attach writers and releases
 its socket and lock. It then relaunches the Windows window and exits with status 75.
 The same `Restart=on-failure` unit starts the new binary and the phone and window attach again.
-The WSL service needs no unit change, root command, Windows elevation or firewall prompt.
+The phone updater requires the unit to report `KillMode=process` before it starts the update.
+The desktop updater migrates a legacy unit through the existing P416 root session. A migrated
+service needs no root command, Windows elevation or firewall prompt during a phone update.
 Setup's `autostart sync --start` still reads the move record, so the hub stays in WSL.
 Target daemons and their journals persist through both the bridge pause and the hub restart.
 

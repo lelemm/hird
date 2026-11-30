@@ -212,6 +212,8 @@ impl Install {
                 return Err("the downloaded archive changed on disk".into());
             }
             let stage = stage(dir, &p.path, &p.version)?;
+            #[cfg(feature = "hub")]
+            crate::hubmode::migrate_user_service()?;
             self.replace(&stage)?;
             self.refresh_integration(stage.path(), dir);
             drop(stage);

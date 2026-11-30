@@ -79,6 +79,29 @@ The Linux binary embeds the daemon. Its local target uses the same installation 
 under `~/.yaac` (or `YAAC_HOME`). It reuses the installed Node.js and daemon builds and can
 install the embedded daemon and fetch the pinned Node.js when needed.
 
+### Restarting a systemd hub
+
+A Linux hub transferred to a host with a systemd user manager uses `yaac-hub.service`.
+A hub transferred from Windows into its own WSL distro uses the system service of the same
+name. Both units set `KillMode=process`. On a service restart the new hub reconnects to the
+existing local `yaacd serve`, whose agents continue running and journaling.
+
+For a Linux user service installed by an older build, run the **new** binary's migration
+command before the first manual restart. It writes a drop-in under
+`${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/yaac-hub.service.d/` and reloads the user
+manager while the old hub is still running. The Linux in-app installer and
+`yaac autostart sync` do this automatically when that user unit exists.
+
+```sh
+"$HOME/.local/bin/yaac" hub-service-migrate
+systemctl --user restart yaac-hub.service
+```
+
+For a manually authored unit, include `KillMode=process` in its `[Service]` section. Check the
+effective setting with `systemctl --user show -p KillMode yaac-hub.service` after reloading
+systemd. The service and its children still share a cgroup, so explicitly killing the whole
+cgroup, shutting down the machine or terminating the distro can stop them.
+
 ## Windows installer
 
 **Decided** (D134): YAAC ships on Windows as an **Inno Setup** `setup.exe`, installed **per
@@ -333,7 +356,8 @@ So, in step 4 and in the at-start install of step 5:
 
 - The window lets go of the hub and stops `yaac-hub.service` in the distro as root
   (`wsl.exe -d <d> -u root`), then waits up to 15 s for every `yaac.exe local-daemon` of this
-  install to exit. The title row says *"Stopping the hub in Ubuntu (WSL) to install YAAC …"*.
+  install to exit. Before the stop it adds a drop-in to a legacy WSL unit, reloads systemd
+  and verifies `KillMode=process`. The title row says *"Stopping the hub in Ubuntu (WSL) to install YAAC …"*.
 - If it cannot be stopped, or a `local-daemon` stays, the installer is **not** run: the service
   is started again, the update stays downloaded, and the reason is shown once.
 - The new window brings the hub in WSL to its own build: it downloads `yaac-hub-linux-<arch>`
@@ -342,7 +366,25 @@ So, in step 4 and in the at-start install of step 5:
   *"Updating the hub in WSL (Ubuntu) to build N…"* is shown meanwhile; a failure is shown with
   **Retry**. Development builds skip this and say so.
 
-**By hand** (a PC on a build before this, e.g. 1062 → 1063). In PowerShell, as the user
+**First upgrade from a build before P450.** Apply a drop-in before using that build's desktop
+or phone updater, whose restart runs before the new build takes over. After detaching the
+Windows window from the WSL hub, run from PowerShell as the Windows user, replacing
+`Ubuntu` with the distro name:
+
+```powershell
+wsl.exe -d Ubuntu -u root -- systemctl edit yaac-hub.service
+```
+
+Save the following text in the drop-in and confirm that
+`wsl.exe -d Ubuntu -u root -- systemctl show -p KillMode yaac-hub.service` prints
+`KillMode=process`. The edit reloads systemd while the hub is still running.
+
+```ini
+[Service]
+KillMode=process
+```
+
+**By hand** (a PC on a build before the desktop updater handled WSL, e.g. 1062 → 1063). In PowerShell, as the user
 (replace `Ubuntu` and the build):
 
 ```powershell
