@@ -212,6 +212,9 @@ pub struct HubConfig {
     pub test_methods: bool,
     /// This host's name, sent in `initialize`.
     pub host_name: String,
+    /// The WSL distro this hub runs in, if any ([`crate::naming::this_wsl_distro`]): its own
+    /// target is then named `<distro> on <host>` (P441). `None` in [`HubConfig::new`].
+    pub wsl_distro: Option<String>,
     /// Stop cleanly on SIGINT / SIGTERM (off in tests that run several hubs in one process).
     pub handle_signals: bool,
     /// A relayed message undelivered this long earns its sender a passive notice
@@ -345,6 +348,7 @@ impl HubConfig {
         config.wsl_distros = Arc::new(lister);
         config.ssh = Some(Arc::new(ssh));
         config.notifier = Some(Arc::new(SystemNotifier));
+        config.wsl_distro = crate::naming::this_wsl_distro();
         Ok(config)
     }
 
@@ -365,6 +369,7 @@ impl HubConfig {
             first_run_always: true,
             test_methods: false,
             host_name: host_name(),
+            wsl_distro: None,
             handle_signals: true,
             undelivered_notice: Duration::from_secs(15 * 60),
             notice_sweep: Duration::from_secs(60),

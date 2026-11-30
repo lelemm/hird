@@ -49,6 +49,7 @@ mod pool;
 pub mod protocol;
 pub mod relay;
 mod server;
+pub mod naming;
 pub mod settings;
 pub mod ssh;
 pub mod tailnet;
@@ -179,6 +180,8 @@ fn run(config: HubConfig, only_if_wanted: bool) -> Result<HubExit, HubError> {
     }
     // A hub moved into this PC's WSL before P429 kept the Windows target's seeded `local`.
     settings.name_windows_target();
+    // This hub's own target is named after this machine, never `local` (P441).
+    settings.name_own_targets(&config.host_name, config.wsl_distro.as_deref());
     if settings.client_id.is_none() {
         settings.client_id = Some(yaac_protocol::ClientId::new(settings::new_id("c")));
     }

@@ -332,7 +332,7 @@ fn connection(state: &AppState, target: &TargetId) -> (Option<(Mark, String)>, b
         return (None, older, false);
     }
     let word = if !t.entry.enabled {
-        "off".to_owned()
+        t.off_detail().map_or_else(|| "off".to_owned(), str::to_owned)
     } else {
         match (&st.status, &st.detail) {
             (ConnectionStatus::Disabled | ConnectionStatus::Stopped, Some(d)) => d.clone(),
@@ -712,5 +712,54 @@ impl NeedsCycle {
     /// The button's tooltip: "Next thread that needs you (N)".
     pub fn tooltip(count: usize) -> String {
         format!("Next thread that needs you ({count})")
+    }
+}
+
+#[cfg(test)]
+mod moved_off_tests {
+    use serde_json::json;
+    use yaac_protocol::TargetId;
+    use yaac_protocol::attach::TargetEntry;
+
+    use crate::attention::Mark;
+    use crate::state::AppState;
+
+    const WHY: &str = "Turned off when the hub moved to tower: On my-pc: reachable only by a hub on that PC. Turn it back on, or set a route to it.";
+
+    fn entry(id: &str, name: &str, transport: serde_json::Value, enabled: bool, state: serde_json::Value) -> TargetEntry {
+        serde_json::from_value(json!({ "id": id, "name": name, "transport": transport, "enabled": enabled, "state": state })).unwrap()
+    }
+
+    /// P441: a target the hub's move turned off says so, and why, wherever it appears — never
+    /// a bare "off" or "offline". One the user turned off stays "off".
+    #[test]
+    fn a_target_the_hubs_move_turned_off_says_why_everywhere() {
+        let mut s = AppState::new();
+        s.set_targets(vec![
+            entry("hub", "tower", json!({ "kind": "local" }), true, json!({ "status": "connected" })),
+            entry("win", "LAPTOP-LEANDRO", json!({ "kind": "windowsInterop", "exe": "/mnt/c/YAAC/yaac.exe" }), false, json!({ "status": "disabled", "detail": WHY })),
+            entry("box", "box", json!({ "kind": "ssh", "host": "box" }), false, json!({ "status": "disabled", "detail": WHY })),
+            entry("deb", "Debian on LAPTOP-LEANDRO", json!({ "kind": "wsl", "distro": "Debian" }), false, json!({ "status": "disabled" })),
+        ]);
+        let id = |s: &str| TargetId::new(s);
+
+        // Sidebar: the machine's header.
+        let (mark_word, _, retry) = super::connection(&s, &id("win"));
+        assert_eq!(mark_word.map(|(_, w)| w).as_deref(), Some(WHY));
+        assert!(!retry, "nothing to retry: it is off");
+        assert_eq!(super::connection(&s, &id("deb")).0.map(|(_, w)| w).as_deref(), Some("off"));
+
+        // Settings → Targets: the Windows row and the SSH row.
+        let v = crate::settings::targets_view(&s);
+        assert_eq!(v.local.as_ref().map(|l| l.0.as_str()), Some("hub"));
+        assert!(s.target(&id("hub")).unwrap().hosts_hub() && !s.target(&id("win")).unwrap().hosts_hub(), "the hub's machine is a badge, not a name");
+        let win = &v.windows[0];
+        assert_eq!((win.mark, win.line.as_str()), (Mark::Off, format!("Off · {WHY}").as_str()));
+        let ssh = &v.ssh[0];
+        assert_eq!(ssh.line, format!("Off · {WHY}"));
+
+        // The composer, starting a thread there.
+        assert_eq!(crate::header::composer_connection_notice(&s, &id("win")).as_deref(), Some(format!("LAPTOP-LEANDRO: {WHY}").as_str()));
+        assert_eq!(crate::header::composer_connection_notice(&s, &id("deb")), None, "turned off by the user: the composer says nothing new");
     }
 }

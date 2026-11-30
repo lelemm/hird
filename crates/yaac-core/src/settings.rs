@@ -128,6 +128,12 @@ pub enum TargetAction {
     UpdateUnavailable(String),
 }
 
+/// The heading of the section of the target the hub runs on (transport `local`).
+pub const HUB_HEADING: &str = "Where the hub runs";
+/// The badge of the target the hub runs on (P441). Its name is its machine's, which stays when
+/// the hub moves; this badge moves with the hub.
+pub const HUB_HERE: &str = "hub here";
+
 /// The heading of the section of this PC's Windows.
 pub const WINDOWS_HEADING: &str = "Windows";
 
@@ -193,7 +199,9 @@ fn ssh_row(t: &TargetRecord, record: Option<&SetupRecord>) -> Option<SshRow> {
         if d.is_empty() { "Offline".to_owned() } else { format!("Offline · {d}") }
     };
     let state_word = |suffix: String| -> String {
-        if !t.entry.enabled {
+        if let Some(why) = t.off_detail() {
+            format!("Off · {why}")
+        } else if !t.entry.enabled {
             format!("Off · {suffix}")
         } else if connected {
             format!("Ready · {suffix}")
@@ -244,7 +252,7 @@ fn ssh_row(t: &TargetRecord, record: Option<&SetupRecord>) -> Option<SshRow> {
 /// "Offline", with the hub's detail after it.
 fn state_line(t: &TargetRecord) -> String {
     let word = match (&t.entry.state.status, t.entry.enabled) {
-        (_, false) | (ConnectionStatus::Disabled, _) => return "Off".to_owned(),
+        (_, false) | (ConnectionStatus::Disabled, _) => return t.off_detail().map_or_else(|| "Off".to_owned(), |why| format!("Off · {why}")),
         (ConnectionStatus::Connected, _) => "Ready",
         (ConnectionStatus::Connecting, _) => "Connecting…",
         (ConnectionStatus::Stopped, _) => "Stopped",

@@ -3,7 +3,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { SessionMessage } from "@anthropic-ai/claude-agent-sdk";
-import { meshFrames, oneLine, splitText, textPart, userItem } from "../src/providers/markup.js";
+import { meshFrames, oneLine, skillCatalog, splitText, textPart, userItem } from "../src/providers/markup.js";
+import { Catalog } from "../src/mesh/catalog.js";
 import { CLAUDE_MARKUP, cleanToolOutput, previewText, promptItem, taskNotice, unwrapToolError } from "../src/providers/claude/markup.js";
 import { historyItems, LiveTranslator } from "../src/providers/claude/translate.js";
 import { CODEX_MARKUP, textWithElements } from "../src/providers/codex/markup.js";
@@ -328,6 +329,45 @@ test("yaac: the handoff preamble is a context part; the user's text follows; the
   assert.doesNotMatch(md.markdown, /YAAC handoff|pasted_content/);
   assert.match(md.markdown, /continue the refactor/);
   assert.match(md.markdown, /log\n\nwhy/);
+});
+
+test("yaac: the skill catalog YAAC appends is a hidden context part, never the user's text (P441)", async () => {
+  const skills = [{ id: "yaac.create-yaac-theme", description: "Create a <custom> theme", revision: "1", automatic: true, bundled: true }];
+  const block = await new Catalog(async () => ({ skills })).instructions("t", "make it blue", true);
+  assert.match(block, /^\n\n<yaac_skill_catalog>/);
+  const sent = `make it blue${block}`;
+
+  // Live and from history, for either harness: the user's words, then the catalog hidden.
+  const claude = userItem({ id: "u1", turnId: "1" }, [textPart(sent)], CLAUDE_MARKUP);
+  const codex = mapItem({ type: "userMessage", id: "u2", content: [{ type: "text", text: sent, text_elements: [] }] } as never, "2", "completed");
+  for (const item of [claude, codex]) {
+    assert.equal(item.kind, "userMessage");
+    const parts = (item as { parts: InputPart[] }).parts as { type: string; text: string; role?: string; label?: string }[];
+    assert.deepEqual(parts[0], T("make it blue"));
+    assert.equal(parts.length, 2);
+    assert.equal(parts[1]!.role, "context");
+    assert.equal(parts[1]!.label, "YAAC skill catalog");
+    assert.match(parts[1]!.text, /yaac\.create-yaac-theme/);
+    assert.doesNotMatch(parts[1]!.text, /<\/?yaac_skill_catalog>/);
+  }
+
+  // A mesh delivery with the catalog after it is still a notice from YAAC.
+  const framed = frameMessages([{ id: "m1", kind: "message", from: "a:1", fromLabel: "Lead · Claude", text: "do the thing", task: true }]);
+  const delivered = userItem({ id: "u3", turnId: "3" }, [textPart(`${framed}${block}`)], CODEX_MARKUP);
+  assert.equal(delivered.kind, "notice");
+  assert.equal((delivered as { text: string }).text, "Task from Lead · Claude · via YAAC");
+  assert.doesNotMatch((delivered as { body: string }).body, /yaac_skill_catalog/);
+
+  // An image-only turn: the catalog alone is no user text.
+  const image = { type: "image", uploadId: "up1" } as InputPart;
+  const alone = userItem({ id: "u4", turnId: "4" }, [textPart(block), image], CLAUDE_MARKUP);
+  assert.deepEqual(((alone as { parts: InputPart[] }).parts).map((p) => (p as { role?: string }).role ?? p.type), ["image", "context"]);
+
+  // Previews and titles leave it out; the tag in the user's own text stays text.
+  assert.equal(previewText(sent), "make it blue");
+  const typed = "what is <yaac_skill_catalog>x</yaac_skill_catalog>?";
+  assert.equal(skillCatalog(typed), null);
+  assert.equal(skillCatalog("<yaac_skill_catalog>\nnot ours\n</yaac_skill_catalog>"), null, "only YAAC's own block");
 });
 
 test("one line: line breaks and control characters become spaces", () => {

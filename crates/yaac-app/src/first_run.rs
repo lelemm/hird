@@ -47,7 +47,12 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, actions: &mut Vec<Actio
         ui.spacing_mut().item_spacing.x = 16.0;
         ui.style_mut().spacing.item_spacing.y = 6.0;
         card(ui, &p, card_w, |ui| {
-            ui.label(RichText::new(v.other_name.as_deref().unwrap_or("This computer")).font(theme::bold(size::SECTION)));
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(v.name.as_deref().unwrap_or("This computer")).font(theme::bold(size::SECTION)));
+                if v.hub_here {
+                    ui.label(widgets::secondary(yaac_core::settings::HUB_HERE, &p));
+                }
+            });
             ui.add_space(8.0);
             if v.checking {
                 ui.label(widgets::secondary("Checking what is installed…", &p));

@@ -3,7 +3,7 @@
 // (its bundled tag constants) and stored transcripts; see the research doc for how.
 
 import type { InputPart, Item } from "../../protocol/generated/types.js";
-import { attr, findElement, oneLine, plainOf, splitText, textPart, trimBlock, unescapeXml, userItem, type MarkerNotice, type MarkupTable, type TagRule } from "../markup.js";
+import { attr, findElement, oneLine, plainOf, splitText, textPart, trimBlock, unescapeXml, userItem, withoutSkillCatalog, type MarkerNotice, type MarkupTable, type TagRule } from "../markup.js";
 
 const context = (tag: string, label: string, whole = false): TagRule => ({ tag, what: { as: "context", label }, ...(whole ? { whole } : {}) });
 
@@ -266,7 +266,7 @@ export function unwrapToolError(text: string): string {
 export function previewText(firstPrompt: string | null | undefined): string | null {
   if (!firstPrompt) return null;
   if (!firstPrompt.includes("<")) return firstPrompt;
-  const plain = plainOf(splitText(firstPrompt, CLAUDE_MARKUP));
+  const plain = plainOf(splitText(withoutSkillCatalog(firstPrompt), CLAUDE_MARKUP));
   return plain || null;
 }
 

@@ -98,7 +98,8 @@ fn a_browser_request_uses_the_first_window_that_accepts() {
 #[test]
 fn a_browser_request_without_an_attached_window_fails_immediately() {
     let home = Home::new();
-    let daemon = FakeDaemon::new("local");
+    // The seeded local target is named after this machine (P441): the harness's `test-host`.
+    let daemon = FakeDaemon::new("test-host");
     home.fakes.add(&daemon);
     let mut config = home.config();
     config.seed_local_target = true;

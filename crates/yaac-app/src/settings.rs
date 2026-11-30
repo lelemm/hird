@@ -308,13 +308,15 @@ fn targets(ui: &mut egui::Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
     }
     let v = targets_view(&app.client.state);
 
-    widgets::heading(ui, "Local");
+    widgets::heading(ui, yaac_core::settings::HUB_HEADING);
     if let Some((id, enabled)) = &v.local
         && let Some(target) = app.client.state.target(id)
     {
         ui.horizontal(|ui| {
             ui.set_min_height(30.0);
-            ui.label("This computer");
+            // Named by its machine (P441); "hub here" is a badge, not part of the name.
+            ui.label(target.entry.name.as_str());
+            ui.label(widgets::secondary(yaac_core::settings::HUB_HERE, &p));
             let status = match target.entry.state.status {
                 ConnectionStatus::Connected => "Connected",
                 ConnectionStatus::Connecting => "Connecting…",

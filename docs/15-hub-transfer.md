@@ -185,8 +185,16 @@ request carries the transfer's `opId`.
   sentence).
 - **WSL** targets and the PC's **local** Windows target cannot be reached from Linux: they stay in
   the list, disabled, with "On <pc>: reachable only by a hub on that PC" (the target's
-  `movedUnreachable` field). Their threads stay in
-  their `yaacd` journals; moving the hub back brings them back.
+  `movedUnreachable` field; an optional `movedTo` names the host the hub moved to, else the
+  hub reading the file is it). Their threads stay in
+  their `yaacd` journals; moving the hub back brings them back. The new hub reports such a target
+  `disabled` with the detail *Turned off when the hub moved to ‹host›: ‹reason›. Turn it back on,
+  or set a route to it.*, shown wherever the target appears, and answers agent requests to it with
+  that sentence (`target_offline`, `data.turnedOff`) (P441, [07](07-ui.md#target-names-p441)).
+  Turning it on, or a new transport, removes both fields.
+- **Names do not change** (P441): every target is named by its machine (host name, *‹distro› on
+  ‹host›*), so a move rewrites no name and none says *local* or *the hub*; which target hosts the
+  hub is its transport, `local`, shown as *hub here*.
 - **To this PC's Windows** (from a hub in its WSL): X becomes `local`, the old hub's own `local`
   target becomes `wsl {distro}` again (`WSL_DISTRO_NAME`; from an SSH server it is unreachable
   as above), and the other WSL and SSH targets stay.
@@ -429,7 +437,9 @@ Target transport: `windowsInterop { exe }`, the PC's Windows `yaacd` reached fro
 **Its name and its updates** (P429, *Proposed*). The move names it **This PC (Windows)** when it
 still has the name the Windows hub seeded for its local target (`local`, `local (2)`, …) — in
 the hub in WSL, *local* is the distro — and a hub starting with such a settings file renames it
-the same way; a name the user chose is kept. Its connector declares the `yaacd` build it starts
+the same way; a name the user chose is kept. Since P441 that name is only until it connects: it
+then takes the PC's host name, and a Windows hub that already named its own target after the PC
+leaves nothing to rename. Its connector declares the `yaacd` build it starts
 (`Connector::daemon_build`): the hub's own daemon build, since `yaac.exe local-daemon` starts
 the bundle of the install, and the hub in WSL is that install's release (the move places this
 build's Linux hub; an update of YAAC for Windows brings the hub to its build, P423). So an

@@ -62,6 +62,19 @@ impl TargetRecord {
         self.entry.state.status == ConnectionStatus::Connected
     }
 
+    /// Whether the hub runs on this target's machine (its transport is `local`): shown as a
+    /// "hub here" badge, never in the name, which stays when the hub moves (P441).
+    pub fn hosts_hub(&self) -> bool {
+        matches!(self.entry.transport, TargetTransport::Local(_))
+    }
+
+    /// Why the target is off, when the hub said: "Turned off when the hub moved to box: …"
+    /// (P441). Every view that shows the target shows this instead of a bare "off"/"offline".
+    pub fn off_detail(&self) -> Option<&str> {
+        let off = !self.entry.enabled || self.entry.state.status == ConnectionStatus::Disabled;
+        self.entry.state.detail.as_deref().filter(|d| off && !d.trim().is_empty())
+    }
+
     /// Whether the hub is restarting this target's daemon for an update.
     pub fn daemon_updating(&self) -> bool {
         self.entry.enabled && self.entry.state.update.as_ref().is_some_and(|u| u.phase == DaemonUpdatePhase::Updating)

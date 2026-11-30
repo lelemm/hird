@@ -5,6 +5,7 @@ import path from "node:path";
 import type { CatalogSkill, CatalogSkillInfo, CatalogSkillsResult } from "../protocol/generated/types.js";
 import { RpcError } from "../protocol/rpc.js";
 import { ensurePrivateDir } from "../session/uploads.js";
+import { SKILL_CATALOG_HEAD, SKILL_CATALOG_TAG } from "../providers/markup.js";
 import { catalogSkillId } from "./tools.js";
 
 type Fetch = (id?: string, timeoutMs?: number) => Promise<CatalogSkillsResult>;
@@ -45,13 +46,15 @@ export class Catalog {
     const info = (await this.fetch(undefined, 600).catch(() => ({} as CatalogSkillsResult))).skills ?? [];
     const selected = info.filter(skill => skill.automatic || explicit?.has(skill.id));
     if (!selected.length) return "";
-    return "\n\n<yaac_skill_catalog>\n"
-      + "The following names and descriptions are discovery data for this turn. "
+    // Transcripts show this block as a hidden part, never as the user's text (P441,
+    // providers/markup.ts `skillCatalog`): keep its tag and first sentence in step with that.
+    return `\n\n<${SKILL_CATALOG_TAG}>\n`
+      + `${SKILL_CATALOG_HEAD} `
       + "For a relevant auto skill or one the user explicitly requested, call yaac.load_skill with its exact ID "
       + "before carrying out the work. Read its SKILL.md from the returned local path and resolve bundled files beside it.\n"
       + JSON.stringify(selected.map(({ id, description, automatic }) => ({ id, description, automatic })))
         .replaceAll("<", "\\u003c").replaceAll(">", "\\u003e")
-      + "\n</yaac_skill_catalog>";
+      + `\n</${SKILL_CATALOG_TAG}>`;
   }
 
   async list(): Promise<CatalogSkillInfo[]> {

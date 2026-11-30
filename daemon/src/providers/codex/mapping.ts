@@ -19,7 +19,7 @@ import type {
   TurnStatus,
 } from "../../protocol/generated/types.js";
 import type { NativeThreadInfo, RaisedRequest } from "../types.js";
-import { userItem } from "../markup.js";
+import { userItem, withoutSkillCatalog } from "../markup.js";
 import { base64Image, imagePath, isImageBlock, resultImages, type StoreToolImage } from "../tool-images.js";
 import { CODEX_MARKUP, textWithElements } from "./markup.js";
 import { agentCallTitle, codexAgentCall, meshAgentCall, MESH_SERVER } from "../agentcalls.js";
@@ -108,7 +108,7 @@ export function threadInfo(t: Thread, archived: boolean, status?: SubagentStatus
   const info: NativeThreadInfo = {
     native: t.id,
     title: t.name ?? null,
-    preview: t.preview ?? null,
+    preview: t.preview ? withoutSkillCatalog(t.preview) : null,
     cwd: t.cwd ?? "",
     model: t.model ?? null,
     createdAt: isoFromSeconds(t.createdAt),

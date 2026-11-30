@@ -580,6 +580,7 @@ never reach a `userMessage` and are not listed.
 | --- | --- | --- |
 | `[Task from … — via YAAC …]`, `[Message from …]`, `[Result from …]`, `[Notice from YAAC about …]` … `[End of …]`; `[YAAC introduction]` | `mesh/format.ts` (`frameMessages`): the input of a turn the mesh starts | A notice from YAAC, "Task from ‹label› · via YAAC", the bodies (frames off) as its body. YAAC's journal already shows such a turn as `meshReceived`. |
 | `[YAAC handoff] …` up to `---`, before the user's first message | `session/handoff.ts` (`preamble`) | `context` "YAAC handoff note"; the user's text after it is theirs |
+| `<yaac_skill_catalog>` *The following names and descriptions are discovery data for this turn.* … `</yaac_skill_catalog>` at the end of the text | `mesh/catalog.ts` (`instructions`): appended to a turn's input when a catalog skill is selected | `context` "YAAC skill catalog" after the user's parts; a mesh delivery with it is still the notice. Only a block that ends the text and opens with that sentence (P441) |
 
 The fork's handoff transcript (`renderTranscript`) carries typed text, pastes and commands, never
 `context` parts.
