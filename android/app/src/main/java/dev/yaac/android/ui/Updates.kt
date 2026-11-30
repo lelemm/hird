@@ -235,9 +235,10 @@ private fun DaemonRow(d: Card.Daemon, hubCount: Int) {
             type.small, c.muted, modifier = Modifier.weight(1f))
         if (d.canUpdateNow) TextAction("Update now") { if (d.requiresConfirmation) confirming = true else send() }
     }
+    // The controller's words (how many turns it interrupts); a fallback only for an older one.
     if (confirming) androidx.compose.material3.AlertDialog(onDismissRequest = { confirming = false }, containerColor = c.raised, tonalElevation = 0.dp,
-        title = { T("Update yaacd on ${d.target} now?", type.heading) },
-        text = { T("Turns running on ${d.target} are interrupted while its yaacd restarts on the new build. Waiting updates it as soon as it is idle.", type.ui, c.muted) },
+        title = { T(d.confirm?.title ?: "Update yaacd on ${d.target} now?", type.heading) },
+        text = { T(d.confirm?.text ?: "Turns running on ${d.target} are interrupted. Waiting updates it as soon as it is idle.", type.ui, c.muted) },
         confirmButton = { TextAction("Update now", color = c.failure) { confirming = false; send() } },
         dismissButton = { TextAction("Cancel") { confirming = false } })
 }

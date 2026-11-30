@@ -211,7 +211,6 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, now
     crate::dialogs::fork(ui.ctx(), app, actions);
     crate::dialogs::delete(ui.ctx(), app, actions);
     crate::dialogs::archive(ui.ctx(), app, actions);
-    crate::dialogs::update_now(ui.ctx(), app, actions);
     crate::dialogs::bulk_archive(ui.ctx(), app, actions);
     crate::dialogs::move_dialog(ui.ctx(), app, actions);
     crate::dialog_ui::inbox_modal(ui.ctx(), app, actions);

@@ -848,6 +848,8 @@ pub(crate) const RECLAIM_AFTER: std::time::Duration = std::time::Duration::from_
 #[cfg(feature = "hub")]
 pub(crate) struct DeskHubs {
     pub saved: hubs::SavedHubs,
+    build_probes: Option<std::sync::mpsc::Receiver<(String, String)>>,
+    next_build_probe: Option<std::time::Instant>,
     /// This PC's hub: its files, the binary, the login entry.
     local: AttachConfig,
     /// This PC's hub moved away (its tombstone, or a `hub/moved` the window followed).
@@ -906,7 +908,7 @@ impl DeskHubs {
                 startup_move = Some(format!("{old} moved to {destination}; switched"));
             }
         }
-        Self { saved, local, moved_here, startup_move, add_error: None, reclaiming: None, wsl_update: None, wsl_ops: None, wsl_build: crate::BUILD, wsl_checked: false, wsl_tried: false, wsl_note: None,
+        Self { saved, build_probes: None, next_build_probe: None, local, moved_here, startup_move, add_error: None, reclaiming: None, wsl_update: None, wsl_ops: None, wsl_build: crate::BUILD, wsl_checked: false, wsl_tried: false, wsl_note: None,
             local_ops: None, local_job: None, local_error: None, usage: None, usage_rx: None }
     }
 
@@ -915,7 +917,7 @@ impl DeskHubs {
     pub(crate) fn for_test(saved: hubs::SavedHubs) -> Self {
         let paths = yaac_hub::HubPaths { config_dir: "c".into(), data_dir: "d".into(), runtime_dir: "r".into() };
         let local = AttachConfig { paths, exe: std::path::PathBuf::new(), autostart: None, start_timeout: std::time::Duration::from_secs(1), remote: None, bridge: None, expected_hub_id: None };
-        Self { saved, local, moved_here: None, startup_move: None, add_error: None, reclaiming: None, wsl_update: None, wsl_ops: None, wsl_build: crate::BUILD, wsl_checked: false, wsl_tried: false, wsl_note: None,
+        Self { saved, build_probes: None, next_build_probe: None, local, moved_here: None, startup_move: None, add_error: None, reclaiming: None, wsl_update: None, wsl_ops: None, wsl_build: crate::BUILD, wsl_checked: false, wsl_tried: false, wsl_note: None,
             local_ops: None, local_job: None, local_error: None, usage: None, usage_rx: None }
     }
 
@@ -982,6 +984,55 @@ impl DeskHubs {
             ctx.request_repaint();
         }).ok()?;
         Some(rx)
+    }
+
+    /// Refresh the last observed builds of inactive direct routes on a worker. A bridge is
+    /// observed when selected, using that hub's normal attachment.
+    fn poll_saved_builds(&mut self, ctx: &egui::Context) {
+        if let Some(rx) = &self.build_probes {
+            loop {
+                match rx.try_recv() {
+                    Ok((key, build)) if key != self.saved.current().key() => self.saved.record_build(&key, &build),
+                    Ok(_) => {}
+                    Err(std::sync::mpsc::TryRecvError::Empty) => return,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => break,
+                }
+            }
+            self.build_probes = None;
+        }
+        if !self.saved.several() || yaac_core::update::build_number(crate::BUILD).is_none() {
+            return;
+        }
+        let now = std::time::Instant::now();
+        if let Some(at) = self.next_build_probe.filter(|at| *at > now) {
+            ctx.request_repaint_after(at - now);
+            return;
+        }
+        self.next_build_probe = Some(now + yaac_core::update::CHECK_INTERVAL);
+        let routes: Vec<_> = self.saved.hubs.iter().enumerate()
+            .filter(|(i, hub)| *i != self.saved.selected && hub.bridge().is_none())
+            .map(|(_, hub)| {
+                let mut config = self.config_for(hub);
+                config.expected_hub_id.clone_from(&hub.hub_id);
+                (hub.key(), config)
+            }).collect();
+        if !routes.is_empty() {
+            let (send, receive) = std::sync::mpsc::channel();
+            let repaint = ctx.clone();
+            if std::thread::Builder::new().name("yaac-hub-builds".into()).spawn(move || {
+                for (key, config) in routes {
+                    if let Some(build) = crate::attach::probe_build(&config) {
+                        if send.send((key, build)).is_err() { break; }
+                        repaint.request_repaint();
+                    }
+                }
+                drop(send);
+                repaint.request_repaint();
+            }).is_ok() {
+                self.build_probes = Some(receive);
+            }
+        }
+        ctx.request_repaint_after(yaac_core::update::CHECK_INTERVAL);
     }
 
     #[cfg(all(target_os = "linux", feature = "desktop"))]
@@ -1575,17 +1626,15 @@ impl YaacApp {
         if self.desk_hubs.as_ref().is_some_and(|d| d.wsl_hub().is_some()) {
             return self.install_update_after_wsl_hub();
         }
-        self.updater.install()?;
-        self.shell.quit(&self.ctx);
-        Ok(())
+        self.updater.install(&self.ctx)
     }
 
     #[cfg(all(target_os = "linux", feature = "desktop"))]
     fn restart_linux_window(&mut self) -> Result<(), String> {
         #[cfg(feature = "hub")]
         let save_hub = {
-            if self.desk_hubs.as_ref().is_some_and(|d| d.local_hub_selected() || d.local_job.is_some()) {
-                return Err("Switch to a remote hub before restarting this window to update.".into());
+            if self.desk_hubs.as_ref().is_some_and(|d| d.local_job.is_some()) {
+                return Err("Wait for the local hub operation before restarting this window to update.".into());
             }
             if self.desk_hubs.as_ref().is_some_and(|d| d.saved.pending()) {
                 return Err("Wait for the hub to answer before restarting to update.".into());
@@ -2225,8 +2274,6 @@ impl YaacApp {
     pub(crate) fn attach_selected_hub(&mut self) {
         let Some(desk) = self.desk_hubs.as_ref().filter(|d| !d.saved.needs_choice()) else { return };
         let config = desk.config();
-        #[cfg(all(target_os = "linux", feature = "desktop"))]
-        self.updater.follow_hub(false, None);
         self.client.flush_drafts();
         self.keep_device_drafts(true);
         let (conn, client, backend) = connect_hub(config, &self.ctx);
@@ -2238,6 +2285,7 @@ impl YaacApp {
         self.browser_agent = Default::default();
         self.ui.composer_history_loading = None;
         self.ui.transfer_asked = false;
+        self.ui.pc_update_confirm = false;
         self.ui.transfer_target = None;
         self.ui.hubs_menu = false;
     }
@@ -2332,6 +2380,9 @@ impl YaacApp {
         }
         let status = h.attach.lock().map_or(LinkStatus::Closed, |a| a.status());
         if let Some(d) = &mut self.desk_hubs {
+            if let Some(build) = self.client.state.hub.build.as_deref() {
+                d.saved.record_build(&d.saved.current().key(), build);
+            }
             // The saved entry learns the hub's name and id.
             if self.client.state.hub.attached {
                 d.saved.hello(self.client.state.hub.hub_id.as_deref(), self.client.state.hub.host_name.as_deref());
@@ -2475,9 +2526,10 @@ impl YaacApp {
             self.client.state.hub.last_error = Some(format!("{line} Settings → Hubs → Start the hub here again."));
         }
         match self.client.state.hub.outcome.clone() {
-            // A hub on another machine (the Android client over Tailscale) is never shut down or
-            // replaced from here: it falls to the next arm and is reported.
-            HelloOutcome::HubOutdated { .. } if !h.restarted && !h.config.is_remote() => {
+            // Keep the existing local development-build replacement. Published builds use the
+            // same explicit hub update request on every route.
+            HelloOutcome::HubOutdated { ref hub_build } if !h.restarted && !h.config.is_remote()
+                && !yaac_core::update::offers_host_update(crate::BUILD, Some(hub_build)) => {
                 if !h.shutdown_sent {
                     self.client.shutdown_hub();
                     h.shutdown_sent = true;
@@ -2495,33 +2547,25 @@ impl YaacApp {
                 }
             }
             HelloOutcome::HubOutdated { hub_build } => {
-                // A hub on another machine is never replaced from here: say what to update.
-                // An older one in this PC's WSL is brought to this build (P423), once.
+                // The coordinator offers a hub update on the current attach route.
                 let note = self.desk_hubs.as_ref().and_then(|d| d.wsl_note.clone());
                 #[cfg(all(target_os = "linux", feature = "desktop"))]
                 let note = note.or_else(|| (h.config.is_remote() && !hub_build.is_empty()).then(||
                     crate::updater::older_hub_message(&hub_build)));
                 self.client.state.hub.last_error = Some(note.or_else(|| h.config.mismatch_text_for(self.desk_hubs.is_some()))
                     .unwrap_or_else(|| format!("The running hub ({hub_build}) could not be replaced by this build.")));
-                if h.config.bridge.is_some() && !hub_build.is_empty() {
-                    self.wsl_hub_outdated(&hub_build);
-                }
             }
             HelloOutcome::WindowOutdated { message } => {
-                let message = h.config.mismatch_text_for(self.desk_hubs.is_some()).unwrap_or(message);
-                // The hub's build, read from its refusal: every client keeps it (the phone offers
-                // that exact build's app from it, docs/17-updates.md rule 3).
                 let hub_build = self.client.state.hub.build.clone();
+                let message = h.config.mismatch_text_for(self.desk_hubs.is_some()).unwrap_or(message);
                 #[cfg(all(target_os = "linux", feature = "desktop"))]
-                let message = if self.updater.follow_hub(h.config.is_remote(), hub_build.as_deref()) {
-                    let build = hub_build.as_deref().expect("exact update needs a build");
-                    format!("The hub runs YAAC {build}. Update this window to {build}.")
-                } else if h.config.is_remote() && self.updater.package_managed() {
+                let message = if self.updater.package_managed() {
                     format!("{message} {}", crate::updater::PACKAGE_MANAGED)
                 } else {
                     message
                 };
-                // Attach to nothing: this window is older than the hub.
+                // Attach to nothing: this window is older than the hub. The refused client
+                // keeps the hub's build on every platform (`refused_client`).
                 let c = refused_client(message, hub_build, h.config.is_remote());
                 self.browsers = Default::default();
                 self.preview_ui = Default::default();
@@ -2792,6 +2836,32 @@ impl YaacApp {
         }
     }
 
+    /// The coordinator's offer for this window and every saved hub.
+    pub(crate) fn update_offers(&self) -> yaac_core::update::UpdateOffers {
+        use yaac_core::update::{HubBuild, ReleaseCheck, coordinate};
+        let hub = &self.client.state.hub;
+        let latest = match &self.updater.check {
+            ReleaseCheck::Latest { version, build } => Some(format!("{version}+{build}")),
+            _ => None,
+        };
+        #[cfg(feature = "hub")]
+        if let Some(d) = &self.desk_hubs {
+            let hubs = d.saved.hubs.iter().enumerate().map(|(i, saved)| HubBuild {
+                id: saved.key(),
+                name: Some(saved.name()),
+                build: if i == d.saved.selected { hub.build.clone().or_else(|| saved.build.clone()) } else { saved.build.clone() },
+            });
+            return coordinate(crate::BUILD, hubs, latest.as_deref());
+        }
+        let tracked = self.hub_address().is_some() || hub.build.is_some();
+        let hubs = tracked.then(|| HubBuild {
+            id: hub.hub_id.clone().or_else(|| self.hub_address().map(str::to_owned)).unwrap_or_else(|| "local".into()),
+            name: hub.host_name.clone(),
+            build: hub.build.clone(),
+        });
+        coordinate(crate::BUILD, hubs, latest.as_deref())
+    }
+
     pub(crate) fn upkeep(&mut self, ctx: &egui::Context) {
         // Apply everything that arrived since the last frame: a burst of events becomes one
         // repaint. Arrivals from a real hub wake the window through the link's waker.
@@ -2831,6 +2901,14 @@ impl YaacApp {
         }
         #[cfg(feature = "hub")]
         self.hub_upkeep();
+        #[cfg(feature = "hub")]
+        if let Some(desk) = &mut self.desk_hubs {
+            desk.poll_saved_builds(ctx);
+        }
+        let offers = self.update_offers();
+        let hub_build = offers.ui.as_ref().filter(|ui| ui.source == yaac_core::update::UpdateSource::Hub).map(|ui| ui.build.as_str());
+        let allow_latest = offers.hubs.iter().all(|h| h.relation == yaac_core::update::BuildRelation::Equal);
+        self.updater.follow_hub(hub_build, allow_latest);
         #[cfg(feature = "hub")]
         self.transfer_upkeep();
         #[cfg(feature = "hub")]
@@ -3023,17 +3101,17 @@ impl YaacApp {
             #[cfg(feature = "hub")]
             ui.scope_builder(egui::UiBuilder::new().max_rect(rest), |ui| crate::first_run::choose_hub(ui, self, &mut actions));
             false
-        } else if let HelloOutcome::WindowOutdated { message } = &self.client.state.hub.outcome
+        } else if matches!(self.client.state.hub.outcome, HelloOutcome::WindowOutdated { .. } | HelloOutcome::HubOutdated { .. })
             && !self.ui.settings
         {
             ui.painter().rect_filled(window, 0.0, p.bg);
-            let remote_desktop = self.client.state.hub.last_error.is_some();
+            let message = match &self.client.state.hub.outcome {
+                HelloOutcome::WindowOutdated { message } => message.clone(),
+                _ => self.client.state.hub.last_error.clone().unwrap_or_else(|| "The hub runs an older build of YAAC.".into()),
+            };
             ui.scope_builder(egui::UiBuilder::new().max_rect(rest), |ui| {
-                #[cfg(all(target_os = "linux", feature = "desktop"))]
                 let caption = self.updater.hub_caption();
-                #[cfg(not(all(target_os = "linux", feature = "desktop")))]
-                let caption = None;
-                card_update = crate::first_run::update_needed(ui, &p, message, remote_desktop, caption.as_ref(), &mut actions);
+                card_update = crate::first_run::update_needed(ui, self, &message, caption.as_ref(), &mut actions);
             });
             false
         } else if self.ui.settings {
@@ -3064,6 +3142,7 @@ impl YaacApp {
             None => {}
         }
         crate::dialogs::update_notice(ui.ctx(), self);
+        crate::dialogs::update_now(ui.ctx(), self, &mut actions);
         crate::dialogs::mode_confirm(ui.ctx(), self, &mut actions);
         crate::dialogs::ultrafast_confirm(ui.ctx(), self, &mut actions);
         crate::dialogs::mute(ui.ctx(), self, &mut actions);

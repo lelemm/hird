@@ -2,29 +2,84 @@
 
 ## Linux desktop on Arch
 
-Download `yaac-linux-x86_64.tar.gz` from the same release as the hub. Check the archive's
-size and SHA-256 against its `desktop-linux-x86_64` entry in `manifest.json`. It contains the
-egui desktop binary, an application launcher, and an icon. The binary targets x86_64 Linux
-with glibc 2.35 or later.
+Download `yaac-linux-x86_64.tar.gz` from the same release as the hub, and that release's
+`manifest.json`. The archive holds the egui desktop binary, an application launcher, an icon,
+`install.sh` and `uninstall.sh`. The binary targets x86_64 Linux with glibc 2.35 or later.
 
 In a Hyprland session, use your GPU's EGL/OpenGL and Vulkan drivers (Mesa or the matching
 NVIDIA userspace drivers). The file picker uses `xdg-desktop-portal` and a FileChooser
 backend such as `xdg-desktop-portal-gtk`, which can run alongside
 `xdg-desktop-portal-hyprland`. For rendering in software, install Mesa's CPU drivers.
 
+### Install from zero
+
+With `manifest.json` in the same directory as the archive:
+
 ```sh
 tar -xzf yaac-linux-x86_64.tar.gz
-cd yaac-linux-x86_64
-install -D -m 755 yaac "$HOME/.local/bin/yaac"
-data_dir="${XDG_DATA_HOME:-$HOME/.local/share}"
-install -D -m 644 yaac.desktop "$data_dir/applications/yaac.desktop"
-install -D -m 644 yaac.svg "$data_dir/icons/hicolor/scalable/apps/yaac.svg"
+./yaac-linux-x86_64/install.sh
 ```
 
-The launcher looks for `yaac` on the session's `PATH`. Include `~/.local/bin` there or set
-`Exec` in the installed desktop entry to the binary's absolute path. If you already use
-`~/.local/bin/yaac` for the headless hub, install the window at a separate path and set
-`Exec` accordingly.
+`install.sh` runs as you, never as root (17-updates rule 6). It:
+
+- checks the archive's size and SHA-256 against its `desktop-linux-x86_64` entry in
+  `manifest.json` (using `python3` or `jq`), and checks that the binary prints that build's
+  `yaac --version`. If the check fails, it installs nothing. Without a manifest beside the
+  archive, it says the archive was not checked. To check it by hand, compare
+  `wc -c` and `sha256sum` of the archive with the manifest entry. `--no-verify` skips the
+  check.
+- installs `~/.local/bin/yaac`, `$XDG_DATA_HOME/applications/yaac.desktop` and
+  `$XDG_DATA_HOME/icons/hicolor/scalable/apps/yaac.svg` (`$XDG_DATA_HOME` defaults to
+  `~/.local/share`). Each file is renamed into place over a temporary copy. The launcher's
+  `Exec` is the binary's absolute path, so it works when the session's `PATH` lacks
+  `~/.local/bin`. It never adds an argument such as `--hub`.
+- copies `uninstall.sh` to `$XDG_DATA_HOME/yaac/uninstall.sh`. It records the four files in
+  `$XDG_DATA_HOME/yaac/installed-files`, and the uninstaller removes only these.
+- refreshes the desktop and icon caches with `update-desktop-database` and
+  `gtk-update-icon-cache`, if they are installed.
+- never creates, starts or restarts a hub, and never touches settings or data. It prints what
+  it did and how to start YAAC: from the application launcher, or `~/.local/bin/yaac`.
+
+If you already use `~/.local/bin/yaac` for a manually installed headless hub, the window's
+binary replaces it. It is the same program with a window.
+
+### Upgrade
+
+Run the new archive's `install.sh` the same way. It is idempotent, and on an existing install
+it acts as an upgrade: it says which build it replaced. An open window keeps its build until
+restarted. On an upgrade it runs the new build's `yaac autostart sync`, so the app updates a
+wanted local hub's login start (its systemd user unit, or the XDG entry). It does not restart
+that hub. A newer window offers **Update YAAC on this computer** (rule 1). The window's own
+updater ([P436](#updating-on-linux-p436)) updates the same three paths in place. It keeps the
+absolute `Exec` line, so the two ways of updating can be mixed.
+
+### Remove
+
+```sh
+~/.local/share/yaac/uninstall.sh            # keeps settings and data
+~/.local/share/yaac/uninstall.sh --purge    # also deletes them, after typing "delete"
+```
+
+The archive's own `uninstall.sh` works the same way. If a hub runs or is set up on this
+computer (its systemd user unit, its XDG login entry, or its socket), the uninstaller asks the
+app to stop it: `yaac hub --retire` (as removing **This PC** in Settings → Hubs, which also
+removes the hub's unit files), then `yaac autostart off`. The agents on the targets keep running. Only if the app cannot do that
+does it disable the unit and remove the unit files YAAC writes (`yaac-hub.service`,
+`yaac-hub-rollback.service`, the `60-yaac-rollback.conf` and `90-yaac-keep-agents.conf`
+drop-ins) and the login entry. It
+then removes the files listed in `installed-files`, and nothing else.
+
+Settings (`$XDG_CONFIG_HOME/yaac`) and data (`$XDG_DATA_HOME/yaac`) are kept unless `--purge`
+is given. `--purge` asks for confirmation, or takes `--yes` instead. It refuses if the hub
+might still be running. `~/.yaac`, the agent daemon a hub uses to run agents on this computer,
+is always kept, because a hub elsewhere may use this computer as an SSH target. Delete it by
+hand if no hub does. Hubs on other computers are not touched.
+
+`scripts/test-linux-install.sh` tests install, upgrade, the manifest check, uninstall and
+`--purge` in a temporary `HOME`. With an extracted archive as its argument, it also installs and
+removes the real binary. CI runs it on every Linux desktop build.
+
+### Using it
 
 Enable **Settings → Android → Allow the Android client over Tailscale** on the hub's
 computer. Sign into Tailscale with the same account on Arch. Open YAAC and enter the hub's
@@ -347,9 +402,8 @@ come from your package manager.*
   itself with its original arguments.
 - A verified pending update can also install on the next start. YAAC marks it attempted
   before replacing files. If the attempt fails, the window reports it with the path to
-  `install.log`. The same pending update is never attempted again. With **This PC**
-  selected, installation waits until the window uses a remote hub, so restarting for an
-  update cannot trigger a local hub handover.
+  `install.log`. The same pending update is never attempted again. The local hub can be
+  updated separately from **Settings → Advanced → Hub** after the window restarts.
 
 ### Updating with the hub in WSL
 
@@ -407,29 +461,31 @@ The window cannot start the service by itself as the user (it needs root); the l
 
 ### Updating from the phone
 
-**Confirmed** (P403, P432). When the [Android app](14-android.md#what-it-is-p372) runs a
-**newer** release build than the PC's hub, the phone's **Settings → About** shows **Update YAAC
-on <pc> to build <n>**. After a confirmation, the phone sends the hub `hub/update/request
-{ build, opId }` with its own build. That request is part of the attach protocol's
-[frozen core](09-compatibility.md#the-frozen-core), so the older hub accepts it even though it
-refuses everything else from a client of another build.
+[The shared update coordinator](17-updates.md) offers **Update YAAC on <pc> to build <n>**
+when a phone or desktop window runs a newer release build than that hub. The action sends
+`hub/update/request { build, opId }` after confirmation. The local socket, `hub-bridge`, and
+Tailscale all use the same request. It is part of the attach protocol's
+[frozen core](09-compatibility.md#the-frozen-core) and can be used after a build mismatch.
 
-The hub checks, in this order, and refuses with a reason (never silently):
+If a hub is newer, the phone instead offers **Update YAAC on this phone to build N**.
+With several saved hubs the phone targets the newest observed hub. It downloads the APK
+from that exact build's manifest, checks its size and SHA-256 again before opening the
+Android installer, and asks for permission to install apps if needed. Once the phone and
+its hubs agree on a build, it can offer a newer GitHub release.
 
 | Check | Refusal |
 | --- | --- |
-| The client attached over Tailscale and was admitted as this host's own login ([02](02-architecture.md#attaching-over-tailscale)). A window on the PC updates itself. A Linux hub run by systemd also takes the request from a window on its own computer (P453). | `update_not_allowed` |
-| It said `hub/hello` first (any build). | `hello_required` |
-| The build is a release build, `<version>+<digits>`, and its number is **higher** than the hub's. The hub is a release build too. Never the same build, never a downgrade. | `update_not_newer` |
-| This host can install YAAC this way. The hub runs on Windows, serves that PC from WSL with a `windowsInterop` target, or is the main process of a systemd unit running `<data>/bin/yaac` on Linux (P453). | `update_unsupported` ("not supported on this host") |
+| The client said `hub/hello` first, on any attach route. | `hello_required` |
+| Both builds are release builds, `<version>+<digits>`, and the requested build number is **higher** than the hub's. | `update_not_newer` |
+| The host can install YAAC this way. It runs on Windows, serves that PC from WSL with a `windowsInterop` target, or runs as a supported Linux systemd service. | `update_unsupported` |
 | No other update is running or installing. | `update_in_progress` |
-| GitHub has the **published** release `v<version>-build.<n>`, whose `manifest.json` names exactly that build and lists an installer and, for WSL, a Linux hub for its architecture. | `update_unavailable` |
+| An exact release has a manifest with the requested build and its host's required artifacts. Lookup accepts `v<version>` and `v<version>-build.<n>` and follows the release list's pages. | `update_unavailable` |
 
 The answer comes once the release is found: `{ build, size }`. The work runs on a thread of the
 hub's own, not on its I/O thread and not in its small upload pool (a download can take minutes).
 It uses the window updater's code (`yaac-app/src/updater.rs`, `HubInstaller`): the installer is
-downloaded into the same `%LOCALAPPDATA%\yaac\updates\`. Its size and SHA-256 are checked
-against that release's manifest as the bytes arrive. Only then is `pending.json` written and
+downloaded into a pending folder separate from the window's downloads. Its size and SHA-256
+are checked against that release's manifest during download and just before launching Setup. Only then is `pending.json` written and
 marked `attempted`. Setup is started with `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-
 /RELAUNCH /LOG=<updates>\install.log`. From there it is an ordinary upgrade
 ([Install and upgrade](#install-and-upgrade)). The installer runs `yaac quit`, which closes the
@@ -542,8 +598,8 @@ is serving, stage 0 starts the newest installed build.
 The hub then moves the target over: when the serving `yaacd` has a lower build number than
 the bundle it just installed, it asks it to hand over when idle (`daemon/handover`), sees the
 stream end, reconnects over the same single path, and stage 0 starts the newest installed
-build. **Update now** on the thread banner does the same at once, interrupting running turns
-(asking first when there are any). A pair of builds is asked at most once; if the old build
+build. **Update now** in **Settings → Advanced → Hub** and on the thread banner does the same at
+once, with a confirmation when it interrupts running turns. A pair of builds is asked at most once; if the old build
 comes back, the target's row in Components says so instead of asking again
 ([how the hub does it](02-architecture.md#one-serving-daemon-per-user), P91–P93).
 

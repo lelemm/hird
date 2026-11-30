@@ -35,9 +35,12 @@ object UpdateCards {
          * not attached yet and the card says so with no button.
          */
         data class Hub(val key: String, val name: String, val hubBuild: String?, val build: String, val row: JsonObject?) : Card
-        /** yaacd on [target] (on hub [name]) will update when idle; **Update now** when [canUpdateNow]. */
+        /**
+         * yaacd on [target] (on hub [name]) will update when idle; **Update now** when
+         * [canUpdateNow], asking first with [confirm] when it would interrupt turns.
+         */
         data class Daemon(val key: String, val name: String, val id: String, val target: String, val status: String,
-                          val canUpdateNow: Boolean, val requiresConfirmation: Boolean) : Card
+                          val canUpdateNow: Boolean, val requiresConfirmation: Boolean, val confirm: ActionConfirm? = null) : Card
     }
 
     /** The coordinator's input: `[{id, name, build}]` per saved hub (docs/17-updates.md, Coordinator contract). */
@@ -85,7 +88,8 @@ object UpdateCards {
         for (hub in hubs) for (d in hub.shell["updates"]["daemons"].objects) {
             val id = d["id"].text ?: continue
             out += Card.Daemon(hub.key, hub.name, id, d["name"].text ?: id, d["status"].text ?: "",
-                d["canUpdateNow"].flag(), d["requiresConfirmation"].flag(true))
+                d["canUpdateNow"].flag(), d["requiresConfirmation"].flag(true),
+                d["confirm"].obj?.let { ActionConfirm(it["title"].str, it["text"].str, "Update now") })
         }
         return out
     }

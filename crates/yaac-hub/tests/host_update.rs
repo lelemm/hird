@@ -1,6 +1,6 @@
 //! `hub/update/request` (frozen; docs/install.md#updating-from-the-phone): a phone newer than
 //! the hub asks for its build to be installed on the hub's computer. Accepted despite the
-//! build mismatch, only over Tailscale, only for a newer published build, once per request.
+//! build mismatch, on every attach route, only for a newer published build, once per request.
 //! The installer here is a fake: nothing is downloaded or run.
 
 mod support;
@@ -49,7 +49,6 @@ struct FakeInstaller {
 impl HostInstaller for FakeInstaller {
     fn updates_wsl_hub(&self) -> bool { self.wsl_targets.is_some() }
     fn restarts_hub(&self) -> bool { self.service || self.updates_wsl_hub() }
-    fn local_clients(&self) -> bool { self.service }
 
     fn find(&self, build: &str) -> Result<HostRelease, String> {
         self.calls.lock().unwrap().push(format!("find {build}"));
@@ -127,9 +126,6 @@ fn a_newer_phone_updates_the_pc_once_and_nothing_else_gets_through() {
     hi.expect("the window attaches");
     let addr = listen(&window);
 
-    // A window on this computer never asks for this: it updates itself.
-    assert_eq!(code(request(&window, PHONE, "op-local")), host_update::codes::NOT_ALLOWED);
-
     // The phone is newer: its hello is accepted, every ordinary method refused…
     let (phone, hi) = hello(HubClient::connect_tcp(addr, || {}).unwrap(), PHONE);
     assert_eq!(hi.expect("a newer client's hello is answered")["build"], HUB);
@@ -179,6 +175,21 @@ fn a_newer_phone_updates_the_pc_once_and_nothing_else_gets_through() {
     assert_eq!(code(window.call(ext::LOCAL_RETIRE, json!({ "opId": "retire-1" }))), host_update::codes::IN_PROGRESS);
     assert_eq!(yaac_hub::autostart::local_hub_choice(&home.paths()).unwrap(), None);
     assert_eq!(installer.calls.lock().unwrap().iter().filter(|c| c.starts_with("install")).count(), 1);
+    hub.shutdown();
+}
+
+#[test]
+fn a_native_hub_accepts_a_newer_window_over_its_local_socket() {
+    let home = Home::new();
+    let installer = Arc::new(FakeInstaller::default());
+    let mut config = home.config();
+    config.build = HUB.into();
+    config.host_installer = Some(installer.clone());
+    let hub = home.start_with(config);
+    let (window, hi) = hello(HubClient::connect(&hub.socket).unwrap(), PHONE);
+    hi.unwrap();
+    assert_eq!(request(&window, PHONE, "native-local").unwrap(), json!({ "build": PHONE, "size": 1000 }));
+    wait_until("the local update started", || installer.calls.lock().unwrap().iter().any(|c| c == "install 0.1.0+1060"));
     hub.shutdown();
 }
 

@@ -498,7 +498,7 @@ mod tests {
     use super::*;
     use crate::updater::tests::{serve, sha};
     use crate::updater::{
-        CaptionAction, DesktopInstall, Phase, Updater, check_asset, hub_update_target, run_worker,
+        CaptionAction, DesktopInstall, Phase, Updater, check_asset, run_worker,
         save_download,
     };
 
@@ -703,21 +703,6 @@ mod tests {
     }
 
     #[test]
-    fn only_a_newer_remote_release_build_is_an_exact_offer() {
-        let own = "0.1.0+8";
-        assert_eq!(
-            hub_update_target(own, true, Some("0.1.0+9")),
-            Some("0.1.0+9")
-        );
-        assert_eq!(hub_update_target(own, false, Some("0.1.0+9")), None);
-        assert_eq!(hub_update_target(own, true, Some("0.1.0+8")), None);
-        assert_eq!(hub_update_target(own, true, Some("0.1.0+7")), None);
-        assert_eq!(hub_update_target(own, true, Some("0.1.0+dev")), None);
-        assert_eq!(hub_update_target("0.1.0+dev", true, Some("0.1.0+9")), None);
-        assert_eq!(hub_update_target(own, true, Some("../0.1+9")), None);
-    }
-
-    #[test]
     fn remote_hub_offer_downloads_its_exact_asset_even_when_latest_is_newer() {
         let root = tempfile::tempdir().unwrap();
         let install = DesktopInstall::Linux(install(root.path()));
@@ -755,10 +740,10 @@ mod tests {
         updater.phase = Phase::Available(latest);
         let (send, requests) = std::sync::mpsc::channel();
         updater.requests = Some(send);
-        assert!(updater.follow_hub(true, Some("0.1.0+9")));
+        assert!(updater.follow_hub(Some("0.1.0+9"), false));
         let caption = updater.caption().unwrap();
         assert!(matches!(caption.action, Some(CaptionAction::Download)));
-        assert!(caption.tooltip.contains("Update this window to 0.1.0+9"));
+        assert_eq!(caption.tooltip, "Update YAAC (this window) to build 9");
         updater.download();
         assert!(matches!(updater.phase, Phase::Downloading { .. }));
 

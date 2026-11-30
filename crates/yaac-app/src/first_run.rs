@@ -193,10 +193,12 @@ pub(crate) fn choose_hub(ui: &mut egui::Ui, app: &mut YaacApp, actions: &mut Vec
 
 /// This window is older than the running hub: say so, and attach to nothing.
 pub(crate) fn update_needed(
-    ui: &mut egui::Ui, p: &Palette, message: &str, remote: bool,
+    ui: &mut egui::Ui, app: &mut YaacApp, message: &str,
     update: Option<&crate::updater::Caption>, actions: &mut Vec<Action>,
 ) -> Option<crate::updater::CaptionAction> {
     use crate::updater::CaptionAction;
+    let palette = app.p;
+    let p = &palette;
     let mut action = None;
     let r = ui.max_rect();
     ui.painter().rect_filled(r, 0.0, p.bg);
@@ -210,7 +212,7 @@ pub(crate) fn update_needed(
             match update.action {
                 Some(button) => {
                     let label = match button {
-                        CaptionAction::Download => "Download",
+                        CaptionAction::Download => update.tooltip.as_str(),
                         CaptionAction::Install => "Restart to update",
                     };
                     if widgets::plain(ui, p, label, None).on_hover_text(&update.tooltip).clicked() {
@@ -220,12 +222,10 @@ pub(crate) fn update_needed(
                 None => { ui.label(widgets::secondary(&update.tooltip, p)); }
             }
         }
-        if remote {
-            if widgets::plain(ui, p, "Hubs…", None).clicked() {
-                actions.push(Action::SettingsPage(Page::Hubs));
-            }
-        } else {
-            ui.label(widgets::secondary("A newer YAAC is already running on this computer. This window will not attach to it; nothing was changed.", p));
+        #[cfg(feature = "hub")]
+        crate::settings::pc_update_section(ui, app, actions);
+        if widgets::plain(ui, p, "Hubs…", None).clicked() {
+            actions.push(Action::SettingsPage(Page::Hubs));
         }
         ui.add_space(4.0);
     });

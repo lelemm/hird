@@ -2,8 +2,8 @@
 //! `hub/update/request`, part of the attach protocol's frozen core
 //! (docs/09-compatibility.md#the-frozen-core, docs/install.md#updating-from-the-phone).
 //!
-//! The hub decides whether a request is allowed (from an admitted Tailscale peer, for a build
-//! newer than its own, one at a time) and reports progress; finding the release, downloading
+//! The hub accepts requests after hello on each attach route, for a build newer than its
+//! own, one at a time and reports progress; finding the release, downloading
 //! and verifying the installer, and starting it are a [`HostInstaller`], which the `yaac`
 //! binary supplies on Windows, when serving this PC from WSL, and for a Linux hub run by a
 //! systemd unit ([`crate::service_update`], P453). A hub without one answers that this host
@@ -38,10 +38,6 @@ pub trait HostInstaller: Send + Sync {
     /// ([`crate::ExitReason::HostUpdated`]) so that its service starts the new binary: the WSL
     /// hub (P432) and a Linux hub run by systemd (P453).
     fn restarts_hub(&self) -> bool { self.updates_wsl_hub() }
-
-    /// A window on the hub's own computer may ask too. Off where the window updates itself and
-    /// the hub with it (Windows); on for a Linux hub run by systemd, which nothing else updates.
-    fn local_clients(&self) -> bool { false }
 
     /// The published release of exactly `build` (`<version>+<id>`), with an installer asset
     /// in its `manifest.json`. An error is a sentence for the user.

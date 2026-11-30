@@ -123,6 +123,15 @@ class UpdateCardsTest {
     }
 
     @Test
+    fun update_now_asks_with_the_controllers_words_while_turns_run() {
+        val daemons = ""","updates":{"daemons":[{"id":"t1","name":"devbox","status":"yaacd on devbox will update when idle.","canUpdateNow":true,
+            "requiresConfirmation":true,"confirm":{"title":"Update yaacd on devbox now?","text":"1 turn is in progress on devbox."}}]}"""
+        val hubs = listOf(HubShell("h1", "home", json("""{"hub":{"build":"0.1.0+1100"}$daemons}""")))
+        val d = UpdateCards.cards(null, hubs).single() as Card.Daemon
+        assertEquals(ActionConfirm("Update yaacd on devbox now?", "1 turn is in progress on devbox.", "Update now"), d.confirm)
+    }
+
+    @Test
     fun without_the_coordinator_only_what_each_hub_reports_is_shown() {
         val hubs = listOf(HubShell("h1", "home", shell("0.1.0+1100", pcRow)))
         assertTrue("no offers, no phone or hub card from a guess", UpdateCards.cards(null, hubs).isEmpty())

@@ -228,6 +228,60 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_build_mismatch_can_request_an_update_through_the_bridge() {
+        use serde_json::{Value, json};
+        use std::sync::Arc;
+        use yaac_protocol::attach::{host_update, names};
+        use yaac_protocol::frame::{Frame, FrameDecoder};
+
+        struct NoTargets;
+        impl crate::config::ConnectorFactory for NoTargets {
+            fn connector(&self, _: &crate::settings::TargetDef) -> Result<Arc<dyn Connector>, String> {
+                Err("this test has no targets".into())
+            }
+        }
+
+        async fn reply(window: &mut tokio::io::DuplexStream, id: u64, method: &str, params: Value) -> Value {
+            let request = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
+            window.write_all(&Frame::Message(serde_json::to_vec(&request).unwrap()).encode().unwrap()).await.unwrap();
+            let mut decoder = FrameDecoder::new();
+            let mut buf = [0u8; 2048];
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                loop {
+                    let n = window.read(&mut buf).await.unwrap();
+                    assert!(n > 0);
+                    decoder.push(&buf[..n]);
+                    while let Some(Frame::Message(bytes)) = decoder.next_frame().unwrap() {
+                        let value: Value = serde_json::from_slice(&bytes).unwrap();
+                        if value["id"] == id {
+                            return value;
+                        }
+                    }
+                }
+            }).await.expect("hub answered over the bridge")
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let paths = crate::HubPaths::under(dir.path());
+        let socket = paths.socket();
+        let mut cfg = crate::HubConfig::new("0.1.0+5", paths, Arc::new(NoTargets));
+        cfg.seed_local_target = false;
+        cfg.handle_signals = false;
+        cfg.tailscale_port = 0;
+        let hub = std::thread::spawn(move || crate::run_hub(cfg).unwrap());
+
+        let (mut window, window_end) = tokio::io::duplex(8192);
+        let (input, output) = tokio::io::split(window_end);
+        let bridge = tokio::spawn(async move { bridge(&socket, std::time::Duration::from_secs(5), input, output).await });
+        assert_eq!(reply(&mut window, 1, names::HELLO, json!({ "build": "0.1.0+6" })).await["result"]["build"], "0.1.0+5");
+        let update = reply(&mut window, 2, names::UPDATE_REQUEST, json!({ "build": "0.1.0+6", "opId": "bridge-update" })).await;
+        assert_eq!(update["error"]["code"], host_update::codes::UNSUPPORTED);
+        reply(&mut window, 3, names::SHUTDOWN, json!({})).await;
+        hub.join().unwrap();
+        bridge.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
     async fn no_hub_is_a_plain_error() {
         let dir = tempfile::tempdir().unwrap();
         let (a, _b) = tokio::io::duplex(8);

@@ -13,9 +13,53 @@ import androidx.compose.runtime.setValue
 import androidx.core.content.FileProvider
 import java.io.File
 import java.net.HttpURLConnection
+import java.net.URI
 import java.net.URL
 import java.security.MessageDigest
 import java.util.concurrent.Executors
+
+/** The Android artifact selected from the exact release manifest by the native resolver. */
+class VerifiedApk private constructor(val build: BuildLabel, val name: String, val url: String, val size: Long, val sha256: String) {
+    companion object {
+        fun parse(json: String, expected: BuildLabel?): VerifiedApk {
+            val value = FrameJson.parseToJsonElement(json)
+            val build = BuildLabel.parse(value["build"].text)
+            require(build?.number?.let { it > 0 } == true && (expected == null || build == expected)) {
+                "The Android APK does not match the requested build."
+            }
+            val name = value["name"].text.orEmpty()
+            require(name.endsWith(".apk") && '/' !in name && '\\' !in name && !name.startsWith('.')) {
+                "The manifest has no valid Android APK."
+            }
+            val url = value["url"].text.orEmpty()
+            val address = URI(url)
+            require(address.scheme == "https" && address.host != null) { "The APK URL must use HTTPS." }
+            val size = value["size"].long ?: 0
+            require(size > 0) { "The manifest has no APK size." }
+            val sha = value["sha256"].text.orEmpty()
+            require(sha.length == 64 && sha.all { it in '0'..'9' || it in 'a'..'f' }) {
+                "The manifest has no valid APK SHA-256."
+            }
+            return VerifiedApk(requireNotNull(build), name, url, size, sha)
+        }
+    }
+
+    fun verify(file: File) {
+        require(file.length() == size) { "The APK size does not match the manifest." }
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buf = ByteArray(64 * 1024)
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                digest.update(buf, 0, n)
+            }
+        }
+        require(digest.hex() == sha256) { "The APK SHA-256 does not match the manifest." }
+    }
+}
+
+private fun MessageDigest.hex(): String = digest().joinToString("") { "%02x".format(it) }
 
 /**
  * Finding, downloading and installing another build of this app (docs/14-android.md, Updates).
@@ -29,10 +73,10 @@ object AppUpdates {
         data object Idle : State
         data class Checking(val what: String) : State
         /** [release]'s APK for [build]; [forHub] when it is the hub's build. */
-        data class Found(val build: BuildLabel, val release: Release, val apk: ReleaseAsset, val forHub: Boolean) : State
+        data class Found(val build: BuildLabel, val release: Release, val apk: ReleaseAsset, val forHub: Boolean, val verified: VerifiedApk? = null) : State
         data class None(val message: String) : State
         data class Downloading(val build: BuildLabel, val done: Long, val total: Long) : State
-        data class Ready(val build: BuildLabel, val file: File) : State
+        data class Ready(val build: BuildLabel, val file: File, val apk: VerifiedApk) : State
         data class Failed(val message: String) : State
     }
 
@@ -47,6 +91,8 @@ object AppUpdates {
         private set
     /** The newest release seen by Check for updates, shown beside the hub's. */
     var latest: Release? by mutableStateOf(null)
+        private set
+    var latestBuild: BuildLabel? by mutableStateOf(null)
         private set
 
     private val worker = Executors.newSingleThreadExecutor { r -> Thread(r, "yaac-updates").apply { isDaemon = true } }
@@ -63,94 +109,76 @@ object AppUpdates {
         if (mismatch != hubMismatch) hubMismatch = mismatch
     }
 
-    /** Finds the release of the hub's build (when the hub is known), else the latest. */
-    fun check(forHub: Boolean) {
-        val hub = hubBuild.takeIf { forHub }
-        post(State.Checking(if (hub != null) "Looking for YAAC $hub…" else "Checking for updates…"))
-        worker.execute {
-            // The latest release is shown beside the hub's, with its warning.
-            if (hub != null) runCatching { Updates.parseRelease(get(Updates.LATEST)) }.getOrNull()?.let { r -> main.post { latest = r } }
-            post(runCatching {
-                if (hub != null) findFor(hub) else findLatest()
-            }.getOrElse { State.Failed("Could not reach GitHub: ${it.message ?: it.javaClass.simpleName}") })
-        }
+    private fun resolve(build: BuildLabel?): VerifiedApk {
+        check(NativeController.available) { "The native updater is unavailable." }
+        return VerifiedApk.parse(NativeController.resolveUpdate(build?.toString()), build)
     }
 
-    /**
-     * The newest published build, found silently by [checkLatest]: the coordinator's
-     * `latestBuild` (rule 4). Null until found, and after a failed check.
-     */
-    var latestBuild: BuildLabel? by mutableStateOf(null)
-        private set
-
-    /** Looks up the latest release in the background, with no state shown (docs/17-updates.md rule 4). */
+    /** Checks GitHub in the background, so the coordinator can offer a newer build. */
     fun checkLatest() {
         worker.execute {
-            val build = runCatching { Updates.parseRelease(get(Updates.LATEST))?.build }.getOrNull()
+            val build = runCatching { resolve(null).build }.getOrNull()
             main.post { latestBuild = build }
         }
     }
 
-    /**
-     * Update this phone to exactly [build] (rules 3 and 4): find that build's release, then
-     * download and check its APK, one tap. Never retried by itself (invariant 10).
-     */
+    private fun found(apk: VerifiedApk, forHub: Boolean): State.Found {
+        val asset = ReleaseAsset(apk.name, apk.url, apk.size)
+        val release = Release("", "YAAC ${apk.build}", listOf(asset))
+        return State.Found(apk.build, release, asset, forHub, apk)
+    }
+
+    fun check(forHub: Boolean) {
+        if (state is State.Checking || state is State.Downloading) return
+        val wanted = hubBuild.takeIf { forHub }
+        state = State.Checking(if (wanted != null) "Looking for YAAC $wanted…" else "Checking for updates…")
+        worker.execute {
+            post(runCatching {
+                val apk = resolve(wanted)
+                val f = found(apk, wanted != null)
+                if (wanted == null) main.post {
+                    latest = f.release
+                    latestBuild = apk.build
+                }
+                f
+            }.getOrElse { State.Failed(it.message ?: "The release could not be checked.") })
+        }
+    }
+
+    /** Resolve and download the offered exact build with one tap. */
     fun downloadUpdate(context: Context, build: String) {
-        val label = BuildLabel.parse(build) ?: run { post(State.Failed("$build is not a YAAC release build.")); return }
-        val dir = File(context.applicationContext.cacheDir, "updates")
-        post(State.Checking("Looking for YAAC $label…"))
-        worker.execute {
-            val found = runCatching { findFor(label) }
-                .getOrElse { State.Failed("Could not reach GitHub: ${it.message ?: it.javaClass.simpleName}") }
-            if (found !is State.Found) { post(found); return@execute }
-            post(State.Downloading(found.build, 0, found.apk.size))
-            post(runCatching { fetch(dir, found) }.getOrElse {
-                State.Failed("The download failed: ${it.message ?: it.javaClass.simpleName}")
-            })
-        }
-    }
-
-    private fun findLatest(): State {
-        val release = Updates.parseRelease(get(Updates.LATEST)) ?: return State.Failed("GitHub answered with no release.")
-        main.post { latest = release }
-        val build = release.build ?: return State.None("The latest release (${release.tag}) has no build number.")
-        val apk = Updates.apk(release, build) ?: return State.None("The latest release (YAAC $build) has no Android app.")
-        return State.Found(build, release, apk, forHub = false)
-    }
-
-    private fun findFor(build: BuildLabel): State {
-        // Releases made by Run workflow carry their own tag; a tag push (`v<version>`) does not,
-        // so fall back to the list.
-        val byTag = runCatching { Updates.parseRelease(get(Updates.tagUrl(build))) }.getOrNull()
-        val release = byTag?.takeIf { Updates.apk(it, build) != null }
-            ?: Updates.releaseFor(Updates.parseReleases(get(Updates.LIST)), build)
-            ?: return State.None("No release of YAAC $build has an Android app. Install it from the PC's build, or update both to the latest release.")
-        return State.Found(build, release, Updates.apk(release, build)!!, forHub = true)
-    }
-
-    /** Downloads [found]'s APK into the cache, checking its size and, when listed, its SHA-256. */
-    fun download(context: Context, found: State.Found) {
+        if (state is State.Checking || state is State.Downloading) return
+        val wanted = BuildLabel.parse(build) ?: return
         val dir = File(context.cacheDir, "updates")
-        post(State.Downloading(found.build, 0, found.apk.size))
+        state = State.Checking("Looking for YAAC $wanted…")
         worker.execute {
-            post(runCatching { fetch(dir, found) }.getOrElse {
-                State.Failed("The download failed: ${it.message ?: it.javaClass.simpleName}")
+            post(runCatching { fetch(dir, resolve(wanted)) }.getOrElse {
+                State.Failed(it.message ?: "The APK download failed.")
             })
         }
     }
 
-    private fun fetch(dir: File, found: State.Found): State {
+    /** Downloads only the manifest entry for the requested build. */
+    fun download(context: Context, found: State.Found) {
+        if (state is State.Checking || state is State.Downloading) return
+        val dir = File(context.cacheDir, "updates")
+        state = State.Checking("Looking for YAAC ${found.build}…")
+        worker.execute {
+            post(runCatching { fetch(dir, found.verified ?: resolve(found.build)) }.getOrElse {
+                State.Failed(it.message ?: "The APK download failed.")
+            })
+        }
+    }
+
+    private fun fetch(dir: File, apk: VerifiedApk): State {
         dir.mkdirs()
-        dir.listFiles()?.forEach { it.delete() }
-        val expected = found.release.assets.firstOrNull { it.name == "manifest.json" }
-            ?.let { m -> runCatching { Updates.manifestSha256(get(m.url), found.apk.name) }.getOrNull() }
-        val file = File(dir, "yaac-${found.build.version}-build.${found.build.id}.apk")
-        val part = File(dir, file.name + ".part")
+        val file = File(dir, apk.name)
+        val part = File.createTempFile("download-", ".part", dir)
         val digest = MessageDigest.getInstance("SHA-256")
-        val conn = open(found.apk.url)
+        val conn = open(apk.url)
         try {
-            if (conn.responseCode !in 200..299) error("HTTP ${conn.responseCode}")
-            val total = conn.contentLengthLong.takeIf { it > 0 } ?: found.apk.size
+            if (conn.responseCode != 200) error("HTTP ${conn.responseCode}")
+            require(conn.url.protocol == "https") { "The APK redirect must use HTTPS." }
             var done = 0L
             var shown = -1L
             conn.inputStream.use { input ->
@@ -159,29 +187,26 @@ object AppUpdates {
                     while (true) {
                         val n = input.read(buf)
                         if (n < 0) break
+                        done += n
+                        require(done <= apk.size) { "The APK exceeds the manifest size." }
                         out.write(buf, 0, n)
                         digest.update(buf, 0, n)
-                        done += n
-                        // Repaint only when the bar moves a visible step (1 %).
-                        val step = if (total > 0) done * 100 / total else done / (1 shl 20)
-                        if (step != shown) { shown = step; post(State.Downloading(found.build, done, total)) }
+                        val step = (100.0 * done / apk.size).toLong()
+                        if (step != shown) {
+                            shown = step
+                            post(State.Downloading(apk.build, done, apk.size))
+                        }
                     }
                 }
             }
-            if (found.apk.size > 0 && done != found.apk.size) error("got $done bytes of ${found.apk.size}")
-        } catch (e: Throwable) {
-            part.delete()
-            throw e
+            require(done == apk.size) { "The APK size does not match the manifest." }
+            require(digest.hex() == apk.sha256) { "The APK SHA-256 does not match the manifest." }
+            if (!part.renameTo(file)) error("Could not save the APK.")
+            return State.Ready(apk.build, file, apk)
         } finally {
+            part.delete()
             conn.disconnect()
         }
-        val sha = digest.digest().joinToString("") { "%02x".format(it) }
-        if (expected != null && sha != expected) {
-            part.delete()
-            error("its SHA-256 does not match the release's manifest")
-        }
-        if (!part.renameTo(file)) error("could not save it")
-        return State.Ready(found.build, file)
     }
 
     /**
@@ -189,22 +214,40 @@ object AppUpdates {
      * setting first; the user comes back and taps Install again.
      */
     fun install(activity: Activity, ready: State.Ready) {
+        if (state != ready) return
         val pm = activity.packageManager
         if (!pm.canRequestPackageInstalls()) {
             activity.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${activity.packageName}")))
             return
         }
-        val uri = FileProvider.getUriForFile(activity, "${activity.packageName}.yaac.files", ready.file)
-        val intent = Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
-            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-        runCatching { activity.startActivity(intent) }
-            .onFailure { state = State.Failed("No installer opened the app: ${it.message}") }
+        state = State.Checking("Verifying the APK…")
+        worker.execute {
+            val verified = runCatching { ready.apk.verify(ready.file) }
+            main.post {
+                verified.fold(
+                    onSuccess = {
+                        runCatching {
+                            val uri = FileProvider.getUriForFile(activity, "${activity.packageName}.yaac.files", ready.file)
+                            val intent = Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
+                                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                            activity.startActivity(intent)
+                        }.fold(
+                            onSuccess = { state = ready },
+                            onFailure = { state = State.Failed("No installer opened the app: ${it.message}") }
+                        )
+                    },
+                    onFailure = { state = State.Failed(it.message ?: "APK verification failed.") }
+                )
+            }
+        }
     }
 
     /** Whether "Install unknown apps" is allowed for YAAC. */
     fun canInstall(context: Context): Boolean = context.packageManager.canRequestPackageInstalls()
 
-    fun dismiss() { state = State.Idle }
+    fun dismiss() {
+        if (state !is State.Checking && state !is State.Downloading) state = State.Idle
+    }
 
     private fun open(url: String): HttpURLConnection = (URL(url).openConnection() as HttpURLConnection).apply {
         connectTimeout = 10_000
@@ -212,19 +255,7 @@ object AppUpdates {
         instanceFollowRedirects = true
         // The generic agent the desktop updater uses (docs/install.md#updating); no token.
         setRequestProperty("User-Agent", "yaac-updater")
-        setRequestProperty("Accept", if (url.startsWith(Updates.API)) "application/vnd.github+json" else "application/octet-stream")
+        setRequestProperty("Accept", "application/octet-stream")
     }
 
-    private fun get(url: String): String {
-        val conn = open(url)
-        try {
-            val code = conn.responseCode
-            if (code == 404) error("not found")
-            if (code == 403 || code == 429) error("GitHub's rate limit; try again later")
-            if (code !in 200..299) error("HTTP $code")
-            return conn.inputStream.bufferedReader().use { it.readText() }
-        } finally {
-            conn.disconnect()
-        }
-    }
 }

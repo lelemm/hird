@@ -1,8 +1,7 @@
 //! `hub/update/request` (frozen; [`crate::host_update`], docs/install.md#updating-from-the-phone):
 //! a phone newer than this hub asks for its build to be installed on this computer.
 //!
-//! Accepted whatever the client's build, after any `hub/hello`, only from a client admitted
-//! over Tailscale and only for a released build newer than this hub's. One request is one
+//! Accepted after any `hub/hello` on every attach route, for a released build newer than this hub's. One request is one
 //! attempt (invariant 10): the hub never tries again by itself, and a second request while one
 //! runs is refused. The work runs on a thread of its own, never on the I/O thread; every
 //! step is reported to every client as `hub/update/progress`, so the window on this computer
@@ -71,9 +70,6 @@ impl Core {
 
     pub(super) fn host_update_request(&mut self, client: ClientKey, id: &RpcId, params: Value) -> Option<Result<Value, ErrorObject>> {
         let c = self.clients.get(&client)?;
-        if !c.remote && !self.cfg.host_installer.as_ref().is_some_and(|i| i.local_clients()) {
-            return Some(Err(hub_err(codes::NOT_ALLOWED, "Only a client attached over Tailscale asks the hub to update this computer. A window here updates itself.")));
-        }
         if c.hello == Hello::None {
             return Some(Err(hub_err(super::ext::codes::HELLO_REQUIRED, "send hub/hello first")));
         }
@@ -93,7 +89,7 @@ impl Core {
             return Some(Err(hub_err(codes::NOT_NEWER, format!("This computer already runs YAAC {mine}; it is never moved to an older or the same build ({wanted})."))));
         }
         let Some(installer) = self.cfg.host_installer.clone() else {
-            return Some(Err(hub_err(codes::UNSUPPORTED, "Updating YAAC from the phone is not supported on this host.")));
+            return Some(Err(hub_err(codes::UNSUPPORTED, "Updating YAAC is not supported on this host. Update it using its installation method.")));
         };
         if let Some(r) = &self.host_update {
             return Some(Err(hub_err(codes::IN_PROGRESS, format!("YAAC {} is already being installed on this computer ({}).", r.build, r.phase))));

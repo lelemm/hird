@@ -60,11 +60,53 @@ A UI may have **several saved hubs**, on different builds. Every attach route is
      For Linux services that is the unit's own recovery hook.
 6. **Install and remove.**
    - **Windows:** the installer.
-   - **Linux:** the tarball ships `install.sh`/`uninstall.sh` (per user: binary, `.desktop`, icon,
-     hub unit). Removing YAAC keeps data unless the user asks otherwise.
+   - **Linux:** the tarball ships `install.sh`/`uninstall.sh`, per user, no root
+     ([install](install.md#install-from-zero)). `install.sh` checks the archive against
+     `manifest.json` when it is beside it. It installs `~/.local/bin/yaac`, the `.desktop` (with
+     the binary's absolute `Exec`, no arguments) and the icon, and records them in
+     `$XDG_DATA_HOME/yaac/installed-files`. Run again, it upgrades, and the P436 updater keeps
+     updating the same paths. The hub unit is the app's: on an upgrade `install.sh` runs
+     `yaac autostart sync`, and `uninstall.sh` runs `yaac hub --retire` and `yaac autostart off`.
+     Only if the app cannot do that does it remove YAAC's unit files itself. `uninstall.sh`
+     removes only the listed files. Removing YAAC keeps data unless the user asks otherwise:
+     `--purge`, confirmed. Hubs on other computers are not touched. CI runs both scripts in a
+     temporary `HOME`.
    - **Uninstalling on Windows with the hub moved into WSL** offers to remove that WSL hub
      service too. Data is kept by default, and the uninstaller says that the Windows target
      stops being reachable.
+
+## Coordinator contract
+
+`yaac_core::update` owns the build comparison and exact release lookup. The lookup returns the
+release and its validated manifest for a complete `<version>+<id>` label. Installers select their
+platform component from that manifest and check the file's size and SHA-256 again immediately
+before installation. The hub installers keep using the shared `updater::find_manifest` or
+`updater::find_build` entry points. Android calls `NativeController.resolveUpdate(build)` on the
+update worker, passing an exact label or null for latest. On success it receives
+`{build, name, url, size, sha256}` from the manifest's `android` entry.
+
+The controller exposes `shell.updates` with `ui` (null or `{build, source}`, with source
+`hub` or `github`), `hubs` (each `{id, name, build, relation, offer}`, with relation
+`uiBehind`, `hubBehind`, `equal`, or `unknown`; offer is null or the exact build to request),
+and `daemons` (each `{id, name, status, canUpdateNow, requiresConfirmation, confirm}`;
+`requiresConfirmation` holds only while turns run on the target, and `confirm` is then the
+`{title, text}` to ask with, saying how many turns **Update now** interrupts).
+The existing hub progress row and update commands carry the request outcome and confirmation.
+`hub/update/request {build, opId}` is the same frozen request after hello on every route, including
+when hello reports a mismatch. Unsupported hosts return a reason.
+
+Android runs one controller per saved hub. It passes their `shell.hub` records (with the saved
+slot as `id` if needed) to `NativeController.updateOffers(ownBuild, hubsJson, latestBuild)`.
+The result has the same `ui` and `hubs` fields. Its UI action updates this phone to `ui.build`
+and each hub action goes to that hub's controller. Daemon rows and actions come from the
+individual controller's `shell.updates.daemons`. After confirmation, Android sends
+`updates.daemonNow {id}` to that controller. When any known hub is newer, the UI offer uses
+the highest hub build. Older hubs can be updated after the UI reaches that build. With equal
+hub builds a newer verified GitHub release can be offered to the UI.
+
+The desktop keeps the last observed build for each saved route. It refreshes inactive local
+socket and Tailscale routes in the background and observes a bridged hub through its normal
+attach when selected. Unknown builds cannot establish that every saved hub is equal.
 
 ## The Android app
 
