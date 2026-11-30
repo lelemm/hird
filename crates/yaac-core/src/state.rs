@@ -310,6 +310,8 @@ pub struct HubState {
     /// from an older hub.
     pub hub_id: Option<String>,
     pub host_name: Option<String>,
+    /// Attach addresses of previous hosts, reported by the current hello.
+    pub moved_from: Vec<String>,
     /// The last error the hub reported, for the footer.
     pub last_error: Option<String>,
     /// The old hub answered `hub/shutdown` (it is exiting).

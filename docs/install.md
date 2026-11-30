@@ -28,13 +28,13 @@ The launcher looks for `yaac` on the session's `PATH`. Include `~/.local/bin` th
 
 Enable **Settings → Android → Allow the Android client over Tailscale** on the hub's
 computer. Sign into Tailscale with the same account on Arch. Open YAAC and enter the hub's
-Tailscale name or address in **Add a hub**. To save and select it from a terminal:
+Tailscale name or address in **Add a hub**. To open a window on a specific hub from a terminal:
 
 ```sh
 "$HOME/.local/bin/yaac" --hub desk.tailnet.ts.net
 ```
 
-Use `host:port` to override port 47380. The selection is saved for the next launch. Choose
+Use `host:port` to override port 47380. The address applies to this launch only. Choose
 **Run a hub on this computer** to enable a local hub on Arch. Installing the tarball or
 opening the launcher for the first time leaves the local hub off until that choice is made.
 For a per-user install, the window can [download and install updates](#updating-on-linux-p436).

@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! yaac                       open the window and attach to the selected hub
-//! yaac --hub <host[:port]>   save and select a remote hub over Tailscale
+//! yaac --hub <host[:port]>   attach to a remote hub over Tailscale for this launch
 //! yaac hub                   run the headless hub (no window, GPU, or font code)
 //! yaac quit | autostart … | remove-data
 //!                            what the Windows installer runs (`install`, docs/install.md)

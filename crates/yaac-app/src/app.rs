@@ -830,6 +830,7 @@ pub(crate) struct HubConn {
     moved_followed: bool,
     /// Since when this hub has not answered (for **Start the hub here again**).
     lost_since: Option<std::time::Instant>,
+    follow_probe: Option<std::sync::mpsc::Receiver<(String, yaac_protocol::attach::HelloResult)>>,
 }
 
 /// How long a hub that moved away from this PC may not answer before the window offers to
@@ -845,6 +846,7 @@ pub(crate) struct DeskHubs {
     local: AttachConfig,
     /// This PC's hub moved away (its tombstone, or a `hub/moved` the window followed).
     pub moved_here: Option<yaac_hub::paths::MovedTombstone>,
+    startup_move: Option<String>,
     /// Why the last Add was refused.
     pub add_error: Option<String>,
     /// **Start the hub here again** for a hub in this PC's WSL: its system service is being
@@ -886,14 +888,19 @@ impl DeskHubs {
         if !saved.existed() && moved_here.is_none() && !crate::local_hub::wanted(&local).unwrap_or(true) {
             saved.start_empty();
         }
+        let mut startup_move = None;
         if let Some(t) = &mut moved_here {
             // A tombstone from before `via` (build 1059): a hub in WSL is still reached there.
             if t.via.is_none() {
                 t.via = crate::wsl_service::via_from_old_tombstone(&local.paths);
             }
-            saved.moved(&t.hub_id, &t.address, &t.host_name, t.via.as_ref());
+            let old = saved.current().name();
+            if saved.moved(&t.hub_id, &t.address, &t.host_name, t.via.as_ref()) {
+                let destination = saved.current().own_name();
+                startup_move = Some(format!("{old} moved to {destination}; switched"));
+            }
         }
-        Self { saved, local, moved_here, add_error: None, reclaiming: None, wsl_update: None, wsl_ops: None, wsl_build: crate::BUILD, wsl_checked: false, wsl_tried: false, wsl_note: None,
+        Self { saved, local, moved_here, startup_move, add_error: None, reclaiming: None, wsl_update: None, wsl_ops: None, wsl_build: crate::BUILD, wsl_checked: false, wsl_tried: false, wsl_note: None,
             local_ops: None, local_job: None, local_error: None, usage: None, usage_rx: None }
     }
 
@@ -901,14 +908,20 @@ impl DeskHubs {
     #[cfg(test)]
     pub(crate) fn for_test(saved: hubs::SavedHubs) -> Self {
         let paths = yaac_hub::HubPaths { config_dir: "c".into(), data_dir: "d".into(), runtime_dir: "r".into() };
-        let local = AttachConfig { paths, exe: std::path::PathBuf::new(), autostart: None, start_timeout: std::time::Duration::from_secs(1), remote: None, bridge: None };
-        Self { saved, local, moved_here: None, add_error: None, reclaiming: None, wsl_update: None, wsl_ops: None, wsl_build: crate::BUILD, wsl_checked: false, wsl_tried: false, wsl_note: None,
+        let local = AttachConfig { paths, exe: std::path::PathBuf::new(), autostart: None, start_timeout: std::time::Duration::from_secs(1), remote: None, bridge: None, expected_hub_id: None };
+        Self { saved, local, moved_here: None, startup_move: None, add_error: None, reclaiming: None, wsl_update: None, wsl_ops: None, wsl_build: crate::BUILD, wsl_checked: false, wsl_tried: false, wsl_note: None,
             local_ops: None, local_job: None, local_error: None, usage: None, usage_rx: None }
     }
 
     /// The attach configuration of the selected hub.
     pub(crate) fn config(&self) -> AttachConfig {
         let hub = self.saved.current();
+        let mut config = self.config_for(hub);
+        config.expected_hub_id.clone_from(&hub.hub_id);
+        config
+    }
+
+    fn config_for(&self, hub: &hubs::SavedHub) -> AttachConfig {
         // A hub that moved to one of this PC's targets: the way this PC reaches that target.
         if let Some(bridge) = hub.bridge().and_then(|via| crate::attach::Bridge::to(via, &self.local.paths)) {
             let dir: String = hub.key().chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { '_' }).collect();
@@ -936,6 +949,35 @@ impl DeskHubs {
         }
     }
 
+    fn probe_other_hubs(&self, ctx: &egui::Context) -> Option<std::sync::mpsc::Receiver<(String, yaac_protocol::attach::HelloResult)>> {
+        let old = self.saved.current().clone();
+        let mut candidates: Vec<_> = self.saved.hubs.iter().enumerate()
+            .filter(|(index, hub)| *index != self.saved.selected && hub.bridge().is_none())
+            // A recorded match is the first route to check, but still has to answer.
+            .map(|(_, hub)| (old.hub_id.is_none() || old.hub_id != hub.hub_id, hub.clone(), self.config_for(hub)))
+            .collect();
+        if candidates.is_empty() {
+            return None;
+        }
+        candidates.sort_by_key(|(later, _, _)| *later);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ctx = ctx.clone();
+        std::thread::Builder::new().name("yaac-hub-follow".into()).spawn(move || {
+            for (_, hub, config) in candidates {
+                if let Some(hello) = crate::attach::probe_hub(&config)
+                    && old.matches_hello(&hello)
+                    && hub.hub_id.as_ref().is_none_or(|id| hello.hub_id.as_ref() == Some(id))
+                {
+                    let _ = tx.send((hub.key(), hello));
+                    break;
+                }
+            }
+            drop(tx);
+            ctx.request_repaint();
+        }).ok()?;
+        Some(rx)
+    }
+
     #[cfg(all(target_os = "linux", feature = "desktop"))]
     pub(crate) fn local_hub_selected(&self) -> bool {
         !self.saved.needs_choice() && self.saved.current().is_local()
@@ -959,6 +1001,7 @@ fn connect_hub(config: AttachConfig, ctx: &egui::Context) -> (HubConn, Client, c
     };
     let attach = Arc::new(Mutex::new(link));
     let mut c = hub_client(&attach, remote);
+    c.expect_hub(config.expected_hub_id.clone());
     // Remote drafts stay on this device, even while the store is being read (P393).
     if remote {
         c.keep_drafts_on_device(Vec::new());
@@ -967,7 +1010,7 @@ fn connect_hub(config: AttachConfig, ctx: &egui::Context) -> (HubConn, Client, c
     let backend = crate::ssh_hub::HubSsh(ssh.clone());
     let conn = HubConn {
         attach, config, shutdown_sent: false, restarted: false, prefs_loaded: false, prefs_asked: false,
-        next_reattach: None, reattach_delay: REATTACH_FIRST, ssh, device_drafts: None, moved_followed: false, lost_since: None,
+        next_reattach: None, reattach_delay: REATTACH_FIRST, ssh, device_drafts: None, moved_followed: false, lost_since: None, follow_probe: None,
     };
     (conn, c, backend)
 }
@@ -1198,7 +1241,10 @@ impl YaacApp {
                         None => launch.attach,
                     };
                     if let Some(config) = config {
-                        let (conn, c, backend) = connect_hub(config, &cc.egui_ctx);
+                        let (conn, mut c, backend) = connect_hub(config, &cc.egui_ctx);
+                        if let Some(notice) = desk_hubs.as_ref().and_then(|d| d.startup_move.clone()) {
+                            c.notice(notice);
+                        }
                         hub = Some(conn);
                         (c, None, Scenario::Fleet, Clock::System, Box::new(backend) as Box<dyn SshSetupBackend>)
                     } else {
@@ -1295,6 +1341,13 @@ impl YaacApp {
     }
 
     /// The address of the hub on another machine this window dials (`host:port`), if any.
+    pub(crate) fn hub_unreachable(&self) -> bool {
+        #[cfg(feature = "hub")]
+        return self.hub.as_ref().is_some_and(|h| h.lost_since.is_some());
+        #[cfg(not(feature = "hub"))]
+        false
+    }
+
     pub(crate) fn hub_address(&self) -> Option<&str> {
         #[cfg(feature = "hub")]
         return self.hub.as_ref().and_then(|h| h.config.remote.as_deref());
@@ -2313,7 +2366,9 @@ impl YaacApp {
                 } else {
                     m.via.as_ref()
                 };
-                if d.saved.moved(&m.hub_id, &m.address, &m.host_name, via) {
+                let old = d.saved.current().name();
+                if d.saved.moved_current(&m.hub_id, &m.address, &m.host_name, via) {
+                    let destination = d.saved.current().own_name();
                     if d.saved.current().is_local() {
                         // Back on this PC's Windows: nothing moved away from here any more.
                         d.moved_here = None;
@@ -2325,7 +2380,29 @@ impl YaacApp {
                         d.moved_here = Some(written.unwrap_or(yaac_hub::paths::MovedTombstone { hub_id: m.hub_id, address: m.address, host_name: m.host_name, at_ms, wsl_distro: None, via: m.via }));
                     }
                     self.attach_selected_hub();
+                    self.client.notice(format!("{old} moved to {destination}; switched"));
                     return;
+                }
+            }
+            if let Some(rx) = &h.follow_probe {
+                let old = d.saved.current().name();
+                loop {
+                    match rx.try_recv() {
+                        Ok((key, hello)) if status != LinkStatus::Connected && h.lost_since.is_some()
+                            && d.saved.accept_candidate(&key, &hello) =>
+                        {
+                            let destination = d.saved.current().own_name();
+                            self.attach_selected_hub();
+                            self.client.notice(format!("{old} moved to {destination}; switched"));
+                            return;
+                        }
+                        Ok(_) => continue,
+                        Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                        Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                            h.follow_probe = None;
+                            break;
+                        }
+                    }
                 }
             }
         }
@@ -2349,6 +2426,11 @@ impl YaacApp {
                     self.ctx.request_repaint_after(RECLAIM_AFTER - since.elapsed());
                 }
                 let now = std::time::Instant::now();
+                if h.next_reattach.is_none() && h.follow_probe.is_none()
+                    && let Some(d) = &self.desk_hubs
+                {
+                    h.follow_probe = d.probe_other_hubs(&self.ctx);
+                }
                 match h.next_reattach {
                     Some(at) if now >= at => {
                         h.next_reattach = None;
@@ -2402,6 +2484,7 @@ impl YaacApp {
                     self.preview_ui = Default::default();
                     self.browser_agent = Default::default();
                     self.client = hub_client(&attach, false);
+                    self.client.expect_hub(h.config.expected_hub_id.clone());
                 }
             }
             HelloOutcome::HubOutdated { hub_build } => {

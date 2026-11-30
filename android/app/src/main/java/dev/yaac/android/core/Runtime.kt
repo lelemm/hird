@@ -60,7 +60,7 @@ class HubRuntime(val key: String, val hub: Hub?, val connection: Connection, val
     val store: ViewStore get() = controller.store
     /** The hub as saved now: a rename (or a move) updates the list, not this runtime. */
     val saved: Hub? get() = hub?.let { YaacRuntime.hubs.byId(key) ?: it }
-    private val reported: String? get() = store.view("shell")["hub"]["name"].text
+    private val reported: String? get() = store.view("shell")["hub"]["name"].text ?: saved?.hostName
     /** The hub's name: its label when it has one, else `shell.hub.name` from its hello, else its host. */
     val name: String get() = saved?.let { HubNames.display(it, reported) } ?: "Demo"
     /** Under the name: the hub's own name when the label is shown instead, then its address. */
@@ -175,7 +175,8 @@ object YaacRuntime {
      */
     fun hubMoved(context: Context, key: String, move: HubMove) {
         val rt = running[key] ?: return
-        val result = hubs.applyMoved(key, move) { h -> running[h.id]?.store?.view("shell")["hub"]["id"].text } ?: return
+        val result = hubs.applyMoved(key, move) { h -> currentAnswer(h)?.hubId } ?: return
+        val old = rt.name
         val wasSelected = selectedKey == key || result.merged.any { it.id == selectedKey }
         save(context, result.list)
         for (gone in result.merged) {
@@ -186,6 +187,41 @@ object YaacRuntime {
         stopOne(context, key)
         startOne(context, key, hub, rt.connection.copy(hub = hub.address))
         if (wasSelected) select(context, key)
+        val destination = move.hostName?.takeIf { it.isNotBlank() } ?: HubNames.host(hub.address)
+        android.widget.Toast.makeText(context, "$old moved to $destination; switched", android.widget.Toast.LENGTH_LONG).show()
+    }
+
+    private fun currentAnswer(hub: Hub): HubList.Answer? {
+        val store = running[hub.id]?.store ?: return null
+        val status = store.view("shell")["hub"]
+        if (store.stopped != null || !status["attached"].flag() || status["unreachable"].flag()) return null
+        return HubList.Answer(status["id"].text, status["name"].text, status["movedFrom"].list.mapNotNull { it.text })
+    }
+
+    private fun checkHubs(context: Context) {
+        for (hub in hubs.hubs) {
+            val store = running[hub.id]?.store ?: continue
+            val status = store.view("shell")["hub"]
+            val answer = currentAnswer(hub)
+            if (answer != null) {
+                val updated = hubs.hello(hub.id, answer.hubId, answer.hostName)
+                if (updated !== hubs) save(context, updated)
+            }
+            val move = HubMove.parse(status["movedTo"])
+                ?: if (store.stopped != null || status["unreachable"].flag()) hubs.findMove(hub.id, ::currentAnswer) else null
+            if (move != null) hubMoved(context, hub.id, move)
+        }
+    }
+
+    private var followQueued = false
+
+    private fun scheduleFollow(context: Context) {
+        if (followQueued) return
+        followQueued = true
+        android.os.Handler(android.os.Looper.getMainLooper()).post {
+            followQueued = false
+            checkHubs(context)
+        }
     }
 
     /** Shows [key]'s hub; the one shown before runs on hidden. Remembered. */
@@ -216,7 +252,7 @@ object YaacRuntime {
         val rt = running[key] ?: return
         val wasSelected = selectedKey == key
         stopOne(context, key)
-        startOne(context, key, rt.hub, rt.connection)
+        startOne(context, key, rt.saved, rt.connection)
         if (wasSelected) select(context, key)
     }
 
@@ -244,7 +280,7 @@ object YaacRuntime {
         val native = c.mode != "tcp" && NativeController.packaged()
         val transport = when {
             c.mode == "tcp" || !native -> TcpTransport(c.tcpHost ?: BuildConfig.DEV_HOST, c.tcpPort)
-            c.mode == "hub" -> NativeTransport(controllerConfig(c, dataDir(hub!!)))
+            c.mode == "hub" -> NativeTransport(controllerConfig(c, dataDir(hub!!), hub.hubId))
             // `crates/yaac-android`: demo runs a scenario without a hub.
             else -> NativeTransport(controllerConfig(c, null))
         }
@@ -254,13 +290,12 @@ object YaacRuntime {
         val rt = HubRuntime(key, hub, c, ctl)
         running[key] = rt
         if (hub != null) {
-            // `hub/moved`: acted on once, after this frame is applied (listeners run on the main thread).
-            var moved = false
-            store.listeners += { _ ->
-                val move = if (moved) null else HubMove.parse(store.view("shell")["hub"]["movedTo"])
-                if (move != null) {
-                    moved = true
-                    android.os.Handler(android.os.Looper.getMainLooper()).post { if (running[key] === rt) hubMoved(context.applicationContext, key, move) }
+            var previous: kotlinx.serialization.json.JsonElement? = null
+            store.listeners += { update ->
+                val status = update.views.firstOrNull { it.first == "shell" }?.second["hub"]
+                if (running[key] === rt && (update.stopped != null || (status != null && status != previous))) {
+                    previous = status
+                    scheduleFollow(context.applicationContext)
                 }
             }
         }
@@ -306,7 +341,7 @@ val LocalHubKey = androidx.compose.runtime.staticCompositionLocalOf { "" }
  * `customFonts: false`: the controller lists the hub's imported fonts and never copies their
  * files to the phone (P445).
  */
-internal fun controllerConfig(c: Connection, dataDir: String?): String = when (c.mode) {
-    "hub" -> jsonOf("mode" to "hub", "hubAddress" to c.hub, "dataDir" to dataDir, "theme" to (c.theme ?: "system"), "customFonts" to false)
+internal fun controllerConfig(c: Connection, dataDir: String?, hubId: String? = null): String = when (c.mode) {
+    "hub" -> jsonOf("mode" to "hub", "hubAddress" to c.hub, "dataDir" to dataDir, "expectedHubId" to hubId, "theme" to (c.theme ?: "system"), "customFonts" to false)
     else -> jsonOf("mode" to "demo", "scenario" to c.scenario, "theme" to (c.theme ?: "dark"), "customFonts" to false)
 }.toString()

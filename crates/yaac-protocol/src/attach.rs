@@ -459,6 +459,9 @@ pub struct HelloResult {
     /// older hub.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_name: Option<String>,
+    /// The previous hosts' attach addresses, recorded during transfers.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub moved_from: Vec<String>,
 }
 
 // ── Updating the hub's computer from a newer client (frozen) ────────────────────────────────
@@ -621,6 +624,9 @@ pub mod hub_transfer {
         pub const UNAVAILABLE: &str = "transfer_unavailable";
     }
 }
+
+/// `hub/hello` error code from an attach endpoint serving a move record.
+pub const HUB_MOVED: &str = "hub_moved";
 
 /// `hub/moved`: the old hub is handing over. Clients update the saved hub and reattach.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

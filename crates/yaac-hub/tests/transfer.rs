@@ -251,6 +251,20 @@ fn the_hub_moves_and_lets_go_of_every_target_first() {
     let hub = s.home.start_with(config(&s, HUB));
     let c = client(&hub, HUB);
     let (x, y, here, _w) = targets(&c);
+    let observer = client(&hub, HUB);
+    let old = Client { link: HubClient::connect(&hub.socket).unwrap() };
+    assert!(old.call(attach::names::HELLO, json!({ "build": "0.1.0+1049" })).is_err());
+    c.call(ext::SETTINGS_UPDATE, json!({ "tailscaleAttach": true })).unwrap();
+    let mut remote_address = None;
+    wait_until("the Tailscale listener", || {
+        let status = c.call(ext::STATUS, json!({})).unwrap();
+        if let Some(address) = status["tailscale"]["addresses"][0].as_str() {
+            remote_address = Some(address.parse().unwrap());
+        }
+        remote_address.is_some()
+    });
+    let remote = Client { link: HubClient::connect_tcp(remote_address.unwrap(), || {}).unwrap() };
+    remote.call(attach::names::HELLO, json!({ "build": HUB })).unwrap();
     c.call(ext::DRAFTS_PUT, json!({ "key": "k1", "target": here, "threadId": "t1", "text": "half a thought" })).unwrap();
     c.call(ext::UI_STATE_SET, json!({ "key": "collapsed", "value": ["g1"] })).unwrap();
     s.x.hub_host(|h| h.hold_start = true);
@@ -311,6 +325,7 @@ fn the_hub_moves_and_lets_go_of_every_target_first() {
     assert!(moved.target(&y).unwrap().enabled, "an SSH target stays");
     assert!(moved.hub.tailscale_attach, "every client is remote now");
     assert_eq!(json!(moved.hub_id), hub_id);
+    assert_eq!(moved.moved_from, [remote_address.unwrap().to_string()]);
     // The draft made before moving went with it.
     let drafts = staged.iter().find(|(n, _)| n == "data/drafts.sqlite").unwrap().1.clone();
     let file = s.home.dir.path().join("drafts-copy.sqlite");
@@ -331,6 +346,11 @@ fn the_hub_moves_and_lets_go_of_every_target_first() {
     assert_eq!(heard.moved[0].host_name, "x");
     assert_eq!(json!(heard.moved[0].via), json!({ "kind": "ssh", "host": "x.example" }), "the PC's window follows over SSH");
     assert_eq!(json!(heard.moved[0].hub_id), hub_id);
+    for other in [&observer, &remote, &old] {
+        let mut received = Heard::default();
+        received.take(other);
+        assert_eq!(received.moved, heard.moved);
+    }
     let tomb = yaac_hub::paths::moved_tombstone(&s.home.paths()).unwrap().expect("tombstone");
     assert_eq!((tomb.address.as_str(), tomb.host_name.as_str()), ("100.64.0.7:47380", "x"));
     assert_eq!(s.host.calls.lock().unwrap().last().map(String::as_str), Some("autostart off"));
