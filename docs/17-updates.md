@@ -65,3 +65,24 @@ A UI may have **several saved hubs**, on different builds. Every attach route is
    - **Uninstalling on Windows with the hub moved into WSL** offers to remove that WSL hub
      service too. Data is kept by default, and the uninstaller says that the Windows target
      stops being reachable.
+
+
+## Windows and WSL hosts
+
+Admission includes an optional `hubKind` in `hub/hello`. A native Windows hub reports
+`windows`; a WSL system-service hub reports `wsl`. UIs use it to describe the steps of an
+update before confirmation. Older hubs may omit the field.
+
+- **Native Windows.** The hub verifies Windows Setup immediately before launch. Setup closes
+  the hub and window, updates the shared per-user installation, then starts the wanted hub and
+  relaunches the window. The Windows installation has no binary rollback. The update record
+  shows whether Setup completed and whether the requested hub build answered on reconnect.
+- **WSL.** A live WSL hub verifies both assets and clears the Windows interop bridge before
+  Windows Setup. After successful Setup it replaces the Linux hub binary and restarts its
+  service. A Windows desktop update that already installed the requested build needs only the
+  WSL step. The service can restore the previous Linux binary on a failed startup. A failure
+  after Setup identifies the Windows build as updated and offers recovery for the WSL hub.
+- **Setup and Uninstall.** Both request release of the Windows interop bridge through a
+  session-local event. A bridge from before the event can be released through the WSL service's
+  P416 maintenance session. Uninstall offers to disable and remove that service separately,
+  keeps its data, and tells the user the Windows target becomes unreachable.

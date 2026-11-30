@@ -220,7 +220,11 @@ pub(crate) fn at_start(paths: &yaac_hub::HubPaths, own: &str) -> Startup {
         }
     };
     let before = record.clone();
-    match su::at_start(record, own) {
+    let new_record = record.as_ref().and_then(|r| {
+        let note = yaac_hub::hub_service::GuardNote::read(data)?;
+        yaac_hub::hub_service::apply_guard_note(r, &note)
+    });
+    match su::at_start(new_record.or(record), own) {
         Start::Nothing => Startup::Run { guard: None, report: None },
         Start::Check(r) => {
             if let Err(e) = su::write_record(data, &r) {

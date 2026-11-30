@@ -303,13 +303,47 @@ impl yaac_hub::host_update::HostInstaller for HubInstaller {
     }
 
     fn install(&self, release: &yaac_hub::host_update::HostRelease) -> Result<(), String> {
-        let p = self.pending.lock().map_err(|_| "the updater failed")?.take().ok_or("nothing is downloaded")?;
-        if p.version != release.build || !verify(&p) {
-            discard(&self.cfg.dir);
-            return Err("the downloaded installer changed on disk; it was deleted".into());
-        }
-        run_installer_as(&self.cfg.dir, &p, InstallerUi::Unattended)
+        self.install_op(release, &yaac_protocol::OpId::new("native-update"))
     }
+
+    fn install_op(&self, release: &yaac_hub::host_update::HostRelease, op: &yaac_protocol::OpId) -> Result<(), String> {
+        let p = self.pending.lock().map_err(|_| "the updater failed")?.take().ok_or("nothing is downloaded")?;
+        #[cfg(any(windows, target_os = "linux"))]
+        {
+            use crate::windows_update_record::{Outcome, Record, Step};
+            let mut record = Record::new(op.clone(), &release.build);
+            record.run(&self.cfg.dir, Step::Preflight, || {
+                if p.version == release.build && verify(&p) {
+                    Ok(())
+                } else {
+                    Err("The downloaded Windows installer changed on disk.".into())
+                }
+            })?;
+            record.set(&self.cfg.dir, Step::Windows, Outcome::Running, None)?;
+            let result = spawn_installer(&self.cfg.dir, &p, InstallerUi::Unattended, Some(op))
+                .and_then(|mut setup| setup.wait().map_err(|e| format!("The Windows Setup outcome is uncertain: {e}")))
+                .and_then(|status| {
+                    if status.success() {
+                        Ok(())
+                    } else {
+                        Err(format!("Windows Setup exited with {status}. See {}.", self.cfg.dir.join(INSTALL_LOG).display()))
+                    }
+                });
+            match result {
+                Ok(()) => record.set(&self.cfg.dir, Step::Windows, Outcome::Done, None),
+                Err(e) => {
+                    record.set(&self.cfg.dir, Step::Windows, Outcome::Failed, Some(e.clone()))?;
+                    Err(e)
+                }
+            }
+        }
+        #[cfg(not(any(windows, target_os = "linux")))]
+        {
+            let _ = (p, release, op);
+            Err("Windows Setup is unavailable on this host.".into())
+        }
+    }
+
 }
 
 /// What the hub runs to move to another machine (`hub/transfer/*`, docs/15-hub-transfer.md):
@@ -458,7 +492,7 @@ pub(crate) fn discard(dir: &Path) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     for e in entries.filter_map(Result::ok) {
         let name = e.file_name().to_string_lossy().into_owned();
-        if name != INSTALL_LOG {
+        if name != INSTALL_LOG && name != "windows-update.json" {
             let _ = std::fs::remove_file(e.path());
         }
     }
@@ -572,24 +606,48 @@ pub(crate) fn installer_args(ui: InstallerUi, log: &Path) -> Vec<String> {
 /// Starts the installer with visible progress, to start YAAC again when it is done (`/RELAUNCH`), and
 /// returns at once. It is marked attempted first, so a failed install is never run again.
 pub(crate) fn run_installer(dir: &Path, p: &Pending) -> Result<(), String> {
-    run_installer_as(dir, p, InstallerUi::Progress)
+    #[cfg(feature = "hub")]
+    if let Some(data) = dir.parent().filter(|d| d.join(crate::wsl_update::MARKER).is_file()) {
+        use crate::windows_update_record::{Outcome, Record, Step};
+        if let Some(mut record) = Record::read(data).filter(|r| r.preflight == Some(Outcome::Done)) {
+            record.build.clone_from(&p.version);
+            record.set(data, Step::Windows, Outcome::Running, None)?;
+            return spawn_installer(dir, p, InstallerUi::Progress, None).map(drop).map_err(|error| {
+                let _ = record.set(data, Step::Windows, Outcome::Failed, Some(error.clone()));
+                error
+            });
+        }
+    }
+    spawn_installer(dir, p, InstallerUi::Progress, None).map(drop)
 }
 
-fn run_installer_as(dir: &Path, p: &Pending, ui: InstallerUi) -> Result<(), String> {
+fn spawn_installer(dir: &Path, p: &Pending, ui: InstallerUi, native_hub_op: Option<&yaac_protocol::OpId>) -> Result<std::process::Child, String> {
+    if !matches!(read_pending(dir), PendingRead::Found(on_disk) if on_disk == *p && !on_disk.attempted) {
+        return Err("The pending Windows installer changed or was already attempted.".into());
+    }
+    if !verify(p) {
+        return Err("The verified Windows Setup changed on disk.".into());
+    }
     write_pending(dir, &Pending { attempted: true, ..p.clone() }).map_err(|e| format!("cannot write {PENDING}: {e}"))?;
     let mut cmd = std::process::Command::new(&p.path);
     cmd.args(installer_args(ui, &dir.join(INSTALL_LOG))).current_dir(dir);
+    if let Some(op) = native_hub_op {
+        cmd.arg(format!("/HUBUPDATE={}", op.as_str()));
+    }
     #[cfg(windows)]
     {
         // Out of the window's job when the job allows it: the installer outlives this window.
         use std::os::windows::process::CommandExt;
         const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
-        if cmd.creation_flags(CREATE_BREAKAWAY_FROM_JOB).spawn().is_ok() {
-            return Ok(());
+        if let Ok(child) = cmd.creation_flags(CREATE_BREAKAWAY_FROM_JOB).spawn() {
+            return Ok(child);
         }
         cmd.creation_flags(0);
+        if !verify(p) {
+            return Err("The verified Windows Setup changed on disk.".into());
+        }
     }
-    cmd.spawn().map(drop).map_err(|e| format!("could not start the installer: {e}"))
+    cmd.spawn().map_err(|e| format!("could not start the installer: {e}"))
 }
 
 /// What the Windows startup does about updates.
@@ -756,7 +814,7 @@ enum Msg {
     Progress(u64, u64),
     Downloaded(Result<Pending, String>),
     RefreshDeferred,
-    HubStopped(Result<(), String>),
+    WslSetupStarted(Result<(), String>),
     #[cfg(all(target_os = "linux", feature = "desktop"))]
     InstallFailed { error: String, ready: Option<Pending> },
 }
@@ -977,14 +1035,10 @@ impl Updater {
                     self.notice = Some(error);
                     self.phase = ready.map_or_else(|| self.latest.clone().map_or(Phase::Idle, |found| Self::latest_phase(self.build, found)), Phase::Ready);
                 }
-                Msg::HubStopped(result) => {
+                Msg::WslSetupStarted(result) => {
                     let Phase::StoppingHub { pending, .. } = &self.phase else { continue };
                     let pending = pending.clone();
-                    let started = result.and_then(|()| match &self.cfg {
-                        Some(cfg) => run_installer(&cfg.dir, &pending),
-                        None => Err("no update is ready".into()),
-                    });
-                    match started {
+                    match result {
                         Ok(()) => self.quit = true,
                         Err(e) => {
                             self.notice = Some(e);
@@ -1062,13 +1116,16 @@ impl Updater {
     /// says so. When it fails the update stays ready, why is the notice, and
     /// [`Self::take_reattach`] says so.
     pub(crate) fn install_after(&mut self, ctx: &egui::Context, label: String, stop: impl FnOnce() -> Result<(), String> + Send + 'static) -> Result<(), String> {
-        let (Some(_), Phase::Ready(p)) = (&self.cfg, &self.phase) else { return Err("no update is ready".into()) };
+        let (Some(cfg), Phase::Ready(p)) = (&self.cfg, &self.phase) else { return Err("no update is ready".into()) };
+        let dir = cfg.dir.clone();
         let pending = p.clone();
+        let for_worker = pending.clone();
         let (tx, ctx) = (self.tx.clone(), ctx.clone());
         std::thread::Builder::new()
             .name("yaac-update-stop-hub".into())
             .spawn(move || {
-                let _ = tx.send(Msg::HubStopped(stop()));
+                let result = stop().and_then(|()| run_installer(&dir, &for_worker));
+                let _ = tx.send(Msg::WslSetupStarted(result));
                 ctx.request_repaint();
             })
             .map_err(|e| format!("could not stop the hub in {label}: {e}"))?;
@@ -1203,6 +1260,19 @@ fn hub_update_target<'a>(running: &str, remote: bool, hub: Option<&'a str>) -> O
 #[cfg(all(target_os = "linux", feature = "desktop"))]
 pub(crate) fn older_hub_message(hub: &str) -> String {
     format!("The hub runs YAAC {hub} and is older than this window. Update the hub to YAAC {} to connect.", crate::BUILD)
+}
+
+/// Confirmation shared by egui, WPF and the Android update row.
+pub(crate) fn hub_update_confirmation(pc: &str, build: &str, kind: Option<yaac_protocol::attach::HubKind>) -> String {
+    use yaac_protocol::attach::HubKind;
+    let action = match kind {
+        Some(HubKind::Windows) => "Windows Setup replaces the shared Windows window and hub executable.",
+        Some(HubKind::Wsl) => "Windows Setup updates YAAC for Windows if needed. The WSL service then switches to the verified Linux hub binary.",
+        Some(HubKind::UserUnit | HubKind::SystemUnit) => "The hub's service switches to the verified binary and restores the previous build if the new hub fails to answer.",
+        _ => "The hub installs the verified build using its host's updater.",
+    };
+    format!("{pc} downloads YAAC {build} from GitHub and checks it against the release. {action} \
+        Running turns keep going on the targets. This device reconnects when the hub answers.")
 }
 
 /// The update item's width in the title row.

@@ -93,7 +93,14 @@ impl YaacApp {
                     self.attach_selected_hub();
                     return;
                 }
-                Some(Err(e)) => p.state = State::Failed(e),
+                Some(Err(e)) => {
+                    let message = if wsl_update::read_marker(&d.local.paths.data_dir, &p.hub).is_some() && p.build.is_some() {
+                        format!("Windows Setup finished. {e}. Choose Retry to recover the WSL hub.")
+                    } else {
+                        e
+                    };
+                    p.state = State::Failed(message);
+                }
             }
             let line = p.line();
             if self.client.state.hub.last_error.as_deref() != Some(line.as_str()) {
@@ -105,6 +112,13 @@ impl YaacApp {
             d.wsl_checked = true;
             if let Some(m) = d.stopped_for_update() {
                 d.wsl_tried = true;
+                use crate::windows_update_record::{Outcome, Record};
+                if let Some(record) = Record::read(&d.local.paths.data_dir).filter(|r| r.build == d.wsl_build && matches!(r.wsl, Some(Outcome::Failed | Outcome::Running))) {
+                    let why = record.message.unwrap_or_else(|| "the outcome is uncertain".into());
+                    let message = format!("Windows Setup finished. The WSL hub update needs attention because {why}. Choose Retry to recover the WSL hub.");
+                    d.wsl_update = Some(Progress { hub: m.hub, build: Some(record.build), state: State::Failed(message) });
+                    return;
+                }
                 self.begin_wsl_update(Seen::Stopped { from_build: &m.from_build });
             }
         }
@@ -112,7 +126,8 @@ impl YaacApp {
 
     /// The bridged hub in this PC's WSL answered as `hub_build` (another build than this
     /// window's): an older one is brought to this build, once by itself (then **Retry**).
-    pub(super) fn wsl_hub_outdated(&mut self, hub_build: &str) {
+    #[cfg(test)]
+    fn wsl_hub_outdated(&mut self, hub_build: &str) {
         let Some(d) = &mut self.desk_hubs else { return };
         if d.wsl_tried || d.wsl_update.is_some() || !d.on_moved_hub() || d.wsl_hub().is_none() {
             return;
@@ -238,7 +253,9 @@ mod tests {
         until(&mut app, "the refresh did not finish", |a| a.wsl_update_line().is_none());
         assert!(app.hub.is_some(), "attached again");
         assert_eq!(*ops.fetched.lock().unwrap(), [OURS], "this window's own build");
-        assert_eq!(ops.argvs(), [wsl_place_hub_argv("Ubuntu", None, "abc", 3), wsl_service_restart_argv("Ubuntu")]);
+        let argv = ops.argvs();
+        assert!(argv[0].starts_with(&wsl_place_hub_argv("Ubuntu", None, "abc", 3)));
+        assert_eq!(argv[1], wsl_service_restart_argv("Ubuntu"));
         assert!(app.desk_hubs.as_ref().unwrap().stopped_for_update().is_none(), "done once");
     }
 

@@ -8,11 +8,14 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use crate::windows_update_record::{Outcome, Record, Step};
 use base64::Engine as _;
 use yaac_hub::host_update::{HostInstaller, HostRelease};
 use yaac_hub::paths::MovedTombstone;
+use yaac_hub::service_update as service;
 use yaac_hub::settings::Settings;
 use yaac_hub::transfer::HubAsset;
+use yaac_protocol::OpId;
 use yaac_protocol::attach::TargetTransport;
 
 use crate::updater::{self, Config, Found, InstallerUi};
@@ -122,6 +125,8 @@ impl WslHostInstaller {
                 "--property=MainPID",
                 "--property=Restart",
                 "--property=KillMode",
+                "--property=ExecStartPre",
+                "--property=OnFailure",
                 "yaac-hub.service",
             ],
         )?;
@@ -135,6 +140,9 @@ impl WslHostInstaller {
         }
         if !properties.lines().any(|line| line == "KillMode=process") {
             return Err("Update YAAC for Windows from the desktop window first to migrate the WSL hub service and keep running agents alive.".into());
+        }
+        if !yaac_hub::hub_service::has_guard(&properties) {
+            return Err("The WSL service needs its rollback checker. Install an update from the Windows desktop first to migrate the service.".into());
         }
         Ok(())
     }
@@ -180,28 +188,113 @@ impl WslHostInstaller {
             .unwrap_or_else(|| "powershell.exe".into())
     }
 
-    fn install_prepared(&self, prepared: &Prepared) -> Result<(), String> {
-        let exe = &prepared.windows_yaac;
-        self.require_moved(&prepared.data)?;
-        let event = yaac_hub::interop::local_daemon_event(Path::new(exe));
-        self.powershell(
-            &prepared.powershell,
-            &wait_for_daemons_script(&event),
-            Some(crate::wsl_update::DAEMONS_WAIT + COMMAND_TIMEOUT),
-        )?;
+    fn data_dir(&self) -> &Path {
+        self.bin.parent().expect("bin is in the WSL data directory")
+    }
 
-        let script = setup_script(&prepared.windows_setup, &prepared.windows_log);
-        self.powershell(&prepared.powershell, &script, None)
-            .map_err(|e| {
-                format!(
-                    "Windows Setup did not report success: {e}. See {} on the PC.",
-                    prepared.windows_log
-                )
-            })?;
-        fs::rename(&prepared.hub.0, self.bin.join("yaac")).map_err(|e| {
-            format!("Windows Setup finished, but the WSL hub could not be replaced: {e}")
+    pub(crate) fn report(
+        &self,
+        own: &str,
+        service: Option<&yaac_protocol::attach::HostUpdateProgress>,
+    ) -> Option<yaac_protocol::attach::HostUpdateProgress> {
+        let record = Record::read(self.data_dir())?;
+        let failure = service
+            .filter(|p| p.op_id == record.op)
+            .and_then(|p| p.message.clone());
+        record.report(own, failure)
+    }
+
+    fn install_prepared(
+        &self,
+        prepared: &Prepared,
+        release: &HostRelease,
+        detail: &WslRelease,
+        op: &OpId,
+    ) -> Result<(), String> {
+        let dir = self.data_dir();
+        let exe = &prepared.windows_yaac;
+        let mut record = Record::new(op.clone(), &release.build);
+        let setup = prepared.downloads.path().join("setup.exe");
+        let installer = detail
+            .found
+            .manifest
+            .installer()
+            .ok_or("The release has no Windows installer.")?;
+        let mut windows_build = String::new();
+        record.run(dir, Step::Preflight, || {
+            self.require_moved(&prepared.data)?;
+            verify_file(&setup, installer.size, &installer.sha256)?;
+            verify_file(&prepared.hub.0, detail.hub.size, &detail.hub.sha256)?;
+            let event = yaac_hub::interop::local_daemon_event(Path::new(exe));
+            self.powershell(
+                &prepared.powershell,
+                &wait_for_daemons_script(&event),
+                Some(crate::wsl_update::DAEMONS_WAIT + COMMAND_TIMEOUT),
+            )?;
+            let script = format!("& {} --version | Out-String", ps_literal(exe));
+            let output = self.powershell(&prepared.powershell, &script, Some(COMMAND_TIMEOUT))?;
+            windows_build = output.strip_prefix("yaac ").ok_or("Could not determine the installed Windows build.")?.trim().to_owned();
+            if yaac_core::update::build_number(&windows_build) > yaac_core::update::build_number(&release.build) {
+                return Err(format!("Windows already runs YAAC {windows_build}. Update the WSL hub from a UI on that build."));
+            }
+            Ok(())
         })?;
-        *self.relaunch.lock().unwrap() = Some((prepared.powershell.clone(), exe.clone()));
+        if windows_build == release.build {
+            record.set(dir, Step::Windows, Outcome::Done, None)?;
+        } else {
+            record.run(dir, Step::Windows, || {
+                verify_file(&setup, installer.size, &installer.sha256)?;
+                let script = setup_script(&prepared.windows_setup, &prepared.windows_log, exe);
+                self.powershell(&prepared.powershell, &script, None).map_err(|e| {
+                    format!("Windows Setup did not report success: {e}. Its final state is uncertain. See {} on the PC.", prepared.windows_log)
+                })?;
+                Ok(())
+            })?;
+        }
+        // Retain the Linux service's backup and record as well: Windows was already serviced
+        // and cannot be rolled back here if the Linux binary fails its startup check.
+        record.set(dir, Step::Wsl, Outcome::Running, None)?;
+        let swap = || -> Result<(), String> {
+            verify_file(&prepared.hub.0, detail.hub.size, &detail.hub.sha256)?;
+            yaac_hub::hub_service::write_guard(&self.bin)
+                .map_err(|e| format!("could not install the WSL service rollback checker: {e}"))?;
+            service::write_record(
+                dir,
+                &service::Record {
+                    op_id: op.clone(),
+                    from: crate::BUILD.to_owned(),
+                    to: release.build.clone(),
+                    scope: service::Scope::System,
+                    unit: yaac_hub::transfer::SERVICE_UNIT.into(),
+                    state: service::State::Restarting,
+                    at_ms: service::now_ms(),
+                    message: None,
+                },
+            )
+            .map_err(|e| format!("could not save the WSL service restart record: {e}"))?;
+            service::swap(&self.bin, &prepared.hub.0)
+                .map_err(|e| format!("the WSL hub could not be replaced: {e}"))
+        };
+        if let Err(e) = swap() {
+            let message = format!(
+                "Windows Setup finished. The WSL update stopped because {e}. Choose Update again to recover the WSL hub."
+            );
+            record.set(dir, Step::Wsl, Outcome::Failed, Some(message.clone()))?;
+            if let Ok(Some(previous)) = service::read_record(dir)
+                && previous.op_id == *op
+            {
+                let _ =
+                    service::write_record(dir, &previous.moved(service::State::Failed, Some(e)));
+            }
+            if windows_build != release.build {
+                *self.relaunch.lock().unwrap() = Some((prepared.powershell.clone(), exe.clone()));
+                let _ = self.relaunch_window();
+            }
+            return Err(message);
+        }
+        if windows_build != release.build {
+            *self.relaunch.lock().unwrap() = Some((prepared.powershell.clone(), exe.clone()));
+        }
         Ok(())
     }
 }
@@ -325,6 +418,10 @@ impl HostInstaller for WslHostInstaller {
     }
 
     fn install(&self, release: &HostRelease) -> Result<(), String> {
+        self.install_op(release, &OpId::new("wsl-update"))
+    }
+
+    fn install_op(&self, release: &HostRelease, op: &OpId) -> Result<(), String> {
         let detail = release
             .detail
             .downcast_ref::<WslRelease>()
@@ -335,15 +432,7 @@ impl HostInstaller for WslHostInstaller {
             .unwrap()
             .take()
             .ok_or("The update was not downloaded.")?;
-        let setup = prepared.downloads.path().join("setup.exe");
-        let installer = detail
-            .found
-            .manifest
-            .installer()
-            .ok_or("The release has no Windows installer.")?;
-        verify_file(&setup, installer.size, &installer.sha256)?;
-        verify_file(&prepared.hub.0, detail.hub.size, &detail.hub.sha256)?;
-        self.install_prepared(&prepared)
+        self.install_prepared(&prepared, release, detail, op)
     }
 }
 
@@ -431,7 +520,7 @@ while ($true) {{
     )
 }
 
-fn setup_script(setup: &str, log: &str) -> String {
+fn setup_script(setup: &str, log: &str, yaac: &str) -> String {
     let mut args = updater::installer_args(InstallerUi::Unattended, Path::new(log));
     // Setup would relaunch the window before the WSL hub could exit. Relaunch after that
     // exit instead, so the new window cannot enter the desktop's P423 refresh path.
@@ -440,17 +529,24 @@ fn setup_script(setup: &str, log: &str) -> String {
     *log_arg = format!("\"{log_arg}\"");
     let args = ps_literal(&args.join(" "));
     let setup = ps_literal(setup);
+    let yaac = ps_literal(yaac);
     format!(
         r#"
 $installer = {setup}
-$setup = Start-Process -FilePath $installer -WorkingDirectory ([IO.Path]::GetDirectoryName($installer)) -ArgumentList {args} -WindowStyle Hidden -PassThru
+$dir = [IO.Path]::GetDirectoryName({yaac})
+$arguments = {args} + ' /DIR="' + $dir + '"'
+$setup = Start-Process -FilePath $installer -WorkingDirectory ([IO.Path]::GetDirectoryName($installer)) -ArgumentList $arguments -WindowStyle Hidden -PassThru
 $setup.WaitForExit()
 if ($setup.ExitCode -ne 0) {{ throw "Setup exited with code $($setup.ExitCode)" }}
 "#
     )
 }
 
-pub(crate) fn run(program: &str, args: &[String], timeout: Option<Duration>) -> Result<String, String> {
+pub(crate) fn run(
+    program: &str,
+    args: &[String],
+    timeout: Option<Duration>,
+) -> Result<String, String> {
     // File handles keep output readable even if a Windows child inherits them after launch.
     let mut out = tempfile::tempfile().map_err(|e| e.to_string())?;
     let mut err = tempfile::tempfile().map_err(|e| e.to_string())?;
@@ -601,6 +697,13 @@ mod tests {
                             Ok(String::new())
                         };
                     }
+                    if script.contains("--version | Out-String") {
+                        return Ok(if fail == Some("already") {
+                            format!("yaac {BUILD}")
+                        } else {
+                            "yaac 0.1.0+1065".into()
+                        });
+                    }
                     if script.contains("WaitForExit") {
                         assert_eq!(
                             fs::read(&old_hub).unwrap(),
@@ -614,7 +717,12 @@ mod tests {
                             Ok(String::new())
                         };
                     }
-                    assert_eq!(fs::read(&old_hub).unwrap(), b"new hub");
+                    let expected: &[u8] = if fail == Some("swap") {
+                        b"old hub"
+                    } else {
+                        b"new hub"
+                    };
+                    assert_eq!(fs::read(&old_hub).unwrap(), expected);
                     assert!(script.contains(
                         r"$exe = 'C:\Users\O''Connor\YAAC\yaac.exe'; Start-Process -FilePath $exe"
                     ));
@@ -722,9 +830,9 @@ mod tests {
         fixture.assert_clean(b"new hub");
         {
             let scripts = fixture.scripts.lock().unwrap();
-            assert_eq!(scripts.len(), 3);
+            assert_eq!(scripts.len(), 4);
             assert!(scripts[1].contains("OpenExisting"));
-            let setup = &scripts[2];
+            let setup = &scripts[3];
             assert!(setup.contains(r"$installer = 'C:\O''Connor\YAAC Update\setup.exe'"));
             assert!(setup.contains(r#"/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- "/LOG=C:\Users\O''Connor\AppData\Local\yaac\updates\install log.txt""#));
             assert!(setup.contains("Start-Process -FilePath $installer"));
@@ -735,14 +843,14 @@ mod tests {
         }
         fixture.updater.relaunch_window().unwrap();
         fixture.updater.relaunch_window().unwrap();
-        assert_eq!(fixture.scripts.lock().unwrap().len(), 4);
+        assert_eq!(fixture.scripts.lock().unwrap().len(), 5);
     }
 
     #[test]
     fn wait_and_setup_failures_keep_the_old_hub_and_do_not_relaunch() {
         for (fail, reason, calls) in [
             ("wait", "local-daemon still holds", 2),
-            ("setup", "Setup exited with code 5", 3),
+            ("setup", "Setup exited with code 5", 4),
         ] {
             let fixture = Fixture::new(Some(fail), "yaac 0.1.0+1066");
             let release = fixture.download(false).unwrap();
@@ -752,6 +860,39 @@ mod tests {
             fixture.assert_clean(b"old hub");
             assert_eq!(fixture.scripts.lock().unwrap().len(), calls);
         }
+    }
+
+    #[test]
+    fn a_failed_wsl_swap_reports_windows_success_and_leaves_the_previous_hub() {
+        let fixture = Fixture::new(Some("swap"), "yaac 0.1.0+1066");
+        let release = fixture.download(false).unwrap();
+        fs::create_dir(fixture.updater.bin.join("yaac.prev")).unwrap();
+        let error = fixture.updater.install(&release).unwrap_err();
+        assert!(error.starts_with("Windows Setup finished."));
+        assert!(error.contains("Choose Update again"));
+        fixture.assert_clean(b"old hub");
+        let record = Record::read(fixture.updater.data_dir()).unwrap();
+        assert_eq!(record.windows, Some(Outcome::Done));
+        assert_eq!(record.wsl, Some(Outcome::Failed));
+    }
+
+    #[test]
+    fn recovery_repairs_the_wsl_binary_without_rerunning_completed_windows_setup() {
+        let fixture = Fixture::new(Some("already"), "yaac 0.1.0+1066");
+        let release = fixture.download(false).unwrap();
+        fixture.updater.install(&release).unwrap();
+        fixture.assert_clean(b"new hub");
+        assert!(
+            !fixture
+                .scripts
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|s| s.contains("WaitForExit"))
+        );
+        let record = Record::read(fixture.updater.data_dir()).unwrap();
+        assert_eq!(record.windows, Some(Outcome::Done));
+        assert_eq!(record.wsl, Some(Outcome::Running));
     }
 
     #[test]

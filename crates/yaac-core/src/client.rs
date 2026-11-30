@@ -1191,6 +1191,7 @@ impl Client {
                     return;
                 }
                 self.expected_hub_id = hello.hub_id.clone().filter(|id| !id.is_empty());
+                self.state.hub.hub_kind = hello.hub_kind;
                 self.host_update_after_hello(&hello.build);
                 if hello.build != self.build {
                     // The hub accepted the hello but is another build: only `hub/shutdown` is
@@ -3585,6 +3586,7 @@ impl Client {
             phase::DOWNLOADING => HostUpdatePhase::Downloading { done: p.done, total: p.total },
             phase::INSTALLING => HostUpdatePhase::Installing,
             phase::FAILED => HostUpdatePhase::Failed(p.message.unwrap_or_else(|| "The update failed.".into())),
+            phase::SUCCEEDED => HostUpdatePhase::Succeeded(p.message.unwrap_or_else(|| "The update finished.".into())),
             other => HostUpdatePhase::Other(other.to_owned()),
         };
         let requested_here = self.state.hub.host_update.as_ref().is_some_and(|u| u.requested_here && u.build == p.build);
@@ -3596,6 +3598,7 @@ impl Client {
             match &next {
                 HostUpdatePhase::Installing => self.error(None, format!("Updating YAAC to build {number}, requested from another device. YAAC closes and starts again in a moment.")),
                 HostUpdatePhase::Failed(why) => self.error(None, format!("The update to YAAC build {number}, requested from another device, failed: {why}")),
+                HostUpdatePhase::Succeeded(_) => {},
                 _ => self.error(None, format!("Updating YAAC to build {number}, requested from another device.")),
             }
         }

@@ -16,6 +16,9 @@ use yaac_transport::{BoxFuture, ChildGuard, ConnectCtx, ConnectError, Connector,
 /// `yaac.exe local-daemon`.
 pub const LOCAL_DAEMON_COMMAND: &str = "local-daemon";
 
+/// Setup and Uninstall hold this per-session gate while replacing the Windows files.
+pub const SETUP_BRIDGE_RELEASE: &str = r"Local\YAAC.Setup.BridgeRelease";
+
 /// `yaac hub-bridge`: standard streams to the hub's local socket.
 pub const HUB_BRIDGE_COMMAND: &str = "hub-bridge";
 
@@ -87,18 +90,30 @@ pub const LOCAL_DAEMON_GRACE: std::time::Duration = std::time::Duration::from_se
 /// describes it and copies bytes between it and this process's standard streams until either
 /// side closes. Returns when the bridge is gone, or [`LOCAL_DAEMON_GRACE`] after the input
 /// closed.
-pub fn serve_local_daemon(local: LocalConfig) -> Result<(), String> {
+pub fn serve_local_daemon(local: LocalConfig, release_requested: impl Fn() -> bool) -> Result<(), String> {
     let rt = tokio::runtime::Builder::new_current_thread().enable_io().enable_time().build().map_err(|e| e.to_string())?;
     let result = rt.block_on(async move {
-        let mut local = local;
-        // Our standard error goes back to the hub in WSL, which shows it in the target's log.
-        local.inherit_stderr = true;
-        let connector = LocalConnector::new(local);
-        let stream = connector.connect(&ConnectCtx::default()).await.map_err(|e| e.to_string())?;
-        let Stream { reader, writer, child } = stream;
-        pump(tokio::io::stdin(), tokio::io::stdout(), reader, writer, LOCAL_DAEMON_GRACE).await;
-        drop(child);
-        Ok(())
+        let release = async {
+            while !release_requested() {
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+        };
+        let bridge = async {
+            let mut local = local;
+            // Our standard error goes back to the hub in WSL, which shows it in the target's log.
+            local.inherit_stderr = true;
+            let connector = LocalConnector::new(local);
+            let stream = connector.connect(&ConnectCtx::default()).await.map_err(|e| e.to_string())?;
+            let Stream { reader, writer, child } = stream;
+            pump(tokio::io::stdin(), tokio::io::stdout(), reader, writer, LOCAL_DAEMON_GRACE).await;
+            drop(child);
+            Ok(())
+        };
+        tokio::select! {
+            biased;
+            () = release => Ok(()),
+            result = bridge => result,
+        }
     });
     // A read of standard input may still be waiting (the bridge ended first): never wait for it.
     rt.shutdown_background();

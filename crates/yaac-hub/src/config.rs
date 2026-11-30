@@ -251,6 +251,10 @@ pub struct HubConfig {
     /// How the last update of this hub's binary failed, told to each client after its
     /// `hub/hello` for a while ([`crate::service_update::report`], P453). `None`: nothing to say.
     pub host_update_report: Option<yaac_protocol::attach::HostUpdateProgress>,
+    /// What runs this hub, said in `hub/hello` (`hubKind`). `None`: not said.
+    pub hub_kind: Option<yaac_protocol::attach::HubKind>,
+    /// A persisted Windows or WSL install outcome to replay after admission.
+    pub platform_update_report: Option<yaac_protocol::attach::HostUpdateProgress>,
     /// Finds this build's Linux hub in its release and turns start-at-login off, for moving the
     /// hub to another machine (`hub/transfer/*`, [`crate::transfer`]). `None`: this hub cannot
     /// move (the default; the `yaac` binary supplies one).
@@ -390,6 +394,8 @@ impl HubConfig {
             tailscale_retry: crate::tailnet::RETRY_MAX,
             host_installer: None,
             host_update_report: None,
+            hub_kind: None,
+            platform_update_report: None,
             transfer_host: None,
         }
     }

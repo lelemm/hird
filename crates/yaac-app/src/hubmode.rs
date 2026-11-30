@@ -51,7 +51,7 @@ pub fn run(build: &str, args: &[String]) -> ExitCode {
         },
         Err(_) => (None, None),
     };
-    #[cfg_attr(not(any(target_os = "linux", all(windows, feature = "desktop"))), allow(unused_mut))]
+    #[cfg_attr(not(any(target_os = "linux", windows)), allow(unused_mut))]
     let mut config = match HubConfig::from_env(build) {
         Ok(c) => c,
         Err(e) => {
@@ -76,15 +76,19 @@ pub fn run(build: &str, args: &[String]) -> ExitCode {
         eprintln!("yaac hub: {e}");
     }
     // A phone can update a Windows install, including when this PC's hub serves from WSL.
-    #[cfg(all(windows, feature = "desktop"))]
+    #[cfg(windows)]
     {
-        let dir = config.paths.data_dir.join("updates");
+        config.hub_kind = Some(yaac_protocol::attach::HubKind::Windows);
+        let dir = config.paths.data_dir.join("hub-updates");
+        config.platform_update_report = crate::windows_update_record::Record::read(&dir).and_then(|r| r.report(build, None));
         config.host_installer = Some(std::sync::Arc::new(crate::updater::HubInstaller::new(crate::updater::Config::github(dir))));
     }
     #[cfg(target_os = "linux")]
     let wsl_installer = crate::wsl_host_update::WslHostInstaller::detect(&config.paths).map(std::sync::Arc::new);
     #[cfg(target_os = "linux")]
     if let Some(installer) = &wsl_installer {
+        config.hub_kind = Some(yaac_protocol::attach::HubKind::Wsl);
+        config.platform_update_report = installer.report(build, report.as_ref());
         config.host_installer = Some(installer.clone());
     }
     #[cfg(target_os = "linux")]

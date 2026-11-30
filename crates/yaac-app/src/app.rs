@@ -2495,17 +2495,13 @@ impl YaacApp {
                 }
             }
             HelloOutcome::HubOutdated { hub_build } => {
-                // A hub on another machine is never replaced from here: say what to update.
-                // An older one in this PC's WSL is brought to this build (P423), once.
+                // The coordinator offers a hub update on the current attach route.
                 let note = self.desk_hubs.as_ref().and_then(|d| d.wsl_note.clone());
                 #[cfg(all(target_os = "linux", feature = "desktop"))]
                 let note = note.or_else(|| (h.config.is_remote() && !hub_build.is_empty()).then(||
                     crate::updater::older_hub_message(&hub_build)));
                 self.client.state.hub.last_error = Some(note.or_else(|| h.config.mismatch_text_for(self.desk_hubs.is_some()))
                     .unwrap_or_else(|| format!("The running hub ({hub_build}) could not be replaced by this build.")));
-                if h.config.bridge.is_some() && !hub_build.is_empty() {
-                    self.wsl_hub_outdated(&hub_build);
-                }
             }
             HelloOutcome::WindowOutdated { message } => {
                 let message = h.config.mismatch_text_for(self.desk_hubs.is_some()).unwrap_or(message);

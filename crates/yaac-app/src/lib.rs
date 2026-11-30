@@ -37,6 +37,8 @@ mod device_drafts;
 pub mod wsl_service;
 #[cfg(feature = "hub")]
 mod wsl_update;
+#[cfg(feature = "hub")]
+mod windows_update_record;
 #[cfg(all(target_os = "linux", feature = "hub"))]
 mod wsl_host_update;
 #[cfg(all(target_os = "linux", feature = "hub"))]

@@ -312,6 +312,9 @@ pub struct HubState {
     pub host_name: Option<String>,
     /// Attach addresses of previous hosts, reported by the current hello.
     pub moved_from: Vec<String>,
+    /// What runs the hub (`hub/hello`'s `hubKind`), from the last hello, also one that found
+    /// another build. `None`: an older hub did not say.
+    pub hub_kind: Option<yaac_protocol::attach::HubKind>,
     /// The last error the hub reported, for the footer.
     pub last_error: Option<String>,
     /// The old hub answered `hub/shutdown` (it is exiting).
@@ -431,6 +434,8 @@ pub enum HostUpdatePhase {
     Restarting,
     /// Refused or failed, with why. Nothing is tried again without a new tap.
     Failed(String),
+    /// The host reported completion after the hub restarted.
+    Succeeded(String),
     /// A phase this build does not know, as the hub named it.
     Other(String),
 }
@@ -438,7 +443,7 @@ pub enum HostUpdatePhase {
 impl HostUpdatePhase {
     /// Running: a second tap is not offered, and a lost connection is attached again.
     pub fn active(&self) -> bool {
-        !matches!(self, Self::Failed(_))
+        !matches!(self, Self::Failed(_) | Self::Succeeded(_))
     }
 }
 

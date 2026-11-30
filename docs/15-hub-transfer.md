@@ -379,72 +379,36 @@ replaces the Windows-side keeper of P414.
 
 ### Updating YAAC with the hub in WSL (P423)
 
-**Confirmed (P423).** The hub in WSL runs `yaac.exe local-daemon` from the install folder, so the
-installer cannot replace `yaac.exe` while it runs (Setup's Restart Manager aborts: "Setup was
-unable to automatically close all applications"). And the Linux hub in the distro is a binary
-of its own, which the installer never touches. The window's updater (WPF and egui alike,
-`crates/yaac-app/src/wsl_update.rs`, `app/wsl_hub.rs`) therefore does two things when this PC's
-tombstone says the hub is in WSL (`via: wsl`):
+The Windows executable is also the WSL hub's interop bridge into the Windows target.
+Setup and Uninstall request the bridge to release the file through a Windows session-local
+event. The in-app desktop updater can record a preflight stop when its hub is in WSL, using
+the existing P416 maintenance session. During the stop YAAC migrates the system unit to keep
+agents alive and to install the rollback hooks. The window then starts Windows Setup.
 
-- **Before the installer** ("Restart to update", and a pending update installed at start): the
-  window lets go of the hub (no bridge runs, so nothing starts the service again meanwhile),
-  writes `<data>/wsl-hub-update.json` (`distro`, `user`, `fromBuild`), and runs `wsl.exe -d <d>
-  -u root --exec sh -c '…; systemctl stop yaac-hub.service; …'`
-  (`yaac_hub::transfer::wsl_service_stop_argv`). In that same root session YAAC installs a
-  drop-in if needed, reloads systemd, and checks `KillMode=process` before stopping the hub.
-  The script fails if the service still runs.
-  Then the window waits up to 15 s until no `yaac.exe local-daemon` of this install runs: each
-  one holds the named event `Local\yaac-local-daemon-<hash of its path>`
-  (`yaac_hub::interop::local_daemon_event`), and ends 2 s after its standard input closes
-  (`LOCAL_DAEMON_GRACE`). Only then is the installer started. If the stop or the wait fails, the
-  service is started again, the marker goes, the update stays downloaded and ready, and the
-  window says why and attaches again: never half an update. `yaacd` keeps running on every
-  target, and so do its turns (invariant 8); only the hub is away for the update.
-- **After it** (the new window): a hub in WSL that was stopped for an update (the marker) or that
-  answers `hub/hello` with an older build is brought to the window's own build, before the window
-  attaches. The Linux hub `yaac-hub-linux-<arch>` of exactly that build comes from its release
-  manifest (`updater::hub_asset`, the transfer's lookup), size and SHA-256 checked, into
-  `<data>/wsl-hub-update/`. It goes into the distro as the bridge's user through `wsl.exe`'s
-  standard input (`wsl_place_hub_argv`): written to `<dir>/bin/yaac.new`, its size, SHA-256 and
-  `--version` checked there, `chmod 755`, renamed over `bin/yaac`. Then `systemctl restart
-  yaac-hub.service` as root (`wsl_service_restart_argv`), the marker goes and the window attaches.
-  The window shows "Updating the hub in WSL (Ubuntu) to build N… 40%" where it says why it has no
-  hub. It runs once by itself; a failure is shown with **Retry** (egui: in the workspace; WPF:
-  Settings → Advanced → Hub, and Settings → Hubs → Retry), never repeated without it
-  (invariant 10). The update did not go in (the window is still the build that stopped it): the
-  service is only started again.
-- A **development build** takes nothing from the releases: the hub in WSL is left as it is and
-  the window says so. A newer hub there is never replaced. **Phones** are unaffected: they
-  follow the hub's build as before.
-
-Each of these `wsl.exe` runs is a short session of its own while the window has no attachment
-to the hub, under the owner's P416 exception to invariant 1. Output goes to `<data>/wsl-hub.log`.
+When Setup has completed and Windows relaunches, the window reads the marker, verifies the
+Linux hub binary from the same exact release and streams it into the distro as the hub user.
+The service keeps the previous binary and checks that the new one serves the attach socket.
+The Windows updater records each step. If Setup succeeded and WSL failed, it reports the split
+outcome and offers **Retry**. A persisted incomplete step is shown as uncertain on the next
+launch.
 
 ### Updating from a phone (P432)
 
-A newer phone can request its release through the same frozen `hub/update/request` used by a
-Windows hub. On WSL this requires the PC's configured `windowsInterop` target and a Windows move
-record pointing to this hub. The hub checks it is the main process of `yaac-hub.service` with the
-P416 restart policy. It reads both assets from the requested release manifest. It resolves
-Windows Local AppData through PowerShell and `wslpath` and stages Setup in a private subfolder of
-`%LOCALAPPDATA%\yaac\updates`. It stages the Linux hub as `<data>/bin/yaac.new` after checking
-both downloads' sizes and SHA-256 digests and running the staged Linux binary's `--version`.
+Any admitted newer client can send the frozen `hub/update/request` after hello, including
+from a desktop attached through `hub-bridge`. The WSL hub checks its P416 service, rollback
+hooks and the Windows move record. It verifies the Windows and Linux release assets and
+pauses the Windows interop target before running Setup. If Windows is already on the requested
+build, it starts with the WSL binary step.
 
-The hub announces `installing`, closes its Windows target connection, and pauses reconnection.
-It waits up to 15 seconds for the P423 local-daemon event to disappear. Setup starts as a detached
-Windows process through PowerShell `Start-Process`, with the per-user silent arguments and
-`updates\install.log`. The hub observes Setup's exit code before reconnecting to Windows or
-putting the verified Linux binary in place. A failure is reported and the old hub resumes the
-Windows connection. The hub makes one installer attempt per request.
+The hub waits for Windows Setup to report completion. It checks the staged Linux binary
+again, preserves the previous binary, records the swap and exits for systemd. The service's
+rollback checker runs independently of the replacement. A failed WSL step leaves the
+completed Windows installation in place and gives the client a recovery action. The Windows
+window relaunches after the hub releases its socket. Neither route needs Windows elevation.
 
-On success, the hub renames `bin/yaac.new` over `bin/yaac`, drains its attach writers and releases
-its socket and lock. It then relaunches the Windows window and exits with status 75.
-The same `Restart=on-failure` unit starts the new binary and the phone and window attach again.
-The phone updater requires the unit to report `KillMode=process` before it starts the update.
-The desktop updater migrates a legacy unit through the existing P416 root session. A migrated
-service needs no root command, Windows elevation or firewall prompt during a phone update.
-Setup's `autostart sync --start` still reads the move record, so the hub stays in WSL.
-Target daemons and their journals persist through both the bridge pause and the hub restart.
+When Windows is uninstalled, the user can also disable and remove the service in this distro
+through the P416 root session. Hub data in WSL is kept. Windows stops being reachable as a
+target once its YAAC installation is removed.
 
 ## Updating a Linux hub service (P453)
 

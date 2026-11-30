@@ -54,6 +54,8 @@ pub fn dispatch(args: &[String], build: &str) -> Option<ExitCode> {
         yaac_hub::transfer::WSL_HUB_COMMAND => crate::wsl_service::run(rest),
         yaac_hub::interop::LOCAL_DAEMON_COMMAND => local_daemon(rest),
         "hub-info" => hub_info(rest, build),
+        #[cfg(windows)]
+        "setup-maintenance" => setup_maintenance(rest, build),
         yaac_hub::interop::HUB_BRIDGE_COMMAND => hub_bridge(rest),
         #[cfg(feature = "desktop")]
         "remove-data" => remove_data(),
@@ -209,12 +211,77 @@ fn local_daemon(args: &[String]) -> ExitCode {
     // be gone before its installer replaces yaac.exe (P423).
     #[cfg(windows)]
     let _running = std::env::current_exe().ok().and_then(|exe| yaac_winsys::listen_named_event(&yaac_hub::interop::local_daemon_event(&exe)).ok());
-    match yaac_hub::interop::serve_local_daemon(yaac_hub::config::local_config(&paths)) {
+    let release = || {
+        #[cfg(windows)]
+        return yaac_winsys::named_event_exists(yaac_hub::interop::SETUP_BRIDGE_RELEASE);
+        #[cfg(not(windows))]
+        false
+    };
+    match yaac_hub::interop::serve_local_daemon(yaac_hub::config::local_config(&paths), release) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("yaac local-daemon: {e}");
             ExitCode::FAILURE
         }
+    }
+}
+
+/// Executed by the per-user installer from its temporary directory.
+#[cfg(windows)]
+fn setup_maintenance(args: &[String], build: &str) -> ExitCode {
+    let Ok(paths) = paths() else { return ExitCode::FAILURE };
+    let hub = crate::wsl_update::WslHub::of_this_pc(&paths);
+    let result: Result<(), String> = match args {
+        [action, op, status] if action == "native-update" => {
+            use crate::windows_update_record::{Outcome, Record, Step};
+            let dir = paths.data_dir.join("hub-updates");
+            match (Record::read(&dir), status.as_str()) {
+                (Some(mut record), "done" | "failed") if record.op.as_str() == op && record.build == build => {
+                    let (outcome, message) = if status == "done" {
+                        (Outcome::Done, None)
+                    } else {
+                        (Outcome::Failed, Some(format!("Windows Setup ended before completion. See {}.", dir.join("install.log").display())))
+                    };
+                    record.set(&dir, Step::Windows, outcome, message)
+                }
+                _ => Err("the update record does not match this Setup run".into()),
+            }
+        }
+        [action, output] if action == "distro" => std::fs::write(output, hub.as_ref().map_or("", |h| h.distro.as_str())).map_err(|e| e.to_string()),
+        [action] if action == "remove-wsl" => match hub {
+            Some(hub) => crate::wsl_service::remove(&hub.distro),
+            None => Ok(()),
+        },
+        [action, exe] if action == "release" => {
+            use crate::wsl_update::{DAEMONS_WAIT, SystemWsl, stop_for_update};
+            let exe = std::path::Path::new(exe);
+            let event = yaac_hub::interop::local_daemon_event(exe);
+            let until = Instant::now() + Duration::from_secs(3);
+            while yaac_winsys::named_event_exists(&event) && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            // An installed bridge from before the release gate needs the P423 service stop.
+            if yaac_winsys::named_event_exists(&event) && let Some(hub) = hub {
+                let ops = SystemWsl::for_install(&paths, None, Some(exe.to_owned()));
+                if let Err(e) = stop_for_update(&hub, build, &paths.data_dir, &ops, DAEMONS_WAIT) {
+                    eprintln!("yaac setup-maintenance: {e}");
+                    return ExitCode::FAILURE;
+                }
+                return ExitCode::from(3);
+            }
+            wait_until_replaceable(exe, STEP).then_some(()).ok_or_else(|| format!("{} is still in use", exe.display()))
+        }
+        [action] if action == "restore-wsl" => match hub {
+            Some(hub) => crate::wsl_update::resume_after_setup(&paths, &hub),
+            None => Ok(()),
+        },
+        _ => Err("invalid Setup maintenance command".into()),
+    };
+    if let Err(e) = result {
+        eprintln!("yaac setup-maintenance: {e}");
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
     }
 }
 

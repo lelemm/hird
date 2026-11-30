@@ -933,7 +933,7 @@ impl Core {
         let hello = self.clients.get(&client).map_or(Hello::None, |c| c.hello);
         if method == attach::names::HELLO {
             let result = self.on_hello(client, params);
-            if self.cfg.host_update_report.is_none() {
+            if self.cfg.host_update_report.is_none() && self.cfg.platform_update_report.is_none() {
                 return Some(result);
             }
             // The answer first, then how the last update ended.
@@ -1477,6 +1477,7 @@ impl Core {
             hub_id: self.settings.hub_id.clone(),
             host_name: Some(self.cfg.host_name.clone()).filter(|n| !n.is_empty()),
             moved_from: self.settings.moved_from.clone(),
+            hub_kind: self.cfg.hub_kind,
         }))
     }
 

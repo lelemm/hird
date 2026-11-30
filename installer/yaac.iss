@@ -6,8 +6,8 @@
 ;
 ; What it does, and why, is in docs/install.md. In short:
 ; - files go to %LOCALAPPDATA%\Programs\YAAC (no directory page; /DIR= still works);
-; - before replacing or removing yaac.exe, the installed build runs `yaac quit`, which closes
-;   the window and stops the hub gracefully (hub/shutdown) and waits until the file is free;
+; - before replacing or removing yaac.exe, Setup signals the WSL interop bridge to release it.
+;   The installed build runs `yaac quit`, closing the window and the native hub gracefully;
 ; - Setup asks YAAC to restore the wanted local hub and its login entry
 ;   (`yaac autostart sync --start`). A fresh profile has no local hub to restore.
 ;   YAAC writes the login entry itself;
@@ -73,6 +73,7 @@ Name: desktopicon; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm
 [Files]
 Source: "{#SourceDir}\cef\*"; DestDir: "{app}\cef"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#SourceDir}\yaac.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceDir}\yaac.exe"; DestName: "yaac-maintenance.exe"; Flags: dontcopy
 Source: "{#SourceDir}\yaacd.mjs"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\runtime\node.exe"; DestDir: "{app}\runtime"; Flags: ignoreversion
 Source: "{#SourceDir}\runtime\mermaid\*"; DestDir: "{app}\runtime\mermaid"; Flags: ignoreversion
@@ -92,6 +93,7 @@ Name: "{autodesktop}\YAAC"; Filename: "{app}\yaac.exe"; Tasks: desktopicon
 ; A wanted local hub with "start at login" on starts again using this copy.
 ; A fresh install leaves the hub off until the user enables it in the window.
 Filename: "{app}\yaac.exe"; Parameters: "autostart sync --start"; WorkingDir: "{app}"; Flags: runhidden; StatusMsg: "Applying YAAC startup settings..."
+Filename: "{app}\yaac.exe"; Parameters: "hub --if-wanted"; WorkingDir: "{app}"; Flags: runhidden nowait; Check: HubUpdateRequested
 Filename: "{app}\yaac.exe"; Description: "{cm:LaunchProgram,YAAC}"; WorkingDir: "{app}"; Flags: nowait postinstall skipifsilent; Check: not RelaunchRequested
 ; /RELAUNCH (the in-app updater, or the hub at the phone's request): an entry without
 ; `postinstall` runs in silent and very silent mode too, after the hub entry above. Starting the
@@ -107,6 +109,13 @@ const
     'nothing in your own .ssh folder is touched.' + #13#10 + #13#10 +
     'Choose No to keep them for a later install.';
 
+var
+  BridgeGate: THandle;
+  LegacyServiceStopped: Boolean;
+  MaintenancePrepared: Boolean;
+  InstallCompleted: Boolean;
+  RemoveLocalData: Boolean;
+
 { Whether setup was started with /RELAUNCH (by YAAC's updater). }
 function RelaunchRequested: Boolean;
 var
@@ -118,6 +127,11 @@ begin
       Result := True;
 end;
 
+function HubUpdateRequested: Boolean;
+begin
+  Result := ExpandConstant('{param:HUBUPDATE|}') <> '';
+end;
+
 { Runs the installed yaac.exe with Params from a copy in the temporary folder, so the
   installed file itself is not held open. Returns the exit code, or -1 if it did not run. }
 function RunInstalled(Params: String): Integer;
@@ -127,8 +141,6 @@ var
 begin
   Result := -1;
   Installed := ExpandConstant('{app}\yaac.exe');
-  if not FileExists(Installed) then
-    Exit;
   ToolExe := ExpandConstant('{tmp}\yaac-tool.exe');
   if not FileExists(ToolExe) then
     if not CopyFile(Installed, ToolExe, False) then begin
@@ -142,31 +154,181 @@ begin
   Log('yaac ' + Params + ' -> ' + IntToStr(Result));
 end;
 
-{ Closes the window and stops the hub (gracefully: targets keep running their turns) and
-  waits until yaac.exe can be replaced. }
-procedure StopYaac;
+function CreateEvent(Attributes: LongWord; ManualReset, InitialState: Boolean;
+  Name: String): THandle;
+  external 'CreateEventW@kernel32.dll stdcall';
+function GetLastError: LongWord;
+  external 'GetLastError@kernel32.dll stdcall';
+function CloseHandle(Handle: THandle): Boolean;
+  external 'CloseHandle@kernel32.dll stdcall';
+
+function OpenBridgeGate: Boolean;
 begin
-  RunInstalled('quit --wait-for "' + ExpandConstant('{app}\yaac.exe') + '"');
+  if BridgeGate = 0 then begin
+    BridgeGate := CreateEvent(0, True, False, 'Local\YAAC.Setup.BridgeRelease');
+    if GetLastError = 183 then begin
+      CloseHandle(BridgeGate);
+      BridgeGate := 0;
+    end;
+  end;
+  Result := BridgeGate <> 0;
+end;
+
+procedure CloseBridgeGate;
+begin
+  if BridgeGate <> 0 then begin
+    CloseHandle(BridgeGate);
+    BridgeGate := 0;
+  end;
+end;
+
+function RunMaintenance(Params: String; Installing: Boolean): Integer;
+var
+  ToolExe: String;
+  Code: Integer;
+begin
+  if not Installing then begin
+    Result := RunInstalled('setup-maintenance ' + Params);
+    Exit;
+  end;
+  ToolExe := ExpandConstant('{tmp}\yaac-maintenance.exe');
+  if not FileExists(ToolExe) then
+    ExtractTemporaryFile('yaac-maintenance.exe');
+  Result := -1;
+  if Exec(ToolExe, 'setup-maintenance ' + Params, ExpandConstant('{tmp}'),
+    SW_HIDE, ewWaitUntilTerminated, Code) then
+    Result := Code;
+  Log('YAAC Setup maintenance ' + Params + ' -> ' + IntToStr(Result));
+end;
+
+procedure FinishBridgeMaintenance(Installing: Boolean);
+begin
+  CloseBridgeGate;
+  if LegacyServiceStopped then begin
+    LegacyServiceStopped := False;
+    if RunMaintenance('restore-wsl', Installing) <> 0 then begin
+      Log('The WSL hub could not be restarted. See wsl-hub.log in YAAC''s data directory.');
+      if (Installing and not WizardSilent) or (not Installing and not UninstallSilent) then
+        MsgBox('The WSL hub could not be restarted. See wsl-hub.log in YAAC''s data directory.',
+          mbError, MB_OK);
+    end;
+  end;
+end;
+
+{ The gate asks a running local-daemon to leave and keeps replacement bridges from starting
+  while Setup holds the files. The helper also handles installed builds predating the gate. }
+function StopYaac(Installing: Boolean): Boolean;
+var
+  Code: Integer;
+begin
+  Result := True;
+  if not FileExists(ExpandConstant('{app}\yaac.exe')) then
+    Exit;
+  Result := False;
+  if not OpenBridgeGate then
+    Exit;
+  if RunInstalled('quit') <> 0 then
+    Exit;
+  Code := RunMaintenance('release "' + ExpandConstant('{app}\yaac.exe') + '"', Installing);
+  if Code = 3 then
+    LegacyServiceStopped := True;
+  Result := (Code = 0) or (Code = 3);
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
-  StopYaac;
-  Result := '';
+  if StopYaac(True) then begin
+    MaintenancePrepared := True;
+    Result := '';
+  end else begin
+    FinishBridgeMaintenance(True);
+    Result := 'YAAC could not release its installation files. See the Setup log and YAAC''s wsl-hub.log.';
+  end;
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssPostInstall then
+    FinishBridgeMaintenance(True);
+  if CurStep = ssDone then
+    InstallCompleted := True;
+end;
+
+procedure DeinitializeSetup;
+var
+  Code: Integer;
+begin
+  FinishBridgeMaintenance(True);
+  if HubUpdateRequested and MaintenancePrepared then begin
+    if InstallCompleted then
+      RunMaintenance('native-update "' + ExpandConstant('{param:HUBUPDATE|}') + '" done', True)
+    else begin
+      RunMaintenance('native-update "' + ExpandConstant('{param:HUBUPDATE|}') + '" failed', True);
+      Exec(ExpandConstant('{app}\yaac.exe'), 'hub --if-wanted',
+        ExpandConstant('{app}'), SW_HIDE, ewNoWait, Code);
+    end;
+  end;
+end;
+
+function ChooseRemoveWslHub: Boolean;
+var
+  DistroFile, Distro: String;
+  Data: AnsiString;
+begin
+  Result := False;
+  DistroFile := ExpandConstant('{tmp}\yaac-wsl-distro.txt');
+  if RunMaintenance('distro "' + DistroFile + '"', False) <> 0 then
+    Exit;
+  if not LoadStringFromFile(DistroFile, Data) then
+    Exit;
+  Distro := Utf8Decode(Data);
+  if Distro = '' then
+    Exit;
+  if UninstallSilent then
+    Result := CompareText(ExpandConstant('{param:REMOVEWSLHUB|no}'), 'yes') = 0
+  else
+    Result := MsgBox('Also remove the YAAC hub service in WSL ' + Distro + '?' + #13#10 + #13#10 +
+      'Hub data in WSL will be kept. Uninstalling YAAC makes this Windows target unreachable.',
+      mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES;
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
-  RemoveData: Boolean;
+  RemoveWsl: Boolean;
 begin
+  if CurUninstallStep = usPostUninstall then begin
+    FinishBridgeMaintenance(False);
+    if RemoveLocalData then
+      RunInstalled('remove-data');
+  end;
   if CurUninstallStep <> usUninstall then
     Exit;
+  RemoveWsl := ChooseRemoveWslHub;
   if UninstallSilent then
-    RemoveData := CompareText(ExpandConstant('{param:REMOVEDATA|no}'), 'yes') = 0
+    RemoveLocalData := CompareText(ExpandConstant('{param:REMOVEDATA|no}'), 'yes') = 0
   else
-    RemoveData := MsgBox(RemoveDataQuestion, mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES;
-  StopYaac;
+    RemoveLocalData := MsgBox(RemoveDataQuestion, mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES;
+  if not StopYaac(False) then begin
+    Log('YAAC could not release its installation files.');
+    if not UninstallSilent then
+      MsgBox('YAAC could not release its installation files. See the uninstall log and YAAC''s wsl-hub.log.',
+        mbError, MB_OK);
+    Abort;
+  end;
+  if RemoveWsl then begin
+    if RunMaintenance('remove-wsl', False) <> 0 then begin
+      Log('The WSL hub service could not be removed.');
+      if not UninstallSilent then
+        MsgBox('The WSL hub service could not be removed. See wsl-hub.log in YAAC''s data directory.',
+          mbError, MB_OK);
+      Abort;
+    end;
+    LegacyServiceStopped := False;
+  end;
   RunInstalled('autostart off');
-  if RemoveData then
-    RunInstalled('remove-data');
+end;
+
+procedure DeinitializeUninstall;
+begin
+  FinishBridgeMaintenance(False);
 end;

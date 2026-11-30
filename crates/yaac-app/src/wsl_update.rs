@@ -26,6 +26,7 @@ use std::time::{Duration, Instant};
 use yaac_hub::HubPaths;
 use yaac_hub::transfer::{HubAsset, wsl_place_hub_argv, wsl_service_restart_argv, wsl_service_stop_argv};
 use yaac_protocol::attach::TargetTransport;
+use crate::windows_update_record::{Outcome, Record, Step};
 
 /// How long the window waits, after the service stopped, for the last `yaac.exe local-daemon`
 /// of this install to exit (it ends [`yaac_hub::interop::LOCAL_DAEMON_GRACE`] after its input
@@ -38,6 +39,9 @@ const SERVICE_TIMEOUT: Duration = Duration::from_secs(90);
 
 /// How long copying the new hub into the distro may take.
 const PLACE_TIMEOUT: Duration = Duration::from_secs(180);
+
+/// systemd waits for the external rollback checker to settle before restart returns.
+const CHECK_TIMEOUT: Duration = Duration::from_secs(240);
 
 /// In this PC's data directory while the hub in WSL is stopped for an update: which hub, and
 /// the build that stopped it.
@@ -67,7 +71,7 @@ impl WslHub {
 
     /// This PC's hub, when it moved into one of its WSL distros (its tombstone, including one
     /// from before `via`).
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(any(not(target_os = "linux"), test))]
     pub(crate) fn of_this_pc(paths: &HubPaths) -> Option<Self> {
         let t = yaac_hub::paths::moved_tombstone(paths).ok().flatten()?;
         let via = t.via.or_else(|| crate::wsl_service::via_from_old_tombstone(paths))?;
@@ -135,7 +139,11 @@ pub(crate) struct SystemWsl {
 
 impl SystemWsl {
     pub(crate) fn new(paths: &HubPaths, releases: Option<crate::updater::Config>) -> Self {
-        let event = std::env::current_exe().ok().map(|exe| yaac_hub::interop::local_daemon_event(&exe));
+        Self::for_install(paths, releases, std::env::current_exe().ok())
+    }
+
+    pub(crate) fn for_install(paths: &HubPaths, releases: Option<crate::updater::Config>, exe: Option<PathBuf>) -> Self {
+        let event = exe.map(|exe| yaac_hub::interop::local_daemon_event(&exe));
         Self { log: crate::wsl_service::log_path(paths), event, releases }
     }
 }
@@ -170,6 +178,11 @@ impl WslOps for SystemWsl {
 /// exit. On success [`MARKER`] records it. On failure the service is running as before (it is
 /// started again when it was stopped) and the error says why the update was not installed.
 pub(crate) fn stop_for_update(hub: &WslHub, from_build: &str, data_dir: &Path, ops: &dyn WslOps, wait: Duration) -> Result<(), String> {
+    let mut record = Record::new(yaac_protocol::OpId::new(yaac_hub::settings::new_id("windows-setup")), from_build);
+    record.run(data_dir, Step::Preflight, || stop_for_update_inner(hub, from_build, data_dir, ops, wait))
+}
+
+fn stop_for_update_inner(hub: &WslHub, from_build: &str, data_dir: &Path, ops: &dyn WslOps, wait: Duration) -> Result<(), String> {
     let label = hub.label();
     write_marker(data_dir, &Marker { hub: hub.clone(), from_build: from_build.to_owned() })?;
     if let Err(e) = ops.run(&wsl_service_stop_argv(&hub.distro), None, SERVICE_TIMEOUT) {
@@ -196,6 +209,12 @@ pub(crate) fn stop_for_update(hub: &WslHub, from_build: &str, data_dir: &Path, o
 pub(crate) fn before_install(paths: &HubPaths, build: &str) -> Result<(), String> {
     let Some(hub) = WslHub::of_this_pc(paths) else { return Ok(()) };
     stop_for_update(&hub, build, &paths.data_dir, &SystemWsl::new(paths, None), DAEMONS_WAIT)
+}
+
+/// Restore the legacy WSL service stopped by a manually run installer or uninstaller.
+#[cfg(windows)]
+pub(crate) fn resume_after_setup(paths: &HubPaths, hub: &WslHub) -> Result<(), String> {
+    refresh(hub, None, &paths.data_dir, &SystemWsl::new(paths, None), &mut |_, _| {})
 }
 
 /// What the window knows of the hub in WSL.
@@ -246,16 +265,44 @@ pub(crate) fn after_update(window_build: &str, can_fetch: bool, hub: &WslHub, se
 /// download, the copy into the distro as the bridge's user, and the restart as root. On
 /// success the marker goes. Blocking: run it on a worker.
 pub(crate) fn refresh(hub: &WslHub, build: Option<&str>, data_dir: &Path, ops: &dyn WslOps, progress: &mut dyn FnMut(u64, u64)) -> Result<(), String> {
-    if let Some(build) = build {
+    let Some(build) = build else {
+        ops.run(&wsl_service_restart_argv(&hub.distro), None, CHECK_TIMEOUT).map_err(|e| format!("its service did not start: {e}"))?;
+        remove_marker(data_dir);
+        return Ok(());
+    };
+    let marker = read_marker(data_dir, hub);
+    let previous = Record::read(data_dir);
+    let op = previous.as_ref().map_or_else(|| yaac_protocol::OpId::new(yaac_hub::settings::new_id("windows-setup")), |r| r.op.clone());
+    let mut record = Record::new(op, build);
+    if marker.is_some() {
+        record.set(data_dir, Step::Preflight, Outcome::Done, None)?;
+        record.set(data_dir, Step::Windows, Outcome::Done, None)?;
+    }
+    let service_record = marker.map(|marker| yaac_hub::service_update::Record {
+        op_id: record.op.clone(),
+        from: marker.from_build,
+        to: build.to_owned(),
+        scope: yaac_hub::service_update::Scope::System,
+        unit: yaac_hub::transfer::SERVICE_UNIT.into(),
+        state: yaac_hub::service_update::State::Restarting,
+        at_ms: yaac_hub::service_update::now_ms(),
+        message: None,
+    });
+    record.run(data_dir, Step::Wsl, || {
         let dir = data_dir.join(DOWNLOADS);
         let (file, asset) = ops.fetch_hub(build, &dir, progress)?;
-        let placed = ops.run(&wsl_place_hub_argv(&hub.distro, hub.user.as_deref(), &asset.sha256, asset.size), Some(&file), PLACE_TIMEOUT);
+        let mut argv = wsl_place_hub_argv(&hub.distro, hub.user.as_deref(), &asset.sha256, asset.size);
+        if let Some(service_record) = &service_record {
+            let json = serde_json::to_string_pretty(service_record).map_err(|e| e.to_string())?;
+            argv.extend([json, yaac_hub::hub_service::GUARD_SCRIPT.into(), build.into()]);
+        }
+        let placed = ops.run(&argv, Some(&file), PLACE_TIMEOUT);
         let _ = std::fs::remove_dir_all(&dir);
         placed.map_err(|e| format!("the new hub could not be put in place: {e}"))?;
-    }
-    ops.run(&wsl_service_restart_argv(&hub.distro), None, SERVICE_TIMEOUT).map_err(|e| format!("its service did not start: {e}"))?;
-    remove_marker(data_dir);
-    Ok(())
+        ops.run(&wsl_service_restart_argv(&hub.distro), None, CHECK_TIMEOUT).map_err(|e| format!("its service did not start: {e}"))?;
+        remove_marker(data_dir);
+        Ok(())
+    })
 }
 
 /// A worker's news.
@@ -392,6 +439,30 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn uninstall_only_offers_to_remove_the_named_wsl_service() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = HubPaths::under(dir.path());
+        std::fs::create_dir_all(&paths.data_dir).unwrap();
+        assert!(WslHub::of_this_pc(&paths).is_none());
+        let mut moved = yaac_hub::paths::MovedTombstone {
+            hub_id: "hub".into(),
+            address: String::new(),
+            host_name: "home".into(),
+            at_ms: 0,
+            wsl_distro: None,
+            via: None,
+        };
+        yaac_hub::paths::write_moved_tombstone(&paths, &moved).unwrap();
+        assert!(WslHub::of_this_pc(&paths).is_none());
+        moved.wsl_distro = Some("My Ubuntu".into());
+        yaac_hub::paths::write_moved_tombstone(&paths, &moved).unwrap();
+        assert_eq!(WslHub::of_this_pc(&paths).unwrap().distro, "My Ubuntu");
+        moved.via = Some(TargetTransport::Local(Default::default()));
+        yaac_hub::paths::write_moved_tombstone(&paths, &moved).unwrap();
+        assert!(WslHub::of_this_pc(&paths).is_none(), "an explicit move away from WSL supersedes the old distro");
+    }
+
+    #[test]
     fn the_hub_in_wsl_is_stopped_first_and_the_daemons_waited_for() {
         let dir = tempfile::tempdir().unwrap();
         let ops = FakeWsl { daemons: Mutex::new(2), ..FakeWsl::default() };
@@ -451,7 +522,10 @@ pub(crate) mod tests {
         assert_eq!(*ops.fetched.lock().unwrap(), ["0.1.0+1064"]);
         assert_eq!(last, (3, 3));
         let ran = ops.ran.lock().unwrap().clone();
-        assert_eq!(ran[0], (wsl_place_hub_argv("Ubuntu", Some("dev"), "abc", 3), Some(b"hub".to_vec())), "the verified file is the input, as the bridge's user");
+        let args = wsl_place_hub_argv("Ubuntu", Some("dev"), "abc", 3);
+        assert_eq!(&ran[0].0[..args.len()], args);
+        assert_eq!(ran[0].0.last().unwrap(), "0.1.0+1064");
+        assert_eq!(ran[0].1.as_deref(), Some(b"hub".as_slice()));
         assert_eq!(ran[1], (wsl_service_restart_argv("Ubuntu"), None));
         assert_eq!(ran.len(), 2);
         assert!(read_marker(dir.path(), &hub).is_none() && !dir.path().join(DOWNLOADS).exists());
