@@ -85,6 +85,8 @@ struct State {
     /// Conversations beyond the discovery caps: not in the index, found by `thread/lookup`.
     hidden: Vec<ThreadSummary>,
     lookups: Vec<String>,
+    hold_mesh_reads: bool,
+    held_mesh_reads: Vec<(u64, Message)>,
     caps: Option<yaac_protocol::DiscoveryCaps>,
     keeps: Vec<Vec<ThreadId>>,
     /// `provider/list`'s providers (default: none).
@@ -452,6 +454,21 @@ impl FakeDaemon {
         self.lock().lookups.clone()
     }
 
+    /// Hold mesh read replies while the target remains available for other traffic.
+    pub fn hold_mesh_reads(&self) {
+        self.lock().hold_mesh_reads = true;
+    }
+
+    pub fn release_mesh_reads(&self) {
+        let mut s = self.lock();
+        s.hold_mesh_reads = false;
+        for (conn_id, reply) in std::mem::take(&mut s.held_mesh_reads) {
+            if let Some(conn) = s.conns.get(&conn_id) {
+                let _ = conn.tx.send(frame(&reply));
+            }
+        }
+    }
+
     /// Every `thread/keep` received, in order.
     pub fn keeps(&self) -> Vec<Vec<ThreadId>> {
         self.lock().keeps.clone()
@@ -628,6 +645,13 @@ impl FakeDaemon {
                     Ok(result) => Message::Response { id, result },
                     Err(error) => Message::Error { id: Some(id), error },
                 };
+                if matches!(method.as_str(), names::THREAD_LOOKUP | names::MESH_QUERY) {
+                    let mut s = self.lock();
+                    if s.hold_mesh_reads {
+                        s.held_mesh_reads.push((conn_id, reply));
+                        return;
+                    }
+                }
                 let _ = tx.send(frame(&reply));
                 for m in out {
                     let _ = tx.send(frame(&m));

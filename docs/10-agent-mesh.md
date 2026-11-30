@@ -230,6 +230,19 @@ It needs a query, and is paged the same way: ten matches per page, best first, w
 and a cursor for the next ten. An id that looks like an id is tried as one first; anything
 else is a title search.
 
+#### Query deadlines (P443, Proposed)
+
+The hub searches its cached index first. For an uncached exact-looking id, it asks the
+connected targets in parallel and keeps the replies received within eight seconds. The
+same live deadline applies to a remote thread listing or transcript read. Search results
+name any missing target as “<target> did not answer” and mark cached matches from disconnected
+targets as “last known”. A remote listing or transcript read reports the missing target
+directly. Same-target listings and reads still go straight to the local daemon.
+
+The calling daemon allows 20 seconds for the hub and both transport legs. If it loses the hub,
+`find_thread` searches locally and names the configured targets it could not search. A
+late reply to an expired hub request leaves the target connection usable.
+
 A cursor is bound to the query and to a snapshot of the results, so paging through a list
 that is changing neither repeats nor skips threads; it expires after a few minutes.
 
@@ -685,8 +698,20 @@ provider-specific, and hidden behind the `MeshTools` capability:
 
 | Harness | Mechanism |
 | --- | --- |
-| Claude Code | An **in-process** MCP server (`type: "sdk"`) registered on that thread's `query()`. No extra process; the caller's identity is implicit. |
+| Claude Code | Claude Code 2.1.329 and newer launch the same stdio bridge using the Agent SDK's `mcpServersDelivery: "initialize"`. The ticket travels over stdin into the bridge's environment. Older CLIs use an SDK-hosted server until upgraded. |
 | Codex | An MCP server entry in that thread's configuration — `thread/start` accepts per-thread config, under the key `mcp_servers.yaac` — launching a small bridge by absolute path: `yaacd mcp`. The bridge connects back to `yaacd` over its local socket and carries the thread's attachment ticket in its environment. The server's tool timeout is set explicitly. |
+
+### Reconnecting the MCP bridge (P443, Proposed)
+
+The harness owns its bridge process. When a Claude turn survives a daemon crash or replacement
+([P385](05-threads.md#after-yaacd-restarts-p385)), its bridge can keep serving the turn and
+reconnect to the replacement `yaacd` with the same stored attachment ticket. Threads already
+running with the SDK-hosted server get the bridge at their next supported session launch.
+
+The bridge repeats a read-only identity, listing, search, or transcript query once if the local
+socket closes mid-call. It reports an unconfirmed outcome for interrupted state-changing calls.
+A silent socket returns a readable error before the 60-second harness timeout. A later call
+can open a fresh socket. Relaying messages still uses the durable queues and receipts.
 
 The identity block goes in through each harness's instruction hook (`developerInstructions` for
 Codex, an appended system prompt for Claude), and is supplied again whenever a thread is

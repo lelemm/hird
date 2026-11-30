@@ -252,6 +252,11 @@ impl ClientSession {
         self.queue_request(method, wire, class)
     }
 
+    /// Stop tracking a timed-out request locally. A reply may still arrive on the wire.
+    pub fn abandon_request(&mut self, id: &RpcId) {
+        self.pending.remove(id);
+    }
+
     /// Sends a notification (for example `stream/credit` for a stream this side receives).
     pub fn notify<N: Notification>(&mut self, params: &N::Params) -> Result<(), SessionError> {
         let dialect = self.ready_dialect(N::NAME)?;
@@ -381,7 +386,13 @@ impl ClientSession {
         outcome: Result<Value, ErrorObject>,
         events: &mut Vec<SessionEvent>,
     ) -> Result<(), SessionError> {
-        let method = self.pending.remove(&id).ok_or_else(|| SessionError::UnknownResponse(id.clone()))?;
+        let Some(method) = self.pending.remove(&id) else {
+            // A request may already have timed out locally before its reply arrived.
+            if matches!(id, RpcId::Number(n) if (1..self.next_id).contains(&n)) {
+                return Ok(());
+            }
+            return Err(SessionError::UnknownResponse(id));
+        };
         if let Phase::Handshake { id: init } = &self.phase
             && *init == id
         {
@@ -446,8 +457,8 @@ impl ClientSession {
 
     fn queue_request(&mut self, method: &'static str, params: Value, class: Class) -> Result<RpcId, SessionError> {
         let id = RpcId::Number(self.next_id);
-        self.next_id += 1;
         self.push_message(class, &Message::request(id.clone(), method, params))?;
+        self.next_id += 1;
         self.pending.insert(id.clone(), method);
         Ok(id)
     }

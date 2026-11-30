@@ -6,6 +6,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
+import * as net from "node:net";
+import { once } from "node:events";
 import * as path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -21,10 +23,19 @@ const SMALL = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../
 class McpProcess {
   private buf = "";
   private nextId = 1;
-  private waiters = new Map<number, (m: any) => void>();
+  private waiters = new Map<number, { resolve: (m: any) => void; reject: (err: Error) => void }>();
+  private error: Error | null = null;
   readonly child;
   constructor(env: NodeJS.ProcessEnv, args: string[] = [BUNDLE, "mcp"]) {
-    this.child = spawn(process.execPath, args, { env, stdio: ["pipe", "pipe", "pipe"] });
+    this.child = spawn(process.execPath, ["--no-turbofan", ...args], { env, stdio: ["pipe", "pipe", "pipe"] });
+    const fail = (error: Error) => {
+      this.error = error;
+      for (const { reject } of this.waiters.values()) reject(error);
+      this.waiters.clear();
+    };
+    this.child.on("error", fail);
+    this.child.stdin.on("error", fail);
+    this.child.on("exit", (code, signal) => fail(new Error(`MCP bridge exited: ${signal ?? code}`)));
     this.child.stdout.setEncoding("utf8");
     this.child.stdout.on("data", (chunk: string) => {
       this.buf += chunk;
@@ -35,7 +46,7 @@ class McpProcess {
         if (!line.trim()) continue;
         const m = JSON.parse(line);
         if (typeof m.id === "number" && this.waiters.has(m.id)) {
-          this.waiters.get(m.id)!(m);
+          this.waiters.get(m.id)!.resolve(m);
           this.waiters.delete(m.id);
         }
       }
@@ -43,8 +54,9 @@ class McpProcess {
   }
   request(method: string, params: unknown): Promise<any> {
     const id = this.nextId++;
-    return new Promise((resolve) => {
-      this.waiters.set(id, resolve);
+    if (this.error) return Promise.reject(this.error);
+    return new Promise((resolve, reject) => {
+      this.waiters.set(id, { resolve, reject });
       this.child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
     });
   }
@@ -54,7 +66,7 @@ class McpProcess {
   async close(): Promise<void> {
     this.child.stdin.end();
     await new Promise<void>((r) => {
-      if (this.child.exitCode !== null) return r();
+      if (this.child.exitCode !== null || this.child.signalCode !== null) return r();
       this.child.once("exit", () => r());
       setTimeout(() => {
         this.child.kill("SIGKILL");
@@ -218,3 +230,47 @@ test(`the stdio bridge (${label}) serves the yaac tools as the ticket's thread, 
   }
 });
 }
+
+test("the same MCP bridge reconnects after yaacd drops it, and repeats only the query", { skip: process.platform === "win32" }, async () => {
+  const home = tmpHome("ymb-restart-");
+  const socketPath = path.join(home, "yaacd.sock");
+  const calls: Array<[number, string]> = [];
+  const bindings: string[] = [];
+  let connections = 0;
+  const server = net.createServer((socket) => {
+    const generation = ++connections;
+    let buffer = "";
+    socket.setEncoding("utf8");
+    socket.on("data", (data: string) => {
+      buffer += data;
+      let end: number;
+      while ((end = buffer.indexOf("\n")) >= 0) {
+        const message = JSON.parse(buffer.slice(0, end).replace(/^YMCP/, ""));
+        buffer = buffer.slice(end + 1);
+        if (message.t === "hello") bindings.push(message.ticket);
+        if (message.t !== "call") continue;
+        calls.push([generation, message.tool]);
+        if (generation === 1) {
+          if (calls.length === 2) socket.end('{"t":"result"');
+        } else {
+          socket.write(`${JSON.stringify({ t: "result", id: message.id, text: "reconnected", isError: false })}\n`);
+        }
+      }
+    });
+  });
+  server.listen(socketPath);
+  await once(server, "listening");
+  const mcp = new McpProcess({ ...process.env, YAAC_MCP_TICKET: "test-ticket", YAAC_SOCKET: socketPath }, [SMALL]);
+  try {
+    const read = mcp.request("tools/call", { name: "list_threads", arguments: { scope: "project" } });
+    const send = mcp.request("tools/call", { name: "send_message", arguments: {} });
+    assert.match((await send).result.content[0].text, /outcome is unknown/);
+    assert.equal((await read).result.content[0].text, "reconnected");
+    assert.deepEqual(calls, [[1, "list_threads"], [1, "send_message"], [2, "list_threads"]]);
+    assert.deepEqual(bindings, ["test-ticket", "test-ticket"]);
+  } finally {
+    await mcp.close();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});

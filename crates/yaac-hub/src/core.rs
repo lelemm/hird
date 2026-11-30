@@ -120,7 +120,8 @@ pub(crate) enum CoreEvent {
     /// The cached index of every target, for `hub/threads/find`.
     FindReady { client: ClientKey, id: RpcId, params: FindParams, threads: Vec<(TargetId, yaac_protocol::ThreadSummary)> },
     /// The cached index of every target, for an agent's `findThreads` / `listTargets`.
-    MeshIndexReady { source: TargetId, generation: u64, peer_id: RpcId, query: yaac_protocol::MeshQuery, threads: Vec<(TargetId, yaac_protocol::ThreadSummary)>, labels: Vec<(TargetId, crate::mesh::TargetLabels)> },
+    MeshIndexError { source: TargetId, generation: u64, peer_id: RpcId, detail: String },
+    MeshIndexReady { source: TargetId, generation: u64, peer_id: RpcId, query: yaac_protocol::MeshQuery, threads: Vec<(TargetId, yaac_protocol::ThreadSummary)>, labels: Vec<(TargetId, crate::mesh::TargetLabels)>, unanswered: Vec<TargetId> },
     /// The relay changed; how much is still in flight.
     InFlight(u64),
     /// View preferences changed in the durable store (D92): tell the windows, answer the
@@ -215,7 +216,7 @@ enum Pending {
     RequiredRequests { thread: ThreadId, serial: u64 },
     ProviderList,
     Sync,
-    MeshQuery { source: TargetId, generation: u64, peer_id: RpcId },
+    MeshQuery { source: TargetId, generation: u64, peer_id: RpcId, deadline: Option<Instant> },
     /// A peer request forwarded to another target; its answer goes back to the source.
     PeerForward { source: TargetId, generation: u64, peer_id: RpcId, method: &'static str },
     ProjectList,
@@ -223,7 +224,7 @@ enum Pending {
     InboxList,
     Discovery,
     /// One target's answer to a `thread/lookup` the hub fans out.
-    Lookup { lookup: u64 },
+    Lookup { lookup: u64, deadline: Option<Instant> },
     Deliver { message_id: MessageId },
     Receipt { message_id: MessageId, receipt: Receipt },
     UploadBegin { handle: String },
@@ -531,6 +532,9 @@ pub(crate) struct Core {
     inboxes: BTreeMap<TargetId, attach::TargetInbox>,
 }
 
+/// Leave time for both hub legs before the calling daemon's own query deadline.
+const MESH_QUERY_TIMEOUT: Duration = Duration::from_secs(8);
+
 /// What a fanned-out lookup answers once every target has.
 #[derive(Debug)]
 enum LookupFor {
@@ -539,7 +543,7 @@ enum LookupFor {
     /// `hub/threads/find`, whose index search found nothing for an id.
     Find { client: ClientKey, id: RpcId, params: FindParams },
     /// An agent's `findThreads`, likewise.
-    Mesh { source: TargetId, generation: u64, peer_id: RpcId, query: Box<yaac_protocol::MeshQuery>, labels: Vec<(TargetId, crate::mesh::TargetLabels)> },
+    Mesh { source: TargetId, generation: u64, peer_id: RpcId, query: Box<yaac_protocol::MeshQuery>, labels: Vec<(TargetId, crate::mesh::TargetLabels)>, unanswered: Vec<TargetId> },
 }
 
 #[derive(Debug)]
@@ -738,8 +742,11 @@ impl Core {
                 }
             }
             CoreEvent::FindReady { client, id, params, threads } => self.on_find_ready(client, id, &params, &threads),
-            CoreEvent::MeshIndexReady { source, generation, peer_id, query, threads, labels } => {
-                self.on_mesh_index(&source, generation, peer_id, &query, &threads, &labels);
+            CoreEvent::MeshIndexError { source, generation, peer_id, detail } => {
+                self.respond_peer(&source, generation, peer_id, names::MESH_QUERY, Err(err(ErrorCode::InternalError, detail)));
+            }
+            CoreEvent::MeshIndexReady { source, generation, peer_id, query, threads, labels, unanswered } => {
+                self.on_mesh_index(&source, generation, peer_id, &query, &threads, &labels, unanswered);
             }
             CoreEvent::PendingModes(target, generation, changes) => {
                 let conn = self.targets.get_mut(&target).and_then(|t| t.conn.as_mut());
@@ -1979,10 +1986,12 @@ impl Core {
                     self.reply(client, id, Err(err(ErrorCode::OutcomeUnknown, "the connection dropped before the call started; it may have started and ended")));
                 }
                 Pending::VoiceCall { client, id, ask: voice_call::CallAsk::End } => self.reply(client, id, Err(err(ErrorCode::TargetOffline, "the connection to the target dropped"))),
-                Pending::MeshQuery { source, generation, peer_id } => {
-                    self.respond_peer(&source, generation, peer_id, names::MESH_QUERY, Err(err(ErrorCode::TargetOffline, "the target went offline")));
+                Pending::MeshQuery { source, generation, peer_id, deadline } => {
+                    let e = if deadline.is_some() { self.mesh_no_answer(id) }
+                        else { err(ErrorCode::OutcomeUnknown, "the connection dropped before the target answered; the outcome is unknown") };
+                    self.respond_peer(&source, generation, peer_id, names::MESH_QUERY, Err(e));
                 }
-                Pending::Lookup { lookup } => self.lookup_answered(lookup, id, None),
+                Pending::Lookup { lookup, .. } => self.lookup_answered(lookup, id, None),
                 Pending::Handover { reply: Some((client, rid)) } => {
                     // Never asked again: the update shows how it went once the target is back.
                     let e = err(ErrorCode::OutcomeUnknown, "the connection dropped before yaacd answered; it may be handing over");
@@ -2374,7 +2383,7 @@ impl Core {
                 let Ok(result) = outcome.and_then(|w| self.decode_typed::<ThreadSync>(id, w)) else { return };
                 self.on_sync(id, result);
             }
-            Pending::MeshQuery { source, generation, peer_id } => {
+            Pending::MeshQuery { source, generation, peer_id, .. } => {
                 let outcome = outcome.and_then(|wire| self.decode_current(id, method, wire));
                 self.respond_peer(&source, generation, peer_id, names::MESH_QUERY, outcome);
             }
@@ -2399,7 +2408,7 @@ impl Core {
                 let Ok(result) = outcome.and_then(|w| self.decode_typed::<DiscoveryCapsMethod>(id, w)) else { return };
                 self.store_discovery(id, result.caps);
             }
-            Pending::Lookup { lookup } => {
+            Pending::Lookup { lookup, .. } => {
                 let found = outcome.and_then(|w| self.decode_typed::<ThreadLookup>(id, w)).ok().map(|r| r.threads);
                 self.lookup_answered(lookup, id, found);
             }
@@ -3258,13 +3267,48 @@ impl Core {
             self.respond_peer(source, generation, peer_id, names::MESH_QUERY, Err(err(ErrorCode::TargetUnknown, format!("no target {dest}"))));
             return;
         }
-        let pending = Pending::MeshQuery { source: source.clone(), generation, peer_id: peer_id.clone() };
+        let deadline = matches!(params.query,
+            yaac_protocol::MeshQuery::ListThreads(_) | yaac_protocol::MeshQuery::ReadThread(_)
+                | yaac_protocol::MeshQuery::ListModels(_) | yaac_protocol::MeshQuery::ThreadStates(_))
+            .then(|| Instant::now() + MESH_QUERY_TIMEOUT);
+        let pending = Pending::MeshQuery { source: source.clone(), generation, peer_id: peer_id.clone(), deadline };
         if !self.send::<MeshQuery>(&dest, params, pending) {
             let e = self.not_connected(&dest);
             self.respond_peer(source, generation, peer_id, names::MESH_QUERY, Err(e));
             return;
         }
         self.flush(&dest);
+    }
+
+    fn mesh_no_answer(&self, dest: &TargetId) -> ErrorObject {
+        let name = self.targets.get(dest).map_or(dest.as_str(), |t| t.def.name.as_str());
+        err(ErrorCode::Unknown("target_timeout".into()), format!("{name} did not answer."))
+    }
+
+    fn expire_mesh_queries(&mut self, now: Instant) {
+        let mut expired = Vec::new();
+        for (target, conn) in self.targets.iter_mut().filter_map(|(t, state)| Some((t, state.conn.as_mut()?))) {
+            let ids: Vec<_> = conn.pending.iter().filter_map(|(id, request)| match request {
+                Pending::MeshQuery { deadline: Some(deadline), .. } | Pending::Lookup { deadline: Some(deadline), .. }
+                    if *deadline <= now => Some(id.clone()),
+                _ => None,
+            }).collect();
+            for id in ids {
+                conn.session.abandon_request(&id);
+                if let Some(request) = conn.pending.remove(&id) {
+                    expired.push((target.clone(), request));
+                }
+            }
+        }
+        for (target, request) in expired {
+            match request {
+                Pending::Lookup { lookup, .. } => self.lookup_answered(lookup, &target, None),
+                Pending::MeshQuery { source, generation, peer_id, .. } => {
+                    self.respond_peer(&source, generation, peer_id, names::MESH_QUERY, Err(self.mesh_no_answer(&target)));
+                }
+                _ => {}
+            }
+        }
     }
 
     /// `mesh/usage`: a target's spending against a root on another target, forwarded to the
@@ -3334,15 +3378,28 @@ impl Core {
         self.worker.submit(move |s| {
             let mut threads = Vec::new();
             let mut labels = Vec::new();
+            let mut unanswered = Vec::new();
             for (t, name, reachable) in &targets {
+                if matches!(&query, yaac_protocol::MeshQuery::FindThreads(q) if q.only_target.as_ref().is_some_and(|only| only != t)) {
+                    continue;
+                }
+                if matches!(query, yaac_protocol::MeshQuery::FindThreads(_)) && !reachable {
+                    unanswered.push(t.clone());
+                }
                 match s.cache.threads(t) {
                     Ok(list) => threads.extend(list.into_iter().map(|th| (t.clone(), th))),
-                    Err(e) => return Some(CoreEvent::StoreError(e.to_string())),
+                    Err(e) => {
+                        if !matches!(query, yaac_protocol::MeshQuery::FindThreads(_)) {
+                            return Some(CoreEvent::MeshIndexError { source, generation, peer_id, detail: e.to_string() });
+                        }
+                        log(format!("{t}: cannot search the mesh index: {e}"));
+                        unanswered.push(t.clone());
+                    }
                 }
                 let providers = s.cache.providers(t).unwrap_or_default();
                 labels.push((t.clone(), crate::mesh::TargetLabels { name: name.clone(), reachable: *reachable, providers }));
             }
-            Some(CoreEvent::MeshIndexReady { source, generation, peer_id, query, threads, labels })
+            Some(CoreEvent::MeshIndexReady { source, generation, peer_id, query, threads, labels, unanswered })
         });
     }
 
@@ -3354,6 +3411,7 @@ impl Core {
         query: &yaac_protocol::MeshQuery,
         threads: &[(TargetId, yaac_protocol::ThreadSummary)],
         labels: &[(TargetId, crate::mesh::TargetLabels)],
+        mut unanswered: Vec<TargetId>,
     ) {
         if let yaac_protocol::MeshQuery::FindThreads(q) = query {
             let params = crate::mesh::find_params(q);
@@ -3362,8 +3420,11 @@ impl Core {
                 && self.finder.page(threads, &params, Instant::now()).is_ok_and(|p| p.results.is_empty())
             {
                 let targets = self.lookup_targets(params.target.as_ref());
+                // The live search can cover a target whose cache failed, but cannot cover
+                // disconnected targets. Label those alongside any later timeouts.
+                unanswered = labels.iter().filter(|(id, _)| !targets.contains(id)).map(|(id, _)| id.clone()).collect();
                 if !targets.is_empty() {
-                    let answer = LookupFor::Mesh { source: source.clone(), generation, peer_id, query: Box::new(query.clone()), labels: labels.to_vec() };
+                    let answer = LookupFor::Mesh { source: source.clone(), generation, peer_id, query: Box::new(query.clone()), labels: labels.to_vec(), unanswered };
                     self.start_lookup(params.query.trim(), &targets, answer);
                     return;
                 }
@@ -3372,7 +3433,7 @@ impl Core {
         let outcome = match query {
             yaac_protocol::MeshQuery::FindThreads(q) => self
                 .finder
-                .page(threads, &crate::mesh::find_params(q), Instant::now())
+                .page_with_unanswered(threads, &crate::mesh::find_params(q), Instant::now(), unanswered)
                 .map(|page| {
                     let label = |t: &TargetId| labels.iter().find(|(id, _)| id == t).map(|(_, l)| l.clone());
                     to_value(&yaac_protocol::MeshQueryResult::FindThreads(crate::mesh::find_reply(&page, &label)))
@@ -3436,9 +3497,10 @@ impl Core {
         self.next_lookup += 1;
         let lookup = self.next_lookup;
         let params = yaac_protocol::ThreadLookupParams { id: id.to_owned(), instance: None };
+        let deadline = matches!(answer, LookupFor::Mesh { .. }).then(|| Instant::now() + MESH_QUERY_TIMEOUT);
         let mut state = Lookup { waiting: 0, found: Vec::new(), unreachable: Vec::new(), answer };
         for t in targets {
-            if self.send::<ThreadLookup>(t, &params, Pending::Lookup { lookup }) {
+            if self.send::<ThreadLookup>(t, &params, Pending::Lookup { lookup, deadline }) {
                 state.waiting += 1;
                 self.flush(t);
             } else {
@@ -3480,11 +3542,12 @@ impl Core {
                     .map_err(|e| err(ErrorCode::InvalidParams, e.to_string()));
                 self.reply(client, id, outcome);
             }
-            LookupFor::Mesh { source, generation, peer_id, query, labels } => {
+            LookupFor::Mesh { source, generation, peer_id, query, labels, mut unanswered } => {
+                unanswered.extend(state.unreachable);
                 let yaac_protocol::MeshQuery::FindThreads(q) = query.as_ref() else { return };
                 let outcome = self
                     .finder
-                    .page(&state.found, &crate::mesh::find_params(q), Instant::now())
+                    .page_with_unanswered(&state.found, &crate::mesh::find_params(q), Instant::now(), unanswered)
                     .map(|page| {
                         let label = |t: &TargetId| labels.iter().find(|(id, _)| id == t).map(|(_, l)| l.clone());
                         to_value(&yaac_protocol::MeshQueryResult::FindThreads(crate::mesh::find_reply(&page, &label)))
@@ -3578,6 +3641,7 @@ impl Core {
         }
         self.expire_browser_calls(now);
         self.expire_preview_reads(now);
+        self.expire_mesh_queries(now);
         // Acknowledge what is committed.
         if now.duration_since(self.last_ack) >= self.cfg.ack_interval {
             self.last_ack = now;

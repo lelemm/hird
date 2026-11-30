@@ -2,8 +2,8 @@
 // (docs/10-agent-mesh.md#attaching-the-mcp-server).
 //
 // One server definition serves every harness:
-// - the Claude Agent SDK hosts it in process (`type: "sdk"`), one instance per thread;
-// - Codex launches `yaacd mcp` per thread, a stdio MCP server whose tool calls are forwarded
+// - older Claude Code versions use an SDK-hosted server, one instance per thread;
+// - current Claude Code and Codex launch `yaacd mcp` per thread. Its tool calls are forwarded
 //   to the daemon over its own Unix socket, carrying the thread's attachment ticket.
 //
 // The bridge link on the socket: the bridge writes the 4-byte magic `YMCP` (never the start of

@@ -1655,6 +1655,10 @@ export interface FindThreadsReply {
    * How many matched in all.
    */
   total: number;
+  /**
+   * Targets that were unavailable or did not answer a live lookup.
+   */
+  unansweredTargets?: TargetName[] | null;
 }
 
 /**

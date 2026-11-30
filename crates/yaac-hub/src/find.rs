@@ -108,6 +108,9 @@ pub struct FindResult {
     /// The next page, when there is one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cursor: Option<String>,
+    /// Which targets could not be searched, for mesh callers of this pager.
+    #[serde(skip)]
+    pub(crate) unanswered: Vec<TargetId>,
 }
 
 /// Whether a query should be tried as an id first: one token, long enough, and shaped like an
@@ -295,6 +298,7 @@ pub struct CursorExpired;
 struct Snapshot {
     /// The matches as of the first page: key, how it matched, its score.
     hits: Vec<(TargetId, ThreadId, MatchKind, bool, f64)>,
+    unanswered: Vec<TargetId>,
     ambiguous: bool,
     page: usize,
     created: Instant,
@@ -317,8 +321,14 @@ impl Pager {
     /// One page. Without a cursor, searches `threads` and snapshots the matches; with one,
     /// continues that snapshot, taking each thread's summary as it is now in `threads`.
     pub fn page(&mut self, threads: &[(TargetId, ThreadSummary)], params: &FindParams, now: Instant) -> Result<FindResult, CursorExpired> {
+        self.page_with_unanswered(threads, params, now, Vec::new())
+    }
+
+    pub(crate) fn page_with_unanswered(
+        &mut self, threads: &[(TargetId, ThreadSummary)], params: &FindParams, now: Instant, unanswered: Vec<TargetId>,
+    ) -> Result<FindResult, CursorExpired> {
         self.snapshots.retain(|_, s| now.duration_since(s.created) < CURSOR_TTL);
-        let (snapshot, offset) = match &params.cursor {
+        let (mut snapshot, offset) = match &params.cursor {
             Some(cursor) => {
                 let (id, offset) = cursor.split_once('.').ok_or(CursorExpired)?;
                 let offset: usize = offset.parse().map_err(|_| CursorExpired)?;
@@ -329,9 +339,13 @@ impl Pager {
                 let ranked = rank(threads, params);
                 let page = params.limit.map_or(PAGE_MAX, |l| (l as usize).clamp(1, PAGE_MAX));
                 let hits = ranked.results.into_iter().map(|f| (f.target, f.thread.id, f.matched, f.exact, f.score)).collect();
-                (Snapshot { hits, ambiguous: ranked.ambiguous, page, created: now }, 0)
+                (Snapshot { hits, unanswered: Vec::new(), ambiguous: ranked.ambiguous, page, created: now }, 0)
             }
         };
+        snapshot.unanswered.extend(unanswered);
+        snapshot.unanswered.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+        snapshot.unanswered.dedup();
+        let unanswered = snapshot.unanswered.clone();
         let current: HashMap<(&TargetId, &ThreadId), &ThreadSummary> = threads.iter().map(|(t, s)| ((t, &s.id), s)).collect();
         let end = (offset + snapshot.page).min(snapshot.hits.len());
         let results = snapshot.hits[offset.min(end)..end]
@@ -366,7 +380,7 @@ impl Pager {
             self.snapshots.insert(id.clone(), snapshot);
             format!("{id}.{end}")
         });
-        Ok(FindResult { results, total, ambiguous, cursor })
+        Ok(FindResult { results, total, ambiguous, cursor, unanswered })
     }
 }
 

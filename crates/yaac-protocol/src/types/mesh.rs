@@ -482,6 +482,9 @@ pub struct FindThreadsReply {
     /// The next page, when there is one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cursor: Option<String>,
+    /// Targets that were unavailable or did not answer a live lookup.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unanswered_targets: Option<Vec<TargetName>>,
 }
 
 /// One target in a `listTargets` reply.
