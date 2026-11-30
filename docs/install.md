@@ -62,8 +62,8 @@ absolute `Exec` line, so the two ways of updating can be mixed.
 
 The archive's own `uninstall.sh` works the same way. If a hub runs or is set up on this
 computer (its systemd user unit, its XDG login entry, or its socket), the uninstaller asks the
-app to stop it: `yaac hub --retire` (as removing **This PC** in Settings → Hubs), then
-`yaac autostart off`. The agents on the targets keep running. Only if the app cannot do that
+app to stop it: `yaac hub --retire` (as removing **This PC** in Settings → Hubs, which also
+removes the hub's unit files), then `yaac autostart off`. The agents on the targets keep running. Only if the app cannot do that
 does it disable the unit and remove the unit files YAAC writes (`yaac-hub.service`,
 `yaac-hub-rollback.service`, the `60-yaac-rollback.conf` and `90-yaac-keep-agents.conf`
 drop-ins) and the login entry. It
