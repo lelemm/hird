@@ -214,14 +214,16 @@ impl YaacApp {
             self.detach_from_hub();
             return;
         }
+        if let yaac_core::state::HelloOutcome::HubOutdated { hub_build } = &hub.outcome
+            && yaac_core::update::offers_host_update(crate::BUILD, Some(hub_build))
+        {
+            d.saved.keep_pending();
+            return;
+        }
         #[cfg(all(target_os = "linux", feature = "desktop"))]
         if let yaac_core::state::HelloOutcome::HubOutdated { hub_build } = &hub.outcome
             && !hub_build.is_empty()
         {
-            if yaac_core::update::offers_host_update(crate::BUILD, Some(hub_build)) {
-                d.saved.keep_pending();
-                return;
-            }
             let message = crate::updater::older_hub_message(hub_build);
             self.ui.hub_add = (
                 d.saved.current().address.clone().unwrap_or_default(),

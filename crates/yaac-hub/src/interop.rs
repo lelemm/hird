@@ -267,6 +267,7 @@ mod tests {
         let mut cfg = crate::HubConfig::new("0.1.0+5", paths, Arc::new(NoTargets));
         cfg.seed_local_target = false;
         cfg.handle_signals = false;
+        cfg.tailscale_port = 0;
         let hub = std::thread::spawn(move || crate::run_hub(cfg).unwrap());
 
         let (mut window, window_end) = tokio::io::duplex(8192);
