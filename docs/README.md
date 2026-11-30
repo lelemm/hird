@@ -19,7 +19,7 @@ Read in order the first time; each doc stands alone afterwards.
 14. [Android](14-android.md) — *Confirmed, post-MVP*: a second client of the hub over Tailscale
 15. [Hub transfer](15-hub-transfer.md) — *Confirmed*: move the hub to another target and switch between saved hubs on desktop
 16. [External dialogs](16-external-dialogs.md) — *Confirmed*: a local channel for apps to request user input
-- [17 — Updates across every UI and hub](17-updates.md)
+17. [Updates](17-updates.md) — *Confirmed*: one update experience for every UI and hub
 17. [Installing YAAC](install.md) — Linux desktop and hub, and the Windows per-user setup
 
 Reference:
