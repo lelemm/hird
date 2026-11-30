@@ -28,6 +28,7 @@ import { METHODS, NOTIFICATIONS } from "./generated/constants.js";
 export class FeatureSet {
   constructor(private readonly withheld: readonly Capability[] = []) {}
   static readonly FULL = new FeatureSet();
+  static readonly WITHOUT_WORKFLOW_CARDS = new FeatureSet(["workflowCards"]);
 
   fold(capabilities: readonly Capability[]): Capability[] {
     return capabilities.filter((c) => !this.withheld.includes(c));
@@ -41,7 +42,13 @@ export class FeatureSet {
 type Json = Record<string, unknown>;
 
 export class Dialect {
+  private workflowCards = false;
+
   constructor(private readonly hash: string) {}
+
+  setWorkflowCards(supported: boolean): void {
+    this.workflowCards = supported;
+  }
 
   /** Hash of this version's frozen baseline schema (the `schemaHash` of `initialize`). */
   schemaHash(): string {
@@ -50,7 +57,7 @@ export class Dialect {
 
   /** The wire-level features of this version. The current one has them all. */
   features(): FeatureSet {
-    return FeatureSet.FULL;
+    return this.workflowCards ? FeatureSet.FULL : FeatureSet.WITHOUT_WORKFLOW_CARDS;
   }
 
   // ── Inbound ────────────────────────────────────────────────────────────────────────────
@@ -129,6 +136,10 @@ export class Dialect {
   // ── Shared encoders ────────────────────────────────────────────────────────────────────
 
   encodeItem(item: Item): unknown {
+    if (!this.features().allows("workflowCards") && item.kind === "toolCall" && item.workflow) {
+      const { workflow: _, ...ordinary } = item;
+      return ordinary;
+    }
     return item;
   }
 

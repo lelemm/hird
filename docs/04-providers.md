@@ -873,6 +873,13 @@ Notes:
   re-open still needed (a setting Claude Code refuses live) waits until the work ends, and the
   transcript says so (P223). A process that ends with background work running — a crash, a
   forced stop — leaves a warning notice naming the work that stopped.
+- **Workflow cards** (P447). The provider advertises `workflowCards` and associates a
+  `local_workflow` task's `tool_use_id` with its Workflow launch result. It reads the run's
+  journal and uses SDK progress and the persisted run record for timing and the final
+  result. `background_tasks_changed` continues to govern whether the query is busy.
+  `workflow/stop` takes the thread and tool item IDs and calls `Query.stopTask` with the
+  matching live task ID after the normal writer and operation checks. A missing or
+  unreadable journal leaves an ordinary tool call. [Installed harness evidence](research/harness-surfaces.md#workflow-runs-verified-2026-11-30)
 - **A subagent's request never opens a turn on its parent** (D162). A background subagent
   asks while its parent is idle; before, that opened an external turn on the parent which
   stayed open until Claude Code's next result, and the user's next message to the

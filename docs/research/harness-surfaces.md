@@ -1095,3 +1095,25 @@ audio was sent. YAAC's use of these facts: [04 § Voice input (Claude)](../04-pr
   16 kHz file, transcribes it against Anthropic's service. That is manual only). Also run
   `python3 -I` over the binary for `subtype:E("dictate")`, `class T{#e;#t;answer=` and
   `"tengu_binary_reef"`.
+
+## Workflow runs (verified 2026-11-30)
+
+Two throwaway arithmetic sessions explicitly opted in to Workflow under the installed
+Claude Code 2.1.332. The first ran two Haiku agents in successive phases and returned
+both answers. In the second, the Agent SDK's `Query.stopTask(task_id)` acknowledged
+the stop, `task_updated.patch.status` became `killed` and `task_notification.status`
+was `stopped`. The workflow left `background_tasks_changed` in both runs.
+
+- `task_started` carries `task_type: "local_workflow"`, `tool_use_id` and
+  `workflow_name`. The structured Workflow tool result also supplies `taskId`,
+  `runId`, `workflowName` and `summary`. Its text includes the task and run IDs.
+  The SDK task message's `run_id` differs from the tool result's `runId`.
+- `subagents/workflows/<runId>/journal.jsonl` contains a `launched` marker,
+  `started {key, agentId, label, phase}` and `result {key, agentId, result}`.
+  The installed executable also writes `failed {key, agentId}` and recognizes
+  bookkeeping markers for restoration and resume. The journal omits timestamps and
+  the overall result. A small redacted fixture pins the observed rows.
+- `task_progress.workflow_progress` and the terminal notification contain phase titles
+  and agent progress with IDs, timestamps and durations when available. The persisted
+  `workflows/<runId>.json` contains the name, summary, status, result or error,
+  phase definitions and `workflowProgress` from the completed or stopped run.

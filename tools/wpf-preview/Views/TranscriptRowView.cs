@@ -25,6 +25,7 @@ public sealed class TranscriptRowView : UserControl
     private readonly Grid handoffRule = new() { Margin = new Thickness(0, 10, 0, 3) };
     private readonly WrapPanel attachments = new();
     private readonly WrapPanel actions = new();
+    private readonly StackPanel workflow = new();
     private readonly StackPanel details = new();
     private readonly StackPanel detailContent = new();
     private readonly StackPanel questions = new();
@@ -139,6 +140,8 @@ public sealed class TranscriptRowView : UserControl
         content.Children.Add(taskHeader);
         content.Children.Add(heading);
         content.Children.Add(body);
+        if (row.Kind == "workflow")
+            content.Children.Add(workflow);
         content.Children.Add(handoffRule);
         content.Children.Add(cursor);
         if (row.Kind is "call" or "tool" or "activity" or "worked" or "changes")
@@ -212,14 +215,14 @@ public sealed class TranscriptRowView : UserControl
             return;
         }
         var user = kind == "user";
-        card = kind is "artifact" or "request" or "approval" or "permission" or "question" or "form" or "budget" or "dialog";
+        card = kind is "workflow" or "artifact" or "request" or "approval" or "permission" or "question" or "form" or "budget" or "dialog";
         var activity = kind is "activity" or "tool" or "file" or "call" or "notice" or "worked" or "changes";
         var tone = TranscriptColors.Tone(data.Value("tone").Text(), activity ? TranscriptColors.Muted : TranscriptColors.Text);
 
         plate.HorizontalAlignment = user ? HorizontalAlignment.Right : HorizontalAlignment.Stretch;
         plate.Margin = user ? new Thickness(42, 0, 0, 0) : new Thickness(0);
         plate.Background = user ? TranscriptColors.User : card || kind == "task" ? TranscriptColors.Panel : Brushes.Transparent;
-        plate.BorderBrush = kind == "artifact" ? TranscriptColors.Rule : card ? TranscriptColors.Tone(data.Value("tone").Text(), TranscriptColors.Warning) : TranscriptColors.Rule;
+        plate.BorderBrush = kind is "workflow" or "artifact" ? TranscriptColors.Rule : card ? TranscriptColors.Tone(data.Value("tone").Text(), TranscriptColors.Warning) : TranscriptColors.Rule;
         plate.BorderThickness = card ? new Thickness(3, 0, 0, 0) : user || kind == "task" ? new Thickness(1) : new Thickness(0);
         plate.Padding = user || card || kind == "task" ? new Thickness(12, 8, 12, 8) : new Thickness(2, activity ? 2 : 3, 2, 0);
         Margin = new Thickness(0, 0, 0, activityRow is null ? 9 : 0);
@@ -237,6 +240,8 @@ public sealed class TranscriptRowView : UserControl
         body.Foreground = kind == "handoff" ? TranscriptColors.Muted : tone;
         if (kind is "agent" or "task") body.FontSize = 15;
         body.Show(data.Value("text").Text(), format, data.Value("textBlocks"));
+        if (kind == "workflow" && (!Same("workflowState", data) || !Same("phases", data) || !Same("result", data)))
+            UpdateWorkflow(data);
         cursor.Visibility = data.Value("streaming").Flag() ? Visibility.Visible : Visibility.Collapsed;
 
         if (kind == "artifact" && !Same("mermaidSource", data))
@@ -315,6 +320,32 @@ public sealed class TranscriptRowView : UserControl
             var on = Label($"on {machine}", color: TranscriptColors.Muted);
             on.Margin = new Thickness(5, 0, 0, 0);
             taskHeader.Children.Add(on);
+        }
+    }
+
+    private void UpdateWorkflow(JsonElement data)
+    {
+        workflow.Children.Clear();
+        var status = Label(data.Value("workflowState").Text(), color: TranscriptColors.Muted);
+        status.Margin = new Thickness(0, 3, 0, 0);
+        workflow.Children.Add(status);
+        foreach (var phase in data.Value("phases").Elements())
+        {
+            var heading = Label(phase.Value("label").Text(), semiBold: true);
+            heading.Margin = new Thickness(0, 6, 0, 1);
+            workflow.Children.Add(heading);
+            foreach (var agent in phase.Value("agents").Elements())
+            {
+                var label = agent.Value("label").Text();
+                var summary = agent.Value("summary").Text();
+                workflow.Children.Add(Label($"{label} · {summary}"));
+            }
+        }
+        if (data.Value("result").OptionalText() is { } result)
+        {
+            var output = Label(result);
+            output.Margin = new Thickness(0, 6, 0, 0);
+            workflow.Children.Add(output);
         }
     }
 

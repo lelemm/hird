@@ -1775,6 +1775,38 @@ export class Core {
 
   // ── Projection and snapshots ───────────────────────────────────────────────────────────
 
+  /** Resolve a cached running card after a daemon restart, before a client can replay it. */
+  private async reconcileWorkflows(rt: ThreadRuntime): Promise<void> {
+    const provider = this.registry.get(rt.record.instance)?.provider;
+    if (!provider?.restoreWorkflows || this.storeAway(rt)) return;
+    const journal = this.journalOf(rt);
+    const entries = journal.entries();
+    const candidates = new Map<string, Item>();
+    const seen = new Set<string>();
+    for (let i = entries.length - 1; i >= 0; i--) {
+      const event = entries[i]!.event;
+      if (event.type !== "itemStarted" && event.type !== "itemUpdated" && event.type !== "itemCompleted") continue;
+      const item = event.item;
+      if (item.kind !== "toolCall" || seen.has(item.id)) continue;
+      seen.add(item.id);
+      if (item.workflow?.state === "running") candidates.set(item.id, item);
+    }
+    if (!candidates.size) return;
+    const head = journal.headSeq;
+    const refreshed = await provider.restoreWorkflows(rt.record.native, [...candidates.values()]);
+    // If a live update arrived while the files were being read, it has precedence.
+    for (const { event } of journal.entries().slice(journal.indexAfter(head))) {
+      if ("item" in event && event.item) candidates.delete(event.item.id);
+    }
+    for (const item of refreshed) {
+      const previous = candidates.get(item.id);
+      if (previous?.kind === "toolCall" && item.kind === "toolCall"
+          && JSON.stringify(previous.workflow) !== JSON.stringify(item.workflow)) {
+        this.append(rt, { type: "itemUpdated", item }, undefined, true);
+      }
+    }
+  }
+
   /** Items of a thread: the harness's stored history overlaid with the journal. */
   async ensureProjection(rt: ThreadRuntime): Promise<Projection> {
     if (rt.projection) return rt.projection;
@@ -2019,6 +2051,7 @@ export class Core {
   async subscribe(client: ClientLink, p: { threadId: string; epoch?: number | null; afterSeq?: number | null }, register: (cursor: number, mode: "replay" | "reset") => void): Promise<ThreadSubscribeResult> {
     const rt = this.requireThread(p.threadId);
     await this.refreshExternal(rt);
+    await this.reconcileWorkflows(rt);
     // A harness sub-agent (D151) YAAC is not streaming is read again from the harness when it
     // is opened, as its parent may have moved it on since (a session in a terminal).
     if (rt.record.subagent && !rt.activeTurn && !rt.projectionLoading) rt.projection = null;
@@ -2892,6 +2925,19 @@ export class Core {
       const provider = this.provider(rt);
       if (!provider.stopCommand || !(await provider.stopCommand(rt.record.native, commandId))) {
         throw notActed("command_unavailable", "The harness could not stop this command.");
+      }
+      return {};
+    });
+  }
+
+  async workflowStop(client: ClientLink, opId: string, threadId: string, itemId: string): Promise<void> {
+    await this.ops.run("workflow/stop", opId, async () => {
+      const rt = this.findThread(threadId);
+      if (!rt || rt.deleted) throw notActed("workflow_unavailable", "The workflow's thread is unavailable.");
+      this.checkWriter(rt, client, true);
+      const provider = this.provider(rt);
+      if (!provider.stopWorkflow || !(await provider.stopWorkflow(rt.record.native, itemId))) {
+        throw notActed("workflow_unavailable", "This workflow no longer has a Stop action.");
       }
       return {};
     });
@@ -4508,7 +4554,8 @@ export class Core {
         const wasWaiting = rt.waiting.size > 0;
         if (item.kind === "meshWait" && item.status === "inProgress" && ev.type !== "itemCompleted") rt.waiting.add(item.id);
         else rt.waiting.delete(item.id);
-        const durable = (item.kind === "notice" && item.id.startsWith("notice:command:")) ||
+        const durable = (item.kind === "toolCall" && item.workflow !== undefined) ||
+          (item.kind === "notice" && item.id.startsWith("notice:command:")) ||
           (ev.type === "itemCompleted" && item.kind === "agentMessage" && !!rt.record.spawnedBy);
         this.append(rt, { type: ev.type, item }, undefined, durable);
         if (wasWaiting !== rt.waiting.size > 0) this.updateIndex(rt);

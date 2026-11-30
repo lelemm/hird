@@ -1160,3 +1160,11 @@ YAAC sends a short discovery hint with provider input. Automatic entries are eli
 relevant. Manual entries require an ID in the current user input. The YAAC picker uses the
 same ID on every harness. The MCP tools expose the catalog independently of native skill
 folders or native slash commands.
+
+
+### Later · YAAC workflow runner
+
+**Proposed (P448), pending.** A YAAC-owned runner offered as MCP `run_workflow` could
+execute a workflow whose `agent()` calls spawn YAAC workers. Workers could use any
+supported harness (including Codex and Claude Code) on any target. The inline card for
+harness-owned workflows (P447) does not introduce this runner or MCP method.

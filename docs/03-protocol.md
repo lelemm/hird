@@ -249,6 +249,7 @@ hangs up its call, and a dropped target ends it with an error.
 | --- | --- |
 | `command/logs` | `{ threadId, commandId }` → `{ output?, truncated }`. Reads a bounded output tail for a live command on its owner. Absent output means the harness has provided none to YAAC. |
 | `command/stop` | `{ opId, threadId, commandId }` → `{}`. Stops one command on its owner when supported and allowed by writer control. Liveness changes arrive through the index. |
+| `workflow/stop` | `{ opId, threadId, itemId }` → `{}`. With `workflowCards`, stops the live workflow launched by this tool item when allowed by writer control. The same item receives the terminal state. |
 | `turn/start` | Send a user message to an existing thread with optional `model`, `effort`, `mode`, `fast`, and `ultrafast` overrides. Speed is validated against the model. It persists for later turns and is reported by `ThreadSummary.fast` and `ThreadSummary.ultrafast`. An explicit Fast or Standard selection clears Ultrafast. Returns the turn id. Rejected with `thread_in_use` when the thread is being driven elsewhere. |
 | `turn/shellCommand` | `{ opId, threadId, command, delivery? }` → like `turn/start` (`outcome` `started` or `queued`, `queueId`). Under `userShellCommand` (P344): runs a `!command` the user typed in the thread's composer on the target, in the thread's folder, records it as the harness's own `!` does, and has the agent answer it, as one turn — journaled as a `userMessage` with the one part `!command` (role `command`, `opId`), a `toolCall` with `source: userShell` (streamed output, `exitCode`, `durationMs`), then the answer. `delivery: queue` queues it while a turn runs (the `QueuedMessage` has `shellCommand`); absent, a running turn refuses it (`turn_in_progress`); `now` is `invalid_params`. Without the capability: `capability_missing`. Never reachable from an agent. [13 Terminal](13-terminal.md#command-in-the-composer--the-agent-answers) |
 | `turn/interrupt` | Stop a turn. Takes the **turn id**, so a late Stop can never hit the next turn. |
@@ -413,6 +414,12 @@ into these item kinds:
 | `handoff` | Marks history a forked thread inherited from its parent: the source, the mechanism, the cut-off turn and — for a handoff — the frozen transcript (bounded; its end) and the file's path. The first item of a forked thread, before its first turn. |
 | `meshSent` · `meshReceived` | A message this agent sent to, or received from, another agent — with the other side's address and a delivery receipt. |
 | `meshSpawn` · `meshWait` | Threads this agent started, and a wait on other agents, with their live states. |
+
+For P447, when the client offers `workflowCards` in `initialize`, the dialect can send the optional
+`toolCall.workflow` field and advertise the provider's `workflowCards` capability.
+The card holds a name, optional description, workflow state, phases containing agent
+labels and optional durations, optional terminal result or error, and `canStop`.
+Peers that omit the extension receive an ordinary tool call at the same item ID.
 
 Every item has an `id`, a `turnId`, and a `status` (`inProgress`, `completed`, `failed`,
 `declined`). Unknown kinds must round-trip and render as a collapsed generic block.

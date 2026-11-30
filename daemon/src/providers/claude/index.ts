@@ -69,6 +69,7 @@ import { peerXml, supportsPeerInput as harnessVersionAtLeast } from "../../mesh/
 import { ASK_TOOL, answeredInput, approvalRequest, approvalResult, normaliseQuestions, type ToolPermissionContext } from "./questions.js";
 import { EXECUTABLE_VAR, findExecutable, loadRealSdk, realCli, subagentFiles, type AgentEntry, type ClaudeCli, type ClaudeSdk, type SdkQuery, type SubagentFile } from "./sdk.js";
 import { COMMAND_EXPLANATION_INSTRUCTIONS } from "../command-explanation.js";
+import { LiveWorkflows, workflowHistory } from "./workflow.js";
 import { flagsOf, historyItems, isToolResultMessage, LiveTranslator, type ItemEvent } from "./translate.js";
 import { previewText } from "./markup.js";
 import { bashMarkup, runUserShell } from "../user-shell.js";
@@ -266,6 +267,7 @@ class Live {
    */
   readonly background = new Map<string, BackgroundTask>();
   readonly commands = new ClaudeCommands();
+  readonly workflows: LiveWorkflows;
   commandOwners = new Set<NativeId>();
   /** A re-open wanted once the background work ends (why, for the log), and folders it adds. */
   reopenWanted: string | null = null;
@@ -305,13 +307,20 @@ class Live {
     readonly dirs: Set<string>,
     settings: ThreadSettings,
     emit: (ev: ItemEvent) => void,
+    configDir: string,
     storeImage?: StoreToolImage,
   ) {
     this.model = settings.model ?? null;
     this.effort = settings.effort ?? null;
     this.mode = settings.mode ?? "default";
     this.fast = settings.fast === true;
-    this.translator = new LiveTranslator(emit, cwd, storeImage);
+    this.workflows = new LiveWorkflows(configDir, native, emit,
+      async id => { await this.query.stopTask?.(id); },
+      () => typeof this.query.stopTask === "function");
+    this.translator = new LiveTranslator(event => {
+      emit(event);
+      this.workflows.observe(event);
+    }, cwd, storeImage);
   }
 
   hasQueuedPeer(): boolean {
@@ -627,6 +636,7 @@ export class ClaudeProvider implements HarnessProvider {
       "plan",
       "subagents",
       "subagentThreads",
+      "workflowCards",
       "webSearch",
       // `/name` at the start of a message runs a skill; the list is read from disk (`skills/list`).
       "skills",
@@ -943,7 +953,12 @@ export class ClaudeProvider implements HarnessProvider {
       storeImage: this.options.storeToolImage,
       imageRange: { start, end: start + size },
     });
-    return { items: items.slice(start, start + size), cursor: start + size < items.length ? String(start + size) : null };
+    const pageItems = items.slice(start, start + size);
+    return { items: sub ? pageItems : await this.restoreWorkflows(thread, pageItems), cursor: start + size < items.length ? String(start + size) : null };
+  }
+
+  async restoreWorkflows(native: NativeId, items: Item[]): Promise<Item[]> {
+    return workflowHistory(this.configDir, native, items, this.live.get(native)?.workflows, this.orphans.has(native));
   }
 
   private async refreshInfo(native: NativeId): Promise<void> {
@@ -1080,7 +1095,7 @@ export class ClaudeProvider implements HarnessProvider {
     const sdk = await this.sdk();
     const s = await this.threadSettings(native);
     this.makeRoom();
-    const live = new Live(native, s.cwd, dirs, s, (ev) => this.emit({ ...ev, thread: native } as ProviderEvent), this.options.storeToolImage);
+    const live = new Live(native, s.cwd, dirs, s, (ev) => this.emit({ ...ev, thread: native } as ProviderEvent), this.configDir, this.options.storeToolImage);
     const resumed = s.stored === true;
     const spawnedBy = this.startingParents.get(native) ?? null;
     const extras = (await this.extrasHook?.({ native, cwd: s.cwd, resumed, ...(spawnedBy ? { spawnedBy } : {}) })) ?? {};
@@ -1169,6 +1184,7 @@ export class ClaudeProvider implements HarnessProvider {
     const wasLive = this.live.get(live.native) === live;
     if (wasLive) this.live.delete(live.native);
     if (live.idleTimer) clearTimeout(live.idleTimer);
+    live.workflows.close();
     // Its subagents end with it (D151).
     for (const sub of live.subagents.values()) if (sub.running) this.endSubagent(live, sub, "stopped", "the Claude Code process ended");
     // The process is gone: nothing it asked can be answered any more.
@@ -1272,6 +1288,7 @@ export class ClaudeProvider implements HarnessProvider {
       if (state === "completed") live.peerCommands.delete(id);
       return;
     }
+    if (m.type === "system") live.workflows.task(m as unknown as Record<string, unknown>);
     if (live.commands.message(m)) this.publishCommands(live);
     if (m.type === "rate_limit_event") return this.limits.applyEvent(m.rate_limit_info);
     const msg = m as SDKMessage & { parent_tool_use_id?: string | null; uuid?: string };
@@ -1553,6 +1570,16 @@ export class ClaudeProvider implements HarnessProvider {
       throw new RpcError("outcome_unknown", "Claude Code did not confirm whether the command stopped.");
     }
     return true;
+  }
+
+  async stopWorkflow(native: NativeId, item: string): Promise<boolean> {
+    const live = this.live.get(native);
+    if (!live || live.closing || live.ended) return false;
+    try {
+      return await live.workflows.stop(item);
+    } catch {
+      throw new RpcError("outcome_unknown", "Claude Code did not confirm whether the workflow stopped.");
+    }
   }
 
   /** A notice item in the thread's transcript, in its running turn if there is one. */
@@ -2195,7 +2222,9 @@ export class ClaudeProvider implements HarnessProvider {
     const modified = typeof info?.lastModified === "number" ? info.lastModified : null;
     if (!final && modified !== null && modified === o.lastModified) return;
     o.lastModified = modified;
-    const items = historyItems(await sdk.getSessionMessages(native), this.settings[native]?.cwd ?? null, { storeImage: this.options.storeToolImage });
+    const items = await workflowHistory(this.configDir, native,
+      historyItems(await sdk.getSessionMessages(native), this.settings[native]?.cwd ?? null, { storeImage: this.options.storeToolImage }),
+      undefined, !final);
     const first = items.findIndex((i) => i.turnId === o.turnId);
     if (first < 0) return;
     for (const raw of items.slice(first)) {

@@ -1115,6 +1115,7 @@ fn bang(app: &mut YaacApp, id: &str, play: &dyn Fn(&mut YaacApp, Scene)) {
             exit_code: exit,
             cwd: Some(yaac_protocol::TargetPath::new("/home/dev/users-service")),
             agent_call: None,
+            workflow: None,
             skill: None,
             images: Vec::new(),
             source: Some(ToolCallSource::UserShell),

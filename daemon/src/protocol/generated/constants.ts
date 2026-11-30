@@ -188,6 +188,7 @@ import type {
   VoiceStartResult,
   VoiceStopParams,
   VoiceTranscriptParams,
+  WorkflowStopParams,
 } from "./types.js";
 
 /** The protocol version this build speaks natively. Only the dialect module may read it. */
@@ -264,6 +265,7 @@ export const METHODS = {
   TURN_QUEUE_EDIT: "turn/queueEdit",
   COMMAND_LOGS: "command/logs",
   COMMAND_STOP: "command/stop",
+  WORKFLOW_STOP: "workflow/stop",
   TURN_QUEUE_CANCEL: "turn/queueCancel",
   TURN_QUEUE_PROMOTE: "turn/queuePromote",
   APPROVAL_EXPLAIN: "approval/explain",
@@ -507,6 +509,8 @@ export interface RequestMap {
   /**  */
   "command/stop": { params: CommandStopParams; result: Empty };
   /**  */
+  "workflow/stop": { params: WorkflowStopParams; result: Empty };
+  /**  */
   "turn/queueCancel": { params: TurnQueueCancelParams; result: Empty };
   /** Send a queued user message now ("Send now"): out of the queue, with `now` mechanics. */
   "turn/queuePromote": { params: TurnQueueCancelParams; result: TurnStartResult };
@@ -748,6 +752,7 @@ export const METHOD_INFO: { readonly [M in keyof RequestMap]: MethodInfo } = {
   "turn/queueEdit": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "command/logs": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },
   "command/stop": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
+  "workflow/stop": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "turn/queueCancel": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "turn/queuePromote": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "approval/explain": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },

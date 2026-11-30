@@ -460,6 +460,9 @@ export interface HarnessProvider {
   commandLogs?(thread: NativeId, id: string): Promise<CommandLogsResult>;
   /** False when the command is no longer running or the harness refuses to stop it. */
   stopCommand?(thread: NativeId, id: string): Promise<boolean>;
+  stopWorkflow?(thread: NativeId, itemId: string): Promise<boolean>;
+  /** Reconcile cached workflow items with the harness's on-disk run records. */
+  restoreWorkflows?(thread: NativeId, items: Item[]): Promise<Item[]>;
   /** Hands an answer to the harness. Confirm with `requestResolved { by: "client" }`. */
   respond(thread: NativeId, requestId: RequestId, response: RequestResponse): Promise<void>;
 

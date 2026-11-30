@@ -9,7 +9,8 @@ import { FrameDecoder, FrameError, encodeDataFrame, encodeMessageFrame, MAX_FRAM
 import { canonical } from "../src/protocol/json.js";
 import { decodeMessage, encodeMessage } from "../src/protocol/rpc.js";
 import { CHUNK_MAX, CHUNK_MIN, ReceiveWindow, Scheduler, CreditExceeded } from "../src/protocol/scheduler.js";
-import { dialectCount, negotiate, NegotiationError } from "../src/protocol/negotiation.js";
+import { dialectCount, negotiate, NegotiationError, select } from "../src/protocol/negotiation.js";
+import type { Item } from "../src/protocol/generated/types.js";
 import { client, opId, startDaemon, text, tmpHome, until, FAKE, TestClient } from "./helpers.js";
 import * as os from "node:os";
 
@@ -174,4 +175,21 @@ test("interactive data alternates with queued control, then bounds bulk while st
   assert.equal(s.next()?.class, "interactive");
   assert.equal(s.next()?.class, "control");
   assert.equal(s.next()?.bytes.length, CHUNK_MIN + 9);
+});
+
+
+test("workflow cards use an ordinary tool call for peers that omit the extension", () => {
+  const older = select(negotiate({ min: 1, max: 1 }));
+  const current = select(negotiate({ min: 1, max: 1 }));
+  current.setWorkflowCards(true);
+  const item: Item = {
+    id: "workflow", turnId: "turn", kind: "toolCall", title: "Workflow", tool: "other", status: "completed",
+    workflow: { name: "Check", state: "done", canStop: false, phases: [] },
+  };
+  assert.deepEqual(older.features().fold(["workflowCards", "subagentThreads"]), ["subagentThreads"]);
+  assert.deepEqual(older.encodeItem(item), {
+    id: "workflow", turnId: "turn", kind: "toolCall", title: "Workflow", tool: "other", status: "completed",
+  });
+  assert.deepEqual(current.encodeItem(item), item);
+  assert.deepEqual(current.features().fold(["workflowCards"]), ["workflowCards"]);
 });

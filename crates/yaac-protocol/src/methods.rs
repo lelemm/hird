@@ -406,6 +406,8 @@ catalogue! {
             t::CommandLogsParams => t::CommandLogsResult, HostToDaemon, request Control, response Control;
         CommandStop = "command/stop" as COMMAND_STOP:
             t::CommandStopParams => t::Empty, HostToDaemon, request Control, response Control, op;
+        WorkflowStop = "workflow/stop" as WORKFLOW_STOP:
+            t::WorkflowStopParams => t::Empty, HostToDaemon, request Control, response Control, op;
         TurnQueueCancel = "turn/queueCancel" as TURN_QUEUE_CANCEL:
             t::TurnQueueCancelParams => t::Empty, HostToDaemon, request Control, response Control, op;
         /// Send a queued user message now ("Send now"): out of the queue, with `now` mechanics.

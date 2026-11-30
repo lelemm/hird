@@ -238,6 +238,7 @@ enum Call {
     Queue { key: ThreadKey, queue_id: String, op: queue::QueueOp },
     CommandLogs(crate::running_commands::CommandKey),
     CommandStop { view: ThreadKey, command: crate::running_commands::CommandKey },
+    WorkflowStop { key: ThreadKey, item: ItemId },
     /// `project/setDiscovery` (P428): a failure is said, never sent again.
     ProjectDiscovery { name: String, enabled: bool },
     Ignore,
@@ -1457,7 +1458,7 @@ impl Client {
                     log.error = None;
                 }
             }
-            Call::CommandStop { .. } => {}
+            Call::CommandStop { .. } | Call::WorkflowStop { .. } => {}
             Call::Queue { key, queue_id, .. } => self.on_queue_result(&key, &queue_id),
             Call::UploadStart { draft, id, attempt } => self.on_upload_started(&draft, id, attempt, &result),
             Call::BlobBegin { draft, id, chunks } => self.on_blob_begun(&draft, id, chunks, &result),
@@ -1790,6 +1791,14 @@ impl Client {
                 if let Some(log) = self.command_log.as_mut().filter(|l| l.command == command) {
                     log.error = Some(error.message.clone());
                 }
+            }
+            Call::WorkflowStop { key, .. } => {
+                let message = if error.code == ErrorCode::OutcomeUnknown {
+                    "The harness did not confirm whether the workflow stopped.".to_owned()
+                } else {
+                    error.message.clone()
+                };
+                self.error(Some(key), message);
             }
             Call::CommandStop { view, .. } => {
                 let why = if error.code == ErrorCode::OutcomeUnknown {
@@ -2525,6 +2534,23 @@ impl Client {
             self.set_view(key, crate::state::ViewPatch { unseen: Some(false), ..Default::default() });
         }
         self.watch_transcript(key);
+    }
+
+    /// Route a confirmed stop for this specific workflow tool call.
+    pub fn stop_workflow(&mut self, key: &ThreadKey, item: &ItemId) {
+        if !crate::workflow::can_stop(&self.state, key, item)
+            || self.pending.values().any(|call| matches!(call,
+                Call::WorkflowStop { key: pending, item: id } if pending == key && id == item))
+        {
+            return;
+        }
+        let op = self.op_id();
+        self.routed(
+            &key.target,
+            m::WORKFLOW_STOP,
+            json!({ "opId": op, "threadId": key.thread, "itemId": item }),
+            Call::WorkflowStop { key: key.clone(), item: item.clone() },
+        );
     }
 
     /// Load and follow a transcript while leaving selection and read state alone.
@@ -3996,6 +4022,48 @@ mod history_tests {
     use super::*;
     use crate::transcript::Transcript;
     use yaac_protocol::{Epoch, JournalPosition, Seq};
+
+    #[test]
+    fn workflow_stop_requires_a_capable_writable_thread_and_one_running_call() {
+        let mut client = Client::new(Box::new(crate::link::DetachedLink), "test", ClientId::new("window"));
+        client.pending.clear();
+        client.state.set_targets(serde_json::from_value(json!([
+            {"id":"local", "name":"Local", "enabled":true, "transport":{"kind":"local"}, "state":{"status":"connected"}}
+        ])).unwrap());
+        let key = ThreadKey::new("local", "chat");
+        let id = ItemId::new("workflow-call");
+        let item: yaac_protocol::Item = serde_json::from_value(json!({
+            "id": id, "turnId": "turn", "status": "completed", "kind": "toolCall", "tool": "other", "title": "Workflow",
+            "workflow": {"name": "Test workflow", "state": "running", "canStop": true,
+                "phases": [{"label": "Input", "agents": [{"label": "Check", "state": "running", "durationMs": 250}]}]}
+        })).unwrap();
+        let mut transcript = Transcript::new();
+        transcript.replace_all(vec![item.clone()], 1);
+        client.state.transcripts.insert(key.clone(), transcript);
+        client.stop_workflow(&key, &id);
+        assert!(client.pending.is_empty());
+
+        let transcript = client.state.transcripts.get_mut(&key).unwrap();
+        transcript.effective = Some(serde_json::from_value(json!({"capabilities":["workflowCards"], "imageInput":"unknown"})).unwrap());
+        transcript.control = Some(yaac_protocol::Control::External);
+        client.stop_workflow(&key, &id);
+        assert!(client.pending.is_empty());
+
+        client.state.transcripts.get_mut(&key).unwrap().control = Some(yaac_protocol::Control::Free);
+        client.stop_workflow(&key, &"different-call".into());
+        client.stop_workflow(&key, &id);
+        client.stop_workflow(&key, &id);
+        assert_eq!(client.pending.values().filter(|call| matches!(call,
+            Call::WorkflowStop { key: thread, item } if thread == &key && item == &id)).count(), 1);
+        client.pending.clear();
+
+        let mut finished = item;
+        let yaac_protocol::ItemBody::ToolCall(tool) = &mut finished.body else { unreachable!() };
+        tool.workflow.as_mut().unwrap().state = yaac_protocol::WorkflowState::Done;
+        client.state.transcripts.get_mut(&key).unwrap().replace_all(vec![finished], 2);
+        client.stop_workflow(&key, &id);
+        assert!(client.pending.is_empty());
+    }
 
     #[test]
     fn a_stale_page_cursor_refreshes_the_history_without_showing_an_error() {

@@ -254,6 +254,33 @@ fn render(app: &YaacApp, map: &AttentionMap, key: &ThreadKey, transcript: &Trans
             json!({ "kind": "activity", "mark": "•", "lead": line.text, "message": thought,
                 "defaultExpanded": thought.is_some(), "disclosureName": "thought", "copyText": line.text })
         }
+        ItemBody::ToolCall(t) if t.workflow.is_some() && yaac_core::workflow::card(&app.client.state, key, item).is_some() => {
+            let card = t.workflow.as_ref().expect("workflow");
+            let confirming = app.ui.workflow_stop_confirm.as_ref()
+                .is_some_and(|(thread, id)| thread == key && id == &item.id);
+            let can_stop = yaac_core::workflow::can_stop(&app.client.state, key, &item.id);
+            let actions = match (can_stop, confirming) {
+                (true, true) => vec![
+                    sidebar_view::action("stopWorkflow", "Stop workflow", true),
+                    sidebar_view::action("cancelWorkflowStop", "Cancel", true),
+                ],
+                (true, false) => vec![sidebar_view::action("confirmWorkflowStop", "Stop workflow", true)],
+                _ => vec![],
+            };
+            let phases: Vec<_> = card.phases.iter().map(|phase| json!({
+                "label": phase.label,
+                "agents": phase.agents.iter().map(|agent| json!({
+                    "label": agent.label,
+                    "summary": yaac_core::workflow::agent_summary(&agent.state, agent.duration_ms),
+                })).collect::<Vec<_>>(),
+            })).collect();
+            json!({ "kind": "workflow", "title": card.name, "text": card.description,
+                "workflowState": yaac_core::workflow::label(&card.state),
+                "phases": phases, "result": card.result,
+                "status": (can_stop && confirming).then_some("Stop this workflow and its running agents?"),
+                "actions": actions,
+            })
+        }
         ItemBody::ToolCall(t) if t.agent_call.is_some() => {
             let call = t.agent_call.as_ref().expect("agent call");
             let line = agentcall::line(&app.client.state, map, key, Some(transcript), item, call);
@@ -1046,6 +1073,9 @@ pub(super) fn command(app: &mut YaacApp, name: &str, p: &Value) -> Result<(), St
             return Ok(());
         }
         "stopShell" => Action::Stop(k),
+        "confirmWorkflowStop" => Action::WorkflowStopAsk(k, item),
+        "cancelWorkflowStop" => Action::WorkflowStopCancel(k, item),
+        "stopWorkflow" => Action::WorkflowStop(k, item),
         "retrySend" => Action::RetrySend(k, item),
         "editSend" => Action::EditSend(k, item),
         "dismissSend" => Action::DismissSend(k, item),
@@ -1239,6 +1269,48 @@ mod tests {
         let request = app.client.state.transcripts[&worker].item(&"i3".into()).unwrap();
         assert!(matches!(&request.body, ItemBody::Request(r) if r.state == RequestState::Submitted || r.state == RequestState::Resolved));
         assert_eq!(app.client.state.selected_thread(), Some(&root));
+    }
+
+    #[test]
+    fn workflow_card_has_one_confirmed_action_at_the_tool_call() {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::demo_app(&ctx);
+        let key = yaac_core::demo::threads::orchestrator();
+        app.apply(vec![Action::Open(key.clone())]);
+        app.pump_demo();
+        let item: Item = serde_json::from_value(json!({
+            "id": "workflow-tool", "turnId": "turn", "kind": "toolCall", "tool": "other",
+            "title": "Workflow", "status": "completed", "workflow": {
+                "name": "Verify", "description": "Run two checks", "state": "running", "canStop": true,
+                "phases": [{"label": "Review", "agents": [{"label": "Check", "state": "done", "durationMs": 1200}]}],
+            },
+        })).unwrap();
+        let mut md = super::super::markdown_view::MarkdownView::default();
+        let present = |app: &YaacApp, md: &mut super::super::markdown_view::MarkdownView| {
+            let view = conversation(app, &AttentionMap::compute(&app.client.state), md, &key, false);
+            view["rows"].as_array().unwrap().iter().find(|row| row["id"] == "workflow-tool").unwrap().clone()
+        };
+        let t = app.client.state.transcripts.get_mut(&key).unwrap();
+        t.control = Some(yaac_protocol::Control::Free);
+        t.effective = Some(serde_json::from_value(json!({"capabilities":["workflowCards"], "imageInput":"unknown"})).unwrap());
+        t.replace_all(vec![item], 106);
+        let initial = present(&app, &mut md);
+        assert_eq!(initial["kind"], "workflow");
+        assert_eq!(initial["title"], "Verify");
+        assert_eq!(initial["phases"][0]["agents"][0]["summary"], "Done · 1.2 s");
+        assert!(initial.get("copyText").is_none() && initial.get("pills").is_none());
+        assert_eq!(initial["actions"].as_array().unwrap().len(), 1);
+        assert_eq!(initial["actions"][0]["id"], "confirmWorkflowStop");
+        let click = |app: &mut YaacApp, action| command(app, "transcript.action",
+            &json!({"threadId": key.address(), "id": "workflow-tool", "action": action})).unwrap();
+        click(&mut app, "stopWorkflow");
+        assert!(!app.demo.as_ref().unwrap().requests().iter().any(|(_, method, _)| method == "workflow/stop"));
+        click(&mut app, "confirmWorkflowStop");
+        let confirm = present(&app, &mut md);
+        assert_eq!(confirm["actions"][0]["id"], "stopWorkflow");
+        click(&mut app, "stopWorkflow");
+        assert!(app.demo.as_ref().unwrap().requests().iter().any(|(target, method, params)|
+            target.as_ref() == Some(&key.target) && method == "workflow/stop" && params["itemId"] == "workflow-tool"));
     }
 
     #[test]

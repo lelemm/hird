@@ -365,6 +365,7 @@ mod tests {
                 exit_code: exit,
                 cwd: None,
                 agent_call: None,
+                workflow: None,
                 skill: None,
                 images: Vec::new(),
                 source: Some(ToolCallSource::UserShell),

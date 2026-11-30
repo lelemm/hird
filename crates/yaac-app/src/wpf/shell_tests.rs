@@ -25,7 +25,7 @@ fn bang(id: &str, turn: &str, command: &str) -> Item {
 fn run(id: &str, turn: &str, status: ItemStatus, command: &str, output: &str, exit: Option<i32>, ms: Option<u64>) -> Item {
     item(id, turn, status, ItemBody::ToolCall(ToolCallItem {
         tool: ToolKind::Command, title: command.into(), input: None, output: output.into(), output_truncated: false,
-        output_bytes: None, exit_code: exit, cwd: Some("/home/dev/api".into()), agent_call: None, skill: None,
+        output_bytes: None, exit_code: exit, cwd: Some("/home/dev/api".into()), agent_call: None, workflow: None, skill: None,
         images: Vec::new(), source: Some(ToolCallSource::UserShell), duration_ms: ms,
     }))
 }

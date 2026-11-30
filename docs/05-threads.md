@@ -207,6 +207,13 @@ thread that started it. *Proposed* (P190–P194):
   with `yaac_core::agentcall::resolve_subagent(caller, agentId)`: the thread beneath the caller
   whose `subagent.agentId` (or native id) is the id the call names.
 
+### Workflow runs
+
+**Confirmed (P447).** A workflow run updates its original tool-call item in the parent
+transcript. Its agents still have their own read-only sub-threads under D151. The daemon
+journals changes even with no host connected. It can also recover finished runs from
+Claude Code's local workflow records when reading stored session history.
+
 ## Keeping the list small: pin, mute, and archive
 
 **Decided.** A fleet produces more threads than anyone can watch. Three actions, all in a
