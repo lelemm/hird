@@ -11,11 +11,18 @@
 //! rights. There [`Autostart::dir`] holds that key's path under `HKEY_CURRENT_USER`, and
 //! `YAAC_AUTOSTART_KEY` (or [`Autostart::new`]) moves it to a throwaway key for tests.
 //! macOS reports [`AutostartError::Unsupported`].
+//!
+//! On Linux, when the entry carries a [`LocalService`] and the user's service manager answers,
+//! the login entry is the hub's `systemd --user` unit instead (P455,
+//! [`crate::hub_service::user_unit`]): installing enables it, removing disables it (the unit
+//! stays, so the window can still start the hub), and an XDG entry left from before is
+//! migrated to the unit. [`retire_autostart`] removes both for **Remove This PC**.
 
 use std::ffi::OsString;
 use std::path::PathBuf;
 
 use crate::HubPaths;
+use crate::hub_service::LocalService;
 
 /// Reads the explicit per-profile choice. An older profile has no choice file.
 pub fn local_hub_choice(paths: &HubPaths) -> std::io::Result<Option<bool>> {
@@ -69,6 +76,9 @@ pub struct Autostart {
     pub exe: PathBuf,
     /// Arguments (default: `hub --if-wanted`).
     pub args: Vec<String>,
+    /// Linux: the hub's `systemd --user` unit, used when the user's manager answers. `None`
+    /// (the default, and in tests): the XDG entry only.
+    pub service: Option<LocalService>,
 }
 
 /// An autostart operation failed.
@@ -94,7 +104,22 @@ pub enum AutostartError {
 impl Autostart {
     /// An entry in `dir` running `exe hub --if-wanted`.
     pub fn new(dir: impl Into<PathBuf>, exe: impl Into<PathBuf>) -> Self {
-        Self { dir: dir.into(), exe: exe.into(), args: vec!["hub".into(), "--if-wanted".into()] }
+        Self { dir: dir.into(), exe: exe.into(), args: vec!["hub".into(), "--if-wanted".into()], service: None }
+    }
+
+    /// With the hub's user unit (Linux).
+    #[must_use]
+    pub fn with_service(mut self, service: Option<LocalService>) -> Self {
+        self.service = service;
+        self
+    }
+
+    /// The hub's user unit, when there is one and the user's service manager answers.
+    pub fn active_service(&self) -> Option<&LocalService> {
+        if cfg!(windows) {
+            return None;
+        }
+        self.service.as_ref().filter(|s| s.available())
     }
 
     /// From the environment: `YAAC_AUTOSTART_DIR`, else `$XDG_CONFIG_HOME/autostart`, else
@@ -198,9 +223,25 @@ pub fn autostart_command(autostart: &Autostart) -> Option<String> {
     yaac_winsys::registry_get_string(&autostart.key(), WINDOWS_VALUE_NAME).ok().flatten().map(|v| v.to_string_lossy().into_owned())
 }
 
-/// Installs (or rewrites) the login entry.
+/// Installs (or rewrites) the login entry: the hub's user unit, enabled, where systemd answers
+/// (an XDG entry from before is removed), else the XDG entry.
 #[cfg(not(windows))]
 pub fn install_autostart(autostart: &Autostart) -> Result<(), AutostartError> {
+    if let Some(service) = autostart.active_service() {
+        service.install(&autostart.exe, Some(true)).map_err(|e| service_error(service, e))?;
+        return remove_xdg_entry(autostart);
+    }
+    install_xdg_entry(autostart)
+}
+
+#[cfg(not(windows))]
+fn service_error(service: &LocalService, e: String) -> AutostartError {
+    AutostartError::Io { path: service.unit_path().display().to_string(), source: std::io::Error::other(e) }
+}
+
+/// Writes the XDG entry.
+#[cfg(not(windows))]
+pub fn install_xdg_entry(autostart: &Autostart) -> Result<(), AutostartError> {
     if !cfg!(all(unix, not(target_os = "macos"))) {
         return Err(AutostartError::Unsupported);
     }
@@ -212,9 +253,29 @@ pub fn install_autostart(autostart: &Autostart) -> Result<(), AutostartError> {
     std::fs::rename(&tmp, &path).map_err(io)
 }
 
-/// Removes the login entry (nothing to do if it is absent).
+/// Removes the login entry (nothing to do if it is absent): disables the hub's user unit (it
+/// stays installed, for the window to start the hub) and removes an XDG entry.
 #[cfg(not(windows))]
 pub fn remove_autostart(autostart: &Autostart) -> Result<(), AutostartError> {
+    if let Some(service) = autostart.active_service().filter(|s| s.installed()) {
+        service.install(&autostart.exe, Some(false)).map_err(|e| service_error(service, e))?;
+    }
+    remove_xdg_entry(autostart)
+}
+
+/// **Remove This PC** (the hub has stopped): the login entry and the hub's user unit go; the
+/// hub's data (with `<data>/bin/yaac`) stays.
+pub fn retire_autostart(autostart: &Autostart) -> Result<(), AutostartError> {
+    #[cfg(not(windows))]
+    if let Some(service) = autostart.active_service() {
+        service.remove().map_err(|e| service_error(service, e))?;
+    }
+    remove_autostart(autostart)
+}
+
+/// Removes the XDG entry.
+#[cfg(not(windows))]
+pub fn remove_xdg_entry(autostart: &Autostart) -> Result<(), AutostartError> {
     if !cfg!(all(unix, not(target_os = "macos"))) {
         return Err(AutostartError::Unsupported);
     }
@@ -226,9 +287,15 @@ pub fn remove_autostart(autostart: &Autostart) -> Result<(), AutostartError> {
     }
 }
 
-/// Whether the login entry is installed.
+/// Whether the login entry is installed: the XDG entry, or the hub's user unit enabled.
 #[cfg(not(windows))]
 pub fn autostart_installed(autostart: &Autostart) -> bool {
+    xdg_entry_installed(autostart) || autostart.active_service().is_some_and(|s| s.installed() && s.enabled())
+}
+
+/// Whether the XDG entry is there (a hub to migrate to the unit).
+#[cfg(not(windows))]
+pub fn xdg_entry_installed(autostart: &Autostart) -> bool {
     autostart.entry().is_file()
 }
 
@@ -250,6 +317,45 @@ mod tests {
         assert!(!autostart_installed(&a));
         remove_autostart(&a).unwrap(); // absent is fine
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn with_a_user_manager_the_login_entry_is_the_hubs_unit_and_an_xdg_entry_migrates() {
+        use crate::hub_service::tests::{local, log};
+        let root = tempfile::tempdir().unwrap();
+        let exe = root.path().join("yaac");
+        std::fs::write(&exe, b"window").unwrap();
+        let service = local(root.path(), "process");
+        let a = Autostart::new(root.path().join("autostart"), &exe).with_service(Some(service.clone()));
+        // An XDG entry from before.
+        install_xdg_entry(&a).unwrap();
+        assert!(autostart_installed(&a));
+        install_autostart(&a).unwrap();
+        assert!(!xdg_entry_installed(&a), "migrated");
+        assert!(service.installed() && service.enabled() && autostart_installed(&a));
+        assert_eq!(std::fs::read(service.bin().join("yaac")).unwrap(), b"window");
+        remove_autostart(&a).unwrap();
+        assert!(service.installed() && !service.enabled() && !autostart_installed(&a), "the unit stays for the window to start");
+        retire_autostart(&a).unwrap();
+        assert!(!service.installed());
+        assert!(log(root.path()).contains("--user disable --now yaac-hub.service\n"));
+        assert!(service.bin().join("yaac").is_file(), "data stays");
+    }
+
+    #[test]
+    fn without_a_user_manager_it_falls_back_to_xdg_autostart() {
+        use crate::hub_service::tests::local;
+        let root = tempfile::tempdir().unwrap();
+        let service = local(root.path(), "process");
+        let ctl = service.program.clone();
+        // A `systemctl` whose user manager does not answer.
+        let text = std::fs::read_to_string(&ctl).unwrap().replace("exit ${FAIL_ENV:-0}", "exit 1");
+        std::fs::write(&ctl, text).unwrap();
+        let a = Autostart::new(root.path().join("autostart"), "/y").with_service(Some(service.clone()));
+        install_autostart(&a).unwrap();
+        assert!(xdg_entry_installed(&a) && !service.installed());
+        retire_autostart(&a).unwrap();
+        assert!(!autostart_installed(&a));
     }
 
     #[test]

@@ -120,7 +120,7 @@ failed)
   read_state
   if [ -z "$rolled" ]; then
     [ "$starts" -ge 1 ] || exit 1
-    roll_back "kept stopping before it answered" || exit 1
+    roll_back "did not start or stopped before it answered" || exit 1
   fi
   exit 0
   ;;
@@ -256,7 +256,7 @@ pub fn user_unit(data_dir: &str, environment: &[String]) -> String {
 /// The local hub's `systemd --user` unit (**On this computer** on Linux): installs, enables,
 /// starts and removes it. Every `systemctl` call is `--user`; `program` is `systemctl` (a fake
 /// one in tests).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LocalService {
     /// `$XDG_CONFIG_HOME/systemd/user` (else `~/.config/systemd/user`).
     pub unit_dir: PathBuf,
@@ -268,8 +268,14 @@ pub struct LocalService {
 }
 
 impl LocalService {
-    /// For `paths` from this process's environment; `None` without a config directory.
+    /// For `paths` from this process's environment; `None` without a config directory, or when
+    /// `paths` is not the user's default profile (a scratch profile set with `YAAC_*_DIR` never
+    /// takes over the user's one `yaac-hub.service`; it keeps XDG autostart).
     pub fn from_env(paths: &crate::HubPaths) -> Option<Self> {
+        let default = crate::HubPaths::from_lookup(|k| if k.starts_with("YAAC_") { None } else { std::env::var_os(k) }).ok()?;
+        if &default != paths {
+            return None;
+        }
         Self::from_lookup(paths, |k| std::env::var_os(k))
     }
 
@@ -354,9 +360,9 @@ impl LocalService {
     }
 
     /// Writes the checker, the unit and its rollback unit, reloads the manager, checks that
-    /// the effective `KillMode` keeps the agents (P450), and enables the unit at login or not.
-    /// Does not start it. `exe` becomes `bin/yaac` when none is there yet.
-    pub fn install(&self, exe: &Path, login: bool) -> Result<(), String> {
+    /// the effective `KillMode` keeps the agents (P450), and enables the unit at login or not
+    /// (`None`: as it was). Does not start it. `exe` becomes `bin/yaac` when none is there yet.
+    pub fn install(&self, exe: &Path, login: Option<bool>) -> Result<(), String> {
         self.place_binary(exe, false)?;
         write_guard(&self.bin()).map_err(|e| format!("cannot write the hub's rollback checker: {e}"))?;
         let data = self.data_dir.to_string_lossy();
@@ -368,7 +374,10 @@ impl LocalService {
         if !kill_mode_keeps_agents(&shown) {
             return Err(format!("{SERVICE_UNIT} does not keep agents running across a restart ({}); a drop-in overrides KillMode=process.", shown.trim()));
         }
-        self.ctl(&[if login { "enable" } else { "disable" }, SERVICE_UNIT]).map(drop)
+        match login {
+            Some(login) => self.ctl(&[if login { "enable" } else { "disable" }, SERVICE_UNIT]).map(drop),
+            None => Ok(()),
+        }
     }
 
     /// Starts the unit (returns once it runs).
@@ -460,7 +469,7 @@ pub fn record_pending(data_dir: &Path) -> bool {
 }
 
 #[cfg(all(test, unix))]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::process::Command;
     use yaac_protocol::OpId;
@@ -620,7 +629,7 @@ mod tests {
         assert_eq!(s.guard("pre", &[]), 0);
         assert_eq!(s.guard("failed", &[]), 0);
         assert_eq!(s.current(), b"old");
-        assert!(s.note().unwrap().rolled_back.unwrap().contains("kept stopping"));
+        assert!(s.note().unwrap().rolled_back.unwrap().contains("stopped before it answered"));
         // Already rolled back by an earlier hook: still restart.
         assert_eq!(s.guard("failed", &[]), 0);
         // Nothing to go back to: no restart loop.
@@ -632,7 +641,7 @@ mod tests {
     }
 
     /// A `systemctl` that logs its arguments and answers from files in its directory.
-    fn fake_systemctl(dir: &Path, kill_mode: &str) -> PathBuf {
+    pub(crate) fn fake_systemctl(dir: &Path, kill_mode: &str) -> PathBuf {
         let path = dir.join("systemctl");
         std::fs::write(&path, format!(r#"#!/bin/sh
 echo "$*" >> "{log}"
@@ -652,7 +661,7 @@ exit 0
         path
     }
 
-    fn local(root: &Path, kill_mode: &str) -> LocalService {
+    pub(crate) fn local(root: &Path, kill_mode: &str) -> LocalService {
         let paths = crate::HubPaths::under(root);
         let mut s = LocalService::from_lookup(&paths, |k| match k {
             "HOME" => Some(root.join("home").into()),
@@ -663,7 +672,7 @@ exit 0
         s
     }
 
-    fn log(root: &Path) -> String {
+    pub(crate) fn log(root: &Path) -> String {
         std::fs::read_to_string(root.join("log")).unwrap_or_default()
     }
 
@@ -677,7 +686,7 @@ exit 0
         assert!(s.available());
         let exe = root.path().join("window-yaac");
         std::fs::write(&exe, b"window build").unwrap();
-        s.install(&exe, true).unwrap();
+        s.install(&exe, Some(true)).unwrap();
         assert_eq!(std::fs::read(s.bin().join("yaac")).unwrap(), b"window build");
         assert!(guard_path(&s.data_dir).is_file());
         let unit = std::fs::read_to_string(s.unit_path()).unwrap();
@@ -687,7 +696,7 @@ exit 0
         assert_eq!(log(root.path()), "--user show-environment\n--user daemon-reload\n--user show -p KillMode yaac-hub.service\n--user enable yaac-hub.service\n--user is-enabled yaac-hub.service\n");
         // Installed again (login off): the hub's own binary is kept; it updates itself.
         std::fs::write(s.bin().join("yaac"), b"hub updated itself").unwrap();
-        s.install(&exe, false).unwrap();
+        s.install(&exe, Some(false)).unwrap();
         assert_eq!(std::fs::read(s.bin().join("yaac")).unwrap(), b"hub updated itself");
         assert!(!s.enabled());
         // A newer window replacing an older stopped hub puts its own build there.
@@ -710,7 +719,7 @@ exit 0
         let s = local(root.path(), "control-group");
         let exe = root.path().join("y");
         std::fs::write(&exe, b"y").unwrap();
-        let e = s.install(&exe, true).unwrap_err();
+        let e = s.install(&exe, Some(true)).unwrap_err();
         assert!(e.contains("KillMode"), "{e}");
         assert!(!s.enabled());
     }
