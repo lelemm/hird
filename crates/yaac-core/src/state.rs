@@ -312,6 +312,9 @@ pub struct HubState {
     pub host_name: Option<String>,
     /// Attach addresses of previous hosts, reported by the current hello.
     pub moved_from: Vec<String>,
+    /// What runs the hub (`hub/hello`'s `hubKind`), from the last hello, also one that found
+    /// another build. `None`: an older hub did not say.
+    pub hub_kind: Option<yaac_protocol::attach::HubKind>,
     /// The last error the hub reported, for the footer.
     pub last_error: Option<String>,
     /// The old hub answered `hub/shutdown` (it is exiting).

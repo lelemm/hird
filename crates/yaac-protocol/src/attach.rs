@@ -462,6 +462,29 @@ pub struct HelloResult {
     /// The previous hosts' attach addresses, recorded during transfers.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub moved_from: Vec<String>,
+    /// What runs the hub, so a client knows how it updates (docs/17-updates.md). Absent from
+    /// an older hub.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hub_kind: Option<HubKind>,
+}
+
+/// What runs a hub (`hub/hello`'s `hubKind`, docs/17-updates.md#what-runs-the-hub).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum HubKind {
+    /// Started by hand or by a login entry (XDG autostart): it is updated by hand.
+    Standalone,
+    /// The main process of a `systemd --user` unit running `<data>/bin/yaac` (P453).
+    UserUnit,
+    /// The main process of a system unit on Linux, outside WSL.
+    SystemUnit,
+    /// The system unit of a hub inside a WSL distro (P416).
+    Wsl,
+    /// A native Windows hub (`yaac.exe`, updated by Setup).
+    Windows,
+    /// A kind this build does not know.
+    #[serde(other)]
+    Unknown,
 }
 
 // ── Updating the hub's computer from a newer client (frozen) ────────────────────────────────

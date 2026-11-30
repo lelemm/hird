@@ -1477,6 +1477,7 @@ impl Core {
             hub_id: self.settings.hub_id.clone(),
             host_name: Some(self.cfg.host_name.clone()).filter(|n| !n.is_empty()),
             moved_from: self.settings.moved_from.clone(),
+            hub_kind: self.cfg.hub_kind,
         }))
     }
 
