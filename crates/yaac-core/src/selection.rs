@@ -130,14 +130,158 @@ pub fn copy_text(sel: &Selection, texts: &Texts) -> String {
     units.join("\n\n")
 }
 
+/// Whether `c` belongs to a word for double-click selection: letters and digits of any script,
+/// combining marks (an accent typed as its own code point), and `_`, so an identifier is one
+/// word, as in a code editor.
+pub fn is_word_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_' || is_combining_mark(c)
+}
+
+fn is_combining_mark(c: char) -> bool {
+    matches!(c, '\u{0300}'..='\u{036F}' | '\u{1AB0}'..='\u{1AFF}' | '\u{1DC0}'..='\u{1DFF}' | '\u{20D0}'..='\u{20FF}' | '\u{FE20}'..='\u{FE2F}')
+}
+
+#[derive(PartialEq, Eq)]
+enum Class {
+    Word,
+    Space,
+    Newline,
+    Other,
+}
+
+fn class(c: char) -> Class {
+    if c == '\n' || c == '\r' {
+        Class::Newline
+    } else if is_word_char(c) {
+        Class::Word
+    } else if c.is_whitespace() {
+        Class::Space
+    } else {
+        Class::Other
+    }
+}
+
+/// The word under the character at `at` (a character index, not a caret), as a half-open
+/// character range: the run of word characters around it, or the run of spaces or of other
+/// punctuation when that is what was clicked. Past the end of a line it takes the line's last
+/// run; on an empty line it is empty.
+pub fn word_at(text: &str, at: usize) -> (usize, usize) {
+    let chars: Vec<char> = text.chars().collect();
+    if chars.is_empty() {
+        return (0, 0);
+    }
+    let mut i = at.min(chars.len() - 1);
+    if class(chars[i]) == Class::Newline {
+        if i > 0 && class(chars[i - 1]) != Class::Newline {
+            i -= 1;
+        } else {
+            return (i, i);
+        }
+    }
+    let k = class(chars[i]);
+    let mut start = i;
+    while start > 0 && class(chars[start - 1]) == k {
+        start -= 1;
+    }
+    let mut end = i + 1;
+    while end < chars.len() && class(chars[end]) == k {
+        end += 1;
+    }
+    (start, end)
+}
+
+/// What a triple click selects in one part.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Block {
+    /// Prose, a list item, a table cell: the paragraph — the lines around the click up to a
+    /// blank line or the part's ends. A markdown paragraph or list item is a whole part.
+    Paragraph,
+    /// A code block: the one line.
+    Line,
+}
+
+/// The paragraph or line around the character at `at`, as a half-open character range
+/// without the line breaks that bound it.
+pub fn block_at(text: &str, at: usize, block: Block) -> (usize, usize) {
+    // Lines as character ranges.
+    let mut lines = Vec::new();
+    let mut start = 0;
+    let mut n = 0;
+    for c in text.chars() {
+        if c == '\n' {
+            lines.push((start, n));
+            start = n + 1;
+        }
+        n += 1;
+    }
+    lines.push((start, n));
+    let at = at.min(n);
+    let i = lines.iter().position(|&(_, e)| at <= e).unwrap_or(lines.len() - 1);
+    let blank = |l: usize| {
+        let (s, e) = lines[l];
+        text.chars().skip(s).take(e - s).all(char::is_whitespace)
+    };
+    let (first, last) = match block {
+        Block::Line => (i, i),
+        Block::Paragraph if blank(i) => (i, i),
+        Block::Paragraph => {
+            let mut first = i;
+            while first > 0 && !blank(first - 1) {
+                first -= 1;
+            }
+            let mut last = i;
+            while last + 1 < lines.len() && !blank(last + 1) {
+                last += 1;
+            }
+            (first, last)
+        }
+    };
+    // Without a trailing carriage return.
+    let end = lines[last].1;
+    let end = if end > lines[first].0 && text.chars().nth(end - 1) == Some('\r') { end - 1 } else { end };
+    (lines[first].0, end)
+}
+
+/// Counts the presses of a double or triple click, at the press (so a double click can go on
+/// into a drag by words). A press counts on from the previous one when it comes within `delay`
+/// seconds of the previous click's release and within `slop` points of it; a drag in between
+/// starts over.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Clicks {
+    count: u32,
+    last: Option<(f64, [f32; 2])>,
+}
+
+impl Clicks {
+    /// A press at time `t` and position `p`: 1, 2 (double) or 3 (triple, and on).
+    pub fn press(&mut self, t: f64, p: [f32; 2], delay: f64, slop: f32) -> u32 {
+        let near = self.last.is_some_and(|(lt, lp)| t - lt < delay && (lp[0] - p[0]).hypot(lp[1] - p[1]) <= slop);
+        self.count = if near { (self.count + 1).min(3) } else { 1 };
+        self.last = None;
+        self.count
+    }
+
+    /// The button was released at `t`, `p`; `click` is false when the press became a drag.
+    pub fn release(&mut self, t: f64, p: [f32; 2], click: bool) {
+        self.last = click.then_some((t, p));
+        if !click {
+            self.count = 0;
+        }
+    }
+}
+
 /// The drag that makes a selection, independent of any toolkit: a press on text starts it,
 /// moving extends it, and a press that never moved is a click (it selects nothing and leaves
-/// the click to whatever is under it — a link, an activity line, a button).
+/// the click to whatever is under it — a link, an activity line, a button). A double or triple
+/// click selects a word or paragraph at once ([`Drag::press_unit`]); dragging on from there
+/// extends by whole words or paragraphs. Shift and a press extend the selection there.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Drag {
     /// The selection, if any.
     pub selection: Option<Selection>,
     dragging: bool,
+    /// The word or paragraph a double or triple click selected, while its drag lasts.
+    unit: Option<(TextPos, TextPos)>,
 }
 
 impl Drag {
@@ -146,20 +290,64 @@ impl Drag {
     pub fn press(&mut self, on_text: Option<TextPos>) {
         self.selection = on_text.map(Selection::at);
         self.dragging = on_text.is_some();
+        self.unit = None;
+    }
+
+    /// A double or triple click on text: select `start..end` (a word or a paragraph) and keep
+    /// it while the drag goes on by the same units.
+    pub fn press_unit(&mut self, start: TextPos, end: TextPos) {
+        self.selection = Some(Selection { anchor: start, focus: end });
+        self.dragging = true;
+        self.unit = Some((start, end));
+    }
+
+    /// Shift and a press at `p`: the selection now ends at `p`, its anchor kept, and a drag
+    /// goes on from there. Without a selection it is an ordinary press.
+    pub fn shift_press(&mut self, p: TextPos) {
+        match &mut self.selection {
+            Some(s) => {
+                s.focus = p;
+                self.dragging = true;
+                self.unit = None;
+            }
+            None => self.press(Some(p)),
+        }
     }
 
     /// The pointer moved to `p` (the nearest text position) while pressed.
     pub fn moved(&mut self, p: TextPos) {
-        if self.dragging
-            && let Some(s) = &mut self.selection
-        {
-            s.focus = p;
+        self.moved_by(p, (p, p));
+    }
+
+    /// [`Drag::moved`] with the word or paragraph under the pointer, `start..end` around `p`.
+    pub fn moved_by(&mut self, p: TextPos, (start, end): (TextPos, TextPos)) {
+        if !self.dragging {
+            return;
         }
+        let Some(s) = &mut self.selection else { return };
+        match self.unit {
+            None => s.focus = p,
+            Some((a, b)) => {
+                *s = if start < a {
+                    Selection { anchor: b, focus: start }
+                } else if end > b {
+                    Selection { anchor: a, focus: end }
+                } else {
+                    Selection { anchor: a, focus: b }
+                };
+            }
+        }
+    }
+
+    /// Whether the drag goes by words or paragraphs.
+    pub fn by_units(&self) -> bool {
+        self.dragging && self.unit.is_some()
     }
 
     /// The button was released.
     pub fn release(&mut self) {
         self.dragging = false;
+        self.unit = None;
         if self.selection.is_some_and(|s| s.is_empty()) {
             self.selection = None;
         }
@@ -174,6 +362,7 @@ impl Drag {
     pub fn select(&mut self, from: TextPos, to: TextPos) {
         self.selection = Some(Selection { anchor: from, focus: to });
         self.dragging = false;
+        self.unit = None;
     }
 
     /// Forget the selection (the thread changed, Escape).
@@ -265,5 +454,100 @@ mod tests {
         assert_eq!(d.selection.unwrap().focus, pos(2, 0, 3));
         d.press(None);
         assert_eq!(d.selection, None);
+    }
+
+    #[test]
+    fn word_table() {
+        // (text, character under the pointer, the word)
+        let cases: &[(&str, usize, &str)] = &[
+            ("let frame_len = 4;", 6, "frame_len"),
+            ("let frame_len = 4;", 4, "frame_len"),
+            ("let frame_len = 4;", 12, "frame_len"),
+            ("décodé à la main", 2, "décodé"),
+            ("cafe\u{301} ouvert", 4, "cafe\u{301}"),
+            ("Привет мир", 8, "мир"),
+            ("call foo.bar() now", 8, "."),
+            ("a  b", 2, "  "),
+            ("x == y", 3, "=="),
+            ("end of line\nnext", 11, "line"),
+            ("one\n\ntwo", 4, ""),
+            ("tail", 99, "tail"),
+            ("", 0, ""),
+        ];
+        for (text, at, want) in cases {
+            let (s, e) = word_at(text, *at);
+            assert_eq!(slice_chars(text, s, e), *want, "{text:?} at {at}");
+        }
+    }
+
+    #[test]
+    fn paragraph_and_line_table() {
+        let prose = "First para line one\nline two.\n\nSecond para.\n\n\nThird.";
+        let code = "fn main() {\n    let x = 1;\n}";
+        let cases: &[(&str, usize, Block, &str)] = &[
+            (prose, 3, Block::Paragraph, "First para line one\nline two."),
+            (prose, 22, Block::Paragraph, "First para line one\nline two."),
+            (prose, 33, Block::Paragraph, "Second para."),
+            (prose, 999, Block::Paragraph, "Third."),
+            (prose, 30, Block::Paragraph, ""),
+            ("- an item that wraps onto many lines", 10, Block::Paragraph, "- an item that wraps onto many lines"),
+            (code, 15, Block::Line, "    let x = 1;"),
+            (code, 0, Block::Line, "fn main() {"),
+            (code, 27, Block::Line, "}"),
+            (code, 26, Block::Line, "    let x = 1;"),
+            ("a\r\nb", 0, Block::Line, "a"),
+            (code, 15, Block::Paragraph, code),
+        ];
+        for (text, at, block, want) in cases {
+            let (s, e) = block_at(text, *at, *block);
+            assert_eq!(slice_chars(text, s, e), *want, "{text:?} at {at} by {block:?}");
+        }
+    }
+
+    #[test]
+    fn presses_count_double_and_triple_clicks() {
+        let mut c = Clicks::default();
+        let (d, slop) = (0.3, 6.0);
+        assert_eq!(c.press(0.0, [10.0, 10.0], d, slop), 1);
+        c.release(0.05, [10.0, 10.0], true);
+        assert_eq!(c.press(0.2, [11.0, 10.0], d, slop), 2);
+        c.release(0.25, [11.0, 10.0], true);
+        assert_eq!(c.press(0.4, [11.0, 11.0], d, slop), 3);
+        c.release(0.45, [11.0, 11.0], true);
+        assert_eq!(c.press(0.5, [11.0, 11.0], d, slop), 3, "and on");
+        c.release(0.55, [11.0, 11.0], true);
+        assert_eq!(c.press(1.5, [11.0, 11.0], d, slop), 1, "too slow");
+        c.release(1.55, [11.0, 11.0], true);
+        assert_eq!(c.press(1.6, [40.0, 11.0], d, slop), 1, "too far");
+        c.release(1.7, [80.0, 11.0], false);
+        assert_eq!(c.press(1.75, [80.0, 11.0], d, slop), 1, "after a drag");
+    }
+
+    #[test]
+    fn a_double_click_drag_goes_by_words_and_keeps_the_first() {
+        let mut d = Drag::default();
+        let w = (pos(0, 0, 4), pos(0, 0, 8));
+        d.press_unit(w.0, w.1);
+        assert_eq!(d.selection, Some(Selection { anchor: w.0, focus: w.1 }));
+        // Forward into a later word: from the clicked word's start to that word's end.
+        d.moved_by(pos(0, 0, 15), (pos(0, 0, 13), pos(0, 0, 18)));
+        assert_eq!(d.selection, Some(Selection { anchor: w.0, focus: pos(0, 0, 18) }));
+        // Back before it: from the clicked word's end to the earlier word's start.
+        d.moved_by(pos(0, 0, 1), (pos(0, 0, 0), pos(0, 0, 3)));
+        assert_eq!(d.selection, Some(Selection { anchor: w.1, focus: pos(0, 0, 0) }));
+        // Inside it again: just the word.
+        d.moved_by(pos(0, 0, 5), w);
+        assert_eq!(d.selection, Some(Selection { anchor: w.0, focus: w.1 }));
+        d.release();
+        assert_eq!(d.selection, Some(Selection { anchor: w.0, focus: w.1 }), "kept after release");
+        // Shift and a press extends from the anchor, by characters.
+        d.shift_press(pos(2, 0, 3));
+        d.release();
+        assert_eq!(d.selection, Some(Selection { anchor: w.0, focus: pos(2, 0, 3) }));
+        // Shift-press with nothing selected is a plain press.
+        d.clear();
+        d.shift_press(pos(1, 0, 2));
+        d.moved(pos(1, 0, 5));
+        assert_eq!(d.selection, Some(Selection { anchor: pos(1, 0, 2), focus: pos(1, 0, 5) }));
     }
 }

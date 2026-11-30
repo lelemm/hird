@@ -23,6 +23,11 @@ internal sealed class TranscriptSelection
     private TranscriptText? pressedEditor;
     private Point downAt;
     private bool dragging;
+    // The press set the selection itself (a double or triple click, shift and a click): its
+    // release keeps it.
+    private bool held;
+    // The word or paragraph a double or triple click selected: a drag from it keeps it selected.
+    private (Endpoint Start, Endpoint End)? unit;
     private bool refreshQueued;
     private Cursor? originalCursor;
 
@@ -76,7 +81,12 @@ internal sealed class TranscriptSelection
     private void MouseDown(object sender, MouseButtonEventArgs e)
     {
         if (!FromTranscript(e)) return;
-        if (e.ClickCount != 1 || Keyboard.Modifiers != ModifierKeys.None)
+        var shift = Keyboard.Modifiers == ModifierKeys.Shift;
+        if (e.ClickCount > 1 && Keyboard.Modifiers == ModifierKeys.None || shift && HasRange())
+        {
+            if (ClickOn(e, shift)) return;
+        }
+        if (e.ClickCount != 1 || Keyboard.Modifiers is not (ModifierKeys.None or ModifierKeys.Shift))
         {
             Clear();
             return;
@@ -85,24 +95,67 @@ internal sealed class TranscriptSelection
         var point = e.GetPosition(area);
         if (!new Rect(area.RenderSize).Contains(point)) return;
         Clear();
-        if (e.OriginalSource is not DependencyObject source || SourceFragment(source) is not { } element)
-            return;
+        if (Locate(e) is not { } at) return;
+        anchor = new Endpoint(at.Row, at.Part, OffsetAt(at.Fragment, e.GetPosition(at.Fragment)));
+        pressedEditor = at.Fragment as TranscriptText;
+        downAt = point;
+    }
 
+    // A double click selects the word under the pointer, a triple click the paragraph (a code
+    // block's line, a list item), and shift and a click moves the selection's end there. The
+    // press is handled here, so the editor under it does not make a selection of its own.
+    private bool ClickOn(MouseButtonEventArgs e, bool shift)
+    {
+        if (viewport() is not { } area) return false;
+        var point = e.GetPosition(area);
+        if (!new Rect(area.RenderSize).Contains(point) || Locate(e) is not { } at) return false;
+        var inside = e.GetPosition(at.Fragment);
+        if (shift)
+        {
+            head = new Endpoint(at.Row, at.Part, OffsetAt(at.Fragment, inside));
+            unit = null;
+        }
+        else
+        {
+            if (ClickRange(at.Fragment, inside, e.ClickCount) is not { } range || range.End <= range.Start) return false;
+            Clear();
+            anchor = new Endpoint(at.Row, at.Part, range.Start);
+            head = new Endpoint(at.Row, at.Part, range.End);
+            unit = (anchor.Value, head.Value);
+        }
+        held = true;
+        pressedEditor = null;
+        downAt = point;
+        rows.Focus();
+        Paint();
+        e.Handled = true;
+        return true;
+    }
+
+    private (TranscriptRow Row, int Part, FrameworkElement Fragment)? Locate(MouseButtonEventArgs e)
+    {
+        if (e.OriginalSource is not DependencyObject source || SourceFragment(source) is not { } element)
+            return null;
         foreach (var (row, container) in realized())
         {
             var part = 0;
             foreach (var fragment in Fragments(container))
             {
-                if (fragment == element)
-                {
-                    anchor = new Endpoint(row, part, OffsetAt(fragment, e.GetPosition(fragment)));
-                    pressedEditor = fragment as TranscriptText;
-                    downAt = point;
-                    return;
-                }
+                if (fragment == element) return (row, part, fragment);
                 part++;
             }
         }
+        return null;
+    }
+
+    private static (int Start, int End)? ClickRange(FrameworkElement fragment, Point point, int clicks)
+    {
+        if (fragment is TranscriptText editor) return editor.ClickRange(point, clicks);
+        var label = (TextBlock)fragment;
+        // The character under the pointer, not the nearest caret.
+        var at = OffsetAt(label, point);
+        if (at > 0 && point.X < CaretRect(label, at).Left) at--;
+        return clicks >= 3 ? SelectionRanges.Block(label.Text, at, line: false) : SelectionRanges.Word(label.Text, at);
     }
 
     private void MouseMove(object sender, MouseEventArgs e)
@@ -132,6 +185,12 @@ internal sealed class TranscriptSelection
         if (!dragging)
         {
             if (!FromTranscript(e)) return;
+            if (held)
+            {
+                held = false;
+                e.Handled = true;
+                return;
+            }
             anchor = null;
             pressedEditor = null;
             return;
@@ -144,6 +203,8 @@ internal sealed class TranscriptSelection
     private void EndDrag()
     {
         dragging = false;
+        held = false;
+        unit = null;
         autoScroll.Stop();
         pressedEditor = null;
         rows.Cursor = originalCursor;
@@ -165,6 +226,8 @@ internal sealed class TranscriptSelection
     {
         if (dragging) EndDrag();
         anchor = head = null;
+        unit = null;
+        held = false;
         pressedEditor = null;
         copied.Clear();
         ClearPaint();
@@ -238,6 +301,16 @@ internal sealed class TranscriptSelection
             : point.Y > area.ActualHeight && next.Rect.Bottom <= area.ActualHeight ? Length(next.Fragment)
             : OffsetAt(next.Fragment, area.TranslatePoint(new Point(point.X, y), next.Fragment));
         head = new Endpoint(next.Row, next.Part, offset);
+        if (unit is { } clicked)
+        {
+            // Dragging on from a double- or triple-clicked word keeps the word selected.
+            if (head.Value.CompareTo(clicked.Start) < 0) anchor = clicked.End;
+            else
+            {
+                anchor = clicked.Start;
+                if (head.Value.CompareTo(clicked.End) < 0) head = clicked.End;
+            }
+        }
         Paint();
     }
 

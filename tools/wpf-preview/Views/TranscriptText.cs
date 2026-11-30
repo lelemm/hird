@@ -110,6 +110,62 @@ internal sealed class TranscriptText : ContentControl
         return 0;
     }
 
+    /// <summary>The word (<paramref name="clicks"/> 2) or paragraph, code line, or list item (3)
+    /// under <paramref name="position"/>, in <see cref="SelectionOffset"/>'s offsets.</summary>
+    internal (int Start, int End)? ClickRange(Point position, int clicks)
+    {
+        if (Content is TextBox plainEditor)
+        {
+            var at = plainEditor.GetCharacterIndexFromPoint(TranslatePoint(position, plainEditor), snapToText: true);
+            if (at < 0) return null;
+            var text = plainEditor.Text;
+            return clicks >= 3 ? SelectionRanges.Block(text, at, line: false) : SelectionRanges.Word(text, at);
+        }
+        if (Content is not RichTextBox richEditor) return null;
+        var point = TranslatePoint(position, richEditor);
+        var caret = richEditor.GetPositionFromPoint(point, snapToText: true);
+        if (caret?.Paragraph is not { } paragraph) return null;
+        // The paragraph's characters and the offset of each: a line break is a newline, and a
+        // code block's padding is left out.
+        var begin = richEditor.Document.ContentStart;
+        var chars = new StringBuilder();
+        var offsets = new List<int>();
+        for (var pointer = paragraph.ContentStart; pointer is not null && pointer.CompareTo(paragraph.ContentEnd) < 0;
+            pointer = pointer.GetNextContextPosition(LogicalDirection.Forward))
+        {
+            var context = pointer.GetPointerContext(LogicalDirection.Forward);
+            if (context == TextPointerContext.Text && !(pointer.Parent is Run { Tag: var tag } && ReferenceEquals(tag, CodePadding)))
+            {
+                var run = pointer.GetTextInRun(LogicalDirection.Forward);
+                var at = begin.GetOffsetToPosition(pointer);
+                for (var i = 0; i < run.Length; i++)
+                {
+                    chars.Append(run[i]);
+                    offsets.Add(at + i);
+                }
+            }
+            else if (context == TextPointerContext.ElementStart && pointer.GetAdjacentElement(LogicalDirection.Forward) is LineBreak)
+            {
+                chars.Append('\n');
+                offsets.Add(begin.GetOffsetToPosition(pointer));
+            }
+        }
+        if (offsets.Count == 0) return null;
+        // The character under the pointer: the one after the caret, or the one before when the
+        // pointer is left of the caret.
+        var target = begin.GetOffsetToPosition(caret);
+        var index = offsets.FindIndex(o => o >= target);
+        if (index < 0) index = offsets.Count - 1;
+        else if (index > 0 && point.X < PositionAt(richEditor, offsets[index]).GetCharacterRect(LogicalDirection.Forward).Left)
+            index--;
+        var (start, end) = clicks >= 3
+            ? SelectionRanges.Block(chars.ToString(), index, line: paragraph.Tag is string)
+            : SelectionRanges.Word(chars.ToString(), index);
+        var from = start < offsets.Count ? offsets[start] : offsets[^1] + 1;
+        var to = end > start ? offsets[end - 1] + 1 : from;
+        return (from, to);
+    }
+
     internal string SelectionText(int start, int end)
     {
         if (Content is TextBox plainEditor) return plainEditor.Text[start..end];
