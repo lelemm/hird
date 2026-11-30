@@ -1071,6 +1071,26 @@ test("the mesh hook's MCP servers and system-prompt text reach the SDK options, 
   await r.provider.dispose();
 });
 
+test("Claude owns the mesh stdio bridge and receives its ticket in initialize", async () => {
+  const r = rig();
+  const binding = { command: "/fake/node", args: ["/fake/yaacd-mcp.mjs"], env: { YAAC_MCP_TICKET: "ticket" } };
+  r.cli.version = async () => "2.1.332";
+  r.provider.attachMesh({ open: () => ({
+    ticket: "ticket", identity: "Your YAAC thread", toolTimeoutSec: 60, bind: () => {},
+    call: async () => { throw new Error("expected stdio"); },
+    inProcessServer: () => { throw new Error("expected stdio"); },
+    stdio: () => binding,
+  }) });
+  try {
+    const { q } = await startedThread(r);
+    assert.deepEqual(q.options.mcpServers?.yaac, { type: "stdio", ...binding, timeout: 60_000 });
+    assert.equal(q.options.mcpServersDelivery, "initialize");
+    assert.deepEqual(q.options.allowedTools, ["mcp__yaac"]);
+  } finally {
+    await r.provider.dispose();
+  }
+});
+
 test("images become image content blocks; the thread's attachment folder is readable to Claude Code", async () => {
   const r = rig();
   const uploads = tmp("yaac-claude-up-");

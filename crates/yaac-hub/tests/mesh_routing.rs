@@ -1,6 +1,6 @@
 //! The hub's own part of agents' mesh queries (docs/10-agent-mesh.md#listing-is-scoped-and-bounded):
 //! a caller must belong to the target its query came from; `findThreads` and `listTargets` are
-//! answered by the hub from its index, with no fan-out to the daemons; other queries are routed.
+//! answered from the index when possible; live reads are bounded even if a target goes silent.
 
 mod support;
 
@@ -65,4 +65,55 @@ fn mesh_queries_are_checked_and_fleet_questions_are_answered_from_the_index() {
     assert_eq!(targets.len(), 2);
     assert!(targets.iter().all(|t| t["reachable"] == true && t["activeThreads"] == 0));
     assert!(targets.iter().any(|t| t["name"] == "beta"));
+}
+
+#[test]
+fn mesh_reads_keep_partial_results_when_a_connected_target_does_not_answer() {
+    let home = Home::new();
+    let alpha = FakeDaemon::new("alpha");
+    let beta = FakeDaemon::new("beta");
+    let gamma = FakeDaemon::new("gamma");
+    let thread = "t_hidden_1234";
+    alpha.hide(support::fake_daemon::summary(thread));
+    beta.hold_mesh_reads();
+    gamma.set_offline(true);
+    for fake in [&alpha, &beta, &gamma] {
+        home.fakes.add(fake);
+    }
+    let hub = home.start();
+    let c = hub.client();
+    let a = c.add_target("alpha").id;
+    let b = c.add_target("beta").id;
+    let g = c.add_target("gamma").id;
+    c.wait_status(&a, ConnectionStatus::Connected);
+    c.wait_status(&b, ConnectionStatus::Connected);
+    c.wait_status(&g, ConnectionStatus::Offline);
+    let caller = Address::new(&a, &ThreadId::new("t_caller"));
+
+    let find = alpha.originate("mesh/query", json!({
+        "caller": caller, "target": a, "query": { "tool": "findThreads", "query": thread }
+    })).unwrap();
+    let list = alpha.originate("mesh/query", json!({
+        "caller": caller, "target": b, "query": { "tool": "listThreads", "filter": {} }
+    })).unwrap();
+    let read = alpha.originate("mesh/query", json!({
+        "caller": caller, "target": b, "query": { "tool": "readThread", "thread": Address::new(&b, &ThreadId::new(thread)) }
+    })).unwrap();
+    wait_until("live lookup and reads reached beta", || beta.lookups().len() == 1 && beta.queries() == 2);
+
+    let result = answer(&alpha, find).unwrap();
+    assert_eq!(result["total"], 1, "{result}");
+    assert_eq!(result["results"][0]["thread"]["peer"]["address"], Address::new(&a, &ThreadId::new(thread)).as_str());
+    assert_eq!(result["unansweredTargets"], json!(["beta", "gamma"]));
+    for id in [list, read] {
+        assert_eq!(answer(&alpha, id).unwrap_err().message, "beta did not answer.");
+    }
+
+    // Replies that cross the deadline do not close the connection or settle another request.
+    beta.release_mesh_reads();
+    let list = alpha.originate("mesh/query", json!({
+        "caller": caller, "target": b, "query": { "tool": "listThreads", "filter": {} }
+    })).unwrap();
+    assert_eq!(answer(&alpha, list).unwrap()["threads"], json!([]));
+    assert_eq!(beta.connects(), 1);
 }

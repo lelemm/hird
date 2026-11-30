@@ -263,7 +263,7 @@ export interface MeshAttachment {
   call(call: MeshToolCall): Promise<MeshToolResult>;
   /** An in-process MCP server (an `McpServer`), for harnesses that host one (Claude Agent SDK). */
   inProcessServer(): unknown;
-  /** How to launch the stdio bridge, for harnesses that start MCP servers themselves (Codex). */
+  /** How to launch the stdio bridge, for harnesses that start MCP servers themselves. */
   stdio(): { command: string; args: string[]; env: Record<string, string> };
 }
 

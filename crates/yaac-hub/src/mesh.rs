@@ -1,8 +1,7 @@
 //! The hub's own answers to agents' mesh queries (docs/10-agent-mesh.md#listing-is-scoped-and-bounded).
 //!
 //! Most `mesh/query` calls are routed to the destination `yaacd`. Two are answered here, from
-//! what the hub already holds, so a question about the whole fleet is one question and never a
-//! round of calls to every daemon:
+//! what the hub already holds, except for an uncached exact id that needs a live lookup:
 //!
 //! - `findThreads` — `find_thread` across every target, by id or fuzzy title, over the cached
 //!   thread index ([`crate::find`]), ten per page;
@@ -67,6 +66,12 @@ fn matched(kind: MatchKind) -> &'static str {
 
 /// A `hub/threads/find` page as a `findThreads` reply.
 pub fn find_reply(page: &FindResult, labels: &dyn Fn(&TargetId) -> Option<TargetLabels>) -> FindThreadsReply {
+    let mut unanswered_targets: Vec<_> = page.unanswered
+        .iter()
+        .map(|t| labels(t).and_then(|l| l.name).unwrap_or_else(|| TargetName::new(t.as_str())))
+        .collect();
+    unanswered_targets.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+    unanswered_targets.dedup();
     FindThreadsReply {
         results: page
             .results
@@ -76,6 +81,7 @@ pub fn find_reply(page: &FindResult, labels: &dyn Fn(&TargetId) -> Option<Target
         total: page.total,
         ambiguous: page.ambiguous,
         cursor: page.cursor.clone(),
+        unanswered_targets: (!unanswered_targets.is_empty()).then_some(unanswered_targets),
     }
 }
 

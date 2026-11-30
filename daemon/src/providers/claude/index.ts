@@ -65,7 +65,7 @@ import type {
   TurnOverrides,
 } from "../types.js";
 import { CompactionUnconfirmed, InputOutcomeUnknown, PeerInputDenied } from "../types.js";
-import { peerXml, supportsPeerInput } from "../../mesh/format.js";
+import { peerXml, supportsPeerInput as harnessVersionAtLeast } from "../../mesh/format.js";
 import { ASK_TOOL, answeredInput, approvalRequest, approvalResult, normaliseQuestions, type ToolPermissionContext } from "./questions.js";
 import { EXECUTABLE_VAR, findExecutable, loadRealSdk, realCli, subagentFiles, type AgentEntry, type ClaudeCli, type ClaudeSdk, type SdkQuery, type SubagentFile } from "./sdk.js";
 import { COMMAND_EXPLANATION_INSTRUCTIONS } from "../command-explanation.js";
@@ -139,6 +139,7 @@ const MESH_SERVER = "yaac";
 export interface ClaudeThreadExtras {
   /** Extra MCP servers, by name. An in-process server (`type: "sdk"`, from `createSdkMcpServer`) is allowed. */
   mcpServers?: Record<string, McpServerConfig>;
+  mcpServersDelivery?: Options["mcpServersDelivery"];
   /** Text appended to Claude Code's own system prompt (the identity block). */
   appendSystemPrompt?: string;
   /** Tool permission rules allowed without prompting (the mesh's own tools: `mcp__yaac`). */
@@ -517,10 +518,9 @@ export class ClaudeProvider implements HarnessProvider {
   }
 
   /**
-   * The agent mesh (WP7): every query a thread opens gets the `yaac` tools as an in-process
-   * MCP server (`type: "sdk"`) carrying that thread's attachment ticket, the identity block
-   * appended to the system prompt, and the server's tools allowed without a permission prompt
-   * (what agents may do with each other is governed by the mesh's own permission and budget).
+   * Attach the mesh to every query. A Claude-owned stdio bridge can outlive yaacd along
+   * with Claude's turn. Older CLIs keep the SDK server because they cannot receive private
+   * stdio credentials over the initialize request.
    */
   attachMesh(hooks: MeshHooks | null): void {
     this.meshAttached = !!hooks;
@@ -528,11 +528,23 @@ export class ClaudeProvider implements HarnessProvider {
       this.setThreadExtras(null);
       return;
     }
-    this.setThreadExtras((t) => {
+    this.setThreadExtras(async (t) => {
       const att = hooks.open({ native: t.native, cwd: t.cwd, phase: t.resumed ? "resume" : "start" });
       if (!att) return undefined;
-      const server = { type: "sdk", name: MESH_SERVER, instance: att.inProcessServer(), timeout: att.toolTimeoutSec * 1000 } as unknown as McpServerConfig;
-      return { mcpServers: { [MESH_SERVER]: server }, appendSystemPrompt: att.identity, allowedTools: [`mcp__${MESH_SERVER}`] };
+      const version = this.harnessVersion ?? await this.cli?.version();
+      // The pinned Agent SDK supports initialize delivery with its bundled CLI (2.1.329)
+      // or newer. With default argv delivery the attachment ticket is visible in ps.
+      const privateStdio = harnessVersionAtLeast(version, [2, 1, 329]);
+      const timeout = att.toolTimeoutSec * 1000;
+      const server: McpServerConfig = privateStdio
+        ? { type: "stdio", ...att.stdio(), timeout }
+        : { type: "sdk", name: MESH_SERVER, instance: att.inProcessServer(), timeout } as McpServerConfig;
+      return {
+        mcpServers: { [MESH_SERVER]: server },
+        ...(privateStdio ? { mcpServersDelivery: "initialize" as const } : {}),
+        appendSystemPrompt: att.identity,
+        allowedTools: [`mcp__${MESH_SERVER}`],
+      };
     });
   }
 
@@ -1091,6 +1103,7 @@ export class ClaudeProvider implements HarnessProvider {
       additionalDirectories: [...dirs],
       systemPrompt: { type: "preset", preset: "claude_code", ...(extras.appendSystemPrompt ? { append: extras.appendSystemPrompt } : {}) },
       ...(extras.mcpServers && Object.keys(extras.mcpServers).length > 0 ? { mcpServers: extras.mcpServers } : {}),
+      ...(extras.mcpServersDelivery ? { mcpServersDelivery: extras.mcpServersDelivery } : {}),
       ...(extras.allowedTools && extras.allowedTools.length > 0 ? { allowedTools: extras.allowedTools } : {}),
       canUseTool: (toolName, input, opts) => this.canUseTool(live, toolName, input, opts),
       onElicitation: (request, opts) => this.onElicitation(live, request, opts.signal),
@@ -1107,7 +1120,7 @@ export class ClaudeProvider implements HarnessProvider {
     live.pidKnown = live.query
       .initializationResult()
       .then((r) => {
-        live.peerInput = supportsPeerInput(r?.claude_code_version ?? this.lastProbe?.harnessVersion, [2, 1, 330]);
+        live.peerInput = harnessVersionAtLeast(r?.claude_code_version ?? this.lastProbe?.harnessVersion, [2, 1, 330]);
         if (typeof r?.pid === "number") {
           live.pid = r.pid;
           this.ownPids.set(r.pid, Number.POSITIVE_INFINITY);

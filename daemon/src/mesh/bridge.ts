@@ -1,4 +1,4 @@
-// `yaacd mcp`: the stdio MCP server Codex launches for one thread
+// `yaacd mcp`: the stdio MCP server a harness launches for one thread
 // (docs/10-agent-mesh.md#attaching-the-mcp-server).
 //
 // It speaks MCP on standard I/O and forwards every tool call to the serving `yaacd` over its
@@ -14,10 +14,19 @@ import type { MeshToolCall, MeshToolResult } from "../providers/types.js";
 import { connectDaemonSocket } from "../session/server.js";
 import { BRIDGE_MAGIC } from "./link.js";
 import { serveStdioMcp } from "./stdio-mcp.js";
-import { SERVER_INSTRUCTIONS, SERVER_NAME, TOOLS } from "./tools.js";
+import { SERVER_INSTRUCTIONS, SERVER_NAME, TOOLS, TOOL_TIMEOUT_SECS } from "./tools.js";
 
 interface Pending {
-  resolve: (r: MeshToolResult) => void;
+  socket: net.Socket;
+  finish: (result: MeshToolResult | null) => void;
+}
+
+// Only queries that are safe to repeat after the daemon socket drops.
+const RETRYABLE = new Set(["whoami", "list_targets", "list_models", "list_threads", "find_thread", "read_thread"]);
+const BRIDGE_CALL_MS = (TOOL_TIMEOUT_SECS - 5) * 1000;
+
+function failed(text: string): MeshToolResult {
+  return { text, isError: true };
 }
 
 class DaemonLink {
@@ -25,7 +34,6 @@ class DaemonLink {
   private connecting: Promise<net.Socket> | null = null;
   private nextId = 1;
   private pending = new Map<number, Pending>();
-  private buf = "";
 
   constructor(
     private readonly socketPath: string,
@@ -37,8 +45,8 @@ class DaemonLink {
     let s = await connectDaemonSocket(this.socketPath);
     if (!s && this.startDaemon) {
       this.startDaemon();
-      const deadline = Date.now() + 15000;
-      while (!s && Date.now() < deadline) {
+      const deadline = performance.now() + 15_000;
+      while (!s && performance.now() < deadline) {
         await new Promise((r) => setTimeout(r, 100));
         s = await connectDaemonSocket(this.socketPath);
       }
@@ -47,11 +55,18 @@ class DaemonLink {
     s.setEncoding("utf8");
     s.write(BRIDGE_MAGIC);
     s.write(`${JSON.stringify({ t: "hello", ticket: this.ticket })}\n`);
-    s.on("data", (chunk: string) => this.onData(chunk));
+    let buf = "";
+    s.on("data", (chunk: string) => {
+      buf += chunk;
+      let nl: number;
+      while ((nl = buf.indexOf("\n")) >= 0) {
+        this.onLine(s, buf.slice(0, nl));
+        buf = buf.slice(nl + 1);
+      }
+    });
     s.on("close", () => {
       if (this.socket === s) this.socket = null;
-      for (const p of this.pending.values()) p.resolve({ text: "The connection to yaacd closed during this call; its outcome is unknown. Check before repeating it.", isError: true });
-      this.pending.clear();
+      for (const p of this.pending.values()) if (p.socket === s) p.finish(null);
     });
     s.on("error", () => {});
     this.socket = s;
@@ -59,38 +74,86 @@ class DaemonLink {
   }
 
   private ensure(): Promise<net.Socket> {
-    if (this.socket && !this.socket.destroyed) return Promise.resolve(this.socket);
+    if (this.socket?.writable && !this.socket.destroyed) return Promise.resolve(this.socket);
     if (!this.connecting) this.connecting = this.open().finally(() => (this.connecting = null));
     return this.connecting;
   }
 
-  private onData(chunk: string): void {
-    this.buf += chunk;
-    let nl: number;
-    while ((nl = this.buf.indexOf("\n")) >= 0) {
-      const line = this.buf.slice(0, nl);
-      this.buf = this.buf.slice(nl + 1);
-      try {
-        const m = JSON.parse(line) as { t?: string; id?: number; text?: string; isError?: boolean; image?: MeshToolResult["image"] };
-        if (m.t === "result" && typeof m.id === "number") {
-          const p = this.pending.get(m.id);
-          this.pending.delete(m.id);
-          p?.resolve({ text: String(m.text ?? ""), isError: !!m.isError, image: m.image });
-        }
-      } catch {
-        /* ignore a garbled line */
+  private onLine(s: net.Socket, line: string): void {
+    try {
+      const m = JSON.parse(line) as { t?: string; id?: number; text?: string; isError?: boolean; image?: MeshToolResult["image"] };
+      if (m.t === "result" && typeof m.id === "number") {
+        const p = this.pending.get(m.id);
+        if (p?.socket === s) p.finish({ text: String(m.text ?? ""), isError: !!m.isError, image: m.image });
       }
+    } catch {
+      s.destroy();
     }
   }
 
   async call(call: MeshToolCall): Promise<MeshToolResult> {
-    const s = await this.ensure();
-    const id = this.nextId++;
-    return new Promise<MeshToolResult>((resolve) => {
-      this.pending.set(id, { resolve });
-      const onAbort = () => {
-        if (this.pending.has(id) && !s.destroyed) s.write(`${JSON.stringify({ t: "cancel", id })}\n`);
+    const retryable = RETRYABLE.has(call.tool);
+    const deadline = performance.now() + BRIDGE_CALL_MS;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (call.signal?.aborted) return failed("The yaac tool call was cancelled.");
+      const s = await this.waitForSocket(deadline, call.signal);
+      if (call.signal?.aborted) return failed("The yaac tool call was cancelled.");
+      const remaining = deadline - performance.now();
+      if (!s || remaining <= 0) return failed("Connecting to yaacd exceeded the tool deadline.");
+      if (s.destroyed || !s.writable) continue;
+      const result = await this.send(s, call, retryable ? Math.min(32_000, remaining) : remaining, retryable);
+      if (result) return result;
+      if (!retryable) {
+        return failed("The connection to yaacd closed during this call; its outcome is unknown. Check before repeating it.");
+      }
+    }
+    return failed("The connection to yaacd closed before it could answer. Try again once yaacd is available.");
+  }
+
+  private waitForSocket(deadline: number, signal?: AbortSignal): Promise<net.Socket | null> {
+    return new Promise((resolve, reject) => {
+      const cleanup = () => {
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", expired);
       };
+      const expired = () => {
+        cleanup();
+        resolve(null);
+      };
+      const timer = setTimeout(expired, Math.max(0, deadline - performance.now()));
+      signal?.addEventListener("abort", expired, { once: true });
+      void this.ensure().then(
+        (socket) => { cleanup(); resolve(socket); },
+        (error) => { cleanup(); reject(error); },
+      );
+    });
+  }
+
+  private send(s: net.Socket, call: MeshToolCall, timeoutMs: number, retryable: boolean): Promise<MeshToolResult | null> {
+    return new Promise((resolve) => {
+      const id = this.nextId++;
+      const finish = (result: MeshToolResult | null) => {
+        this.pending.delete(id);
+        clearTimeout(timer);
+        call.signal?.removeEventListener("abort", onAbort);
+        resolve(result);
+      };
+      const cancel = () => {
+        if (!s.destroyed) s.write(`${JSON.stringify({ t: "cancel", id })}\n`);
+      };
+      const onAbort = () => {
+        cancel();
+        finish(failed("The yaac tool call was cancelled."));
+      };
+      const timer = setTimeout(() => {
+        cancel();
+        finish(failed(retryable
+          ? "yaacd did not answer this query in time."
+          : "yaacd did not answer this call in time; its outcome is unknown. Check before repeating it."));
+        // Retire a silent link once it has no other calls that could still finish.
+        if (![...this.pending.values()].some((p) => p.socket === s)) s.destroy();
+      }, timeoutMs);
+      this.pending.set(id, { socket: s, finish });
       call.signal?.addEventListener("abort", onAbort, { once: true });
       s.write(`${JSON.stringify({ t: "call", id, tool: call.tool, args: call.args, meta: call.meta ?? null })}\n`);
     });
@@ -107,7 +170,17 @@ export async function runBridge(env: NodeJS.ProcessEnv, selfArgs: string[]): Pro
   // The daemon's own entry: this process may be the small bridge bundle, which cannot serve.
   const daemonArgs = env.YAAC_DAEMON_ENTRY ? [env.YAAC_DAEMON_ENTRY] : selfArgs;
   const startDaemon = () => {
-    const child = spawn(process.execPath, [...process.execArgv, ...daemonArgs, "serve"], { detached: true, windowsHide: true, stdio: "ignore", env });
+    const daemonEnv = { ...env };
+    // Claude launches the bridge with its own session markers and messaging credential.
+    // yaacd is a separate process for all threads, even if this bridge starts it.
+    for (const key of [
+      "YAAC_MCP_TICKET", "CLAUDECODE", "CLAUDE_AGENT_SDK_VERSION", "CLAUDE_PROJECT_DIR",
+      "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_CHILD_SESSION",
+      "CLAUDE_CODE_LAUNCHED_BY_SESSION_IDS", "CLAUDE_CODE_CHILD_NOTES_DIR",
+      "CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN",
+    ]) delete daemonEnv[key];
+    const child = spawn(process.execPath, [...process.execArgv, ...daemonArgs, "serve"], { detached: true, windowsHide: true, stdio: "ignore", env: daemonEnv });
+    child.on("error", (error) => process.stderr.write(`yaacd mcp: ${error.message}\n`));
     child.unref();
   };
   const link = new DaemonLink(socketPath, ticket, startDaemon);

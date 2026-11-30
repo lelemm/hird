@@ -1,5 +1,5 @@
 // A minimal MCP server on standard I/O, written by hand for the `yaacd mcp` bridge: the bridge
-// runs once per live Codex thread, so it carries no SDK (docs/10-agent-mesh.md#attaching-the-mcp-server).
+// runs once per attached thread, so it carries no SDK (docs/10-agent-mesh.md#attaching-the-mcp-server).
 //
 // The surface the `yaac` server needs is small: `initialize`, `ping`, `tools/list`,
 // `tools/call`, and the `notifications/initialized` and `notifications/cancelled`

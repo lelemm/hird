@@ -15,6 +15,7 @@ import * as path from "node:path";
 import { randomBytes } from "node:crypto";
 import type {
   Address,
+  FindThreadsReply,
   ThemeCallParams,
   ThemeCallResult,
   Item,
@@ -59,6 +60,9 @@ import { createMeshServer, readable } from "./mcp.js";
 import { MeshStore, NO_TIME_LIMIT, type MessageRecord, type RootState } from "./store.js";
 import { chooseWorkerMode, ModeRefused, neverAsks, tierLabel, type ParentMode } from "./modes.js";
 import { identityBlock, TOOLS, TOOL_TIMEOUT_SECS, WAIT_MAX_SECS } from "./tools.js";
+
+// Longer than the hub’s live read deadline, shorter than the MCP bridge deadline.
+const HUB_READ_TIMEOUT_MS = 20_000;
 
 /** How long an orchestration counts as live for discovery after a person last acted on it. */
 const LIVE_WINDOW_MS = 12 * 3600 * 1000;
@@ -514,11 +518,12 @@ export class Mesh implements CoreMeshHooks {
       // A ticket is bound before the first turn; a call can only come from inside a turn. Allow
       // a moment for the thread's record to appear (the first turn may call at once).
       let rt: ThreadRuntime | undefined;
-      for (let i = 0; i < 100; i++) {
+      for (let i = 0; i < 100 && !call.signal?.aborted; i++) {
         if (rec.native) rt = this.core.threadByNative(rec.instance, rec.native);
         if (rt) break;
         await new Promise((r) => setTimeout(r, 50));
       }
+      if (call.signal?.aborted) throw new ToolError("The yaac tool call was cancelled.");
       if (!rec.native || !rt) throw new ToolError("This thread is not yet known to yaacd; try again in a moment.");
       // Where the harness states the calling thread, it must be the ticket's.
       const metaThread = call.meta && typeof call.meta.threadId === "string" ? call.meta.threadId : null;
@@ -666,7 +671,20 @@ export class Mesh implements CoreMeshHooks {
     const hub = this.hub;
     if (!hub || hub.isClosed) throw new RpcError("not_initialized", "the hub is not reachable");
     const params: MeshQueryParams = { caller: this.normalise(caller), target, query };
-    return (await hub.requestHost("mesh/query", params, 30_000)) as Record<string, unknown>;
+    const readOnly = query.tool !== "spawnThread" && query.tool !== "stopThread";
+    return (await hub.requestHost("mesh/query", params, readOnly ? HUB_READ_TIMEOUT_MS : 30_000)) as Record<string, unknown>;
+  }
+
+  private async remoteThreadQuery(caller: Address, target: string, query: MeshQuery): Promise<Record<string, unknown>> {
+    try {
+      return await this.hubQuery(caller, target, query);
+    } catch (e) {
+      if (e instanceof RpcError && e.code === "timeout") throw new ToolError(`${this.targetNameOf(target)} did not answer.`);
+      if (e instanceof RpcError && ["connection_closed", "not_initialized"].includes(e.code)) {
+        throw new ToolError(`${this.targetNameOf(target)} did not answer. The YAAC hub is not reachable.`);
+      }
+      throw e;
+    }
   }
 
   private publishArtifact(rt: ThreadRuntime, bytes: Buffer, name: string, title: string, inlinePreview = false): string {
@@ -943,7 +961,7 @@ export class Mesh implements CoreMeshHooks {
         limit: Math.max(1, Math.min(typeof a.limit === "number" ? Math.floor(a.limit) : PAGE_DEFAULT, PAGE_MAX)),
         ...(typeof a.cursor === "string" ? { cursor: a.cursor } : {}),
       };
-      const r = (await this.hubQuery(this.addressOf(rt.id), id, { tool: "listThreads", filter })) as { threads?: MeshThreadInfo[]; total?: number; cursor?: string | null };
+      const r = (await this.remoteThreadQuery(this.addressOf(rt.id), id, { tool: "listThreads", filter })) as { threads?: MeshThreadInfo[]; total?: number; cursor?: string | null };
       const threads = r.threads ?? [];
       for (const th of threads) this.remember(th.peer, th.state);
       const total = r.total ?? threads.length;
@@ -988,28 +1006,35 @@ export class Mesh implements CoreMeshHooks {
           ...(onlyTarget ? { onlyTarget } : {}),
           ...(state ? { state } : {}),
           ...(typeof a.cursor === "string" ? { cursor: a.cursor } : {}),
-        })) as { results?: Array<{ thread: MeshThreadInfo; matched: string; exact: boolean }>; total?: number; ambiguous?: boolean; cursor?: string | null };
+        })) as Partial<FindThreadsReply>;
         const self = this.addressOf(rt.id);
         const results = (r.results ?? []).filter((x) => this.ofProvider(x.thread, provider) && this.normalise(x.thread.peer.address) !== self);
         for (const x of results) this.remember(x.thread.peer, x.thread.state);
         const total = Math.max(results.length, (r.total ?? 0) - ((r.results ?? []).length - results.length));
-        if (total === 0) return `No thread matches "${query}" on any machine.`;
-        const lines = [`${results.length} of ${total} match${total === 1 ? "" : "es"} for "${query}" across all machines:`];
+        const unanswered = r.unansweredTargets ?? [];
+        const where = unanswered.length
+          ? "in the available results"
+          : onlyTarget ? `on ${this.targetNameOf(onlyTarget)}` : "across all machines";
+        const lines = [total === 0
+          ? `No thread matches "${query}" ${!onlyTarget && !unanswered.length ? "on any machine" : where}.`
+          : `${results.length} of ${total} match${total === 1 ? "" : "es"} for "${query}" ${where}:`];
         if (r.ambiguous) lines.push("This id prefix matches several threads — ask the user which one is meant; do not guess.");
-        for (const x of results) lines.push(`${this.line(x.thread)} (matched by ${x.matched}${x.exact ? ", exact" : ""})`);
+        for (const x of results) lines.push(`${this.line(x.thread, x.thread.peer.reachable === false)} (matched by ${x.matched}${x.exact ? ", exact" : ""})`);
         if (r.cursor) lines.push(`More: pass cursor "${r.cursor}" for the next ten.`);
+        for (const target of unanswered) lines.push(`${target} did not answer.`);
         return lines.join("\n");
       } catch (e) {
         if (!(e instanceof RpcError) || !["not_initialized", "connection_closed", "timeout", "target_offline"].includes(e.code)) throw e;
       }
     }
     // The hub is unavailable: this target only, and say so.
-    if (onlyTarget && !this.isSelfTarget(onlyTarget)) throw new ToolError(`The YAAC hub is not reachable, so ${a.target} cannot be searched; only this machine can.`);
+    if (onlyTarget && !this.isSelfTarget(onlyTarget)) throw new ToolError(`${this.targetNameOf(onlyTarget)} did not answer. The YAAC hub is not reachable.`);
     const found = this.findLocal(query, state);
     found.rows = found.rows.filter((r) => this.ofProvider(r, provider) && r.peer.address !== this.addressOf(rt.id));
     const key = JSON.stringify(["find", query, state, provider]);
     const p = this.page(found.rows, key, "", FIND_PAGE, a.cursor);
-    const note = "(Only this machine was searched: the YAAC hub is not reachable.)";
+    const others = onlyTarget ? [] : this.store.state.roster.filter((r) => !this.isSelfTarget(r.id));
+    const note = ["(Only this machine was searched: the YAAC hub is not reachable.)", ...others.map((r) => `${r.name} did not answer.`)].join("\n");
     if (p.total === 0) return `No thread on ${this.selfName()} matches "${query}". ${note}`;
     const lines = [`${p.rows.length} of ${p.total} match${p.total === 1 ? "" : "es"} for "${query}" on ${this.selfName()} ${note}`];
     if (found.ambiguous) lines.push("This id prefix matches several threads — ask the user which one is meant; do not guess.");
@@ -1091,7 +1116,7 @@ export class Mesh implements CoreMeshHooks {
       const t = await this.transcript(r.rt, lastAnswerOnly, maxBytes);
       return this.renderTranscript(this.labelOf(r.address), this.core.summaryOf(r.rt).state, t);
     }
-    const reply = (await this.hubQuery(caller, r.target, { tool: "readThread", thread: r.address, lastAnswerOnly, maxBytes })) as { entries?: TranscriptEntry[]; truncated?: boolean };
+    const reply = (await this.remoteThreadQuery(caller, r.target, { tool: "readThread", thread: r.address, lastAnswerOnly, maxBytes })) as { entries?: TranscriptEntry[]; truncated?: boolean };
     return this.renderTranscript(this.labelOf(r.address), "on another machine", { entries: reply.entries ?? [], truncated: !!reply.truncated });
   }
 
