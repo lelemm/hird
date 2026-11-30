@@ -74,6 +74,13 @@ pub(crate) struct Config {
 
 impl Config {
     pub(crate) fn github(dir: PathBuf) -> Self {
+        // Development builds only: a local release server for trying updates end to end
+        // (`YAAC_DEV_RELEASES_URL=http://127.0.0.1:<port>/releases/latest`). Compiled out of
+        // release builds, which only ever ask GitHub over HTTPS.
+        #[cfg(debug_assertions)]
+        if let Some(url) = std::env::var("YAAC_DEV_RELEASES_URL").ok().filter(|u| u.ends_with("/latest")) {
+            return Self { latest_url: url, dir, https_only: false, timeout: Duration::from_secs(10) };
+        }
         Self { latest_url: LATEST_URL.to_owned(), dir, https_only: true, timeout: Duration::from_secs(10) }
     }
 }
@@ -224,6 +231,22 @@ pub(crate) fn release_tag(build: &str) -> Option<String> {
 /// [`HubInstaller`]). Blocking: run it on a worker.
 #[cfg(any(feature = "desktop", feature = "hub"))]
 pub(crate) fn find_build(cfg: &Config, build: &str) -> Result<Found, String> {
+    let (release, manifest) = find_release(cfg, build)?;
+    let tag = &release.tag_name;
+    let installer = manifest.installer().ok_or_else(|| format!("release {tag} has no installer"))?;
+    let installer_url = release.asset_url(&installer.name).unwrap_or(&installer.url).to_owned();
+    Ok(Found { manifest, installer_url })
+}
+
+/// The release of exactly `build` and its manifest, whatever assets it has (a Linux hub
+/// updating itself needs only its own, P450). Blocking: run it on a worker.
+#[cfg(all(target_os = "linux", feature = "hub"))]
+pub(crate) fn find_manifest(cfg: &Config, build: &str) -> Result<Manifest, String> {
+    find_release(cfg, build).map(|(_, manifest)| manifest)
+}
+
+#[cfg(any(feature = "desktop", feature = "hub"))]
+fn find_release(cfg: &Config, build: &str) -> Result<(Release, Manifest), String> {
     let tag = release_tag(build).ok_or_else(|| format!("{build} is not a YAAC release build."))?;
     let base = cfg.latest_url.strip_suffix("/latest").ok_or("the release address is not GitHub's")?;
     let agent = agent(cfg, Some(cfg.timeout * 2));
@@ -236,9 +259,7 @@ pub(crate) fn find_build(cfg: &Config, build: &str) -> Result<Found, String> {
     if manifest.label() != build {
         return Err(format!("release {tag} is YAAC {}, not {build}", manifest.label()));
     }
-    let installer = manifest.installer().ok_or_else(|| format!("release {tag} has no installer"))?;
-    let installer_url = release.asset_url(&installer.name).unwrap_or(&installer.url).to_owned();
-    Ok(Found { manifest, installer_url })
+    Ok((release, manifest))
 }
 
 #[cfg(not(any(feature = "desktop", feature = "hub")))]

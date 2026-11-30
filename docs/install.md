@@ -71,6 +71,10 @@ directory. Use `yaac quit` to stop the hub and `yaac autostart on|off|status` to
 XDG login entry. `yaac hub` is an explicit start for a manually managed hub.
 `yaac autostart sync --start` applies the login setting only for a wanted local hub.
 
+A hub run by a systemd unit from `<data>/bin/yaac` (what a transfer sets up) is updated from
+any window or phone with **Update YAAC on <pc>** ([below](#updating-a-linux-hub-service-p450)); a
+hub started by hand is updated by hand.
+
 On a transferred hub, `tailscale` must be on `PATH` and signed in. The hub listens on its
 Tailscale addresses on port 47380 when the Tailscale setting is enabled. On the old host,
 `yaac hub` prints the new address and exits when the data directory has `moved.json`.
@@ -372,10 +376,10 @@ The hub checks, in this order, and refuses with a reason (never silently):
 
 | Check | Refusal |
 | --- | --- |
-| The client attached over Tailscale and was admitted as this host's own login ([02](02-architecture.md#attaching-over-tailscale)). A window on the PC updates itself. | `update_not_allowed` |
+| The client attached over Tailscale and was admitted as this host's own login ([02](02-architecture.md#attaching-over-tailscale)). A window on the PC updates itself. A Linux hub run by systemd also takes the request from a window on its own computer (P450). | `update_not_allowed` |
 | It said `hub/hello` first (any build). | `hello_required` |
 | The build is a release build, `<version>+<digits>`, and its number is **higher** than the hub's. The hub is a release build too. Never the same build, never a downgrade. | `update_not_newer` |
-| This host can install YAAC this way. The hub runs on Windows or serves that PC from WSL with a `windowsInterop` target. | `update_unsupported` ("not supported on this host") |
+| This host can install YAAC this way. The hub runs on Windows, serves that PC from WSL with a `windowsInterop` target, or is the main process of a systemd unit running `<data>/bin/yaac` on Linux (P450). | `update_unsupported` ("not supported on this host") |
 | No other update is running or installing. | `update_in_progress` |
 | GitHub has the **published** release `v<version>-build.<n>`, whose `manifest.json` names exactly that build and lists an installer and, for WSL, a Linux hub for its architecture. | `update_unavailable` |
 
@@ -409,7 +413,7 @@ Every step goes to every client that said hello, whatever its build, as
   installing, it shows *"<pc> is updating…"* and attaches again with its usual backoff, even
   though its last hello was refused. On the phone's build it is attached as usual. On the old
   build it says the update did not go in and points at `install.log` on the PC.
-- **A window open on the PC** shows *"Updating YAAC to build N, requested from your phone"*
+- **A window open on the PC** shows *"Updating YAAC to build N, requested from another device"*
   before the installer closes it, and once more when installing starts.
 
 **One request is one attempt** (invariant 10). The hub never retries. A failed download is
@@ -422,6 +426,63 @@ once with the log's path.
 Targets follow as after any update ([below](#how-targets-get-the-new-daemon)). The new hub
 carries the new `yaacd` bundle, installs it on each target on its next connection, and asks the
 older serving daemon to hand over when idle. The phone's request touches nothing on a target.
+
+### Updating a Linux hub service (P450)
+
+**Confirmed** (owner, 2026-11-30). A hub on Linux that runs as a systemd service — the user unit
+`~/.config/systemd/user/yaac-hub.service` that `yaacd` writes when the hub
+[moves to a Linux machine](15-hub-transfer.md), or a system unit like the WSL hub's (P416) —
+updates its own binary when asked. When a window attached to it, or the phone, runs a newer
+release build, the window's **Settings → Advanced → Hub** shows **Update YAAC on <pc> to build
+<n>** and the phone shows its update card. After a confirmation the client sends the same frozen
+`hub/update/request`. A window on the hub's own computer may send it too. Nothing updates the
+hub by itself: there is no background updater, only the button.
+
+The hub supports it only when it is the **main process of a systemd unit** (read from
+`/proc/self/cgroup` and confirmed with `systemctl [--user] show --property=MainPID`) and runs
+`<data>/bin/yaac`, not a link. A hub started by hand answers `update_unsupported`. A hub in WSL
+that serves its PC's Windows takes [the P432 path](15-hub-transfer.md#updating-from-a-phone-p432)
+instead.
+
+1. **Find.** The release of exactly that build and its `manifest.json`, which must list
+   `yaac-hub-linux-<arch>`. A system unit must restart on failure (`Restart=on-failure` or
+   `always`); without it the request is refused before anything is downloaded.
+2. **Download and verify.** Into a temporary file in `<data>/bin`, checking size and SHA-256
+   against the manifest as the bytes arrive; the file is closed, made executable and run with
+   `--version`, which must print `yaac <build>`. Only then is it `bin/yaac.new`. A failure
+   deletes it and is reported; the hub keeps running.
+3. **Restart policy.** A user unit with no restart policy gets the runtime drop-in
+   `$XDG_RUNTIME_DIR/systemd/user/<unit>.d/50-yaac-update.conf` (`Restart=on-failure`,
+   `RestartSec=2`) and `systemctl --user daemon-reload`. It lasts until the user's manager
+   stops. Only the restart policy is set; the unit's `KillMode` is never touched.
+4. **Record, then swap.** `<data>/hub-update.json` is written (`restarting`, with the request's
+   `opId`, both builds and the unit) and synced **before** anything changes. Then `bin/yaac`
+   is hard-linked to `bin/yaac.prev` and `bin/yaac.new` is renamed over `bin/yaac`, so
+   `bin/yaac` is always a whole binary.
+5. **Restart.** The hub says `installing`, releases its socket and lock, and exits with status
+   75; systemd starts the new binary.
+6. **Check.** The new build marks the record `checking` first thing, then says `hub/hello` to
+   its own socket. An answer with its build within 120 s makes the record `succeeded`.
+7. **Roll back.** A new build that does not answer in time, or stops with an error, renames
+   `bin/yaac.prev` back over `bin/yaac` (`rolledBack`, with why) and exits 75, so systemd
+   starts the old build. A new build that systemd starts again while the record still says
+   `checking` (it crashed) rolls back at once.
+
+Clients reattach as after any hub restart: the phone and a remote window with their usual
+backoff. On the new build the update is done. On the old build the hub sends each client, after
+its hello and for 30 minutes, `hub/update/progress { phase: "failed", message }` with why (rolled
+back, or *whether the update went in is not known* when the old build finds a `restarting` or
+`checking` record). Nothing is retried (invariant 10): the button can be pressed again. A window
+older than the hub then updates itself ([Updating on Linux](#updating-on-linux-p436)). Agent
+turns keep running on their targets; the update itself stops no process, so with a unit
+`KillMode` that keeps agent processes they outlive the restart.
+
+By hand, the same steps are: download `yaac-hub-linux-x86_64` and `manifest.json` from the
+release, compare size and SHA-256, `install -m 755` it as `bin/yaac.new`, rename it over
+`bin/yaac`, and `systemctl --user restart yaac-hub.service`.
+
+Development builds read `YAAC_DEV_RELEASES_URL=http://127.0.0.1:<port>/releases/latest` to try
+this against a local release server; release builds always ask GitHub over HTTPS.
 
 ### How targets get the new daemon
 

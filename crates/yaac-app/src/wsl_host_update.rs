@@ -287,10 +287,11 @@ impl HostInstaller for WslHostInstaller {
             &mut |done, _| progress(installer.size + done, release.size),
         )
         .map_err(|e| format!("WSL hub download failed: {e}"))?;
-        fs::set_permissions(staged.path(), fs::Permissions::from_mode(0o755))
+        // Closed before it runs: Linux refuses to execute a file open for writing (ETXTBSY).
+        let staged = staged.into_temp_path();
+        fs::set_permissions(&staged, fs::Permissions::from_mode(0o755))
             .map_err(|e| format!("Cannot make the new WSL hub executable: {e}"))?;
         let path = staged
-            .path()
             .to_str()
             .ok_or("The staged hub path is not valid UTF-8.")?;
         let version = self
@@ -304,7 +305,6 @@ impl HostInstaller for WslHostInstaller {
         }
         let next = self.bin.join("yaac.new");
         staged
-            .into_temp_path()
             .persist_noclobber(&next)
             .map_err(|e| format!("Cannot stage bin/yaac.new: {e}"))?;
 
@@ -446,7 +446,7 @@ if ($setup.ExitCode -ne 0) {{ throw "Setup exited with code $($setup.ExitCode)" 
     )
 }
 
-fn run(program: &str, args: &[String], timeout: Option<Duration>) -> Result<String, String> {
+pub(crate) fn run(program: &str, args: &[String], timeout: Option<Duration>) -> Result<String, String> {
     // File handles keep output readable even if a Windows child inherits them after launch.
     let mut out = tempfile::tempfile().map_err(|e| e.to_string())?;
     let mut err = tempfile::tempfile().map_err(|e| e.to_string())?;

@@ -143,6 +143,6 @@ fn a_window_on_the_pc_says_what_the_phone_asked_for() {
     w.pump();
     let notices: Vec<&str> = w.errors.iter().filter(|e| e.key.is_none()).map(|e| e.text.as_str()).collect();
     assert_eq!(notices.len(), 2, "one notice per step, not per chunk: {notices:?}");
-    assert!(notices[1].starts_with("Updating YAAC to build 1060, requested from your phone"), "{notices:?}");
+    assert!(notices[1].starts_with("Updating YAAC to build 1060, requested from another device"), "{notices:?}");
     assert!(!w.state.hub.host_update.as_ref().unwrap().requested_here);
 }

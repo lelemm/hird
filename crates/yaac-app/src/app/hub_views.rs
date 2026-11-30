@@ -110,7 +110,74 @@ pub(crate) fn confirm_text(to: &str, kind: MoveKind, warning: Option<&str>) -> (
     (format!("Move the hub to {to}?"), body)
 }
 
+/// Settings → Advanced → Hub → **Update YAAC on <pc>** (P403, P450): a window newer than the
+/// hub on another computer brings it to the window's build, the way the phone does.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct PcUpdate {
+    /// `Update YAAC on <pc> to build <n>`, shown when it can be asked.
+    pub button: Option<String>,
+    /// What the hub runs and what this window runs.
+    pub detail: String,
+    /// How the update this window asked for stands.
+    pub status: Option<String>,
+    /// Percent while downloading, when known.
+    pub percent: Option<f64>,
+    pub failed: bool,
+    /// The confirmation: title, text.
+    pub confirm: (String, String),
+}
+
+/// [`PcUpdate`] for the hub on `pc`, from this window's build and the hub's state. `None`:
+/// nothing to offer or show (the same or a newer hub, a development build, no update asked).
+pub(crate) fn pc_update(pc: &str, own: &str, hub: &yaac_core::state::HubState) -> Option<PcUpdate> {
+    use yaac_core::state::HostUpdatePhase as P;
+    let offered = yaac_core::update::offers_host_update(own, hub.build.as_deref());
+    let update = hub.host_update.as_ref().filter(|u| u.requested_here);
+    if !offered && update.is_none() {
+        return None;
+    }
+    let number = |b: &str| yaac_core::update::build_number(b).map_or_else(|| b.to_owned(), |n| n.to_string());
+    let target = update.map_or(own, |u| u.build.as_str());
+    let button = format!("Update YAAC on {pc} to build {}", number(own));
+    let mut view = PcUpdate {
+        button: None,
+        detail: format!("{pc} runs YAAC {}; this window runs {own}.", hub.build.as_deref().unwrap_or("?")),
+        status: None,
+        percent: None,
+        failed: false,
+        confirm: (
+            format!("Update YAAC on {pc}?"),
+            format!("{pc} downloads YAAC {own} from GitHub, checks it against the release, and restarts its hub on it; \
+                if the new build does not answer, the hub goes back to the one it runs now. Running turns keep going on \
+                the targets, and this window reconnects by itself."),
+        ),
+    };
+    match update.map(|u| &u.phase) {
+        None => view.button = Some(button),
+        Some(P::Requesting) => view.status = Some(format!("Asking {pc} to update…")),
+        Some(P::Downloading { done, total }) => {
+            view.status = Some(format!("{pc} is downloading YAAC {target}…"));
+            view.percent = (*total > 0).then(|| (100.0 * *done as f64 / *total as f64).min(100.0));
+        }
+        Some(P::Installing) => view.status = Some(format!("{pc} is installing YAAC {target} and restarting its hub.")),
+        Some(P::Restarting) => view.status = Some(format!("{pc} is restarting its hub… This window reconnects when it is back.")),
+        Some(P::Other(phase)) => view.status = Some(format!("{pc}: {phase}")),
+        Some(P::Failed(why)) => {
+            view.status = Some(why.clone());
+            view.failed = true;
+            // Never asked again by itself (invariant 10): the user may ask once more.
+            view.button = offered.then_some(button);
+        }
+    }
+    Some(view)
+}
+
 impl YaacApp {
+    /// **Update YAAC on <pc>** for the attached hub on another computer.
+    pub(crate) fn pc_update_view(&self) -> Option<PcUpdate> {
+        pc_update(&self.remote_pc()?, crate::BUILD, &self.client.state.hub)
+    }
+
     /// The saved hubs, for the drop-down and Settings → Hubs (empty outside a desktop window).
     pub(crate) fn hub_rows(&self) -> Vec<HubRow> {
         let Some(d) = &self.desk_hubs else { return Vec::new() };
@@ -237,6 +304,55 @@ impl YaacApp {
             self.ui.transfer_asked = true;
             self.client.load_transfer_candidates();
         }
+    }
+}
+
+#[cfg(test)]
+mod pc_update_tests {
+    use yaac_core::state::{HostUpdate, HostUpdatePhase, HubState};
+
+    use super::pc_update;
+
+    fn hub(build: &str) -> HubState {
+        HubState { build: Some(build.into()), ..HubState::default() }
+    }
+
+    #[test]
+    fn a_newer_window_offers_to_update_the_pc_and_shows_how_it_stands() {
+        let own = "0.1.0+1066";
+        assert!(pc_update("arch", own, &hub(own)).is_none(), "the same build");
+        assert!(pc_update("arch", own, &hub("0.1.0+1070")).is_none(), "a newer hub: the window updates itself");
+        assert!(pc_update("arch", "0.1.0+dev.ab", &hub("0.1.0+1063")).is_none(), "a development window");
+        assert!(pc_update("arch", own, &HubState::default()).is_none(), "the hub's build unknown");
+
+        let view = pc_update("arch", own, &hub("0.1.0+1063")).unwrap();
+        assert_eq!(view.button.as_deref(), Some("Update YAAC on arch to build 1066"));
+        assert_eq!(view.detail, "arch runs YAAC 0.1.0+1063; this window runs 0.1.0+1066.");
+        assert!(view.confirm.1.contains("goes back to the one it runs now"));
+        assert!(!view.failed && view.status.is_none());
+
+        let mut state = hub("0.1.0+1063");
+        let at = |phase| HostUpdate { build: own.into(), phase, requested_here: true };
+        state.host_update = Some(at(HostUpdatePhase::Downloading { done: 1, total: 4 }));
+        let view = pc_update("arch", own, &state).unwrap();
+        assert_eq!((view.button.as_deref(), view.percent), (None, Some(25.0)));
+        state.host_update = Some(at(HostUpdatePhase::Restarting));
+        assert!(pc_update("arch", own, &state).unwrap().status.unwrap().contains("reconnects"));
+
+        // Rolled back: said, and offered again only on a new click.
+        state.host_update = Some(at(HostUpdatePhase::Failed("YAAC build 1066 did not answer, so the hub went back to build 1063.".into())));
+        let view = pc_update("arch", own, &state).unwrap();
+        assert!(view.failed && view.status.unwrap().contains("went back"));
+        assert_eq!(view.button.as_deref(), Some("Update YAAC on arch to build 1066"));
+
+        // Updated: the hub is this window's build, nothing more to show.
+        let mut state = hub(own);
+        state.host_update = None;
+        assert!(pc_update("arch", own, &state).is_none());
+        // Another client's update is that client's to show.
+        let mut state = hub("0.1.0+1063");
+        state.host_update = Some(HostUpdate { build: own.into(), phase: HostUpdatePhase::Installing, requested_here: false });
+        assert!(pc_update("arch", own, &state).unwrap().button.is_some());
     }
 }
 

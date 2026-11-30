@@ -244,6 +244,9 @@ pub struct HubConfig {
     /// (`hub/update/request`, [`crate::host_update`]). `None`: this host does not support it
     /// (the default; the `yaac` binary supplies one on Windows).
     pub host_installer: Option<Arc<dyn crate::host_update::HostInstaller>>,
+    /// How the last update of this hub's binary failed, told to each client after its
+    /// `hub/hello` for a while ([`crate::service_update::report`], P450). `None`: nothing to say.
+    pub host_update_report: Option<yaac_protocol::attach::HostUpdateProgress>,
     /// Finds this build's Linux hub in its release and turns start-at-login off, for moving the
     /// hub to another machine (`hub/transfer/*`, [`crate::transfer`]). `None`: this hub cannot
     /// move (the default; the `yaac` binary supplies one).
@@ -381,6 +384,7 @@ impl HubConfig {
             tailnet: Arc::new(crate::tailnet::TailscaleCli::default()),
             tailscale_port: crate::tailnet::TAILSCALE_ATTACH_PORT,
             host_installer: None,
+            host_update_report: None,
             transfer_host: None,
         }
     }

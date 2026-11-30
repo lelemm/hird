@@ -42,10 +42,14 @@ struct FakeInstaller {
     fail_download: Mutex<Option<String>>,
     wsl_targets: Option<(FakeDaemon, FakeDaemon)>,
     fail_install: Mutex<Option<String>>,
+    /// A Linux hub run by systemd (P450): restarts itself, and a window here may ask.
+    service: bool,
 }
 
 impl HostInstaller for FakeInstaller {
     fn updates_wsl_hub(&self) -> bool { self.wsl_targets.is_some() }
+    fn restarts_hub(&self) -> bool { self.service || self.updates_wsl_hub() }
+    fn local_clients(&self) -> bool { self.service }
 
     fn find(&self, build: &str) -> Result<HostRelease, String> {
         self.calls.lock().unwrap().push(format!("find {build}"));
@@ -67,6 +71,10 @@ impl HostInstaller for FakeInstaller {
         }
         self.calls.lock().unwrap().push(format!("install {}", release.build));
         self.fail_install.lock().unwrap().take().map_or(Ok(()), Err)
+    }
+    fn install_op(&self, release: &HostRelease, op: &yaac_protocol::OpId) -> Result<(), String> {
+        self.calls.lock().unwrap().push(format!("op {}", op.as_str()));
+        self.install(release)
     }
 }
 
@@ -273,4 +281,50 @@ fn wsl_update_pauses_windows_recovers_on_failure_and_exits_after_success() {
     assert_eq!(hub.join().reason, yaac_hub::ExitReason::HostUpdated);
     assert!(progress(&phone).iter().any(|p| p.phase == host_update::INSTALLING));
     assert_eq!(installer.calls.lock().unwrap().iter().filter(|c| c.starts_with("install ")).count(), 2);
+}
+
+/// P450: a Linux hub run by systemd is updated from a window on its own computer too, exits
+/// after the swap for its unit to start the new build, and the build that comes back tells
+/// every client how a failed update ended.
+#[test]
+fn a_linux_service_hub_takes_a_local_request_exits_after_install_and_reports_a_rollback() {
+    let home = Home::new();
+    let installer = Arc::new(FakeInstaller { service: true, ..FakeInstaller::default() });
+    let mut config = home.config();
+    config.build = HUB.into();
+    config.host_installer = Some(installer.clone());
+    let mut hub = home.start_with(config);
+    let (window, hi) = hello(HubClient::connect(&hub.socket).unwrap(), PHONE);
+    hi.expect("a newer window's hello is answered");
+    assert_eq!(request(&window, PHONE, "op-local").expect("accepted"), json!({ "build": PHONE, "size": 1000 }));
+    wait_until("the hub exited for its unit to restart it", || hub.thread.as_ref().unwrap().is_finished());
+    assert_eq!(hub.join().reason, yaac_hub::ExitReason::HostUpdated);
+    assert!(progress(&window).iter().any(|p| p.phase == host_update::INSTALLING));
+    assert_eq!(*installer.calls.lock().unwrap(), ["find 0.1.0+1060", "download 0.1.0+1060", "op op-local", "install 0.1.0+1060"]);
+
+    // The new build did not answer and was rolled back: the old build tells whoever attaches.
+    use yaac_hub::service_update::{Record, Scope, State, write_record};
+    let record = Record {
+        op_id: yaac_protocol::OpId::new("op-local".to_owned()), from: HUB.into(), to: PHONE.into(), scope: Scope::User,
+        unit: "yaac-hub.service".into(), state: State::RolledBack, at_ms: yaac_hub::service_update::now_ms(),
+        message: Some("YAAC build 1060 did not answer within 120 seconds, so the hub went back to build 1050.".into()),
+    };
+    let mut config = home.config();
+    config.build = HUB.into();
+    config.host_installer = Some(Arc::new(FakeInstaller { service: true, ..FakeInstaller::default() }));
+    std::fs::create_dir_all(&config.paths.data_dir).unwrap();
+    write_record(&config.paths.data_dir, &record).unwrap();
+    config.host_update_report = yaac_hub::service_update::report(&record, yaac_hub::service_update::now_ms());
+    assert!(config.host_update_report.is_some());
+    let hub = home.start_with(config);
+    let (window, hi) = hello(HubClient::connect(&hub.socket).unwrap(), PHONE);
+    assert_eq!(hi.unwrap()["build"], HUB);
+    let mut said = Vec::new();
+    wait_until("the rollback is told", || {
+        said.extend(progress(&window));
+        !said.is_empty()
+    });
+    assert_eq!(said[0].phase, host_update::FAILED);
+    assert_eq!(said[0].build, PHONE);
+    assert!(said[0].message.as_deref().unwrap().contains("went back to build 1050"));
 }
