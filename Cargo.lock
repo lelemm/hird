@@ -5580,6 +5580,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
+ "fontdb",
  "fs4",
  "image",
  "notify-rust",

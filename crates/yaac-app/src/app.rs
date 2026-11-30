@@ -2665,8 +2665,25 @@ impl YaacApp {
         }
     }
 
+    /// **Import font…**: attached to a hub, the hub keeps the font for every client (P445).
     pub(crate) fn import_font(&mut self, role: crate::fonts::Role) {
-        self.fonts.import(role, &self.ctx);
+        let hub = self.client.state.hub.attached;
+        self.fonts.import(role, hub, &self.ctx);
+    }
+
+    /// Imports through the hub (P445): each outcome goes to the font or theme import it ends,
+    /// and fonts the hub keeps are copied here.
+    pub(crate) fn imports_upkeep(&mut self) {
+        self.fonts.hub_upkeep(&mut self.client);
+        for outcome in self.client.take_import_outcomes() {
+            if let Some(outcome) = self.fonts.import_outcome(outcome) {
+                self.theme_import_outcome(outcome);
+            }
+        }
+        let changes = self.client.take_ui_state_changes();
+        if !changes.is_empty() {
+            self.apply_stored_prefs(&changes);
+        }
     }
 
     pub(crate) fn upkeep(&mut self, ctx: &egui::Context) {
@@ -2729,6 +2746,7 @@ impl YaacApp {
         if self.ui.settings || self.ui.fonts != Default::default() {
             self.fonts.start(ctx);
         }
+        self.imports_upkeep();
         if self.fonts.pump(&mut self.ui.fonts, ctx) {
             self.md.clear();
             self.ui.heights.clear();
@@ -3183,6 +3201,108 @@ pub(crate) mod tests {
         let sets = hub.join().unwrap();
         assert_eq!(sets, vec![(json!(keys::THEME), app.ui.prefs().value(keys::THEME))]);
         assert_ne!(app.ui.prefs().value(keys::THEME), json!("dark"));
+    }
+
+    /// A theme imported on a client of another computer's hub (the phone) is sent to the hub,
+    /// which validates and keeps it; the window applies what the hub stored, not its own copy
+    /// (P445). A lost answer is shown and the import is not sent again.
+    #[cfg(feature = "hub")]
+    #[test]
+    fn a_theme_imported_on_a_remote_client_is_kept_by_the_hub_and_applied_from_its_answer() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::time::{Duration, Instant};
+        use serde_json::json;
+        use yaac_core::client::hub_names;
+        use yaac_protocol::frame::{Frame, FrameDecoder, encode_message_frame};
+        use yaac_protocol::rpc::Message;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let config = AttachConfig::remote(listener.local_addr().unwrap().to_string(), yaac_hub::HubPaths::under(dir.path()));
+        let hub = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut decoder = FrameDecoder::new();
+            let mut buf = [0; 4096];
+            let mut imports = Vec::new();
+            loop {
+                let size = stream.read(&mut buf).unwrap();
+                assert!(size > 0);
+                for frame in decoder.decode(&buf[..size]).unwrap() {
+                    let Frame::Message(bytes) = frame else { continue };
+                    let Message::Request { id, method, params } = serde_json::from_slice(&bytes).unwrap() else { continue };
+                    let result = match method.as_str() {
+                        yaac_protocol::attach::names::HELLO => json!({ "build": crate::BUILD, "targets": [] }),
+                        hub_names::UI_STATE_GET => json!({ "values": {} }),
+                        hub_names::THEMES_IMPORT => {
+                            imports.push(params.clone());
+                            if imports.len() == 2 {
+                                // The second import's answer is lost with the connection.
+                                return imports;
+                            }
+                            let theme: serde_json::Value = serde_json::from_str(params["json"].as_str().unwrap()).unwrap();
+                            // The hub's stored library, which the window takes as it is.
+                            json!({ "key": "theme", "value": { "mode": "custom", "catalog": { "selected": "Harbor", "entries": { "Harbor": theme } } } })
+                        }
+                        _ => json!({}),
+                    };
+                    let mut bytes = Vec::new();
+                    encode_message_frame(&serde_json::to_vec(&Message::Response { id, result }).unwrap(), &mut bytes).unwrap();
+                    stream.write_all(&bytes).unwrap();
+                }
+            }
+        });
+        let ctx = egui::Context::default();
+        let launch = crate::Launch {
+            demo: None,
+            theme: ThemeChoice::Dark,
+            shots: None,
+            host_windows: false,
+            attach: Some(config),
+            desk_hubs: None,
+            display: crate::display::DisplayState::default(),
+            shell: crate::tray::Shell::new(),
+            tray: false,
+            updater: crate::updater::Updater::off("tests"),
+        };
+        let mut app = YaacApp::from_ctx(&ctx, launch);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let step = |app: &mut YaacApp| {
+            app.client.pump();
+            app.hub_upkeep();
+            app.theme_upkeep();
+            app.imports_upkeep();
+            std::thread::sleep(Duration::from_millis(2));
+        };
+        while !app.hub.as_ref().unwrap().prefs_loaded {
+            assert!(Instant::now() < deadline, "the stored choices did not arrive");
+            step(&mut app);
+        }
+        let theme = yaac_core::themes::Theme::parse(br##"{"name":"Harbor","colors":{"bg":"#131F2B"}}"##).unwrap();
+        app.theme_import.picked(Ok(Some(theme.clone())));
+        step(&mut app);
+        assert!(app.ui.themes.entries.is_empty(), "nothing is kept here before the hub has it");
+        assert!(app.theme_import.importing());
+        while app.ui.theme != ThemeChoice::Custom {
+            assert!(Instant::now() < deadline, "the hub's answer was not applied");
+            step(&mut app);
+        }
+        assert_eq!(app.ui.themes.current(), Some(&theme));
+        assert!(!app.theme_import.importing());
+        assert_eq!(app.theme_import.error, None);
+        // The answer was what the hub stored: nothing to write back.
+        assert_eq!(app.ui.prefs().value(yaac_core::prefs::keys::THEME), app.saved_prefs.value(yaac_core::prefs::keys::THEME));
+        let dawn = yaac_core::themes::Theme::parse(br#"{"name":"Dawn","base":"light","colors":{}}"#).unwrap();
+        app.theme_import.picked(Ok(Some(dawn)));
+        while app.theme_import.error.is_none() {
+            assert!(Instant::now() < deadline, "the lost answer was not shown");
+            step(&mut app);
+        }
+        assert!(app.theme_import.error.as_deref().unwrap().contains("may have been imported"), "{:?}", app.theme_import.error);
+        let imports = hub.join().unwrap();
+        assert_eq!(imports.len(), 2, "the uncertain import is not sent again");
+        assert_eq!(imports[0]["json"], serde_json::to_string(&theme).unwrap());
     }
 
     /// A demo window that keeps its drafts on the device, in `dir` (as the phone does, P393).

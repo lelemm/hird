@@ -68,6 +68,8 @@ pub(crate) struct Import {
     job: Option<CaptureJob>,
     cache: VecDeque<(String, Completed)>,
     pub(crate) error: Option<String>,
+    /// A theme sent to the hub (P445): its import token.
+    pending: Option<u64>,
 }
 
 fn key(input: &ThemeInput, wpf: bool) -> String {
@@ -79,6 +81,19 @@ fn key(input: &ThemeInput, wpf: bool) -> String {
 }
 
 impl Import {
+    /// A file the picker answered with, as the import thread hands it over (tests).
+    #[cfg(test)]
+    pub(crate) fn picked(&mut self, result: Result<Option<Theme>, String>) {
+        let (tx, rx) = mpsc::channel();
+        let _ = tx.send(result);
+        self.file = Some(rx);
+    }
+
+    /// Whether a theme is being picked or is on its way to the hub.
+    pub(crate) fn importing(&self) -> bool {
+        self.file.is_some() || self.pending.is_some()
+    }
+
     fn cached(&self, key: &str) -> Option<&Completed> {
         self.cache
             .iter()
@@ -203,7 +218,7 @@ impl Import {
 
 impl YaacApp {
     pub(crate) fn import_theme(&mut self) {
-        if self.theme_import.file.is_some() {
+        if self.theme_import.file.is_some() || self.theme_import.pending.is_some() {
             return;
         }
         let (tx, rx) = mpsc::channel();
@@ -230,6 +245,25 @@ impl YaacApp {
             let _ = tx.send(result);
             ctx.request_repaint();
         });
+    }
+
+    /// The hub's answer to a theme import (P445): the stored library, applied here as stored;
+    /// or why not, shown under Custom themes. An import whose answer was lost is not sent again.
+    pub(crate) fn theme_import_outcome(&mut self, outcome: yaac_core::client::ImportOutcome) {
+        if self.theme_import.pending != Some(outcome.token) {
+            return;
+        }
+        self.theme_import.pending = None;
+        match outcome.result {
+            Ok(stored) => {
+                if let (Some(key), Some(value)) = (stored.get("key").and_then(Value::as_str), stored.get("value")) {
+                    self.apply_stored_prefs(&[(key.to_owned(), value.clone())]);
+                }
+                self.theme_import.error = None;
+            }
+            Err(failure) => self.theme_import.error = Some(failure.message),
+        }
+        self.ctx.request_repaint();
     }
 
     pub(crate) fn select_theme(&mut self, name: &str) -> Result<(), String> {
@@ -321,7 +355,12 @@ impl YaacApp {
             self.theme_import.file = None;
             self.theme_import.error = result
                 .and_then(|t| {
-                    if let Some(t) = t {
+                    if let Some(t) = t.as_ref().filter(|_| self.client.state.hub.attached) {
+                        // Attached to a hub: it validates and keeps the theme for every client
+                        // (P445), and the answer applies it here.
+                        let json = serde_json::to_string(t).map_err(|e| e.to_string())?;
+                        self.theme_import.pending = Some(self.client.import_theme(&json));
+                    } else if let Some(t) = t {
                         let name = t.name.clone();
                         Arc::make_mut(&mut self.ui.themes).import(t, false)?;
                         self.select_theme(&name)?;

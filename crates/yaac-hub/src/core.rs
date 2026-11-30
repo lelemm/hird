@@ -96,6 +96,8 @@ pub(crate) enum CoreEvent {
     Reply { client: ClientKey, id: RpcId, outcome: Result<Value, ErrorObject> },
     /// A catalog reply, with an optional notice for the other windows.
     CatalogWindow { client: ClientKey, id: RpcId, outcome: Result<Value, ErrorObject>, changed: bool },
+    /// A reply that, when it succeeded, every attached client hears about too (an import, P445).
+    ReplyAndNotify { client: ClientKey, id: RpcId, outcome: Result<Value, ErrorObject>, notify: Message },
     /// A catalog response to the originating target.
     CatalogTarget { source: TargetId, generation: u64, id: RpcId, outcome: Result<Value, ErrorObject> },
     /// Send to every attached window.
@@ -708,6 +710,12 @@ impl Core {
             CoreEvent::Committed { target, thread, events, position } => self.on_committed(&target, thread, events, position),
             CoreEvent::Rebuilt { target, thread, position } => self.on_rebuilt(&target, &thread, position),
             CoreEvent::Reply { client, id, outcome } => self.reply(client, id, outcome),
+            CoreEvent::ReplyAndNotify { client, id, outcome, notify } => {
+                if outcome.is_ok() {
+                    self.broadcast(&notify);
+                }
+                self.reply(client, id, outcome);
+            }
             CoreEvent::CatalogWindow { client, id, outcome, changed } => {
                 if changed && outcome.is_ok() {
                     self.broadcast(&Message::notification(attach::names::CATALOG_SKILLS_CHANGED, json!({})));
@@ -1121,6 +1129,51 @@ impl Core {
                             .map_err(|e| err(ErrorCode::InvalidParams, e));
                         Some(CoreEvent::CatalogWindow { client, id, outcome, changed: true })
                     });
+                    None
+                }
+                Err(e) => Some(Err(e)),
+            },
+            ext::names::THEMES_IMPORT => match parse::<ext::ThemeImportParams>(params) {
+                Ok(p) => {
+                    let id = id.clone();
+                    self.worker.submit(move |s| {
+                        let key = crate::imports::THEME_KEY;
+                        let outcome = (|| {
+                            let stored = s.cache.ui_state(key).map_err(|e| err(ErrorCode::InternalError, e.to_string()))?;
+                            let value = crate::imports::import_theme(stored.as_ref(), &p.json).map_err(|e| err(ErrorCode::InvalidParams, e))?;
+                            s.cache.set_ui_state(key, &value).map_err(|e| err(ErrorCode::InternalError, e.to_string()))?;
+                            Ok(to_value(&ext::UiStateChangedParams { key: key.to_owned(), value }))
+                        })();
+                        let notify = Message::notification(ext::names::UI_STATE_CHANGED, outcome.clone().unwrap_or_default());
+                        Some(CoreEvent::ReplyAndNotify { client, id, outcome, notify })
+                    });
+                    None
+                }
+                Err(e) => Some(Err(e)),
+            },
+            ext::names::FONTS_IMPORT => match parse::<ext::FontImportParams>(params) {
+                Ok(p) => {
+                    let id = id.clone();
+                    let root = self.cfg.paths.data_dir.join("fonts");
+                    self.worker.submit(move |s| {
+                        let outcome = import_font(s, &root, &p);
+                        let _ = s.drafts.blob_delete(&p.blob_id);
+                        let notify = Message::notification(ext::names::FONTS_CHANGED, json!({}));
+                        Some(CoreEvent::ReplyAndNotify { client, id, outcome, notify })
+                    });
+                    None
+                }
+                Err(e) => Some(Err(e)),
+            },
+            ext::names::FONTS_LIST => {
+                let root = self.cfg.paths.data_dir.join("fonts");
+                self.store_reply(client, id, move |_| Ok(to_value(&ext::FontsListResult { fonts: crate::imports::list_fonts(&root) })));
+                None
+            }
+            ext::names::FONTS_READ => match parse::<ext::FontReadParams>(params) {
+                Ok(p) => {
+                    let root = self.cfg.paths.data_dir.join("fonts");
+                    self.store_reply(client, id, move |_| crate::imports::read_font(&root, &p).map(|r| to_value(&r)));
                     None
                 }
                 Err(e) => Some(Err(e)),
@@ -3819,6 +3872,23 @@ fn read_from_cache(cache: &mut crate::cache::Cache, target: &TargetId, p: &Threa
     Ok(to_value(&ThreadReadResult { items, position, cursor, newer_cursor: None, continues_turn: None, prompts: None, required_items: None, uploads: vec![], context }))
 }
 
+/// `hub/fonts/import`: the blob, stored for this operation, validated and kept as the desktop's
+/// Import font… keeps it (P445).
+fn import_font(s: &mut crate::worker::Stores, root: &std::path::Path, p: &ext::FontImportParams) -> Result<Value, ErrorObject> {
+    let refused = |m: &str| err(ErrorCode::InvalidParams, m);
+    let (blob, path) = s.drafts.blob(&p.blob_id).map_err(|e| err(ErrorCode::InternalError, e.to_string()))?
+        .ok_or_else(|| hub_err(ext::codes::BLOB_NOT_FOUND, "The font's bytes did not reach the hub. Import it again."))?;
+    if blob.draft != ext::import_blob_key(&p.op_id) {
+        return Err(refused("This blob is not this import's."));
+    }
+    crate::imports::font_extension(&blob.name).map_err(|e| refused(&e))?;
+    if blob.size > crate::imports::MAX_FONT_BYTES {
+        return Err(refused("Font files can be up to 64 MiB."));
+    }
+    let bytes = std::fs::read(path).map_err(|e| err(ErrorCode::InternalError, e.to_string()))?;
+    crate::imports::store_font(root, &blob.name, &bytes).map(|font| to_value(&font)).map_err(|e| refused(&e))
+}
+
 #[cfg(test)]
 mod build_tests {
     use std::cmp::Ordering as O;
@@ -3862,3 +3932,4 @@ mod build_tests {
         assert!(hands_over_to("0.1.0+dev", Some("0.1.0+42-0123456789abcdef")), "a development daemon gives way to a release (P94)");
     }
 }
+

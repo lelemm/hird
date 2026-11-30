@@ -1382,7 +1382,7 @@ fn appearance(ui: &mut egui::Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
                     option(ui, "", "YAAC default");
                     for item in &app.fonts.choices { option(ui, &item.id, &item.label); }
                 });
-            (choice, ui.button("Import font…").clicked(), hover)
+            (choice, ui.add_enabled(!app.fonts.importing(), egui::Button::new("Import font…")).clicked(), hover)
         }).inner;
         if choice != current {
             role.set(&mut app.ui.fonts, choice);
