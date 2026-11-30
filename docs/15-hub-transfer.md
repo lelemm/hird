@@ -197,6 +197,14 @@ request carries the transfer's `opId`.
   `windowsInterop`. The former hub can regain its previous SSH transport and YAAC-generated
   credential. A hub that starts on a machine with no portable route back to itself requires
   explicit consent to leave that target disabled.
+- A target left off this way is reported `disabled` with the detail *Turned off when the hub
+  moved to ‹host›: ‹reason›. Turn it back on, or set a route to it.*, shown wherever the target
+  appears, and agent requests to it are answered with that sentence (`target_offline`,
+  `data.turnedOff`) (P441, [07](07-ui.md#target-names-p441)). Turning it on, or a new transport,
+  removes both fields.
+- **Names do not change** (P441): every target is named by its machine (host name, *‹distro› on
+  ‹host›*), so a move rewrites no name and none says *local* or *the hub*; which target hosts the
+  hub is its transport, `local`, shown as *hub here*.
 - **Into this PC's WSL** they stay usable. The other distros keep `transport: wsl`: a hub inside
   WSL finds `wsl.exe` through interop (`/mnt/c/Windows/System32/wsl.exe`, else `wsl.exe` on
   `PATH`, else `YAAC_WSL_EXE`). The PC's local target becomes `transport: windowsInterop, exe:
@@ -469,7 +477,9 @@ The hop has kind `direct`, `wslExec { distro, user? }`, or `windowsInterop { exe
 **Its name and its updates** (P429, *Proposed*). The move names it **This PC (Windows)** when it
 still has the name the Windows hub seeded for its local target (`local`, `local (2)`, …) — in
 the hub in WSL, *local* is the distro — and a hub starting with such a settings file renames it
-the same way; a name the user chose is kept. Its connector declares the `yaacd` build it starts
+the same way; a name the user chose is kept. Since P441 that name is only until it connects: it
+then takes the PC's host name, and a Windows hub that already named its own target after the PC
+leaves nothing to rename. Its connector declares the `yaacd` build it starts
 (`Connector::daemon_build`): the hub's own daemon build, since `yaac.exe local-daemon` starts
 the bundle of the install, and the hub in WSL is that install's release (the move places this
 build's Linux hub; an update of YAAC for Windows brings the hub to its build, P423). So an

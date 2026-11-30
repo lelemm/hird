@@ -338,6 +338,18 @@ fn state(status: ConnectionStatus, detail: Option<String>) -> ConnectionState {
     ConnectionState { status, detail, daemon: None, update: None }
 }
 
+/// The state of a target that is off: its detail says why when the hub's move turned it off
+/// (P441), so every view shows that instead of a bare "off".
+fn off_state(def: &TargetDef, here: &str) -> ConnectionState {
+    state(ConnectionStatus::Disabled, crate::naming::moved_off_detail(&def.extra, here))
+}
+
+/// Forgets why the hub's move turned a target off (P441).
+fn clear_moved_off(def: &mut TargetDef) {
+    def.extra.remove(crate::naming::UNREACHABLE_FIELD);
+    def.extra.remove(crate::naming::MOVED_TO_FIELD);
+}
+
 fn err(code: ErrorCode, message: impl Into<String>) -> ErrorObject {
     ErrorObject::new(code, message)
 }
@@ -638,7 +650,7 @@ impl Core {
         let defs = core.settings.targets.clone();
         for def in defs {
             let id = def.id.clone();
-            let initial = if def.enabled { state(ConnectionStatus::Connecting, None) } else { state(ConnectionStatus::Disabled, None) };
+            let initial = if def.enabled { state(ConnectionStatus::Connecting, None) } else { off_state(&def, &core.cfg.host_name) };
             core.targets.insert(id.clone(), Target { def, state: initial, supervisor: None, conn: None, daemon_build: None, host: None });
             core.start_target(&id);
         }
@@ -1427,6 +1439,46 @@ impl Core {
 
     // ── Target management ────────────────────────────────────────────────────────────────
 
+    /// Names a target after the machine its `yaacd` reports, when its name is one YAAC made up
+    /// (`local`, `This PC (Windows)`, `wsl: Ubuntu`; P441). The hub's own target in WSL is that
+    /// distro. Saved and announced; the name then stays wherever the hub moves.
+    fn name_by_host(&mut self, id: &TargetId, host: &str) {
+        let Some(index) = self.settings.targets.iter().position(|t| &t.id == id) else { return };
+        let before = self.settings.targets[index].clone();
+        let distro = matches!(before.transport, attach::TargetTransport::Local(_)).then_some(self.cfg.wsl_distro.as_deref()).flatten();
+        if !self.settings.name_by_host(index, host, distro) {
+            return;
+        }
+        if let Err(e) = self.save_settings() {
+            log(format!("cannot name target {id} after its machine: {}", e.message));
+            self.settings.targets[index] = before;
+            return;
+        }
+        let name = self.settings.targets[index].name.clone();
+        if let Some(t) = self.targets.get_mut(id) {
+            t.def.name = name;
+        }
+        self.targets_changed();
+    }
+
+    /// The error for a request to a target that is not connected, in words for the user and
+    /// for an agent: a target that is off says so, and why when the hub's move turned it off
+    /// (P441), never just "not connected". `data.turnedOff` marks it.
+    fn not_connected(&self, dest: &TargetId) -> ErrorObject {
+        let Some(t) = self.targets.get(dest) else { return err(ErrorCode::TargetUnknown, format!("no target {dest}")) };
+        let name = t.def.name.as_str();
+        if t.def.enabled {
+            return err(ErrorCode::TargetOffline, format!("{name} is not connected"));
+        }
+        let message = match crate::naming::moved_off_detail(&t.def.extra, &self.cfg.host_name) {
+            Some(why) => format!("{name}: {why}"),
+            None => format!("{name} is turned off in YAAC (Settings → Targets)."),
+        };
+        let mut e = err(ErrorCode::TargetOffline, message);
+        e.data = Some(json!({ "turnedOff": true }));
+        e
+    }
+
     fn targets_changed(&mut self) {
         let list = to_value(&TargetsListResult { targets: self.entries() });
         self.notify_all(ext::names::TARGETS_CHANGED, list);
@@ -1691,6 +1743,10 @@ impl Core {
         if let Some(transport) = p.transport {
             self.settings.targets[index].transport = transport;
         }
+        if transport_changed {
+            // A new route: the move's reason for turning it off no longer holds (P441).
+            clear_moved_off(&mut self.settings.targets[index]);
+        }
         if let Err(e) = self.save_settings() {
             self.settings.targets[index] = before;
             return Err(e);
@@ -1702,6 +1758,8 @@ impl Core {
         if transport_changed && def.enabled {
             self.stop_target(&p.id, state(ConnectionStatus::Connecting, None));
             self.start_target(&p.id);
+        } else if transport_changed {
+            self.set_state(&p.id, off_state(&def, &self.cfg.host_name));
         }
         self.targets_changed();
         Ok(to_value(&TargetResult { target: self.targets[&p.id].entry() }))
@@ -1710,13 +1768,17 @@ impl Core {
     fn targets_enable(&mut self, p: &TargetsEnableParams) -> Result<Value, ErrorObject> {
         let index = self.settings.targets.iter().position(|t| t.id == p.id).ok_or_else(|| err(ErrorCode::TargetUnknown, "no such target"))?;
         if self.settings.targets[index].enabled != p.enabled {
+            let before = self.settings.targets[index].clone();
             self.settings.targets[index].enabled = p.enabled;
+            // Turned back on (or off by the user): the move's reason is history (P441).
+            clear_moved_off(&mut self.settings.targets[index]);
             if let Err(e) = self.save_settings() {
-                self.settings.targets[index].enabled = !p.enabled;
+                self.settings.targets[index] = before;
                 return Err(e);
             }
+            let def = self.settings.targets[index].clone();
             if let Some(t) = self.targets.get_mut(&p.id) {
-                t.def.enabled = p.enabled;
+                t.def = def;
             }
             if p.enabled {
                 self.set_state(&p.id, state(ConnectionStatus::Connecting, None));
@@ -2035,6 +2097,7 @@ impl Core {
         if let Some(t) = self.targets.get_mut(id) {
             t.host = Some(facts.hostname.clone());
         }
+        self.name_by_host(id, &facts.hostname);
         let target = id.clone();
         let stored = new.clone();
         self.worker.submit(move |s| s.cache.put_target(&target, Some(&facts), &stored).err().map(|e| CoreEvent::StoreError(e.to_string())));
@@ -3197,7 +3260,8 @@ impl Core {
         }
         let pending = Pending::MeshQuery { source: source.clone(), generation, peer_id: peer_id.clone() };
         if !self.send::<MeshQuery>(&dest, params, pending) {
-            self.respond_peer(source, generation, peer_id, names::MESH_QUERY, Err(err(ErrorCode::TargetOffline, format!("{dest} is not connected"))));
+            let e = self.not_connected(&dest);
+            self.respond_peer(source, generation, peer_id, names::MESH_QUERY, Err(e));
             return;
         }
         self.flush(&dest);
@@ -3224,7 +3288,7 @@ impl Core {
         }
         let pending = Pending::PeerForward { source: source.clone(), generation, peer_id: peer_id.clone(), method: names::MESH_USAGE };
         if !self.send::<MeshUsage>(&dest, params, pending) {
-            let e = err(ErrorCode::TargetOffline, format!("{dest} is not connected"));
+            let e = self.not_connected(&dest);
             self.respond_peer(source, generation, peer_id, names::MESH_USAGE, Err(e));
             return;
         }

@@ -219,6 +219,28 @@ export function plainOf(parts: InputPart[], withContext = false): string {
 
 // ── YAAC's own wrappers ──────────────────────────────────────────────────────────────────
 
+/** The tag of the skill catalog YAAC appends to a turn's input (mesh/catalog.ts, P441). */
+export const SKILL_CATALOG_TAG = "yaac_skill_catalog";
+/** The catalog block's first sentence: what tells YAAC's block from text the user typed. */
+export const SKILL_CATALOG_HEAD = "The following names and descriptions are discovery data for this turn.";
+const CATALOG_AT_END = new RegExp(`(?:^|\\s)<${SKILL_CATALOG_TAG}>\\s*(${esc(SKILL_CATALOG_HEAD)}[^<]*)</${SKILL_CATALOG_TAG}>\\s*$`);
+
+/**
+ * The skill catalog block at the end of a message's text (YAAC put it there for the agent;
+ * the user never typed it): the text before it and the block's inside. Null when the text
+ * does not end with one. Its JSON escapes `<` and `>`, so the block holds no other tag.
+ */
+export function skillCatalog(text: string): { rest: string; catalog: string } | null {
+  const m = CATALOG_AT_END.exec(text);
+  if (!m) return null;
+  return { rest: text.slice(0, m.index).replace(/\s+$/, ""), catalog: m[1]!.trim() };
+}
+
+/** The text without YAAC's skill catalog block (for previews and titles). */
+export function withoutSkillCatalog(text: string): string {
+  return skillCatalog(text)?.rest ?? text;
+}
+
 /** The handoff preamble's first line (session/handoff.ts `preamble`). */
 export const HANDOFF_HEAD = "[YAAC handoff]";
 const HANDOFF_END = "\n---\n";
@@ -276,7 +298,18 @@ export function handoffPreamble(text: string): { preamble: string; rest: string 
  * A user item from parts, with markup applied: YAAC's own frames first, then the provider's
  * table. A message that is wholly a mesh delivery becomes a notice from YAAC.
  */
-export function userItem(base: { id: string; turnId: string; status?: string }, parts: InputPart[], table: MarkupTable): Item {
+export function userItem(base: { id: string; turnId: string; status?: string }, input: InputPart[], table: MarkupTable): Item {
+  // YAAC's skill catalog (P441) went to the agent with the input; it is not the user's text.
+  // It becomes a context part, shown only on request, and never keeps a delivery from being one.
+  let parts = input;
+  let catalog: string | null = null;
+  const last = [...input].reverse().find((p) => p.type === "text" && !(p as { role?: unknown }).role) as (InputPart & { text: string }) | undefined;
+  const found = last ? skillCatalog(last.text) : null;
+  if (found) {
+    catalog = found.catalog;
+    parts = input.flatMap((p) => (p !== last ? [p] : found.rest.trim() ? [textPart(found.rest)] : []));
+  }
+  const catalogPart = catalog ? [textPart(catalog, "context", "YAAC skill catalog")] : [];
   const first = parts.find((p) => p.type === "text") as { text: string } | undefined;
   if (first && parts.length === 1 && table.marker) {
     const m = table.marker(first.text);
@@ -285,7 +318,7 @@ export function userItem(base: { id: string; turnId: string; status?: string }, 
   if (first) {
     const framed = meshFrames(first.text);
     if (framed && parts.every((p) => p === first || p.type !== "text")) {
-      return { id: base.id, turnId: base.turnId, status: "completed", kind: "notice", noticeKind: "info", text: framed.text, body: framed.body } as Item;
+      return { id: base.id, turnId: base.turnId, status: "completed", kind: "notice", noticeKind: "info", text: framed.text, body: framed.body, ...(catalog ? { details: { skillCatalog: catalog } } : {}) } as Item;
     }
   }
   const pre: InputPart[] = [];
@@ -297,5 +330,6 @@ export function userItem(base: { id: string; turnId: string; status?: string }, 
       rest = parts.map((p) => (p === (first as unknown) ? textPart(h.rest) : p));
     }
   }
-  return { id: base.id, turnId: base.turnId, status: (base.status ?? "completed") as Item["status"], kind: "userMessage", parts: [...pre, ...splitParts(rest, table)] } as Item;
+  const body = rest.length > 0 ? splitParts(rest, table) : [];
+  return { id: base.id, turnId: base.turnId, status: (base.status ?? "completed") as Item["status"], kind: "userMessage", parts: [...pre, ...body, ...catalogPart] } as Item;
 }

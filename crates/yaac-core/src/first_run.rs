@@ -26,6 +26,11 @@ pub struct FirstRunView {
     pub target: Option<TargetId>,
     /// The remote or WSL target's name.
     pub other_name: Option<String>,
+    /// The card's target by name, whatever its transport: a machine's name, also for the hub's
+    /// own machine (P441). The card's title.
+    pub name: Option<String>,
+    /// The card's target is the machine the hub runs on: a "hub here" badge, not a name.
+    pub hub_here: bool,
     /// Its provider instances.
     pub providers: Vec<ProviderLine>,
     /// Still being read from this computer.
@@ -106,6 +111,8 @@ pub fn first_run(state: &AppState) -> FirstRunView {
     FirstRunView {
         target: target.map(|t| t.entry.id.clone()),
         other_name: target.filter(|t| !is_local(t)).map(|t| t.entry.name.to_string()),
+        name: target.map(|t| t.entry.name.to_string()),
+        hub_here: target.is_some_and(is_local),
         checking: target.is_some_and(|t| t.entry.state.status == ConnectionStatus::Connecting || t.connected() && !t.providers_fresh),
         can_start: providers.iter().any(|p| p.ready),
         providers,
@@ -193,5 +200,24 @@ mod index_tests {
         assert!(!super::is_first_run(&state), "threads may simply not be loaded yet");
         state.hub.index_pending.clear();
         assert!(super::is_first_run(&state));
+    }
+}
+
+#[cfg(test)]
+mod name_tests {
+    use serde_json::json;
+
+    use crate::state::AppState;
+
+    /// P441: the card is titled with the machine's name, also for the hub's own machine; that
+    /// the hub runs there is a badge, not part of the name.
+    #[test]
+    fn the_card_names_the_machine_and_marks_the_hub_apart() {
+        let mut s = AppState::new();
+        s.set_targets(vec![
+            serde_json::from_value(json!({ "id": "t", "name": "LAPTOP-LEANDRO", "transport": { "kind": "local" }, "enabled": true, "state": { "status": "connected" } })).unwrap(),
+        ]);
+        let v = super::first_run(&s);
+        assert_eq!((v.name.as_deref(), v.hub_here, v.other_name.as_deref()), (Some("LAPTOP-LEANDRO"), true, None));
     }
 }

@@ -637,6 +637,8 @@ export class Mesh implements CoreMeshHooks {
   }
 
   private rpcText(e: RpcError): string {
+    // A target the user (or the hub's move) turned off says so and why (P441): not "not reachable right now".
+    if (e.code === "target_offline" && (e.data as { turnedOff?: unknown } | undefined)?.turnedOff === true) return e.message;
     if (e.code === "target_offline") return `That machine is not reachable right now (${e.message}).`;
     if (e.code === "connection_closed" || e.code === "not_initialized") return "The YAAC hub is not reachable right now, so other machines cannot be reached. Threads on this machine still can.";
     if (e.code === "timeout") return `The other machine did not answer in time (${e.message}).`;

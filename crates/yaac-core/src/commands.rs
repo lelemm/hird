@@ -1047,7 +1047,7 @@ pub fn step_items(kind: StepKind, ctx: &Ctx<'_>, history: &[(isize, String, Opti
                 detail: t.transport_word().map(str::to_owned),
                 value: StepValue::Refresh(t.entry.id.clone()),
                 current: false,
-                reason: (!t.connected()).then(|| "Offline".to_owned()),
+                reason: (!t.connected()).then(|| t.off_detail().map_or_else(|| "Offline".to_owned(), str::to_owned)),
             })
             .collect(),
     }

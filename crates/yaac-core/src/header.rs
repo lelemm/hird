@@ -413,6 +413,10 @@ pub const DAEMON_UPDATING: &str = "Updating YAAC daemon…";
 /// Why the composer is waiting for a target connection.
 pub fn composer_connection_notice(state: &AppState, id: &yaac_protocol::TargetId) -> Option<String> {
     let target = state.target(id)?;
+    // Turned off by the hub's move (P441): say so, and how to bring it back.
+    if let Some(why) = target.off_detail() {
+        return Some(format!("{}: {why}", target.entry.name));
+    }
     if let Some(distro) = state.stopped_distro(id) {
         return Some(if target.daemon_updating() {
             format!("Start {distro} to finish updating the YAAC daemon.")

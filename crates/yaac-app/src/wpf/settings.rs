@@ -261,7 +261,9 @@ fn welcome(app: &YaacApp) -> Value {
     )));
     // On a client of another machine's hub (the phone), "this computer" is that machine.
     let pc = app.hub_machine();
-    let computer = v.other_name.clone().or_else(|| pc.as_ref().map(|pc| format!("{pc} (the hub)"))).unwrap_or_else(|| "This computer".into());
+    // The target's own name, its machine's (P441): never "(the hub)" in it, a detail says that.
+    let computer = v.name.clone().or_else(|| pc.clone()).unwrap_or_else(|| "This computer".into());
+    let computer_detail = v.hub_here.then_some(yaac_core::settings::HUB_HERE);
     let ssh_detail = pc.as_ref().map_or_else(|| "Run agents on another machine over SSH.".to_owned(), |pc| format!("Run agents on another machine over SSH; {pc} connects to it."));
     let (wsl_title, wsl_detail) = pc.as_ref().map_or_else(
         || ("Turn on WSL".to_owned(), "Run agents inside a Linux distro on this PC.".to_owned()),
@@ -272,7 +274,7 @@ fn welcome(app: &YaacApp) -> Value {
         "detail": "Run your coding agents on any machine, and let them work together.",
         "footer": "Agents keep running when you close this window.",
         "sections": [
-            { "id": "computer", "title": computer, "rows": rows, "actions": actions },
+            { "id": "computer", "title": computer, "detail": computer_detail, "rows": rows, "actions": actions },
             { "id": "ssh", "title": "Add a server", "detail": ssh_detail,
               "actions": [action("ssh.add", "Add server…", true)] },
             { "id": "wsl", "title": wsl_title, "detail": wsl_detail,
@@ -388,11 +390,16 @@ fn targets(app: &YaacApp) -> Value {
             ConnectionStatus::Disabled => "Off",
             _ => "Offline",
         };
-        let label = app.hub_machine().map_or_else(|| "This computer".to_owned(), |pc| format!("{pc} (the hub)"));
-        local.push(json!({ "id": id, "label": label, "status": status, "detail": record.entry.state.detail,
+        // Named by its machine (P441); that the hub runs there is a detail, not the name.
+        let label = record.entry.name.to_string();
+        let detail = match record.entry.state.detail.as_deref().filter(|d| !d.is_empty()) {
+            Some(d) => format!("{} · {d}", yaac_core::settings::HUB_HERE),
+            None => yaac_core::settings::HUB_HERE.to_owned(),
+        };
+        local.push(json!({ "id": id, "label": label, "status": status, "detail": detail,
             "actions": [args(toggle("target.enabled", "Enabled", *on, true), json!({ "target": id }))] }));
     }
-    sections.push(section("local", "Local", local));
+    sections.push(section("local", yaac_core::settings::HUB_HEADING, local));
 
     // This PC's Windows, from a hub in one of its WSL distros (`windowsInterop`, P429).
     if !v.windows.is_empty() {
