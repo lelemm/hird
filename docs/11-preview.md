@@ -82,7 +82,7 @@ The hub owns every listener (invariant 14). The window never talks to the target
 
 ## Window
 
-Available in **both front ends** — the egui window and the WPF front end. Tabs, their state and
+Available in both desktop front ends, the egui window and WPF. Tabs, their state and
 the browser host are managed once, in the Rust controller; a front end only draws a tab's frames
 and sends input back (see [The browser host](#the-browser-host)).
 
@@ -187,6 +187,10 @@ for both front ends, through the DevTools protocol of each tab inside the browse
   call to another window.
 - A page dialog (`alert`, `confirm`) blocks the page until the user answers it; an agent's
   call on that tab waits and then times out. Agents never answer page dialogs.
+
+The hub sends a browser call to the thread's selected host when a capable client has
+registered (see [Host selection](#host-selection-proposed-p444)). The legacy window fallback
+applies to clients that have not registered the browser-host capability.
 
 The daemon immediately reports `no_window` if no host is attached. The hub can return
 the same error when it has no window. Successful results use bulk priority and must fit
@@ -305,60 +309,64 @@ with an address or port field.
   separately, so a normal YAAC build does not require the CEF SDK. Binary distributions and
   reproducible smoke tests are described in the [crate guide](../crates/yaac-preview/README.md).
 
-### Android (Proposed, P380)
+### Android (Proposed, P380 and P444)
 
-The Android app has no CEF. Its browser host is the system **WebView**, in the app's own
-process (`android/…/core/BrowserHost.kt`), behind the same controller tab model: the controller
-keeps the tabs, the active tab, the agent calls and the buffers; the host only runs pages. A
-WebView is an ordinary Android view, so Compose places it (A3 draws the tab bar and toolbar
-from the same `browser` view the WPF window gets); no frames are copied.
+Android runs one system **WebView** per live browser tab. The shared Rust controller owns the
+tab list, selection, address and agent tool calls. **+ → Browser** opens the same new-tab ports
+list and toolbar in the Android side pane. At compact width the tab replaces the chat. At
+expanded width the divider splits the side pane and the chat. **Full screen** hides the chat.
 
 ```
-WebView (process proxy override) ──SOCKS──▶ controller 127.0.0.1:<p> (in the app) ──attach link──▶ hub ──tunnel/open──▶ yaacd ──TCP──▶ target
+WebView ── loopback HTTP(S) / WebSocket ──▶ phone-local SOCKS ── attach ──▶ hub ── tunnel/open ──▶ target
+WebView ── public HTTP(S) ──▶ Android network
 ```
 
-- **The network goes over the attach link.** The hub's `hub/preview/proxy` listens on the PC's
-  loopback, which the phone cannot (and must not) reach. A new attach method
-  `hub/preview/tunnel { target, host, port, initialCredit }` → `{ stream, initialCredit }` makes
-  the hub do one `tunnel/open` on the target's connection and relay its bytes over the
-  **attach connection's own data frames**, with credit both ways and `hub/preview/tunnelClose`
-  either way, as terminals are relayed. Nothing new is opened to the hub or the target
-  (invariants 1 and 14). Same refusals as the SOCKS proxy (`target_offline`,
-  `capability_missing`, `connection_refused`, `invalid_params`).
-- **The phone's SOCKS endpoint is in the controller.** `yaac-android` binds a SOCKS server
-  (v5 and v4a, `CONNECT` only, host names passed on unresolved) on `127.0.0.1:<random>` while a
-  browser tab exists; each `CONNECT` becomes one `hub/preview/tunnel`. The WebView's proxy is
-  set with `androidx.webkit` `ProxyController.setProxyOverride` to that endpoint for every
-  scheme, with no bypass (loopback included), so `localhost` means the thread's target and DNS
-  is resolved on the target, as on the desktop (P323).
-- **One target at a time.** Android's proxy override is per process, not per WebView, so the
-  endpoint is bound to one target. Tabs of only one target run at a time: opening or showing a
-  tab of another target stops (destroys) the other target's WebViews, keeping their addresses,
-  and re-points the endpoint; showing them again reloads them. An agent call on a stopped tab
-  answers "The phone's browser is showing another machine; open this thread on the phone".
-  A page can therefore never reach a target other than its own.
-- **Isolation.** Each tab keeps its own cookies and storage only per target (WebView profiles
-  where the system WebView supports them; otherwise one store, cleared when the endpoint
-  changes target). WebRTC cannot be told to keep UDP on the proxy, so a document-start script
-  (`addDocumentStartJavaScript`) removes `RTCPeerConnection` from every page.
-- **Agents** use the same `browser/call` actions, carried out by the host with WebView APIs:
-  `navigate` → `loadUrl`/history; `snapshot`, `click`, `type`, `eval` → injected JavaScript
-  (the desktop's snapshot script, so refs match); `press` → key events on the view; `screenshot`
-  → the view drawn into a bitmap (an agent's hidden tab is laid out off screen at the last
-  visible size); `console` → `onConsoleMessage`; `network` → a document-start
-  `PerformanceObserver` plus load errors. Same bounds, cursors and timeouts as the desktop.
-- **Inspect** is not offered on the phone (the owner's scope, P374): debug builds call
-  `setWebContentsDebuggingEnabled`, so `chrome://inspect` on a PC reaches the tabs. The agent
-  tools `console` and `network` still work from the host's buffers.
-- **Open in browser** forwards nothing to the phone: it opens the address in the phone's
-  browser only for public URLs; a target's local server is reachable in YAAC's own tabs.
-- **No authentication (the owner's choice, 2026-11-26).** Like the desktop's proxy (stated
-  above), the phone's loopback endpoint has no authentication — WebView cannot authenticate to
-  a SOCKS proxy. The risk, plainly: **another app on the phone can use the endpoint while a
-  YAAC browser tab is open**, and reach what the thread's target reaches. The endpoint exists
-  only while tabs exist. The alternative, not taken: an HTTP proxy with a per-run secret,
-  answered in `onReceivedHttpAuthRequest`, at the cost of an HTTP-proxy parser in the
-  controller.
+- **Preview tunnel.** WebView's proxy rules send loopback names, loopback literals and
+  link-local literals to the Rust controller's SOCKS endpoint bound to phone loopback. The
+  page keeps its original URL and origin, including the port. Relative requests and hot
+  reload use the same rules. Other hosts use Android's network resolution. Each SOCKS
+  connection uses `hub/preview/tunnel { target, host, port, initialCredit }` with
+  `hub/preview/tunnelClose` and the attach connection's credit and data frames. The hub
+  opens `tunnel/open` on the target's existing connection (invariants 1 and 14).
+- **One hub and target live on the phone.** The WebView proxy applies to the process.
+  Switching hubs or to a browser tab on another target destroys the old WebViews before
+  applying a new proxy. The controller keeps their addresses so the pages can reload when
+  shown again. Agent calls on a suspended tab return a message telling the user where to open
+  its browser. The phone's SOCKS listener is loopback-only and unauthenticated, as in P380.
+- **Profiles and permissions.** Cookies and site storage belong to a WebView profile keyed by
+  hub and target. A single-profile WebView clears all browsing data and awaits completion
+  before loading a different hub or target. The browser requires proxy override, reverse
+  bypass, document-start messaging, and either profiles or full browsing-data deletion.
+  It blocks file and content URLs, denies device
+  permissions and mixed content, and disables browser WebRTC in documents. A file chooser
+  grants the page the URIs the user picks. HTTP(S) downloads ask for confirmation and use the
+  Android share sheet for the completed file. **Open in browser** hands public URLs to
+  Android's system browser. DevTools are desktop-only under P374.
+- **Agent tools.** `list` and `close` run in the controller. `open` and `navigate` return
+  after a bounded load. `snapshot`, `click`, `type`, `press`, `screenshot` and `eval`
+  use the same tab ids and selector/ref rules as desktop. The WebView host uses native input
+  events for click and key presses, awaits promises in eval and renders viewport screenshots
+  as PNG. Console entries and available request timing/status are reported with cursors.
+  Android network capture uses WebView callbacks and document Resource Timing, whose
+  cross-origin and cache limitations apply.
+
+### Host selection (Proposed, P444)
+
+The hub chooses one browser host for each target and thread. A capable PC is the default when
+attached. Otherwise a capable phone can host. Navigating on the current host, an agent's open
+request, or an explicit switch pins that client until another switch or detachment. **Browser on phone** or
+**Browser on PC** appears in the phone's browser and the side pane's **+** menu. Choose **Use
+this phone** or **Use PC** to move the host. The desktop **+** menu also offers the switch.
+
+A switch closes loaded browser tabs on the previous host. The new host starts with its own
+browser state, with separate page ids, history and cookies. Files and terminals stay on the
+client that opened them. The hub stops sending browser calls to the previous host immediately.
+An outstanding call there receives an uncertain outcome and is never replayed. Disconnecting
+the selected host releases its selection, so a new call goes to the available default host.
+
+Clients register their device capability, watch the selected thread and request a switch with
+`hub/browser/host`. The hub sends `hub/browser/hostChanged` on the attach link. Agent calls
+and results keep the existing `hub/browser/call` contract.
 
 ## Later
 

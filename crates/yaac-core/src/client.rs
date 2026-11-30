@@ -337,6 +337,9 @@ pub struct Client {
     /// Agent browser calls from the hub (`hub/browser/call`), not yet taken by the window.
     pub theme_calls: Vec<(RpcId, yaac_protocol::ThemeCallParams)>,
     browser_calls: Vec<(RpcId, attach::BrowserCallParams)>,
+    browser_device: Option<attach::BrowserDevice>,
+    browser_watch: Option<ThreadKey>,
+    browser_hosts: HashMap<ThreadKey, attach::BrowserHostState>,
     /// Answers to `hub/ssh/*` steps, for the setup backend.
     ssh_replies: Vec<(RpcId, Result<Value, ErrorObject>)>,
     /// The hub's SSH records, once it has answered `hub/ssh/records`.
@@ -428,6 +431,9 @@ impl Client {
             composer_history: None,
             theme_calls: Vec::new(),
             browser_calls: Vec::new(),
+            browser_device: None,
+            browser_watch: None,
+            browser_hosts: HashMap::new(),
             ssh_replies: Vec::new(),
             ssh_wire: None,
             ssh_zone: crate::time::Zone::UTC,
@@ -450,6 +456,7 @@ impl Client {
     pub fn connection_lost(&mut self) {
         self.link = Box::new(crate::link::DetachedLink);
         self.state.hub.attached = false;
+        self.browser_hosts.clear();
         self.state.hub.reconnecting = true;
         self.state.hub.outcome = HelloOutcome::Pending;
         self.state.hub.index_pending.clear();
@@ -539,6 +546,41 @@ impl Client {
     /// output stream).
     pub fn notify(&mut self, method: &str, params: Value) {
         self.link.send(Message::notification(method, params));
+    }
+
+    fn browser_host_update(&mut self, update: attach::BrowserHostUpdate) {
+        self.notify(attach::names::BROWSER_HOST, json!(update));
+    }
+
+    pub fn register_browser(&mut self, device: attach::BrowserDevice) {
+        if self.browser_device.replace(device) != Some(device) && self.state.hub.attached {
+            self.browser_host_update(attach::BrowserHostUpdate::Register { device });
+        }
+    }
+
+    pub fn watch_browser(&mut self, key: &ThreadKey) {
+        if self.browser_device.is_some() && self.browser_watch.as_ref() != Some(key) {
+            self.browser_watch = Some(key.clone());
+            if self.state.hub.attached {
+                self.browser_host_update(attach::BrowserHostUpdate::Watch { target: key.target.clone(), thread_id: key.thread.clone() });
+            }
+        }
+    }
+
+    pub fn browser_host(&self, key: &ThreadKey) -> Option<&attach::BrowserHostState> {
+        self.browser_hosts.get(key)
+    }
+
+    pub fn claim_browser_host(&mut self, key: &ThreadKey) {
+        if self.state.hub.attached && self.browser_device.is_some() {
+            self.browser_host_update(attach::BrowserHostUpdate::Claim { target: key.target.clone(), thread_id: key.thread.clone() });
+        }
+    }
+
+    pub fn select_browser_host(&mut self, key: &ThreadKey, device: attach::BrowserDevice) {
+        if self.state.hub.attached {
+            self.browser_host_update(attach::BrowserHostUpdate::Select { target: key.target.clone(), thread_id: key.thread.clone(), device });
+        }
     }
 
     /// Terminal input on its data stream (docs/13-terminal.md). Never blocks.
@@ -1062,6 +1104,12 @@ impl Client {
                 }
                 let resumed = std::mem::take(&mut self.state.hub.reconnecting);
                 self.state.hub.attached = true;
+                if let Some(device) = self.browser_device {
+                    self.browser_host_update(attach::BrowserHostUpdate::Register { device });
+                }
+                if let Some(key) = self.browser_watch.take() {
+                    self.watch_browser(&key);
+                }
                 self.state.hub.outcome = HelloOutcome::Attached;
                 self.state.hub.last_error = None;
                 self.image_preview_supported = true;
@@ -1938,6 +1986,12 @@ impl Client {
             attach::names::MOVED => {
                 if let Ok(moved) = serde_json::from_value::<attach::HubMoved>(params) {
                     self.state.hub.moved = Some(moved);
+                }
+            }
+            attach::names::BROWSER_HOST_CHANGED => {
+                if let Ok(state) = serde_json::from_value::<attach::BrowserHostState>(params) {
+                    let key = ThreadKey { target: state.target.clone(), thread: state.thread_id.clone() };
+                    self.browser_hosts.insert(key, state);
                 }
             }
             attach::names::CATALOG_SKILLS_CHANGED => self.catalog_list(),

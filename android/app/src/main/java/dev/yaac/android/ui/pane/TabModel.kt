@@ -29,6 +29,8 @@ data class TabInfo(
     val git: String?,
     val exitCode: Int?,
     val error: String?,
+    val agentLogo: String? = null,
+    val agentColor: String? = null,
 )
 
 object Tabs {
@@ -63,7 +65,11 @@ object Tabs {
                 TabInfo(t.l("id"), kind, if (kind == "diff") TabIcon.Diff else TabIcon.File, name.ifEmpty { if (kind == "diff") "Diff" else "File" }, dir, TabMark.None, t.s("mark"), null, t.s("error"))
             }
             else -> TabInfo(t.l("id"), kind, TabIcon.Browser, t.s("title") ?: t.s("url") ?: "New tab", null,
-                if (t.b("loading")) TabMark.Loading else TabMark.None, null, null, t.s("error"))
+                when {
+                    t.b("loading") -> TabMark.Loading
+                    t.s("error") != null -> TabMark.Failed
+                    else -> TabMark.None
+                }, null, null, t.s("error"), t.s("agentLogo"), t.s("agentLogoColor"))
         }
     }
 
@@ -82,6 +88,7 @@ object Tabs {
             TabMark.Loading -> append(", loading"); TabMark.Bell -> append(", bell"); TabMark.Unseen -> append(", new output")
             TabMark.Exited -> append(", exited with code ${info.exitCode}"); TabMark.Failed -> append(", failed"); TabMark.None -> {}
         }
+        if (info.agentLogo != null) append(", agent active")
         if (selected) append(", selected")
     }
 }

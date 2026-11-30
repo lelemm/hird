@@ -21,7 +21,7 @@
 //!   for `demo`, `hubAddress` and `dataDir` for `hub`; optional `"input": "touch"|"pointer"`,
 //!   default `touch`, changeable later with the `shell.inputMode` command; optional
 //!   `"requests": false` to leave out the hub's request list, `shell.requests`, on by default;
-//!   `"browserHost": true` once the app wires its WebView browser host, `core/BrowserHost.kt`;
+//!   `"browserHost": true` when the installed WebView supports the features in `core/BrowserHost.kt`;
 //!   off by default, and then no browser action is offered, as in a build without one) and returns a handle (never 0). A bad
 //!   config throws `IllegalArgumentException`.
 //! - `command` queues one `{"command": …, "payload": …}` and never blocks. A malformed command

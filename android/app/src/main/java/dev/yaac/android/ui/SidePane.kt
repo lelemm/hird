@@ -3,8 +3,13 @@ package dev.yaac.android.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -47,18 +52,22 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.yaac.android.core.BrowserPlacement
 import dev.yaac.android.core.FrameJson
 import dev.yaac.android.core.flag
+import dev.yaac.android.core.double
 import dev.yaac.android.core.get
 import dev.yaac.android.core.int
 import dev.yaac.android.core.objects
 import dev.yaac.android.core.str
 import dev.yaac.android.core.text
+import dev.yaac.android.ui.pane.BrowserPane
 import dev.yaac.android.ui.pane.ComposerCaret
 import dev.yaac.android.ui.pane.FilePane
 import dev.yaac.android.ui.pane.PaneGlyph
@@ -172,7 +181,8 @@ fun SideTabs(browser: JsonElement?, threadId: String, send: (String, Any?) -> Un
     if (tabs.isNotEmpty()) Row(Modifier.fillMaxWidth().padding(start = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         // Chat stays pinned at the start, outside the scrolling tabs, with the thread's mark.
         SideTab(Tabs.info(JsonObject(mapOf("kind" to JsonPrimitive("chat")))).copy(title = "Chat", icon = dev.yaac.android.ui.pane.TabIcon.Chat), showChat,
-            dot = if (browser["chatMarked"].flag()) c.accent else null) { side?.chooseChat(browser); send("browser.chat", mapOf("thread" to threadId)) }
+            dot = if (browser["chatMarked"].flag()) c.accent else null,
+            iconLogo = browser["chatLogo"].text, iconColor = browser["chatLogoColor"].text) { side?.chooseChat(browser); send("browser.chat", mapOf("thread" to threadId)) }
         Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
             for (info in infos) {
                 val selected = !showChat && browser["active"].scalarLong() == info.id
@@ -195,18 +205,22 @@ fun SideTabs(browser: JsonElement?, threadId: String, send: (String, Any?) -> Un
     if (adding) {
         // Each kind keeps the controller's reason when it is unavailable (no browser host, …).
         val shells = browser["shells"].objects.map { item("shell:" + it["path"].str, it["name"].str, detail = it["path"].text) }
+        val host = browser["host"]
+        val placement = BrowserPlacement(host["device"].text, host["here"].flag(), host["phoneAvailable"].flag(), host["pcAvailable"].flag())
+        val switch = placement.switchTo
         val items = listOf(
             item("files", "Files", browser["filesReason"].text == null, browser["filesReason"].text),
             item("terminal", "Terminal", browser["terminalReason"].text == null, browser["terminalReason"].text,
                 if (shells.size > 1) listOf(item("terminal", "Default shell")) + shells else emptyList()),
-            item("browser", "Browser", browser["reason"].text == null, browser["reason"].text),
-        )
+            item("browser", "Browser", browser["reason"].text == null, browser["reason"].text ?: placement.label.takeIf { placement.device != null }),
+        ) + listOfNotNull(switch?.let { item("host:$it", if (it == "pc") "Use PC for browser" else "Use this phone for browser") })
         ActionSheet("Open beside the chat", items, { setAdding(false) }) { a ->
             when {
                 a.id == "files" -> send("files.new", mapOf("thread" to threadId))
                 a.id == "terminal" -> send("terminal.new", mapOf("thread" to threadId))
                 a.id.startsWith("shell:") -> send("terminal.new", mapOf("thread" to threadId, "shell" to a.id.removePrefix("shell:")))
                 a.id == "browser" -> send("browser.new", mapOf("thread" to threadId))
+                a.id.startsWith("host:") -> send("browser.hostSelect", mapOf("thread" to threadId, "device" to a.id.removePrefix("host:")))
             }
         }
     }
@@ -268,11 +282,39 @@ private fun RenameDialog(original: String, onDone: () -> Unit, onSave: (Map<Stri
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
 }
 
+/** The expanded side pane uses the same per-thread ratio as desktop. */
+@Composable
+fun SideSplit(browser: JsonElement?, thread: String, side: SidePaneState, send: (String, Any?) -> Unit, modifier: Modifier, chat: @Composable () -> Unit) {
+    val colors = LocalYaac.current
+    BoxWithConstraints(modifier) {
+        val width = with(LocalDensity.current) { maxWidth.toPx() }
+        val ratio = (browser["ratio"].double?.toFloat() ?: 0.5f).coerceIn(0.30f, 0.70f)
+        var dragging by remember(thread) { mutableStateOf<Float?>(null) }
+        val current = dragging ?: ratio
+        Row(Modifier.fillMaxSize()) {
+            Box(Modifier.weight(current).fillMaxHeight()) { chat() }
+            Box(Modifier.width(12.dp).fillMaxHeight()
+                .draggable(rememberDraggableState { dx ->
+                    if (width > 0) dragging = ((dragging ?: ratio) + dx / width).coerceIn(0.30f, 0.70f)
+                }, Orientation.Horizontal, onDragStopped = {
+                    dragging?.let { send("browser.ratio", mapOf("thread" to thread, "ratio" to it)) }
+                    dragging = null
+                }).semantics { contentDescription = "Resize side pane" }, contentAlignment = Alignment.Center) {
+                Box(Modifier.width(1.dp).fillMaxHeight().background(colors.rule))
+            }
+            SideContent(browser, thread, side, send, Modifier.weight(1f - current))
+        }
+    }
+}
+
 private fun JsonElement?.isNullishPrimitive() = this == null || this is kotlinx.serialization.json.JsonNull
 internal fun JsonElement?.scalarLong() = (this as? JsonPrimitive)?.content?.toLongOrNull()
 
 @Composable
-private fun SideTab(info: TabInfo, selected: Boolean, dot: Color? = null, onClose: (() -> Unit)? = null, onHold: (() -> Unit)? = null, onClick: () -> Unit) {
+private fun SideTab(
+    info: TabInfo, selected: Boolean, dot: Color? = null, iconLogo: String? = null, iconColor: String? = null,
+    onClose: (() -> Unit)? = null, onHold: (() -> Unit)? = null, onClick: () -> Unit,
+) {
     val c = LocalYaac.current
     val type = LocalType.current
     val tint = if (selected) c.text else c.muted
@@ -283,10 +325,15 @@ private fun SideTab(info: TabInfo, selected: Boolean, dot: Color? = null, onClos
             // Loading replaces the icon; a bell flashes it in the warning colour.
             TabMark.Loading -> Icon(YIcon.Spinner, c.muted, size = 14.dp, strokeWidth = 1.8f)
             TabMark.Bell -> PaneIcon(PaneGlyph.Bell, c.warning, size = 14.dp, strokeWidth = 1.8f)
-            else -> PaneIcon(glyphOf(info.icon), if (info.mark == TabMark.Failed) c.failure else tint, size = 14.dp, strokeWidth = 1.8f)
+            else -> if (iconLogo != null) Logo(iconLogo, tabLogoColor(iconColor, tint), size = 14.dp)
+                else PaneIcon(glyphOf(info.icon), if (info.mark == TabMark.Failed) c.failure else tint, size = 14.dp, strokeWidth = 1.8f)
         }
         Spacer(Modifier.width(6.dp))
         T(info.title, type.ui.copy(fontSize = 15.sp), tint, maxLines = 1, modifier = Modifier.widthIn(max = 150.dp))
+        info.agentLogo?.let { logo ->
+            Spacer(Modifier.width(5.dp))
+            Logo(logo, tabLogoColor(info.agentColor, c.accent), size = 14.dp)
+        }
         info.git?.let { Spacer(Modifier.width(5.dp)); T(it, type.monoSmall, gitColor(it, c)) }
         if (info.mark == TabMark.Exited) { Spacer(Modifier.width(5.dp)); T("exit ${info.exitCode}", type.monoSmall, if (info.exitCode == 0) c.muted else c.failure) }
         val mark = dot ?: if (info.mark == TabMark.Unseen) c.accent else null
@@ -295,6 +342,9 @@ private fun SideTab(info: TabInfo, selected: Boolean, dot: Color? = null, onClos
             contentAlignment = Alignment.Center) { PaneIcon(PaneGlyph.Close, c.muted, size = 12.dp) }
     }
 }
+
+private fun tabLogoColor(color: String?, fallback: Color): Color =
+    color?.let { runCatching { Color(android.graphics.Color.parseColor(it)) }.getOrNull() } ?: fallback
 
 fun gitColor(mark: String, c: YaacColors): Color = when (mark.firstOrNull()) {
     'A', 'U', '?' -> c.success
@@ -315,11 +365,7 @@ fun SideContent(browser: JsonElement?, threadId: String, side: SidePaneState, se
             "files" -> FilesTree(browser["files"].obj(), threadId, active, send)
             "file", "diff" -> FilePane(browser["files"].obj(), tab!!, threadId, active, side, send)
             "terminal" -> TerminalPane(threadId, tab!!, side.terminals[active ?: -1], side, send)
-            "browser" -> Column(Modifier.padding(20.dp)) {
-                T("Browser", LocalType.current.heading)
-                T(browser["reason"].text ?: tab?.get("error").text ?: "The page is shown on the desktop window.", LocalType.current.ui, c.muted, modifier = Modifier.padding(top = 6.dp))
-                tab?.get("url").text?.let { url -> TextAction("Open in the browser") { send("browser.external", mapOf("thread" to threadId, "tab" to active)) }; T(url, LocalType.current.monoSmall, c.muted) }
-            }
+            "browser" -> if (tab != null && active != null) BrowserPane(browser, tab, threadId, active, send)
             else -> {}
         }
         side.notice?.let { n ->

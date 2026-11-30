@@ -487,7 +487,10 @@ fn pane_row(ui: &mut egui::Ui, p: &Palette, label: &str, reason: Option<&str>, c
 /// its submenu).
 pub(crate) fn pane_menu(ui: &mut egui::Ui, app: &mut YaacApp, key: Option<&ThreadKey>) -> Option<PaneChoice> {
     let p = app.p;
-    let browser = app.browsers.reason(&app.client, key);
+    let host = key.and_then(|key| app.client.browser_host(key)).cloned();
+    let browser = app.browsers.reason(&app.client, key).or_else(|| {
+        host.as_ref().filter(|host| !host.here).map(|_| "Switch the browser to this PC first".into())
+    });
     let files = match key {
         Some(k) if crate::file_pane::supported(&app.client, k) => None,
         Some(_) => Some("The target is offline or does not offer its files".to_owned()),
@@ -503,6 +506,25 @@ pub(crate) fn pane_menu(ui: &mut egui::Ui, app: &mut YaacApp, key: Option<&Threa
     let mut pick = None;
     if pane_row(ui, &p, "Browser", browser.as_deref(), false, |pa, c, ink| icons::globe(pa, c, 16., ink)).clicked() {
         pick = Some(PaneChoice::Browser);
+    }
+    if let Some((key, host)) = key.zip(host.as_ref())
+        && let Some(device) = host.device
+    {
+        use yaac_protocol::attach::BrowserDevice;
+        ui.label(if device == BrowserDevice::Phone { "Browser on phone" } else { "Browser on PC" });
+        let switch = if host.here && host.phone_available {
+            Some(("Use phone for browser", BrowserDevice::Phone))
+        } else if !host.here && host.pc_available {
+            Some(("Use this PC for browser", BrowserDevice::Pc))
+        } else {
+            None
+        };
+        if let Some((label, device)) = switch
+            && ui.button(label).clicked()
+        {
+            app.client.select_browser_host(key, device);
+            ui.close();
+        }
     }
     if pane_row(ui, &p, "Files", files.as_deref(), false, |pa, c, ink| icons::folder(pa, c, 17., ink)).clicked() {
         pick = Some(PaneChoice::Files);

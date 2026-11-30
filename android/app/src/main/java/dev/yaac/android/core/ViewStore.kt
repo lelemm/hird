@@ -187,8 +187,29 @@ class ViewStore {
 
 /** Sends the commands WPF sends: `{"command": name, "payload": …}`. */
 class Controller(private val transport: FrameTransport, val store: ViewStore) {
-    fun start() = transport.start(store::ingest) { s -> Handler(Looper.getMainLooper()).post { store.status = s } }
-    fun stop() = transport.stop()
+    private val main = Handler(Looper.getMainLooper())
+    private var stopped = false
+    internal var browserFrame: org.json.JSONObject? = null
+
+    fun start() = transport.start({ line ->
+        if (line.startsWith("{\"browserHost")) {
+            val frame = runCatching { org.json.JSONObject(line) }.getOrNull()
+            if (frame != null) main.post { if (!stopped) BrowserHost.onFrame(this, frame) }
+        } else {
+            if (line.startsWith("{\"stopped\"")) main.post { BrowserHost.controllerStopped(this) }
+            store.ingest(line)
+        }
+    }) { s -> main.post { store.status = s } }
+
+    fun stop() {
+        stopped = true
+        browserFrame = null
+        transport.stop()
+    }
+
+    internal fun sendBrowser(command: String, payload: org.json.JSONObject) {
+        if (!stopped) transport.send(org.json.JSONObject().put("command", command).put("payload", payload).toString())
+    }
 
     fun send(command: String, payload: Any? = null) {
         if (android.util.Log.isLoggable("yaac-cmd", android.util.Log.DEBUG)) android.util.Log.d("yaac-cmd", command)

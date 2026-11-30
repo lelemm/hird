@@ -45,6 +45,7 @@ pub(crate) struct Host {
     pub(crate) proxy: Option<TunnelProxy>,
     calls: HashMap<u64, Call>,
     next_call: u64,
+    visible: Option<ThreadKey>,
     /// Agent actions to hand to the host with the next frames.
     pub(crate) outbox: Vec<Value>,
 }
@@ -92,9 +93,10 @@ impl Browsers {
             self.switch_proxy(client, wanted, wake);
         }
         let Some(host) = self.external.as_mut() else { return };
+        host.visible = visible.cloned();
         if let Some(proxy) = host.proxy.as_mut() {
             for (rpc, conn) in proxy.pump(client) {
-                self.pending.insert(rpc, crate::preview_controller::Pending::Tunnel(conn));
+                self.pending.insert(rpc, crate::preview_controller::Pending::Tunnel(proxy.id(), conn));
             }
         }
         // Agent calls the host did not answer in time.
@@ -177,12 +179,23 @@ impl Browsers {
                 .map_err(|e| ErrorObject::new(ErrorCode::InternalError, format!("the browser answered badly: {e}"))),
             None => Err(ErrorObject::new(ErrorCode::InvalidParams, p["error"].as_str().unwrap_or("The browser could not do that"))),
         };
+        let outcome = outcome.and_then(|result| {
+            let bytes = serde_json::to_vec(&result).map_or(usize::MAX, |encoded| encoded.len());
+            if bytes > yaac_protocol::frame::MAX_MESSAGE_PAYLOAD - 256 {
+                return Err(ErrorObject::new(ErrorCode::InvalidParams, "The browser result is too large"));
+            }
+            Ok(result)
+        });
         if let (Ok(BrowserCallResult::Open(t) | BrowserCallResult::Navigate(t)), Some(tab)) = (&outcome, self.tab_mut(&call.key, call.tab)) {
             tab.url.clone_from(&t.url);
             tab.title.clone_from(&t.title);
             tab.loading = t.loading;
         }
         client.answer_browser_call(call.rpc, outcome);
+    }
+
+    pub(crate) fn external_deadline(&self, now: Instant) -> Option<Duration> {
+        self.external.as_ref()?.calls.values().map(|call| call.deadline.saturating_duration_since(now)).min()
     }
 
     /// Agents' `browser/call`s, carried out by the host. Returns the tabs acted on (for the
@@ -226,7 +239,7 @@ impl Browsers {
                 return Ok(Some((Some(BrowserCallResult::List(yaac_protocol::BrowserTabs { tabs })), None)));
             }
             BrowserAction::Close(p) => {
-                let id = tab_of(&p.tab).filter(|id| self.tab(key, *id).is_some()).ok_or_else(|| bad("No such tab"))?;
+                let id = tab_of(&p.tab).filter(|id| self.tab(key, *id).is_some_and(|tab| tab.kind == TabKind::Browser)).ok_or_else(|| bad("No such tab"))?;
                 self.close(key, id);
                 return Ok(Some((Some(BrowserCallResult::Close(yaac_protocol::Empty {})), None)));
             }
@@ -236,12 +249,22 @@ impl Browsers {
         if let Some(live) = self.live_target()
             && live != &key.target
             && has_tabs(self, live)
+            && self.external.as_ref().is_none_or(|host| host.visible.as_ref() != Some(key))
         {
             return Err(bad(OTHER_MACHINE));
         }
         let tab = match action {
             BrowserAction::Open(p) => {
                 let id = self.open_background(client, key, &p.url).map_err(|e: String| bad(&e))?;
+                // Calls are dispatched after the tick. The first tab must have its proxy before
+                // the pipe writes browserHost followed by browserHostCall in this same frame.
+                if self.live_target() != Some(&key.target) {
+                    self.switch_proxy(client, Some(key.target.clone()), self.file_wake.clone());
+                    if self.live_target() != Some(&key.target) {
+                        self.close(key, id);
+                        return Err(bad("The phone could not start its browser proxy"));
+                    }
+                }
                 Some(id)
             }
             BrowserAction::Screenshot(p) => tab_of(&p.tab),
@@ -254,7 +277,7 @@ impl Browsers {
             BrowserAction::Eval(p) => tab_of(&p.tab),
             _ => None,
         };
-        let tab = tab.filter(|id| self.tab(key, *id).is_some()).ok_or_else(|| bad("No such tab; list the tabs again"))?;
+        let tab = tab.filter(|id| self.tab(key, *id).is_some_and(|tab| tab.kind == TabKind::Browser)).ok_or_else(|| bad("No such tab; list the tabs again"))?;
         // A navigation's address as the toolbar reads it (`5173` → `http://localhost:5173/`).
         let mut action = action.clone();
         if let BrowserAction::Navigate(p) = &mut action
@@ -273,6 +296,7 @@ impl Browsers {
             BrowserAction::Snapshot(_) => Some(scripts::SNAPSHOT_JS),
             BrowserAction::Click(p) if p.reference.is_some() || p.selector.is_some() => Some(scripts::CENTER_JS.as_str()),
             BrowserAction::Type(_) => Some(scripts::FOCUS_JS.as_str()),
+            BrowserAction::Press(p) if p.reference.is_some() || p.selector.is_some() => Some(scripts::FOCUS_JS.as_str()),
             BrowserAction::Screenshot(p) if p.selector.is_some() => Some(scripts::RECT_JS.as_str()),
             _ => None,
         };
@@ -374,6 +398,31 @@ mod tests {
         assert!(out[1]["script"].is_null());
         assert_eq!(out[1]["action"]["expression"], "1+1");
         assert!(b.external_call(&mut client, &key, &action(json!({ "kind": "eval", "tab": "999", "expression": "1" })), Instant::now()).is_err());
+    }
+
+    #[test]
+    fn the_first_agent_open_has_a_phone_proxy_and_a_webview_before_the_call_is_written() {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::demo_app(&ctx);
+        app.browsers.enable_external_host();
+        app.browsers.set_file_wake(|| {});
+        app.apply(vec![crate::app::Action::Scene(yaac_core::demo::Scene::SidePanes)]);
+        app.pump_demo();
+        let key = yaac_core::demo::threads::users();
+        let file = app.browsers.insert(&key);
+        app.browsers.tab_mut(&key, file).unwrap().kind = TabKind::Files;
+        let open = serde_json::from_value(json!({ "kind": "open", "url": ":5173" })).unwrap();
+        let (_, tab) = app.browsers.external_call(&mut app.client, &key, &open, Instant::now()).unwrap().unwrap();
+        let state = app.browsers.external_view(Some(&key)).unwrap();
+        assert!(state["proxy"].as_str().unwrap().starts_with("socks://127.0.0.1:"));
+        assert!(state["visible"].is_null(), "the agent did not replace the visible Files tab");
+        let tab = tab.unwrap();
+        assert_eq!(state["tabs"][0]["tab"], tab);
+        assert_eq!(state["tabs"][0]["url"], "http://localhost:5173/");
+        assert_eq!(app.browsers.external.as_ref().unwrap().outbox[0]["tab"], tab);
+        let close_file = serde_json::from_value(json!({ "kind": "close", "tab": file.to_string() })).unwrap();
+        assert!(app.browsers.external_call(&mut app.client, &key, &close_file, Instant::now()).is_err());
+        assert!(app.browsers.tab(&key, file).is_some());
     }
 
     #[test]

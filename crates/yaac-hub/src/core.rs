@@ -203,6 +203,8 @@ struct Client {
     visible_requests: Option<HashSet<attach::RequestLocation>>,
     /// Receives the request reminder's list (`hub/notifications/subscribe`).
     feed: bool,
+    browser_device: Option<attach::BrowserDevice>,
+    browser_watch: Option<Key>,
 }
 
 // ── Per-target state ──────────────────────────────────────────────────────────────────────
@@ -683,7 +685,7 @@ impl Core {
             CoreEvent::NotificationAction(group, action) => self.notification_action(group, &action),
             CoreEvent::NotificationDestination(open, lineage) => self.show_notification_destination(open, &lineage),
             CoreEvent::Attached { client, tx, remote } => {
-                self.clients.insert(client, Client { tx, hello: Hello::None, remote, subs: HashSet::new(), showing: HashSet::new(), visible_requests: None, feed: false });
+                self.clients.insert(client, Client { tx, hello: Hello::None, remote, subs: HashSet::new(), showing: HashSet::new(), visible_requests: None, feed: false, browser_device: None, browser_watch: None });
             }
             CoreEvent::ClientData { client, stream, bytes } => {
                 if !self.attach_tunnel_input(client, stream, bytes.clone()) && !self.voice_input(client, stream, bytes.clone()) {
@@ -867,6 +869,11 @@ impl Core {
                 let outcome = self.on_client_request(client, &id, &method, params);
                 if let Some(outcome) = outcome {
                     self.reply(client, id, outcome);
+                }
+            }
+            Message::Notification { method, params } if method == attach::names::BROWSER_HOST => {
+                if let Ok(update) = parse(params) {
+                    self.browser_host_update(client, update);
                 }
             }
             Message::Notification { method, params } if method == names::STREAM_CREDIT => {

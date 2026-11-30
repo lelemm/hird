@@ -335,10 +335,10 @@ private fun YaacApp(
         Box(Modifier.fillMaxSize().background(c.canvas)
             .windowInsetsPadding(androidx.compose.foundation.layout.WindowInsets.navigationBars.only(sides))
             .windowInsetsPadding(androidx.compose.foundation.layout.WindowInsets.displayCutout.only(sides))) {
-            val thread: @Composable (Modifier, Boolean) -> Unit = { m, compact ->
+            val thread: @Composable (Modifier, Boolean, Boolean) -> Unit = { m, compact, expanded ->
                 Box(m) {
                     ThreadScreen(shell, store.view("transcript"), store.view("composer"), store.view("agents"), store.view("sidebar"), store.view("composerMessageHistory"), states, navigate, browser = store.view("browser"), side = side,
-                        onBack = { screen = Screen.List }, onNeeds = { navigate("shell.needs", null) }, showBack = compact)
+                        onBack = { screen = Screen.List }, onNeeds = { navigate("shell.needs", null) }, showBack = compact, expanded = expanded)
                 }
             }
             androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -353,14 +353,14 @@ private fun YaacApp(
                             ListScreen(store.view("sidebar"), shell, navigate, openThread = { }, onNeeds = { navigate("shell.needs", null) })
                         } else dev.yaac.android.ui.StripScreen(store.view("sidebar"), shell, navigate)
                         Box(Modifier.width(1.dp).fillMaxHeight().background(c.rule))
-                        thread(Modifier.weight(1f).fillMaxHeight(), false)
+                        thread(Modifier.weight(1f).fillMaxHeight(), false, wide >= 840.dp)
                     }
                 } else when (screen) {
                     Screen.List -> ListScreen(store.view("sidebar"), shell, navigate, openThread = { screen = Screen.Thread }, onNeeds = { navigate("shell.needs", null) })
                     Screen.Thread -> {
                         // System Back walks YAAC's history (shell.back) and ends at the list (P375).
                         BackHandler { if (shell["canBack"].flag()) send("shell.back", null) else screen = Screen.List }
-                        thread(Modifier.fillMaxSize(), true)
+                        thread(Modifier.fillMaxSize(), true, false)
                     }
                 }
             }

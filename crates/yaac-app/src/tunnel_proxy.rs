@@ -14,7 +14,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
@@ -58,6 +58,7 @@ struct Conn {
 
 /// One endpoint, bound to one target.
 pub(crate) struct TunnelProxy {
+    id: u64,
     target: TargetId,
     port: u16,
     stop: Arc<AtomicBool>,
@@ -96,8 +97,12 @@ impl TunnelProxy {
                 let _ = std::thread::Builder::new().name("yaac-socks-conn".into()).spawn(move || serve(conn, socket, &tx, &wake));
             }
         })?;
-        Ok(Self { target, port, stop, events, wake_written, conns: HashMap::new(), by_stream: HashMap::new() })
+        static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        Ok(Self { id, target, port, stop, events, wake_written, conns: HashMap::new(), by_stream: HashMap::new() })
     }
+
+    pub(crate) fn id(&self) -> u64 { self.id }
 
     pub(crate) fn target(&self) -> &TargetId {
         &self.target
@@ -115,6 +120,8 @@ impl TunnelProxy {
         while let Ok(event) = self.events.try_recv() {
             match event {
                 Event::Connect { conn, host, port, reply, socket, permits } => {
+                    let name = host.trim_end_matches('.').to_ascii_lowercase();
+                    let host = if name == "localhost" || name.ends_with(".localhost") { "localhost".into() } else { host };
                     let rpc = client.preview_request(attach::names::PREVIEW_TUNNEL, json!({
                         "target": self.target, "host": host, "port": port, "initialCredit": WINDOW,
                     }));
