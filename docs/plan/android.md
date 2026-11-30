@@ -1,6 +1,6 @@
 # Android client: implementation plan
 
-**Proposed** (P376; releases P381). The design is in [14 Android](../14-android.md); the screens are in
+**Confirmed** (P376; releases P381). The design is in [14 Android](../14-android.md); the screens are in
 [design/android-screens.md](../design/android-screens.md), with their parity checklist in
 [design/android-parity.md](../design/android-parity.md).
 

@@ -47,7 +47,7 @@ Read from `codex app-server generate-ts --experimental` and the tagged source `r
 
 ## Language
 
-**P401 (Proposed — the owner's request).** Release 1052's first real call answered in English
+**P401 (Confirmed — the owner's request).** Release 1052's first real call answered in English
 to a user speaking Portuguese: nothing told the realtime model which language to use. The call
 now speaks the client's language unless the user chose another.
 

@@ -1,6 +1,7 @@
 # 15 — Moving the hub to another machine, and several hubs on desktop
 
-**Proposed** (P408–P413, P415, P416, P440; P414 is superseded by P416).
+**Confirmed** (P408, P409, P411–P413, P415, P416, P440). The configuration rewrite (P410)
+remains **Proposed**. P416 supersedes P414.
 
 > **The owner's rule.** Hub transfer → the hub must be on one of the targets (Windows / WSL /
 > SSH). Android usage → Tailscale with the hub.
@@ -183,7 +184,7 @@ request carries the transfer's `opId`.
 - X becomes the new hub's **local** target (`transport: local`), same target id, so its threads
   keep their keys.
 - Other **SSH** targets stay, with YAAC's **own generated key** (the only key YAAC keeps,
-  invariant 12) copied with the hub and deleted from the PC after the hand-over. A target that
+  invariant 12) copied with the hub. A target that
   used the user's own key or agent stays but is marked "Sign in again on the new hub" (YAAC never
   copies the user's keys). In `hub.json` the mark is the target's `signInAgain` field (a
   sentence).
@@ -353,7 +354,7 @@ replaces the Windows-side keeper of P414.
 
 ### Updating YAAC with the hub in WSL (P423)
 
-**Proposed.** The hub in WSL runs `yaac.exe local-daemon` from the install folder, so the
+**Confirmed (P423).** The hub in WSL runs `yaac.exe local-daemon` from the install folder, so the
 installer cannot replace `yaac.exe` while it runs (Setup's Restart Manager aborts: "Setup was
 unable to automatically close all applications"). And the Linux hub in the distro is a binary
 of its own, which the installer never touches. The window's updater (WPF and egui alike,
@@ -474,7 +475,7 @@ Target transport: `windowsInterop { exe }`, the PC's Windows `yaacd` reached fro
 A transferred WSL SSH route uses `ssh { host, user, via: { identity, distro, hop } }`.
 The hop has kind `direct`, `wslExec { distro, user? }`, or `windowsInterop { exe }`.
 
-**Its name and its updates** (P429, *Proposed*). The move names it **This PC (Windows)** when it
+**Its name and its updates** (P429, *Confirmed*). The move names it **This PC (Windows)** when it
 still has the name the Windows hub seeded for its local target (`local`, `local (2)`, …) — in
 the hub in WSL, *local* is the distro — and a hub starting with such a settings file renames it
 the same way; a name the user chose is kept. Since P441 that name is only until it connects: it

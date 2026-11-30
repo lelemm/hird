@@ -4,7 +4,7 @@ A **Terminal** tab in the side pane ([12](12-files.md#the-pane-and-its-tabs)) ru
 the thread's target, in its worktree. The owner's bar: "a performant terminal, not a half-baked
 one that looks bad or lags more than the network". Everything here serves that.
 
-Status: **Proposed** (P331–P337), asked for on 2026-11-25.
+Status: **Confirmed** (P331–P337), asked for on 2026-11-25.
 
 ## The shell
 

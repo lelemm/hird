@@ -1,15 +1,13 @@
 # 14 — Android
 
-**Proposed** (P372–P375, P403, P405, P406). Post-MVP ([01](01-overview.md#mvp-scope)). This design was agreed
-between a Claude thread and a Codex Astra thread, from the owner's direction. It is waiting for
-the owner to review it.
+**Confirmed** (P372, P373, P375, P403, P405, P406). Post-MVP ([01](01-overview.md#mvp-scope)).
+Full Windows parity (P374) remains **Proposed**.
 
 ## What it is (P372)
 
-The Android app is **a second client of the hub**, and it works the same way as the Windows
-window: the same attach protocol, the same behaviour, the same features. The hub still owns every
-target connection and stays the only writer of the cache (invariants 1 and 14). The phone never
-connects to a target.
+The Android app is **a second client of the hub** and uses the same attach protocol as the
+Windows window. The hub still owns every target connection and stays the only writer of the cache
+(invariants 1 and 14). The phone never connects to a target.
 
 ```
  yaac (Windows window) ──local attach──►  yaac hub  ──one stream each──►  yaacd on every target
@@ -60,8 +58,9 @@ Tailscale. The plan is in [plan/android.md](plan/android.md).
 
 ## Parity (P374)
 
-The phone has **the features of the Windows client that make sense on a phone**, plus controls for
-its own device behavior. The design work is how each feature is delivered on a small touch screen.
+The parity goal is to offer **the features of the Windows client that make sense on a phone**,
+plus controls for its own device behavior. The design work is how each feature is delivered on a
+small touch screen.
 Features with no use on a phone (diagnostics and troubleshooting, desktop renderer and window mechanics,
 desktop-only developer tooling) are marked *not needed on Android* in the list, each with its
 reason. This was the owner's call. The full list, with sources, is in

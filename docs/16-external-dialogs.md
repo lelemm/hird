@@ -1,6 +1,6 @@
 # 16 — External dialogs: a channel for integrator apps
 
-**Proposed** (P417–P420). The owner's request, branch `external-dialogs`. A plugin system is not
+**Confirmed** (P417–P422). The owner requested external dialogs. A plugin system is not
 needed yet; this is the first, narrow way for another program to reach the user through YAAC.
 
 ## What it is

@@ -45,7 +45,7 @@ the target should see the same instances.
 
 ### Harness home
 
-**Proposed (P300).** Where a harness keeps its configuration, sessions and sign-in is the
+**Confirmed (P300).** Where a harness keeps its configuration, sessions and sign-in is the
 instance's **harness home**: a typed `home` in its configuration, offered under the
 `configurableHome` capability. `yaacd` reports that capability for every instance of a kind
 that has a home (Codex, Claude Code), whatever the instance's status — it is most needed when
@@ -415,7 +415,7 @@ from what its harness documents for the mode:
 | Codex | Read only → `ask`; Auto → `workspace`; Full access → `full` (and `skipsApprovals`) | The presets' approval policy and sandbox (`on-request` + `read-only` / `workspace-write`; `never` + `danger-full-access`). |
 | Fake | `fake-ask` → `ask`; `fake-auto` → `workspace`; or whatever `FAKE_MODES` says | — |
 
-### Permission tiers (P437, Proposed)
+### Permission tiers (P437, Confirmed)
 
 **The owner's request:** one *Full access* tier that means bypass permissions on Claude Code, so
 that a worker on another harness is started at the same security level, whatever that is called
@@ -491,7 +491,7 @@ came). `yaacd` decides when to call it ([05](05-threads.md#folder-trust)); the i
 
 ### Skills are a capability
 
-**Proposed (D172, P310–P313).** A *skill* is a folder with a `SKILL.md` the agent can load. Two
+**Confirmed (D172, P310–P313).** A *skill* is a folder with a `SKILL.md` the agent can load. Two
 capabilities describe what a harness does with them; the UI branches on these, never on the
 kind:
 
@@ -534,7 +534,7 @@ harness confirmed it, never from the request alone:
 
 ### Transcription is an instance's service
 
-**Proposed (P382, P392).** A provider that can turn the user's recorded speech into text with
+**Confirmed (P382, P392).** A provider that can turn the user's recorded speech into text with
 the harness's own voice surface reports, at each probe, **`transcription`** in its instance's
 capabilities while it can do so now (signed in, allowed by policy, the surface present in this
 harness build), and its descriptor's **`transcription`**:
@@ -734,7 +734,7 @@ methods, and notifications rather than failing on them.
 
 ### Voice input (Codex)
 
-**Proposed (P382).** Verified against codex-cli 0.172.0 (the `--experimental` schema and the
+**Confirmed (P382).** Verified against codex-cli 0.172.0 (the `--experimental` schema and the
 `rust-v0.172.0` source; details in [harness surfaces](research/harness-surfaces.md#realtime-voice-verified-2026-11-27)).
 `yaacd` drives Codex's experimental `thread/realtime/*` family, but **not on the user's
 thread**:
@@ -784,7 +784,7 @@ thread**:
 
 ### Voice call (Codex)
 
-**Proposed (P391).** A voice call is Codex's own `/voice`: a speech-to-speech conversation
+**Confirmed (P391).** A voice call is Codex's own `/voice`: a speech-to-speech conversation
 with the thread, separate from dictation ([contract](plan/voice-call.md)). Verified against
 codex-cli 0.172.0 (the `--experimental` schema; `rust-v0.172.0`
 `app-server/tests/suite/v2/realtime_conversation.rs`, `tui/src/app_server_session/realtime.rs`,
@@ -890,7 +890,7 @@ Notes:
   permission checks**. That one is reported with `skipsApprovals` set, so the UI asks for
   confirmation before switching to it ([07 UI](07-ui.md#the-control-row-under-the-composer)).
   Each carries its `autonomy` ([above](#modes-and-how-permissive-they-are)) and its `tier`
-  ([P437](#permission-tiers-p437-proposed)); bypass is the only `fullAccess` one.
+  ([P437](#permission-tiers-p437-confirmed)); bypass is the only `fullAccess` one.
 - The Claude process is a child of `yaacd`. If `yaacd` dies, so does a turn in progress, and
   any request it was waiting on becomes `expired` — still visible, with its full text.
 - `supportedModels()` reports effort levels per model but has no image-input flag. The Claude
@@ -945,7 +945,7 @@ available when a refresh fails. Models with no recommendation yet show **No guid
 
 ### Voice input (Claude)
 
-**Proposed (P382, P384, P390).** Verified against Claude Code 2.1.330 and the Agent SDK 0.3.329
+**Confirmed (P382, P384, P390).** Verified against Claude Code 2.1.330 and the Agent SDK 0.3.329
 ([harness surfaces](research/harness-surfaces.md#claude-code-dictation-verified-2026-11-27)).
 `yaacd` uses Claude Code's host dictation, the `@internal` control request `dictate`, which
 sends the audio to the same speech-to-text service as `/voice`, with the CLI's own claude.ai

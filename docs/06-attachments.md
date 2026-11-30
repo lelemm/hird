@@ -265,7 +265,7 @@ is checked against `hub/upload/list` and asked again if the hub no longer has it
 bytes come back from their draft blob. Sending deletes the message's blobs and the stored
 draft. Moving a new-thread draft to a project on another target uploads every chip again there.
 
-**Drafts on the device (P393, Proposed).** A client attached to a hub on another machine (the
+**Drafts on the device (P393, Confirmed).** A client attached to a hub on another machine (the
 phone over Tailscale) keeps its drafts on the device, in `drafts.json` in its data directory,
 and sends no `hub/drafts/put`, `hub/drafts/delete` or `hub/drafts/list`: the draft store is
 not shared between clients, and no client shows another's draft. The text and chips are back
@@ -284,7 +284,7 @@ edit or at the stop: the phone's process can be killed without a stop, and a sen
 never come back in the composer when the app starts again. A refused message's draft stays in
 the file until **Edit** puts it back in the composer.
 
-### Generated documents and images (P358, Proposed)
+### Generated documents and images (P358, Confirmed)
 
 A published artifact card shows a snapshot from the agent's working directory. The thread
 record keeps its name and upload ID. Download and Open read the snapshot from the originating
@@ -292,4 +292,4 @@ target's private upload store. **Dismiss** hides the card in that conversation o
 Removing or editing the working file leaves the snapshot intact.
 If the target's temporary store was cleaned, the card reports the missing bytes on the next
 attempt. The agent can publish the same file again to restore that snapshot. See the
-[supported formats and worker card behavior](10-agent-mesh.md#presenting-generated-files-p358-proposed).
+[supported formats and worker card behavior](10-agent-mesh.md#presenting-generated-files-p358-confirmed).
