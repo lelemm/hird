@@ -65,3 +65,29 @@ A UI may have **several saved hubs**, on different builds. Every attach route is
    - **Uninstalling on Windows with the hub moved into WSL** offers to remove that WSL hub
      service too. Data is kept by default, and the uninstaller says that the Windows target
      stops being reachable.
+
+## Coordinator contract
+
+`yaac_core::update` owns the build comparison and exact release lookup. The lookup returns the
+release and its validated manifest for a complete `<version>+<id>` label. Installers select their
+platform component from that manifest and check the file's size and SHA-256 again immediately
+before installation. The hub installers keep using the shared `updater::find_manifest` or
+`updater::find_build` entry points. Android calls `NativeController.resolveUpdate(build)` on the
+update worker, passing an exact label or null for latest. On success it receives
+`{build, name, url, size, sha256}` from the manifest's `android` entry.
+
+The controller exposes `shell.updates` with `ui` (null or `{build, source}`, with source
+`hub` or `github`), `hubs` (each `{id, name, build, relation, offer}`, with relation
+`uiBehind`, `hubBehind`, `equal`, or `unknown`; offer is null or the exact build to request),
+and `daemons` (each `{id, name, status, canUpdateNow, requiresConfirmation}`).
+The existing hub progress row and update commands carry the request outcome and confirmation.
+`hub/update/request {build, opId}` is the same frozen request after hello on every route, including
+when hello reports a mismatch. Unsupported hosts return a reason.
+
+Android runs one controller per saved hub. It passes their `shell.hub` records (with the saved
+slot as `id` if needed) to `NativeController.updateOffers(ownBuild, hubsJson, latestBuild)`.
+The result has the same `ui` and `hubs` fields. Its UI action updates this phone to `ui.build`
+and each hub action goes to that hub's controller. Daemon rows and actions come from the
+individual controller's `shell.updates.daemons`. When any known hub is newer, the UI offer uses
+the highest hub build. Older hubs can be updated after the UI reaches that build. With equal
+hub builds a newer verified GitHub release can be offered to the UI.
