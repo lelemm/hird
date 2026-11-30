@@ -405,6 +405,9 @@ fn question_body(
                     sel.remove(&o.label);
                 }
             }
+            if let Some(description) = &o.description {
+                ui.label(egui::RichText::new(description).font(theme::ui(size::SMALL)).color(p.text2));
+            }
         }
         if qq.allow_other || qq.options.is_empty() {
             let other = draft.other.entry(qq.id.clone()).or_default();

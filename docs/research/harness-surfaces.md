@@ -297,13 +297,43 @@ matching rows in the mesh table further down.
 - **A per-thread `mcp_servers` entry works** on Codex, and accepts
   `default_tools_approval_mode = "approve"` — without it Codex asks the user to allow each
   call to the server, as a form request.
-- `tool_timeout_sec` is accepted on that entry; its effect was not exercised.
+- `tool_timeout_sec` is accepted on that entry. See the [foreground question probe](#foreground-user-questions-verified-2026-11-30) for measured behavior.
 - **Claude Code defers MCP tool schemas** behind its tool search, so a small model may call a
   tool with a guessed parameter name on its first try.
 - **One `yaacd mcp` bridge process costs about 80 MB** resident (a bare Node process is about
   43 MB). There is one per live Codex thread.
 - Still unsettled: tool-output-role input on Codex, whether developer instructions survive a
   cold resume, and Codex's MCP connection sharing.
+
+
+## Foreground user questions (verified 2026-11-30)
+
+A private Codex app-server **0.172.0**, with fresh `HOME` and `CODEX_HOME` and a loopback
+Responses fixture, sent the model a `request_user_input` schema in Default and Plan modes.
+With the experimental Default-mode feature off, a Default-mode call returned
+`request_user_input is unavailable in Default mode`; only the Plan call raised
+`item/tool/requestUserInput` with `isBlocking: true`, then returned the submitted answer.
+The opt-in per-thread `features.default_mode_request_user_input` override also worked.
+It sent `isBlocking: false` in Default mode and waited for the fixture's answer.
+The native schema asks for 1–3 questions with 2–3 mutually exclusive choices and has no
+multiselect. YAAC uses the full question schema through its MCP fallback in Default mode.
+The app-server can report the collaboration mode through `thread/resume` and experimental
+`thread/settings/updated`. The installed `codex features list` reports
+`mcp_tool_list_changed` under development and off by default.
+
+A stdio MCP tool that took 600 ms was called through a per-thread `mcp_servers` override.
+`tool_timeout_sec = 0` failed immediately, `0.15` failed after 150 ms, and `2` and
+`9007199254740991` completed. The CLI config parser rejected `inf` and `-1`.
+The matching release's
+[connection manager](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/codex-mcp/src/connection_manager.rs#L597-L604)
+and [binding](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/codex-mcp/src/binding.rs#L475-L515)
+apply a finite absolute deadline, defaulting to 300 seconds when omitted. YAAC uses a
+dedicated server for the question tool and leaves the mesh server's 60-second deadline in place.
+
+A YAAC `spawn_thread` probe with the installed Codex app-server and a loopback Responses
+fixture left the worker's foreground question pending for 56 seconds, replaced yaacd,
+then answered from the host protocol. The parent saw the waiting notice and Codex got the
+multiselect and Other answer through the original MCP call.
 
 ## Verified against the real Claude SDK and CLI (2026-11-20)
 

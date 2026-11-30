@@ -20,7 +20,7 @@ import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprot
 import type { MeshToolCall, MeshToolResult } from "../providers/types.js";
 import { SERVER_INSTRUCTIONS, SERVER_NAME, TOOLS, TOOL_NAMES } from "./tools.js";
 
-import { BRIDGE_MAGIC, readable } from "./link.js";
+import { BRIDGE_DISCONNECTED, BRIDGE_MAGIC, readable } from "./link.js";
 
 export { BRIDGE_MAGIC, readable };
 
@@ -71,7 +71,7 @@ export function serveBridge(socket: Socket, handle: (ticket: string, call: MeshT
       const line = buf.slice(0, nl);
       buf = buf.slice(nl + 1);
       if (!line.trim()) continue;
-      let msg: { t?: string; id?: number; ticket?: string; tool?: string; args?: Record<string, unknown>; meta?: Record<string, unknown> | null };
+      let msg: { t?: string; id?: number; ticket?: string; tool?: string; args?: Record<string, unknown>; meta?: Record<string, unknown> | null; question?: MeshToolCall["question"] };
       try {
         msg = JSON.parse(line);
       } catch {
@@ -94,7 +94,7 @@ export function serveBridge(socket: Socket, handle: (ticket: string, call: MeshT
         }
         const abort = new AbortController();
         inflight.set(id, abort);
-        void handle(ticket, { tool: msg.tool, args: msg.args ?? {}, meta: msg.meta ?? null, signal: abort.signal })
+        void handle(ticket, { tool: msg.tool, args: msg.args ?? {}, meta: msg.meta ?? null, signal: abort.signal, question: msg.question })
           .catch((e): MeshToolResult => ({ text: readable(e), isError: true }))
           .then((r) => {
             inflight.delete(id);
@@ -104,7 +104,7 @@ export function serveBridge(socket: Socket, handle: (ticket: string, call: MeshT
     }
   });
   socket.on("close", () => {
-    for (const a of inflight.values()) a.abort();
+    for (const a of inflight.values()) a.abort(BRIDGE_DISCONNECTED);
     inflight.clear();
   });
   socket.on("error", () => {});

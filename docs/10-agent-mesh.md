@@ -69,6 +69,7 @@ machine. With the hub down, unreachable, or never started:
 | `spawn_thread` on the same target, on any provider instance and model there | `spawn_thread` on another target — fails at once with a readable reason; a spawn cannot be queued |
 | `wait`, `read_thread`, `stop_thread`, `notify_when_done` for same-target threads | the same tools for threads on other targets |
 | `whoami`, `list_threads` and `list_models` for this target | `list_targets`, and listings of other targets — answered from the last roster the hub sent, marked as possibly stale |
+| User questions stay recorded on this target | Question cards and notifications reach desktop and phone when the hub reconnects |
 | The permission prompt, limits, and budget for work on this target | Budget spent on other targets, reconciled when the hub returns |
 
 `yaacd` never asks the hub for permission to do something local, never routes a local message
@@ -164,10 +165,12 @@ asks for anything, so "send that to the Claude thread" needs no explanation.
 
 ## The tools
 
-One MCP server, named `yaac`. Few tools, each doing one thing.
+The mesh tools are on the `yaac` MCP server. A harness that needs the question tool has a
+separate `yaac_questions` MCP entry so it can wait with its own tool-call deadline.
 
 | Tool | What it does |
 | --- | --- |
+| `ask_user_questions` | Ask the user 1–4 structured questions and wait for their answers when the current harness mode needs this tool ([below](#asking-the-user)). |
 | `present_artifact` | Present a user-requested generated document or image from this thread's working directory in the thread and its ancestors ([P358](#presenting-generated-files-p358-confirmed)). |
 | `whoami` | The caller's own address, title, provider, model, working directory, who spawned it, and its children. |
 | `list_targets` | The machines in this mesh: name, whether each is reachable, and how many threads are active there. Names and counts only — never the threads themselves. |
@@ -781,6 +784,34 @@ provider-specific, and hidden behind the `MeshTools` capability:
 | Claude Code | Claude Code 2.1.329 and newer launch the same stdio bridge using the Agent SDK's `mcpServersDelivery: "initialize"`. The ticket travels over stdin into the bridge's environment. Older CLIs use an SDK-hosted server until upgraded. |
 | Codex | An MCP server entry in that thread's configuration — `thread/start` accepts per-thread config, under the key `mcp_servers.yaac` — launching a small bridge by absolute path: `yaacd mcp`. The bridge connects back to `yaacd` over its local socket and carries the thread's attachment ticket in its environment. The server's tool timeout is set explicitly. |
 
+### Asking the user
+
+`ask_user_questions` takes 1–4 questions. Each has `question`, a short `header`, 2–4
+`options` with `label` and `description`, and `multiSelect`. The question card adds
+free-text Other. The foreground call waits for the user and returns `{ answers }`, keyed
+by question text. Multiple selections are joined with commas and Other is included. A
+worker's parent receives a waiting notice. The question and its answer belong to the user,
+including in Full access.
+
+Claude Code keeps its native `AskUserQuestion`. Codex uses the fallback in Default mode
+and its native `request_user_input` in Plan mode. The provider reports its native tool
+for the thread's effective collaboration mode. Codex caches its MCP tool list by default.
+A call made from the cached list in Plan mode points the agent to `request_user_input`.
+YAAC leaves Codex's experimental Default-mode native question feature at its configured
+value.
+
+YAAC writes the request durably before notifying the host and uses the existing question
+card, needs-attention state and notification path. The user answers with an operation ID.
+Interrupting the turn closes the pending question as cancelled. If Codex's MCP deadline
+ends the call, the question stays open. Its answer is queued as the user's next message,
+with the same delivery and uncertain-outcome handling as other queued user input.
+
+Codex's question server uses `tool_timeout_sec = 9007199254740991`, which accepted a tool
+call on the installed binary. The `yaac` server retains its 60-second tool deadline.
+The question bridge holds its MCP call open across a daemon restart. It reattaches to the
+same recorded request or retrieves its recorded answer, using the bridge call identity.
+If it cannot find the request, the tool reports the unconfirmed outcome.
+
 ### Reconnecting the MCP bridge (P443, Confirmed)
 
 The harness owns its bridge process. When a Claude turn survives a daemon crash or replacement
@@ -790,8 +821,10 @@ running with the SDK-hosted server get the bridge at their next supported sessio
 
 The bridge repeats a read-only identity, listing, search, or transcript query once if the local
 socket closes mid-call. It reports an unconfirmed outcome for interrupted state-changing calls.
-A silent socket returns a readable error before the 60-second harness timeout. A later call
-can open a fresh socket. Relaying messages still uses the durable queues and receipts.
+An ordinary call on a silent socket returns a readable error before the 60-second harness
+timeout. A later call can open a fresh socket. [Questions](#asking-the-user) have a separate
+server and no bridge deadline while the card is pending. Relaying messages still uses the
+durable queues and receipts.
 
 The identity block goes in through each harness's instruction hook (`developerInstructions` for
 Codex, an appended system prompt for Claude), and is supplied again whenever a thread is

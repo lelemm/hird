@@ -12,7 +12,7 @@ import { PR_TOOL_NAMES } from "../forge/tools.js";
 import { PrToolError, type PrTools } from "../forge/pr-tools.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import type {
   Address,
   FindThreadsReply,
@@ -59,6 +59,7 @@ import { BROWSER_TOOLS, inspectBrowser } from "./browser.js";
 import { createMeshServer, readable } from "./mcp.js";
 import { MeshStore, NO_TIME_LIMIT, type MessageRecord, type RootState } from "./store.js";
 import { chooseWorkerMode, ModeRefused, neverAsks, tierLabel, type ParentMode } from "./modes.js";
+import { answersByQuestion, ASK_USER_QUESTIONS, parseQuestions } from "./user-questions.js";
 import { identityBlock, type IdentityParent, TOOLS, TOOL_TIMEOUT_SECS, WAIT_MAX_SECS } from "./tools.js";
 
 // Longer than the hub’s live read deadline, shorter than the MCP bridge deadline.
@@ -583,6 +584,18 @@ export class Mesh implements CoreMeshHooks {
     try {
       let text: string;
       switch (call.tool) {
+        case ASK_USER_QUESTIONS: {
+          const resume = call.question?.resume === true;
+          const native = this.core.registry.get(rt.record.instance)?.provider?.nativeUserQuestionTool?.(rt.record.native);
+          if (native && !resume) throw new ToolError(`Use your native ${native} tool to ask the user in this mode.`);
+          const id = call.question?.id ?? `mq-${randomUUID()}`;
+          if (!/^mq-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id)) throw new ToolError("Invalid question call identity.");
+          const body = resume ? null : parseQuestions(a.questions);
+          const answer = await this.core.askMeshQuestion(rt, id, body, call.signal);
+          if (!answer) return { text: "cancelled", isError: true };
+          const recorded = rt.requests.get(id)!.meshQuestion!.body;
+          return { text: JSON.stringify({ answers: answersByQuestion(recorded, answer) }), isError: false };
+        }
         case "list_skills": {
           const skills = await this.catalog.list();
           text = skills.length ? skills.map(s => `${s.id} (${s.automatic ? "auto when relevant" : "manual"}): ${s.description}`).join("\n") : "No catalog skills.";

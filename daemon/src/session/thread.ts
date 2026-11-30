@@ -13,6 +13,7 @@ import type {
   OriginKind,
   ProjectRef,
   AutomaticResolution,
+  QuestionRequest,
   RequestResolution,
   RequestState,
   RunningCommand,
@@ -179,6 +180,14 @@ export interface RequestRecord {
   secretQuestions: string[];
   /** Only stored when the original tool approval was eligible for P342. */
   approval?: Extract<import("../providers/types.js").RaisedRequest, { requestKind: "approval" }>;
+  /** A question owned by yaacd. The body also repairs a crash before the journal append. */
+  meshQuestion?: {
+    body: QuestionRequest;
+    openedAt: string;
+    detached?: boolean;
+    /** The user answered after the tool could no longer receive a result. */
+    followupOp?: string;
+  };
   submittedBy?: Driver | null;
   /** Set while yaacd answers it itself (P342): the never-ask mode that made it automatic. */
   automatic?: AutomaticResolution | null;

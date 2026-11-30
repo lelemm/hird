@@ -524,6 +524,10 @@ export class ClaudeProvider implements HarnessProvider {
    * with Claude's turn. Older CLIs keep the SDK server because they cannot receive private
    * stdio credentials over the initialize request.
    */
+  nativeUserQuestionTool(): string {
+    return ASK_TOOL;
+  }
+
   attachMesh(hooks: MeshHooks | null): void {
     this.meshAttached = !!hooks;
     if (!hooks) {

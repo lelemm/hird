@@ -11,10 +11,10 @@ import { once } from "node:events";
 import * as path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { client, fakeOf, startDaemon, startThread, tmpHome, until } from "./helpers.js";
+import { client, fakeOf, opId, startDaemon, startThread, tmpHome, until } from "./helpers.js";
 import { encodeMessage } from "../src/protocol/rpc.js";
 import { encodeMessageFrame } from "../src/protocol/frame.js";
-import { untilIdle } from "./mesh-helpers.js";
+import { kinds, untilIdle } from "./mesh-helpers.js";
 
 const BUNDLE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../yaacd.mjs");
 /** The bridge's own minimal bundle (no SDK, no providers), which yaacd launches when it exists. */
@@ -271,6 +271,64 @@ test("the same MCP bridge reconnects after yaacd drops it, and repeats only the 
   } finally {
     await mcp.close();
     await new Promise<void>((resolve) => server.close(() => resolve()));
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("a foreground question reattaches over the same stdio session after yaacd restarts", async () => {
+  const home = tmpHome("ymb-question-");
+  const entry = path.join(home, "disabled-autostart.mjs");
+  // The test restarts yaacd in-process and supplies the fake harness's surviving turn.
+  fs.writeFileSync(entry, "");
+  const start = () => startDaemon(home, { mesh: { tickMs: 0 } });
+  let d = await start();
+  let c = await client(d);
+  let mcp: McpProcess | undefined;
+  let stopOriginalTurn: (() => Promise<void>) | undefined;
+  try {
+    const { threadId, turnId } = await startThread(c, "/fake sleep 30000", { cwd: home });
+    const rt = d.core.thread(threadId)!;
+    const native = rt.record.native;
+    const fake = fakeOf(d);
+    const att = fake.meshAttachment(native)!;
+    const stdio = att.stdio();
+    mcp = new McpProcess({ ...process.env, ...stdio.env, YAAC_MCP_QUESTIONS: "1", YAAC_DAEMON_ENTRY: entry }, [SMALL]);
+    const tools = (await mcp.request("tools/list", {})).result.tools;
+    assert.deepEqual(tools.map((tool: { name: string }) => tool.name), ["ask_user_questions"]);
+    let settled = false;
+    const answer = mcp.request("tools/call", { name: "ask_user_questions", _meta: { threadId: native }, arguments: {
+      questions: [{ question: "Continue?", header: "Continue", multiSelect: false, options: [
+        { label: "Yes", description: "Continue." }, { label: "No", description: "Stop." },
+      ] }],
+    } }).then(result => { settled = true; return result; });
+    const pending = await until(async () => (await kinds(c, threadId, "request"))[0]);
+    assert.equal(settled, false);
+
+    // Stop the bridge's daemon underneath it while the harness stays alive.
+    // Keep the fake harness from simulating a turn end on daemon disposal.
+    fake.dispose = async () => {};
+    stopOriginalTurn = () => fake.interrupt(native, turnId);
+    await c.close();
+    await d.stop("replace");
+    fs.writeFileSync(path.join(fake.options.storeDir, "survivors.json"), JSON.stringify([{ native, turnId }]));
+    d = await start();
+    c = await client(d);
+    assert.equal(d.core.thread(threadId)!.activeTurn, turnId);
+    assert.deepEqual((await kinds(c, threadId, "request")).map(i => [i.requestId, i.state]), [[pending.requestId, "pending"]]);
+    assert.equal(settled, false);
+
+    await c.request("request/respond", { opId: opId(), threadId, requestId: pending.requestId,
+      response: { requestKind: "question", answers: { q1: { other: "After the break" } } } });
+    assert.equal((await answer).result.content[0].text, '{"answers":{"Continue?":"After the break"}}');
+    assert.equal((await kinds(c, threadId, "request")).length, 1);
+    assert.equal(d.core.thread(threadId)!.userQueue.length, 0);
+    fakeOf(d).finishSurvivor(native, "finished");
+    await untilIdle(d, threadId);
+  } finally {
+    await stopOriginalTurn?.();
+    await mcp?.close();
+    await c.close();
+    await d.stop("test");
     fs.rmSync(home, { recursive: true, force: true });
   }
 });
