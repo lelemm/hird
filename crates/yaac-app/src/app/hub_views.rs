@@ -132,7 +132,7 @@ pub(crate) struct PcUpdate {
 pub(crate) fn pc_update(pc: &str, own: &str, hub: &yaac_core::state::HubState) -> Option<PcUpdate> {
     use yaac_core::state::HostUpdatePhase as P;
     let offered = yaac_core::update::offers_host_update(own, hub.build.as_deref());
-    let update = hub.host_update.as_ref().filter(|u| u.requested_here);
+    let update = hub.host_update.as_ref().filter(|u| u.requested_here || matches!(u.phase, P::Failed(_) | P::Succeeded(_)));
     if !offered && update.is_none() {
         return None;
     }
@@ -147,9 +147,7 @@ pub(crate) fn pc_update(pc: &str, own: &str, hub: &yaac_core::state::HubState) -
         failed: false,
         confirm: (
             format!("Update YAAC on {pc}?"),
-            format!("{pc} downloads YAAC {own} from GitHub, checks it against the release, and restarts its hub on it; \
-                if the new build does not answer, the hub goes back to the one it runs now. Running turns keep going on \
-                the targets, and this window reconnects by itself."),
+            crate::updater::hub_update_confirmation(pc, own, hub.hub_kind),
         ),
     };
     match update.map(|u| &u.phase) {
@@ -162,6 +160,7 @@ pub(crate) fn pc_update(pc: &str, own: &str, hub: &yaac_core::state::HubState) -
         Some(P::Installing) => view.status = Some(format!("{pc} is installing YAAC {target} and restarting its hub.")),
         Some(P::Restarting) => view.status = Some(format!("{pc} is restarting its hub… This window reconnects when it is back.")),
         Some(P::Other(phase)) => view.status = Some(format!("{pc}: {phase}")),
+        Some(P::Succeeded(message)) => view.status = Some(message.clone()),
         Some(P::Failed(why)) => {
             view.status = Some(why.clone());
             view.failed = true;
@@ -351,7 +350,10 @@ mod pc_update_tests {
         let view = pc_update("arch", own, &hub("0.1.0+1063")).unwrap();
         assert_eq!(view.button.as_deref(), Some("Update YAAC on arch to build 1066"));
         assert_eq!(view.detail, "arch runs YAAC 0.1.0+1063; this window runs 0.1.0+1066.");
-        assert!(view.confirm.1.contains("goes back to the one it runs now"));
+        let windows = HubState { hub_kind: Some(yaac_protocol::attach::HubKind::Windows), ..hub("0.1.0+1063") };
+        let text = pc_update("desk", own, &windows).unwrap().confirm.1;
+        assert!(text.contains("Windows Setup replaces the shared Windows window and hub executable."));
+        assert!(!text.contains("restores"));
         assert!(!view.failed && view.status.is_none());
 
         let mut state = hub("0.1.0+1063");

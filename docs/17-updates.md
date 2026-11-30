@@ -105,3 +105,23 @@ hub builds a newer verified GitHub release can be offered to the UI.
 The desktop keeps the last observed build for each saved route. It refreshes inactive local
 socket and Tailscale routes in the background and observes a bridged hub through its normal
 attach when selected. Unknown builds cannot establish that every saved hub is equal.
+
+## Windows and WSL hosts
+
+Admission includes an optional `hubKind` in `hub/hello`. A native Windows hub reports
+`windows`; a WSL system-service hub reports `wsl`. UIs use it to describe the steps of an
+update before confirmation. Older hubs may omit the field.
+
+- **Native Windows.** The hub verifies Windows Setup immediately before launch. Setup closes
+  the hub and window, updates the shared per-user installation, then starts the wanted hub and
+  relaunches the window. The Windows installation has no binary rollback. The update record
+  shows whether Setup completed and whether the requested hub build answered on reconnect.
+- **WSL.** A live WSL hub verifies both assets and clears the Windows interop bridge before
+  Windows Setup. After successful Setup it replaces the Linux hub binary and restarts its
+  service. The Windows window can send the same request over its bridge. If Windows already
+  runs the requested build, the operation needs only the WSL step. The service can restore the previous Linux binary on a failed startup. A failure
+  after Setup identifies the Windows build as updated and offers recovery for the WSL hub.
+- **Setup and Uninstall.** Both request release of the Windows interop bridge through a
+  session-local event. A bridge from before the event can be released through the WSL service's
+  P416 maintenance session. Uninstall offers to disable and remove that service separately,
+  keeps its data, and tells the user the Windows target becomes unreachable.

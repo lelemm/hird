@@ -613,6 +613,7 @@ fn view(
             "reachable": footer.reachable, "up": footer.up, "down": footer.down,
             "attached": state.hub.attached, "unreachable": app.hub_unreachable(),
             "movedFrom": state.hub.moved_from,
+            "hubKind": state.hub.hub_kind,
             "build": state.hub.build,
             // Which hub this is (docs/14-android.md#several-hubs): its stable id and machine
             // name from `hub/hello` (null from an older hub), and the address dialled.

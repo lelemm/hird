@@ -1514,11 +1514,15 @@ fn about(app: &YaacApp) -> Value {
 /// A phone newer than its PC's hub: **Update YAAC on <pc> to <build>**, and how that update
 /// stands (`hub/update/request`, docs/install.md#updating-from-the-phone). Only for a hub on
 /// another computer, and only while the phone's build is the newer release.
-fn host_update_section(app: &YaacApp) -> Option<Value> {
+fn host_update_pc(app: &YaacApp) -> Option<String> {
     #[cfg(feature = "hub")]
-    return host_update_view(&app.update_hub_name()?, crate::BUILD, &app.client.state.hub);
+    return app.update_hub_name();
     #[cfg(not(feature = "hub"))]
-    return host_update_view(&app.remote_pc()?, crate::BUILD, &app.client.state.hub);
+    app.remote_pc()
+}
+
+fn host_update_section(app: &YaacApp) -> Option<Value> {
+    host_update_view(&host_update_pc(app)?, crate::BUILD, &app.client.state.hub)
 }
 
 /// The same row on its own, for the shell (`shell.hub.pcUpdate`): a phone newer than the hub
@@ -1531,7 +1535,7 @@ pub(super) fn host_update_row(app: &YaacApp) -> Option<Value> {
 fn host_update_view(pc: &str, own: &str, hub: &yaac_core::state::HubState) -> Option<Value> {
     use yaac_core::state::HostUpdatePhase as P;
     let offered = yaac_core::update::offers_host_update(own, hub.build.as_deref());
-    let update = hub.host_update.as_ref().filter(|u| u.requested_here);
+    let update = hub.host_update.as_ref().filter(|u| u.requested_here || matches!(u.phase, P::Failed(_) | P::Succeeded(_)));
     if !offered && update.is_none() {
         return None;
     }
@@ -1541,14 +1545,12 @@ fn host_update_view(pc: &str, own: &str, hub: &yaac_core::state::HubState) -> Op
         "kind": "primary",
         "confirm": {
             "title": format!("Update YAAC on {pc}?"),
-            "text": format!("{pc} downloads YAAC {own} from GitHub, checks it, and installs it. Its hub (and on \
-                Windows its window) starts again on the new build; a Linux hub whose new build does not answer goes \
-                back to the old one. Running turns keep going on the targets, and this phone reconnects by itself."),
+            "text": crate::updater::hub_update_confirmation(pc, own, hub.hub_kind),
             "ok": "Update"
         }
     }));
     let mut row = json!({ "id": "pc", "label": format!("YAAC on {pc}"),
-        "detail": format!("{pc} runs YAAC {}; this phone runs {own}.", hub.build.as_deref().unwrap_or("?")) });
+        "detail": format!("{pc} runs YAAC {}; this device runs {own}.", hub.build.as_deref().unwrap_or("?")) });
     match update.map(|u| &u.phase) {
         None => row["actions"] = json!([button()]),
         Some(P::Requesting) => row["status"] = json!(format!("Asking {pc} to update…")),
@@ -1557,8 +1559,9 @@ fn host_update_view(pc: &str, own: &str, hub: &yaac_core::state::HubState) -> Op
             row["fields"] = json!([{ "id": "progress", "type": "progress", "value": (*total > 0).then(|| (100.0 * *done as f64 / *total as f64).min(100.0)) }]);
         }
         Some(P::Installing) => row["status"] = json!(format!("{pc} is installing YAAC {own} and restarting its hub.")),
-        Some(P::Restarting) => row["status"] = json!(format!("{pc} is updating… This phone reconnects when it is back.")),
+        Some(P::Restarting) => row["status"] = json!(format!("{pc} is updating… This device reconnects when it is back.")),
         Some(P::Other(phase)) => row["status"] = json!(format!("{pc}: {phase}")),
+        Some(P::Succeeded(message)) => row["status"] = json!(message),
         Some(P::Failed(why)) => {
             row["status"] = json!(why);
             row["tone"] = json!("error");
@@ -1961,7 +1964,7 @@ pub(super) fn command(
             app.updater.download();
             return Ok(());
         }
-        "pc.update" => {
+        "pc.update" if host_update_pc(app).is_some() => {
             app.client.request_host_update();
             return Ok(());
         }

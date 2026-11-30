@@ -1,0 +1,220 @@
+//! Durable outcomes for the two binaries serviced by Windows Setup.
+use std::io::Write as _;
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+use yaac_hub::service_update::{REPORT_FOR, now_ms};
+use yaac_protocol::{
+    OpId,
+    attach::{
+        HostUpdateProgress,
+        host_update::{FAILED, SUCCEEDED},
+    },
+};
+
+const FILE: &str = "windows-update.json";
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum Outcome {
+    Running,
+    Done,
+    Failed,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Step {
+    Preflight,
+    Windows,
+    Wsl,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Record {
+    pub(crate) op: OpId,
+    pub(crate) build: String,
+    pub(crate) preflight: Option<Outcome>,
+    pub(crate) windows: Option<Outcome>,
+    pub(crate) wsl: Option<Outcome>,
+    pub(crate) message: Option<String>,
+    at_ms: i64,
+}
+
+impl Record {
+    pub(crate) fn new(op: OpId, build: &str) -> Self {
+        Self {
+            op,
+            build: build.into(),
+            preflight: None,
+            windows: None,
+            wsl: None,
+            message: None,
+            at_ms: now_ms(),
+        }
+    }
+
+    pub(crate) fn read(dir: &Path) -> Option<Self> {
+        serde_json::from_slice(&std::fs::read(dir.join(FILE)).ok()?).ok()
+    }
+
+    pub(crate) fn set(
+        &mut self,
+        dir: &Path,
+        step: Step,
+        outcome: Outcome,
+        message: Option<String>,
+    ) -> Result<(), String> {
+        *match step {
+            Step::Preflight => &mut self.preflight,
+            Step::Windows => &mut self.windows,
+            Step::Wsl => &mut self.wsl,
+        } = Some(outcome);
+        self.message = message;
+        self.at_ms = now_ms();
+        self.write(dir)
+            .map_err(|e| format!("Could not save the Windows update outcome: {e}"))
+    }
+
+    fn write(&self, dir: &Path) -> std::io::Result<()> {
+        std::fs::create_dir_all(dir)?;
+        let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+        serde_json::to_writer(&mut tmp, self).map_err(std::io::Error::other)?;
+        tmp.flush()?;
+        tmp.as_file().sync_all()?;
+        tmp.persist(dir.join(FILE))?;
+        Ok(())
+    }
+
+    /// Record the beginning before acting. If the process goes away, Running is uncertain.
+    pub(crate) fn run(
+        &mut self,
+        dir: &Path,
+        step: Step,
+        action: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
+        self.set(dir, step, Outcome::Running, None)?;
+        match action() {
+            Ok(()) => self.set(dir, step, Outcome::Done, None),
+            Err(why) => {
+                self.set(dir, step, Outcome::Failed, Some(why.clone()))?;
+                Err(why)
+            }
+        }
+    }
+
+    pub(crate) fn report(
+        &self,
+        own: &str,
+        service_failure: Option<String>,
+    ) -> Option<HostUpdateProgress> {
+        if now_ms().saturating_sub(self.at_ms) >= REPORT_FOR.as_millis() as i64 {
+            return None;
+        }
+        let (phase, message) = if let Some(why) = &self.message {
+            (FAILED, why.clone())
+        } else if let Some(why) = service_failure {
+            (
+                FAILED,
+                format!(
+                    "Windows Setup finished. {why} Choose Update again to recover the WSL hub."
+                ),
+            )
+        } else if self.windows == Some(Outcome::Done)
+            && self.wsl == Some(Outcome::Running)
+            && self.build == own
+        {
+            (
+                SUCCEEDED,
+                format!(
+                    "Windows Setup finished and the WSL hub is answering on YAAC {}.",
+                    self.build
+                ),
+            )
+        } else if self.wsl == Some(Outcome::Done)
+            || (self.windows == Some(Outcome::Done) && self.build == own)
+        {
+            (
+                SUCCEEDED,
+                format!(
+                    "Windows Setup finished and the hub is answering on YAAC {}.",
+                    self.build
+                ),
+            )
+        } else if self.windows == Some(Outcome::Running) && self.wsl.is_none() && self.build == own
+        {
+            (
+                SUCCEEDED,
+                format!(
+                    "Windows Setup finished and the native hub is answering on YAAC {}.",
+                    self.build
+                ),
+            )
+        } else {
+            let step = if self.wsl == Some(Outcome::Running) {
+                "Windows Setup finished. The WSL hub update outcome is uncertain."
+            } else if self.windows == Some(Outcome::Running) {
+                "The Windows Setup outcome is uncertain."
+            } else {
+                "The Windows update preflight did not report completion."
+            };
+            (
+                FAILED,
+                format!("{step} Check the update log. Choose Update to recover."),
+            )
+        };
+        Some(HostUpdateProgress {
+            op_id: self.op.clone(),
+            build: self.build.clone(),
+            phase: phase.into(),
+            done: 0,
+            total: 0,
+            message: Some(message),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn persists_windows_success_and_wsl_failure_for_recovery() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path();
+        let mut r = Record::new(OpId::new("step-1"), "0.1.0+2");
+        r.run(path, Step::Preflight, || Ok(())).unwrap();
+        r.run(path, Step::Windows, || Ok(())).unwrap();
+        let error =
+            "Windows Setup finished. The WSL hub could not be replaced. Choose Update to recover.";
+        assert_eq!(
+            r.run(path, Step::Wsl, || Err(error.into())),
+            Err(error.into())
+        );
+        let r = Record::read(path).unwrap();
+        assert_eq!(r.preflight, Some(Outcome::Done));
+        assert_eq!(r.windows, Some(Outcome::Done));
+        assert_eq!(r.wsl, Some(Outcome::Failed));
+        assert_eq!(
+            r.report("0.1.0+1", None).unwrap().message.as_deref(),
+            Some(error)
+        );
+    }
+
+    #[test]
+    fn interrupted_setup_is_uncertain_until_the_new_native_hub_answers() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut r = Record::new(OpId::new("step-2"), "0.1.0+2");
+        r.set(dir.path(), Step::Windows, Outcome::Running, None)
+            .unwrap();
+        let r = Record::read(dir.path()).unwrap();
+        assert!(
+            r.report("0.1.0+1", None)
+                .unwrap()
+                .message
+                .unwrap()
+                .contains("uncertain")
+        );
+        assert_eq!(r.report("0.1.0+2", None).unwrap().phase, "succeeded");
+    }
+}

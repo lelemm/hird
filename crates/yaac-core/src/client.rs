@@ -1191,6 +1191,7 @@ impl Client {
                     return;
                 }
                 self.expected_hub_id = hello.hub_id.clone().filter(|id| !id.is_empty());
+                self.state.hub.hub_kind = hello.hub_kind;
                 self.host_update_after_hello(&hello.build);
                 if hello.build != self.build {
                     // The hub accepted the hello but is another build: only `hub/shutdown` is
@@ -3530,14 +3531,21 @@ impl Client {
     /// docs/install.md#updating-from-the-phone). Once per tap: nothing while one runs, and
     /// never sent again by itself. Only when [`crate::update::offers_host_update`] holds.
     pub fn request_host_update(&mut self) {
+        self.request_host_update_to(self.build.clone());
+    }
+
+    /// A desktop updating its own PC through its WSL hub can request the exact build it has
+    /// selected for Windows Setup. The same request then services both installations.
+    pub fn request_host_update_to(&mut self, build: String) -> bool {
         if self.state.hub.host_update.as_ref().is_some_and(|u| u.phase.active())
-            || !crate::update::offers_host_update(&self.build, self.state.hub.build.as_deref())
+            || !crate::update::offers_host_update(&build, self.state.hub.build.as_deref())
         {
-            return;
+            return false;
         }
         let op = self.op_id();
-        self.state.hub.host_update = Some(HostUpdate { build: self.build.clone(), phase: HostUpdatePhase::Requesting, requested_here: true });
-        self.request(attach::names::UPDATE_REQUEST, json!({ "build": self.build, "opId": op }), Call::HostUpdate);
+        self.state.hub.host_update = Some(HostUpdate { build: build.clone(), phase: HostUpdatePhase::Requesting, requested_here: true });
+        self.request(attach::names::UPDATE_REQUEST, json!({ "build": build, "opId": op }), Call::HostUpdate);
+        true
     }
 
     /// Asks the hub where it could move (`hub/transfer/candidates`); the answer replaces the
@@ -3585,6 +3593,7 @@ impl Client {
             phase::DOWNLOADING => HostUpdatePhase::Downloading { done: p.done, total: p.total },
             phase::INSTALLING => HostUpdatePhase::Installing,
             phase::FAILED => HostUpdatePhase::Failed(p.message.unwrap_or_else(|| "The update failed.".into())),
+            phase::SUCCEEDED => HostUpdatePhase::Succeeded(p.message.unwrap_or_else(|| "The update finished.".into())),
             other => HostUpdatePhase::Other(other.to_owned()),
         };
         let requested_here = self.state.hub.host_update.as_ref().is_some_and(|u| u.requested_here && u.build == p.build);
@@ -3596,6 +3605,7 @@ impl Client {
             match &next {
                 HostUpdatePhase::Installing => self.error(None, format!("Updating YAAC to build {number}, requested from another device. YAAC closes and starts again in a moment.")),
                 HostUpdatePhase::Failed(why) => self.error(None, format!("The update to YAAC build {number}, requested from another device, failed: {why}")),
+                HostUpdatePhase::Succeeded(_) => {},
                 _ => self.error(None, format!("Updating YAAC to build {number}, requested from another device.")),
             }
         }

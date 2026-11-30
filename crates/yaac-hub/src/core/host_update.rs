@@ -101,6 +101,7 @@ impl Core {
         }
         let op = p.op_id;
         let build = wanted.to_owned();
+        self.cfg.platform_update_report = None;
         self.host_update = Some(Running { op: op.clone(), build: build.clone(), phase: CHECKING, wsl, restarts, done: 0, total: 0, request: Some((client, id.clone())) });
         self.host_update_announce();
         let tx = self.tx.clone();
@@ -150,7 +151,11 @@ impl Core {
                     }
                 }
                 crate::core::log(format!("the update to {build} failed: {message}"));
-                self.host_update_notify(&HostUpdateProgress { op_id: op, build, phase: FAILED.into(), done: 0, total: 0, message: Some(message) });
+                let progress = HostUpdateProgress { op_id: op, build, phase: FAILED.into(), done: 0, total: 0, message: Some(message) };
+                if resume {
+                    self.cfg.platform_update_report = Some(progress.clone());
+                }
+                self.host_update_notify(&progress);
             }
             Event::Installing { op, ready } if op == r.op => {
                 r.phase = INSTALLING;
@@ -175,6 +180,15 @@ impl Core {
     /// After a client's `hub/hello`: how the last update of this hub's binary ended, when it
     /// failed or was rolled back a short while ago ([`crate::service_update::report`]).
     pub(super) fn host_update_report(&self, client: ClientKey) {
+        if self.host_update.is_some() {
+            return;
+        }
+        if let Some(progress) = &self.cfg.platform_update_report {
+            if let Some(c) = self.clients.get(&client).filter(|c| c.hello != Hello::None) {
+                let _ = c.tx.send(Message::notification(attach::names::UPDATE_PROGRESS, to_value(progress)));
+            }
+            return;
+        }
         let Some(progress) = self.cfg.host_update_report.as_ref() else { return };
         let Some(record) = crate::service_update::read_record(&self.cfg.paths.data_dir).ok().flatten()
             .filter(|r| r.op_id == progress.op_id) else { return };
