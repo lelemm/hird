@@ -2,29 +2,84 @@
 
 ## Linux desktop on Arch
 
-Download `yaac-linux-x86_64.tar.gz` from the same release as the hub. Check the archive's
-size and SHA-256 against its `desktop-linux-x86_64` entry in `manifest.json`. It contains the
-egui desktop binary, an application launcher, and an icon. The binary targets x86_64 Linux
-with glibc 2.35 or later.
+Download `yaac-linux-x86_64.tar.gz` from the same release as the hub, and that release's
+`manifest.json`. The archive holds the egui desktop binary, an application launcher, an icon,
+`install.sh` and `uninstall.sh`. The binary targets x86_64 Linux with glibc 2.35 or later.
 
 In a Hyprland session, use your GPU's EGL/OpenGL and Vulkan drivers (Mesa or the matching
 NVIDIA userspace drivers). The file picker uses `xdg-desktop-portal` and a FileChooser
 backend such as `xdg-desktop-portal-gtk`, which can run alongside
 `xdg-desktop-portal-hyprland`. For rendering in software, install Mesa's CPU drivers.
 
+### Install from zero
+
+With `manifest.json` in the same directory as the archive:
+
 ```sh
 tar -xzf yaac-linux-x86_64.tar.gz
-cd yaac-linux-x86_64
-install -D -m 755 yaac "$HOME/.local/bin/yaac"
-data_dir="${XDG_DATA_HOME:-$HOME/.local/share}"
-install -D -m 644 yaac.desktop "$data_dir/applications/yaac.desktop"
-install -D -m 644 yaac.svg "$data_dir/icons/hicolor/scalable/apps/yaac.svg"
+./yaac-linux-x86_64/install.sh
 ```
 
-The launcher looks for `yaac` on the session's `PATH`. Include `~/.local/bin` there or set
-`Exec` in the installed desktop entry to the binary's absolute path. If you already use
-`~/.local/bin/yaac` for the headless hub, install the window at a separate path and set
-`Exec` accordingly.
+`install.sh` runs as you, never as root (17-updates rule 6). It:
+
+- checks the archive's size and SHA-256 against its `desktop-linux-x86_64` entry in
+  `manifest.json` (using `python3` or `jq`), and checks that the binary prints that build's
+  `yaac --version`. If the check fails, it installs nothing. Without a manifest beside the
+  archive, it says the archive was not checked. To check it by hand, compare
+  `wc -c` and `sha256sum` of the archive with the manifest entry. `--no-verify` skips the
+  check.
+- installs `~/.local/bin/yaac`, `$XDG_DATA_HOME/applications/yaac.desktop` and
+  `$XDG_DATA_HOME/icons/hicolor/scalable/apps/yaac.svg` (`$XDG_DATA_HOME` defaults to
+  `~/.local/share`). Each file is renamed into place over a temporary copy. The launcher's
+  `Exec` is the binary's absolute path, so it works when the session's `PATH` lacks
+  `~/.local/bin`. It never adds an argument such as `--hub`.
+- copies `uninstall.sh` to `$XDG_DATA_HOME/yaac/uninstall.sh`. It records the four files in
+  `$XDG_DATA_HOME/yaac/installed-files`, and the uninstaller removes only these.
+- refreshes the desktop and icon caches with `update-desktop-database` and
+  `gtk-update-icon-cache`, if they are installed.
+- never creates, starts or restarts a hub, and never touches settings or data. It prints what
+  it did and how to start YAAC: from the application launcher, or `~/.local/bin/yaac`.
+
+If you already use `~/.local/bin/yaac` for a manually installed headless hub, the window's
+binary replaces it. It is the same program with a window.
+
+### Upgrade
+
+Run the new archive's `install.sh` the same way. It is idempotent, and on an existing install
+it acts as an upgrade: it says which build it replaced. An open window keeps its build until
+restarted. On an upgrade it runs the new build's `yaac autostart sync`, so the app updates a
+wanted local hub's login start (its systemd user unit, or the XDG entry). It does not restart
+that hub. A newer window offers **Update YAAC on this computer** (rule 1). The window's own
+updater ([P436](#updating-on-linux-p436)) updates the same three paths in place. It keeps the
+absolute `Exec` line, so the two ways of updating can be mixed.
+
+### Remove
+
+```sh
+~/.local/share/yaac/uninstall.sh            # keeps settings and data
+~/.local/share/yaac/uninstall.sh --purge    # also deletes them, after typing "delete"
+```
+
+The archive's own `uninstall.sh` works the same way. If a hub runs or is set up on this
+computer (its systemd user unit, its XDG login entry, or its socket), the uninstaller asks the
+app to stop it: `yaac hub --retire` (as removing **This PC** in Settings → Hubs), then
+`yaac autostart off`. The agents on the targets keep running. Only if the app cannot do that
+does it disable the unit and remove the unit files YAAC writes (`yaac-hub.service`,
+`yaac-hub-rollback.service`, the `60-yaac-rollback.conf` and `90-yaac-keep-agents.conf`
+drop-ins) and the login entry. It
+then removes the files listed in `installed-files`, and nothing else.
+
+Settings (`$XDG_CONFIG_HOME/yaac`) and data (`$XDG_DATA_HOME/yaac`) are kept unless `--purge`
+is given. `--purge` asks for confirmation, or takes `--yes` instead. It refuses if the hub
+might still be running. `~/.yaac`, the agent daemon a hub uses to run agents on this computer,
+is always kept, because a hub elsewhere may use this computer as an SSH target. Delete it by
+hand if no hub does. Hubs on other computers are not touched.
+
+`scripts/test-linux-install.sh` tests install, upgrade, the manifest check, uninstall and
+`--purge` in a temporary `HOME`. With an extracted archive as its argument, it also installs and
+removes the real binary. CI runs it on every Linux desktop build.
+
+### Using it
 
 Enable **Settings → Android → Allow the Android client over Tailscale** on the hub's
 computer. Sign into Tailscale with the same account on Arch. Open YAAC and enter the hub's
