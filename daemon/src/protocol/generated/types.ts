@@ -5427,6 +5427,13 @@ export interface SpawnThreadQuery {
    */
   ancestors?: Address[];
   /**
+   * The caller as its own target describes it (title, provider, model), so that the worker
+   * is told by name who its parent is (P442). Only a label: the parent is the stamped
+   * `caller`, never this peer's `address`. Absent: an older `yaacd`; the label falls back to
+   * the address.
+   */
+  callerPeer?: MeshPeer | null;
+  /**
    * Working directory on the destination. When absent, the destination resolves "the same
    * project" from `projectKey`; it confirms the directory exists before starting anything.
    */

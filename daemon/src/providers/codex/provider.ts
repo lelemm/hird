@@ -101,6 +101,8 @@ export interface CodexThreadSetupRequest {
   /** The thread being resumed, or the fork's source; null for `start`. */
   thread: NativeId | null;
   cwd: string | null;
+  /** `start` for `spawn_thread`: the parent's address (`StartThreadParams.spawnedBy`). */
+  spawnedBy?: string | null;
 }
 
 export type CodexThreadSetupHook = (req: CodexThreadSetupRequest) => CodexThreadSetup | null | Promise<CodexThreadSetup | null>;
@@ -361,7 +363,7 @@ export class CodexProvider implements HarnessProvider {
       return;
     }
     this.setThreadSetupHook((req) => {
-      const att = hooks.open({ native: req.phase === "resume" ? req.thread : null, cwd: req.cwd, phase: req.phase });
+      const att = hooks.open({ native: req.phase === "resume" ? req.thread : null, cwd: req.cwd, phase: req.phase, spawnedBy: req.spawnedBy ?? null });
       if (!att) return null;
       const stdio = att.stdio();
       return {
@@ -988,7 +990,7 @@ export class CodexProvider implements HarnessProvider {
   async startThread(params: StartThreadParams, input: ProviderInput): Promise<{ thread: NativeId; turn: TurnId }> {
     const conn = await this.ensure();
     const mode = findMode(params.mode);
-    const { params: extras, bind } = await this.setupWithBind({ phase: "start", thread: null, cwd: params.cwd });
+    const { params: extras, bind } = await this.setupWithBind({ phase: "start", thread: null, cwd: params.cwd, spawnedBy: params.spawnedBy ?? null });
     const r = (await conn.request("thread/start", {
       cwd: params.cwd,
       ...(params.model ? { model: params.model } : {}),

@@ -1071,6 +1071,25 @@ test("the mesh hook's MCP servers and system-prompt text reach the SDK options, 
   await r.provider.dispose();
 });
 
+test("a worker's parent reaches the mesh hook for its first query only (P442)", async () => {
+  const r = rig({ idleMs: 30 });
+  const seen: Array<string | null> = [];
+  r.provider.setThreadExtras((t) => {
+    seen.push(t.spawnedBy ?? null);
+    return { appendSystemPrompt: t.spawnedBy ? `Worker of ${t.spawnedBy}.` : "Resumed." };
+  });
+  const started = await r.provider.startThread({ cwd: r.dir, spawnedBy: "tg_a/t_lead" }, input("hello"));
+  const q = r.sdk.queries.at(-1)!;
+  await q.nextUser();
+  assert.deepEqual(q.options.systemPrompt, { type: "preset", preset: "claude_code", append: "Worker of tg_a/t_lead." });
+  q.push(result());
+  await until(() => q.closed, "idle close");
+  // Later opens have the thread's record; the provider does not carry the parent on.
+  await r.provider.startTurn(started.thread, input("again"), {});
+  assert.deepEqual(seen, ["tg_a/t_lead", null]);
+  await r.provider.dispose();
+});
+
 test("Claude owns the mesh stdio bridge and receives its ticket in initialize", async () => {
   const r = rig();
   const binding = { command: "/fake/node", args: ["/fake/yaacd-mcp.mjs"], env: { YAAC_MCP_TICKET: "ticket" } };

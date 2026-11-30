@@ -293,6 +293,12 @@ pub struct SpawnThreadQuery {
     /// worker starts in its harness's default mode.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_mode: Option<Box<ModeInfo>>,
+    /// The caller as its own target describes it (title, provider, model), so that the worker
+    /// is told by name who its parent is (P442). Only a label: the parent is the stamped
+    /// `caller`, never this peer's `address`. Absent: an older `yaacd`; the label falls back to
+    /// the address.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller_peer: Option<Box<MeshPeer>>,
 }
 
 /// `findThreads`: find threads across every target by id or fuzzy title. Answered by the hub

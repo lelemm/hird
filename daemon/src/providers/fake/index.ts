@@ -472,7 +472,7 @@ export class FakeProvider implements HarnessProvider {
       settings: { model: params.model ?? "fake-large", effort: params.effort ?? null, mode: params.mode ?? this.defaultMode },
       turnLog: [],
     };
-    this.attachMeshTo(native, params.cwd, "start");
+    this.attachMeshTo(native, params.cwd, "start", params.spawnedBy ?? null);
     const turn = await this.beginTurn(native, input, "user", params.fast ?? null);
     return { thread: native, turn };
   }
@@ -1038,8 +1038,8 @@ export class FakeProvider implements HarnessProvider {
     if (!hooks) this.attachments.clear();
   }
 
-  private attachMeshTo(native: NativeId, cwd: string, phase: "start" | "resume"): void {
-    const att = this.meshHooks?.open({ native, cwd, phase });
+  private attachMeshTo(native: NativeId, cwd: string, phase: "start" | "resume", spawnedBy: string | null = null): void {
+    const att = this.meshHooks?.open({ native, cwd, phase, ...(spawnedBy ? { spawnedBy } : {}) });
     if (att) this.attachments.set(native, att);
   }
 

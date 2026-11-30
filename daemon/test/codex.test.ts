@@ -434,11 +434,12 @@ test("codex: the mesh hook reaches thread/start and thread/resume", async () => 
     idleThread(r.fake, THREAD_ID, { type: "notLoaded" });
     r.fake.handlers.set("thread/start", () => ({ thread: { id: THREAD_ID, status: { type: "idle" } } }));
     r.fake.handlers.set("turn/start", () => ({ turn: { id: TURN_ID, status: "inProgress" } }));
-    r.provider.setThreadSetupHook((req) => ({ config: { "mcp_servers.yaac": { command: "/x" } }, developerInstructions: `identity for ${req.phase}` }));
-    await r.provider.startThread({ cwd: "/work/fixture" }, input("go"));
+    r.provider.setThreadSetupHook((req) => ({ config: { "mcp_servers.yaac": { command: "/x" } }, developerInstructions: `identity for ${req.phase}${req.spawnedBy ? `, worker of ${req.spawnedBy}` : ""}` }));
+    // A worker's parent reaches the hook before Codex has the thread's id (P442).
+    await r.provider.startThread({ cwd: "/work/fixture", spawnedBy: "tg_a/t_lead" }, input("go"));
     const st = r.fake.requests("thread/start")[0]!.params;
     assert.deepEqual(st.config, { "mcp_servers.yaac": { command: "/x" } });
-    assert.equal(st.developerInstructions, "identity for start");
+    assert.equal(st.developerInstructions, "identity for start, worker of tg_a/t_lead");
     await r.provider.dispose();
 
     const r2 = await rig();
