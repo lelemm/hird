@@ -51,7 +51,9 @@ harnesses and on different machines messaging, spawning, and waiting for each ot
 13. **Agent messages are durable, attributed, and visible.** Each hop writes to disk before
     acknowledging. `yaacd` stamps the sender; an agent cannot forge it. Every message appears in
     both transcripts. A message from an agent is never presented to another agent as coming
-    from the user, and never answers an approval or question meant for the user.
+    from the user, and never answers an approval or question meant for the user. A worker's
+    parent (verified by `yaacd` from `spawnedBy`, on any target) acts for the user in the task
+    it gave, and its messages say so; every other agent's message is input (P442).
 14. **The hub owns the target connections; the window owns none.** They talk only through the
     attach protocol and the cache file.
 12. **Never store a password.** SSH passwords are used once, in memory. The only key YAAC keeps
