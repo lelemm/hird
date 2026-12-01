@@ -237,7 +237,8 @@ it into a bitmap. Automation uses the DevTools protocol of each tab inside the h
 ### Desktop voice calls
 
 A desktop voice call opens a separate, offscreen browser host using the installed CEF
-runtime. Its private pipe accepts only the call page and its controls. The host serves that
+runtime. The Linux desktop uses the same isolated call host as Windows when the CEF runtime is installed.
+Its private pipe accepts only the call page and its controls. The host serves that
 page from memory at `https://yaac-call.invalid/call` in a fresh request context. Only the
 page's main frame can request microphone audio. The normal browser host retains its
 target's SOCKS and WebRTC policy.

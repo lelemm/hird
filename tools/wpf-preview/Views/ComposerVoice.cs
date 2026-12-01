@@ -19,13 +19,14 @@ public partial class ComposerView
         var shown = voice.ValueKind == JsonValueKind.Object && Field(voice, "capture").String() == "controller";
         voiceAction = shown ? ReadAction(Field(voice, "button")) : null;
         SetButton(VoiceButton, voiceAction, editingEnabled && !shellMode);
-        if (shellMode)
+        if (shellMode || cancelEditAction is not null)
             VoiceButton.Visibility = Visibility.Collapsed;
         var state = shown ? Field(voice, "state").String() : "";
         if (state != voiceState)
         {
             voiceState = state;
             var listening = state is "starting" or "listening";
+            VoiceButton.Tag = listening ? "recording" : state;
             // Listening: the button pulses until the dictation stops.
             if (listening)
             {

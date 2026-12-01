@@ -176,6 +176,43 @@ pub fn pill(state: &AppState, caller: &ThreadKey, r: &AgentRef) -> Pill {
     }
 }
 
+/// Indexed YAAC thread addresses in prose, with byte ranges in the source text.
+pub fn references(state: &AppState, caller: &ThreadKey, text: &str) -> Vec<(std::ops::Range<usize>, Pill)> {
+    if !text.contains("yaac-") {
+        return Vec::new();
+    }
+    let separator = |c: char| !c.is_alphanumeric() && !matches!(c, '-' | '_' | '/');
+    let mut offset = 0;
+    let mut result = Vec::new();
+    for token in text.split(separator) {
+        let start = offset;
+        offset += token.len();
+        let end = offset;
+        offset += text[end..].chars().next().map_or(0, char::len_utf8);
+        let (target, thread) = token.split_once('/').map_or((None, token), |(target, thread)| (Some(target), thread));
+        let Some(uuid) = thread.strip_prefix("yaac-") else { continue };
+        if uuid.len() != 36 || !uuid.bytes().enumerate().all(|(i, b)| {
+            if matches!(i, 8 | 13 | 18 | 23) { b == b'-' } else { b.is_ascii_hexdigit() }
+        }) {
+            continue;
+        }
+        let key = ThreadKey::new(target.map_or_else(|| caller.target.clone(), yaac_protocol::TargetId::new), thread);
+        let key = if state.summary(&key).is_some() {
+            key
+        } else if target.is_none() {
+            let mut matches = state.threads.keys().filter(|k| k.thread.as_str() == thread);
+            let Some(only) = matches.next() else { continue };
+            if matches.next().is_some() { continue; }
+            only.clone()
+        } else {
+            continue;
+        };
+        let reference = AgentRef { address: Some(key.address()), agent_id: None, name: None, parent: false };
+        result.push((start..end, pill(state, caller, &reference)));
+    }
+    result
+}
+
 fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ").replace('`', "")
 }

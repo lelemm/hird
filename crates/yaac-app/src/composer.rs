@@ -524,7 +524,7 @@ fn send_button(ui: &mut egui::Ui, p: &Palette, has_content: bool, blocked: Optio
 }
 
 /// Everything under the transcript of a started thread.
-pub(crate) fn bottom(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, key: &ThreadKey, actions: &mut Vec<Action>) {
+pub(crate) fn bottom(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, key: &ThreadKey, actions: &mut Vec<Action>) -> Option<egui::Rect> {
     let p = app.p;
     // Dictated words for a thread whose composer is not this one: the end of its draft.
     for k in crate::voice::settle_elsewhere(app, Some(&DraftRef::Thread(key.clone()))) {
@@ -553,7 +553,7 @@ pub(crate) fn bottom(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, k
     if matches!(&controls, ControlRowView::Row(row) if row.fast.is_some_and(|speed| speed.ultrafast_on)) {
         ui.label(egui::RichText::new(ULTRAFAST_WARNING).font(theme::ui(size::SMALL)).color(p.needs));
     }
-    match composer(&app.client.state, map, key) {
+    let editor = match composer(&app.client.state, map, key) {
         ComposerView::Absent { holder_line } => {
             egui::Frame::NONE.fill(p.faint).corner_radius(6).inner_margin(Margin::symmetric(12, 10)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -562,6 +562,7 @@ pub(crate) fn bottom(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, k
                     ui.label(widgets::secondary(holder_line, &p));
                 });
             });
+            None
         }
         ComposerView::Shown { placeholder, dimmed_hint, stop, chips: chip_views, blocked, running, send_now, editing, shell, .. } => {
             let running = running || compacting;
@@ -772,12 +773,14 @@ pub(crate) fn bottom(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, k
             if (editing || stop) && ui.memory(|m| m.has_focus(id)) && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
                 actions.push(if editing { Action::QueueEditEnd(key.clone()) } else { Action::Stop(key.clone()) });
             }
+            Some(inner.response.rect)
         }
-    }
+    };
     ui.add_space(6.0);
     if let ControlRowView::Row(row) = controls {
         control_row(ui, app, &row, &Target::Thread(key.clone()), actions);
     }
+    editor
 }
 
 /// Below this width the composer's buttons wrap to a row under the text.
@@ -1575,11 +1578,12 @@ pub(crate) fn draft_view(ui: &mut egui::Ui, app: &mut YaacApp, id: u64, actions:
             let row = draft_row(&providers, target, &d);
             control_row(ui, app, &row, &Target::Draft(id), actions);
         }
+        Some(inner.response.rect)
     };
     let panel = egui::Panel::bottom("draft-composer")
         .show_separator_line(false)
         .frame(egui::Frame::NONE.inner_margin(Margin { left: 0, right: 0, top: 6, bottom: 10 }));
-    if let Some(width) = panel.show(ui, |ui| crate::thread::composer_column(ui, preferred, &p, contents)).inner {
+    if let Some(width) = panel.show(ui, |ui| crate::thread::composer_column(ui, preferred, contents)).inner {
         app.ui.chat_width = width;
     }
     egui::CentralPanel::no_frame().show(ui, |ui| {

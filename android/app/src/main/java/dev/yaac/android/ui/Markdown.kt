@@ -5,6 +5,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -17,6 +19,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -44,6 +47,7 @@ import dev.yaac.android.core.str
 import dev.yaac.android.core.text
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import dev.yaac.android.ui.transcript.lineNumberGutter
 
 /** Inline spans `{text, bold, italic, code, link}` as one annotated string. */
@@ -68,6 +72,33 @@ fun spans(spans: JsonElement?, color: Color): AnnotatedString {
     }
 }
 
+internal val LocalTranscriptPill = staticCompositionLocalOf<((ActionItem, Boolean) -> Unit)?> { null }
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SpanText(data: JsonElement?, style: TextStyle, color: Color, fallback: String = "") {
+    val submit = LocalTranscriptPill.current
+    val entries = data.objects
+    if (submit == null || entries.none { it["pill"] is JsonObject }) {
+        BasicText(spans(data, color).takeIf { it.isNotEmpty() } ?: AnnotatedString(fallback), style = style.copy(color = color))
+        return
+    }
+    FlowRow(itemVerticalAlignment = Alignment.CenterVertically) {
+        var start = 0
+        for ((index, entry) in entries.withIndex()) {
+            val pill = entry["pill"] as? JsonObject ?: continue
+            if (start < index) {
+                BasicText(spans(JsonArray(entries.subList(start, index)), color), style = style.copy(color = color))
+            }
+            DisableSelection { Pill(pill, submit) }
+            start = index + 1
+        }
+        if (start < entries.size) {
+            BasicText(spans(JsonArray(entries.subList(start, entries.size)), color), style = style.copy(color = color))
+        }
+    }
+}
+
 private val Double.em get() = androidx.compose.ui.unit.TextUnit(this.toFloat(), androidx.compose.ui.unit.TextUnitType.Em)
 
 /**
@@ -88,22 +119,22 @@ fun Blocks(blocks: JsonElement?, fallback: String?, style: TextStyle, color: Col
             when (b["kind"].str) {
                 "heading" -> {
                     val extra = when (b["level"].int) { 1 -> 5; 2 -> 3; else -> 1 }
-                    BasicText(spans(b["spans"], color), style = style.copy(color = color, fontWeight = FontWeight.SemiBold, fontSize = (style.fontSize.value + extra).sp))
+                    SpanText(b["spans"], style.copy(fontWeight = FontWeight.SemiBold, fontSize = (style.fontSize.value + extra).sp), color)
                 }
                 "item" -> Row(Modifier.padding(start = (6 + 18 * (b["depth"].int ?: 0)).dp)) {
                     BasicText(b["marker"].str + "  ", style = style.copy(color = c.muted))
-                    BasicText(spans(b["spans"], color), style = style.copy(color = color))
+                    SpanText(b["spans"], style, color)
                 }
                 "quote" -> Row {
                     Box(Modifier.width(3.dp).height(20.dp).background(c.rule))
                     Spacer(Modifier.width(10.dp))
-                    BasicText(spans(b["spans"], color), style = style.copy(color = c.muted))
+                    SpanText(b["spans"], style, c.muted)
                 }
                 "rule" -> Box(Modifier.fillMaxWidth().height(1.dp).background(c.rule))
                 "mermaid" -> MermaidBlock(b["text"].str)
                 "code", "diff" -> CodeBlock(b["copyText"].text ?: b["text"].str, b["text"].str, b["language"].text, b["kind"].str == "diff", lineNumbers = b["kind"].str == "code")
                 "table" -> Table(b, style, color)
-                else -> BasicText(spans(b["spans"], color).takeIf { it.isNotEmpty() } ?: AnnotatedString(b["text"].str), style = style.copy(color = color))
+                else -> SpanText(b["spans"], style, color, b["text"].str)
             }
         }
     }

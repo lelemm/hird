@@ -4,7 +4,7 @@
 //! tag; at the far right, minimize, maximize or restore, and close. Every empty part of the
 //! row (and the non-interactive title) drags the window, and a double click maximizes or
 //! restores it; the controls in it work as usual. While the window is not maximized, its edges
-//! and corners resize it.
+//! and corners resize it. On Hyprland the compositor owns these window controls.
 
 use egui::{self, Rect, Sense, ViewportCommand, pos2, vec2};
 
@@ -14,15 +14,30 @@ use crate::theme::Palette;
 /// The title row's height.
 pub(crate) const HEIGHT: f32 = 42.0;
 const BUTTON_W: f32 = 44.0;
-/// The panes button and the three window controls next to it.
-pub(crate) const THREAD_CONTROLS_WIDTH: f32 = 4.0 * BUTTON_W;
+/// Hyprland manages its own window actions and initial layout.
+pub(crate) fn compositor_managed() -> bool {
+    static MANAGED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *MANAGED.get_or_init(|| {
+        cfg!(target_os = "linux")
+            && (std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some_and(|s| !s.is_empty())
+                || std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|s| s.split(':').any(|desktop| desktop.eq_ignore_ascii_case("Hyprland"))))
+    })
+}
+
+/// The panes button and any window controls next to it.
+pub(crate) fn thread_controls_width() -> f32 {
+    if compositor_managed() { BUTTON_W } else { 4.0 * BUTTON_W }
+}
 /// How far in from the window's edge a drag resizes it.
 const GRIP: f32 = 5.0;
 
 /// The row's draggable part. Called before the content, so the content's own widgets in the
 /// strip take precedence; [`buttons`] is called after it, so the buttons are on top.
 pub(crate) fn drag_area(ui: &mut egui::Ui, full: Rect) {
-    let bar = Rect::from_min_size(full.min, vec2(full.width() - THREAD_CONTROLS_WIDTH, HEIGHT));
+    if compositor_managed() {
+        return;
+    }
+    let bar = Rect::from_min_size(full.min, vec2(full.width() - thread_controls_width(), HEIGHT));
     let resp = ui.interact(bar, egui::Id::unique("title-drag"), Sense::click_and_drag());
     let maximized = ui.input(|i| i.viewport().maximized.unwrap_or(false));
     if resp.double_clicked() {
@@ -42,6 +57,9 @@ pub(crate) fn drag_area(ui: &mut egui::Ui, full: Rect) {
 
 /// The three buttons at the top right, and the resize edges.
 pub(crate) fn buttons(ui: &mut egui::Ui, full: Rect, p: &Palette) {
+    if compositor_managed() {
+        return;
+    }
     let ctx = ui.ctx().clone();
     let maximized = ui.input(|i| i.viewport().maximized.unwrap_or(false));
     let mut x = full.right();
@@ -107,7 +125,7 @@ pub(crate) fn update(ui: &mut egui::Ui, full: Rect, p: &Palette, u: &crate::upda
     use crate::updater::CaptionAction;
     let caption = u.caption()?;
     let w = u.title_width();
-    let r = Rect::from_min_size(pos2(full.right() - THREAD_CONTROLS_WIDTH - w, full.top()), vec2(w, HEIGHT));
+    let r = Rect::from_min_size(pos2(full.right() - thread_controls_width() - w, full.top()), vec2(w, HEIGHT));
     let clickable = caption.action.is_some();
     let resp = ui.interact(r, egui::Id::unique("title-update"), if clickable { Sense::click() } else { Sense::hover() }).on_hover_text(caption.tooltip);
     let hot = clickable && (resp.hovered() || resp.has_focus());
@@ -138,7 +156,7 @@ pub(crate) fn panes(ui: &mut egui::Ui, full: Rect, app: &mut crate::app::YaacApp
     if app.client.state.selected_thread().is_none() || app.ui.settings {
         return;
     }
-    let rect = Rect::from_min_size(pos2(full.right() - THREAD_CONTROLS_WIDTH, full.top()), vec2(BUTTON_W, HEIGHT));
+    let rect = Rect::from_min_size(pos2(full.right() - thread_controls_width(), full.top()), vec2(BUTTON_W, HEIGHT));
     let plus = ui.interact(rect, egui::Id::unique("title-panes"), Sense::click()).on_hover_text("Add a side pane tab");
     let hot = plus.hovered() || plus.has_focus();
     if hot {

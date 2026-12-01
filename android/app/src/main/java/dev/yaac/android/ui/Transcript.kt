@@ -26,6 +26,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
@@ -88,13 +89,15 @@ private val ActivityKinds = setOf("call", "tool", "activity", "worked", "changes
 fun TranscriptRow(row: JsonObject, threadId: String, state: RowState, send: (Map<String, Any?>) -> Unit) {
     val kind = row["kind"].str
     val submit: (ActionItem, Boolean) -> Unit = { a, draft -> if (a.enabled && a.id.isNotEmpty()) send(payload(row, threadId, a, draft, state)) }
-    when {
-        kind == "shell" -> ShellRow(row, state, submit)
-        kind == "user" -> UserRow(row, state, submit)
-        kind in CardKinds -> CardRow(row, state, submit)
-        kind in ActivityKinds -> ActivityRow(row, state, submit)
-        kind == "handoff" -> HandoffRow(row)
-        else -> ProseRow(row, kind, state, submit)
+    CompositionLocalProvider(LocalTranscriptPill provides submit) {
+        when {
+            kind == "shell" -> ShellRow(row, state, submit)
+            kind == "user" -> UserRow(row, state, submit)
+            kind in CardKinds -> CardRow(row, state, submit)
+            kind in ActivityKinds -> ActivityRow(row, state, submit)
+            kind == "handoff" -> HandoffRow(row)
+            else -> ProseRow(row, kind, state, submit)
+        }
     }
 }
 

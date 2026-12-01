@@ -80,6 +80,8 @@ pollster = { version = "1.0.3", optional = true }
 fontdb = { version = "0.24", default-features = false, features = ["fs", "memmap"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+# The desktop microphone uses ALSA on Linux.
+cpal = { version = "0.17.3", default-features = false, optional = true }
 # The desktop updater reads the release archive and checks install permissions without elevation.
 flate2 = { version = "1.1", optional = true }
 rustix = { version = "1.1", features = ["fs"], optional = true }
@@ -91,7 +93,7 @@ yaac-winsys = { path = "../yaac-winsys" }
 # (its GTK one would pull in GTK; see docs/07-ui.md#the-tray).
 tray-icon = { version = "0.26.1", default-features = false }
 # The microphone for voice input in the controller (`voice_capture`, its own thread): WASAPI.
-# Windows and `desktop` only; Android records in its own renderer, and nothing else records.
+# Android records in its own renderer.
 cpal = { version = "0.17.3", default-features = false, optional = true }
 
 [build-dependencies]

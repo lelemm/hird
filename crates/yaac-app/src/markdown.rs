@@ -314,6 +314,13 @@ fn job_for(spans: &[Span], font: &FontId, color: Color32, p: &Palette, wrap: f32
     job
 }
 
+/// Draw a styled prose slice beside an inline agent pill.
+pub(crate) fn chat_span(ui: &mut egui::Ui, sc: &mut SelCx<'_>, span: &Span, text: &str, font: &FontId, p: &Palette) {
+    if text.is_empty() { return; }
+    let slice = Span { text: text.to_owned(), ..span.clone() };
+    sc.job(ui, job_for(&[slice], font, p.text, p, ui.available_width()), p.text);
+}
+
 /// Inline markdown in a single string (tool titles, message bodies).
 pub(crate) fn inline_job(text: &str, font: &FontId, color: Color32, p: &Palette, wrap: f32) -> LayoutJob {
     let spans: Vec<Span> = parse(text)

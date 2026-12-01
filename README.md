@@ -228,6 +228,31 @@ YAAC installs `yaacd` on its own.
 | **Linux** | egui (glow or wgpu; software through lavapipe/llvmpipe), on X11 or Wayland. | Developed and tested under **WSLg** (Weston), not on a native desktop. The hub, Unix-socket attach, XDG autostart and `notify-send` notifications are implemented and covered by the Linux test suite. No tray and no updater, and **no package**: build from source. The embedded browser needs a CEF runtime you stage yourself ([crate guide](crates/yaac-preview/README.md)). Targets: local Linux and SSH. |
 | **macOS** | egui (glow or wgpu, through eframe). | Not packaged or tested. The code keeps macOS in mind in a few places (paths under `~/Library/Application Support`, `open` for URLs, Node.js runtimes for Darwin targets), but nobody runs it. |
 
+### Microphone routing for Linux dictation
+
+On Arch Linux, the desktop uses the default ALSA input for dictation.
+If dictation records from the wrong device, route ALSA through PipeWire for YAAC alone.
+This setup uses the two ALSA configuration files shown below. Set your microphone as the
+default input in PipeWire first.
+
+```sh
+mkdir -p "$HOME/.config/yaac"
+cat > "$HOME/.config/yaac/alsa-pipewire.conf" <<'EOF'
+</usr/share/alsa/alsa.conf>
+</usr/share/alsa/alsa.conf.d/99-pipewire-default.conf>
+EOF
+ALSA_CONFIG_PATH="$HOME/.config/yaac/alsa-pipewire.conf" "$HOME/.local/bin/yaac"
+```
+
+`ALSA_CONFIG_PATH` is an ALSA environment variable. To use the same routing from the
+application menu, set the `Exec=` line in `~/.local/share/applications/yaac.desktop`
+as shown below, replacing both example paths with your absolute paths. Launching YAAC
+directly from a terminal uses the terminal's environment.
+
+```ini
+Exec=env ALSA_CONFIG_PATH=/home/your-user/.config/yaac/alsa-pipewire.conf /home/your-user/.local/bin/yaac
+```
+
 ### Extending to Linux and macOS
 
 **The short answer:** the core already runs on Linux, so the remaining work is mostly packaging and

@@ -7,7 +7,7 @@
 //!
 //! Expansion is view state kept in [`Expansion`]; this module decides what each item becomes.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use yaac_protocol::{
     Item, ItemBody, ItemId, ItemStatus, MeshPeer, NoticeKind, ReceiptReason, ReceiptStatus, ThreadState, ToolKind, TurnId,
@@ -456,6 +456,22 @@ fn fold_summary(lines: &[ActivityLine]) -> String {
     } else {
         format!("{} steps · {}", lines.len(), parts.join(", "))
     }
+}
+
+/// The summary rows that remain available for explicitly opened runs.
+pub fn open_runs(state: &AppState, map: &AttentionMap, key: &ThreadKey, expansion: &Expansion) -> BTreeMap<ItemId, (String, bool, usize)> {
+    if !expansion.runs.iter().any(|(thread, _)| thread == key) {
+        return BTreeMap::new();
+    }
+    blocks(state, map, key, &Expansion::default())
+        .into_iter()
+        .filter_map(|block| match block {
+            Block::Folded { first, text, failed, last_index, .. } if expansion.runs.contains(&(key.clone(), first.clone())) => {
+                Some((first, (text, failed, last_index)))
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 /// The blocks of a thread's transcript.

@@ -21,13 +21,40 @@
       <Setter Property="Height" Value="9" />
       <Setter Property="Width" Value="14" />
     </Style>
+    <Style x:Key="LatestPill" TargetType="Button" BasedOn="{StaticResource YaacButtonBase}">
+      <Setter Property="Background" Value="{DynamicResource YaacRaised}" />
+      <Setter Property="Foreground" Value="{DynamicResource YaacText}" />
+      <Setter Property="FontSize" Value="12" />
+      <Setter Property="MinHeight" Value="0" />
+      <Setter Property="Padding" Value="14,6" />
+      <Setter Property="Cursor" Value="Hand" />
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="Pill" Background="{TemplateBinding Background}"
+                    BorderBrush="Transparent" BorderThickness="1" CornerRadius="16"
+                    Padding="{TemplateBinding Padding}">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="Pill" Property="Background" Value="{DynamicResource YaacSelected}" />
+              </Trigger>
+              <Trigger Property="IsKeyboardFocused" Value="True">
+                <Setter TargetName="Pill" Property="BorderBrush" Value="{DynamicResource YaacAccent}" />
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
   </UserControl.Resources>
   <Grid>
     <Grid.ColumnDefinitions>
       <ColumnDefinition x:Name="TimelineColumn" Width="28" />
       <ColumnDefinition Width="*" />
     </Grid.ColumnDefinitions>
-    <Canvas x:Name="Timeline" Margin="0,4" ClipToBounds="True"
+    <Canvas x:Name="Timeline" Margin="0,4" ClipToBounds="True" Background="Transparent" Panel.ZIndex="1"
             SizeChanged="TimelineSizeChanged" AutomationProperties.Name="Message timeline" />
     <ListBox x:Name="Rows" Grid.Column="1" IsTabStop="False" FocusVisualStyle="{x:Null}"
              Style="{StaticResource YaacVerticalList}"
@@ -56,8 +83,8 @@
     <TextBlock x:Name="Empty" Grid.Column="1" Margin="16,24,44,0"
                HorizontalAlignment="Center" VerticalAlignment="Top" TextWrapping="Wrap"
                Foreground="{DynamicResource YaacMuted}" IsHitTestVisible="False" />
-    <Button x:Name="Latest" Grid.Column="1" Content="Jump to bottom"
-            HorizontalAlignment="Center" VerticalAlignment="Bottom" Padding="12,5"
+    <Button x:Name="Latest" Grid.Column="1" Style="{StaticResource LatestPill}"
+            HorizontalAlignment="Center" VerticalAlignment="Bottom"
             Margin="0,0,28,9" Visibility="Collapsed" Click="LatestClicked" />
   </Grid>
 </UserControl>

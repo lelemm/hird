@@ -51,6 +51,12 @@ jobs:
       - name: Test build id
         run: echo "YAAC_BUILD_ID=$((RELEASE_BASE + GITHUB_RUN_NUMBER))" >> "$GITHUB_ENV"
 
+      - name: Linux desktop audio dependency
+        if: matrix.suite == 'rust'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libasound2-dev
+
       - name: Rust toolchain
         id: rust
         if: matrix.suite == 'rust'
@@ -264,12 +270,17 @@ jobs:
           npm ci
           npm run build
 
+      - name: Linux desktop audio dependency
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libasound2-dev
+
       - name: Build and package the desktop window
         env:
           VERSION: ${{ needs.build.outputs.version }}
         run: |
           rustup toolchain install stable --profile minimal
-          cargo +stable build --release --locked --target x86_64-unknown-linux-gnu -p yaac-app --bin yaac
+          cargo +stable build --release --locked --target x86_64-unknown-linux-gnu -p yaac-app --bin yaac --features preview
           binary=target/x86_64-unknown-linux-gnu/release/yaac
           test "$("$binary" --version)" = "yaac $VERSION+$YAAC_BUILD_ID"
           stage=dist/linux-desktop/yaac-linux-x86_64

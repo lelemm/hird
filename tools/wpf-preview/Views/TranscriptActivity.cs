@@ -26,7 +26,14 @@ internal sealed class TranscriptActivity : StackPanel
     private readonly Action<JsonElement> open;
     private readonly Button disclosure;
     private readonly Button rest;
-    private readonly TextBlock staticMark = Label("");
+    private readonly ContentControl staticMark = new()
+    {
+        Width = 22,
+        Focusable = false,
+        IsHitTestVisible = false,
+        HorizontalContentAlignment = HorizontalAlignment.Center,
+        VerticalContentAlignment = VerticalAlignment.Center,
+    };
     private readonly bool call;
     private readonly Action showDetails;
     private JsonElement current;
@@ -56,10 +63,6 @@ internal sealed class TranscriptActivity : StackPanel
         };
         disclosure.Click += (_, _) => Toggle();
         disclosure.IsKeyboardFocusWithinChanged += (_, _) => UpdateMark();
-        staticMark.Width = 22;
-        staticMark.Margin = new Thickness(0);
-        staticMark.TextAlignment = TextAlignment.Center;
-        staticMark.SetResourceReference(TextBlock.FontFamilyProperty, YaacFonts.UiResource);
         var rule = new Border
         {
             Width = 1, Margin = new Thickness(0, 1, 0, 2),
@@ -76,8 +79,8 @@ internal sealed class TranscriptActivity : StackPanel
         expandedArea.Children.Add(guide);
         expandedArea.Children.Add(expanded);
         expanded.Children.Add(peers);
-        message = new TranscriptText("call-message", state, copy) { Foreground = TranscriptColors.Text };
-        result = new TranscriptText("call-result", state, copy) { Foreground = TranscriptColors.Text };
+        message = new TranscriptText("call-message", state, copy, open) { Foreground = TranscriptColors.Text };
+        result = new TranscriptText("call-result", state, copy, open) { Foreground = TranscriptColors.Text };
         expanded.Children.Add(message);
         expanded.Children.Add(receipt);
         expanded.Children.Add(resultLabel);
@@ -112,9 +115,8 @@ internal sealed class TranscriptActivity : StackPanel
                 part.Value("kind").Text() == "image" || part.Value("text").OptionalText() is not null)
             || new[] { "detail", "message", "result", "receipt" }.Any(field => data.Value(field).OptionalText() is not null);
         disclosure.Foreground = markerTone;
-        staticMark.Foreground = markerTone;
-        staticMark.Text = mark;
-        staticMark.FontSize = mark == "•" ? 9 : 12;
+        if (!canExpand)
+            staticMark.Content = Marker(mark, markerTone);
         line.Cursor = canExpand ? Cursors.Hand : null;
         var marker = canExpand ? (UIElement)disclosure : staticMark;
         if (line.Children.Count > 0 && line.Children[0] == marker)
@@ -249,11 +251,55 @@ internal sealed class TranscriptActivity : StackPanel
         var symbol = groupToggle.Value("enabled").Flag() && mark != "×"
             ? groupOpen ? "⌄" : "›"
             : !call && mark == "•" && active ? IsExpanded ? "⌄" : "›" : mark;
-        disclosure.Content = symbol;
-        disclosure.FontSize = symbol == "•" ? 9 : 12;
+        if (canExpand)
+            disclosure.Content = Marker(symbol, disclosure.Foreground);
     }
 
-    private FrameworkElement Pill(JsonElement data)
+    // Marker paths share a 12 DIP box. The chevrons use the egui proportions and stroke.
+    private static FrameworkElement Marker(string symbol, Brush ink)
+    {
+        if (symbol == "•")
+            return new System.Windows.Shapes.Ellipse { Width = 4, Height = 4, Fill = ink };
+
+        var geometry = symbol switch
+        {
+            "›" => ClosedChevron,
+            "⌄" => OpenChevron,
+            "×" => FailedMark,
+            _ => null,
+        };
+        if (geometry is null)
+        {
+            var label = Label(symbol, ink);
+            label.Margin = new Thickness(0);
+            return label;
+        }
+
+        var icon = new System.Windows.Shapes.Path
+        {
+            Data = geometry, Stroke = ink, StrokeThickness = symbol == "×" ? 1.4 : 1.2,
+            StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round,
+            StrokeLineJoin = PenLineJoin.Round, IsHitTestVisible = false,
+        };
+        var box = new Canvas { Width = 12, Height = 12, IsHitTestVisible = false };
+        box.Children.Add(icon);
+        return box;
+    }
+
+    private static Geometry IconPath(string data)
+    {
+        var geometry = Geometry.Parse(data);
+        geometry.Freeze();
+        return geometry;
+    }
+
+    private static readonly Geometry ClosedChevron = IconPath("M 4.55,2.6 L 7.94,6 4.55,9.4");
+    private static readonly Geometry OpenChevron = IconPath("M 2.6,4.55 L 6,7.94 9.4,4.55");
+    private static readonly Geometry FailedMark = IconPath("M 2.6,2.6 L 9.4,9.4 M 9.4,2.6 L 2.6,9.4");
+
+    private FrameworkElement Pill(JsonElement data) => AgentPill(data, open);
+
+    internal static FrameworkElement AgentPill(JsonElement data, Action<JsonElement> open)
     {
         var title = data.Value("label").Text();
         var target = data.Value("machine").OptionalText();
@@ -285,7 +331,7 @@ internal sealed class TranscriptActivity : StackPanel
         }
         var button = new Button
         {
-            Style = (Style)FindResource("YaacQuietButton"), Content = plate, Padding = new Thickness(0),
+            Style = (Style)Application.Current.FindResource("YaacQuietButton"), Content = plate, Padding = new Thickness(0),
             MinHeight = 0, Margin = new Thickness(0, 0, 5, 0), ToolTip = text.Text,
         };
         AutomationProperties.SetName(button, title);

@@ -85,13 +85,22 @@ public partial class ComposerView
     /// view carries both sets, so leaving the mode restores the message buttons at once.
     private void ShowSubmitButtons()
     {
+        var children = EditorActions.Children;
+        var stopIndex = children.IndexOf(StopButton);
+        var stopBeforeSend = stopIndex < children.IndexOf(SendButton);
+        if (stopBeforeSend != shellMode)
+        {
+            children.RemoveAt(stopIndex);
+            if (shellMode)
+                children.Insert(children.IndexOf(SendButton), StopButton);
+            else
+                children.Add(StopButton);
+        }
         var run = shellMode && shellRun is not null;
         var send = run ? shellRun : normalSend;
         SetButton(SendButton, send, editingEnabled, sendKeyLabel, showShortcut: true);
         DecorateRunButton(run ? send?.Label : null, sendKeyLabel);
         SetButton(AttachButton, shellMode ? null : attachAction, editingEnabled);
-        if (!shellMode && attachAction is not null)
-            AttachButton.Content = "\uF0C6";
         SetButton(SendNowButton, shellMode ? null : sendNowAction, editingEnabled, nowKeyLabel);
         UpdateSendButtons();
     }

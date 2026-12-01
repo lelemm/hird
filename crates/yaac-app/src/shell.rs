@@ -105,7 +105,7 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, now
     if let Some(header) = &header {
         let caption = egui::Rect::from_min_max(
             center.min + vec2(28.0, 0.0),
-            egui::pos2(full.right() - crate::titlebar::THREAD_CONTROLS_WIDTH - app.updater.title_width(), full.top() + crate::titlebar::HEIGHT),
+            egui::pos2(full.right() - crate::titlebar::thread_controls_width() - app.updater.title_width(), full.top() + crate::titlebar::HEIGHT),
         );
         ui.scope_builder(egui::UiBuilder::new().max_rect(caption).id_salt("thread-title"), |ui| {
             ui.set_clip_rect(caption);

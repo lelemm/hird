@@ -128,7 +128,7 @@ pub(crate) struct Browsers {
     probe: Option<std::sync::mpsc::Receiver<Result<(), String>>>,
     #[cfg(feature = "preview")]
     checked: bool,
-    #[cfg(all(windows, feature = "preview"))]
+    #[cfg(all(any(windows, target_os = "linux"), feature = "preview"))]
     runtime_error: Option<String>,
     pub(crate) host_error: Option<String>,
     pub(crate) side_by_side: bool,
@@ -213,7 +213,7 @@ pub(crate) fn supported(client: &Client, key: &ThreadKey) -> bool {
 }
 
 impl Browsers {
-    #[cfg(all(windows, feature = "preview"))]
+    #[cfg(all(any(windows, target_os = "linux"), feature = "preview"))]
     pub(crate) fn runtime_reason(&self) -> Option<&str> {
         self.runtime_error.as_deref().or_else(|| (!self.checked).then_some("Checking the browser host…"))
     }
@@ -222,7 +222,7 @@ impl Browsers {
         #[cfg(feature = "preview")]
         if let Some(result) = self.probe.as_ref().and_then(|rx| rx.try_recv().ok()) {
             self.host_error = result.err();
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             { self.runtime_error.clone_from(&self.host_error); }
             self.checked = true;
             self.probe = None;

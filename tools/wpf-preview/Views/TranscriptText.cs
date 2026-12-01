@@ -16,6 +16,7 @@ internal sealed class TranscriptText : ContentControl
     private readonly string key;
     private readonly TranscriptRowState state;
     private readonly Func<string?> copyMessage;
+    private readonly Action<JsonElement> openPeer;
     private TextBox? plain;
     private RichTextBox? rich;
     private readonly List<Piece> pieces = new();
@@ -31,11 +32,12 @@ internal sealed class TranscriptText : ContentControl
 
     private static readonly object CodePadding = new();
 
-    public TranscriptText(string key, TranscriptRowState state, Func<string?> copyMessage)
+    public TranscriptText(string key, TranscriptRowState state, Func<string?> copyMessage, Action<JsonElement> openPeer)
     {
         this.key = key;
         this.state = state;
         this.copyMessage = copyMessage;
+        this.openPeer = openPeer;
         Visibility = Visibility.Collapsed;
     }
 
@@ -555,10 +557,17 @@ internal sealed class TranscriptText : ContentControl
         return section;
     }
 
-    private static void AddSpans(Paragraph paragraph, JsonElement spans)
+    private void AddSpans(Paragraph paragraph, JsonElement spans)
     {
         foreach (var span in spans.Elements())
         {
+            var pill = span.Value("pill");
+            if (pill.ValueKind == JsonValueKind.Object)
+            {
+                paragraph.Inlines.Add(new InlineUIContainer(TranscriptActivity.AgentPill(pill, openPeer))
+                    { BaselineAlignment = BaselineAlignment.Center });
+                continue;
+            }
             var lines = span.Value("text").Text().Split('\n');
             for (var i = 0; i < lines.Length; i++)
             {

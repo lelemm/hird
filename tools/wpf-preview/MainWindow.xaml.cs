@@ -539,6 +539,7 @@ public partial class MainWindow : Window
 
     private void RailNewClicked(object sender, RoutedEventArgs args) => Send("shell.new");
     private double preferredChatWidth = 860;
+    private (double PointerX, double Width) composerResizeStart;
 
     private void ThreadContentSizeChanged(object sender, SizeChangedEventArgs e)
     {
@@ -550,12 +551,24 @@ public partial class MainWindow : Window
         if (e.WidthChanged && AgentsPane != null) UpdateDockLayout();
     }
 
-    private void ComposerResize(object sender, System.Windows.Controls.Primitives.DragDeltaEventArgs e)
+    private void ComposerResizeStarted(object sender, DragStartedEventArgs e)
     {
-        var max = BrowserChat.ActualWidth * .95;
+        if (e.OriginalSource is not Thumb { Name: "ComposerResizeLeft" or "ComposerResizeRight" }) return;
+        composerResizeStart = (Mouse.GetPosition(BrowserChat).X, ComposerColumn.ActualWidth);
+        e.Handled = true;
+    }
+
+    private void ComposerResize(object sender, DragDeltaEventArgs e)
+    {
+        if (e.OriginalSource is not Thumb { Name: "ComposerResizeLeft" or "ComposerResizeRight" } edge) return;
+        var viewport = BrowserChat.ActualWidth;
+        var max = viewport * .95;
         if (max <= 0) return;
-        preferredChatWidth = Math.Clamp(ComposerColumn.ActualWidth + e.HorizontalChange * 2, Math.Min(360, max), max);
-        ApplyChatWidth(BrowserChat.ActualWidth);
+        var direction = edge.Name == "ComposerResizeLeft" ? -1 : 1;
+        var delta = Mouse.GetPosition(BrowserChat).X - composerResizeStart.PointerX;
+        preferredChatWidth = Math.Clamp(composerResizeStart.Width + delta * direction * 2, Math.Min(360, max), max);
+        ApplyChatWidth(viewport);
+        e.Handled = true;
     }
 
     private void ApplyChatWidth(double viewport)

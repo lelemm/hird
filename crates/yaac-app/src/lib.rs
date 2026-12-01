@@ -369,7 +369,7 @@ fn run_window(args: &[String]) -> ExitCode {
         plan.skipped = Some("the Windows WPF renderer is unavailable in this build".to_owned());
     }
     let size = if shots.is_some() { [1600.0, 1000.0] } else { [1440.0, 900.0] };
-    let maximized = shots.is_none();
+    let maximized = shots.is_none() && !titlebar::compositor_managed();
     let base = move || eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("YAAC")
@@ -378,7 +378,7 @@ fn run_window(args: &[String]) -> ExitCode {
             .with_decorations(false)
             .with_resizable(true)
             .with_inner_size(size)
-            // Always opens maximized (owner); screenshots keep their fixed size.
+            // Hyprland places the window; screenshots keep their fixed size.
             .with_maximized(maximized)
             .with_min_inner_size([960.0, 600.0])
             .with_icon(egui::IconData { rgba: app_icon::rgba(64), width: 64, height: 64 }),

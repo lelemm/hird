@@ -25,23 +25,30 @@ fn chat_width(viewport: f32, preferred: f32) -> f32 {
     preferred.clamp(360.0_f32.min(max), max)
 }
 
-pub(crate) fn composer_column(ui: &mut egui::Ui, preferred: f32, p: &Palette, contents: impl FnOnce(&mut egui::Ui)) -> Option<f32> {
+pub(crate) fn composer_column(ui: &mut egui::Ui, preferred: f32, contents: impl FnOnce(&mut egui::Ui) -> Option<Rect>) -> Option<f32> {
     let viewport = ui.available_width();
     let width = chat_width(viewport, preferred);
     let spacing = (viewport - width) * 0.5;
-    let row = ui.horizontal(|ui| {
+    let editor = ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
         ui.add_space(spacing);
         ui.allocate_ui_with_layout(vec2(width, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
             ui.set_width(width);
-            contents(ui);
-        }).response.rect
-    });
-    let edge = pos2(row.response.rect.left() + spacing + width, row.inner.center().y);
-    let grip = ui.interact(Rect::from_center_size(edge, vec2(10.0, 32.0)), ui.scope_id().with("chat-width-grip"), Sense::drag())
-        .on_hover_cursor(egui::CursorIcon::ResizeHorizontal).on_hover_text("Resize chat and composer");
-    ui.painter().vline(edge.x, (edge.y - 10.0)..=(edge.y + 10.0), egui::Stroke::new(2.0, if grip.hovered() || grip.dragged() { p.text2 } else { p.border }));
-    let resized = chat_width(viewport, width + grip.drag_delta().x * 2.0);
+            contents(ui)
+        }).inner
+    }).inner?;
+    let mut delta = 0.0;
+    for (x, direction, side) in [(editor.left(), -1.0, "left"), (editor.right(), 1.0, "right")] {
+        let edge = pos2(x, editor.center().y);
+        let grip = ui.interact(
+            Rect::from_center_size(edge, vec2(10.0, editor.height())),
+            ui.scope_id().with(("chat-width-grip", side)),
+            Sense::drag(),
+        ).on_hover_and_drag_cursor(egui::CursorIcon::ResizeHorizontal)
+            .on_hover_text("Resize chat and composer");
+        delta += grip.drag_delta().x * direction;
+    }
+    let resized = chat_width(viewport, width + delta * 2.0);
     if resized != width {
         ui.ctx().request_repaint();
         Some(resized)
@@ -140,7 +147,7 @@ fn transcript_and_composer(ui: &mut egui::Ui, app: &mut YaacApp, map: &Attention
         .show_separator_line(false)
         .frame(egui::Frame::NONE.fill(p.bg).inner_margin(Margin { left: 0, right: 0, top: 6, bottom: 10 }))
         .show(ui, |ui| {
-            if let Some(width) = composer_column(ui, app.ui.chat_width, &p, |ui| {
+            if let Some(width) = composer_column(ui, app.ui.chat_width, |ui| {
                 crate::composer::running_commands(ui, app, key, actions);
                 for error in app.client.errors.iter().filter(|e| e.key.as_ref() == Some(key)) {
                     crate::shell::error_notice(ui, app, error, actions);
@@ -160,6 +167,7 @@ fn transcript_and_composer(ui: &mut egui::Ui, app: &mut YaacApp, map: &Attention
                             }
                         });
                         ui.add_space(8.0);
+                        None
                     }
                     None => crate::composer::bottom(ui, app, map, key, actions),
                 }
@@ -628,6 +636,7 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
     let focus = state.focus_item.as_ref().filter(|(k, _)| k == key).map(|(_, id)| id);
     let bl = yaac_core::turns::collapse(t, key, &bl, &app.ui.worked, &app.ui.expansion, focus);
     let bl = yaac_core::copies::with_copies(state, key, bl);
+    let open_runs = yaac_core::activity::open_runs(state, map, key, &app.ui.expansion);
     let avail = ui.available_width();
     if std::env::var_os("YAAC_DEBUG_LAYOUT").is_some() {
         eprintln!("transcript rect {:?} avail {avail}", ui.max_rect());
@@ -654,7 +663,10 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
                 let flat = app.ui.flat_guesses;
                 #[cfg(not(test))]
                 let flat = false;
-                guess(&mut app.ui.guesses, idents[i], b, t, &metrics, flat)
+                guess(&mut app.ui.guesses, idents[i], b, t, &metrics, flat) + match b {
+                    Block::Run { lines } if lines.first().is_some_and(|line| open_runs.contains_key(&line.id)) => ACTIVITY_ROW_HEIGHT,
+                    _ => 0.0,
+                }
             }
         };
         heights.push(h);
@@ -784,6 +796,18 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
             // live on through its updates.
             let r = ui.scope_builder(UiBuilder::new().max_rect(rect).id_salt(("block", idents[i])), |ui| {
                 ui.set_width(width);
+                if let Block::Run { lines } = b
+                    && let Some(first) = lines.first()
+                    && let Some((text, failed, _)) = open_runs.get(&first.id)
+                {
+                    let resp = line_row(ui, None, &p, Row {
+                        state_mark: failed.then_some(Mark::Failed), mark: LineMark::Other,
+                        text, highlighted: false, folded: true, counts: None, trailer: None, open: Some(true),
+                    });
+                    if resp.clicked() {
+                        app.ui.expansion.toggle_run(key, &first.id);
+                    }
+                }
                 render_block(ui, View { p, state: &app.client.state, ui: &mut app.ui, md: &mut app.md, images: &mut app.images }, key, t, b, unit, now, &mut actions_local);
             });
             let h = r.response.rect.height();
@@ -1009,13 +1033,63 @@ impl View<'_> {
         SelCx { ts: &mut self.ui.textsel, unit }
     }
 
-    fn assistant_prose(&mut self, ui: &mut egui::Ui, unit: Unit, item: &yaac_protocol::Item, text: &str) {
+    fn chat_prose(&mut self, ui: &mut egui::Ui, unit: Unit, key: &ThreadKey, blocks: &[&markdown::Block], actions: &mut Vec<Action>) {
         let p = self.p;
+        for (index, block) in blocks.iter().enumerate() {
+            if index > 0 { ui.add_space(6.0); }
+            let (spans, font) = match block {
+                markdown::Block::Heading(level, spans) => {
+                    let extra = match level { 1 => 5.0, 2 => 3.0, _ => 1.0 };
+                    (spans, theme::bold(size::PROSE + extra))
+                }
+                markdown::Block::Para(spans) | markdown::Block::Quote(spans) | markdown::Block::Item { spans, .. } => {
+                    (spans, theme::ui(size::PROSE))
+                }
+                _ => {
+                    markdown::show(ui, &mut self.sel(unit), &[*block], &p, p.text, size::PROSE);
+                    continue;
+                }
+            };
+            let refs: Vec<_> = spans.iter().map(|span| {
+                if span.link.is_none() { yaac_core::agentcall::references(self.state, key, &span.text) } else { Vec::new() }
+            }).collect();
+            if refs.iter().all(Vec::is_empty) {
+                markdown::show(ui, &mut self.sel(unit), &[*block], &p, p.text, size::PROSE);
+                continue;
+            }
+            ui.push_id(index, |ui| ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                match block {
+                    markdown::Block::Item { depth, marker, .. } => {
+                        ui.add_space(6.0 + f32::from(*depth) * 18.0);
+                        self.sel(unit).text(ui, &format!("{marker} "), font.clone(), p.text2);
+                    }
+                    markdown::Block::Quote(_) => ui.add_space(12.0),
+                    _ => {}
+                }
+                for (span_index, (span, refs)) in spans.iter().zip(refs).enumerate() {
+                    let mut start = 0;
+                    for (range, pill) in refs {
+                        markdown::chat_span(ui, &mut self.sel(unit), span, &span.text[start..range.start], &font, &p);
+                        let (width, _, _) = pill_size(ui, &pill, &font, &p);
+                        let (rect, _) = ui.allocate_exact_size(vec2(width, PILL_H), Sense::hover());
+                        let id = ui.scope_id().with((span_index, range.start));
+                        draw_pill(ui, &mut self.sel(unit), &p, &pill, rect.left(), rect.center().y, &font, id, actions);
+                        start = range.end;
+                    }
+                    markdown::chat_span(ui, &mut self.sel(unit), span, &span.text[start..], &font, &p);
+                }
+            }));
+        }
+    }
+
+    fn assistant_prose(&mut self, ui: &mut egui::Ui, unit: Unit, key: &ThreadKey, item: &yaac_protocol::Item, text: &str, actions: &mut Vec<Action>) {
         let complete = item.status != yaac_protocol::ItemStatus::InProgress;
         let parsed = self.md.get(&item.id, text, complete).clone();
         let refs: Vec<&markdown::Block> = parsed.blocks().collect();
-        markdown::show(ui, &mut self.sel(unit), &refs, &p, p.text, size::PROSE);
+        self.chat_prose(ui, unit, key, &refs, actions);
     }
+
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1047,7 +1121,7 @@ fn render_block(ui: &mut egui::Ui, mut v: View<'_>, key: &ThreadKey, t: &Transcr
             let pieces = yaac_core::message::pieces(u);
             let plain = context.is_empty() && pieces.len() == 1 && !u.parts.iter().any(|x| matches!(x, InputPart::File(_) | InputPart::Image(_)));
             let natural = match pieces.first() {
-                Some(yaac_core::message::Piece::Typed(text)) if plain => {
+                Some(yaac_core::message::Piece::Typed(text)) if plain && yaac_core::agentcall::references(v.state, key, text).is_empty() => {
                     let parsed = v.md.get_typed(&item.id, text).clone();
                     let refs: Vec<&markdown::Block> = parsed.blocks().collect();
                     markdown::natural_width(ui, &refs, &p, size::PROSE)
@@ -1068,7 +1142,7 @@ fn render_block(ui: &mut egui::Ui, mut v: View<'_>, key: &ThreadKey, t: &Transcr
                             let id = if n == 0 { item.id.clone() } else { yaac_protocol::ItemId::new(format!("{}#{n}", item.id)) };
                             let parsed = v.md.get_typed(&id, text).clone();
                             let refs: Vec<&markdown::Block> = parsed.blocks().collect();
-                            markdown::show(ui, &mut v.sel(unit), &refs, &p, p.text, size::PROSE);
+                            v.chat_prose(ui, unit, key, &refs, actions);
                         }
                         yaac_core::message::Piece::Command(text) => command_chip(ui, &mut v.sel(unit), &p, text),
                         yaac_core::message::Piece::Pasted { part, text, lines, code } => {
@@ -1134,13 +1208,13 @@ fn render_block(ui: &mut egui::Ui, mut v: View<'_>, key: &ThreadKey, t: &Transcr
                 ui.set_width(ui.available_width());
                 let parsed = v.md.get(&item.id, &r.message.text, true).clone();
                 let refs: Vec<&markdown::Block> = parsed.blocks().collect();
-                markdown::show(ui, &mut v.sel(unit), &refs, &p, p.text, size::PROSE);
+                v.chat_prose(ui, unit, key, &refs, actions);
             });
         }
         Block::Prose { index } => {
             let item = &t.items()[*index];
             let ItemBody::AgentMessage(a) = &item.body else { return };
-            v.assistant_prose(ui, unit, item, &a.text);
+            v.assistant_prose(ui, unit, key, item, &a.text, actions);
             if item.status == yaac_protocol::ItemStatus::InProgress {
                 // The cursor at the end of streaming prose.
                 let (r, _) = ui.allocate_exact_size(vec2(8.0, 18.0), Sense::hover());
@@ -1184,7 +1258,7 @@ fn render_block(ui: &mut egui::Ui, mut v: View<'_>, key: &ThreadKey, t: &Transcr
             }
         }
         Block::Folded { first, text, failed, .. } => {
-            let resp = line_row(ui, &mut v.sel(unit), &p, Row { state_mark: if *failed { Some(Mark::Failed) } else { None }, mark: LineMark::Other, text, highlighted: false, folded: true, counts: None, trailer: None, open: None });
+            let resp = line_row(ui, Some(&mut v.sel(unit)), &p, Row { state_mark: if *failed { Some(Mark::Failed) } else { None }, mark: LineMark::Other, text, highlighted: false, folded: true, counts: None, trailer: None, open: None });
             if resp.clicked() {
                 v.ui.expansion.toggle_run(key, first);
             }
@@ -1192,7 +1266,7 @@ fn render_block(ui: &mut egui::Ui, mut v: View<'_>, key: &ThreadKey, t: &Transcr
         Block::TurnChanges { turn, totals, expanded, items } => {
             let resp = line_row(
                 ui,
-                &mut v.sel(unit),
+                Some(&mut v.sel(unit)),
                 &p,
                 Row {
                     state_mark: None,
@@ -1485,13 +1559,15 @@ struct Row<'a> {
     open: Option<bool>,
 }
 
+const ACTIVITY_ROW_HEIGHT: f32 = 22.0;
+
 /// An activity line: one muted row. Its text is selectable (a drag selects; a click still
 /// expands it).
-fn line_row(ui: &mut egui::Ui, sc: &mut SelCx<'_>, p: &Palette, row: Row<'_>) -> egui::Response {
+fn line_row(ui: &mut egui::Ui, sc: Option<&mut SelCx<'_>>, p: &Palette, row: Row<'_>) -> egui::Response {
     let width = ui.available_width();
     let clickable = row.folded || row.open.is_some();
     let sense = if clickable { Sense::click() } else { Sense::hover() };
-    let (rect, resp) = ui.allocate_exact_size(vec2(width, 22.0), sense);
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, ACTIVITY_ROW_HEIGHT), sense);
     if row.highlighted {
         ui.painter().rect_filled(rect, 4.0, p.selected);
     } else if clickable && resp.hovered() || row.open == Some(true) {
@@ -1508,7 +1584,7 @@ fn line_row(ui: &mut egui::Ui, sc: &mut SelCx<'_>, p: &Palette, row: Row<'_>) ->
         (None, LineMark::Waiting) => icons::hourglass(pa, c, 11.0, color),
         (None, LineMark::Notice) => icons::info(pa, c, 11.0, color),
         (None, LineMark::Interrupted) => icons::stop_square(pa, c, 14.0, color),
-        (None, _) if row.folded => icons::chevron(pa, c, 11.0, false, color),
+        (None, _) if row.folded => icons::chevron(pa, c, 11.0, row.open == Some(true), color),
         // Open: a down chevron. Closed: the quiet dot, a right chevron under the pointer.
         (None, _) if row.open == Some(true) => icons::chevron(pa, c, 11.0, true, color),
         (None, _) if row.open == Some(false) && resp.hovered() => icons::chevron(pa, c, 11.0, false, color),
@@ -1533,7 +1609,12 @@ fn line_row(ui: &mut egui::Ui, sc: &mut SelCx<'_>, p: &Palette, row: Row<'_>) ->
     let g = crate::widgets::elided(ui, row.text, &font, color, width - 28.0 - extra_w);
     let gw = g.size().x;
     let y = rect.center().y - g.size().y / 2.0;
-    sc.paint(ui, pos2(rect.left() + 22.0, y), g, color);
+    let at = pos2(rect.left() + 22.0, y);
+    if let Some(sc) = sc {
+        sc.paint(ui, at, g, color);
+    } else {
+        ui.painter().galley(at, g, color);
+    }
     let mut x = rect.left() + 22.0 + gw + 10.0;
     for (g, (_, c)) in extra_g.into_iter().zip(&extra) {
         let w = g.size().x;
@@ -1561,7 +1642,7 @@ fn activity_line(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, t: &Trans
         }
         None => line_row(
             ui,
-            &mut v.sel(unit),
+            Some(&mut v.sel(unit)),
             &p,
             Row { state_mark, mark: l.mark, text: &l.text, highlighted: l.highlighted, folded: false, counts: l.diff.map(|d| (d.added, d.removed)), trailer: None, open: (l.mark != LineMark::Thought || thought.is_some()).then_some(l.expanded) },
         ),
@@ -1610,7 +1691,7 @@ fn activity_line(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, t: &Trans
         ui.set_width(ui.available_width());
         if let Some(text) = thought {
             ui.spacing_mut().item_spacing.y = prose_gap;
-            v.assistant_prose(ui, unit, item, text);
+            v.assistant_prose(ui, unit, key, item, text, actions);
             return;
         }
         ui.spacing_mut().item_spacing.y = 3.0;
@@ -2329,15 +2410,52 @@ mod tests {
             let viewport = ui.available_rect_before_wrap();
             for preferred in [100.0, 620.0, 2000.0] {
                 let width = chat_width(viewport.width(), preferred);
-                composer_column(ui, preferred, &Palette::DARK, |ui| {
+                composer_column(ui, preferred, |ui| {
                     assert!((ui.available_width() - width).abs() < 1.0);
                     let left = viewport.left() + (viewport.width() - width) * 0.5;
                     assert!((ui.max_rect().left() - left).abs() < 1.0);
-                    ui.label("Composer");
+                    Some(ui.label("Composer").rect)
                 });
             }
         });
         output.textures_delta.clear();
+    }
+
+    #[test]
+    fn either_composer_edge_resizes_the_centered_column() {
+        for (right, direction) in [(false, -1.0), (true, 1.0)] {
+            let ctx = egui::Context::default();
+            let mut width = 620.0;
+            let mut editor = Rect::NOTHING;
+            let mut frame = |events| {
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 600.0))),
+                    events,
+                    ..Default::default()
+                };
+                let mut output = ctx.run_ui(input, |ui| {
+                    if let Some(next) = composer_column(ui, width, |ui| {
+                        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 60.0), Sense::hover());
+                        editor = rect;
+                        Some(rect)
+                    }) {
+                        width = next;
+                    }
+                });
+                output.textures_delta.clear();
+                (editor, width)
+            };
+            let (rect, _) = frame(Vec::new());
+            let edge = pos2(if right { rect.right() } else { rect.left() }, rect.top() + 8.0);
+            frame(vec![egui::Event::PointerMoved(edge), egui::Event::PointerButton {
+                pos: edge, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE,
+            }]);
+            let (_, widened) = frame(vec![egui::Event::PointerMoved(edge + vec2(direction * 24.0, 0.0))]);
+            assert!((widened - 668.0).abs() < 0.1);
+            let (wide, narrowed) = frame(vec![egui::Event::PointerMoved(edge + vec2(direction * 12.0, 0.0))]);
+            assert!((narrowed - 644.0).abs() < 0.1);
+            assert!((wide.center().x - rect.center().x).abs() < 0.1);
+        }
     }
 
     /// The users-service transcript of screens 76–77, drawn once; returns each user block's

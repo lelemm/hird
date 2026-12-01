@@ -244,19 +244,9 @@
                 <views:TranscriptView x:Name="TranscriptPreviewPane" HorizontalAlignment="Center" />
               </DockPanel>
             </Grid>
-            <Grid Grid.Row="2" x:Name="ComposerColumn" HorizontalAlignment="Center" Margin="0,0,0,10">
+            <Grid Grid.Row="2" x:Name="ComposerColumn" HorizontalAlignment="Center" Margin="0,0,0,10"
+                  Thumb.DragStarted="ComposerResizeStarted" Thumb.DragDelta="ComposerResize">
               <views:ComposerView x:Name="ComposerPane" />
-              <Thumb HorizontalAlignment="Right" VerticalAlignment="Bottom" Width="10" Height="44"
-                     Margin="0,0,-6,8" Cursor="SizeWE" DragDelta="ComposerResize"
-                     ToolTip="Resize chat and composer" AutomationProperties.Name="Resize chat and composer">
-                <Thumb.Template>
-                  <ControlTemplate TargetType="Thumb">
-                    <Grid Background="Transparent">
-                      <Border Width="2" Height="21" CornerRadius="1" Background="{DynamicResource YaacMuted}" Opacity=".45" />
-                    </Grid>
-                  </ControlTemplate>
-                </Thumb.Template>
-              </Thumb>
             </Grid>
             <Grid x:Name="ComposerDropOverlay" Grid.RowSpan="3" Visibility="Collapsed" IsHitTestVisible="False">
               <Border Background="{DynamicResource YaacSelected}" BorderBrush="{DynamicResource YaacAccent}"
