@@ -65,6 +65,57 @@ test("command approval is delivered immediately and updated from an ephemeral Co
   }
 });
 
+test("the first user prompt titles only the visible chat through an ephemeral low-effort turn", async () => {
+  const home = tmpHome("yaac-title-");
+  const fake = await FakeCodex.start(path.join(home, "codex.sock"));
+  const titleModel = "catalog-terra-id";
+  const mainThread = "visible-chat";
+  const titleThread = "private-title";
+  fake.handlers.set("account/read", () => ({ account: { type: "apiKey" } }));
+  fake.handlers.set("model/list", () => ({ data: [{
+    id: titleModel, model: titleModel, displayName: "GPT-6.1 Terra",
+    supportedReasoningEfforts: [{ reasoningEffort: "low" }],
+  }], nextCursor: null }));
+  fake.handlers.set("thread/list", () => ({ data: [], nextCursor: null }));
+  fake.handlers.set("thread/start", (params) => {
+    const thread = { id: params.ephemeral ? titleThread : mainThread, status: { type: "idle" },
+      cwd: params.cwd, ephemeral: params.ephemeral ?? false, threadSource: params.threadSource };
+    fake.push({ method: "thread/started", params: { thread } });
+    return { thread };
+  });
+  fake.handlers.set("turn/start", (params) => ({ turn: { id: `${params.threadId}-turn` } }));
+  fake.handlers.set("thread/unsubscribe", () => ({ status: "unsubscribed" }));
+  const daemon = await startDaemon(home, { factories: [codexProviderFactory], env: { YAAC_CODEX_PROVIDER: "0" } });
+  try {
+    const c = await client(daemon);
+    const { instance } = await c.request("providerInstance/add", { opId: opId(), kind: "codex", endpoint: { socket: fake.socket } });
+    const prompt = "Preciso corrigir a detecção de pastas.";
+    const { threadId } = await c.request("thread/start", { opId: opId(), instance: instance.id, cwd: home, input: text(prompt) });
+    const rt = daemon.core.thread(threadId)!;
+    assert.equal(daemon.core.summaryOf(rt).title, prompt);
+    const start = await until(() => fake.requests("turn/start").find((request) => request.params.threadId === titleThread), "title turn");
+    assert.deepEqual(JSON.parse(start.params.input[0].text), { prompt });
+    assert.equal(start.params.effort, "low");
+    const helper = fake.requests("thread/start").find((request) => request.params.ephemeral)!;
+    assert.equal(helper.params.model, titleModel);
+    assert.deepEqual(helper.params.environments, []);
+    const title = "Corrigir detecção de pastas";
+    fake.push({ method: "item/completed", params: { threadId: titleThread,
+      item: { id: "title", type: "agentMessage", text: title },
+    } });
+    fake.push({ method: "turn/completed", params: { threadId: titleThread,
+      turn: { id: `${titleThread}-turn`, status: "completed" },
+    } });
+    await until(() => c.notifications.some((n) => n.method === "thread/updated" &&
+      n.params.thread.id === threadId && n.params.thread.title === title), "sidebar title update");
+    assert.equal(rt.record.generatedTitle, title);
+    assert.equal(daemon.core.allThreads().length, 1);
+  } finally {
+    await daemon.stop("test");
+    await fake.close();
+  }
+});
+
 test("codex + session layer: a recorded turn with an approval, journaled and answered over the protocol", async () => {
   const home = tmpHome("yaac-cxs-");
   const fake = await FakeCodex.start(path.join(home, "codex.sock"));

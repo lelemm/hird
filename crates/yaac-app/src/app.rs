@@ -560,6 +560,21 @@ pub(crate) struct CreateProject {
     pub field_revision: u32,
 }
 
+impl CreateProject {
+    pub(crate) fn browse_start(&self) -> String {
+        match self.folder.trim() {
+            "~" => String::new(),
+            path => path.to_owned(),
+        }
+    }
+
+    pub(crate) fn navigate_folder(&mut self, path: String) {
+        self.folder.clone_from(&path);
+        self.browse = Some(path);
+        self.field_revision += 1;
+    }
+}
+
 /// What the user did this frame.
 #[derive(Clone, Debug)]
 pub(crate) enum Action {
@@ -1934,7 +1949,7 @@ impl YaacApp {
                 Action::SetPinned(k, v) => self.client.set_pinned(&k, v),
                 Action::CreateProject(cp) => {
                     // The draft (if any) is put in the project once the target created it.
-                    self.client.create_project(&cp.target, &cp.folder, &cp.name, cp.for_draft);
+                    self.client.create_project(&cp.target, cp.folder.trim(), &cp.name, cp.for_draft);
                 }
                 Action::DraftProject(d, p) => self.client.set_draft_project(d, &p),
                 Action::DraftWorktree(d, root) => self.client.set_draft_worktree(d, &root),

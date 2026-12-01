@@ -401,7 +401,10 @@ fn unpack(archive: &Path, dir: &Path) -> io::Result<()> {
             Some("yaac") => ("yaac", 1024 * 1024 * 1024, 0o755),
             Some("yaac.desktop") => ("yaac.desktop", 1024 * 1024, 0o644),
             Some("yaac.svg") => ("yaac.svg", 1024 * 1024, 0o644),
-            _ => return Err(io::Error::other("unexpected path in the archive")),
+            // These are for manual installs. The updater has its own replacement path.
+            Some("install.sh" | "uninstall.sh")
+                if entry.header().entry_type().is_file() && entry.size() <= 1024 * 1024 => continue,
+            _ => return Err(io::Error::other(format!("unexpected path in the archive: {}", path.display()))),
         };
         if !entry.header().entry_type().is_file() || entry.size() > limit {
             return Err(io::Error::other(format!("invalid archive entry {name}")));
@@ -531,6 +534,8 @@ mod tests {
                 "[Desktop Entry]\nName=YAAC\nExec=yaac\n".to_owned(),
             ),
             ("yaac.svg", "<svg/>".to_owned()),
+            ("install.sh", "#!/bin/sh\nexit 99\n".to_owned()),
+            ("uninstall.sh", "#!/bin/sh\nexit 99\n".to_owned()),
         ] {
             let mut header = tar::Header::new_gnu();
             header.set_mode(0o644);
@@ -539,6 +544,18 @@ mod tests {
                 .unwrap();
         }
         tar.into_inner().unwrap().finish().unwrap()
+    }
+
+    #[test]
+    fn published_archive_skips_manual_scripts() {
+        let root = tempfile::tempdir().unwrap();
+        let package = root.path().join(ARCHIVE);
+        fs::write(&package, archive(1080)).unwrap();
+        let staged = tempfile::tempdir().unwrap();
+        unpack(&package, staged.path()).unwrap();
+        assert!(staged.path().join("yaac").is_file());
+        assert!(!staged.path().join("install.sh").exists());
+        assert!(!staged.path().join("uninstall.sh").exists());
     }
 
     fn manifest(base: &str, build: u64, bytes: &[u8]) -> Manifest {

@@ -276,7 +276,7 @@ unit="$1/{SERVICE_UNIT}"
 data=$(sed -n 's|^ExecStart=:"\(.*\)/bin/yaac" hub$|\1|p' "$unit")
 user=$(sed -n 's/^User=//p' "$unit")
 case "$data" in /*) ;; *) echo "yaac: cannot find the WSL hub installation directory in $unit" >&2; exit 1;; esac
-case "$user" in ''|*[!a-zA-Z0-9._$-]*) echo "yaac: cannot find the WSL hub user in $unit" >&2; exit 1;; esac
+case "$user" in ''|*[!a-zA-Z0-9._\$-]*) echo "yaac: cannot find the WSL hub user in $unit" >&2; exit 1;; esac
 dropin=$(cat <<YAAC_DROPIN
 {drop_in}
 YAAC_DROPIN
@@ -996,7 +996,7 @@ mod tests {
     fn the_stop_and_restart_scripts_check_the_service_afterwards() {
         let dir = tempfile::tempdir().unwrap();
         let (bin, log) = (dir.path().join("bin"), dir.path().join("log"));
-        let legacy_unit = r#"User=me
+        let legacy_unit = r#"User=dev-user$
 ExecStart=:"/home/me/a b/bin/yaac" hub
 "#;
         std::fs::write(dir.path().join(SERVICE_UNIT), legacy_unit).unwrap();
@@ -1007,7 +1007,7 @@ ExecStart=:"/home/me/a b/bin/yaac" hub
         let calls = std::fs::read_to_string(&log).unwrap();
         assert!(calls.ends_with(&format!("stop {SERVICE_UNIT}\nis-active --quiet {SERVICE_UNIT}\n")));
         let rollback = std::fs::read_to_string(dir.path().join(ROLLBACK_UNIT)).unwrap();
-        assert!(rollback.contains("User=me") && rollback.contains(r#""/home/me/a b/bin/yaac-hub-guard""#), "{rollback}");
+        assert!(rollback.contains("User=dev-user$\n") && rollback.contains(r#""/home/me/a b/bin/yaac-hub-guard""#), "{rollback}");
         let dropin = std::fs::read_to_string(dir.path().join(format!("{SERVICE_UNIT}.d/{GUARD_DROP_IN}"))).unwrap();
         assert!(dropin.contains(r#""/home/me/a b/bin/yaac-hub-guard""#), "{dropin}");
         // Still running afterwards: a failure, so the installer is not run.

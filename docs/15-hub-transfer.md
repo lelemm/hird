@@ -398,8 +398,10 @@ launch.
 Any admitted newer client can send the frozen `hub/update/request` after hello, including
 from a desktop attached through `hub-bridge`. The WSL hub checks its P416 service, rollback
 hooks and the Windows move record. It verifies the Windows and Linux release assets and
-pauses the Windows interop target before running Setup. If Windows is already on the requested
-build, it starts with the WSL binary step.
+pauses the Windows interop target before running Setup. The hub checks the installed Windows
+build before waiting for the Windows bridge to release the file. If Windows already runs the
+requested build, the hub goes straight to the WSL binary step. An interop failure identifies whether it happened while reading the installed
+build, waiting for the bridge, or running Setup.
 
 The hub waits for Windows Setup to report completion. It checks the staged Linux binary
 again, preserves the previous binary, records the swap and exits for systemd. The service's

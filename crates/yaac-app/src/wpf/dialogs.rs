@@ -388,9 +388,7 @@ fn project_action(app: &mut YaacApp, p: &Value) -> Option<Action> {
     let path = match action {
         "browse" => {
             if d.browse.take().is_some() { return None; }
-            let folder = d.folder.trim();
-            let path = folder.trim_end_matches('/');
-            if path.is_empty() && folder.starts_with('/') { "/".to_owned() } else { path.to_owned() }
+            d.browse_start()
         }
         "repoRoot" => {
             d.folder = d.repo_root.clone()?;
@@ -413,7 +411,9 @@ fn project_action(app: &mut YaacApp, p: &Value) -> Option<Action> {
                 && !list.entries.iter().any(|e| e.kind == FsEntryKind::Directory && e.path.as_str() == selected) {
                 return None;
             }
-            selected.to_owned()
+            let path = selected.to_owned();
+            d.navigate_folder(path.clone());
+            return Some(Action::FsList(d.target.clone(), path));
         }
         _ => return None,
     };
@@ -710,6 +710,27 @@ mod tests {
         assert_eq!(result["fields"][1]["value"], "project");
         assert_eq!(result["fieldRevision"], 1);
         assert!(result["submitBlocked"].is_null());
+    }
+
+    #[test]
+    fn project_browser_opens_tilde_at_home_and_inserts_absolute_paths_on_navigation() {
+        use yaac_core::state::FsListingState;
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::demo_app(&ctx);
+        let target = threads::billing().target;
+        app.ui.create_project = Some(crate::sidebar::create_project_for(&app, &target, "~"));
+        assert!(matches!(project_action(&mut app, &json!({ "action": "browse" })), Some(Action::FsList(_, path)) if path.is_empty()));
+        app.client.state.fs_listings.insert((target, String::new()), FsListingState::Ready(
+            serde_json::from_value(json!({
+                "path": "/home/user", "parent": "/home",
+                "entries": [{ "path": "/home/user/work", "name": "work", "kind": "directory" }]
+            })).unwrap()
+        ));
+        assert_eq!(view(&app)["fields"][0]["value"], "~");
+        let nav = json!({ "action": "folder", "path": "/home/user/work" });
+        assert!(matches!(project_action(&mut app, &nav), Some(Action::FsList(_, path)) if path == "/home/user/work"));
+        assert_eq!(view(&app)["fields"][0]["value"], "/home/user/work");
+        assert_eq!(view(&app)["fieldRevision"], 1);
     }
 
     #[test]

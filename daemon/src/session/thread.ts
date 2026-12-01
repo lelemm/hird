@@ -51,6 +51,8 @@ export interface ThreadRecord {
   handoffTranscript?: string | null;
   title?: string | null;
   titleOverride?: string | null;
+  /** YAAC sidebar title from the first user prompt. Native metadata can still refresh title. */
+  generatedTitle?: string;
   /** The user's persistent orchestration mode selection. */
   selectedMode?: string;
   /** Queue entries created before the selection inherit it when dispatched. */

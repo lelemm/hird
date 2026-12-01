@@ -403,7 +403,8 @@ come from your package manager.*
   build it runs and asks the user to update the hub to the window's build.
 - The worker downloads `yaac-linux-x86_64.tar.gz` under `$XDG_DATA_HOME/yaac/updates` (by
   default `~/.local/share/yaac/updates`). Each executable path has its own subdirectory.
-  As the bytes arrive the worker checks the manifest's size and SHA-256. It extracts the
+  As the bytes arrive the worker checks the manifest's size and SHA-256. The updater skips
+  the archive's manual install and uninstall scripts. It extracts the
   archive into a temporary staging directory and checks that `yaac --version` prints the
   release's exact build before recording the verified archive in `pending.json`.
 - **Restart to update** installs on a worker. The updater rechecks the archive, stages it,

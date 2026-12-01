@@ -77,10 +77,12 @@ import { InputOutcomeUnknown, PeerInputDenied } from "../providers/types.js";
 import type { ExternalControl, HarnessProvider, MeshInputMessage, RaisedRequest, NativeId, NativeThreadInfo, ProviderEvent, ProviderFactory, ProviderInput, StartThreadParams, TurnOverrides } from "../providers/types.js";
 import { CompactionUnconfirmed } from "../providers/types.js";
 import { ProviderRegistry, type Instance } from "../providers/registry.js";
+import { withoutSkillCatalog } from "../providers/markup.js";
 import { restoreGeneratedImage } from "../providers/codex/mapping.js";
 import { Emitter } from "../util/emitter.js";
 import { ensureDir, nowIso, randomId, readJson, sha256Hex, writeJsonAtomic } from "../util/fsx.js";
 import { OUTPUT_HEAD_BYTES, Projection, applyDelta, clone, utf8Head } from "./items.js";
+import { generateThreadTitle } from "./thread-title.js";
 import { CommandExplanations } from "./command-explanations.js";
 import { lastSeqOf, type JournalEntry, type JournalOptions } from "./journal.js";
 import { NotActed, OpLog } from "./ops.js";
@@ -88,7 +90,7 @@ import { ThreadIndex, type Holder } from "./thread-index.js";
 import { ThreadRuntime, threadDirName, type Driver, type PlacementRecord, type QueuedEntry, type RequestRecord, type ThreadRecord, type Work } from "./thread.js";
 import { UploadStore } from "./uploads.js";
 import { HANDOFF_ITEM_BYTES, boundTranscript, cutoffTurn, itemsThrough, preamble, previewOf, renderTranscript, type AttachmentLookup, type RenderedTranscript } from "./handoff.js";
-import { normaliseRemote } from "./fsinfo.js";
+import { expandHomeAlias, normaliseRemote } from "./fsinfo.js";
 import { GitStatusStore, gitRunner, resolveRepo, type GitRunner } from "./git.js";
 import { ProjectStore, matchProject, projectRefFor, userProjectRef } from "./projects.js";
 import { FolderTrust } from "./trust.js";
@@ -391,6 +393,7 @@ export class Core {
   readonly calls = new VoiceCalls();
   readonly registry: ProviderRegistry;
   readonly commandExplanations: CommandExplanations;
+  private readonly titleJobs = new AbortController();
   readonly index: ThreadIndex;
   readonly ops: OpLog;
   readonly channels: Channels;
@@ -1222,9 +1225,10 @@ export class Core {
 
   async projectCreate(p: { opId: string; folder: string; name: string }): Promise<{ project: Project }> {
     return this.ops.run("project/create", p.opId, async () => {
-      if (typeof p.folder !== "string" || !path.isAbsolute(p.folder)) throw notActed("invalid_params", "folder must be an absolute path on this target");
+      const requested = typeof p.folder === "string" ? expandHomeAlias(p.folder) : "";
+      if (!path.isAbsolute(requested)) throw notActed("invalid_params", "folder must be an absolute path on this target");
       if (typeof p.name !== "string" || !p.name.trim()) throw notActed("invalid_params", "name is required");
-      const folder = path.resolve(p.folder);
+      const folder = path.resolve(requested);
       let isDir = false;
       try {
         isDir = fs.statSync(folder).isDirectory();
@@ -1521,7 +1525,7 @@ export class Core {
       id: r.id,
       instance: r.instance,
       nativeId: r.native,
-      title: r.titleOverride ?? r.title ?? "Untitled",
+      title: r.titleOverride ?? r.generatedTitle ?? r.title ?? "Untitled",
       preview: r.preview ?? "",
       cwd: r.cwd,
       state,
@@ -2566,8 +2570,23 @@ export class Core {
       this.turnBegan(rt, started.turn, "user", parts, driver, undefined, p.opId);
       this.trustNotice(rt, trusted);
       this.finishPendingStart(key);
+      const prompt = withoutSkillCatalog(parts.flatMap((part) => part.type === "text" ? [part.text] : []).join("\n\n")).trim();
+      if (prompt) void this.setGeneratedTitle(rt, prompt);
       return { threadId: rt.id, turnId: started.turn };
     });
+  }
+
+  private async setGeneratedTitle(rt: ThreadRuntime, prompt: string): Promise<void> {
+    const signal = AbortSignal.any([this.titleJobs.signal, AbortSignal.timeout(30_000)]);
+    try {
+      const title = await generateThreadTitle(this.registry, prompt, signal);
+      if (!title || signal.aborted || rt.deleted || rt.record.titleOverride != null) return;
+      rt.record.generatedTitle = title;
+      rt.saveRecord();
+      this.updateIndex(rt);
+    } catch {
+      // The chat is already running and has its ordinary title if the helper is unavailable.
+    }
   }
 
   private finishPendingStart(instance: string): void {
@@ -4146,7 +4165,7 @@ export class Core {
           originKind: "yaac",
           forkedFrom: src.id,
           ...(linkedChildren && { linkedChildren }),
-          title: `${src.record.titleOverride ?? src.record.title ?? "Thread"} (fork)`,
+          title: `${src.record.titleOverride ?? src.record.generatedTitle ?? src.record.title ?? "Thread"} (fork)`,
           model: model ?? sourceModel,
         },
         false,
@@ -4782,6 +4801,7 @@ export class Core {
    * that does not finish disposing has nothing yaacd still needs.
    */
   async close(): Promise<void> {
+    this.titleJobs.abort();
     if (this.gitTimer) clearInterval(this.gitTimer);
     this.gitTimer = null;
     if (this.controlTimer) clearInterval(this.controlTimer);

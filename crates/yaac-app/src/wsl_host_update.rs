@@ -225,17 +225,22 @@ impl WslHostInstaller {
             self.require_moved(&prepared.data)?;
             verify_file(&setup, installer.size, &installer.sha256)?;
             verify_file(&prepared.hub.0, detail.hub.size, &detail.hub.sha256)?;
-            let event = yaac_hub::interop::local_daemon_event(Path::new(exe));
-            self.powershell(
-                &prepared.powershell,
-                &wait_for_daemons_script(&event),
-                Some(crate::wsl_update::DAEMONS_WAIT + COMMAND_TIMEOUT),
-            )?;
             let script = format!("& {} --version | Out-String", ps_literal(exe));
-            let output = self.powershell(&prepared.powershell, &script, Some(COMMAND_TIMEOUT))?;
+            let output = self
+                .powershell(&prepared.powershell, &script, Some(COMMAND_TIMEOUT))
+                .map_err(|e| format!("Could not read the installed Windows YAAC build: {e}"))?;
             windows_build = output.strip_prefix("yaac ").ok_or("Could not determine the installed Windows build.")?.trim().to_owned();
             if yaac_core::update::build_number(&windows_build) > yaac_core::update::build_number(&release.build) {
                 return Err(format!("Windows already runs YAAC {windows_build}. Update the WSL hub from a UI on that build."));
+            }
+            if windows_build != release.build {
+                let event = yaac_hub::interop::local_daemon_event(Path::new(exe));
+                self.powershell(
+                    &prepared.powershell,
+                    &wait_for_daemons_script(&event),
+                    Some(crate::wsl_update::DAEMONS_WAIT + COMMAND_TIMEOUT),
+                )
+                .map_err(|e| format!("Could not wait for the Windows interop bridge to release YAAC: {e}"))?;
             }
             Ok(())
         })?;
@@ -581,19 +586,22 @@ pub(crate) fn run(
             .wait()
             .map_err(|e| format!("Cannot wait for {program}: {e}"))?
     };
-    let pipe = if status.success() { &mut out } else { &mut err };
+    if status.success() {
+        return read_command_output(&mut out);
+    }
+    let diagnostic = read_command_output(&mut err)?;
+    let diagnostic = if diagnostic.is_empty() { read_command_output(&mut out)? } else { diagnostic };
+    let reason = if diagnostic.is_empty() { String::new() } else { format!(": {diagnostic}") };
+    Err(format!("{program} exited with {status}{reason}"))
+}
+
+fn read_command_output(pipe: &mut fs::File) -> Result<String, String> {
     pipe.rewind().map_err(|e| e.to_string())?;
     let mut output = Vec::new();
     pipe.take(64 * 1024)
         .read_to_end(&mut output)
         .map_err(|e| e.to_string())?;
-    let output = String::from_utf8_lossy(&output);
-    let output = output.trim_start_matches('\u{feff}').trim();
-    if status.success() {
-        Ok(output.to_owned())
-    } else {
-        Err(format!("{program} exited with {status}: {output}"))
-    }
+    Ok(String::from_utf8_lossy(&output).trim_start_matches('\u{feff}').trim().to_owned())
 }
 
 #[cfg(test)]
@@ -831,7 +839,8 @@ mod tests {
         {
             let scripts = fixture.scripts.lock().unwrap();
             assert_eq!(scripts.len(), 4);
-            assert!(scripts[1].contains("OpenExisting"));
+            assert!(scripts[1].contains("--version | Out-String"));
+            assert!(scripts[2].contains("OpenExisting"));
             let setup = &scripts[3];
             assert!(setup.contains(r"$installer = 'C:\O''Connor\YAAC Update\setup.exe'"));
             assert!(setup.contains(r#"/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- "/LOG=C:\Users\O''Connor\AppData\Local\yaac\updates\install log.txt""#));
@@ -849,7 +858,7 @@ mod tests {
     #[test]
     fn wait_and_setup_failures_keep_the_old_hub_and_do_not_relaunch() {
         for (fail, reason, calls) in [
-            ("wait", "local-daemon still holds", 2),
+            ("wait", "local-daemon still holds", 3),
             ("setup", "Setup exited with code 5", 4),
         ] {
             let fixture = Fixture::new(Some(fail), "yaac 0.1.0+1066");
@@ -888,11 +897,17 @@ mod tests {
                 .lock()
                 .unwrap()
                 .iter()
-                .any(|s| s.contains("WaitForExit"))
+                .any(|s| s.contains("OpenExisting") || s.contains("WaitForExit"))
         );
         let record = Record::read(fixture.updater.data_dir()).unwrap();
         assert_eq!(record.windows, Some(Outcome::Done));
         assert_eq!(record.wsl, Some(Outcome::Running));
+    }
+
+    #[test]
+    fn a_failing_windows_command_can_report_its_error_on_stdout() {
+        let error = run("/bin/sh", &["-c".into(), "echo bridge-diagnostic; exit 1".into()], Some(COMMAND_TIMEOUT)).unwrap_err();
+        assert!(error.ends_with(": bridge-diagnostic"), "{error}");
     }
 
     #[test]

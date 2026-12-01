@@ -68,7 +68,7 @@ What the sidebar needs, and what the cache stores per thread:
 pub struct ThreadSummary {
     pub id: ThreadId,
     pub instance: InstanceId,
-    pub title: String,               // harness title, or first prompt, or user override
+    pub title: String,               // user override, generated title, harness title or first prompt
     pub preview: String,             // short excerpt
     pub cwd: TargetPath,             // opaque; interpreted only on the target
     pub project: ProjectRef,         // a project the user created, or a temporary one; see below
@@ -91,6 +91,14 @@ pub struct ThreadSummary {
     pub agents: AgentsPolicy,        // Ask | Allow — may this chat's agent work with others unasked
 }
 ```
+
+**Titles for new chats (P457).** On a new chat started by the user, the target daemon sends the
+first prompt's text to GPT-6.1 Terra at low effort, or to Haiku 5.5 at low effort when Terra is
+unavailable on that target. Both are resolved against the target's live catalogs. The helper
+uses a tool-free ephemeral harness call. It receives no attachments or YAAC-added context and
+creates no YAAC thread. The chat starts immediately with its usual title. A valid generated
+title is stored in YAAC and updates the sidebar when it arrives. A manual rename takes
+precedence. Existing chats, forks and agent-spawned workers keep their usual titles.
 
 `NeedsAttention` means a `request` item is pending: an approval or a question. It is the most
 important state to surface in the sidebar, because an agent is blocked on the user.
@@ -654,6 +662,10 @@ Folder   /home/user1/projects/abc/123/        ← prefilled from the thread
          /home/user1/projects/abc/            ← the user deletes "123": that is the project
 Name     abc                                  ← prefilled from the last folder name; editable
 ```
+
+A folder entered as `~` opens the browser at the selected target user's home directory.
+Navigating to a folder inserts its absolute path. Saving with `~` stores the absolute home path
+on the target.
 
 Once created, every thread whose folder falls inside it moves under the new project at once —
 including the ones that were sitting in other temporary projects beneath that folder.

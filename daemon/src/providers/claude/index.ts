@@ -670,11 +670,15 @@ export class ClaudeProvider implements HarnessProvider {
     return this.oneShot(model, command, signal, options);
   }
 
+  async completeEphemeral(model: string, input: string, options: { effort: string; instructions: string }, signal: AbortSignal): Promise<string | null> {
+    return this.oneShot(model, input, signal, options);
+  }
+
   async explainCommand(model: string, command: string, signal?: AbortSignal): Promise<string | null> {
     return this.oneShot(model, command, signal);
   }
 
-  private async oneShot(model: string, command: string, signal?: AbortSignal, analysis?: { cwd: string; effort: string; instructions: string }): Promise<string | null> {
+  private async oneShot(model: string, command: string, signal?: AbortSignal, analysis?: { cwd?: string; effort: string; instructions: string }): Promise<string | null> {
     const exe = this.options.executable;
     if (!exe) return null;
     const sdk = await this.sdk();
@@ -703,7 +707,7 @@ export class ClaudeProvider implements HarnessProvider {
           settings: { disableAllHooks: true },
           strictMcpConfig: true,
           tools: [],
-          canUseTool: async () => ({ behavior: "deny", message: "Command explanations use no tools." }),
+          canUseTool: async () => ({ behavior: "deny", message: "This private completion uses no tools." }),
         },
       });
       for await (const message of query) {

@@ -998,6 +998,11 @@ export class CodexProvider implements HarnessProvider {
     }
   }
 
+  async completeEphemeral(model: string, input: string, options: { effort: string; instructions: string }, signal: AbortSignal): Promise<string | null> {
+    const conn = await this.ensure();
+    return explainCommand(conn, this.ctx.stateDir, model, input, id => this.rememberExplanationThread(id), signal, options);
+  }
+
   async explainCommand(model: string, command: string, signal?: AbortSignal): Promise<string | null> {
     const conn = await this.ensure();
     return explainCommand(conn, this.ctx.stateDir, model, command, (id) => this.rememberExplanationThread(id), signal);

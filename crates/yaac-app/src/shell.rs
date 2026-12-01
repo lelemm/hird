@@ -288,9 +288,11 @@ fn create_project_dialog(ctx: &egui::Context, app: &mut YaacApp, actions: &mut V
                         .desired_width(ui.available_width() - 90.0),
                 );
                 if widgets::plain(ui, &p, "Browse…", None).clicked() {
-                    let start = cp.folder.trim().trim_end_matches('/').to_owned();
-                    actions.push(Action::FsList(cp.target.clone(), start.clone()));
-                    cp.browse = if cp.browse.is_some() { None } else { Some(start) };
+                    if cp.browse.take().is_none() {
+                        let start = cp.browse_start();
+                        actions.push(Action::FsList(cp.target.clone(), start.clone()));
+                        cp.browse = Some(start);
+                    }
                 }
             });
             if cp.browse.is_some() {
@@ -336,6 +338,11 @@ fn create_project_dialog(ctx: &egui::Context, app: &mut YaacApp, actions: &mut V
 }
 
 pub(crate) fn project_thread_count(app: &YaacApp, target: &yaac_protocol::TargetId, folder: &str) -> usize {
+    let folder = folder.trim();
+    let folder = match (folder, app.client.state.fs_listings.get(&(target.clone(), String::new()))) {
+        ("~", Some(yaac_core::state::FsListingState::Ready(home))) => home.path.as_str(),
+        _ => folder,
+    };
     app.client.state.threads.iter().filter(|(key, record)| {
         &key.target == target && yaac_core::projects::contains(folder, record.summary.cwd.as_str())
             && app.client.state.project_of(key).is_none()
@@ -384,7 +391,7 @@ fn folder_browser(ui: &mut egui::Ui, app: &YaacApp, cp: &mut crate::app::CreateP
                     }
                     if let Some(g) = go {
                         actions.push(Action::FsList(cp.target.clone(), g.clone()));
-                        cp.browse = Some(g);
+                        cp.navigate_folder(g);
                     }
                 });
             }
