@@ -15,6 +15,11 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      retry_build:
+        description: Retry the next unpublished build number after a failed release run
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -25,6 +30,7 @@ concurrency:
 
 env:
   RELEASE_BASE: "1000"
+  RETRY_BUILD: ${{ inputs.retry_build || '' }}
   CARGO_TERM_COLOR: always
 
 jobs:
@@ -49,7 +55,11 @@ jobs:
           cache-dependency-path: daemon/package-lock.json
 
       - name: Test build id
-        run: echo "YAAC_BUILD_ID=$((RELEASE_BASE + GITHUB_RUN_NUMBER))" >> "$GITHUB_ENV"
+        shell: bash
+        run: |
+          build=${RETRY_BUILD:-$((RELEASE_BASE + GITHUB_RUN_NUMBER))}
+          [[ $build =~ ^[0-9]+$ ]] || exit 1
+          echo "YAAC_BUILD_ID=$build" >> "$GITHUB_ENV"
 
       - name: Linux desktop audio dependency
         if: matrix.suite == 'rust'
@@ -118,11 +128,22 @@ jobs:
       - name: Version, build id and tag
         id: id
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -eu
           version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version *= *"\([^"]*\)".*/\1/p' Cargo.toml)
           [ -n "$version" ] || { echo "::error::no [workspace.package] version in Cargo.toml"; exit 1; }
           build=$((RELEASE_BASE + GITHUB_RUN_NUMBER))
+          if [ -n "$RETRY_BUILD" ]; then
+            latest=$(gh release view -R "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
+            published=${latest##*-build.}
+            if [[ ! $published =~ ^[0-9]+$ || $RETRY_BUILD != "$((published + 1))" || $RETRY_BUILD -ge $build ]]; then
+              echo "::error::Retry must reuse the next unpublished build number from an earlier run"
+              exit 1
+            fi
+            build=$RETRY_BUILD
+          fi
           if [ "$GITHUB_REF_TYPE" = tag ]; then
             tag=$GITHUB_REF_NAME
             [ "$tag" = "v$version" ] || { echo "::error::tag $tag does not match the version in Cargo.toml (v$version)"; exit 1; }

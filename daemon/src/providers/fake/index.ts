@@ -276,7 +276,7 @@ export class FakeProvider implements HarnessProvider {
   }
 
   private seed(): void {
-    const t0 = "2026-11-01T09:00:00Z";
+    const t0 = new Date(Date.now() - 7 * 24 * 3600_000).toISOString();
     const add = (native: string, title: string, originKind: "interactive" | "programmatic", text: string, reply: string) => {
       this.store.threads[native] = {
         info: { native, title, preview: reply.slice(0, 80), cwd: this.ctx.home, createdAt: t0, updatedAt: t0, originKind },

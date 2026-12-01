@@ -278,7 +278,9 @@ existing systemd service. On Linux, removing **This PC** also disables and delet
 **Decided** (D136): releases are made by GitHub Actions, `.github/workflows/release.yml`, on a
 push of a tag `v*` (it must equal `v<version>` of the workspace `Cargo.toml`) or by hand
 (*Run workflow*, which tags the commit `v<version>-build.<id>`). The repository is public, so
-releases are read without a token.
+releases are read without a token. If a release run fails after reserving its build number,
+use the optional `retry_build` input to reuse the next unpublished number. All checks and
+builds run again.
 
 | Job | Runs on | Does | Produces |
 | --- | --- | --- | --- |
