@@ -167,7 +167,7 @@
           </StackPanel>
           <Popup x:Name="RailHover" Placement="Custom" AllowsTransparency="True" Focusable="False"
                  Opened="RailHoverChanged" Closed="RailHoverChanged">
-            <Border x:Name="RailHoverCard" Width="300" Padding="5" CornerRadius="8" BorderThickness="1"
+            <Border x:Name="RailHoverCard" Cursor="Hand" Width="300" Padding="5" CornerRadius="8" BorderThickness="1"
                     Background="{DynamicResource YaacRaised}" BorderBrush="{DynamicResource YaacRule}"
                     MouseEnter="RailHoverEnter" MouseLeave="RailHoverLeave">
               <ContentControl x:Name="RailHoverHost" FontFamily="{DynamicResource YaacUiFont}"

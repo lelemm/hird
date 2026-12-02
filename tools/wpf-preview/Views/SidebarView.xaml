@@ -107,7 +107,7 @@
     </DataTemplate>
 
     <DataTemplate x:Key="SidebarRowTemplate">
-      <Border x:Name="Plate" CornerRadius="5" BorderThickness="1" Background="Transparent"
+      <Border x:Name="Plate" Cursor="Hand" CornerRadius="5" BorderThickness="1" Background="Transparent"
               BorderBrush="Transparent" Margin="1" ToolTip="{Binding State.ToolTip}">
         <Grid>
           <Border x:Name="MultiBar" Width="3" CornerRadius="1.5" Margin="1,4,0,4"

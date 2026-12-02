@@ -47,7 +47,16 @@
     </Setter>
   </Style>
 
-  <Style x:Key="YaacMenuItem" TargetType="MenuItem">
+  <Style x:Key="YaacDropdownPointer" TargetType="Control">
+    <Setter Property="Cursor" Value="Hand" />
+    <Style.Triggers>
+      <Trigger Property="IsEnabled" Value="False">
+        <Setter Property="Cursor" Value="Arrow" />
+      </Trigger>
+    </Style.Triggers>
+  </Style>
+
+  <Style x:Key="YaacMenuItem" TargetType="MenuItem" BasedOn="{StaticResource YaacDropdownPointer}">
     <Setter Property="OverridesDefaultStyle" Value="True" />
     <Setter Property="Foreground" Value="{DynamicResource YaacText}" />
     <Setter Property="Padding" Value="7,4" />
@@ -150,6 +159,7 @@
               </DockPanel>
             </Border>
             <ToggleButton Focusable="False" ClickMode="Press" OverridesDefaultStyle="True"
+                          Style="{StaticResource YaacDropdownPointer}" ForceCursor="True"
                           IsChecked="{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}">
               <ToggleButton.Template>
                 <ControlTemplate TargetType="ToggleButton">
@@ -186,7 +196,7 @@
     </Setter>
   </Style>
 
-  <Style x:Key="YaacChoiceItem" TargetType="ComboBoxItem">
+  <Style x:Key="YaacChoiceItem" TargetType="ComboBoxItem" BasedOn="{StaticResource YaacDropdownPointer}">
     <Setter Property="OverridesDefaultStyle" Value="True" />
     <Setter Property="Foreground" Value="{DynamicResource YaacText}" />
     <Setter Property="Padding" Value="7,4" />
