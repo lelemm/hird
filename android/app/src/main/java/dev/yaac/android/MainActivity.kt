@@ -57,6 +57,7 @@ import dev.yaac.android.ui.T
 import dev.yaac.android.ui.ThreadScreen
 import dev.yaac.android.ui.TranscriptStates
 import dev.yaac.android.ui.YaacTheme
+import dev.yaac.android.ui.backGoesToAgentList
 
 class MainActivity : ComponentActivity() {
     /** The selected hub's controller, or none while the connection screen is up (P404). */
@@ -308,6 +309,12 @@ private fun YaacApp(
             }
         }
         var screen by rememberSaveable { mutableStateOf(Screen.List) }
+        // The compact agent list is an Android destination, independent of controller history.
+        var listEntryThread by rememberSaveable { mutableStateOf<String?>(null) }
+        val showList = {
+            listEntryThread = null
+            screen = Screen.List
+        }
         // A command that navigates (Needs you, a Commander pick, a link) shows the thread it opens.
         var openOnChange by remember { mutableStateOf(false) }
         // What is open: a thread, or a draft (which has no thread id, only its composer key).
@@ -327,7 +334,13 @@ private fun YaacApp(
             if (cmd == "commander.pick" || cmd == "shell.needs" || starts) openOnChange = true
             send(cmd, payload)
         }
-        LaunchedEffect(openRequest.value) { if (openRequest.value != null) { screen = Screen.Thread; openRequest.value = null } }
+        LaunchedEffect(openRequest.value) {
+            if (openRequest.value != null) {
+                listEntryThread = null
+                screen = Screen.Thread
+                openRequest.value = null
+            }
+        }
         val states = remember { TranscriptStates() }
         val c = LocalYaac.current
         val settingsView = store.view("settings")
@@ -344,7 +357,7 @@ private fun YaacApp(
                 Box(m.then(input.threadRegion(threadId.takeUnless { settingsCover }, send))) {
                     androidx.compose.runtime.CompositionLocalProvider(dev.yaac.android.ui.LocalBrowserInput provides input) {
                         ThreadScreen(shell, store.view("transcript"), store.view("composer"), store.view("agents"), store.view("sidebar"), store.view("composerMessageHistory"), states, navigate, browser = store.view("browser"), side = side,
-                            onBack = { screen = Screen.List }, onNeeds = { navigate("shell.needs", null) }, showBack = compact, expanded = expanded)
+                            onBack = showList, onNeeds = { navigate("shell.needs", null) }, showBack = compact, expanded = expanded)
                     }
                 }
             }
@@ -363,10 +376,16 @@ private fun YaacApp(
                         thread(Modifier.weight(1f).fillMaxHeight(), false, wide >= 840.dp)
                     }
                 } else when (screen) {
-                    Screen.List -> ListScreen(store.view("sidebar"), shell, navigate, openThread = { screen = Screen.Thread }, onNeeds = { navigate("shell.needs", null) })
+                    Screen.List -> ListScreen(store.view("sidebar"), shell, navigate, openThread = { id ->
+                        listEntryThread = id.takeIf { it.isNotEmpty() }
+                        screen = Screen.Thread
+                    }, onNeeds = { navigate("shell.needs", null) })
                     Screen.Thread -> {
-                        // System Back walks YAAC's history (shell.back) and ends at the list (P375).
-                        BackHandler { if (shell["canBack"].flag()) send("shell.back", null) else screen = Screen.List }
+                        // Stop at this visit's entry from the agent list, even with older chats in history.
+                        BackHandler {
+                            if (backGoesToAgentList(threadId, listEntryThread, shell["canBack"].flag())) showList()
+                            else send("shell.back", null)
+                        }
                         thread(Modifier.fillMaxSize(), true, false)
                     }
                 }
@@ -410,6 +429,7 @@ private fun YaacApp(
                 if (ready) {
                     dev.yaac.android.core.shareCommands(composerKey!!, draftText, sh).forEach { (cmd, payload) -> send(cmd, payload) }
                     share.value = null
+                    listEntryThread = null
                     screen = Screen.Thread
                 }
             }

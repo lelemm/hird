@@ -149,7 +149,7 @@ private fun PillAgent(e: PillEntry.Agent) {
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AgentsSheet(view: JsonElement?, send: (String, Any?) -> Unit, onDismiss: () -> Unit, atHidden: Boolean = false, onOpenThread: () -> Unit) {
+fun AgentsSheet(view: JsonElement?, send: (String, Any?) -> Unit, onDismiss: () -> Unit, atHidden: Boolean = false, onOpenThread: (id: String, parent: Boolean) -> Unit) {
     val c = LocalYaac.current
     val type = LocalType.current
     var menu by remember { mutableStateOf<JsonObject?>(null) }
@@ -205,7 +205,7 @@ fun AgentsSheet(view: JsonElement?, send: (String, Any?) -> Unit, onDismiss: () 
                 }
                 is SheetEntry.Info -> T(e.text, type.ui, c.muted, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
                 is SheetEntry.Root -> TextAction(e.title, enabled = e.canOpen, modifier = Modifier.padding(start = 8.dp)) {
-                    e.id?.let { send("agents.open", mapOf("id" to it)); onDismiss(); onOpenThread() }
+                    e.id?.let { endPreview(); onOpenThread(it, true) }
                 }
                 is SheetEntry.Agent -> {
                     val r = e.row
@@ -216,7 +216,7 @@ fun AgentsSheet(view: JsonElement?, send: (String, Any?) -> Unit, onDismiss: () 
                             rowTops[id] = co.positionInParent().y.toInt()
                             co.boundsInRoot().let { b -> rowBounds[id] = RowBounds(id, b.top, b.bottom) }
                         },
-                        onOpen = { if (r["canOpen"].flag(true)) { send("agents.open", mapOf("id" to id)); onDismiss(); onOpenThread() } },
+                        onOpen = { if (r["canOpen"].flag(true)) { endPreview(); onOpenThread(id, e.group == "spawnedBy") } },
                         onMenu = { menu = r },
                         onHold = { scope.launch { sheet.partialExpand() }; hover(id.takeIf { r["canOpen"].flag(true) && !r["self"].flag() }) },
                         onSlide = { y -> hover(rowAt(y, rowBounds.values)?.takeIf { it != owner }) },

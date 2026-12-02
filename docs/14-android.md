@@ -99,6 +99,10 @@ The mechanics that do not exist on a phone map to Android mechanics that do the 
 | Side pane and divider | Tabs at compact width; the split at expanded width |
 | File pickers, drag and drop | The Android system pickers, and the share sheet |
 
+On a phone, Back from a thread opened in the agent list returns to that list when it reaches
+the thread that opened the visit. After opening a parent from Related agents or its shortcut,
+Back returns to the source thread and reopens its Related agents sheet.
+
 Medium and expanded widths (foldables, tablets) use the desktop's own narrow-window rules, and
 at expanded width the desktop layout as it is.
 
