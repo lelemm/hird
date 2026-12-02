@@ -1,0 +1,209 @@
+//! The design tokens: one table for every renderer (docs/07-ui.md#design-tokens).
+//!
+//! egui reads these constants directly; the WPF renderer receives [`metrics`] from the
+//! controller in the shell view and keeps no table of its own. One unit is one egui point
+//! and one WPF device-independent pixel at the 100 % font setting.
+
+use serde_json::{Value, json};
+
+/// The spacing scale. Every gap, inset and padding is one of these.
+pub mod space {
+    /// Optical glyph alignment and the focus ring only.
+    pub const HAIR: f32 = 2.0;
+    pub const XS: f32 = 4.0;
+    pub const S: f32 = 8.0;
+    pub const M: f32 = 12.0;
+    pub const L: f32 = 16.0;
+    pub const XL: f32 = 24.0;
+    pub const XXL: f32 = 32.0;
+
+    /// Inset of a panel's content from its edges.
+    pub const PANEL_INSET: f32 = L;
+    /// The chat column's gutter on each side.
+    pub const CHAT_GUTTER: f32 = XL;
+    /// Between sections of a page or a form.
+    pub const SECTION_GAP: f32 = XL;
+    /// Between a label and its field.
+    pub const LABEL_GAP: f32 = XS;
+}
+
+/// One text role: size and line height.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Type {
+    pub size: f32,
+    pub line: f32,
+    pub bold: bool,
+}
+
+/// The type scale: five proportional sizes and one monospace size, regular and bold.
+pub mod text {
+    use super::Type;
+    pub const CAPTION: Type = Type { size: 12.0, line: 16.0, bold: false };
+    pub const UI: Type = Type { size: 14.0, line: 20.0, bold: false };
+    pub const ROW_TITLE: Type = Type { size: 14.0, line: 20.0, bold: true };
+    pub const MESSAGE: Type = Type { size: 15.0, line: 22.0, bold: false };
+    pub const SECTION: Type = Type { size: 16.0, line: 24.0, bold: true };
+    pub const TITLE: Type = Type { size: 20.0, line: 28.0, bold: true };
+    pub const MONO: Type = Type { size: 13.0, line: 20.0, bold: false };
+}
+
+/// Corner radii.
+pub mod radius {
+    /// Rows, buttons, inputs.
+    pub const CONTROL: f32 = 6.0;
+    /// Cards, menus, bubbles, code blocks.
+    pub const CARD: f32 = 8.0;
+    /// Dialogs.
+    pub const MODAL: f32 = 12.0;
+}
+
+/// Row anatomy, shared by the sidebar, the dock, menus, the commander, trees and navigation.
+pub mod row {
+    /// A one-line row.
+    pub const ONE: f32 = 32.0;
+    /// A two-line row: 6 + 20 + 16 + 6.
+    pub const TWO: f32 = 48.0;
+    /// The dock's three-line row: 6 + 20 + 20 + 16 + 6.
+    pub const THREE: f32 = 68.0;
+    /// Top and bottom padding of a multi-line row.
+    pub const PAD_Y: f32 = 6.0;
+    /// From the row's left edge to its leading slot, and from its trailing slot to the right.
+    pub const PAD_X: f32 = 12.0;
+    /// The leading slot: a state mark or a glyph.
+    pub const SLOT: f32 = 16.0;
+    /// Between the slot and the title, and between the title and the trailing slot.
+    pub const GAP: f32 = 8.0;
+    /// An icon-only action: its hit area and its glyph.
+    pub const ICON_HIT: f32 = 32.0;
+    pub const ICON: f32 = 16.0;
+    /// Indentation of one tree level.
+    pub const INDENT: f32 = 16.0;
+}
+
+/// Lines: where they are allowed is the border policy (docs/07-ui.md#border-policy).
+pub mod line {
+    /// Between the window's regions; the edge of a floating surface.
+    pub const HAIRLINE: f32 = 1.0;
+    /// The keyboard focus ring, drawn inside the hit area.
+    pub const FOCUS: f32 = 2.0;
+    /// The left accent of a request card.
+    pub const ACCENT: f32 = 2.0;
+    /// The left mark of a multi-selected row (D138).
+    pub const MULTI: f32 = 3.0;
+}
+
+/// The scrollbar, the same in every scroll area and on both axes.
+pub mod scroll {
+    /// Reserved whenever the area can scroll, so content never re-wraps.
+    pub const GUTTER: f32 = 12.0;
+    pub const THUMB_REST: f32 = 4.0;
+    pub const THUMB_HOVER: f32 = 6.0;
+    pub const THUMB_DRAG: f32 = 8.0;
+    pub const THUMB_MIN: f32 = 28.0;
+    /// Opacity of the thumb (the secondary text colour) at rest; opaque on hover and drag.
+    pub const REST_ALPHA: f32 = 0.55;
+}
+
+/// A shadow: offset down, blur, and black's opacity in dark and in light.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shadow {
+    pub y: f32,
+    pub blur: f32,
+    pub dark: f32,
+    pub light: f32,
+}
+
+/// Depth: only floating surfaces cast a shadow.
+pub mod depth {
+    use super::Shadow;
+    pub const MENU: Shadow = Shadow { y: 4.0, blur: 12.0, dark: 0.20, light: 0.12 };
+    pub const DIALOG: Shadow = Shadow { y: 12.0, blur: 32.0, dark: 0.28, light: 0.18 };
+    /// The scrim behind a dialog: black's opacity in dark and in light.
+    pub const SCRIM: (f32, f32) = (0.46, 0.32);
+    /// A dialog card's padding.
+    pub const DIALOG_PAD: f32 = 24.0;
+}
+
+/// Controls.
+pub mod control {
+    /// Height of a button and of a one-line input.
+    pub const HEIGHT: f32 = 28.0;
+    /// A button's horizontal padding.
+    pub const PAD_X: f32 = 12.0;
+    /// An input's padding.
+    pub const INPUT_PAD_X: f32 = 12.0;
+    pub const INPUT_PAD_Y: f32 = 8.0;
+}
+
+fn type_json(t: Type) -> Value {
+    json!({ "size": t.size, "line": t.line, "bold": t.bold })
+}
+
+fn shadow_json(s: Shadow) -> Value {
+    json!({ "y": s.y, "blur": s.blur, "dark": s.dark, "light": s.light })
+}
+
+/// The whole table, for a renderer that is not Rust. Revised together with the constants:
+/// a renderer that finds no value for a key keeps its default.
+pub fn metrics() -> Value {
+    json!({
+        "space": {
+            "hair": space::HAIR, "xs": space::XS, "s": space::S, "m": space::M, "l": space::L,
+            "xl": space::XL, "xxl": space::XXL, "panelInset": space::PANEL_INSET,
+            "chatGutter": space::CHAT_GUTTER, "sectionGap": space::SECTION_GAP, "labelGap": space::LABEL_GAP,
+        },
+        "type": {
+            "caption": type_json(text::CAPTION), "ui": type_json(text::UI), "rowTitle": type_json(text::ROW_TITLE),
+            "message": type_json(text::MESSAGE), "section": type_json(text::SECTION), "title": type_json(text::TITLE),
+            "mono": type_json(text::MONO),
+        },
+        "radius": { "control": radius::CONTROL, "card": radius::CARD, "modal": radius::MODAL },
+        "row": {
+            "one": row::ONE, "two": row::TWO, "three": row::THREE, "padY": row::PAD_Y, "padX": row::PAD_X,
+            "slot": row::SLOT, "gap": row::GAP, "iconHit": row::ICON_HIT, "icon": row::ICON, "indent": row::INDENT,
+        },
+        "line": { "hairline": line::HAIRLINE, "focus": line::FOCUS, "accent": line::ACCENT, "multi": line::MULTI },
+        "scroll": {
+            "gutter": scroll::GUTTER, "thumbRest": scroll::THUMB_REST, "thumbHover": scroll::THUMB_HOVER,
+            "thumbDrag": scroll::THUMB_DRAG, "thumbMin": scroll::THUMB_MIN, "restAlpha": scroll::REST_ALPHA,
+        },
+        "depth": {
+            "menu": shadow_json(depth::MENU), "dialog": shadow_json(depth::DIALOG),
+            "scrimDark": depth::SCRIM.0, "scrimLight": depth::SCRIM.1, "dialogPad": depth::DIALOG_PAD,
+        },
+        "control": {
+            "height": control::HEIGHT, "padX": control::PAD_X, "inputPadX": control::INPUT_PAD_X,
+            "inputPadY": control::INPUT_PAD_Y,
+        },
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SCALE: [f32; 8] = [0.0, space::HAIR, space::XS, space::S, space::M, space::L, space::XL, space::XXL];
+
+    #[test]
+    fn rows_add_up_to_their_lines() {
+        assert_eq!(row::TWO, row::PAD_Y * 2.0 + text::ROW_TITLE.line + text::CAPTION.line);
+        assert_eq!(row::THREE, row::PAD_Y * 2.0 + text::ROW_TITLE.line + text::UI.line + text::CAPTION.line);
+        assert_eq!(row::ONE, row::PAD_Y * 2.0 + text::UI.line);
+    }
+
+    #[test]
+    fn insets_come_from_the_scale() {
+        for v in [space::PANEL_INSET, space::CHAT_GUTTER, space::SECTION_GAP, space::LABEL_GAP, row::PAD_X, row::GAP, row::INDENT] {
+            assert!(SCALE.contains(&v), "{v} is not on the spacing scale");
+        }
+    }
+
+    #[test]
+    fn the_table_names_every_group() {
+        let m = metrics();
+        for key in ["space", "type", "radius", "row", "line", "scroll", "depth", "control"] {
+            assert!(m[key].is_object(), "{key}");
+        }
+        assert_eq!(m["type"]["title"]["size"], 20.0);
+    }
+}

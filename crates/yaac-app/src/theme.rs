@@ -23,6 +23,10 @@ pub(crate) struct Palette {
     pub primary: Color32,
     /// Text on the primary button (and on the dangerous-action button).
     pub on_primary: Color32,
+    /// A row or a quiet control under the pointer: a neutral tint between `bg` and `selected`.
+    pub hover: Color32,
+    /// A row or a control while pressed: a step past `selected`.
+    pub pressed: Color32,
     /// Selected row fill, and selected text: a neutral tint.
     pub selected: Color32,
     /// A row in the sidebar's multi-selection (D138): a neutral tint at least as strong as
@@ -75,6 +79,8 @@ impl Palette {
         unavailable: hex(0x8891A0),
         primary: hex(0xE6E8EC),
         on_primary: hex(0x16181D),
+        hover: hex(0x242830),
+        pressed: hex(0x303540),
         selected: hex(0x2A2E37),
         multi: hex(0x30353F),
         focus: hex(0xC9CED6),
@@ -106,6 +112,8 @@ impl Palette {
         unavailable: hex(0x646E7C),
         primary: hex(0x1A1D23),
         on_primary: hex(0xFFFFFF),
+        hover: hex(0xECEEF1),
+        pressed: hex(0xDDE1E7),
         selected: hex(0xE6E8EC),
         multi: hex(0xE6E8EC),
         focus: hex(0x3A4050),
@@ -157,7 +165,7 @@ impl Palette {
     fn all(&self) -> Vec<Color32> {
         vec![
             self.bg, self.panel, self.raised, self.faint, self.border, self.text, self.text2, self.unavailable, self.primary,
-            self.on_primary, self.selected, self.multi, self.focus, self.running, self.needs, self.failed, self.done, self.git_added,
+            self.on_primary, self.hover, self.pressed, self.selected, self.multi, self.focus, self.running, self.needs, self.failed, self.done, self.git_added,
             self.git_modified, self.git_deleted, self.unseen, self.fast, self.code_bg, self.user_bg, self.shell, self.text_selection(),
         ]
     }

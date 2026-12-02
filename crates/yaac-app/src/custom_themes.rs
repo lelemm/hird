@@ -40,6 +40,14 @@ impl Palette {
         );
         p.running = p.text;
         p.code_bg = p.faint;
+        // The pointer states follow the theme's own surfaces: hover between the canvas and
+        // the selected fill, pressed a step past it.
+        let mix = |a: Color32, b: Color32, t: f32| {
+            let ch = |x: u8, y: u8| (f32::from(x) + (f32::from(y) - f32::from(x)) * t).round().clamp(0.0, 255.0) as u8;
+            Color32::from_rgb(ch(a.r(), b.r()), ch(a.g(), b.g()), ch(a.b(), b.b()))
+        };
+        p.hover = mix(p.bg, p.selected, 0.7);
+        p.pressed = mix(p.selected, p.text, 0.06);
         p
     }
     pub(crate) fn wpf_colors(self) -> Value {
@@ -47,7 +55,7 @@ impl Palette {
         json!({"dark":self.dark,"YaacCanvas":rgb(self.bg),"YaacPanel":rgb(self.panel),"YaacCard":rgb(self.raised),
         "YaacRaised":rgb(self.raised),"YaacInput":rgb(self.faint),"YaacRule":rgb(self.border),"YaacText":rgb(self.text),
         "YaacMuted":rgb(self.text2),"YaacAccent":rgb(self.primary),"YaacOnAccent":rgb(self.on_primary),"YaacLink":rgb(self.text),
-        "YaacSelected":rgb(self.selected),"YaacHover":rgb(self.faint),"YaacWarning":rgb(self.needs),"YaacFailure":rgb(self.failed),
+        "YaacSelected":rgb(self.selected),"YaacHover":rgb(self.hover),"YaacPressed":rgb(self.pressed),"YaacMulti":rgb(self.multi),"YaacFocus":rgb(self.focus),"YaacUnseen":rgb(self.unseen),"YaacWarning":rgb(self.needs),"YaacFailure":rgb(self.failed),
         "YaacSuccess":rgb(self.done),"YaacUser":rgb(self.user_bg),"YaacFast":rgb(self.fast),"YaacUltrafast":rgb(self.ultrafast),"YaacShell":rgb(self.shell)})
     }
 }

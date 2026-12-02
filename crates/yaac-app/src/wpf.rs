@@ -645,6 +645,8 @@ fn view(
         "customPalette": (app.ui.theme == ThemeChoice::Custom).then(|| app.ui.themes.current()).flatten()
             .map(|t| crate::theme::Palette::custom(t).wpf_colors()),
         "fontScale": app.ui.font_size / crate::theme::size::UI,
+        // The design tokens (yaac_core::design): the renderer keeps no table of its own.
+        "design": design_view(),
         "fonts": app.fonts.native,
         "commander": navigation::command_view(app),
     });
@@ -682,6 +684,15 @@ fn view(
 /// The hub's request reminder as a list (`shell.requests`): exactly the unseen requests the
 /// desktop reminder counts, oldest first, with Allow once and Deny only where the toast offers
 /// them. `threadId` is the thread's address (`target/thread`), as everywhere in the frames.
+/// The design tokens for a renderer that is not Rust: the metrics, and the colour roles of
+/// the two built-in themes (a custom theme's roles travel in `customPalette`).
+fn design_view() -> Value {
+    json!({
+        "metrics": yaac_core::design::metrics(),
+        "colors": { "dark": crate::theme::Palette::DARK.wpf_colors(), "light": crate::theme::Palette::LIGHT.wpf_colors() },
+    })
+}
+
 fn requests_view(feed: &yaac_protocol::attach::RequestFeed) -> Value {
     let items: Vec<Value> = feed.items.iter().map(|i| {
         let address = ThreadKey::new(i.location.target.clone(), i.location.thread_id.clone()).address();
