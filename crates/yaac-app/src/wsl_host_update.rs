@@ -520,12 +520,13 @@ fn powershell_args(script: &str) -> Vec<String> {
 fn wait_for_daemons_script(event: &str) -> String {
     let event = ps_literal(event);
     let seconds = crate::wsl_update::DAEMONS_WAIT.as_secs();
+    // Windows PowerShell can return 1 after a caught OpenExisting error when the script just ends.
     format!(
         r#"
 $timer = [Diagnostics.Stopwatch]::StartNew()
 while ($true) {{
     try {{ $event = [Threading.EventWaitHandle]::OpenExisting({event}) }}
-    catch [Threading.WaitHandleCannotBeOpenedException] {{ break }}
+    catch [Threading.WaitHandleCannotBeOpenedException] {{ exit 0 }}
     $event.Dispose()
     if ($timer.Elapsed.TotalSeconds -ge {seconds}) {{
         throw 'yaac.exe local-daemon still holds the Windows install'
@@ -709,6 +710,7 @@ mod tests {
                         assert!(script.contains(&yaac_hub::interop::local_daemon_event(
                             Path::new(WINDOWS_YAAC)
                         )));
+                        assert!(script.contains("catch [Threading.WaitHandleCannotBeOpenedException] { exit 0 }"));
                         assert!(script.contains("local-daemon still holds"));
                         return if fail == Some("wait") {
                             Err("local-daemon still holds the Windows install".into())

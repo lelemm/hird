@@ -403,6 +403,9 @@ build before waiting for the Windows bridge to release the file. If Windows alre
 requested build, the hub goes straight to the WSL binary step. An interop failure identifies whether it happened while reading the installed
 build, waiting for the bridge, or running Setup.
 
+An absent bridge event confirms the Windows executable has been released. The PowerShell
+check exits explicitly with success in that case.
+
 The hub waits for Windows Setup to report completion. It checks the staged Linux binary
 again, preserves the previous binary, records the swap and exits for systemd. The service's
 rollback checker runs independently of the replacement. A failed WSL step leaves the
