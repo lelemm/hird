@@ -122,6 +122,12 @@ pub mod depth {
     pub const SCRIM: (f32, f32) = (0.46, 0.32);
     /// A dialog card's padding.
     pub const DIALOG_PAD: f32 = 24.0;
+    /// A dialog card's width: a confirmation, and a form.
+    pub const DIALOG_CONFIRM: f32 = 440.0;
+    pub const DIALOG_FORM: f32 = 560.0;
+    /// Inside a dialog: between groups of fields, and above the action row.
+    pub const DIALOG_GROUP_GAP: f32 = 16.0;
+    pub const DIALOG_ACTIONS_GAP: f32 = 24.0;
 }
 
 /// Controls.
@@ -170,6 +176,8 @@ pub fn metrics() -> Value {
         "depth": {
             "menu": shadow_json(depth::MENU), "dialog": shadow_json(depth::DIALOG),
             "scrimDark": depth::SCRIM.0, "scrimLight": depth::SCRIM.1, "dialogPad": depth::DIALOG_PAD,
+            "dialogConfirm": depth::DIALOG_CONFIRM, "dialogForm": depth::DIALOG_FORM,
+            "dialogGroupGap": depth::DIALOG_GROUP_GAP, "dialogActionsGap": depth::DIALOG_ACTIONS_GAP,
         },
         "control": {
             "height": control::HEIGHT, "padX": control::PAD_X, "inputPadX": control::INPUT_PAD_X,

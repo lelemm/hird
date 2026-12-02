@@ -56,7 +56,11 @@ impl Palette {
         "YaacRaised":rgb(self.raised),"YaacInput":rgb(self.faint),"YaacRule":rgb(self.border),"YaacText":rgb(self.text),
         "YaacMuted":rgb(self.text2),"YaacAccent":rgb(self.primary),"YaacOnAccent":rgb(self.on_primary),"YaacLink":rgb(self.text),
         "YaacSelected":rgb(self.selected),"YaacHover":rgb(self.hover),"YaacPressed":rgb(self.pressed),"YaacMulti":rgb(self.multi),"YaacFocus":rgb(self.focus),"YaacUnseen":rgb(self.unseen),"YaacWarning":rgb(self.needs),"YaacFailure":rgb(self.failed),
-        "YaacSuccess":rgb(self.done),"YaacUser":rgb(self.user_bg),"YaacFast":rgb(self.fast),"YaacUltrafast":rgb(self.ultrafast),"YaacShell":rgb(self.shell)})
+        "YaacSuccess":rgb(self.done),"YaacUser":rgb(self.user_bg),"YaacFast":rgb(self.fast),"YaacUltrafast":rgb(self.ultrafast),"YaacShell":rgb(self.shell),
+        "YaacCodeKeyword":rgb(self.code_keyword),"YaacCodeString":rgb(self.code_string),"YaacCodeComment":rgb(self.code_comment),
+        "YaacCodeNumber":rgb(self.code_number),"YaacCodeType":rgb(self.code_type),"YaacDiffAdded":rgb(self.diff_added),
+        "YaacDiffRemoved":rgb(self.diff_removed),"YaacDiffAddWord":rgb(self.diff_add_word),"YaacDiffDelWord":rgb(self.diff_del_word),
+        "YaacUnread":rgb(self.unseen)})
     }
 }
 

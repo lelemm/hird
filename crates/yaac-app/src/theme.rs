@@ -59,6 +59,18 @@ pub(crate) struct Palette {
     /// muted terminal green, apart from the state, git and speed colours; reads as text on
     /// every surface.
     pub shell: Color32,
+    /// Syntax colours for code, in the transcript and in the file pane: apart from the git
+    /// and state colours, so a constant never reads as a deletion.
+    pub code_keyword: Color32,
+    pub code_string: Color32,
+    pub code_comment: Color32,
+    pub code_number: Color32,
+    pub code_type: Color32,
+    /// Grounds of an added and a removed diff line, and of the changed words inside them.
+    pub diff_added: Color32,
+    pub diff_removed: Color32,
+    pub diff_add_word: Color32,
+    pub diff_del_word: Color32,
 }
 
 const fn hex(rgb: u32) -> Color32 {
@@ -98,6 +110,15 @@ impl Palette {
         code_bg: hex(0x1E2128),
         user_bg: hex(0x2D333E),
         shell: hex(0x9DBF7A),
+        code_keyword: hex(0xC68CFF),
+        code_string: hex(0x9ECE6A),
+        code_comment: hex(0x7E9C6E),
+        code_number: hex(0xF09A5C),
+        code_type: hex(0x6CC4FF),
+        diff_added: hex(0x1B322C),
+        diff_removed: hex(0x39252D),
+        diff_add_word: hex(0x285943),
+        diff_del_word: hex(0x663947),
     };
 
     pub(crate) const LIGHT: Palette = Palette {
@@ -131,6 +152,15 @@ impl Palette {
         code_bg: hex(0xF3F4F7),
         user_bg: hex(0xE3E7EE),
         shell: hex(0x4A6E2C),
+        code_keyword: hex(0x8A2BC2),
+        code_string: hex(0x2E7D32),
+        code_comment: hex(0x4E7A3A),
+        code_number: hex(0xB35000),
+        code_type: hex(0x1A5FB4),
+        diff_added: hex(0xE7F5EB),
+        diff_removed: hex(0xFBEAEC),
+        diff_add_word: hex(0xB9E7C8),
+        diff_del_word: hex(0xF6BEC5),
     };
 
     /// A mark's colour.
