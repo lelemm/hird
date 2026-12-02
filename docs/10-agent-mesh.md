@@ -795,7 +795,11 @@ including in Full access.
 
 Claude Code keeps its native `AskUserQuestion`. Codex uses the fallback in Default mode
 and its native `request_user_input` in Plan mode. The provider reports its native tool
-for the thread's effective collaboration mode. Codex caches its MCP tool list by default.
+for the thread's effective collaboration mode. YAAC puts the question instructions at the
+start of Codex's `developerInstructions`, before the agent identity. It names
+`mcp__yaac_questions__ask_user_questions` in Default mode, tells the agent to look it up
+by name when deferred, and tells it to wait for the user's answer. The question server
+also advertises these instructions. Codex caches its MCP tool list by default.
 A call made from the cached list in Plan mode points the agent to `request_user_input`.
 YAAC leaves Codex's experimental Default-mode native question feature at its configured
 value.

@@ -6,11 +6,15 @@ export const QUESTION_SERVER_NAME = "yaac_questions";
 export const ASK_USER_QUESTIONS = "ask_user_questions";
 // Codex has no unlimited setting. Verified on 0.172.0 with a per-thread MCP server.
 export const QUESTION_TIMEOUT_SECS = Number.MAX_SAFE_INTEGER;
-export const QUESTION_INSTRUCTIONS = "Use ask_user_questions to ask the user directly and wait for their answers. If your harness offers a usable native question tool in this mode, use that tool.";
+export const QUESTION_INSTRUCTIONS = [
+  "When you need the user's input to proceed, call a question tool so the user can answer in YAAC, and wait for the answer.",
+  `In Codex Default mode, call \`mcp__${QUESTION_SERVER_NAME}__${ASK_USER_QUESTIONS}\` (${ASK_USER_QUESTIONS} on the ${QUESTION_SERVER_NAME} MCP server). If the tool is deferred, look it up by name using tool discovery first.`,
+  "In Codex Plan mode, use the native `request_user_input` tool.",
+].join("\n");
 
 export const QUESTION_TOOL: ToolDef = {
   name: ASK_USER_QUESTIONS,
-  description: "Ask the user 1–4 questions and wait for their answers. Give each question 2–4 options. The user can always enter a free-text Other answer. Use the native question tool when available in your current mode.",
+  description: "In Codex Default mode, show the user 1–4 questions in YAAC and wait for their answers. Give each question 2–4 options. The user can always enter a free-text Other answer. In Plan mode, use request_user_input.",
   inputSchema: {
     type: "object",
     required: ["questions"],

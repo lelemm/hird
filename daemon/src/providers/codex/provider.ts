@@ -382,7 +382,7 @@ export class CodexProvider implements HarnessProvider {
             default_tools_approval_mode: "approve",
           },
         },
-        developerInstructions: `${att.identity}\n${QUESTION_INSTRUCTIONS}`,
+        developerInstructions: `${QUESTION_INSTRUCTIONS}\n\n${att.identity}`,
         bind: (native) => att.bind(native),
       };
     });

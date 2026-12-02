@@ -1387,7 +1387,11 @@ test("codex attaches the foreground question server separately and reports the n
     assert.equal(start.config["mcp_servers.yaac_questions"].tool_timeout_sec, Number.MAX_SAFE_INTEGER);
     assert.equal(start.config["mcp_servers.yaac_questions"].env.YAAC_MCP_QUESTIONS, "1");
     assert.equal(start.config["features.default_mode_request_user_input"], undefined);
-    assert.match(start.developerInstructions, /ask_user_questions/);
+    assert.match(start.developerInstructions, /Default mode, call `mcp__yaac_questions__ask_user_questions`/);
+    assert.match(start.developerInstructions, /deferred, look it up by name using tool discovery/);
+    assert.match(start.developerInstructions, /Plan mode, use the native `request_user_input`/);
+    assert.match(start.developerInstructions, /wait for the answer/);
+    assert.ok(start.developerInstructions.endsWith("You are a worker"));
     assert.equal(r.provider.nativeUserQuestionTool(THREAD_ID), null);
     const changeMode = (mode: string) => r.fake.push({ method: "thread/settings/updated", params: {
       threadId: THREAD_ID, threadSettings: { collaborationMode: { mode } },
