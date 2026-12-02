@@ -1560,7 +1560,7 @@ mod tests {
     }
 
     #[test]
-    fn failed_command_stays_visible_when_wpf_groups_are_collapsed() {
+    fn failed_tool_calls_stay_visible_between_independently_folded_wpf_groups() {
         let ctx = egui::Context::default();
         let mut app = crate::app::tests::demo_app(&ctx);
         let key = yaac_core::demo::threads::parser();
@@ -1572,8 +1572,15 @@ mod tests {
         let commands: Vec<_> = (0..17).map(|n| {
             let mut item = items[command_index].clone();
             item.id = format!("command-{n}").into();
-            if n == 8 {
+            if n == 0 || n == 8 {
                 item.status = ItemStatus::Failed;
+            }
+            if n == 0 {
+                let ItemBody::ToolCall(tool) = &mut item.body else { unreachable!() };
+                tool.tool = ToolKind::Other;
+                tool.title = "node_repl.js".into();
+                tool.exit_code = None;
+                tool.output = "JavaScript error".into();
             }
             item
         }).collect();
@@ -1585,19 +1592,28 @@ mod tests {
         let map = AttentionMap::compute(&app.client.state);
         let initial = view(&app, &map, &mut markdown);
         let rows = initial["rows"].as_array().unwrap();
+        let node_error = rows.iter().position(|row| row["id"] == "command-0").unwrap();
         let error = rows.iter().position(|row| row["id"] == "command-8").unwrap();
+        assert_eq!(rows[node_error]["tone"], "error");
+        assert_eq!(rows[node_error]["activityToggle"]["enabled"], true);
+        assert!(rows[node_error]["foldRun"].is_null());
+        assert_eq!(error, node_error + 2);
         assert_eq!(rows[error]["tone"], "error");
-        assert_eq!(rows[error - 1]["actionId"], "command-0");
+        assert_eq!(rows[error - 1]["actionId"], "command-1");
+        assert_eq!(rows[error - 1]["lead"], "7 steps · 7 commands");
+        assert_eq!(rows[error - 1]["tone"], "muted");
         assert_eq!(rows[error + 1]["actionId"], "command-9");
         assert_eq!(rows[error - 1]["groupOpen"], false);
         assert_eq!(rows[error + 1]["groupOpen"], false);
 
-        command(&mut app, "transcript.action", &json!({ "id": "command-0", "action": "toggleRun" })).unwrap();
+        command(&mut app, "transcript.action", &json!({ "id": "command-1", "action": "toggleRun" })).unwrap();
         let open = view(&app, &map, &mut markdown);
         let rows = open["rows"].as_array().unwrap();
         assert!(rows.iter().any(|row| row["id"] == "command-7"));
         assert!(rows.iter().any(|row| row["id"] == "command-8"));
         assert!(!rows.iter().any(|row| row["id"] == "command-10"));
+        assert!(rows.iter().filter(|row| row["id"] == "command-0" || row["id"] == "command-8")
+            .all(|row| row["foldRun"].is_null()));
     }
 
     #[test]
@@ -1615,7 +1631,11 @@ mod tests {
         tool.output = ["first", "second"].map(|path| {
             format!("--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@\n-before\n+after\n")
         }).concat();
-        items.iter_mut().find(|item| item.id.as_str() == "parser-4").unwrap().status = ItemStatus::Failed;
+        let failed_tool = items.iter_mut().find(|item| item.id.as_str() == "parser-4").unwrap();
+        failed_tool.status = ItemStatus::Failed;
+        let ItemBody::ToolCall(tool) = &mut failed_tool.body else { unreachable!() };
+        tool.tool = ToolKind::Other;
+        tool.exit_code = None;
         t.replace_all(items, 99);
 
         let mut markdown = super::super::markdown_view::MarkdownView::default();

@@ -178,6 +178,13 @@ pub struct ActivityLine {
     pub call: Option<crate::agentcall::CallLine>,
 }
 
+impl ActivityLine {
+    /// A tool failure gets its own row, including dynamic tools without a shell exit code.
+    pub(crate) fn is_failed_tool_call(&self, item: &Item) -> bool {
+        self.failed && matches!(&item.body, ItemBody::ToolCall(_))
+    }
+}
+
 /// One file of a file-change item.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DiffPart {
@@ -423,12 +430,6 @@ pub fn line_of(state: &AppState, map: &AttentionMap, key: &ThreadKey, index: usi
     Some(ActivityLine { index, id: item.id.clone(), mark, text, failed, in_progress, expanded: false, highlighted: false, diff: None, call: None })
 }
 
-/// A shell command that failed, including providers that only report a nonzero exit.
-pub fn failed_command(item: &Item) -> bool {
-    matches!(&item.body, ItemBody::ToolCall(t) if t.tool == ToolKind::Command
-        && (item.status == ItemStatus::Failed || t.exit_code.is_some_and(|code| code != 0)))
-}
-
 /// The files of a file-change item whose output is a diff.
 pub fn file_stats(item: &Item) -> Option<Vec<FileStat>> {
     match &item.body {
@@ -506,7 +507,7 @@ pub fn blocks(state: &AppState, map: &AttentionMap, key: &ThreadKey, expansion: 
         }
         let mut group = Vec::new();
         for line in std::mem::take(run) {
-            if line.failed && failed_command(&t.items()[line.index]) {
+            if line.is_failed_tool_call(&t.items()[line.index]) {
                 emit_run(std::mem::take(&mut group), out, fold);
                 out.push(Block::Run { lines: vec![line] });
             } else {
