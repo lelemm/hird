@@ -146,3 +146,27 @@ fn a_window_on_the_pc_says_what_the_phone_asked_for() {
     assert!(notices[1].starts_with("Updating YAAC to build 1060, requested from another device"), "{notices:?}");
     assert!(!w.state.hub.host_update.as_ref().unwrap().requested_here);
 }
+
+
+#[test]
+fn a_reconciliation_replaces_the_warning_and_expiration_clears_only_its_operation() {
+    let hub = Hub::new(PHONE);
+    let mut c = phone(&hub);
+    let progress = |op: &str, phase: &str, message: Option<&str>| {
+        hub.progress(json!({ "opId": op, "build": PHONE, "phase": phase, "message": message }));
+    };
+    progress("old", "failed", Some("old Powershell failure"));
+    c.pump();
+    assert!(matches!(&c.state.hub.host_update.as_ref().unwrap().phase, HostUpdatePhase::Failed(_)));
+    progress("old", "succeeded", Some("Windows and WSL are current."));
+    c.pump();
+    assert!(matches!(&c.state.hub.host_update.as_ref().unwrap().phase, HostUpdatePhase::Succeeded(_)));
+
+    progress("new", "failed", Some("a different failure"));
+    progress("old", "cleared", None);
+    c.pump();
+    assert_eq!(c.state.hub.host_update.as_ref().unwrap().phase, HostUpdatePhase::Failed("a different failure".into()));
+    progress("new", "cleared", None);
+    c.pump();
+    assert!(c.state.hub.host_update.is_none());
+}

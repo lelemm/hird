@@ -295,6 +295,7 @@ struct ModeChangeResults {
 pub struct Client {
     /// The state everything is drawn from.
     pub state: AppState,
+    host_update_op: Option<OpId>,
     link: Box<dyn HubLink>,
     next_id: i64,
     pending: HashMap<RpcId, Call>,
@@ -422,6 +423,7 @@ impl Client {
     pub fn new(link: Box<dyn HubLink>, build: impl Into<String>, client_id: ClientId) -> Self {
         let mut c = Self {
             state: AppState::new(),
+            host_update_op: None,
             link,
             next_id: 1,
             pending: HashMap::new(),
@@ -3543,6 +3545,7 @@ impl Client {
             return false;
         }
         let op = self.op_id();
+        self.host_update_op = Some(op.clone());
         self.state.hub.host_update = Some(HostUpdate { build: build.clone(), phase: HostUpdatePhase::Requesting, requested_here: true });
         self.request(attach::names::UPDATE_REQUEST, json!({ "build": build, "opId": op }), Call::HostUpdate);
         true
@@ -3588,6 +3591,16 @@ impl Client {
     fn on_host_update_progress(&mut self, params: Value) {
         let Ok(p) = serde_json::from_value::<attach::HostUpdateProgress>(params) else { return };
         use attach::host_update as phase;
+        if p.phase == phase::CLEARED {
+            if self.host_update_op.as_ref() == Some(&p.op_id)
+                && self.state.hub.host_update.as_ref().is_some_and(|u| !u.phase.active())
+            {
+                self.state.hub.host_update = None;
+                self.host_update_op = None;
+            }
+            return;
+        }
+        self.host_update_op = Some(p.op_id);
         let next = match p.phase.as_str() {
             phase::CHECKING => HostUpdatePhase::Requesting,
             phase::DOWNLOADING => HostUpdatePhase::Downloading { done: p.done, total: p.total },

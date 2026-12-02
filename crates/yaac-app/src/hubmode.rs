@@ -80,7 +80,11 @@ pub fn run(build: &str, args: &[String]) -> ExitCode {
     {
         config.hub_kind = Some(yaac_protocol::attach::HubKind::Windows);
         let dir = config.paths.data_dir.join("hub-updates");
-        config.platform_update_report = crate::windows_update_record::Record::read(&dir).and_then(|r| r.report(build, None));
+        let record_dir = dir.clone();
+        let own = build.to_owned();
+        config.platform_update_report = Some(std::sync::Arc::new(move || {
+            crate::windows_update_record::Record::read(&record_dir).map(|record| record.native_report(&own))
+        }));
         config.host_installer = Some(std::sync::Arc::new(crate::updater::HubInstaller::new(crate::updater::Config::github(dir))));
     }
     #[cfg(target_os = "linux")]
@@ -92,7 +96,9 @@ pub fn run(build: &str, args: &[String]) -> ExitCode {
     #[cfg(target_os = "linux")]
     if let Some(installer) = &wsl_installer {
         config.hub_kind = Some(yaac_protocol::attach::HubKind::Wsl);
-        config.platform_update_report = installer.report(build, report.as_ref());
+        let own = build.to_owned();
+        let reader = installer.clone();
+        config.platform_update_report = Some(std::sync::Arc::new(move || reader.report(&own)));
         config.host_installer = Some(installer.clone());
     }
     #[cfg(target_os = "linux")]

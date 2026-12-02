@@ -192,16 +192,31 @@ impl WslHostInstaller {
         self.bin.parent().expect("bin is in the WSL data directory")
     }
 
-    pub(crate) fn report(
-        &self,
-        own: &str,
-        service: Option<&yaac_protocol::attach::HostUpdateProgress>,
-    ) -> Option<yaac_protocol::attach::HostUpdateProgress> {
+    pub(crate) fn report(&self, own: &str) -> Option<yaac_protocol::attach::HostUpdateProgress> {
         let record = Record::read(self.data_dir())?;
-        let failure = service
-            .filter(|p| p.op_id == record.op)
-            .and_then(|p| p.message.clone());
-        record.report(own, failure)
+        if !record.recent() {
+            return Some(record.wsl_report(own, None, None));
+        }
+        let failure = service::read_record(self.data_dir()).ok().flatten()
+            .filter(|r| r.op_id == record.op)
+            .and_then(|r| service::report(&r, service::now_ms()))
+            .and_then(|p| p.message);
+        let windows = record.reached(own).then(|| self.installed_windows_build()).and_then(Result::ok);
+        Some(record.wsl_report(own, windows.as_deref(), failure))
+    }
+
+    fn installed_windows_build(&self) -> Result<String, String> {
+        let settings = Settings::load(&self.settings_file).map_err(|e| e.to_string())?;
+        let target = settings.as_ref().and_then(windows_target).ok_or("This hub has no Windows interop target.")?;
+        let exe = self.windows_path(Path::new(target))?;
+        self.windows_build(&self.powershell_path(), &exe)
+    }
+
+    fn windows_build(&self, powershell: &str, exe: &str) -> Result<String, String> {
+        let script = format!("& {} --version | Out-String", ps_literal(exe));
+        let output = self.powershell(powershell, &script, Some(COMMAND_TIMEOUT))
+            .map_err(|e| format!("Could not read the installed Windows YAAC build: {e}"))?;
+        Ok(output.strip_prefix("yaac ").ok_or("Could not determine the installed Windows build.")?.trim().to_owned())
     }
 
     fn install_prepared(
@@ -225,11 +240,7 @@ impl WslHostInstaller {
             self.require_moved(&prepared.data)?;
             verify_file(&setup, installer.size, &installer.sha256)?;
             verify_file(&prepared.hub.0, detail.hub.size, &detail.hub.sha256)?;
-            let script = format!("& {} --version | Out-String", ps_literal(exe));
-            let output = self
-                .powershell(&prepared.powershell, &script, Some(COMMAND_TIMEOUT))
-                .map_err(|e| format!("Could not read the installed Windows YAAC build: {e}"))?;
-            windows_build = output.strip_prefix("yaac ").ok_or("Could not determine the installed Windows build.")?.trim().to_owned();
+            windows_build = self.windows_build(&prepared.powershell, exe)?;
             if yaac_core::update::build_number(&windows_build) > yaac_core::update::build_number(&release.build) {
                 return Err(format!("Windows already runs YAAC {windows_build}. Update the WSL hub from a UI on that build."));
             }
@@ -902,6 +913,24 @@ mod tests {
         let record = Record::read(fixture.updater.data_dir()).unwrap();
         assert_eq!(record.windows, Some(Outcome::Done));
         assert_eq!(record.wsl, Some(Outcome::Running));
+    }
+
+    #[test]
+    fn report_probes_the_installed_windows_binary_after_a_separate_wsl_recovery() {
+        for (mode, phase, text) in [
+            ("already", "succeeded", "are up to date"),
+            ("wait", "failed", "Windows still needs"),
+        ] {
+            let fixture = Fixture::new(Some(mode), "yaac 0.1.0+1066");
+            let dir = fixture.updater.data_dir();
+            let mut record = Record::new(OpId::new("failed-setup"), BUILD);
+            record.set(dir, Step::Preflight, Outcome::Failed, Some("legacy Powershell error".into())).unwrap();
+            let report = fixture.updater.report(BUILD).unwrap();
+            assert_eq!(report.phase, phase);
+            assert!(report.message.unwrap().contains(text));
+            assert_eq!(fixture.scripts.lock().unwrap().len(), 1, "only read the Windows executable version");
+            assert_eq!(Record::read(dir).unwrap().message.as_deref(), Some("legacy Powershell error"));
+        }
     }
 
     #[test]

@@ -339,3 +339,68 @@ fn a_linux_service_hub_takes_a_local_request_exits_after_install_and_reports_a_r
     assert_eq!(said[0].build, PHONE);
     assert!(said[0].message.as_deref().unwrap().contains("went back to build 1050"));
 }
+
+
+#[test]
+fn a_platform_warning_is_reconciled_for_open_clients_and_rechecked_on_hello() {
+    let home = Home::new();
+    let mut config = home.config();
+    config.build = PHONE.into();
+    let result = Arc::new(Mutex::new(Some(HostUpdateProgress {
+        op_id: yaac_protocol::OpId::new("old-failure"), build: PHONE.into(),
+        phase: host_update::FAILED.into(), done: 0, total: 0, message: Some("old Powershell failure".into()),
+    })));
+    let read = result.clone();
+    config.platform_update_report = Some(Arc::new(move || read.lock().unwrap().clone()));
+    let hub = home.start_with(config);
+    let (opened, hi) = hello(HubClient::connect(&hub.socket).unwrap(), PHONE);
+    hi.unwrap();
+    wait_until("the original failure", || progress(&opened).iter().any(|p| p.phase == host_update::FAILED));
+
+    {
+        let mut result = result.lock().unwrap();
+        let verified = result.as_mut().unwrap();
+        verified.phase = host_update::SUCCEEDED.into();
+        verified.message = Some("both binaries verified".into());
+    }
+    wait_until("reconciliation on the already connected client", || {
+        progress(&opened).iter().any(|p| p.phase == host_update::SUCCEEDED)
+    });
+
+    let (reconnected, hi) = hello(HubClient::connect(&hub.socket).unwrap(), PHONE);
+    hi.unwrap();
+    wait_until("the verified result after reconnect", || {
+        let replay = progress(&reconnected);
+        assert!(replay.iter().all(|p| p.phase != host_update::FAILED));
+        replay.iter().any(|p| p.phase == host_update::SUCCEEDED)
+    });
+}
+
+#[test]
+fn a_cached_platform_failure_is_not_replayed_after_the_record_expires() {
+    let home = Home::new();
+    let mut config = home.config();
+    config.build = PHONE.into();
+    let record = Arc::new(Mutex::new(yaac_hub::service_update::Record {
+        op_id: yaac_protocol::OpId::new("expiring-failure"), from: HUB.into(), to: PHONE.into(),
+        scope: yaac_hub::service_update::Scope::System, unit: "yaac-hub.service".into(),
+        state: yaac_hub::service_update::State::Failed, at_ms: yaac_hub::service_update::now_ms(),
+        message: Some("old failure".into()),
+    }));
+    let read = record.clone();
+    config.platform_update_report = Some(Arc::new(move || {
+        yaac_hub::service_update::report(&read.lock().unwrap(), yaac_hub::service_update::now_ms())
+    }));
+    let hub = home.start_with(config);
+    let (opened, hi) = hello(HubClient::connect(&hub.socket).unwrap(), PHONE);
+    hi.unwrap();
+    wait_until("the original failure", || progress(&opened).iter().any(|p| p.phase == host_update::FAILED));
+    record.lock().unwrap().at_ms -= yaac_hub::service_update::REPORT_FOR.as_millis() as i64;
+    let (new, hi) = hello(HubClient::connect(&hub.socket).unwrap(), PHONE);
+    hi.unwrap();
+    wait_until("the expired failure is dismissed", || {
+        let replay = progress(&new);
+        assert!(replay.iter().all(|p| p.phase != host_update::FAILED));
+        replay.iter().any(|p| p.phase == host_update::CLEARED)
+    });
+}

@@ -526,7 +526,8 @@ pub struct HostUpdateProgress {
     pub op_id: crate::OpId,
     pub build: String,
     /// `checking` · `downloading` · `installing` (the installer is running: the hub, the
-    /// window and this connection stop shortly) · `failed`. Open: show others as they are.
+    /// window and this connection stop shortly) · `failed` · `succeeded` · `cleared`.
+    /// `cleared` dismisses an expired outcome for this operation. Open: show others as they are.
     pub phase: String,
     #[serde(default)]
     pub done: u64,
@@ -544,6 +545,7 @@ pub mod host_update {
     pub const INSTALLING: &str = "installing";
     pub const FAILED: &str = "failed";
     pub const SUCCEEDED: &str = "succeeded";
+    pub const CLEARED: &str = "cleared";
 
     /// Error codes of `hub/update/request`.
     pub mod codes {

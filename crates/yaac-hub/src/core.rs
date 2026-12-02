@@ -528,6 +528,7 @@ pub(crate) struct Core {
     tailscale: crate::protocol::TailscaleAttach,
     /// An update of this computer a phone asked for (`hub/update/request`).
     host_update: Option<host_update::Running>,
+    platform_reports: host_update::PlatformReports,
     /// Moving the hub to another machine (`hub/transfer/start`).
     transfer: Option<transfer::Transfer>,
     /// `hub/transfer/candidates` requests waiting for their probes.
@@ -653,6 +654,7 @@ impl Core {
             tailscale_on: tokio::sync::watch::channel(false).0,
             tailscale: Default::default(),
             host_update: None,
+            platform_reports: host_update::PlatformReports::default(),
             transfer: None,
             candidates: HashMap::new(),
             transfer_serial: 0,
@@ -3715,6 +3717,7 @@ impl Core {
 
     pub(crate) fn tick(&mut self) {
         let now = Instant::now();
+        self.poll_platform_update_report(now);
         self.notifications.flush(now, self.settings.hub.notifications,
             |loc| self.clients.values().any(|c| c.visible_requests.as_ref().is_some_and(|v| v.contains(loc))),
             self.cfg.notifier.as_deref(), &self.tx);

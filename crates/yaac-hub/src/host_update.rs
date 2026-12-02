@@ -12,6 +12,9 @@
 //! Every method of a [`HostInstaller`] blocks; the hub calls them on a thread of its own,
 //! never on its I/O thread.
 
+/// Reads and reconciles a platform's last durable outcome. Called off the I/O thread.
+pub type ReportSource = dyn Fn() -> Option<yaac_protocol::attach::HostUpdateProgress> + Send + Sync;
+
 /// A published release of the requested build, with an installer.
 pub struct HostRelease {
     /// Its build, `<version>+<id>`.

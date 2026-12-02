@@ -95,6 +95,15 @@ The existing hub progress row and update commands carry the request outcome and 
 `hub/update/request {build, opId}` is the same frozen request after hello on every route, including
 when hello reports a mismatch. Unsupported hosts return a reason.
 
+An update warning is active for up to 30 minutes after its outcome was recorded. The hub
+re-reads the record when a client connects. Windows and WSL hubs also recheck active warnings
+while clients are connected. On Windows with a WSL hub, it uses the installed `yaac.exe` version and the
+running WSL hub build. If both reach or exceed the requested build, the open About view shows
+the verified outcome in place of the failure. If only the WSL hub reaches it, About says
+Windows is still pending. Expiration clears the warning for that operation. Reconciliation
+keeps the original update records for diagnosis.
+
+
 Android runs one controller per saved hub. It passes their `shell.hub` records (with the saved
 slot as `id` if needed) to `NativeController.updateOffers(ownBuild, hubsJson, latestBuild)`.
 The result has the same `ui` and `hubs` fields. Its UI action updates this phone to `ui.build`

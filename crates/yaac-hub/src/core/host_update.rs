@@ -7,8 +7,11 @@
 //! step is reported to every client as `hub/update/progress`, so the window on this computer
 //! says what is about to happen before the installer closes it.
 
+use std::collections::HashSet;
+use std::time::{Duration, Instant};
+
 use yaac_protocol::OpId;
-use yaac_protocol::attach::host_update::{CHECKING, DOWNLOADING, FAILED, INSTALLING, codes};
+use yaac_protocol::attach::host_update::{CHECKING, CLEARED, DOWNLOADING, FAILED, INSTALLING, SUCCEEDED, codes};
 use yaac_protocol::attach::{ConnectionStatus, HostUpdateParams, HostUpdateProgress, HostUpdateResult, TargetTransport};
 
 use super::{ClientKey, Core, CoreEvent, ErrorObject, Hello, Message, RpcId, Value, attach, build_number, hub_err, parse, to_value};
@@ -16,6 +19,18 @@ use crate::host_update::HostRelease;
 
 /// Progress is reported at most this often while downloading (and at the end).
 const PROGRESS_EVERY: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// Recheck an outstanding warning while an About view can still be open.
+const REPORT_CHECK_EVERY: Duration = Duration::from_secs(5);
+
+#[derive(Default)]
+pub(super) struct PlatformReports {
+    last: Option<HostUpdateProgress>,
+    waiting: HashSet<ClientKey>,
+    generation: u64,
+    checking: bool,
+    next: Option<Instant>,
+}
 
 /// The update under way. Cleared when it fails; kept once the installer is started, so no
 /// other request is taken before the installer stops this hub.
@@ -36,6 +51,7 @@ pub(super) struct Running {
 /// What the update thread reports.
 #[derive(Debug)]
 pub(crate) enum Event {
+    Report { generation: u64, progress: Option<HostUpdateProgress> },
     Found { op: OpId, result: Result<(String, u64), String> },
     Progress { op: OpId, done: u64, total: u64 },
     Failed { op: OpId, message: String },
@@ -101,7 +117,8 @@ impl Core {
         }
         let op = p.op_id;
         let build = wanted.to_owned();
-        self.cfg.platform_update_report = None;
+        let generation = self.platform_reports.generation.wrapping_add(1);
+        self.platform_reports = PlatformReports { generation, ..PlatformReports::default() };
         self.host_update = Some(Running { op: op.clone(), build: build.clone(), phase: CHECKING, wsl, restarts, done: 0, total: 0, request: Some((client, id.clone())) });
         self.host_update_announce();
         let tx = self.tx.clone();
@@ -117,6 +134,10 @@ impl Core {
     }
 
     pub(super) fn host_update_event(&mut self, event: Event) {
+        if let Event::Report { generation, progress } = event {
+            self.platform_update_report_ready(generation, progress);
+            return;
+        }
         let Some(r) = self.host_update.as_mut() else { return };
         match event {
             Event::Found { op, result } if op == r.op => {
@@ -143,7 +164,8 @@ impl Core {
             }
             Event::Failed { op, message } if op == r.op => {
                 let build = r.build.clone();
-                let resume = r.wsl && r.phase == INSTALLING;
+                let installing = r.phase == INSTALLING;
+                let resume = r.wsl && installing;
                 self.host_update = None;
                 if resume {
                     for id in self.windows_targets() {
@@ -152,8 +174,8 @@ impl Core {
                 }
                 crate::core::log(format!("the update to {build} failed: {message}"));
                 let progress = HostUpdateProgress { op_id: op, build, phase: FAILED.into(), done: 0, total: 0, message: Some(message) };
-                if resume {
-                    self.cfg.platform_update_report = Some(progress.clone());
+                if installing && self.cfg.platform_update_report.is_some() {
+                    self.platform_reports.last = Some(progress.clone());
                 }
                 self.host_update_notify(&progress);
             }
@@ -179,22 +201,82 @@ impl Core {
 
     /// After a client's `hub/hello`: how the last update of this hub's binary ended, when it
     /// failed or was rolled back a short while ago ([`crate::service_update::report`]).
-    pub(super) fn host_update_report(&self, client: ClientKey) {
-        if self.host_update.is_some() {
+    pub(super) fn host_update_report(&mut self, client: ClientKey) {
+        if self.host_update.is_some() || !self.clients.get(&client).is_some_and(|c| c.hello != Hello::None) {
             return;
         }
-        if let Some(progress) = &self.cfg.platform_update_report {
-            if let Some(c) = self.clients.get(&client).filter(|c| c.hello != Hello::None) {
-                let _ = c.tx.send(Message::notification(attach::names::UPDATE_PROGRESS, to_value(progress)));
+        if self.cfg.platform_update_report.is_some() {
+            self.platform_reports.waiting.insert(client);
+            self.poll_platform_update_report(Instant::now());
+        } else if let Some(progress) = self.current_service_update_report() {
+            self.send_update_report(client, &progress);
+        }
+    }
+
+    fn current_service_update_report(&self) -> Option<HostUpdateProgress> {
+        let progress = self.cfg.host_update_report.as_ref()?;
+        let record = crate::service_update::read_record(&self.cfg.paths.data_dir).ok().flatten()?;
+        if record.op_id != progress.op_id {
+            return None;
+        }
+        let mut progress = crate::service_update::report(&record, crate::service_update::now_ms())?;
+        if self.cfg.hub_kind != Some(attach::HubKind::Wsl)
+            && build_number(&self.cfg.build).zip(build_number(&progress.build)).is_some_and(|(running, wanted)| running >= wanted)
+        {
+            progress.phase = SUCCEEDED.into();
+            progress.message = Some(format!("The hub is running YAAC {}.", self.cfg.build));
+        }
+        Some(progress)
+    }
+
+    pub(super) fn poll_platform_update_report(&mut self, now: Instant) {
+        let Some(read) = self.cfg.platform_update_report.as_ref() else { return };
+        let state = &mut self.platform_reports;
+        let has_warning = state.last.as_ref().is_some_and(|p| p.phase == FAILED);
+        if self.host_update.is_some() || state.checking || self.clients.is_empty()
+            || (state.waiting.is_empty() && (!has_warning || state.next.is_some_and(|next| now < next)))
+        {
+            return;
+        }
+        let read = read.clone();
+        let tx = self.tx.clone();
+        let generation = state.generation;
+        state.next = Some(now + REPORT_CHECK_EVERY);
+        state.checking = std::thread::Builder::new().name("yaac-update-report".into()).spawn(move || {
+            let _ = tx.send(CoreEvent::HostUpdate(Event::Report { generation, progress: read() }));
+        }).is_ok();
+        if !state.checking {
+            state.waiting.clear();
+        }
+    }
+
+    fn platform_update_report_ready(&mut self, generation: u64, progress: Option<HostUpdateProgress>) {
+        if self.platform_reports.generation != generation {
+            return;
+        }
+        let progress = progress.or_else(|| self.current_service_update_report());
+        let state = &mut self.platform_reports;
+        state.checking = false;
+        let waiting = std::mem::take(&mut state.waiting);
+        let previous = std::mem::replace(&mut state.last, progress.clone());
+        match progress {
+            Some(progress) if previous.as_ref() != Some(&progress) => self.host_update_notify(&progress),
+            Some(progress) => {
+                for client in waiting {
+                    self.send_update_report(client, &progress);
+                }
             }
-            return;
+            None => {
+                if let Some(mut previous) = previous {
+                    previous.phase = CLEARED.into();
+                    previous.message = None;
+                    self.host_update_notify(&previous);
+                }
+            }
         }
-        let Some(progress) = self.cfg.host_update_report.as_ref() else { return };
-        let Some(record) = crate::service_update::read_record(&self.cfg.paths.data_dir).ok().flatten()
-            .filter(|r| r.op_id == progress.op_id) else { return };
-        if self.host_update.is_some() || crate::service_update::report(&record, crate::service_update::now_ms()).is_none() {
-            return;
-        }
+    }
+
+    fn send_update_report(&self, client: ClientKey, progress: &HostUpdateProgress) {
         if let Some(c) = self.clients.get(&client).filter(|c| c.hello != Hello::None) {
             let _ = c.tx.send(Message::notification(attach::names::UPDATE_PROGRESS, to_value(progress)));
         }

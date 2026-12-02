@@ -8,7 +8,7 @@ use yaac_protocol::{
     OpId,
     attach::{
         HostUpdateProgress,
-        host_update::{FAILED, SUCCEEDED},
+        host_update::{CLEARED, FAILED, SUCCEEDED},
     },
 };
 
@@ -103,12 +103,67 @@ impl Record {
         }
     }
 
-    pub(crate) fn report(
+    pub(crate) fn recent(&self) -> bool {
+        now_ms().saturating_sub(self.at_ms) < REPORT_FOR.as_millis() as i64
+    }
+
+    pub(crate) fn reached(&self, build: &str) -> bool {
+        use yaac_core::update::build_number;
+        build_number(&self.build).zip(build_number(build)).is_some_and(|(wanted, actual)| actual >= wanted)
+    }
+
+    fn expired_report(&self) -> HostUpdateProgress {
+        HostUpdateProgress {
+            op_id: self.op.clone(),
+            build: self.build.clone(),
+            phase: CLEARED.into(),
+            done: 0,
+            total: 0,
+            message: None,
+        }
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn native_report(&self, own: &str) -> HostUpdateProgress {
+        let Some(mut progress) = self.report(own, None) else { return self.expired_report() };
+        if progress.phase == FAILED && self.reached(own) {
+            progress.phase = SUCCEEDED.into();
+            progress.message = Some(format!("Windows is running YAAC {own}."));
+        }
+        progress
+    }
+
+    #[cfg(any(target_os = "linux", test))]
+    pub(crate) fn wsl_report(&self, hub: &str, windows: Option<&str>, service_failure: Option<String>) -> HostUpdateProgress {
+        let Some(mut progress) = self.report(hub, service_failure) else { return self.expired_report() };
+        if self.reached(hub) {
+            match windows {
+                Some(windows) if self.reached(windows) => {
+                    progress.phase = SUCCEEDED.into();
+                    progress.message = Some(format!("Windows (YAAC {windows}) and the WSL hub (YAAC {hub}) are up to date."));
+                }
+                Some(windows) => {
+                    progress.phase = FAILED.into();
+                    progress.message = Some(format!("The WSL hub runs YAAC {hub}. Windows still needs YAAC {} (installed: {windows}). Run Windows Setup to finish the update.", self.build));
+                }
+                None => {
+                    progress.phase = FAILED.into();
+                    progress.message = Some(format!("The WSL hub runs YAAC {hub}. The installed Windows build could not be verified."));
+                }
+            }
+        } else if progress.phase == SUCCEEDED {
+            progress.phase = FAILED.into();
+            progress.message = Some(format!("The WSL hub still needs YAAC {} (running: {hub}).", self.build));
+        }
+        progress
+    }
+
+    fn report(
         &self,
         own: &str,
         service_failure: Option<String>,
     ) -> Option<HostUpdateProgress> {
-        if now_ms().saturating_sub(self.at_ms) >= REPORT_FOR.as_millis() as i64 {
+        if !self.recent() {
             return None;
         }
         let (phase, message) = if let Some(why) = &self.message {
@@ -199,6 +254,45 @@ mod tests {
             r.report("0.1.0+1", None).unwrap().message.as_deref(),
             Some(error)
         );
+    }
+
+    #[test]
+    fn wsl_recovery_requires_both_components_and_preserves_the_original_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path();
+        let mut record = Record::new(OpId::new("failed-1081"), "0.1.0+1081");
+        record.set(path, Step::Preflight, Outcome::Failed, Some("powershell exited with 1".into())).unwrap();
+        let original = std::fs::read(path.join(FILE)).unwrap();
+
+        let report = |hub, windows| record.wsl_report(hub, windows, None);
+        assert_eq!(report("0.1.0+1080", Some("0.1.0+1081")).phase, FAILED);
+        let pending = report("0.1.0+1081", Some("0.1.0+1080"));
+        assert_eq!(pending.phase, FAILED);
+        assert!(pending.message.unwrap().contains("Windows still needs YAAC 0.1.0+1081"));
+        let unknown = report("0.1.0+1081", None);
+        assert_eq!(unknown.phase, FAILED);
+        assert!(unknown.message.unwrap().contains("could not be verified"));
+
+        for (hub, windows) in [("0.1.0+1081", "0.1.0+1081"), ("0.1.0+1082", "0.1.0+1083")] {
+            let recovered = report(hub, Some(windows));
+            assert_eq!(recovered.phase, SUCCEEDED);
+            assert_eq!(recovered.op_id, record.op);
+            assert!(!recovered.message.unwrap().contains("powershell"));
+        }
+        assert_eq!(std::fs::read(path.join(FILE)).unwrap(), original);
+    }
+
+    #[test]
+    fn an_outcome_ages_out_even_when_the_record_is_already_loaded() {
+        let mut record = Record::new(OpId::new("expired"), "0.1.0+1081");
+        record.message = Some("old failure".into());
+        assert_eq!(record.wsl_report("0.1.0+1080", None, None).phase, FAILED);
+        record.at_ms -= REPORT_FOR.as_millis() as i64;
+        let expired = record.wsl_report("0.1.0+1080", None, None);
+        assert_eq!(expired.phase, CLEARED);
+        assert_eq!(expired.op_id, record.op);
+        assert!(expired.message.is_none());
+        assert_eq!(record.native_report("0.1.0+1080").phase, CLEARED);
     }
 
     #[test]
