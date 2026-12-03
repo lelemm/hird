@@ -26,14 +26,24 @@ const CARD_W: f32 = 300.0;
 /// One provider's usage at the foot: its glyph over its bar.
 const USAGE_H: f32 = 24.0;
 
+pub(crate) fn mark(ui: &egui::Ui, p: &crate::theme::Palette, side: Rect) {
+    let cx = side.center().x;
+    // The mark, in the title-bar row.
+    // The same anchor ids as the full sidebar's (one id per control, whatever its form).
+    let g = ux_side::galley(ui, "Y", ux::font(text::SECTION), p.text);
+    let wm = ux_side::put(ui.painter(), g.clone(), cx - g.size().x / 2.0, side.top() + (crate::titlebar::HEIGHT - text::SECTION.line) / 2.0, text::SECTION.line, p.text);
+    crate::anchors::record(ui.ctx(), "sidebar.bar.wordmark", ux_side::passive(ux::Painted { visual: wm, hit: wm, text: Some(wm) }));
+}
+
 /// Draw the strip in `side`.
-pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, now: i64, side: Rect, notice_in_chat: bool, actions: &mut Vec<Action>) -> Option<Rect> {
+pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, now: i64, side: Rect, body_top: f32, forced: bool, notice_in_chat: bool, actions: &mut Vec<Action>) -> Option<Rect> {
     let p = app.p;
     let cx = side.center().x;
     crate::anchors::record(ui.ctx(), "shell.sidebar", ux_side::passive(ux::Painted { visual: side, hit: side, text: None }));
     let cell = |y: f32| Rect::from_min_size(pos2(cx - CELL / 2.0, y), vec2(CELL, CELL));
     let button = |ui: &mut egui::Ui, r: Rect, id: &str, tip: &str, glyph: char| -> egui::Response {
         let resp = ui.interact(r, egui::Id::unique(("strip", id)), Sense::click()).on_hover_text(tip);
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip));
         let anchor = match id {
             "settings" => "sidebar.footer.settings".to_owned(),
             other => format!("sidebar.bar.{other}"),
@@ -42,16 +52,20 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, now
         crate::anchors::record(ui.ctx(), anchor, painted);
         resp
     };
-    // The mark, in the title-bar row.
-    // The same anchor ids as the full sidebar's (one id per control, whatever its form).
-    let g = ux_side::galley(ui, "Y", ux::font(text::SECTION), p.text);
-    let wm = ux_side::put(ui.painter(), g.clone(), cx - g.size().x / 2.0, side.top() + (crate::titlebar::HEIGHT - text::SECTION.line) / 2.0, text::SECTION.line, p.text);
-    crate::anchors::record(ui.ctx(), "sidebar.bar.wordmark", ux_side::passive(ux::Painted { visual: wm, hit: wm, text: Some(wm) }));
-    let mut y = side.top() + crate::titlebar::HEIGHT;
-    if button(ui, cell(y), "expand", &crate::commander::tip(app, "Expand the sidebar", Cmd::ToggleSidebar), icon::SIDEBAR_OFF).clicked() {
-        app.ui.sidebar.toggle();
+    mark(ui, &p, side);
+    let mut y = body_top;
+    let expand = button(ui, cell(y), "expand", &crate::commander::tip(app, "Expand the sidebar", Cmd::ToggleSidebar), icon::SIDEBAR_OFF);
+    if expand.clicked() {
+        crate::sidebar::toggle(app, ui.ctx(), Some(expand.id));
     }
     y += CELL;
+    if forced && !yaac_core::first_run::is_first_run(&app.client.state) {
+        let search = button(ui, cell(y), "search", &crate::commander::tip(app, "Search threads", Cmd::SearchThreads), icon::SEARCH);
+        if search.clicked() {
+            crate::sidebar::search(app, ui.ctx(), Some(search.id));
+        }
+        y += CELL;
+    }
     if button(ui, cell(y), "new", &crate::commander::tip(app, "New thread", Cmd::NewThread), icon::ADD).clicked() {
         actions.push(Action::NewThread);
     }

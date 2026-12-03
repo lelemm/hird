@@ -1,10 +1,84 @@
 //! Measurements shared by the shell renderers.
 
-use crate::design::space;
-
-use crate::design::shell;
+use crate::design::{row, shell, space};
 
 pub const DISMISS_NOTICE: &str = "Dismiss notice";
+
+/// Caption controls in right-to-left priority order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CaptionControl {
+    Close,
+    Maximize,
+    Minimize,
+    Update,
+    AddPane,
+}
+
+/// One 32-point caption slot, relative to the window's top left.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CaptionSlot {
+    pub control: CaptionControl,
+    pub left: f32,
+    pub top: f32,
+}
+
+#[derive(Clone, Debug)]
+pub struct CaptionLayout {
+    pub slots: Vec<CaptionSlot>,
+    pub height: f32,
+    pub title_right: f32,
+}
+
+pub fn caption(width: f32, window_buttons: bool, update: bool, add_pane: bool) -> CaptionLayout {
+    use CaptionControl::*;
+    let width = width.max(0.0);
+    let pad = space::S.min((width - row::ICON_HIT).max(0.0));
+    let mut controls = Vec::new();
+    if window_buttons {
+        controls.extend([Close, Maximize, Minimize]);
+    }
+    controls.extend(update.then_some(Update));
+    controls.extend(add_pane.then_some(AddPane));
+
+    let mut line = 0.0;
+    let mut right = width - pad;
+    let mut title_right = right;
+    let slots = controls.into_iter().map(|control| {
+        if right < row::ICON_HIT && right < width - pad {
+            line += shell::TITLEBAR;
+            right = width - pad;
+        }
+        right = (right - row::ICON_HIT).max(0.0);
+        if line == 0.0 {
+            title_right = right;
+        }
+        CaptionSlot { control, left: right, top: line + (shell::TITLEBAR - row::ICON_HIT) / 2.0 }
+    }).collect();
+    CaptionLayout { slots, height: line + shell::TITLEBAR, title_right }
+}
+
+#[cfg(test)]
+#[test]
+fn caption_prioritizes_window_actions_and_wraps_without_overlapping() {
+    use CaptionControl::*;
+    for width in 32..=1600 {
+        let width = width as f32;
+        let model = caption(width, true, true, true);
+        assert_eq!(model.slots.iter().map(|slot| slot.control).collect::<Vec<_>>(),
+            [Close, Maximize, Minimize, Update, AddPane]);
+        for (i, slot) in model.slots.iter().enumerate() {
+            assert!(slot.left >= 0.0 && slot.left + row::ICON_HIT <= width);
+            assert!(slot.top >= 0.0 && slot.top + row::ICON_HIT <= model.height);
+            for prior in &model.slots[..i] {
+                assert!(prior.top < slot.top || slot.left + row::ICON_HIT <= prior.left);
+            }
+        }
+    }
+    assert_eq!(caption(136.0, true, true, false).height, 40.0);
+    assert_eq!(caption(135.0, true, true, false).slots[3].top, 44.0);
+    assert_eq!(caption(960.0, true, true, true).slots[3].left, 824.0);
+    assert_eq!(caption(960.0, false, true, true).slots[0].control, Update);
+}
 
 /// The chat's share of the split and where the Related agents trigger fits.
 #[derive(Clone, Copy, Debug, PartialEq)]

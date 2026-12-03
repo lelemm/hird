@@ -89,6 +89,7 @@ tar = { version = "0.4", default-features = false, optional = true }
 
 [target.'cfg(windows)'.dependencies]
 yaac-winsys = { path = "../yaac-winsys" }
+raw-window-handle = "0.6"
 # The notification-area icon and its menu (D127). Windows only: no Linux backend is built
 # (its GTK one would pull in GTK; see docs/07-ui.md#the-tray).
 tray-icon = { version = "0.26.1", default-features = false }

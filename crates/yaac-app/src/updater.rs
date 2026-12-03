@@ -1131,11 +1131,6 @@ impl Updater {
             DesktopInstall::Linux(_) => None,
         }
     }
-
-    /// The width the title row gives the update item (0 when there is none).
-    pub(crate) fn title_width(&self) -> f32 {
-        if self.caption().is_some() { TITLE_W } else { 0.0 }
-    }
 }
 
 /// Runs both network operations in order. While a verified installer is pending the worker
@@ -1238,9 +1233,6 @@ pub(crate) fn hub_update_confirmation(pc: &str, build: &str, kind: Option<yaac_p
     format!("{pc} downloads YAAC {build} from GitHub and checks it against the release. {action} \
         Running turns keep going on the targets. This device reconnects when the hub answers.")
 }
-
-/// The update item's width in the title row.
-pub(crate) const TITLE_W: f32 = 40.0;
 
 #[cfg(test)]
 pub(crate) mod tests {
@@ -1701,7 +1693,7 @@ pub(crate) mod tests {
         let ctx = egui::Context::default();
         let mut u = Updater::new(config(&server, &dir), "0.1.0+7", None);
         assert_eq!(u.check, ReleaseCheck::Checking);
-        assert!(u.title_width() < 1.0);
+        assert!(u.caption().is_none());
         let initial_time = Instant::now();
         let (advance, advance_clock) = mpsc::channel();
         let mut reads = 0;
@@ -1736,7 +1728,7 @@ pub(crate) mod tests {
         advance.send(initial_time + yaac_core::update::CHECK_INTERVAL).unwrap();
         wait(&mut u, &|u| matches!(u.check, ReleaseCheck::Latest { build: 8, .. }));
         assert!(matches!(&u.phase, Phase::Available(f) if f.manifest.build == 8));
-        assert!(u.title_width() > 0.0);
+        assert!(u.caption().is_some());
         assert!(u.last_checked.is_some_and(|at| at >= first_checked));
         {
             let log = server.log.lock().unwrap();

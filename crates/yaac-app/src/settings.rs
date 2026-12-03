@@ -180,7 +180,7 @@ impl SettingsUi {
     }
 }
 
-pub(crate) fn show(ui: &mut egui::Ui, full: egui::Rect, app: &mut YaacApp, actions: &mut Vec<Action>) {
+pub(crate) fn show(ui: &mut egui::Ui, full: egui::Rect, body_top: f32, app: &mut YaacApp, actions: &mut Vec<Action>) {
     let p = app.p;
     for (t, r) in std::mem::take(&mut app.ui.set.records) {
         actions.push(Action::SetRecord(t, r));
@@ -212,7 +212,7 @@ pub(crate) fn show(ui: &mut egui::Ui, full: egui::Rect, app: &mut YaacApp, actio
         actions.push(Action::Settings(false));
     }
 
-    let nav_content = egui::Rect::from_min_max(nav.min + vec2(inset, shell::TITLEBAR + space::S), nav.max - vec2(inset, space::S));
+    let nav_content = egui::Rect::from_min_max(pos2(nav.left() + inset, body_top + space::S), nav.max - vec2(inset, space::S));
     ui.scope_builder(egui::UiBuilder::new().max_rect(nav_content).id_salt("settings-nav"), |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         egui::ScrollArea::vertical().animated(false).auto_shrink([false, false]).show(ui, |ui| {
@@ -233,7 +233,7 @@ pub(crate) fn show(ui: &mut egui::Ui, full: egui::Rect, app: &mut YaacApp, actio
             }
         });
     });
-    let content = egui::Rect::from_min_max(pos2(nav.right(), full.top() + shell::TITLEBAR), full.max);
+    let content = egui::Rect::from_min_max(pos2(nav.right(), body_top), full.max);
     let body = content.with_max_x(content.right() - scroll::GUTTER);
     let shown = ui.scope_builder(egui::UiBuilder::new().max_rect(body).id_salt("settings-content"), |ui| {
         let mut area = egui::ScrollArea::vertical()

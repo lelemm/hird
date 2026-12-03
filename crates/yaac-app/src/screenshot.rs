@@ -23,6 +23,16 @@ mod discovery;
 
 /// The screens, by brief number and file name.
 pub(crate) const SCREENS: &[(&str, &str)] = &[
+    ("narrow-999-strip", "forced-strip"),
+    ("narrow-999-drawer", "sidebar-drawer"),
+    ("narrow-1000-inline", "inline-sidebar"),
+    ("narrow-960-update", "caption-update"),
+    ("narrow-960-progress", "caption-progress"),
+    ("narrow-960-ready", "caption-restart"),
+    ("narrow-720-update", "caption-update"),
+    ("narrow-540-update", "caption-update"),
+    ("narrow-360-update", "caption-update"),
+    ("narrow-135-caption", "caption-wrap"),
     ("05@elsewhere", "answered-elsewhere"),
     ("05@pending", "question-pending"),
     ("05@submitted", "question-submitted"),
@@ -560,6 +570,9 @@ fn shell_e_min(id: &str) -> bool {
 }
 
 fn scene_size(id: &str) -> Option<[f32; 2]> {
+    if let Some(width) = id.strip_prefix("narrow-").and_then(|rest| rest.split('-').next()).and_then(|width| width.parse::<f32>().ok()) {
+        return Some([width, yaac_core::design::shell::WINDOW_MIN_HEIGHT]);
+    }
     if id.starts_with("ux-states-") {
         Some(SHEET_SIZE)
     } else if shell_e_min(id) || discovery::at_min(id) || id.ends_with("@min") || matches!(id, "49@min-language" | "13n" | "settings-skills@long") {
@@ -754,6 +767,24 @@ impl Shots {
 }
 
 pub(crate) fn setup(app: &mut YaacApp, id: &str) {
+    if id.starts_with("narrow-") {
+        setup(app, "02");
+        app.ui.layout_size = scene_size(id).map(Into::into);
+        if id.ends_with("-drawer") {
+            let ctx = app.ctx.clone();
+            crate::sidebar::search(app, &ctx, None);
+        } else if ["-update", "-progress", "-ready", "-caption"].iter().any(|suffix| id.ends_with(suffix)) {
+            demo_update_offer(app, if id.ends_with("-ready") { "@ready" } else { "" });
+            if id.ends_with("-progress")
+                && let crate::updater::Phase::Available(found) = app.updater.phase.clone()
+            {
+                app.updater.phase = crate::updater::Phase::Downloading {
+                    source: crate::updater::DownloadSource::Latest(found), done: 35, total: 100,
+                };
+            }
+        }
+        return;
+    }
     let pane = id.ends_with("@e-pane") || id.ends_with("@e-wide-pane");
     let variant = id.strip_suffix("@e-min").or_else(|| id.strip_suffix("@e-pane")).or_else(|| id.strip_suffix("@e-wide-pane")).unwrap_or(id);
     let item = match variant {

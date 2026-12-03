@@ -292,6 +292,20 @@ pub(crate) fn dispatch(app: &mut YaacApp, ctx: &egui::Context, actions: &mut Vec
     }
 }
 
+/// Consume a configured key while a surface owns the keyboard.
+pub(crate) fn consume_bound(ctx: &egui::Context, app: &YaacApp, command: Cmd) -> bool {
+    ctx.input_mut(|input| {
+        let count = input.events.len();
+        input.events.retain(|event| {
+            let Event::Key { key, pressed: true, repeat: false, modifiers, .. } = event else {
+                return true;
+            };
+            app.ui.bindings.resolve(&chord_of(*key, *modifiers)) != Some(command)
+        });
+        input.events.len() != count
+    })
+}
+
 /// Run a command (it is enabled). A command with a choice opens the Commander at it.
 /// `type_after`: a command that opens a thread may put the caret in its composer.
 pub(crate) fn run(app: &mut YaacApp, ctx: &egui::Context, cmd: Cmd, card: Option<ItemId>, type_after: bool, actions: &mut Vec<Action>) {
@@ -316,10 +330,7 @@ pub(crate) fn run(app: &mut YaacApp, ctx: &egui::Context, cmd: Cmd, card: Option
     match cmd {
         Cmd::Commander => app.ui.commander = Some(CommanderUi::open(None, thread.zip(card), ctx)),
         Cmd::SearchThreads => {
-            if app.ui.sidebar.collapsed {
-                app.ui.sidebar.toggle();
-            }
-            app.ui.focus_search = true;
+            crate::sidebar::search(app, ctx, None);
             if app.ui.settings {
                 actions.push(Action::Settings(false));
             }
@@ -510,7 +521,7 @@ pub(crate) fn run(app: &mut YaacApp, ctx: &egui::Context, cmd: Cmd, card: Option
                 actions.push(Action::OpenCreatePr(k));
             }
         }
-        Cmd::ToggleSidebar => app.ui.sidebar.toggle(),
+        Cmd::ToggleSidebar => crate::sidebar::toggle(app, ctx, None),
         Cmd::Dock => {
             let docked = app.ui.panel == yaac_core::agents::PanelMode::Docked;
             actions.push(Action::Panel(if docked { yaac_core::agents::PanelInput::Undock } else { yaac_core::agents::PanelInput::Dock }));

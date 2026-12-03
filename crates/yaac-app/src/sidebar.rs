@@ -298,6 +298,131 @@ fn hub_switcher(ui: &mut egui::Ui, app: &mut YaacApp, rect: Rect, actions: &mut 
 
 const BOLD_CAPTION: yaac_core::design::Type = yaac_core::design::Type { bold: true, ..text::CAPTION };
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Drawer {
+    opener: egui::Id,
+}
+
+fn forced_strip(app: &YaacApp, ctx: &egui::Context) -> bool {
+    app.ui.layout_size.map_or_else(|| ctx.content_rect().width(), |size| size.x)
+        < yaac_core::design::shell::SIDEBAR_INLINE_FROM
+}
+
+pub(crate) fn toggle(app: &mut YaacApp, ctx: &egui::Context, opener: Option<egui::Id>) {
+    if !forced_strip(app, ctx) {
+        app.ui.sidebar.toggle();
+    } else if app.ui.sidebar_drawer.is_some() {
+        close_drawer(app, ctx);
+    } else {
+        open_drawer(app, ctx, opener, "expand");
+    }
+}
+
+pub(crate) fn search(app: &mut YaacApp, ctx: &egui::Context, opener: Option<egui::Id>) {
+    if forced_strip(app, ctx) {
+        open_drawer(app, ctx, opener, "search");
+    } else {
+        app.ui.sidebar.collapsed = false;
+    }
+    app.ui.focus_search = true;
+}
+
+fn open_drawer(app: &mut YaacApp, ctx: &egui::Context, opener: Option<egui::Id>, fallback: &'static str) {
+    if app.ui.sidebar_drawer.is_none() {
+        let opener = opener.or_else(|| ctx.memory(|m| m.focused()))
+            .unwrap_or_else(|| egui::Id::unique(("strip", fallback)));
+        app.ui.sidebar_drawer = Some(Drawer { opener });
+        app.ui.focus_search = true;
+        ctx.request_repaint();
+    }
+}
+
+fn close_drawer(app: &mut YaacApp, ctx: &egui::Context) {
+    if let Some(drawer) = app.ui.sidebar_drawer.take() {
+        app.ui.focus_search = false;
+        ctx.memory_mut(|m| m.request_focus(drawer.opener));
+        ctx.request_repaint();
+    }
+}
+
+pub(crate) fn widen_drawer(app: &mut YaacApp, ctx: &egui::Context) {
+    if app.ui.sidebar_drawer.take().is_some() {
+        // Let the user continue editing the inline field. The temporary drawer does not
+        // alter the saved collapse preference.
+        if !app.ui.sidebar.collapsed {
+            app.ui.focus_search = true;
+        } else {
+            ctx.memory_mut(|m| m.request_focus(egui::Id::unique(("strip", "expand"))));
+        }
+    }
+}
+
+/// Escape belongs to the topmost popup before it belongs to the drawer.
+pub(crate) fn drawer_keys(app: &mut YaacApp, ctx: &egui::Context) -> bool {
+    if app.ui.sidebar_drawer.is_none() || app.ui.settings {
+        return false;
+    }
+    if !crate::ux_dialog::any_open(ctx) && !egui::Popup::is_any_open(ctx) {
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            close_drawer(app, ctx);
+        } else if crate::commander::consume_bound(ctx, app, Cmd::SearchThreads) {
+            app.ui.focus_search = true;
+        } else if crate::commander::consume_bound(ctx, app, Cmd::ToggleSidebar) {
+            close_drawer(app, ctx);
+        }
+    }
+    true
+}
+
+pub(crate) fn show_drawer(ui: &mut egui::Ui, app: &mut YaacApp, body: Rect, map: &AttentionMap, now: i64, actions: &mut Vec<Action>) {
+    use crate::anchors::{self, OverlayPolicy};
+    if app.ui.sidebar_drawer.is_none() || !body.is_positive() {
+        return;
+    }
+    let ctx = ui.ctx().clone();
+    let rect = body.with_max_x(body.left() + body.width().min(yaac_core::design::shell::SIDEBAR_DRAWER_WIDTH));
+    anchors::forget(&ctx, "sidebar.");
+    anchors::region(&ctx, "sidebar", rect);
+    let before = actions.len();
+    let shown = egui::Area::new(egui::Id::unique("sidebar-drawer"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(rect.min)
+        .constrain_to(body)
+        .show(&ctx, |ui| {
+            ui.set_clip_rect(body);
+            // The dismiss target consumes clicks outside the drawer, leaving the caption free.
+            let backdrop = body.with_min_x(rect.right());
+            if backdrop.is_positive() {
+                let outside = ui.interact(backdrop, ui.scope_id().with("outside"), Sense::click());
+                ui.painter().rect_filled(backdrop, 0.0, app.p.scrim);
+                anchors::surface(&ctx, ui.layer_id(), "sidebar.drawer.backdrop", "sidebar", backdrop, OverlayPolicy::Transient);
+                if outside.clicked() && !egui::Popup::is_any_open(&ctx) {
+                    close_drawer(app, &ctx);
+                }
+            }
+            ui.set_min_size(body.size());
+            ui.set_clip_rect(rect);
+            ui.painter().rect_filled(rect, 0.0, app.p.panel);
+            anchors::surface(&ctx, ui.layer_id(), "sidebar.drawer", "sidebar", rect, OverlayPolicy::Transient);
+            anchors::record(&ctx, "sidebar.drawer", ux_side::passive(Painted { visual: rect, hit: rect, text: None }));
+            show(ui, app, map, now, rect, actions);
+        });
+
+    if actions[before..].iter().any(|action| matches!(action,
+        Action::Open(_) | Action::NewThread | Action::Nav(_) | Action::NeedsNext | Action::Settings(true)))
+    {
+        close_drawer(app, &ctx);
+    }
+    if app.ui.sidebar_drawer.is_some()
+        && !egui::Popup::is_any_open(&ctx)
+        && !crate::ux_dialog::any_open(&ctx)
+        && !ctx.memory(|m| m.focused()).and_then(|id| ctx.read_response(id))
+            .is_some_and(|r| r.layer_id == shown.response.layer_id)
+    {
+        ctx.memory_mut(|m| m.request_focus(search_field_id()));
+    }
+}
+
 /// The sidebar in `side` (the whole column, the title-bar row included): the bar, the search
 /// field, the list, the selection bar and the footer, every item a row whose content starts at
 /// x = 20 (docs: spec-shell §2).
@@ -359,8 +484,13 @@ fn top_bar(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, now: i64, b
     let resp = ui.interact(collapse, egui::Id::unique("sidebar-collapse"), Sense::click());
     let painted = ux_side::icon_action(ui.painter(), &p, collapse, ux_side::state(&resp, "sidebar.bar.collapse"), icon::SIDEBAR);
     crate::anchors::record(ui.ctx(), "sidebar.bar.collapse", painted);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Collapse the sidebar"));
     if resp.on_hover_text(crate::commander::tip(app, "Collapse the sidebar", Cmd::ToggleSidebar)).clicked() {
-        app.ui.sidebar.toggle();
+        if app.ui.sidebar_drawer.is_some() {
+            close_drawer(app, ui.ctx());
+        } else {
+            app.ui.sidebar.toggle();
+        }
     }
     let size = ux_side::quiet_size(ui, "New");
     let new = Rect::from_min_size(pos2(collapse.left() - size.x, cy - size.y / 2.0), size);

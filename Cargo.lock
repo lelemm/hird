@@ -5534,6 +5534,7 @@ dependencies = [
  "png 0.17.16",
  "pollster",
  "pulldown-cmark",
+ "raw-window-handle",
  "rfd",
  "rustix 1.1.6",
  "serde",

@@ -25,7 +25,7 @@ pub fn fit(work: Rect, frame: Rect, visible_insets: [f64; 2], units_per_dip: f64
         let inset = inset.clamp(0.0, room);
         let minimum = (f64::from(nominal) * units_per_dip).min(room - inset);
         let extent = size.clamp(minimum + inset, room);
-        (initial.clamp(start, start + room - extent), extent, minimum)
+        (initial.clamp(start, start + (room - extent)), extent, minimum)
     };
     let (left, width, min_width) = fit_axis(work.left, work.width, frame.left, frame.width, visible_insets[0], shell::WINDOW_MIN_WIDTH);
     let (top, height, min_height) = fit_axis(work.top, work.height, frame.top, frame.height, visible_insets[1], shell::WINDOW_MIN_HEIGHT);

@@ -9,6 +9,7 @@
 use crate::anchors::PopupSurface as _;
 use egui::{self, Rect, Sense, ViewportCommand, pos2, vec2};
 use yaac_core::design::{Interaction, icon, row, shell, space};
+use yaac_core::shell_layout::{self, CaptionControl, CaptionLayout};
 
 use crate::theme::Palette;
 use crate::ux_side;
@@ -17,8 +18,6 @@ use crate::ux_side;
 pub(crate) const HEIGHT: f32 = shell::TITLEBAR;
 /// A caption button's hit area: an icon action's.
 const BUTTON_W: f32 = row::ICON_HIT;
-/// From the last caption button to the window's right edge.
-const CAPTION_PAD: f32 = space::S;
 /// Hyprland manages its own window actions and initial layout.
 pub(crate) fn compositor_managed() -> bool {
     static MANAGED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -29,25 +28,29 @@ pub(crate) fn compositor_managed() -> bool {
     })
 }
 
-/// The panes button and any window controls next to it.
-pub(crate) fn thread_controls_width() -> f32 {
-    CAPTION_PAD + if compositor_managed() { BUTTON_W } else { 4.0 * BUTTON_W }
+pub(crate) fn layout(full: Rect, app: &crate::app::YaacApp, update: bool) -> CaptionLayout {
+    shell_layout::caption(full.width(), !compositor_managed(), update,
+        app.client.state.selected_thread().is_some() && !app.ui.settings)
 }
-/// The `i`-th caption button from the right (0 = close).
-fn caption_rect(full: Rect, i: usize) -> Rect {
-    let right = full.right() - CAPTION_PAD - BUTTON_W * i as f32;
-    Rect::from_min_size(pos2(right - BUTTON_W, full.top() + (HEIGHT - BUTTON_W) / 2.0), vec2(BUTTON_W, BUTTON_W))
+
+fn slot_rect(full: Rect, layout: &CaptionLayout, control: CaptionControl) -> Option<Rect> {
+    let slot = layout.slots.iter().find(|slot| slot.control == control)?;
+    Some(Rect::from_min_size(full.min + vec2(slot.left, slot.top), vec2(BUTTON_W, BUTTON_W)).intersect(full))
 }
+
 /// How far in from the window's edge a drag resizes it.
 const GRIP: f32 = 5.0;
 
 /// The row's draggable part. Called before the content, so the content's own widgets in the
 /// strip take precedence; [`buttons`] is called after it, so the buttons are on top.
-pub(crate) fn drag_area(ui: &mut egui::Ui, full: Rect) {
+pub(crate) fn drag_area(ui: &mut egui::Ui, full: Rect, layout: &CaptionLayout) {
     if compositor_managed() {
         return;
     }
-    let bar = Rect::from_min_size(full.min, vec2(full.width() - thread_controls_width(), HEIGHT));
+    if !ui.input(|i| i.viewport().maximized.unwrap_or(false)) {
+        resize_edges(ui, full);
+    }
+    let bar = Rect::from_min_size(full.min, vec2(layout.title_right, HEIGHT));
     let resp = ui.interact(bar, egui::Id::unique("title-drag"), Sense::click_and_drag());
     let maximized = ui.input(|i| i.viewport().maximized.unwrap_or(false));
     if resp.double_clicked() {
@@ -67,34 +70,32 @@ pub(crate) fn drag_area(ui: &mut egui::Ui, full: Rect) {
 
 /// The three window buttons at the top right (glyphs of the icon table, 32 hit areas), and
 /// the resize edges.
-pub(crate) fn buttons(ui: &mut egui::Ui, full: Rect, p: &Palette) {
-    crate::anchors::region(ui.ctx(), "titlebar", full.with_max_y(full.top() + HEIGHT));
+pub(crate) fn buttons(ui: &mut egui::Ui, full: Rect, layout: &CaptionLayout, p: &Palette) {
+    crate::anchors::region(ui.ctx(), "titlebar", full.with_max_y((full.top() + layout.height).min(full.bottom())));
     if compositor_managed() {
         return;
     }
     let ctx = ui.ctx().clone();
     let maximized = ui.input(|i| i.viewport().maximized.unwrap_or(false));
-    let button = |i: usize, id: &str, tip: &str, glyph: char| -> bool {
-        let r = caption_rect(full, i);
+    let button = |control: CaptionControl, id: &str, tip: &str, glyph: char| -> bool {
+        let Some(r) = slot_rect(full, layout, control) else { return false };
         let resp = ui.interact(r, egui::Id::unique(("title-button", id)), Sense::click()).on_hover_text(tip);
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip));
         let anchor = format!("titlebar.{id}");
         let st = ux_side::state(&resp, &anchor);
         let painted = ux_side::icon_action(ui.painter(), p, r, st, glyph);
         crate::anchors::record(ui.ctx(), anchor, painted);
         resp.clicked()
     };
-    if button(0, "close", "Close", icon::CLOSE) {
+    if button(CaptionControl::Close, "close", "Close", icon::CLOSE) {
         ctx.send_viewport_cmd(ViewportCommand::Close);
     }
     let tip = if maximized { "Restore" } else { "Maximize" };
-    if button(1, "maximize", tip, if maximized { icon::RESTORE } else { icon::MAXIMIZE }) {
+    if button(CaptionControl::Maximize, "maximize", tip, if maximized { icon::RESTORE } else { icon::MAXIMIZE }) {
         ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized));
     }
-    if button(2, "minimize", "Minimize", icon::MINIMIZE) {
+    if button(CaptionControl::Minimize, "minimize", "Minimize", icon::MINIMIZE) {
         ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
-    }
-    if !maximized {
-        resize_edges(ui, full);
     }
 }
 
@@ -124,48 +125,42 @@ fn resize_edges(ui: &mut egui::Ui, full: Rect) {
 /// The update item (D136), left of the window buttons: an update icon while a newer release
 /// is offered, a mini progress bar while it downloads, "Restart to update" once it is
 /// verified. Calm and monochrome, like the window buttons. Nothing while there is no update.
-pub(crate) fn update(ui: &mut egui::Ui, full: Rect, p: &Palette, u: &crate::updater::Updater) -> Option<crate::updater::CaptionAction> {
+pub(crate) fn update(ui: &mut egui::Ui, full: Rect, layout: &CaptionLayout, p: &Palette, caption: crate::updater::Caption) -> Option<crate::updater::CaptionAction> {
     use crate::updater::CaptionAction;
-    let caption = u.caption()?;
-    let w = u.title_width();
-    let r = Rect::from_min_size(pos2(full.right() - thread_controls_width() - w, full.top() + (HEIGHT - BUTTON_W) / 2.0), vec2(w, BUTTON_W));
+    let r = slot_rect(full, layout, CaptionControl::Update)?;
+    let w = r.width();
     let clickable = caption.action.is_some();
     crate::settings::guard_explicit(ui, "title-update", matches!(caption.action, Some(CaptionAction::Install)));
-    let resp = ui.interact(r, egui::Id::unique("title-update"), if clickable { Sense::click() } else { Sense::hover() }).on_hover_text(caption.tooltip);
-    let hot = clickable && (resp.hovered() || resp.has_focus());
-    if hot {
-        ui.painter().rect_filled(r, yaac_core::design::radius::CONTROL, p.hover);
-    }
-    let ink = if hot { p.text } else { p.text2 };
-    let c = r.center();
-    match caption.action {
-        Some(CaptionAction::Download) => {
-            crate::ux::glyph(ui.painter(), c, row::ICON, icon::DOWNLOAD, ink);
-        }
-        Some(CaptionAction::Install) => {
-            crate::ux::glyph(ui.painter(), c, row::ICON, icon::REFRESH, ink);
-        }
+    let resp = ui.interact(r, egui::Id::unique("title-update"), if clickable { Sense::click() } else { Sense::hover() }).on_hover_text(&caption.tooltip);
+    let painted = |glyph| ux_side::icon_action(ui.painter(), p, r, ux_side::state(&resp, "titlebar.update"), glyph);
+    resp.widget_info(|| {
+        let role = if clickable { egui::Role::Button } else { egui::Role::ProgressIndicator };
+        let mut info = egui::WidgetInfo::labeled(role, true, &caption.tooltip);
+        info.value = (!clickable).then_some(caption.progress);
+        info
+    });
+    let paint = match caption.action {
+        Some(CaptionAction::Download) => painted(icon::DOWNLOAD).into(),
+        Some(CaptionAction::Install) => painted(icon::REFRESH).into(),
         None => {
-            let track = Rect::from_center_size(c, vec2(w - 16.0, 4.0));
+            let track = Rect::from_center_size(r.center(), vec2((w - space::M).max(0.0), space::XS));
             ui.painter().rect_filled(track, 2.0, p.border);
             #[allow(clippy::cast_possible_truncation, reason = "a fraction in 0..=1")]
             let progress = caption.progress as f32;
             let fill = Rect::from_min_size(track.min, vec2(track.width() * progress, track.height()));
             ui.painter().rect_filled(fill, 2.0, p.text2);
+            ux_side::passive(crate::ux::Painted { visual: r, hit: r, text: None })
         }
-    }
+    };
+    crate::anchors::record(ui.ctx(), "titlebar.update", paint);
     if resp.clicked() { caption.action } else { None }
 }
 
 /// Pane menu immediately before the native-style caption controls.
-pub(crate) fn panes(ui: &mut egui::Ui, full: Rect, app: &mut crate::app::YaacApp) {
-    // Side pane tabs belong to a thread: with none open (a fresh start, Settings) there is
-    // nothing to add one to, so the button is not shown.
-    if app.client.state.selected_thread().is_none() || app.ui.settings {
-        return;
-    }
-    let rect = caption_rect(full, if compositor_managed() { 0 } else { 3 });
+pub(crate) fn panes(ui: &mut egui::Ui, full: Rect, layout: &CaptionLayout, app: &mut crate::app::YaacApp) {
+    let Some(rect) = slot_rect(full, layout, CaptionControl::AddPane) else { return };
     let plus = ui.interact(rect, egui::Id::unique("title-panes"), Sense::click()).on_hover_text("Add a side pane tab");
+    plus.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Add a side pane tab"));
     let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&plus));
     let st = ux_side::or(ux_side::state(&plus, "titlebar.add-pane"), Interaction { open, ..Interaction::default() });
     let painted = ux_side::icon_action(ui.painter(), &app.p, rect, st, icon::ADD);

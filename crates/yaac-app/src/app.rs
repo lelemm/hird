@@ -283,6 +283,7 @@ pub(crate) struct UiState {
     pub budgets: HashMap<(ThreadKey, RequestId), BudgetFields>,
     pub dismissed: BTreeSet<TargetId>,
     pub focus_search: bool,
+    pub sidebar_drawer: Option<crate::sidebar::Drawer>,
     pub focus_composer: bool,
     pub rename: Option<(ThreadKey, String)>,
     pub create_project: Option<CreateProject>,
@@ -472,6 +473,7 @@ impl UiState {
             budgets: HashMap::new(),
             dismissed: BTreeSet::new(),
             focus_search: false,
+            sidebar_drawer: None,
             focus_composer: false,
             rename: None,
             create_project: None,
@@ -3168,6 +3170,9 @@ impl YaacApp {
 
     /// The keyboard: one dispatcher, through the command table (D131).
     pub(crate) fn keyboard(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
+        if crate::sidebar::drawer_keys(self, ctx) {
+            return;
+        }
         crate::preview_ui::switch_keys(self, ctx);
         if !self.preview_ui.page_focus.is_some_and(|id| ctx.memory(|m| m.has_focus(id))) {
             crate::commander::dispatch(self, ctx, actions);
@@ -3372,7 +3377,10 @@ impl eframe::App for YaacApp {
         self.order_input(_ctx, raw);
     }
 
-    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        if self.shots.is_none() {
+            crate::window_host::fit(ctx, frame);
+        }
         self.upkeep(ctx);
         if self.shell.hidden || !ctx.input(|i| i.focused) || ctx.input(|i| i.viewport().minimized == Some(true)) {
             self.client.set_visible_requests(Vec::new());
@@ -3467,9 +3475,16 @@ impl YaacApp {
             Some(sz) => egui::Rect::from_min_size(ui.max_rect().min, sz),
             None => ui.max_rect(),
         };
-        crate::titlebar::drag_area(ui, window);
+        #[cfg(all(target_os = "linux", feature = "desktop", feature = "hub"))]
+        self.poll_local_update();
+        let update_caption = self.updater.caption();
+        let caption = crate::titlebar::layout(window, self, update_caption.is_some());
+        crate::titlebar::drag_area(ui, window, &caption);
         let surface = self.surface();
-        let rest = egui::Rect::from_min_max(egui::pos2(window.left(), window.top() + crate::titlebar::HEIGHT), window.max);
+        if window.width() >= yaac_core::design::shell::SIDEBAR_INLINE_FROM {
+            crate::sidebar::widen_drawer(self, &ctx);
+        }
+        let rest = egui::Rect::from_min_max(egui::pos2(window.left(), (window.top() + caption.height).min(window.bottom())), window.max);
         let mut card_update = None;
         let previewing = if surface == Surface::ChooseHub {
             ui.painter().rect_filled(window, 0.0, p.bg);
@@ -3495,19 +3510,30 @@ impl YaacApp {
             })) {
                 self.client.browser_interaction(None);
             }
-            crate::settings::show(ui, window, self, &mut actions);
+            crate::settings::show(ui, window, rest.top(), self, &mut actions);
             false
         } else {
-            crate::shell::show(ui, self, &map, now, &mut actions)
+            let drawer_open = self.ui.sidebar_drawer.is_some();
+            let previewing = if drawer_open {
+                ui.scope_builder(egui::UiBuilder::new().max_rect(window), |ui| {
+                    ui.disable();
+                    ui.set_opacity(1.0);
+                    crate::shell::show(ui, self, window, &caption, &map, now, &mut actions)
+                }).inner
+            } else {
+                crate::shell::show(ui, self, window, &caption, &map, now, &mut actions)
+            };
+            if drawer_open {
+                crate::sidebar::show_drawer(ui, self, rest, &map, now, &mut actions);
+            }
+            previewing
         };
         if surface != Surface::Shell {
             crate::shell::window_error_notice(&ctx, self, window, &mut actions);
         }
-        crate::titlebar::panes(ui, window, self);
-        crate::titlebar::buttons(ui, window, &p);
-        #[cfg(all(target_os = "linux", feature = "desktop", feature = "hub"))]
-        self.poll_local_update();
-        match crate::titlebar::update(ui, window, &p, &self.updater).or(card_update) {
+        crate::titlebar::panes(ui, window, &caption, self);
+        crate::titlebar::buttons(ui, window, &caption, &p);
+        match update_caption.and_then(|item| crate::titlebar::update(ui, window, &caption, &p, item)).or(card_update) {
             Some(crate::updater::CaptionAction::Download) => self.updater.download(),
             // The installer closes the window and the hub itself (`yaac quit`), so quitting
             // here only saves it the wait; it starts YAAC again when done (`/RELAUNCH`).
@@ -5391,6 +5417,78 @@ pub(crate) mod tests {
                 assert_eq!(sent.len(), 1, "{decision}, keyboard {keyboard}: {sent:?}");
                 assert_eq!(sent[0]["threadId"], threads::fix().thread.as_str());
                 assert_eq!(sent[0]["response"]["decision"], decision);
+            }
+        }
+    }
+
+    #[test]
+    fn narrow_strip_drawer_restores_each_opener_and_preserves_the_saved_sidebar() {
+        for (width, trigger) in [(960.0, "expand"), (999.0, "search")] {
+            let ctx = egui::Context::default();
+            let mut app = demo_app(&ctx);
+            app.ui.layout_size = Some(egui::vec2(width, 600.0));
+            app.ui.sidebar.width = 345.0;
+            app.ui.sidebar.collapsed = trigger == "search";
+            let saved = app.ui.sidebar;
+            shell_draw_fixture(&mut app, &ctx);
+            assert!(app.ui.sidebar_drawer.is_none());
+            assert!(!crate::anchors::snapshot(&ctx).contains_key("sidebar.search"));
+            shell_press_anchor(&mut app, &ctx, &format!("sidebar.bar.{trigger}"));
+            let anchors = crate::anchors::snapshot(&ctx);
+            let drawer = anchors["sidebar.drawer"].visual;
+            let search = anchors["sidebar.search"].hit.unwrap();
+            assert_eq!(drawer, egui::Rect::from_min_max(egui::pos2(0.0, 40.0), egui::pos2(280.0, 600.0)));
+            assert!(drawer.contains_rect(search));
+            assert!(ctx.memory(|m| m.has_focus(crate::sidebar::search_field_id())));
+            keys(&ctx, &mut app, vec![egui::Event::Text("billing".into())]);
+            assert_eq!(app.ui.search, "billing");
+            keys(&ctx, &mut app, vec![press(Key::Escape, Modifiers::NONE)]);
+            shell_draw_fixture(&mut app, &ctx);
+            assert!(app.ui.sidebar_drawer.is_none());
+            assert!(ctx.memory(|m| m.has_focus(egui::Id::unique(("strip", trigger)))));
+            assert_eq!(app.ui.sidebar.width, saved.width);
+            assert_eq!(app.ui.sidebar.collapsed, saved.collapsed);
+        }
+    }
+
+    #[test]
+    fn narrow_search_binding_focuses_the_drawer_and_returns_to_the_composer() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        app.ui.layout_size = Some(egui::vec2(999.0, 600.0));
+        app.ui.focus_composer = true;
+        shell_draw_fixture(&mut app, &ctx);
+        let opener = ctx.memory(|m| m.focused()).expect("focused composer");
+        assert!(ctx.text_edit_focused());
+        assert_ne!(opener, crate::sidebar::search_field_id());
+        keys(&ctx, &mut app, vec![press(Key::K, CTRL)]);
+        shell_draw_fixture(&mut app, &ctx);
+        assert!(app.ui.sidebar_drawer.is_some());
+        assert!(ctx.memory(|m| m.has_focus(crate::sidebar::search_field_id())));
+        keys(&ctx, &mut app, vec![press(Key::Escape, Modifiers::NONE)]);
+        shell_draw_fixture(&mut app, &ctx);
+        assert!(app.ui.sidebar_drawer.is_none());
+        assert!(ctx.memory(|m| m.has_focus(opener)));
+    }
+
+    #[test]
+    fn narrow_caption_actions_keep_their_hits_across_update_states_and_widths() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        for size in [360.0, 540.0, 720.0, 959.0, 960.0, 999.0, 1000.0, 1280.0] {
+            let mut slot = None;
+            for state in ["update", "progress", "ready"] {
+                crate::screenshot::setup(&mut app, &format!("narrow-960-{state}"));
+                app.ui.layout_size = Some(egui::vec2(size, 600.0));
+                shell_draw_fixture(&mut app, &ctx);
+                let anchors = crate::anchors::snapshot(&ctx);
+                for (name, i) in [("close", 0.0), ("maximize", 1.0), ("minimize", 2.0), ("update", 3.0)] {
+                    let a = anchors[&format!("titlebar.{name}")];
+                    assert_eq!(a.visual, egui::Rect::from_min_size(egui::pos2(size - 8.0 - (i + 1.0) * 32.0, 4.0), egui::Vec2::splat(32.0)));
+                    assert_eq!(a.hit, (state != "progress" || name != "update").then_some(a.visual));
+                }
+                let update = anchors["titlebar.update"].visual;
+                assert_eq!(*slot.get_or_insert(update), update);
             }
         }
     }

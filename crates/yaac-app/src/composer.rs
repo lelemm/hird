@@ -1811,7 +1811,7 @@ fn caption_selector(ui: &mut egui::Ui, p: &Palette, value: &str, open: bool, ena
     resp
 }
 
-pub(crate) fn draft_view(ui: &mut egui::Ui, app: &mut YaacApp, id: u64, actions: &mut Vec<Action>) {
+pub(crate) fn draft_view(ui: &mut egui::Ui, app: &mut YaacApp, id: u64, title_right: f32, caption_height: f32, actions: &mut Vec<Action>) {
     use yaac_core::design::{radius, shell as dshell, space, text as tx};
     let p = app.p;
     let Some(d) = app.client.state.new_threads.iter().find(|d| d.id == id).cloned() else { return };
@@ -1827,15 +1827,18 @@ pub(crate) fn draft_view(ui: &mut egui::Ui, app: &mut YaacApp, id: u64, actions:
     let below = space::XS as i8;
     egui::Panel::top("draft-header").show_separator_line(false).frame(egui::Frame::NONE.inner_margin(Margin { left: 0, right: 0, top: 0, bottom: below })).show(ui, |ui| {
         let col = crate::thread::column(ui.max_rect(), preferred);
-        let right = (ui.max_rect().right() - crate::titlebar::thread_controls_width()).min(col.right());
+        let right = title_right.min(col.right());
         let region = egui::Rect::from_min_max(egui::pos2(col.left(), ui.max_rect().top()), egui::pos2(col.right(), ui.max_rect().bottom()));
         ui.scope_builder(egui::UiBuilder::new().max_rect(region), |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             let (bar, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), dshell::TITLEBAR), egui::Sense::hover());
             let g = widgets::elided(ui, "New thread", &crate::ux::font(tx::TITLE), p.text, (right - bar.left()).max(1.0));
             let tr = egui::Rect::from_min_size(egui::pos2(bar.left(), bar.center().y - g.size().y / 2.0), g.size());
-            ui.painter().galley(tr.min, g, p.text);
-            crate::anchors::record(ui.ctx(), "thread.title", crate::anchors::Anchor { visual: tr, hit: None, text: Some(tr) });
+            if right > bar.left() {
+                ui.painter().galley(tr.min, g, p.text);
+                crate::anchors::record(ui.ctx(), "thread.title", crate::anchors::Anchor { visual: tr, hit: None, text: Some(tr) });
+            }
+            ui.add_space((caption_height - dshell::TITLEBAR).max(0.0));
             ui.spacing_mut().interact_size.y = yaac_core::design::control::HEIGHT_SMALL;
             let line = ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
