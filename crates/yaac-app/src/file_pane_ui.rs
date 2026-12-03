@@ -737,6 +737,15 @@ fn viewer(
                                 ui.add_space(row::ACTIVITY);
                                 continue;
                             }
+                            let anchor = if crate::anchors::enabled()
+                                && let Some(DiffRowView::Line { old, new }) = &model_row
+                            {
+                                let number = |n: Option<usize>| n.map_or_else(|| "_".to_owned(), |n| (n + 1).to_string());
+                                let column = if !layout.side { "unified" } else if right { "new" } else { "old" };
+                                Some(format!("pane.diff.{column}.{}.{}", number(*old), number(*new)))
+                            } else {
+                                None
+                            };
                             let top = ui.cursor().top();
                             let clip = ui.clip_rect();
                             let cell = layout.cell(state, row, right);
@@ -752,16 +761,19 @@ fn viewer(
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 0.;
                                 ui.set_min_height(text::MONO.line);
-                                let mut number = |line: Option<usize>| {
+                                let mut number = |line: Option<usize>, part: &str| {
                                     let (rect, _) = ui.allocate_exact_size(egui::vec2(line_no_width, text::MONO.line), egui::Sense::hover());
-                                    if let Some(line) = line {
+                                    let label = line.map(|line| {
                                         let g = ux_side::galley(ui, &(line + 1).to_string(), font.clone(), p.text2);
-                                        ux_side::put_right(ui.painter(), g, rect.right() - space::XS, rect.top(), text::MONO.line, p.text2);
+                                        ux_side::put_right(ui.painter(), g, rect.right() - space::XS, rect.top(), text::MONO.line, p.text2)
+                                    });
+                                    if let Some(anchor) = &anchor {
+                                        ux_side::record_visible(ui, format!("{anchor}.number.{part}"), crate::anchors::Anchor { visual: rect, hit: None, text: label });
                                     }
                                 };
                                 match model_row {
-                                    Some(DiffRowView::Line { old, new }) if !layout.side => { number(old); number(new); }
-                                    _ => number(cell.as_ref().map(|c| c.view.line)),
+                                    Some(DiffRowView::Line { old, new }) if !layout.side => { number(old, "old"); number(new, "new"); }
+                                    _ => number(cell.as_ref().map(|c| c.view.line), if right { "new" } else { "old" }),
                                 }
 
                                 if layout.diff().is_some() {
@@ -771,8 +783,9 @@ fn viewer(
                                         Kind::Removed => Some(("−", p.git_deleted)),
                                         Kind::Context => None,
                                     });
-                                    if let Some((sign, ink)) = sign {
-                                        ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, sign, mono.clone(), ink);
+                                    let label = sign.map(|(sign, ink)| ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, sign, mono.clone(), ink));
+                                    if let Some(anchor) = &anchor {
+                                        ux_side::record_visible(ui, format!("{anchor}.sign"), crate::anchors::Anchor { visual: r, hit: None, text: label });
                                     }
                                 }
                                 let Some(cell) = cell else { return };
