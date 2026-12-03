@@ -380,8 +380,7 @@ fn paint_banner(ui: &mut egui::Ui, p: &Palette, key: &ThreadKey, banner: &Banner
                 widgets::mark(ui, p, Mark::Running, row::SLOT);
             } else {
                 let ink = if banner.glyph == icon::WARNING { p.needs } else { p.text2 };
-                let (slot, _) = ui.allocate_exact_size(vec2(row::SLOT, text::UI.line), Sense::hover());
-                ux::glyph(ui.painter(), slot.center(), row::ICON, banner.glyph, ink);
+                ux::status_glyph(ui, banner.glyph, ink, text::UI.line);
             }
             ui.vertical(|ui| {
                 ui.set_width(ui.available_width());

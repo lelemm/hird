@@ -549,12 +549,19 @@ pub(crate) fn bottom(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, k
     }
     match composer(&app.client.state, map, key) {
         ComposerView::Absent { holder_line } => {
-            egui::Frame::NONE.fill(p.faint).corner_radius(6).inner_margin(Margin::symmetric(12, 10)).show(ui, |ui| {
+            use yaac_core::design::{icon, radius, space, text};
+            #[allow(clippy::cast_possible_truncation, reason = "design tokens")]
+            let inset = Margin::symmetric(space::M as i8, space::S as i8);
+            let status = egui::Frame::NONE.fill(p.faint).corner_radius(radius::CARD).inner_margin(inset).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    widgets::icon(ui, 15.0, |pa, c, d| icons::info(pa, c, d, p.text2));
-                    ui.label(widgets::secondary(holder_line, &p));
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = space::S;
+                    crate::ux::status_glyph(ui, icon::INFO, p.text2, text::CAPTION.line);
+                    crate::cards::role_label(ui, &holder_line, text::CAPTION, p.text2).rect
                 });
+            });
+            crate::ux_side::record_visible(ui, "composer.readOnly.status", crate::anchors::Anchor {
+                visual: status.response.rect, hit: None, text: Some(status.inner.inner),
             });
         }
         ComposerView::Shown { placeholder, dimmed_hint, stop, chips: chip_views, blocked, running, send_now, editing, shell, .. } => {

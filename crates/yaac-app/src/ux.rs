@@ -833,6 +833,12 @@ pub(crate) fn icon_action(ui: &mut Ui, p: &Palette, code: char, tip: &str, enabl
     if enabled { resp.on_hover_text(tip) } else { resp.on_disabled_hover_text(tip) }
 }
 
+/// Leading glyph in a status line. The caller puts the text one `space::S` after the slot.
+pub(crate) fn status_glyph(ui: &mut Ui, code: char, ink: Color32, line: f32) {
+    let (slot, _) = ui.allocate_exact_size(vec2(row::SLOT, line), egui::Sense::hover());
+    glyph(ui.painter(), slot.center(), row::ICON, code, ink);
+}
+
 /// A small quiet button (24 high, caption text in secondary ink, padding 8): `Copy` on a code
 /// block, `Retry`, a card's helper action, a disclosure's verb. Hover plate, focus ring.
 pub(crate) fn small_button(ui: &mut Ui, p: &Palette, label: &str) -> Response {
