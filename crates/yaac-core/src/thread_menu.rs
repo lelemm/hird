@@ -265,7 +265,7 @@ impl DeleteDialog {
             v.body.push(Block::Check { name: "harness".into(), label: label.clone(), checked: self.also_in_harness, tip: None });
         }
         v.body.push(Block::warning(self.body()));
-        v.actions = vec![Action::destructive("delete", "Delete"), Action::cancel()];
+        v.actions = vec![Action::danger("delete", "Delete"), Action::cancel()];
         v
     }
 }

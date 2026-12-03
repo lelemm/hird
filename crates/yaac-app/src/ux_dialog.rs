@@ -185,7 +185,7 @@ const REASON_MIN: f32 = 96.0;
 fn button_text<'a>(a: &'a yaac_core::dialog_view::Action, hint: Option<&'a str>) -> ux::ButtonText<'a> {
     let variant = match a.kind {
         ActionKind::Primary => ButtonVariant::Primary,
-        ActionKind::Destructive => ButtonVariant::Destructive,
+        ActionKind::Danger => ButtonVariant::Destructive,
         ActionKind::Quiet | ActionKind::Cancel => ButtonVariant::Quiet,
     };
     ux::ButtonText { variant, label: &a.label, hint }
@@ -1100,7 +1100,7 @@ pub(crate) fn show_with(ctx: &egui::Context, p: &Palette, v: &DialogView, mut em
     // An action that needs explicit activation (or only its button) is never pressed by Enter,
     // with or without modifiers, even with the focus on it (egui would click a focused button):
     // Space presses it.
-    let explicit_focused = v.actions.iter().any(|a| (a.destructive || a.keyless) && is(format!("action.{}", a.name)));
+    let explicit_focused = v.actions.iter().any(|a| (a.explicit || a.keyless) && is(format!("action.{}", a.name)));
     if explicit_focused {
         ctx.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Key { key: egui::Key::Enter, pressed: true, .. })));
     }
@@ -1128,7 +1128,7 @@ pub(crate) fn show_with(ctx: &egui::Context, p: &Palette, v: &DialogView, mut em
             if let Some(a) = v.enter_candidate().filter(|_| bare) {
                 ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
                 events.push(Event::Action(a.to_owned()));
-            } else if v.destructive() {
+            } else if v.explicit() {
                 ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
             }
         }
@@ -1238,7 +1238,7 @@ mod tests {
     fn delete() -> DialogView {
         let mut v = DialogView::new("t-delete", "Delete “Fix frame decoder”?", DialogWidth::Confirm);
         v.body = vec![Block::prose("Its transcript is removed."), Block::Check { name: "harness".into(), label: "Also delete the session".into(), checked: true, tip: None }];
-        v.actions = vec![Action::destructive("delete", "Delete"), Action::cancel()];
+        v.actions = vec![Action::danger("delete", "Delete"), Action::cancel()];
         v
     }
 

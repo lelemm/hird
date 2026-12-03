@@ -1588,7 +1588,7 @@ fn confirmation(ui: &Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
                 let name = action.id.as_str();
                 match (action.style, action.id) {
                     (_, ActionId::Close) => dialog::Action::cancel(),
-                    (ActionStyle::Danger, _) => dialog::Action::destructive(name, &action.label),
+                    (ActionStyle::Danger, _) => dialog::Action::danger(name, &action.label),
                     (ActionStyle::Primary, _) => dialog::Action::primary(name, &action.label),
                     _ => dialog::Action::quiet(name, &action.label),
                 }

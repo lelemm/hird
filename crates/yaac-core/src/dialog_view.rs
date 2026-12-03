@@ -20,7 +20,8 @@
 //!   batch would press several (Esc with Space on a focused button, Enter with a click),
 //!   [`DialogView::settle`] picks one: the cancelling one wins an ambiguous batch, else the
 //!   first.
-//! - **Explicit activation.** An action marked [`Action::destructive`] (the filled danger
+//! - **Explicit activation, and the danger style apart.** An action marked
+//!   [`Action::explicit`] (activation; see [`Action::danger`] for the filled danger
 //!   button, or any choice that grants what cannot be taken back, like a never-ask mode for
 //!   one thread or for all its workers) is never pressed by a key but Space on its own focused
 //!   button: not Enter, with or without modifiers; the dialog opens on Cancel. A
@@ -273,7 +274,7 @@ pub struct Action {
     /// Activation must be explicit, whatever the button looks like: never a key but Space on
     /// the focused button, and the dialog opens on Cancel (see the module's rules).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub destructive: bool,
+    pub explicit: bool,
     /// Why it cannot be pressed now; None when it can. Shown after the row (caption,
     /// secondary), and the button's tooltip and accessible description.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -285,8 +286,9 @@ pub struct Action {
 pub enum ActionKind {
     /// Filled: one per dialog.
     Primary,
-    /// The filled danger button: a destructive primary. Never bound to bare Enter.
-    Destructive,
+    /// The filled danger button: only for what cannot be taken back — deleting, revoking,
+    /// removing, granting the never-ask mode (the owner's rule, 2026-12-03). Always explicit.
+    Danger,
     /// Quiet.
     Quiet,
     /// Quiet, `Esc` as its hint: what Esc does.
@@ -305,26 +307,26 @@ pub const ESC: &str = "Esc";
 impl Action {
     /// The filled primary: what Enter confirms.
     pub fn primary(name: &str, label: impl Into<String>) -> Self {
-        Self { name: name.into(), label: label.into(), kind: ActionKind::Primary, keyless: false, destructive: false, disabled: None }
+        Self { name: name.into(), label: label.into(), kind: ActionKind::Primary, keyless: false, explicit: false, disabled: None }
     }
 
     /// The filled danger primary: never a key.
-    pub fn destructive(name: &str, label: impl Into<String>) -> Self {
-        Self { name: name.into(), label: label.into(), kind: ActionKind::Destructive, keyless: true, destructive: true, disabled: None }
+    pub fn danger(name: &str, label: impl Into<String>) -> Self {
+        Self { name: name.into(), label: label.into(), kind: ActionKind::Danger, keyless: true, explicit: true, disabled: None }
     }
 
     pub fn quiet(name: &str, label: impl Into<String>) -> Self {
-        Self { name: name.into(), label: label.into(), kind: ActionKind::Quiet, keyless: true, destructive: false, disabled: None }
+        Self { name: name.into(), label: label.into(), kind: ActionKind::Quiet, keyless: true, explicit: false, disabled: None }
     }
 
     /// `Cancel` with `Esc`.
     pub fn cancel() -> Self {
-        Self { name: "cancel".into(), label: "Cancel".into(), kind: ActionKind::Cancel, keyless: false, destructive: false, disabled: None }
+        Self { name: "cancel".into(), label: "Cancel".into(), kind: ActionKind::Cancel, keyless: false, explicit: false, disabled: None }
     }
 
     /// The only action of a dialog with nothing to do: `Close`, which Esc presses too.
     pub fn close() -> Self {
-        Self { name: "close".into(), label: "Close".into(), kind: ActionKind::Cancel, keyless: false, destructive: false, disabled: None }
+        Self { name: "close".into(), label: "Close".into(), kind: ActionKind::Cancel, keyless: false, explicit: false, disabled: None }
     }
 
     /// Unavailable now, for `why`.
@@ -334,11 +336,14 @@ impl Action {
         self
     }
 
-    /// Requires explicit activation (keeping its look) when `destructive`.
+    /// Requires explicit activation when `on`, keeping its look: the dialog opens on Cancel,
+    /// no Enter (with any modifiers) presses it, Space or a click does. What only needs care
+    /// (Paste, Update now) is explicit in the regular primary's look; the danger look is
+    /// [`Self::danger`]'s.
     #[must_use]
-    pub fn explicit(mut self, destructive: bool) -> Self {
-        self.destructive |= destructive;
-        self.keyless |= destructive;
+    pub fn explicit(mut self, on: bool) -> Self {
+        self.explicit |= on;
+        self.keyless |= on;
         self
     }
 
@@ -415,8 +420,8 @@ impl DialogView {
     }
 
     /// Whether one of its actions needs explicit activation (it then opens on Cancel).
-    pub fn destructive(&self) -> bool {
-        self.actions.iter().any(|a| a.destructive)
+    pub fn explicit(&self) -> bool {
+        self.actions.iter().any(|a| a.explicit)
     }
 
     /// The one action a batch of presses ends the dialog with: the cancelling one (Cancel,
@@ -480,14 +485,14 @@ impl DialogView {
     /// confirmed by its button only, and can be pressed now. A destructive action is never
     /// bound to a key.
     pub fn enter_action(&self) -> Option<&str> {
-        self.actions.iter().find(|a| a.kind == ActionKind::Primary && !a.keyless && !a.destructive && a.enabled()).map(|a| a.name.as_str())
+        self.actions.iter().find(|a| a.kind == ActionKind::Primary && !a.keyless && !a.explicit && a.enabled()).map(|a| a.name.as_str())
     }
 
     /// What Enter presses before this pass's edits are known: the primary Enter may reach
     /// ([`Self::enter_action`]) whether or not it can be pressed now — an edit in the same input
     /// batch may make it valid (or not); the caller decides on the updated draft.
     pub fn enter_candidate(&self) -> Option<&str> {
-        self.actions.iter().find(|a| a.kind == ActionKind::Primary && !a.keyless && !a.destructive).map(|a| a.name.as_str())
+        self.actions.iter().find(|a| a.kind == ActionKind::Primary && !a.keyless && !a.explicit).map(|a| a.name.as_str())
     }
 
     /// The key hint inside `a`'s button: the confirming chord on what it confirms, `Esc` on
@@ -510,7 +515,7 @@ impl DialogView {
         }
         // An acknowledgement (one action, not destructive): Esc presses it too.
         if let [only] = self.actions.as_slice()
-            && !only.destructive
+            && !only.explicit
         {
             return Some(only.name.as_str());
         }
@@ -520,9 +525,9 @@ impl DialogView {
     /// What has the focus as it opens: Cancel for a destructive confirmation; else the first
     /// field; else the primary (or the first action).
     pub fn initial_focus(&self) -> Option<String> {
-        if self.destructive() {
+        if self.explicit() {
             // Cancel; without one (a pending request has Later), the last quiet action.
-            let calm = self.actions.iter().find(|a| a.kind == ActionKind::Cancel).or_else(|| self.actions.iter().rev().find(|a| a.kind == ActionKind::Quiet && !a.destructive));
+            let calm = self.actions.iter().find(|a| a.kind == ActionKind::Cancel).or_else(|| self.actions.iter().rev().find(|a| a.kind == ActionKind::Quiet && !a.explicit));
             return calm.map(|a| format!("action.{}", a.name));
         }
         let field = self.body.iter().find_map(|b| match b {
@@ -535,7 +540,7 @@ impl DialogView {
         if let Some(f) = field {
             return Some(format!("field.{f}"));
         }
-        self.actions.iter().find(|a| a.kind == ActionKind::Primary && !a.destructive && a.enabled()).or_else(|| self.actions.first()).map(|a| format!("action.{}", a.name))
+        self.actions.iter().find(|a| a.kind == ActionKind::Primary && !a.explicit && a.enabled()).or_else(|| self.actions.first()).map(|a| format!("action.{}", a.name))
     }
 
     /// The anchor id of one of its parts (`title`, `field.<name>`, `action.<name>`).
@@ -563,13 +568,14 @@ pub fn update_failed(message: &str) -> DialogView {
 }
 
 /// The terminal's multi-line paste question: the lines run as they arrive, so Paste is
-/// explicit (the dialog opens on Cancel), with "Don't ask again" (`dont_ask`).
+/// explicit (the dialog opens on Cancel) in the regular primary's look (nothing is lost), with
+/// "Don't ask again" (`dont_ask`).
 pub fn paste_confirm(lines: usize, dont_ask: bool) -> DialogView {
     let title = if lines == 1 { "Paste 1 line?".to_owned() } else { format!("Paste {lines} lines?") };
     let mut v = DialogView::new("paste", title, DialogWidth::Confirm);
     v.body.push(Block::warning("Without bracketed paste each line runs in the terminal as it arrives."));
     v.body.push(Block::Check { name: "dont_ask".into(), label: "Don't ask again".into(), checked: dont_ask, tip: Some("Settings → Terminal can turn the question back on.".into()) });
-    v.actions = vec![Action::destructive("paste", "Paste"), Action::cancel()];
+    v.actions = vec![Action::primary("paste", "Paste").explicit(true), Action::cancel()];
     v
 }
 
@@ -618,12 +624,12 @@ pub fn rename(title: &str) -> DialogView {
     v
 }
 
-/// Ultrafast's consent for the session: the filled danger "Enable Ultrafast" (no key; it opens
-/// on Cancel) and Cancel.
+/// Ultrafast's consent for the session: "Enable Ultrafast" explicit (no key; it opens on Cancel)
+/// in the regular primary's look — it can be switched back — and Cancel.
 pub fn ultrafast_consent() -> DialogView {
     let mut v = DialogView::new("ultrafast", crate::controls::ULTRAFAST_CONFIRM_TITLE, DialogWidth::Confirm);
     v.body.push(Block::warning(crate::controls::ULTRAFAST_CONFIRM_BODY));
-    v.actions = vec![Action::destructive("enable", "Enable Ultrafast"), Action::cancel()];
+    v.actions = vec![Action::primary("enable", "Enable Ultrafast").explicit(true), Action::cancel()];
     v
 }
 
@@ -634,7 +640,7 @@ mod tests {
     fn delete() -> DialogView {
         let mut v = DialogView::new("delete", "Delete “Fix frame decoder”?", DialogWidth::Confirm);
         v.body.push(Block::prose("It leaves the sidebar and its history is removed."));
-        v.actions = vec![Action::destructive("delete", "Delete"), Action::cancel()];
+        v.actions = vec![Action::danger("delete", "Delete"), Action::cancel()];
         v
     }
 
@@ -702,7 +708,7 @@ mod tests {
         assert_eq!(j["width"], "confirm");
         assert_eq!(j["body"][1]["kind"], "status");
         assert_eq!(j["body"][1]["tone"], "warning");
-        assert_eq!(j["actions"][0]["kind"], "destructive");
+        assert_eq!(j["actions"][0]["kind"], "danger");
         assert!(j.get("keepsOnEsc").is_none());
     }
 
