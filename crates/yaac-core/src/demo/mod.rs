@@ -288,6 +288,8 @@ impl DemoHub {
             client_id: None,
             moved_from: Vec::new(),
             hub_kind: None,
+            thread_family_retention: None,
+            latest_family_retention: None,
         });
     }
 

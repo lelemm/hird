@@ -173,11 +173,6 @@ impl Columns {
             right - self.terminal - self.reset - self.clear - space::L * 2.0
         }
     }
-    // A control you cannot see is not listening: capture ends when the armed chip is not in
-    // the page's visible area (scrolled away, or not drawn).
-    if !app.ui.set.keys.armed_in_view {
-        app.ui.set.keys.recording = None;
-    }
 }
 
 /// Paint every command in a common table. The fixed shortcuts and unused slots stay aligned.
@@ -218,6 +213,7 @@ pub(crate) fn page(ui: &mut Ui, app: &mut YaacApp) {
         text::CAPTION,
     );
 
+    app.ui.set.keys.armed_in_view = false;
     let columns = Columns::new(ui, &view);
     for section in &view.sections {
         ui.add_space(space::XL);
@@ -256,6 +252,11 @@ pub(crate) fn page(ui: &mut Ui, app: &mut YaacApp) {
         for row in &section.rows {
             paint_row(ui, app, row, &columns);
         }
+    }
+    // A control you cannot see is not listening: capture ends when the armed chip is not in
+    // the page's visible area (scrolled away, or not drawn).
+    if !app.ui.set.keys.armed_in_view {
+        app.ui.set.keys.recording = None;
     }
     if let Some((command, chord, other)) = app.ui.set.keys.conflict.clone() {
         for event in ux_dialog::show(ui.ctx(), &p, &model::conflict(command, &chord, other)) {

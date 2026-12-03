@@ -666,7 +666,7 @@ pub fn sections(state: &AppState, map: &AttentionMap, grouping: Grouping, orderi
         out.push(Section { id, kind: SectionKind::Group, header, collapsed: false, count: rows.len(), discovery: None, rows });
     }
     let worker_section = |kind, id, name: String, mut keys: Vec<ThreadKey>| {
-        ordered(&mut keys);
+        keys.sort_by(|a, b| row_order(state, map, ordering, a, b));
         let rows: Vec<_> = keys.iter().map(|key| {
             let flags = match (state.is_muted(key, now), state.summary(key).is_some_and(|s| s.archived)) {
                 (true, true) => Some("muted · archived"),

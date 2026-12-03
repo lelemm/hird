@@ -7849,12 +7849,11 @@ pub(crate) mod tests {
             app.open(&key, None);
             for _ in 0..6 { app.pump_demo(); }
             let body = "The decoded input belongs in the billing draft.\n".repeat(500);
-            app.files.large_paste = Some(crate::files::LargePaste { draft: draft.clone(), text: body.clone() });
+            let target = crate::files::PasteTarget { focus: Some(crate::composer::composer_id(&draft)), dialog: None, selection: None };
+            app.files.large_paste = Some(crate::files::LargePaste { draft: draft.clone(), text: body.clone(), target: Some(target) });
             app.client.state.drafts.entry(key.clone()).or_default().text.clear();
             let frame = |app: &mut YaacApp, events| {
-                let mut input = egui::RawInput { screen_rect: screen(), events, ..Default::default() };
-                eframe::App::raw_input_hook(app, &ctx, &mut input);
-                window_frame(&ctx, app, input);
+                window_frame(&ctx, app, egui::RawInput { screen_rect: screen(), events, ..Default::default() });
             };
             crate::anchors::enable(true);
             for _ in 0..4 { frame(&mut app, vec![]); }

@@ -1203,7 +1203,7 @@ pub(crate) fn setup(app: &mut YaacApp, id: &str) {
     if id == "39@large-paste" {
         setup(app, "39");
         let draft = yaac_core::attachments::DraftRef::Thread(threads::billing());
-        app.files.large_paste = Some(crate::files::LargePaste { draft, text: "Log from the failing run.\n".repeat(500) });
+        app.files.large_paste = Some(crate::files::LargePaste { draft, target: None, text: "Log from the failing run.\n".repeat(500) });
         return;
     }
     if id == "143@process" {
