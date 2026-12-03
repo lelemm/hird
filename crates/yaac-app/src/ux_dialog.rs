@@ -252,8 +252,10 @@ pub(crate) fn surface(painter: &egui::Painter, p: &Palette, rect: Rect) {
 /// anchors. Returns what the user did.
 #[allow(clippy::too_many_arguments, reason = "a card, its view and how it is keyed and anchored")]
 pub(crate) fn card(ui: &mut Ui, p: &Palette, rect: Rect, v: &DialogView, sz: &Size, base: Id, prefix: &str, forced: &Forced) -> Vec<Event> {
-    let mut cx = Ctx { p, base, prefix: prefix.to_owned(), forced, events: Vec::new() };
     surface(ui.painter(), p, rect);
+    // Everything in the card is on its raised surface: the raised hover and pressed fills.
+    let p = &p.on_raised();
+    let mut cx = Ctx { p, base, prefix: prefix.to_owned(), forced, events: Vec::new() };
     crate::anchors::record(ui.ctx(), prefix.to_owned(), crate::anchors::Anchor { visual: rect, hit: None, text: None });
     let inner_w = rect.width() - PAD * 2.0;
     let left = rect.left() + PAD;

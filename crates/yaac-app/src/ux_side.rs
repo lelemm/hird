@@ -831,6 +831,8 @@ pub(crate) fn menu_list(ui: &mut Ui, p: &Palette, id: egui::Id, entries: &[Entry
 /// returns the focus to `trigger`. The pointer moves the cursor too. A menu whose caller keeps
 /// its own cursor (a row with `cursor` set) handles its own keys.
 fn menu_rows(ui: &mut Ui, p: &Palette, id: egui::Id, entries: &[Entry], inner: Rect, trigger: egui::Id) -> Option<usize> {
+    // On the menu's raised surface: the raised hover and pressed fills.
+    let p = &p.on_raised();
     let checks = reserves_check(entries);
     let scope = scope_of(entries).map(str::to_owned);
     let headers = entries.iter().filter(|e| matches!(e, Entry::Header(_))).count();

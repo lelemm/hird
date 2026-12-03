@@ -1244,6 +1244,7 @@ fn selector(ui: &mut egui::Ui, p: &Palette, name: &str, value: &str, open: bool,
 /// current row, Up/Down wrap, Home/End, Enter/Space choose, Esc returns to the selector) shows
 /// as the hover fill. Returns the row picked.
 fn menu_rows(ui: &mut egui::Ui, p: &Palette, rows: &[(String, bool, Option<String>, bool, String)], scope: &mut crate::ux_side::MenuScope) -> Option<usize> {
+    let p = &p.on_raised();
     let placed: Vec<(egui::Rect, egui::Response)> = rows
         .iter()
         .map(|(_, _, _, enabled, _)| ui.allocate_exact_size(egui::vec2(ui.available_width(), yaac_core::design::row::ONE), if *enabled { egui::Sense::click() } else { egui::Sense::hover() }))
@@ -1271,6 +1272,7 @@ fn menu_rows(ui: &mut egui::Ui, p: &Palette, rows: &[(String, bool, Option<Strin
 /// the name is cut; the tooltip has it all. Returns the row picked.
 fn model_rows(ui: &mut egui::Ui, p: &Palette, instance: &yaac_protocol::InstanceId, models: &[yaac_core::controls::PickerModel], scope: &mut crate::ux_side::MenuScope) -> Option<usize> {
     use yaac_core::design::{icon, row, space, text as tx};
+    let p = &p.on_raised();
     let placed: Vec<(egui::Rect, egui::Response)> = models
         .iter()
         .map(|m| ui.allocate_exact_size(egui::vec2(ui.available_width(), row::ONE), if m.enabled { egui::Sense::click() } else { egui::Sense::hover() }))
