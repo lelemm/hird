@@ -24,7 +24,7 @@ use crate::ux_side::{self, Entry, MenuRow};
 const CELL: f32 = row::ICON_HIT;
 const CARD_W: f32 = 300.0;
 /// One provider's usage at the foot: its glyph over its bar.
-const USAGE_H: f32 = 28.0;
+const USAGE_H: f32 = 24.0;
 
 /// Draw the strip in `side`.
 pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, now: i64, side: Rect, actions: &mut Vec<Action>) {
@@ -34,14 +34,19 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, now
     let cell = |y: f32| Rect::from_min_size(pos2(cx - CELL / 2.0, y), vec2(CELL, CELL));
     let button = |ui: &mut egui::Ui, r: Rect, id: &str, tip: &str, glyph: char| -> egui::Response {
         let resp = ui.interact(r, egui::Id::unique(("strip", id)), Sense::click()).on_hover_text(tip);
-        let anchor = format!("strip.{id}");
+        let anchor = match id {
+            "settings" => "sidebar.footer.settings".to_owned(),
+            other => format!("sidebar.bar.{other}"),
+        };
         let painted = ux_side::icon_action(ui.painter(), &p, r, ux_side::state(&resp, &anchor), glyph);
         crate::anchors::record(ui.ctx(), anchor, painted);
         resp
     };
     // The mark, in the title-bar row.
+    // The same anchor ids as the full sidebar's (one id per control, whatever its form).
     let g = ux_side::galley(ui, "Y", ux::font(text::SECTION), p.text);
-    ux_side::put(ui.painter(), g.clone(), cx - g.size().x / 2.0, side.top() + (crate::titlebar::HEIGHT - text::SECTION.line) / 2.0, text::SECTION.line, p.text);
+    let wm = ux_side::put(ui.painter(), g.clone(), cx - g.size().x / 2.0, side.top() + (crate::titlebar::HEIGHT - text::SECTION.line) / 2.0, text::SECTION.line, p.text);
+    crate::anchors::record(ui.ctx(), "sidebar.bar.wordmark", ux::Painted { visual: wm, hit: wm, text: Some(wm) });
     let mut y = side.top() + crate::titlebar::HEIGHT;
     if button(ui, cell(y), "expand", &crate::commander::tip(app, "Expand the sidebar", Cmd::ToggleSidebar), icon::SIDEBAR_OFF).clicked() {
         app.ui.sidebar.toggle();
@@ -54,7 +59,7 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, now
     crate::nav::button(ui, app, cell(y), false, actions);
     y += CELL;
     crate::nav::button(ui, app, cell(y), true, actions);
-    y += CELL + space::S;
+    y += CELL;
     // The foot, bottom up: Settings, the usage bars with the hub mark, the needs-you count.
     let mut foot = side.bottom() - row::INSET - CELL;
     if button(ui, cell(foot), "settings", &crate::commander::tip(app, "Settings", Cmd::Settings), icon::GEAR).clicked() {
@@ -85,12 +90,12 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, now
                 for r in s.visible_rows() {
                     let (outer, resp) = ui.allocate_exact_size(vec2(list.width(), CELL), Sense::click());
                     let c = Rect::from_center_size(outer.center(), vec2(CELL, CELL));
-                    let anchor = format!("strip.row.{}", r.key);
+                    let anchor = format!("sidebar.row.{}", r.key);
                     let mut st = ux_side::state(&resp, &anchor);
                     st.selected = r.selected;
                     st.unread = r.display.unseen;
                     thread_cell(ui, app, c, st, r);
-                    crate::anchors::record(ui.ctx(), anchor, ux::Painted { visual: c, hit: c, text: None });
+                    ux_side::record_visible(ui, anchor, ux::Painted { visual: c, hit: c, text: None });
                     if resp.hovered() {
                         hovered = Some((r.key.clone(), c));
                     }
@@ -164,7 +169,7 @@ fn label(ui: &mut egui::Ui, app: &mut YaacApp, s: &Section, width: f32, actions:
         (outer, resp)
     };
     let hit = Rect::from_center_size(outer.center(), vec2(CELL, outer.height()));
-    let anchor = format!("strip.group.{}", s.id);
+    let anchor = format!("sidebar.group.{}", s.id);
     let mut st = ux_side::state(&resp, &anchor);
     if !toggles {
         st.hovered = false;
@@ -180,7 +185,7 @@ fn label(ui: &mut egui::Ui, app: &mut YaacApp, s: &Section, width: f32, actions:
     if st.focused {
         ux::focus_ring(ui.painter(), hit, p.focus);
     }
-    crate::anchors::record(ui.ctx(), anchor, ux::Painted { visual: hit, hit, text: None });
+    ux_side::record_visible(ui, anchor, ux::Painted { visual: hit, hit, text: None });
     let state = if s.collapsed { format!("{name} · {} (folded)", s.count) } else { name.clone() };
     let resp = resp.on_hover_text(state);
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, toggles, !s.collapsed, &name));
@@ -221,13 +226,15 @@ fn status(ui: &mut egui::Ui, app: &mut YaacApp, now: i64, cx: f32, bottom: f32, 
     let p = app.p;
     let panel = crate::limits_ui::panel(ui, app, now).unwrap_or_default();
     let usage = crate::limits_ui::usage(&panel);
+    // As wide as the needs-you count above it: the strip less 4 on each side.
     let h = CELL + USAGE_H * usage.len() as f32;
-    let rect = Rect::from_min_max(pos2(cx - CELL / 2.0, bottom - h), pos2(cx + CELL / 2.0, bottom));
+    let half = CELL / 2.0 + space::XS;
+    let rect = Rect::from_min_max(pos2(cx - half, bottom - h), pos2(cx + half, bottom));
     let resp = ui.interact(rect, egui::Id::unique("strip-status"), Sense::click());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Usage and hub"));
     let popup_id = egui::Popup::default_response_id(&resp);
     let open = egui::Popup::is_id_open(ui.ctx(), popup_id);
-    let st = ux_side::or(ux_side::state(&resp, "strip.status"), Interaction { open, ..Interaction::default() });
+    let st = ux_side::or(ux_side::state(&resp, "sidebar.footer.status"), Interaction { open, ..Interaction::default() });
     let painter = ui.painter();
     if st.pressed || st.open {
         painter.rect_filled(rect, yaac_core::design::radius::CONTROL, p.pressed);
@@ -237,7 +244,7 @@ fn status(ui: &mut egui::Ui, app: &mut YaacApp, now: i64, cx: f32, bottom: f32, 
     let mut y = rect.top();
     for u in &usage {
         ux::provider_glyph(painter, pos2(cx, y + space::XS + text::CAPTION.size / 2.0), text::CAPTION.size, u.kind, u.stale, &p);
-        ux_side::usage_bar(painter, &p, cx - CELL / 2.0, y + USAGE_H - space::XS - yaac_core::design::control::METER_H / 2.0, u);
+        ux_side::usage_bar(painter, &p, cx - yaac_core::design::usage::BAR_W / 2.0, y + USAGE_H - space::XS - yaac_core::design::usage::SEGMENT / 2.0, u);
         y += USAGE_H;
     }
     let f = yaac_core::sidebar::hub_footer(&app.client.state);
@@ -245,7 +252,7 @@ fn status(ui: &mut egui::Ui, app: &mut YaacApp, now: i64, cx: f32, bottom: f32, 
     if st.focused {
         ux::focus_ring(painter, rect, p.focus);
     }
-    crate::anchors::record(ui.ctx(), "strip.status", ux::Painted { visual: rect, hit: rect, text: None });
+    crate::anchors::record(ui.ctx(), "sidebar.footer.status", ux::Painted { visual: rect, hit: rect, text: None });
     let resp = resp.on_hover_text(if f.reachable { "Usage and hub: hub running" } else { "Usage and hub: the hub cannot be reached" });
     let mut demo = false;
     ux_side::popup(egui::Popup::from_toggle_button_response(&resp)).align(egui::RectAlign::RIGHT_END).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {

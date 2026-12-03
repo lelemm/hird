@@ -115,7 +115,7 @@ fn hub_switcher(ui: &mut egui::Ui, app: &mut YaacApp, rect: Rect, actions: &mut 
     let plate = Rect::from_center_size(rect.center(), egui::Vec2::splat(row::ICON + space::XS));
     ui.painter().rect_filled(plate, yaac_core::design::control::CHECK_RADIUS, p.primary);
     ui.painter().text(plate.center(), egui::Align2::CENTER_CENTER, &initial, ux::font(BOLD_CAPTION), p.on_primary);
-    crate::anchors::record(ui.ctx(), "sidebar.bar.hub", Painted { visual: plate, hit: rect, text: None });
+    crate::anchors::record(ui.ctx(), "sidebar.bar.hub", Painted { visual: rect, hit: rect, text: Some(plate) });
     if resp.clicked() {
         app.ui.hubs_menu = !app.ui.hubs_menu;
     }
@@ -870,7 +870,7 @@ fn header(ui: &mut egui::Ui, app: &mut YaacApp, s: &Section, rect: Rect, actions
         menu: has_menu,
     };
     let painted = ux_side::group_head(ui, &p, rect, st, &g);
-    crate::anchors::record(ui.ctx(), anchor.clone(), painted.whole);
+    ux_side::record_visible(ui, anchor.clone(), painted.whole);
     if let Some(word) = &view.connection_detail {
         let _ = resp.clone().on_hover_text(match &h.machine {
             Some(m) => format!("{m} · {word}"),
@@ -1214,7 +1214,7 @@ pub(crate) fn row(ui: &mut egui::Ui, app: &mut YaacApp, s: &Section, r: usize, r
     let badge = yaac_core::pr::badge_of(&app.client.state, &row.key);
     let view = yaac_core::row_view::sidebar_row(&app.client.state, s, row);
     let painted = ux_side::view_row(ui, &p, rect, st, &view, 0);
-    crate::anchors::record(ui.ctx(), anchor, painted.row);
+    ux_side::record_visible(ui, anchor, painted.row);
     mark_tip(ui, &app.client.state, &row.key, &row.display, painted.lead);
     let key = row.key.clone();
     if let (Some(b), Some(pr)) = (&badge, painted.pr) {

@@ -15,7 +15,7 @@ use egui::{Color32, Galley, Painter, Pos2, Rect, Stroke, Ui, Vec2, pos2, vec2};
 use yaac_core::attention::{Mark, ThreadDisplay};
 use yaac_core::design::sheet::ButtonVariant;
 use yaac_core::row_view::{self, MetaItem, MetaKind, RowView};
-use yaac_core::design::{Interaction, control, icon, line, menu, radius, row, space, text};
+use yaac_core::design::{Interaction, control, icon, line, menu, radius, row, space, text, usage};
 
 use crate::theme::Palette;
 use crate::ux::{self, Painted, font};
@@ -145,7 +145,9 @@ pub(crate) fn icon_action(painter: &Painter, p: &Palette, rect: Rect, st: Intera
     if st.focused && !st.disabled {
         ux::focus_ring(painter, rect, p.focus);
     }
-    Painted { visual: g, hit: rect, text: None }
+    // An icon action's anchor is its hit square (stable against rasterisation); the glyph's
+    // ink is its text box.
+    Painted { visual: rect, hit: rect, text: Some(g) }
 }
 
 /// An `ICON_HIT` square whose left edge is `x`, centred in the line box at `cy`.
@@ -711,19 +713,19 @@ pub(crate) struct Usage<'a> {
     pub kind: &'a str,
     pub percent: u32,
     pub segments: [yaac_core::limits::Segment; 5],
-    /// `100% · 53m`: shown beside the bar only from [`USAGE_TEXT_FROM`] consumed.
+    /// `100% · 53m`: shown beside the bar only from `usage::TEXT_FROM` consumed.
     pub text: &'a str,
     pub stale: bool,
 }
 
 /// From this share consumed, a bar has its text beside it.
-pub(crate) const USAGE_TEXT_FROM: u32 = 80;
+pub(crate) const USAGE_TEXT_FROM: u32 = usage::TEXT_FROM;
 
 /// The usage bar: five segments in a 32 × 4 box, 2 apart.
-const SEG_W: f32 = 5.0;
-const SEG_GAP: f32 = 1.75;
-const BAR_W: f32 = SEG_W * 5.0 + SEG_GAP * 4.0;
-const BAR_H: f32 = control::METER_H;
+const SEG_W: f32 = usage::SEGMENT;
+const SEG_GAP: f32 = usage::SEGMENT_GAP;
+const BAR_W: f32 = usage::BAR_W;
+const BAR_H: f32 = usage::SEGMENT;
 
 /// The hub's part of the cluster.
 #[derive(Clone, Copy, Debug)]
@@ -782,9 +784,9 @@ fn sync_text(hub: Hub) -> Vec<String> {
 /// The plan for a cluster at most `room` wide.
 pub(crate) fn plan(ui: &Ui, usage: &[Usage<'_>], hub: Hub, room: f32) -> Plan {
     let cap = font(text::CAPTION);
-    let unit = META_GLYPH + space::XS + BAR_W + space::S;
+    let unit = usage::GLYPH + usage::GLYPH_GAP + BAR_W + usage::ITEM_GAP;
     // Its content starts 8 inside the plate and ends 12 inside it (at width − 20).
-    let mut p = Plan { shown: vec![false; usage.len()], text: None, sync: false, width: control::PAD_X_SMALL + control::PAD_X + row::ICON };
+    let mut p = Plan { shown: vec![false; usage.len()], text: None, sync: false, width: usage::PAD * 2.0 + usage::GLYPH };
     let tight = usage.iter().enumerate().max_by_key(|(_, u)| u.percent).map(|(i, _)| i);
     let mut order: Vec<usize> = Vec::new();
     if let Some(t) = tight {
@@ -804,7 +806,7 @@ pub(crate) fn plan(ui: &Ui, usage: &[Usage<'_>], hub: Hub, room: f32) -> Plan {
         }
         p.shown[t] = true;
         if let Some(text) = usage_text(&usage[t]) {
-            if try_add(&mut p, space::XS + width(ui, text, cap.clone())) {
+            if try_add(&mut p, usage::TEXT_GAP + width(ui, text, cap.clone())) {
                 p.text = Some(t);
             } else {
                 return p;
@@ -818,7 +820,7 @@ pub(crate) fn plan(ui: &Ui, usage: &[Usage<'_>], hub: Hub, room: f32) -> Plan {
         }
         p.shown[i] = true;
     }
-    let sync_w: f32 = sync_text(hub).iter().map(|s| space::XS + width(ui, s, cap.clone())).sum();
+    let sync_w: f32 = sync_text(hub).iter().map(|s| usage::GLYPH_GAP + width(ui, s, cap.clone())).sum();
     p.sync = try_add(&mut p, sync_w);
     p
 }
@@ -836,28 +838,28 @@ pub(crate) fn usage_cluster(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, u
     let cy = rect.center().y;
     let cap = font(text::CAPTION);
     let lh = text::CAPTION.line;
-    let mut x = rect.left() + control::PAD_X_SMALL;
+    let mut x = rect.left() + usage::PAD;
     for (i, u) in usage.iter().enumerate() {
         if !plan.shown[i] {
             continue;
         }
-        ux::provider_glyph(painter, pos2(x + META_GLYPH / 2.0, cy), META_GLYPH, u.kind, u.stale, p);
-        x += META_GLYPH + space::XS;
+        ux::provider_glyph(painter, pos2(x + usage::GLYPH / 2.0, cy), usage::GLYPH, u.kind, u.stale, p);
+        x += usage::GLYPH + usage::GLYPH_GAP;
         usage_bar(painter, p, x, cy, u);
         x += BAR_W;
         if plan.text == Some(i)
             && let Some(t) = usage_text(u)
         {
-            x = put(painter, galley(ui, t, cap.clone(), p.failed), x + space::XS, cy - lh / 2.0, lh, p.failed).right();
+            x = put(painter, galley(ui, t, cap.clone(), p.failed), x + usage::TEXT_GAP, cy - lh / 2.0, lh, p.failed).right();
         }
-        x += space::S;
+        x += usage::ITEM_GAP;
     }
     let hub_c = if hub.reachable { p.text2 } else { p.failed };
-    ux::glyph(painter, pos2(x + row::ICON / 2.0, cy), row::ICON, if hub.reachable { icon::CONNECTED } else { icon::DISCONNECTED }, hub_c);
-    x += row::ICON;
+    ux::glyph(painter, pos2(x + usage::GLYPH / 2.0, cy), usage::GLYPH, if hub.reachable { icon::CONNECTED } else { icon::DISCONNECTED }, hub_c);
+    x += usage::GLYPH;
     if plan.sync {
         for s in sync_text(hub) {
-            x = put(painter, galley(ui, &s, cap.clone(), p.text2), x + space::XS, cy - lh / 2.0, lh, p.text2).right();
+            x = put(painter, galley(ui, &s, cap.clone(), p.text2), x + usage::GLYPH_GAP, cy - lh / 2.0, lh, p.text2).right();
         }
     }
     if st.focused {
@@ -902,4 +904,12 @@ pub(crate) fn scrollbar<R>(ui: &mut Ui, p: &Palette, area: Rect, out: &egui::scr
 /// `vertical_scroll_offset`.
 pub(crate) fn take_scroll(ctx: &egui::Context, anchor: &str) -> Option<f32> {
     ctx.data_mut(|d| d.remove_temp::<f32>(egui::Id::unique(("ux-scroll-want", anchor))))
+}
+
+/// Records `id`'s anchor when any of it is inside `ui`'s clip rect: what a scroll area has
+/// scrolled out of view is not on screen, and has no anchor.
+pub(crate) fn record_visible(ui: &Ui, id: impl Into<String>, painted: Painted) {
+    if ui.clip_rect().intersects(painted.visual) {
+        crate::anchors::record(ui.ctx(), id, painted);
+    }
 }
