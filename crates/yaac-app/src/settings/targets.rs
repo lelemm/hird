@@ -1003,7 +1003,7 @@ fn inline_flow(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>, flow: 
     });
     let focused = focus_before_escape(ui);
     let mut activated = None;
-    let frame = inline_plate(ui, p, &id, &flow.title, |ui, p| {
+    let frame = inline_plate(ui, &p, &id, &flow.title, |ui, p| {
         if let Some(summary) = &flow.summary {
             paragraph(ui, p, summary, text::CAPTION);
         }
@@ -1627,24 +1627,97 @@ fn confirmation(ui: &Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::tests::{demo_app, window_frame};
-    use egui::{Context, Event, Key, Modifiers};
+    use crate::app::tests::demo_app;
+    use egui::{Context, Event, Key, Modifiers, PointerButton};
+    use std::{cell::RefCell, rc::Rc};
     use yaac_core::demo::ssh::{ScriptedSsh, SshScript};
     use yaac_core::settings::Page;
-    use yaac_core::ssh_setup::SetupRecord;
+    use yaac_core::ssh_setup::{
+        HostKey, InstalledKey, SetupRecord, SshSetupBackend, StepError, StepReport,
+    };
+
+    #[derive(Default)]
+    struct Calls {
+        revocations: Vec<SshConn>,
+        key_paths: Vec<String>,
+        hold: bool,
+        fail_cleanup: bool,
+    }
+
+    struct RecordingSsh {
+        backend: ScriptedSsh,
+        calls: Rc<RefCell<Calls>>,
+    }
+
+    impl SshSetupBackend for RecordingSsh {
+        fn reach(&mut self, conn: &SshConn) {
+            self.backend.reach(conn);
+        }
+        fn probe(&mut self, conn: &SshConn, key: &HostKey) {
+            self.backend.probe(conn, key);
+        }
+        fn sign_in(&mut self, conn: &SshConn, credential: Credential) {
+            if let Credential::KeyFile { path, .. } = &credential {
+                self.calls.borrow_mut().key_paths.push(path.clone());
+            }
+            self.backend.sign_in(conn, credential);
+        }
+        fn install_key(&mut self, conn: &SshConn) {
+            self.backend.install_key(conn);
+        }
+        fn verify(&mut self, conn: &SshConn, key: &InstalledKey) {
+            self.backend.verify(conn, key);
+        }
+        fn remove_key(&mut self, conn: &SshConn, key: &InstalledKey) {
+            self.backend.remove_key(conn, key);
+        }
+        fn revoke(&mut self, conn: &SshConn, key: &InstalledKey) {
+            self.calls.borrow_mut().revocations.push(conn.clone());
+            self.backend.revoke(conn, key);
+        }
+        fn poll(&mut self) -> Option<StepReport> {
+            let calls = self.calls.borrow();
+            if calls.hold {
+                return None;
+            }
+            match self.backend.poll()? {
+                StepReport::KeyRemoved(_) if calls.fail_cleanup => Some(StepReport::KeyRemoved(
+                    Err(StepError::new("Cleanup failed")),
+                )),
+                report => Some(report),
+            }
+        }
+    }
 
     struct Keyboard {
         ctx: Context,
         app: YaacApp,
+        calls: Rc<RefCell<Calls>>,
+        accesskit: Vec<String>,
+        canaries: Vec<&'static str>,
+        clipboard: Vec<String>,
+        shapes: Vec<egui::epaint::ClippedShape>,
     }
 
     impl Keyboard {
         fn new(script: SshScript) -> Self {
             let ctx = Context::default();
             let mut app = demo_app(&ctx);
-            app.ssh = Box::new(ScriptedSsh::new(script));
+            let calls = Rc::new(RefCell::new(Calls::default()));
+            app.ssh = Box::new(RecordingSsh {
+                backend: ScriptedSsh::new(script),
+                calls: calls.clone(),
+            });
             app.apply(vec![Action::SettingsPage(Page::Targets)]);
-            let mut keyboard = Self { ctx, app };
+            let mut keyboard = Self {
+                ctx,
+                app,
+                calls,
+                accesskit: vec![],
+                canaries: vec![],
+                clipboard: vec![],
+                shapes: vec![],
+            };
             keyboard.frame(Vec::new());
             keyboard.frame(Vec::new());
             keyboard
@@ -1653,15 +1726,108 @@ mod tests {
         fn frame(&mut self, events: Vec<Event>) {
             self.app.pump_demo();
             self.app.ui.set.pump_ssh(self.app.ssh.as_mut());
-            window_frame(
-                &self.ctx,
-                &mut self.app,
+            let viewport = self.app.ui.layout_size.unwrap_or(vec2(1280.0, 800.0));
+            let mut output = self.ctx.run_ui(
                 egui::RawInput {
-                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 800.0))),
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, viewport)),
                     events,
                     ..Default::default()
                 },
+                |ui| self.app.paint_window(ui),
             );
+            output.textures_delta.clear();
+            self.shapes = output.shapes;
+            if let Some(update) = output.platform_output.accesskit_update {
+                self.accesskit = update
+                    .nodes
+                    .iter()
+                    .flat_map(|(_, node)| {
+                        [node.label(), node.value(), node.description()]
+                            .into_iter()
+                            .flatten()
+                            .map(str::to_owned)
+                    })
+                    .collect();
+            }
+            self.clipboard
+                .extend(
+                    output.platform_output.commands.into_iter().filter_map(
+                        |command| match command {
+                            egui::OutputCommand::CopyText(text) => Some(text),
+                            _ => None,
+                        },
+                    ),
+                );
+            if !self.canaries.is_empty() {
+                let view = model::targets_page(
+                    &self.app.client.state,
+                    self.app.host_windows,
+                    None,
+                    flow_view(&self.app),
+                );
+                let serialized = serde_json::to_string(&view).unwrap();
+                let anchors = crate::anchors::to_json(
+                    "canary",
+                    "dark",
+                    [viewport.x, viewport.y],
+                    egui::Pos2::ZERO,
+                    &crate::anchors::snapshot(&self.ctx),
+                )
+                .to_string();
+                for secret in &self.canaries {
+                    assert!(!self.accesskit.iter().any(|text| text.contains(secret)));
+                    assert!(!serialized.contains(secret));
+                    assert!(!anchors.contains(secret));
+                }
+            }
+        }
+
+        fn minimum_window(&mut self) {
+            self.app.ui.layout_size = Some(egui::Vec2::from(crate::DESKTOP_MIN_INNER_SIZE));
+            self.frame(Vec::new());
+        }
+
+        fn focused(&self, anchor: &str) -> bool {
+            self.ctx.memory(|mem| mem.has_focus(Id::unique(anchor)))
+        }
+
+        fn pointer_button(&mut self, pos: egui::Pos2, pressed: bool) {
+            self.frame(vec![Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            }]);
+        }
+
+        fn pointer_hit(&mut self, id: Id) -> egui::Pos2 {
+            let hit = self
+                .ctx
+                .read_response(id)
+                .unwrap_or_else(|| panic!("{id:?} is visible"))
+                .rect;
+            let at = hit.center();
+            self.frame(vec![Event::PointerMoved(at)]);
+            self.pointer_button(at, true);
+            assert!(
+                self.ctx
+                    .read_response(id)
+                    .unwrap()
+                    .is_pointer_button_down_on(),
+                "{id:?} at {at:?} is unobstructed"
+            );
+            at
+        }
+
+        fn click(&mut self, anchor: &str) {
+            let id = Id::unique(anchor);
+            self.tab_to(id);
+            for _ in 0..18 {
+                self.frame(Vec::new());
+            }
+            let at = self.pointer_hit(id);
+            self.pointer_button(at, false);
+            self.frame(Vec::new());
         }
 
         fn key(&mut self, key: Key) {
@@ -1702,7 +1868,7 @@ mod tests {
             flow_view(&self.app).map(|view| view.step)
         }
 
-        fn enter_new_server(&mut self) {
+        fn enter_ssh_form(&mut self) {
             self.activate("settings.section.ssh.action.addSsh");
             assert_eq!(self.step(), Some(Step::Form));
             self.tab_to(Id::unique("settings.flow.form.field.name"));
@@ -1711,6 +1877,10 @@ mod tests {
             self.type_text("example.test");
             self.key(Key::Enter);
             assert_eq!(self.step(), Some(Step::ConfirmHost));
+        }
+
+        fn enter_new_server(&mut self) {
+            self.enter_ssh_form();
             self.activate("settings.flow.confirmHost.action.confirmHost");
             assert_eq!(self.step(), Some(Step::SignIn));
             self.tab_to(Id::unique("settings.flow.signIn.field.password"));
@@ -1725,6 +1895,358 @@ mod tests {
             );
             self.key(Key::Space);
         }
+    }
+
+    const ADD_SSH: &str = "settings.section.ssh.action.addSsh";
+    const REMOVE_DEVBOX: &str = "settings.row.ssh:devbox.action.remove";
+    const SET_UP_LEGACY: &str = "settings.row.ssh:legacy.action.setUp";
+
+    fn dialog_button(name: &str) -> Id {
+        Id::unique(("ux-dialog", "settingsTarget")).with(format!("action.{name}").as_str())
+    }
+
+    #[test]
+    fn installed_key_remove_choices_dispatch_exactly_one_effect_to_the_displayed_target() {
+        for choice in [ActionId::Close, ActionId::RemoveOnly, ActionId::RevokeFirst] {
+            let mut keys = Keyboard::new(SshScript::Happy);
+            keys.activate(REMOVE_DEVBOX);
+            let anchor = if choice == ActionId::Close {
+                "cancel"
+            } else {
+                choice.as_str()
+            };
+            keys.tab_to(dialog_button(anchor));
+            if choice.destructive() {
+                keys.key(Key::Enter);
+                assert!(keys.app.ui.set.target_confirmation.is_some());
+                assert!(keys.calls.borrow().revocations.is_empty());
+                assert!(
+                    !keys
+                        .app
+                        .ui
+                        .applied
+                        .iter()
+                        .any(|a| matches!(a, Action::RemoveTarget(_)))
+                );
+            }
+            if choice == ActionId::RevokeFirst {
+                let at = keys.pointer_hit(dialog_button(anchor));
+                keys.pointer_button(at, false);
+                keys.frame(Vec::new());
+            } else {
+                keys.key(Key::Space);
+            }
+            let removed = keys
+                .app
+                .ui
+                .applied
+                .iter()
+                .filter_map(|a| match a {
+                    Action::RemoveTarget(id) => Some(id.as_str()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            let calls = keys.calls.borrow();
+            let revoked = calls
+                .revocations
+                .iter()
+                .map(|conn| conn.host.as_str())
+                .collect::<Vec<_>>();
+            assert_eq!(
+                removed,
+                if choice == ActionId::RemoveOnly {
+                    vec!["devbox"]
+                } else {
+                    vec![]
+                }
+            );
+            assert_eq!(
+                revoked,
+                if choice == ActionId::RevokeFirst {
+                    vec!["devbox.example.com"]
+                } else {
+                    vec![]
+                }
+            );
+            assert!(keys.app.ui.set.target_confirmation.is_none());
+        }
+    }
+
+    #[test]
+    fn busy_probe_keeps_remove_confirmation_open_until_revoke_can_run() {
+        crate::anchors::enable(true);
+        let mut keys = Keyboard::new(SshScript::Happy);
+        keys.enter_ssh_form();
+        keys.calls.borrow_mut().hold = true;
+        keys.activate("settings.flow.confirmHost.action.confirmHost");
+        assert_eq!(keys.step(), Some(Step::Probe));
+        keys.activate(REMOVE_DEVBOX);
+        keys.tab_to(dialog_button("revokeFirst"));
+        assert!(crate::anchors::snapshot(&keys.ctx).contains_key("dialog.settingsTarget.reason"));
+        for key in [Key::Enter, Key::Space] {
+            keys.key(key);
+            assert_eq!(keys.step(), Some(Step::Probe));
+            assert!(keys.app.ui.set.target_confirmation.is_some());
+            assert!(keys.calls.borrow().revocations.is_empty());
+        }
+        keys.calls.borrow_mut().hold = false;
+        keys.frame(Vec::new());
+        assert_eq!(keys.step(), Some(Step::SignIn));
+        keys.dialog_action(ActionId::RevokeFirst);
+        assert_eq!(
+            keys.calls.borrow().revocations[0].host,
+            "devbox.example.com"
+        );
+        assert_eq!(keys.calls.borrow().revocations.len(), 1);
+    }
+
+    #[test]
+    fn closing_ssh_steps_returns_focus_to_the_opener_or_first_remaining_row_action() {
+        let mut keys = Keyboard::new(SshScript::Happy);
+        keys.activate(ADD_SSH);
+        keys.activate("settings.flow.form.action.close");
+        assert!(keys.focused(ADD_SSH));
+
+        keys.enter_ssh_form();
+        keys.activate("settings.flow.confirmHost.action.confirmHost");
+        keys.key(Key::Escape);
+        assert!(keys.focused(ADD_SSH));
+
+        keys.enter_new_server();
+        keys.activate("settings.flow.ready.action.done");
+        assert!(keys.focused(ADD_SSH));
+
+        keys.activate(SET_UP_LEGACY);
+        keys.activate("settings.flow.form.action.probe");
+        keys.activate("settings.flow.confirmHost.action.confirmHost");
+        keys.tab_to(Id::unique("settings.flow.signIn.field.password"));
+        keys.type_text("scripted value");
+        keys.activate("settings.flow.signIn.action.connect");
+        keys.activate("settings.flow.ready.action.done");
+        let expected = model::targets_page(&keys.app.client.state, false, None, None)
+            .sections
+            .into_iter()
+            .flat_map(|section| section.rows)
+            .find(|row| row.id == "ssh:legacy")
+            .unwrap()
+            .actions[0]
+            .id;
+        assert!(keys.focused(&format!(
+            "settings.row.ssh:legacy.action.{}",
+            expected.as_str()
+        )));
+
+        let mut keys = Keyboard::new(SshScript::Unreachable);
+        keys.activate("settings.row.ssh:devbox.action.revoke");
+        keys.dialog_action(ActionId::Revoke);
+        keys.activate("settings.flow.couldNotRevoke.action.close");
+        assert!(keys.focused("settings.row.ssh:devbox.action.revoke"));
+    }
+
+    #[test]
+    fn target_retry_import_existing_setup_and_key_file_reach_their_bindings() {
+        let mut keys = Keyboard::new(SshScript::Happy);
+        keys.activate("settings.row.ssh:staging.action.retry");
+        let retries = keys
+            .app
+            .ui
+            .applied
+            .iter()
+            .filter_map(|a| match a {
+                Action::Retry(target) => Some(target.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(retries, ["staging"]);
+
+        keys.app.ui.set.ssh_config_hosts = Some(vec!["review-alias".into()]);
+        keys.frame(Vec::new());
+        keys.activate("settings.flow.import.action.importHost.review-alias");
+        let draft = keys.app.ui.set.ssh.as_ref().unwrap();
+        assert_eq!(
+            (&*draft.host, &*draft.name),
+            ("review-alias", "review-alias")
+        );
+        keys.activate("settings.flow.form.action.close");
+
+        keys.activate(SET_UP_LEGACY);
+        assert_eq!(
+            keys.app
+                .ui
+                .set
+                .ssh
+                .as_ref()
+                .unwrap()
+                .existing
+                .as_ref()
+                .unwrap()
+                .as_str(),
+            "legacy"
+        );
+        keys.activate("settings.flow.form.action.probe");
+        keys.activate("settings.flow.confirmHost.action.confirmHost");
+        keys.activate("settings.flow.signIn.action.keyFile");
+        keys.tab_to(Id::unique("settings.flow.signIn.field.keyPath"));
+        keys.type_text("/fixture/key.pem");
+        keys.activate("settings.flow.signIn.action.connect");
+        assert_eq!(keys.calls.borrow().key_paths, ["/fixture/key.pem"]);
+        assert_eq!(keys.step(), Some(Step::Ready));
+        assert_eq!(
+            keys.app
+                .ui
+                .applied
+                .iter()
+                .filter(|a| matches!(a,
+            Action::TargetEnabled(id, true) if id.as_str() == "legacy"))
+                .count(),
+            1
+        );
+        assert!(
+            !keys
+                .app
+                .ui
+                .applied
+                .iter()
+                .any(|a| matches!(a, Action::AddTarget(..)))
+        );
+    }
+
+    #[test]
+    fn copy_preserves_the_entire_leftover_setup_line() {
+        let mut keys = Keyboard::new(SshScript::KeysRefused);
+        keys.calls.borrow_mut().fail_cleanup = true;
+        keys.enter_new_server();
+        let draft = keys.app.ui.set.ssh.as_ref().unwrap();
+        let leftover = draft.setup.leftover().unwrap().line.clone();
+        keys.activate("settings.flow.failed.action.copy");
+        assert_eq!(keys.clipboard, [leftover]);
+    }
+
+    #[test]
+    fn wsl_master_toggle_and_refresh_dispatch_once() {
+        let mut keys = Keyboard::new(SshScript::Happy);
+        keys.app.host_windows = true;
+        keys.frame(Vec::new());
+        keys.activate("settings.row.wsl.toggle");
+        assert!(keys.app.client.state.wsl_on);
+        assert_eq!(
+            keys.app
+                .ui
+                .applied
+                .iter()
+                .filter(|a| matches!(a, Action::WslOn(true)))
+                .count(),
+            1
+        );
+        keys.activate("settings.section.wsl.action.openDistro");
+        keys.activate("settings.flow.addDistro.action.refresh");
+        assert_eq!(
+            keys.app
+                .ui
+                .applied
+                .iter()
+                .filter(|a| matches!(a, Action::LoadDistros))
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn long_unbroken_entity_name_is_ellipsized_and_accessible_at_both_widths() {
+        crate::anchors::enable(true);
+        let alias = "long_unbroken_alias_".repeat(16);
+        for min in [false, true] {
+            let mut keys = Keyboard::new(SshScript::Happy);
+            keys.ctx.enable_accesskit();
+            let entry = keys
+                .app
+                .client
+                .state
+                .targets
+                .iter_mut()
+                .find(|r| r.entry.id.as_str() == "devbox")
+                .unwrap();
+            entry.entry.name = alias.clone().into();
+            if min {
+                keys.minimum_window();
+            }
+            keys.frame(Vec::new());
+            let anchors = crate::anchors::snapshot(&keys.ctx);
+            let row = anchors["settings.row.ssh:devbox"];
+            assert_eq!(row.visual.height(), row::TWO);
+            assert!(keys.accesskit.iter().any(|text| text == &alias));
+            assert!(keys.shapes.iter().any(|shape| {
+                match &shape.shape {
+                    egui::Shape::Text(text) => {
+                        row.visual.contains(text.pos)
+                            && text
+                                .galley
+                                .rows
+                                .iter()
+                                .any(|row| row.glyphs.last().is_some_and(|glyph| glyph.chr == '…'))
+                    }
+                    _ => false,
+                }
+            }));
+        }
+    }
+
+    #[test]
+    fn minimum_window_pointer_activation_through_the_ssh_steps() {
+        let mut keys = Keyboard::new(SshScript::Happy);
+        keys.minimum_window();
+        keys.click(ADD_SSH);
+        keys.click("settings.flow.form.field.host");
+        keys.type_text("example-pointer.test");
+        keys.click("settings.flow.form.action.probe");
+        keys.click("settings.flow.confirmHost.action.confirmHost");
+        keys.click("settings.flow.signIn.field.password");
+        keys.type_text("fixture-password");
+        keys.click("settings.flow.signIn.action.connect");
+        assert_eq!(keys.step(), Some(Step::Ready));
+        keys.click("settings.flow.ready.action.done");
+        assert!(keys.focused(ADD_SSH));
+        assert_eq!(
+            keys.app
+                .ui
+                .applied
+                .iter()
+                .filter(|a| matches!(a,
+            Action::AddTarget(_, TargetTransport::Ssh(s)) if s.host == "example-pointer.test"))
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn both_reveal_states_keep_password_and_passphrase_out_of_serialized_and_accessible_views() {
+        crate::anchors::enable(true);
+        let mut keys = Keyboard::new(SshScript::Happy);
+        keys.ctx.enable_accesskit();
+        keys.canaries = vec!["password-canary-Z697!", "passphrase-canary-X184!"];
+        keys.enter_ssh_form();
+        keys.activate("settings.flow.confirmHost.action.confirmHost");
+        keys.tab_to(Id::unique("settings.flow.signIn.field.password"));
+        keys.type_text(keys.canaries[0]);
+        for visible in [true, false] {
+            keys.activate("settings.flow.signIn.action.reveal");
+            assert_eq!(keys.app.ui.set.ssh.as_ref().unwrap().show, visible);
+        }
+        keys.activate("settings.flow.signIn.action.keyFile");
+        keys.tab_to(Id::unique("settings.flow.signIn.field.passphrase"));
+        keys.type_text(keys.canaries[1]);
+        for visible in [true, false] {
+            keys.activate("settings.flow.signIn.action.reveal");
+            assert_eq!(
+                keys.app.ui.set.ssh.as_ref().unwrap().show_passphrase,
+                visible
+            );
+        }
+        assert!(
+            keys.accesskit
+                .iter()
+                .any(|text| text == "Passphrase (optional)")
+        );
     }
 
     #[test]
@@ -1802,7 +2324,7 @@ mod tests {
     }
 
     #[test]
-    fn every_targets_action_fits_the_minimum_window_when_focused() {
+    fn every_targets_action_fits_the_minimum_window_and_enabled_hits_are_unobstructed() {
         let mut keys = Keyboard::new(SshScript::Happy);
         let min = egui::Vec2::from(crate::DESKTOP_MIN_INNER_SIZE);
         keys.app.ui.layout_size = Some(min);
@@ -1815,7 +2337,7 @@ mod tests {
         keys.frame(Vec::new());
         let view = model::targets_page(&keys.app.client.state, true, None, None);
         let viewport = Rect::from_min_size(egui::Pos2::ZERO, min);
-        let check = |keys: &mut Keyboard, anchor: &str| {
+        let check = |keys: &mut Keyboard, anchor: &str, enabled| {
             let id = Id::unique(anchor);
             keys.tab_to(id);
             for _ in 0..20 {
@@ -1826,6 +2348,12 @@ mod tests {
                 viewport.contains_rect(rect),
                 "{anchor} outside {viewport:?}: {rect:?}"
             );
+            if enabled {
+                keys.pointer_hit(id);
+                // Release outside so checking one control leaves the fixture intact for the next.
+                keys.pointer_button(egui::Pos2::ZERO, false);
+                keys.frame(Vec::new());
+            }
         };
         for section in &view.sections {
             for action in &section.actions {
@@ -1836,16 +2364,18 @@ mod tests {
                         section.id.as_str(),
                         action.id.as_str()
                     ),
+                    action.enabled,
                 );
             }
             for row in &section.rows {
                 if row.toggle.is_some() {
-                    check(&mut keys, &format!("settings.row.{}.toggle", row.id));
+                    check(&mut keys, &format!("settings.row.{}.toggle", row.id), true);
                 }
                 for action in &row.actions {
                     check(
                         &mut keys,
                         &format!("settings.row.{}.action.{}", row.id, action.id.as_str()),
+                        action.enabled,
                     );
                 }
             }
@@ -1866,6 +2396,7 @@ mod tests {
             check(
                 &mut keys,
                 &format!("settings.flow.addDistro.action.{}", action.id.as_str()),
+                action.enabled,
             );
         }
     }

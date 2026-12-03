@@ -183,9 +183,11 @@ impl ActionView {
 
     /// Show the current reason even when a confirmation opened before the operation started.
     pub fn disabled_reason(&self, ssh_busy: bool) -> Option<&str> {
-        self.reason
-            .as_deref()
-            .or_else(|| (ssh_busy && self.id.starts_revoke()).then_some(SSH_BUSY))
+        match (self.reason.as_deref(), self.id.starts_revoke(), ssh_busy) {
+            (None, true, true) => Some(SSH_BUSY),
+            (Some(SSH_BUSY), true, false) => None,
+            (reason, _, _) => reason,
+        }
     }
 
     fn confirm(mut self, title: &str, body: String, actions: Vec<Self>) -> Self {
@@ -587,7 +589,7 @@ pub fn targets_page(
                     SshAction::RevokeUnavailable(reason) => {
                         ActionView::new(A::Revoke, "Revoke").unavailable(reason)
                     }
-                    SshAction::Remove => remove_action(&row.name, installed),
+                    SshAction::Remove => remove_action(&row.name, installed, ssh_busy),
                 })
                 .collect();
             let actions = actions
@@ -654,7 +656,7 @@ pub fn targets_page(
                 let target = state.target(&row.id);
                 let name = target.map_or(row.distro, |target| target.entry.name.to_string());
                 let detail = target.and_then(|target| target.off_detail());
-                let action = remove_action(&name, false);
+                let action = remove_action(&name, false, false);
                 Row {
                     id: format!("wsl:{}", row.id),
                     target: Some(row.id),
@@ -692,14 +694,20 @@ pub fn targets_page(
     }
 }
 
-fn remove_action(name: &str, installed: bool) -> ActionView {
+fn remove_action(name: &str, installed: bool, ssh_busy: bool) -> ActionView {
     use ActionId as A;
     let (body, choices) = if installed {
+        let alternate = ActionView::new(A::RevokeFirst, "Revoke first");
+        let alternate = if ssh_busy {
+            alternate.unavailable(SSH_BUSY)
+        } else {
+            alternate
+        };
         (
             format!("YAAC installed a key on {name}. Revoke it before removing?"),
             vec![
                 ActionView::new(A::RemoveOnly, "Remove only").styled(ActionStyle::Danger),
-                ActionView::new(A::RevokeFirst, "Revoke first"),
+                alternate,
             ],
         )
     } else {
@@ -1109,14 +1117,16 @@ mod tests {
             assert!(view.key_hint.is_none());
             assert_eq!(serde_json::to_value(&view).unwrap()["destructive"], true);
         }
-        let confirm = remove_action("example", true).confirm.unwrap();
+        let confirm = remove_action("example", true, true).confirm.unwrap();
         let alternate = confirm
             .actions
             .iter()
             .find(|a| a.id == RevokeFirst)
             .unwrap();
         assert_eq!(alternate.style, ActionStyle::Quiet);
-        assert_eq!(alternate.disabled_reason(true), Some(SSH_BUSY));
+        assert!(!alternate.enabled);
+        assert_eq!(alternate.reason.as_deref(), Some(SSH_BUSY));
+        assert_eq!(alternate.disabled_reason(false), None);
         assert!(!revoke_action(Revoke, "example").destructive);
     }
 
