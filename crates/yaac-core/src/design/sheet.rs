@@ -1089,6 +1089,7 @@ const XL_GAP: f32 = space::XL;
 fn dialog() -> Page {
     let mut b = Builder::new("dialog");
     let focus = Interaction { focused: true, ..Interaction::default() };
+    let hover = Interaction { hovered: true, ..Interaction::default() };
     let part = |part: &str, state: Interaction| PartState { part: s(part), state };
     let left = MARGIN;
     let confirm_w = depth::DIALOG_CONFIRM;
@@ -1210,10 +1211,13 @@ fn dialog() -> Page {
     let form_h = SIZE[1] - MARGIN - top;
     b.captioned(
         "form",
-        "Form · selector hovered, a field focused, one invalid, a disclosure open, the primary disabled with its reason",
+        "Form · hover: selector, disclosure, Cancel · a field focused, one invalid",
         [form_x, top, depth::DIALOG_FORM, form_h],
         Interaction::default(),
-        Component::Dialog(DialogCell { view: form, parts: vec![part("field.name", focus), part("field.dest", Interaction { hovered: true, ..Interaction::default() })] }),
+        Component::Dialog(DialogCell {
+            view: form,
+            parts: vec![part("field.name", focus), part("field.dest", hover), part("field.preview", hover), part("action.cancel", hover)],
+        }),
     );
     b.page
 }

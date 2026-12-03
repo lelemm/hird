@@ -62,7 +62,7 @@ impl Palette {
         "YaacDiffRemoved":rgb(self.diff_removed),"YaacDiffAddWord":rgb(self.diff_add_word),"YaacDiffDelWord":rgb(self.diff_del_word),
         "YaacUnread":rgb(self.unseen)});
         // The filled danger button's fill states and ink.
-        for (k, c) in [("YaacFailureHover", self.failed_hover), ("YaacFailurePressed", self.failed_pressed), ("YaacOnFailure", self.on_failed)] {
+        for (k, c) in [("YaacFailureHover", self.failed_hover), ("YaacFailurePressed", self.failed_pressed), ("YaacOnFailure", self.on_failed), ("YaacRaisedHover", self.raised_hover), ("YaacRaisedPressed", self.raised_pressed)] {
             v[k] = json!(rgb(c));
         }
         v

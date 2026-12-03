@@ -1396,6 +1396,8 @@ pub(crate) fn popup_surface(painter: &Painter, p: &Palette, rect: Rect) {
 pub(crate) fn paint_menu(ui: &Ui, p: &Palette, rect: Rect, m: &sheet::Menu, state: impl Fn(usize) -> Interaction) -> Vec<Painted> {
     let painter = ui.painter();
     popup_surface(painter, p, rect);
+    // Its rows are on the raised surface.
+    let p = &p.on_raised();
     let inner = rect.shrink(menu::PAD);
     let mut y = inner.top();
     let mut out = Vec::new();
