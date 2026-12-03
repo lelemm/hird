@@ -92,6 +92,7 @@ pub(crate) fn link(ui: &mut egui::Ui, app: &mut YaacApp, key: &ThreadKey, b: &Pr
         if let Some(more) = more {
             let extra = ui.interact(more, trigger, Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
             extra.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Other pull requests ({})", b.others.len())));
+            crate::ux_side::record_visible(ui, format!("pr.more.{salt}.{key}"), crate::anchors::Anchor { visual: more, hit: Some(more), text: Some(more) });
             if extra.has_focus() {
                 crate::ux::focus_ring(ui.painter(), more.expand(yaac_core::design::space::HAIR * 2.0), p.focus);
             }
@@ -255,6 +256,50 @@ mod tests {
         let actions = frame(&mut app, Some(egui::Key::Enter));
         assert!(matches!(actions.as_slice(), [Action::OpenUrl(url)] if url == "https://github.com/acme/platform/pull/33301"), "{actions:?}");
         assert!(app.ui.pr_more.is_none());
+    }
+
+    #[test]
+    fn pull_request_context_menu_refreshes_the_branch_and_copies_the_primary_url() {
+        use egui::{Event, Key, Modifiers, OutputCommand, PointerButton};
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::demo_app(&ctx);
+        crate::screenshot::setup(&mut app, "60");
+        crate::anchors::enable(true);
+        let key = threads::billing();
+        let badge = yaac_core::pr::badge_of(&app.client.state, &key).unwrap();
+        let at = egui::pos2(120.0, 100.0);
+        let primary = Rect::from_center_size(at, egui::vec2(40.0, 16.0));
+        let draw = |app: &mut YaacApp, events| {
+            let mut actions = Vec::new();
+            let mut output = ctx.run_ui(egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0))),
+                events, ..Default::default()
+            }, |ui| {
+                crate::anchors::clear(ui.ctx());
+                crate::ux_side::note_input(ui.ctx());
+                link(ui, app, &key, &badge, primary, None, "test", &mut actions);
+            });
+            output.textures_delta.clear();
+            (actions, output.platform_output.commands)
+        };
+        for _ in 0..2 { assert!(draw(&mut app, vec![]).0.is_empty()); }
+        assert!(app.ui.menu.is_none());
+        draw(&mut app, vec![Event::PointerMoved(at)]);
+        let right = |pressed| Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
+        draw(&mut app, vec![right(true)]);
+        let (opened, outputs) = draw(&mut app, vec![right(false)]);
+        assert!(matches!(opened.as_slice(), [Action::PrRefresh(k)] if k == &key), "{opened:?}");
+        assert!(outputs.iter().all(|o| !matches!(o, OutputCommand::CopyText(_))));
+        assert_eq!(app.ui.menu, Some(Menu::PrBadge(key.clone())));
+        let press = |key| [true, false].into_iter().map(|pressed| Event::Key {
+            key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE,
+        }).collect();
+        draw(&mut app, press(Key::End));
+        let (actions, out) = draw(&mut app, press(Key::Enter));
+        assert!(actions.is_empty());
+        let copied: Vec<_> = out.into_iter().filter_map(|o| if let OutputCommand::CopyText(s) = o { Some(s) } else { None }).collect();
+        assert_eq!(copied, ["https://github.com/acme/platform/pull/33343"]);
+        assert!(app.ui.menu.is_none());
     }
 
     /// Create PR by keyboard: it opens in the title; Enter there creates; the description

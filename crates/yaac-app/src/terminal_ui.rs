@@ -1409,8 +1409,8 @@ pub(crate) fn panel(ui: &mut egui::Ui, app: &mut YaacApp, key: &ThreadKey, rect:
         let (_, label, _) = Tool::CloseTerminalPanel.view();
         if keys.is_empty() { label.to_owned() } else { format!("{label} ({keys})") }
     };
-    let right = [(Tool::CloseTerminalPanel, Some(close_hover.as_str())),
-        (if max { Tool::RestoreTerminalPanel } else { Tool::MaximiseTerminalPanel }, None)];
+    let right = [(Tool::CloseTerminalPanel, Some(close_hover.as_str()), true),
+        (if max { Tool::RestoreTerminalPanel } else { Tool::MaximiseTerminalPanel }, None, true)];
     let view = TabStripView { scope: TabScope::Terminal, tabs: infos, active: crate::preview_ui::Entry::Tab(panel.active) };
     let mut renaming = app.browsers.terms.renaming.take();
     let rename_entry = renaming.as_ref().filter(|r| panel.tabs.contains(&r.session)).map(|r| crate::preview_ui::Entry::Tab(r.session));

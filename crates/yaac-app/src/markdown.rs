@@ -743,6 +743,10 @@ pub(crate) fn copy_width(ui: &egui::Ui) -> f32 {
 /// caption text, hover fill), shown while the pointer is over the block or while it has
 /// keyboard focus (it is always in the focus order); reads "Copied" for a moment after use.
 pub(crate) fn copy_button(ui: &mut egui::Ui, p: &Palette, block: egui::Rect, text: &str, id: egui::Id) {
+    let _ = copy_button_box(ui, p, block, text, id);
+}
+
+pub(crate) fn copy_button_box(ui: &mut egui::Ui, p: &Palette, block: egui::Rect, text: &str, id: egui::Id) -> Option<crate::ux::Painted> {
     use yaac_core::design::{control, space, text as tx};
     const SHOWN_FOR: f64 = 1.5;
     let now = ui.input(|i| i.time);
@@ -763,7 +767,7 @@ pub(crate) fn copy_button(ui: &mut egui::Ui, p: &Palette, block: egui::Rect, tex
     }
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
     if !show {
-        return;
+        return None;
     }
     let st = crate::ux::interaction(&resp);
     let fill = if st.pressed { Some(p.pressed) } else if st.hovered { Some(p.hover) } else { None };
@@ -771,13 +775,16 @@ pub(crate) fn copy_button(ui: &mut egui::Ui, p: &Palette, block: egui::Rect, tex
         ui.painter().rect_filled(rect, yaac_core::design::radius::CONTROL, f);
     }
     let g = ui.fonts_mut(|f| f.layout_no_wrap(label.to_owned(), theme::ui(tx::CAPTION.size), p.text2));
-    ui.painter().galley(egui::pos2(rect.left() + control::PAD_X_SMALL, rect.center().y - g.size().y / 2.0), g, p.text2);
+    let at = egui::pos2(rect.left() + control::PAD_X_SMALL, rect.center().y - g.size().y / 2.0);
+    let ink = egui::Rect::from_min_size(at, g.size());
+    ui.painter().galley(at, g, p.text2);
     if st.focused {
         crate::ux::focus_ring(ui.painter(), rect, p.focus);
     }
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
+    Some(crate::ux::Painted { visual: rect, hit: rect, text: Some(ink) })
 }
 
 /// The width paragraphs and headings take laid out on one line each, as [`show`] would draw

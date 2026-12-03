@@ -593,6 +593,25 @@ pub struct Rail {
     pub count: usize,
 }
 
+pub const RELATED_AGENTS: &str = "Related agents";
+
+/// The single header button when the related agents pill would take the text gutter.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CompactTrigger {
+    pub count: usize,
+    pub label: String,
+    pub attention: bool,
+}
+
+pub fn compact_trigger(panel: &AgentsPanel) -> CompactTrigger {
+    let count = panel.rail.count;
+    CompactTrigger {
+        count,
+        label: format!("{RELATED_AGENTS} ({count})"),
+        attention: panel.budget.as_ref().is_some_and(|b| b.exhausted) || panel.all().any(|r| r.display.attention.is_some()),
+    }
+}
+
 /// The panel.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AgentsPanel {

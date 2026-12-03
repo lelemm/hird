@@ -1,6 +1,7 @@
 //! `yaac --demo --screenshots <dir>`: render the main-shell screens in both themes through
 //! the real window (eframe's own viewport screenshot), one PNG each, then exit.
 
+use std::borrow::Cow;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -50,6 +51,10 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("01@e-pane", "approval"),
     ("01e@e-min", "approval-expanded"),
     ("01e@e-pane", "approval-expanded"),
+    ("02@compact", "compact-agents"),
+    ("02@compact-open", "compact-agents-open"),
+    ("02@fit-tabs", "conversation-tab-at-narrow-split"),
+    ("73@e-min", "bulk-archive-report"),
     ("02@e-min", "orchestrator"),
     ("02@e-pane", "orchestrator"),
     ("02f@e-min", "orchestrator-card-focus"),
@@ -452,6 +457,8 @@ fn scene_size(id: &str) -> Option<[f32; 2]> {
         Some(SHEET_SIZE)
     } else if shell_e_min(id) || matches!(id, "64@min" | "d-inbox-many@min" | "d-inbox-many28@min" | "d-inbox-long@min" | "13n" | "13l@min") {
         Some(crate::DESKTOP_MIN_INNER_SIZE)
+    } else if matches!(id, "02@compact" | "02@compact-open" | "02@fit-tabs") {
+        Some([crate::shell::NARROW, crate::DESKTOP_MIN_INNER_SIZE[1]])
     } else if id == "13c" {
         Some(SETTINGS_NARROW_SIZE)
     } else if id == "21" {
@@ -485,7 +492,7 @@ const SETTLE_FRAMES: u32 = 14;
 /// The run.
 pub(crate) struct Shots {
     dir: PathBuf,
-    jobs: Vec<(&'static str, &'static str, bool)>,
+    jobs: Vec<(Cow<'static, str>, &'static str, bool)>,
     cur: usize,
     frame: u32,
     started: f64,
@@ -508,8 +515,18 @@ impl Shots {
             if only.as_ref().is_some_and(|o| !o.iter().any(|x| x == id)) {
                 continue;
             }
-            jobs.push((*id, *name, true));
-            jobs.push((*id, *name, false));
+            jobs.push((Cow::Borrowed(*id), *name, true));
+            jobs.push((Cow::Borrowed(*id), *name, false));
+        }
+        for id in only.into_iter().flatten() {
+            if SCREENS.iter().any(|(known, _)| *known == id) {
+                continue;
+            }
+            let base = id.strip_suffix("@e-min").or_else(|| id.strip_suffix("@e-pane")).or_else(|| id.strip_suffix("@e-wide-pane"));
+            if let Some((_, name)) = base.and_then(|base| SCREENS.iter().find(|(known, _)| *known == base)) {
+                jobs.push((Cow::Owned(id.clone()), *name, true));
+                jobs.push((Cow::Owned(id.clone()), *name, false));
+            }
         }
         crate::anchors::enable(true);
         Self { dir, jobs, cur: 0, frame: 0, started: 0.0, waiting: false, image: Arc::default(), written: Vec::new() }
@@ -517,8 +534,8 @@ impl Shots {
 
     #[cfg(feature = "wgpu")]
     pub(crate) fn viewport_override(&self) -> Option<egui::Vec2> {
-        let (id, ..) = self.jobs.get(self.cur)?;
-        (id.starts_with("pane-") || id.starts_with("term-") || matches!(*id, "64@min" | "d-inbox-many@min" | "d-inbox-many28@min" | "d-inbox-long@min") || shell_e_min(id))
+        let id = self.jobs.get(self.cur)?.0.as_ref();
+        (id.starts_with("pane-") || id.starts_with("term-") || matches!(id, "64@min" | "d-inbox-many@min" | "d-inbox-many28@min" | "d-inbox-long@min") || shell_e_min(id))
             .then(|| scene_size(id).map(egui::Vec2::from)).flatten()
     }
 
@@ -527,7 +544,8 @@ impl Shots {
         if self.cur >= self.jobs.len() {
             return true;
         }
-        let (id, name, dark) = self.jobs[self.cur];
+        let (id, name, dark) = &self.jobs[self.cur];
+        let (id, name, dark) = (id.as_ref(), *name, *dark);
         if self.waiting {
             let img = self.image.lock().ok().and_then(|mut g| g.take());
             if let Some(img) = img {
@@ -619,8 +637,8 @@ impl Shots {
 }
 
 pub(crate) fn setup(app: &mut YaacApp, id: &str) {
-    let pane = id.ends_with("@e-pane");
-    let variant = id.strip_suffix("@e-min").or_else(|| id.strip_suffix("@e-pane")).unwrap_or(id);
+    let pane = id.ends_with("@e-pane") || id.ends_with("@e-wide-pane");
+    let variant = id.strip_suffix("@e-min").or_else(|| id.strip_suffix("@e-pane")).or_else(|| id.strip_suffix("@e-wide-pane")).unwrap_or(id);
     let item = match variant {
         "05@elsewhere" => Some("f5"),
         "05@pending" => Some("q1"),
@@ -632,6 +650,14 @@ pub(crate) fn setup(app: &mut YaacApp, id: &str) {
         "05@choices" => Some("q1"),
         _ => None,
     };
+    if matches!(id, "02@compact" | "02@compact-open" | "02@fit-tabs") {
+        setup(app, "02@e-pane");
+        app.ui.sidebar.width = if id == "02@fit-tabs" { 380.0 } else { 280.0 };
+        if id == "02@compact-open" {
+            app.ui.compact_agents_open = Some(threads::orchestrator());
+        }
+        return;
+    }
     if matches!(id, "100@keyboard" | "100@group") {
         setup(app, "100");
         app.ui.timeline.force_hover = None;
@@ -648,7 +674,11 @@ pub(crate) fn setup(app: &mut YaacApp, id: &str) {
             if variant == "25@budget" {
                 app.ui.timeline.go_to = Some(item.into());
             } else if variant == "25@actions" {
-                app.ui.restore = Some(yaac_core::history::Anchor { item: item.into(), offset: yaac_core::timeline::ITEM_MARGIN + yaac_core::timeline::ITEM_MARGIN });
+                app.ui.timeline.force_inset = Some(yaac_core::history::Anchor {
+                    item: item.into(),
+                    offset: yaac_core::design::space::XL * 8.0,
+                });
+                app.ui.focus_card = Some(item.into());
             } else {
                 app.ui.scroll_to = Some(item.into());
             }

@@ -74,6 +74,8 @@ pub(crate) struct BrowserArea {
     pub(crate) active: u64,
     pub(crate) ratio: f32,
     pub(crate) full_screen: bool,
+    /// The window cannot fit both minimum-width columns. The saved split remains intact.
+    pub(crate) fitted_tabs: bool,
     /// In full screen, the pinned **Chat** tab is shown instead of `active`, which stays the
     /// last non-chat tab for Restore (docs/12-files.md#tab-strip). False outside full screen.
     pub(crate) chat: bool,
@@ -91,6 +93,19 @@ pub(crate) struct BrowserArea {
     polling: bool,
 }
 
+impl BrowserArea {
+    pub(crate) fn tabs_full_screen(&self) -> bool {
+        self.full_screen || self.fitted_tabs
+    }
+
+    pub(crate) fn fit_tabs(&mut self, fitted: bool) {
+        if self.fitted_tabs != fitted && !self.full_screen {
+            self.chat = fitted;
+        }
+        self.fitted_tabs = fitted;
+    }
+}
+
 impl Default for BrowserArea {
     fn default() -> Self {
         Self {
@@ -98,6 +113,7 @@ impl Default for BrowserArea {
             active: 0,
             ratio: 0.5,
             full_screen: false,
+            fitted_tabs: false,
             chat: false,
             chat_seen: None,
             tree: FileTree::default(),
@@ -305,7 +321,7 @@ impl Browsers {
     }
 
     fn show_chat_for_panel(&mut self, key: &ThreadKey) {
-        if self.areas.get(key).is_some_and(|a| a.full_screen && !a.chat) {
+        if self.areas.get(key).is_some_and(|a| a.tabs_full_screen() && !a.chat) {
             self.select_chat(key);
         }
     }
@@ -367,7 +383,7 @@ impl Browsers {
         self.finish_tab_switch(key, false);
         if let Some(area) = self.areas.get_mut(key) {
             area.full_screen = on;
-            area.chat = false;
+            area.chat = !on && area.fitted_tabs;
         }
     }
 
@@ -385,17 +401,17 @@ impl Browsers {
     /// Show the pinned Chat tab; only in full screen (in the split the chat is always shown).
     pub(crate) fn select_chat(&mut self, key: &ThreadKey) {
         self.finish_tab_switch(key, false);
-        if let Some(area) = self.areas.get_mut(key).filter(|a| a.full_screen) {
+        if let Some(area) = self.areas.get_mut(key).filter(|a| a.tabs_full_screen()) {
             area.chat = true;
         }
     }
 
     pub(crate) fn can_switch_tabs(&self, key: &ThreadKey) -> bool {
-        self.areas.get(key).is_some_and(|a| a.full_screen && !a.tabs.is_empty())
+        self.areas.get(key).is_some_and(|a| a.tabs_full_screen() && !a.tabs.is_empty())
     }
 
     pub(crate) fn cycle_tab(&mut self, key: &ThreadKey) -> bool {
-        let Some(area) = self.areas.get(key).filter(|a| a.full_screen && !a.tabs.is_empty()) else { return false };
+        let Some(area) = self.areas.get(key).filter(|a| a.tabs_full_screen() && !a.tabs.is_empty()) else { return false };
         let current = self.switch_tab_index(key).unwrap_or_else(|| {
             if area.chat { 0 } else { area.tabs.iter().position(|tab| tab.id == area.active).map_or(0, |i| i + 1) }
         });
@@ -427,7 +443,7 @@ impl Browsers {
 
     /// Whether the thread's chat is on screen: no pane, the split, or the Chat tab.
     pub(crate) fn chat_visible(&self, key: &ThreadKey) -> bool {
-        self.areas.get(key).is_none_or(|a| !a.full_screen || a.chat)
+        self.areas.get(key).is_none_or(|a| !a.tabs_full_screen() || a.chat)
     }
 
     /// The Chat tab's attention mark: while another tab is shown in full screen, the thread
@@ -753,7 +769,7 @@ impl Browsers {
             area.chat_seen = client.state.transcripts.get(key).map(chat_fingerprint);
         }
         // The Chat tab hides the pane's tab: no tree or port polling while it is shown.
-        let visible = visible.filter(|k| self.areas.get(k).is_none_or(|a| !(a.full_screen && a.chat)));
+        let visible = visible.filter(|k| self.areas.get(k).is_none_or(|a| !(a.tabs_full_screen() && a.chat)));
         if let Some(key) = visible && self.areas.get(key).and_then(|a| self.tab(key,a.active)).is_some_and(|t| t.kind != TabKind::Browser) {
             return self.tick_files(client,key,now);
         }
@@ -1036,7 +1052,7 @@ mod tests {
                 },
                 |ui| {
                     let map = yaac_core::attention::AttentionMap::compute(&app.client.state);
-                    chat = crate::preview_ui::layout(ui, app, &map, &key);
+                    chat = crate::preview_ui::layout(ui, app, &map, &key, None);
                 },
             );
             output.textures_delta.clear();

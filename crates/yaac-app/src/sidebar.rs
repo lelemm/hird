@@ -375,6 +375,74 @@ fn list(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, now: i64, area
     drag_overlay(ui, app, &secs, &tint, drop_fill, actions);
 }
 
+/// A sidebar report stays reachable when the sidebar folds to its strip.
+pub(crate) fn floating_notice(ui: &egui::Ui, app: &mut YaacApp, at: egui::Pos2, actions: &mut Vec<Action>) {
+    use yaac_core::moving::{UNDO, UNDO_HINT};
+    let report = app.client.bulk_report.as_ref().map(|report| (report.text.clone(), report.detail.join("\n")));
+    let moved = report.is_none();
+    let Some((message, reason)) = report.or_else(|| app.client.move_notice.as_ref().map(|notice| (notice.text.clone(), String::new()))) else { return };
+    let p = app.p.on_raised();
+    let undo_width = if moved { ux_side::quiet_size(ui, UNDO).x + space::S } else { 0.0 };
+    let slots = row::ICON_HIT + space::S + undo_width;
+    let width = (ux_side::width(ui, &message, ux::font(text::CAPTION)) + slots + space::M * 2.0)
+        .min(yaac_core::design::moving::PREVIEW_MAX_WIDTH);
+    let slots = slots + if moved { 0.0 } else { row::SLOT + space::S };
+    let g = crate::ux_dialog::wrapped(ui, &message, text::CAPTION, p.text2, (width - slots - space::M * 2.0).max(1.0));
+    let height = g.size().y.max(row::ONE) + space::M * 2.0;
+    let top = pos2(at.x, (at.y - height).max(ui.ctx().content_rect().top() + space::S));
+    egui::Area::new(egui::Id::unique("sidebar-foot-notice")).order(egui::Order::Foreground).fixed_pos(top).show(ui.ctx(), |ui| {
+        let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+        ui.painter().add(ux::shadow(&p, yaac_core::design::depth::MENU).as_shape(rect, egui::CornerRadius::from(radius::CARD)));
+        ui.painter().rect_filled(rect, radius::CARD, p.raised);
+        let inner = rect.shrink(space::M);
+        let cy = inner.center().y;
+        let r = Rect::from_center_size(pos2(inner.right() - row::ICON_HIT / 2.0, cy), egui::Vec2::splat(row::ICON_HIT));
+        let close_id = egui::Id::unique("selection-bar-close");
+        let undo_id = egui::Id::unique("move-notice-undo");
+        let mut focus = false;
+        if moved {
+            let undo_r = Rect::from_center_size(pos2(r.left() - space::S - (undo_width - space::S) / 2.0, cy), vec2(undo_width - space::S, row::ONE));
+            let undo = ui.interact(undo_r, undo_id, Sense::click()).on_hover_text(UNDO_HINT);
+            undo.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, UNDO));
+            let painted = ux_side::quiet(ui, &p, undo_r, ux_side::state(&undo, "sidebar.move.undo"), UNDO);
+            ux_side::record_visible(ui, "sidebar.move.undo", painted);
+            focus |= undo.has_focus();
+            if undo.clicked() {
+                actions.push(Action::UndoMove);
+            }
+        }
+        let close = ui.interact(r, close_id, Sense::click()).on_hover_text("Dismiss");
+        close.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Dismiss"));
+        let close_anchor = if moved { "sidebar.move.dismiss" } else { "sidebar.report.dismiss" };
+        ux_side::record_visible(ui, close_anchor, ux_side::icon_action(ui.painter(), &p, r, ux_side::state(&close, close_anchor), icon::CLOSE));
+        focus |= close.has_focus();
+        if focus {
+            let id = if close.has_focus() { close_id } else { undo_id };
+            ui.memory_mut(|m| m.set_focus_lock_filter(id, egui::EventFilter { escape: true, ..Default::default() }));
+        }
+        let owns_keyboard = focus || ui.memory(|m| {
+            m.focused().is_none() && (m.had_focus_last_frame(close_id) || moved && m.had_focus_last_frame(undo_id))
+        });
+        let escape = owns_keyboard && !crate::ux_dialog::any_open(ui.ctx())
+            && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        if close.clicked() || escape {
+            if moved {
+                actions.push(Action::DismissMoveNotice);
+            } else {
+                app.client.bulk_report = None;
+            }
+        }
+        let pos = pos2(inner.left() + if moved { 0.0 } else { row::SLOT + space::S }, cy - g.size().y / 2.0);
+        let message_rect = Rect::from_min_size(pos, g.size());
+        if !moved {
+            ux::glyph(ui.painter(), pos2(inner.left() + row::SLOT / 2.0, cy), row::ICON, icon::WARNING, p.needs);
+            ui.interact(message_rect, ui.scope_id().with("details"), Sense::hover()).on_hover_text(reason);
+        }
+        ui.painter().galley(pos, g, p.text2);
+        ux_side::record_visible(ui, "sidebar.notice", crate::anchors::Anchor { visual: rect, hit: None, text: Some(message_rect) });
+    });
+}
+
 /// The bar under the list, if it shows: one line for a selection, up to three for a report.
 fn bar_height(ui: &egui::Ui, app: &YaacApp, width: f32) -> Option<f32> {
     if !app.ui.list_sel.is_empty() {

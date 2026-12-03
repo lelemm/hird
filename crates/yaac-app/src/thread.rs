@@ -42,20 +42,6 @@ pub(crate) fn column_with(region: Rect, preferred: f32, margin: f32) -> Rect {
     Rect::from_min_max(pos2(x0, region.top()), pos2(x0 + width, region.bottom()))
 }
 
-/// The thread's content column for `region` (the thread view below the title bar), from the
-/// same inputs the view lays itself out with: the side pane's chat column, the pill's gutter,
-/// the preferred width. Pure: the title row in the window's title bar asks it before the view
-/// is drawn, so the title follows the column in the same frame.
-pub(crate) fn content_column(app: &YaacApp, key: &ThreadKey, region: Rect) -> Rect {
-    let region = match app.browsers.areas.contains_key(key) {
-        true => app.ui.chat_column.unwrap_or(region),
-        false => region,
-    };
-    use yaac_core::design::{shell, space};
-    let margin = if app.ui.chat_gutter { shell::PILL_GUTTER.max(space::CHAT_GUTTER) } else { space::CHAT_GUTTER };
-    column_with(region, app.ui.chat_width, margin)
-}
-
 /// The column's side margin this frame: `shell.pillGutter` on both sides while the agents pill
 /// floats over the region, otherwise the chat gutter.
 pub(crate) fn column_margin(ctx: &egui::Context) -> f32 {
@@ -100,22 +86,14 @@ pub(crate) fn composer_column(ui: &mut egui::Ui, preferred: f32, p: &Palette, co
     }
 }
 
-pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, key: &ThreadKey, header: Option<&HeaderView>, now: i64, actions: &mut Vec<Action>) -> bool {
+pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, key: &ThreadKey, header: Option<&HeaderView>, column: Rect, now: i64, actions: &mut Vec<Action>) -> bool {
     let p = app.p;
-    let chat_pref = app.ui.chat_width;
     set_column_margin(ui.ctx(), app.ui.chat_gutter);
     if let Some(header) = header {
         // The header's lines, exactly as tall as they are: a panel would keep the height it
         // had and put the scroll region off by its item spacing when a line comes or goes.
         let avail = ui.available_rect_before_wrap();
-        // The header's lines in the transcript's column (the pane, the dock and the pill's
-        // gutter narrow the region the same way below).
-        let region = match app.browsers.areas.contains_key(key) {
-            true => app.ui.chat_column.unwrap_or(avail),
-            false => avail,
-        };
-        let col = column_with(region, chat_pref, column_margin(ui.ctx()));
-        let col = Rect::from_min_max(pos2(col.left(), avail.top()), pos2(col.right(), avail.bottom()));
+        let col = Rect::from_min_max(pos2(column.left(), avail.top()), pos2(column.right(), avail.bottom()));
         let lines = ui.scope_builder(UiBuilder::new().max_rect(col), |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             header_view(ui, &p, key, header, actions);
@@ -125,28 +103,21 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, key
         ui.add_space(-ui.spacing().item_spacing.y);
     }
     if app.browsers.areas.contains_key(key) {
-        if let Some(chat) = crate::preview_ui::layout(ui, app, map, key) {
-            // The chat column: the transcript and composer, then a docked Related agents
-            // panel at its right; the floating pill stays inside it.
+        let split_at = app.ui.chat_column.map(|r| r.right());
+        if let Some(chat) = crate::preview_ui::layout(ui, app, map, key, split_at) {
             app.ui.chat_column = Some(chat);
             let mut text = chat;
-            // The transcript keeps its minimum width; without room for the panel beside it,
-            // the pill floats in the chat column instead.
-            if let Some(w) = app.ui.chat_dock_width.filter(|_| chat.width() - crate::preview_ui::CHAT_MIN >= yaac_core::prefs::AGENTS_MIN_WIDTH) {
-                let w = w.min(chat.width() - crate::preview_ui::CHAT_MIN);
-                text.max.x = chat.right() - w;
-                app.ui.chat_dock = Some(egui::Rect::from_min_max(egui::pos2(text.right(), chat.top()), chat.max));
-            } else if app.ui.chat_agents {
-                // The floating pill keeps its own gutter at the column's right edge — beside the
-                // transcript and composer only: the terminal panel under them takes the full
-                // width (the pill stays above it).
-                app.ui.chat_gutter = true;
+            if let Some(dock) = app.ui.chat_dock {
+                text.max.x = dock.left();
+                app.ui.chat_dock = Some(Rect::from_min_max(pos2(dock.left(), chat.top()), chat.max));
             }
             return ui.scope_builder(egui::UiBuilder::new().max_rect(text), |ui| {
                 ui.set_clip_rect(text);
                 body(ui, app, map, key, now, actions)
             }).inner;
         }
+        app.ui.chat_dock = None;
+        app.ui.chat_column = None;
         false
     } else {
         body(ui, app, map, key, now, actions)
@@ -770,7 +741,12 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
     // An item gone to, kept in place while the heights around it are measured.
     let mut pinned: Option<(yaac_protocol::ItemId, usize, f32, f32)> = None;
     let dragged_to = ui.ctx().data_mut(|d| d.remove_temp::<f32>(drag_id));
-    if let Some(offset) = dragged_to {
+    let forced_offset = app.ui.timeline.force_inset.as_ref().and_then(|anchor| {
+        let item = t.index_of(&anchor.item)?;
+        let block = bl.iter().position(|b| block_items(b).contains(&item))?;
+        Some((tops[block] + anchor.offset).max(0.0))
+    });
+    if let Some(offset) = dragged_to.or(forced_offset) {
         sa = sa.vertical_scroll_offset(offset).stick_to_bottom(false);
     } else if preview {
         sa = sa.vertical_scroll_offset((total - ui.available_height()).max(0.0));
@@ -1595,7 +1571,9 @@ fn command_block(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, t: &Trans
                 }
                 let painted = v.sel(unit).label(ui, job, p.text);
                 let rect = egui::Rect::from_min_max(start - egui::vec2(0.0, space::S), egui::pos2(start.x + available + space::S, painted.rect.bottom()));
-                markdown::copy_button(ui, &p, rect, &cb.output, id.with("copy"));
+                if let Some(copy) = markdown::copy_button_box(ui, &p, rect, &cb.output, id.with("copy")) {
+                    ux_side::record_visible(ui, format!("transcript.command.{anchor}.copy"), copy);
+                }
             }
             if expandable {
                 let label = if open { HIDE.to_owned() } else { show_all_label(output.total) };
@@ -1664,7 +1642,9 @@ fn pasted_block(ui: &mut egui::Ui, v: &mut View<'_>, unit: Unit, item: &yaac_pro
                     let g = ui.fonts_mut(|f| f.layout(bounded(text), theme::ui(size::PROSE - 1.0), p.text, room));
                     let body = v.sel(unit).label(ui, g, p.text);
                     let overlay = Rect::from_min_max(top - vec2(0.0, space::S), pos2(top.x + width + space::S, body.rect.bottom()));
-                    markdown::copy_button(ui, &p, overlay, text, id.with("copy"));
+                    if let Some(copy) = markdown::copy_button_box(ui, &p, overlay, text, id.with("copy")) {
+                        crate::ux_side::record_visible(ui, format!("{anchor}.copy"), copy);
+                    }
                 }
             });
         }
@@ -1979,9 +1959,12 @@ fn activity_line(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, t: &Trans
                     sc.text(ui, &format!("Output is longer ({} bytes); the rest is on the target.", tc.output_bytes.unwrap_or(0)), small.clone(), p.text2);
                 }
                 if let Some(c) = tc.exit_code {
-                    let (label, color) = if c == 0 { ("Success".to_owned(), p.done) }
-                        else { (format!("Failed (exit {c})"), p.failed) };
-                    sc.text(ui, &label, small.clone(), color);
+                    let label = if c == 0 { "Success".to_owned() } else { format!("Failed (exit {c})") };
+                    use yaac_core::design::{icon, text};
+                    body_line(ui, text::CAPTION.line, |ui| {
+                        crate::ux::status_glyph(ui, if c == 0 { icon::CHECK } else { icon::ERROR }, if c == 0 { p.done } else { p.failed }, text::CAPTION.line);
+                        sc.text(ui, &label, small.clone(), p.text2);
+                    });
                 }
                 tool_images(ui, v.images, key, &tc.images, actions);
             }
@@ -2005,7 +1988,6 @@ fn activity_line(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, t: &Trans
                 {
                     receipt.push_str(&format!(" · {ago}"));
                 }
-                let c = if s.receipt.status == ReceiptStatus::Failed { p.failed } else { p.text2 };
                 body_line(ui, yaac_core::design::text::CAPTION.line, |ui| {
                     let m = match s.receipt.status {
                         ReceiptStatus::Delivered => Mark::Done,
@@ -2013,7 +1995,7 @@ fn activity_line(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, t: &Trans
                         _ => Mark::Waiting,
                     };
                     widgets::mark(ui, &p, m, 12.0);
-                    sc.text(ui, &receipt, caption.clone(), c);
+                    sc.text(ui, &receipt, caption.clone(), p.text2);
                 });
             }
             ItemBody::MeshReceived(r) => {
@@ -2200,9 +2182,11 @@ fn call_detail(
     let status = d.status.as_deref().map(str::trim).filter(|status| !status.is_empty())
         .or_else(|| failed.then(|| first_nonempty_line(&d.raw_output)).flatten());
     if let Some(status) = status {
-        let c = if failed { p.failed } else { p.text2 };
         body_line(ui, CAPTION.line, |ui| {
-            v.sel(unit).text(ui, status, small.clone(), c);
+            if failed {
+                crate::ux::status_glyph(ui, yaac_core::design::icon::ERROR, p.failed, CAPTION.line);
+            }
+            v.sel(unit).text(ui, status, small.clone(), p.text2);
         });
     }
     if let Some(result) = &d.result

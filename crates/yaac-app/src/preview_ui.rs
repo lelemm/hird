@@ -45,7 +45,7 @@ impl Renderer {
             // The full-screen Chat tab hides the pane's tab.
             let active = visible
                 .and_then(|k| browsers.areas.get(k))
-                .filter(|a| !(a.full_screen && a.chat))
+                .filter(|a| !(a.tabs_full_screen() && a.chat))
                 .map(|a| a.active);
             self.pages.retain(|id, p| {
                 if !keep(id) {
@@ -76,7 +76,7 @@ impl Renderer {
     pub(crate) fn pump(&mut self, browsers: &mut Browsers, client: &mut yaac_core::client::Client, visible: Option<&ThreadKey>, ctx: &egui::Context) {
         let active = visible
             .and_then(|k| browsers.areas.get(k))
-            .filter(|a| !(a.full_screen && a.chat))
+            .filter(|a| !(a.tabs_full_screen() && a.chat))
             .map(|a| a.active);
         let tabs: Vec<(ThreadKey, u64, bool)> = browsers
             .areas
@@ -140,8 +140,6 @@ pub(crate) const STRIP_H: f32 = shell::TITLEBAR;
 /// A toolbar's height under the strip.
 pub(crate) const BAR_H: f32 = shell::TITLEBAR;
 /// The chat column's minimum width beside the pane (P314), and the pane's.
-pub(crate) const CHAT_MIN: f32 = 360.;
-const PANE_MIN: f32 = 280.;
 
 /// Consume the configured switcher chord before the focused pane handles its own keys.
 pub(crate) fn switch_keys(app: &mut YaacApp, ctx: &egui::Context) {
@@ -228,19 +226,21 @@ fn tab_switch_overlay(ctx: &egui::Context, app: &YaacApp, key: &ThreadKey) {
 
 /// Draw the side pane and return the chat rectangle: the left of the split, the area under
 /// the strip when the full-screen **Chat** tab is shown, or None when another tab fills it.
-pub(crate) fn layout(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, key: &ThreadKey) -> Option<egui::Rect> {
+pub(crate) fn layout(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, key: &ThreadKey, split_at: Option<f32>) -> Option<egui::Rect> {
     let full = ui.available_rect_before_wrap();
     let Some(area) = app.browsers.areas.get_mut(key) else {
         return Some(full);
     };
-    let full_screen = area.full_screen;
+    let full_screen = area.tabs_full_screen();
     let (pane, chat) = if full_screen {
         (full, None)
     } else {
-        // The chat column never goes below its minimum width (P314); the pane gets the rest.
-        let x = (full.left() + full.width() * area.ratio)
-            .min(full.right() - PANE_MIN.min(full.width() - CHAT_MIN))
-            .max(full.left() + CHAT_MIN.min(full.width()));
+        let x = split_at.unwrap_or_else(|| {
+            match yaac_core::shell_layout::chat_split(full.width(), area.ratio, false) {
+                yaac_core::shell_layout::ChatSplit::Split { chat, .. } => full.left() + chat,
+                yaac_core::shell_layout::ChatSplit::Tabs => full.center().x,
+            }
+        });
         let divider = egui::Rect::from_center_size(
             egui::pos2(x, full.center().y),
             egui::vec2(6., full.height()),
@@ -257,12 +257,11 @@ pub(crate) fn layout(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, k
         {
             area.ratio = ((pos.x - full.left()) / full.width().max(1.)).clamp(0.15, 0.85);
         }
-        ui.painter()
-            .vline(x, full.y_range(), egui::Stroke::new(1., app.p.border));
         let mut page = full;
-        page.min.x = divider.right().min(full.right());
+        page.min = egui::pos2(x, ui.max_rect().top() + text::CAPTION.line);
+        ui.painter().vline(x, page.y_range(), egui::Stroke::new(1., app.p.border));
         let mut chat = full;
-        chat.max.x = divider.left().max(full.left());
+        chat.max.x = x;
         (page, Some(chat))
     };
     let strip = egui::Rect::from_min_size(pane.min, egui::vec2(pane.width(), STRIP_H));
@@ -278,12 +277,12 @@ pub(crate) fn layout(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, k
         ui.ctx().request_repaint();
         return Some(full);
     };
-    if area.full_screen != full_screen {
+    if area.tabs_full_screen() != full_screen {
         ui.ctx().request_repaint();
     }
     let below = egui::Rect::from_min_max(egui::pos2(pane.left(), strip.bottom()), pane.max);
     tab_switch_overlay(ui.ctx(), app, key);
-    if area.full_screen && area.chat {
+    if area.tabs_full_screen() && area.chat {
         return Some(below);
     }
     ui.scope_builder(
@@ -482,7 +481,7 @@ fn strip_ui(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, key: &Thre
     let Some(area) = app.browsers.areas.get(key) else {
         return;
     };
-    let full = area.full_screen;
+    let full = area.tabs_full_screen();
     let mut infos = Vec::new();
     if full {
         let title = app
@@ -498,7 +497,11 @@ fn strip_ui(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, key: &Thre
     infos.extend(area.tabs.iter().map(|t| tab_info(app, area, t)));
     let current = if full && area.chat { Entry::Chat } else { Entry::Tab(area.active) };
     let marked = full && app.browsers.chat_marked(&app.client, map, key);
-    let right = [(if full { Tool::RestoreSplit } else { Tool::FullScreen }, None)];
+    let right = [(
+        if full { Tool::RestoreSplit } else { Tool::FullScreen },
+        area.fitted_tabs.then_some(yaac_core::pane_view::SPLIT_NEEDS_ROOM),
+        !area.fitted_tabs,
+    )];
     let view = TabStripView { scope: TabScope::Pane, tabs: infos, active: current };
     let favicon = |id| {
         #[cfg(feature = "preview")]
@@ -604,7 +607,7 @@ pub(crate) fn terminal_tab_menu(
 /// The Chat tab's attention mark painter.
 pub(crate) type ChatMark<'a> = &'a dyn Fn(&egui::Painter, egui::Pos2, egui::Color32);
 
-pub(crate) type StripButton<'a> = (Tool, Option<&'a str>);
+pub(crate) type StripButton<'a> = (Tool, Option<&'a str>, bool);
 
 /// What happened on a tab strip this frame.
 pub(crate) struct StripOut {
@@ -712,12 +715,12 @@ pub(crate) fn tab_strip(
     let mut out_rename_done = None;
 
     let mut right_edge = strip.right() - space::S;
-    for (i, (tool, tip)) in right.iter().enumerate() {
+    for (i, (tool, tip, enabled)) in right.iter().enumerate() {
         let rect = egui::Rect::from_center_size(
             egui::pos2(right_edge - row::ICON_HIT / 2., strip.center().y),
             egui::Vec2::splat(row::ICON_HIT),
         );
-        if tool_at(ui, p, rect, *tool, *tip, true).clicked() {
+        if tool_at(ui, p, rect, *tool, *tip, *enabled).clicked() {
             out_right = Some(i);
         }
         right_edge = rect.left() - space::XS;

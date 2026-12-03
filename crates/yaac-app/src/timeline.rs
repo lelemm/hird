@@ -34,6 +34,8 @@ pub(crate) struct TimelineUi {
     pub force_cursor: Option<usize>,
     /// Screenshots and tests: show this message's time as if it were hovered.
     pub force_stamp: Option<ItemId>,
+    /// A screenshot pin inside an item, past the upper half of a long card.
+    pub force_inset: Option<yaac_core::history::Anchor>,
     /// The dashes as last drawn, in screen coordinates (tests click them).
     pub dashes: Vec<Rect>,
     /// An expanded dash when several prompts share one mark.

@@ -415,14 +415,6 @@ pub(crate) fn fork(p: &Painter, c: Pos2, d: f32, col: Color32) {
     }
 }
 
-/// A check mark (done; "Copied").
-pub(crate) fn check(p: &Painter, c: Pos2, d: f32, col: Color32) {
-    let p = &soft(p);
-    let w = (d * 0.1).max(1.3);
-    let s = d * 0.36;
-    p.line(vec![pos2(c.x - s, c.y), pos2(c.x - s * 0.3, c.y + s * 0.7), pos2(c.x + s, c.y - s * 0.6)], stroke(col, w));
-}
-
 /// The sidebar toggle: a frame with a narrow left column.
 #[allow(dead_code, reason = "retired from the sidebar, strip, dock and title bar by the icon table; the other screens migrate scene by scene")]
 pub(crate) fn sidebar(p: &Painter, c: Pos2, d: f32, col: Color32) {
@@ -434,29 +426,6 @@ pub(crate) fn sidebar(p: &Painter, c: Pos2, d: f32, col: Color32) {
     p.line_segment([pos2(x, r.top()), pos2(x, r.bottom())], stroke(col, w));
 }
 
-/// A paper clip: the attachment button. One wire: up the right side, round the top, down the
-/// left side, round a smaller bottom, and up the middle.
-pub(crate) fn paperclip(p: &Painter, c: Pos2, d: f32, col: Color32) {
-    let p = &soft(p);
-    use std::f32::consts::PI;
-    let w = (d * 0.08).max(1.3);
-    let arc = |cx: f32, cy: f32, r: f32, from: f32, to: f32| -> Vec<Pos2> {
-        (0..=10).map(|i| {
-            let a = from + (to - from) * i as f32 / 10.0;
-            pos2(cx + r * a.cos(), cy + r * a.sin())
-        }).collect()
-    };
-    let (top, bot) = (c.y - d * 0.42, c.y + d * 0.42);
-    let r = d * 0.2;
-    let rb = d * 0.12;
-    let mut pts = vec![pos2(c.x + r, c.y + d * 0.1), pos2(c.x + r, top + r)];
-    pts.extend(arc(c.x, top + r, r, 0.0, -PI));
-    pts.push(pos2(c.x - r, bot - rb));
-    pts.extend(arc(c.x - r + rb, bot - rb, rb, PI, 0.0));
-    pts.push(pos2(c.x - r + 2.0 * rb, top + r + d * 0.08));
-    p.line(pts, stroke(col, w));
-}
-
 /// Three dots in a row: more actions (a section header's menu, D138).
 #[allow(dead_code, reason = "retired from the sidebar, strip, dock and title bar by the icon table; the other screens migrate scene by scene")]
 pub(crate) fn dots(p: &Painter, c: Pos2, d: f32, col: Color32) {
@@ -465,25 +434,6 @@ pub(crate) fn dots(p: &Painter, c: Pos2, d: f32, col: Color32) {
     for i in [-1.0, 0.0, 1.0] {
         p.circle_filled(pos2(c.x + i * d * 0.3, c.y), r, col);
     }
-}
-
-/// A small cross: remove.
-pub(crate) fn close(p: &Painter, c: Pos2, d: f32, col: Color32) {
-    let p = &soft(p);
-    let w = (d * 0.1).max(1.3);
-    let s = d * 0.26;
-    p.line_segment([pos2(c.x - s, c.y - s), pos2(c.x + s, c.y + s)], stroke(col, w));
-    p.line_segment([pos2(c.x - s, c.y + s), pos2(c.x + s, c.y - s)], stroke(col, w));
-}
-
-/// Not allowed: a ring with a diagonal bar (a drop that is refused, D144).
-pub(crate) fn blocked(p: &Painter, c: Pos2, d: f32, col: Color32) {
-    let p = &soft(p);
-    let w = (d * 0.1).max(1.3);
-    let r = d * 0.38;
-    p.circle_stroke(c, r, stroke(col, w));
-    let s = r * std::f32::consts::FRAC_1_SQRT_2;
-    p.line_segment([pos2(c.x - s, c.y - s), pos2(c.x + s, c.y + s)], stroke(col, w));
 }
 
 /// A connection: two nodes joined by a link; crossed out when there is none (the hub cannot

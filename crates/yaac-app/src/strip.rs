@@ -62,11 +62,16 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, now
     y += CELL;
     // The foot, bottom up: Settings, the usage bars with the hub mark, the needs-you count.
     let mut foot = side.bottom() - row::INSET - CELL;
+    let panel = crate::limits_ui::panel(ui, app, now).unwrap_or_default();
+    let usage = crate::limits_ui::usage(&panel);
+    let needs = needs_you(&app.client.state, map, now).len();
+    let status_height = CELL + USAGE_H * usage.len() as f32;
+    let notice_bottom = foot - status_height - if needs > 0 { CELL } else { 0.0 } - space::S;
+    crate::sidebar::floating_notice(ui, app, pos2(side.right() + space::S, notice_bottom), actions);
     if button(ui, cell(foot), "settings", &crate::commander::tip(app, "Settings", Cmd::Settings), icon::GEAR).clicked() {
         actions.push(Action::Settings(true));
     }
-    foot = status(ui, app, now, cx, foot, actions);
-    let needs = needs_you(&app.client.state, map, now).len();
+    foot = status(ui, app, &panel, &usage, cx, foot, actions);
     if needs > 0 {
         let w = ux_side::needs_width(ui, needs).min(side.width() - space::XS * 2.0);
         foot -= CELL;
@@ -223,10 +228,8 @@ fn label(ui: &mut egui::Ui, app: &mut YaacApp, s: &Section, width: f32, actions:
 
 /// The foot's Usage and hub button: one bar per provider (its glyph over it), then the hub
 /// mark, ending at `bottom`; it opens the footer's popover. Returns its top.
-fn status(ui: &mut egui::Ui, app: &mut YaacApp, now: i64, cx: f32, bottom: f32, actions: &mut Vec<Action>) -> f32 {
+fn status(ui: &mut egui::Ui, app: &mut YaacApp, panel: &yaac_core::limits::Panel, usage: &[ux_side::Usage<'_>], cx: f32, bottom: f32, actions: &mut Vec<Action>) -> f32 {
     let p = app.p;
-    let panel = crate::limits_ui::panel(ui, app, now).unwrap_or_default();
-    let usage = crate::limits_ui::usage(&panel);
     // As wide as the needs-you count above it: the strip less 4 on each side.
     let h = CELL + USAGE_H * usage.len() as f32;
     let half = CELL / 2.0 + space::XS;
@@ -243,7 +246,7 @@ fn status(ui: &mut egui::Ui, app: &mut YaacApp, now: i64, cx: f32, bottom: f32, 
         painter.rect_filled(rect, yaac_core::design::radius::CONTROL, p.hover);
     }
     let mut y = rect.top();
-    for u in &usage {
+    for u in usage {
         ux::provider_glyph(painter, pos2(cx, y + space::XS + text::CAPTION.size / 2.0), text::CAPTION.size, u.kind, u.stale, &p);
         ux_side::usage_bar(painter, &p, cx - yaac_core::design::usage::BAR_W / 2.0, y + USAGE_H - space::XS - yaac_core::design::usage::SEGMENT / 2.0, u);
         y += USAGE_H;
@@ -258,7 +261,7 @@ fn status(ui: &mut egui::Ui, app: &mut YaacApp, now: i64, cx: f32, bottom: f32, 
     let mut demo = false;
     ux_side::placed(ux_side::popup(egui::Popup::from_toggle_button_response(&resp)), resp.rect).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
         ux_side::surface_frame(&p, space::S).show(ui, |ui| {
-            demo = crate::sidebar::status_popover(ui, app, &panel, resp.id, actions);
+            demo = crate::sidebar::status_popover(ui, app, panel, resp.id, actions);
         });
     });
     if demo {

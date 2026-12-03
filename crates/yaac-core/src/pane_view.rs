@@ -34,6 +34,8 @@ pub enum TabScope {
     Terminal,
 }
 
+pub const SPLIT_NEEDS_ROOM: &str = "Widen the window to show both columns";
+
 impl TabScope {
     pub const fn anchor(self) -> &'static str {
         match self {

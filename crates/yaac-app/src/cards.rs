@@ -526,6 +526,7 @@ fn approval_buttons(
         }
         card_focused |= resp.has_focus();
         if resp.has_focus() {
+            ui.memory_mut(|m| m.set_focus_lock_filter(resp.id, egui::EventFilter { escape: true, ..Default::default() }));
             v.ui.card_focus = Some(item.id.clone());
         }
     }
@@ -753,7 +754,14 @@ fn permission_body(
         GroupButton::new(Quiet, "Deny", Some("Esc")),
         GroupButton::new(Quiet, "Always allow in this chat", None),
     ];
-    for (index, button) in ux::action_group(ui, &p, &buttons, Some((0, 1)), None).decisions {
+    let group = ux::action_group(ui, &p, &buttons, Some((0, 1)), None);
+    if v.ui.focus_card.as_ref() == Some(&item.id) {
+        let rect = group.decisions.iter().fold(egui::Rect::NOTHING, |rect, (_, button)| rect.union(button.rect));
+        if !ui.clip_rect().contains_rect(rect) {
+            ui.scroll_to_rect(rect, Some(egui::Align::Center));
+        }
+    }
+    for (index, button) in group.decisions {
         let id = ["allow", "deny", "always"][index];
         crate::anchors::record_visible(ui.ctx(), ui.clip_rect(), format!("transcript.card.{}.permission:{id}", r.request_id),
             crate::anchors::Anchor { visual: button.rect, hit: Some(button.rect), text: None });
@@ -761,7 +769,10 @@ fn permission_body(
             button.request_focus();
             v.ui.focus_card = None;
         }
-        focused |= button.has_focus();
+        if button.has_focus() {
+            focused = true;
+            ui.memory_mut(|m| m.set_focus_lock_filter(button.id, egui::EventFilter { escape: true, ..Default::default() }));
+        }
         if button.clicked() {
             decision = Some(decisions[index]);
         }

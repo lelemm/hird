@@ -9,7 +9,7 @@ use yaac_core::agents::{AgentRow, AgentsPanel, BudgetLine, DockEntry, RanOut, Fl
 use yaac_core::attention::Mark;
 use yaac_core::hover::Region;
 
-use yaac_core::design::{icon, row as rowm, space, text};
+use yaac_core::design::{Interaction, icon, row as rowm, space, text};
 
 use crate::app::{Action, Menu, YaacApp};
 use crate::theme::{self, Palette, size};
@@ -212,9 +212,59 @@ fn more_item(painter: &egui::Painter, r: Rect, m: &Overflow, p: &Palette) {
     }
 }
 
+/// The single Related agents button in the title bar when the pill would cover the chat.
+pub(crate) fn compact_button(ui: &egui::Ui, app: &mut YaacApp, key: &yaac_core::ThreadKey, panel: &AgentsPanel, rect: Rect) -> egui::Response {
+    let view = yaac_core::agents::compact_trigger(panel);
+    let p = app.p;
+    let id = egui::Id::unique(("agents-compact", key));
+    let response = ui.interact(rect, id, Sense::click());
+    let open = app.ui.compact_agents_open.as_ref() == Some(key);
+    let st = Interaction { open, ..ux_side::state(&response, "agents.compact") };
+    ux::row_back(ui.painter(), &p, rect, st);
+    ux::row_front(ui.painter(), &p, rect, st);
+    let glyph = pos2(rect.center().x, rect.top() + rowm::ICON / 2.0);
+    ux::glyph(ui.painter(), glyph, rowm::ICON, icon::PEOPLE, p.text2);
+    if view.attention {
+        ux::glyph(ui.painter(), pos2(rect.right() - text::CAPTION.size / 2.0, glyph.y), text::CAPTION.size, icon::NEEDS_YOU, p.failed);
+    }
+    let g = ux_side::elided(ui, &view.count.to_string(), &ux::font(text::CAPTION), p.text2, rect.width() - space::XS);
+    let x = rect.center().x - g.size().x / 2.0;
+    let ink = ux_side::put(ui.painter(), g, x, rect.top() + rowm::ICON, text::CAPTION.line, p.text2);
+    ux_side::record_visible(ui, "agents.compact", Painted { visual: rect, hit: rect, text: Some(ink) });
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &view.label));
+    #[cfg(feature = "desktop")]
+    ui.ctx().accesskit_node_builder(id, |node| node.set_expanded(open));
+    if response.has_focus() {
+        ui.memory_mut(|m| m.set_focus_lock_filter(id, egui::EventFilter { vertical_arrows: true, ..Default::default() }));
+    }
+    let down = response.has_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown));
+    if response.clicked() || down {
+        app.ui.compact_agents_open = if open && !down { None } else { Some(key.clone()) };
+        app.ui.card_focus_dock = app.ui.compact_agents_open.is_some();
+        ui.ctx().request_repaint();
+    }
+    if app.ui.open_budget_menu {
+        app.ui.compact_agents_open = Some(key.clone());
+    }
+    response.on_hover_text(view.label)
+}
+
 /// The pill, or the card while hovered. Floats over the thread; takes no layout column.
 pub(crate) fn floating(ctx: &egui::Context, app: &mut YaacApp, thread: Rect, panel: &AgentsPanel, actions: &mut Vec<Action>) {
-    let card = app.ui.panel == PanelMode::Card;
+    floating_at(ctx, app, thread, panel, None, actions);
+}
+
+pub(crate) fn floating_compact(ctx: &egui::Context, app: &mut YaacApp, thread: Rect, panel: &AgentsPanel, trigger: &egui::Response, actions: &mut Vec<Action>) {
+    if app.ui.compact_agents_open.as_ref() == app.client.state.selected_thread() && app.ui.compact_agents_open.is_some() {
+        floating_at(ctx, app, thread, panel, Some(trigger), actions);
+    }
+}
+
+fn floating_at(ctx: &egui::Context, app: &mut YaacApp, thread: Rect, panel: &AgentsPanel, compact: Option<&egui::Response>, actions: &mut Vec<Action>) {
+    if compact.is_none() && app.ui.open_budget_menu && panel.budget.is_some() {
+        app.ui.floating_budget_open = true;
+    }
+    let card = app.ui.panel == PanelMode::Card || compact.is_some() || app.ui.floating_budget_open;
     let now = app.now();
     let all = card_groups(panel);
     if card {
@@ -229,7 +279,7 @@ pub(crate) fn floating(ctx: &egui::Context, app: &mut YaacApp, thread: Rect, pan
     let (pill_extra, card_extra) = budget_extra(panel);
     let pill_h = pill_height(&pl) + pill_extra;
     let card_h = card_height(&all, thread) + card_extra;
-    if let Some(mut fraction) = app.ui.pill_drag {
+    if let Some(mut fraction) = app.ui.pill_drag.filter(|_| compact.is_none()) {
         let travel = thread.height() - pill_h - 8.0;
         if travel > 0.0 && let Some(pointer) = ctx.pointer_interact_pos() {
             // Keep the top of the collapsed pill under the former header grip.
@@ -244,7 +294,11 @@ pub(crate) fn floating(ctx: &egui::Context, app: &mut YaacApp, thread: Rect, pan
             app.ui.pill_wait_for_exit = true;
         }
     }
-    let (strip, card_rect) = floating_regions(thread, pill_h, card_h, app.ui.pill_drag.unwrap_or(app.ui.pill_position));
+    let (strip, mut card_rect) = floating_regions(thread, pill_h, card_h, app.ui.pill_drag.unwrap_or(app.ui.pill_position));
+    if let Some(trigger) = compact {
+        let right = trigger.rect.right().min(thread.right() - space::S).max(thread.left() + CARD_W + space::S);
+        card_rect = Rect::from_min_size(pos2(right - CARD_W, thread.top() + space::S), card_rect.size());
+    }
     let width = if card { CARD_W } else { PILL_W };
     let pos = if card { card_rect.min } else { strip.min };
     let mut any_focus = false;
@@ -274,20 +328,22 @@ pub(crate) fn floating(ctx: &egui::Context, app: &mut YaacApp, thread: Rect, pan
                     // title after it.
                     ui.add_space(CARD_ROW_INSET + rowm::PAD_X);
                     ui.spacing_mut().item_spacing.x = rowm::GAP;
-                    let (grip, drag) = ui.allocate_exact_size(vec2(rowm::SLOT, rowm::ONE), Sense::drag());
-                    let drag = drag.on_hover_cursor(egui::CursorIcon::ResizeVertical).on_hover_text("Move Related agents");
-                    let ink = if drag.hovered() || drag.dragged() { p.text } else { p.text2 };
-                    for y in [-3.0, 0.0, 3.0] {
-                        let center = grip.center() + vec2(0.0, y);
-                        ui.painter().hline((center.x - 4.0)..=(center.x + 4.0), center.y, Stroke::new(1.0, ink));
+                    if compact.is_none() {
+                        let (grip, drag) = ui.allocate_exact_size(vec2(rowm::SLOT, rowm::ONE), Sense::drag());
+                        let drag = drag.on_hover_cursor(egui::CursorIcon::ResizeVertical).on_hover_text("Move Related agents");
+                        let ink = if drag.hovered() || drag.dragged() { p.text } else { p.text2 };
+                        for y in [-3.0, 0.0, 3.0] {
+                            let center = grip.center() + vec2(0.0, y);
+                            ui.painter().hline((center.x - 4.0)..=(center.x + 4.0), center.y, Stroke::new(1.0, ink));
+                        }
+                        if drag.drag_started() {
+                            app.ui.pill_drag = Some(app.ui.pill_position);
+                            app.ui.hover.close();
+                            actions.push(Action::Panel(PanelInput::Leave));
+                            ctx.request_repaint();
+                        }
                     }
-                    if drag.drag_started() {
-                        app.ui.pill_drag = Some(app.ui.pill_position);
-                        app.ui.hover.close();
-                        actions.push(Action::Panel(PanelInput::Leave));
-                        ctx.request_repaint();
-                    }
-                    let t = ux_side::galley(ui, "Related agents", ux::font(text::ROW_TITLE), p.text);
+                    let t = ux_side::galley(ui, yaac_core::agents::RELATED_AGENTS, ux::font(text::ROW_TITLE), p.text);
                     let (tr, _) = ui.allocate_exact_size(t.size(), Sense::hover());
                     ui.painter().galley(tr.min, t, p.text);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -299,6 +355,8 @@ pub(crate) fn floating(ctx: &egui::Context, app: &mut YaacApp, thread: Rect, pan
                         }
                         any_focus |= d.has_focus();
                         if d.clicked() {
+                            app.ui.compact_agents_open = None;
+                            app.ui.floating_budget_open = false;
                             actions.push(Action::Panel(PanelInput::Dock));
                         }
                         any_focus |= mark_all_as_read(ui, &p, all.iter().flat_map(|(_, rows)| rows.iter().copied()), actions);
@@ -405,6 +463,36 @@ pub(crate) fn floating(ctx: &egui::Context, app: &mut YaacApp, thread: Rect, pan
     });
     app.p = base_p;
     app.ui.card_to_hidden = to_hidden;
+    if let Some(trigger) = compact {
+        let area = resp.response.rect;
+        crate::anchors::record_visible(ctx, ctx.content_rect(), "agents.compact.card", crate::anchors::Anchor { visual: area, hit: None, text: None });
+        let inside = resp.response.container_contains_pointer() && ctx.input(|i| i.focused);
+        dock_hover(app, ctx, inside, hovered);
+        let escape = app.ui.commander.is_none() && !crate::ux_dialog::any_open(ctx)
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        let away = !egui::Popup::is_any_open(ctx) && ctx.input(|i| {
+            i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|pt| !area.contains(pt) && !trigger.rect.contains(pt))
+        });
+        if escape || away {
+            app.ui.compact_agents_open = None;
+            if escape {
+                trigger.request_focus();
+            }
+            ctx.request_repaint();
+        }
+        return;
+    }
+    if app.ui.floating_budget_open {
+        let escape = !crate::ux_dialog::any_open(ctx) && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        let away = !egui::Popup::is_any_open(ctx) && ctx.input(|i| {
+            i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|pt| !resp.response.rect.contains(pt))
+        });
+        if escape || away {
+            app.ui.floating_budget_open = false;
+            ctx.request_repaint();
+        }
+        return;
+    }
     if card {
         // From the pill by keyboard: the card holds the keys until a control in it has them.
         let focused_elsewhere = !any_focus && ctx.memory(|m| m.focused()).is_some();

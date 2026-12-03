@@ -31,26 +31,47 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, now
     ui.painter().rect_filled(full, 0.0, p.bg);
     let narrow = full.width() < NARROW;
     let selected = app.client.state.selected_thread().cloned();
-    // No related agent known in the index: no panel (not an empty pill).
-    // A pane tab in full screen hides the chat; the full-screen Chat tab shows it.
-    let full_browser = selected.as_ref().is_some_and(|k| !app.browsers.chat_visible(k));
-    let panel = selected.as_ref().filter(|_| !full_browser).and_then(|k| agents_panel(&app.client.state, map, k)).filter(|p| p.all().next().is_some());
-    let docked = panel.is_some() && app.ui.panel == PanelMode::Docked && !narrow;
-    // With a side pane open the Related agents panel belongs to the chat column, left of the
-    // pane (docs/12-files.md#where-the-pane-sits); the thread view leaves room for it.
-    let pane = selected.as_ref().is_some_and(|k| app.browsers.areas.contains_key(k));
-    app.ui.chat_dock_width = (docked && pane).then_some(app.ui.agents_width);
-    app.ui.chat_dock = None;
-    app.ui.chat_column = None;
-    app.ui.chat_gutter = panel.is_some() && !docked;
-    app.ui.terminal_top = None;
-    app.ui.chat_agents = pane && panel.is_some();
-    // The sidebar's own width, or the strip (collapsed, or a window too narrow for it).
     let side_w = app.ui.sidebar.shown(narrow);
     let strip = side_w <= yaac_core::strip::STRIP_WIDTH;
     let side = egui::Rect::from_min_max(full.min, egui::pos2(full.left() + side_w, full.bottom()));
+    let panel = selected.as_ref().and_then(|k| agents_panel(&app.client.state, map, k)).filter(|p| p.all().next().is_some());
+    let pane = selected.as_ref().is_some_and(|k| app.browsers.areas.contains_key(k));
+    let docked = panel.is_some() && app.ui.panel == PanelMode::Docked && !narrow;
     let right = if docked && !pane { egui::Rect::from_min_max(egui::pos2(full.right() - app.ui.agents_width.min(full.width() * 0.4), full.top()), full.max) } else { egui::Rect::NOTHING };
     let center = egui::Rect::from_min_max(egui::pos2(side.right(), full.top()), egui::pos2(if docked && !pane { right.left() } else { full.right() }, full.bottom()));
+    use yaac_core::design::{row, shell, space};
+    use yaac_core::shell_layout::{ChatSplit, chat_split};
+    let regular_min = shell::COLUMN_MIN + 2.0 * space::CHAT_GUTTER;
+    let floating_min = shell::COLUMN_MIN + 2.0 * shell::PILL_GUTTER;
+    let mut split = center;
+    let mut compact = false;
+    if let Some(key) = selected.as_ref()
+        && let Some(area) = app.browsers.areas.get_mut(key)
+    {
+        let fit = chat_split(center.width(), area.ratio, panel.is_some());
+        area.fit_tabs(matches!(fit, ChatSplit::Tabs));
+        if !area.tabs_full_screen() && let ChatSplit::Split { chat, compact_agents } = fit {
+            split.max.x = center.left() + chat;
+            compact = compact_agents;
+        }
+    }
+    let full_browser = selected.as_ref().is_some_and(|k| !app.browsers.chat_visible(k));
+    let panel = panel.filter(|_| !full_browser);
+    let mut text_region = split;
+    let dock_room = split.width() - regular_min;
+    if docked && pane && panel.is_some() && dock_room >= yaac_core::prefs::AGENTS_MIN_WIDTH {
+        text_region.max.x -= dock_room.min(app.ui.agents_width);
+    }
+    let chat_dock = (text_region.right() < split.right()).then(|| split.with_min_x(text_region.right()));
+    let owns_float = panel.is_some() && chat_dock.is_none() && (!docked || pane);
+    compact = owns_float && (compact || split.width() < floating_min);
+    app.ui.chat_column = pane.then_some(split);
+    app.ui.chat_dock = chat_dock;
+    app.ui.chat_gutter = owns_float && !compact;
+    app.ui.terminal_top = None;
+    if !compact || app.ui.compact_agents_open.as_ref() != selected.as_ref() {
+        app.ui.compact_agents_open = None;
+    }
     // Use raw input, since a click in blank transcript space also counts. This runs before
     // the thread widgets consume keys, and never reports hover, focus, or streamed content.
     if ui.input(|i| i.focused) && !egui::Popup::is_any_open(ui.ctx()) {
@@ -105,27 +126,35 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, now
         draw_dock(ui, app, panel, below(right), below(right), actions);
     }
     let header = selected.as_ref().and_then(|key| yaac_core::header::header(&app.client.state, map, key));
-    if let (Some(header), Some(key)) = (&header, &selected) {
-        // The title on the content column's edge, computed now from the same inputs the
-        // thread view uses below (not last frame's).
-        let column = crate::thread::content_column(app, key, below(center));
-        // From the column's edge (the state mark hangs left of it, in the gutter).
+    let margin = if app.ui.chat_gutter { shell::PILL_GUTTER.max(space::CHAT_GUTTER) } else { space::CHAT_GUTTER };
+    let column = crate::thread::column_with(below(text_region), app.ui.chat_width, margin);
+    let title_limit = full.right() - crate::titlebar::THREAD_CONTROLS_WIDTH - app.updater.title_width();
+    let compact_rect = compact.then(|| {
+        let right = title_limit.min(split.right()) - space::S;
+        let center_y = full.top() + crate::titlebar::HEIGHT / 2.0;
+        egui::Rect::from_center_size(egui::pos2(right - row::ICON_HIT / 2.0, center_y), egui::Vec2::splat(row::ICON_HIT))
+    });
+    if let Some(header) = &header {
+        let title_limit = compact_rect.map_or(title_limit, |r| r.left() - space::S);
         let caption = egui::Rect::from_min_max(
             egui::pos2(column.left().max(center.left()), center.top()),
-            egui::pos2(full.right() - crate::titlebar::THREAD_CONTROLS_WIDTH - app.updater.title_width(), full.top() + crate::titlebar::HEIGHT),
+            egui::pos2(title_limit, full.top() + crate::titlebar::HEIGHT),
         );
         ui.scope_builder(egui::UiBuilder::new().max_rect(caption).id_salt("thread-title"), |ui| {
             ui.set_clip_rect(caption);
             crate::thread::title_row(ui, &p, header, column, actions);
         });
     }
+    let compact_button = compact_rect.zip(panel.as_ref()).zip(selected.as_ref()).map(|((rect, panel), key)| {
+        crate::agents_ui::compact_button(ui, app, key, panel, rect)
+    });
     let preview_target = |app: &YaacApp| selected.as_ref().and_then(|key| app.ui.dock_preview.target(key)).cloned();
     let drawn_target = preview_target(app);
     let content = if selected.is_some() { below(center) } else { center };
     let previewing = ui.scope_builder(egui::UiBuilder::new().max_rect(content).id_salt("center"), |ui| {
         ui.set_clip_rect(content);
         match app.client.state.selection.clone() {
-            Selection::Thread(key) => return crate::thread::show(ui, app, map, &key, header.as_ref(), now, actions),
+            Selection::Thread(key) => return crate::thread::show(ui, app, map, &key, header.as_ref(), column, now, actions),
             Selection::NewThread(id) => crate::composer::draft_view(ui, app, id, actions),
             _ if yaac_core::first_run::is_first_run(&app.client.state) => crate::first_run::show(ui, app, actions),
             // The hub in this PC's WSL could not be brought to this build (P423): say why, Retry.
@@ -198,7 +227,11 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, now
             c
         });
         if let Some(column) = column {
-            crate::agents_ui::floating(ui.ctx(), app, column, panel, actions);
+            if let Some(trigger) = &compact_button {
+                crate::agents_ui::floating_compact(ui.ctx(), app, column, panel, trigger, actions);
+            } else {
+                crate::agents_ui::floating(ui.ctx(), app, column, panel, actions);
+            }
         }
         column
     } else {

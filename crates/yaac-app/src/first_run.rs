@@ -179,7 +179,11 @@ pub(crate) fn choose_hub(ui: &mut egui::Ui, app: &mut YaacApp, actions: &mut Vec
                 actions.push(Action::UseThisComputer);
             }
             if let Some(e) = app.local_hub_error() {
-                ui.label(RichText::new(e).font(theme::ui(size::SMALL)).color(p.failed));
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = yaac_core::design::space::S;
+                    crate::ux::status_glyph(ui, yaac_core::design::icon::ERROR, p.failed, yaac_core::design::text::CAPTION.line);
+                    ui.label(widgets::secondary(e, &p));
+                });
             }
         });
         card(ui, &p, card_w, |ui| {
@@ -206,7 +210,11 @@ pub(crate) fn choose_hub(ui: &mut egui::Ui, app: &mut YaacApp, actions: &mut Vec
                 actions.push(Action::TryHub(address, label));
             }
             if let Some(e) = app.hub_add_error() {
-                ui.label(RichText::new(e).font(theme::ui(size::SMALL)).color(p.failed));
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = yaac_core::design::space::S;
+                    crate::ux::status_glyph(ui, yaac_core::design::icon::ERROR, p.failed, yaac_core::design::text::CAPTION.line);
+                    ui.label(widgets::secondary(e, &p));
+                });
             }
         });
     });

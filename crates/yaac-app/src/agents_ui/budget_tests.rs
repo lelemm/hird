@@ -143,3 +143,68 @@ fn the_time_limit_menu_extends_the_allowance_without_resuming_by_pointer_or_keyb
         assert!(matches!(actions.as_slice(), [Action::SetTimeLimit(r, Some(secs))] if *r == root && *secs == expect), "opener {opener}: {actions:?}");
     }
 }
+
+#[test]
+fn custom_hours_and_remove_change_the_limit_without_resetting_the_clock() {
+    use egui::{Key, Modifiers, PointerButton};
+    let ctx = egui::Context::default();
+    let mut app = app(&ctx, Some(Scene::BudgetOutOfTime));
+    app.ui.panel = PanelMode::Docked;
+    crate::anchors::enable(true);
+    let root = threads::orchestrator().address();
+    let hit = |id: &str| crate::anchors::snapshot(&ctx)[id].hit.unwrap().center();
+    let click_control = |app: &mut YaacApp, id, time| frame(&ctx, app, click(hit(id), PointerButton::Primary), time).1;
+    frame(&ctx, &mut app, vec![], 0.1);
+    frame(&ctx, &mut app, vec![], 0.2);
+    let old = &app.client.state.budgets[&root];
+    assert_eq!(old.allowance.wall_clock_secs, 12 * 3600);
+    assert!(old.exhausted);
+    let acted = old.acted_at.clone();
+
+    assert!(click_control(&mut app, "agents.budget.time", 0.3).is_empty());
+    frame(&ctx, &mut app, vec![], 0.4);
+    click_control(&mut app, "agents.budget.hours", 0.5);
+    let select = Event::Key {
+        key: Key::A, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::COMMAND,
+    };
+    frame(&ctx, &mut app, vec![select, Event::Text("7".into())], 0.6);
+    frame(&ctx, &mut app, vec![], 0.7);
+    let actions = click_control(&mut app, "agents.budget.add", 0.8);
+    assert!(matches!(actions.as_slice(), [Action::SetTimeLimit(r, Some(75_600))] if *r == root), "{actions:?}");
+    app.apply(actions);
+    app.pump_demo();
+    let state = &app.client.state.budgets[&root];
+    assert_eq!(state.allowance.wall_clock_secs, 75_600);
+    assert_eq!(state.acted_at, acted);
+
+    frame(&ctx, &mut app, vec![], 0.9);
+    click_control(&mut app, "agents.budget.time", 1.0);
+    frame(&ctx, &mut app, vec![], 1.1);
+    let actions = click_control(&mut app, "menu.item.agents.budget.choice.4", 1.2);
+    assert!(matches!(actions.as_slice(), [Action::SetTimeLimit(r, None)] if *r == root), "{actions:?}");
+    app.apply(actions);
+    app.pump_demo();
+    let state = &app.client.state.budgets[&root];
+    assert!(!state.allowance.time_limited());
+    assert_eq!(state.acted_at, acted);
+    let calls = app.demo.as_ref().unwrap().requests();
+    assert!(!calls.iter().any(|(_, method, p)| method == "mesh/budget" && p["action"] == "continue"));
+}
+
+#[test]
+fn continue_after_the_turn_limit_requests_another_allowance() {
+    let ctx = egui::Context::default();
+    let mut app = app(&ctx, Some(Scene::BudgetReached));
+    app.ui.panel = PanelMode::Docked;
+    crate::anchors::enable(true);
+    let root = threads::orchestrator().address();
+    assert!(app.client.state.budgets[&root].exhausted);
+    frame(&ctx, &mut app, vec![], 0.1);
+    frame(&ctx, &mut app, vec![], 0.2);
+    let resume = crate::anchors::snapshot(&ctx)["agents.budget.continue"].hit.unwrap().center();
+    let (_, actions) = frame(&ctx, &mut app, click(resume, egui::PointerButton::Primary), 0.3);
+    assert!(matches!(actions.as_slice(), [Action::ContinueBudget(r)] if *r == root), "{actions:?}");
+    app.apply(actions);
+    app.pump_demo();
+    assert!(!app.client.state.budgets[&root].exhausted);
+}
