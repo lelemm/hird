@@ -58,7 +58,7 @@ pub(crate) fn sections_for_query(app: &YaacApp, map: &AttentionMap, now: i64, qu
     let mut sections = sections(&app.client.state, map, app.ui.grouping, app.ui.ordering, query, open, now, app.zone);
     for section in &mut sections {
         if query.trim().is_empty() && is_collapsible_group(section) && app.ui.collapsed_groups.contains(&section.id) {
-            section.collapsed = true;
+            section.collapsed = !section.collapsed;
             if section.kind == SectionKind::Group
                 && let Some(header) = &mut section.header
             {
@@ -70,7 +70,7 @@ pub(crate) fn sections_for_query(app: &YaacApp, map: &AttentionMap, now: i64, qu
 }
 
 fn is_collapsible_group(section: &Section) -> bool {
-    section.header.is_some() && matches!(section.kind, SectionKind::Group | SectionKind::Pinned)
+    section.header.is_some() && matches!(section.kind, SectionKind::Group | SectionKind::Pinned | SectionKind::UnplacedWorkers)
 }
 
 pub(crate) fn can_toggle_section(app: &YaacApp, section: &Section) -> bool {
@@ -1097,6 +1097,7 @@ pub(crate) fn row(ui: &mut egui::Ui, app: &mut YaacApp, s: &Section, r: usize, r
         RowRight::Age(a) => a.clone(),
         RowRight::Machine { name, muted } => if *muted { format!("{name} · muted") } else { name.clone() },
         RowRight::Until(u) => u.clone(),
+        RowRight::WorkerFlags(flags) => (*flags).to_owned(),
     };
     let g = ui.fonts_mut(|f| f.layout_no_wrap(right_text, font.clone(), p.text2));
     let rx = rect.right() - 8.0 - g.size().x;

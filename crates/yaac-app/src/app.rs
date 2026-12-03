@@ -4499,6 +4499,63 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn unresolved_worker_fold_counts_and_reveals_muted_and_archived_rows() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        crate::screenshot::worker_cascade_demo(&mut app, "folded");
+        let workers = [threads::users(), threads::billing(), threads::ci()];
+        let group = yaac_core::sidebar::unresolved_workers_id(Some(&"devbox".into()));
+        keys(&ctx, &mut app, vec![]);
+        let map = yaac_core::attention::AttentionMap::compute(&app.client.state);
+        let sections = crate::sidebar::window_sections(&app, &map, app.now());
+        let section = sections.iter().find(|section| section.id == group).unwrap();
+        assert!(section.collapsed);
+        assert_eq!(section.header.as_ref().unwrap().left, "Parent not found on devbox · 3");
+        assert!(workers.iter().all(|worker| !app.ui.list_order.contains(worker)));
+        let at = app.ui.list_heads.iter().find(|(id, _)| id == &group).unwrap().1.center();
+        click_at(&ctx, &mut app, at, egui::PointerButton::Primary, Modifiers::NONE);
+        keys(&ctx, &mut app, vec![]);
+        assert!(workers.iter().all(|worker| app.ui.list_order.contains(worker)));
+        assert!(!app.ui.muted_open && !app.ui.archived_open);
+
+        let mut restored = demo_app(&egui::Context::default());
+        crate::screenshot::worker_cascade_demo(&mut restored, "folded");
+        let fold_pref = yaac_core::prefs::keys::COLLAPSED_GROUPS;
+        restored.apply_stored_prefs(&[(fold_pref.into(), app.ui.prefs().value(fold_pref))]);
+        let restored_map = yaac_core::attention::AttentionMap::compute(&restored.client.state);
+        assert!(!crate::sidebar::window_sections(&restored, &restored_map, restored.now())
+            .iter().find(|s| s.id == group).unwrap().collapsed);
+
+        let at = app.ui.list_heads.iter().find(|(id, _)| id == &group).unwrap().1.center();
+        click_at(&ctx, &mut app, at, egui::PointerButton::Primary, Modifiers::NONE);
+        keys(&ctx, &mut app, vec![]);
+        assert!(workers.iter().all(|worker| !app.ui.list_order.contains(worker)));
+        app.ui.search = "Clean up the CI job".into();
+        keys(&ctx, &mut app, vec![]);
+        assert_eq!(app.ui.list_order, [threads::ci()]);
+    }
+
+    #[test]
+    fn needs_you_keyboard_reaches_a_protected_worker_when_its_parent_disconnects() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        crate::screenshot::worker_cascade_demo(&mut app, "protected");
+        let worker = threads::index();
+        let parent_target = yaac_protocol::TargetId::new("devbox");
+        for status in [yaac_protocol::attach::ConnectionStatus::Offline, yaac_protocol::attach::ConnectionStatus::Connected] {
+            let target = app.client.state.targets.iter_mut().find(|target| target.entry.id == parent_target).unwrap();
+            target.entry.state.status = status;
+            target.commands_current = target.connected();
+            app.apply(vec![Action::Open(threads::parser())]);
+            keys(&ctx, &mut app, vec![]);
+            assert_ne!(app.client.state.selected_thread(), Some(&worker));
+            assert!(app.ui.list_order.contains(&worker));
+            keys(&ctx, &mut app, vec![press(Key::J, CTRL)]);
+            assert_eq!(app.client.state.selected_thread(), Some(&worker));
+        }
+    }
+
+    #[test]
     fn clicking_a_group_header_hides_its_rows_and_keeps_the_chat_open() {
         let ctx = egui::Context::default();
         let mut app = demo_app(&ctx);

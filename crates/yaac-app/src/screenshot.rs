@@ -168,6 +168,10 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("term-panel-maximised", "term"),
     ("term-panel-fullchat", "term"),
     ("term-panel-rename", "term"),
+    ("worker-folded", "unresolved-workers"),
+    ("worker-unfolded", "unresolved-workers"),
+    ("worker-protected", "pending-worker"),
+    ("worker-legacy", "review-counts"),
 ];
 
 /// Screen 21 is drawn at the smallest supported window: 960 × 720 points.
@@ -310,6 +314,90 @@ impl Shots {
     }
 }
 
+/// Only the screenshot harness and headless window tests populate these workers.
+pub(crate) fn worker_cascade_demo(app: &mut YaacApp, scene: &str) {
+    use yaac_core::ThreadKey;
+    use yaac_protocol::{Address, TargetId, ThreadState};
+
+    let primary = threads::parser();
+    let parent = threads::orchestrator();
+    let legacy = [threads::users(), threads::billing(), threads::ci()];
+    let pending = threads::index();
+    let target = TargetId::new("devbox");
+    let missing = Address::new(&target, &"old-parent".into());
+    let group = yaac_core::sidebar::unresolved_workers_id(Some(&target));
+    app.ui.muted_open = false;
+    app.ui.archived_open = false;
+    app.ui.collapsed_groups.remove(&group);
+    let state = &mut app.client.state;
+    state.threads.retain(|key, _| key == &primary
+        || (scene == "legacy" && key == &parent)
+        || (scene != "legacy" && legacy.contains(key))
+        || (scene == "protected" && key == &pending));
+    if let Some(row) = state.threads.get_mut(&primary) {
+        row.summary.spawned_by = None;
+    }
+    if scene == "legacy" {
+        let template = state.summary(&parent).expect("the demo parent").clone();
+        let archived = &mut state.threads.get_mut(&parent).expect("the demo parent").summary;
+        archived.title = "Archived migration coordinator".into();
+        archived.archived = true;
+        archived.state = ThreadState::Idle;
+        archived.turn_active = None;
+        for (prefix, count, ancestry) in [
+            ("Archived migration worker", 52, parent.address()),
+            ("Imported maintenance worker", 25, missing),
+        ] {
+            for i in 1..=count {
+                let id = format!("{prefix}-{i}").replace(' ', "-").to_lowercase();
+                let key = ThreadKey::new(target.clone(), id.as_str());
+                let mut summary = template.clone();
+                summary.id = key.thread;
+                summary.title = format!("{prefix} {i}");
+                summary.spawned_by = Some(ancestry.clone());
+                summary.state = ThreadState::Idle;
+                summary.turn_active = None;
+                summary.reports_to_parent = None;
+                summary.children = 0;
+                summary.archived = false;
+                state.upsert_summary(&target, summary);
+            }
+        }
+        app.ui.panel = PanelMode::Docked;
+        app.open(&parent, None);
+        return;
+    }
+    for (index, (key, title)) in legacy.iter().zip([
+        "Update user settings",
+        "Review billing retries",
+        "Clean up the CI job",
+    ]).enumerate() {
+        let summary = &mut state.threads.get_mut(key).expect("demo worker").summary;
+        summary.title = title.into();
+        summary.spawned_by = Some(missing.clone());
+        summary.state = ThreadState::Idle;
+        summary.turn_active = None;
+        summary.reports_to_parent = None;
+        summary.archived = index == 2;
+        state.hints.remove(key);
+        let view = state.view.entry(key.clone()).or_default();
+        view.muted = index == 1;
+        view.dismissed = false;
+    }
+    if scene == "unfolded" {
+        app.ui.collapsed_groups.insert(group);
+    }
+    if scene == "protected" {
+        let summary = &mut state.threads.get_mut(&pending).expect("demo approval").summary;
+        summary.spawned_by = Some(missing);
+        summary.archived = true;
+        state.view.entry(pending.clone()).or_default().muted = true;
+        app.open(&pending, None);
+    } else {
+        app.open(&primary, None);
+    }
+}
+
 fn setup(app: &mut YaacApp, id: &str) {
     let scenario = if matches!(id, "07" | "08" | "09") { Scenario::Fresh } else { Scenario::Fleet };
     app.reset_demo(scenario);
@@ -332,6 +420,10 @@ fn setup(app: &mut YaacApp, id: &str) {
     }
     if let Some(scene) = id.strip_prefix("term-") {
         terminal(app, scene);
+        return;
+    }
+    if let Some(scene) = id.strip_prefix("worker-") {
+        worker_cascade_demo(app, scene);
         return;
     }
     match id {

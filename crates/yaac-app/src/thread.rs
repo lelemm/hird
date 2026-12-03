@@ -364,6 +364,9 @@ fn header_view(ui: &mut egui::Ui, p: &Palette, key: &ThreadKey, h: &HeaderView, 
                         });
                     }
                 }
+                Banner::WorkerFamily(text) => {
+                    ui.add(egui::Label::new(*text).wrap());
+                }
                 Banner::StoreAway { text } => {
                     widgets::icon(ui, 16.0, |pa, c, d| icons::warning(pa, c, d, p.needs, p.faint));
                     ui.add(egui::Label::new(text.as_str()).wrap());

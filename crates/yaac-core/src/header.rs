@@ -74,6 +74,8 @@ pub enum Banner {
         /// The parent, when it is in the index.
         parent: Option<LinkPart>,
     },
+    /// A worker whose parent is archived or whose orchestration is unavailable.
+    WorkerFamily(&'static str),
     /// The target's daemon is older, or being updated; one action, when the hub can update
     /// it: **Update now**.
     OlderDaemon {
@@ -196,6 +198,9 @@ pub fn header(state: &AppState, map: &AttentionMap, key: &ThreadKey) -> Option<H
     };
 
     let mut banners = Vec::new();
+    if let Some(notice) = crate::worker_family::notice(state, key) {
+        banners.push(Banner::WorkerFamily(notice));
+    }
     let target_name = state.target_name(&key.target);
     if let Some(text) = s.unavailable.clone() {
         banners.push(Banner::StoreAway { text });

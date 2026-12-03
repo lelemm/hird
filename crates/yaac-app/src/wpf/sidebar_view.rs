@@ -317,6 +317,7 @@ pub(super) fn view(app: &YaacApp, map: &AttentionMap, selection_epoch: u64) -> V
         let rows: Vec<_> = s.rows.iter().map(|r| {
             let right = match &r.right {
                 RowRight::Age(s) | RowRight::Until(s) => s.clone(),
+                RowRight::WorkerFlags(flags) => (*flags).to_owned(),
                 RowRight::Machine { name, muted } => if *muted { format!("{name} · muted") } else { name.clone() },
             };
             let line2 = r.line2.as_ref().map(|l| {

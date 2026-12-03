@@ -60,7 +60,7 @@ pub struct FontPrefs {
 pub struct UiPrefs {
     /// The sidebar grouping checkboxes and "Show dismissed".
     pub grouping: Grouping,
-    /// Sidebar group IDs whose rows are hidden.
+    /// Sidebar group IDs whose fold differs from its default. Unresolved-parent groups default closed.
     pub collapsed_groups: BTreeSet<String>,
     /// The sidebar's ordering inside each group (D116).
     pub ordering: Ordering,

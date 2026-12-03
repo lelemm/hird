@@ -255,16 +255,64 @@ sent to every window in `hub/view/changed`, read back by `hub/view/get` after a 
 window clears it (`hub/view/set { unseen: false }`) when the thread is opened or is on screen
 when the mark arrives. A thread gone from its target loses it. It is not *Needs you*.
 
+### Archive and delete follow the family
+
+P498 is **Confirmed (owner, 2026-12-03)**. The family-wide actions and confirmations
+are pending implementation. The rule covers the parent and all verified descendants,
+including harness subagents. The confirmation names the worker count. A running or
+waiting member, or a question or approval that needs the user, blocks the family.
+A reference in a fork is not an ownership edge. Restoring the parent restores the
+whole reviewed family, including separately archived workers (P514). If a participant
+cannot be coordinated, show it and leave the family unchanged (P515).
+
+### Workers whose parent is unavailable
+
+Workers remain under their parent. The recorded archive state of an ancestor applies to
+its workers, and restoring that ancestor removes the inherited archive. Running and
+waiting workers and those that need the user remain visible with their ancestry. These
+presentation changes do not issue separate native mutations (P512).
+
+**Parent not found on &lt;target&gt;** means the parent is missing from that target’s
+synchronized index. **Parent unavailable on &lt;target&gt;** means the index cannot currently
+be checked. With no recoverable parent target, the label is **Parent unavailable**.
+A legacy native subagent remains a worker. A native subagent’s record can remember its
+parent address for display, scoped to the native parent, instance and store. This
+historical address does not establish writer or answer authority or authorize deletion.
+
+For **P519** (Proposed), one section per parent target follows the ordinary groups
+and precedes Muted and Archived. It starts folded, shows the count of idle workers
+once each, and remembers its fold with the hub’s view preferences. A matching search
+finds workers through a closed fold. An idle worker’s own mute or archive setting is
+shown on the row and kept when the section opens. Workers of an indexed archived
+ancestor still follow that archive (P512). Pending work stays in the separate
+**Workers with pending work** section when ancestry is missing or archived, and in
+the *Needs you* cycle when a request needs the user.
+
+P517 is **Confirmed (owner, 2026-12-03)**. In the later review, the user can select
+several workers whose parents were not found, or select all, and confirm one Delete
+operation. Verify each selected worker before touching it. Exclude workers that are
+running, waiting or need the user, and show which workers were excluded and why.
+**Keep as threads** and its undo (P513) also apply to workers whose parents were
+not found. The selection, Delete flow, Keep and undo are pending implementation.
+**Parent deleted** is reserved for verified evidence from the coordinated Delete
+operation’s journal.
+
 ### Delete
 
-**Decided (D110).** **Delete…** in the thread menu asks first. `thread/delete` carries an
-operation id and `alsoInHarness`: `yaacd` always removes its own record of the thread and its
-journal; with `alsoInHarness` — offered only under the `threadDelete` capability, ticked by
-default — it first asks the harness to delete its session (if that fails, nothing is removed).
-Without it the harness keeps its session and `yaacd` remembers to leave it out of discovery;
-asking for it by id (`thread/lookup`) brings it back. A lost answer is an unknown outcome,
-shown and never re-sent. On `thread/removed` the window drops the thread from the list and the
-history, and the hub drops its pin, mute and unseen mark.
+**Decided (D110).** **Delete…** in the thread menu asks first. The existing single-thread
+`thread/delete` carries an operation id and `alsoInHarness`, offered under the
+`threadDelete` capability. Without it, YAAC removes its record and leaves the native
+conversation out of discovery until an explicit lookup. With it, YAAC asks the harness
+to delete its session before removing the YAAC record. A native failure can leave only
+part of the native session footprint. The window shows a lost answer as an unknown
+outcome and never re-sends it. `thread/removed` drops the thread from the list and
+history and drops its pin, mute and unseen mark.
+
+The planned family Delete requires a verified reservation and independent read-back
+before removing any YAAC records. A later “not found” alone cannot confirm deletion.
+For a partial or unresolved result, preserve the family’s YAAC records, journals,
+relationships, requests and mail. Report verified removals, remaining parts and
+unknowns separately. A locally-only forget leaves the native conversation intact.
 
 ## In use elsewhere
 

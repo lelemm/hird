@@ -82,6 +82,8 @@ export interface ThreadRecord {
    * the same instance, and what the harness last said of it. Never a mesh relation.
    */
   nativeParent?: NativeId | null;
+  /** Historical YAAC parent ID for display, scoped by this child’s native parent, instance and store. */
+  nativeParentThreadId?: string;
   subagent?: HarnessSubagent | null;
   /**
    * The key of the thread's attachment folder, fixed for its whole life. A thread started

@@ -29,6 +29,13 @@ each such choice is listed in [pending.md](pending.md) for review.
 | D52 | A message from another agent **wakes an idle thread**. |
 | D53 | Once enabled locally, the hub runs **always, started at login** by default. |
 
+### Worker retention
+
+Archive, restore and delete follow verified worker relationships (P498). The durable
+spawn ledger and the target's native subagent relationships define ownership. Peers and
+fork references remain separate. Workers holding live or pending work remain visible and
+block the family mutation. See [archive and delete](05-threads.md#archive-and-delete-follow-the-family).
+
 ## The picture
 
 ```
@@ -966,6 +973,11 @@ including the harness instructions for a form that YAAC cannot answer directly. 
 resolved while its transcript is cached. Its answer time places it among the ancestor’s later
 messages. For an answer made in this window, each card names the thread where the user answered.
 For an answer made in another client, the card shows the resolution reported by the harness.
+
+An archived or unavailable ancestor does not hide a worker’s pending work. Workers with
+unavailable ancestry keep their own history and a native subagent can retain its historical
+parent address. The read-side view describes index availability, and leaves proof of deletion
+to the later coordinated operation. [Worker presentation and the pending family actions](05-threads.md#workers-whose-parent-is-unavailable).
 
 ### Changing the mode of a whole orchestration (P356)
 

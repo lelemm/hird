@@ -141,6 +141,7 @@ enum Call {
     /// A turn exceeded one wire page. Keep the complete visible window until the rest arrives.
     HistoryTail { read: Box<Call>, page: Box<ThreadReadResult> },
     Budget,
+    BudgetStatus(Address),
     Respond { key: ThreadKey, request_id: RequestId },
     /// `turn/start` or `turn/steer` of the composer's message; `op` is its echo (D165).
     TurnStart { key: ThreadKey, draft: Draft, op: OpId },
@@ -521,6 +522,9 @@ impl Client {
         self.state.hub.reconnecting = true;
         self.state.hub.outcome = HelloOutcome::Pending;
         self.state.hub.index_pending.clear();
+        for record in &mut self.state.targets {
+            record.commands_current = false;
+        }
         self.state.hub.request_feed = None;
         self.state.hub.last_error = Some("connection lost".into());
         if let Some(u) = self.state.hub.host_update.as_mut().filter(|u| u.requested_here) {
@@ -1440,7 +1444,7 @@ impl Client {
                 self.on_history_page(read, None, result);
             }
             Call::HistoryTail { read, page } => self.on_history_page(*read, Some(*page), result),
-            Call::Budget => {
+            Call::Budget | Call::BudgetStatus(_) => {
                 if let Ok(b) = serde_json::from_value::<MeshBudgetResult>(result) {
                     self.state.apply_budget(b);
                 }
@@ -2083,6 +2087,10 @@ impl Client {
             Call::Inboxes | Call::InboxCheck(_) => {}
             Call::InboxRespond { target, request_id } => self.on_inbox_respond_error(&target, &request_id, &error),
             c @ (Call::ForgePrs(_) | Call::ForgePrepare(_) | Call::ForgeCreate(_) | Call::ForgeAsk(_)) => self.on_forge_error(c, error),
+            Call::BudgetStatus(root) if error.code == ErrorCode::ThreadNotFound => {
+                self.state.budgets.remove(&root);
+                self.state.missing_budget_roots.insert(root);
+            }
             Call::Find { query } => {
                 if let Some(f) = self.state.find.as_mut().filter(|f| f.query == query) {
                     f.loading = false;
@@ -2150,6 +2158,9 @@ impl Client {
                 let now_connected = p.state.status == attach::ConnectionStatus::Connected;
                 self.state.apply_target_state(p);
                 if now_connected && was == Some(false) {
+                    // A page requested before this reconnect cannot mark its replacement
+                    // connection’s index current. The new connection takes its own snapshot.
+                    self.pending.retain(|_, call| !matches!(call, Call::Sync { target, .. } if target == &id));
                     self.load_target(&id);
                     // Transcripts whose load failed while it was away (copies' workers too).
                     let missing: Vec<_> = self.state.transcripts.keys().filter(|k| k.target == id
@@ -2400,10 +2411,13 @@ impl Client {
 
     /// Ask the root's target for an orchestration's budget.
     pub fn refresh_budget(&mut self, root: &Address) {
+        if self.state.key_of(root).is_none() || self.state.missing_budget_roots.contains(root) {
+            return;
+        }
         let Some(target) = root.target() else { return };
         let op = self.op_id();
         let params = json!({ "opId": op, "root": root, "action": MeshBudgetAction::Status });
-        self.routed(&target, m::MESH_BUDGET, params, Call::Budget);
+        self.routed(&target, m::MESH_BUDGET, params, Call::BudgetStatus(root.clone()));
     }
 
     /// "Continue": grant the orchestration another allowance.

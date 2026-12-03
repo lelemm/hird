@@ -507,6 +507,7 @@ export class Core {
 
   async start(): Promise<void> {
     this.loadThreads();
+    for (const rt of this.threads.values()) this.rememberSubagentParent(rt);
     this.registry.load();
     await this.registry.probe();
     await this.reconcileAfterRestart();
@@ -597,8 +598,17 @@ export class Core {
   private subagentParent(rt: ThreadRuntime): ThreadRuntime | undefined {
     const parent = rt.record.nativeParent;
     if (!parent) return undefined;
-    const p = this.threadByNative(rt.record.instance, parent);
-    return p && !p.record.metadataPending ? p : undefined;
+    const id = this.byNative.get(rt.record.instance, parent, rt.record.storeKey);
+    const p = id ? this.threads.get(id) : undefined;
+    return p && !p.deleted && !p.record.metadataPending && p.record.storeKey === rt.record.storeKey ? p : undefined;
+  }
+
+  private rememberSubagentParent(rt: ThreadRuntime): void {
+    const parent = this.subagentParent(rt);
+    if (parent?.record.storeKey && parent.record.instance === rt.record.instance && rt.record.nativeParentThreadId !== parent.id) {
+      rt.record.nativeParentThreadId = parent.id;
+      rt.saveRecord();
+    }
   }
 
   /** How many listed harness sub-agents a thread has. */
@@ -1458,6 +1468,7 @@ export class Core {
       const r = rt.record;
       const changed = r.nativeParent !== info.parent || canonical(r.subagent ?? null) !== canonical(info.subagent);
       if (changed) {
+        if (r.nativeParent !== info.parent) r.nativeParentThreadId = undefined;
         r.nativeParent = info.parent;
         r.subagent = { ...info.subagent };
         if (r.originKind !== "yaac") r.originKind = info.originKind === "yaac" ? "programmatic" : info.originKind;
@@ -1465,6 +1476,7 @@ export class Core {
         this.linkSubagent(rt);
       }
     }
+    this.rememberSubagentParent(rt);
     if (metadataWasPending) this.appendControl(rt);
     this.updateIndex(rt);
     const parent = this.subagentParent(rt);
@@ -1472,7 +1484,10 @@ export class Core {
     // Sub-agents filed before their parent was known name it now.
     if (parentWasUnknown) for (const kid of this.subagentKids.get(this.nativeKey(instance.config.id, info.native)) ?? []) {
       const k = this.threads.get(kid);
-      if (k && !k.deleted) this.updateIndex(k);
+      if (k && !k.deleted) {
+        this.rememberSubagentParent(k);
+        this.updateIndex(k);
+      }
     }
     return rt;
   }
@@ -1564,8 +1579,12 @@ export class Core {
     // counts its sub-agents among its children.
     if (r.subagent) {
       s.subagent = { ...r.subagent };
-      const parent = this.subagentParent(rt);
-      if (parent && !s.spawnedBy) s.spawnedBy = this.addressHere(parent.id);
+      // The stored address only feeds display. Control, answers and native work use
+      // subagentParent, which resolves the current runtime against its native binding.
+      const historical = r.nativeParentThreadId;
+      const parent = this.subagentParent(rt)?.id
+        ?? (historical && !this.threads.has(historical) ? historical : undefined);
+      if (parent) s.spawnedBy ??= this.addressHere(parent);
     }
     const subagents = this.subagentCount(rt);
     if (subagents > 0) s.children = (s.children ?? 0) + subagents;

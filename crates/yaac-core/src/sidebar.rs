@@ -13,6 +13,7 @@ use crate::attention::{Attention, AttentionMap, Mark, ThreadDisplay, display, ta
 use crate::key::ThreadKey;
 use crate::state::AppState;
 use crate::time;
+use crate::worker_family::{self, Ancestors, Ancestry, Parent};
 
 /// The three grouping checkboxes, plus "Show dismissed". (Archived threads have their own
 /// section, D93; there is no "Show archived" switch.)
@@ -152,6 +153,8 @@ pub enum RowRight {
     /// When a timed mute ends ("until 14:30", "until Sat", "until 3 Dec"), in the Muted
     /// section, in the host's local time.
     Until(String),
+    /// The worker’s own settings in an ancestry group.
+    WorkerFlags(&'static str),
 }
 
 /// The second line of a row: what the thread is doing in git. The window draws each part
@@ -208,6 +211,10 @@ pub enum SectionKind {
     Pinned,
     /// A group of the chosen grouping.
     Group,
+    /// Workers whose parent is unavailable in the current index.
+    UnplacedWorkers,
+    /// Workers with pending work whose ancestry is archived or unavailable.
+    ProtectedWorkers,
     /// "Muted · N", collapsed unless opened.
     Muted,
     /// "Archived · N", the last, collapsed unless opened.
@@ -284,14 +291,14 @@ fn updated(state: &AppState, key: &ThreadKey) -> i64 {
 }
 
 /// Every thread waiting on the user, from all machines, ignoring grouping; most recent first.
-/// A muted (or dismissed) thread that gets blocked is still listed; an archived one is listed
-/// only under Archived.
+/// A blocked thread stays listed when muted or dismissed. A worker's request also stays
+/// here while that worker is archived.
 pub fn needs_you(state: &AppState, map: &AttentionMap, now: i64) -> Vec<NeedsYouEntry> {
     let mut out: Vec<NeedsYouEntry> = map
         .own
         .iter()
         .filter_map(|(key, a)| {
-            let s = state.summary(key).filter(|s| !s.archived)?;
+            let s = state.summary(key).filter(|s| !s.archived || worker_family::is_worker(s))?;
             Some(NeedsYouEntry {
                 key: key.clone(),
                 title: s.title.clone(),
@@ -438,6 +445,13 @@ pub fn section_of(state: &AppState, grouping: Grouping, key: &ThreadKey) -> Opti
     Some(group_of(state, key, s, grouping).0)
 }
 
+/// The view key for an unresolved-parent group, independent of target name or connection.
+pub fn unresolved_workers_id(target: Option<&TargetId>) -> String {
+    target.map_or_else(|| "workers-with-parent-unavailable".into(), |target| {
+        format!("workers-with-parent-unavailable|m:{target}")
+    })
+}
+
 /// A section's header and its threads.
 type Group = (Option<Header>, Vec<ThreadKey>);
 
@@ -494,8 +508,32 @@ pub fn sections(state: &AppState, map: &AttentionMap, grouping: Grouping, orderi
     let mut groups: BTreeMap<String, Group> = BTreeMap::new();
     let mut muted: Vec<ThreadKey> = Vec::new();
     let mut archived: Vec<ThreadKey> = Vec::new();
+    let mut unplaced_workers: BTreeMap<Option<TargetId>, Vec<ThreadKey>> = BTreeMap::new();
+    let mut protected_workers = Vec::new();
+    let mut ancestors = Ancestors::default();
     for (key, rec) in &state.threads {
         let s = &rec.summary;
+        if worker_family::is_worker(s) {
+            let ancestry = ancestors.of(state, key);
+            if ancestry != Ancestry::Linked && worker_family::protected(state, map, key) {
+                if text_matches(s) {
+                    protected_workers.push(key.clone());
+                }
+                continue;
+            }
+            if ancestry == Ancestry::Archived {
+                continue;
+            }
+            if worker_family::parent(state, s) == Some(Parent::Unavailable) {
+                if text_matches(s) && (!ordering.running_only || selected == Some(key)
+                    || shown_when_running_only(state, map, key, ordering))
+                {
+                    let parent_target = s.spawned_by.as_ref().and_then(|parent| parent.target());
+                    unplaced_workers.entry(parent_target).or_default().push(key.clone());
+                }
+                continue;
+            }
+        }
         // Both mesh workers and harness subagents live in the parent's agents panel.
         if worker_has_parent(state, s) {
             continue;
@@ -593,6 +631,44 @@ pub fn sections(state: &AppState, map: &AttentionMap, grouping: Grouping, orderi
         ordered(&mut keys);
         let rows: Vec<ThreadRow> = keys.iter().map(|k| row(k, age(k), true)).collect();
         out.push(Section { id, kind: SectionKind::Group, header, collapsed: false, count: rows.len(), rows });
+    }
+    let worker_section = |kind, id, name: String, mut keys: Vec<ThreadKey>| {
+        ordered(&mut keys);
+        let rows: Vec<_> = keys.iter().map(|key| {
+            let flags = match (state.is_muted(key, now), state.summary(key).is_some_and(|s| s.archived)) {
+                (true, true) => Some("muted · archived"),
+                (true, false) => Some("muted"),
+                (false, true) => Some("archived"),
+                (false, false) => None,
+            };
+            row(key, flags.map_or_else(|| age(key), RowRight::WorkerFlags), true)
+        }).collect();
+        let count = rows.len();
+        Section {
+            id,
+            collapsed: kind == SectionKind::UnplacedWorkers && needle.is_empty(),
+            kind,
+            header: Some(simple_header(format!("{name} · {count}"))),
+            count,
+            rows,
+        }
+    };
+    if !protected_workers.is_empty() {
+        out.push(worker_section(SectionKind::ProtectedWorkers, "protected-workers".into(), "Workers with pending work".into(), protected_workers));
+    }
+    for (target, keys) in unplaced_workers {
+        let id = unresolved_workers_id(target.as_ref());
+        let name = if let Some(target) = target {
+            let target_name = state.target_name(&target);
+            if state.target(&target).is_some_and(|target| target.connected() && target.commands_current) {
+                format!("Parent not found on {target_name}")
+            } else {
+                format!("Parent unavailable on {target_name}")
+            }
+        } else {
+            "Parent unavailable".into()
+        };
+        out.push(worker_section(SectionKind::UnplacedWorkers, id, name, keys));
     }
     if !muted.is_empty() {
         newest_first(&mut muted);
