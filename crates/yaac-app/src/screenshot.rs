@@ -81,12 +81,14 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("49", "settings-window"),
     ("50", "fast-mode"),
     ("64", "commander"),
+    ("64@min", "commander"),
     ("64@keyboard", "commander"),
     ("64@hover", "commander"),
     ("64@scrolled", "commander"),
     ("65", "commander-filtered"),
     ("65@empty", "commander-filtered"),
     ("66", "commander-model"),
+    ("66@back-hover", "commander-model"),
     ("66@disabled", "commander-model"),
     ("67", "settings-keyboard"),
     ("68", "settings-about"),
@@ -278,6 +280,11 @@ impl Shots {
         Self { dir, jobs, cur: 0, frame: 0, started: 0.0, waiting: false, image: Arc::default(), written: Vec::new() }
     }
 
+    #[cfg(feature = "wgpu")]
+    pub(crate) fn viewport_override(&self) -> Option<egui::Vec2> {
+        self.jobs.get(self.cur).filter(|(id, ..)| *id == "64@min").map(|_| egui::Vec2::from(crate::DESKTOP_MIN_INNER_SIZE))
+    }
+
     /// Advance; returns true when every screen is written.
     pub(crate) fn step(&mut self, app: &mut YaacApp, ctx: &egui::Context) -> bool {
         if self.cur >= self.jobs.len() {
@@ -296,6 +303,9 @@ impl Shots {
                 };
                 let img = if sheet {
                     crop(&img, SHEET_SIZE[0] * SHEET_ZOOM, SHEET_SIZE[1] * SHEET_ZOOM)
+                } else if id == "64@min" {
+                    let [w, h] = crate::DESKTOP_MIN_INNER_SIZE;
+                    crop(&img, w * zoom(), h * zoom())
                 } else if id == "21" {
                     crop(&img, NARROW_SIZE[0] * zoom(), NARROW_SIZE[1] * zoom())
                 } else if id.starts_with("pane-docked") {
@@ -1188,7 +1198,7 @@ git diff --check
             app.ui.settings = true;
             app.ui.settings_page = Page::Window;
         }
-        "64" | "64@keyboard" | "64@hover" | "64@scrolled" | "65" | "65@empty" | "66" | "66@disabled" => {
+        "64" | "64@min" | "64@keyboard" | "64@hover" | "64@scrolled" | "65" | "65@empty" | "66" | "66@back-hover" | "66@disabled" => {
             // The Commander (D130): over the orchestrator, every group (64); typed "agent" (65);
             // Change model… continuing inside it as the model list (66).
             use crate::commander::{self, CommanderUi, Row};
@@ -1213,13 +1223,16 @@ git diff --check
                 }
                 "65" => c.query = "agent".into(),
                 "65@empty" => c.query = "zzzzxxxxx".into(),
+                "66@back-hover" => {
+                    crate::ux_side::set_forced(vec![("commander.back".to_owned(), Interaction { hovered: true, ..Interaction::default() })]);
+                }
                 "66@disabled" => {
                     c.query = commander::rows(app, &c).into_iter().find_map(|row| match row {
                         Row::Step(item) if item.reason.is_some() => Some(item.label),
                         _ => None,
                     }).expect("the demo model picker includes a disabled provider");
                     let rows = commander::rows(app, &c);
-                    let view = yaac_core::commander::view(Some(Cmd::Model), &rows, &app.ui.bindings);
+                    let view = yaac_core::commander::view(Some(Cmd::Model), &rows, &app.ui.bindings, true);
                     if let Some(yaac_core::commander::Entry::Item { id, .. }) = view.entries.first() {
                         crate::ux_side::set_forced(vec![(format!("menu.item.{id}"), Interaction { hovered: true, ..Interaction::default() })]);
                     }

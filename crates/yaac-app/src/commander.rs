@@ -18,7 +18,7 @@ use yaac_core::ThreadKey;
 pub(crate) use yaac_core::commander::Row;
 use yaac_core::commander::{self as view, Entry};
 use yaac_core::commands::{self as cmds, Cmd, Ctx, StepKind, StepValue};
-use yaac_core::design::{commander as metric, control, line, menu, radius, row, scroll, space, text};
+use yaac_core::design::{commander as metric, icon, line, menu, row, scroll, space, text};
 use yaac_core::history::Place;
 use yaac_core::keys::{Chord, MouseButton};
 use yaac_core::state::Selection;
@@ -47,6 +47,8 @@ pub(crate) struct CommanderUi {
     cursor_at: Option<Cmd>,
     /// The widget that owned the keyboard when the palette opened.
     opener: Option<egui::Id>,
+    /// Shift+Tab has moved the keyboard from the query to the step's back button.
+    back_focused: bool,
     /// The command whose choice is being made, and which.
     pub step: Option<(Cmd, StepKind)>,
     /// The request card that had focus when it opened (Allow and Deny act on it only).
@@ -104,6 +106,7 @@ impl CommanderUi {
     fn return_focus(&self, ctx: &egui::Context) {
         ctx.memory_mut(|m| {
             m.surrender_focus(query_id());
+            m.surrender_focus(back_id());
             if let Some(id) = self.opener {
                 m.request_focus(id);
             }
@@ -196,16 +199,26 @@ pub(crate) fn dispatch(app: &mut YaacApp, ctx: &egui::Context, actions: &mut Vec
     let in_text = ctx.text_edit_focused();
     if let Some(c) = &mut app.ui.commander {
         let empty_step = c.query.is_empty() && c.step.is_some();
-        c.keys = ctx.input_mut(|i| {
-            // The search keeps the caret while the menu owns navigation.
-            i.consume_key(Modifiers::NONE, Key::Tab);
-            i.consume_key(Modifiers::SHIFT, Key::Tab);
-            Keys {
+        let back_focused = c.step.is_some() && (c.back_focused || ctx.memory(|m| m.has_focus(back_id())));
+        let (keys, focus) = ctx.input_mut(|i| {
+            let back_tab = i.consume_key(Modifiers::SHIFT, Key::Tab);
+            let tab = i.consume_key(Modifiers::NONE, Key::Tab);
+            let focus = (back_tab || tab).then(|| {
+                if back_tab && c.step.is_some() && !back_focused { back_id() } else { query_id() }
+            });
+            let back = (back_focused && (i.consume_key(Modifiers::NONE, Key::Enter) | i.consume_key(Modifiers::NONE, Key::Space)))
+                || (empty_step && i.consume_key(Modifiers::NONE, Key::Backspace));
+            (Keys {
                 nav: MenuNav::take(i, false),
                 esc: i.consume_key(Modifiers::NONE, Key::Escape),
-                back: empty_step && i.consume_key(Modifiers::NONE, Key::Backspace),
-            }
+                back,
+            }, focus)
         });
+        c.keys = keys;
+        if let Some(id) = focus {
+            c.back_focused = id == back_id();
+            ctx.memory_mut(|m| m.request_focus(id));
+        }
     }
     let commander_open = app.ui.commander.is_some();
     let reading_file = !commander_open && app.preview_ui.file_focus.is_some_and(|id| ctx.memory(|m| m.has_focus(id)));
@@ -437,7 +450,7 @@ pub(crate) fn run(app: &mut YaacApp, ctx: &egui::Context, cmd: Cmd, card: Option
         }
         Cmd::Paste => {
             app.ui.focus_composer = true;
-            app.paste(ctx);
+            app.paste_into(app.open_composer());
         }
         Cmd::Fast => {
             let on = with_ctx(app, None, |c| cmds::control_row(c).and_then(|r| r.fast).map(|f| f.on || f.ultrafast_on));
@@ -662,9 +675,16 @@ pub(crate) fn run_step(app: &mut YaacApp, cmd: Cmd, value: StepValue, actions: &
 }
 
 pub(crate) fn rows(app: &YaacApp, c: &CommanderUi) -> Vec<Row> {
+    level_rows(app, c).0
+}
+
+fn level_rows(app: &YaacApp, c: &CommanderUi) -> (Vec<Row>, bool) {
     match c.step {
-        None => with_ctx(app, c.card(app), |x| cmds::list(x, &c.query, &app.ui.recent)).into_iter().map(Row::Cmd).collect(),
-        Some((_, kind)) => {
+        None => with_ctx(app, c.card(app), |x| {
+            let checkable = view::catalogue_checks(x);
+            (cmds::list(x, &c.query, &app.ui.recent).into_iter().map(Row::Cmd).collect(), checkable)
+        }),
+        Some((cmd, kind)) => {
             let exists = |p: &Place| app.place_exists(p);
             let mut history: Vec<(isize, String, Option<String>)> = Vec::new();
             if kind == StepKind::History {
@@ -676,13 +696,18 @@ pub(crate) fn rows(app: &YaacApp, c: &CommanderUi) -> Vec<Row> {
                 }
             }
             let items = with_ctx(app, c.card(app), |x| cmds::step_items(kind, x, &history));
-            cmds::filter_step(items, &c.query).into_iter().map(Row::Step).collect()
+            let checkable = items.iter().any(|item| view::choice_checked(Some(cmd), item).is_some());
+            (cmds::filter_step(items, &c.query).into_iter().map(Row::Step).collect(), checkable)
         }
     }
 }
 
 fn query_id() -> egui::Id {
     egui::Id::unique("commander.query")
+}
+
+fn back_id() -> egui::Id {
+    egui::Id::unique("commander.back")
 }
 
 pub(crate) const SCROLL_ID: &str = "commander.scroll";
@@ -693,6 +718,7 @@ pub(crate) fn show(ctx: &egui::Context, app: &mut YaacApp, actions: &mut Vec<Act
     let Keys { nav, esc, back } = std::mem::take(&mut c.keys);
     if esc || back {
         if c.step.is_some() {
+            ctx.memory_mut(|m| m.request_focus(query_id()));
             app.ui.commander = Some(c.back());
         } else {
             c.return_focus(ctx);
@@ -720,11 +746,11 @@ pub(crate) fn show(ctx: &egui::Context, app: &mut YaacApp, actions: &mut Vec<Act
             ui.spacing_mut().item_spacing.y = 0.0;
             ui.set_width(width);
             let step = c.step.map(|(cmd, _)| cmd);
-            let heading = view::view(step, &[], &app.ui.bindings);
-            let changed = paint_query(ui, &p, &mut c, &heading);
+            let heading = view::view(step, &[], &app.ui.bindings, false);
+            let (changed, back_clicked) = paint_query(ui, &p, &mut c, &heading);
             // Filter after the edit so the results and Enter both see this frame's query.
-            let rows = rows(app, &c);
-            let view = view::view(step, &rows, &app.ui.bindings);
+            let (rows, leading_check) = level_rows(app, &c);
+            let view = view::view(step, &rows, &app.ui.bindings, leading_check);
             let entries = menu_entries(&view);
             let (enabled, checked) = ux_side::menu_choices(&entries);
             if let Some(cmd) = c.cursor_at.take() {
@@ -742,18 +768,24 @@ pub(crate) fn show(ctx: &egui::Context, app: &mut YaacApp, actions: &mut Vec<Act
             let picked = if rows.is_empty() {
                 let (rect, _) = ui.allocate_exact_size(vec2(width, row::ONE), Sense::hover());
                 let g = ux_side::galley(ui, &view.empty, ux::font(text::UI), p.text2);
-                ux_side::put(ui.painter(), g, rect.left() + metric::QUERY_PAD, rect.top(), rect.height(), p.text2);
+                let text = ux_side::put(ui.painter(), g, rect.left() + metric::QUERY_PAD, rect.top(), rect.height(), p.text2);
+                ux_side::record_visible(ui, "commander.empty", crate::anchors::Anchor { visual: text, hit: None, text: Some(text) });
                 None
             } else {
-                paint_results(ui, &p, id, &mut c, &entries, max_list_height, changed)
+                paint_results(ui, &p, id, &mut c, &entries, max_list_height, changed, view.leading_check)
             };
             ui.add_space(menu::PAD);
             c.reveal = false;
-            (rows, picked.and_then(|i| result_index(&view, i)))
+            (rows, picked.and_then(|i| result_index(&view, i)), back_clicked)
         });
-    let (rows, picked) = modal.inner;
+    let (rows, picked, back_clicked) = modal.inner;
     crate::anchors::record(ctx, "commander", crate::anchors::Anchor { visual: modal.response.rect, hit: None, text: None });
-    if modal.backdrop_response.clicked() {
+    if back_clicked {
+        ctx.memory_mut(|m| m.request_focus(query_id()));
+        app.ui.commander = Some(c.back());
+    } else if modal.backdrop_response.clicked()
+        && modal.backdrop_response.interact_pointer_pos().is_some_and(|pos| !modal.response.rect.contains(pos))
+    {
         c.return_focus(ctx);
     } else if let Some(index) = picked {
         activate(app, ctx, c, &rows[index], actions);
@@ -768,6 +800,7 @@ fn menu_entries(view: &view::View) -> Vec<ux_side::Entry> {
         Entry::Section { id, label } => ux_side::Entry::Section { id: id.clone(), label: label.clone() },
         Entry::Item { id, label, detail, trailing, checked, reason, .. } => ux_side::Entry::Item(ux_side::MenuRow {
             trailing: trailing.clone(),
+            shortcut: view.chip.is_none().then(|| trailing.clone()).flatten(),
             detail: detail.clone(),
             two_lines: true,
             reason: reason.clone(),
@@ -788,16 +821,24 @@ fn result_index(view: &view::View, entry_index: usize) -> Option<usize> {
     }
 }
 
-fn paint_query(ui: &mut egui::Ui, p: &crate::theme::Palette, c: &mut CommanderUi, view: &view::View) -> bool {
+fn paint_query(ui: &mut egui::Ui, p: &crate::theme::Palette, c: &mut CommanderUi, view: &view::View) -> (bool, bool) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), metric::QUERY), Sense::hover());
     let mut x = rect.left() + metric::QUERY_PAD;
+    let mut back_clicked = false;
     if let Some(chip) = &view.chip {
-        let g = ux_side::galley(ui, chip, ux::font(text::CAPTION), p.text2);
-        let width = g.size().x + space::S * 2.0;
-        let plate = Rect::from_min_size(pos2(x, rect.center().y - control::HEIGHT_SMALL / 2.0), vec2(width, control::HEIGHT_SMALL));
-        ui.painter().rect_filled(plate, radius::CONTROL, p.faint);
-        ux_side::put(ui.painter(), g, x + space::S, plate.top(), plate.height(), p.text2);
+        let p = &p.on_raised();
+        let size = ux_side::small_size_with_icon(ui, chip);
+        let plate = Rect::from_min_size(pos2(x, rect.center().y - size.y / 2.0), size);
+        let response = ui.interact(plate, back_id(), Sense::click());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("← {chip}")));
+        if response.has_focus() {
+            ui.memory_mut(|m| m.set_focus_lock_filter(back_id(), egui::EventFilter { tab: true, escape: true, ..Default::default() }));
+        }
+        let state = ux_side::state(&response, "commander.back");
+        let painted = ux_side::small_button_with_icon(ui, p, plate, state, chip, icon::BACK);
+        ux_side::record_visible(ui, "commander.back", painted);
         x = plate.right() + space::S;
+        back_clicked = response.clicked();
     }
 
     let field = Rect::from_min_max(pos2(x, rect.top()), pos2(rect.right() - metric::QUERY_PAD, rect.bottom()));
@@ -814,13 +855,18 @@ fn paint_query(ui: &mut egui::Ui, p: &crate::theme::Palette, c: &mut CommanderUi
         .min_size(field.size())
         .desired_width(field.width());
     let mut query_ui = ui.new_child(egui::UiBuilder::new().max_rect(field));
+    let back_focused = view.chip.is_some() && (c.back_focused || ui.memory(|m| m.has_focus(back_id())));
     ui.memory_mut(|m| {
-        if !m.has_focus(query_id()) {
-            m.request_focus(query_id());
+        let focus = if back_focused { back_id() } else { query_id() };
+        if !m.has_focus(focus) {
+            m.request_focus(focus);
         }
     });
     let output = edit.show(&mut query_ui);
-    if !output.response.has_focus() {
+    if output.response.clicked() {
+        c.back_focused = false;
+    }
+    if !back_focused && !output.response.has_focus() {
         // The first pass of an Area only measures it. Keep the caret for its visible pass.
         output.response.request_focus();
     }
@@ -833,12 +879,12 @@ fn paint_query(ui: &mut egui::Ui, p: &crate::theme::Palette, c: &mut CommanderUi
     };
     ux_side::record_visible(ui, "commander.query", crate::anchors::Anchor { visual: field, hit: Some(field), text: Some(bounds.intersect(field)) });
     ui.painter().hline(rect.x_range(), rect.bottom() - line::HAIRLINE / 2.0, egui::Stroke::new(line::HAIRLINE, p.border));
-    output.response.changed()
+    (output.response.changed(), back_clicked)
 }
 
 fn paint_results(
     ui: &mut egui::Ui, p: &crate::theme::Palette, id: egui::Id, c: &mut CommanderUi, entries: &[ux_side::Entry],
-    max_height: f32, query_changed: bool,
+    max_height: f32, query_changed: bool, leading_check: bool,
 ) -> Option<usize> {
     let height = ux_side::menu_rows_height(entries).min(max_height);
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
@@ -854,10 +900,20 @@ fn paint_results(
     if let Some(offset) = ux_side::take_scroll(ui.ctx(), SCROLL_ID).or(query_changed.then_some(0.0)) {
         scroll = scroll.vertical_scroll_offset(offset);
     }
-    let mut list_ui = ui.new_child(egui::UiBuilder::new().max_rect(list));
+    let results_id = id.with("results");
+    let mut list_ui = ui.new_child(egui::UiBuilder::new().scope_id(results_id).max_rect(list).accessibility_role(egui::Role::ListBox));
     list_ui.set_clip_rect(ui.clip_rect().intersect(list));
     list_ui.spacing_mut().scroll.fade.strength = 0.0;
-    let out = scroll.show(&mut list_ui, |ui| ux_side::query_menu_rows(ui, p, id, entries, list.width(), &mut c.menu, c.reveal));
+    let out = scroll.show(&mut list_ui, |ui| ux_side::query_menu_rows(ui, p, id, entries, list.width(), &mut c.menu, c.reveal, leading_check));
+    #[cfg(feature = "desktop")]
+    if let Some(active) = c.menu.cursor {
+        ui.ctx().accesskit_node_builder(query_id(), |node| {
+            node.set_role(egui::Role::EditableComboBox);
+            node.set_expanded(true);
+            node.push_controlled(results_id.accesskit_id());
+            node.set_active_descendant(id.with(active).accesskit_id());
+        });
+    }
     ux_side::scrollbar(ui, p, area, &out, SCROLL_ID);
     out.inner
 }
@@ -934,38 +990,125 @@ mod tests {
     }
 
     #[test]
-    fn every_catalogue_entry_uses_its_command_dispatch() {
-        // Fixture all routes as enabled here. The real catalogue is context-dependent:
-        // a thread cannot be writable, read-only and waiting for approval simultaneously.
-        let rows: Vec<_> = cmds::COMMANDS.iter().scan(None, |group, def| {
-            let heading = (*group != Some(def.group)).then(|| def.group.label());
-            *group = Some(def.group);
-            Some(Row::Cmd(cmds::ListRow {
-                cmd: def.cmd, name: def.name.to_owned(), heading, avail: cmds::Avail::Enabled, checked: None,
-            }))
-        }).collect();
-        let view = view::view(None, &rows, &cmds::Bindings::default());
-        let entries = menu_entries(&view);
-        let (enabled, _) = ux_side::menu_choices(&entries);
+    #[cfg(feature = "desktop")]
+    fn commander_pastes_a_bitmap_into_the_composer_from_sidebar_search() {
         let ctx = egui::Context::default();
-        let mut menu = MenuKeys { cursor: enabled.iter().position(|enabled| *enabled), ..MenuKeys::default() };
-        let event = |key| Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
-        for (i, def) in cmds::COMMANDS.iter().enumerate() {
-            let mut events = vec![event(Key::Enter)];
-            if i > 0 {
-                events.push(event(Key::ArrowDown));
-            }
+        let mut app = crate::app::tests::demo_app(&ctx);
+        let target = yaac_core::demo::threads::orchestrator();
+        app.open(&target, None);
+        app.ui.focus_search = true;
+        app.files.test_clipboard_image = Some((1, 1, vec![200, 60, 50, 255]));
+        let mut frame = |events| {
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 800.0))), events, ..Default::default() };
+            crate::app::tests::window_frame(&ctx, &mut app, input);
+        };
+        let ctrl = Modifiers { ctrl: true, command: true, ..Modifiers::NONE };
+        let key = |key, modifiers| Event::Key { key, modifiers, physical_key: None, pressed: true, repeat: false };
+        frame(vec![]);
+        let opener = ctx.memory(|m| m.focused()).expect("sidebar search has focus");
+        let draft = yaac_core::attachments::DraftRef::Thread(target.clone());
+        assert_ne!(opener, crate::composer::composer_id(&draft));
+        frame(vec![key(Key::Space, ctrl)]);
+        frame(vec![Event::Text("Paste".into())]);
+        frame(vec![key(Key::Enter, Modifiers::NONE)]);
+        frame(vec![]);
+        app.upkeep(&ctx);
+        assert!(app.ui.commander.is_none());
+        let attachments = &app.client.state.drafts[&target].attachments;
+        assert_eq!(attachments.len(), 1);
+        assert_eq!(attachments[0].media_type.as_deref(), Some("image/png"));
+    }
+
+    #[test]
+    #[cfg(feature = "desktop")]
+    fn commander_announces_the_keyboard_cursor_and_the_checked_choice() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = crate::app::tests::demo_app(&ctx);
+        app.open(&yaac_core::demo::threads::orchestrator(), None);
+        app.ui.commander = Some(CommanderUi::at(Some((Cmd::Model, StepKind::Model)), None));
+        let mut actions = Vec::new();
+        catalogue::frame(&mut app, &ctx, vec![], &mut actions);
+        let frame = catalogue::frame(&mut app, &ctx, vec![], &mut actions);
+        let tree = frame.platform_output.accesskit_update.unwrap();
+        let query = query_id().accesskit_id();
+        assert_eq!(tree.focus, query);
+        let active = tree.nodes.iter().find(|(id, _)| *id == query).unwrap().1.active_descendant().unwrap();
+        let row = &tree.nodes.iter().find(|(id, _)| *id == active).unwrap().1;
+        assert_eq!(row.toggled(), Some(egui::accesskit::Toggled::True));
+        assert!(row.description().is_some_and(|s| s.contains("effort")));
+        let next = Event::Key { key: Key::ArrowDown, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+        let frame = catalogue::frame(&mut app, &ctx, vec![next], &mut actions);
+        let tree = frame.platform_output.accesskit_update.unwrap();
+        assert_eq!(tree.focus, query);
+        let changed = tree.nodes.iter().find(|(id, _)| *id == query).unwrap().1.active_descendant().unwrap();
+        assert_ne!(changed, active);
+        let row = &tree.nodes.iter().find(|(id, _)| *id == changed).unwrap().1;
+        assert!(row.label().is_some_and(|s| !s.is_empty()));
+        assert_eq!(row.is_selected(), Some(true));
+
+        let mut palette = CommanderUi::at(None, None);
+        palette.query = "Jump to the bottom".into();
+        app.ui.commander = Some(palette);
+        let frame = catalogue::frame(&mut app, &ctx, vec![], &mut actions);
+        let tree = frame.platform_output.accesskit_update.unwrap();
+        assert!(tree.nodes.iter().any(|(_, n)| n.label() == Some("Jump to the bottom") && n.keyboard_shortcut() == Some("Ctrl+End")));
+    }
+
+    #[test]
+    fn commander_find_thread_checks_the_open_thread_below_the_first_result() {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::demo_app(&ctx);
+        let palette = CommanderUi::at(Some((Cmd::FindThread, StepKind::Thread)), None);
+        let known = rows(&app, &palette);
+        let Row::Step(item) = &known[1] else { panic!("thread choice") };
+        let StepValue::Thread(thread) = &item.value else { panic!("thread value") };
+        app.open(thread, None);
+        let shown = rows(&app, &palette);
+        let view = view::view(Some(Cmd::FindThread), &shown, &app.ui.bindings, true);
+        let checked = view.entries.iter().position(|entry| matches!(entry, Entry::Item { checked: Some(true), .. })).unwrap();
+        assert!(checked > 0);
+        app.ui.commander = Some(palette);
+        let mut actions = Vec::new();
+        catalogue::frame(&mut app, &ctx, vec![], &mut actions);
+        let enter = Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+        catalogue::frame(&mut app, &ctx, vec![enter], &mut actions);
+        assert!(matches!(actions.as_slice(), [Action::Open(picked), Action::TypeHere] if picked == thread));
+    }
+
+    #[test]
+    fn commander_back_button_returns_to_the_same_root_result_by_pointer_or_shift_tab() {
+        for pointer in [false, true] {
+            let ctx = egui::Context::default();
             let mut app = crate::app::tests::demo_app(&ctx);
-            let mut run = ctx.run_ui(egui::RawInput { events, ..egui::RawInput::default() }, |ui| {
-                let nav = ui.input_mut(|input| MenuNav::take(input, false));
-                nav.apply(&mut menu, &enabled);
-                let entry = menu.chosen.expect("Enter picked a command");
-                assert_eq!(ux_side::chosen_id(&entries, entry), Some(def.id));
-                let result = result_index(&view, entry).expect("the menu item maps to a command");
-                activate(&mut app, ui.ctx(), CommanderUi::default(), &rows[result], &mut Vec::new());
-                assert_eq!(app.ui.recent.first().map(String::as_str), Some(def.id));
-            });
-            run.textures_delta.clear();
+            app.open(&yaac_core::demo::threads::orchestrator(), None);
+            let mut root = CommanderUi::at(None, None);
+            root.query = "change model".into();
+            app.ui.commander = Some(root);
+            let mut actions = Vec::new();
+            let key = |key, modifiers| Event::Key { key, modifiers, physical_key: None, pressed: true, repeat: false };
+            for events in [vec![], vec![], vec![key(Key::Enter, Modifiers::NONE)], vec![]] {
+                catalogue::frame(&mut app, &ctx, events, &mut actions);
+            }
+            assert_eq!(ctx.memory(|m| m.focused()), Some(query_id()));
+            if pointer {
+                let pos = ctx.read_response(back_id()).unwrap().interact_rect.center();
+                for pressed in [true, false] {
+                    let button = Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+                    catalogue::frame(&mut app, &ctx, vec![Event::PointerMoved(pos), button], &mut actions);
+                }
+            } else {
+                catalogue::frame(&mut app, &ctx, vec![key(Key::Tab, Modifiers::SHIFT)], &mut actions);
+                assert_eq!(ctx.memory(|m| m.focused()), Some(back_id()));
+                assert_eq!(app.ui.commander.as_ref().and_then(|c| c.step), Some((Cmd::Model, StepKind::Model)));
+                catalogue::frame(&mut app, &ctx, vec![key(Key::Enter, Modifiers::NONE)], &mut actions);
+            }
+            let palette = app.ui.commander.as_ref().unwrap_or_else(|| panic!("back closed the palette (pointer={pointer})"));
+            assert_eq!(palette.query, "change model", "pointer={pointer}");
+            assert_eq!(palette.cursor_at, Some(Cmd::Model));
+            assert!(palette.step.is_none());
         }
     }
+
+    mod catalogue;
 }

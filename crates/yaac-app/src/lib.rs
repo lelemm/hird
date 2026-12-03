@@ -54,6 +54,9 @@ mod preview_ui;
 mod file_pane;
 mod file_pane_ui;
 mod cards;
+/// Smallest supported desktop window at 100% scale.
+pub(crate) const DESKTOP_MIN_INNER_SIZE: [f32; 2] = [960.0, 600.0];
+
 mod commander;
 mod composer;
 mod dialog_ui;
@@ -423,7 +426,7 @@ fn run_window(args: &[String]) -> ExitCode {
             .with_inner_size(size)
             // Always opens maximized (owner); screenshots keep their fixed size.
             .with_maximized(maximized)
-            .with_min_inner_size([960.0, 600.0])
+            .with_min_inner_size(DESKTOP_MIN_INNER_SIZE)
             .with_icon(egui::IconData { rgba: app_icon::rgba(64), width: 64, height: 64 }),
         // Ctrl+V reaches the window as a key, so the clipboard is read off the UI thread and a
         // copied file list or bitmap can be attached (docs/06-attachments.md); Ctrl+C and

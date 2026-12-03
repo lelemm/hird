@@ -26,6 +26,8 @@ pub struct View {
     pub placeholder: String,
     /// Copy shown when no entries match.
     pub empty: String,
+    /// Whether the unfiltered level reserves a slot for current choices.
+    pub leading_check: bool,
     /// Sections and items in display order.
     pub entries: Vec<Entry>,
 }
@@ -61,7 +63,7 @@ pub enum Entry {
 }
 
 /// Build a view from the current level and its filtered results.
-pub fn view(step: Option<Cmd>, rows: &[Row], bindings: &Bindings) -> View {
+pub fn view(step: Option<Cmd>, rows: &[Row], bindings: &Bindings, leading_check: bool) -> View {
     let mut entries = Vec::new();
     for (index, row) in rows.iter().enumerate() {
         match row {
@@ -94,12 +96,7 @@ pub fn view(step: Option<Cmd>, rows: &[Row], bindings: &Bindings) -> View {
                     label: row.label.clone(),
                     detail: row.reason.clone().or_else(|| row.detail.clone()),
                     trailing: row.trailing.clone(),
-                    checked: match row.value {
-                        StepValue::Model(..) | StepValue::Effort(_) | StepValue::Mode(_) | StepValue::Agents(_)
-                        | StepValue::MoveTo(_) | StepValue::Order(_) | StepValue::Grouping(_) | StepValue::Theme(_)
-                        | StepValue::TargetEnabled(..) => Some(row.current),
-                        _ => None,
-                    },
+                    checked: choice_checked(step, row),
                     reason: row.reason.clone(),
                 });
             }
@@ -109,7 +106,26 @@ pub fn view(step: Option<Cmd>, rows: &[Row], bindings: &Bindings) -> View {
         chip: step.map(|cmd| commands::def_of(cmd).name.trim_end_matches('…').to_owned()),
         placeholder: if step.is_some() { "Choose…" } else { "Type a command…" }.to_owned(),
         empty: if step.is_some() { "Nothing to choose here." } else { "No command matches." }.to_owned(),
+        leading_check,
         entries,
+    }
+}
+
+/// Whether the root catalogue reserves the leading slot, independently of its query.
+pub fn catalogue_checks(ctx: &commands::Ctx<'_>) -> bool {
+    commands::COMMANDS.iter().any(|def| {
+        commands::checked(def.cmd, ctx).is_some() && commands::availability(def.cmd, ctx) != Avail::Hidden
+    })
+}
+
+/// Whether a choice in a Commander level can carry the current-choice check.
+pub fn choice_checked(step: Option<Cmd>, row: &StepItem) -> Option<bool> {
+    match row.value {
+        StepValue::Thread(_) if step == Some(Cmd::FindThread) => Some(row.current),
+        StepValue::Model(..) | StepValue::Effort(_) | StepValue::Mode(_) | StepValue::Agents(_)
+        | StepValue::MoveTo(_) | StepValue::Order(_) | StepValue::Grouping(_) | StepValue::Theme(_)
+        | StepValue::TargetEnabled(..) => Some(row.current),
+        _ => None,
     }
 }
 

@@ -2832,6 +2832,11 @@ impl YaacApp {
     pub(crate) fn paste(&mut self, ctx: &egui::Context) {
         let focused = ctx.memory(|m| m.focused());
         let into = self.open_composer().filter(|d| focused.is_none() || focused == Some(crate::composer::composer_id(d)));
+        self.paste_into(into);
+    }
+
+    /// Request a clipboard read for a known draft, independent of widget focus.
+    pub(crate) fn paste_into(&mut self, into: Option<DraftRef>) {
         use chrono::{Datelike as _, Timelike as _};
         let now = chrono::Local::now();
         self.files.paste(into, (now.year(), now.month(), now.day(), now.hour(), now.minute()));

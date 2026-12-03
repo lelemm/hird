@@ -715,10 +715,10 @@ pub fn availability(cmd: Cmd, ctx: &Ctx<'_>) -> Avail {
             Some(b) if !b.enabled => Avail::Disabled(b.reason.unwrap_or_default()),
             Some(b) => when(b.primary.is_some_and(|p| !p.url.is_empty()), "This branch has no pull request yet"),
         },
-        Cmd::CreatePr => match key.as_ref().and_then(|k| crate::pr::badge_of(st, k)) {
+        Cmd::CreatePr => match key.as_ref().and_then(|k| crate::pr::create_entry(st, k)) {
             None => off("Pull requests are not available for this thread"),
-            Some(b) if !b.enabled => Avail::Disabled(b.reason.unwrap_or_default()),
-            Some(b) => when(b.can_create, "Pull requests cannot be created from this target"),
+            Some(Err(reason)) => off(reason),
+            Some(Ok(())) => Avail::Enabled,
         },
         Cmd::Dock => {
             let map = AttentionMap::compute(st);

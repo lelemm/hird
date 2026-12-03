@@ -300,18 +300,37 @@ pub(crate) fn small_size(ui: &Ui, label: &str) -> Vec2 {
     vec2((control::PAD_X_SMALL * 2.0 + width(ui, label, font(text::CAPTION))).ceil(), control::HEIGHT_SMALL)
 }
 
+pub(crate) fn small_size_with_icon(ui: &Ui, label: &str) -> Vec2 {
+    small_size(ui, label) + vec2(text::CAPTION.size + space::XS, 0.0)
+}
+
 pub(crate) fn small_button(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, label: &str) -> Painted {
+    paint_small_button(ui, p, rect, st, label, None)
+}
+
+pub(crate) fn small_button_with_icon(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, label: &str, icon: char) -> Painted {
+    paint_small_button(ui, p, rect, st, label, Some(icon))
+}
+
+fn paint_small_button(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, label: &str, icon: Option<char>) -> Painted {
     let painter = ui.painter();
     if st.pressed {
         painter.rect_filled(rect, radius::CONTROL, p.pressed);
     } else if st.hovered {
         painter.rect_filled(rect, radius::CONTROL, p.hover);
     }
-    let t = put(painter, galley(ui, label, font(text::CAPTION), ink(p, st)), rect.left() + control::PAD_X_SMALL, rect.top(), rect.height(), ink(p, st));
-    if st.focused {
+    let mut left = rect.left() + control::PAD_X_SMALL;
+    let glyph = icon.map(|icon| {
+        let size = text::CAPTION.size;
+        let glyph = ux::glyph(painter, pos2(left + size / 2.0, rect.center().y), size, icon, ink(p, st));
+        left += size + space::XS;
+        glyph
+    });
+    let t = put(painter, galley(ui, label, font(text::CAPTION), ink(p, st)), left, rect.top(), rect.height(), ink(p, st));
+    if st.focused && !st.disabled {
         ux::focus_ring(painter, rect, p.focus);
     }
-    painted(rect, rect, Some(t))
+    painted(rect, rect, Some(glyph.map_or(t, |glyph| glyph.union(t))))
 }
 
 // ── Rows from the shared projection (yaac_core::row_view) ────────────────────────────────────
@@ -678,6 +697,8 @@ pub(crate) struct MenuRow {
     pub label: String,
     /// A caption at the end: a shortcut, a note.
     pub trailing: Option<String>,
+    /// Shortcut exposed to assistive technology, when the trailing caption is a binding.
+    pub shortcut: Option<String>,
     pub checked: bool,
     pub disabled: bool,
     pub danger: bool,
@@ -832,10 +853,10 @@ pub(crate) fn menu_list(ui: &mut Ui, p: &Palette, id: egui::Id, entries: &[Entry
 /// Draw a searchable menu whose caller owns the query and consumes the navigation keys
 /// before the text field. Menu entry indices include headers.
 pub(crate) fn query_menu_rows(
-    ui: &mut Ui, p: &Palette, id: egui::Id, entries: &[Entry], width: f32, keys: &mut MenuKeys, reveal: bool,
+    ui: &mut Ui, p: &Palette, id: egui::Id, entries: &[Entry], width: f32, keys: &mut MenuKeys, reveal: bool, checks: bool,
 ) -> Option<usize> {
     let (rect, _) = ui.allocate_exact_size(vec2(width, menu_rows_height(entries)), egui::Sense::hover());
-    paint_menu_rows(ui, p, id, entries, rect, keys, MenuCursor::Query { reveal })
+    paint_menu_rows(ui, p, id, entries, rect, keys, MenuCursor::Query { reveal, checks })
 }
 
 pub(crate) fn menu_rows_height(entries: &[Entry]) -> f32 {
@@ -865,7 +886,7 @@ fn menu_rows(ui: &mut Ui, p: &Palette, id: egui::Id, entries: &[Entry], inner: R
 enum MenuCursor {
     Menu,
     External,
-    Query { reveal: bool },
+    Query { reveal: bool, checks: bool },
 }
 
 fn paint_menu_rows(
@@ -873,11 +894,14 @@ fn paint_menu_rows(
 ) -> Option<usize> {
     // Flat menus and the Commander both paint their rows on a raised surface.
     let p = &p.on_raised();
-    let checks = reserves_check(entries);
+    let checks = match mode {
+        MenuCursor::Query { checks, .. } => checks,
+        _ => reserves_check(entries),
+    };
     let scope = scope_of(entries);
     let headers = entries.iter().filter(|e| matches!(e, Entry::Header(_))).count();
     let query = matches!(mode, MenuCursor::Query { .. });
-    let reveal = matches!(mode, MenuCursor::Query { reveal: true });
+    let reveal = matches!(mode, MenuCursor::Query { reveal: true, .. });
     let external = matches!(mode, MenuCursor::External);
     let pointer_moved = ui.input(|i| i.pointer.delta() != Vec2::ZERO);
     if query && pointer_moved {
@@ -936,11 +960,23 @@ fn paint_menu_rows(
                     st = or(st, forced(anchor));
                 }
                 if query {
-                    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::MenuItem, !st.disabled, &m.label));
+                    resp.widget_info(|| {
+                        if m.checkable {
+                            egui::WidgetInfo::selected(egui::Role::ListBoxOption, !st.disabled, m.checked, &m.label)
+                        } else {
+                            egui::WidgetInfo::labeled(egui::Role::ListBoxOption, !st.disabled, &m.label)
+                        }
+                    });
                     #[cfg(feature = "desktop")]
-                    if let Some(detail) = &m.detail {
-                        ui.ctx().accesskit_node_builder(resp.id, |node| node.set_description(detail.clone()));
-                    }
+                    ui.ctx().accesskit_node_builder(resp.id, |node| {
+                        node.set_selected(keys.cursor == Some(i));
+                        if let Some(detail) = &m.detail {
+                            node.set_description(detail.clone());
+                        }
+                        if let Some(shortcut) = &m.shortcut {
+                            node.set_keyboard_shortcut(shortcut.clone());
+                        }
+                    });
                 }
                 let (painted, trailing) = menu_row(ui, p, r, st, m, checks);
                 if let Some(anchor) = anchor {
@@ -1099,35 +1135,36 @@ pub(crate) fn menu_cursor_store(ui: &Ui, id: egui::Id, cur: Option<usize>) {
     ui.data_mut(|d| d.insert_temp(id.with("cursor"), (cur, pass)));
 }
 
-/// The menu's trailing caption as one line, with full arrow glyphs in the icon face.
-fn menu_caption(ui: &Ui, label: &str, color: Color32) -> Arc<Galley> {
-    let caption = font(text::CAPTION);
-    if !label.contains(['←', '→', '↑', '↓']) {
-        return galley(ui, label, caption, color);
-    }
+/// A single line with symbols in the bundled icon face and the same width limit as text.
+fn menu_text(ui: &Ui, label: &str, font: egui::FontId, color: Color32, max_width: f32) -> Arc<Galley> {
+    let label = if label.chars().any(char::is_control) { yaac_core::message::one_line(label) } else { label.to_owned() };
     let mut job = egui::text::LayoutJob::default();
+    job.wrap = egui::text::TextWrapping { max_width: max_width.max(0.0), max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
     let mut start = 0;
     for (at, ch) in label.char_indices() {
         let glyph = match ch {
-            '←' => icon::BACK,
-            '→' => icon::FORWARD,
-            '↑' => icon::UP,
-            '↓' => icon::DOWN,
-            _ => continue,
+            '↑' => Some(icon::UP),
+            '↓' => Some(icon::DOWN),
+            _ => symbol_glyph(ch),
         };
+        let Some(glyph) = glyph else { continue };
         if start < at {
-            job.append(&label[start..at], 0.0, egui::TextFormat::simple(caption.clone(), color));
+            job.append(&label[start..at], 0.0, egui::TextFormat::simple(font.clone(), color));
         }
-        let icon_font = ux::icon_font(caption.size);
+        let icon_font = ux::icon_font(font.size);
         let glyph = glyph.to_string();
         let bearing = galley(ui, &glyph, icon_font.clone(), color).mesh_bounds.left();
         job.append(&glyph, -bearing, egui::TextFormat::simple(icon_font, color));
         start = at + ch.len_utf8();
     }
     if start < label.len() {
-        job.append(&label[start..], 0.0, egui::TextFormat::simple(caption, color));
+        job.append(&label[start..], 0.0, egui::TextFormat::simple(font, color));
     }
     ui.fonts_mut(|fonts| fonts.layout_job(job))
+}
+
+fn menu_caption(ui: &Ui, label: &str, color: Color32) -> Arc<Galley> {
+    menu_text(ui, label, font(text::CAPTION), color, f32::INFINITY)
 }
 
 /// The painted row and its trailing caption's bounds, when it has one.
@@ -1149,11 +1186,9 @@ fn menu_row(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, m: &MenuRow, chec
     } else {
         p.text
     };
-    let t = if m.label.chars().any(|ch| symbol_glyph(ch).is_some()) {
-        put_symbols(ui, &m.label, &font(text::UI), c, a.text_x, top, lh)
-    } else {
-        put(painter, elided(ui, &m.label, &font(text::UI), c, end - a.text_x), a.text_x, top, lh, c)
-    };
+    let title = menu_text(ui, &m.label, font(text::UI), c, end - a.text_x);
+    let title_clip = rect.with_max_x(end.max(a.text_x));
+    let t = put(&painter.with_clip_rect(painter.clip_rect().intersect(title_clip)), title, a.text_x, top, lh, c).intersect(title_clip);
     if let Some(d) = &m.detail {
         put(painter, elided(ui, d, &font(text::CAPTION), ink2(p, st), a.right - a.text_x), a.text_x, top + lh, text::CAPTION.line, ink2(p, st));
     }
@@ -1475,6 +1510,28 @@ mod tests {
         });
         out.textures_delta.clear();
         picked
+    }
+
+    #[test]
+    fn commander_menu_ellipsizes_titles_with_symbols_before_the_trailing_caption() {
+        let ctx = egui::Context::default();
+        let _app = crate::app::tests::demo_app(&ctx);
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let p = &Palette::DARK;
+            let rect = Rect::from_min_size(pos2(20.0, 20.0), vec2(180.0, row::TWO));
+            let title = "Alpha → Beta → Gamma → Delta → Epsilon → Zeta";
+            for caption in ["default", "Ctrl+↓"] {
+                let trailing = menu_caption(ui, caption, p.text2);
+                let budget = rect.width() - row::PAD_X * 2.0 - row::SLOT - row::GAP * 2.0 - trailing.size().x;
+                assert!(menu_text(ui, title, font(text::UI), p.text, budget).elided);
+                let item = MenuRow::new(title).trailing(caption).checked(true);
+                let (painted, hint) = menu_row(ui, p, rect, Interaction::default(), &item, true);
+                let hint = hint.unwrap();
+                assert!(painted.text.unwrap().right() <= hint.left() - row::GAP);
+                assert_eq!(hint.right(), rect.right() - row::PAD_X);
+            }
+        });
+        out.textures_delta.clear();
     }
 
     #[test]
