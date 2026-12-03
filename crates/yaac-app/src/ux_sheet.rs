@@ -56,7 +56,7 @@ fn cell(ui: &Ui, p: &Palette, origin: Pos2, c: &Cell) -> Vec<(String, Painted)> 
             p,
             r,
             st,
-            &ux::ThreadRow { lead: Lead::Mark(ux::mark_of(s.mark)), title: &s.title, age: &s.age, meta: meta(&s.meta), action: s.action },
+            &ux::ThreadRow { lead: Lead::Mark(ux::mark_of(s.mark)), title: &s.title, age: &s.age, meta: meta(&s.meta), action: s.action, unread: s.unread_style },
         )),
         Component::DockRow(d) => one(ux::dock_row(
             ui,
@@ -131,7 +131,7 @@ fn cell(ui: &Ui, p: &Palette, origin: Pos2, c: &Cell) -> Vec<(String, Painted)> 
             }
             out
         }
-        Component::WorkedLine(w) => one(ux::disclosure_line(ui, p, r, st, &format!("{} · {}", w.text, w.steps))),
+        Component::WorkedLine(w) => one(ux::worked_line(ui, p, r, st, &format!("{} · {}", w.text, w.steps))),
         Component::ActivityLeaf(l) => one(ux::activity_step(
             ui,
             p,
@@ -146,7 +146,9 @@ fn cell(ui: &Ui, p: &Palette, origin: Pos2, c: &Cell) -> Vec<(String, Painted)> 
             parts
         }
         Component::Menu(m) => {
-            let items = ux::paint_menu(ui, p, r, m, |i| if i == 0 { yaac_core::design::Interaction { selected: true, ..Default::default() } } else { Default::default() });
+            // Opening a menu puts the keyboard cursor on the checked item.
+            let checked: Vec<bool> = m.groups.iter().flat_map(|g| g.items.iter().map(|i| i.checked)).collect();
+            let items = ux::paint_menu(ui, p, r, m, |i| yaac_core::design::Interaction { hovered: checked.get(i).copied().unwrap_or(false), ..Default::default() });
             let mut out = vec![(String::new(), Painted { visual: r, hit: r, text: None })];
             out.extend(items.into_iter().enumerate().map(|(i, q)| (format!("item-{}", i + 1), q)));
             out
@@ -188,7 +190,7 @@ fn scroll(ui: &Ui, p: &Palette, r: Rect, st: yaac_core::design::Interaction, s: 
         .collect();
     let pad = 0.0;
     let content_w = galleys.iter().map(|g| g.size().x).fold(0.0_f32, f32::max) + pad * 2.0;
-    let content_h = text::UI.line * galleys.len() as f32 + row::PAD_Y * 2.0;
+    let content_h = text::UI.line * galleys.len() as f32;
     let (view_len, content_len) = match s.axis {
         ux::Axis::Vertical => (view.height(), content_h),
         ux::Axis::Horizontal => (view.width(), content_w),
@@ -200,7 +202,7 @@ fn scroll(ui: &Ui, p: &Palette, r: Rect, st: yaac_core::design::Interaction, s: 
             ux::Axis::Vertical => (0.0, shift),
             ux::Axis::Horizontal => (shift, 0.0),
         };
-        let top = view.top() + row::PAD_Y + text::UI.line * i as f32 - dy;
+        let top = view.top() + text::UI.line * i as f32 - dy;
         let y = top + (text::UI.line - g.size().y) / 2.0;
         painter.galley(pos2(view.left() + pad - dx, y), g, p.text);
     }

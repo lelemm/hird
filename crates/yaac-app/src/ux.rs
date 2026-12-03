@@ -16,7 +16,8 @@
 use std::sync::Arc;
 
 use egui::{Color32, FontFamily, FontId, Galley, Painter, Pos2, Rect, Response, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
-use yaac_core::design::sheet::{self, ButtonVariant, Git, GitPart, GroupStyle, LeafMark, SelectorStyle, TreeNode};
+use yaac_core::design::icon;
+use yaac_core::design::sheet::{self, ButtonVariant, Git, GitPart, GroupStyle, LeafMark, SelectorStyle, TreeNode, UnreadStyle};
 use yaac_core::design::{Interaction, Type, control, depth, line, menu, radius, row, scroll, space, text};
 
 use crate::icons;
@@ -151,10 +152,14 @@ pub(crate) fn row_back(painter: &Painter, p: &Palette, rect: Rect, st: Interacti
     }
 }
 
-/// Over the row's content: the unread ring (inside the focus ring's band, so both show) and
-/// the focus ring.
+/// Over the row's content: the unread ring (candidate U1: inside the focus ring's band, so
+/// both show) and the focus ring.
 pub(crate) fn row_front(painter: &Painter, p: &Palette, rect: Rect, st: Interaction) {
-    if st.unread && !st.disabled {
+    row_front_with(painter, p, rect, st, UnreadStyle::U1);
+}
+
+fn row_front_with(painter: &Painter, p: &Palette, rect: Rect, st: Interaction, unread: UnreadStyle) {
+    if st.unread && !st.disabled && unread == UnreadStyle::U1 {
         painter.rect_stroke(rect.shrink(line::FOCUS), radius::CONTROL - line::FOCUS, Stroke::new(line::HAIRLINE, p.unseen), StrokeKind::Inside);
     }
     if st.focused && !st.disabled {
@@ -162,7 +167,8 @@ pub(crate) fn row_front(painter: &Painter, p: &Palette, rect: Rect, st: Interact
     }
 }
 
-/// A row's slots: `left 12 · slot 16 · 8 · text … 8 · action 16 · 12`.
+/// A row's slots: `left 12 · slot 16 · 8 · text … 8 · trailing · 12`. A hover action (`⋯`)
+/// takes the trailing slot's place; it has no slot of its own.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Anatomy {
     /// The leading slot, centred on the first line.
@@ -171,23 +177,57 @@ pub(crate) struct Anatomy {
     pub text_x: f32,
     /// Where trailing text ends.
     pub right: f32,
-    /// The reserved slot of a hover-only action.
-    pub action: Option<Rect>,
     /// The first line's box.
     pub line_top: f32,
 }
 
-pub(crate) fn anatomy(rect: Rect, lead: bool, action: bool, depth: u32) -> Anatomy {
+pub(crate) fn anatomy(rect: Rect, lead: bool, depth: u32) -> Anatomy {
     let left = rect.left() + row::PAD_X + row::INDENT * depth as f32;
     let line_top = rect.top() + row::PAD_Y;
     let slot = Rect::from_min_size(pos2(left, line_top + (text::UI.line - row::SLOT) / 2.0), Vec2::splat(row::SLOT));
-    let mut right = rect.right() - row::PAD_X;
-    let action = action.then(|| {
-        let a = Rect::from_min_size(pos2(right - row::SLOT, slot.top()), Vec2::splat(row::SLOT));
-        right = a.left() - row::GAP;
-        a
-    });
-    Anatomy { lead: slot, text_x: if lead { slot.right() + row::GAP } else { left }, right, action, line_top }
+    Anatomy { lead: slot, text_x: if lead { slot.right() + row::GAP } else { left }, right: rect.right() - row::PAD_X, line_top }
+}
+
+/// The glyph of a state mark; the running mark is the spinner, idle ones draw nothing.
+pub(crate) fn mark_glyph(m: yaac_core::attention::Mark) -> Option<char> {
+    use yaac_core::attention::Mark as M;
+    match m {
+        M::NeedsYou => Some(icon::NEEDS_YOU),
+        M::Paused => Some(icon::PAUSED),
+        M::Waiting => Some(icon::WAITING),
+        M::Background => Some(icon::BACKGROUND),
+        M::Done => Some(icon::DONE),
+        M::Failed => Some(icon::FAILED),
+        M::Running | M::Idle | M::Offline | M::Off => None,
+    }
+}
+
+/// A state mark centred at `c`: a glyph of the icon table at 16, or the spinner.
+fn paint_mark(painter: &Painter, p: &Palette, c: Pos2, m: yaac_core::attention::Mark, thread: Option<&yaac_core::attention::ThreadDisplay>) {
+    match (mark_glyph(m), thread) {
+        (Some(g), _) => {
+            glyph(painter, c, row::ICON, g, p.mark(m));
+        }
+        (None, Some(d)) => icons::thread_mark(painter, c, SPINNER, d, p),
+        (None, None) => icons::mark(painter, c, SPINNER, m, p),
+    }
+}
+
+/// The trailing slot of a row's first line: `text` (the age) at rest, `⋯` in its place on
+/// hover or keyboard focus when the row has More actions. The slot is as wide as the wider of
+/// the two, so the title never moves. Returns the slot.
+#[allow(clippy::too_many_arguments, reason = "a line's place, its text and the row's state")]
+fn trailing(ui: &Ui, p: &Palette, right: f32, top: f32, h: f32, text: &str, action: bool, st: Interaction) -> Rect {
+    let painter = ui.painter();
+    let g = galley(ui, text, font(text::CAPTION), ink2(p, st));
+    let w = if action { g.size().x.max(row::ICON) } else { g.size().x };
+    let slot = Rect::from_min_size(pos2(right - w, top), vec2(w, h));
+    if action && (st.hovered || st.focused) && !st.disabled {
+        glyph(painter, pos2(right - row::ICON / 2.0, top + h / 2.0), row::ICON, icon::MORE, p.text2);
+    } else {
+        put_right(painter, g, right, top, h, ink2(p, st));
+    }
+    slot
 }
 
 /// What leads a row.
@@ -201,8 +241,9 @@ pub(crate) enum Lead<'a> {
     Node(TreeNode),
 }
 
-/// A state mark's size in the leading slot: the caption's size (the slot stays 16).
-const MARK: f32 = text::CAPTION.size;
+/// The running spinner's size in the leading slot (the glyphs are 16; the spinner's ring
+/// matches their ink).
+const SPINNER: f32 = text::CAPTION.size;
 
 fn paint_lead(painter: &Painter, p: &Palette, slot: Rect, lead: Lead<'_>, st: Interaction) {
     let c = slot.center();
@@ -215,28 +256,21 @@ fn paint_lead(painter: &Painter, p: &Palette, slot: Rect, lead: Lead<'_>, st: In
     };
     match lead {
         Lead::None => {}
-        Lead::Mark(m) => icons::mark(painter, c, MARK, m, p),
-        Lead::Thread(d) => icons::thread_mark(painter, c, MARK, d, p),
+        Lead::Mark(m) => paint_mark(painter, p, c, m, None),
+        Lead::Thread(d) => paint_mark(painter, p, c, d.mark, Some(d)),
         Lead::Check(on) => {
             if on {
-                icons::check(painter, c, row::ICON, ink(p, st));
+                glyph(painter, c, row::ICON, icon::CHECK, ink(p, st));
             }
         }
-        Lead::Node(n) => match n {
-            TreeNode::FolderOpen => icons::folder_open(painter, c, row::ICON, ink2(p, st)),
-            TreeNode::FolderClosed => icons::folder(painter, c, row::ICON, ink2(p, st)),
-            TreeNode::File => icons::file(painter, c, row::ICON, ink2(p, st), false),
-        },
-    }
-}
-
-/// The hover-only More actions glyph in its reserved slot.
-fn paint_action(painter: &Painter, p: &Palette, a: Option<Rect>, st: Interaction) {
-    if let Some(a) = a
-        && (st.hovered || st.focused)
-        && !st.disabled
-    {
-        icons::dots(painter, a.center(), row::ICON, p.text2);
+        Lead::Node(n) => {
+            let g = match n {
+                TreeNode::FolderOpen => icon::FOLDER_OPEN,
+                TreeNode::FolderClosed => icon::FOLDER,
+                TreeNode::File => icon::FILE,
+            };
+            glyph(painter, c, row::ICON, g, ink2(p, st));
+        }
     }
 }
 
@@ -292,14 +326,14 @@ fn paint_meta(ui: &Ui, p: &Palette, x0: f32, right: f32, top: f32, items: &[Item
     let painter = ui.painter();
     let f = font(text::CAPTION);
     let h = text::CAPTION.line;
-    // The provider glyph at the UI size: smaller, its logo no longer reads.
-    let glyph = text::UI.size;
+    // Meta-line glyphs are 12.
+    let glyph_w = text::CAPTION.size;
     let w = |it: &Item<'_>| -> f32 {
         match it {
-            Item::Glyph(_) => glyph,
-            Item::Branch(b) => glyph + space::XS + width(ui, b, f.clone()),
+            Item::Glyph(_) => glyph_w,
+            Item::Branch(b) => glyph_w + space::XS + width(ui, b, f.clone()),
             Item::Git(parts) => parts.iter().map(|(_, s)| width(ui, s, f.clone())).sum::<f32>() + space::XS * parts.len().saturating_sub(1) as f32,
-            Item::Workers(n) => glyph + space::XS + width(ui, &n.to_string(), f.clone()),
+            Item::Workers(n) => glyph_w + space::XS + width(ui, &n.to_string(), f.clone()),
             Item::Link(s) => width(ui, s, font(BOLD_CAPTION)),
             Item::Text(s) => width(ui, s, f.clone()),
         }
@@ -318,7 +352,7 @@ fn paint_meta(ui: &Ui, p: &Palette, x0: f32, right: f32, top: f32, items: &[Item
     }
     let over = (x0 + total(&keep) - right).max(0.0);
     let mut x = x0;
-    let mut ink_box = Rect::from_min_size(pos2(x0, top), vec2(glyph, h));
+    let mut ink_box = Rect::from_min_size(pos2(x0, top), vec2(glyph_w, h));
     let mid = top + h / 2.0;
     let c2 = ink2(p, st);
     for (it, k) in items.iter().zip(&keep) {
@@ -327,14 +361,14 @@ fn paint_meta(ui: &Ui, p: &Palette, x0: f32, right: f32, top: f32, items: &[Item
         }
         match it {
             Item::Glyph(kind) => {
-                crate::agents_ui::harness_mark(painter, pos2(x + glyph / 2.0, mid), glyph, Some(kind), None, st.disabled, p);
-                x += glyph;
+                provider_glyph(painter, pos2(x + glyph_w / 2.0, mid), glyph_w, kind, st.disabled, p);
+                x += glyph_w;
             }
             Item::Branch(b) => {
-                icons::branch(painter, pos2(x + glyph / 2.0, mid), glyph, c2);
-                x += glyph + space::XS;
+                self::glyph(painter, pos2(x + glyph_w / 2.0, mid), glyph_w, icon::BRANCH, c2);
+                x += glyph_w + space::XS;
                 let room = width(ui, b, f.clone()) - over;
-                if room > glyph {
+                if room > glyph_w {
                     let r = put(painter, elided(ui, b, &f, c2, room), x, top, h, c2);
                     ink_box = ink_box.union(r);
                     x = r.right();
@@ -352,8 +386,8 @@ fn paint_meta(ui: &Ui, p: &Palette, x0: f32, right: f32, top: f32, items: &[Item
                 }
             }
             Item::Workers(n) => {
-                icons::people(painter, pos2(x + glyph / 2.0, mid), glyph, c2);
-                x += glyph + space::XS;
+                self::glyph(painter, pos2(x + glyph_w / 2.0, mid), glyph_w, icon::PEOPLE, c2);
+                x += glyph_w + space::XS;
                 let r = put(painter, galley(ui, &n.to_string(), f.clone(), c2), x, top, h, c2);
                 ink_box = ink_box.union(r);
                 x = r.right();
@@ -387,6 +421,19 @@ fn muted(p: &Palette) -> Palette {
     Palette { running: u, needs: u, failed: u, done: u, text2: u, text: u, fast: u, ultrafast: u, ..*p }
 }
 
+/// A provider's glyph, `d` across: its logo (rasterised at the exact pixel size and placed on
+/// the pixel grid, so it is crisp at 1×), or for an unknown provider its initial in a ring.
+pub(crate) fn provider_glyph(painter: &Painter, c: Pos2, d: f32, kind: &str, dim: bool, p: &Palette) {
+    match crate::logos::for_kind(kind) {
+        Some((logo, own)) => {
+            let color = own.unwrap_or(p.text);
+            let color = if dim { p.unavailable.gamma_multiply(color.a() as f32 / 255.0) } else { color };
+            crate::logos::draw_crisp(painter, c, d, logo, color);
+        }
+        None => crate::agents_ui::harness_mark(painter, c, d, Some(kind), None, dim, p),
+    }
+}
+
 /// A sidebar thread row (48): mark · title (bold, priority) · age, then the meta line.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ThreadRow<'a> {
@@ -394,28 +441,36 @@ pub(crate) struct ThreadRow<'a> {
     pub title: &'a str,
     pub age: &'a str,
     pub meta: MetaLine<'a>,
-    /// Reserve the More actions slot.
+    /// The row has More actions: `⋯` takes the age's place on hover and focus.
     pub action: bool,
+    /// How unread shows (a candidate).
+    pub unread: UnreadStyle,
 }
 
 pub(crate) fn sidebar_row(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, r: &ThreadRow<'_>) -> Painted {
     let painter = ui.painter();
     row_back(painter, p, rect, st);
-    let a = anatomy(rect, true, r.action, 0);
+    let a = anatomy(rect, true, 0);
     paint_lead(painter, p, a.lead, r.lead, st);
-    let cap = font(text::CAPTION);
-    let age = galley(ui, r.age, cap, ink2(p, st));
-    let age_r = put_right(painter, age, a.right, a.line_top, text::ROW_TITLE.line, ink2(p, st));
-    let title_room = age_r.left() - row::GAP - a.text_x;
-    let tg = elided(ui, r.title, &title_font(st), ink(p, st), title_room);
-    let title_r = put(painter, tg, a.text_x, a.line_top, text::ROW_TITLE.line, ink(p, st));
-    let line2 = a.line_top + text::ROW_TITLE.line;
+    let lh = text::ROW_TITLE.line;
+    let slot = trailing(ui, p, a.right, a.line_top, lh, r.age, r.action, st);
+    let mut title_end = slot.left() - row::GAP;
+    if r.unread == UnreadStyle::U2 {
+        // Its own slot, reserved on every row, so titles end at the same place.
+        let dot = Rect::from_min_size(pos2(title_end - row::UNREAD_DOT, a.line_top + (lh - row::UNREAD_DOT) / 2.0), Vec2::splat(row::UNREAD_DOT));
+        if st.unread && !st.disabled {
+            painter.circle_filled(dot.center(), row::UNREAD_DOT / 2.0, p.unseen);
+        }
+        title_end = dot.left() - row::GAP;
+    }
+    let tg = elided(ui, r.title, &title_font(st), ink(p, st), title_end - a.text_x);
+    let title_r = put(painter, tg, a.text_x, a.line_top, lh, ink(p, st));
+    let line2 = a.line_top + lh;
     // The git summary leaves before the branch is cut.
     let m = r.meta;
     let items = [Item::Glyph(m.provider), Item::Branch(m.branch), Item::Git(m.git.parts()), Item::Workers(m.workers)];
     paint_meta(ui, p, a.text_x, a.right, line2, &items, &[2], st);
-    paint_action(painter, p, a.action, st);
-    row_front(painter, p, rect, st);
+    row_front_with(painter, p, rect, st, r.unread);
     Painted::same(rect).with_text(title_r)
 }
 
@@ -438,20 +493,18 @@ pub(crate) struct DockRow<'a> {
 pub(crate) fn dock_row(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, r: &DockRow<'_>) -> Painted {
     let painter = ui.painter();
     row_back(painter, p, rect, st);
-    let a = anatomy(rect, true, true, 0);
+    let a = anatomy(rect, true, 0);
     paint_lead(painter, p, a.lead, r.lead, st);
     let lh = text::ROW_TITLE.line;
-    let age_r = put_right(painter, galley(ui, r.age, font(text::CAPTION), ink2(p, st)), a.right, a.line_top, lh, ink2(p, st));
-    // The state word stays; the title gives way to it.
-    let status_w = width(ui, r.status, font(text::UI));
-    let title_room = age_r.left() - row::GAP - status_w - row::GAP - a.text_x;
-    let title_r = put(painter, elided(ui, r.title, &title_font(st), ink(p, st), title_room), a.text_x, a.line_top, lh, ink(p, st));
-    let status_room = age_r.left() - row::GAP - (title_r.right() + row::GAP);
-    put(painter, elided(ui, r.status, &font(text::UI), ink2(p, st), status_room), title_r.right() + row::GAP, a.line_top, lh, ink2(p, st));
+    // Right-aligned together: the state word, 8, the age (or `⋯` in its place).
+    let slot = trailing(ui, p, a.right, a.line_top, lh, r.age, true, st);
+    let status_r = put_right(painter, galley(ui, r.status, font(text::UI), ink2(p, st)), slot.left() - row::GAP, a.line_top, lh, ink2(p, st));
+    let title_r = put(painter, elided(ui, r.title, &title_font(st), ink(p, st), status_r.left() - row::GAP - a.text_x), a.text_x, a.line_top, lh, ink(p, st));
     let l2 = a.line_top + lh;
     put(painter, elided(ui, r.doing, &font(text::UI), ink2(p, st), a.right - a.text_x), a.text_x, l2, text::UI.line, ink2(p, st));
     let l3 = l2 + text::UI.line;
-    // Narrow, the target leaves, then the model (zero counts are never shown).
+    // Narrow, the target leaves, then the model, then the workers (zero counts are never
+    // shown); then the branch is cut.
     let m = r.meta;
     let items = [
         Item::Glyph(m.provider),
@@ -462,8 +515,7 @@ pub(crate) fn dock_row(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, r: &Do
         Item::Text(r.model),
         Item::Text(r.target),
     ];
-    paint_meta(ui, p, a.text_x, a.right, l3, &items, &[6, 5], st);
-    paint_action(painter, p, a.action, st);
+    paint_meta(ui, p, a.text_x, a.right, l3, &items, &[6, 5, 3], st);
     row_front(painter, p, rect, st);
     Painted::same(rect).with_text(title_r)
 }
@@ -481,7 +533,7 @@ pub(crate) struct LineRow<'a> {
 pub(crate) fn line_row(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, r: &LineRow<'_>) -> Painted {
     let painter = ui.painter();
     row_back(painter, p, rect, st);
-    let a = anatomy(rect, !matches!(r.lead, Lead::None), false, r.depth);
+    let a = anatomy(rect, !matches!(r.lead, Lead::None), r.depth);
     paint_lead(painter, p, a.lead, r.lead, st);
     let lh = text::UI.line;
     let mut room_end = a.right;
@@ -533,9 +585,10 @@ pub(crate) fn button_size(ui: &Ui, b: &ButtonText<'_>) -> Vec2 {
 pub(crate) fn paint_button(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, b: &ButtonText<'_>) -> Painted {
     let painter = ui.painter();
     let filled = b.variant == ButtonVariant::Primary && !st.disabled;
-    let (fill, fg, hint_c) = if filled {
+    let (fill, fg, hint_c) = if b.variant == ButtonVariant::Primary {
+        // Disabled, the primary keeps its plate (pressed) with a muted label.
         let fill = if st.disabled {
-            None
+            Some(p.pressed)
         } else if st.pressed {
             Some(p.primary_pressed)
         } else if st.hovered {
@@ -572,7 +625,7 @@ pub(crate) fn paint_button(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, b:
     let tr = put(painter, galley(ui, b.label, button_font(b.variant), fg), rect.left() + control::PAD_X, top, lh, fg);
     if let Some(h) = b.hint {
         if h == RETURN {
-            icons::return_key(painter, pos2(tr.right() + row::GAP + text::CAPTION.size / 2.0, rect.center().y), text::CAPTION.size, hint_c);
+            glyph(painter, pos2(tr.right() + row::GAP + text::CAPTION.size / 2.0, rect.center().y), text::CAPTION.size, icon::RETURN, hint_c);
         } else {
             put(painter, galley(ui, h, font(text::CAPTION), hint_c), tr.right() + row::GAP, top, lh, hint_c);
         }
@@ -674,7 +727,7 @@ pub(crate) fn paint_tab(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, title
     let tr = put(painter, galley(ui, title, font(t), c), rect.left() + row::PAD_X, top, text::UI.line, c);
     if closable && (st.hovered || st.selected || st.focused) {
         let slot = Rect::from_min_size(pos2(rect.right() - row::PAD_X - row::SLOT, rect.center().y - row::SLOT / 2.0), Vec2::splat(row::SLOT));
-        icons::close(painter, slot.center(), row::ICON, p.text2);
+        glyph(painter, slot.center(), row::ICON, icon::CLOSE, p.text2);
     }
     if st.focused {
         focus_ring(painter, rect, p.focus);
@@ -687,15 +740,23 @@ pub(crate) fn toggle_hit(left: f32, center_y: f32) -> Rect {
     Rect::from_center_size(pos2(left + control::TOGGLE_W / 2.0 + space::XS, center_y), vec2(control::TOGGLE_W + space::XS * 2.0, control::TOGGLE_H + space::XS * 2.0))
 }
 
-/// A switch: a filled track and a knob. Off is the secondary ink, on the primary's.
+/// A switch: on, the primary track with an `on_primary` knob; off, the pressed track with a
+/// secondary knob; disabled, the same drawing at half opacity.
 pub(crate) fn paint_toggle(painter: &Painter, p: &Palette, hit: Rect, st: Interaction, on: bool) -> Painted {
     let track = Rect::from_center_size(hit.center(), vec2(control::TOGGLE_W, control::TOGGLE_H));
-    let (fill, knob) = if st.disabled {
-        (p.selected, p.unavailable)
-    } else if on {
-        (if st.hovered { p.primary_hover } else { p.primary }, p.on_primary)
+    let mut faded;
+    let painter = if st.disabled {
+        faded = painter.clone();
+        faded.multiply_opacity(control::DISABLED_OPACITY);
+        &faded
     } else {
-        (if st.hovered { p.text } else { p.text2 }, p.bg)
+        painter
+    };
+    let live = !st.disabled;
+    let (fill, knob) = if on {
+        (if live && st.hovered { p.primary_hover } else { p.primary }, p.on_primary)
+    } else {
+        (if live && st.hovered { p.selected_hover } else { p.pressed }, p.text2)
     };
     painter.rect_filled(track, control::TOGGLE_H / 2.0, fill);
     let r = control::TOGGLE_H / 2.0 - space::HAIR;
@@ -731,7 +792,7 @@ pub(crate) fn paint_checkbox(ui: &Ui, p: &Palette, hit: Rect, st: Interaction, c
     };
     if checked {
         painter.rect_filled(b, control::CHECK_RADIUS, if st.disabled { p.unavailable } else { p.primary });
-        icons::check(painter, b.center(), control::CHECK, if st.disabled { p.bg } else { p.on_primary });
+        glyph(painter, b.center(), text::CAPTION.size, icon::CHECK, if st.disabled { p.bg } else { p.on_primary });
     } else {
         painter.rect_filled(b, control::CHECK_RADIUS, off);
     }
@@ -837,16 +898,19 @@ pub(crate) fn group_header(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, h:
     let toggles = h.count > 0;
     let st = if toggles { st } else { Interaction { hovered: false, pressed: false, focused: false, ..st } };
     row_back(painter, p, rect, Interaction { selected: false, ..st });
-    let a = anatomy(rect, false, false, 0);
+    let a = anatomy(rect, false, 0);
     let lh = text::UI.line;
     let cap = font(text::CAPTION);
-    // The trailing slot: target (and connection), then Retry.
+    // The trailing slot: target (and connection), then Retry, a small quiet button whose text
+    // ends at the slot's edge.
     let mut right = a.right;
     let mut retry_r = None;
     if let Some(r) = h.retry {
-        let rr = put_right(painter, galley(ui, r, font(text::CAPTION), p.text), right, a.line_top, lh, p.text);
-        right = rr.left() - row::GAP;
-        retry_r = Some(rr);
+        let g = galley(ui, r, font(text::CAPTION), p.text);
+        let b = Rect::from_min_size(pos2(right + control::PAD_X_SMALL - g.size().x - control::PAD_X_SMALL * 2.0, rect.center().y - control::HEIGHT_SMALL / 2.0), vec2(g.size().x + control::PAD_X_SMALL * 2.0, control::HEIGHT_SMALL));
+        put(painter, g, b.left() + control::PAD_X_SMALL, a.line_top, lh, p.text);
+        right = b.left() + control::PAD_X_SMALL - row::GAP;
+        retry_r = Some(b);
     }
     let target = match h.connection {
         Some(c) => format!("{} · {c}", h.target),
@@ -868,11 +932,11 @@ pub(crate) fn group_header(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, h:
                 }
             }
             GroupStyle::G2 => {
-                let b = Rect::from_min_size(pos2(nr.right() + row::GAP, rect.center().y - text::UI.line / 2.0), vec2(count_w, text::UI.line));
+                let b = Rect::from_min_size(pos2(nr.right() + row::GAP, rect.center().y - control::HEIGHT_SMALL / 2.0), vec2(count_w, control::HEIGHT_SMALL));
                 if st.hovered || st.focused {
                     painter.rect_filled(b, radius::CONTROL, if st.pressed { p.pressed } else { p.selected });
                 }
-                let cr = put(painter, galley(ui, &h.count.to_string(), cap, p.text2), b.left() + space::XS, b.top(), b.height(), p.text2);
+                let cr = put(painter, galley(ui, &h.count.to_string(), cap, p.text2), b.left() + control::PAD_X_SMALL, b.top(), b.height(), p.text2);
                 let c = pos2(cr.right() + space::XS + SIGN / 2.0, b.center().y);
                 let s = Stroke::new(line::HAIRLINE, p.text2);
                 painter.line_segment([c - vec2(SIGN / 2.0, 0.0), c + vec2(SIGN / 2.0, 0.0)], s);
@@ -891,24 +955,49 @@ pub(crate) fn group_header(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, h:
 const SIGN: f32 = space::S;
 
 fn count_button_width(ui: &Ui, count: u32) -> f32 {
-    space::XS + width(ui, &count.to_string(), font(text::CAPTION)) + space::XS + SIGN + space::XS
+    control::PAD_X_SMALL + width(ui, &count.to_string(), font(text::CAPTION)) + space::XS + SIGN + control::PAD_X_SMALL
 }
 
-/// A disclosure line: `Worked for 3m 18s · 3 steps`, `Show 12 inactive agents`, `Show
-/// transcript preview`. The whole line is the toggle; no glyph.
+/// A disclosure line: `Show 12 inactive agents`, `Show transcript preview`. The whole line is
+/// the toggle; no glyph; no fill while open, only under the pointer.
 pub(crate) fn disclosure_line(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, label: &str) -> Painted {
     let painter = ui.painter();
     row_back(painter, p, rect, Interaction { selected: false, ..st });
-    let a = anatomy(rect, false, false, 0);
+    let a = anatomy(rect, false, 0);
     let tr = put(painter, elided(ui, label, &font(text::UI), ink2(p, st), a.right - a.text_x), a.text_x, a.line_top, text::UI.line, ink2(p, st));
     row_front(painter, p, rect, st);
     Painted::same(rect).with_text(tr)
 }
 
-/// One step under an open worked line: a semantic mark only (failure, mesh direction), the
-/// text, and at its end what it holds (`14 lines`, `reasoning`, `Details`). Open: a faint
-/// fill over the line and its body, `Hide` at the end, the body aligned to the text with the
-/// guide beside it. `rect` is the line's when closed and the line's plus the body's when open.
+/// The text edge of an activity line: 8 inside its rect.
+pub(crate) fn activity_text_x(rect: Rect) -> f32 {
+    rect.left() + space::S
+}
+
+fn activity_line_top(line: Rect) -> f32 {
+    line.center().y - text::UI.line / 2.0
+}
+
+/// The worked line, `Worked for 3m 18s · 3 steps`: one string, one style, 8 inside its rect
+/// (`row::ACTIVITY` high). The whole line is the toggle; open, no fill — only under the pointer.
+pub(crate) fn worked_line(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, label: &str) -> Painted {
+    let painter = ui.painter();
+    row_back(painter, p, rect, Interaction { selected: false, ..st });
+    let x = activity_text_x(rect);
+    let tr = put(painter, elided(ui, label, &font(text::UI), ink2(p, st), rect.right() - space::S - x), x, activity_line_top(rect), text::UI.line, ink2(p, st));
+    if st.focused {
+        focus_ring(painter, rect, p.focus);
+    }
+    Painted::same(rect).with_text(tr)
+}
+
+/// One step under an open worked line. Its rect starts where its parent's does: the leading
+/// slot (a semantic mark only — failure, mesh direction — or empty) starts at the parent's
+/// text edge, so its text is 24 right of the parent's. What it holds (`14 lines`,
+/// `reasoning`, `Details`) follows the text, 12 after it, in caption secondary; open, it reads
+/// `Hide` and the body sits under the text with the 1 px guide beside it. No fill at rest,
+/// open or not; the line's fill under the pointer. `rect` is the line's, plus the body's when
+/// open.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Step<'a> {
     pub mark: Option<LeafMark>,
@@ -921,36 +1010,33 @@ pub(crate) struct Step<'a> {
 
 pub(crate) fn activity_step(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, s: &Step<'_>) -> Painted {
     let painter = ui.painter();
-    let line_rect = Rect::from_min_size(rect.min, vec2(rect.width(), row::ONE));
-    if st.open {
-        painter.rect_filled(rect, radius::CONTROL, p.faint);
-        if st.hovered {
-            painter.rect_filled(line_rect, radius::CONTROL, p.hover);
-        }
-    } else {
-        row_back(painter, p, line_rect, Interaction { selected: false, ..st });
-    }
-    let a = anatomy(line_rect, true, false, 0);
+    let line_rect = Rect::from_min_size(rect.min, vec2(rect.width(), row::ACTIVITY));
+    row_back(painter, p, line_rect, Interaction { selected: false, ..st });
+    let slot = Rect::from_min_size(pos2(activity_text_x(rect), line_rect.center().y - row::SLOT / 2.0), Vec2::splat(row::SLOT));
     if let Some(m) = s.mark {
-        let c = a.lead.center();
-        match m {
-            LeafMark::Failed => icons::mark(painter, c, row::ICON, yaac_core::attention::Mark::Failed, p),
-            LeafMark::Out => icons::arrow_out(painter, c, row::ICON, p.text2),
-            LeafMark::In => icons::arrow_in(painter, c, row::ICON, p.text2),
-        }
+        let (g, c) = match m {
+            LeafMark::Failed => (icon::FAILED, p.failed),
+            LeafMark::Out => (icon::MESH_OUT, p.text2),
+            LeafMark::In => (icon::MESH_IN, p.text2),
+        };
+        glyph(painter, slot.center(), row::ICON, g, c);
     }
     let lh = text::UI.line;
+    let top = activity_line_top(line_rect);
+    let text_x = slot.right() + row::GAP;
     let end = if st.open { s.hide } else { s.holds };
-    let er = put_right(painter, galley(ui, end, font(text::CAPTION), p.text2), a.right, a.line_top, lh, p.text2);
-    let tr = put(painter, elided(ui, s.text, &font(text::UI), ink2(p, st), er.left() - row::GAP - a.text_x), a.text_x, a.line_top, lh, ink2(p, st));
+    let eg = galley(ui, end, font(text::CAPTION), p.text2);
+    let room = line_rect.right() - space::S - eg.size().x - space::M - text_x;
+    let tr = put(painter, elided(ui, s.text, &font(text::UI), ink2(p, st), room), text_x, top, lh, ink2(p, st));
+    put(painter, eg, tr.right() + space::M, top, lh, p.text2);
     if st.open && !s.body.is_empty() {
-        let top = line_rect.bottom() + space::S;
-        let bottom = top + text::UI.line * s.body.len() as f32;
-        let gx = a.lead.center().x;
-        painter.line_segment([pos2(gx, top), pos2(gx, bottom)], Stroke::new(line::HAIRLINE, p.border));
+        let btop = line_rect.bottom() + space::S;
+        let bottom = btop + text::UI.line * s.body.len() as f32;
+        let gx = slot.center().x;
+        painter.line_segment([pos2(gx, btop), pos2(gx, bottom)], Stroke::new(line::HAIRLINE, p.border));
         let f = if s.mono { mono() } else { font(text::UI) };
         for (i, l) in s.body.iter().enumerate() {
-            put(painter, galley(ui, l, f.clone(), p.text2), a.text_x, top + text::UI.line * i as f32, text::UI.line, p.text2);
+            put(painter, galley(ui, l, f.clone(), p.text2), text_x, btop + text::UI.line * i as f32, text::UI.line, p.text2);
         }
     }
     if st.focused {
@@ -999,10 +1085,10 @@ pub(crate) fn paint_selector(ui: &Ui, p: &Palette, rect: Rect, style: SelectorSt
 pub(crate) fn paint_meter(ui: &Ui, p: &Palette, left: f32, center_y: f32, percent: u8) -> Painted {
     let painter = ui.painter();
     let bar = Rect::from_min_size(pos2(left, center_y - control::METER_H / 2.0), vec2(control::METER_W, control::METER_H));
-    painter.rect_filled(bar, control::METER_H / 2.0, p.selected);
+    painter.rect_filled(bar, control::METER_H / 2.0, p.pressed);
     let filled = Rect::from_min_size(bar.min, vec2(control::METER_W * f32::from(percent.min(100)) / 100.0, control::METER_H));
     painter.rect_filled(filled, control::METER_H / 2.0, p.text2);
-    let tr = put(painter, galley(ui, &format!("{percent}%"), font(text::CAPTION), p.text2), bar.right() + space::XS, center_y - text::UI.line / 2.0, text::UI.line, p.text2);
+    let tr = put(painter, galley(ui, &format!("{percent}%"), font(text::CAPTION), p.text2), bar.right() + space::S, center_y - text::UI.line / 2.0, text::UI.line, p.text2);
     let whole = bar.union(tr);
     Painted { visual: whole, hit: whole, text: Some(tr) }
 }
@@ -1078,12 +1164,12 @@ pub(crate) fn sidebar_top(ui: &Ui, p: &Palette, rect: Rect, t: &sheet::SidebarTo
     let field = Rect::from_min_max(rect.min, pos2(nr.left() - space::S, rect.top() + control::HEIGHT));
     painter.rect_filled(field, radius::CONTROL, p.faint);
     let lead = Rect::from_min_size(pos2(field.left() + control::INPUT_PAD_X, field.center().y - row::SLOT / 2.0), Vec2::splat(row::SLOT));
-    icons::search(painter, lead.center(), row::ICON, p.text2);
+    glyph(painter, lead.center(), row::ICON, icon::SEARCH, p.text2);
     let hit = control::HEIGHT;
     let group = Rect::from_min_size(pos2(field.right() - hit, field.top()), Vec2::splat(hit));
     let order = Rect::from_min_size(pos2(group.left() - hit, field.top()), Vec2::splat(hit));
-    icons::order(painter, order.center(), row::ICON, p.text2);
-    group_icon(painter, group.center(), row::ICON, p.text2);
+    glyph(painter, order.center(), row::ICON, icon::ORDER, p.text2);
+    glyph(painter, group.center(), row::ICON, icon::GROUP, p.text2);
     let tr = put(painter, elided(ui, &t.placeholder, &font(text::UI), p.text2, order.left() - lead.right() - row::GAP * 2.0), lead.right() + row::GAP, field.center().y - text::UI.line / 2.0, text::UI.line, p.text2);
     let np = paint_button(ui, p, nr, Interaction::default(), &new);
     vec![
@@ -1092,13 +1178,4 @@ pub(crate) fn sidebar_top(ui: &Ui, p: &Palette, rect: Rect, t: &sheet::SidebarTo
         ("group".to_owned(), Painted::same(group)),
         ("new".to_owned(), np),
     ]
-}
-
-/// The grouping glyph: three bars of falling length, centred.
-pub(crate) fn group_icon(painter: &Painter, c: Pos2, d: f32, col: Color32) {
-    let s = Stroke::new(line::HAIRLINE * 1.5, col);
-    for (i, w) in [0.75_f32, 0.5, 0.25].iter().enumerate() {
-        let y = c.y - d * 0.25 + i as f32 * d * 0.25;
-        painter.line_segment([pos2(c.x - d * w / 2.0, y), pos2(c.x + d * w / 2.0, y)], s);
-    }
 }
