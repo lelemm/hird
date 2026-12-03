@@ -56,7 +56,7 @@ pub fn remove_dialog(skill: &str, unavailable: Option<&str>) -> DialogView {
         }],
     });
     view.actions
-        .push(Action::destructive("remove", "Remove skill").disabled(unavailable));
+        .push(Action::danger("remove", "Remove skill").disabled(unavailable));
     view.actions.push(Action::cancel());
     view
 }

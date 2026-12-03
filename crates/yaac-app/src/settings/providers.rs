@@ -2,7 +2,6 @@ use egui::{Id, Rect, Sense, Ui, pos2, vec2};
 use yaac_core::attention::Mark;
 use yaac_core::design::sheet::ButtonVariant;
 use yaac_core::design::{control, row, space, text};
-use yaac_core::dialog_view::{self, Block, DialogView, DialogWidth, Span};
 use yaac_core::settings::preferences::{Choice, ChoiceOption, SettingId};
 use yaac_core::settings::{HomeField, InstanceRow, kind_label, providers_view};
 use yaac_protocol::{ProviderKind, TargetId};
@@ -198,27 +197,11 @@ pub(super) fn show(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
     }
 
     if let Some(confirm) = app.client.state.home_confirm.clone() {
-        let mut dialog =
-            DialogView::new("providerHome", "Change harness home?", DialogWidth::Confirm);
-        dialog.body.push(Block::Prose {
-            spans: vec![Span {
-                text: confirm.text(),
-                bold: false,
-            }],
-        });
         let reason = providers_view(&app.client.state, &confirm.target).map_or_else(
             || Some("The target is no longer configured.".into()),
             |view| view.offline_reason(),
         );
-        dialog.actions.push(
-            dialog_view::Action::primary("change", "Change home")
-                .explicit(true)
-                .disabled(reason),
-        );
-        let mut cancel = dialog_view::Action::cancel();
-        cancel.label = "Keep current".into();
-        dialog.actions.push(cancel);
-        for event in ux_dialog::show(ui.ctx(), &p, &dialog) {
+        for event in ux_dialog::show(ui.ctx(), &p, &confirm.dialog(reason)) {
             if let ux_dialog::Event::Action(id) = event {
                 actions.push(if id == "change" {
                     Action::ConfirmInstanceHome

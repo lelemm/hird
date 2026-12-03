@@ -7,6 +7,7 @@ use yaac_protocol::attach::ConnectionStatus;
 
 use super::{DistroPicker, SshAction, TargetAction, distro_picker, targets_view};
 use crate::attention::Mark;
+use crate::dialog_view::{Action, Block, DialogView, DialogWidth};
 use crate::ssh_setup::{Phase, Revoke, RevokePhase, SetupRecord, SignInMethod, SshSetup, StepMark};
 use crate::state::AppState;
 
@@ -131,6 +132,29 @@ pub struct Confirmation {
     pub title: String,
     pub body: String,
     pub actions: Vec<ActionView>,
+}
+
+impl Confirmation {
+    pub fn dialog(&self, ssh_busy: bool) -> DialogView {
+        let mut view = DialogView::new("settingsTarget", &self.title, DialogWidth::Confirm);
+        view.body.push(Block::prose(&self.body));
+        view.actions = self
+            .actions
+            .iter()
+            .map(|action| {
+                let name = action.id.as_str();
+                match (action.style, action.id) {
+                    (_, ActionId::Close) => Action::cancel(),
+                    (ActionStyle::Danger, _) => Action::danger(name, &action.label),
+                    (ActionStyle::Primary, _) => Action::primary(name, &action.label),
+                    _ => Action::quiet(name, &action.label),
+                }
+                .explicit(action.destructive)
+                .disabled(action.disabled_reason(ssh_busy))
+            })
+            .collect();
+        view
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

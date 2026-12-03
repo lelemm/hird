@@ -173,7 +173,7 @@ fn cell(ui: &mut Ui, p: &Palette, origin: Pos2, page: &str, c: &Cell) -> Vec<(St
             let card = Rect::from_min_size(r.min, sz.card);
             let forced: Vec<(String, Interaction)> = d.parts.iter().map(|ps| (ps.part.clone(), ps.state)).collect();
             let prefix = format!("sheet.{page}.{}", c.id);
-            crate::ux_dialog::card(ui, p, card, &d.view, &sz, egui::Id::unique(("sheet-dialog", prefix.as_str())), &prefix, &forced);
+            crate::ux_dialog::card(ui, p, card, &d.view, &sz, egui::Id::unique(("sheet-dialog", prefix.as_str())), &prefix, &forced, None);
             Vec::new()
         }
         Component::ShowMore(v) | Component::SectionToggle(v) => one(ux::disclosure_line(ui, p, r, st, if st.open { &v.open } else { &v.closed })),

@@ -316,8 +316,11 @@ fn create_project_dialog(ctx: &egui::Context, app: &mut YaacApp, actions: &mut V
                 }
             }
             Event::Action(a) if a == "create" => {
-                actions.push(Action::CreateProject(cp.clone()));
-                keep = false;
+                let now = yaac_core::projects::create_dialog(&machine, &cp.folder, &cp.name, cp.repo_root.as_deref(), moving, browse.as_ref());
+                if crate::ux_dialog::allowed(&now, "create") {
+                    actions.push(Action::CreateProject(cp.clone()));
+                    keep = false;
+                }
             }
             Event::Action(_) => keep = false,
             _ => {}
@@ -344,8 +347,11 @@ fn rename_dialog(ctx: &egui::Context, app: &mut YaacApp, actions: &mut Vec<Actio
         match e {
             crate::ux_dialog::Event::Edit(_, t) => title = t,
             crate::ux_dialog::Event::Action(a) if a == "rename" => {
-                actions.push(Action::Rename(key.clone(), title.clone()));
-                keep = false;
+                // After this pass's edits: an emptied title renames nothing.
+                if crate::ux_dialog::allowed(&yaac_core::dialog_view::rename(&title), "rename") {
+                    actions.push(Action::Rename(key.clone(), title.clone()));
+                    keep = false;
+                }
             }
             crate::ux_dialog::Event::Action(_) => keep = false,
             _ => {}
@@ -558,6 +564,39 @@ mod tests {
         run(&mut app, None);
         let acts = run(&mut app, Some(egui::Key::Escape));
         assert!(acts.is_empty() && app.ui.rename.is_none());
+    }
+
+
+    /// Review 2, round 2: an action sees the field after every edit of its input batch.
+    #[test]
+    fn an_action_sees_the_edits_of_its_own_batch() {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::demo_app(&ctx);
+        let key = yaac_core::demo::threads::parser();
+        let k = |key: egui::Key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: N };
+        let mut run = |app: &mut YaacApp, events: Vec<egui::Event>| {
+            let mut acts = Vec::new();
+            ctx.run_ui(egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 800.0))), events, ..Default::default() }, |ui| {
+                rename_dialog(ui.ctx(), app, &mut acts);
+                crate::ux_dialog::end_pass(ui.ctx());
+            })
+            .textures_delta
+            .clear();
+            acts
+        };
+        // "x", End, Backspace, Enter in one batch: the title is empty, nothing is renamed, the
+        // dialog stays.
+        app.ui.rename = Some((key.clone(), "x".into()));
+        run(&mut app, vec![]);
+        run(&mut app, vec![]);
+        let acts = run(&mut app, vec![k(egui::Key::End), k(egui::Key::Backspace), k(egui::Key::Enter)]);
+        assert!(acts.is_empty(), "{acts:?}");
+        assert_eq!(app.ui.rename.as_ref().map(|r| r.1.as_str()), Some(""), "open, with the edit");
+        // "ab", End, Backspace, Enter: renamed to "a", once.
+        app.ui.rename = Some((key.clone(), "ab".into()));
+        run(&mut app, vec![]);
+        let acts = run(&mut app, vec![k(egui::Key::End), k(egui::Key::Backspace), k(egui::Key::Enter)]);
+        assert!(matches!(acts.as_slice(), [Action::Rename(_, t)] if t == "a"), "{acts:?}");
     }
 
 }

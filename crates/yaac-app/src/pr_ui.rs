@@ -149,7 +149,11 @@ pub(crate) fn create_dialog(ctx: &egui::Context, app: &mut YaacApp, actions: &mu
             }
             Event::Toggle(_) => d.draft = !d.draft,
             Event::Press(..) => actions.push(Action::AskAgentPr),
-            Event::Action(a) if a == "create" => actions.push(Action::CreatePr),
+            Event::Action(a) if a == "create" => {
+                if d.create_blocked().is_none() {
+                    actions.push(Action::CreatePr);
+                }
+            }
             Event::Action(_) => keep = d.creating,
             Event::Disclose(_) => {}
         }

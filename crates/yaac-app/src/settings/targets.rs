@@ -1485,35 +1485,11 @@ fn start_revoke(app: &mut YaacApp, target: Option<&TargetId>) {
 }
 
 fn confirmation(ui: &Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
-    use yaac_core::dialog_view as dialog;
-
     let Some(pending) = app.ui.set.target_confirmation.take() else {
         return;
     };
     let busy = ssh_busy(app);
-    let view = dialog::DialogView {
-        id: "settingsTarget".into(),
-        title: pending.view.title.clone(),
-        width: dialog::DialogWidth::Confirm,
-        body: vec![dialog::Block::prose(&pending.view.body)],
-        actions: pending
-            .view
-            .actions
-            .iter()
-            .map(|action| {
-                let name = action.id.as_str();
-                match (action.style, action.id) {
-                    (_, ActionId::Close) => dialog::Action::cancel(),
-                    (ActionStyle::Danger, _) => dialog::Action::destructive(name, &action.label),
-                    (ActionStyle::Primary, _) => dialog::Action::primary(name, &action.label),
-                    _ => dialog::Action::quiet(name, &action.label),
-                }
-                .explicit(action.destructive)
-                .disabled(action.disabled_reason(busy))
-            })
-            .collect(),
-        keeps_on_esc: false,
-    };
+    let view = pending.view.dialog(busy);
     for event in ux_dialog::show(ui.ctx(), &app.p, &view) {
         let ux_dialog::Event::Action(name) = event else {
             continue;

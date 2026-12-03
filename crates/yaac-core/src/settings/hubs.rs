@@ -178,7 +178,7 @@ impl RemoveLocalView {
             .as_deref()
             .or((has_selector && selected.is_none()).then_some("Choose a hub to switch to."));
         view.actions
-            .push(Action::destructive("confirm", "Remove").disabled(reason));
+            .push(Action::danger("confirm", "Remove").disabled(reason));
         view.actions.push(Action::cancel());
         view
     }
@@ -243,7 +243,7 @@ impl Confirmation {
             }],
         });
         view.actions.push(match self {
-            Self::RemoveSaved => Action::destructive("confirm", action),
+            Self::RemoveSaved => Action::danger("confirm", action),
             Self::Reclaim | Self::Transfer | Self::UpdatePc => {
                 Action::primary("confirm", action).explicit(true)
             }
@@ -267,14 +267,14 @@ mod tests {
             Confirmation::UpdatePc,
         ] {
             let dialog = operation.dialog("Confirmation", "Details");
-            assert!(dialog.destructive());
+            assert!(dialog.explicit());
             assert_eq!(dialog.initial_focus().as_deref(), Some("action.cancel"));
-            assert!(dialog.actions[0].destructive);
+            assert!(dialog.actions[0].explicit);
             assert!(dialog.enter_action().is_none());
             assert_eq!(
                 dialog.actions[0].kind,
                 match operation {
-                    Confirmation::RemoveSaved => ActionKind::Destructive,
+                    Confirmation::RemoveSaved => ActionKind::Danger,
                     _ => ActionKind::Primary,
                 }
             );

@@ -417,7 +417,7 @@ pub(crate) fn floating(ctx: &egui::Context, app: &mut YaacApp, thread: Rect, pan
                 app.ui.card_keys = None;
             }
         }
-        if app.ui.pill_keys.is_some() {
+        if app.ui.pill_keys.is_some() && !crate::ux_dialog::any_open(ctx) {
             any_focus = true;
             let n = egui::Modifiers::NONE;
             if ctx.input_mut(|i| i.consume_key(n, egui::Key::Enter) | i.consume_key(n, egui::Key::ArrowDown)) {
@@ -427,6 +427,7 @@ pub(crate) fn floating(ctx: &egui::Context, app: &mut YaacApp, thread: Rect, pan
         }
         // Esc in the card entered by keyboard: back to the pill's icon, the card closed.
         if let Some(i) = app.ui.pill_keys.or(app.ui.card_keys)
+            && !crate::ux_dialog::any_open(ctx)
             && ctx.input_mut(|inp| inp.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
         {
             app.ui.pill_keys = None;

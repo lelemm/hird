@@ -282,13 +282,13 @@ pub fn dialog(v: &ConfirmView, pending: &PendingModeConfirm, workers_open: bool)
         // Granting a never-ask mode is explicit in both scopes (opens on Cancel, no key); a mode
         // that keeps asking keeps Enter on "Only this thread" (P356 keeps both scopes).
         out.actions = if v.escalates {
-            vec![Action::destructive("confirm", v.confirm_label.clone()), Action::quiet("all", "Apply to all").explicit(true), Action::cancel()]
+            vec![Action::danger("confirm", v.confirm_label.clone()), Action::quiet("all", "Apply to all").explicit(true), Action::cancel()]
         } else {
             vec![Action::primary("confirm", v.confirm_label.clone()), Action::quiet("all", "Apply to all"), Action::cancel()]
         };
     } else {
         out.body.push(Block::prose(v.footer.clone()));
-        out.actions = vec![Action::destructive("confirm", v.confirm_label.clone()), Action::cancel()];
+        out.actions = vec![Action::danger("confirm", v.confirm_label.clone()), Action::cancel()];
     }
     out
 }

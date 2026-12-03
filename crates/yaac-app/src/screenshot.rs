@@ -195,6 +195,16 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("d-update-notice", "update-not-installed"),
     ("d-paste", "terminal-paste"),
     ("d-open-address", "open-in-browser"),
+    ("d-ultrafast", "ultrafast-consent"),
+    ("d-page-alert", "page-alert"),
+    ("d-page-confirm", "page-confirm"),
+    ("d-page-prompt", "page-prompt"),
+    ("d-rename", "rename"),
+    // An integrator's dialog from a target's inbox (docs/16): its layout on the dialog host.
+    ("d-inbox-table", "integrator-table"),
+    ("d-inbox-inputs", "integrator-inputs"),
+    ("d-inbox-image", "integrator-image"),
+    ("d-inbox-nested", "integrator-nested"),
     ("72", "group-header-menu"),
     ("73", "bulk-archive-report"),
     ("74", "take-over-blocked"),
@@ -1354,9 +1364,75 @@ git diff --check
                 s.paste_confirm = Some("cargo build\ncargo test -p auth\nrm -rf target/tmp\n".into());
             }
         }
+        // Production descriptors whose triggers the demo lacks (an Ultrafast offer, a page's
+        // engine), shown on the production host.
+        "d-ultrafast" | "d-page-alert" | "d-page-confirm" | "d-page-prompt" => {
+            app.open(&threads::fix(), None);
+            let origin = "preview-1042.staging.internal.acme-platform.example.com:5173";
+            app.ui.scene_dialog = Some(match id {
+                "d-ultrafast" => yaac_core::dialog_view::ultrafast_consent(),
+                "d-page-alert" => yaac_core::dialog_view::page_dialog(0, "localhost:5173", "Your changes were saved.", ""),
+                "d-page-confirm" => yaac_core::dialog_view::page_dialog(1, origin, "You have unsaved changes in the migration editor. Leave this page and discard them? The draft on the server is kept for 24 hours.", ""),
+                _ => yaac_core::dialog_view::page_dialog(2, origin, "Name the snapshot. It appears in the history panel and in the export file name.", "before-split-sessions"),
+            });
+        }
+        "d-rename" => {
+            app.open(&threads::fix(), None);
+            app.ui.rename = Some((threads::parser(), "Try the new parser".into()));
+        }
         "d-open-address" => {
             app.open(&threads::fix(), None);
             app.ui.open_address = Some((threads::fix(), "5173".into(), None));
+        }
+        "d-inbox-table" | "d-inbox-inputs" | "d-inbox-image" | "d-inbox-nested" => {
+            app.open(&threads::fix(), None);
+            let layout = match id {
+                "d-inbox-table" => serde_json::json!({ "type": "column", "children": [
+                    { "type": "text", "text": "Three migrations are waiting for staging." },
+                    { "type": "table", "columns": ["Migration", "Tables", "Estimate"], "rows": [
+                        ["0042_split_sessions", "sessions, tokens", "4 min"],
+                        ["0043_drop_legacy_auth", "auth_legacy", "under a minute"],
+                        ["0044_backfill_refresh_tokens", "tokens", "about 20 min on the full table"] ] },
+                    { "type": "text", "text": "The backfill locks tokens while it runs.", "tone": "warning" },
+                    { "type": "button", "id": "run", "label": "Run all three", "kind": "primary" },
+                    { "type": "button", "id": "first", "label": "Run the first two" } ] }),
+                "d-inbox-inputs" => serde_json::json!({ "type": "column", "children": [
+                    { "type": "select", "id": "env", "label": "Environment", "required": true,
+                      "options": [{ "value": "staging", "label": "Staging" }, { "value": "prod", "label": "Production" }] },
+                    { "type": "number", "id": "replicas", "label": "Replicas", "default": 3, "help": "Between 1 and 12." },
+                    { "type": "slider", "id": "canary", "label": "Canary share", "min": 0, "max": 100, "step": 5, "default": 10 },
+                    { "type": "toggle", "id": "notify", "label": "Tell the release channel" },
+                    { "type": "progress", "value": 0.4 },
+                    { "type": "button", "id": "go", "label": "Deploy", "kind": "primary" } ] }),
+                "d-inbox-image" => serde_json::json!({ "type": "column", "children": [
+                    { "type": "text", "text": "The visual diff found one change on the login page." },
+                    { "type": "image", "src": "https://ci.example.com/diffs/login-1042.png", "alt": "Login page · before and after" },
+                    { "type": "radio", "id": "verdict", "label": "Is it intended?", "options": [
+                        { "value": "yes", "label": "Yes, accept the new baseline" },
+                        { "value": "no", "label": "No, fail the build", "detail": "The pull request is marked failing." } ] },
+                    { "type": "button", "id": "send", "label": "Send", "kind": "primary" },
+                    { "type": "button", "id": "reject", "label": "Fail the build", "kind": "danger" } ] }),
+                _ => serde_json::json!({ "type": "column", "children": [
+                    { "type": "group", "label": "Source", "children": [
+                        { "type": "textInput", "id": "repo", "label": "Repository", "default": "acme/platform" },
+                        { "type": "row", "children": [
+                            { "type": "checkbox", "id": "tags", "label": "Include tags" },
+                            { "type": "checkbox", "id": "lfs", "label": "Fetch LFS objects" } ] } ] },
+                    { "type": "group", "label": "Credentials", "children": [
+                        { "type": "textInput", "id": "token", "label": "Token", "secret": true, "required": true },
+                        { "type": "text", "text": "Kept only until the mirror is set up.", "style": "caption" } ] },
+                    { "type": "multiSelect", "id": "branches", "label": "Branches", "options": [
+                        { "value": "main", "label": "main" }, { "value": "release", "label": "release/*" } ] },
+                    { "type": "button", "id": "mirror", "label": "Set up the mirror", "kind": "primary" } ] }),
+            };
+            let target = app.client.state.targets[0].entry.id.clone();
+            let title = match id { "d-inbox-table" => "Run the staging migrations?", "d-inbox-inputs" => "Deploy billing-service", "d-inbox-image" => "Review a visual change", _ => "Mirror a repository" };
+            let request = serde_json::json!({ "requestId": "d1", "state": "pending", "requestKind": "dialog", "title": title,
+                "source": { "channelId": "c1", "name": "deployer" }, "channelOpen": true, "layout": layout });
+            if let Ok(inbox) = serde_json::from_value(serde_json::json!({ "target": target, "requests": [request], "channels": [{ "channelId": "c1", "name": "deployer", "connected": true }] })) {
+                app.client.state.inbox.replace(inbox);
+                app.ui.inbox_dialog = Some((target, "d1".into()));
+            }
         }
         "d-quit" => {
             app.open(&threads::fix(), None);

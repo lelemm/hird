@@ -1103,7 +1103,7 @@ fn dialog() -> Page {
         Block::Check { name: s("harness"), label: s("Also delete the session in Codex"), checked: true, tip: None },
         Block::warning("This cannot be undone."),
     ];
-    del.actions = vec![Action::destructive("delete", "Delete"), Action::cancel()];
+    del.actions = vec![Action::danger("delete", "Delete"), Action::cancel()];
     let confirm_h = 288.0;
     b.captioned("confirm", "Destructive confirmation · as it opens (focus on Cancel)", [left, top, confirm_w, confirm_h], Interaction::default(), Component::Dialog(DialogCell { view: del, parts: vec![part("action.cancel", focus)] }));
 
@@ -1123,7 +1123,7 @@ fn dialog() -> Page {
         Block::prose("Its workers keep their own modes. You can change it back from the control row at any time."),
         Block::warning("Commands run with your permissions on devbox."),
     ];
-    long.actions = vec![Action::destructive("confirm", "Bypass permissions"), Action::cancel()];
+    long.actions = vec![Action::danger("confirm", "Bypass permissions"), Action::cancel()];
     let long_top = top + confirm_h + GROUP_GAP + CAPTION;
     let long_h = 264.0;
     b.captioned("scrolling", "Confirmation · a long body scrolls; title and actions stay", [left, long_top, confirm_w, long_h], Interaction::default(), Component::Dialog(DialogCell { view: long, parts: Vec::new() }));
@@ -1207,7 +1207,7 @@ fn dialog() -> Page {
             caption: None,
         },
     ];
-    form.actions = vec![Action::primary("fork", "Fork").keyless().disabled(Some("Write the first message")), Action::cancel()];
+    form.actions = vec![Action::primary("fork", "Fork").keyless().disabled(Some("Fix the branch name and write the first message")), Action::cancel()];
     let form_h = SIZE[1] - MARGIN - top;
     b.captioned(
         "form",

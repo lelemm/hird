@@ -770,7 +770,7 @@ fn search_field(ui: &mut egui::Ui, app: &mut YaacApp, rect: Rect, enabled: bool)
     // on Esc before the pass reaches it, so the focus the field had last pass decides.
     let had_focus = egui::Id::unique("sidebar-search-had-focus");
     let focused_before = ui.ctx().data(|d| d.get_temp::<bool>(had_focus)).unwrap_or(false);
-    if focused_before && !app.ui.search.is_empty() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+    if focused_before && !app.ui.search.is_empty() && !crate::ux_dialog::any_open(ui.ctx()) && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
         app.ui.search.clear();
         app.ui.focus_search = true;
     }
@@ -1049,7 +1049,7 @@ fn drag_overlay(ui: &egui::Ui, app: &mut YaacApp, secs: &[Section], actions: &mu
     let ctx = ui.ctx().clone();
     let p = app.p;
     let forced = drag.force_over.is_some();
-    if !forced && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+    if !forced && !crate::ux_dialog::any_open(&ctx) && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
         app.ui.drag = None;
         return;
     }
@@ -1137,7 +1137,7 @@ fn list_keys(ctx: &egui::Context, app: &mut YaacApp, order: &[yaac_core::ThreadK
     if ctx.text_edit_focused() || app.ui.focus_card.is_some() {
         app.ui.list_focus = false;
     }
-    if !app.ui.list_focus || modal_open(app) {
+    if !app.ui.list_focus || modal_open(app) || crate::ux_dialog::any_open(&ctx) {
         return;
     }
     let esc_clears = app.ui.menu.is_none() && !app.ui.list_sel.is_empty();

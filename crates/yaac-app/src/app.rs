@@ -174,6 +174,9 @@ pub(crate) struct UiState {
     pub mode_workers_open: bool,
     /// "Open in browser…": the thread, the address typed, and why it could not open.
     pub open_address: Option<(ThreadKey, String, Option<String>)>,
+    /// Screenshots only: a production dialog view shown on the host as it is (one whose real
+    /// trigger needs what the demo has not: a browser engine, an Ultrafast offer).
+    pub scene_dialog: Option<yaac_core::dialog_view::DialogView>,
     /// The Archive confirmation (D111).
     pub archive: Option<yaac_core::thread_menu::ArchiveDialog>,
     /// **Update now**'s confirmation, while turns would be interrupted.
@@ -406,6 +409,7 @@ impl UiState {
             delete: None,
             mode_workers_open: false,
             open_address: None,
+            scene_dialog: None,
             archive: None,
             update_now: None,
             bulk_archive: None,
@@ -3223,16 +3227,8 @@ impl YaacApp {
         }
         crate::ux_side::note_input(&ctx);
         let mut actions = Vec::new();
-        if self.ui.ultrafast_confirm.is_some() {
-            let escape = ctx.input_mut(|i| {
-                i.consume_key(egui::Modifiers::NONE, Key::Enter);
-                i.consume_key(egui::Modifiers::CTRL, Key::Enter);
-                i.consume_key(egui::Modifiers::NONE, Key::Escape)
-            });
-            if escape {
-                self.ui.ultrafast_confirm = None;
-            }
-        } else if !self.images.is_open() {
+        // The Ultrafast consent is on the dialog host, which owns its keys.
+        if !self.images.is_open() {
             self.keyboard(&ctx, &mut actions);
         }
         let map = AttentionMap::compute(&self.client.state);
@@ -3305,6 +3301,9 @@ impl YaacApp {
         crate::pr_ui::create_dialog(ui.ctx(), self, &mut actions);
         crate::dialogs::quit(ui.ctx(), self);
         crate::dialogs::open_address(ui.ctx(), self);
+        if let Some(v) = &self.ui.scene_dialog {
+            let _ = crate::ux_dialog::show(ui.ctx(), &self.p, v);
+        }
         // A dialog that closed this pass gives the focus back to what opened it.
         crate::ux_dialog::end_pass(ui.ctx());
         crate::commander::show(ui.ctx(), self, &mut actions);
@@ -3887,6 +3886,57 @@ pub(crate) mod tests {
         assert!(dialog.description().is_some_and(|d| d.contains("cannot be undone")), "{:?}", dialog.description());
     }
 
+    /// The accessibility tree a frame publishes, and a node's ancestors in it.
+    fn accesskit_frame(ctx: &egui::Context, app: &mut YaacApp) -> egui::accesskit::TreeUpdate {
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: screen(), ..Default::default() }, |ui| eframe::App::ui(app, ui, &mut frame));
+        out.textures_delta.clear();
+        out.platform_output.accesskit_update.expect("a tree")
+    }
+
+    /// Whether the node labelled `label` is under the modal dialog node in `tree`.
+    fn under_the_dialog(tree: &egui::accesskit::TreeUpdate, label: &str) -> bool {
+        use egui::accesskit::{NodeId, Role};
+        let parent: std::collections::HashMap<NodeId, NodeId> = tree.nodes.iter().flat_map(|(id, n)| n.children().iter().map(move |c| (*c, *id))).collect();
+        let Some(dialog) = tree.nodes.iter().find(|(_, n)| n.role() == Role::Dialog && n.is_modal()).map(|(id, _)| *id) else { return false };
+        let Some(mut at) = tree.nodes.iter().find(|(_, n)| n.label() == Some(label)).map(|(id, _)| *id) else { return false };
+        while let Some(up) = parent.get(&at) {
+            if *up == dialog {
+                return true;
+            }
+            at = *up;
+        }
+        false
+    }
+
+    /// Review 2, round 2, item 3: the modal dialog node owns the controls, and each field is
+    /// named — Mute's two Until fields apart, the handoff's message — read back from the tree.
+    #[test]
+    fn the_dialog_owns_its_named_fields_in_the_accessibility_tree() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = demo_app(&ctx);
+        app.apply(vec![Action::Open(threads::fix()), Action::OpenMute(threads::billing(), false)]);
+        if let Some(d) = app.ui.mute.as_mut() {
+            d.choose("kind", yaac_core::mute::KIND_UNTIL);
+        }
+        keys(&ctx, &mut app, vec![]);
+        let tree = accesskit_frame(&ctx, &mut app);
+        for label in ["Until date", "Until time", "Mute", "Cancel"] {
+            assert!(under_the_dialog(&tree, label), "{label} under the modal dialog");
+        }
+        app.ui.mute = None;
+        keys(&ctx, &mut app, vec![]);
+        let fix = threads::fix();
+        let dest = yaac_core::fork::ForkChoice { instance: "claude".into(), model: None };
+        app.client.fork_preview(&fix, &dest.instance);
+        app.pump_demo();
+        app.ui.fork = Some(ForkDialog { key: fix, choice: dest, preview_open: true, keep_children: false, message: String::new() });
+        keys(&ctx, &mut app, vec![]);
+        let tree = accesskit_frame(&ctx, &mut app);
+        assert!(under_the_dialog(&tree, "First message to the new agent"), "the handoff's message field is named, under the dialog");
+    }
+
     /// Review 2, item 5: a dialog opened from a row's menu gives the focus back to the row (the
     /// menu's row is gone).
     #[test]
@@ -3914,6 +3964,83 @@ pub(crate) mod tests {
         keys(&ctx, &mut app, vec![]);
         assert!(app.ui.delete.is_none());
         assert_eq!(ctx.memory(|m| m.focused()), Some(row), "the focus is back on the row");
+    }
+
+    /// Review 2, round 2, item 1, the reviewer's batch through the full window: with Mute's
+    /// amount focused at "2", End, Backspace and Enter in one frame mute nothing (the amount is
+    /// empty) and leave the form open; Backspace, "5", Enter mute once, for five hours.
+    #[test]
+    fn a_submit_sees_the_edits_of_its_own_batch() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        app.apply(vec![Action::Open(threads::fix()), Action::OpenMute(threads::billing(), false)]);
+        if let Some(d) = app.ui.mute.as_mut() {
+            d.choose("kind", yaac_core::mute::KIND_FOR);
+        }
+        keys(&ctx, &mut app, vec![]);
+        keys(&ctx, &mut app, vec![]);
+        assert!(dialog_focus(&ctx, "mute", "field.amount"));
+        keys(&ctx, &mut app, vec![press(Key::End, Modifiers::NONE), press(Key::Backspace, Modifiers::NONE), press(Key::Enter, Modifiers::NONE)]);
+        assert_eq!(app.ui.mute.as_ref().map(|d| d.amount.as_str()), Some(""), "open, with the edit");
+        assert_eq!(requests(&app, "thread/setView"), 0);
+        let before = app.client.state.view.get(&threads::billing()).and_then(|v| v.muted_until);
+        keys(&ctx, &mut app, vec![egui::Event::Text("5".into()), press(Key::Enter, Modifiers::NONE)]);
+        assert!(app.ui.mute.is_none(), "muted");
+        let until = app.client.state.view.get(&threads::billing()).and_then(|v| v.muted_until);
+        assert_ne!(until, before);
+        let now = app.now();
+        assert!(until.is_some_and(|u| (u - now - 5 * 3600).abs() < 120), "for five hours: {until:?}");
+    }
+
+    /// Review 2, round 2, item 2: the full-screen tab switcher stands down under a dialog
+    /// (Ctrl+Tab switches without one).
+    #[test]
+    fn the_tab_switcher_stands_down_under_a_dialog() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        let fix = threads::fix();
+        app.apply(vec![Action::Open(fix.clone())]);
+        let first = app.browsers.insert(&fix);
+        app.browsers.insert(&fix);
+        app.browsers.select(&fix, first);
+        app.browsers.set_full_screen(&fix, true);
+        let shown = |app: &YaacApp| (app.browsers.areas[&fix].active, app.browsers.areas[&fix].chat);
+        keys(&ctx, &mut app, vec![]);
+        let before = shown(&app);
+        // (Pressed and released in one frame: the switch completes at once.)
+        keys(&ctx, &mut app, vec![press(Key::Tab, CTRL)]);
+        assert_ne!(shown(&app), before, "without a dialog Ctrl+Tab switches");
+        app.apply(vec![Action::OpenDelete(threads::parser())]);
+        keys(&ctx, &mut app, vec![]);
+        keys(&ctx, &mut app, vec![]);
+        let before = shown(&app);
+        keys(&ctx, &mut app, vec![press(Key::Tab, CTRL)]);
+        assert_eq!(shown(&app), before, "under a dialog it does nothing");
+        assert!(app.browsers.switch_tab_index(&fix).is_none());
+        assert!(app.ui.delete.is_some());
+    }
+
+    /// Review 2, round 2, item 2: Esc and Enter in one batch with the calendar open choose
+    /// nothing; the calendar closes, the dialog stays.
+    #[test]
+    fn esc_with_enter_in_the_calendar_chooses_nothing() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        app.apply(vec![Action::Open(threads::fix()), Action::OpenMute(threads::billing(), false)]);
+        if let Some(d) = app.ui.mute.as_mut() {
+            d.choose("kind", yaac_core::mute::KIND_UNTIL);
+            d.toggle_calendar();
+        }
+        keys(&ctx, &mut app, vec![]);
+        keys(&ctx, &mut app, vec![]);
+        let date = app.ui.mute.as_ref().map(|d| d.date);
+        for _ in 0..8 {
+            keys(&ctx, &mut app, vec![press(Key::ArrowRight, Modifiers::NONE)]);
+        }
+        keys(&ctx, &mut app, vec![press(Key::Escape, Modifiers::NONE), press(Key::Enter, Modifiers::NONE)]);
+        let d = app.ui.mute.as_ref().expect("the dialog stays");
+        assert!(!d.calendar_open);
+        assert_eq!(Some(d.date), date, "the date is unchanged");
     }
 
     /// Granting a never-ask mode is explicit in both scopes (review 2, item 1): the dialog opens

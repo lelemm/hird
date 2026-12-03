@@ -128,13 +128,13 @@ pub struct UpdateNowDialog {
 }
 
 impl UpdateNowDialog {
-    /// The confirmation on the dialog host: it interrupts running turns, so Update now is the
-    /// filled danger button (no key; it opens on Cancel).
+    /// The confirmation on the dialog host: it interrupts running turns, so Update now is
+    /// explicit (no key; it opens on Cancel) in the regular primary's look — nothing is lost.
     pub fn view(&self) -> crate::dialog_view::DialogView {
         use crate::dialog_view::{Action, Block, DialogView, DialogWidth};
         let mut v = DialogView::new("update-now", self.title.clone(), DialogWidth::Confirm);
         v.body.push(Block::warning(self.body.clone()));
-        v.actions = vec![Action::destructive("update", "Update now"), Action::cancel()];
+        v.actions = vec![Action::primary("update", "Update now").explicit(true), Action::cancel()];
         v
     }
 }

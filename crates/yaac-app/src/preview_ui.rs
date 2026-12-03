@@ -145,8 +145,9 @@ const PANE_MIN: f32 = 280.;
 /// Consume the configured switcher chord before the focused pane handles its own keys.
 pub(crate) fn switch_keys(app: &mut YaacApp, ctx: &egui::Context) {
     use yaac_core::commands::Cmd::CycleFullscreenTabs;
+    // A dialog owns the keyboard: no tab switching under it.
     let key = app.client.state.selected_thread().filter(|key| {
-        !app.ui.settings && app.ui.commander.is_none() && app.browsers.can_switch_tabs(key)
+        !app.ui.settings && app.ui.commander.is_none() && !crate::ux_dialog::any_open(ctx) && app.browsers.can_switch_tabs(key)
     }).cloned();
     let focused = ctx.input(|i| i.focused);
     let key = key.filter(|_| focused);

@@ -621,6 +621,18 @@ impl HomeConfirm {
             "{next} is another store than {current}. This instance's threads stay with {current} and show as unavailable until the home is changed back. Change the home?"
         )
     }
+
+    pub fn dialog(&self, unavailable: Option<String>) -> crate::dialog_view::DialogView {
+        use crate::dialog_view::{Action, Block, DialogView, DialogWidth};
+
+        let mut dialog = DialogView::new("providerHome", "Change harness home?", DialogWidth::Confirm);
+        dialog.body.push(Block::prose(self.text()));
+        dialog.actions.push(Action::primary("change", "Change home").explicit(true).disabled(unavailable));
+        let mut cancel = Action::cancel();
+        "Keep current".clone_into(&mut cancel.label);
+        dialog.actions.push(cancel);
+        dialog
+    }
 }
 
 /// The Providers page for one target.
