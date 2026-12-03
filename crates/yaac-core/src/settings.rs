@@ -13,6 +13,7 @@ use crate::state::{AppState, TargetRecord};
 pub mod appearance;
 pub mod keyboard;
 pub mod preferences;
+pub mod skills;
 pub mod targets_page;
 
 /// The settings pages.
