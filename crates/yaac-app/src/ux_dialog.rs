@@ -255,6 +255,8 @@ pub(crate) struct EmbeddedControl {
     pub id: Id,
     pub kind: EmbedKind,
     pub name: String,
+    /// Whether it can be used: a disabled input is neither a Tab stop nor the opening focus.
+    pub enabled: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1043,7 +1045,7 @@ fn tab_order(ctx: &egui::Context, v: &DialogView, base: Id) -> Vec<Id> {
         match b {
             Block::Selector(s) if s.menu.is_empty() => {}
             // An embedded region's controls, as it drew them last pass.
-            Block::Embedded { name } => out.extend(ctx.data(|d| d.get_temp::<Vec<EmbeddedControl>>(embed_ids_key(base, name))).unwrap_or_default().into_iter().map(|c| c.id)),
+            Block::Embedded { name } => out.extend(ctx.data(|d| d.get_temp::<Vec<EmbeddedControl>>(embed_ids_key(base, name))).unwrap_or_default().into_iter().filter(|c| c.enabled).map(|c| c.id)),
             b => out.extend(b.controls().into_iter().map(|n| base.with(format!("field.{n}").as_str()))),
         }
     }
@@ -1061,12 +1063,12 @@ fn embedded(ctx: &egui::Context, v: &DialogView, base: Id) -> Vec<EmbeddedContro
 }
 
 /// What the dialog opens on: the descriptor's rule ([`DialogView::initial_focus`]); a dialog
-/// with no field of its own but an embedded input opens on the first one (unless it needs
-/// explicit activation: then Cancel, as always).
+/// with no field of its own but an enabled embedded input opens on the first one (unless it
+/// needs explicit activation: then Cancel, as always).
 fn opening_focus(ctx: &egui::Context, v: &DialogView, base: Id) -> Option<Id> {
     let native_field = v.body.iter().any(|b| matches!(b, Block::Group { value: Value::Controls { controls }, .. } if controls.iter().any(|c| matches!(c, Control::Field { .. }))));
     if !v.explicit() && !native_field
-        && let Some(c) = embedded(ctx, v, base).into_iter().find(|c| c.kind.is_input())
+        && let Some(c) = embedded(ctx, v, base).into_iter().find(|c| c.kind.is_input() && c.enabled)
     {
         return Some(c.id);
     }

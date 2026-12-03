@@ -297,7 +297,14 @@ fn check(layout: &DialogNode, draft: &DialogDraft, button: &str) -> Result<Dialo
     let mut problems = Vec::new();
     let mut values = Map::new();
     for node in dialog_tree::nodes(layout) {
-        if dialog_tree::unknown_required(node) && node_enabled(node) && submit {
+        // A part this build cannot read: required by the dialog (for a submit) or by this
+        // button's own `requires`, it cannot be answered here.
+        let unknown_id = match node {
+            DialogNode::Unknown(u) => u.fields.get("id").and_then(Value::as_str),
+            _ => None,
+        };
+        let required_here = (dialog_tree::unknown_required(node) && submit) || unknown_id.is_some_and(|id| requires.contains(id));
+        if required_here && node_enabled(node) {
             problems.push(Problem::Whole(format!("{NEWER_YAAC} to be answered")));
             continue;
         }
@@ -658,6 +665,22 @@ mod tests {
         .unwrap();
         let d = DialogDraft::new(&l);
         assert!(answer(&l, &d, "go").unwrap_err().contains_key(""));
+        assert!(answer(&l, &d, "skip").is_ok());
+    }
+
+    /// Review 2, round 4, item 3: an optional unknown part that one button requires by its own
+    /// `requires` makes that button unusable here (with the newer-YAAC reason); the others stay.
+    #[test]
+    fn an_unknown_part_a_button_requires_blocks_that_button() {
+        let l: DialogNode = serde_json::from_value(json!({ "type": "column", "children": [
+            { "type": "sparkles", "id": "cluster" },
+            { "type": "button", "id": "pick", "label": "Pick", "submit": false, "requires": ["cluster"] },
+            { "type": "button", "id": "skip", "label": "Skip", "submit": false },
+        ]}))
+        .unwrap();
+        let d = DialogDraft::new(&l);
+        assert!(answer(&l, &d, "pick").unwrap_err().contains_key(""));
+        assert_eq!(blocked(&l, &d, "pick").as_deref(), Some("This part of the dialog needs a newer YAAC to be answered"));
         assert!(answer(&l, &d, "skip").is_ok());
     }
 
