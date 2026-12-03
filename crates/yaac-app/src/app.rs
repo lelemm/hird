@@ -773,7 +773,7 @@ pub(crate) enum Action {
     /// Settings → Hubs → Remove on This PC: the confirmation opens.
     RemoveLocalOpen,
     /// The hub to switch to before This PC is removed (it is the attached hub).
-    RemoveLocalSwitch(usize),
+    RemoveLocalSwitch(String),
     RemoveLocalCancel,
     /// Confirmed: switch away, retire the hub here, forget This PC (its data stays).
     RemoveLocalConfirm,
@@ -2242,13 +2242,13 @@ impl YaacApp {
                     #[cfg(feature = "hub")]
                     self.remove_local_open();
                 }
-                Action::RemoveLocalSwitch(index) => {
+                Action::RemoveLocalSwitch(key) => {
                     #[cfg(feature = "hub")]
                     if let Some(r) = &mut self.ui.remove_local {
-                        r.switch_to = Some(index);
+                        r.switch_to = Some(key);
                     }
                     #[cfg(not(feature = "hub"))]
-                    let _ = index;
+                    let _ = key;
                 }
                 Action::RemoveLocalCancel => {
                     #[cfg(feature = "hub")]
@@ -2413,6 +2413,21 @@ impl YaacApp {
         self.ui.pc_update_confirm = None;
         self.ui.transfer_target = None;
         self.ui.hubs_menu = false;
+    }
+
+    #[cfg(feature = "hub")]
+    pub(crate) fn hub_change_unavailable(&self) -> Option<&'static str> {
+        self.local_hub_busy().or_else(|| {
+            if self.desk_hubs.as_ref().is_some_and(|desk| desk.reclaiming.is_some()) {
+                Some("Wait for the hub to finish moving back to this computer.")
+            } else if matches!(self.updater.phase, crate::updater::Phase::StoppingHub { .. })
+                || self.desk_hubs.as_ref().and_then(|desk| desk.wsl_update.as_ref()).is_some_and(|update| !update.failed())
+            {
+                Some("Wait for the hub to finish updating.")
+            } else {
+                None
+            }
+        })
     }
 
     /// **Start the hub here again** is offered: the selected hub moved away from this PC and
@@ -2982,7 +2997,7 @@ impl YaacApp {
                 name: Some(saved.name()),
                 build: if i == d.saved.selected { hub.build.clone().or_else(|| saved.build.clone()) } else { saved.build.clone() },
             });
-            return coordinate(crate::BUILD, hubs, latest.as_deref());
+            return coordinate(self.client.build(), hubs, latest.as_deref());
         }
         let tracked = self.hub_address().is_some() || hub.build.is_some();
         let hubs = tracked.then(|| HubBuild {
@@ -2990,7 +3005,7 @@ impl YaacApp {
             name: hub.host_name.clone(),
             build: hub.build.clone(),
         });
-        coordinate(crate::BUILD, hubs, latest.as_deref())
+        coordinate(self.client.build(), hubs, latest.as_deref())
     }
 
     pub(crate) fn upkeep(&mut self, ctx: &egui::Context) {

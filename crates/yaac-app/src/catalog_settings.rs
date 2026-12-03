@@ -60,6 +60,7 @@ impl Draft {
         if slug.is_empty() || description.is_empty() || self.markdown.trim().is_empty() {
             return Err("Enter an ID, description, and instructions.".into());
         }
+        yaac_core::settings::skills::validate_catalog_description(description)?;
         let mut files = self.files.clone();
         let body = if self.markdown.starts_with("---\n") || self.markdown.starts_with("---\r\n") {
             self.markdown.clone()
@@ -385,6 +386,13 @@ pub(crate) fn open_demo_editor(app: &mut YaacApp, existing: bool, remove: bool) 
         app.catalog_settings.confirmation = remove;
     } else {
         app.catalog_settings.edit(Some(Draft::default()));
+    }
+}
+
+pub(crate) fn demo_long_editor(app: &mut YaacApp) {
+    if let Some(draft) = &mut app.catalog_settings.draft {
+        draft.description = "Summarize release changes, list any migration steps and known issues, and double-check that the notes match the version and the artifacts shipped in this release.".into();
+        draft.markdown = (0..27).map(|i| format!("Line {}. Describe the change and verify its behaviour on the target.\n", i + 1)).collect();
     }
 }
 

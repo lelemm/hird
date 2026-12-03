@@ -2,6 +2,7 @@ use egui::{Id, Rect, Sense, Ui, vec2};
 use yaac_core::design::{control, row, space, text};
 use yaac_core::prefs::SendKey;
 use yaac_core::settings::auxiliary::{self as model, Fact, Toggle};
+use yaac_core::settings::hubs::LifecycleAction;
 use yaac_core::settings::preferences::{Choice, SettingId};
 
 use super::hubs::{action_row, bounds, header, label, status};
@@ -47,7 +48,13 @@ pub(super) fn advanced(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>
     if toggle_row(ui, &p, "hubAlways", &view.always) {
         actions.push(Action::SetAlways(!view.always.on));
     }
-    if let Some(error) = &view.last_error {
+    #[cfg(feature = "hub")]
+    let wsl_error = app.wsl_update_line().filter(|_| app.wsl_update_failed());
+    #[cfg(not(feature = "hub"))]
+    let wsl_error: Option<String> = None;
+    if let Some(error) = &view.last_error
+        && Some(error) != wsl_error.as_ref()
+    {
         status(ui, &p, error, true);
     }
     #[cfg(feature = "hub")]
@@ -56,7 +63,8 @@ pub(super) fn advanced(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>
         super::wsl_update_offer(ui, app, actions);
         let daemon_updates = yaac_core::update::daemon_offers(&app.client.state);
         let other_hubs = app.other_hub_updates();
-        if app.update_offers().ui.is_some()
+        if app.updater.caption().is_some()
+            || app.updater.notice.is_some()
             || !daemon_updates.is_empty()
             || app.pc_update_view().is_some()
             || !other_hubs.is_empty()
@@ -66,7 +74,11 @@ pub(super) fn advanced(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>
             update_window(ui, app);
             for daemon in daemon_updates {
                 let id = format!("daemonUpdate.{}", daemon.id);
-                let action = daemon.can_update_now.then_some(("Update now", None, true));
+                let action = daemon.can_update_now.then_some((
+                    "Update now",
+                    None,
+                    LifecycleAction::UpdateDaemon.explicit(),
+                ));
                 if action_row(ui, &p, &id, &daemon.status, None, action).0 {
                     actions.push(Action::UpdateDaemon(daemon.id));
                 }
@@ -79,7 +91,11 @@ pub(super) fn advanced(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>
                     &format!("otherHubUpdate.{index}"),
                     &value,
                     None,
-                    Some(("Review update", None, false)),
+                    Some((
+                        "Review update",
+                        app.hub_change_unavailable(),
+                        LifecycleAction::ReviewOtherHub.explicit(),
+                    )),
                 )
                 .0
                 {
@@ -137,44 +153,71 @@ pub(super) fn advanced(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>
     }
 }
 
-#[cfg(feature = "hub")]
+/// The same offer and handlers on Advanced and About. The caption applies the
+/// updater's compatibility and stale-offer checks.
 fn update_window(ui: &mut Ui, app: &mut YaacApp) {
-    use crate::updater::CaptionAction;
-    let Some(offer) = app.update_offers().ui else {
-        return;
-    };
-    let Some(caption) = app.updater.caption() else {
-        return;
-    };
-    let label = match caption.action {
-        Some(CaptionAction::Download) => match offer.source {
-            yaac_core::update::UpdateSource::Hub => format!(
-                "Update YAAC to build {}",
-                yaac_core::update::build_number(&offer.build).unwrap_or_default()
+    use crate::updater::{CaptionAction, Phase};
+
+    let p = app.p;
+    if let Some(caption) = app.updater.caption() {
+        let failure = caption.retry;
+        let (status, control) = match caption.action {
+            Some(CaptionAction::Download) if failure => (
+                caption
+                    .tooltip
+                    .strip_suffix(" · Try again")
+                    .unwrap_or(&caption.tooltip),
+                Some(("Retry", None, LifecycleAction::RetryDownload.explicit())),
             ),
-            yaac_core::update::UpdateSource::Github => "Update YAAC".into(),
-        },
-        Some(CaptionAction::Install) => "Restart to update".into(),
-        None => caption.tooltip.clone(),
-    };
-    let action = caption.action.map(|_| (label.as_str(), None, false));
-    let clicked = action_row(
-        ui,
-        &app.p,
-        "windowUpdate",
-        "This window",
-        Some(&caption.tooltip),
-        action,
-    )
-    .0;
-    match caption.action.filter(|_| clicked) {
-        Some(CaptionAction::Download) => app.updater.download(),
-        Some(CaptionAction::Install) => {
-            if let Err(error) = app.install_update() {
-                app.updater.notice = Some(error);
+            Some(CaptionAction::Download) => (
+                caption
+                    .tooltip
+                    .strip_suffix(" · Download")
+                    .unwrap_or(&caption.tooltip),
+                Some(("Download", None, LifecycleAction::Download.explicit())),
+            ),
+            Some(CaptionAction::Install) => (
+                caption
+                    .tooltip
+                    .strip_suffix(" · Restart to update")
+                    .unwrap_or(&caption.tooltip),
+                Some((
+                    "Restart to update",
+                    None,
+                    LifecycleAction::RestartWindow.explicit(),
+                )),
+            ),
+            None => (caption.tooltip.as_str(), None),
+        };
+        let clicked = action_row(
+            ui,
+            &p,
+            "windowUpdate",
+            "This window",
+            (!failure).then_some(status),
+            control,
+        )
+        .0;
+        match caption.action.filter(|_| clicked) {
+            Some(CaptionAction::Download) => app.updater.download(),
+            Some(CaptionAction::Install) => {
+                if let Err(error) = app.install_update() {
+                    app.updater.notice = Some(error);
+                }
             }
+            None => {}
         }
-        None => {}
+        if failure {
+            super::hubs::status(ui, &p, status, true);
+        }
+        if let Phase::Downloading { total, .. } = &app.updater.phase
+            && *total > 0
+        {
+            super::progress_meter(ui, &p, caption.progress * 100.0);
+        }
+    }
+    if let Some(notice) = &app.updater.notice {
+        super::hubs::status(ui, &p, notice, true);
     }
 }
 
@@ -252,6 +295,17 @@ pub(super) fn about(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
         actions.push(Action::RefreshComponents);
     }
     facts(ui, &p, &view.components);
+    #[cfg(feature = "hub")]
+    let pc_update = app.pc_update_view().is_some();
+    #[cfg(not(feature = "hub"))]
+    let pc_update = false;
+    if pc_update || app.updater.caption().is_some() || app.updater.notice.is_some() {
+        ui.add_space(space::XL);
+        header(ui, &p, "updates", "Updates", None);
+        update_window(ui, app);
+        #[cfg(feature = "hub")]
+        super::pc_update_section(ui, app, actions);
+    }
     ui.add_space(space::XL);
     let enabled = crate::troubleshoot::choice(&app.client.state).is_some();
     let trigger = "settings.section.troubleshoot.action.show";
@@ -392,7 +446,7 @@ pub(super) fn multiline(
     placeholder: &str,
     lines: u32,
 ) {
-    let rect = bounds(ui, text::UI.line * lines as f32 + 2.0 * space::S);
+    let rect = bounds(ui, ux_dialog::field_h(lines));
     let id_ = Id::unique(id);
     let hover = ui.interact(rect, id_.with("plate"), Sense::hover());
     let state = ux_side::state(&hover, id);
@@ -525,7 +579,11 @@ fn facts(ui: &mut Ui, p: &Palette, rows: &[Fact]) {
                 },
             );
             if let Some(detail) = &fact.detail {
-                status(ui, p, detail, fact.needs_attention);
+                if fact.needs_attention {
+                    super::status_message(ui, p, detail, yaac_core::dialog_view::Tone::Warning);
+                } else {
+                    status(ui, p, detail, false);
+                }
             }
         };
         ui.add_space(space::S);

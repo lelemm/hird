@@ -351,7 +351,7 @@ pub(crate) fn toggle(
         }
         tip(ui, p, &response, id, reason, state.focused);
     } else if let Some(reason) = inert {
-        response.clone().on_hover_text(reason);
+        tip(ui, p, &response, id, reason, state.focused);
     }
     if response.gained_focus() {
         response.scroll_to_me(None);
@@ -425,7 +425,7 @@ pub(crate) fn selector(
 
     if !open {
         if let Some(reason) = inert {
-            response.on_hover_text(reason);
+            tip(ui, &p, &response, &id, reason, state.focused);
         } else if natural_width > width {
             response.on_hover_text(label);
         }
@@ -463,22 +463,26 @@ pub(crate) fn selector(
 }
 
 #[cfg(test)]
+#[path = "preferences_review.rs"]
+mod review;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::app::{Action, tests::demo_app};
     use egui::{Context, Event, Key, Modifiers, PointerButton, RawInput};
     use yaac_core::settings::Page;
 
-    struct Screen {
-        ctx: Context,
-        app: YaacApp,
-        viewport: egui::Vec2,
+    pub(super) struct Screen {
+        pub(super) ctx: Context,
+        pub(super) app: YaacApp,
+        pub(super) viewport: egui::Vec2,
         paint: fn(&mut Ui, &mut YaacApp),
         copied: Option<String>,
     }
 
     impl Screen {
-        fn open(page: Page) -> Self {
+        pub(super) fn open(page: Page) -> Self {
             Self::with_painter(page, |ui, app| app.paint_window(ui))
         }
 
@@ -499,7 +503,7 @@ mod tests {
             screen
         }
 
-        fn frame(&mut self, events: Vec<Event>) {
+        pub(super) fn frame(&mut self, events: Vec<Event>) {
             self.app.pump_demo();
             self.app
                 .catalog_settings
@@ -526,11 +530,11 @@ mod tests {
             }
         }
 
-        fn key(&mut self, key: Key) {
+        pub(super) fn key(&mut self, key: Key) {
             self.key_with(key, Modifiers::NONE);
         }
 
-        fn key_with(&mut self, key: Key, modifiers: Modifiers) {
+        pub(super) fn key_with(&mut self, key: Key, modifiers: Modifiers) {
             for pressed in [true, false] {
                 self.frame(vec![Event::Key {
                     key,
@@ -542,8 +546,8 @@ mod tests {
             }
         }
 
-        fn tab_to(&mut self, id: Id) {
-            for _ in 0..32 {
+        pub(super) fn tab_to(&mut self, id: Id) {
+            for _ in 0..96 {
                 if self.ctx.memory(|memory| memory.has_focus(id)) {
                     return;
                 }
@@ -558,7 +562,10 @@ mod tests {
                 Rect::from_min_size(egui::Pos2::ZERO, self.viewport).contains_rect(hit),
                 "{hit:?}"
             );
-            let pos = hit.center();
+            self.click_at(id, hit.center());
+        }
+
+        pub(super) fn click_at(&mut self, id: Id, pos: egui::Pos2) {
             self.frame(vec![Event::PointerMoved(pos)]);
             for pressed in [true, false] {
                 self.frame(vec![Event::PointerButton {

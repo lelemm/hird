@@ -57,6 +57,8 @@ pub(super) fn show(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
     let Some(view) = providers_view(&app.client.state, &target) else {
         return;
     };
+    let offline = view.offline_reason();
+    let disabled = offline.as_deref();
     let choice = Choice {
         selected: target.to_string(),
         label: view.target_name.clone(),
@@ -75,7 +77,7 @@ pub(super) fn show(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
         "providerTarget",
         "Connection",
         "Refresh",
-        view.offline.then_some("This target is offline."),
+        disabled,
         || {
             actions.push(Action::RefreshProviders(target.clone(), None));
         },
@@ -99,13 +101,7 @@ pub(super) fn show(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
     if let Some(record) = app.client.state.target(&target) {
         let waiting = app.client.session_discovery_pending(&target);
         if let Some(on) = record.session_discovery {
-            let reason = if !record.connected() {
-                Some("This target is offline.")
-            } else if waiting {
-                Some("Wait for the current change to finish.")
-            } else {
-                None
-            };
+            let reason = disabled.or(waiting.then_some("Wait for the current change to finish."));
             if toggle_row(
                 ui,
                 &p,
@@ -140,22 +136,31 @@ pub(super) fn show(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
         "providerInstances",
         &target_heading,
         "Add instance",
-        view.kinds
+        disabled.or(view
+            .kinds
             .is_empty()
-            .then_some("This target has not reported a harness kind."),
+            .then_some("This target has not reported a harness kind.")),
         || {
             app.ui.set.providers_add_open = true;
             request_focus(&ctx, "settings.row.providerKind.choice");
         },
     );
     if app.ui.set.providers_add_open {
-        add_instance(ui, app, &target, &view.kinds, &view.home_kinds, actions);
+        add_instance(
+            ui,
+            app,
+            &target,
+            &view.kinds,
+            &view.home_kinds,
+            disabled,
+            actions,
+        );
     }
     for (index, item) in view.rows.iter().enumerate() {
         if index > 0 {
             ui.add_space(space::L);
         }
-        instance(ui, app, &target, item, view.offline, actions);
+        instance(ui, app, &target, item, disabled, actions);
     }
 
     for other in app
@@ -201,9 +206,15 @@ pub(super) fn show(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
                 bold: false,
             }],
         });
-        dialog
-            .actions
-            .push(dialog_view::Action::primary("change", "Change home").explicit(true));
+        let reason = providers_view(&app.client.state, &confirm.target).map_or_else(
+            || Some("The target is no longer configured.".into()),
+            |view| view.offline_reason(),
+        );
+        dialog.actions.push(
+            dialog_view::Action::primary("change", "Change home")
+                .explicit(true)
+                .disabled(reason),
+        );
         let mut cancel = dialog_view::Action::cancel();
         cancel.label = "Keep current".into();
         dialog.actions.push(cancel);
@@ -391,9 +402,7 @@ fn slot(
     explicit: bool,
     disabled: Option<&str>,
 ) -> bool {
-    if explicit && ui.memory(|memory| memory.has_focus(Id::unique(id))) {
-        ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
-    }
+    super::guard_explicit(ui, id, explicit);
     quiet_setting_action(ui, p, rect, id, name, name, disabled)
 }
 
@@ -402,7 +411,7 @@ fn instance(
     app: &mut YaacApp,
     target: &TargetId,
     item: &InstanceRow,
-    offline: bool,
+    disabled: Option<&str>,
     actions: &mut Vec<Action>,
 ) {
     let p = app.p;
@@ -473,7 +482,7 @@ fn instance(
         full.right(),
         y,
         item.enabled,
-        None,
+        disabled,
         None,
     )
     .clicked()
@@ -495,7 +504,7 @@ fn instance(
             continue;
         }
         let action_id = format!("settings.row.{id}.action.{key}");
-        if slot(ui, &p, rect, &action_id, label, key == "remove", None) {
+        if slot(ui, &p, rect, &action_id, label, key == "remove", disabled) {
             match key {
                 "edit" => {
                     app.ui.set.edit = Some((
@@ -521,7 +530,7 @@ fn instance(
     ui.spacing_mut().indent = space::L;
     ui.indent(&id, |ui| {
         if let Some(home) = &item.home {
-            harness_home(ui, app, target, item, home, &id, actions);
+            harness_home(ui, app, target, item, home, &id, disabled, actions);
         }
         if let Some((t, i, name, socket)) = &mut app.ui.set.edit
             && t == target
@@ -538,7 +547,7 @@ fn instance(
                     socket,
                     "/path/to/control.sock",
                 );
-                let picked = form_actions(ui, p, "editInstance", "Save", None, false);
+                let picked = form_actions(ui, p, "editInstance", "Save", disabled, false);
                 if picked == Some("submit") {
                     actions.push(Action::UpdateInstance(
                         t.clone(),
@@ -564,7 +573,7 @@ fn instance(
             "Offer YAAC tools outside YAAC",
             "Edits this harness’s own configuration.",
             item.outside_tools,
-            None,
+            disabled,
         ) {
             actions.push(Action::OutsideTools(
                 target.clone(),
@@ -580,7 +589,7 @@ fn instance(
                 "Trust folders YAAC works in",
                 "Trust project folders when YAAC starts a thread there.",
                 trusted,
-                None,
+                disabled,
             )
         {
             actions.push(Action::TrustFolders(
@@ -589,7 +598,7 @@ fn instance(
                 !trusted,
             ));
         }
-        model_guidance(ui, app, target, item, &id, offline, actions);
+        model_guidance(ui, app, target, item, &id, disabled, actions);
     });
     ui.spacing_mut().indent = indent;
 }
@@ -601,6 +610,7 @@ fn harness_home(
     item: &InstanceRow,
     home: &HomeField,
     id: &str,
+    disabled: Option<&str>,
     actions: &mut Vec<Action>,
 ) {
     let p = app.p;
@@ -625,7 +635,7 @@ fn harness_home(
         false,
     );
     let change = format!("settings.row.{id}.home.action.change");
-    if slot(ui, &p, button, &change, "Change", false, None) {
+    if slot(ui, &p, button, &change, "Change", false, disabled) {
         app.ui.set.home_edit = Some((
             target.clone(),
             item.instance.clone(),
@@ -647,7 +657,7 @@ fn harness_home(
                 path,
                 &home.placeholder(),
             );
-            let picked = form_actions(ui, p, "providerHome", "Save", None, home.set.is_some());
+            let picked = form_actions(ui, p, "providerHome", "Save", disabled, home.set.is_some());
             if matches!(picked, Some("submit" | "default")) {
                 let next = if picked == Some("default") {
                     String::new()
@@ -671,7 +681,7 @@ fn model_guidance(
     target: &TargetId,
     item: &InstanceRow,
     id: &str,
-    offline: bool,
+    disabled: Option<&str>,
     actions: &mut Vec<Action>,
 ) {
     if item.model_guidance.is_empty() {
@@ -730,7 +740,6 @@ fn model_guidance(
     if !expanded {
         return;
     }
-    let disabled = offline.then_some("This target is offline.");
     for model in &item.model_guidance {
         let base = format!("{id}.model.{}", model.id);
         let rect = row_rect(
@@ -860,6 +869,7 @@ fn add_instance(
     target: &TargetId,
     kinds: &[ProviderKind],
     home_kinds: &[ProviderKind],
+    disabled: Option<&str>,
     actions: &mut Vec<Action>,
 ) {
     let p = app.p;
@@ -948,7 +958,7 @@ fn add_instance(
         let reason = (s.add_kind.is_none()
             || (s.add_name.trim().is_empty() && s.add_socket.trim().is_empty() && home.is_empty()))
         .then_some("Choose a kind and enter a name, socket, or harness home.");
-        let picked = form_actions(ui, p, "addInstance", "Add", reason, false);
+        let picked = form_actions(ui, p, "addInstance", "Add", disabled.or(reason), false);
         if picked == Some("submit")
             && let Some(kind) = s.add_kind.clone()
         {
@@ -1089,7 +1099,7 @@ fn form_actions(
                 &format!("settings.flow.{form}.action.{key}"),
                 label,
                 false,
-                None,
+                if key == "default" { reason } else { None },
             ) {
                 action = Some(key);
             }

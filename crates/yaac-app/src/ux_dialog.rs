@@ -82,7 +82,7 @@ fn lines_h(g: &Galley, t: Type) -> f32 {
     (g.rows.len().max(1) as f32) * t.line
 }
 
-fn field_h(lines: u32) -> f32 {
+pub(crate) fn field_h(lines: u32) -> f32 {
     if lines <= 1 { control::HEIGHT } else { lines as f32 * text::UI.line + space::M * 2.0 }
 }
 
@@ -787,19 +787,69 @@ pub(crate) fn field_edge(ui: &Ui, p: &Palette, rect: Rect, st: Interaction) {
 }
 
 #[allow(clippy::too_many_arguments, reason = "the field's draft binding and visual state")]
-pub(crate) fn edit_text(ui: &mut Ui, p: &Palette, rect: Rect, id: Id, value: &mut String, placeholder: &str, lines: u32, mut st: Interaction) -> egui::Response {
+pub(crate) fn edit_text(ui: &mut Ui, p: &Palette, rect: Rect, id: Id, value: &mut String, placeholder: &str, lines: u32, st: Interaction) -> egui::Response {
+    edit_text_inner(ui, p, rect, id, value, placeholder, lines, st, false)
+}
+
+/// A soft-wrapping view of a one-line value.
+pub(crate) fn edit_wrapping_line(ui: &mut Ui, p: &Palette, rect: Rect, id: Id, value: &mut String, st: Interaction) -> egui::Response {
+    let focused = ui.memory(|memory| memory.has_focus(id));
+    let advance = focused && ui.input_mut(|input| {
+        for event in &mut input.events {
+            if let egui::Event::Paste(text) | egui::Event::Text(text) = event {
+                if text.contains(['\r', '\n']) {
+                    *text = text.replace("\r\n", " ").replace(['\r', '\n'], " ");
+                }
+            }
+        }
+        input.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
+    });
+    let response = edit_text_inner(ui, p, rect, id, value, "", 3, st, true);
+    if advance {
+        response.surrender_focus();
+        ui.memory_mut(|memory| memory.move_focus(egui::FocusDirection::Next));
+    }
+    response
+}
+
+#[allow(clippy::too_many_arguments, reason = "the field's draft binding and visual state")]
+fn edit_text_inner(ui: &mut Ui, p: &Palette, rect: Rect, id: Id, value: &mut String, placeholder: &str, lines: u32, mut st: Interaction, wrapping_line: bool) -> egui::Response {
     field_plate(ui, p, rect, st);
     let pad_y = if lines <= 1 { control::INPUT_PAD_Y } else { space::M };
     let inner = rect.shrink2(vec2(control::INPUT_PAD_X, pad_y));
     let mut layouter = |ui: &Ui, buf: &dyn egui::TextBuffer, wrap: f32| field_layout(ui, buf.as_str(), wrap, p.text);
     let hint = egui::RichText::new(placeholder).font(font(text::UI)).color(p.text2);
-    let te = if lines <= 1 { egui::TextEdit::singleline(value) } else { egui::TextEdit::multiline(value).desired_rows(lines as usize) };
-    let resp = ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
-        te.id(id).frame(egui::Frame::NONE).margin(egui::Margin::ZERO).desired_width(inner.width()).hint_text(hint).layouter(&mut layouter).show(ui)
-    }).inner.response;
+    let mut edit = |ui: &mut Ui, width: f32| {
+        let editor = if lines <= 1 {
+            egui::TextEdit::singleline(&mut *value)
+        } else {
+            let editor = egui::TextEdit::multiline(&mut *value).desired_rows(lines as usize);
+            if wrapping_line { editor.return_key(None) } else { editor }
+        };
+        editor.id(id).frame(egui::Frame::NONE).margin(egui::Margin::ZERO)
+            .desired_width(width).hint_text(hint.clone()).layouter(&mut layouter).show(ui).response.response
+    };
+    let resp = if lines <= 1 {
+        ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| edit(ui, inner.width())).inner
+    } else {
+        let width = (inner.width() - yaac_core::design::scroll::GUTTER).max(1.0);
+        let view = inner.with_max_x(inner.left() + width);
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(view));
+        child.set_clip_rect(ui.clip_rect().intersect(view));
+        let mut area = egui::ScrollArea::vertical().id_salt(id.with("scroll"))
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+            .min_scrolled_height(view.height()).max_height(view.height()).auto_shrink([false, false]);
+        let scroll = format!("field.scroll.{id:?}");
+        if let Some(offset) = ux_side::take_scroll(ui.ctx(), &scroll) {
+            area = area.vertical_scroll_offset(offset);
+        }
+        let out = area.show(&mut child, |ui| edit(ui, width));
+        ux_side::scrollbar(ui, p, inner, &out, &scroll);
+        out.inner
+    };
     st.focused |= resp.has_focus();
     field_edge(ui, p, rect, st);
-    resp.response
+    resp
 }
 
 /// A selector (S1) and the flat menu it opens.

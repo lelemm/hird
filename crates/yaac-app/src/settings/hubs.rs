@@ -2,8 +2,9 @@
 
 use egui::{Id, Key, Modifiers, Rect, Sense, Ui, pos2, vec2};
 use yaac_core::design::sheet::ButtonVariant;
-use yaac_core::design::{control, row, settings, space, text};
-use yaac_core::settings::hubs::{Confirmation, HubRow};
+use yaac_core::design::{control, icon, row, settings, space, text};
+use yaac_core::dialog_view::Tone;
+use yaac_core::settings::hubs::{Confirmation, HubRow, LifecycleAction};
 
 use super::{heading, inline_plate, paragraph, quiet_setting_action, single_line};
 use crate::anchors::Anchor;
@@ -91,7 +92,11 @@ pub(super) fn show(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
             "runHubHere",
             "Local hub",
             Some(crate::app::local_choice::copy::RUN_HERE_DETAIL),
-            Some((crate::app::local_choice::copy::RUN_HERE, None, false)),
+            Some((
+                crate::app::local_choice::copy::RUN_HERE,
+                None,
+                LifecycleAction::StartLocalHub.explicit(),
+            )),
         );
         if clicked {
             actions.push(Action::UseThisComputer);
@@ -103,6 +108,7 @@ pub(super) fn show(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
 fn hub_row(ui: &mut Ui, app: &mut YaacApp, hub: &HubRow, actions: &mut Vec<Action>) {
     let p = app.p;
     let base = format!("settings.row.hub.{}", hub.key);
+    let busy = app.hub_change_unavailable();
     let labels = ["Switch to this hub", "Retry", "Rename…", "Remove"];
     let widths = labels.map(|label| button_size(ui, label).x);
     let status_width = ux_side::width(ui, "Not reachable", ux::font(text::UI));
@@ -156,13 +162,15 @@ fn hub_row(ui: &mut Ui, app: &mut YaacApp, hub: &HubRow, actions: &mut Vec<Actio
     };
     let mut x = full.right() - cluster;
     for ((id, visible, reason), (label, width)) in [
-        ("switch", !hub.selected, None),
-        ("retry", hub.retry, None),
+        ("switch", !hub.selected, busy),
+        ("retry", hub.retry, busy),
         ("rename", true, None),
         (
             "remove",
             true,
-            (!hub.removable).then_some("Switch to another hub first."),
+            (!hub.removable)
+                .then_some("Switch to another hub first.")
+                .or(if hub.local { None } else { busy }),
         ),
     ]
     .into_iter()
@@ -174,6 +182,12 @@ fn hub_row(ui: &mut Ui, app: &mut YaacApp, hub: &HubRow, actions: &mut Vec<Actio
         );
         x += width;
         let widget = format!("{base}.action.{id}");
+        let explicit = match id {
+            "switch" => LifecycleAction::SwitchHub.explicit(),
+            "retry" => LifecycleAction::RetryHub.explicit(),
+            _ => false,
+        };
+        guard_explicit(ui, &widget, explicit);
         if !visible
             || !quiet_setting_action(
                 ui,
@@ -194,7 +208,10 @@ fn hub_row(ui: &mut Ui, app: &mut YaacApp, hub: &HubRow, actions: &mut Vec<Actio
                 app.ui.hub_rename = Some((hub.key.clone(), hub.label.clone()));
                 focus(ui, "settings.flow.renameHub.field.label");
             }
-            "remove" if hub.local => actions.push(Action::RemoveLocalOpen),
+            "remove" if hub.local => {
+                focus(ui, &widget);
+                actions.push(Action::RemoveLocalOpen);
+            }
             "remove" => {
                 focus(ui, &widget);
                 app.ui.hub_remove_confirm = Some(hub.key.clone());
@@ -433,6 +450,23 @@ pub(super) fn label(ui: &Ui, p: &Palette, rect: Rect, id: &str, name: &str, deta
     }
 }
 
+pub(crate) fn guard_explicit(ui: &Ui, id: &str, explicit: bool) {
+    if explicit && ui.memory(|memory| memory.has_focus(Id::unique(id))) {
+        ui.input_mut(|input| {
+            input.events.retain(|event| {
+                !matches!(
+                    event,
+                    egui::Event::Key {
+                        key: Key::Enter,
+                        pressed: true,
+                        ..
+                    }
+                )
+            })
+        });
+    }
+}
+
 pub(super) fn action_row(
     ui: &mut Ui,
     p: &Palette,
@@ -459,9 +493,7 @@ pub(super) fn action_row(
         return (false, full);
     };
     let id = format!("{base}.action.activate");
-    if explicit && ui.memory(|m| m.has_focus(Id::unique(&id))) {
-        ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
-    }
+    guard_explicit(ui, &id, explicit);
     let y = if stacked {
         full.bottom() - control::HEIGHT
     } else {
@@ -572,12 +604,33 @@ fn focus(ui: &Ui, id: &str) {
 }
 
 pub(super) fn status(ui: &mut Ui, p: &Palette, value: &str, failed: bool) {
-    ui.add(
-        egui::Label::new(
-            egui::RichText::new(value)
-                .font(ux::font(text::CAPTION))
-                .color(if failed { p.failed } else { p.text2 }),
-        )
-        .wrap(),
+    if failed {
+        status_message(ui, p, value, Tone::Error);
+    } else {
+        paragraph(ui, p, value, text::CAPTION);
+    }
+}
+
+pub(crate) fn status_message(ui: &mut Ui, p: &Palette, value: &str, tone: Tone) {
+    let (glyph, ink) = match tone {
+        Tone::Info => (icon::INFO, p.text2),
+        Tone::Warning => (icon::WARNING, p.needs),
+        Tone::Error => (icon::ERROR, p.failed),
+    };
+    let width = ui.available_width();
+    let indent = row::SLOT + row::GAP;
+    let galley = ux_dialog::wrapped(ui, value, text::UI, p.text, width - indent);
+    let height = text::UI.line * galley.rows.len().max(1) as f32;
+    let rect = bounds(ui, height);
+    ux::glyph(
+        ui.painter(),
+        rect.left_top() + vec2(row::SLOT / 2.0, text::UI.line / 2.0),
+        row::ICON,
+        glyph,
+        ink,
     );
+    let mut detail =
+        ui.new_child(egui::UiBuilder::new().max_rect(rect.with_min_x(rect.left() + indent)));
+    detail.set_clip_rect(detail.clip_rect().intersect(rect));
+    detail.add(egui::Label::new(galley).selectable(true));
 }

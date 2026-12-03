@@ -642,6 +642,13 @@ pub struct ProvidersView {
     pub home_kinds: Vec<ProviderKind>,
 }
 
+impl ProvidersView {
+    pub fn offline_reason(&self) -> Option<String> {
+        self.offline.then(|| format!("{} is offline.", self.target_name))
+    }
+}
+
+
 fn status_word(s: &ProviderStatus) -> &'static str {
     match s {
         ProviderStatus::Ready => "Ready",

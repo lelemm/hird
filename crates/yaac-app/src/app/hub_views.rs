@@ -74,7 +74,7 @@ pub(crate) fn pc_update(pc: &str, own: &str, hub: &yaac_core::state::HubState) -
 impl YaacApp {
     /// **Update YAAC on <pc>** for the currently selected attach route.
     pub(crate) fn pc_update_view(&self) -> Option<PcUpdate> {
-        pc_update(&self.update_hub_name()?, crate::BUILD, &self.client.state.hub)
+        pc_update(&self.update_hub_name()?, self.client.build(), &self.client.state.hub)
     }
 
     /// The label for an update to the current hub, local socket or bridge included.
@@ -537,7 +537,9 @@ pub(crate) mod tests {
         assert!(v.text.contains("1 client"), "the phones are warned: {}", v.text);
         assert!(!v.text.contains("agents run"), "never 'agents run here'");
         assert!(v.switch_needed);
-        assert_eq!((v.switch_choices.clone(), v.switch_to), (vec![(1, "Lab".to_owned())], Some(1)));
+        assert_eq!(v.switch_choices.len(), 1);
+        assert_eq!(v.switch_choices[0].name, "Lab");
+        assert_eq!(v.switch_to.as_deref(), Some(v.switch_choices[0].key.as_str()));
 
         app.apply(vec![Action::RemoveLocalConfirm]);
         assert_eq!(attached_to(&app).as_deref(), Some(address.as_str()), "switched before the hub here stops");

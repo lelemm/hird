@@ -128,10 +128,16 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("68", "settings-about"),
     ("68@min", "settings-about"),
     ("68@report", "settings-about"),
+    ("68@offer", "settings-about"),
+    ("68@ready", "settings-about"),
+    ("68@retry", "settings-about"),
+    ("68@pc-update", "settings-about"),
+    ("68@diagnosis-error", "settings-about"),
     ("settings-skills", "settings-skills"),
     ("settings-skills@min", "settings-skills"),
     ("settings-skills@new", "settings-skills"),
     ("settings-skills@editor", "settings-skills"),
+    ("settings-skills@long", "settings-skills"),
     ("settings-skills@remove", "settings-skills"),
     ("settings-skills@name-hover", "settings-skills"),
     ("settings-approvals", "settings-approvals"),
@@ -167,6 +173,8 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("settings-hubs@min", "settings-hubs"),
     ("settings-hubs@rename", "settings-hubs"),
     ("settings-hubs@remove", "settings-hubs"),
+    ("settings-hubs@retire", "settings-hubs"),
+    ("settings-hubs@retire-blocked", "settings-hubs"),
     ("settings-hubs@add", "settings-hubs"),
     ("settings-advanced", "settings-advanced"),
     ("settings-advanced@min", "settings-advanced"),
@@ -174,6 +182,10 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("settings-advanced@target", "settings-advanced"),
     ("settings-advanced@transfer", "settings-advanced"),
     ("settings-advanced@clear-cache", "settings-clear-cache"),
+    ("settings-advanced@offer", "settings-advanced"),
+    ("settings-advanced@ready", "settings-advanced"),
+    ("settings-advanced@retry", "settings-advanced"),
+    ("settings-advanced@wsl-error", "settings-advanced"),
     ("69", "rows-selected"),
     ("70", "selection-menu"),
     ("71", "bulk-archive-confirm"),
@@ -403,7 +415,7 @@ impl Shots {
                     crop(&img, w * zoom(), h * zoom())
                 } else if id == "21" {
                     crop(&img, NARROW_SIZE[0] * zoom(), NARROW_SIZE[1] * zoom())
-                } else if matches!(id, "13n" | "13l@min" | "settings-notifications@min" | "49@min" | "49@min-language" | "settings-terminal@min" | "settings-approvals@min" | "settings-appearance@min" | "67@min" | "settings-skills@min" | "17@min" | "68@min" | "settings-hubs@min" | "settings-advanced@min" | "settings-android@min") {
+                } else if matches!(id, "13n" | "13l@min" | "settings-notifications@min" | "49@min" | "49@min-language" | "settings-terminal@min" | "settings-approvals@min" | "settings-appearance@min" | "67@min" | "settings-skills@min" | "17@min" | "68@min" | "settings-hubs@min" | "settings-advanced@min" | "settings-android@min" | "settings-skills@long") {
                     let [w, h] = crate::DESKTOP_MIN_INNER_SIZE;
                     crop(&img, w * zoom(), h * zoom())
                 } else if matches!(id, "13c" | "67@column") {
@@ -485,7 +497,7 @@ impl Shots {
                 Some(egui::vec2(SHEET_SIZE[0], SHEET_SIZE[1]))
             } else if id == "21" {
                 Some(egui::vec2(NARROW_SIZE[0], NARROW_SIZE[1]))
-            } else if matches!(id, "13n" | "13l@min" | "settings-notifications@min" | "49@min" | "49@min-language" | "settings-terminal@min" | "settings-approvals@min" | "settings-appearance@min" | "67@min" | "settings-skills@min" | "17@min" | "68@min" | "settings-hubs@min" | "settings-advanced@min" | "settings-android@min") {
+            } else if matches!(id, "13n" | "13l@min" | "settings-notifications@min" | "49@min" | "49@min-language" | "settings-terminal@min" | "settings-approvals@min" | "settings-appearance@min" | "67@min" | "settings-skills@min" | "17@min" | "68@min" | "settings-hubs@min" | "settings-advanced@min" | "settings-android@min" | "settings-skills@long") {
                 Some(egui::Vec2::from(crate::DESKTOP_MIN_INNER_SIZE))
             } else if matches!(id, "13c" | "67@column") {
                 Some(egui::Vec2::from(SETTINGS_NARROW_SIZE))
@@ -601,9 +613,33 @@ fn setup(app: &mut YaacApp, id: &str) {
     }
 }
 
+fn demo_update_offer(app: &mut YaacApp, id: &str) {
+    use crate::updater::{DownloadSource, Found, Phase};
+    use yaac_core::update::{Manifest, Pending};
+    let hub = app.demo.clone().unwrap();
+    app.client = yaac_core::client::Client::new(Box::new(hub), "0.1.0+1075", yaac_protocol::ClientId::new("update-review"));
+    app.pump_demo();
+    let found = Found {
+        manifest: Manifest { schema: 1, version: "0.1.0".into(), build: 1076,
+            tag: String::new(), released_at: String::new(), artifacts: vec![] },
+        installer_url: String::new(),
+    };
+    app.updater.phase = if id.ends_with("@ready") {
+        Phase::Ready(Pending { build: 1076, version: "0.1.0+1076".into(), path: "unused".into(),
+            sha256: String::new(), size: 0, attempted: false })
+    } else if id.ends_with("@retry") {
+        Phase::Failed { source: DownloadSource::Latest(found),
+            message: "The update worker lost its connection while downloading.".into() }
+    } else {
+        Phase::Available(found)
+    };
+}
+
 fn setup_scene(app: &mut YaacApp, id: &str) {
     let scenario = if matches!(id, "07" | "08" | "09") { Scenario::Fresh } else { Scenario::Fleet };
     app.reset_demo(scenario);
+    app.updater.phase = crate::updater::Phase::Idle;
+    app.updater.notice = None;
     #[cfg(feature = "hub")]
     {
         app.desk_hubs = None;
@@ -1401,10 +1437,27 @@ git diff --check
             let keys = [threads::billing(), threads::users()];
             app.client.move_notice = Some(yaac_core::moving::notice(&app.client.state, &keys, "yaac"));
         }
-        "68" | "68@min" | "68@report" => {
+        "68" | "68@min" | "68@report" | "68@offer" | "68@ready" | "68@retry" | "68@pc-update" | "68@diagnosis-error" => {
             // Settings → About: version, build, links, components (D137).
             app.ui.settings = true;
             app.ui.settings_page = Page::About;
+            match id {
+                "68@offer" | "68@ready" | "68@retry" => demo_update_offer(app, id),
+                "68@pc-update" => {
+                    let hub = app.demo.clone().unwrap();
+                    app.client = yaac_core::client::Client::new(Box::new(hub), "0.1.0+1075", yaac_protocol::ClientId::new("about-review"));
+                    app.pump_demo();
+                    app.client.state.hub.build = Some("0.1.0+1074".into());
+                    app.client.state.hub.hub_id = Some("lab-hub".into());
+                    app.client.state.hub.host_name = Some("Lab".into());
+                }
+                "68@diagnosis-error" => {
+                    app.troubleshoot.open = true;
+                    app.troubleshoot.error = Some("The diagnosis timed out. Check the target connection and try again.".into());
+                    crate::ux_side::request_scroll(&app.ctx, "settings.scroll", 470.0);
+                }
+                _ => {}
+            }
             if id == "68@report" {
                 app.troubleshoot.open = true;
                 app.troubleshoot.symptom = "The target list continues to show an offline server.".into();
@@ -1465,7 +1518,7 @@ The target is offline. The hub retains its last provider list until the target r
                 )]);
             }
         }
-        "settings-hubs" | "settings-hubs@min" | "settings-hubs@rename" | "settings-hubs@remove" | "settings-hubs@add" => {
+        "settings-hubs" | "settings-hubs@min" | "settings-hubs@rename" | "settings-hubs@remove" | "settings-hubs@add" | "settings-hubs@retire" | "settings-hubs@retire-blocked" => {
             app.ui.settings = true;
             app.ui.settings_page = Page::Hubs;
             #[cfg(feature = "hub")]
@@ -1485,11 +1538,16 @@ The target is offline. The hub retains its last provider list until the target r
                 ], 0)));
                 app.ui.set.hub_add_open = id == "settings-hubs@add";
                 app.ui.hub_remove_confirm = (id == "settings-hubs@remove").then(|| key.clone());
-                app.ui.hub_rename = (id == "settings-hubs@rename").then(|| (key, "Workstation".into()));
+                app.ui.hub_rename = (id == "settings-hubs@rename").then(|| (key.clone(), "Workstation".into()));
+                if matches!(id, "settings-hubs@retire" | "settings-hubs@retire-blocked") {
+                    let destination = if id == "settings-hubs@retire-blocked" { "missing.example.test:9876".into() } else { key };
+                    app.ui.remove_local = Some(crate::app::local_choice::RemoveLocal { switch_to: Some(destination) });
+                }
             }
         }
         "settings-advanced" | "settings-advanced@min" | "settings-advanced@send"
-        | "settings-advanced@target" | "settings-advanced@transfer" | "settings-advanced@clear-cache" => {
+        | "settings-advanced@target" | "settings-advanced@transfer" | "settings-advanced@clear-cache"
+        | "settings-advanced@offer" | "settings-advanced@ready" | "settings-advanced@retry" | "settings-advanced@wsl-error" => {
             use yaac_core::settings::preferences::SettingId;
             app.ui.settings = true;
             app.ui.settings_page = Page::Advanced;
@@ -1511,11 +1569,14 @@ The target is offline. The hub retains its last provider list until the target r
                 }
                 "settings-advanced@transfer" => app.ui.transfer_confirm = Some("devbox".into()),
                 "settings-advanced@clear-cache" => app.ui.set.clear_cache_confirm = true,
+                "settings-advanced@offer" | "settings-advanced@ready" | "settings-advanced@retry" => demo_update_offer(app, id),
+                #[cfg(feature = "hub")]
+                "settings-advanced@wsl-error" => app.demo_failed_wsl_update(),
                 _ => {}
             }
         }
         "settings-skills" | "settings-skills@min" | "settings-skills@new" | "settings-skills@editor"
-        | "settings-skills@remove" | "settings-skills@name-hover" => {
+        | "settings-skills@remove" | "settings-skills@name-hover" | "settings-skills@long" => {
             use yaac_core::design::Interaction;
             app.ui.settings = true;
             app.ui.settings_page = Page::Skills;
@@ -1523,6 +1584,11 @@ The target is offline. The hub retains its last provider list until the target r
             match id {
                 "settings-skills@new" => crate::catalog_settings::open_demo_editor(app, false, false),
                 "settings-skills@editor" => crate::catalog_settings::open_demo_editor(app, true, false),
+                "settings-skills@long" => {
+                    crate::catalog_settings::open_demo_editor(app, true, false);
+                    crate::catalog_settings::demo_long_editor(app);
+                    crate::ux_side::request_scroll(&app.ctx, "settings.scroll", 395.0);
+                }
                 "settings-skills@remove" => crate::catalog_settings::open_demo_editor(app, true, true),
                 "settings-skills@name-hover" => crate::ux_side::set_forced(vec![(
                     "settings.row.skill.yaac.release-notes".into(),

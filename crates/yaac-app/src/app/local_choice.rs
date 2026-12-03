@@ -53,22 +53,10 @@ pub(crate) enum LocalJob {
 /// attached hub (`None`: no hub, back to the first-run page).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct RemoveLocal {
-    pub switch_to: Option<usize>,
+    pub switch_to: Option<String>,
 }
 
-/// What Settings → Hubs shows while This PC is being removed, for both renderers.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct RemoveLocalView {
-    pub title: String,
-    pub text: String,
-    /// This PC is the attached hub: the hubs to switch to first (index, name). Empty: the
-    /// window is left with no hub, and the first-run page.
-    pub switch_choices: Vec<(usize, String)>,
-    pub switch_needed: bool,
-    pub switch_to: Option<usize>,
-    /// Why it cannot be removed now.
-    pub blocked: Option<String>,
-}
+use yaac_core::settings::hubs::{RemoveLocalView, RetireDestination};
 
 /// The first-run page's text (P435): the owner's words. Agents run on targets; the hub is
 /// where they are coordinated.
@@ -259,7 +247,9 @@ impl YaacApp {
     pub(crate) fn remove_local_open(&mut self) {
         let Some(d) = &mut self.desk_hubs else { return };
         let Some(local) = d.saved.local_index() else { return };
-        let switch_to = (local == d.saved.selected).then(|| (0..d.saved.hubs.len()).find(|&i| i != local)).flatten();
+        let switch_to = (local == d.saved.selected)
+            .then(|| d.saved.hubs.iter().find(|hub| !hub.is_local()).map(|hub| hub.key()))
+            .flatten();
         self.ui.remove_local = Some(RemoveLocal { switch_to });
         d.usage = None;
         let (ops, paths, ctx) = (d.local_ops(), d.local.paths.clone(), self.ctx.clone());
@@ -294,14 +284,18 @@ impl YaacApp {
         );
         let switch_needed = local == d.saved.selected;
         let switch_choices = if switch_needed {
-            d.saved.hubs.iter().enumerate().filter(|(i, _)| *i != local).map(|(i, h)| (i, h.name())).collect()
+            d.saved.hubs.iter().filter(|hub| !hub.is_local())
+                .map(|hub| RetireDestination { key: hub.key(), name: hub.name() }).collect::<Vec<_>>()
         } else {
             Vec::new()
         };
+        let switch_to = panel.switch_to.clone().filter(|_| switch_needed);
         let blocked = if d.local_job.is_some() {
             Some("The hub on this computer is being started or stopped.".to_owned())
         } else if matches!(self.updater.phase, crate::updater::Phase::StoppingHub { .. }) {
             Some("YAAC is being updated.".to_owned())
+        } else if switch_to.as_ref().is_some_and(|key| !switch_choices.iter().any(|hub| &hub.key == key)) {
+            Some("The selected destination is no longer saved. Choose another hub or cancel.".into())
         } else {
             None
         };
@@ -310,7 +304,7 @@ impl YaacApp {
             text,
             switch_choices,
             switch_needed,
-            switch_to: panel.switch_to.filter(|_| switch_needed),
+            switch_to,
             blocked,
         })
     }
@@ -321,13 +315,21 @@ impl YaacApp {
         if view.blocked.is_some() {
             return;
         }
-        self.ui.remove_local = None;
         if view.switch_needed {
-            match view.switch_to {
-                Some(to) if self.desk_hubs.as_mut().is_some_and(|d| d.saved.select(to)) => self.attach_selected_hub(),
-                _ => self.detach_from_hub(),
+            if let Some(key) = view.switch_to {
+                let Some(desk) = &mut self.desk_hubs else { return };
+                let Some(index) = desk.saved.hubs.iter().position(|hub| !hub.is_local() && hub.key() == key) else { return };
+                if !desk.saved.select(index) {
+                    return;
+                }
+                self.attach_selected_hub();
+            } else if view.switch_choices.is_empty() {
+                self.detach_from_hub();
+            } else {
+                return;
             }
         }
+        self.ui.remove_local = None;
         let Some(d) = &mut self.desk_hubs else { return };
         let (ops, paths, ctx) = (d.local_ops(), d.local.paths.clone(), self.ctx.clone());
         let (tx, rx) = std::sync::mpsc::channel();

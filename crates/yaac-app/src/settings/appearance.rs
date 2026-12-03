@@ -94,7 +94,7 @@ pub(super) fn show(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
         }
     }
     if let Some(error) = &app.theme_import.error {
-        ui.colored_label(p.failed, error);
+        super::status_message(ui, &p, error, yaac_core::dialog_view::Tone::Error);
     }
 
     section(ui, &p, "fontSize", "Size");
@@ -112,7 +112,7 @@ pub(super) fn show(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
     font_row(ui, app, Role::Code, SettingId::CodeFont, &view.code);
     if let Some(error) = &app.fonts.error {
         ui.add_space(space::XS);
-        ui.colored_label(p.failed, error);
+        super::status_message(ui, &p, error, yaac_core::dialog_view::Tone::Error);
     }
 }
 
@@ -304,7 +304,11 @@ fn font_row(ui: &mut Ui, app: &mut YaacApp, role: Role, setting: SettingId, row:
         },
     );
     let right = selector_name_width(ui, bounds.right(), &row.choice.label);
-    let button = right_button(ui, bounds.with_max_x(right), &button_text("Import font…"));
+    let button = right_button(
+        ui,
+        bounds.with_max_x(right - control::PAD_X),
+        &button_text("Import font…"),
+    );
     label(
         ui,
         &p,

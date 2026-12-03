@@ -2,7 +2,7 @@
 
 use yaac_protocol::TargetId;
 
-use crate::dialog_view::{Action, Block, DialogView, DialogWidth, Span};
+use crate::dialog_view::{Action, Block, DialogView, DialogWidth, MenuEntry, Selector, Span};
 
 /// One saved hub in the drop-down and on Settings → Hubs.
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
@@ -110,6 +110,112 @@ pub fn confirm_text(to: &str, kind: MoveKind, warning: Option<&str>) -> (String,
         None => body,
     };
     (format!("Move the hub to {to}?"), body)
+}
+
+/// What Settings → Hubs shows while This PC is being removed, for both renderers.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoveLocalView {
+    pub title: String,
+    pub text: String,
+    /// This PC is the attached hub: the hubs to switch to first (index, name). Empty: the
+    /// window is left with no hub, and the first-run page.
+    pub switch_choices: Vec<RetireDestination>,
+    pub switch_needed: bool,
+    pub switch_to: Option<String>,
+    /// Why it cannot be removed now.
+    pub blocked: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RetireDestination {
+    pub key: String,
+    pub name: String,
+}
+
+impl RemoveLocalView {
+    pub fn dialog(&self) -> DialogView {
+        let has_selector = self.switch_needed && !self.switch_choices.is_empty();
+        let width = if has_selector {
+            DialogWidth::Form
+        } else {
+            DialogWidth::Confirm
+        };
+        let mut view = DialogView::new("retireHub", &self.title, width);
+        view.body.push(Block::prose(&self.text));
+        let selected = self
+            .switch_to
+            .as_ref()
+            .and_then(|chosen| self.switch_choices.iter().find(|hub| &hub.key == chosen));
+        if has_selector {
+            view.body.push(Block::Selector(Selector {
+                name: "destination".into(),
+                label: "Switch to".into(),
+                value: selected.map_or_else(|| "Choose a hub".into(), |hub| hub.name.clone()),
+                reason: None,
+                menu: self
+                    .switch_choices
+                    .iter()
+                    .map(|hub| MenuEntry::Item {
+                        id: hub.key.clone(),
+                        label: hub.name.clone(),
+                        checked: self.switch_to.as_ref() == Some(&hub.key),
+                        trailing: None,
+                        detail: None,
+                        disabled: None,
+                    })
+                    .collect(),
+                caption: None,
+            }));
+        } else if self.switch_needed {
+            view.body.push(Block::prose(
+                "This window will ask where the hub runs because there is no other saved hub.",
+            ));
+        }
+        let reason = self
+            .blocked
+            .as_deref()
+            .or((has_selector && selected.is_none()).then_some("Choose a hub to switch to."));
+        view.actions
+            .push(Action::destructive("confirm", "Remove").disabled(reason));
+        view.actions.push(Action::cancel());
+        view
+    }
+}
+
+/// Activation policy for update, switch and transfer controls shared by Settings pages.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LifecycleAction {
+    Download,
+    RetryDownload,
+    RestartWindow,
+    UpdateDaemon,
+    SwitchHub,
+    RetryHub,
+    ReviewOtherHub,
+    StartLocalHub,
+    OpenConfirmation,
+    ConfirmTransferRoutes,
+    CancelTransfer,
+}
+
+impl LifecycleAction {
+    pub fn explicit(self) -> bool {
+        match self {
+            Self::Download
+            | Self::RetryDownload
+            | Self::OpenConfirmation
+            | Self::CancelTransfer => false,
+            Self::RestartWindow
+            | Self::UpdateDaemon
+            | Self::SwitchHub
+            | Self::RetryHub
+            | Self::ReviewOtherHub
+            | Self::StartLocalHub
+            | Self::ConfirmTransferRoutes => true,
+        }
+    }
 }
 
 /// Confirmations used before changing or retiring a hub.

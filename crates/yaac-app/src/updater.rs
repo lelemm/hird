@@ -743,6 +743,7 @@ pub(crate) enum CaptionAction {
 pub(crate) struct Caption {
     pub tooltip: String,
     pub action: Option<CaptionAction>,
+    pub retry: bool,
     pub progress: f64,
 }
 
@@ -769,7 +770,7 @@ impl Phase {
             Self::Failed { source, message } => (format!("The download of YAAC {} failed: {message} · Try again", source.label()), Some(CaptionAction::Download), 0.0),
             Self::Installing(build) => (format!("Installing YAAC {build}…"), None, 1.0),
         };
-        Some(Caption { tooltip, action, progress })
+        Some(Caption { tooltip, action, retry: matches!(self, Self::Failed { .. }), progress })
     }
 }
 
@@ -777,6 +778,7 @@ fn latest_caption(found: &Found) -> Caption {
     Caption {
         tooltip: format!("YAAC {} is available · Download", found.manifest.label()),
         action: Some(CaptionAction::Download),
+        retry: false,
         progress: 0.0,
     }
 }
@@ -839,6 +841,18 @@ impl Updater {
             latest: None,
             allow_latest: true,
             check: ReleaseCheck::Off(why.to_owned()), last_checked: None, phase: Phase::Idle, notice: None, build: crate::BUILD, tx, rx, requests: None, refreshing: false, quit: false, reattach: false }
+    }
+
+    #[cfg(all(test, target_os = "linux", feature = "desktop"))]
+    pub(crate) fn settings_test_worker(&mut self) -> impl Fn() -> Option<&'static str> + use<> {
+        let (send, receive) = mpsc::channel();
+        self.requests = Some(send);
+        self.install = DesktopInstall::Linux(linux::Install::current().expect("Linux test install"));
+        move || receive.try_recv().ok().and_then(|request| match request {
+            Request::Download(_) => Some("download"),
+            Request::Install(_, _) => Some("restart"),
+            Request::Refresh => Some("refresh"),
+        })
     }
 
     /// An updater for this build that will check `cfg` once the window is up ([`Self::start`]).
@@ -917,7 +931,7 @@ impl Updater {
     pub(crate) fn caption(&self) -> Option<Caption> {
         if let Some(build) = self.hub_offer() {
             let id = yaac_core::update::build_number(build)?;
-            return Some(Caption { tooltip: format!("Update YAAC (this window) to build {id}"), action: Some(CaptionAction::Download), progress: 0.0 });
+            return Some(Caption { tooltip: format!("Update YAAC (this window) to build {id}"), action: Some(CaptionAction::Download), retry: false, progress: 0.0 });
         }
         if self.stale_hub_failure() {
             return self.latest_offer().map(latest_caption);

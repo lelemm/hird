@@ -1,6 +1,6 @@
 use egui::{Id, Rect, Sense, Ui, pos2, vec2};
 use yaac_core::design::sheet::ButtonVariant;
-use yaac_core::design::{control, icon, row, space, text};
+use yaac_core::design::{control, row, space, text};
 use yaac_core::settings::preferences::{Choice, ChoiceOption, SettingId};
 use yaac_core::settings::skills::{self as model, GUIDANCE};
 
@@ -227,21 +227,9 @@ fn skill_row(ui: &mut Ui, p: &Palette, row: &model::Row<'_>) -> Option<Id> {
 }
 
 fn status(ui: &mut Ui, p: &Palette, message: &str, error: bool) {
+    use yaac_core::dialog_view::Tone;
     ui.add_space(space::XS);
-    let indent = row::SLOT + row::GAP;
-    let height = ux_dialog::wrapped(ui, message, text::UI, p.text, ui.available_width() - indent)
-        .size()
-        .y;
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
-    ux_dialog::paint_status(ui, p, rect, message, None, |center| {
-        ux::glyph(
-            ui.painter(),
-            center,
-            row::ICON,
-            if error { icon::ERROR } else { icon::INFO },
-            if error { p.failed } else { p.text2 },
-        );
-    });
+    crate::settings::status_message(ui, p, message, if error { Tone::Error } else { Tone::Info });
 }
 
 fn editor(ui: &mut Ui, app: &mut YaacApp, disabled: Option<&str>) {
@@ -286,7 +274,7 @@ fn editor(ui: &mut Ui, app: &mut YaacApp, disabled: Option<&str>) {
                     "Description",
                     &mut draft.description,
                     "",
-                    1,
+                    3,
                     disabled.is_none(),
                     focus && existing,
                 );
@@ -348,6 +336,8 @@ fn editor(ui: &mut Ui, app: &mut YaacApp, disabled: Option<&str>) {
                 &format!("{} supporting files", draft.files.len()),
                 text::CAPTION,
             );
+            let disabled =
+                disabled.or(model::validate_catalog_description(draft.description.trim()).err());
             let removable = existing && !draft.bundled;
             ui.add_space(space::XL);
             ui.horizontal(|ui| {
@@ -420,23 +410,34 @@ fn field(
     ui.add_space(space::L);
     paragraph(ui, p, name, text::CAPTION);
     ui.add_space(space::LABEL_GAP);
-    let height = if lines > 1 {
-        lines as f32 * text::UI.line + space::M * 2.0
-    } else {
-        control::HEIGHT
-    };
+    let height = ux_dialog::field_h(lines);
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
     let anchor = format!("{EDITOR}.field.{id}");
     let widget = Id::unique(&anchor);
     let hover = ui.interact(rect, widget.with("plate"), Sense::hover());
     let mut state = ux_side::state(&hover, &anchor);
     state.focused |= ui.memory(|memory| memory.has_focus(widget));
+    let description = id == "description";
+    let error = description
+        .then(|| model::validate_catalog_description(value.trim()).err())
+        .flatten();
+    state.invalid = error.is_some() && !value.is_empty();
     let response = ui
         .add_enabled_ui(enabled, |ui| {
-            ux_dialog::edit_text(ui, p, rect, widget, value, placeholder, lines, state)
+            if description {
+                ux_dialog::edit_wrapping_line(ui, p, rect, widget, value, state)
+            } else {
+                ux_dialog::edit_text(ui, p, rect, widget, value, placeholder, lines, state)
+            }
         })
         .inner;
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, enabled, name));
+    if state.invalid
+        && let Some(error) = error
+    {
+        ui.add_space(space::XS);
+        paragraph(ui, p, error, text::CAPTION);
+    }
     if focus {
         response.request_focus();
     }

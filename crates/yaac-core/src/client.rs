@@ -3527,6 +3527,11 @@ impl Client {
         self.request(attach::names::SHUTDOWN, json!({}), Call::Shutdown);
     }
 
+    /// The build this client names when attaching and requesting its hub's update.
+    pub fn build(&self) -> &str {
+        &self.build
+    }
+
     /// Asks the hub to install this client's build on its computer (`hub/update/request`,
     /// docs/install.md#updating-from-the-phone). Once per tap: nothing while one runs, and
     /// never sent again by itself. Only when [`crate::update::offers_host_update`] holds.

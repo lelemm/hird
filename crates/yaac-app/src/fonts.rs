@@ -162,6 +162,16 @@ impl Fonts {
         self.worker = Some((send, recv));
     }
 
+    #[cfg(test)]
+    pub(crate) fn settings_test_imports(&mut self) -> impl Fn() -> Option<Role> + use<> {
+        let (send, commands) = mpsc::channel();
+        let (_, recv) = mpsc::channel();
+        self.worker = Some((send, recv));
+        move || commands.try_iter().find_map(|request| {
+            if let Request::Import(role, _) = request { Some(role) } else { None }
+        })
+    }
+
     /// **Import font…**: through the hub when attached to one (`hub`), so every client gets
     /// it (P445); kept here otherwise (the demo). One import at a time.
     pub(crate) fn import(&mut self, role: Role, hub: bool, ctx: &egui::Context) {

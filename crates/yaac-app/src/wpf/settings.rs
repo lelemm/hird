@@ -326,10 +326,10 @@ fn remove_local_panel(app: &YaacApp) -> Option<Value> {
         if v.switch_choices.is_empty() {
             rows.push(json!({ "id": "switch", "detail": "This window is attached to it and no other hub is saved: it will ask where the hub runs again." }));
         } else {
-            let options = v.switch_choices.iter().map(|(i, name)| action(&i.to_string(), name, true)).collect::<Vec<_>>();
+            let options = v.switch_choices.iter().map(|hub| action(&hub.key, &hub.name, true)).collect::<Vec<_>>();
             rows.push(json!({ "id": "switch", "label": "This window is attached to it. Switch to",
                 "fields": [{ "id": "switchTo", "type": "radio", "action": "hubs.removeLocalSwitch",
-                    "value": v.switch_to.map(|i| i.to_string()), "options": options }] }));
+                    "value": v.switch_to, "options": options }] }));
         }
     }
     if let Some(why) = &v.blocked {
@@ -1937,7 +1937,7 @@ pub(super) fn command(
         "hubs.reclaim" => Action::ReclaimHub,
         "hubs.add" => Action::AddHub(string(values, "address").to_owned(), string(values, "label").to_owned()),
         "hubs.removeLocal" => Action::RemoveLocalOpen,
-        "hubs.removeLocalSwitch" => Action::RemoveLocalSwitch(string(values, "switchTo").parse().map_err(|_| "Expected a hub.")?),
+        "hubs.removeLocalSwitch" => Action::RemoveLocalSwitch(string(values, "switchTo").to_owned()),
         "hubs.removeLocalConfirm" => Action::RemoveLocalConfirm,
         "hubs.removeLocalCancel" => Action::RemoveLocalCancel,
         "hubs.runHere" | "first.here" => Action::UseThisComputer,

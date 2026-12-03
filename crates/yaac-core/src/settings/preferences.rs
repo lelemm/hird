@@ -31,7 +31,6 @@ pub enum SettingId {
     ProviderTarget,
     ProviderKind,
     TransferTarget,
-    RetireHubDestination,
     SendKey,
     DiagnosticTarget,
 }
@@ -60,7 +59,6 @@ impl SettingId {
             Self::ProviderTarget => "providerTarget",
             Self::ProviderKind => "providerKind",
             Self::TransferTarget => "transferTarget",
-            Self::RetireHubDestination => "retireHubDestination",
             Self::SendKey => "sendKey",
             Self::DiagnosticTarget => "diagnosticTarget",
         }

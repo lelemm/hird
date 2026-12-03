@@ -1,7 +1,7 @@
 //! Settings: a full-window page with its own navigation (Targets, Providers, Appearance,
 //! Window, Advanced) and "Back to threads". No thread list, no agents panel, no composer.
 
-use egui::{self, Margin, Rect, Response, RichText, Sense, Ui, pos2, vec2};
+use egui::{self, Margin, Rect, Response, Sense, Ui, pos2, vec2};
 use yaac_core::design::{control, line, row, scroll, settings as metrics, shell, space, text, Type};
 use yaac_core::settings::Page;
 use yaac_core::ssh_setup::{Revoke, RevokePhase, Secret, SetupRecord, SignInMethod, SshConn, SshSetup, SshSetupBackend};
@@ -9,8 +9,8 @@ use yaac_protocol::attach::SshTransport;
 use yaac_protocol::{InstanceId, ModelId, TargetId};
 
 use crate::app::{Action, YaacApp};
-use crate::theme::{self, Palette, size};
-use crate::{ux, ux_side, widgets};
+use crate::theme::Palette;
+use crate::{ux, ux_side};
 
 use crate::anchors::Anchor;
 
@@ -22,6 +22,7 @@ mod providers;
 mod targets;
 
 pub(crate) use appearance::quiet_action as quiet_setting_action;
+pub(crate) use hubs::{guard_explicit, status_message};
 pub(crate) use preferences::toggle as preference_toggle;
 pub(crate) use preferences::selector as setting_selector;
 pub(crate) use targets::inline_plate;
@@ -382,17 +383,19 @@ fn read_ssh_config_hosts() -> Vec<String> {
 /// answer.
 #[cfg(feature = "hub")]
 pub(crate) fn reclaim_offer(ui: &mut egui::Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
-    use yaac_core::settings::hubs::Confirmation;
+    use yaac_core::settings::hubs::{Confirmation, LifecycleAction};
     let p = app.p;
     let Some(line) = app.reclaim_line() else {
         app.ui.reclaim_confirm = None;
         return;
     };
     let key = app.hub_rows().into_iter().find(|hub| hub.selected).map(|hub| hub.key);
+    let disabled = app.hub_change_unavailable()
+        .or(key.is_none().then_some("The hub is no longer selected."));
     ui.add_space(space::L);
     let (clicked, _) = hubs::action_row(
         ui, &p, "reclaimHub", "Hub moved", Some(&line),
-        Some(("Start the hub here again", key.is_none().then_some("The hub is no longer selected."), false)),
+        Some(("Start the hub here again", disabled, LifecycleAction::OpenConfirmation.explicit())),
     );
     if clicked {
         app.ui.reclaim_confirm = key.clone();
@@ -402,7 +405,7 @@ pub(crate) fn reclaim_offer(ui: &mut egui::Ui, app: &mut YaacApp, actions: &mut 
     if app.ui.reclaim_confirm.is_none() {
         return;
     }
-    if app.ui.reclaim_confirm != key {
+    if app.ui.reclaim_confirm != key || disabled.is_some() {
         app.ui.reclaim_confirm = None;
         return;
     }
@@ -417,30 +420,37 @@ pub(crate) fn reclaim_offer(ui: &mut egui::Ui, app: &mut YaacApp, actions: &mut 
 /// The hub in this PC's WSL could not be brought to this build (P423): why, and **Retry**.
 #[cfg(feature = "hub")]
 pub(crate) fn wsl_update_offer(ui: &mut egui::Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
+    use yaac_core::settings::hubs::LifecycleAction;
     let p = app.p;
     let Some(line) = app.wsl_update_line().filter(|_| app.wsl_update_failed()) else { return };
-    ui.add_space(6.0);
-    ui.label(RichText::new(line).font(theme::ui(size::SMALL)).color(p.needs));
-    if widgets::primary(ui, &p, "Retry", None).clicked() {
+    if hubs::action_row(ui, &p, "wslUpdate", "WSL hub update", None,
+        Some(("Retry", None, LifecycleAction::RetryHub.explicit()))).0
+    {
         actions.push(Action::RetryHub);
     }
+    hubs::status(ui, &p, &line, true);
 }
 
 /// Settings → Advanced → Hub → **Update YAAC on <pc>** (P453): the hub on another computer
 /// is older than this window.
 #[cfg(feature = "hub")]
 pub(crate) fn pc_update_section(ui: &mut egui::Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
-    use yaac_core::settings::hubs::Confirmation;
+    use yaac_core::settings::hubs::{Confirmation, LifecycleAction};
     let p = app.p;
     let Some(view) = app.pc_update_view() else {
         app.ui.pc_update_confirm = None;
         return;
     };
-    let identity = app.hub_address().or(app.client.state.hub.hub_id.as_deref()).map(str::to_owned);
+    let identity = app.client.state.hub.hub_id.as_deref().or_else(|| app.hub_address()).map(str::to_owned);
+    let disabled = if !app.client.state.hub.attached {
+        Some("Reconnect to this hub first.")
+    } else {
+        identity.is_none().then_some("Wait for the hub to identify itself.")
+    };
     ui.add_space(space::L);
     let (clicked, _) = hubs::action_row(
         ui, &p, "hubPcUpdate", "Remote PC update", Some(&view.detail),
-        view.button.as_deref().map(|label| (label, None, false)),
+        view.button.as_deref().map(|label| (label, disabled, LifecycleAction::OpenConfirmation.explicit())),
     );
     if let Some(status) = &view.status {
         hubs::status(ui, &p, status, view.failed);
@@ -456,7 +466,7 @@ pub(crate) fn pc_update_section(ui: &mut egui::Ui, app: &mut YaacApp, actions: &
     if app.ui.pc_update_confirm.is_none() {
         return;
     }
-    if app.ui.pc_update_confirm != identity || view.button.is_none() {
+    if app.ui.pc_update_confirm != identity || view.button.is_none() || disabled.is_some() {
         app.ui.pc_update_confirm = None;
         return;
     }
@@ -468,7 +478,6 @@ pub(crate) fn pc_update_section(ui: &mut egui::Ui, app: &mut YaacApp, actions: &
     }
 }
 
-#[cfg(feature = "hub")]
 fn progress_meter(ui: &mut Ui, p: &Palette, percent: f64) {
     let rect = hubs::bounds(ui, space::XS);
     let radius = space::XS / 2.0;
@@ -479,7 +488,7 @@ fn progress_meter(ui: &mut Ui, p: &Palette, percent: f64) {
 /// Settings → Advanced → Hub → Transfer hub to….
 #[cfg(feature = "hub")]
 fn transfer_section(ui: &mut egui::Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
-    use yaac_core::settings::hubs::Confirmation;
+    use yaac_core::settings::hubs::{Confirmation, LifecycleAction};
     use yaac_core::settings::preferences::{Choice, ChoiceOption, SettingId};
 
     let p = app.p;
@@ -518,7 +527,7 @@ fn transfer_section(ui: &mut egui::Ui, app: &mut YaacApp, actions: &mut Vec<Acti
             } else {
                 None
             };
-            let (clicked, _) = hubs::action_row(ui, &p, "transferStart", "Move to the selected destination", None, Some(("Transfer hub…", reason, false)));
+            let (clicked, _) = hubs::action_row(ui, &p, "transferStart", "Move to the selected destination", None, Some(("Transfer hub…", reason, LifecycleAction::OpenConfirmation.explicit())));
             if clicked {
                 app.ui.transfer_confirm = view.picked.clone();
                 ui.ctx().request_repaint();
@@ -543,8 +552,8 @@ fn transfer_section(ui: &mut egui::Ui, app: &mut YaacApp, actions: &mut Vec<Acti
         ui.add_space(space::S);
         hubs::status(ui, &p, &progress.label, progress.failed);
         if progress.confirm_routes {
-            let (accept, _) = hubs::action_row(ui, &p, "transferRoutes", "Review the routes to disable", None, Some(("Transfer and disable listed targets", None, true)));
-            let (cancel, _) = hubs::action_row(ui, &p, "transferCancel", "Keep the hub here", None, Some(("Cancel transfer", None, false)));
+            let (accept, _) = hubs::action_row(ui, &p, "transferRoutes", "Review the routes to disable", None, Some(("Transfer and disable listed targets", None, LifecycleAction::ConfirmTransferRoutes.explicit())));
+            let (cancel, _) = hubs::action_row(ui, &p, "transferCancel", "Keep the hub here", None, Some(("Cancel transfer", None, LifecycleAction::CancelTransfer.explicit())));
             if accept || cancel {
                 actions.push(Action::TransferConfirmRoutes(accept && !cancel));
             }
@@ -573,43 +582,16 @@ fn hubs_page(ui: &mut egui::Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
 /// Settings → Hubs → Remove This PC: what happens, the hub to switch to first, Remove.
 #[cfg(feature = "hub")]
 fn remove_local_panel(ui: &mut egui::Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
-    use yaac_core::settings::preferences::{Choice, ChoiceOption, SettingId};
-    let p = app.p;
     let Some(view) = app.remove_local_view() else { return };
-    ui.add_space(space::L);
-    let plate = inline_plate(ui, &p, "settings.flow.retireHub", &view.title, |ui, p| {
-        ui.add_space(space::L);
-        paragraph(ui, p, &view.text, text::CAPTION);
-        if view.switch_needed {
-            if view.switch_choices.is_empty() {
-                hubs::status(ui, p, "This window will ask where the hub runs because there is no other saved hub.", false);
-            } else {
-                let choice = Choice {
-                    selected: view.switch_to.map(|index| index.to_string()).unwrap_or_default(),
-                    label: view.switch_choices.iter().find(|(index, _)| Some(*index) == view.switch_to)
-                        .map_or_else(|| "Choose a hub".into(), |(_, name)| name.clone()),
-                    options: view.switch_choices.iter().map(|(index, name)| ChoiceOption::new(index.to_string(), name)).collect(),
-                };
-                let row = hubs::bounds(ui, row::ONE);
-                hubs::label(ui, p, row.with_max_x(row.right() - metrics::CHOICE_MAX - space::L), "settings.row.retireHubDestination", "Switch to", None);
-                if let Some(index) = setting_selector(ui, app, SettingId::RetireHubDestination, "Switch to", &choice, row.right(), row.center().y, None)
-                    .and_then(|index| index.parse().ok())
-                {
-                    actions.push(Action::RemoveLocalSwitch(index));
-                }
+    for event in crate::ux_dialog::show(ui.ctx(), &app.p, &view.dialog()) {
+        use crate::ux_dialog::Event;
+        match event {
+            Event::Choose(field, id) if field == "destination" => {
+                actions.push(Action::RemoveLocalSwitch(id));
             }
+            Event::Action(action) if action == "confirm" => actions.push(Action::RemoveLocalConfirm),
+            Event::Action(action) if action == "cancel" => actions.push(Action::RemoveLocalCancel),
+            _ => {}
         }
-        ui.add_space(space::XL);
-        let reason = view.blocked.as_deref().or((!view.switch_choices.is_empty() && view.switch_to.is_none()).then_some("Choose a hub to switch to."));
-        let id = egui::Id::unique("settings.flow.retireHub.action.submit");
-        if ui.memory(|m| m.has_focus(id)) {
-            ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
-        }
-        hubs::form_actions(ui, p, "retireHub", "Remove", reason)
-    });
-    if plate.inner.1 || hubs::escape(ui, plate.response.rect) {
-        actions.push(Action::RemoveLocalCancel);
-    } else if plate.inner.0 {
-        actions.push(Action::RemoveLocalConfirm);
     }
 }

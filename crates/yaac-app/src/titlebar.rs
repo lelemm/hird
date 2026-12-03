@@ -113,6 +113,7 @@ pub(crate) fn update(ui: &mut egui::Ui, full: Rect, p: &Palette, u: &crate::upda
     let w = u.title_width();
     let r = Rect::from_min_size(pos2(full.right() - THREAD_CONTROLS_WIDTH - w, full.top() + (HEIGHT - BUTTON_W) / 2.0), vec2(w, BUTTON_W));
     let clickable = caption.action.is_some();
+    crate::settings::guard_explicit(ui, "title-update", matches!(caption.action, Some(CaptionAction::Install)));
     let resp = ui.interact(r, egui::Id::unique("title-update"), if clickable { Sense::click() } else { Sense::hover() }).on_hover_text(caption.tooltip);
     let hot = clickable && (resp.hovered() || resp.has_focus());
     if hot {
