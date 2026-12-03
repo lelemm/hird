@@ -48,9 +48,9 @@ impl SettingId {
 pub struct ChoiceOption {
     pub id: String,
     pub label: String,
-    /// A readable name when the configured font is missing glyphs for the native label.
+    /// The native label for accessibility and type-ahead.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub fallback_label: Option<String>,
+    pub native_label: Option<String>,
 }
 
 impl ChoiceOption {
@@ -58,7 +58,7 @@ impl ChoiceOption {
         Self {
             id: id.into(),
             label: label.into(),
-            fallback_label: None,
+            native_label: None,
         }
     }
 }
@@ -96,7 +96,9 @@ pub enum Control {
     Action {
         label: &'static str,
     },
-    ReadOnly,
+    ReadOnly {
+        value: String,
+    },
 }
 
 #[derive(Debug, Serialize)]
@@ -105,6 +107,8 @@ pub struct Row {
     pub id: SettingId,
     pub name: &'static str,
     pub caption: Option<String>,
+    /// Why this remains editable but currently has no effect.
+    pub inert: Option<&'static str>,
     pub control: Control,
 }
 
@@ -114,6 +118,7 @@ impl Row {
             id,
             name,
             caption: None,
+            inert: None,
             control: Control::Toggle { on, disabled: None },
         }
     }
@@ -123,11 +128,17 @@ impl Row {
         self
     }
 
+    fn when_inert(mut self, reason: Option<&'static str>) -> Self {
+        self.inert = reason;
+        self
+    }
+
     fn choice(id: SettingId, name: &'static str, choice: Choice) -> Self {
         Self {
             id,
             name,
             caption: None,
+            inert: None,
             control: Control::Choice(choice),
         }
     }
@@ -161,6 +172,10 @@ pub fn notifications(prefs: NotificationSettings) -> PreferencesPage {
             ChoiceOption::new("default", "Default"),
         ],
     );
+    let master_off =
+        (!prefs.enabled).then_some("Has no effect while desktop request notifications are off.");
+    let sound_off =
+        master_off.or((!prefs.sound).then_some("Has no effect while Play a sound is off."));
     PreferencesPage {
         title: "Notifications",
         sections: vec![Section {
@@ -176,27 +191,17 @@ pub fn notifications(prefs: NotificationSettings) -> PreferencesPage {
                     SettingId::IncludeQuestions,
                     "Include questions",
                     prefs.include_questions,
-                ),
-                Row::toggle(SettingId::PlaySound, "Play a sound", prefs.sound),
-                Row::choice(SettingId::NotificationSound, "Sound", sound),
+                )
+                .when_inert(master_off),
+                Row::toggle(SettingId::PlaySound, "Play a sound", prefs.sound)
+                    .when_inert(master_off),
+                Row::choice(SettingId::NotificationSound, "Sound", sound).when_inert(sound_off),
             ],
         }],
     }
 }
 
 pub const DEVICE_LANGUAGE: &str = "device";
-
-fn voice_fallback_label(tag: &str) -> Option<&'static str> {
-    match tag {
-        "ar" => Some("Arabic"),
-        "hi-IN" => Some("Hindi"),
-        "ja-JP" => Some("Japanese"),
-        "ko-KR" => Some("Korean"),
-        "zh-CN" => Some("Chinese (Simplified)"),
-        "zh-TW" => Some("Chinese (Traditional)"),
-        _ => None,
-    }
-}
 
 #[derive(Debug)]
 pub struct WindowInput<'a> {
@@ -214,6 +219,7 @@ pub struct WindowInput<'a> {
 pub fn window(input: WindowInput<'_>) -> PreferencesPage {
     let tray = Row {
         id: SettingId::Tray,
+        inert: None,
         name: "Keep running in the tray when closed",
         caption: Some(
             if input.tray_supported {
@@ -239,19 +245,14 @@ pub fn window(input: WindowInput<'_>) -> PreferencesPage {
             )
         },
     );
-    let mut device = ChoiceOption::new(DEVICE_LANGUAGE, &same_as_device);
-    device.fallback_label = input
-        .device_language
-        .and_then(voice_fallback_label)
-        .map(|name| format!("{} ({name})", voice_language::SAME_AS_DEVICE));
-    let mut languages = vec![device];
+    let mut languages = vec![ChoiceOption::new(DEVICE_LANGUAGE, &same_as_device)];
     languages.extend(
         voice_language::CHOICES
             .iter()
-            .map(|&(tag, label)| ChoiceOption {
+            .map(|&(tag, label, native)| ChoiceOption {
                 id: tag.into(),
                 label: label.into(),
-                fallback_label: voice_fallback_label(tag).map(str::to_owned),
+                native_label: Some(native.to_owned()),
             }),
     );
     let language = input.voice_language;
@@ -297,13 +298,17 @@ pub fn window(input: WindowInput<'_>) -> PreferencesPage {
     let in_use = Row {
         id: SettingId::RendererInUse,
         name: "Renderer in use",
-        caption: Some(display::in_use_description(input.in_use, input.host)),
-        control: Control::ReadOnly,
+        caption: display::in_use_detail(input.in_use, input.host),
+        inert: None,
+        control: Control::ReadOnly {
+            value: display::in_use_name(input.in_use, input.host),
+        },
     };
     let mut display = vec![renderer, in_use];
     if let Some(crashed) = input.display.crashed {
         display.push(Row {
             id: SettingId::RetryRenderer,
+            inert: None,
             name: "Preferred renderer",
             caption: Some(format!(
                 "{} is skipped until you try it again.",
@@ -418,8 +423,8 @@ mod tests {
             .iter()
             .find(|option| option.id == "ja-JP")
             .unwrap();
-        assert_eq!(japanese.label, "日本語");
-        assert_eq!(japanese.fallback_label.as_deref(), Some("Japanese"));
+        assert_eq!(japanese.label, "Japanese");
+        assert_eq!(japanese.native_label.as_deref(), Some("日本語"));
         assert!(
             voice
                 .caption
@@ -450,7 +455,9 @@ mod tests {
                 .unwrap()
                 .contains("no longer offered")
         );
-        assert!(rows[1].caption.as_deref().unwrap().contains("software"));
+        assert!(
+            matches!(&rows[1].control, Control::ReadOnly { value } if value.contains("software"))
+        );
         assert_eq!(rows[2].id, SettingId::RetryRenderer);
     }
 
@@ -474,6 +481,20 @@ mod tests {
     }
 
     #[test]
+    fn sound_choice_is_inert_if_only_play_sound_is_off() {
+        let page = notifications(NotificationSettings {
+            sound: false,
+            ..Default::default()
+        });
+        let rows = &page.sections[0].rows;
+        assert!(rows[..3].iter().all(|row| row.inert.is_none()));
+        assert_eq!(
+            rows[3].inert,
+            Some("Has no effect while Play a sound is off.")
+        );
+    }
+
+    #[test]
     fn notification_controls_keep_their_values_and_availability_when_the_master_is_off() {
         let page = notifications(NotificationSettings {
             enabled: false,
@@ -490,6 +511,12 @@ mod tests {
         assert_eq!(rows[1]["control"]["on"], true);
         assert_eq!(rows[1]["control"]["disabled"], serde_json::Value::Null);
         assert_eq!(rows[2]["control"]["on"], false);
+        assert!(rows[0]["inert"].is_null());
+        assert_eq!(
+            rows[1]["inert"],
+            "Has no effect while desktop request notifications are off."
+        );
+        assert_eq!(rows[3]["inert"], rows[1]["inert"]);
         assert_eq!(rows[3]["control"]["selected"], "default");
         assert_eq!(rows[3]["control"]["options"].as_array().unwrap().len(), 2);
     }

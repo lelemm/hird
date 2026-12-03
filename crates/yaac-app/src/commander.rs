@@ -200,6 +200,10 @@ pub(crate) fn dispatch(app: &mut YaacApp, ctx: &egui::Context, actions: &mut Vec
     if crate::ux_dialog::any_open(ctx) {
         return;
     }
+    // An open preference selector owns navigation, type-ahead and Escape until it closes.
+    if matches!(app.ui.menu, Some(crate::app::Menu::Preference(_))) {
+        return;
+    }
     let in_text = ctx.text_edit_focused();
     if let Some(c) = &mut app.ui.commander {
         let empty_step = c.query.is_empty() && c.step.is_some();
@@ -274,10 +278,7 @@ pub(crate) fn dispatch(app: &mut YaacApp, ctx: &egui::Context, actions: &mut Vec
             run(app, ctx, cmd, card, type_after, actions);
         }
     }
-    // Preference selectors dismiss Esc themselves so they can restore their opener's focus.
-    if matches!(app.ui.menu, Some(ref menu) if !matches!(menu, crate::app::Menu::Preference(_)))
-        && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
-    {
+    if app.ui.menu.is_some() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
         app.ui.menu = None;
     }
 }

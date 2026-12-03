@@ -699,6 +699,8 @@ pub(crate) struct MenuRow {
     pub trailing: Option<String>,
     /// Shortcut exposed to assistive technology, when the trailing caption is a binding.
     pub shortcut: Option<String>,
+    /// Alternate name for type-ahead and assistive technology, not drawn.
+    pub native_label: Option<String>,
     pub checked: bool,
     pub disabled: bool,
     pub danger: bool,
@@ -816,10 +818,13 @@ fn scope_of(entries: &[Entry]) -> Option<&str> {
 /// with the keyboard ([`menu_rows`]). `trigger` is the control that opened it: Esc closes the
 /// menu and gives it the focus back. Returns the index (into `entries`) of the row chosen.
 pub(crate) fn menu_body(ui: &mut Ui, p: &Palette, id: egui::Id, entries: &[Entry], min_w: f32, trigger: egui::Id) -> Option<usize> {
-    let size = menu_size(ui, entries, min_w);
     // Never taller than the window less 8 at each end: beyond that its rows scroll, with the
     // painted scrollbar.
     let max_h = ui.ctx().content_rect().height() - space::S * 2.0;
+    paint_menu_body(ui, p, id, entries, menu_size(ui, entries, min_w), max_h, trigger)
+}
+
+fn paint_menu_body(ui: &mut Ui, p: &Palette, id: egui::Id, entries: &[Entry], size: Vec2, max_h: f32, trigger: egui::Id) -> Option<usize> {
     if size.y > max_h {
         let (rect, _) = ui.allocate_exact_size(vec2(size.x, max_h), egui::Sense::hover());
         ux::popup_surface(ui.painter(), p, rect);
@@ -882,6 +887,9 @@ fn menu_rows(ui: &mut Ui, p: &Palette, id: egui::Id, entries: &[Entry], inner: R
     let external = entries.iter().any(|e| matches!(e, Entry::Item(r) if r.cursor));
     let (enabled, checked) = menu_choices(entries);
     let mut keys = if external { MenuKeys::default() } else { menu_keys(ui, id, &enabled, checked, trigger) };
+    if !external && entries.iter().any(|entry| matches!(entry, Entry::Item(row) if row.native_label.is_some())) {
+        menu_type_ahead(ui, id, entries, &mut keys);
+    }
     let mode = if external { MenuCursor::External } else { MenuCursor::Menu };
     let picked = paint_menu_rows(ui, p, id, entries, inner, &mut keys, mode);
     menu_cursor_store(ui, id, keys.cursor);
@@ -889,6 +897,41 @@ fn menu_rows(ui: &mut Ui, p: &Palette, id: egui::Id, entries: &[Entry], inner: R
         ui.data_mut(|d| d.insert_temp(id.with("by-keys"), keys.by_keys));
     }
     picked
+}
+
+fn menu_type_ahead(ui: &Ui, id: egui::Id, entries: &[Entry], keys: &mut MenuKeys) {
+    let prefix = id.with("type-ahead");
+    if keys.reveal {
+        ui.data_mut(|data| data.remove::<(String, f64)>(prefix));
+    }
+    let (typed, now) = ui.input(|input| {
+        let typed: String = input.events.iter().filter_map(|event| match event {
+            egui::Event::Text(value) if !value.trim().is_empty() => Some(value.as_str()),
+            _ => None,
+        }).collect();
+        (typed, input.time)
+    });
+    if typed.is_empty() {
+        return;
+    }
+    let (mut query, _) = ui.data(|data| data.get_temp::<(String, f64)>(prefix))
+        .filter(|(_, last)| now - last < 0.75).unwrap_or_default();
+    query.push_str(&typed.to_lowercase());
+    let find = |needle: &str| entries.iter().position(|entry| {
+        matches!(entry, Entry::Item(row) if !row.disabled
+            && (row.label.to_lowercase().starts_with(needle)
+                || row.native_label.as_ref().is_some_and(|label| label.to_lowercase().starts_with(needle))))
+    });
+    let index = find(&query).or_else(|| {
+        query = typed.to_lowercase();
+        find(&query)
+    });
+    ui.data_mut(|data| data.insert_temp(prefix, (query, now)));
+    if let Some(index) = index {
+        keys.cursor = Some(index);
+        keys.by_keys = true;
+        keys.reveal = true;
+    }
 }
 
 enum MenuCursor {
@@ -968,18 +1011,20 @@ fn paint_menu_rows(
                 if let Some(anchor) = &anchor {
                     st = or(st, forced(anchor));
                 }
-                if query {
+                if query || m.native_label.is_some() {
                     resp.widget_info(|| {
-                        if m.checkable {
+                        let mut info = if m.checkable {
                             egui::WidgetInfo::selected(egui::Role::ListBoxOption, !st.disabled, m.checked, &m.label)
                         } else {
                             egui::WidgetInfo::labeled(egui::Role::ListBoxOption, !st.disabled, &m.label)
-                        }
+                        };
+                        info.hint_text.clone_from(&m.native_label);
+                        info
                     });
                     #[cfg(feature = "desktop")]
                     ui.ctx().accesskit_node_builder(resp.id, |node| {
                         node.set_selected(keys.cursor == Some(i));
-                        if let Some(detail) = &m.detail {
+                        if let Some(detail) = m.detail.as_ref().or(m.native_label.as_ref()) {
                             node.set_description(detail.clone());
                         }
                         if let Some(shortcut) = &m.shortcut {
@@ -1224,16 +1269,51 @@ pub(crate) fn popup(popup: egui::Popup<'_>) -> egui::Popup<'_> {
 /// window on both axes. A zero-size anchor is a point (a right-click): the surface's corner is
 /// on it, flipping above it the same way.
 pub(crate) fn place(win: Rect, anchor: Rect, size: Vec2) -> Pos2 {
+    place_on_edge(win, anchor, size, AnchorEdge::Left)
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum AnchorEdge {
+    Left,
+    Right,
+}
+
+/// The same policy with a choice of the aligned edge and the surface's allowed bounds.
+pub(crate) fn place_on_edge(win: Rect, anchor: Rect, size: Vec2, edge: AnchorEdge) -> Pos2 {
     let gap = if anchor.width() == 0.0 && anchor.height() == 0.0 { 0.0 } else { space::XS };
     let mut y = anchor.bottom() + gap;
     if y + size.y > win.bottom() - space::S {
         y = anchor.top() - gap - size.y;
     }
-    let x = anchor.left();
+    let x = match edge {
+        AnchorEdge::Left => anchor.left(),
+        AnchorEdge::Right => anchor.right() - size.x,
+    };
     pos2(
         x.min(win.right() - space::S - size.x).max(win.left() + space::S),
         y.min(win.bottom() - space::S - size.y).max(win.top() + space::S),
     )
+}
+
+/// A selector menu measured before opening, with its full width capped and kept below the caption.
+pub(crate) fn selector_menu(
+    ui: &Ui, p: &Palette, response: &egui::Response, entries: &[Entry], edge: AnchorEdge, open: &mut bool,
+) -> Option<usize> {
+    let mut bounds = ui.ctx().content_rect();
+    bounds.min.y += yaac_core::design::shell::TITLEBAR;
+    let max_h = bounds.height() - space::S * 2.0;
+    let mut size = menu_size(ui, entries, 0.0);
+    if size.y > max_h {
+        size.x += scroll::GUTTER;
+    }
+    size.x = size.x.clamp(menu::SELECTOR_MIN, menu::WIDTH);
+    let pos = place_on_edge(bounds, response.rect, vec2(size.x, size.y.min(max_h)), edge);
+    popup(egui::Popup::from_response(response))
+        .at_position(pos).align(egui::RectAlign::BOTTOM_START).align_alternatives(&[]).gap(0.0)
+        .kind(egui::PopupKind::Menu).open_bool(open)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| paint_menu_body(ui, p, response.id.with("options"), entries, size, max_h, response.id))
+        .and_then(|output| output.inner)
 }
 
 /// `popup` placed for `anchor` by [`place`], from its size last frame.
@@ -1507,6 +1587,17 @@ pub(crate) fn passive(p: Painted) -> crate::anchors::Anchor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn right_anchored_selector_aligns_its_right_edge_and_clears_the_title_bar() {
+        let win = Rect::from_min_max(pos2(0.0, 40.0), pos2(960.0, 600.0));
+        let trigger = Rect::from_min_size(pos2(816.0, 160.0), vec2(128.0, 32.0));
+        assert_eq!(place_on_edge(win, trigger, vec2(160.0, 72.0), AnchorEdge::Right), pos2(784.0, 196.0));
+        assert_eq!(place_on_edge(win, trigger, vec2(280.0, 544.0), AnchorEdge::Right), pos2(664.0, 48.0));
+        let low = trigger.translate(vec2(0.0, 380.0));
+        assert_eq!(place_on_edge(win, low, vec2(160.0, 72.0), AnchorEdge::Right), pos2(784.0, 464.0));
+    }
+
 
     fn key(k: egui::Key) -> egui::Event {
         egui::Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }

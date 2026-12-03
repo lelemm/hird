@@ -2,10 +2,10 @@
 
 use egui::{Id, Rect, Response, Sense, Ui, pos2, vec2};
 use yaac_core::design::sheet::{ButtonVariant, SelectorStyle};
-use yaac_core::design::{control, menu, row, settings, space, text};
+use yaac_core::design::{control, row, settings, space, text};
 use yaac_core::display::{Host, Renderer};
 use yaac_core::settings::preferences::{
-    self as model, Choice, ChoiceOption, Control, PreferencesPage, Row, SettingId,
+    self as model, Choice, Control, PreferencesPage, Row, SettingId,
 };
 use yaac_protocol::attach::NotificationSound;
 
@@ -133,10 +133,13 @@ fn paint(ui: &mut Ui, app: &mut YaacApp, page: &PreferencesPage) -> Vec<(Setting
 fn control_width(ui: &Ui, control: &Control) -> f32 {
     match control {
         Control::Toggle { .. } => control::TOGGLE_W,
-        Control::Choice(choice) => ux_side::width(ui, choice_label(ui, choice), ux::font(text::UI))
-            .min(settings::CHOICE_MAX),
+        Control::Choice(choice) => {
+            ux_side::width(ui, &choice.label, ux::font(text::UI)).min(settings::CHOICE_MAX)
+        }
         Control::Action { label } => ux::button_size(ui, &quiet(label)).x,
-        Control::ReadOnly => 0.0,
+        Control::ReadOnly { value } => {
+            ux_side::width(ui, value, ux::font(text::UI)).min(settings::CHOICE_MAX)
+        }
     }
 }
 
@@ -146,23 +149,6 @@ fn quiet(label: &str) -> ux::ButtonText<'_> {
         label,
         hint: None,
     }
-}
-
-fn option_label<'a>(ui: &Ui, option: &'a ChoiceOption) -> &'a str {
-    if let Some(fallback) = &option.fallback_label
-        && !ui.fonts_mut(|fonts| fonts.has_glyphs(&ux::font(text::UI), &option.label))
-    {
-        return fallback;
-    }
-    &option.label
-}
-
-fn choice_label<'a>(ui: &Ui, choice: &'a Choice) -> &'a str {
-    choice
-        .options
-        .iter()
-        .find(|option| option.id == choice.selected)
-        .map_or(choice.label.as_str(), |option| option_label(ui, option))
 }
 
 fn paint_row(
@@ -179,10 +165,12 @@ fn paint_row(
     } else {
         row::ONE
     };
-    let read_only = matches!(row.control, Control::ReadOnly);
+    let read_only = matches!(row.control, Control::ReadOnly { .. });
     let height = label_height + if stacked && !read_only { row::ONE } else { 0.0 };
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
-    let width = if stacked || read_only {
+    let width = if stacked && read_only {
+        rect.width() - control_width(ui, &row.control) - space::L
+    } else if stacked {
         rect.width()
     } else {
         name_width
@@ -193,10 +181,17 @@ fn paint_row(
         pos2(rect.left(), rect.top() + (label_height - text_height) / 2.0),
         vec2(width, text::UI.line),
     );
-    let ink = single_line(ui, label, row.name, text::UI, p.text, false);
+    let color = if row.inert.is_some() { p.text2 } else { p.text };
+    let ink = single_line(ui, label, row.name, text::UI, color, false);
     let name = ui.interact(label, Id::unique((&id, "name")), Sense::hover());
-    name.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, row.name));
-    if ux_side::width(ui, row.name, ux::font(text::UI)) > width {
+    name.widget_info(|| {
+        let mut info = egui::WidgetInfo::labeled(egui::Role::Label, true, row.name);
+        info.hint_text = row.inert.map(str::to_owned);
+        info
+    });
+    if let Some(reason) = row.inert {
+        name.on_hover_text(reason);
+    } else if ux_side::width(ui, row.name, ux::font(text::UI)) > width {
         name.on_hover_text(row.name);
     }
     if let Some(caption) = &row.caption {
@@ -241,12 +236,21 @@ fn paint_row(
             center_y,
             *on,
             *disabled,
+            row.inert,
         )
         .clicked()
         .then_some(Value::Toggle(!on)),
-        Control::Choice(choice) => {
-            selector(ui, app, row.id, row.name, choice, rect.right(), center_y).map(Value::Choice)
-        }
+        Control::Choice(choice) => selector(
+            ui,
+            app,
+            row.id,
+            row.name,
+            choice,
+            rect.right(),
+            center_y,
+            row.inert,
+        )
+        .map(Value::Choice),
         Control::Action { label } => {
             let button = quiet(label);
             let size = ux::button_size(ui, &button);
@@ -267,7 +271,28 @@ fn paint_row(
             }
             response.clicked().then_some(Value::Action)
         }
-        Control::ReadOnly => None,
+        Control::ReadOnly { value } => {
+            let slot = Rect::from_min_max(
+                pos2(label.right() + space::L, label.top()),
+                pos2(rect.right(), label.bottom()),
+            );
+            let ink = single_line(ui, slot, value, text::UI, p.text2, true);
+            let response = ui.interact(ink, Id::unique((&id, "status")), Sense::hover());
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, value));
+            if ux_side::width(ui, value, ux::font(text::UI)) > slot.width() {
+                response.on_hover_text(value);
+            }
+            ux_side::record_visible(
+                ui,
+                format!("{id}.status"),
+                Anchor {
+                    visual: slot,
+                    hit: None,
+                    text: Some(ink),
+                },
+            );
+            None
+        }
     }
 }
 
@@ -280,6 +305,7 @@ fn toggle(
     y: f32,
     on: bool,
     disabled: Option<&str>,
+    inert: Option<&str>,
 ) -> Response {
     let hit = ux::toggle_hit(right - control::TOGGLE_W - space::XS, y);
     let sense = if disabled.is_none() {
@@ -291,7 +317,7 @@ fn toggle(
     response.widget_info(|| {
         let mut info =
             egui::WidgetInfo::selected(egui::Role::CheckBox, disabled.is_none(), on, name);
-        info.hint_text = disabled.map(str::to_owned);
+        info.hint_text = disabled.or(inert).map(str::to_owned);
         info
     });
     let mut state = ux_side::state(&response, id);
@@ -302,6 +328,8 @@ fn toggle(
             ux::focus_ring(ui.painter(), hit, p.focus);
         }
         tip(ui, p, &response, id, reason, state.focused);
+    } else if let Some(reason) = inert {
+        response.clone().on_hover_text(reason);
     }
     if response.gained_focus() {
         response.scroll_to_me(None);
@@ -317,10 +345,11 @@ fn selector(
     choice: &Choice,
     right: f32,
     y: f32,
+    inert: Option<&str>,
 ) -> Option<String> {
     let p = app.p;
     let id = format!("settings.row.{}.choice", setting.as_str());
-    let label = choice_label(ui, choice);
+    let label = choice.label.as_str();
     let natural_width = ux_side::width(ui, label, ux::font(text::UI));
     let width = natural_width.min(settings::CHOICE_MAX);
     let value_box = Rect::from_min_size(
@@ -335,6 +364,14 @@ fn selector(
     response.widget_info(|| {
         let mut info = egui::WidgetInfo::labeled(egui::Role::ComboBox, true, name);
         info.current_text_value = Some(choice.label.clone());
+        info.hint_text = inert.map(str::to_owned).or_else(|| {
+            choice
+                .options
+                .iter()
+                .find(|option| option.id == choice.selected)?
+                .native_label
+                .clone()
+        });
         info
     });
     if response.gained_focus() {
@@ -365,7 +402,9 @@ fn selector(
     );
 
     if !open {
-        if natural_width > width {
+        if let Some(reason) = inert {
+            response.on_hover_text(reason);
+        } else if natural_width > width {
             response.on_hover_text(label);
         }
         return None;
@@ -373,30 +412,21 @@ fn selector(
     let scope = format!("settings.{}", setting.as_str());
     let mut entries = vec![ux_side::Entry::Scope(scope.clone())];
     entries.extend(choice.options.iter().map(|option| {
-        ux_side::Entry::Item(
-            ux_side::MenuRow::new(option_label(ui, option))
+        ux_side::Entry::Item(ux_side::MenuRow {
+            native_label: option.native_label.clone(),
+            ..ux_side::MenuRow::new(&option.label)
                 .checked(option.id == choice.selected)
-                .id(format!("{scope}.{}", option.id)),
-        )
+                .id(format!("{scope}.{}", option.id))
+        })
     }));
-    let picked = ux_side::placed(
-        ux_side::popup(egui::Popup::from_response(&response)),
-        response.rect,
+    let picked = ux_side::selector_menu(
+        ui,
+        &p,
+        &response,
+        &entries,
+        ux_side::AnchorEdge::Right,
+        &mut open,
     )
-    .kind(egui::PopupKind::Menu)
-    .open_bool(&mut open)
-    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-    .show(|ui| {
-        ux_side::menu_body(
-            ui,
-            &p,
-            response.id.with("options"),
-            &entries,
-            menu::WIDTH,
-            response.id,
-        )
-    })
-    .and_then(|output| output.inner)
     .and_then(|index| index.checked_sub(1));
     if picked.is_some() {
         response.request_focus();
@@ -620,7 +650,7 @@ mod tests {
             screen.frame(vec![]);
         }
         let languages = yaac_core::voice_language::CHOICES;
-        let (last, _) = languages.last().unwrap();
+        let (last, _, _) = languages.last().unwrap();
         let last_row = trigger.with("options").with(languages.len() + 1);
         assert!(screen.app.ui.voice_language.is_empty());
         screen.click(last_row);
@@ -636,6 +666,27 @@ mod tests {
         screen.key(Key::Home);
         screen.key(Key::Enter);
         assert!(screen.app.ui.prefs().voice_language.is_empty());
+    }
+
+    #[test]
+    fn voice_language_type_ahead_matches_native_names_without_activating_until_enter() {
+        let mut screen = Screen::open(Page::Window);
+        let trigger = Id::unique("settings.row.voiceLanguage.choice");
+        screen.tab_to(trigger);
+        for (typed, expected) in [("deu", "de-DE"), ("日本", "ja-JP")] {
+            assert_ne!(screen.app.ui.voice_language, expected);
+            let before = screen.app.ui.voice_language.clone();
+            screen.key(Key::Enter);
+            assert_eq!(
+                screen.app.ui.menu,
+                Some(Menu::Preference(SettingId::VoiceLanguage))
+            );
+            screen.frame(vec![Event::Text(typed.into())]);
+            assert_eq!(screen.app.ui.voice_language, before);
+            screen.key(Key::Enter);
+            assert_eq!(screen.app.ui.voice_language, expected);
+            assert!(screen.ctx.memory(|memory| memory.has_focus(trigger)));
+        }
     }
 
     #[test]

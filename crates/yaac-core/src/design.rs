@@ -261,6 +261,8 @@ pub mod menu {
     pub const HEADER: f32 = 24.0;
     /// The model picker's width.
     pub const WIDTH: f32 = 280.0;
+    /// Minimum outer width of a selector menu.
+    pub const SELECTOR_MIN: f32 = 160.0;
 }
 
 /// The in-window Commander overlay.

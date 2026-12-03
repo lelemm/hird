@@ -205,9 +205,18 @@ pub fn in_use_line(u: &InUse, host: Host) -> String {
     format!("In use: {}", in_use_description(u, host))
 }
 
-/// The current renderer and any fallback, for a row that already has a label.
+/// The current renderer and any fallback, with no leading field label.
 pub fn in_use_description(u: &InUse, host: Host) -> String {
-    let mut line = match (u.renderer, &u.backend) {
+    let name = in_use_name(u, host);
+    match in_use_detail(u, host) {
+        Some(detail) => format!("{name} · {detail}"),
+        None => name,
+    }
+}
+
+/// The current renderer's name for the value slot in Settings.
+pub fn in_use_name(u: &InUse, host: Host) -> String {
+    match (u.renderer, &u.backend) {
         (Renderer::Software, _) if host == Host::Windows => "Direct3D 12 (WARP, software)".to_owned(),
         (Renderer::Software, Some(b)) => format!("{b} (software)"),
         (Renderer::Auto, Some(b)) => b.clone(),
@@ -218,14 +227,18 @@ pub fn in_use_description(u: &InUse, host: Host) -> String {
             }
             s
         }
-    };
-    if let Some(a) = u.adapter.as_deref().filter(|a| !a.is_empty() && !(u.renderer == Renderer::Software && host == Host::Windows)) {
-        line.push_str(&format!(" · {a}"));
     }
-    if let Some(why) = &u.fell_back {
-        line.push_str(&format!(" · fell back because {why}"));
+}
+
+/// Adapter and fallback explanation, when known.
+pub fn in_use_detail(u: &InUse, host: Host) -> Option<String> {
+    let adapter = u.adapter.as_deref().filter(|a| !a.is_empty() && !(u.renderer == Renderer::Software && host == Host::Windows));
+    match (adapter, &u.fell_back) {
+        (None, None) => None,
+        (Some(adapter), None) => Some(adapter.to_owned()),
+        (None, Some(why)) => Some(format!("fell back because {why}")),
+        (Some(adapter), Some(why)) => Some(format!("{adapter} · fell back because {why}")),
     }
-    line
 }
 
 /// The window's display file: the renderer choice, and the start marker that catches a

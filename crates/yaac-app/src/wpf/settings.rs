@@ -1043,9 +1043,9 @@ fn voice_language_row(app: &YaacApp) -> Value {
         None => SAME_AS_DEVICE.to_owned(),
     };
     let mut options = vec![action(SAME_AS_DEVICE_ID, &same, true)];
-    options.extend(CHOICES.iter().map(|(tag, name)| action(tag, name, true)));
+    options.extend(CHOICES.iter().map(|(tag, name, native)| with(action(tag, name, true), json!({"detail": native}))));
     let chosen = &app.ui.voice_language;
-    if !chosen.is_empty() && !CHOICES.iter().any(|(tag, _)| tag == chosen) {
+    if !chosen.is_empty() && !CHOICES.iter().any(|(tag, _, _)| tag == chosen) {
         options.push(action(chosen, chosen, true));
     }
     let value = if chosen.is_empty() { SAME_AS_DEVICE_ID } else { chosen.as_str() };
