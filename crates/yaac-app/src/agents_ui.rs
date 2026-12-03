@@ -4,14 +4,17 @@
 //! in core. The card and docked panel add Siblings. Arrows show only while a message is in flight,
 //! and are static: an idle fleet costs no CPU.
 
-use egui::{self, Align2, Margin, Pos2, Rect, Sense, Stroke, pos2, vec2};
+use egui::{self, Align2, Rect, Sense, Stroke, pos2, vec2};
 use yaac_core::agents::{AgentRow, AgentsPanel, BudgetLine, DockEntry, RanOut, Flow, Overflow, PanelInput, PanelMode, PillLayout, Relation, card_groups, clusters, docked_clusters, docked_entries, pill, pill_cap, sibling_rows};
 use yaac_core::attention::Mark;
 use yaac_core::hover::Region;
 
+use yaac_core::design::{icon, row as rowm, space, text};
+
 use crate::app::{Action, Menu, YaacApp};
-use crate::icons;
 use crate::theme::{self, Palette, size};
+use crate::ux::{self, Painted};
+use crate::ux_side;
 use crate::widgets;
 
 #[derive(Debug, Default)]
@@ -91,23 +94,27 @@ pub(crate) fn poll_dock_hover(app: &mut YaacApp, ctx: &egui::Context) {
     }
 }
 
-/// A harness's logo (the table in `logos`), or its initial in a circle; the state mark
-/// on its corner, and the unseen ring around it (D114).
+/// A pill member: its provider's glyph; its state on the glyph's corner (needs you, waiting,
+/// background); the unread dot (U2) at its top right.
 fn harness_icon(painter: &egui::Painter, c: egui::Pos2, d: f32, row: &AgentRow, p: &Palette) {
-    if row.display.unseen {
-        painter.circle_stroke(c, d * 0.62, Stroke::new(1.6, p.unseen));
-    }
     harness_mark(painter, c, d, row.kind.as_deref(), row.provider.as_deref(), row.finished, p);
-    if row.display.attention.is_some() || matches!(row.display.mark, Mark::Waiting | Mark::Background) {
+    if row.display.unseen {
+        painter.circle_filled(c + vec2(d * 0.5, -d * 0.5), yaac_core::design::row::UNREAD_DOT / 2.0, p.unseen);
+    }
+    let corner_glyph = if row.display.attention.is_some() {
+        Some((icon::NEEDS_YOU, p.failed))
+    } else if row.display.mark == Mark::Background {
+        Some((icon::BACKGROUND, p.mark(Mark::Background)))
+    } else if row.display.mark == Mark::Waiting {
+        Some((icon::WAITING, p.mark(Mark::Waiting)))
+    } else {
+        None
+    };
+    if let Some((g, col)) = corner_glyph {
         let corner = c + vec2(d * 0.38, d * 0.32);
-        painter.circle_filled(corner, d * 0.3, p.raised);
-        if row.display.attention.is_some() {
-            icons::exclaim(painter, corner, d * 0.5, p.failed);
-        } else if row.display.mark == Mark::Background {
-            icons::prompt(painter, corner, d * 0.45, p.mark(Mark::Background));
-        } else {
-            icons::hourglass(painter, corner, d * 0.5, p.mark(Mark::Waiting));
-        }
+        let size = yaac_core::design::text::CAPTION.size;
+        painter.circle_filled(corner, size / 2.0 + yaac_core::design::space::HAIR, p.raised);
+        crate::ux::glyph(painter, corner, size, g, col);
     }
 }
 
@@ -129,28 +136,26 @@ pub(crate) fn harness_mark(painter: &egui::Painter, c: egui::Pos2, d: f32, kind:
     }
 }
 
-/// The tiny muted glyph that heads a relation's cluster in the pill (D118).
+/// The glyph that heads a relation's cluster in the pill (D118), from the icon table.
 fn relation_glyph(painter: &egui::Painter, c: egui::Pos2, relation: Relation, p: &Palette) {
-    match relation {
-        Relation::SpawnedBy => icons::arrow_vertical(painter, c, 11.0, p.text2, true),
-        Relation::Workers => icons::branch(painter, c, 11.0, p.text2),
-        Relation::InContact => icons::swap(painter, c, 11.0, p.text2),
+    let g = match relation {
+        Relation::SpawnedBy => icon::UP,
+        Relation::Workers => icon::BRANCH,
+        Relation::InContact => icon::MESH_BOTH,
+    };
+    crate::ux::glyph(painter, c, yaac_core::design::text::CAPTION.size, g, p.text2);
+}
+
+/// The mesh direction of a message in flight: out while sending, in while receiving.
+fn flow_glyph(flow: Flow) -> char {
+    match flow {
+        Flow::Sending => icon::MESH_OUT,
+        Flow::Receiving => icon::MESH_IN,
     }
 }
 
 fn arrow(painter: &egui::Painter, c: egui::Pos2, flow: Flow, p: &Palette) {
-    let s = 4.0;
-    let w = Stroke::new(1.6, p.text);
-    match flow {
-        Flow::Sending => {
-            painter.line_segment([pos2(c.x, c.y + s), pos2(c.x, c.y - s)], w);
-            painter.line(vec![pos2(c.x - 3.0, c.y - s + 3.0), pos2(c.x, c.y - s), pos2(c.x + 3.0, c.y - s + 3.0)], w);
-        }
-        Flow::Receiving => {
-            painter.line_segment([pos2(c.x, c.y - s), pos2(c.x, c.y + s)], w);
-            painter.line(vec![pos2(c.x - 3.0, c.y + s - 3.0), pos2(c.x, c.y + s), pos2(c.x + 3.0, c.y + s - 3.0)], w);
-        }
-    }
+    crate::ux::glyph(painter, c, yaac_core::design::text::CAPTION.size, flow_glyph(flow), p.text);
 }
 
 /// The pill's height: icons, a glyph per cluster, a hairline between clusters, and the
@@ -203,7 +208,7 @@ fn more_item(painter: &egui::Painter, r: Rect, m: &Overflow, p: &Palette) {
     if m.needs_you > 0 {
         let corner = pos2(r.right() - 3.0, r.top() + 5.0);
         painter.circle_filled(corner, 6.0, p.raised);
-        icons::exclaim(painter, corner, 10.0, p.failed);
+        ux::glyph(painter, corner, text::CAPTION.size, icon::NEEDS_YOU, p.failed);
     }
 }
 
@@ -248,15 +253,23 @@ pub(crate) fn floating(ctx: &egui::Context, app: &mut YaacApp, thread: Rect, pan
     let mut more_rect = None;
     let mut hovered = None;
     let resp = egui::Area::new(egui::Id::unique("agents-floating")).order(egui::Order::Foreground).fixed_pos(pos).show(ctx, |ui| {
-        let radius = if card { 12 } else { 22 };
-        egui::Frame::popup(ui.style()).fill(p.raised).corner_radius(radius).inner_margin(Margin::same(if card { 10 } else { 6 })).show(ui, |ui| {
-            ui.set_width(width - if card { 20.0 } else { 12.0 });
+        // The card is a popup surface (radius 8, the menu's shadow); the pill the same surface,
+        // fully round.
+        let pad = if card { space::S } else { PILL_PAD };
+        let frame = ux_side::surface_frame(&p, pad);
+        let frame = if card { frame } else { frame.corner_radius(PILL_W / 2.0) };
+        frame.show(ui, |ui| {
+            ui.set_width(width - pad * 2.0);
             ui.spacing_mut().item_spacing.y = 0.0;
             if card {
-                ui.set_min_height(card_rect.height() - 20.0);
-                ui.set_max_height(card_rect.height() - 20.0);
+                ui.set_min_height(card_rect.height() - pad * 2.0);
+                ui.set_max_height(card_rect.height() - pad * 2.0);
                 ui.horizontal(|ui| {
-                    let (grip, drag) = ui.allocate_exact_size(vec2(16.0, 20.0), Sense::drag());
+                    ui.set_min_height(rowm::ONE);
+                    // The grip in the leading slot (at the content edge), the title after it.
+                    ui.add_space(rowm::PAD_X);
+                    ui.spacing_mut().item_spacing.x = rowm::GAP;
+                    let (grip, drag) = ui.allocate_exact_size(vec2(rowm::SLOT, rowm::ONE), Sense::drag());
                     let drag = drag.on_hover_cursor(egui::CursorIcon::ResizeVertical).on_hover_text("Move Related agents");
                     let ink = if drag.hovered() || drag.dragged() { p.text } else { p.text2 };
                     for y in [-3.0, 0.0, 3.0] {
@@ -269,9 +282,12 @@ pub(crate) fn floating(ctx: &egui::Context, app: &mut YaacApp, thread: Rect, pan
                         actions.push(Action::Panel(PanelInput::Leave));
                         ctx.request_repaint();
                     }
-                    ui.label(egui::RichText::new("Related agents").font(theme::bold(size::UI)));
+                    let t = ux_side::galley(ui, "Related agents", ux::font(text::ROW_TITLE), p.text);
+                    let (tr, _) = ui.allocate_exact_size(t.size(), Sense::hover());
+                    ui.painter().galley(tr.min, t, p.text);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let d = widgets::plain(ui, &p, "Dock", None).on_hover_text("Pin to the side");
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        let d = quiet_button(ui, &p, "Dock", "agents.dock-button").on_hover_text("Pin to the side");
                         any_focus |= d.has_focus();
                         if d.clicked() {
                             actions.push(Action::Panel(PanelInput::Dock));
@@ -279,37 +295,34 @@ pub(crate) fn floating(ctx: &egui::Context, app: &mut YaacApp, thread: Rect, pan
                         any_focus |= mark_all_as_read(ui, &p, all.iter().flat_map(|(_, rows)| rows.iter().copied()), actions);
                     });
                 });
-                ui.add_space(4.0);
+                ui.add_space(space::XS);
                 if let Some(b) = &panel.budget {
-                    any_focus |= budget_block(ui, &p, b, now, false, &mut open_budget_menu, actions);
-                    ui.add_space(4.0);
+                    // Its caption lines at the content edge.
+                    any_focus |= ui.horizontal(|ui| {
+                        ui.add_space(rowm::PAD_X);
+                        ui.vertical(|ui| budget_block(ui, &p, b, now, false, &mut open_budget_menu, actions)).inner
+                    }).inner;
+                    ui.add_space(space::XS);
                 }
                 // The list uses the shared relation order and scrolls when taller than the card (D168).
-                let rest = (card_rect.bottom() - 10.0 - ui.cursor().top()).max(CARD_ROW);
-                egui::ScrollArea::vertical().id_salt("agents-card").max_height(rest).min_scrolled_height(rest).auto_shrink([false, true]).show(ui, |ui| {
+                let rest = (card_rect.bottom() - space::S - ui.cursor().top()).max(CARD_ROW);
+                egui::ScrollArea::vertical().id_salt("agents-card").max_height(rest).min_scrolled_height(rest).auto_shrink([false, true]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
                     for (heading, rows) in &all {
                         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), CARD_HEAD), Sense::hover());
-                        let g = ui.fonts_mut(|f| f.layout_no_wrap((*heading).to_owned(), theme::bold(size::SMALL), p.text2));
-                        ui.painter().galley(pos2(r.left() + 4.0, r.bottom() - g.size().y - 3.0), g, p.text2);
+                        let painted = ux_side::caption_label(ui, &p, r, heading);
+                        crate::anchors::record(ui.ctx(), format!("agents.section.{heading}"), painted);
                         for &row in rows {
-                            let sense = if row.is_self { Sense::hover() } else { Sense::click() };
-                            let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), CARD_ROW), sense);
+                            let (r, resp) = agent_row(ui, app, row, now, "card", actions);
                             if to_hidden && first_hidden.is_some_and(|hidden| {
                                 std::ptr::eq(hidden, row) || (row.key.is_some() && row.key == hidden.key)
                             }) {
                                 // Opened from "more": the first agent the pill hides at the top.
-                                ui.scroll_to_rect(r.expand2(vec2(0.0, 6.0)), Some(egui::Align::TOP));
+                                ui.scroll_to_rect(r.expand2(vec2(0.0, space::XS)), Some(egui::Align::TOP));
                                 to_hidden = false;
                             }
                             any_focus |= resp.has_focus();
-                            card_row(ui, r, &resp, row, &p, now);
-                            if resp.hovered() {
+                            if resp.contains_pointer() {
                                 hovered = row.open_key().cloned();
-                            }
-                            if resp.clicked()
-                                && let Some(k) = row.open_key()
-                            {
-                                actions.push(Action::Open(k.clone()));
                             }
                         }
                     }
@@ -396,62 +409,75 @@ pub(crate) fn floating(ctx: &egui::Context, app: &mut YaacApp, thread: Rect, pan
     }
 }
 
-/// A short hairline between the pill's clusters, and above its "more" item.
-fn hairline(ui: &mut egui::Ui, p: &Palette) {
-    let (r, _) = ui.allocate_exact_size(vec2(32.0, SEP_H), Sense::hover());
-    let y = ui.painter().round_to_pixel_center(r.center().y);
-    ui.painter().hline((r.center().x - 10.0)..=(r.center().x + 10.0), y, Stroke::new(1.0, p.border));
+/// The space between the pill's clusters, and above its "more" item (no rule: the border
+/// policy).
+fn hairline(ui: &mut egui::Ui, _p: &Palette) {
+    ui.allocate_exact_size(vec2(CELL, SEP_H), Sense::hover());
 }
 
-/// One row of the card: icon, name, and one line with the last thing it did.
-fn card_row(ui: &egui::Ui, r: Rect, resp: &egui::Response, row: &AgentRow, p: &Palette, now: i64) {
-    if row.is_self {
-        ui.painter().rect_filled(r, 6.0, p.selected);
-    } else if resp.hovered() || resp.has_focus() {
-        ui.painter().rect_filled(r, 6.0, p.faint);
-    }
-    if row.display.unseen {
-        crate::sidebar::unseen_outline(ui, r, p);
-    }
-    harness_icon(ui.painter(), pos2(r.left() + 16.0, r.center().y), 20.0, row, p);
-    let text_w = r.width() - 60.0;
-    let name_color = if row.finished { p.text2 } else { p.text };
-    let right = r.right() - if row.flow.is_some() { 24.0 } else { 8.0 };
-    let title_right = draw_activity_age(ui, row, now, right, r.top() + 13.0, p);
-    let title = pos2(r.left() + 34.0, r.top() + 13.0);
-    draw_agent_title(ui, row, title, title_right, theme::bold(size::UI), name_color, p);
-    let second = row.origin.as_ref().filter(|_| row.subagent).map_or_else(|| row.last_action.clone(), |o| format!("{o} · {}", row.last_action));
-    let g = widgets::elided(ui, &second, &theme::ui(size::SMALL), p.text2, text_w);
-    ui.painter().galley(pos2(r.left() + 34.0, r.top() + 24.0), g, p.text2);
-    if let Some(f) = row.flow {
-        arrow(ui.painter(), pos2(r.right() - 12.0, r.center().y), f, p);
-    }
+/// A quiet button laid out in `ui`, recorded as `anchor`.
+fn quiet_button(ui: &mut egui::Ui, p: &Palette, label: &str, anchor: &str) -> egui::Response {
+    let size = ux_side::quiet_size(ui, label);
+    let (r, resp) = ui.allocate_exact_size(size, Sense::click());
+    let painted = ux_side::quiet(ui, p, r, ux_side::state(&resp, anchor), label);
+    crate::anchors::record(ui.ctx(), anchor.to_owned(), painted);
+    resp
 }
 
-fn draw_agent_title(
-    ui: &egui::Ui, row: &AgentRow, pos: Pos2, right: f32, font: egui::FontId, color: egui::Color32, p: &Palette,
-) -> f32 {
-    let chip = row.is_self.then(|| ui.fonts_mut(|f| f.layout_no_wrap("self".into(), theme::ui(size::SMALL - 1.0), p.text2)));
-    let chip_room = chip.as_ref().map_or(0.0, |label| label.size().x + 14.0);
-    let title = widgets::elided(ui, &row.title, &font, color, (right - pos.x - chip_room).max(1.0));
-    let width = title.size().x;
-    let top = pos.y - title.size().y / 2.0;
-    ui.painter().galley(pos2(pos.x, top), title, color);
-    if let Some(label) = chip {
-        let chip_pos = pos2(pos.x + width + 9.0, pos.y - label.size().y / 2.0);
-        let rect = Rect::from_min_size(chip_pos, label.size()).expand2(vec2(4.0, 1.0));
-        ui.painter().rect_filled(rect, 4.0, p.faint);
-        ui.painter().galley(chip_pos, label, p.text2);
-    }
-    width
+/// One agent row (68), the full width of `ui`. See [`agent_row_at`].
+pub(crate) fn agent_row(ui: &mut egui::Ui, app: &mut YaacApp, row: &AgentRow, now: i64, salt: &str, actions: &mut Vec<Action>) -> (Rect, egui::Response) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), rowm::THREE), Sense::hover());
+    let resp = agent_row_at(ui, app, row, rect, now, salt, actions);
+    (rect, resp)
 }
 
-fn draw_activity_age(ui: &egui::Ui, row: &AgentRow, now: i64, right: f32, y: f32, p: &Palette) -> f32 {
-    let Some(age) = row.activity_age(now) else { return right };
-    let label = ui.fonts_mut(|fonts| fonts.layout_no_wrap(age, theme::ui(size::SMALL), p.text2));
-    let left = right - label.size().x;
-    ui.painter().galley(pos2(left, y - label.size().y / 2.0), label, p.text2);
-    left - 6.0
+/// One agent row in `rect`, painted from the shared projection
+/// ([`yaac_core::row_view::agent_row`]): mark · title · state word and age (`⋯` in the age's
+/// place on hover or focus) / what it is doing / glyph · branch · git · workers · the pull
+/// request · model · target. A click opens the agent; right-click, Shift+F10 or `⋯` its thread
+/// menu (the sidebar's); the row keeps its hover fill while the menu is open (D108). The open
+/// thread's own row (Siblings) is selected and inert.
+pub(crate) fn agent_row_at(ui: &mut egui::Ui, app: &mut YaacApp, row: &AgentRow, rect: Rect, now: i64, salt: &str, actions: &mut Vec<Action>) -> egui::Response {
+    let p = app.p;
+    let link = row.open_key().cloned();
+    let sense = if row.is_self || link.is_none() { Sense::hover() } else { Sense::click() };
+    let id_part = link.as_ref().map_or_else(|| row.title.clone(), ToString::to_string);
+    let resp = ui.interact(rect, egui::Id::unique(("agent-row", salt, id_part.as_str())), sense);
+    let menu_open = link.as_ref().is_some_and(|k| app.ui.menu == Some(Menu::Context(k.clone())));
+    let anchor = format!("agents.row.{id_part}");
+    let mut st = ux_side::state(&resp, &anchor);
+    if link.is_none() || row.is_self {
+        st.hovered = false;
+        st.pressed = false;
+    }
+    st.selected = row.is_self;
+    st.hovered |= menu_open;
+    st.open |= menu_open;
+    if let Some(k) = &link {
+        app.ui.pr_visible.push(k.clone());
+    }
+    let badge = link.as_ref().and_then(|k| yaac_core::pr::badge_of(&app.client.state, k));
+    let view = yaac_core::row_view::agent_row(&app.client.state, row, now);
+    let painted = ux_side::view_row(ui, &p, rect, st, &view, 0);
+    crate::anchors::record(ui.ctx(), anchor, painted.row);
+    if let Some(key) = &row.key {
+        crate::sidebar::mark_tip(ui, &app.client.state, key, &row.display, painted.lead);
+    }
+    if let Some(k) = &link {
+        if let (Some(b), Some(r)) = (&badge, painted.pr) {
+            crate::pr_ui::link(ui, app, k, b, r, salt, actions);
+        }
+        if !row.is_self {
+            let more = ui.interact(painted.more, egui::Id::unique(("agent-more", salt, k.to_string())), Sense::click());
+            if more.clicked() {
+                app.ui.toggle_menu(Menu::Context(k.clone()));
+            } else if resp.clicked() {
+                actions.push(Action::Open(k.clone()));
+            }
+            crate::sidebar::row_menu(ui, app, k, &resp, now, actions);
+        }
+    }
+    resp
 }
 
 pub(crate) fn schedule_activity_ages<'a>(ctx: &egui::Context, app: &YaacApp, rows: impl Iterator<Item = &'a AgentRow>, now: i64) {
@@ -472,6 +498,10 @@ pub(crate) fn schedule_activity_ages<'a>(ctx: &egui::Context, app: &YaacApp, row
     }
 }
 
+/// A pill cell: an icon action's square.
+const CELL: f32 = rowm::ICON_HIT;
+/// The pill's inner padding.
+const PILL_PAD: f32 = (PILL_W - CELL) / 2.0;
 const PILL_W: f32 = 44.0;
 /// The room the floating pill keeps at a chat column's right edge beside the side pane, so
 /// text never runs under it (docs/12-files.md#where-the-pane-sits).
@@ -487,11 +517,11 @@ const SEP_H: f32 = 9.0;
 const MORE_H: f32 = 36.0;
 const MORE_LINE: f32 = 12.0;
 const CARD_W: f32 = 300.0;
-const CARD_ROW: f32 = 44.0;
-/// A relation's heading in the card.
-const CARD_HEAD: f32 = 24.0;
-/// The card's title line and margins.
-const CARD_CHROME: f32 = 64.0;
+const CARD_ROW: f32 = rowm::THREE;
+/// A relation's heading in the card: a caption row.
+const CARD_HEAD: f32 = rowm::ONE;
+/// The card's title line, the gap under it, and its padding.
+const CARD_CHROME: f32 = rowm::ONE + space::XS + space::S * 2.0;
 /// The card keeps this far from the thread view's top and bottom.
 const CARD_MARGIN: f32 = 12.0;
 
@@ -507,90 +537,6 @@ fn floating_regions(thread: Rect, pill_h: f32, card_h: f32, fraction: f32) -> (R
     let strip = Rect::from_min_max(pos2(right - PILL_W, cy - pill_h / 2.0), pos2(right, cy + pill_h / 2.0));
     let card = Rect::from_min_max(pos2(right - CARD_W, card_y - card_h / 2.0), pos2(right, card_y + card_h / 2.0));
     (strip, card)
-}
-
-const DOCK_LINE: f32 = 17.0;
-
-/// One docked row, drawn in a fixed rectangle so it can keep its hover colour while its menu
-/// is open (D108), carry the unseen outline (D114), and stay readable when narrow: the title
-/// is ellipsised and every mark keeps its place (D115).
-fn docked_row(ui: &mut egui::Ui, app: &mut YaacApp, row: &AgentRow, now: i64, actions: &mut Vec<Action>) -> Option<yaac_core::ThreadKey> {
-    let p = app.p;
-    let lines = 2 + usize::from(!row.activity.is_empty()) + usize::from(row.git.is_some());
-    let h = lines as f32 * DOCK_LINE + 10.0;
-    let sense = if row.is_self { Sense::hover() } else { Sense::click() };
-    let (outer, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), sense);
-    let rect = Rect::from_min_max(outer.min, pos2(outer.right(), outer.bottom() - 2.0));
-    let link = row.open_key();
-    let menu_open = link.is_some_and(|k| app.ui.menu == Some(Menu::Context(k.clone())));
-    if row.is_self {
-        ui.painter().rect_filled(rect, 5.0, p.selected);
-    } else if link.is_some() && (resp.hovered() || menu_open) {
-        ui.painter().rect_filled(rect, 5.0, p.faint);
-    }
-    if row.display.unseen {
-        crate::sidebar::unseen_outline(ui, rect, &p);
-    }
-    let left = rect.left() + 8.0;
-    let right = rect.right() - 8.0;
-    let mut y = rect.top() + 5.0 + DOCK_LINE / 2.0;
-    // Line 1: state mark, title, then the state word and the arrow at the right.
-    icons::thread_mark(ui.painter(), pos2(left + 7.0, y), 14.0, &row.display, &p);
-    if let Some(key) = &row.key {
-        crate::sidebar::mark_tip(ui, &app.client.state, key, &row.display, Rect::from_center_size(pos2(left + 7.0, y), egui::Vec2::splat(16.0)));
-    }
-    let mut rx = draw_activity_age(ui, row, now, right, y, &p);
-    if let Some(f) = row.flow {
-        arrow(ui.painter(), pos2(rx - 5.0, y), f, &p);
-        rx -= 14.0;
-    }
-    if row.display.mark != Mark::Idle {
-        let g = ui.fonts_mut(|f| f.layout_no_wrap(row.display.mark.word().to_owned(), theme::ui(size::SMALL), p.mark(row.display.mark)));
-        rx -= g.size().x;
-        ui.painter().galley(pos2(rx, y - g.size().y / 2.0), g, p.mark(row.display.mark));
-        rx -= 6.0;
-    }
-    let tx = left + 20.0;
-    let color = if row.finished { p.text2 } else { p.text };
-    // The PR badge (D119), before the state word; the title gives way.
-    if let Some(k) = link {
-        app.ui.pr_visible.push(k.clone());
-        if let Some(b) = yaac_core::pr::badge_of(&app.client.state, k) {
-            rx = crate::pr_ui::badge(ui, app, k, &b, rx, y, "dock", actions) - 6.0;
-        }
-    }
-    let room = yaac_core::sidebar::title_width(rx - tx, &[], 4.0);
-    let tw = draw_agent_title(ui, row, pos2(tx, y), tx + room, theme::ui(size::UI), color, &p);
-    if resp.hovered() && link.is_some() {
-        ui.painter().hline(tx..=tx + tw, y + 8.0, Stroke::new(1.0, color));
-    }
-    // Line 2: the harness logo, branch, and git counts, as in the sidebar.
-    if let Some(l2) = &row.git {
-        y += DOCK_LINE;
-        crate::sidebar::git_marks(ui, &p, l2, left + 14.0, y, right, &theme::ui(size::SMALL - 0.5));
-    }
-    // Then provider · model · target, and the latest activity.
-    let mut parts: Vec<String> = Vec::new();
-    // A harness's own sub-agent says so ("Claude subagent · Explore"), a mesh worker too (D151).
-    parts.extend(row.origin.clone());
-    parts.extend(row.provider.clone().filter(|_| !row.subagent));
-    parts.extend(row.model.clone());
-    parts.push(row.target.clone());
-    y += DOCK_LINE;
-    let g = widgets::elided(ui, &parts.join(" · "), &theme::ui(size::SMALL), p.text2, (right - tx).max(1.0));
-    ui.painter().galley(pos2(tx, y - g.size().y / 2.0), g, p.text2);
-    if !row.activity.is_empty() {
-        y += DOCK_LINE;
-        let g = widgets::elided(ui, &row.activity, &theme::ui(size::SMALL), p.text2, (right - tx).max(1.0));
-        ui.painter().galley(pos2(tx, y - g.size().y / 2.0), g, p.text2);
-    }
-    if let Some(k) = link {
-        if resp.clicked() {
-            actions.push(Action::Open(k.clone()));
-        }
-        crate::sidebar::row_menu(ui, app, k, &resp, now, actions);
-    }
-    resp.hovered().then(|| link.cloned()).flatten()
 }
 
 /// The room the budget takes in the pill (its ❚❚ when spent) and in the card (its two lines,
@@ -707,122 +653,179 @@ fn mark_all_as_read<'a>(ui: &mut egui::Ui, p: &Palette, rows: impl Iterator<Item
     if unseen.is_empty() {
         return false;
     }
-    let button = widgets::plain(ui, p, "Mark all as read", None);
+    let button = quiet_button(ui, p, "Mark all as read", "agents.mark-read");
     if button.clicked() {
         actions.push(Action::MarkRead(unseen.into_iter().cloned().collect()));
     }
     button.has_focus()
 }
 
-/// Docked: "Related agents" (D115), the rows under the three quiet headings (D118); no
-/// boxes, no rules.
+/// Docked (spec-shell §6), in the whole of `ui`'s rect: the header row (40) with "Related
+/// agents" at 20 and Undock right, in the tab order; Mark all as read; the budget's caption
+/// lines; then the sections — Spawned by first, Siblings, Workers n, In contact with n — each a
+/// caption row over its 68 rows, the quiet ones behind `Show 12 inactive agents` ↔ `Show
+/// fewer`. Scrolls as one list with the painted scrollbar. Returns the row under the pointer.
 pub(crate) fn docked(ui: &mut egui::Ui, app: &mut YaacApp, panel: &AgentsPanel, actions: &mut Vec<Action>) -> Option<yaac_core::ThreadKey> {
     let p = app.p;
     let now = app.now();
     schedule_activity_ages(ui.ctx(), app, panel.all().chain(&panel.siblings), now);
-    ui.spacing_mut().interact_size.y = 16.0;
-    ui.spacing_mut().item_spacing.y = 2.0;
-    let w = ui.available_width();
-    ui.set_max_width(w);
-    ui.horizontal(|ui| {
-        ui.label(egui::RichText::new("Related agents").font(theme::bold(size::SECTION + 1.0)));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let r = widgets::plain(ui, &p, "Undock", None).on_hover_text("Back to the pill");
-            if r.clicked() {
-                actions.push(Action::Panel(PanelInput::Undock));
-            }
-        });
-    });
-    mark_all_as_read(ui, &p, panel.all().chain(&panel.siblings), actions);
-    if let Some(b) = &panel.budget {
-        // Truncated, so a narrow panel never grows past its edge (D115); the full text on hover.
-        let mut open = std::mem::take(&mut app.ui.open_budget_menu);
-        budget_block(ui, &p, b, now, true, &mut open, actions);
+    let area = ui.max_rect();
+    let inset = rowm::INSET;
+    let content_x = area.left() + inset + rowm::PAD_X;
+    // The header row.
+    let head = Rect::from_min_size(area.min, vec2(area.width(), yaac_core::design::shell::TITLEBAR));
+    let tg = ux_side::galley(ui, "Related agents", ux::font(text::SECTION), p.text);
+    let tr = ux_side::put(ui.painter(), tg, content_x, head.center().y - text::SECTION.line / 2.0, text::SECTION.line, p.text);
+    crate::anchors::record(ui.ctx(), "agents.title", Painted { visual: tr, hit: tr, text: Some(tr) });
+    let size = ux_side::quiet_size(ui, "Undock");
+    let ur = Rect::from_min_size(pos2(head.right() - inset - size.x, head.center().y - size.y / 2.0), size);
+    let resp = ui.interact(ur, egui::Id::unique("agents-undock"), Sense::click()).on_hover_text("Back to the pill");
+    let painted = ux_side::quiet(ui, &p, ur, ux_side::state(&resp, "agents.undock"), "Undock");
+    crate::anchors::record(ui.ctx(), "agents.undock", painted);
+    if resp.clicked() {
+        actions.push(Action::Panel(PanelInput::Undock));
     }
-    ui.add_space(14.0);
+    let mut y = head.bottom();
+    // Mark all as read, a quiet button at the content edge.
+    let unseen = panel.all().chain(&panel.siblings).any(|r| r.display.unseen && r.key.is_some());
+    if unseen {
+        let r = Rect::from_min_size(pos2(area.left() + inset, y), vec2(area.width() - inset * 2.0, rowm::ONE));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(r).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
+            mark_all_as_read(ui, &p, panel.all().chain(&panel.siblings), actions);
+        });
+        y = r.bottom();
+    }
+    if let Some(b) = &panel.budget {
+        // One or two caption lines at the content edge; truncated, so a narrow panel never
+        // grows past its edge (D115).
+        let r = Rect::from_min_max(pos2(content_x, y), pos2(area.right() - inset - rowm::PAD_X, area.bottom()));
+        let mut open = std::mem::take(&mut app.ui.open_budget_menu);
+        let used = ui.scope_builder(egui::UiBuilder::new().max_rect(r), |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            budget_block(ui, &p, b, now, true, &mut open, actions);
+        }).response.rect;
+        y = used.bottom() + space::S;
+    }
+    let list = Rect::from_min_max(pos2(area.left(), y), area.max);
     let groups = docked_clusters(panel);
-    let parent = groups.iter().find(|group| group.relation == Relation::SpawnedBy).and_then(|group| group.rows.first());
-    let mut hovered = egui::Panel::bottom("agents-docked-parent")
-        .show_separator_line(false)
-        .frame(egui::Frame::NONE.inner_margin(Margin { left: 0, right: 0, top: 8, bottom: 0 }))
-        .show(ui, |ui| {
-            heading(ui, &p, Relation::SpawnedBy.heading(), None);
-            if let Some((title, _)) = &panel.root {
-                ui.label(widgets::secondary(format!("root: {title}"), &p));
-            }
-            if let Some(parent) = parent {
-                docked_row(ui, app, parent, now, actions)
-            } else {
-                ui.label(widgets::secondary("started by you", &p));
-                None
-            }
-        }).inner;
-    egui::ScrollArea::vertical().id_salt("agents-docked").auto_shrink([false, false]).show(ui, |ui| {
-        let siblings = sibling_rows(panel);
-        if !siblings.is_empty() {
-            heading(ui, &p, "Siblings", None);
-            for row in siblings {
-                if let Some(key) = docked_row(ui, app, row, now, actions) {
-                    hovered = Some(key);
+    let mut hovered = None;
+    let mut first = true;
+    let mut parent_open = None;
+    let shown = ui.scope_builder(egui::UiBuilder::new().max_rect(list).id_salt("agents-docked-list"), |ui| {
+        ui.set_clip_rect(list);
+        let mut sa = egui::ScrollArea::vertical().id_salt("agents-docked").auto_shrink([false, false]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
+        if let Some(v) = ux_side::take_scroll(ui.ctx(), "agents.scroll") {
+            sa = sa.vertical_scroll_offset(v);
+        }
+        sa.show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let w = ui.available_width();
+            let section = |ui: &mut egui::Ui, label: &str, id: &str, first: &mut bool| {
+                if !*first {
+                    ui.add_space(space::S);
+                }
+                *first = false;
+                let (r, _) = ui.allocate_exact_size(vec2(w, rowm::ONE), Sense::hover());
+                let painted = ux_side::caption_label(ui, &p, r.shrink2(vec2(inset, 0.0)), label);
+                crate::anchors::record(ui.ctx(), format!("agents.section.{id}"), painted);
+            };
+            let mut rows = |ui: &mut egui::Ui, app: &mut YaacApp, list: &[&AgentRow], hovered: &mut Option<yaac_core::ThreadKey>| {
+                for row in list {
+                    // Inset 8 from the panel's edges: the content at 20, with the labels.
+                    let (outer, _) = ui.allocate_exact_size(vec2(w, rowm::THREE), Sense::hover());
+                    let resp = agent_row_at(ui, app, row, outer.shrink2(vec2(inset, 0.0)), now, "dock", actions);
+                    if resp.contains_pointer() {
+                        *hovered = row.open_key().cloned();
+                    }
+                }
+            };
+            // Spawned by: one caption row at the top — "Spawned by you", or "Spawned by" and
+            // the parent as a link — and the root's line when the root is not the parent.
+            first = false;
+            let sb = yaac_core::row_view::spawned_by(panel);
+            let (r, _) = ui.allocate_exact_size(vec2(w, rowm::ONE), Sense::hover());
+            let painted = ux_side::caption_label(ui, &p, r.shrink2(vec2(inset, 0.0)), &sb.text);
+            crate::anchors::record(ui.ctx(), "agents.section.spawned-by", painted);
+            if let (Some(title), Some(t)) = (&sb.link, painted.text) {
+                let room = r.right() - inset - rowm::PAD_X - t.right() - space::XS;
+                let g = ux_side::elided(ui, title, &ux::font(yaac_core::design::Type { bold: true, ..text::CAPTION }), p.text, room);
+                let lr = ux_side::put(ui.painter(), g, t.right() + space::XS, r.top(), r.height(), p.text);
+                let resp = ui.interact(lr, egui::Id::unique("agents-spawned-by"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                let st = ux_side::state(&resp, "agents.spawned-by.link");
+                if st.hovered {
+                    ui.painter().hline(lr.x_range(), lr.bottom() - 1.0, Stroke::new(1.0, p.text));
+                }
+                if st.focused {
+                    ux::focus_ring(ui.painter(), lr.expand(space::HAIR * 2.0), p.focus);
+                }
+                crate::anchors::record(ui.ctx(), "agents.spawned-by.link", Painted { visual: lr, hit: lr, text: Some(lr) });
+                if resp.clicked() {
+                    parent_open.clone_from(&sb.key);
+                }
+                if resp.contains_pointer() {
+                    hovered = sb.key.clone();
                 }
             }
-            ui.add_space(10.0);
-        }
-        for c in groups.iter().filter(|group| group.relation != Relation::SpawnedBy) {
-            let count = if c.relation == Relation::Workers { panel.direct_workers } else { c.rows.len() };
-            heading(ui, &p, c.relation.heading(), Some(count));
-            for e in docked_entries(c) {
-                match e {
-                    DockEntry::Row(row) => {
-                        if let Some(key) = docked_row(ui, app, row, now, actions) {
-                            hovered = Some(key);
-                        }
-                    }
-                    DockEntry::Fold { rows, word } => {
-                        let i = c.relation as usize;
-                        let open = app.ui.dock_folds_open[i];
-                        let line = fold_line(ui, &p, &format!("{} {word}", rows.len()), open);
-                        if std::mem::take(&mut app.ui.dock_to_fold) {
-                            line.scroll_to_me(Some(egui::Align::BOTTOM));
-                        }
-                        if line.clicked() {
-                            app.ui.dock_folds_open[i] = !open;
-                        }
-                        if open {
-                            for row in rows {
-                                if let Some(key) = docked_row(ui, app, row, now, actions) {
-                                    hovered = Some(key);
-                                }
+            if let Some(root) = &sb.root {
+                caption_line(ui, &p, w, root);
+            }
+            let siblings = sibling_rows(panel);
+            if !siblings.is_empty() {
+                section(ui, "Siblings", "siblings", &mut first);
+                rows(ui, app, &siblings, &mut hovered);
+            }
+            for c in groups.iter().filter(|g| g.relation != Relation::SpawnedBy) {
+                let count = if c.relation == Relation::Workers { panel.direct_workers } else { c.rows.len() };
+                let id = match c.relation {
+                    Relation::Workers => "workers",
+                    Relation::InContact => "in-contact",
+                    Relation::SpawnedBy => "spawned-by",
+                };
+                section(ui, &format!("{} {count}", c.relation.heading()), id, &mut first);
+                for e in docked_entries(c) {
+                    match e {
+                        DockEntry::Row(row) => rows(ui, app, &[row], &mut hovered),
+                        DockEntry::Fold { rows: quiet, word } => {
+                            let i = c.relation as usize;
+                            let open = app.ui.dock_folds_open[i];
+                            if open {
+                                rows(ui, app, &quiet, &mut hovered);
+                            }
+                            let label = if open { "Show fewer".to_owned() } else { format!("Show {} {word} agents", quiet.len()) };
+                            let (outer, resp) = ui.allocate_exact_size(vec2(w, rowm::ONE), Sense::click());
+                            let r = outer.shrink2(vec2(inset, 0.0));
+                            let anchor = format!("agents.fold.{id}");
+                            let mut st = ux_side::state(&resp, &anchor);
+                            st.open = open;
+                            let painted = ux::disclosure_line(ui, &p, r, st, &label);
+                            crate::anchors::record(ui.ctx(), anchor, painted);
+                            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, open, &label));
+                            if std::mem::take(&mut app.ui.dock_to_fold) {
+                                resp.scroll_to_me(Some(egui::Align::BOTTOM));
+                            }
+                            if resp.clicked() {
+                                app.ui.dock_folds_open[i] = !open;
                             }
                         }
                     }
                 }
             }
-            ui.add_space(10.0);
-        }
-    });
+            ui.add_space(space::S);
+        })
+    }).inner;
+    ux_side::scrollbar(ui, &p, list, &shown, "agents.scroll");
+    if let Some(k) = parent_open {
+        actions.push(Action::Open(k));
+    }
     hovered
 }
 
-/// The docked panel's fold line: a chevron and "12 finished", quiet, clickable.
-fn fold_line(ui: &mut egui::Ui, p: &Palette, text: &str, open: bool) -> egui::Response {
-    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), DOCK_LINE + 8.0), Sense::click());
-    if resp.hovered() {
-        ui.painter().rect_filled(r, 5.0, p.faint);
-    }
-    icons::chevron(ui.painter(), pos2(r.left() + 15.0, r.center().y), 14.0, open, p.text2);
-    let g = ui.fonts_mut(|f| f.layout_no_wrap(text.to_owned(), theme::ui(size::SMALL), p.text2));
-    ui.painter().galley(pos2(r.left() + 28.0, r.center().y - g.size().y / 2.0), g, p.text2);
-    resp.on_hover_text(if open { "Fold them" } else { "Show them" })
-}
-
-fn heading(ui: &mut egui::Ui, p: &Palette, text: &str, n: Option<usize>) {
-    let t = match n {
-        Some(n) => format!("{text} ({n})"),
-        None => text.to_owned(),
-    };
-    ui.label(egui::RichText::new(t).font(theme::bold(size::SMALL)).color(p.text2));
-    ui.add_space(4.0);
+/// A caption line at the content edge (16): "root: …", "started by you".
+fn caption_line(ui: &mut egui::Ui, p: &Palette, w: f32, s: &str) {
+    let (r, _) = ui.allocate_exact_size(vec2(w, text::CAPTION.line + space::XS), Sense::hover());
+    let x = r.left() + rowm::INSET + rowm::PAD_X;
+    let g = ux_side::elided(ui, s, &ux::font(text::CAPTION), p.text2, r.right() - rowm::INSET - rowm::PAD_X - x);
+    ux_side::put(ui.painter(), g, x, r.top(), text::CAPTION.line, p.text2);
 }
 
 #[cfg(test)]
@@ -910,7 +913,9 @@ mod tests {
         let map = AttentionMap::compute(&app.client.state);
         let panel = agents_panel(&app.client.state, &map, app.client.state.selected_thread().unwrap()).unwrap();
         let (strip, card) = regions_for(thread, &panel);
-        let grip = card.min + vec2(18.0, 19.0);
+        // The grip in the card header's leading slot: padding 8, then the row's 12; the header
+        // row is 32 high.
+        let grip = card.min + vec2(space::S + rowm::PAD_X + rowm::SLOT / 2.0, space::S + rowm::ONE / 2.0);
         for i in 0..5 {
             frame(&ctx, &mut app, thread, Some(strip.center()), f64::from(i) / 10.0);
         }
@@ -942,6 +947,13 @@ mod tests {
         let ctx = egui::Context::default();
         let mut app = app(&ctx);
         let thread = Rect::from_min_max(pos2(280.0, 0.0), pos2(1600.0, 1000.0));
+        // The card's rows draw their state marks; a running agent's spinner turns, which is a
+        // reason to repaint. This test is about the hover rule's own repaints: nothing runs.
+        for r in app.client.state.threads.values_mut() {
+            if r.summary.state == yaac_protocol::ThreadState::Running {
+                r.summary.state = yaac_protocol::ThreadState::Idle;
+            }
+        }
         let panel = {
             let map = AttentionMap::compute(&app.client.state);
             agents_panel(&app.client.state, &map, app.client.state.selected_thread().unwrap()).unwrap()
@@ -1129,7 +1141,7 @@ mod tests {
     }
 
     #[test]
-    fn docked_parent_stays_at_the_bottom_during_scroll() {
+    fn docked_spawned_by_is_the_first_section_and_scrolls_with_the_list() {
         fn text_y(shapes: &[egui::epaint::ClippedShape], text: &str) -> f32 {
             shapes.iter().find_map(|shape| match &shape.shape {
                 egui::Shape::Text(label) if label.galley.text() == text => Some(label.pos.y),
@@ -1160,16 +1172,17 @@ mod tests {
         render(vec![Event::PointerMoved(pos2(130.0, 110.0))]);
         let before = render(vec![]);
         let parent = text_y(&before.shapes, "Spawned by");
-        assert!(parent > 180.0, "footer is not near the bottom: {parent}");
-        let workers = text_y(&before.shapes, &format!("Workers ({})", panel.direct_workers));
-        let after = render(vec![Event::MouseWheel {
+        let workers = text_y(&before.shapes, &format!("Workers {}", panel.direct_workers));
+        assert!(parent < workers, "Spawned by is at the top: {parent} vs {workers}");
+        render(vec![Event::MouseWheel {
             unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, -25.0),
             modifiers: egui::Modifiers::NONE, phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Wheel,
         }]);
         let settled = render(vec![]);
-        assert_eq!(text_y(&after.shapes, "Spawned by"), parent);
-        assert_eq!(text_y(&settled.shapes, "Spawned by"), parent);
-        assert!(text_y(&settled.shapes, &format!("Workers ({})", panel.direct_workers)) < workers);
+        // It is a section like the others: the list scrolls it away with the rest.
+        let moved = parent - text_y(&settled.shapes, "Spawned by");
+        assert!(moved > 0.0, "it scrolled");
+        assert_eq!(workers - text_y(&settled.shapes, &format!("Workers {}", panel.direct_workers)), moved);
     }
 
     #[test]

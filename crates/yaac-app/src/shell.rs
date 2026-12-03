@@ -84,14 +84,18 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, now
     if strip {
         crate::strip::show(ui, app, map, now, side, actions);
     } else {
-        ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_max(side.min + vec2(12.0, 7.0), side.max - vec2(12.0, 10.0))).id_salt("sidebar"), |ui| {
+        // The sidebar lays out its own rows in the whole column: the bar in the title-bar row,
+        // every item's content at x = 20 (row inset 8 + pad 12).
+        ui.scope_builder(egui::UiBuilder::new().max_rect(side).id_salt("sidebar"), |ui| {
             ui.set_clip_rect(side);
-            crate::sidebar::show(ui, app, map, now, actions);
+            crate::sidebar::show(ui, app, map, now, side, actions);
         });
     }
     let draw_dock = |ui: &mut egui::Ui, app: &mut YaacApp, panel: &yaac_core::agents::AgentsPanel, rect: egui::Rect, content: egui::Rect, actions: &mut Vec<Action>| {
         ui.painter().rect_filled(rect, 0.0, p.panel);
-        let hovered = ui.scope_builder(egui::UiBuilder::new().max_rect(content.shrink2(vec2(14.0, 12.0))).id_salt("agents-docked"), |ui| {
+        crate::anchors::record(ui.ctx(), "agents.dock", crate::ux::Painted { visual: rect, hit: rect, text: None });
+        // The dock lays out its own rows: content at its left edge + 20, like the sidebar.
+        let hovered = ui.scope_builder(egui::UiBuilder::new().max_rect(content).id_salt("agents-docked"), |ui| {
             ui.set_clip_rect(rect);
             crate::agents_ui::docked(ui, app, panel, actions)
         }).inner;

@@ -169,6 +169,7 @@ pub(crate) fn exclaim(p: &Painter, c: Pos2, d: f32, col: Color32) {
 }
 
 /// The ordering control (D116): three bars of falling length beside a down arrow.
+#[allow(dead_code, reason = "retired from the sidebar, strip, dock and title bar by the icon table; the other screens migrate scene by scene")]
 pub(crate) fn order(p: &Painter, c: Pos2, d: f32, col: Color32) {
     let p = &soft(p);
     let s = Stroke::new(1.5, col);
@@ -196,6 +197,7 @@ pub(crate) fn calendar(p: &Painter, c: Pos2, d: f32, col: Color32) {
 }
 
 /// Two opposed arrows (⇄): "in contact with" (D118).
+#[allow(dead_code, reason = "retired from the sidebar, strip, dock and title bar by the icon table; the other screens migrate scene by scene")]
 pub(crate) fn swap(p: &Painter, c: Pos2, d: f32, col: Color32) {
     let p = &soft(p);
     let s = Stroke::new((d * 0.1).max(1.2), col);
@@ -444,6 +446,7 @@ pub(crate) fn image(p: &Painter, c: Pos2, d: f32, col: Color32) {
     p.circle_filled(pos2(r.right() - d * 0.18, r.top() + d * 0.16), d * 0.06, col);
 }
 
+#[allow(dead_code, reason = "retired from the sidebar, strip, dock and title bar by the icon table; the other screens migrate scene by scene")]
 pub(crate) fn gear(p: &Painter, c: Pos2, d: f32, col: Color32) {
     let p = &soft(p);
     let w = (d * 0.09).max(1.2);
@@ -493,6 +496,7 @@ pub(crate) fn branch(p: &Painter, c: Pos2, d: f32, col: Color32) {
 }
 
 /// Git change kinds: a small square with a plus, a dot, or a minus.
+#[allow(dead_code, reason = "retired from the sidebar, strip, dock and title bar by the icon table; the other screens migrate scene by scene")]
 pub(crate) fn git_square(p: &Painter, c: Pos2, d: f32, col: Color32, kind: char) {
     let p = &soft(p);
     let w = (d * 0.09).max(1.1);
@@ -533,6 +537,7 @@ pub(crate) fn arrow_left(p: &Painter, c: Pos2, d: f32, col: Color32) {
 }
 
 /// A fork: one stem splitting in two.
+#[allow(dead_code, reason = "retired from the sidebar, strip, dock and title bar by the icon table; the other screens migrate scene by scene")]
 pub(crate) fn fork(p: &Painter, c: Pos2, d: f32, col: Color32) {
     let p = &soft(p);
     let s = d * 0.36;
@@ -585,6 +590,7 @@ pub(crate) fn plus(p: &Painter, c: Pos2, d: f32, col: Color32) {
 }
 
 /// The sidebar toggle: a frame with a narrow left column.
+#[allow(dead_code, reason = "retired from the sidebar, strip, dock and title bar by the icon table; the other screens migrate scene by scene")]
 pub(crate) fn sidebar(p: &Painter, c: Pos2, d: f32, col: Color32) {
     let p = &soft(p);
     let w = (d * 0.08).max(1.2);
@@ -618,6 +624,7 @@ pub(crate) fn paperclip(p: &Painter, c: Pos2, d: f32, col: Color32) {
 }
 
 /// Three dots in a row: more actions (a section header's menu, D138).
+#[allow(dead_code, reason = "retired from the sidebar, strip, dock and title bar by the icon table; the other screens migrate scene by scene")]
 pub(crate) fn dots(p: &Painter, c: Pos2, d: f32, col: Color32) {
     let p = &soft(p);
     let r = (d * 0.09).max(1.2);
@@ -647,6 +654,7 @@ pub(crate) fn blocked(p: &Painter, c: Pos2, d: f32, col: Color32) {
 
 /// A connection: two nodes joined by a link; crossed out when there is none (the hub cannot
 /// be reached).
+#[allow(dead_code, reason = "retired from the sidebar, strip, dock and title bar by the icon table; the other screens migrate scene by scene")]
 pub(crate) fn connection(p: &Painter, c: Pos2, d: f32, col: Color32, crossed: bool) {
     let p = &soft(p);
     let w = (d * 0.08).max(1.2);
@@ -662,6 +670,7 @@ pub(crate) fn connection(p: &Painter, c: Pos2, d: f32, col: Color32, crossed: bo
 }
 
 /// Minimize: a short horizontal bar.
+#[allow(dead_code, reason = "retired from the sidebar, strip, dock and title bar by the icon table; the other screens migrate scene by scene")]
 pub(crate) fn minimize(p: &Painter, c: Pos2, d: f32, col: Color32) {
     let p = &soft(p);
     let s = d * 0.32;
@@ -685,6 +694,7 @@ pub(crate) fn maximize(p: &Painter, c: Pos2, d: f32, col: Color32, restore: bool
 }
 
 /// A push pin, tilted: the Pinned section in the strip.
+#[allow(dead_code, reason = "retired from the sidebar, strip, dock and title bar by the icon table; the other screens migrate scene by scene")]
 pub(crate) fn pin(p: &Painter, c: Pos2, d: f32, col: Color32) {
     let p = &soft(p);
     let w = (d * 0.08).max(1.2);
@@ -698,6 +708,7 @@ pub(crate) fn pin(p: &Painter, c: Pos2, d: f32, col: Color32) {
 }
 
 /// An update to download: an arrow down onto a tray.
+#[allow(dead_code, reason = "retired from the sidebar, strip, dock and title bar by the icon table; the other screens migrate scene by scene")]
 pub(crate) fn download(p: &Painter, c: Pos2, d: f32, col: Color32) {
     let p = &soft(p);
     let w = (d * 0.09).max(1.2);

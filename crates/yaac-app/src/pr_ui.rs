@@ -1,142 +1,65 @@
-//! Pull requests in the window (D119, D120): the badge at the right of a row's first line,
-//! its menu and its `+N` list, and the Create PR modal. The badge's state comes from
-//! [`yaac_core::pr`]; this module only draws and turns clicks into [`Action`]s.
+//! Pull requests in the window (D119, D120): the link in a row's meta line, its menu and its
+//! `+N` list, and the Create PR modal. The link's text and state words come from the shared
+//! row projection ([`yaac_core::row_view::PrItem`]) and the badge model ([`yaac_core::pr`]);
+//! this module makes the link work and turns clicks into [`Action`]s.
 //!
-//! The badge is an almost square, monochrome box: `PR#` and a number (blank: create), `+N`
-//! when the branch has more. Hints, all in the secondary ink: a dashed outline for a draft,
-//! a merge mark for merged, a struck-through number for closed; a small cross when checks
-//! fail and a small dotted ring while they run (passing draws nothing).
+//! The link is bare: `#33290` in bold caption text, no box (the border policy); its state
+//! words after it in the secondary colour (`draft · checks running`, `merged`, `+1`).
 
-use egui::{self, Align2, Margin, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, pos2, vec2};
+use egui::{self, Align2, Margin, Pos2, Rect, RichText, Sense, Stroke, pos2, vec2};
 use yaac_core::ThreadKey;
-use yaac_core::pr::{AgentDraft, BadgeAction, BadgeClick, BadgeHint, PrBadge, Prepare, badge_menu, click, describe};
-use yaac_protocol::ChecksState;
+use yaac_core::pr::{AgentDraft, BadgeAction, BadgeClick, PrBadge, Prepare, badge_menu, click, describe};
 
 use crate::app::{Action, Menu, YaacApp};
 use crate::icons;
 use crate::theme::{self, Palette, size};
 use crate::widgets;
 
-/// The badge's height.
-pub(crate) const BADGE_H: f32 = 17.0;
-const PAD: f32 = 5.0;
-
-fn font() -> egui::FontId {
-    theme::ui(size::SMALL - 0.5)
-}
-
-/// Widths of the badge's parts: (label + number, `+N`).
-fn widths(ui: &egui::Ui, b: &PrBadge) -> (f32, f32) {
-    let w = |s: &str| ui.fonts_mut(|f| f.layout_no_wrap(s.to_owned(), font(), egui::Color32::WHITE)).size().x;
-    // The number's room is the same with or without a number, so badges line up.
-    let digits = w("00000").max(w(&b.number_text()));
-    let hint = if b.checks.is_some() || b.hint == Some(BadgeHint::Merged) { 10.0 } else { 0.0 };
-    let main = PAD + w("PR#") + 4.0 + digits + hint + PAD;
-    let more = b.more_text().map_or(0.0, |m| w(&m) + PAD + 1.0);
-    (main, more)
-}
-
-/// Draws the badge with its right edge at `right`, centred on `cy`; handles click,
-/// right-click, and the `+N` hover list. Returns its left edge.
-#[allow(clippy::too_many_arguments, reason = "a row's badge needs the row's place")]
-pub(crate) fn badge(ui: &mut egui::Ui, app: &mut YaacApp, key: &ThreadKey, b: &PrBadge, right: f32, cy: f32, salt: &str, actions: &mut Vec<Action>) -> f32 {
+/// The pull request as a bare link (bold caption, no box: the border policy), drawn by the
+/// row's meta line in `rect`; this makes it work. It takes focus; a click (or Enter) opens it
+/// in the browser, a right-click (or Shift+F10) opens its menu — Create a new PR, Copy link —
+/// and asks for the list again; while the pointer is on it, the branch's other pull requests
+/// are listed under it, each clickable.
+#[allow(clippy::too_many_arguments, reason = "a row's link needs the row's place")]
+pub(crate) fn link(ui: &mut egui::Ui, app: &mut YaacApp, key: &ThreadKey, b: &PrBadge, rect: Rect, salt: &str, actions: &mut Vec<Action>) {
     let p = app.p;
-    let (main_w, more_w) = widths(ui, b);
-    let left = right - main_w - more_w;
-    let outer = Rect::from_min_max(pos2(left, cy - BADGE_H / 2.0), pos2(right, cy + BADGE_H / 2.0));
-    let main = Rect::from_min_max(outer.min, pos2(left + main_w, outer.bottom()));
-    let more = Rect::from_min_max(pos2(main.right(), outer.top()), outer.max);
-    let id = egui::Id::unique(("pr-badge", salt, key.to_string()));
-    let resp = ui.interact(main, id, Sense::click());
-    let more_resp = (more_w > 0.0).then(|| ui.interact(more, id.with("more"), Sense::click()));
-    let menu_open = app.ui.menu == Some(Menu::PrBadge(key.clone()));
-    let hovered = resp.hovered() || more_resp.as_ref().is_some_and(egui::Response::hovered) || menu_open;
-    let ink = if b.enabled { p.text2 } else { p.unavailable };
-    let strong = if b.enabled { p.text } else { p.unavailable };
-    if hovered && b.enabled {
-        ui.painter().rect_filled(outer, 3.0, p.faint);
+    let id = egui::Id::unique(("pr-link", salt, key.to_string()));
+    let resp = ui.interact(rect, id, Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    let st = crate::ux_side::state(&resp, &format!("pr.link.{salt}.{key}"));
+    if st.hovered && b.enabled {
+        ui.painter().hline(rect.x_range(), rect.bottom() - 1.0, Stroke::new(1.0, p.text));
     }
-    let stroke = Stroke::new(1.0, if hovered && b.enabled { p.text2 } else { p.border });
-    if b.hint == Some(BadgeHint::Draft) {
-        dashed_rect(ui.painter(), outer.shrink(0.5), Stroke::new(1.0, p.text2));
-    } else {
-        ui.painter().rect_stroke(outer, 3.0, stroke, StrokeKind::Inside);
+    if st.focused {
+        crate::ux::focus_ring(ui.painter(), rect.expand(yaac_core::design::space::HAIR * 2.0), p.focus);
     }
-    let f = font();
-    let label = ui.fonts_mut(|fs| fs.layout_no_wrap("PR#".to_owned(), f.clone(), ink));
-    let mut x = main.left() + PAD;
-    let lw = label.size().x;
-    ui.painter().galley(pos2(x, cy - label.size().y / 2.0), label, ink);
-    x += lw + 4.0;
-    if !b.enabled {
-        // Unavailable here (the CLI is missing or signed out): a small lock, the reason on hover.
-        icons::lock(ui.painter(), pos2(x + 5.0, cy), 10.0, ink);
-    } else if let Some(pr) = &b.primary {
-        let dim = matches!(b.hint, Some(BadgeHint::Merged | BadgeHint::Closed));
-        let col = if dim { ink } else { strong };
-        let g = ui.fonts_mut(|fs| fs.layout_no_wrap(pr.number.to_string(), f.clone(), col));
-        let gw = g.size().x;
-        ui.painter().galley(pos2(x, cy - g.size().y / 2.0), g, col);
-        if b.hint == Some(BadgeHint::Closed) {
-            ui.painter().hline(x..=x + gw, cy, Stroke::new(1.0, ink));
-        }
-        x += gw + 3.0;
-        if b.hint == Some(BadgeHint::Merged) {
-            icons::fork(ui.painter(), pos2(x + 3.5, cy), 9.0, ink);
-        } else {
-            match b.checks {
-                Some(ChecksState::Failing) => icons::close(ui.painter(), pos2(x + 3.5, cy), 8.0, ink),
-                Some(ChecksState::Pending) => icons::dashed_circle(ui.painter(), pos2(x + 3.5, cy), 3.0, Stroke::new(1.0, ink)),
-                _ => {}
-            }
-        }
-    }
-    if let Some(m) = b.more_text() {
-        ui.painter().vline(more.left(), (outer.top() + 3.0)..=(outer.bottom() - 3.0), Stroke::new(1.0, p.border));
-        let g = ui.fonts_mut(|fs| fs.layout_no_wrap(m, f.clone(), ink));
-        ui.painter().galley(pos2(more.left() + (more.width() - g.size().x) / 2.0, cy - g.size().y / 2.0), g, ink);
-    }
-
-    // Click: the PR in the browser, or the create modal.
     let resp = resp.on_hover_text(b.tooltip());
-    if resp.clicked() {
+    if resp.clicked() && b.enabled {
         match click(b) {
             BadgeClick::Open(url) => actions.push(Action::OpenUrl(url)),
             BadgeClick::Create => actions.push(Action::OpenCreatePr(key.clone())),
             BadgeClick::Nothing => {}
         }
     }
-    if let Some(r) = &more_resp
-        && r.clicked()
-        && let Some(url) = b.primary.as_ref().map(|p| p.url.clone())
-    {
-        actions.push(Action::OpenUrl(url));
-    }
-    // Right-click: Create a new PR, Copy link (and the list is asked for again).
-    if resp.secondary_clicked() || more_resp.as_ref().is_some_and(egui::Response::secondary_clicked) {
+    let shift_f10 = resp.has_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::F10));
+    if resp.secondary_clicked() || shift_f10 {
         app.ui.menu = Some(Menu::PrBadge(key.clone()));
         actions.push(Action::PrRefresh(key.clone()));
     }
     if app.ui.menu == Some(Menu::PrBadge(key.clone())) {
         let mut open = true;
+        let items = badge_menu(b);
+        let entries: Vec<crate::ux_side::Entry> = items
+            .iter()
+            .map(|item| crate::ux_side::Entry::Item(crate::ux_side::MenuRow { disabled: !item.enabled, reason: item.reason.clone(), ..crate::ux_side::MenuRow::new(item.label) }))
+            .collect();
         let mut picked = None;
-        widgets::menu_popup(egui::Popup::from_response(&resp), &p)
+        crate::ux_side::popup(egui::Popup::from_response(&resp))
             .kind(egui::PopupKind::Menu)
             .align(egui::RectAlign::BOTTOM_END)
             .open_bool(&mut open)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
             .show(|ui| {
-                ui.set_min_width(160.0);
-                for item in badge_menu(b) {
-                    let kind = if item.enabled { widgets::ItemKind::Normal } else { widgets::ItemKind::Disabled };
-                    let mut r = widgets::menu_item(ui, &p, item.label, None, kind);
-                    if let Some(why) = &item.reason {
-                        r = r.on_disabled_hover_text(why);
-                    }
-                    if r.clicked() {
-                        picked = Some(item.action);
-                    }
-                }
+                picked = crate::ux_side::menu_body(ui, &p, id.with("menu"), &entries, 160.0).map(|i| items[i].action);
             });
         match picked {
             Some(BadgeAction::Create) => actions.push(Action::OpenCreatePr(key.clone())),
@@ -151,20 +74,19 @@ pub(crate) fn badge(ui: &mut egui::Ui, app: &mut YaacApp, key: &ThreadKey, b: &P
             app.ui.menu = None;
         }
     }
-    // Hover on +N: the others, each clickable; the list stays while the pointer is on it.
-    if let Some(r) = &more_resp {
+    // The others from this branch while the pointer is on the link or on their list.
+    if !b.others.is_empty() {
         let slot = (key.clone(), salt.to_owned());
         let pointer = ui.ctx().pointer_hover_pos();
-        let over_list = app.ui.pr_more.as_ref().is_some_and(|(s, rect)| *s == slot && pointer.is_some_and(|pt| rect.expand(4.0).contains(pt)));
-        let forced = salt == "side" && app.ui.pr_more_force.as_ref() == Some(key);
-        if r.hovered() || over_list || forced {
-            let rect = more_list(ui.ctx(), &p, &b.others, Pos2::new(outer.left(), outer.bottom() + 3.0), &salt_id(key, salt), actions);
-            app.ui.pr_more = Some((slot, rect));
+        let over_list = app.ui.pr_more.as_ref().is_some_and(|(s, r)| *s == slot && pointer.is_some_and(|pt| r.expand(4.0).contains(pt)));
+        let forced = app.ui.pr_more_force.as_ref() == Some(key);
+        if resp.hovered() || over_list || forced {
+            let r = more_list(ui.ctx(), &p, &b.others, Pos2::new(rect.left(), rect.bottom() + 3.0), &salt_id(key, salt), actions);
+            app.ui.pr_more = Some((slot, r));
         } else if app.ui.pr_more.as_ref().is_some_and(|(s, _)| *s == slot) {
             app.ui.pr_more = None;
         }
     }
-    left
 }
 
 fn salt_id(key: &ThreadKey, salt: &str) -> String {
@@ -194,11 +116,6 @@ fn more_list(ctx: &egui::Context, p: &Palette, others: &[yaac_protocol::PrSummar
             });
         });
     area.response.rect
-}
-
-fn dashed_rect(painter: &egui::Painter, r: Rect, s: Stroke) {
-    let pts = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()];
-    painter.extend(egui::Shape::dashed_line(&pts, s, 3.0, 2.0));
 }
 
 // ── The Create PR modal (D120) ─────────────────────────────────────────────────────────

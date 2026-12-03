@@ -1,163 +1,280 @@
-//! The collapsed sidebar: a narrow vertical strip (D94, redesigned by D103). Top to bottom:
-//! the YAAC mark, expand, a new-thread button, back and forward side by side, then the list —
-//! each section's name written vertically (reading bottom to top; a pin icon for *Pinned*),
-//! one harness logo per thread with its state as a small badge on the logo's corner (the
-//! red needs-you exclamation in place of the badge when the thread needs the user, a
-//! cornflower ring when its last turn ended unseen), and a hairline
-//! after each section's last thread — and Settings at the bottom. There is no *Needs you*
-//! section. The wheel scrolls it. Hovering a thread shows a card with everything its full row
-//! shows, with the agents card's no-flicker rule (`yaac_core::hover`).
+//! The collapsed sidebar: a 48 strip (D94, D103, the UX refresh). The same icon table and row
+//! metrics as the full sidebar: every control a 32 hit square inset 8 from the panel's edges.
+//! Top to bottom: the mark (in the title-bar row), expand, New, back, forward; then the list —
+//! each section's name written vertically (reading bottom to top; the pin glyph for *Pinned*),
+//! which toggles the section in place and whose menu offers New thread for its checkout; one
+//! provider glyph per thread with its state on the glyph's corner and the unread dot — and at
+//! the foot the needs-you count, one bar per provider with the hub mark (one Usage and hub
+//! button, the footer's popover), and Settings. The wheel scrolls the list. Hovering a thread
+//! shows a card with everything its full row shows, with the agents card's no-flicker rule
+//! (`yaac_core::hover`).
 
 use egui::{self, Rect, Sense, pos2, vec2};
-use yaac_core::attention::AttentionMap;
+use yaac_core::attention::{AttentionMap, Mark};
+use yaac_core::commands::Cmd;
+use yaac_core::design::{Interaction, icon, row, space, text};
 use yaac_core::hover::Region;
-use yaac_core::sidebar::{Open, sections};
-use yaac_core::strip::{StripEntry, entries};
+use yaac_core::sidebar::{Section, SectionKind, needs_you};
 
-use crate::app::{Action, YaacApp};
-use crate::icons;
-use crate::theme::{self, size};
+use crate::app::{Action, Menu, YaacApp};
+use crate::ux;
+use crate::ux_side::{self, Entry, MenuRow};
 
-const CELL: f32 = 32.0;
+/// A cell: an icon action's hit square.
+const CELL: f32 = row::ICON_HIT;
 const CARD_W: f32 = 300.0;
+/// One provider's usage at the foot: its glyph over its bar.
+const USAGE_H: f32 = 28.0;
 
 /// Draw the strip in `side`.
 pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, now: i64, side: Rect, actions: &mut Vec<Action>) {
     let p = app.p;
     let cx = side.center().x;
-    let button = |ui: &mut egui::Ui, y: f32, id: &str, tip: &str| {
-        let r = Rect::from_center_size(pos2(cx, y), vec2(CELL, CELL - 4.0));
+    crate::anchors::record(ui.ctx(), "shell.sidebar", ux::Painted { visual: side, hit: side, text: None });
+    let cell = |y: f32| Rect::from_min_size(pos2(cx - CELL / 2.0, y), vec2(CELL, CELL));
+    let button = |ui: &mut egui::Ui, r: Rect, id: &str, tip: &str, glyph: char| -> egui::Response {
         let resp = ui.interact(r, egui::Id::unique(("strip", id)), Sense::click()).on_hover_text(tip);
-        if resp.hovered() || resp.has_focus() {
-            ui.painter().rect_filled(r, 6.0, p.faint);
-        }
-        (r, resp)
+        let anchor = format!("strip.{id}");
+        let painted = ux_side::icon_action(ui.painter(), &p, r, ux_side::state(&resp, &anchor), glyph);
+        crate::anchors::record(ui.ctx(), anchor, painted);
+        resp
     };
-    // The mark.
-    let g = ui.fonts_mut(|f| f.layout_no_wrap("Y".to_owned(), theme::bold(18.0), p.text));
-    ui.painter().galley(pos2(cx - g.size().x / 2.0, side.top() + 12.0), g, p.text);
-    let mut y = side.top() + 56.0;
-    let (r, resp) = button(ui, y, "expand", &crate::commander::tip(app, "Expand the sidebar", yaac_core::commands::Cmd::ToggleSidebar));
-    icons::sidebar(ui.painter(), r.center(), 16.0, p.text2);
-    if resp.clicked() {
+    // The mark, in the title-bar row.
+    let g = ux_side::galley(ui, "Y", ux::font(text::SECTION), p.text);
+    ux_side::put(ui.painter(), g.clone(), cx - g.size().x / 2.0, side.top() + (crate::titlebar::HEIGHT - text::SECTION.line) / 2.0, text::SECTION.line, p.text);
+    let mut y = side.top() + crate::titlebar::HEIGHT;
+    if button(ui, cell(y), "expand", &crate::commander::tip(app, "Expand the sidebar", Cmd::ToggleSidebar), icon::SIDEBAR_OFF).clicked() {
         app.ui.sidebar.toggle();
     }
     y += CELL;
-    let (r, resp) = button(ui, y, "new", &crate::commander::tip(app, "New thread", yaac_core::commands::Cmd::NewThread));
-    icons::plus(ui.painter(), r.center(), 16.0, p.text);
-    if resp.clicked() {
+    if button(ui, cell(y), "new", &crate::commander::tip(app, "New thread", Cmd::NewThread), icon::ADD).clicked() {
         actions.push(Action::NewThread);
     }
-    y += CELL - 12.0;
-    // Back and forward on one row.
-    ui.scope_builder(egui::UiBuilder::new().max_rect(Rect::from_min_size(pos2(cx - 20.0, y), vec2(40.0, 24.0))).id_salt("strip-nav"), |ui| {
-        crate::nav::buttons(ui, app, actions, true);
-    });
-    y += 30.0;
-    // The Needs-you button (D117), under the history buttons, while some thread needs the user.
-    if !yaac_core::sidebar::needs_you(&app.client.state, map, now).is_empty() {
-        ui.scope_builder(egui::UiBuilder::new().max_rect(Rect::from_min_size(pos2(cx - 20.0, y), vec2(44.0, 26.0))).id_salt("strip-needs"), |ui| {
-            ui.horizontal(|ui| crate::sidebar::needs_button(ui, app, map, now, actions));
-        });
-        y += 30.0;
+    y += CELL;
+    crate::nav::button(ui, app, cell(y), false, actions);
+    y += CELL;
+    crate::nav::button(ui, app, cell(y), true, actions);
+    y += CELL + space::S;
+    // The foot, bottom up: Settings, the usage bars with the hub mark, the needs-you count.
+    let mut foot = side.bottom() - row::INSET - CELL;
+    if button(ui, cell(foot), "settings", &crate::commander::tip(app, "Settings", Cmd::Settings), icon::GEAR).clicked() {
+        actions.push(Action::Settings(true));
     }
-    y += 4.0;
-    // The rate limits' tiny form (D161), above Settings.
-    let footer = 40.0 + crate::limits_ui::strip(ui, app, now, cx, side.bottom() - 40.0);
-    let list = Rect::from_min_max(pos2(side.left(), y), pos2(side.right(), side.bottom() - footer));
-    let open = Open { muted: app.ui.muted_open, archived: app.ui.archived_open };
-    let secs = sections(&app.client.state, map, app.ui.grouping, app.ui.ordering, "", open, now, app.zone);
-    let list_entries = entries(&secs);
+    foot = status(ui, app, now, cx, foot, actions);
+    let needs = needs_you(&app.client.state, map, now).len();
+    if needs > 0 {
+        let w = ux_side::needs_width(ui, needs).min(side.width() - space::XS * 2.0);
+        foot -= CELL;
+        let r = Rect::from_min_size(pos2(cx - w / 2.0, foot), vec2(w, CELL));
+        crate::sidebar::needs_button(ui, app, r, needs, actions);
+    }
+    let list = Rect::from_min_max(pos2(side.left(), y), pos2(side.right(), foot - space::S));
+    let secs = crate::sidebar::sections_for_query(app, map, now, "");
     let mut hovered: Option<(yaac_core::ThreadKey, Rect)> = None;
     ui.scope_builder(egui::UiBuilder::new().max_rect(list).id_salt("strip-list"), |ui| {
         ui.set_clip_rect(list);
         egui::ScrollArea::vertical().id_salt("strip-scroll").auto_shrink([false, false]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 2.0;
-            for e in &list_entries {
-                match e {
-                    StripEntry::Separator => {
-                        let (r, _) = ui.allocate_exact_size(vec2(list.width(), 9.0), Sense::hover());
-                        let yy = ui.painter().round_to_pixel_center(r.center().y);
-                        ui.painter().hline((cx - 12.0)..=(cx + 12.0), yy, egui::Stroke::new(1.0, p.border));
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for (i, s) in secs.iter().enumerate() {
+                if i > 0 {
+                    ui.add_space(space::S);
+                }
+                if s.header.is_some() {
+                    label(ui, app, s, list.width(), actions);
+                }
+                for r in s.visible_rows() {
+                    let (outer, resp) = ui.allocate_exact_size(vec2(list.width(), CELL), Sense::click());
+                    let c = Rect::from_center_size(outer.center(), vec2(CELL, CELL));
+                    let anchor = format!("strip.row.{}", r.key);
+                    let mut st = ux_side::state(&resp, &anchor);
+                    st.selected = r.selected;
+                    st.unread = r.display.unseen;
+                    thread_cell(ui, app, c, st, r);
+                    crate::anchors::record(ui.ctx(), anchor, ux::Painted { visual: c, hit: c, text: None });
+                    if resp.hovered() {
+                        hovered = Some((r.key.clone(), c));
                     }
-                    StripEntry::Label { pinned: true, .. } => {
-                        let (r, resp) = ui.allocate_exact_size(vec2(list.width(), 22.0), Sense::hover());
-                        icons::pin(ui.painter(), r.center(), 14.0, p.text2);
-                        resp.on_hover_text("Pinned");
+                    // The card follows its icon as the strip scrolls.
+                    if let Some((k, rr)) = &mut app.ui.strip_hover_key
+                        && *k == r.key
+                    {
+                        *rr = c;
                     }
-                    StripEntry::Label { text, collapsed, .. } => {
-                        // The section's name, rotated to read bottom to top.
-                        let g = crate::widgets::elided(ui, text, &theme::ui(size::SMALL - 0.5), p.text2, 110.0);
-                        let len = g.size().x;
-                        let (r, resp) = ui.allocate_exact_size(vec2(list.width(), len + 12.0), Sense::click());
-                        let pos = pos2(cx - g.size().y / 2.0, r.bottom() - 6.0);
-                        ui.painter().add(egui::epaint::TextShape::new(pos, g, p.text2).with_angle(-std::f32::consts::FRAC_PI_2));
-                        if *collapsed && resp.on_hover_text(format!("{text} (collapsed)")).clicked() {
-                            app.ui.sidebar.toggle();
-                        }
+                    if resp.clicked() {
+                        actions.push(if r.display.attention.is_some() { Action::OpenRequest(r.key.clone()) } else { Action::Open(r.key.clone()) });
                     }
-                    StripEntry::Thread { key, mark, selected, needs_you, unseen, fast, ultrafast } => {
-                        let (r, resp) = ui.allocate_exact_size(vec2(list.width(), CELL - 2.0), Sense::click());
-                        let cell = Rect::from_center_size(r.center(), vec2(CELL, CELL - 4.0));
-                        let under = if *selected {
-                            ui.painter().rect_filled(cell, 6.0, p.selected);
-                            p.selected
-                        } else if resp.hovered() {
-                            ui.painter().rect_filled(cell, 6.0, p.faint);
-                            p.faint
-                        } else {
-                            p.panel
-                        };
-                        // The harness's logo, and the thread's state on its corner.
-                        let provider = app.client.state.provider_of(key);
-                        let kind = provider.map(|d| d.kind.as_str().to_owned());
-                        let name = provider.map(|d| d.display_name.clone());
-                        let c = cell.center() - vec2(1.5, 1.5);
-                        crate::agents_ui::harness_mark(ui.painter(), c, 18.0, kind.as_deref(), name.as_deref(), false, &p);
-                        let corner = c + vec2(7.5, 7.0);
-                        if *unseen {
-                            // The unseen ring around the logo (D114).
-                            ui.painter().circle_stroke(c, 12.0, egui::Stroke::new(1.5, p.unseen));
-                        }
-                        if *needs_you {
-                            ui.painter().circle_filled(corner, 6.5, under);
-                            icons::exclaim(ui.painter(), corner, 11.5, p.failed);
-                        } else {
-                            ui.painter().circle_filled(corner, 5.5, under);
-                            icons::mark_running_speed(ui.painter(), corner, 9.5, *mark, *fast, *ultrafast, &p);
-                        }
-                        if resp.hovered() {
-                            hovered = Some((key.clone(), cell));
-                        }
-                        // The card follows its icon as the strip scrolls.
-                        if let Some((k, r)) = &mut app.ui.strip_hover_key
-                            && k == key
-                        {
-                            *r = cell;
-                        }
-                        if resp.clicked() {
-                            actions.push(Action::Open(key.clone()));
-                        }
-                    }
+                    crate::sidebar::row_menu(ui, app, &r.key, &resp, now, actions);
                 }
             }
         });
     });
-    let (r, resp) = button(ui, side.bottom() - 22.0, "settings", &crate::commander::tip(app, "Settings", yaac_core::commands::Cmd::Settings));
-    icons::gear(ui.painter(), r.center(), 17.0, p.text2);
-    if resp.clicked() {
-        actions.push(Action::Settings(true));
-    }
     hover_card(ui, app, &secs, hovered.as_ref(), now, actions);
 }
 
-fn card_rect(icon: Rect) -> Rect {
-    Rect::from_min_size(pos2(icon.right() + 10.0, icon.center().y - 34.0), vec2(CARD_W, 68.0))
+/// A thread's cell: its provider's glyph, its state on the glyph's corner (the needs-you mark
+/// when it needs the user), the unread dot at the top right; the row fills.
+fn thread_cell(ui: &egui::Ui, app: &YaacApp, c: Rect, st: Interaction, r: &yaac_core::sidebar::ThreadRow) {
+    let p = app.p;
+    let painter = ui.painter();
+    ux::row_back(painter, &p, c, st);
+    let under = ux::row_fill(&p, st).unwrap_or(p.panel);
+    let provider = app.client.state.provider_of(&r.key);
+    let kind = provider.map(|d| d.kind.as_str().to_owned());
+    let name = provider.map(|d| d.display_name.clone());
+    let center = c.center();
+    match kind.as_deref() {
+        Some(k) => ux::provider_glyph(painter, center, row::ICON, k, false, &p),
+        None => crate::agents_ui::harness_mark(painter, center, row::ICON, None, name.as_deref(), false, &p),
+    }
+    // The state on the glyph's lower right corner, on a disc of what is under it.
+    let corner = center + vec2(row::ICON / 2.0 - space::HAIR, row::ICON / 2.0 - space::HAIR);
+    let badge = text::CAPTION.size;
+    if r.display.mark != Mark::Idle {
+        painter.circle_filled(corner, badge / 2.0 + space::HAIR, under);
+        match ux::mark_glyph(r.display.mark) {
+            Some(g) => {
+                ux::glyph(painter, corner, badge, g, p.mark(r.display.mark));
+            }
+            None => crate::icons::thread_mark(painter, corner, badge - space::HAIR, &r.display, &p),
+        }
+    }
+    if st.unread {
+        let dot = pos2(c.right() - space::XS - row::UNREAD_DOT / 2.0, c.top() + space::XS + row::UNREAD_DOT / 2.0);
+        painter.circle_filled(dot, row::UNREAD_DOT / 2.0, p.unseen);
+    }
+    ux::row_front(painter, &p, c, Interaction { unread: false, ..st });
 }
 
-/// The card beside a hovered icon: the thread's full row. Opens on the icon; stays while the
-/// pointer is over the card or the icon; closes a quarter of a second after leaving both.
-fn hover_card(ui: &mut egui::Ui, app: &mut YaacApp, secs: &[yaac_core::sidebar::Section], hovered: Option<&(yaac_core::ThreadKey, Rect)>, now: i64, actions: &mut Vec<Action>) {
+/// A section's label: its name written vertically (the pin glyph for Pinned). It toggles the
+/// section in place; its menu (right-click, Shift+F10) offers New thread for the section's
+/// checkout.
+fn label(ui: &mut egui::Ui, app: &mut YaacApp, s: &Section, width: f32, actions: &mut Vec<Action>) {
+    let p = app.p;
+    let Some(h) = &s.header else { return };
+    let name = h.left.split(" · ").next().unwrap_or(&h.left).to_owned();
+    let toggles = crate::sidebar::can_toggle_section(app, s) && s.count > 0;
+    let sense = Sense::click();
+    let (outer, resp) = if s.kind == SectionKind::Pinned {
+        ui.allocate_exact_size(vec2(width, CELL), sense)
+    } else {
+        let g = ux_side::elided(ui, &name, &ux::font(text::CAPTION), p.text2, 110.0);
+        let (outer, resp) = ui.allocate_exact_size(vec2(width, g.size().x + space::L), sense);
+        let pos = pos2(outer.center().x - g.size().y / 2.0, outer.bottom() - space::S);
+        ui.painter().add(egui::epaint::TextShape::new(pos, g, p.text2).with_angle(-std::f32::consts::FRAC_PI_2));
+        (outer, resp)
+    };
+    let hit = Rect::from_center_size(outer.center(), vec2(CELL, outer.height()));
+    let anchor = format!("strip.group.{}", s.id);
+    let mut st = ux_side::state(&resp, &anchor);
+    if !toggles {
+        st.hovered = false;
+        st.pressed = false;
+    }
+    // The fill under the name (drawn after it: the name stays readable on the hover tones).
+    if let Some(f) = ux::row_fill(&p, Interaction { selected: false, ..st }) {
+        ui.painter().rect_filled(hit, yaac_core::design::radius::CONTROL, f.gamma_multiply(0.6));
+    }
+    if s.kind == SectionKind::Pinned {
+        ux::glyph(ui.painter(), hit.center(), row::ICON, icon::PINNED, p.text2);
+    }
+    if st.focused {
+        ux::focus_ring(ui.painter(), hit, p.focus);
+    }
+    crate::anchors::record(ui.ctx(), anchor, ux::Painted { visual: hit, hit, text: None });
+    let state = if s.collapsed { format!("{name} · {} (folded)", s.count) } else { name.clone() };
+    let resp = resp.on_hover_text(state);
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, toggles, !s.collapsed, &name));
+    if toggles && resp.clicked() {
+        crate::sidebar::toggle_section(app, s);
+        ui.ctx().request_repaint();
+    }
+    // New thread for the section's checkout (plan §8.6: a strip group offers it).
+    let Some(new) = crate::sidebar::new_thread_in_section(app, s) else { return };
+    let menu = Menu::Header(format!("strip:{}", s.id));
+    let shift_f10 = resp.has_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::F10));
+    if resp.secondary_clicked() || shift_f10 {
+        app.ui.menu = Some(menu.clone());
+    }
+    let mut open = app.ui.menu == Some(menu.clone());
+    if !open {
+        return;
+    }
+    let entries = [Entry::Item(MenuRow::new("New Thread"))];
+    let mut picked = false;
+    ux_side::popup(egui::Popup::from_response(&resp))
+        .kind(egui::PopupKind::Menu)
+        .align(egui::RectAlign::RIGHT_START)
+        .open_bool(&mut open)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
+        .show(|ui| picked = ux_side::menu_body(ui, &p, egui::Id::unique(("strip-group-menu", s.id.as_str())), &entries, 180.0).is_some());
+    if picked {
+        actions.push(new);
+    }
+    if !open && app.ui.menu == Some(menu) {
+        app.ui.menu = None;
+    }
+}
+
+/// The foot's Usage and hub button: one bar per provider (its glyph over it), then the hub
+/// mark, ending at `bottom`; it opens the footer's popover. Returns its top.
+fn status(ui: &mut egui::Ui, app: &mut YaacApp, now: i64, cx: f32, bottom: f32, actions: &mut Vec<Action>) -> f32 {
+    let p = app.p;
+    let panel = crate::limits_ui::panel(ui, app, now).unwrap_or_default();
+    let usage = crate::limits_ui::usage(&panel);
+    let h = CELL + USAGE_H * usage.len() as f32;
+    let rect = Rect::from_min_max(pos2(cx - CELL / 2.0, bottom - h), pos2(cx + CELL / 2.0, bottom));
+    let resp = ui.interact(rect, egui::Id::unique("strip-status"), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Usage and hub"));
+    let popup_id = egui::Popup::default_response_id(&resp);
+    let open = egui::Popup::is_id_open(ui.ctx(), popup_id);
+    let st = ux_side::or(ux_side::state(&resp, "strip.status"), Interaction { open, ..Interaction::default() });
+    let painter = ui.painter();
+    if st.pressed || st.open {
+        painter.rect_filled(rect, yaac_core::design::radius::CONTROL, p.pressed);
+    } else if st.hovered {
+        painter.rect_filled(rect, yaac_core::design::radius::CONTROL, p.hover);
+    }
+    let mut y = rect.top();
+    for u in &usage {
+        ux::provider_glyph(painter, pos2(cx, y + space::XS + text::CAPTION.size / 2.0), text::CAPTION.size, u.kind, u.stale, &p);
+        ux_side::usage_bar(painter, &p, cx - CELL / 2.0, y + USAGE_H - space::XS - yaac_core::design::control::METER_H / 2.0, u);
+        y += USAGE_H;
+    }
+    let f = yaac_core::sidebar::hub_footer(&app.client.state);
+    ux::glyph(painter, pos2(cx, y + CELL / 2.0), row::ICON, if f.reachable { icon::CONNECTED } else { icon::DISCONNECTED }, if f.reachable { p.text2 } else { p.failed });
+    if st.focused {
+        ux::focus_ring(painter, rect, p.focus);
+    }
+    crate::anchors::record(ui.ctx(), "strip.status", ux::Painted { visual: rect, hit: rect, text: None });
+    let resp = resp.on_hover_text(if f.reachable { "Usage and hub: hub running" } else { "Usage and hub: the hub cannot be reached" });
+    let mut demo = false;
+    ux_side::popup(egui::Popup::from_toggle_button_response(&resp)).align(egui::RectAlign::RIGHT_END).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+        ux_side::surface_frame(&p, space::S).show(ui, |ui| {
+            demo = crate::sidebar::status_popover(ui, app, &panel, actions);
+        });
+    });
+    if demo {
+        app.ui.toggle_menu(Menu::Demo);
+        egui::Popup::close_id(ui.ctx(), popup_id);
+    }
+    if app.demo.is_some() {
+        crate::sidebar::demo_menu(ui, app, &resp, actions);
+    }
+    rect.top()
+}
+
+fn card_rect(icon: Rect) -> Rect {
+    Rect::from_min_size(pos2(icon.right() + space::M, icon.center().y - row::TWO / 2.0 - menu_pad()), vec2(CARD_W, row::TWO + menu_pad() * 2.0))
+}
+
+fn menu_pad() -> f32 {
+    yaac_core::design::menu::PAD
+}
+
+/// The card beside a hovered icon: the thread's full row on the popup surface. Opens on the
+/// icon; stays while the pointer is over the card or the icon; closes a quarter of a second
+/// after leaving both.
+fn hover_card(ui: &mut egui::Ui, app: &mut YaacApp, secs: &[Section], hovered: Option<&(yaac_core::ThreadKey, Rect)>, now: i64, actions: &mut Vec<Action>) {
     let ctx = ui.ctx().clone();
     if let Some((k, r)) = hovered
         && app.ui.strip_hover_key.as_ref().is_none_or(|(hk, _)| hk != k)
@@ -187,10 +304,11 @@ fn hover_card(ui: &mut egui::Ui, app: &mut YaacApp, secs: &[yaac_core::sidebar::
     let Some((si, ri)) = secs.iter().enumerate().find_map(|(si, s)| s.rows.iter().position(|r| r.key == key).map(|ri| (si, ri))) else { return };
     let p = app.p;
     egui::Area::new(egui::Id::unique("strip-card")).order(egui::Order::Foreground).fixed_pos(card.min).show(&ctx, |ui| {
-        egui::Frame::popup(ui.style()).fill(p.raised).corner_radius(10).inner_margin(egui::Margin::same(6)).show(ui, |ui| {
-            ui.set_width(CARD_W - 12.0);
-            let h = if secs[si].rows[ri].line2.is_some() { 44.0 } else { 28.0 };
-            let (r, _) = ui.allocate_exact_size(vec2(CARD_W - 12.0, h), Sense::hover());
+        ux_side::surface_frame(&p, menu_pad()).show(ui, |ui| {
+            let w = CARD_W - menu_pad() * 2.0;
+            ui.set_width(w);
+            let h = if secs[si].rows[ri].line2.is_some() { row::TWO } else { row::ONE };
+            let (r, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
             crate::sidebar::row(ui, app, &secs[si], ri, r, None, now, actions);
         });
     });
