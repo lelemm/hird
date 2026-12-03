@@ -159,6 +159,40 @@
   <Style TargetType="CheckBox" BasedOn="{StaticResource YaacPointerControl}">
     <Setter Property="ForceCursor" Value="True" />
   </Style>
+  <Style x:Key="YaacDialogCheck" TargetType="CheckBox" BasedOn="{StaticResource YaacPointerControl}">
+    <Setter Property="MinHeight" Value="{DynamicResource Design.control.heightSmall}" />
+    <Setter Property="Foreground" Value="{DynamicResource YaacText}" />
+    <Setter Property="FontSize" Value="{DynamicResource Design.type.ui.size}" />
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="CheckBox">
+          <Border x:Name="CheckHit" Background="Transparent" BorderBrush="Transparent" BorderThickness="1">
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+              <Border x:Name="CheckBoxFace" Width="{DynamicResource Design.control.check}"
+                      Height="{DynamicResource Design.control.check}"
+                      CornerRadius="{DynamicResource Design.control.checkRadius.corners}"
+                      BorderThickness="1" BorderBrush="{DynamicResource YaacRule}"
+                      Margin="{DynamicResource Design.space.s.right}">
+                <Path x:Name="CheckMark" Data="M 0,4 L 3,7 L 9,0" Stroke="{DynamicResource YaacOnAccent}"
+                      StrokeThickness="1.4" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed" />
+              </Border>
+              <ContentPresenter VerticalAlignment="Center" />
+            </StackPanel>
+          </Border>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsChecked" Value="True">
+              <Setter TargetName="CheckBoxFace" Property="Background" Value="{DynamicResource YaacAccent}" />
+              <Setter TargetName="CheckBoxFace" Property="BorderBrush" Value="{DynamicResource YaacAccent}" />
+              <Setter TargetName="CheckMark" Property="Visibility" Value="Visible" />
+            </Trigger>
+            <Trigger Property="IsKeyboardFocused" Value="True">
+              <Setter TargetName="CheckHit" Property="BorderBrush" Value="{DynamicResource YaacAccent}" />
+            </Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
   <Style TargetType="RadioButton" BasedOn="{StaticResource YaacPointerControl}">
     <Setter Property="ForceCursor" Value="True" />
   </Style>

@@ -12,7 +12,7 @@ namespace Yaac.WpfPreview.Views;
 public partial class BrowserView
 {
     private ContextMenu? pageMenu;
-    private Window? pageDialog;
+    private ModalSurface? pageDialog;
     private Action? dismissHostMenu;
     private Action? dismissHostDialog;
     private Rect? popupBounds;
@@ -243,10 +243,10 @@ public partial class BrowserView
 
     private void OpenDialog(ulong tab, JsonElement notice)
     {
-        if (Window.GetWindow(this) is not Window owner) return;
+        if (Window.GetWindow(this) is not MainWindow owner) return;
         dismissHostDialog?.Invoke();
         var kind = notice.GetProperty("kind").GetUInt32();
-        var panel = new StackPanel { Margin = new Thickness(16) };
+        var panel = new StackPanel();
         panel.Children.Add(new TextBlock
         {
             Text = Text(notice, "message"), TextWrapping = TextWrapping.Wrap, MaxHeight = 280,
@@ -258,20 +258,13 @@ public partial class BrowserView
             panel.Children.Add(field);
         }
 
-        var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right,
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Left,
             Margin = new Thickness(0, 12, 0, 0) };
         panel.Children.Add(buttons);
         var confirm = new Button { Content = "OK", IsDefault = true, MinWidth = 65 };
         buttons.Children.Add(confirm);
-        var dialog = new Window
-        {
-            Owner = owner, Title = "Browser dialog", Width = 430,
-            WindowStartupLocation = WindowStartupLocation.CenterOwner,
-            ShowInTaskbar = false, SizeToContent = SizeToContent.Height, ResizeMode = ResizeMode.NoResize,
-            Content = panel, FontFamily = FontFamily, FontSize = FontSize,
-        };
-        dialog.SetResourceReference(BackgroundProperty, "YaacCanvas");
-        dialog.SetResourceReference(ForegroundProperty, "YaacText");
+        var dialog = owner.Overlay("Browser dialog", kind == 2 ? "form" : "confirm");
+        dialog.Content = panel;
         bool accepted = false, canceledByHost = false;
         confirm.Click += (_, _) => { accepted = true; dialog.Close(); };
         if (kind != 0)
@@ -279,12 +272,7 @@ public partial class BrowserView
             var cancel = new Button { Content = "Cancel", MinWidth = 65, Margin = new Thickness(6, 0, 0, 0) };
             cancel.Click += (_, _) => dialog.Close();
             buttons.Children.Add(cancel);
-            dialog.PreviewKeyDown += (_, e) =>
-            {
-                if (e.Key != Key.Escape) return;
-                e.Handled = true;
-                dialog.Close();
-            };
+
         }
         var sentThread = thread;
         dialog.Closed += (_, _) =>

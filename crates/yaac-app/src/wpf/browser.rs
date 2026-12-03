@@ -257,7 +257,7 @@ impl BrowserPipe {
         if command.starts_with("files.") {
             return self.files.command(app, &thread, id, command, data, payload);
         }
-        if matches!(command, "browser.new" | "browser.openExternal" | "browser.chat"
+        if matches!(command, "browser.new" | "browser.openExternal" | "browser.openExternalPrompt" | "browser.chat"
             | "browser.select" | "browser.navigate" | "browser.history" | "browser.close"
             | "browser.inspect" | "browser.external" | "browser.fullScreen")
         {
@@ -271,6 +271,9 @@ impl BrowserPipe {
             }
             "browser.new" => {
                 browsers.new_tab(&app.client, &thread)?;
+            }
+            "browser.openExternalPrompt" => {
+                app.ui.open_address = Some((thread.clone(), app.preview_ui.external_address.clone(), None));
             }
             "browser.openExternal" => {
                 browsers.external_address(&mut app.client, &thread, string(payload, "url"))?;

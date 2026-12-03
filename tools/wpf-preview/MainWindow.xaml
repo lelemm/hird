@@ -409,6 +409,10 @@
         </Grid>
       </Border>
     </Grid>
+    <Grid x:Name="ModalLayer" Panel.ZIndex="8" Visibility="Collapsed"
+          shell:WindowChrome.IsHitTestVisibleInChrome="True">
+      <Border x:Name="ModalScrim" />
+    </Grid>
     <views:ImageViewer x:Name="ImageOverlay" Panel.ZIndex="6" Visibility="Collapsed"
                        shell:WindowChrome.IsHitTestVisibleInChrome="True" />
     <Grid x:Name="InboxOverlay" Panel.ZIndex="7" Visibility="Collapsed" Background="#80000000"

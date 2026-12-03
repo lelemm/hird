@@ -16,21 +16,22 @@ public partial class MainWindow
     private string panelThread = "";
     private bool TerminalFocused => BrowserPane.TerminalFocused || panelTabs?.TerminalFocused == true;
 
-    private Window? terminalPasteDialog;
+    private ModalSurface? terminalPasteDialog;
     private void ConfirmTerminalPaste(JsonElement prompt)
     {
         terminalPasteDialog?.Close();
-        var dialog = Overlay("Paste into terminal", 260);
+        var dialog = Overlay("Paste into terminal");
         terminalPasteDialog = dialog;
-        var box = new StackPanel { Margin = new Thickness(16) };
+        var box = new StackPanel();
         box.Children.Add(new TextBlock { Text = $"Paste {prompt.GetProperty("lines").GetInt32()} lines? They will run." });
         var remember = new CheckBox { Content = "Don’t ask again", Margin = new Thickness(0,12,0,12) };
         box.Children.Add(remember);
-        var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
-        var cancel = new Button { Content = "Cancel", Margin = new Thickness(0,0,8,0) };
-        var paste = new Button { Content = "Paste" };
-        buttons.Children.Add(cancel);
+        var buttons = new WrapPanel();
+        buttons.SetResourceReference(MarginProperty, "Design.depth.dialogActionsGap.top");
+        var cancel = DialogAction("Cancel  Esc", "quiet");
+        var paste = DialogAction("Paste", "primary");
         buttons.Children.Add(paste);
+        buttons.Children.Add(cancel);
         box.Children.Add(buttons);
         dialog.Content = box;
         bool allow = false;
@@ -44,7 +45,6 @@ public partial class MainWindow
         };
         paste.Click += (_, _) => { allow = true; dialog.Close(); };
         cancel.Click += (_, _) => dialog.Close();
-        dialog.PreviewKeyDown += (_, e) => { if (e.Key == System.Windows.Input.Key.Escape) dialog.Close(); };
         dialog.Show();
         cancel.Focus();
     }

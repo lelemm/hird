@@ -1,11 +1,22 @@
 use super::*;
 use yaac_core::pr::{AgentDraft, CreatePr, Prepare};
-use yaac_core::{fork, mode_confirm, mute};
+use yaac_core::{dialog_view, fork, mode_confirm, mute};
 use yaac_protocol::{FsEntryKind, InstanceId, ModelId};
 
 fn form(id: &str, title: &str, body: &str, submit: &str, fields: Vec<Value>) -> Value {
     json!({ "id": id, "title": title, "body": body, "submit": submit, "fields": Value::Array(fields) })
 }
+fn described(id: &str, view: dialog_view::DialogView) -> Value {
+    use dialog_view::ActionKind;
+    let submit = view.actions.iter().find(|action| matches!(action.kind, ActionKind::Primary | ActionKind::Danger));
+    json!({
+        "id": id, "title": view.title,
+        "submit": submit.map(|action| &action.label),
+        "submitBlocked": submit.and_then(|action| action.disabled.as_deref()),
+        "presentation": view,
+    })
+}
+
 fn field(id: &str, label: &str, value: &str) -> Value {
     json!({ "id": id, "label": label, "value": value, "type": "text" })
 }
@@ -32,20 +43,16 @@ pub(super) fn upkeep(app: &mut YaacApp) {
 pub(super) fn view(app: &YaacApp) -> Value {
     let u = &app.ui;
     let state = &app.client.state;
-    if let Some(notice) = &app.updater.notice {
-        form("updateNotice", "The update was not installed", notice, "OK", vec![])
+    if let Some(scene) = &u.scene_dialog {
+        described("scene", scene.clone())
+    } else if let Some(notice) = &app.updater.notice {
+        described("updateNotice", dialog_view::update_failed(notice))
     } else if u.quit_confirm {
-        form("quit", "Quit YAAC?", "The window closes. The hub keeps running, and so do the agents’ turns. Open YAAC again to see them.", "Quit", vec![])
+        described("quit", dialog_view::quit())
     } else if let Some(d) = &state.create_pr {
         pull_request_view(app, d)
     } else if let Some((_, title)) = &u.rename {
-        form(
-            "rename",
-            "Rename thread",
-            "",
-            "Rename",
-            vec![field("title", "Name", title)],
-        )
+        described("rename", dialog_view::rename(title))
     } else if let Some(row) = u.hub_rename.as_ref().and_then(|(key, _)| app.hub_rows().into_iter().find(|h| h.key == *key)) {
         let label = u.hub_rename.as_ref().map_or("", |(_, l)| l.as_str());
         form(
@@ -56,29 +63,11 @@ pub(super) fn view(app: &YaacApp) -> Value {
             vec![field("label", "Label", label)],
         )
     } else if let Some(d) = &u.archive {
-        form("archive", &d.title, d.body, "Archive", vec![])
+        described("archive", d.view())
     } else if let Some(d) = &u.delete {
-        let fields = d.harness_label.as_ref().map(|label| json!({
-            "id": "also", "label": format!("Also delete in {label}"), "type": "check", "value": d.also_in_harness,
-        })).into_iter().collect();
-        form("delete", &d.title, d.body(), "Delete", fields)
+        described("delete", d.view())
     } else if let Some(d) = &u.bulk_archive {
-        let body = [Some(d.body), d.skipped.as_deref()]
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>()
-            .join("\n\n");
-        form(
-            "bulkArchive",
-            &d.title,
-            &body,
-            if d.plan.eligible.is_empty() {
-                ""
-            } else {
-                "Archive"
-            },
-            vec![],
-        )
+        described("bulkArchive", d.view())
     } else if let Some(d) = &u.mute {
         let options = [
             ("forever", "Until I unmute it"),
@@ -225,20 +214,20 @@ pub(super) fn view(app: &YaacApp) -> Value {
         )
     } else if let Some(d) = &state.mode_confirm {
         let v = mode_confirm::view(state, d);
-        let body = [vec![format!("{}{}{}", v.body.0, v.mode_name, v.body.1)], v.lines, vec![v.footer]]
-            .concat()
-            .join("\n");
-        let mut dialog = form("mode", &v.title, &body, &v.confirm_label, vec![]);
+        let mut dialog = described("mode", mode_confirm::dialog(&v, d, u.mode_workers_open));
         if !d.workers.is_empty() {
-            dialog["workers"] = json!(d.workers.iter().map(|r| &r.label).collect::<Vec<_>>());
+            dialog["workers"] = json!(true);
             dialog["instance"] = json!(format!("{:?}/{}", d.target, d.mode));
         }
         dialog
     } else if u.ultrafast_confirm.as_ref().and_then(|draft| app.composer_speed(draft)).is_some_and(|control| control.offers_ultrafast) {
-        use yaac_core::controls::{ULTRAFAST_CONFIRM_BODY, ULTRAFAST_CONFIRM_TITLE};
-        form("ultrafast", ULTRAFAST_CONFIRM_TITLE, ULTRAFAST_CONFIRM_BODY, "Enable Ultrafast", vec![])
+        described("ultrafast", dialog_view::ultrafast_consent())
+    } else if let Some((thread, address, error)) = &u.open_address {
+        let mut dialog = described("openAddress", dialog_view::open_address(address, error.as_deref()));
+        dialog["instance"] = json!(thread.address());
+        dialog
     } else if let Some(d) = &u.update_now {
-        form("update", &d.title, &d.body, "Update now", vec![])
+        described("update", d.view())
     } else {
         Value::Null
     }
@@ -444,6 +433,8 @@ pub(super) fn command(app: &mut YaacApp, name: &str, p: &Value) -> Result<(), St
             "project" => u.create_project = None,
             "fork" => u.fork = None,
             "update" => u.update_now = None,
+            "openAddress" => u.open_address = None,
+            "scene" => u.scene_dialog = None,
             "mode" => app.apply(vec![Action::CancelMode]),
             "ultrafast" => u.ultrafast_confirm = None,
             "quit" => u.quit_confirm = false,
@@ -452,8 +443,12 @@ pub(super) fn command(app: &mut YaacApp, name: &str, p: &Value) -> Result<(), St
         }
         return Ok(());
     }
-    if name == "dialog.action" && id == "mode" && p["action"] == "all" && current["workers"].is_array() {
+    if name == "dialog.action" && id == "mode" && p["action"] == "all" && current["workers"] == true {
         app.apply(vec![Action::ConfirmModeTree]);
+        return Ok(());
+    }
+    if name == "dialog.action" && id == "mode" && p["action"] == "workers" && current["workers"] == true {
+        app.ui.mode_workers_open = !app.ui.mode_workers_open;
         return Ok(());
     }
     if name == "dialog.action" && id == "project" {
@@ -464,6 +459,22 @@ pub(super) fn command(app: &mut YaacApp, name: &str, p: &Value) -> Result<(), St
     }
     if name == "dialog.change" {
         match id {
+            "rename" => {
+                if let Some((_, title)) = &mut app.ui.rename && let Some(text) = v["title"].as_str() {
+                    *title = text.to_owned();
+                }
+            }
+            "openAddress" => {
+                if let Some((_, address, error)) = &mut app.ui.open_address && let Some(text) = v["address"].as_str() {
+                    *address = text.to_owned();
+                    *error = None;
+                }
+            }
+            "delete" => {
+                if let Some(d) = &mut app.ui.delete && let Some(checked) = v["harness"].as_bool() {
+                    d.also_in_harness = checked;
+                }
+            }
             "mute" => {
                 if let Some(d) = &mut app.ui.mute {
                     update_mute(d, v);
@@ -518,6 +529,18 @@ pub(super) fn command(app: &mut YaacApp, name: &str, p: &Value) -> Result<(), St
                 .take()
                 .map(|(key, _)| Action::Rename(key, value.to_owned()))
         }
+        "openAddress" => {
+            let Some((thread, address, _)) = app.ui.open_address.as_ref() else { return Ok(()) };
+            let thread = thread.clone();
+            let address = v["address"].as_str().unwrap_or(address).to_owned();
+            if address.trim().is_empty() { return Ok(()) }
+            app.preview_ui.external_address.clone_from(&address);
+            app.ui.open_address = match app.browsers.external_address(&mut app.client, &thread, &address) {
+                Ok(()) => None,
+                Err(error) => Some((thread, address, Some(error))),
+            };
+            None
+        }
         "hubRename" => app.ui.hub_rename.take().map(|(key, _)| Action::RenameHub(key, string(v, "label").to_owned())),
         "archive" => app
             .ui
@@ -527,7 +550,7 @@ pub(super) fn command(app: &mut YaacApp, name: &str, p: &Value) -> Result<(), St
         "delete" => app.ui.delete.as_ref().map(|d| {
             Action::Delete(
                 d.key.clone(),
-                d.harness_label.is_some() && v["also"] == true,
+                d.harness_label.is_some() && v["harness"].as_bool().or(v["also"].as_bool()).unwrap_or(d.also_in_harness),
             )
         }),
         "bulkArchive" => app
@@ -590,6 +613,7 @@ pub(super) fn command(app: &mut YaacApp, name: &str, p: &Value) -> Result<(), St
                 v["keepChildren"].as_bool().unwrap_or(d.keep_children),
             ))
         }
+        "scene" => { app.ui.scene_dialog = None; None }
         "mode" => Some(Action::ConfirmMode),
         "ultrafast" => Some(Action::ConfirmUltrafast),
         "quit" => {
@@ -672,14 +696,16 @@ mod tests {
     fn worker_mode_dialog_routes_the_listed_workers() {
         let mut app = crate::app::tests::worker_mode_dialog(&egui::Context::default());
         let dialog = view(&app);
-        let workers = dialog["workers"].as_array().unwrap();
-        assert!(workers.iter().any(|w| w.as_str().unwrap().contains("interrupt and resume")));
-        assert!(dialog["body"].as_str().unwrap().contains("1 running worker"));
+        let body = dialog["presentation"]["body"].as_array().unwrap();
+        let workers = body.iter().find(|block| block["kind"] == "disclosure" && block["name"] == "workers")
+            .and_then(|block| block["body"].as_str()).unwrap();
+        assert!(workers.contains("interrupt and resume"));
+        assert!(body.iter().any(|block| block.to_string().contains("1 running worker")));
         command(&mut app, "dialog.action", &json!({
             "id": "mode", "instance": dialog["instance"], "action": "all"
         })).unwrap();
         let calls = app.demo.as_ref().unwrap().requests();
-        assert_eq!(calls.iter().filter(|(_, method, _)| method == "thread/setMode").count(), workers.len() + 1);
+        assert_eq!(calls.iter().filter(|(_, method, _)| method == "thread/setMode").count(), workers.lines().count() + 1);
     }
 
     #[test]

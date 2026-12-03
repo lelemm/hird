@@ -54,6 +54,7 @@ internal static class DesignResources
             resources[key + ".vertical"] = new Thickness(0, value, 0, value);
             resources[key + ".horizontal"] = new Thickness(value, 0, value, 0);
             resources[key + ".top"] = new Thickness(0, value, 0, 0);
+            resources[key + ".left"] = new Thickness(value, 0, 0, 0);
             resources[key + ".right"] = new Thickness(0, 0, value, 0);
             resources[key + ".bottom"] = new Thickness(0, 0, 0, value);
         }

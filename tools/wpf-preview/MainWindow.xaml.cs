@@ -22,7 +22,7 @@ public partial class MainWindow : Window
     private bool settingsOpen;
     private bool closed;
     private string? activeDialog;
-    private Window? dialog;
+    private ModalSurface? dialog;
     private double fontScale = 1;
     private bool firstRun;
     private readonly Cursor previewCursor;
@@ -133,7 +133,6 @@ public partial class MainWindow : Window
         fontScale = scale;
         Application.Current.Resources["YaacUiScale"] = new ScaleTransform(scale, scale);
         WindowChrome.GetWindowChrome(this).CaptionHeight = 42 * scale;
-        UpdateDialogWidth();
 
         // In-tree popups copy the accumulated layout transform when they open.
         ComposerPane.DismissPickers();
@@ -199,7 +198,7 @@ public partial class MainWindow : Window
             png.Frames.Add(BitmapFrame.Create(bitmap));
             using (var file = System.IO.File.Create(captureFile!))
                 png.Save(file);
-            SaveCommanderAnchors(root, captureFile!, dimensions);
+            SaveCaptureAnchors(root, captureFile!, dimensions);
             Application.Current.Shutdown();
         }
         catch (Exception error)
@@ -314,7 +313,7 @@ public partial class MainWindow : Window
         }
         if (frame.TryGetProperty("error", out var error))
         {
-            if (dialog is { IsVisible: true }) MessageBox.Show(dialog, error.GetString(), "YAAC");
+            if (dialog is { Visibility: Visibility.Visible }) ShowDialogError(error.GetString() ?? "");
             else SetLocalStatus(error.GetString());
         }
         if (frame.TryGetProperty("copy", out var copy)) Send("shell.copy", copy.GetString());
@@ -406,6 +405,7 @@ public partial class MainWindow : Window
         RenderStatusNotice();
         if (shell.TryGetProperty("stoppedWsl", out var stoppedWsl)) RenderWslNotifications(stoppedWsl);
         Palette.SetTheme(Text(shell, "theme"), shell.Value("customPalette"));
+        RefreshModalTheme();
         if (shell.TryGetProperty("commander", out var commands)) RenderCommander(commands);
         RenderHistory(SidebarPane.BackButton, shell, "back");
         RenderHistory(SidebarPane.ForwardButton, shell, "forward");
@@ -528,7 +528,6 @@ public partial class MainWindow : Window
     {
         AgentsPane.DismissFloatingCard();
         CloseRailHover();
-        dialog?.Hide();
         Hide();
     }
 
@@ -538,7 +537,6 @@ public partial class MainWindow : Window
         if (!IsVisible) Show();
         if (WindowState == WindowState.Minimized) WindowState = visibleState;
         Activate();
-        if (dialog is { IsVisible: false }) dialog.Show();
     }
 
     private void QuitWindow()
@@ -698,6 +696,16 @@ public partial class MainWindow : Window
     {
         ReportBrowserInput(ThreadContent.IsKeyboardFocusWithin);
         var key = args.Key == Key.System ? args.SystemKey : args.Key;
+        if (TopModal is { } modal)
+        {
+            if (!modal.IsKeyboardFocusWithin)
+            {
+                modal.Focus();
+                args.Handled = true;
+            }
+            else modal.HandleEscape(args);
+            return;
+        }
         if (InboxOverlay.IsVisible)
         {
             if (key == Key.Escape && Keyboard.Modifiers == ModifierKeys.None)
@@ -782,7 +790,7 @@ public partial class MainWindow : Window
     private void WindowMouse(object sender, MouseButtonEventArgs args)
     {
         ReportBrowserInput(ThreadContent.IsMouseOver);
-        if (SettingsPane.IsRecordingShortcut || CommanderOverlay.IsVisible || ImageOverlay.IsVisible || InboxOverlay.IsVisible ||
+        if (TopModal is not null || SettingsPane.IsRecordingShortcut || CommanderOverlay.IsVisible || ImageOverlay.IsVisible || InboxOverlay.IsVisible ||
             BrowserPane.IsMouseOver) return;
         var logical = args.ChangedButton switch
         {

@@ -78,7 +78,7 @@ public partial class MainWindow
     {
         if (!IsActive || !IsVisible || WindowState == WindowState.Minimized ||
             inboxKey is not null || inboxOpening is not null || queuedInboxDialogs.Count == 0 ||
-            ImageOverlay.IsVisible || CommanderOverlay.IsVisible || dialog is { IsVisible: true })
+            ImageOverlay.IsVisible || CommanderOverlay.IsVisible || TopModal is not null)
             return;
         OpenInbox(queuedInboxDialogs[0]);
     }

@@ -11,9 +11,9 @@ namespace Yaac.WpfPreview;
 
 public partial class MainWindow
 {
-    private void SaveCommanderAnchors(FrameworkElement root, string file, Size size)
+    private void SaveCaptureAnchors(FrameworkElement root, string file, Size size)
     {
-        if (CommanderOverlay.Visibility != Visibility.Visible) return;
+        if (CommanderOverlay.Visibility != Visibility.Visible && TopModal is null) return;
         var anchors = new Dictionary<string, object>();
         void Record(string id, Rect visual, bool hit = false, Rect? text = null)
         {
@@ -24,43 +24,60 @@ public partial class MainWindow
             anchors[id] = fields;
         }
 
-        Record("commander", BoundsIn(CommanderCard, root));
-        var query = BoundsIn(CommanderQuery, root);
-        var queryText = CommanderQuery.Text.Length > 0
-            ? MeasureCaptureText(CommanderQuery, CommanderQuery.Text, query)
-            : TextBounds(CommanderPlaceholder, root);
-        Record("commander.query", query, true, queryText);
-        if (CommanderBack.Visibility == Visibility.Visible)
-            Record("commander.back", BoundsIn(CommanderBack, root), true);
-
-        var scroll = CommanderRows.Template.FindName("ResultsViewport", CommanderRows) as ScrollViewer;
-        if (scroll?.Template.FindName("PART_ScrollContentPresenter", scroll) is ScrollContentPresenter viewport)
+        if (TopModal is { } dialog)
         {
-            var clip = BoundsIn(viewport, root);
-            foreach (var item in CommanderRows.Items.OfType<ListBoxItem>())
+            var id = AutomationProperties.GetAutomationId(dialog);
+            Record(id, BoundsIn(dialog, root));
+            if (CaptureDescendant<TextBlock>(dialog, "Heading") is { } title)
+                Record(id + ".title", BoundsIn(title, root), text: TextBounds(title, root));
+            foreach (var control in CaptureControls(dialog))
             {
-                var id = AutomationProperties.GetAutomationId(item);
-                var visible = Rect.Intersect(BoundsIn(item, root), clip);
-                if (visible.IsEmpty || visible.Height <= 0) continue;
-                var label = CaptureDescendant<TextBlock>(item, "Title");
-                var text = label is null ? Rect.Empty : Rect.Intersect(visible, TextBounds(label, root));
-                Record(id, id == "commander.empty" ? text : visible, item.Tag is string, text);
-                if (CaptureDescendant<TextBlock>(item, "Trailing") is { } trailing)
+                var anchor = AutomationProperties.GetAutomationId(control);
+                if (anchor.StartsWith(id + ".", StringComparison.Ordinal) && control.Visibility == Visibility.Visible)
+                    Record(anchor, BoundsIn(control, root), hit: true);
+            }
+        }
+        else
+        {
+            Record("commander", BoundsIn(CommanderCard, root));
+            var query = BoundsIn(CommanderQuery, root);
+            var queryText = CommanderQuery.Text.Length > 0
+                ? MeasureCaptureText(CommanderQuery, CommanderQuery.Text, query)
+                : TextBounds(CommanderPlaceholder, root);
+            Record("commander.query", query, true, queryText);
+            if (CommanderBack.Visibility == Visibility.Visible)
+                Record("commander.back", BoundsIn(CommanderBack, root), true);
+
+            var scroll = CommanderRows.Template.FindName("ResultsViewport", CommanderRows) as ScrollViewer;
+            if (scroll?.Template.FindName("PART_ScrollContentPresenter", scroll) is ScrollContentPresenter viewport)
+            {
+                var clip = BoundsIn(viewport, root);
+                foreach (var item in CommanderRows.Items.OfType<ListBoxItem>())
                 {
-                    var ink = Rect.Intersect(visible, TextBounds(trailing, root));
-                    Record(id + ".shortcut", ink, text: ink);
+                    var id = AutomationProperties.GetAutomationId(item);
+                    var visible = Rect.Intersect(BoundsIn(item, root), clip);
+                    if (visible.IsEmpty || visible.Height <= 0) continue;
+                    var label = CaptureDescendant<TextBlock>(item, "Title");
+                    var text = label is null ? Rect.Empty : Rect.Intersect(visible, TextBounds(label, root));
+                    Record(id, id == "commander.empty" ? text : visible, item.Tag is string, text);
+                    if (CaptureDescendant<TextBlock>(item, "Trailing") is { } trailing)
+                    {
+                        var ink = Rect.Intersect(visible, TextBounds(trailing, root));
+                        Record(id + ".shortcut", ink, text: ink);
+                    }
+                }
+                if (scroll.Template.FindName("PART_VerticalScrollBar", scroll) is ScrollBar { Visibility: Visibility.Visible } bar
+                    && bar.Template.FindName("PART_Track", bar) is Track track
+                    && CaptureDescendant<Border>(track.Thumb, "Grip") is { } grip)
+                {
+                    anchors["commander.scroll"] = new
+                    {
+                        visual = RectValues(BoundsIn(grip, root)),
+                        hit = RectValues(BoundsIn(bar, root)),
+                    };
                 }
             }
-            if (scroll.Template.FindName("PART_VerticalScrollBar", scroll) is ScrollBar { Visibility: Visibility.Visible } bar
-                && bar.Template.FindName("PART_Track", bar) is Track track
-                && CaptureDescendant<Border>(track.Thumb, "Grip") is { } grip)
-            {
-                anchors["commander.scroll"] = new
-                {
-                    visual = RectValues(BoundsIn(grip, root)),
-                    hit = RectValues(BoundsIn(bar, root)),
-                };
-            }
+
         }
 
         File.WriteAllText(Path.ChangeExtension(file, ".anchors.json"), JsonSerializer.Serialize(new
@@ -88,6 +105,16 @@ public partial class MainWindow
     }
 
     private static double[] RectValues(Rect rect) => [rect.X, rect.Y, rect.Width, rect.Height];
+
+    private static IEnumerable<FrameworkElement> CaptureControls(DependencyObject root)
+    {
+        for (int i = 0; i < VisualTreeHelper.GetChildrenCount(root); ++i)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            if (child is FrameworkElement element) yield return element;
+            foreach (var descendant in CaptureControls(child)) yield return descendant;
+        }
+    }
 
     private static T? CaptureDescendant<T>(DependencyObject root, string name) where T : FrameworkElement
     {
