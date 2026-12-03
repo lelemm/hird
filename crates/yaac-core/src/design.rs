@@ -6,6 +6,7 @@
 
 use serde_json::{Value, json};
 
+pub mod icon;
 pub mod sheet;
 
 /// The interaction state a component is drawn in. Production code fills it from the toolkit's
@@ -256,6 +257,7 @@ pub fn metrics() -> Value {
             "inputPadY": control::INPUT_PAD_Y, "toggleW": control::TOGGLE_W, "toggleH": control::TOGGLE_H,
             "check": control::CHECK, "checkRadius": control::CHECK_RADIUS, "meterW": control::METER_W, "meterH": control::METER_H,
         },
+        "icons": icon::TABLE.iter().map(|(name, code, _)| ((*name).to_owned(), json!(u32::from(*code)))).collect::<serde_json::Map<String, Value>>(),
         "shell": { "titlebar": shell::TITLEBAR, "columnMax": shell::COLUMN_MAX, "columnMin": shell::COLUMN_MIN },
         "menu": { "pad": menu::PAD, "header": menu::HEADER, "width": menu::WIDTH },
     })
@@ -286,9 +288,10 @@ mod tests {
     #[test]
     fn the_table_names_every_group() {
         let m = metrics();
-        for key in ["space", "type", "radius", "row", "line", "scroll", "depth", "control", "menu", "shell"] {
+        for key in ["space", "type", "radius", "row", "line", "scroll", "depth", "control", "menu", "shell", "icons"] {
             assert!(m[key].is_object(), "{key}");
         }
         assert_eq!(m["type"]["title"]["size"], 20.0);
+        assert_eq!(m["icons"]["more"], 0xEA7C);
     }
 }

@@ -174,6 +174,7 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("ux-states-dock", "ux-states"),
     ("ux-states-controls", "ux-states"),
     ("ux-states-disclosure", "ux-states"),
+    ("ux-states-icons", "ux-states"),
 ];
 
 /// The state sheets' size and zoom.

@@ -15,7 +15,7 @@ use super::{Interaction, control, menu, row, space, text};
 pub type Rect = [f32; 4];
 
 /// The pages, by id. The screenshot scene of page `p` is `ux-states-<p>`.
-pub const PAGES: [&str; 4] = ["rows", "dock", "controls", "disclosure"];
+pub const PAGES: [&str; 5] = ["rows", "dock", "controls", "disclosure", "icons"];
 
 /// Every page's size in logical units.
 pub const SIZE: [f32; 2] = [1280.0, 800.0];
@@ -90,6 +90,8 @@ pub enum Component {
     ControlRow(ControlRow),
     Menu(Menu),
     /// `Show 12 inactive agents` ↔ `Show fewer`; the state's `open` picks the label.
+    /// One icon of the table: the glyph at 16 and at 12, its name and codepoint.
+    Icon(IconCell),
     ShowMore(Reveal),
     /// A dialog section: `Show transcript preview` ↔ `Hide preview`.
     SectionToggle(Reveal),
@@ -427,6 +429,15 @@ impl Menu {
     }
 }
 
+/// An icon of [`super::icon::TABLE`].
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IconCell {
+    pub name: String,
+    pub code: u32,
+    pub set: String,
+}
+
 /// A disclosure whose verb changes: the closed and the open label.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -442,6 +453,7 @@ pub fn page(id: &str) -> Option<Page> {
         "dock" => Some(dock()),
         "controls" => Some(controls()),
         "disclosure" => Some(disclosure()),
+        "icons" => Some(icons()),
         _ => None,
     }
 }
@@ -974,6 +986,23 @@ fn disclosure() -> Page {
     y += CAPTION;
     b.captioned("show-more.closed", "Show more · closed", [cols[0].0, y, cols[0].1, row::ONE], Interaction::default(), Component::ShowMore(more.clone()));
     b.captioned("show-more.open", "Show more · open", [cols[1].0, y, cols[1].1, row::ONE], open, Component::ShowMore(more));
+    b.page
+}
+
+/// Every icon of the table, in its order: 8 to a line, each cell 32 high (glyph at 16, glyph
+/// at 12, name and codepoint).
+fn icons() -> Page {
+    let mut b = Builder::new("icons");
+    let cols = columns(MARGIN, SIZE[0] - MARGIN * 2.0, 6);
+    let mut y = MARGIN;
+    for (i, (name, code, set)) in super::icon::TABLE.iter().enumerate() {
+        let (x, w) = cols[i % cols.len()];
+        if i > 0 && i % cols.len() == 0 {
+            y += row::ONE;
+        }
+        let c = Component::Icon(IconCell { name: s(name), code: u32::from(*code), set: s(set) });
+        b.plain(format!("icon.{name}"), [x, y, w, row::ONE], Interaction::default(), c);
+    }
     b.page
 }
 

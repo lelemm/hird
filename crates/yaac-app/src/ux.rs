@@ -65,6 +65,16 @@ pub(crate) fn font(t: Type) -> FontId {
     if t.bold { FontId::new(t.size, FontFamily::Name("bold".into())) } else { FontId::proportional(t.size) }
 }
 
+/// The icon face at `size`.
+pub(crate) fn icon_font(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name(crate::theme::ICONS.into()))
+}
+
+/// An icon of `yaac_core::design::icon`, centred at `c`, `size` high. Returns its ink box.
+pub(crate) fn glyph(painter: &Painter, c: Pos2, size: f32, code: char, color: Color32) -> Rect {
+    painter.text(c, egui::Align2::CENTER_CENTER, code, icon_font(size), color)
+}
+
 /// The monospace role.
 pub(crate) fn mono() -> FontId {
     FontId::monospace(text::MONO.size)

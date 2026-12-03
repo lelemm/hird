@@ -337,6 +337,9 @@ pub(crate) fn visuals(p: &Palette) -> Visuals {
 }
 
 /// Use the bundled Nerd Font for text, bold labels, and code, with fallback for other scripts.
+/// The font family of the icon glyphs.
+pub(crate) const ICONS: &str = "icons";
+
 pub(crate) fn install_fonts(ctx: &egui::Context) {
     ctx.set_fonts(base_fonts());
 }
@@ -381,6 +384,9 @@ pub(crate) fn base_fonts() -> egui::FontDefinitions {
         fonts.font_data.insert(name.to_owned(), std::sync::Arc::new(egui::FontData::from_static(data)));
         fonts.families.entry(family).or_default().insert(0, name.to_owned());
     }
+    // The icons (yaac_core::design::icon): always the bundled face, whatever text font the
+    // user picks.
+    fonts.families.insert(FontFamily::Name(ICONS.into()), vec!["ubuntu-sans-ui".to_owned()]);
     let picker_family = fonts.families[&FontFamily::Proportional].clone();
     fonts.families.insert(FontFamily::Name("picker-sample".into()), picker_family);
     fonts

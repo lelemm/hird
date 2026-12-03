@@ -151,6 +151,19 @@ fn cell(ui: &Ui, p: &Palette, origin: Pos2, c: &Cell) -> Vec<(String, Painted)> 
             out.extend(items.into_iter().enumerate().map(|(i, q)| (format!("item-{}", i + 1), q)));
             out
         }
+        Component::Icon(ic) => {
+            let painter = ui.painter();
+            let code = char::from_u32(ic.code).unwrap_or('?');
+            let big = Rect::from_min_size(pos2(r.left() + row::PAD_X, r.center().y - row::SLOT / 2.0), egui::Vec2::splat(row::SLOT));
+            let ink = ux::glyph(painter, big.center(), row::ICON, code, p.text);
+            let small = Rect::from_min_size(pos2(big.right() + row::GAP, r.center().y - row::SLOT / 2.0), egui::Vec2::splat(row::SLOT));
+            ux::glyph(painter, small.center(), text::CAPTION.size, code, p.text);
+            let label = format!("{}  {:04X}", ic.name, ic.code);
+            let g = ui.fonts_mut(|f| f.layout_no_wrap(label, ux::font(text::CAPTION), p.text2));
+            let tr = Rect::from_min_size(pos2(small.right() + row::GAP, r.center().y - g.size().y / 2.0), g.size());
+            painter.galley(tr.min, g, p.text2);
+            vec![(String::new(), Painted { visual: ink, hit: r, text: Some(tr) })]
+        }
         Component::ShowMore(v) | Component::SectionToggle(v) => one(ux::disclosure_line(ui, p, r, st, if st.open { &v.open } else { &v.closed })),
     }
 }
