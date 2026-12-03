@@ -688,6 +688,8 @@ any other. Each provider adapter has a test proving the model can tell an agent'
 - The first receipt after creating or compacting the mesh log waits for the active name to
   be published durably. A failed append or fsync withholds the receipt and fences further
   writes to that log until restart. A partial record is recovered at the end of the file.
+- A mesh policy or relationship snapshot is published through a data and directory barrier
+  before an operation relies on the replacement.
 - Being *stored in the mailbox* and being *consumed by a turn* are tracked separately. Before
   `yaacd` asks the harness to accept the message, it records the intent on disk. Once the
   harness acknowledges, it records the turn id. A timeout, disconnect, or daemon crash during

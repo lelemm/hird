@@ -6,12 +6,20 @@ import * as path from "node:path";
 import { randomBytes } from "node:crypto";
 import { recordCount, recordTime } from "./load.js";
 import { recoverFileLines } from "./recovery.js";
+import { syncDirectory, writeAtomic } from "./fsx.js";
 
 const MAX_PENDING_BYTES = 64 * 1024 * 1024;
 const MAX_RUNNING = 2;
 const MAX_BATCH_BYTES = 256 * 1024;
 const MAX_BATCH_RECORDS = 512;
+const MAX_SNAPSHOT_CHUNK_BYTES = 64 * 1024;
 const WRITE_OVERHEAD = 128;
+
+export class UnknownPublication extends Error {
+  constructor(file: string, cause: unknown) {
+    super(`could not confirm durable publication of ${file}: ${(cause as Error).message}`, { cause });
+  }
+}
 
 function append(fd: number, bytes: Buffer): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -166,16 +174,42 @@ export class Persistence {
     return this.submitReplacement(file, kind, data, durable, false).then(() => {});
   }
 
+  /** Serializes an authoritative snapshot through a fixed-size buffer. */
+  replaceStream(file: string, kind: string, parts: Iterable<string>): Promise<void> {
+    return this.submitReplacement(file, kind, parts, true, false).then(() => {});
+  }
+
+  /** Publication for call sites that still run synchronously, guarded by this owner's lifetime. */
+  replaceSync(file: string, kind: string, data: string, durable = true, ancestorDirectories: readonly string[] = []): void {
+    file = path.resolve(file);
+    if (this.stopping) throw new Error(`${kind}: persistence is stopping`);
+    if (this.logs.has(file) || this.replacements.has(file)) throw new Error(`${kind}: file already has a writer`);
+    if (this.failures.has(file)) throw this.failures.get(file);
+    let installed = false;
+    try {
+      writeAtomic(file, data);
+      installed = true;
+      if (durable) {
+        syncDirectory(path.dirname(file));
+        for (const directory of ancestorDirectories) syncDirectory(directory);
+      }
+    } catch (error) {
+      this.failed(kind, error, durable ? file : undefined);
+      throw installed && durable ? new UnknownPublication(file, error) : error;
+    }
+  }
+
   /** Optional pruning may keep the old inode. A renamed inode still owes publication. */
   rotateAtStartup(file: string, kind: string, data: string): Promise<boolean> {
     return this.submitReplacement(file, kind, data, true, true);
   }
 
-  private submitReplacement(file: string, kind: string, data: string, durable: boolean, maintenance: boolean): Promise<boolean> {
+  private submitReplacement(file: string, kind: string, data: string | Iterable<string>, durable: boolean, maintenance: boolean): Promise<boolean> {
     file = path.resolve(file);
     if (this.logs.has(file)) return Promise.reject(new Error(`${kind}: file already has an append writer`));
     if (this.failures.has(file)) return Promise.reject(this.failures.get(file));
-    const bytes = Buffer.byteLength(data);
+    const bytes = typeof data === "string" ? Buffer.byteLength(data) : Math.min(MAX_SNAPSHOT_CHUNK_BYTES, this.maxPendingBytes - WRITE_OVERHEAD);
+    if (typeof data !== "string" && bytes < 6) return this.queueFull(kind);
     if (!this.fits(bytes)) {
       const error = new Error(`${kind}: replacement exceeds the persistence byte limit`);
       if (!maintenance) return Promise.reject(error);
@@ -188,7 +222,9 @@ export class Persistence {
     }
     if (!maintenance && !this.reserve(bytes)) return this.queueFull(kind);
     const previous = this.replacements.get(file) ?? Promise.resolve();
+    const generation = this.generation;
     const done = previous.catch(() => {}).then(() => this.perform(async () => {
+      if (generation !== this.generation) throw new Error(`${kind}: writer generation has closed`);
       if (this.failures.has(file)) throw this.failures.get(file);
       const started = performance.now();
       const dir = path.dirname(file);
@@ -197,7 +233,8 @@ export class Persistence {
       try {
         const handle = await fs.promises.open(temp, "wx", 0o600);
         try {
-          await completeWrite(Buffer.from(data), (bytes) => handle.write(bytes).then(({ bytesWritten }) => bytesWritten), file);
+          const chunks = typeof data === "string" ? [Buffer.from(data)] : encodeChunks(data, bytes);
+          for (const chunk of chunks) await completeWrite(chunk, (remaining) => handle.write(remaining).then(({ bytesWritten }) => bytesWritten), file);
           if (durable) await measuredSync(kind, () => handle.sync());
         } finally {
           await handle.close();
@@ -217,7 +254,7 @@ export class Persistence {
           return installed;
         }
         this.failed(kind, error, durable ? file : undefined);
-        throw error;
+        throw installed && durable ? new UnknownPublication(file, error) : error;
       } finally {
         await fs.promises.rm(temp, { force: true }).catch(() => {});
         recordTime(`async replace ${kind}`, started);
@@ -245,6 +282,20 @@ export class Persistence {
       this.generation++;
       return sealed.every(Boolean) && this.failures.size === 0 && this.unpublishedReplacements.size === 0;
     })();
+  }
+}
+
+function* encodeChunks(parts: Iterable<string>, maxBytes: number): Generator<Buffer> {
+  // A UTF-16 code unit takes up to three UTF-8 bytes. Keep a surrogate pair together.
+  const width = Math.floor(maxBytes / 3);
+  for (const part of parts) {
+    for (let offset = 0; offset < part.length;) {
+      let end = Math.min(part.length, offset + width);
+      const last = part.charCodeAt(end - 1);
+      if (end < part.length && last >= 0xd800 && last <= 0xdbff) end--;
+      yield Buffer.from(part.slice(offset, end));
+      offset = end;
+    }
   }
 }
 

@@ -9,7 +9,7 @@
 import { RpcError } from "../protocol/rpc.js";
 import type { ErrorObject } from "../protocol/generated/types.js";
 import { natural, recoveryObject } from "../util/recovery.js";
-import { type DurableLog, type Persistence } from "../util/persist.js";
+import { UnknownPublication, type DurableLog, type Persistence } from "../util/persist.js";
 
 type Outcome = { ok: true; result: unknown } | { ok: false; error: ErrorObject };
 
@@ -170,7 +170,8 @@ export class OpLog {
             this.records.delete(opId);
             throw error.error;
           }
-          const rpc = error instanceof RpcError ? error : new RpcError("internal_error", (error as Error)?.message ?? String(error));
+          const rpc = error instanceof UnknownPublication ? this.unknown(method, opId) :
+            error instanceof RpcError ? error : new RpcError("internal_error", (error as Error)?.message ?? String(error));
           outcome = { ok: false, error: rpc.toObject() };
         }
       }

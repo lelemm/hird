@@ -43,7 +43,8 @@ import type {
 import { RpcError } from "../../protocol/rpc.js";
 import { ClaudeCommands, claudeCommandLogs } from "./commands.js";
 import { Emitter } from "../../util/emitter.js";
-import { readJson, sha256Hex, writeJsonAtomic } from "../../util/fsx.js";
+import { readJson, sha256Hex } from "../../util/fsx.js";
+import { Persistence } from "../../util/persist.js";
 import type {
   ExternalControl,
   ForkOptions,
@@ -348,6 +349,7 @@ export interface ClaudeProviderOptions {
   env: NodeJS.ProcessEnv;
   /** Where the per-thread settings are kept. */
   stateDir: string;
+  persistence?: Persistence;
   storeToolImage?: StoreToolImage;
   /** Close a live query after this long without a turn, an open request, or background work. 0: never. */
   idleMs?: number;
@@ -500,6 +502,7 @@ export class ClaudeProvider implements HarnessProvider {
   private dictateAvailable = false;
   private directVoiceAvailable = false;
   private harnessVersion: string | null = null;
+  private readonly persistence: Persistence;
 
   constructor(readonly options: ClaudeProviderOptions) {
     this.cli = options.cli ?? (options.executable ? realCli(options.executable, options.env) : null);
@@ -507,6 +510,7 @@ export class ClaudeProvider implements HarnessProvider {
     this.maxLive = Math.max(1, options.maxLive ?? DEFAULT_MAX_LIVE);
     this.controlCacheMs = options.controlCacheMs ?? 1000;
     this.log = options.log ?? (() => {});
+    this.persistence = options.persistence ?? new Persistence(this.log);
     fs.mkdirSync(options.stateDir, { recursive: true, mode: 0o700 });
     this.stateFile = path.join(options.stateDir, "threads.json");
     this.settings = readJson<Record<NativeId, ThreadSettings>>(this.stateFile) ?? {};
@@ -518,7 +522,7 @@ export class ClaudeProvider implements HarnessProvider {
       cwd: options.stateDir,
       log: this.log,
     });
-    this.children = new ChildrenFile(path.join(options.stateDir, "children.json"), options.processes ?? systemProcesses, this.log);
+    this.children = new ChildrenFile(path.join(options.stateDir, "children.json"), options.processes ?? systemProcesses, this.log, this.persistence);
     for (const e of this.children.load()) this.adoptOrphan(e);
   }
 
@@ -587,7 +591,7 @@ export class ClaudeProvider implements HarnessProvider {
   }
 
   private save(): void {
-    writeJsonAtomic(this.stateFile, this.settings);
+    this.persistence.replaceSync(this.stateFile, "claude/threads.json", JSON.stringify(this.settings));
   }
 
   private requireExecutable(): string {
@@ -2561,6 +2565,7 @@ export const claudeProviderFactory: ProviderFactory = {
       executable: findExecutable({ ...base, ...cfg }, cfg[EXECUTABLE_VAR] ?? null),
       env: childEnv(base, cfg),
       stateDir: ctx.stateDir,
+      persistence: ctx.persistence,
       storeToolImage: ctx.storeToolImage,
       idleMs: intVar(cfg[IDLE_MS_VAR] ?? base[IDLE_MS_VAR], DEFAULT_IDLE_MS),
       maxLive: intVar(cfg[MAX_LIVE_VAR] ?? base[MAX_LIVE_VAR], DEFAULT_MAX_LIVE) || DEFAULT_MAX_LIVE,

@@ -82,7 +82,7 @@ import { CompactionUnconfirmed } from "../providers/types.js";
 import { ProviderRegistry, type Instance } from "../providers/registry.js";
 import { restoreGeneratedImage } from "../providers/codex/mapping.js";
 import { Emitter } from "../util/emitter.js";
-import { ensureDir, nowIso, randomId, readJson, sha256Hex, syncDirectory, writeJsonAtomic, writeJsonDurable } from "../util/fsx.js";
+import { ensureDir, nowIso, randomId, readJson, sha256Hex, syncDirectory } from "../util/fsx.js";
 import { OUTPUT_HEAD_BYTES, Projection, applyDelta, clone, utf8Head } from "./items.js";
 import { CommandExplanations } from "./command-explanations.js";
 import { lastSeqOf, type JournalEntry, type JournalOptions } from "./journal.js";
@@ -451,9 +451,9 @@ export class Core {
     syncDirectory(opts.home);
     this.uploads = new UploadStore(opts.tempDir);
     this.registry = new ProviderRegistry(opts.home, opts.env, opts.log, (id) => this.clearInstanceCommands(id),
-      (bytes, name) => this.uploads.storeToolImage(bytes, name));
+      (bytes, name) => this.uploads.storeToolImage(bytes, name), opts.persistence);
     for (const f of opts.factories) this.registry.registerKind(f);
-    this.index = new ThreadIndex(opts.home, opts.cleanStart);
+    this.index = new ThreadIndex(opts.home, opts.cleanStart, opts.persistence);
     this.channels = new Channels(opts.home, {
       thread: (id, nativeThreadId) => {
         const rt = id ? this.threads.get(id) : this.threadForDialog(nativeThreadId);
@@ -467,12 +467,13 @@ export class Core {
       broadcast: (method, params) => this.broadcast(method, params),
       activity: () => setImmediate(() => this.activity.emit()),
       log: opts.log,
-    });
-    this.projects = new ProjectStore(path.join(opts.home, "projects.json"));
-    this.folderTrust = new FolderTrust(path.join(opts.home, "folder-trust.json"), opts.log);
+    }, opts.persistence);
+    syncDirectory(opts.home);
+    this.projects = new ProjectStore(path.join(opts.home, "projects.json"), opts.persistence);
+    this.folderTrust = new FolderTrust(path.join(opts.home, "folder-trust.json"), opts.log, opts.persistence);
     this.git = gitRunner(opts.env);
     this.gitLimiter = new Limiter(Math.max(1, opts.gitConcurrency ?? 2));
-    this.gitStatus = new GitStatusStore(path.join(opts.home, "git-status.json"), this.git, this.gitLimiter, (root) => this.onGitChanged(root));
+    this.gitStatus = new GitStatusStore(path.join(opts.home, "git-status.json"), this.git, this.gitLimiter, (root) => this.onGitChanged(root), opts.persistence);
     this.registry.onEvent((instance, event) => this.onProviderEvent(instance, event));
     this.commandExplanations = new CommandExplanations(this.registry);
     this.troubleshooter = new Troubleshooter(this.registry);
@@ -525,7 +526,7 @@ export class Core {
     await this.scanAll();
     // Queued user messages are delivered with no window attached.
     for (const rt of this.allThreads()) if (rt.userQueue.length > 0) this.pump(rt);
-    void this.refreshProjectRepos();
+    void this.refreshProjectRepos().catch((error) => this.opts.log(`could not refresh project repositories: ${error}`));
     // Resolve older records and retry previous misses in the background.
     for (const rt of this.allThreads()) if (!rt.record.repoResolved || !rt.record.repo) void this.resolveProject(rt);
     const every = this.opts.gitRefreshMs ?? DEFAULT_GIT_REFRESH_MS;
@@ -571,7 +572,7 @@ export class Core {
         || typeof record.native !== "string" || typeof record.cwd !== "string") {
         throw new RecoveryError(file, "invalid thread record");
       }
-      const rt = new ThreadRuntime(record, dir);
+      const rt = new ThreadRuntime(record, dir, this.opts.persistence);
       rt.loadRequests();
       rt.loadQueue();
       const runtime = rt.loadRuntime();
@@ -661,7 +662,9 @@ export class Core {
       // A durable ending wins over the runtime file, which may have survived a crash
       // between journaling the ending and clearing the runner.
       const end = turn ? journal.entries().findLast(({ event }) => event.type === "turnCompleted" && event.turnId === turn)?.event : undefined;
-      const running = turn && !end ? await this.probeRunningTurn(rt, NOW_INTERRUPT_WAIT_MS) : undefined;
+      const knownOwn = turn && rt.record.storeKey && this.storeNow(rt.record.instance) === rt.record.storeKey &&
+        journal.entries().some(({ event }) => event.type === "turnStarted" && event.turnId === turn && event.origin !== "external") ? turn : undefined;
+      const running = turn && !end ? await this.probeRunningTurn(rt, NOW_INTERRUPT_WAIT_MS, knownOwn) : undefined;
       const ended = turn !== null && rt.activeTurn === turn && (!!end || running === null);
       let interrupted = end?.type === "turnCompleted" && end.status.startsWith("interrupted");
       if (ended && !end && turn && [...rt.requests.values()].some(r => r.meshQuestion && r.turnId === turn && r.state === "pending")) {
@@ -920,7 +923,7 @@ export class Core {
         maxAgeDays: typeof u.maxAgeDays === "number" ? u.maxAgeDays : this.caps.maxAgeDays,
         maxThreads: typeof u.maxThreads === "number" ? u.maxThreads : this.caps.maxThreads,
       };
-      writeJsonAtomic(this.capsFile, { caps: next });
+      this.opts.persistence.replaceSync(this.capsFile, "discovery.json", JSON.stringify({ caps: next }));
       this.caps = next;
       this.broadcast("discovery/updated", { caps: { ...this.caps } });
       // Raised or switched off: more comes in; lowered: the index is trimmed.
@@ -1073,7 +1076,7 @@ export class Core {
       updatedAt: info.updatedAt,
       capped: true,
     };
-    const rt = new ThreadRuntime(record, path.join(this.threadsDir, threadDirName(id)));
+    const rt = new ThreadRuntime(record, path.join(this.threadsDir, threadDirName(id)), this.opts.persistence);
     rt.deleted = true; // never saved, never journaled
     return rt;
   }
@@ -1088,7 +1091,7 @@ export class Core {
     if (!ids) throw rpc("invalid_params", "threadIds must be a list of thread ids");
     const before = this.kept;
     this.kept = new Set(ids);
-    writeJsonAtomic(this.keepFile, { threadIds: [...this.kept] });
+    this.opts.persistence.replaceSync(this.keepFile, "keep.json", JSON.stringify({ threadIds: [...this.kept] }));
     for (const id of new Set([...before, ...this.kept])) {
       const rt = this.threads.get(id);
       if (rt && !rt.deleted && before.has(id) !== this.kept.has(id)) this.updateIndex(rt);
@@ -1153,7 +1156,7 @@ export class Core {
     const dir = path.join(this.threadsDir, threadDirName(id));
     ensureDir(dir);
     if (fresh) fs.rmSync(path.join(dir, "journal"), { recursive: true, force: true });
-    const rt = new ThreadRuntime(record, dir);
+    const rt = new ThreadRuntime(record, dir, this.opts.persistence);
     rt.saveRecord();
     syncDirectory(dir);
     syncDirectory(this.threadsDir);
@@ -1221,10 +1224,10 @@ export class Core {
     for (const p of this.projects.list()) {
       if (!fs.existsSync(p.folder)) continue;
       const repo = await this.repoOf(p.folder);
-      if (this.closing) return;
-      if (this.projects.setRepo(p.id, repo)) changed = true;
+      if (this.admissionStopped) return;
+      if (await this.projects.setRepo(p.id, repo)) changed = true;
     }
-    if (changed) this.projectsChanged();
+    if (changed && !this.admissionStopped) this.projectsChanged();
   }
 
   /** Every project changed: tell the clients, and move threads between projects. */
@@ -1255,7 +1258,7 @@ export class Core {
         const origin = await this.git(folder, ["config", "--get", "remote.origin.url"]);
         if (origin.ok && origin.out.trim()) key = normaliseRemote(origin.out.trim());
       }
-      const project = this.projects.create(folder, p.name.trim(), repo, key);
+      const project = await this.projects.create(folder, p.name.trim(), repo, key);
       this.projectsChanged();
       return { project };
     });
@@ -1265,7 +1268,7 @@ export class Core {
     return this.ops.run("project/rename", p.opId, async () => {
       if (typeof p.name !== "string" || !p.name.trim()) throw notActed("invalid_params", "name is required");
       if (!this.projects.get(p.projectId)) throw notActed("invalid_params", `no project ${String(p.projectId)} on this target`);
-      const project = this.projects.rename(p.projectId, p.name.trim());
+      const project = await this.projects.rename(p.projectId, p.name.trim());
       this.projectsChanged();
       return { project };
     });
@@ -1282,7 +1285,7 @@ export class Core {
     return this.ops.run("project/setDiscovery", p.opId, async () => {
       if (typeof p.enabled !== "boolean") throw notActed("invalid_params", "enabled must be true or false");
       if (!this.projects.get(p.projectId)) throw notActed("invalid_params", `no project ${String(p.projectId)} on this target`);
-      const changed = this.projects.setDiscovery(p.projectId, p.enabled);
+      const changed = await this.projects.setDiscovery(p.projectId, p.enabled);
       const project = this.projects.list().find((x) => x.id === p.projectId)!;
       if (changed) {
         this.projectsChanged();
@@ -1297,7 +1300,7 @@ export class Core {
       const project = this.projects.get(p.projectId);
       if (!project) throw notActed("invalid_params", `no project ${String(p.projectId)} on this target`);
       const wasOff = project.discovery === "disabled";
-      this.projects.delete(p.projectId);
+      await this.projects.delete(p.projectId);
       // Threads moved into it (D144) go back to where their folders put them.
       for (const rt of this.threads.values()) {
         if (rt.record.placement?.projectId !== p.projectId) continue;
@@ -3271,13 +3274,13 @@ export class Core {
     return rt.activeTurn !== turn;
   }
 
-  private async probeRunningTurn(rt: ThreadRuntime, waitMs: number): Promise<TurnId | null | undefined> {
+  private async probeRunningTurn(rt: ThreadRuntime, waitMs: number, expectedOwnedTurn?: TurnId): Promise<TurnId | null | undefined> {
     const provider = this.registry.get(rt.record.instance)?.provider;
     if (!provider?.runningTurn) return undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       return await Promise.race([
-        provider.runningTurn(rt.record.native),
+        provider.runningTurn(rt.record.native, expectedOwnedTurn),
         new Promise<undefined>((resolve) => { timer = setTimeout(() => resolve(undefined), waitMs); }),
       ]);
     } catch {
@@ -4248,7 +4251,8 @@ export class Core {
     if (!cutoff) throw notActed("invalid_params", "the thread has no completed turn to fork from yet");
     const file = path.join(this.opts.home, "handoffs", sha256Hex(uploadsKey).slice(0, 24), "transcript.md");
     ensureDir(path.dirname(file));
-    fs.writeFileSync(file, rendered.markdown, { mode: 0o600 });
+    this.opts.persistence.replaceSync(file, "handoff transcript", rendered.markdown, true,
+      [path.dirname(path.dirname(file)), this.opts.home]);
     const where = this.mesh?.whereIs?.(src);
     const meshTools = (dest.descriptor.capabilities ?? []).includes("meshTools");
     const input = await this.buildInput(uploadsKey, parts, "user");
@@ -4400,7 +4404,7 @@ export class Core {
         await provider.remove!(rt.record.native);
       } else {
         this.forgotten.add(this.nativeKey(rt.record.instance, rt.record.native));
-        writeJsonDurable(this.forgottenFile, { natives: [...this.forgotten] });
+        this.opts.persistence.replaceSync(this.forgottenFile, "forgotten.json", JSON.stringify({ natives: [...this.forgotten] }));
       }
       this.forget(rt);
       return {};
@@ -4413,7 +4417,9 @@ export class Core {
 
   /** An explicit lookup found a forgotten session: it is wanted again. */
   private remember(instanceId: string, native: string): void {
-    if (this.forgotten.delete(this.nativeKey(instanceId, native))) writeJsonDurable(this.forgottenFile, { natives: [...this.forgotten] });
+    if (this.forgotten.delete(this.nativeKey(instanceId, native))) {
+      this.opts.persistence.replaceSync(this.forgottenFile, "forgotten.json", JSON.stringify({ natives: [...this.forgotten] }));
+    }
   }
 
   private forget(rt: ThreadRuntime): void {
@@ -4930,7 +4936,7 @@ export class Core {
       this.opts.log(`stop: could not seal the threads directory: ${(error as Error).message}`);
       journalsSealed = false;
     }
-    this.index.save();
+    this.index.close(true);
     if (!await this.ops.close()) {
       this.opts.log("stop: an incomplete operation-log write prevented a clean checkpoint");
       journalsSealed = false;

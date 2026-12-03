@@ -242,6 +242,19 @@ test("a file has one owner and a later replacement cannot be overwritten by an e
   }
 });
 
+test("a streamed snapshot replaces a file larger than the single-job budget", async () => {
+  const { persistence, file, cleanup } = fixture(256);
+  const content = JSON.stringify({ text: "a😀bcdef".repeat(160) });
+  try {
+    assert.ok(Buffer.byteLength(content) > 256);
+    await persistence.replaceStream(file("large.json"), "snapshot", [content]);
+    assert.equal(fs.readFileSync(file("large.json"), "utf8"), content);
+    assert.equal(await persistence.close(), true);
+  } finally {
+    cleanup();
+  }
+});
+
 test("an op id joins the in-flight begin and its result waits for a distinct outcome barrier", async () => {
   const { disk, persistence, file, cleanup } = fixture();
   const ops = new OpLog(file("ops.jsonl"), persistence);

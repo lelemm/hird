@@ -17,7 +17,9 @@ import type {
 } from "../protocol/generated/types.js";
 import { canonical } from "../protocol/json.js";
 import { RpcError } from "../protocol/rpc.js";
-import { ensureDir, randomId, readJson, writeJsonAtomic } from "../util/fsx.js";
+import { ensureDir, randomId, syncDirectory } from "../util/fsx.js";
+import { Persistence } from "../util/persist.js";
+import { recoveryJson, recoveryObject, RecoveryError } from "../util/recovery.js";
 import { hasModelBestUse, ModelBestUses, modelUseId } from "./model-best-use.js";
 import type { StoreToolImage } from "./tool-images.js";
 import type { HarnessHome, HarnessProvider, MeshHooks, ProbeResult, ProviderEvent, ProviderFactory } from "./types.js";
@@ -65,13 +67,14 @@ export class ProviderRegistry {
     private readonly log: (line: string) => void,
     private readonly providerRemoved?: (id: string) => void,
     private readonly storeToolImage?: StoreToolImage,
+    private readonly persistence = new Persistence(log),
   ) {
     this.file = path.join(home, "instances.json");
     this.bestUses = new ModelBestUses(home, (kind) => {
       for (const instance of this.byId.values()) {
         if (instance.config.kind === kind) this.setDescriptor(instance, instance.descriptor, false);
       }
-    }, log);
+    }, log, undefined, persistence);
   }
 
   /** The agent mesh: offer the `yaac` tools to every provider instance, now and when created. */
@@ -101,7 +104,11 @@ export class ProviderRegistry {
 
   /** Reads the stored configuration and creates every instance (not yet probed). */
   load(): void {
-    const file = readJson<InstancesFile>(this.file) ?? { instances: [] };
+    const file = recoveryJson<InstancesFile>(this.file) ?? { instances: [] };
+    if (!recoveryObject(file) || !Array.isArray(file.instances) || file.instances.some((instance) => !recoveryObject(instance) ||
+      typeof instance.id !== "string" || typeof instance.kind !== "string")) {
+      throw new RecoveryError(this.file, "invalid provider instance snapshot");
+    }
     this.stored = file.instances ?? [];
     this.revisions = file.revisions ?? {};
     for (const config of this.configs()) this.materialise(config);
@@ -121,7 +128,7 @@ export class ProviderRegistry {
   }
 
   private save(): void {
-    writeJsonAtomic(this.file, { instances: this.stored, revisions: this.revisions } satisfies InstancesFile);
+    this.persistence.replaceSync(this.file, "instances.json", JSON.stringify({ instances: this.stored, revisions: this.revisions } satisfies InstancesFile));
   }
 
   private displayName(config: ProviderInstanceConfig, base?: string): string {
@@ -225,9 +232,12 @@ export class ProviderRegistry {
     } else {
       const stateDir = path.join(this.home, "providers", config.id);
       ensureDir(stateDir);
+      syncDirectory(path.dirname(stateDir));
+      syncDirectory(this.home);
       provider = factory.create({
         config: this.applied(config),
         stateDir,
+        persistence: this.persistence,
         home: this.home,
         env: this.env,
         log: (l) => this.log(`[${config.id}] ${l}`),
@@ -363,7 +373,7 @@ export class ProviderRegistry {
       if (index < 0) instances.push(config);
       else instances[index] = config;
     }
-    writeJsonAtomic(this.file, { instances, revisions } satisfies InstancesFile);
+    this.persistence.replaceSync(this.file, "instances.json", JSON.stringify({ instances, revisions } satisfies InstancesFile));
     this.revisions = revisions;
     this.stored = instances;
     instance.config = config;

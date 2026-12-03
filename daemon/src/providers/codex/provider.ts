@@ -33,7 +33,9 @@ import { EXPLANATION_SOURCE, disabledMcpServers, explainCommand } from "./explan
 import { CODEX_VOICE_FORMAT, VOICE_SOURCE, startCodexDictation } from "./voice.js";
 import type { Dictation, DictationEvents, DictationOptions, VoiceCall, VoiceCallEvents, VoiceCallOptions } from "../../voice/types.js";
 import { startCodexVoiceCall } from "./voice-call.js";
-import { randomId, readJson, sha256Hex, writeJsonAtomic } from "../../util/fsx.js";
+import { randomId, sha256Hex } from "../../util/fsx.js";
+import { Persistence } from "../../util/persist.js";
+import { recoveryJson, recoveryObject, RecoveryError } from "../../util/recovery.js";
 import { QUESTION_INSTRUCTIONS, QUESTION_SERVER_NAME, QUESTION_TIMEOUT_SECS } from "../../mesh/user-questions.js";
 import type {
   ExternalControl,
@@ -331,6 +333,9 @@ export class CodexProvider implements HarnessProvider {
   private reconnectDelay: number;
   private disposed = false;
   private readonly stateFile: string;
+  private readonly persistence: Persistence;
+  private publishAncestors = true;
+  private backgroundSaveFailed: unknown;
   private persisted: PersistedState;
   /** The account and its rate-limit windows (D161). */
   private readonly limits = new CodexRateLimits((report) => this.emit({ type: "rateLimitsChanged", report }));
@@ -343,7 +348,13 @@ export class CodexProvider implements HarnessProvider {
     this.exec = options.exec ?? realExec;
     this.reconnectDelay = options.reconnectMinMs ?? 500;
     this.stateFile = path.join(ctx.stateDir, "codex-state.json");
-    this.persisted = readJson<PersistedState>(this.stateFile) ?? { ownTurns: {} };
+    this.persistence = ctx.persistence ?? new Persistence(ctx.log);
+    const persisted = recoveryJson<PersistedState>(this.stateFile);
+    if (persisted !== undefined && (!recoveryObject(persisted) || !recoveryObject(persisted.ownTurns) ||
+      Object.values(persisted.ownTurns).some((turn) => typeof turn !== "string"))) {
+      throw new RecoveryError(this.stateFile, "invalid Codex ownership snapshot");
+    }
+    this.persisted = persisted ?? { ownTurns: {} };
   }
 
   /**
@@ -417,10 +428,16 @@ export class CodexProvider implements HarnessProvider {
   }
 
   private save(): void {
+    const ancestors = this.publishAncestors ? [path.dirname(this.ctx.stateDir), this.ctx.home] : [];
+    this.persistence.replaceSync(this.stateFile, "codex-state.json", JSON.stringify(this.persisted), true, ancestors);
+    this.publishAncestors = false;
+  }
+
+  private saveInNotification(): void {
     try {
-      fs.mkdirSync(this.ctx.stateDir, { recursive: true, mode: 0o700 });
-      writeJsonAtomic(this.stateFile, this.persisted);
+      this.save();
     } catch (e) {
+      this.backgroundSaveFailed = e;
       this.ctx.log(`could not save Codex state: ${(e as Error).message}`);
     }
   }
@@ -1411,7 +1428,7 @@ export class CodexProvider implements HarnessProvider {
     return data.some(t => t.id === turn && t.status === "interrupted");
   }
 
-  async runningTurn(thread: NativeId): Promise<TurnId | null> {
+  async runningTurn(thread: NativeId, expectedOwnedTurn?: TurnId): Promise<TurnId | null> {
     const conn = await this.ensure();
     const meta = await this.readThreadMeta(thread);
     const status = meta.status?.type;
@@ -1427,8 +1444,14 @@ export class CodexProvider implements HarnessProvider {
     const turn = page.data?.[0];
     if (!turn?.id || turn.status !== "inProgress") throw new Error("Codex reported an active thread without a running turn id");
     const st = this.state(thread);
-    if (this.persisted.ownTurns[thread] === turn.id) {
-      // A turn yaacd started before it restarted: adopt it, and follow it again.
+    const recorded = this.persisted.ownTurns[thread];
+    if (recorded === turn.id || expectedOwnedTurn === turn.id) {
+      // Re-establish the ownership name when a verified YAAC journal supplies the same turn
+      // that this backend reports running. That also repairs old directory-loss images.
+      if (recorded !== turn.id) {
+        this.persisted.ownTurns[thread] = turn.id;
+        this.save();
+      }
       await this.resume(thread, null);
       st.ownTurn = turn.id;
       st.turnsSeen.add(turn.id);
@@ -1716,6 +1739,7 @@ export class CodexProvider implements HarnessProvider {
     // Closing our connection unsubscribes us; it never stops the Codex daemon.
     this.conn?.close();
     this.conn = null;
+    if (this.backgroundSaveFailed !== undefined) throw this.backgroundSaveFailed;
   }
 
   // ── Notifications ────────────────────────────────────────────────────────────────────────
@@ -1879,7 +1903,7 @@ export class CodexProvider implements HarnessProvider {
       st.ownTurn = turn.id;
       st.ownOrigin = origin;
       this.persisted.ownTurns[st.native] = turn.id;
-      this.save();
+      this.saveInNotification();
     } else {
       st.foreignTurn = turn.id;
       st.lastForeignTurn = turn.id;
@@ -2091,7 +2115,7 @@ export class CodexProvider implements HarnessProvider {
       st.ownInputsPending = 0;
       st.sentClientIds.clear();
       delete this.persisted.ownTurns[native];
-      this.save();
+      this.saveInNotification();
     } else {
       st.foreignTurn = null;
     }

@@ -273,7 +273,7 @@ export class Daemon implements FrozenCoreHost {
       }
       writeJsonAtomic(stateFile, { stateFormat: STATE_FORMAT, clean: false } satisfies StateFile);
       syncDirectory(config.home);
-      meshStore = new MeshStore(config.home);
+      meshStore = new MeshStore(config.home, persistence);
       daemon = new Daemon(config, state?.clean === true, meshStore, persistence);
       daemon.server = server;
       daemon.releaseWriter = listener?.release;

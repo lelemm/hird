@@ -481,7 +481,7 @@ export interface HarnessProvider {
    * to tell a turn that survived from one that died with the old process. Return null only
    * when the provider has confirmed no turn is running. Reject when the state is unknown.
    */
-  runningTurn?(thread: NativeId): Promise<TurnId | null>;
+  runningTurn?(thread: NativeId, expectedOwnedTurn?: TurnId): Promise<TurnId | null>;
   /** Positive evidence of interruption for a turn that ended during daemon downtime. */
   wasTurnInterrupted?(thread: NativeId, turn: TurnId): Promise<boolean>;
 
@@ -557,6 +557,8 @@ export interface ProviderContext {
   config: ProviderInstanceConfig;
   /** A private state directory for this instance, under the yaacd home. */
   stateDir: string;
+  /** The target writer for authoritative provider state. */
+  persistence?: import("../util/persist.js").Persistence;
   /** The yaacd home directory (`~/.yaac`, or `YAAC_HOME`). */
   home: string;
   /**

@@ -27,7 +27,8 @@ import type {
 import type { ExternalControl, MeshInputMessage, NativeId, TurnOverrides } from "../providers/types.js";
 import { Journal, type JournalOptions } from "./journal.js";
 import type { Projection } from "./items.js";
-import { sha256Hex, writeJsonAtomic, writeJsonDurable } from "../util/fsx.js";
+import { sha256Hex } from "../util/fsx.js";
+import type { Persistence } from "../util/persist.js";
 import { recoveryJson, RecoveryError, recoveryObject } from "../util/recovery.js";
 
 /** The immutable binding plus what YAAC itself knows about a thread (`thread.json`). */
@@ -272,6 +273,7 @@ export class ThreadRuntime {
   constructor(
     public record: ThreadRecord,
     readonly dir: string,
+    private readonly persistence: Persistence,
   ) {}
 
   get id(): string {
@@ -284,13 +286,13 @@ export class ThreadRuntime {
   }
 
   saveRecord(): void {
-    if (!this.deleted) writeJsonAtomic(path.join(this.dir, "thread.json"), this.record);
+    if (!this.deleted) this.persistence.replaceSync(path.join(this.dir, "thread.json"), "thread.json", JSON.stringify(this.record));
   }
 
   saveRuntime(): void {
     if (this.deleted) return;
     const r: RuntimeFile = { activeTurn: this.activeTurn, driver: this.driver, turnOrigin: this.turnOrigin, lastStatus: this.lastStatus, context: this.context, tokens: this.tokens };
-    writeJsonAtomic(path.join(this.dir, "runtime.json"), r);
+    this.persistence.replaceSync(path.join(this.dir, "runtime.json"), "thread/runtime.json", JSON.stringify(r));
   }
 
   loadRuntime(): RuntimeFile | undefined {
@@ -304,7 +306,7 @@ export class ThreadRuntime {
   }
 
   saveRequests(): void {
-    if (!this.deleted) writeJsonDurable(path.join(this.dir, "requests.json"), [...this.requests.values()]);
+    if (!this.deleted) this.persistence.replaceSync(path.join(this.dir, "requests.json"), "thread/requests.json", JSON.stringify([...this.requests.values()]));
   }
 
   loadRequests(): void {
@@ -322,7 +324,7 @@ export class ThreadRuntime {
   }
 
   saveQueue(): void {
-    if (!this.deleted) writeJsonDurable(path.join(this.dir, "queue.json"), this.userQueue);
+    if (!this.deleted) this.persistence.replaceSync(path.join(this.dir, "queue.json"), "thread/queue.json", JSON.stringify(this.userQueue));
   }
 
   loadQueue(): void {

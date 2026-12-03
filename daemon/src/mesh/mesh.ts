@@ -1914,7 +1914,7 @@ export class Mesh implements CoreMeshHooks {
         added = true;
       }
     }
-    if (added) this.store.save(true);
+    if (added) this.store.save();
   }
 
   private sentItem(rt: ThreadRuntime, rec: MessageRecord, type: "itemStarted" | "itemUpdated"): void {
@@ -3054,7 +3054,7 @@ export class Mesh implements CoreMeshHooks {
       if (typeof update?.acceptFromOtherTargets === "boolean") pol.acceptFromOtherTargets = update.acceptFromOtherTargets;
       for (const [k, v] of Object.entries(update?.budget ?? {})) if (typeof v === "number" && v >= 0) (pol.budget as unknown as Record<string, number>)[k] = v;
       for (const [k, v] of Object.entries(update?.limits ?? {})) if (typeof v === "number" && v >= 0) (pol.limits as unknown as Record<string, number>)[k] = v;
-      this.store.save(true);
+      this.store.save();
       return this.policyResult();
     };
     if (!update) return this.policyResult();

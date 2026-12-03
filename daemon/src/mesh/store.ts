@@ -16,7 +16,8 @@ import * as path from "node:path";
 import type { Address, MeshBudget, MeshLimits, MeshMessage, MeshPeer, Receipt, RosterEntry, SpawnedThread, ThreadState, TurnId } from "../protocol/generated/types.js";
 import { recordBytes, recordTime } from "../util/load.js";
 import { natural, recoverFileLines, recoveryJson, RecoveryError, recoveryObject } from "../util/recovery.js";
-import { ensureDir, fsyncMeasuredSync, syncDirectory, writeAtomic, writeCompleteSync, writeJsonAtomic } from "../util/fsx.js";
+import { ensureDir, fsyncMeasuredSync, syncDirectory, writeAtomic, writeCompleteSync } from "../util/fsx.js";
+import { Persistence } from "../util/persist.js";
 
 /** A message's life on this target. */
 export interface MessageRecord {
@@ -166,7 +167,7 @@ export class MeshStore {
   private writeFailure: Error | undefined;
   private closed = false;
 
-  constructor(home: string) {
+  constructor(home: string, private readonly persistence = new Persistence(() => {})) {
     this.dir = path.join(home, "mesh");
     ensureDir(this.dir);
     try {
@@ -346,11 +347,10 @@ export class MeshStore {
     return out;
   }
 
-  save(durableName = false): void {
+  save(): void {
     this.requireWritable();
     try {
-      writeJsonAtomic(this.stateFile, this.state);
-      if (durableName) syncDirectory(this.dir);
+      this.persistence.replaceSync(this.stateFile, "mesh/state.json", JSON.stringify(this.state));
     } catch (error) {
       this.writeFailure = error as Error;
       throw error;
@@ -361,7 +361,7 @@ export class MeshStore {
   saveForDowngrade(): void {
     this.requireWritable();
     fsyncMeasuredSync(this.fd, "mesh/messages.jsonl");
-    this.save(true);
+    this.save();
   }
 
   thread(id: string): ThreadMesh {

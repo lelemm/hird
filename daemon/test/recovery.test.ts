@@ -59,6 +59,63 @@ test("a disconnected client's admitted operation retains ownership through its d
   }
 });
 
+test("a project effect and its successful op outcome wait for the project name barrier", async (t) => {
+  if (process.platform === "win32") return t.skip("Node does not expose Windows directory fsync");
+  const home = tmpHome();
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const dir = path.join(home, "project");
+  fs.mkdirSync(dir);
+  const daemon = await startDaemon(home);
+  const c = await client(daemon);
+  const reached = gate();
+  const release = gate();
+  const open = fs.promises.open;
+  const request = { opId: "project-to-keep", name: "Second", folder: dir };
+  let committed: unknown;
+  try {
+    await c.request("project/create", { opId: "previous", name: "First", folder: home });
+    let held = false;
+    fs.promises.open = async (...args) => {
+      const handle = await open(...args);
+      if (!held && args[0] === home && args[1] === "r") {
+        const sync = handle.sync.bind(handle);
+        handle.sync = async () => {
+          if (!fs.readFileSync(path.join(home, "projects.json"), "utf8").includes("Second")) return sync();
+          held = true;
+          reached.resolve();
+          await release.promise;
+          return sync();
+        };
+      }
+      return handle;
+    };
+    let answered = false;
+    const reply = c.request("project/create", request).then((value) => { answered = true; return value; });
+    await reached.promise;
+    const listed = await c.request("project/list");
+    assert.deepEqual(listed.projects.map((project: { name: string }) => project.name), ["First"]);
+    assert.equal(answered, false);
+    assert.doesNotMatch(fs.readFileSync(path.join(home, "ops.jsonl"), "utf8"), /"op":"project-to-keep","phase":"end"/);
+    release.resolve();
+    committed = await reply;
+  } finally {
+    release.resolve();
+    fs.promises.open = open;
+    await c.close();
+    await daemon.stop("test cleanup");
+  }
+  const next = await startDaemon(home);
+  const retry = await client(next);
+  try {
+    assert.deepEqual(await retry.request("project/create", request), committed);
+    const listed = await retry.request("project/list");
+    assert.deepEqual(listed.projects.map((project: { name: string }) => project.name), ["First", "Second"]);
+  } finally {
+    await retry.close();
+    await next.stop("test cleanup");
+  }
+});
+
 test("a provider question and subsequent output reach the journal while shutdown drains the op log", async (t) => {
   const home = tmpHome();
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));

@@ -2,7 +2,8 @@
 import * as path from "node:path";
 import type { ModelBestUse, ModelInfo } from "../protocol/generated/types.js";
 import { RpcError } from "../protocol/rpc.js";
-import { readJson, sha256Hex, writeJsonAtomic } from "../util/fsx.js";
+import { readJson, sha256Hex } from "../util/fsx.js";
+import { Persistence } from "../util/persist.js";
 
 const GUIDES = new Map([
   ["codex", "https://developers.openai.com/api/docs/guides/model-selection.md"],
@@ -157,6 +158,7 @@ export class ModelBestUses {
     private readonly changed: (kind: string) => void,
     private readonly log: (message: string) => void,
     private readonly loadGuide = downloadGuide,
+    private readonly persistence = new Persistence(log),
   ) {
     this.file = path.join(home, "model-best-use.json");
     try {
@@ -186,7 +188,7 @@ export class ModelBestUses {
       generated: [...catalog.generated], custom: [...catalog.custom],
     };
     const saved = { ...this.saved, [kind]: next };
-    writeJsonAtomic(this.file, saved);
+    this.persistence.replaceSync(this.file, "model-best-use.json", JSON.stringify(saved));
     this.saved[kind] = next;
   }
 

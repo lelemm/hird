@@ -9,7 +9,8 @@
 import * as path from "node:path";
 import type { ThreadSummary, ThreadSyncResult } from "../protocol/generated/types.js";
 import { canonical } from "../protocol/json.js";
-import { randomId, readJson, writeJsonAtomic } from "../util/fsx.js";
+import { randomId, readJson } from "../util/fsx.js";
+import { Persistence } from "../util/persist.js";
 
 /** Who holds a thread, for rendering `control` relative to each client. */
 export interface Holder {
@@ -42,8 +43,9 @@ export class ThreadIndex {
   private data: IndexFile;
   private readonly file: string;
   private saveTimer: NodeJS.Timeout | null = null;
+  private closed = false;
 
-  constructor(home: string, cleanStart: boolean) {
+  constructor(home: string, cleanStart: boolean, private readonly persistence = new Persistence(() => {})) {
     this.file = path.join(home, "index.json");
     let loaded: IndexFile | undefined;
     try {
@@ -169,7 +171,7 @@ export class ThreadIndex {
   }
 
   private scheduleSave(): void {
-    if (this.saveTimer) return;
+    if (this.closed || this.saveTimer) return;
     this.saveTimer = setTimeout(() => {
       this.saveTimer = null;
       this.save();
@@ -177,10 +179,21 @@ export class ThreadIndex {
   }
 
   save(): void {
+    if (this.closed) return;
     if (this.saveTimer) {
       clearTimeout(this.saveTimer);
       this.saveTimer = null;
     }
-    writeJsonAtomic(this.file, this.data);
+    this.persistence.replaceSync(this.file, "index.json", JSON.stringify(this.data), false);
+  }
+
+  close(persist: boolean): void {
+    try {
+      if (persist) this.save();
+    } finally {
+      this.closed = true;
+      if (this.saveTimer) clearTimeout(this.saveTimer);
+      this.saveTimer = null;
+    }
   }
 }

@@ -9,8 +9,8 @@
 // start time, so a pid the system reused for something else is never taken as ours.
 
 import * as fs from "node:fs";
-import * as path from "node:path";
 import { execFileSync } from "node:child_process";
+import { Persistence } from "../../util/persist.js";
 
 /** One Claude Code process yaacd started. */
 export interface ChildEntry {
@@ -67,6 +67,7 @@ export class ChildrenFile {
     readonly file: string,
     private readonly procs: ProcessTable,
     private readonly log: (line: string) => void = () => {},
+    private readonly persistence = new Persistence(log),
   ) {}
 
   /**
@@ -125,10 +126,7 @@ export class ChildrenFile {
 
   private save(): void {
     try {
-      fs.mkdirSync(path.dirname(this.file), { recursive: true, mode: 0o700 });
-      const tmp = `${this.file}.${process.pid}.tmp`;
-      fs.writeFileSync(tmp, JSON.stringify({ children: [...this.entries.values()] }, null, 2), { mode: 0o600 });
-      fs.renameSync(tmp, this.file);
+      this.persistence.replaceSync(this.file, "claude/children.json", JSON.stringify({ children: [...this.entries.values()] }));
     } catch (e) {
       this.log(`could not write ${this.file}: ${(e as Error).message}`);
     }

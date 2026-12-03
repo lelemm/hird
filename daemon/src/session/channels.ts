@@ -16,7 +16,8 @@ import type {
 } from "../protocol/generated/types.js";
 import { METHODS, NOTIFICATIONS } from "../protocol/generated/constants.js";
 import { RpcError } from "../protocol/rpc.js";
-import { ensureDir, nowIso, randomId, readJson, writeJsonAtomic } from "../util/fsx.js";
+import { ensureDir, nowIso, randomId, readJson } from "../util/fsx.js";
+import type { Persistence } from "../util/persist.js";
 import type { ClientLink } from "./core.js";
 import { CHANNEL_LINE_BYTES, parse, parseAnswer, parseOpen, registration, withdrawal } from "./dialog-layout.js";
 
@@ -84,9 +85,13 @@ export class Channels {
   private readonly pending = new Map<string, DialogRecord>();
   private pendingBytes = 0;
 
-  constructor(home: string, private readonly hooks: ChannelHooks) {
+  constructor(home: string, private readonly hooks: ChannelHooks, private readonly persistence: Persistence) {
     this.dir = path.join(home, "dialogs");
     ensureDir(this.dir, 0o700);
+  }
+
+  private save(id: string, item: unknown): void {
+    this.persistence.replaceSync(this.file(id), "dialogs", JSON.stringify(item));
   }
 
   get connected(): number {
@@ -130,7 +135,7 @@ export class Channels {
       let channel = this.identities.get(source.channelId);
       if (!channel) {
         // Dialogs written before resumable channels carried their source on the item.
-        writeJsonAtomic(this.file(source.channelId), source);
+        this.save(source.channelId, source);
         channel = this.remember(source);
       }
       channel.seen.set(stored.integratorId, id);
@@ -169,7 +174,7 @@ export class Channels {
     }
     // The record is authoritative before the request is visible, whether it is projected
     // into a thread journal or into the inbox. No secret answer enters this record.
-    writeJsonAtomic(this.file(id), record);
+    this.save(id, record);
     this.pendingBytes += bytes - previousBytes;
     if (pending) this.pending.set(id, record);
     else this.pending.delete(id);
@@ -193,7 +198,7 @@ export class Channels {
       // delivery receipt. A crash before compaction replays the terminal item.
       const receipt: Receipt = { channelId: item.source.channelId, result: record.result, delivered: record.delivered };
       try {
-        writeJsonAtomic(this.file(id), receipt);
+        this.save(id, receipt);
       } catch {
         this.hooks.log(`Could not compact the completed dialog record ${id}.`);
       }
@@ -291,7 +296,7 @@ export class Channels {
           channel.writing = false;
           if (error) return;
           try {
-            writeJsonAtomic(this.file(id), { ...receipt, delivered: true });
+            this.save(id, { ...receipt, delivered: true });
             outbox.delete(id);
           } catch {
             // A future connection may be sent the redacted decision again.
@@ -317,7 +322,7 @@ export class Channels {
       identity = existing;
     } else {
       const info: ChannelRegisteredParams = { ...params, channelId: randomId("channel-", 16) };
-      writeJsonAtomic(this.file(info.channelId), info);
+      this.save(info.channelId, info);
       identity = this.remember(info);
     }
     const channel: Channel = { identity, writeResult, sent: new Set(), writing: false };

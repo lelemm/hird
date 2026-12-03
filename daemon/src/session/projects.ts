@@ -4,7 +4,9 @@
 import * as path from "node:path";
 import type { Project, ProjectRef, RepoLocation } from "../protocol/generated/types.js";
 import { RpcError } from "../protocol/rpc.js";
-import { nowIso, randomId, readJson, writeJsonAtomic } from "../util/fsx.js";
+import { nowIso, randomId } from "../util/fsx.js";
+import type { Persistence } from "../util/persist.js";
+import { recoveryJson, recoveryObject, RecoveryError } from "../util/recovery.js";
 
 /** Where a thread runs, as the matching rule sees it. */
 export interface Location {
@@ -87,15 +89,15 @@ interface StoreFile {
 
 export class ProjectStore {
   private data: StoreFile;
+  private tail: Promise<unknown> = Promise.resolve();
 
-  constructor(private readonly file: string) {
-    let loaded: StoreFile | undefined;
-    try {
-      loaded = readJson<StoreFile>(file);
-    } catch {
-      loaded = undefined;
+  constructor(private readonly file: string, private readonly persistence: Persistence) {
+    const loaded = recoveryJson<StoreFile>(file);
+    if (loaded !== undefined && (!recoveryObject(loaded) || !Array.isArray(loaded.projects) || loaded.projects.some((project) =>
+      !recoveryObject(project) || typeof project.id !== "string" || typeof project.name !== "string" || typeof project.folder !== "string"))) {
+      throw new RecoveryError(file, "invalid project snapshot");
     }
-    this.data = loaded && Array.isArray(loaded.projects) ? loaded : { projects: [] };
+    this.data = loaded ?? { projects: [] };
   }
 
   /** Every project, by name, as clients see it: `discovery` is always said (P428). */
@@ -109,59 +111,83 @@ export class ProjectStore {
   }
 
   /** Turns one project's thread discovery off or on; whether anything changed. Kept in the file only when off. */
-  setDiscovery(id: string, enabled: boolean): boolean {
-    const p = this.require(id);
-    if ((p.discovery !== "disabled") === enabled) return false;
-    if (enabled) delete p.discovery;
-    else p.discovery = "disabled";
-    this.save();
-    return true;
+  setDiscovery(id: string, enabled: boolean): Promise<boolean> {
+    return this.update((draft) => {
+      const project = this.require(id, draft);
+      if ((project.discovery !== "disabled") === enabled) return { changed: false, value: false };
+      if (enabled) delete project.discovery;
+      else project.discovery = "disabled";
+      return { changed: true, value: true };
+    });
   }
 
   get(id: unknown): Project | undefined {
     return typeof id === "string" ? this.data.projects.find((p) => p.id === id) : undefined;
   }
 
-  require(id: unknown): Project {
-    const p = this.get(id);
+  require(id: unknown, data = this.data): Project {
+    const p = typeof id === "string" ? data.projects.find((project) => project.id === id) : undefined;
     if (!p) throw new RpcError("invalid_params", `no project ${String(id)} on this target`);
     return p;
   }
 
-  create(folder: string, name: string, repo: RepoLocation | null, crossTargetKey: string | null): Project {
-    const p: Project = { id: randomId("pj_", 9), name, folder: path.resolve(folder), createdAt: nowIso() };
-    if (repo) p.repo = repo;
-    if (crossTargetKey) p.crossTargetKey = crossTargetKey;
-    this.data.projects.push(p);
-    this.save();
-    return wire(p);
+  create(folder: string, name: string, repo: RepoLocation | null, crossTargetKey: string | null): Promise<Project> {
+    return this.update((draft) => {
+      const p: Project = { id: randomId("pj_", 9), name, folder: path.resolve(folder), createdAt: nowIso() };
+      if (repo) p.repo = repo;
+      if (crossTargetKey) p.crossTargetKey = crossTargetKey;
+      draft.projects.push(p);
+      return { changed: true, value: wire(p) };
+    });
   }
 
-  rename(id: string, name: string): Project {
-    const p = this.require(id);
-    p.name = name;
-    this.save();
-    return wire(p);
+  rename(id: string, name: string): Promise<Project> {
+    return this.update((draft) => {
+      const p = this.require(id, draft);
+      p.name = name;
+      return { changed: true, value: wire(p) };
+    });
   }
 
-  setRepo(id: string, repo: RepoLocation | null): boolean {
-    const p = this.get(id);
-    if (!p) return false;
-    const before = JSON.stringify(p.repo ?? null);
-    if (repo) p.repo = repo;
-    else delete p.repo;
-    if (JSON.stringify(p.repo ?? null) === before) return false;
-    this.save();
-    return true;
+  setRepo(id: string, repo: RepoLocation | null): Promise<boolean> {
+    return this.update((draft) => {
+      const p = draft.projects.find((project) => project.id === id);
+      if (!p || JSON.stringify(p.repo ?? null) === JSON.stringify(repo)) return { changed: false, value: false };
+      if (repo) p.repo = repo;
+      else delete p.repo;
+      return { changed: true, value: true };
+    });
   }
 
-  delete(id: string): void {
-    this.require(id);
-    this.data.projects = this.data.projects.filter((p) => p.id !== id);
-    this.save();
+  delete(id: string): Promise<void> {
+    return this.update((draft) => {
+      this.require(id, draft);
+      draft.projects = draft.projects.filter((p) => p.id !== id);
+      return { changed: true, value: undefined };
+    });
   }
 
-  private save(): void {
-    writeJsonAtomic(this.file, this.data);
+  private update<T>(edit: (draft: StoreFile) => { changed: boolean; value: T }): Promise<T> {
+    const updated = this.tail.then(async () => {
+      const draft = { projects: this.data.projects.map((project) => ({ ...project })) };
+      const result = edit(draft);
+      if (result.changed) {
+        await this.persistence.replaceStream(this.file, "projects.json", projectSnapshot(draft));
+        this.data = draft;
+      }
+      return result.value;
+    });
+    this.tail = updated.catch(() => {});
+    return updated;
   }
+}
+
+function* projectSnapshot(data: StoreFile): Generator<string> {
+  yield '{"projects":[';
+  let separator = "";
+  for (const project of data.projects) {
+    yield separator + JSON.stringify(project);
+    separator = ",";
+  }
+  yield "]}\n";
 }

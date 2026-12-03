@@ -739,6 +739,8 @@ A dropped connection after `thread/start` must not create two threads or pay for
   uses `requestId` for the lifetime of its channel. Reopening an accepted ID is refused.
 - `yaacd` records each `opId` and its outcome on disk before acting and after. Re-sending an
   `opId` returns the recorded outcome instead of acting again.
+- A successful outcome follows publication of the effect and any snapshot names it depends
+  on. If the target cannot confirm publication after a rename, the outcome is uncertain.
   The daemon reuses the value it serialized for the outcome, even if the state the operation
   returned has since changed.
 - A request received after the daemon closes admission gets a stopping refusal if its

@@ -915,6 +915,12 @@ the temporary write fails. The original log and its operation ids stay active in
 If rename succeeds and directory sync fails, the active writer carries that directory
 barrier into its next durable append or clean close.
 
+The operation log records a successful end after the effect's own publication barrier.
+Project changes publish a complete snapshot with bounded buffers before returning or
+broadcasting it. Authoritative thread, provider and mesh snapshots also sync their directory
+entries before relying on the new names. Codex may recover a missing ownership entry from a
+YAAC journaled turn when the bound store and live harness both confirm that identity.
+
 On shutdown the daemon closes admission, stops scheduling new deliveries and drains accepted
 operations through their outcome. It keeps provider listeners and journals active through
 provider teardown, so requests and final output delivered in that interval reach the journal.

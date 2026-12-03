@@ -12,7 +12,8 @@
 import * as path from "node:path";
 import type { Instance } from "../providers/registry.js";
 import type { FolderTrustOutcome } from "../providers/types.js";
-import { nowIso, readJson, writeJsonAtomic } from "../util/fsx.js";
+import { nowIso, readJson } from "../util/fsx.js";
+import { Persistence } from "../util/persist.js";
 
 /** How long a thread start waits for the harness to answer, at most. */
 export const FOLDER_TRUST_TIMEOUT_MS = 10_000;
@@ -35,6 +36,7 @@ export class FolderTrust {
   constructor(
     private readonly file: string,
     private readonly log: (line: string) => void,
+    private readonly persistence = new Persistence(log),
   ) {
     this.data = readJson<TrustFile>(file) ?? { folders: {} };
     if (!this.data.folders || typeof this.data.folders !== "object") this.data = { folders: {} };
@@ -85,7 +87,7 @@ export class FolderTrust {
     if (r.outcome === "failed") entry.reason = r.reason;
     (this.data.folders[key] ??= {})[dir] = entry;
     try {
-      writeJsonAtomic(this.file, this.data);
+      this.persistence.replaceSync(this.file, "folder-trust.json", JSON.stringify(this.data));
     } catch (e) {
       this.log(`could not save folder trust: ${(e as Error).message}`);
     }
