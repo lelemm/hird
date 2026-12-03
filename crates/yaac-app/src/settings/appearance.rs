@@ -196,7 +196,7 @@ fn right_button(ui: &Ui, row: Rect, button: &ux::ButtonText<'_>) -> Rect {
     )
 }
 
-fn quiet_action(
+pub(crate) fn quiet_action(
     ui: &Ui,
     p: &Palette,
     rect: Rect,

@@ -2,15 +2,14 @@
 //! Window, Advanced) and "Back to threads". No thread list, no agents panel, no composer.
 
 use egui::{self, Margin, Rect, Response, RichText, Sense, Ui, pos2, vec2};
-use yaac_core::attention::Mark;
 use yaac_core::components::ComponentStatus;
 use yaac_core::design::{control, line, row, scroll, settings as metrics, shell, space, text, Type};
-use yaac_core::settings::{Page, diagnostics, kind_label, providers_view};
+use yaac_core::settings::{Page, diagnostics};
 use yaac_core::ssh_setup::{Revoke, RevokePhase, Secret, SetupRecord, SignInMethod, SshConn, SshSetup, SshSetupBackend};
 use yaac_protocol::attach::SshTransport;
 use yaac_protocol::{InstanceId, ModelId, TargetId};
 
-use crate::app::{Action, Menu, YaacApp};
+use crate::app::{Action, YaacApp};
 use crate::theme::{self, Palette, size};
 use crate::{ux, ux_side, widgets};
 
@@ -18,9 +17,13 @@ use crate::anchors::Anchor;
 
 mod appearance;
 mod preferences;
+mod providers;
 mod targets;
 
+pub(crate) use appearance::quiet_action as quiet_setting_action;
 pub(crate) use preferences::toggle as preference_toggle;
+pub(crate) use preferences::selector as setting_selector;
+pub(crate) use targets::inline_plate;
 
 /// The "Add SSH server" panel (screens 14, 22, 15, 16). It owns the password: a zeroised
 /// buffer handed to the backend once, on Connect.
@@ -102,6 +105,7 @@ pub(crate) struct SettingsUi {
     ssh_import: Option<std::sync::mpsc::Receiver<Vec<String>>>,
     pub providers_target: Option<TargetId>,
     pub add_kind: Option<yaac_protocol::ProviderKind>,
+    pub(crate) providers_add_open: bool,
     pub add_name: String,
     pub add_socket: String,
     /// The Add form's harness home (P300).
@@ -239,7 +243,7 @@ pub(crate) fn show(ui: &mut egui::Ui, full: egui::Rect, app: &mut YaacApp, actio
                 ui.set_min_width(width);
                 match app.ui.settings_page {
                     Page::Targets => targets::show(ui, app, actions),
-                    Page::Providers => providers(ui, app, actions),
+                    Page::Providers => providers::show(ui, app, actions),
                     Page::Skills => crate::catalog_settings::show(ui, app),
                     Page::Appearance => appearance::show(ui, app, actions),
                     Page::Window => preferences::window(ui, app),
@@ -375,362 +379,6 @@ fn read_ssh_config_hosts() -> Vec<String> {
         }
     }
     out
-}
-
-// ── Providers ───────────────────────────────────────────────────────────────────────────
-
-fn providers(ui: &mut egui::Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
-    let p = app.p;
-    let st = &app.client.state;
-    let target = app
-        .ui
-        .set
-        .providers_target
-        .clone()
-        .filter(|t| st.target(t).is_some())
-        .or_else(|| {
-            st.targets.iter().find(|t| t.connected())
-                .or_else(|| st.targets.first())
-                .map(|t| t.entry.id.clone())
-        });
-    let Some(target) = target else {
-        title_row(ui, "Providers", |_| {});
-        ui.label(widgets::secondary("No target is connected.", &p));
-        return;
-    };
-    if st.target(&target).is_some_and(|t| t.instance_configs.is_none() && t.connected()) {
-        // Asked once per target; the answer fills the socket paths and what can be edited.
-        app.client.list_instances(&target);
-        if let Some(t) = app.client.state.targets.iter_mut().find(|t| t.entry.id == target) {
-            t.instance_configs = Some(Vec::new());
-        }
-    }
-    let Some(v) = providers_view(&app.client.state, &target) else { return };
-    title_row(ui, "Providers", |ui| {
-        let refresh = ui.add_enabled_ui(!v.offline, |ui| {
-            widgets::plain(ui, &p, "Refresh", None).on_hover_text("Re-check all providers and models on this target")
-        }).inner;
-        if refresh.clicked() {
-            actions.push(Action::RefreshProviders(target.clone(), None));
-        }
-        let r = widgets::selector(ui, &p, &v.target_name, true);
-        if r.clicked() {
-            app.ui.toggle_menu(Menu::SettingsTarget);
-        }
-        let mut open = app.ui.menu == Some(Menu::SettingsTarget);
-        let names: Vec<(TargetId, String)> = app.client.state.targets.iter().map(|t| (t.entry.id.clone(), t.entry.name.to_string())).collect();
-        crate::widgets::menu_popup(egui::Popup::from_response(&r), &p).kind(egui::PopupKind::Menu).open_bool(&mut open).close_behavior(egui::PopupCloseBehavior::CloseOnClick).show(|ui| {
-            ui.set_min_width(160.0);
-            for (id, n) in &names {
-                if ui.selectable_label(id == &target, n).clicked() {
-                    app.ui.set.providers_target = Some(id.clone());
-                }
-            }
-        });
-        if !open && app.ui.menu == Some(Menu::SettingsTarget) {
-            app.ui.menu = None;
-        }
-        ui.label(widgets::secondary("Target", &p));
-    });
-    if v.offline {
-        ui.label(widgets::secondary(format!("{} is not connected · showing what was last read.", v.target_name), &p));
-    }
-    if let Some(record) = app.client.state.target(&target) {
-        let pending = app.client.session_discovery_pending(&target);
-        if let Some(on) = record.session_discovery {
-            ui.horizontal(|ui| {
-                let toggle = ui.add_enabled_ui(record.connected() && !pending, |ui| widgets::switch(ui, &p, on)).inner;
-                if toggle.clicked() {
-                    actions.push(Action::SessionDiscovery(target.clone(), !on));
-                }
-                ui.label("Automatic session discovery");
-            });
-            ui.label(widgets::secondary("Scan this target for sessions started in its harnesses.", &p));
-        } else if record.connected() {
-            let detail = if pending { "Reading session discovery…" } else { "Automatic session discovery settings require an updated target daemon." };
-            ui.label(widgets::secondary(detail, &p));
-        }
-    }
-    ui.add_space(8.0);
-    for row in &v.rows {
-        instance_row(ui, app, &target, row, actions);
-        model_guidance(ui, app, &target, row, v.offline, actions);
-    }
-    // Add an instance.
-    widgets::heading(ui, "Add instance");
-    if app.ui.set.add_kind.as_ref().is_none_or(|k| !v.kinds.contains(k)) {
-        app.ui.set.add_kind = v.kinds.first().cloned();
-    }
-    ui.horizontal(|ui| {
-        let label = app.ui.set.add_kind.as_ref().map_or_else(|| "Kind".to_owned(), |k| kind_label(&app.client.state, k));
-        let r = widgets::selector(ui, &p, &label, true);
-        if r.clicked() {
-            app.ui.toggle_menu(Menu::InstanceKind);
-        }
-        let mut open = app.ui.menu == Some(Menu::InstanceKind);
-        let kinds: Vec<_> = v.kinds.iter().map(|k| (k.clone(), kind_label(&app.client.state, k))).collect();
-        crate::widgets::menu_popup(egui::Popup::from_response(&r), &p).kind(egui::PopupKind::Menu).open_bool(&mut open).close_behavior(egui::PopupCloseBehavior::CloseOnClick).show(|ui| {
-            for (k, l) in &kinds {
-                if ui.selectable_label(app.ui.set.add_kind.as_ref() == Some(k), l).clicked() {
-                    app.ui.set.add_kind = Some(k.clone());
-                }
-            }
-        });
-        if !open && app.ui.menu == Some(Menu::InstanceKind) {
-            app.ui.menu = None;
-        }
-        widgets::field(ui, &p, &mut app.ui.set.add_name, "Name (optional)", 160.0, false);
-        widgets::field(ui, &p, &mut app.ui.set.add_socket, "/path/to/control.sock", 260.0, true);
-        // The harness home (P300), for a kind whose instances report `configurableHome`.
-        let home_kind = app.ui.set.add_kind.as_ref().is_some_and(|k| v.home_kinds.contains(k));
-        if home_kind {
-            widgets::field(ui, &p, &mut app.ui.set.add_home, "Harness home (optional)", 220.0, true);
-        }
-        let home = if home_kind { app.ui.set.add_home.trim().to_owned() } else { String::new() };
-        let ok = app.ui.set.add_kind.is_some() && (!app.ui.set.add_name.trim().is_empty() || !app.ui.set.add_socket.trim().is_empty() || !home.is_empty());
-        if ok {
-            if widgets::plain(ui, &p, "Add", None).clicked()
-                && let Some(k) = app.ui.set.add_kind.clone()
-            {
-                actions.push(Action::AddInstance(target.clone(), k, app.ui.set.add_name.clone(), app.ui.set.add_socket.clone(), home));
-                app.ui.set.add_name.clear();
-                app.ui.set.add_socket.clear();
-                app.ui.set.add_home.clear();
-            }
-        } else {
-            widgets::unavailable(ui, &p, "Add", "");
-        }
-    });
-    ui.label(widgets::secondary("A second instance of a kind needs a name, its own socket, or its own harness home.", &p));
-
-    // Instances that need attention on other targets.
-    let others: Vec<(String, Vec<yaac_core::settings::InstanceRow>)> = app
-        .client
-        .state
-        .targets
-        .iter()
-        .filter(|t| t.entry.id != target)
-        .filter_map(|t| {
-            let v = providers_view(&app.client.state, &t.entry.id)?;
-            let rows: Vec<_> = v.rows.into_iter().filter(|r| r.mark != Mark::Done).collect();
-            (!rows.is_empty()).then(|| (t.entry.name.to_string(), rows))
-        })
-        .collect();
-    for (name, rows) in others {
-        ui.add_space(22.0);
-        ui.label(widgets::secondary(format!("{name} · needs attention"), &p));
-        ui.add_space(4.0);
-        for r in &rows {
-            ui.horizontal(|ui| {
-                widgets::mark(ui, &p, r.mark, 16.0);
-                ui.label(RichText::new(&r.name).font(theme::bold(size::UI)));
-                widgets::rich_inline(ui, &p, &r.status, p.text, size::UI);
-            });
-        }
-    }
-}
-
-fn instance_row(ui: &mut egui::Ui, app: &mut YaacApp, target: &TargetId, row: &yaac_core::settings::InstanceRow, actions: &mut Vec<Action>) {
-    let p = app.p;
-    ui.add_space(10.0);
-    ui.horizontal(|ui| {
-        widgets::mark(ui, &p, row.mark, 16.0);
-        ui.label(RichText::new(&row.name).font(theme::bold(size::UI + 0.5)));
-        ui.add_space(4.0);
-        widgets::rich_inline(ui, &p, &row.status, p.text, size::UI);
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.allocate_ui_with_layout(vec2(250.0, 30.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.set_width(250.0);
-            if row.editable {
-                if widgets::plain(ui, &p, "Remove", None).clicked() {
-                    actions.push(Action::RemoveInstance(target.clone(), row.instance.clone()));
-                }
-                if widgets::plain(ui, &p, "Edit", None).clicked() {
-                    let name = row.name.split(" · ").nth(1).unwrap_or_default().to_owned();
-                    app.ui.set.edit = Some((target.clone(), row.instance.clone(), name, row.socket.clone().unwrap_or_default()));
-                }
-            }
-            if widgets::plain(ui, &p, "Refresh", None).on_hover_text("Re-check this instance and its models").clicked() {
-                actions.push(Action::RefreshProviders(target.clone(), Some(row.instance.clone())));
-            }
-            });
-            ui.add_space(8.0);
-            if widgets::switch(ui, &p, row.enabled).on_hover_text(if row.enabled { "Disable this instance" } else { "Enable this instance" }).clicked() {
-                actions.push(Action::InstanceEnabled(target.clone(), row.instance.clone(), !row.enabled));
-            }
-        });
-    });
-    ui.horizontal_wrapped(|ui| {
-        ui.add_space(24.0);
-        ui.label(widgets::secondary(row.facts.join(" · "), &p));
-        if let Some(s) = &row.socket {
-            ui.label(widgets::secondary("·", &p));
-            ui.label(RichText::new(s).font(theme::mono(size::SMALL)).color(p.text2));
-        }
-    });
-    if let Some(home) = &row.home {
-        harness_home(ui, app, target, row, home, actions);
-    }
-    if let Some((t, i, name, socket)) = &mut app.ui.set.edit
-        && t == target
-        && i == &row.instance
-    {
-        let mut done = false;
-        ui.horizontal(|ui| {
-            ui.add_space(24.0);
-            widgets::field(ui, &p, name, "Name (optional)", 160.0, false);
-            widgets::field(ui, &p, socket, "/path/to/control.sock", 260.0, true);
-            if widgets::plain(ui, &p, "Save", None).clicked() {
-                actions.push(Action::UpdateInstance(t.clone(), i.clone(), name.clone(), socket.clone()));
-                done = true;
-            }
-            if widgets::plain(ui, &p, "Cancel", None).clicked() {
-                done = true;
-            }
-        });
-        if done {
-            app.ui.set.edit = None;
-        }
-    }
-    ui.horizontal(|ui| {
-        ui.add_space(24.0);
-        if widgets::switch(ui, &p, row.outside_tools).clicked() {
-            actions.push(Action::OutsideTools(target.clone(), row.instance.clone(), !row.outside_tools));
-        }
-        ui.label("Offer YAAC tools to sessions started outside YAAC");
-        ui.label(widgets::secondary("· edits this harness's own configuration", &p));
-    });
-    if let Some(on) = row.trust_folders {
-        ui.horizontal(|ui| {
-            ui.add_space(24.0);
-            if widgets::switch(ui, &p, on).clicked() {
-                actions.push(Action::TrustFolders(target.clone(), row.instance.clone(), !on));
-            }
-            ui.label("Trust folders YAAC works in");
-            ui.label(widgets::secondary("· marks a project's folder trusted in this harness when YAAC starts a thread there", &p));
-        });
-    }
-}
-
-fn model_guidance(ui: &mut egui::Ui, app: &mut YaacApp, target: &TargetId,
-    row: &yaac_core::settings::InstanceRow, offline: bool, actions: &mut Vec<Action>) {
-    if row.model_guidance.is_empty() { return; }
-    let p = app.p;
-    let scope = (target.clone(), row.instance.clone());
-    let expanded = app.ui.set.model_guidance_panel.as_ref() == Some(&scope);
-    ui.indent(("model-guidance", target, &row.instance), |ui| {
-        if widgets::disclosure_row(ui, &p, "Model guidance", expanded, ui.scope_id().with("models")) {
-            app.ui.set.model_guidance_panel = (!expanded).then_some(scope);
-            app.ui.set.model_guidance_edit = None;
-        }
-        if !expanded { return; }
-        for model in &row.model_guidance {
-            ui.push_id(&model.id, |ui| {
-                let dimmed = model.enabled == Some(false);
-                ui.horizontal(|ui| {
-                    if let Some(on) = model.enabled {
-                        let toggle = ui.add_enabled_ui(!offline, |ui| widgets::switch(ui, &p, on)).inner;
-                        if toggle.on_hover_text(if on { "Turn model off" } else { "Turn model on" }).clicked() {
-                            actions.push(Action::ModelEnabled(target.clone(), row.instance.clone(), model.id.clone(), !on));
-                        }
-                    }
-                    ui.label(RichText::new(&model.name).font(theme::bold(size::UI)).color(if dimmed { p.text2 } else { p.text }));
-                });
-                if !model.guidance_editable { return; }
-                let editing = app.ui.set.model_guidance_edit.as_ref()
-                    .is_some_and(|edit| edit.matches(target, &row.instance, model));
-                if !editing {
-                    ui.label(RichText::new(format!("Best used as: {}", model.summary())).color(if dimmed { p.text2 } else { p.text }));
-                }
-                ui.horizontal_wrapped(|ui| {
-                    if !model.provenance().is_empty() {
-                        ui.label(widgets::secondary(model.provenance(), &p));
-                    }
-                    if !editing && ui.add_enabled(!offline, egui::Button::new("Edit")).clicked() {
-                        app.ui.set.model_guidance_edit = Some(ModelGuidanceEdit::new(target, &row.instance, model));
-                    }
-                    if !editing && model.custom() && ui.add_enabled(!offline, egui::Button::new("Reset to generated")).clicked() {
-                        actions.push(Action::ModelBestUse(target.clone(), row.instance.clone(), model.id.clone(), model.specific.clone(), None));
-                    }
-                });
-                if editing && let Some(edit) = &mut app.ui.set.model_guidance_edit {
-                    let mut close = false;
-                    ui.horizontal(|ui| {
-                        widgets::field(ui, &p, &mut edit.text, "Best used as", (ui.available_width() - 150.0).clamp(120.0, 520.0), false);
-                        if ui.add_enabled(!offline && valid_model_guidance(&edit.text), egui::Button::new("Save")).clicked() {
-                            actions.push(Action::ModelBestUse(target.clone(), row.instance.clone(), model.id.clone(), model.specific.clone(), Some(edit.text.trim().to_owned())));
-                            close = true;
-                        }
-                        if widgets::plain(ui, &p, "Cancel", None).clicked() { close = true; }
-                    });
-                    if close { app.ui.set.model_guidance_edit = None; }
-                }
-                ui.add_space(4.0);
-            });
-        }
-    });
-}
-
-/// An instance's harness home (P300): the folder in use, **Change**, an inline field whose
-/// placeholder is the folder in use, and the confirmation when the new folder is another store.
-fn harness_home(ui: &mut egui::Ui, app: &mut YaacApp, target: &TargetId, row: &yaac_core::settings::InstanceRow, home: &yaac_core::settings::HomeField, actions: &mut Vec<Action>) {
-    let p = app.p;
-    let editing = app.ui.set.home_edit.as_ref().is_some_and(|(t, i, _)| t == target && i == &row.instance);
-    if !editing {
-        ui.horizontal(|ui| {
-            ui.add_space(24.0);
-            ui.label(RichText::new(home.line()).font(theme::mono(size::SMALL)).color(p.text2));
-            if widgets::plain(ui, &p, "Change", None).on_hover_text("Where this harness keeps its configuration, sessions and sign-in").clicked() {
-                app.ui.set.home_edit = Some((target.clone(), row.instance.clone(), home.set.clone().unwrap_or_default()));
-            }
-        });
-    }
-    if let Some((t, i, text)) = &mut app.ui.set.home_edit
-        && t == target
-        && i == &row.instance
-    {
-        let mut done = false;
-        ui.horizontal(|ui| {
-            ui.add_space(24.0);
-            ui.label("Harness home");
-            widgets::field(ui, &p, text, &home.placeholder(), 320.0, true);
-            if widgets::plain(ui, &p, "Save", None).clicked() {
-                actions.push(Action::InstanceHome(t.clone(), i.clone(), text.trim().to_owned()));
-                done = true;
-            }
-            if home.set.is_some() && widgets::plain(ui, &p, "Use default", None).clicked() {
-                actions.push(Action::InstanceHome(t.clone(), i.clone(), String::new()));
-                done = true;
-            }
-            if widgets::plain(ui, &p, "Cancel", None).clicked() {
-                done = true;
-            }
-        });
-        ui.horizontal(|ui| {
-            ui.add_space(24.0);
-            ui.label(widgets::secondary("Empty: the harness default. Threads stay with the store they belong to.", &p));
-        });
-        if done {
-            app.ui.set.home_edit = None;
-        }
-    }
-    let confirm = app.client.state.home_confirm.clone().filter(|c| &c.target == target && c.instance == row.instance);
-    if let Some(c) = confirm {
-        ui.horizontal_wrapped(|ui| {
-            ui.add_space(24.0);
-            widgets::icon(ui, 16.0, |pa, col, d| crate::icons::warning(pa, col, d, p.needs, p.faint));
-            ui.add(egui::Label::new(c.text()).wrap());
-        });
-        ui.horizontal(|ui| {
-            ui.add_space(24.0);
-            if widgets::plain(ui, &p, "Change home", None).clicked() {
-                actions.push(Action::ConfirmInstanceHome);
-            }
-            if widgets::plain(ui, &p, "Keep current", None).clicked() {
-                actions.push(Action::CancelInstanceHome);
-            }
-        });
-    }
 }
 
 // ── Android: the Android client over Tailscale (P377) ──────────────────────────────────

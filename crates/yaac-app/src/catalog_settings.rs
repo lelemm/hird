@@ -16,6 +16,10 @@ use yaac_protocol::{
 };
 
 use crate::app::YaacApp;
+use yaac_core::settings::skills::GUIDANCE;
+
+mod egui_view;
+pub(crate) use egui_view::show;
 
 #[derive(Default)]
 struct Draft {
@@ -114,6 +118,9 @@ pub(crate) struct Settings {
     confirmation: bool,
     notice: Option<(String, bool)>,
     reset: u64,
+    editor_revision_shown: Option<u64>,
+    editor_focused: bool,
+    opener: Option<egui::Id>,
 }
 
 impl Settings {
@@ -347,122 +354,35 @@ fn import_folder(folder: &Path) -> Result<Draft, String> {
     })
 }
 
-const GUIDANCE: &str = "Use a yaac. skill ID in chat to load it on the agent’s target. Enable automatic use if the model should also consider it when relevant.";
-
-pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp) {
-    ui.heading("Skills");
-    ui.label(GUIDANCE);
-    let settings = &mut app.catalog_settings;
-    let client = &mut app.client;
-    let enabled = client.state.hub.attached && !settings.busy();
-    ui.horizontal(|ui| {
-        if ui
-            .add_enabled(enabled, egui::Button::new("New skill"))
-            .clicked()
-        {
-            settings.edit(Some(Draft::default()));
-        }
-        if ui
-            .add_enabled(enabled, egui::Button::new("Import folder…"))
-            .clicked()
-        {
-            settings.import(&app.ctx);
-        }
-        if ui
-            .add_enabled(enabled, egui::Button::new("Refresh"))
-            .clicked()
-        {
-            client.catalog_list();
-        }
-    });
-    if let Some(error) = &client.state.catalog_error {
-        ui.colored_label(app.p.failed, error);
-    }
-    if let Some((message, error)) = &settings.notice {
-        ui.colored_label(if *error { app.p.failed } else { app.p.text }, message);
-    }
-    if settings.busy() {
-        ui.spinner();
-    }
-    let mut open = None;
-    for skill in &client.state.catalog_skills {
-        ui.horizontal(|ui| {
-            if ui
-                .add_enabled(enabled, egui::Button::new(&skill.id))
-                .clicked()
-            {
-                open = Some(skill.id.clone());
-            }
-            ui.label(mode(skill));
-        });
-        ui.label(&skill.description);
-    }
-    if let Some(id) = open {
-        settings.open(client, &id);
-    }
-    if let Some(draft) = settings.draft.as_mut() {
-        ui.separator();
-        ui.add_enabled_ui(enabled, |ui| {
-            ui.label("Skill ID");
-            ui.add_enabled(
-                draft.revision.is_none(),
-                egui::TextEdit::singleline(&mut draft.id).hint_text("yaac.my-skill"),
-            );
-            ui.label("Description");
-            ui.text_edit_singleline(&mut draft.description);
-            ui.horizontal(|ui| {
-                ui.radio_value(&mut draft.automatic, false, "Manual");
-                ui.radio_value(&mut draft.automatic, true, "Auto when relevant");
-            });
-            ui.label("SKILL.md");
-            ui.add(
-                egui::TextEdit::multiline(&mut draft.markdown)
-                    .desired_rows(14)
-                    .desired_width(f32::INFINITY)
-                    .char_limit(MAX_CATALOG_SKILL_BYTES),
-            );
-            ui.label(format!("{} supporting files", draft.files.len()));
-        });
-        let removable = !draft.bundled && draft.revision.is_some();
-        ui.horizontal(|ui| {
-            if ui
-                .add_enabled(enabled, egui::Button::new("Save skill"))
-                .clicked()
-            {
-                settings.save(client);
-            }
-            if ui
-                .add_enabled(enabled, egui::Button::new("Close editor"))
-                .clicked()
-            {
-                settings.edit(None);
-            }
-            if removable
-                && ui
-                    .add_enabled(enabled, egui::Button::new("Remove…"))
-                    .clicked()
-            {
-                settings.confirmation = true;
-            }
-        });
-        if settings.confirmation {
-            ui.horizontal(|ui| {
-                if ui.button("Confirm removal").clicked() {
-                    settings.remove(client);
-                }
-                if ui.button("Cancel").clicked() {
-                    settings.confirmation = false;
-                }
-            });
-        }
-    }
+/// Stable fake catalogue data for offscreen scenes and activation tests.
+pub(crate) fn seed_demo_catalog(app: &mut YaacApp) {
+    let Some(hub) = &app.demo else { return };
+    let skills = [
+        ("yaac.release-notes", "Summarize changes for a release.", false, false),
+        ("yaac.review-changes", "Review a patch and call out regressions.", true, true),
+    ].into_iter().map(|(id, description, automatic, bundled)| CatalogSkill {
+        info: CatalogSkillInfo {
+            id: id.into(), description: description.into(), automatic, revision: format!("fixture-{id}"), bundled,
+        },
+        files: vec![CatalogSkillFile {
+            path: "SKILL.md".into(),
+            data_base64: STANDARD.encode(format!("# {id}\n\n{description}")),
+            executable: false,
+        }],
+    }).collect();
+    hub.set_catalog_fixture(skills);
+    app.client.catalog_list();
+    app.pump_demo();
 }
 
-fn mode(info: &CatalogSkillInfo) -> &'static str {
-    if info.automatic {
-        "Auto when relevant"
+pub(crate) fn open_demo_editor(app: &mut YaacApp, existing: bool, remove: bool) {
+    if existing {
+        app.catalog_settings.open(&mut app.client, "yaac.release-notes");
+        app.pump_demo();
+        app.catalog_settings.upkeep(&mut app.client, &app.ctx);
+        app.catalog_settings.confirmation = remove;
     } else {
-        "Manual"
+        app.catalog_settings.edit(Some(Draft::default()));
     }
 }
 
@@ -474,7 +394,7 @@ pub(crate) fn wpf_view(app: &YaacApp) -> Value {
     let settings = &app.catalog_settings;
     let enabled = app.client.state.hub.attached && !settings.busy();
     let mut rows: Vec<_> = app.client.state.catalog_skills.iter().map(|s| {
-        json!({ "id": s.id, "label": s.id, "detail": s.description, "status": mode(s),
+        json!({ "id": s.id, "label": s.id, "detail": s.description, "status": yaac_core::settings::skills::mode(s.automatic),
             "actions": [{ "id": "catalog.open", "label": "Edit", "enabled": enabled, "values": { "id": s.id } }] })
     }).collect();
     if let Some(error) = &app.client.state.catalog_error {

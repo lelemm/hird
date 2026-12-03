@@ -27,6 +27,9 @@ pub enum SettingId {
     ThemeMode,
     NormalFont,
     CodeFont,
+    SkillActivation,
+    ProviderTarget,
+    ProviderKind,
 }
 
 impl SettingId {
@@ -49,6 +52,9 @@ impl SettingId {
             Self::ThemeMode => "themeMode",
             Self::NormalFont => "normalFont",
             Self::CodeFont => "codeFont",
+            Self::SkillActivation => "skillActivation",
+            Self::ProviderTarget => "providerTarget",
+            Self::ProviderKind => "providerKind",
         }
     }
 }

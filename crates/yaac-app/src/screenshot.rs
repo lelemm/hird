@@ -54,6 +54,11 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("16", "ssh-fail-revoke"),
     ("16f", "ssh-setup-failed"),
     ("17", "settings-providers"),
+    ("17@min", "settings-providers"),
+    ("17@add", "settings-providers"),
+    ("17@models", "settings-providers"),
+    ("17@target", "settings-providers"),
+    ("17@offline", "settings-providers"),
     ("19", "notices"),
     ("20", "budget"),
     ("21", "narrow"),
@@ -115,8 +120,17 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("66@back-hover", "commander-model"),
     ("66@disabled", "commander-model"),
     ("67", "settings-keyboard"),
+    ("67@min", "settings-keyboard"),
+    ("67@column", "settings-keyboard"),
+    ("67@capture", "settings-keyboard"),
+    ("67@unbound", "settings-keyboard"),
     ("68", "settings-about"),
     ("settings-skills", "settings-skills"),
+    ("settings-skills@min", "settings-skills"),
+    ("settings-skills@new", "settings-skills"),
+    ("settings-skills@editor", "settings-skills"),
+    ("settings-skills@remove", "settings-skills"),
+    ("settings-skills@name-hover", "settings-skills"),
     ("settings-approvals", "settings-approvals"),
     ("settings-approvals@min", "settings-approvals"),
     ("settings-approvals@menu", "settings-approvals"),
@@ -368,10 +382,10 @@ impl Shots {
                     crop(&img, w * zoom(), h * zoom())
                 } else if id == "21" {
                     crop(&img, NARROW_SIZE[0] * zoom(), NARROW_SIZE[1] * zoom())
-                } else if matches!(id, "13n" | "13l@min" | "settings-notifications@min" | "49@min" | "49@min-language" | "settings-terminal@min" | "settings-approvals@min" | "settings-appearance@min") {
+                } else if matches!(id, "13n" | "13l@min" | "settings-notifications@min" | "49@min" | "49@min-language" | "settings-terminal@min" | "settings-approvals@min" | "settings-appearance@min" | "67@min" | "settings-skills@min" | "17@min") {
                     let [w, h] = crate::DESKTOP_MIN_INNER_SIZE;
                     crop(&img, w * zoom(), h * zoom())
-                } else if id == "13c" {
+                } else if matches!(id, "13c" | "67@column") {
                     crop(&img, SETTINGS_NARROW_SIZE[0] * zoom(), SETTINGS_NARROW_SIZE[1] * zoom())
                 } else if id.starts_with("pane-docked") {
                     crop(&img, DOCKED_SIZE[0] * zoom(), DOCKED_SIZE[1] * zoom())
@@ -450,9 +464,9 @@ impl Shots {
                 Some(egui::vec2(SHEET_SIZE[0], SHEET_SIZE[1]))
             } else if id == "21" {
                 Some(egui::vec2(NARROW_SIZE[0], NARROW_SIZE[1]))
-            } else if matches!(id, "13n" | "13l@min" | "settings-notifications@min" | "49@min" | "49@min-language" | "settings-terminal@min" | "settings-approvals@min" | "settings-appearance@min") {
+            } else if matches!(id, "13n" | "13l@min" | "settings-notifications@min" | "49@min" | "49@min-language" | "settings-terminal@min" | "settings-approvals@min" | "settings-appearance@min" | "67@min" | "settings-skills@min" | "17@min") {
                 Some(egui::Vec2::from(crate::DESKTOP_MIN_INNER_SIZE))
-            } else if id == "13c" {
+            } else if matches!(id, "13c" | "67@column") {
                 Some(egui::Vec2::from(SETTINGS_NARROW_SIZE))
             } else if id.starts_with("pane-docked") {
                 Some(egui::vec2(DOCKED_SIZE[0], DOCKED_SIZE[1]))
@@ -882,13 +896,28 @@ git diff --check
             revoke.pump(app.ssh.as_mut());
             app.ui.set.revoke = Some(RevokePanel { target: "staging".into(), revoke });
         }
-        "17" => {
+        "17" | "17@min" | "17@add" | "17@models" | "17@target" | "17@offline" => {
+            use yaac_core::settings::preferences::SettingId;
             play(app, Scene::LocalSignedOut);
             app.client.list_instances(&"devbox".into());
             app.pump_demo();
             app.ui.set.providers_target = Some("devbox".into());
             app.ui.settings = true;
             app.ui.settings_page = Page::Providers;
+            match id {
+                "17@add" => app.ui.set.providers_add_open = true,
+                "17@models" => {
+                    let target: yaac_protocol::TargetId = "devbox".into();
+                    if let Some(view) = yaac_core::settings::providers_view(&app.client.state, &target)
+                        && let Some(instance) = view.rows.into_iter().find(|row| !row.model_guidance.is_empty())
+                    {
+                        app.ui.set.model_guidance_panel = Some((target, instance.instance));
+                    }
+                }
+                "17@target" => app.ui.menu = Some(crate::app::Menu::Preference(SettingId::ProviderTarget)),
+                "17@offline" => app.ui.set.providers_target = Some("staging".into()),
+                _ => {}
+            }
         }
         "19" => {
             play(app, Scene::Notices);
@@ -1343,17 +1372,33 @@ git diff --check
                 _ => {}
             }
         }
-        "settings-skills" | "settings-android"
+        "settings-android"
         | "settings-keyboard" | "settings-hubs"
         | "settings-advanced" => {
             app.ui.settings = true;
             app.ui.settings_page = match id {
-                "settings-skills" => Page::Skills,
                 "settings-android" => Page::Android,
                 "settings-keyboard" => Page::Keyboard,
                 "settings-hubs" => Page::Hubs,
                 _ => Page::Advanced,
             };
+        }
+        "settings-skills" | "settings-skills@min" | "settings-skills@new" | "settings-skills@editor"
+        | "settings-skills@remove" | "settings-skills@name-hover" => {
+            use yaac_core::design::Interaction;
+            app.ui.settings = true;
+            app.ui.settings_page = Page::Skills;
+            crate::catalog_settings::seed_demo_catalog(app);
+            match id {
+                "settings-skills@new" => crate::catalog_settings::open_demo_editor(app, false, false),
+                "settings-skills@editor" => crate::catalog_settings::open_demo_editor(app, true, false),
+                "settings-skills@remove" => crate::catalog_settings::open_demo_editor(app, true, true),
+                "settings-skills@name-hover" => crate::ux_side::set_forced(vec![(
+                    "settings.row.skill.yaac.release-notes".into(),
+                    Interaction { hovered: true, ..Default::default() },
+                )]),
+                _ => {}
+            }
         }
         "settings-appearance" | "settings-appearance@min" | "settings-appearance@custom"
         | "settings-appearance@theme-menu" | "settings-appearance@font-menu"
@@ -1506,14 +1551,23 @@ git diff --check
             }
             app.ui.commander = Some(c);
         }
-        "67" => {
-            // Settings → Keyboard (D131): Ctrl+K was pressed for the Commander, which Search
-            // threads has; the row asks to replace or cancel. Rename was moved to F6.
+        "67" | "67@min" | "67@column" | "67@capture" | "67@unbound" => {
             use yaac_core::commands::Cmd;
+            use yaac_core::keys::Chord;
             app.ui.settings = true;
             app.ui.settings_page = Page::Keyboard;
-            app.ui.bindings.assign(Cmd::Rename, yaac_core::keys::Chord::parse("F6").unwrap_or_else(|| yaac_core::keys::Chord::key(false, false, false, "F6")), false);
-            app.ui.set.keys.conflict = Some((Cmd::Commander, yaac_core::keys::Chord::key(true, false, false, "K"), Cmd::SearchThreads));
+            match id {
+                "67" => {
+                    app.ui.bindings.assign(Cmd::Rename, Chord::key(false, false, false, "F6"), false);
+                    app.ui.set.keys.conflict = Some((Cmd::Commander, Chord::key(true, false, false, "K"), Cmd::SearchThreads));
+                }
+                "67@capture" => app.ui.set.keys.recording = Some(Cmd::Commander),
+                "67@unbound" => {
+                    app.ui.bindings.clear(Cmd::Commander);
+                    app.ui.bindings.set_in_terminal(Cmd::SearchThreads, true);
+                }
+                _ => {}
+            }
         }
         "50" => {
             // Fast mode (D125): a worker running in it. The lightning toggle under the

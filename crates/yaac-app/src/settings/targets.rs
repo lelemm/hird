@@ -870,7 +870,7 @@ fn reset_flow_focus(ui: &Ui) {
     ui.data_mut(|data| data.remove::<Step>(Id::unique("settings.currentFlowStep")));
 }
 
-fn inline_plate<R>(
+pub(crate) fn inline_plate<R>(
     ui: &mut Ui,
     p: &Palette,
     id: &str,

@@ -34,7 +34,7 @@ pub fn unavailable(attached: bool, busy: bool) -> Option<&'static str> {
     }
 }
 
-pub fn rows(skills: &[CatalogSkillInfo], unavailable: Option<&'static str>) -> Vec<Row<'_>> {
+pub fn rows<'a>(skills: &'a [CatalogSkillInfo], unavailable: Option<&'static str>) -> Vec<Row<'a>> {
     skills
         .iter()
         .map(|skill| Row {

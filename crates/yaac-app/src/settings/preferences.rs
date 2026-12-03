@@ -359,7 +359,7 @@ pub(crate) fn toggle(
     response
 }
 
-pub(super) fn selector(
+pub(crate) fn selector(
     ui: &mut Ui,
     app: &mut YaacApp,
     setting: SettingId,
@@ -497,6 +497,9 @@ mod tests {
 
         fn frame(&mut self, events: Vec<Event>) {
             self.app.pump_demo();
+            self.app
+                .catalog_settings
+                .upkeep(&mut self.app.client, &self.ctx);
             let mut output = self.ctx.run_ui(
                 RawInput {
                     screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, self.viewport)),
@@ -509,13 +512,17 @@ mod tests {
         }
 
         fn key(&mut self, key: Key) {
+            self.key_with(key, Modifiers::NONE);
+        }
+
+        fn key_with(&mut self, key: Key, modifiers: Modifiers) {
             for pressed in [true, false] {
                 self.frame(vec![Event::Key {
                     key,
                     physical_key: Some(key),
                     pressed,
                     repeat: false,
-                    modifiers: Modifiers::NONE,
+                    modifiers,
                 }]);
             }
         }
@@ -632,6 +639,84 @@ mod tests {
         assert!(screen.app.ui.settings);
         assert!(screen.ctx.memory(|memory| memory.has_focus(sound)));
         assert_eq!(screen.notification_requests(), updates);
+    }
+
+    #[test]
+    fn providers_refresh_toggle_and_remove_dispatch_to_the_selected_instance() {
+        use yaac_core::settings::providers_view;
+        use yaac_protocol::{TargetId, methods::names as methods};
+
+        let mut screen = Screen::open(Page::Providers);
+        let target = TargetId::new("devbox");
+        assert_ne!(screen.app.ui.set.providers_target.as_ref(), Some(&target));
+        screen.click(Id::unique("settings.row.providerTarget.choice"));
+        screen.key(Key::Home);
+        let index = screen
+            .app
+            .client
+            .state
+            .targets
+            .iter()
+            .position(|record| record.entry.id == target)
+            .unwrap();
+        for _ in 0..index {
+            screen.key(Key::ArrowDown);
+        }
+        screen.key(Key::Enter);
+        assert_eq!(screen.app.ui.set.providers_target.as_ref(), Some(&target));
+        for _ in 0..3 {
+            screen.frame(vec![]);
+        }
+
+        let view = providers_view(&screen.app.client.state, &target).unwrap();
+        let row = view
+            .rows
+            .iter()
+            .find(|item| item.editable && item.enabled)
+            .unwrap();
+        let instance = row.instance.clone();
+        let prefix = format!("settings.row.provider.{target}.{instance}");
+        let requests = |screen: &Screen, method: &str| {
+            screen
+                .app
+                .demo
+                .as_ref()
+                .unwrap()
+                .requests()
+                .into_iter()
+                .filter(|(_, name, _)| name == method)
+                .collect::<Vec<_>>()
+        };
+
+        assert!(requests(&screen, methods::PROVIDER_REFRESH).is_empty());
+        screen.click(Id::unique("settings.section.providerTarget.action"));
+        screen.frame(vec![]);
+        assert_eq!(
+            requests(&screen, methods::PROVIDER_REFRESH),
+            vec![(Some(target.clone()), methods::PROVIDER_REFRESH.into(), serde_json::json!({}))]
+        );
+        assert!(requests(&screen, methods::PROVIDER_INSTANCE_UPDATE).is_empty());
+        let toggle = Id::unique(format!("{prefix}.toggle"));
+        screen.tab_to(toggle);
+        screen.key(Key::Space);
+        screen.frame(vec![]);
+        let updates = requests(&screen, methods::PROVIDER_INSTANCE_UPDATE);
+        assert_eq!(updates.len(), 1);
+        assert_eq!(updates[0].0.as_ref(), Some(&target));
+        assert_eq!(updates[0].2["id"], instance.as_str());
+        assert_eq!(updates[0].2["enabled"], false);
+
+        let remove = Id::unique(format!("{prefix}.action.remove"));
+        screen.tab_to(remove);
+        assert!(requests(&screen, methods::PROVIDER_INSTANCE_REMOVE).is_empty());
+        screen.key(Key::Enter);
+        assert!(requests(&screen, methods::PROVIDER_INSTANCE_REMOVE).is_empty());
+        screen.key(Key::Space);
+        screen.frame(vec![]);
+        let removals = requests(&screen, methods::PROVIDER_INSTANCE_REMOVE);
+        assert_eq!(removals.len(), 1);
+        assert_eq!(removals[0].0.as_ref(), Some(&target));
+        assert_eq!(removals[0].2["id"], instance.as_str());
     }
 
     #[test]
@@ -909,6 +994,189 @@ mod tests {
                 .ctx
                 .read_response(Id::unique("settings.action.importTheme"))
                 .is_some()
+        );
+    }
+
+    #[test]
+    fn keyboard_waits_for_the_opening_key_release_and_applies_explicit_actions() {
+        use yaac_core::commands::Cmd;
+        use yaac_core::keys::Chord;
+
+        let mut screen = Screen::open(Page::Keyboard);
+        let slot = Id::unique("settings.row.key.commander.shortcut");
+        let command = Cmd::Commander;
+        let original = screen.app.ui.bindings.chords(command);
+        screen.tab_to(slot);
+        let event = |key, pressed, repeat| Event::Key {
+            key,
+            pressed,
+            repeat,
+            physical_key: Some(key),
+            modifiers: Modifiers::NONE,
+        };
+        screen.frame(vec![event(Key::Enter, true, false)]);
+        assert_eq!(screen.app.ui.set.keys.recording, Some(command));
+        screen.frame(vec![event(Key::Enter, true, true)]);
+        assert_eq!(screen.app.ui.bindings.chords(command), original);
+        assert_eq!(screen.app.ui.set.keys.recording, Some(command));
+        screen.frame(vec![event(Key::Enter, false, false)]);
+        screen.key(Key::F20);
+        assert_eq!(screen.app.ui.set.keys.recording, None);
+        let captured = vec![Chord::key(false, false, false, "F20")];
+        assert_ne!(original, captured);
+        assert_eq!(screen.app.ui.bindings.chords(command), captured);
+
+        screen.tab_to(Id::unique("settings.row.key.commander.action.clear"));
+        screen.key(Key::Enter);
+        assert_eq!(screen.app.ui.bindings.chords(command), captured);
+        screen.key(Key::Space);
+        assert!(screen.app.ui.bindings.chords(command).is_empty());
+
+        screen.tab_to(Id::unique("settings.row.key.commander.action.reset"));
+        assert_ne!(screen.app.ui.bindings.chords(command), original);
+        screen.key(Key::Space);
+        assert_eq!(screen.app.ui.bindings.chords(command), original);
+
+        let toggle = Id::unique("settings.row.key.commander.toggle");
+        screen.tab_to(toggle);
+        assert!(!screen.app.ui.bindings.works_in_terminal(command));
+        screen.key(Key::Space);
+        assert!(screen.app.ui.bindings.works_in_terminal(command));
+
+        let reset_all = Id::unique("settings.action.resetAllShortcuts");
+        for _ in 0..12 {
+            if screen.ctx.memory(|memory| memory.has_focus(reset_all)) {
+                break;
+            }
+            screen.key_with(Key::Tab, Modifiers::SHIFT);
+        }
+        assert!(screen.ctx.memory(|memory| memory.has_focus(reset_all)));
+        assert!(screen.app.ui.bindings.overrides.0.is_empty());
+        assert!(screen.app.ui.bindings.works_in_terminal(command));
+        screen.key(Key::Space);
+        assert!(!screen.app.ui.bindings.works_in_terminal(command));
+    }
+
+    #[test]
+    fn keyboard_conflict_opens_on_cancel_and_replaces_only_on_explicit_activation() {
+        use yaac_core::commands::Cmd;
+        use yaac_core::keys::Chord;
+        let mut screen = Screen::open(Page::Keyboard);
+        let opener = Id::unique("settings.row.key.commander.shortcut");
+        let command = Cmd::Commander;
+        let other = Cmd::SearchThreads;
+        let chord = Chord::key(true, false, false, "K");
+        assert_eq!(screen.app.ui.bindings.resolve(&chord), Some(other));
+        screen.tab_to(opener);
+        let base = Id::unique(("ux-dialog", "keyboardConflict"));
+        let cancel = base.with("action.cancel");
+        let replace = base.with("action.replace");
+
+        for apply in [false, true] {
+            crate::keyboard::record(&mut screen.app, command, chord.clone());
+            for _ in 0..4 {
+                screen.frame(vec![]);
+            }
+            assert!(screen.ctx.memory(|memory| memory.has_focus(cancel)));
+            if apply {
+                screen.tab_to(replace);
+                screen.key(Key::Enter);
+                assert!(screen.app.ui.set.keys.conflict.is_some());
+                assert_eq!(screen.app.ui.bindings.resolve(&chord), Some(other));
+                screen.key(Key::Space);
+            } else {
+                screen.key(Key::Escape);
+            }
+            assert!(screen.app.ui.set.keys.conflict.is_none());
+            assert!(screen.ctx.memory(|memory| memory.has_focus(opener)));
+            assert_eq!(
+                screen.app.ui.bindings.resolve(&chord),
+                Some(if apply { command } else { other })
+            );
+        }
+    }
+
+    #[test]
+    fn skills_name_and_editor_dispatch_save_and_explicit_removal_to_the_same_skill() {
+        use yaac_protocol::attach::names;
+        let mut screen = Screen::open(Page::Skills);
+        crate::catalog_settings::seed_demo_catalog(&mut screen.app);
+        screen.frame(vec![]);
+        let skill = "yaac.release-notes";
+        let requests = |screen: &Screen, method: &str| {
+            screen
+                .app
+                .demo
+                .as_ref()
+                .unwrap()
+                .requests()
+                .into_iter()
+                .filter_map(|(_, name, params)| (name == method).then_some(params))
+                .collect::<Vec<_>>()
+        };
+        assert!(
+            requests(&screen, names::CATALOG_SKILLS)
+                .iter()
+                .all(|p| p.get("id").is_none())
+        );
+        screen.click(Id::unique(format!("settings.row.skill.{skill}")));
+        assert!(
+            requests(&screen, names::CATALOG_SKILLS)
+                .iter()
+                .any(|p| p["id"] == skill)
+        );
+        for _ in 0..12 {
+            screen.frame(vec![]);
+        }
+        let description = Id::unique("settings.flow.skillEditor.field.description");
+        assert!(screen.ctx.memory(|m| m.has_focus(description)));
+        screen.key_with(Key::A, Modifiers::COMMAND);
+        screen.frame(vec![Event::Text("Updated release notes".into())]);
+        let save = Id::unique("settings.flow.skillEditor.action.save");
+        screen.tab_to(save);
+        assert!(requests(&screen, names::CATALOG_SKILL_SAVE).is_empty());
+        screen.key(Key::Enter);
+        for _ in 0..8 {
+            screen.frame(vec![]);
+        }
+        let writes = requests(&screen, names::CATALOG_SKILL_SAVE);
+        assert_eq!(writes.len(), 1);
+        assert_eq!(writes[0]["skill"]["info"]["id"], skill);
+        assert_eq!(
+            writes[0]["skill"]["info"]["description"],
+            "Updated release notes"
+        );
+
+        let ask = Id::unique("settings.flow.skillEditor.action.remove");
+        let dialog = Id::unique(("ux-dialog", "removeSkill"));
+        screen.tab_to(ask);
+        screen.key(Key::Enter);
+        for _ in 0..4 {
+            screen.frame(vec![]);
+        }
+        assert!(
+            screen
+                .ctx
+                .memory(|m| m.has_focus(dialog.with("action.cancel")))
+        );
+        screen.tab_to(dialog.with("action.remove"));
+        screen.key(Key::Enter);
+        assert!(requests(&screen, names::CATALOG_SKILL_REMOVE).is_empty());
+        screen.key(Key::Space);
+        for _ in 0..8 {
+            screen.frame(vec![]);
+        }
+        let removals = requests(&screen, names::CATALOG_SKILL_REMOVE);
+        assert_eq!(removals.len(), 1);
+        assert_eq!(removals[0]["id"], skill);
+        assert!(
+            screen
+                .app
+                .client
+                .state
+                .catalog_skills
+                .iter()
+                .all(|entry| entry.id != skill)
         );
     }
 
