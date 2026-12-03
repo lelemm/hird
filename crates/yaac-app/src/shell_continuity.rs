@@ -1888,6 +1888,51 @@ fn shell_composer_editor_click_and_binding_focus_the_open_draft() {
 }
 
 #[test]
+fn shell_composer_editor_uses_the_full_card_height_and_accepts_clicks_near_the_bottom() {
+    use yaac_core::design::{scroll, space, text};
+
+    for width in [720, 960, 1280] {
+        for (draft, rows, scrolls) in [
+            ("", 3.0, false),
+            ("```\n\nisso pode ficar para outra entrega", 3.0, false),
+            ("```txt\nOne\nTwo\nThree", 4.0, false),
+            ("```txt\nOne\nTwo\nThree\nFour", 5.0, false),
+            ("```txt\nOne\nTwo\nThree\nFour\nFive\nSix\nSeven\n```", 5.0, true),
+        ] {
+            let ctx = egui::Context::default();
+            let mut app = app(&ctx);
+            crate::screenshot::setup(&mut app, &format!("feedback-{width}-composer-fence"));
+            let thread = threads::billing();
+            let id = crate::composer::composer_id(&yaac_core::attachments::DraftRef::Thread(thread.clone()));
+            app.client.state.drafts.entry(thread.clone()).or_default().text = draft.into();
+            for _ in 0..4 { narrow_frame(&ctx, &mut app, vec![]); }
+            let map = anchors::snapshot(&ctx);
+            let card = map["composer"].visual;
+            let editor = map["composer.editor"].hit.unwrap();
+            let actions = map["composer.actions"].visual;
+            let equal = |actual: f32, expected: f32| {
+                assert!((actual - expected).abs() < 0.6,
+                    "{width}, {rows} rows, scrolls {scrolls}: {actual} != {expected}, editor {editor:?}");
+            };
+            equal(editor.top(), card.top() + space::M);
+            equal(editor.left(), card.left() + space::M);
+            equal(editor.right(), card.right() - space::M - if scrolls { scroll::GUTTER } else { 0.0 });
+            equal(editor.bottom() + space::S, actions.top());
+            equal(editor.height(), rows * text::MESSAGE.line);
+            assert_eq!(map.contains_key("composer.editor.scroll"), scrolls);
+
+            ctx.memory_mut(|m| m.surrender_focus(id));
+            narrow_click(&ctx, &mut app, editor.right_bottom() - vec2(4.0, 3.0));
+            assert!(ctx.memory(|m| m.has_focus(id)), "{width}: bottom of {editor:?} must focus editor");
+            narrow_frame(&ctx, &mut app, vec![Event::Text("ê".into())]);
+            let after = &app.client.state.drafts[&thread].text;
+            assert_eq!(after.matches('ê').count(), 1, "{width}: {after:?}");
+            assert_eq!(after.replace('ê', ""), draft);
+        }
+    }
+}
+
+#[test]
 fn shell_composer_send_run_and_stop_dispatch_from_their_own_buttons() {
     for (scene, control, method) in [
         ("02", "send", "turn/start"),

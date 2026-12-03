@@ -72,6 +72,10 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("feedback-960-compaction@hover", "context-compaction"),
     ("feedback-960-compaction@steps", "context-compaction"),
     ("feedback-1280-send-ready", "composer-send-ready"),
+    ("feedback-720-composer-fence", "composer-fence"),
+    ("feedback-960-composer-fence", "composer-fence"),
+    ("feedback-1280-composer-fence", "composer-fence"),
+    ("feedback-1280-composer-fence-long", "composer-fence-scrolled"),
     ("feedback-1280-live-pill", "worker-states"),
     ("feedback-1920-request", "chat-width"),
     ("feedback-2560-request", "chat-width"),
@@ -999,6 +1003,19 @@ pub(crate) fn setup(app: &mut YaacApp, id: &str) {
         return;
     }
 
+    if id.contains("-composer-fence") {
+        setup(app, "03");
+        let key = threads::billing();
+        let text = if id.ends_with("-long") {
+            "```txt\nOne\nTwo\nThree\nFour\nFive\nSix\nSeven\n```"
+        } else {
+            "```\n\nisso pode ficar para outra entrega"
+        };
+        app.client.state.drafts.entry(key).or_default().text = text.into();
+        app.ui.focus_composer = true;
+        app.ui.layout_size = scene_size(id).map(Into::into);
+        return;
+    }
     if id == "feedback-1280-send-ready" {
         setup(app, "03");
         let key = threads::billing();

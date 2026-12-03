@@ -139,16 +139,20 @@ fn text_box(ui: &mut egui::Ui, text: &mut String, id: egui::Id, placeholder: &st
     let lay = move |ui: &egui::Ui, text: &str, wrap: f32, p: &Palette| if mono { layout_mono(ui, text, wrap, p) } else { layout(ui, text, wrap, p) };
     let mut layouter = move |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap: f32| lay(ui, buf.as_str(), wrap, &pp);
     let font = if mono { theme::mono(SHELL_MONO) } else { theme::ui(MESSAGE.size) };
-    // Two lines empty; one more per line of text (wrapped lines counted) up to five; then the
-    // text scrolls inside.
+    // The editor and its viewport share one height. Text beyond it scrolls in place.
     let width = ui.available_width();
-    let lines = if text.is_empty() { 1 } else { lay(ui, text, width - 8.0, p).rows.len() };
+    let lines = if text.is_empty() { 1 } else { lay(ui, text, width, p).rows.len() };
     let short = yaac_core::shell_layout::short_view(ui.ctx().content_rect().height())
         || yaac_core::shell_layout::reflow_chat(width);
     let max_rows = if short { 1 } else { compose::MAX_ROWS };
     let rows = if short { 1 } else { compose::rows(lines).0 };
     // Lines are the message role's 22 (the layouter sets it); `!` mode's mono keeps its own.
     let row_h = if mono { ui.fonts_mut(|f| f.row_height(&font)) } else { MESSAGE.line };
+    let height = row_h * rows as f32;
+    let scrolls = lines > max_rows;
+    let gutter = yaac_core::design::scroll::GUTTER;
+    let viewport = egui::Rect::from_min_size(ui.available_rect_before_wrap().min, egui::vec2(width, height));
+    let text_width = if scrolls { (width - gutter).max(0.0) } else { width };
     let te = egui::TextEdit::multiline(text)
         .id(id)
         .frame(egui::Frame::NONE)
@@ -156,23 +160,28 @@ fn text_box(ui: &mut egui::Ui, text: &mut String, id: egui::Id, placeholder: &st
         .hint_text(egui::RichText::new(placeholder).font(font.clone()).color(p.text2))
         .font(font)
         .desired_rows(rows)
-        .min_size(egui::vec2(0.0, row_h * rows as f32))
-        .desired_width(width)
+        .min_size(egui::vec2(0.0, height))
+        .desired_width(text_width)
         .return_key(newline)
         .interactive(enabled)
         .layouter(&mut layouter);
-    // Always inside the same scroll area (it shrinks to the text below five lines): the
-    // widget tree does not change when the sixth line arrives, so the text box's own "keep
-    // the caret in view" reaches it on that very frame (D102).
-    let out = egui::ScrollArea::vertical()
+    // The bottom panel initially measures its children with less space than the draft
+    // needs. Give the scroll area the measured height as its minimum too, so it can't
+    // fall back to egui's smaller viewport and leave blank, non-editable space below it.
+    const SCROLL_ANCHOR: &str = "composer.editor.scroll";
+    let mut scroll = egui::ScrollArea::vertical()
         .id_salt(("composer-scroll", id))
-        .max_height(row_h * max_rows as f32)
-        .auto_shrink([false, true])
-        .show(ui, |ui| ui.add(te));
-    // Exactly the rows' height (the scroll area can come out a little short of it).
-    let short = row_h * rows as f32 - out.inner_rect.height();
-    if short > 0.0 {
-        ui.add_space(short);
+        .max_width(text_width)
+        .max_height(height)
+        .min_scrolled_height(height)
+        .auto_shrink([false, false])
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
+    if let Some(offset) = crate::ux_side::take_scroll(ui.ctx(), SCROLL_ANCHOR) {
+        scroll = scroll.vertical_scroll_offset(offset);
+    }
+    let out = scroll.show(ui, |ui| ui.add(te));
+    if scrolls {
+        crate::ux_side::scrollbar(ui, p, viewport, &out, SCROLL_ANCHOR);
     }
     ui.data_mut(|d| {
         d.insert_temp(id.with("scroll-offset"), out.state.clamped_offset().y);
@@ -2131,7 +2140,7 @@ mod tests {
     /// One frame of the text box (focused) with `events`; returns (sent, text, height).
     fn frame(ctx: &egui::Context, text: &mut String, events: Vec<Event>, composing: bool) -> (Submit, f32) {
         let input = RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 400.0))),
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(720.0, 600.0))),
             events,
             ..Default::default()
         };

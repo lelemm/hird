@@ -1,6 +1,6 @@
 //! The composer's height and its Enter key (decision D89).
 //!
-//! Empty, the composer is two lines tall. It grows one line at a time with its text — wrapped
+//! Empty, the composer is three lines tall. It grows one line at a time with its text — wrapped
 //! lines count as the lines they occupy — up to five; past five it stops growing and the text
 //! scrolls inside it. Attachment chips and any strip above the text are not counted.
 
