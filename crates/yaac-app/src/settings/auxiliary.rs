@@ -98,11 +98,23 @@ pub(super) fn advanced(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>
         "clearCache",
         "Thread and transcript cache",
         Some("YAAC reads thread lists and transcripts again. Drafts are kept."),
-        Some(("Clear cache", None, true)),
+        Some((model::CLEAR_CACHE, None, false)),
     )
     .0
     {
-        actions.push(Action::ClearCache);
+        app.ui.set.clear_cache_confirm = true;
+        ui.memory_mut(|m| m.request_focus(Id::unique("settings.row.clearCache.action.activate")));
+        ui.ctx().request_repaint();
+    } else if app.ui.set.clear_cache_confirm {
+        let dialog = model::clear_cache_confirmation();
+        for event in ux_dialog::show(ui.ctx(), &p, &dialog) {
+            if let ux_dialog::Event::Action(action) = event {
+                app.ui.set.clear_cache_confirm = false;
+                if action == "confirm" {
+                    actions.push(Action::ClearCache);
+                }
+            }
+        }
     }
 
     ui.add_space(space::XL);

@@ -685,7 +685,7 @@ mod tests {
     }
 
     #[test]
-    fn advanced_can_change_send_key_and_clear_cache_only_on_explicit_activation() {
+    fn advanced_can_change_send_key() {
         use yaac_core::prefs::SendKey;
         let mut screen = Screen::open(Page::Advanced);
         screen.app.ui.send_key = SendKey::Enter;
@@ -696,7 +696,11 @@ mod tests {
         screen.key(Key::End);
         screen.key(Key::Enter);
         assert_eq!(screen.app.ui.send_key, SendKey::CtrlEnter);
+    }
 
+    #[test]
+    fn clear_cache_requires_confirmation_and_cancel_or_escape_clear_nothing() {
+        let mut screen = Screen::open(Page::Advanced);
         let count = |screen: &Screen| {
             screen
                 .app
@@ -708,15 +712,43 @@ mod tests {
                 .filter(|(_, method, _)| method == yaac_core::client::hub_names::CACHE_CLEAR)
                 .count()
         };
-        let clear = Id::unique("settings.row.clearCache.action.activate");
-        screen.tab_to(clear);
+        let opener = Id::unique("settings.row.clearCache.action.activate");
+        let dialog = Id::unique(("ux-dialog", "clearCache"));
+        let cancel = dialog.with("action.cancel");
+        let confirm = dialog.with("action.confirm");
+
+        for leave in [Key::Escape, Key::Space] {
+            screen.tab_to(opener);
+            assert!(!screen.app.ui.set.clear_cache_confirm);
+            assert_eq!(count(&screen), 0);
+            screen.key(Key::Enter);
+            screen.frame(vec![]);
+            assert!(screen.app.ui.set.clear_cache_confirm);
+            assert!(screen.ctx.memory(|m| m.has_focus(cancel)));
+            assert_eq!(count(&screen), 0);
+            screen.key(leave);
+            screen.frame(vec![]);
+            assert!(!screen.app.ui.set.clear_cache_confirm);
+            assert!(screen.app.ui.settings);
+            assert!(screen.ctx.memory(|m| m.has_focus(opener)));
+            assert_eq!(count(&screen), 0);
+        }
+
+        assert!(!screen.app.ui.set.clear_cache_confirm);
         assert_eq!(count(&screen), 0);
         screen.key(Key::Enter);
         screen.frame(vec![]);
+        assert!(screen.ctx.memory(|m| m.has_focus(cancel)));
+        screen.tab_to(confirm);
+        screen.key(Key::Enter);
+        screen.frame(vec![]);
+        assert!(screen.app.ui.set.clear_cache_confirm);
         assert_eq!(count(&screen), 0);
         screen.key(Key::Space);
         screen.frame(vec![]);
+        assert!(!screen.app.ui.set.clear_cache_confirm);
         assert_eq!(count(&screen), 1);
+        assert!(screen.ctx.memory(|m| m.has_focus(opener)));
     }
 
     #[cfg(feature = "hub")]

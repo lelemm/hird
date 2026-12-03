@@ -2087,6 +2087,9 @@ impl YaacApp {
                     }
                 }
                 Action::Settings(open) => {
+                    if !open {
+                        self.ui.set.clear_cache_confirm = false;
+                    }
                     self.ui.settings = open;
                     self.ui.threads_overlay = false;
                     if open {
@@ -2102,6 +2105,9 @@ impl YaacApp {
                     }
                 }
                 Action::SettingsPage(p) => {
+                    if p != self.ui.settings_page {
+                        self.ui.set.clear_cache_confirm = false;
+                    }
                     self.ui.settings = true;
                     self.ui.settings_page = p;
                     self.ui.menu = None;

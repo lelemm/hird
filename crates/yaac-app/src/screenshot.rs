@@ -173,6 +173,7 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("settings-advanced@send", "settings-advanced"),
     ("settings-advanced@target", "settings-advanced"),
     ("settings-advanced@transfer", "settings-advanced"),
+    ("settings-advanced@clear-cache", "settings-clear-cache"),
     ("69", "rows-selected"),
     ("70", "selection-menu"),
     ("71", "bulk-archive-confirm"),
@@ -1488,7 +1489,7 @@ The target is offline. The hub retains its last provider list until the target r
             }
         }
         "settings-advanced" | "settings-advanced@min" | "settings-advanced@send"
-        | "settings-advanced@target" | "settings-advanced@transfer" => {
+        | "settings-advanced@target" | "settings-advanced@transfer" | "settings-advanced@clear-cache" => {
             use yaac_core::settings::preferences::SettingId;
             app.ui.settings = true;
             app.ui.settings_page = Page::Advanced;
@@ -1509,6 +1510,7 @@ The target is offline. The hub retains its last provider list until the target r
                     crate::ux_side::request_scroll(&app.ctx, "settings.scroll", 405.0);
                 }
                 "settings-advanced@transfer" => app.ui.transfer_confirm = Some("devbox".into()),
+                "settings-advanced@clear-cache" => app.ui.set.clear_cache_confirm = true,
                 _ => {}
             }
         }

@@ -108,6 +108,7 @@ pub(crate) struct SettingsUi {
     pub add_kind: Option<yaac_protocol::ProviderKind>,
     pub(crate) providers_add_open: bool,
     pub(crate) hub_add_open: bool,
+    pub(crate) clear_cache_confirm: bool,
     pub add_name: String,
     pub add_socket: String,
     /// The Add form's harness home (P300).
