@@ -30,11 +30,21 @@
 //! acting, wheel, activation keys and assistive actions are dropped; moves, modifier changes,
 //! plain keys, text and IME commits are kept only while the widget that had the focus when
 //! they were typed still has it; clipboard replies keep their own destination check. The
-//! window then says so once: `Input during the pause was ignored` (owner, 2026-12-03).
+//! window then says so once: `Some input was skipped during the pause` (owner, 2026-12-03;
+//! wording from review 2, round 19).
 //!
 //! **Time.** winit gives no event timestamps; a batch's events share the time eframe stamped
 //! it with, which each segment carries into egui (never the time it is dequeued), so egui's
 //! click duration and double-click window see when the input was made, to a frame.
+//!
+//! **Input captured over a dialog belongs to that opening** (review 2, round 19). Each event
+//! remembers the dialog opening on top of what the user saw when it was captured. Once that
+//! opening is no longer on top, what could act — an activation key, an assistive action —
+//! expires, and typing goes on only to the widget it was typed into if that widget still has
+//! the focus: nothing captured over a dialog acts on what its closing reveals (an approval
+//! behind an update notice, a Rename under Quit, the shell line under the paste question). A
+//! key captured once the revealed surface has been on screen acts; a pointer release keeps its
+//! chronology.
 //!
 //! Two rules ride on top. **The exit guard** (owner, 2026-12-03): a dialog closed by the
 //! pointer swallows the next press within the double-click window inside its former card, so
@@ -71,6 +81,11 @@ pub(crate) struct Queued {
     pub focus: Option<Id>,
     /// The raw batch it came in.
     pub batch: u64,
+    /// The dialog opening on top of what the user saw when it was captured.
+    pub opening: Option<(String, u64)>,
+    /// Tests: how many equal events arrived before it (the harness names what expired).
+    #[cfg(test)]
+    pub nth: usize,
 }
 
 #[derive(Default)]
@@ -117,6 +132,12 @@ pub(crate) struct InputQueue {
     pub(crate) discarded_at: Option<f64>,
     /// The oldest age (seconds) of any event when it reached egui.
     pub(crate) max_age: f64,
+    /// The events that expired with the opening they were captured under, each with how many
+    /// equal events arrived before it (the harness's).
+    #[cfg(test)]
+    pub(crate) expired: Vec<(Event, usize)>,
+    #[cfg(test)]
+    seen: Vec<(Event, usize)>,
 }
 
 pub(crate) type Shared = Arc<Mutex<InputQueue>>;
@@ -166,10 +187,32 @@ impl InputQueue {
 
     /// Appends a raw batch captured at `at`, with what had the focus then and the window's
     /// size.
-    pub(crate) fn push(&mut self, events: impl IntoIterator<Item = (Event, Option<PasteTarget>)>, at: Option<f64>, focus: Option<Id>, size: Option<Rect>) {
+    pub(crate) fn push(&mut self, events: impl IntoIterator<Item = (Event, Option<PasteTarget>)>, at: Option<f64>, focus: Option<Id>, size: Option<Rect>, opening: Option<&(String, u64)>) {
         self.batches += 1;
         let batch = self.batches;
-        self.items.extend(events.into_iter().map(|(event, target)| Queued { event, target, at, focus, batch }));
+        for (event, target) in events {
+            #[cfg(test)]
+            let nth = match self.seen.iter_mut().find(|(e, _)| *e == event) {
+                Some((_, n)) => {
+                    *n += 1;
+                    *n - 1
+                }
+                None => {
+                    self.seen.push((event.clone(), 1));
+                    0
+                }
+            };
+            self.items.push_back(Queued {
+                event,
+                target,
+                at,
+                focus,
+                batch,
+                opening: opening.cloned(),
+                #[cfg(test)]
+                nth,
+            });
+        }
         if let Some(r) = size {
             self.sizes.push_back((batch, r));
         }
@@ -311,7 +354,7 @@ impl InputQueue {
                 Event::PointerButton { pressed: false, button: egui::PointerButton::Primary, .. } if self.held => {
                     // The held press is released without acting: the pointer leaves first.
                     self.held = false;
-                    kept.push_back(Queued { event: Event::PointerGone, target: None, at: q.at, focus: None, batch: q.batch });
+                    kept.push_back(Queued { event: Event::PointerGone, target: None, at: q.at, focus: None, batch: q.batch, opening: None, #[cfg(test)] nth: usize::MAX });
                     true
                 }
                 Event::PointerButton { .. } | Event::MouseWheel { .. } | Event::Zoom(_) | Event::AccessKitActionRequest(_) | Event::Touch { .. } => false,
@@ -327,12 +370,12 @@ impl InputQueue {
         }
         if let Some(p) = last_move {
             let batch = kept.front().map_or(self.batches, |q: &Queued| q.batch);
-            kept.push_front(Queued { event: Event::PointerMoved(p), target: None, at: Some(now), focus: None, batch });
+            kept.push_front(Queued { event: Event::PointerMoved(p), target: None, at: Some(now), focus: None, batch, opening: None, #[cfg(test)] nth: usize::MAX });
         }
         if self.held {
             // Its release is not here yet: the pointer leaves, so the release clicks nothing.
             let batch = kept.front().map_or(self.batches, |q: &Queued| q.batch);
-            kept.push_front(Queued { event: Event::PointerGone, target: None, at: Some(now), focus: None, batch });
+            kept.push_front(Queued { event: Event::PointerGone, target: None, at: Some(now), focus: None, batch, opening: None, #[cfg(test)] nth: usize::MAX });
             self.held = false;
             dropped = true;
         }
@@ -403,8 +446,29 @@ impl InputQueue {
                 }
             }
             // A clipboard reply goes only to the destination that asked, checked now.
+            // Input captured while a dialog was on top belongs to that opening: once it is no
+            // longer on top, what could act (an activation key, an assistive action) expires,
+            // and typing goes on only to the widget it was typed into, if that still has the
+            // focus — nothing captured over a dialog acts on what its closing reveals.
+            let top = crate::ux_dialog::top_open(ctx);
+            let focus = ctx.memory(|m| m.focused());
+            let (seg, stale): (Vec<Queued>, Vec<Queued>) = seg.into_iter().partition(|q| match &q.opening {
+                Some(o) if top.as_ref() != Some(o) => match &q.event {
+                    Event::Key { key, pressed: true, modifiers, .. } if activation_key(*key, *modifiers) => false,
+                    Event::AccessKitActionRequest(_) => false,
+                    Event::Text(_) | Event::Ime(_) | Event::Key { pressed: true, .. } | Event::Copy | Event::Cut => q.focus == focus,
+                    _ => true,
+                },
+                _ => true,
+            });
+            #[cfg(test)]
+            self.expired.extend(stale.iter().map(|q| (q.event.clone(), q.nth)));
+            let _ = stale;
             let who = owner(ctx);
-            let events = seg.into_iter().filter(|q| q.target.as_ref().is_none_or(|t| *t == who)).map(|q| q.event).collect();
+            let events: Vec<Event> = seg.into_iter().filter(|q| q.target.as_ref().is_none_or(|t| *t == who)).map(|q| q.event).collect();
+            if events.is_empty() {
+                continue;
+            }
             return Some((events, at));
         }
     }
@@ -479,6 +543,7 @@ impl egui::Plugin for Deliver {
         let Some(now) = now else {
             if let Some((events, _)) = delivered {
                 input.events = events;
+                q.delivered = true;
             }
             return;
         };
@@ -564,4 +629,4 @@ pub(crate) fn notice(ctx: &egui::Context, p: &crate::theme::Palette) {
     });
 }
 
-pub(crate) const PAUSE_NOTICE: &str = "Input during the pause was ignored";
+pub(crate) const PAUSE_NOTICE: &str = "Some input was skipped during the pause";

@@ -3379,7 +3379,8 @@ impl eframe::App for YaacApp {
         // Into the window's queue, in order, stamped with when they were captured; the queue's
         // plugin hands egui one segment a pass (`input_queue`).
         let focus = _ctx.memory(|m| m.focused());
-        crate::input_queue::on(_ctx).lock().expect("the input queue").push(replies, raw.time, focus, raw.screen_rect);
+        let opening = crate::ux_dialog::top_open(_ctx);
+        crate::input_queue::on(_ctx).lock().expect("the input queue").push(replies, raw.time, focus, raw.screen_rect, opening.as_ref());
         raw.events.clear();
     }
 
@@ -6367,12 +6368,12 @@ pub(crate) mod tests {
         assert!(answer.is_some_and(|s| s.starts_with("Ship")), "the answer is Ship, not a cancellation");
     }
 
-    /// Review 2, after round 18 (chronology): input after the Esc that closes a dialog reaches
-    /// what the dialog revealed, exactly as when each event comes a frame later. One batch with
-    /// Esc (it closes Delete), a Click on a row under it, Ctrl+Space and F2.
+    /// Review 2, round 19: input captured over a dialog never acts on what its closing reveals.
+    /// One batch with Esc (it closes Delete), an assistive Click on a row under it, Ctrl+Space
+    /// and F2: only Esc acts — fix stays selected, no Commander, no Rename. The same events one
+    /// frame apart, each captured with the revealed window on screen, act: parser is selected.
     #[test]
-    fn the_input_after_a_closing_esc_reaches_what_it_reveals() {
-        let mut outcomes = Vec::new();
+    fn input_captured_over_a_dialog_never_acts_on_what_its_closing_reveals() {
         for one_batch in [true, false] {
             let ctx = egui::Context::default();
             ctx.enable_accesskit();
@@ -6387,16 +6388,18 @@ pub(crate) mod tests {
             if one_batch {
                 keys(&ctx, &mut app, events);
             } else {
-                for e in events {
-                    keys(&ctx, &mut app, vec![e]);
-                }
+                keys(&ctx, &mut app, vec![events[0].clone()]);
+                keys(&ctx, &mut app, vec![events[1].clone()]);
             }
             keys(&ctx, &mut app, vec![]);
-            assert!(app.ui.delete.is_none(), "Esc closed Delete");
-            assert_eq!(app.client.state.selected_thread(), Some(&parser), "the revealed row was clicked");
-            outcomes.push((app.client.state.selected_thread().cloned(), app.ui.commander.is_some(), app.ui.rename.clone(), requests(&app, "thread/delete")));
+            assert!(app.ui.delete.is_none(), "Esc closed Delete (one batch: {one_batch})");
+            if one_batch {
+                assert_eq!(app.client.state.selected_thread(), Some(&threads::fix()), "the row was not clicked");
+                assert!(app.ui.commander.is_none() && app.ui.rename.is_none(), "no shortcut acted");
+            } else {
+                assert_eq!(app.client.state.selected_thread(), Some(&parser), "a fresh Click acts");
+            }
         }
-        assert_eq!(outcomes[0], outcomes[1], "one batch ends as separate frames do");
     }
 
     /// Review 2, round 5: with Mute's calendar open, an assistive action under the dialog is

@@ -167,6 +167,9 @@ struct Run {
     notice: bool,
     /// Frames after the last event until the input queue was empty.
     drain_frames: usize,
+    /// The events the queue expired with the dialog opening they were captured under (each
+    /// with how many equal events came before it).
+    expired: Vec<(egui::Event, usize)>,
 }
 
 /// Long text, briefly: its length and ends.
@@ -208,6 +211,9 @@ fn observe(ctx: &egui::Context, app: &YaacApp, skip: usize) -> Obs {
     }
     if app.files.large_paste.is_some() {
         dialogs.push("long paste".into());
+    }
+    if app.updater.notice.is_some() {
+        dialogs.push("update notice".into());
     }
     if let Some(i) = &app.ui.inbox_dialog {
         dialogs.push(format!("inbox {i:?}"));
@@ -318,12 +324,12 @@ impl Window {
 
     fn finish(self, max_age_ms: f64, drain_frames: usize) -> Run {
         let clicked = self.clicked.lock().expect("recorder").clone();
-        let (age, notice) = {
+        let (age, notice, expired) = {
             let q = crate::input_queue::on(&self.ctx);
             let q = q.lock().expect("the input queue");
-            (q.max_age * 1000.0, q.discarded_at.is_some())
+            (q.max_age * 1000.0, q.discarded_at.is_some(), q.expired.clone())
         };
-        Run { obs: observe(&self.ctx, &self.app, self.skip), clicked, max_age_ms: max_age_ms.max(age), notice, drain_frames }
+        Run { obs: observe(&self.ctx, &self.app, self.skip), clicked, max_age_ms: max_age_ms.max(age), notice, drain_frames, expired }
     }
 }
 
@@ -449,6 +455,37 @@ fn truth_of(trace: &Trace, resolved: &[(f64, Concrete)]) -> Run {
         t += FRAME_MS;
     }
     w.finish(0.0, 0)
+}
+
+/// The trace without the events a run's queue expired: each the `nth` event equal to it.
+fn without(resolved: &[(f64, Concrete)], expired: &[(egui::Event, usize)]) -> Vec<(f64, Concrete)> {
+    let mut drop: Vec<(usize, usize)> = Vec::new();
+    for (e, nth) in expired {
+        let mut seen = 0;
+        'find: for (i, (_, c)) in resolved.iter().enumerate() {
+            if let Concrete::Events(evs) = c {
+                for (j, x) in evs.iter().enumerate() {
+                    if x == e {
+                        if seen == *nth {
+                            drop.push((i, j));
+                            break 'find;
+                        }
+                        seen += 1;
+                    }
+                }
+            }
+        }
+    }
+    resolved
+        .iter()
+        .enumerate()
+        .map(|(i, (t, c))| {
+            (*t, match c {
+                Concrete::Events(evs) => Concrete::Events(evs.iter().enumerate().filter(|(j, _)| !drop.contains(&(i, *j))).map(|(_, e)| e.clone()).collect()),
+                other => other.clone(),
+            })
+        })
+        .collect()
 }
 
 /// The frames a schedule runs over a trace ending at `last` ms: (time ms, visible).
@@ -758,6 +795,25 @@ fn commander_filtered_allow(ctx: &egui::Context, app: &mut YaacApp) {
     }
 }
 
+fn notice_over_allow_once(ctx: &egui::Context, app: &mut YaacApp) {
+    commander_filtered_allow(ctx, app);
+    // The update worker's failure notice arrives on its own, over the filtered Commander.
+    app.updater.notice = Some("The installer could not be started.".into());
+    for _ in 0..40 {
+        raw(ctx, app, vec![]);
+    }
+}
+
+fn shell_line_under_paste_question(ctx: &egui::Context, app: &mut YaacApp) {
+    let (sid, grid) = terminal_open_on_fix(ctx, app);
+    click(ctx, app, grid);
+    raw(ctx, app, vec![egui::Event::Text("echo held".into())]);
+    app.browsers.terms.get_mut(sid).expect("the session").paste_confirm = Some("ls\nrm -rf build\n".into());
+    for _ in 0..40 {
+        raw(ctx, app, vec![]);
+    }
+}
+
 fn handshake_banner(ctx: &egui::Context, app: &mut YaacApp) {
     app.apply(vec![Action::Open(threads::handshake())]);
     app.pump_demo();
@@ -995,6 +1051,15 @@ fn library() -> Vec<Trace> {
         // never one outside the closed card.
         t("exit guard: a later click on a row acts", delete_open, cat(vec![click_held(0.0, part("delete", "action.cancel"), 40.0), click_held(600.0, row(threads::ci()), 40.0)])),
         t("exit guard: a click outside the card acts", delete_open, cat(vec![click_held(0.0, part("delete", "action.cancel"), 40.0), click_held(100.0, row(threads::ci()), 40.0)])),
+        // Review 2, round 19: a key captured over a dialog never acts on what its closing
+        // reveals — each with a fresh key, after the revealed surface is on screen, that does.
+        t("r19 notice over Allow once: OK click and Enter in one batch", notice_over_allow_once, cat(vec![whole(0.0, part("update-notice", "action.ok")), tap(6.0, Key::Enter, none)])),
+        t("r19 notice over Allow once: Esc and Enter in one batch", notice_over_allow_once, cat(vec![vec![(0.0, Step::Mods(none))], esc(1.0), tap(4.0, Key::Enter, none)])),
+        t("r19 notice over Allow once: OK click, then a fresh Enter", notice_over_allow_once, cat(vec![whole(0.0, part("update-notice", "action.ok")), tap(500.0, Key::Enter, none)])),
+        t("r19 Quit over Rename: Cancel click and Enter in one batch", quit_over_rename, cat(vec![whole(0.0, part("quit", "action.cancel")), tap(6.0, Key::Enter, none)])),
+        t("r19 Quit over Rename: Cancel click, then a fresh Enter", quit_over_rename, cat(vec![whole(0.0, part("quit", "action.cancel")), tap(500.0, Key::Enter, none)])),
+        t("r19 terminal paste: Cancel click and Enter in one batch", shell_line_under_paste_question, cat(vec![whole(0.0, part("paste", "action.cancel")), tap(6.0, Key::Enter, none)])),
+        t("r19 terminal paste: Cancel click, then a fresh Enter", shell_line_under_paste_question, cat(vec![whole(0.0, part("paste", "action.cancel")), tap(500.0, Key::Enter, none)])),
         // A burst of clicks and typing: under a stall it waits, then drains in a few frames.
         t("a burst of clicks and typing", fix_open, cat(vec![
             whole(0.0, composer()), vec![(6.0, Step::Text("1"))], whole(20.0, search()), vec![(26.0, Step::Text("2"))],
@@ -1143,7 +1208,8 @@ fn generated_batches_end_as_one_event_per_frame() {
         let trace = Trace { name: "generated", setup: setup(surface), steps, passes: None };
         let (truth_run, resolved) = truth(&trace);
         let run = replay(&trace, &resolved, Schedule::EveryThird);
-        let diff = differences(&truth_run, &run);
+        let oracle = if run.expired.is_empty() { truth_run } else { truth_of(&trace, &without(&resolved, &run.expired)) };
+        let diff = differences(&oracle, &run);
         if !diff.is_empty() {
             failing.push(format!("case {case}: {surface:?} {ops:?}\n    {}", diff.join("\n    ")));
         }
@@ -1172,7 +1238,7 @@ fn want(checks: &[(bool, &str)]) -> Vec<String> {
 /// The specification's outcome for a trace (the reviewer's expected results; chronology for
 /// activations; the owner's exit guard). Checked on the ground truth and every visible
 /// schedule: a defect of the code itself shows here even where delivery is faithful.
-fn expectation(name: &str, r: &Run) -> Vec<String> {
+fn expectation(name: &str, r: &Run, truth: bool) -> Vec<String> {
     let deletes = sent(r, "thread/delete");
     let terminal = |i: usize| r.obs.terminals.get(i).cloned().unwrap_or_default();
     let only_first_click = r.clicked.len() == 1;
@@ -1186,7 +1252,7 @@ fn expectation(name: &str, r: &Run) -> Vec<String> {
         "r12 Rename paste, Esc, click composer, reply" | "r12 Rename paste, Esc, click Search, reply" => want(&[(draft(r, "t-fix").is_empty(), "the draft stays empty"), (r.obs.search.is_empty(), "Search stays empty")]),
         "r12 recorder, Back, row menu Delete with Backspace" => want(&[(open(r, "delete"), "Delete opened"), (r.obs.keys.ends_with("None None"), "nothing recorded, no conflict")]),
         "r12 terminal focusing release with Ctrl+Down" => want(&[(terminal(0).1 == "\u{1b}[1;5B", "the shell got Ctrl+Down once"), (r.obs.selected == Some(threads::fix()), "fix stays")]),
-        "r13 Rename paste, Esc, parser's Rename, reply" => want(&[(r.obs.dialogs.iter().any(|d| d.contains("\"Try the new parser\"")), "the second opening is untouched")]),
+        "r13 Rename paste, Esc, parser's Rename, reply" => want(&[(!r.obs.dialogs.iter().any(|d| d.contains("first-reply")) && r.obs.drafts.is_empty(), "the reply reaches no other Rename, nor a draft")]),
         "r13 long paste, Paste as text" => want(&[(draft(r, "t-fix").starts_with("abxxxx") && draft(r, "t-fix").contains("xxxxcd (65556 chars)"), "inserted once at the caret")]),
         "r13 terminal mixed order" => want(&[(terminal(0).1 == "\u{1b}[1;5Bb日!", "the shell got the input in order")]),
         "r13 recorder out of view, Ctrl+K" => want(&[(r.obs.keys.ends_with("None None"), "nothing recorded, no conflict")]),
@@ -1214,6 +1280,14 @@ fn expectation(name: &str, r: &Run) -> Vec<String> {
         "touch: press Delete, cancelled" => want(&[(deletes == 0 && open(r, "delete"), "nothing; Delete stays")]),
         "exit guard: a later click on a row acts" | "exit guard: a click outside the card acts" => want(&[(!open(r, "delete") && deletes == 0, "cancelled"), (r.obs.selected == Some(threads::ci()), "the row click selected ci")]),
         "a burst of clicks and typing" => want(&[(draft(r, "t-fix") == "135", "the composer has 135"), (r.obs.search == "24", "Search has 24")]),
+        // One event per frame presents the revealed surface before the Enter: there it is a
+        // fresh key; in a batch it was captured over the dialog and expires.
+        "r19 notice over Allow once: OK click and Enter in one batch" | "r19 notice over Allow once: Esc and Enter in one batch" if !truth => want(&[(sent(r, "request/respond") == 0, "the Enter captured over the notice authorizes nothing"), (!open(r, "update notice"), "the notice closed")]),
+        "r19 notice over Allow once: OK click, then a fresh Enter" => want(&[(sent(r, "request/respond") == 1, "a fresh Enter answers once")]),
+        "r19 Quit over Rename: Cancel click and Enter in one batch" if !truth => want(&[(sent(r, "thread/rename") == 0 && r.obs.dialogs.iter().any(|d| d.contains("\"A new title\"")), "the Enter captured over Quit does not submit Rename")]),
+        "r19 Quit over Rename: Cancel click, then a fresh Enter" => want(&[(sent(r, "thread/rename") == 1, "a fresh Enter renames once")]),
+        "r19 terminal paste: Cancel click and Enter in one batch" if !truth => want(&[(terminal(0).1 == "echo held" && !terminal(0).2, "the shell line is not submitted; the question is gone")]),
+        "r19 terminal paste: Cancel click, then a fresh Enter" => want(&[(terminal(0).1 == "echo held\r", "a fresh Enter submits the line once")]),
         "IME commit, then a click in Search" => want(&[(draft(r, "t-fix") == "日本", "the commit landed in the composer")]),
         _ => Vec::new(),
     }
@@ -1256,13 +1330,12 @@ fn input_traces_match_one_event_per_frame() {
         }
         let bound_run = quiet(&mut || truth_of(trace, &bounded(&resolved))).unwrap_or_else(|m| panic!("{}: the bound oracle panicked: {m}", trace.name));
         let mut cells = Vec::new();
-        let unmet = expectation(trace.name, &truth_run);
+        let unmet = expectation(trace.name, &truth_run, true);
         cells.push(if unmet.is_empty() { "✓".to_owned() } else { "✗".to_owned() });
         if !unmet.is_empty() {
             failing.push(format!("{} · truth (spec)\n    {}", trace.name, unmet.join("\n    ")));
         }
         for s in SCHEDULES {
-            let oracle = if s == Schedule::Hidden1s { &bound_run } else { &truth_run };
             let run = match quiet(&mut || replay(trace, &resolved, s)) {
                 Ok(r) => r,
                 Err(msg) => {
@@ -1271,9 +1344,25 @@ fn input_traces_match_one_event_per_frame() {
                     continue;
                 }
             };
+            // Input captured over a dialog that closed before what it revealed was on screen
+            // expires: the oracle is the ground truth without exactly those events.
+            let adjusted;
+            let oracle = if s == Schedule::Hidden1s {
+                if run.expired.is_empty() {
+                    &bound_run
+                } else {
+                    adjusted = truth_of(trace, &without(&bounded(&resolved), &run.expired));
+                    &adjusted
+                }
+            } else if run.expired.is_empty() {
+                &truth_run
+            } else {
+                adjusted = truth_of(trace, &without(&resolved, &run.expired));
+                &adjusted
+            };
             let mut diff = differences(oracle, &run);
             if s != Schedule::Hidden1s {
-                diff.extend(expectation(trace.name, &run).into_iter().map(|m| format!("spec: {m}")));
+                diff.extend(expectation(trace.name, &run, false).into_iter().map(|m| format!("spec: {m}")));
                 if run.notice {
                     diff.push("spec: no pause notice below the bound".into());
                 }
