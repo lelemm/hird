@@ -583,7 +583,7 @@ pub(crate) fn setup(app: &mut YaacApp, id: &str) {
             if variant == "25@budget" {
                 app.ui.timeline.go_to = Some(item.into());
             } else if variant == "25@actions" {
-                app.ui.restore = Some(yaac_core::history::Anchor { item: item.into(), offset: 160.0 });
+                app.ui.restore = Some(yaac_core::history::Anchor { item: item.into(), offset: yaac_core::timeline::ITEM_MARGIN });
             } else {
                 app.ui.scroll_to = Some(item.into());
             }
