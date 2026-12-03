@@ -494,8 +494,6 @@ pub(crate) fn menu_popup<'a>(popup: egui::Popup<'a>, p: &Palette) -> egui::Popup
 pub(crate) enum ItemKind {
     /// An ordinary action.
     Normal,
-    /// One that destroys or stops something (Delete, Stop…): the failed colour.
-    Danger,
     /// Not available now: the unavailable colour, no hover.
     Disabled,
 }
@@ -504,7 +502,6 @@ pub(crate) enum ItemKind {
 pub(crate) fn menu_item(ui: &mut Ui, p: &Palette, label: &str, shortcut: Option<&str>, kind: ItemKind) -> Response {
     let color = match kind {
         ItemKind::Normal => p.text,
-        ItemKind::Danger => p.failed,
         ItemKind::Disabled => p.unavailable,
     };
     let mut b = egui::Button::new(egui::RichText::new(label).color(color));

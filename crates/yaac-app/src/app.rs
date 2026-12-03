@@ -4444,8 +4444,9 @@ pub(crate) mod tests {
         // Right-click one of them: the selection's menu.
         click_row(&ctx, &mut app, &billing, egui::PointerButton::Secondary, Modifiers::NONE);
         assert_eq!(app.ui.menu, Some(Menu::Selection(billing.clone())));
-        // Its first entry, "Archive selected (2)…", opens one confirmation for both.
-        let item = app.ui.list_rows.iter().find(|(k, _)| *k == billing).map(|(_, r)| egui::pos2(r.right() + 60.0, r.top() + 16.0)).unwrap();
+        // Its first entry, "Archive selected (2)…", opens one confirmation for both. The menu
+        // opened at the click point (the row's centre), its first row under it.
+        let item = app.ui.list_rows.iter().find(|(k, _)| *k == billing).map(|(_, r)| r.center() + egui::vec2(60.0, yaac_core::design::menu::PAD + yaac_core::design::row::ONE / 2.0)).unwrap();
         click_at(&ctx, &mut app, item, egui::PointerButton::Primary, Modifiers::NONE);
         let d = app.ui.bulk_archive.clone().expect("the bulk confirmation");
         assert_eq!(d.title, "Archive 2 threads?");

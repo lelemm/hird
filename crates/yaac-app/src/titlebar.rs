@@ -152,7 +152,8 @@ pub(crate) fn panes(ui: &mut egui::Ui, full: Rect, app: &mut crate::app::YaacApp
     let st = ux_side::or(ux_side::state(&plus, "titlebar.add-pane"), Interaction { open, ..Interaction::default() });
     let painted = ux_side::icon_action(ui.painter(), &app.p, rect, st, icon::ADD);
     crate::anchors::record(ui.ctx(), "titlebar.add-pane", painted);
-    crate::widgets::menu_popup(egui::Popup::menu(&plus), &app.p).show(|ui| {
+    // At the window's right edge: the placement rule keeps it 8 inside the window.
+    ux_side::placed(crate::widgets::menu_popup(egui::Popup::menu(&plus), &app.p), plus.rect).show(|ui| {
         let key = app.client.state.selected_thread().filter(|_| !app.ui.settings).cloned();
         let reason = app.browsers.reason(&app.client, key.as_ref());
         if let (Some(choice), Some(key)) = (crate::preview_ui::pane_menu(ui, app, key.as_ref()), &key) {

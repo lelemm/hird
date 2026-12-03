@@ -42,6 +42,7 @@ pub(crate) fn link(ui: &mut egui::Ui, app: &mut YaacApp, key: &ThreadKey, b: &Pr
     }
     let shift_f10 = resp.has_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::F10));
     if resp.secondary_clicked() || shift_f10 {
+        crate::ux_side::set_menu_anchor(ui.ctx(), crate::ux_side::opened_at(&resp));
         app.ui.menu = Some(Menu::PrBadge(key.clone()));
         actions.push(Action::PrRefresh(key.clone()));
     }
@@ -53,9 +54,8 @@ pub(crate) fn link(ui: &mut egui::Ui, app: &mut YaacApp, key: &ThreadKey, b: &Pr
             .map(|item| crate::ux_side::Entry::Item(crate::ux_side::MenuRow { disabled: !item.enabled, reason: item.reason.clone(), ..crate::ux_side::MenuRow::new(item.label) }))
             .collect();
         let mut picked = None;
-        crate::ux_side::popup(egui::Popup::from_response(&resp))
+        crate::ux_side::placed(crate::ux_side::popup(egui::Popup::from_response(&resp)), crate::ux_side::menu_anchor(ui.ctx(), rect))
             .kind(egui::PopupKind::Menu)
-            .align(egui::RectAlign::BOTTOM_END)
             .open_bool(&mut open)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
             .show(|ui| {

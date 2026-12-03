@@ -106,14 +106,18 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, now
         draw_dock(ui, app, panel, below(right), below(right), actions);
     }
     let header = selected.as_ref().and_then(|key| yaac_core::header::header(&app.client.state, map, key));
-    if let Some(header) = &header {
+    if let (Some(header), Some(key)) = (&header, &selected) {
+        // The title on the content column's edge, computed now from the same inputs the
+        // thread view uses below (not last frame's).
+        let column = crate::thread::content_column(app, key, below(center));
+        // From the column's edge (the state mark hangs left of it, in the gutter).
         let caption = egui::Rect::from_min_max(
-            center.min + vec2(28.0, 0.0),
+            egui::pos2(column.left().max(center.left()), center.top()),
             egui::pos2(full.right() - crate::titlebar::THREAD_CONTROLS_WIDTH - app.updater.title_width(), full.top() + crate::titlebar::HEIGHT),
         );
         ui.scope_builder(egui::UiBuilder::new().max_rect(caption).id_salt("thread-title"), |ui| {
             ui.set_clip_rect(caption);
-            crate::thread::title_row(ui, &p, header, actions);
+            crate::thread::title_row(ui, &p, header, column, actions);
         });
     }
     let preview_target = |app: &YaacApp| selected.as_ref().and_then(|key| app.ui.dock_preview.target(key)).cloned();

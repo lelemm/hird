@@ -306,6 +306,7 @@ pub(crate) fn chevron(p: &Painter, c: Pos2, d: f32, open: bool, col: Color32) {
     p.line(pts, stroke(col, w));
 }
 
+#[allow(dead_code, reason = "retired from the sidebar, strip, dock and title bar by the icon table; the other screens migrate scene by scene")]
 pub(crate) fn lock(p: &Painter, c: Pos2, d: f32, col: Color32) {
     let p = &soft(p);
     let w = (d * 0.09).max(1.2);
@@ -338,6 +339,7 @@ pub(crate) fn folder(p: &Painter, c: Pos2, d: f32, col: Color32) {
     );
 }
 
+#[allow(dead_code, reason = "retired from the sidebar, strip, dock and title bar by the icon table; the other screens migrate scene by scene")]
 pub(crate) fn person(p: &Painter, c: Pos2, d: f32, col: Color32) {
     let p = &soft(p);
     let w = (d * 0.08).max(1.2);
@@ -349,6 +351,7 @@ pub(crate) fn person(p: &Painter, c: Pos2, d: f32, col: Color32) {
     p.line(pts, stroke(col, w));
 }
 
+#[allow(dead_code, reason = "retired from the sidebar, strip, dock and title bar by the icon table; the other screens migrate scene by scene")]
 pub(crate) fn people(p: &Painter, c: Pos2, d: f32, col: Color32) {
     let p = &soft(p);
     person(p, c - vec2(d * 0.12, 0.0), d * 0.85, col);
@@ -437,6 +440,7 @@ pub(crate) fn return_key(p: &Painter, c: Pos2, d: f32, col: Color32) {
 }
 
 /// A git branch.
+#[allow(dead_code, reason = "retired from the sidebar, strip, dock and title bar by the icon table; the other screens migrate scene by scene")]
 pub(crate) fn branch(p: &Painter, c: Pos2, d: f32, col: Color32) {
     let p = &soft(p);
     let w = (d * 0.09).max(1.1);

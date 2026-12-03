@@ -467,6 +467,7 @@ pub(crate) fn agent_row_at(ui: &mut egui::Ui, app: &mut YaacApp, row: &AgentRow,
         if !row.is_self {
             let more = ui.interact(painted.more, egui::Id::unique(("agent-more", salt, k.to_string())), Sense::click());
             if more.clicked() {
+                ux_side::set_menu_anchor(ui.ctx(), painted.more);
                 app.ui.toggle_menu(Menu::Context(k.clone()));
             } else if resp.clicked() {
                 actions.push(Action::Open(k.clone()));
@@ -502,7 +503,8 @@ const PILL_PAD: f32 = (PILL_W - CELL) / 2.0;
 const PILL_W: f32 = 44.0;
 /// The room the floating pill keeps at a chat column's right edge beside the side pane, so
 /// text never runs under it (docs/12-files.md#where-the-pane-sits).
-pub(crate) const PILL_GUTTER: f32 = PILL_W + 12.0 + 8.0;
+pub(crate) const PILL_GUTTER: f32 = yaac_core::design::shell::PILL_GUTTER;
+const _: () = assert!(PILL_GUTTER == PILL_W + 12.0 + 8.0, "the pill, its margin and 8");
 /// The budget's row: the paused mark in the pill, "Agent budget reached · Continue" in the card.
 const BUDGET_H: f32 = 18.0;
 const PILL_ROW: f32 = 32.0;

@@ -4,8 +4,8 @@
 //! once. A button with nowhere to go is drawn in the unavailable colour, does nothing, and has
 //! no list.
 
-use egui::{self, Sense, pos2};
-use yaac_core::design::{icon, space};
+use egui::{self, Sense};
+use yaac_core::design::icon;
 use yaac_core::history::{Entry, Place};
 
 use crate::app::{Action, YaacApp};
@@ -140,9 +140,10 @@ fn menu(ui: &mut egui::Ui, app: &mut YaacApp, button: egui::Rect, forward: bool,
         .enumerate()
         .map(|(i, (_, title, machine))| crate::ux_side::Entry::Item(crate::ux_side::MenuRow { detail: machine.clone(), cursor: i == app.ui.nav_sel, ..crate::ux_side::MenuRow::new(title.clone()) }))
         .collect();
+    let size = crate::ux_side::menu_size(ui, &entries, MENU_W);
     let area = egui::Area::new(egui::Id::unique(("nav-menu", forward)))
         .order(egui::Order::Foreground)
-        .fixed_pos(pos2(button.left(), button.bottom() + space::XS))
+        .fixed_pos(crate::ux_side::place(ctx.content_rect(), button, size))
         .show(&ctx, |ui| {
             if let Some(i) = crate::ux_side::menu_body(ui, &p, egui::Id::unique(("nav-menu-rows", forward)), &entries, MENU_W, egui::Id::unique(("nav", if forward { "forward" } else { "back" }))) {
                 actions.push(Action::Nav(rows[i].0));

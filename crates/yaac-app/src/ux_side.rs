@@ -686,7 +686,7 @@ pub(crate) fn menu_size(ui: &Ui, entries: &[Entry], min_w: f32) -> Vec2 {
             Entry::Gap => 0.0,
             Entry::Item(r) => {
                 let lead = if checks { row::SLOT + row::GAP } else { 0.0 };
-                let t = r.trailing.as_ref().map_or(0.0, |t| row::GAP * 2.0 + width(ui, t, font(text::CAPTION)));
+                let t = r.trailing.as_ref().map_or(0.0, |t| row::GAP * 2.0 + symbols_width(ui, t, &font(text::CAPTION)));
                 let d = r.detail.as_ref().map_or(0.0, |d| width(ui, d, font(text::CAPTION)));
                 row::PAD_X * 2.0 + lead + symbols_width(ui, &r.label, &font(text::UI)).max(d) + t
             }
@@ -701,6 +701,24 @@ pub(crate) fn menu_size(ui: &Ui, entries: &[Entry], min_w: f32) -> Vec2 {
 /// menu and gives it the focus back. Returns the index (into `entries`) of the row chosen.
 pub(crate) fn menu_body(ui: &mut Ui, p: &Palette, id: egui::Id, entries: &[Entry], min_w: f32, trigger: egui::Id) -> Option<usize> {
     let size = menu_size(ui, entries, min_w);
+    // Never taller than the window less 8 at each end: beyond that its rows scroll, with the
+    // painted scrollbar.
+    let max_h = ui.ctx().content_rect().height() - space::S * 2.0;
+    if size.y > max_h {
+        let (rect, _) = ui.allocate_exact_size(vec2(size.x, max_h), egui::Sense::hover());
+        ux::popup_surface(ui.painter(), p, rect);
+        let inner = rect.shrink(menu::PAD);
+        let out = ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt(id.with("scroll"))
+                .max_height(inner.height())
+                .auto_shrink([false, false])
+                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                .show(ui, |ui| menu_list(ui, p, id, entries, inner.width(), trigger))
+        });
+        scrollbar(ui, p, inner, &out.inner, "menu.scroll");
+        return out.inner.inner;
+    }
     let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
     ux::popup_surface(ui.painter(), p, rect);
     menu_rows(ui, p, id, entries, rect.shrink(menu::PAD), trigger)
@@ -720,51 +738,12 @@ pub(crate) fn menu_list(ui: &mut Ui, p: &Palette, id: egui::Id, entries: &[Entry
 /// its own cursor (a row with `cursor` set) handles its own keys.
 fn menu_rows(ui: &mut Ui, p: &Palette, id: egui::Id, entries: &[Entry], inner: Rect, trigger: egui::Id) -> Option<usize> {
     let checks = entries.iter().any(|e| matches!(e, Entry::Item(r) if r.checked));
-    let live: Vec<usize> = entries.iter().enumerate().filter(|(_, e)| matches!(e, Entry::Item(r) if !r.disabled)).map(|(i, _)| i).collect();
     let external = entries.iter().any(|e| matches!(e, Entry::Item(r) if r.cursor));
-    let key = id.with("cursor");
-    let pass = ui.ctx().cumulative_pass_nr();
-    let stored: Option<(Option<usize>, u64)> = ui.data(|d| d.get_temp(key));
-    let (mut cur, last) = stored.unwrap_or((None, 0));
-    if stored.is_none() || last + 1 < pass {
-        // Just opened: on the checked row.
-        cur = entries.iter().position(|e| matches!(e, Entry::Item(r) if r.checked && !r.disabled));
-    }
-    let mut picked = None;
-    if !external && !live.is_empty() && !ui.ctx().text_edit_focused() {
-        let (down, up, home, end, choose, esc) = ui.input_mut(|i| {
-            let n = egui::Modifiers::NONE;
-            (
-                i.consume_key(n, egui::Key::ArrowDown),
-                i.consume_key(n, egui::Key::ArrowUp),
-                i.consume_key(n, egui::Key::Home),
-                i.consume_key(n, egui::Key::End),
-                i.consume_key(n, egui::Key::Enter) | i.consume_key(n, egui::Key::Space),
-                i.consume_key(n, egui::Key::Escape),
-            )
-        });
-        let at = cur.and_then(|c| live.iter().position(|&i| i == c));
-        let last_i = live.len() - 1;
-        if down {
-            cur = Some(live[at.map_or(0, |a| if a == last_i { 0 } else { a + 1 })]);
-        }
-        if up {
-            cur = Some(live[at.map_or(last_i, |a| if a == 0 { last_i } else { a - 1 })]);
-        }
-        if home {
-            cur = Some(live[0]);
-        }
-        if end {
-            cur = Some(live[last_i]);
-        }
-        if choose {
-            picked = cur;
-        }
-        if esc {
-            ui.close();
-            ui.memory_mut(|m| m.request_focus(trigger));
-        }
-    }
+    let enabled: Vec<bool> = entries.iter().map(|e| matches!(e, Entry::Item(r) if !r.disabled)).collect();
+    let checked = entries.iter().position(|e| matches!(e, Entry::Item(r) if r.checked && !r.disabled));
+    let MenuKeys { mut cursor, chosen } = if external { MenuKeys { cursor: None, chosen: None } } else { menu_keys(ui, id, &enabled, checked, trigger) };
+    let mut cur = cursor.take();
+    let mut picked = chosen;
     let mut y = inner.top();
     for (i, e) in entries.iter().enumerate() {
         let h = entry_h(e);
@@ -794,8 +773,75 @@ fn menu_rows(ui: &mut Ui, p: &Palette, id: egui::Id, entries: &[Entry], inner: R
             }
         }
     }
-    ui.data_mut(|d| d.insert_temp(key, (cur, pass)));
+    menu_cursor_store(ui, id, cur);
     picked
+}
+
+/// A menu's keyboard cursor this frame and what the keys chose.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct MenuKeys {
+    pub cursor: Option<usize>,
+    pub chosen: Option<usize>,
+}
+
+/// The keyboard of a menu whose rows are `enabled` (index = row): it opens with the cursor on
+/// `checked`; Up and Down move it over the enabled rows, wrapping; Home and End; Enter or
+/// Space chooses the row under it; Esc closes the menu and gives `trigger` the focus. Keys are
+/// left alone while a text field has the caret. Store the cursor back with
+/// [`menu_cursor_store`] after the pointer has moved it. One implementation for every menu.
+pub(crate) fn menu_keys(ui: &mut Ui, id: egui::Id, enabled: &[bool], checked: Option<usize>, trigger: egui::Id) -> MenuKeys {
+    let key = id.with("cursor");
+    let pass = ui.ctx().cumulative_pass_nr();
+    let stored: Option<(Option<usize>, u64)> = ui.data(|d| d.get_temp(key));
+    let (mut cur, last) = stored.unwrap_or((None, 0));
+    if stored.is_none() || last + 1 < pass {
+        // Just opened: on the checked row.
+        cur = checked;
+    }
+    let live: Vec<usize> = enabled.iter().enumerate().filter(|(_, e)| **e).map(|(i, _)| i).collect();
+    let mut chosen = None;
+    if !live.is_empty() && !ui.ctx().text_edit_focused() {
+        let (down, up, home, end, choose, esc) = ui.input_mut(|i| {
+            let n = egui::Modifiers::NONE;
+            (
+                i.consume_key(n, egui::Key::ArrowDown),
+                i.consume_key(n, egui::Key::ArrowUp),
+                i.consume_key(n, egui::Key::Home),
+                i.consume_key(n, egui::Key::End),
+                i.consume_key(n, egui::Key::Enter) | i.consume_key(n, egui::Key::Space),
+                i.consume_key(n, egui::Key::Escape),
+            )
+        });
+        let at = cur.and_then(|c| live.iter().position(|&i| i == c));
+        let last_i = live.len() - 1;
+        if down {
+            cur = Some(live[at.map_or(0, |a| if a == last_i { 0 } else { a + 1 })]);
+        }
+        if up {
+            cur = Some(live[at.map_or(last_i, |a| if a == 0 { last_i } else { a - 1 })]);
+        }
+        if home {
+            cur = Some(live[0]);
+        }
+        if end {
+            cur = Some(live[last_i]);
+        }
+        if choose {
+            chosen = cur;
+        }
+        if esc {
+            ui.close();
+            ui.memory_mut(|m| m.request_focus(trigger));
+        }
+    }
+    menu_cursor_store(ui, id, cur);
+    MenuKeys { cursor: cur, chosen }
+}
+
+/// Keeps a menu's cursor for the next frame.
+pub(crate) fn menu_cursor_store(ui: &Ui, id: egui::Id, cur: Option<usize>) {
+    let pass = ui.ctx().cumulative_pass_nr();
+    ui.data_mut(|d| d.insert_temp(id.with("cursor"), (cur, pass)));
 }
 
 /// A menu row: a check in the leading slot when chosen (the slot only when some row of the
@@ -810,7 +856,11 @@ pub(crate) fn menu_row(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, m: &Me
     let lh = text::UI.line;
     let mut end = a.right;
     if let Some(t) = &m.trailing {
-        end = put_right(painter, galley(ui, t, font(text::CAPTION), ink2(p, st)), a.right, a.line_top, lh, ink2(p, st)).left() - row::GAP * 2.0;
+        // A shortcut can hold a key the UI face lacks (Alt+←): drawn from the icon table.
+        let cf = font(text::CAPTION);
+        let tw = symbols_width(ui, t, &cf);
+        put_symbols(ui, t, &cf, ink2(p, st), a.right - tw, a.line_top, lh);
+        end = a.right - tw - row::GAP * 2.0;
     }
     let c = if st.disabled {
         p.unavailable
@@ -837,6 +887,51 @@ pub(crate) fn menu_row(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, m: &Me
 /// A popup with no frame of its own: [`menu_body`] paints the surface and its shadow.
 pub(crate) fn popup(popup: egui::Popup<'_>) -> egui::Popup<'_> {
     popup.frame(egui::Frame::NONE).gap(space::XS)
+}
+
+/// Where a floating surface `size` big goes for `anchor` in the window `win` (the placement
+/// rule of every menu and popover, in every renderer): below the anchor, left-aligned, 4
+/// away; above it (4 away) when it would cross the window's bottom; then kept 8 inside the
+/// window on both axes. A zero-size anchor is a point (a right-click): the surface's corner is
+/// on it, flipping above it the same way.
+pub(crate) fn place(win: Rect, anchor: Rect, size: Vec2) -> Pos2 {
+    let gap = if anchor.width() == 0.0 && anchor.height() == 0.0 { 0.0 } else { space::XS };
+    let mut y = anchor.bottom() + gap;
+    if y + size.y > win.bottom() - space::S {
+        y = anchor.top() - gap - size.y;
+    }
+    let x = anchor.left();
+    pos2(
+        x.min(win.right() - space::S - size.x).max(win.left() + space::S),
+        y.min(win.bottom() - space::S - size.y).max(win.top() + space::S),
+    )
+}
+
+/// `popup` placed for `anchor` by [`place`], from its size last frame.
+pub(crate) fn placed<'a>(popup: egui::Popup<'a>, anchor: Rect) -> egui::Popup<'a> {
+    let size = popup.get_expected_size().unwrap_or_default();
+    let win = popup.ctx().content_rect();
+    popup.at_position(place(win, anchor, size)).align(egui::RectAlign::BOTTOM_START).align_alternatives(&[]).gap(0.0)
+}
+
+/// What the next menu opened by `app.ui.menu` is anchored to: the click point after a
+/// right-click (a zero-size rect), its row after Shift+F10, its `⋯` after a click on it.
+pub(crate) fn set_menu_anchor(ctx: &egui::Context, r: Rect) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique("ux-menu-anchor"), r));
+}
+
+/// The anchor [`set_menu_anchor`] kept, or `default` (the trigger) when none is set.
+pub(crate) fn menu_anchor(ctx: &egui::Context, default: Rect) -> Rect {
+    ctx.data(|d| d.get_temp::<Rect>(egui::Id::unique("ux-menu-anchor"))).unwrap_or(default)
+}
+
+/// The anchor of a menu opened by this response this frame: the click point for a
+/// right-click, else the response's rect.
+pub(crate) fn opened_at(resp: &egui::Response) -> Rect {
+    match resp.interact_pointer_pos().filter(|_| resp.secondary_clicked()) {
+        Some(pt) => Rect::from_min_size(pt, Vec2::ZERO),
+        None => resp.rect,
+    }
 }
 
 /// A popup surface's frame for free content (the usage popover, the floating card).
@@ -1100,6 +1195,26 @@ mod tests {
     }
 
     #[test]
+    fn a_menu_sits_under_its_trigger_flips_above_and_stays_8_inside_the_window() {
+        let win = Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0));
+        let size = vec2(200.0, 300.0);
+        // Below, left-aligned, 4 away.
+        let trigger = Rect::from_min_size(pos2(100.0, 40.0), vec2(32.0, 32.0));
+        assert_eq!(place(win, trigger, size), pos2(100.0, 76.0));
+        // Near the bottom: above, 4 away.
+        let low = Rect::from_min_size(pos2(100.0, 700.0), vec2(32.0, 32.0));
+        assert_eq!(place(win, low, size), pos2(100.0, 396.0));
+        // At the right edge: kept 8 inside.
+        let right = Rect::from_min_size(pos2(1240.0, 4.0), vec2(32.0, 32.0));
+        assert_eq!(place(win, right, size).x, 1280.0 - 8.0 - 200.0);
+        // A right-click: its corner on the point; flipped above it near the bottom.
+        assert_eq!(place(win, Rect::from_min_size(pos2(300.0, 200.0), Vec2::ZERO), size), pos2(300.0, 200.0));
+        assert_eq!(place(win, Rect::from_min_size(pos2(300.0, 600.0), Vec2::ZERO), size), pos2(300.0, 300.0));
+        // Taller than the window: 8 from its top.
+        assert_eq!(place(win, trigger, vec2(200.0, 900.0)).y, 8.0);
+    }
+
+    #[test]
     fn a_menu_opens_on_its_checked_row_and_the_keys_move_wrap_and_choose() {
         let entries = vec![
             Entry::Header("Order".into()),
@@ -1121,5 +1236,48 @@ mod tests {
         assert_eq!(frame(&ctx, &entries, vec![key(egui::Key::End), key(egui::Key::Enter)]), Some(5));
         // Nothing pressed: nothing chosen.
         assert_eq!(frame(&ctx, &entries, Vec::new()), None);
+    }
+}
+
+/// The keyboard of a menu whose rows are painted by someone else, in one or several runs (a
+/// grouped menu): [`MenuScope::begin`] applies this frame's keys to the rows the menu had last
+/// frame, each painted row registers through [`MenuScope::row`] (which tells it whether the
+/// cursor is on it and whether it was chosen), and [`MenuScope::finish`] keeps the rows for
+/// the next frame. The same keys as [`menu_keys`]: it opens on the checked row.
+#[derive(Debug)]
+pub(crate) struct MenuScope {
+    id: egui::Id,
+    cursor: Option<usize>,
+    chosen: Option<usize>,
+    enabled: Vec<bool>,
+    opening: bool,
+}
+
+impl MenuScope {
+    pub(crate) fn begin(ui: &mut Ui, id: egui::Id, trigger: egui::Id) -> Self {
+        let pass = ui.ctx().cumulative_pass_nr();
+        let stored: Option<(Option<usize>, u64)> = ui.data(|d| d.get_temp(id.with("cursor")));
+        let opening = stored.is_none_or(|(_, last)| last + 1 < pass);
+        let rows: Vec<bool> = if opening { Vec::new() } else { ui.data(|d| d.get_temp(id.with("rows"))).unwrap_or_default() };
+        let keys = menu_keys(ui, id, &rows, None, trigger);
+        Self { id, cursor: if opening { None } else { keys.cursor }, chosen: keys.chosen, enabled: Vec::new(), opening }
+    }
+
+    /// The next row: whether the cursor is on it, and whether the keys chose it.
+    pub(crate) fn row(&mut self, enabled: bool, checked: bool, hovered: bool) -> (bool, bool) {
+        let i = self.enabled.len();
+        self.enabled.push(enabled);
+        if self.opening && checked && enabled && self.cursor.is_none() {
+            self.cursor = Some(i);
+        }
+        if hovered && enabled {
+            self.cursor = Some(i);
+        }
+        (self.cursor == Some(i), self.chosen == Some(i))
+    }
+
+    pub(crate) fn finish(self, ui: &Ui) {
+        ui.data_mut(|d| d.insert_temp(self.id.with("rows"), self.enabled));
+        menu_cursor_store(ui, self.id, self.cursor);
     }
 }

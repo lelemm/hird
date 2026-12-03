@@ -37,10 +37,16 @@ pub(crate) fn column(region: Rect, preferred: f32) -> Rect {
     Rect::from_min_max(pos2(x0, region.top()), pos2(x0 + width, region.bottom()))
 }
 
-/// Where this frame's content column is, for the title row drawn in the window's title bar
-/// before the thread view (its last known place: a resize moves it one frame late).
-fn column_memory() -> egui::Id {
-    egui::Id::unique("thread-content-column")
+/// The thread's content column for `region` (the thread view below the title bar), from the
+/// same inputs the view lays itself out with: the side pane's chat column, the pill's gutter,
+/// the preferred width. Pure: the title row in the window's title bar asks it before the view
+/// is drawn, so the title follows the column in the same frame.
+pub(crate) fn content_column(app: &YaacApp, key: &ThreadKey, region: Rect) -> Rect {
+    let region = match app.browsers.areas.contains_key(key) {
+        true => app.ui.chat_column.unwrap_or(region),
+        false => region,
+    };
+    column(pill_gutter(app, region), app.ui.chat_width)
 }
 
 pub(crate) fn composer_column(ui: &mut egui::Ui, preferred: f32, p: &Palette, contents: impl FnOnce(&mut egui::Ui)) -> Option<f32> {
@@ -87,7 +93,6 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, key
                 };
                 let col = column(pill_gutter(app, region), chat_pref);
                 let col = Rect::from_min_max(pos2(col.left(), ui.max_rect().top()), pos2(col.right(), ui.max_rect().bottom()));
-                ui.ctx().data_mut(|d| d.insert_temp(column_memory(), (col.left(), col.right())));
                 ui.scope_builder(UiBuilder::new().max_rect(col), |ui| header_view(ui, &p, key, header, actions));
             });
     }
@@ -123,7 +128,7 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, key
 /// Leave space for the floating Related agents pill.
 fn pill_gutter(app: &YaacApp, mut rect: egui::Rect) -> egui::Rect {
     if app.ui.chat_gutter {
-        rect.max.x = (rect.right() - crate::agents_ui::PILL_GUTTER).max(rect.left());
+        rect.max.x = (rect.right() - yaac_core::design::shell::PILL_GUTTER).max(rect.left());
     }
     rect
 }
@@ -226,10 +231,10 @@ fn tone_color(p: &Palette, t: Tone) -> egui::Color32 {
 /// The thread's first row, in the window's title bar (spec-shell §3): the state mark hanging
 /// in the gutter (its right edge 8 left of the column), the title (20/28 bold) on the column's
 /// left edge, cut before the caption buttons — `ui` ends where they begin.
-pub(crate) fn title_row(ui: &mut egui::Ui, p: &Palette, h: &HeaderView, _actions: &mut Vec<Action>) {
+pub(crate) fn title_row(ui: &mut egui::Ui, p: &Palette, h: &HeaderView, column: Rect, _actions: &mut Vec<Action>) {
     use yaac_core::design::{row, text};
     let bar = ui.max_rect();
-    let (left, _) = ui.ctx().data(|d| d.get_temp::<(f32, f32)>(column_memory())).unwrap_or((bar.left() + row::SLOT + row::GAP, bar.right()));
+    let left = column.left();
     // The title on the column's edge; the mark hangs in the gutter, its right edge 8 left of
     // the column — drawn past the title bar's own clip, which starts further in.
     let left = left.max(bar.left());
@@ -2165,7 +2170,9 @@ mod tests {
                 screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(width, crate::titlebar::HEIGHT))),
                 ..Default::default()
             };
-            let mut output = ctx.run_ui(input, |ui| title_row(ui, &Palette::DARK, &header, &mut Vec::new()));
+            // The column starts after the mark's gutter (16 + 8).
+            let column = Rect::from_min_max(pos2(24.0, 0.0), pos2(width, crate::titlebar::HEIGHT));
+            let mut output = ctx.run_ui(input, |ui| title_row(ui, &Palette::DARK, &header, column, &mut Vec::new()));
             output.textures_delta.clear();
             let text = output.shapes.iter().find_map(|shape| match &shape.shape {
                 egui::Shape::Text(text) if text.galley.text() == header.title => Some(&text.galley),

@@ -1224,26 +1224,25 @@ fn selector(ui: &mut egui::Ui, p: &Palette, name: &str, value: &str, open: bool,
 }
 
 /// A menu's rows: flat, a check in the leading slot on the current one, a caption at the end
-/// (`default`). The keyboard cursor shows as the hover fill; with neither the cursor nor the
-/// pointer on a row, it sits on the current one (opening a menu puts it there). Returns the
-/// row picked.
-fn menu_rows(ui: &mut egui::Ui, p: &Palette, rows: &[(String, bool, Option<String>, bool, String)]) -> Option<usize> {
+/// (`default`). The keyboard cursor (`scope`, the shared menu keyboard: it opens on the
+/// current row, Up/Down wrap, Home/End, Enter/Space choose, Esc returns to the selector) shows
+/// as the hover fill. Returns the row picked.
+fn menu_rows(ui: &mut egui::Ui, p: &Palette, rows: &[(String, bool, Option<String>, bool, String)], scope: &mut crate::ux_side::MenuScope) -> Option<usize> {
     let placed: Vec<(egui::Rect, egui::Response)> = rows
         .iter()
         .map(|(_, _, _, enabled, _)| ui.allocate_exact_size(egui::vec2(ui.available_width(), yaac_core::design::row::ONE), if *enabled { egui::Sense::click() } else { egui::Sense::hover() }))
         .collect();
-    let active = placed.iter().position(|(_, r)| r.has_focus()).or_else(|| placed.iter().position(|(_, r)| r.hovered()));
-    let cursor = active.or_else(|| rows.iter().position(|r| r.1));
     let mut picked = None;
     for (i, ((label, checked, trailing, enabled, anchor), (rect, resp))) in rows.iter().zip(&placed).enumerate() {
+        let (on, chosen) = scope.row(*enabled, *checked, resp.hovered());
         let mut st = crate::ux::interaction(resp);
-        st.hovered = cursor == Some(i);
+        st.hovered = on;
         st.focused = false;
         st.disabled = !enabled;
         let item = yaac_core::design::sheet::MenuItem { label: label.clone(), checked: *checked, trailing: trailing.clone() };
         let painted = crate::ux::menu_item(ui, p, *rect, st, &item);
         crate::anchors::record(ui.ctx(), format!("menu.item.{anchor}"), crate::anchors::Anchor { visual: *rect, hit: Some(*rect), text: painted.text });
-        if resp.clicked() && *enabled {
+        if (resp.clicked() || chosen) && *enabled {
             picked = Some(i);
         }
     }
@@ -1269,21 +1268,22 @@ fn choice_menu<T: Clone + PartialEq>(
         app.ui.toggle_menu(menu.clone());
     }
     let mut open = app.ui.menu.as_ref() == Some(menu);
-    crate::widgets::menu_popup(egui::Popup::from_response(&r), &p)
+    crate::ux_side::placed(crate::widgets::menu_popup(egui::Popup::from_response(&r), &p), r.rect)
         .kind(egui::PopupKind::Menu)
-        .align(egui::RectAlign::TOP_START)
         .open_bool(&mut open)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
         .show(|ui| {
+            let mut scope = crate::ux_side::MenuScope::begin(ui, r.id.with("menu-keys"), r.id);
             ui.set_min_width(yaac_core::design::menu::WIDTH * 0.7);
             let rows: Vec<_> = choice
                 .options
                 .iter()
                 .map(|(id, label, is_default)| (label.clone(), choice.current.as_ref() == Some(id), is_default.then(|| "default".to_owned()), true, format!("{anchor}:{}", id_of(id))))
                 .collect();
-            if let Some(i) = menu_rows(ui, &p, &rows) {
+            if let Some(i) = menu_rows(ui, &p, &rows, &mut scope) {
                 actions.push(on_pick(choice.options[i].0.clone()));
             }
+            scope.finish(ui);
         });
     if !open && app.ui.menu.as_ref() == Some(menu) {
         app.ui.menu = None;
@@ -1344,12 +1344,12 @@ fn control_row(ui: &mut egui::Ui, app: &mut YaacApp, row: &ControlRow, target: &
                 app.ui.toggle_menu(Menu::Model);
             }
             let mut open = app.ui.menu == Some(Menu::Model);
-            crate::widgets::menu_popup(egui::Popup::from_response(&r), &p)
+            crate::ux_side::placed(crate::widgets::menu_popup(egui::Popup::from_response(&r), &p), r.rect)
                 .kind(egui::PopupKind::Menu)
-                .align(egui::RectAlign::TOP_START)
                 .open_bool(&mut open)
                 .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
                 .show(|ui| {
+                    let mut scope = crate::ux_side::MenuScope::begin(ui, r.id.with("menu-keys"), r.id);
                     ui.set_min_width(yaac_core::design::menu::WIDTH);
                     ui.set_max_width(yaac_core::design::menu::WIDTH + 80.0);
                     for g in &m.groups {
@@ -1379,7 +1379,7 @@ fn control_row(ui: &mut egui::Ui, app: &mut YaacApp, row: &ControlRow, target: &
                                 (model.name.clone(), model.selected, trailing, model.enabled, format!("model:[{},{}]", g.instance, model.id))
                             })
                             .collect();
-                        if let Some(i) = menu_rows(ui, &p, &rows) {
+                        if let Some(i) = menu_rows(ui, &p, &rows, &mut scope) {
                             let model = &g.models[i];
                             actions.push(match target {
                                 Target::Thread(k) => Action::SetModel(k.clone(), model.id.clone()),
@@ -1395,6 +1395,7 @@ fn control_row(ui: &mut egui::Ui, app: &mut YaacApp, row: &ControlRow, target: &
                         });
                         ui.add_space(space::XS);
                     }
+                    scope.finish(ui);
                 });
             if !open && app.ui.menu == Some(Menu::Model) {
                 app.ui.menu = None;
@@ -1418,15 +1419,17 @@ fn control_row(ui: &mut egui::Ui, app: &mut YaacApp, row: &ControlRow, target: &
                     app.ui.toggle_menu(Menu::Speed);
                 }
                 let mut open = app.ui.menu == Some(Menu::Speed);
-                widgets::menu_popup(egui::Popup::from_response(&trigger), &p)
-                    .kind(egui::PopupKind::Menu).align(egui::RectAlign::TOP_START).open_bool(&mut open).close_behavior(egui::PopupCloseBehavior::CloseOnClick)
+                crate::ux_side::placed(crate::widgets::menu_popup(egui::Popup::from_response(&trigger), &p), trigger.rect)
+                    .kind(egui::PopupKind::Menu).open_bool(&mut open).close_behavior(egui::PopupCloseBehavior::CloseOnClick)
                     .show(|ui| {
+                        let mut scope = crate::ux_side::MenuScope::begin(ui, trigger.id.with("menu-keys"), trigger.id);
                         ui.set_min_width(yaac_core::design::menu::WIDTH * 0.6);
                         let options: Vec<_> = speed.options().collect();
                         let rows: Vec<_> = options.iter().map(|o| (o.label().to_owned(), speed.current() == *o, None, true, format!("speed:{}", o.id()))).collect();
-                        if let Some(i) = menu_rows(ui, &p, &rows) {
+                        if let Some(i) = menu_rows(ui, &p, &rows, &mut scope) {
                             actions.push(Action::ChooseSpeed(draft.clone(), options[i]));
                         }
+                        scope.finish(ui);
                     });
                 if !open && app.ui.menu == Some(Menu::Speed) {
                     app.ui.menu = None;
@@ -1561,7 +1564,8 @@ pub(crate) fn draft_view(ui: &mut egui::Ui, app: &mut YaacApp, id: u64, actions:
                 }
                 let mut open = app.ui.menu == Some(Menu::Project);
                 let groups = yaac_core::first_run::project_picker(&app.client.state, d.project.as_deref());
-                crate::widgets::menu_popup(egui::Popup::from_response(&r), &p).kind(egui::PopupKind::Menu).align(egui::RectAlign::BOTTOM_START).open_bool(&mut open).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+                crate::ux_side::placed(crate::widgets::menu_popup(egui::Popup::from_response(&r), &p), r.rect).kind(egui::PopupKind::Menu).open_bool(&mut open).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+                    let mut scope = crate::ux_side::MenuScope::begin(ui, r.id.with("menu-keys"), r.id);
                     ui.set_min_width(yaac_core::design::menu::WIDTH);
                     for g in &groups {
                         let header = match &g.note {
@@ -1572,7 +1576,7 @@ pub(crate) fn draft_view(ui: &mut egui::Ui, app: &mut YaacApp, id: u64, actions:
                         let hg = ui.fonts_mut(|f| f.layout_no_wrap(header, theme::ui(tx::CAPTION.size), p.text2));
                         ui.painter().galley(egui::pos2(hr.left() + yaac_core::design::row::PAD_X, hr.center().y - hg.size().y / 2.0), hg, p.text2);
                         let rows: Vec<_> = g.projects.iter().map(|x| (x.name.clone(), x.selected, None, true, format!("project:{}", x.id))).collect();
-                        if let Some(i) = menu_rows(ui, &p, &rows) {
+                        if let Some(i) = menu_rows(ui, &p, &rows, &mut scope) {
                             actions.push(Action::DraftProject(id, g.projects[i].id.clone()));
                             ui.close();
                         }
@@ -1583,10 +1587,11 @@ pub(crate) fn draft_view(ui: &mut egui::Ui, app: &mut YaacApp, id: u64, actions:
                         None => app.client.state.targets.iter().map(|t| (t.entry.id.clone(), format!("New project on {}…", t.entry.name))).collect(),
                     };
                     let rows: Vec<_> = targets.iter().map(|(t, label)| (label.clone(), false, None, true, format!("new-project:{t}"))).collect();
-                    if let Some(i) = menu_rows(ui, &p, &rows) {
+                    if let Some(i) = menu_rows(ui, &p, &rows, &mut scope) {
                         new_project = Some(targets[i].0.clone());
                         ui.close();
                     }
+                    scope.finish(ui);
                 });
                 if !open && app.ui.menu == Some(Menu::Project) {
                     app.ui.menu = None;
@@ -1601,14 +1606,16 @@ pub(crate) fn draft_view(ui: &mut egui::Ui, app: &mut YaacApp, id: u64, actions:
                         app.ui.toggle_menu(Menu::DraftWorktree);
                     }
                     let mut open = app.ui.menu == Some(Menu::DraftWorktree);
-                    crate::widgets::menu_popup(egui::Popup::from_response(&r), &p)
-                        .kind(egui::PopupKind::Menu).align(egui::RectAlign::BOTTOM_START).open_bool(&mut open)
+                    crate::ux_side::placed(crate::widgets::menu_popup(egui::Popup::from_response(&r), &p), r.rect)
+                        .kind(egui::PopupKind::Menu).open_bool(&mut open)
                         .close_behavior(egui::PopupCloseBehavior::CloseOnClick).show(|ui| {
+                            let mut scope = crate::ux_side::MenuScope::begin(ui, r.id.with("menu-keys"), r.id);
                             ui.set_min_width(yaac_core::design::menu::WIDTH * 0.7);
                             let rows: Vec<_> = worktrees.iter().map(|(w, sel)| (w.label.clone(), *sel, None, true, format!("worktree:{}", w.root))).collect();
-                            if let Some(i) = menu_rows(ui, &p, &rows) {
+                            if let Some(i) = menu_rows(ui, &p, &rows, &mut scope) {
                                 actions.push(Action::DraftWorktree(id, worktrees[i].0.root.clone()));
                             }
+                            scope.finish(ui);
                         });
                     if !open && app.ui.menu == Some(Menu::DraftWorktree) {
                         app.ui.menu = None;

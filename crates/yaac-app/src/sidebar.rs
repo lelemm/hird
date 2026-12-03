@@ -126,7 +126,7 @@ fn hub_switcher(ui: &mut egui::Ui, app: &mut YaacApp, rect: Rect, actions: &mut 
         .collect();
     entries.push(Entry::Gap);
     entries.push(Entry::Item(MenuRow::new("Hubs…")));
-    ux_side::popup(egui::Popup::from_response(&resp)).kind(egui::PopupKind::Menu).open_bool(&mut open).close_behavior(egui::PopupCloseBehavior::CloseOnClick).show(|ui| {
+    ux_side::placed(ux_side::popup(egui::Popup::from_response(&resp)), resp.rect).kind(egui::PopupKind::Menu).open_bool(&mut open).close_behavior(egui::PopupCloseBehavior::CloseOnClick).show(|ui| {
         match ux_side::menu_body(ui, &p, egui::Id::unique("hub-switcher-menu"), &entries, 280.0, resp.id) {
             Some(i) if i < rows.len() => {
                 if !rows[i].selected {
@@ -258,7 +258,7 @@ fn overflow(ui: &mut egui::Ui, app: &mut YaacApp, rect: Rect, needs: usize, acti
         Entry::Item(MenuRow { disabled: !fwd, ..MenuRow::new("Forward").trailing(key(Cmd::Forward)) }),
         Entry::Item(MenuRow { disabled: needs == 0, ..MenuRow::new(NeedsCycle::tooltip(needs.max(1))).trailing(key(Cmd::NeedsNext)) }),
     ];
-    ux_side::popup(egui::Popup::menu(&resp)).show(|ui| match ux_side::menu_body(ui, &p, egui::Id::unique("sidebar-overflow-menu"), &entries, 220.0, resp.id) {
+    ux_side::placed(ux_side::popup(egui::Popup::menu(&resp)), resp.rect).show(|ui| match ux_side::menu_body(ui, &p, egui::Id::unique("sidebar-overflow-menu"), &entries, 220.0, resp.id) {
         Some(0) => actions.push(Action::Nav(-1)),
         Some(1) => actions.push(Action::Nav(1)),
         Some(2) => actions.push(Action::NeedsNext),
@@ -505,6 +505,7 @@ pub(crate) fn thread_menu_entries(entries: &[MenuEntry]) -> (Vec<Entry>, Vec<Opt
 pub(crate) fn row_menu(ui: &egui::Ui, app: &mut YaacApp, key: &yaac_core::ThreadKey, resp: &egui::Response, now: i64, actions: &mut Vec<Action>) -> bool {
     let shift_f10 = resp.has_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::F10));
     if resp.secondary_clicked() || shift_f10 {
+        ux_side::set_menu_anchor(ui.ctx(), ux_side::opened_at(resp));
         app.ui.menu = Some(Menu::Context(key.clone()));
     }
     let mut open = app.ui.menu == Some(Menu::Context(key.clone()));
@@ -514,9 +515,8 @@ pub(crate) fn row_menu(ui: &egui::Ui, app: &mut YaacApp, key: &yaac_core::Thread
     let p = app.p;
     let (entries, acts) = thread_menu_entries(&thread_menu(&app.client.state, key, now));
     let mut picked = None;
-    ux_side::popup(egui::Popup::from_response(resp))
+    ux_side::placed(ux_side::popup(egui::Popup::from_response(resp)), ux_side::menu_anchor(ui.ctx(), resp.rect))
         .kind(egui::PopupKind::Menu)
-        .align(egui::RectAlign::RIGHT_START)
         .open_bool(&mut open)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
         .show(|ui| {
@@ -622,7 +622,7 @@ fn status(ui: &mut egui::Ui, app: &mut YaacApp, now: i64, room: Rect, actions: &
     crate::anchors::record(ui.ctx(), "sidebar.footer.status", painted);
     let resp = resp.on_hover_text("Usage and hub");
     let forced = app.ui.limits_tip_force.is_some();
-    let mut popup = ux_side::popup(egui::Popup::from_toggle_button_response(&resp)).align(egui::RectAlign::TOP_END).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+    let mut popup = ux_side::placed(ux_side::popup(egui::Popup::from_toggle_button_response(&resp)), resp.rect).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
     if forced {
         popup = popup.open(true);
     }
@@ -805,7 +805,7 @@ fn search_field(ui: &mut egui::Ui, app: &mut YaacApp, rect: Rect, enabled: bool)
         Entry::Gap,
         Entry::Item(MenuRow::new("Show dismissed").checked(g.show_dismissed)),
     ];
-    ux_side::popup(egui::Popup::from_response(&resp)).kind(egui::PopupKind::Menu).open_bool(&mut open).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+    ux_side::placed(ux_side::popup(egui::Popup::from_response(&resp)), resp.rect).kind(egui::PopupKind::Menu).open_bool(&mut open).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
         let g = &mut app.ui.grouping;
         match ux_side::menu_body(ui, &p, egui::Id::unique("grouping-menu"), &entries, 200.0, resp.id) {
             Some(1) => g.machine = !g.machine,
@@ -837,7 +837,7 @@ fn search_field(ui: &mut egui::Ui, app: &mut YaacApp, rect: Rect, enabled: bool)
     entries.push(Entry::Gap);
     entries.push(Entry::Item(MenuRow::new("Show only running").checked(o.running_only).trailing(app.ui.bindings.label(Cmd::RunningOnly))));
     let n = Order::ALL.len();
-    ux_side::popup(egui::Popup::from_response(&resp)).kind(egui::PopupKind::Menu).open_bool(&mut open).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+    ux_side::placed(ux_side::popup(egui::Popup::from_response(&resp)), resp.rect).kind(egui::PopupKind::Menu).open_bool(&mut open).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
         let o = &mut app.ui.ordering;
         match ux_side::menu_body(ui, &p, egui::Id::unique("ordering-menu"), &entries, 290.0, resp.id) {
             Some(i) if (1..=n).contains(&i) => o.order = Order::ALL[i - 1],
@@ -918,6 +918,9 @@ fn header(ui: &mut egui::Ui, app: &mut YaacApp, s: &Section, rect: Rect, actions
         }
     }
     if more_clicked {
+        if let Some(m) = painted.more {
+            ux_side::set_menu_anchor(ui.ctx(), m);
+        }
         app.ui.toggle_menu(menu.clone());
     } else if can_toggle && resp.clicked() {
         toggle_section(app, s);
@@ -926,6 +929,7 @@ fn header(ui: &mut egui::Ui, app: &mut YaacApp, s: &Section, rect: Rect, actions
     if has_menu {
         let shift_f10 = resp.has_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::F10));
         if resp.secondary_clicked() || shift_f10 {
+            ux_side::set_menu_anchor(ui.ctx(), ux_side::opened_at(&resp));
             app.ui.menu = Some(menu);
         }
         header_menu(app, s, h, &resp, actions);
@@ -984,9 +988,8 @@ fn header_menu(app: &mut YaacApp, s: &Section, h: &yaac_core::sidebar::Header, r
         push(Entry::Item(MenuRow::new(*label)), Some(Do::Discovery));
     }
     let mut picked = None;
-    ux_side::popup(egui::Popup::from_response(resp))
+    ux_side::placed(ux_side::popup(egui::Popup::from_response(resp)), crate::ux_side::menu_anchor(&resp.ctx, resp.rect))
         .kind(egui::PopupKind::Menu)
-        .align(egui::RectAlign::BOTTOM_END)
         .open_bool(&mut open)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
         .show(|ui| {
@@ -1242,6 +1245,7 @@ pub(crate) fn row(ui: &mut egui::Ui, app: &mut YaacApp, s: &Section, r: usize, r
     // `⋯` in the trailing slot (hover or focus): the row's menu, as a right-click would.
     let more = ui.interact(painted.more, id.with("more"), Sense::click());
     if more.clicked() {
+        ux_side::set_menu_anchor(ui.ctx(), painted.more);
         let menu = if app.ui.list_sel.len() >= 2 && app.ui.list_sel.contains(&key) { Menu::Selection(key.clone()) } else { Menu::Context(key.clone()) };
         app.ui.toggle_menu(menu);
     } else if resp.clicked() {
@@ -1289,6 +1293,7 @@ pub(crate) fn mark_tip(ui: &egui::Ui, state: &yaac_core::state::AppState, key: &
 fn selection_menu(ui: &egui::Ui, app: &mut YaacApp, key: &yaac_core::ThreadKey, resp: &egui::Response, now: i64, actions: &mut Vec<Action>) {
     let shift_f10 = resp.has_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::F10));
     if resp.secondary_clicked() || shift_f10 {
+        ux_side::set_menu_anchor(ui.ctx(), ux_side::opened_at(resp));
         app.ui.menu = Some(Menu::Selection(key.clone()));
     }
     let mut open = app.ui.menu == Some(Menu::Selection(key.clone()));
@@ -1307,9 +1312,8 @@ fn selection_menu(ui: &egui::Ui, app: &mut YaacApp, key: &yaac_core::ThreadKey, 
     entries.push(Entry::Gap);
     entries.push(Entry::Item(MenuRow::new("Clear selection").trailing("Esc")));
     let mut picked = None;
-    ux_side::popup(egui::Popup::from_response(resp))
+    ux_side::placed(ux_side::popup(egui::Popup::from_response(resp)), ux_side::menu_anchor(ui.ctx(), resp.rect))
         .kind(egui::PopupKind::Menu)
-        .align(egui::RectAlign::RIGHT_START)
         .open_bool(&mut open)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
         .show(|ui| {
@@ -1343,9 +1347,8 @@ pub(crate) fn demo_menu(_ui: &mut egui::Ui, app: &mut YaacApp, resp: &egui::Resp
     entries.push(Entry::Item(MenuRow::new("Stream a reply in this thread")));
     entries.push(Entry::Item(MenuRow::new("Start the story again")));
     let n = yaac_core::demo::Scene::ALL.len();
-    ux_side::popup(egui::Popup::from_response(resp))
+    ux_side::placed(ux_side::popup(egui::Popup::from_response(resp)), resp.rect)
         .kind(egui::PopupKind::Menu)
-        .align(egui::RectAlign::TOP_END)
         .open_bool(&mut open)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
         .show(|ui| match ux_side::menu_body(ui, &p, egui::Id::unique("demo-menu"), &entries, 320.0, resp.id) {

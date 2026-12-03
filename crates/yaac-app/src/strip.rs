@@ -199,6 +199,7 @@ fn label(ui: &mut egui::Ui, app: &mut YaacApp, s: &Section, width: f32, actions:
     let menu = Menu::Header(format!("strip:{}", s.id));
     let shift_f10 = resp.has_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::F10));
     if resp.secondary_clicked() || shift_f10 {
+        ux_side::set_menu_anchor(ui.ctx(), ux_side::opened_at(&resp));
         app.ui.menu = Some(menu.clone());
     }
     let mut open = app.ui.menu == Some(menu.clone());
@@ -207,9 +208,8 @@ fn label(ui: &mut egui::Ui, app: &mut YaacApp, s: &Section, width: f32, actions:
     }
     let entries = [Entry::Item(MenuRow::new("New Thread"))];
     let mut picked = false;
-    ux_side::popup(egui::Popup::from_response(&resp))
+    ux_side::placed(ux_side::popup(egui::Popup::from_response(&resp)), ux_side::menu_anchor(ui.ctx(), resp.rect))
         .kind(egui::PopupKind::Menu)
-        .align(egui::RectAlign::RIGHT_START)
         .open_bool(&mut open)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
         .show(|ui| picked = ux_side::menu_body(ui, &p, egui::Id::unique(("strip-group-menu", s.id.as_str())), &entries, 180.0, resp.id).is_some());
@@ -256,7 +256,7 @@ fn status(ui: &mut egui::Ui, app: &mut YaacApp, now: i64, cx: f32, bottom: f32, 
     crate::anchors::record(ui.ctx(), "sidebar.footer.status", ux::Painted { visual: rect, hit: rect, text: None });
     let resp = resp.on_hover_text(if f.reachable { "Usage and hub: hub running" } else { "Usage and hub: the hub cannot be reached" });
     let mut demo = false;
-    ux_side::popup(egui::Popup::from_toggle_button_response(&resp)).align(egui::RectAlign::RIGHT_END).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+    ux_side::placed(ux_side::popup(egui::Popup::from_toggle_button_response(&resp)), resp.rect).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
         ux_side::surface_frame(&p, space::S).show(ui, |ui| {
             demo = crate::sidebar::status_popover(ui, app, &panel, resp.id, actions);
         });
