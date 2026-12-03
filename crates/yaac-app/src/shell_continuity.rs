@@ -1247,7 +1247,17 @@ fn shell_wide_split_permission_origin_link_opens_its_exact_worker_item() {
     }
     let worker = threads::index();
     assert_eq!(app.client.state.selected_thread(), Some(&threads::orchestrator()));
-    let origin = anchors::snapshot(&ctx)["transcript.card.r-index.originLink"].hit.unwrap();
+    // Leave the end with ordinary scrolling so the link and the jump button are both active.
+    let viewport = anchors::snapshot(&ctx)["thread.transcript"].visual;
+    frame(&ctx, &mut app, vec![Event::PointerMoved(viewport.center())]);
+    frame(&ctx, &mut app, vec![Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, 96.0), modifiers: Modifiers::NONE,
+        phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Wheel,
+    }]);
+    settle(&ctx, &mut app);
+    let snapshot = anchors::snapshot(&ctx);
+    let origin = snapshot["transcript.card.r-index.originLink"].hit.unwrap();
+    assert!(!origin.intersect(snapshot["transcript.jump"].visual).is_positive());
     let before = app.ui.applied.len();
     click(&ctx, &mut app, origin.center(), PointerButton::Primary);
     assert_eq!(app.client.state.selected_thread(), Some(&worker));
