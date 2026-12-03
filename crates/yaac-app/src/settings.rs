@@ -2,9 +2,8 @@
 //! Window, Advanced) and "Back to threads". No thread list, no agents panel, no composer.
 
 use egui::{self, Margin, Rect, Response, RichText, Sense, Ui, pos2, vec2};
-use yaac_core::components::ComponentStatus;
 use yaac_core::design::{control, line, row, scroll, settings as metrics, shell, space, text, Type};
-use yaac_core::settings::{Page, diagnostics};
+use yaac_core::settings::Page;
 use yaac_core::ssh_setup::{Revoke, RevokePhase, Secret, SetupRecord, SignInMethod, SshConn, SshSetup, SshSetupBackend};
 use yaac_protocol::attach::SshTransport;
 use yaac_protocol::{InstanceId, ModelId, TargetId};
@@ -16,6 +15,8 @@ use crate::{ux, ux_side, widgets};
 use crate::anchors::Anchor;
 
 mod appearance;
+mod auxiliary;
+mod hubs;
 mod preferences;
 mod providers;
 mod targets;
@@ -106,6 +107,7 @@ pub(crate) struct SettingsUi {
     pub providers_target: Option<TargetId>,
     pub add_kind: Option<yaac_protocol::ProviderKind>,
     pub(crate) providers_add_open: bool,
+    pub(crate) hub_add_open: bool,
     pub add_name: String,
     pub add_socket: String,
     /// The Add form's harness home (P300).
@@ -247,14 +249,14 @@ pub(crate) fn show(ui: &mut egui::Ui, full: egui::Rect, app: &mut YaacApp, actio
                     Page::Skills => crate::catalog_settings::show(ui, app),
                     Page::Appearance => appearance::show(ui, app, actions),
                     Page::Window => preferences::window(ui, app),
-                    Page::Android => android(ui, app),
+                    Page::Android => auxiliary::android(ui, app),
                     Page::Keyboard => crate::keyboard::page(ui, app),
                     Page::Terminal => preferences::terminal(ui, app),
                     Page::Approvals => preferences::approvals(ui, app),
                     Page::Notifications => preferences::notifications(ui, app),
                     Page::Hubs => hubs_page(ui, app, actions),
-                    Page::Advanced => advanced(ui, app, actions),
-                    Page::About => about(ui, app, actions),
+                    Page::Advanced => auxiliary::advanced(ui, app, actions),
+                    Page::About => auxiliary::about(ui, app, actions),
                 }
             });
         })
@@ -262,7 +264,7 @@ pub(crate) fn show(ui: &mut egui::Ui, full: egui::Rect, app: &mut YaacApp, actio
     ux_side::scrollbar(ui, &p, content, &shown, "settings.scroll");
     let busy = app.ui.set.target_confirmation.is_some() || app.ui.menu.is_some()
         || app.ui.set.keys.conflict.is_some() || app.ui.commander.is_some();
-    if !busy && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+    if !busy && !crate::ux_dialog::any_open(ui.ctx()) && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
         actions.push(Action::Settings(false));
     }
 }
@@ -353,16 +355,6 @@ pub(crate) fn tip(ui: &Ui, p: &Palette, response: &Response, id: &str, reason: &
     }
 }
 
-fn title_row(ui: &mut egui::Ui, title: &str, right: impl FnOnce(&mut egui::Ui)) {
-    ui.horizontal(|ui| {
-        let response = ui.add_sized(vec2(0.0, text::TITLE.line), egui::Label::new(RichText::new(title).font(ux::font(text::TITLE))));
-        ux_side::record_visible(ui, "settings.title", crate::anchors::Anchor {
-            visual: response.rect, hit: None, text: Some(response.rect),
-        });
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), right);
-    });
-}
-
 /// Host aliases in `~/.ssh/config` (no wildcards), to pre-fill the form.
 fn read_ssh_config_hosts() -> Vec<String> {
     let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
@@ -383,270 +375,41 @@ fn read_ssh_config_hosts() -> Vec<String> {
 
 // ── Android: the Android client over Tailscale (P377) ──────────────────────────────────
 
-fn android(ui: &mut egui::Ui, app: &mut YaacApp) {
-    let p = app.p;
-    title_row(ui, "Android", |_| {});
-    let allowed = app.client.state.hub.tailscale_attach;
-    ui.horizontal(|ui| {
-        let on = allowed.unwrap_or(false);
-        if allowed.is_some() {
-            if widgets::switch(ui, &p, on).clicked() {
-                app.client.set_tailscale_attach(!on);
-            }
-        } else {
-            ui.add_enabled_ui(false, |ui| widgets::switch(ui, &p, false));
-        }
-        ui.label("Allow the Android client over Tailscale");
-    });
-    ui.label(widgets::secondary("The phone attaches to this computer's hub over Tailscale, only from devices signed in to the same Tailscale account. Nothing is paired or stored.", &p));
-    if let Some(status) = &app.client.state.hub.tailscale_status {
-        ui.label(RichText::new(status).font(theme::ui(size::SMALL)).color(p.text));
-    }
-}
-
-fn advanced(ui: &mut egui::Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
-    let p = app.p;
-    title_row(ui, "Advanced", |_| {});
-    widgets::heading(ui, "Send key");
-    use yaac_core::prefs::SendKey;
-    if ui.radio(app.ui.send_key == SendKey::Enter, "Enter sends · Shift+Enter is a new line").clicked() {
-        app.ui.send_key = SendKey::Enter;
-    }
-    if ui.radio(app.ui.send_key == SendKey::CtrlEnter, "Ctrl+Enter sends · Enter is a new line").clicked() {
-        app.ui.send_key = SendKey::CtrlEnter;
-    }
-    widgets::heading(ui, "Hub");
-    let always = app.client.state.hub.always.unwrap_or(true);
-    ui.horizontal(|ui| {
-        if widgets::switch(ui, &p, always).clicked() {
-            actions.push(Action::SetAlways(!always));
-        }
-        ui.label("Start the hub at login and keep it running");
-    });
-    ui.label(widgets::secondary("Agents on different machines keep working together while this window is closed. Off: the hub exits a while after the last window closes and nothing is running.", &p));
-    if let Some(e) = &app.client.state.hub.last_error {
-        ui.label(RichText::new(e).font(theme::ui(size::SMALL)).color(p.failed));
-    }
-    #[cfg(feature = "hub")]
-    {
-        reclaim_offer(ui, app, actions);
-        if let Some(offer) = app.update_offers().ui
-            && let Some(caption) = app.updater.caption()
-        {
-            let label = match caption.action {
-                Some(crate::updater::CaptionAction::Download) => match offer.source {
-                    yaac_core::update::UpdateSource::Hub => format!("Update YAAC (this window) to build {}", yaac_core::update::build_number(&offer.build).unwrap_or_default()),
-                    yaac_core::update::UpdateSource::Github => "Update YAAC".to_owned(),
-                },
-                Some(crate::updater::CaptionAction::Install) => "Restart to update".to_owned(),
-                None => caption.tooltip.clone(),
-            };
-            if caption.action.is_none() {
-                ui.label(widgets::secondary(label, &p));
-            } else if widgets::primary(ui, &p, &label, None).on_hover_text(caption.tooltip).clicked() {
-                match caption.action {
-                    Some(crate::updater::CaptionAction::Download) => app.updater.download(),
-                    Some(crate::updater::CaptionAction::Install) => {
-                        if let Err(e) = app.install_update() {
-                            app.updater.notice = Some(e);
-                        }
-                    }
-                    None => {}
-                }
-            }
-        }
-        for daemon in yaac_core::update::daemon_offers(&app.client.state) {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(widgets::secondary(&daemon.status, &p));
-                if daemon.can_update_now && widgets::plain(ui, &p, "Update now", None).clicked() {
-                    actions.push(Action::UpdateDaemon(daemon.id));
-                }
-            });
-        }
-        pc_update_section(ui, app, actions);
-        for (index, label) in app.other_hub_updates() {
-            if widgets::plain(ui, &p, &label, None).on_hover_text("Switch to this hub to review the update.").clicked() {
-                actions.push(Action::SelectHub(index));
-            }
-        }
-        transfer_section(ui, app, actions);
-    }
-    widgets::heading(ui, "Cache");
-    ui.horizontal(|ui| {
-        if widgets::plain(ui, &p, "Clear cache", None).clicked() {
-            actions.push(Action::ClearCache);
-        }
-        ui.label(widgets::secondary("Thread lists and transcripts are read again from each target. Drafts are never touched.", &p));
-    });
-    widgets::heading(ui, "Diagnostics");
-    let target = app.ui.set.diag_target.clone().filter(|t| app.client.state.target(t).is_some()).or_else(|| app.client.state.targets.first().map(|t| t.entry.id.clone()));
-    let Some(target) = target else {
-        ui.label(widgets::secondary("No targets.", &p));
-        return;
-    };
-    ui.horizontal_wrapped(|ui| {
-        let names: Vec<(TargetId, String)> = app.client.state.targets.iter().map(|t| (t.entry.id.clone(), t.entry.name.to_string())).collect();
-        for (id, n) in names {
-            let sel = id == target;
-            if ui.selectable_label(sel, n).clicked() {
-                app.ui.set.diag_target = Some(id);
-            }
-        }
-    });
-    ui.add_space(6.0);
-    egui::Grid::new("diag").num_columns(2).spacing(vec2(18.0, 6.0)).show(ui, |ui| {
-        for (k, v) in diagnostics(&app.client.state, &target) {
-            ui.label(widgets::secondary(k, &p));
-            widgets::rich_inline(ui, &p, &v, p.text, size::UI);
-            ui.end_row();
-        }
-    });
-}
-
-/// The repository, where releases are published (D136).
-const REPOSITORY: &str = "https://github.com/lelemm/yaac";
-
-/// About: this YAAC's version and build (D135), the hub's, the latest release, and every
-/// component checked as YAAC started.
-fn about(ui: &mut egui::Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
-    let p = app.p;
-    title_row(ui, "About", |_| {});
-    ui.add_space(6.0);
-    let (version, id) = crate::BUILD.split_once('+').unwrap_or((crate::BUILD, ""));
-    ui.label(RichText::new(format!("YAAC {version}")).font(theme::bold(size::TITLE)));
-    let build = if id.bytes().all(|b| b.is_ascii_digit()) && !id.is_empty() {
-        format!("Build {id}")
-    } else {
-        format!("Development build ({id})")
-    };
-    ui.label(widgets::secondary(format!("{build} · {}", crate::BUILD), &p));
-    ui.add_space(4.0);
-    ui.horizontal(|ui| {
-        if widgets::link(ui, &p, "Releases", theme::ui(size::UI)).clicked() {
-            crate::browser::open(&format!("{REPOSITORY}/releases"));
-        }
-        ui.label(widgets::secondary("·", &p));
-        if widgets::link(ui, &p, "Source", theme::ui(size::UI)).clicked() {
-            crate::browser::open(REPOSITORY);
-        }
-        let enabled = crate::troubleshoot::choice(&app.client.state).is_some();
-        if ui.add_enabled(enabled || app.troubleshoot.open, egui::Button::new("Troubleshoot"))
-            .on_disabled_hover_text(crate::troubleshoot::UNAVAILABLE).clicked()
-        {
-            app.troubleshoot.open = !app.troubleshoot.open;
-        }
-    });
-    // Every component against this window's build (D135): checked as YAAC starts — the hub at
-    // `hub/hello`, each target's yaacd when the hub connects to it.
-    ui.add_space(18.0);
-    ui.horizontal(|ui| {
-        ui.label(RichText::new("Components").font(theme::bold(size::SECTION)));
-        if widgets::plain(ui, &p, "Refresh", None)
-            .on_hover_text("Check target connections and the latest release now")
-            .clicked()
-        {
-            actions.push(Action::RefreshComponents);
-        }
-    });
-    ui.add_space(6.0);
-    egui::Grid::new("components").num_columns(3).spacing(vec2(18.0, 6.0)).show(ui, |ui| {
-        for c in yaac_core::components::components(&app.client.state, crate::BUILD) {
-            ui.label(widgets::secondary(&c.name, &p));
-            ui.label(c.build.as_deref().unwrap_or("—"));
-            match &c.status {
-                ComponentStatus::Current => ui.label(widgets::secondary("up to date", &p)),
-                ComponentStatus::Outdated(why) => ui.label(RichText::new(format!("needs updating · {why}")).color(p.failed)),
-                ComponentStatus::Unknown(why) => ui.label(widgets::secondary(why, &p)),
-            };
-            ui.end_row();
-        }
-        let c = yaac_core::components::release(&app.updater.check, crate::BUILD);
-        ui.label(widgets::secondary(&c.name, &p));
-        ui.label(c.build.as_deref().unwrap_or("—"));
-        ui.vertical(|ui| {
-            match &c.status {
-                ComponentStatus::Current => ui.label(widgets::secondary("this YAAC is up to date", &p)),
-                ComponentStatus::Outdated(why) => ui.label(RichText::new(why).color(p.failed)),
-                ComponentStatus::Unknown(why) => ui.label(widgets::secondary(why, &p)),
-            };
-            if app.updater.refreshing {
-                ui.label(widgets::secondary("Checking for a release…", &p));
-            } else if let Some(checked_at) = app.updater.last_checked {
-                let local = chrono::DateTime::<chrono::Local>::from(checked_at);
-                ui.label(widgets::secondary(format!("Last checked {}", local.format("%Y-%m-%d %H:%M")), &p));
-            }
-        });
-        ui.end_row();
-    });
-    if app.troubleshoot.open {
-        troubleshoot(ui, app);
-    }
-}
-
-fn troubleshoot(ui: &mut egui::Ui, app: &mut YaacApp) {
-    use crate::troubleshoot::{GUIDANCE, MAX_SYMPTOM, UNAVAILABLE, choice};
-
-    ui.add_space(18.0);
-    widgets::heading(ui, "Troubleshoot");
-    ui.label(GUIDANCE);
-    let selection = choice(&app.client.state);
-    let panel = &mut app.troubleshoot;
-    let pending = panel.pending_label().is_some();
-    ui.add_enabled(!pending, egui::TextEdit::multiline(&mut panel.symptom)
-        .hint_text("What is happening?")
-        .desired_width(f32::INFINITY)
-        .desired_rows(4)
-        .char_limit(MAX_SYMPTOM));
-    if ui.add_enabled(selection.is_some() && !pending && !panel.symptom.trim().is_empty(),
-        egui::Button::new("Diagnose")).clicked()
-    {
-        panel.start(&mut app.client, "egui", app.host_windows);
-    }
-    if let Some(label) = panel.pending_label() {
-        ui.label(format!("Diagnosing with {label}…"));
-    } else if let Some(error) = &panel.error {
-        ui.colored_label(app.p.failed, error);
-    } else {
-        ui.label(selection.as_ref().map_or(UNAVAILABLE, |s| s.label.as_str()));
-    }
-    if !panel.report.is_empty() {
-        ui.add_space(8.0);
-        ui.label("Developer handoff");
-        ui.add(egui::TextEdit::multiline(&mut panel.report)
-            .desired_width(f32::INFINITY)
-            .desired_rows(14));
-        if ui.button("Copy report").clicked() {
-            ui.ctx().copy_text(panel.report.clone());
-        }
-    }
-}
-
 // ── Hubs (P412) and moving the hub (docs/15-hub-transfer.md) ────────────────────────────
 
 /// **Start the hub here again**, with its confirmation, when the hub moved away and does not
 /// answer.
 #[cfg(feature = "hub")]
 pub(crate) fn reclaim_offer(ui: &mut egui::Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
+    use yaac_core::settings::hubs::Confirmation;
     let p = app.p;
     let Some(line) = app.reclaim_line() else {
-        app.ui.reclaim_confirm = false;
+        app.ui.reclaim_confirm = None;
         return;
     };
-    ui.add_space(6.0);
-    ui.label(RichText::new(line).font(theme::ui(size::SMALL)).color(p.needs));
-    if app.ui.reclaim_confirm {
-        ui.label(widgets::secondary(app.reclaim_confirm_text(), &p));
-        ui.horizontal(|ui| {
-            if widgets::primary(ui, &p, "Start here", None).clicked() {
-                app.ui.reclaim_confirm = false;
-                actions.push(Action::ReclaimHub);
-            }
-            if widgets::plain(ui, &p, "Cancel", None).clicked() {
-                app.ui.reclaim_confirm = false;
-            }
-        });
-    } else if widgets::primary(ui, &p, "Start the hub here again", None).clicked() {
-        app.ui.reclaim_confirm = true;
+    let key = app.hub_rows().into_iter().find(|hub| hub.selected).map(|hub| hub.key);
+    ui.add_space(space::L);
+    let (clicked, _) = hubs::action_row(
+        ui, &p, "reclaimHub", "Hub moved", Some(&line),
+        Some(("Start the hub here again", key.is_none().then_some("The hub is no longer selected."), false)),
+    );
+    if clicked {
+        app.ui.reclaim_confirm = key.clone();
+        ui.ctx().request_repaint();
+        return;
+    }
+    if app.ui.reclaim_confirm.is_none() {
+        return;
+    }
+    if app.ui.reclaim_confirm != key {
+        app.ui.reclaim_confirm = None;
+        return;
+    }
+    if let Some(accepted) = hubs::confirm(ui, &p, Confirmation::Reclaim, "Start the hub here again?", app.reclaim_confirm_text()) {
+        app.ui.reclaim_confirm = None;
+        if accepted {
+            actions.push(Action::ReclaimHub);
+        }
     }
 }
 
@@ -666,285 +429,186 @@ pub(crate) fn wsl_update_offer(ui: &mut egui::Ui, app: &mut YaacApp, actions: &m
 /// is older than this window.
 #[cfg(feature = "hub")]
 pub(crate) fn pc_update_section(ui: &mut egui::Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
+    use yaac_core::settings::hubs::Confirmation;
     let p = app.p;
     let Some(view) = app.pc_update_view() else {
-        app.ui.pc_update_confirm = false;
+        app.ui.pc_update_confirm = None;
         return;
     };
-    ui.add_space(10.0);
-    ui.label(widgets::secondary(view.detail.as_str(), &p));
+    let identity = app.hub_address().or(app.client.state.hub.hub_id.as_deref()).map(str::to_owned);
+    ui.add_space(space::L);
+    let (clicked, _) = hubs::action_row(
+        ui, &p, "hubPcUpdate", "Remote PC update", Some(&view.detail),
+        view.button.as_deref().map(|label| (label, None, false)),
+    );
     if let Some(status) = &view.status {
-        let color = if view.failed { p.failed } else { p.text };
-        ui.label(RichText::new(status).font(theme::ui(size::SMALL)).color(color));
+        hubs::status(ui, &p, status, view.failed);
     }
     if let Some(percent) = view.percent {
-        ui.add(egui::ProgressBar::new((percent / 100.0) as f32).desired_width(260.0));
+        progress_meter(ui, &p, percent);
     }
-    let Some(button) = &view.button else {
-        app.ui.pc_update_confirm = false;
+    if clicked {
+        app.ui.pc_update_confirm = identity.clone();
+        ui.ctx().request_repaint();
         return;
-    };
-    if app.ui.pc_update_confirm {
-        ui.label(RichText::new(view.confirm.0.as_str()).font(theme::bold(size::UI)));
-        ui.label(widgets::secondary(view.confirm.1.as_str(), &p));
-        ui.horizontal(|ui| {
-            if widgets::primary(ui, &p, "Update", None).clicked() {
-                app.ui.pc_update_confirm = false;
-                actions.push(Action::UpdatePc);
-            }
-            if widgets::plain(ui, &p, "Cancel", None).clicked() {
-                app.ui.pc_update_confirm = false;
-            }
-        });
-    } else if widgets::primary(ui, &p, button, None).clicked() {
-        app.ui.pc_update_confirm = true;
     }
+    if app.ui.pc_update_confirm.is_none() {
+        return;
+    }
+    if app.ui.pc_update_confirm != identity || view.button.is_none() {
+        app.ui.pc_update_confirm = None;
+        return;
+    }
+    if let Some(accepted) = hubs::confirm(ui, &p, Confirmation::UpdatePc, view.confirm.0, view.confirm.1) {
+        app.ui.pc_update_confirm = None;
+        if accepted {
+            actions.push(Action::UpdatePc);
+        }
+    }
+}
+
+#[cfg(feature = "hub")]
+fn progress_meter(ui: &mut Ui, p: &Palette, percent: f64) {
+    let rect = hubs::bounds(ui, space::XS);
+    let radius = space::XS / 2.0;
+    ui.painter().rect_filled(rect, radius, p.pressed);
+    ui.painter().rect_filled(rect.with_max_x(rect.left() + rect.width() * (percent.clamp(0.0, 100.0) as f32 / 100.0)), radius, p.primary);
 }
 
 /// Settings → Advanced → Hub → Transfer hub to….
 #[cfg(feature = "hub")]
 fn transfer_section(ui: &mut egui::Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
+    use yaac_core::settings::hubs::Confirmation;
+    use yaac_core::settings::preferences::{Choice, ChoiceOption, SettingId};
+
     let p = app.p;
     let view = app.transfer_view();
-    ui.add_space(10.0);
-    ui.label(RichText::new("Transfer hub to…").font(theme::bold(size::UI)));
-    ui.label(widgets::secondary("Move the hub, with its threads, drafts and messages, to one of your targets: a WSL distro, a Linux server over SSH, or this PC's Windows. This window follows it there; phones reach it over Tailscale.", &p));
+    let existing_confirm = app.ui.transfer_confirm.clone();
+    ui.add_space(space::XL);
+    if hubs::header(ui, &p, "transfer", "Transfer hub", Some(("settings.section.transfer.action.refresh", "Refresh", None))) {
+        actions.push(Action::TransferCandidates);
+    }
+    paragraph(ui, &p, "Move the hub, with its threads, drafts and messages, to one of your targets. This window follows it there. Phones reach it over Tailscale.", text::CAPTION);
     match &view.choices {
-        Err(line) => {
-            ui.label(widgets::secondary(line.as_str(), &p));
-        }
+        Err(message) => hubs::status(ui, &p, message, false),
         Ok(choices) => {
-            let picked = view.picked.as_ref().and_then(|t| choices.iter().find(|c| &c.target == t)).map_or("Choose a machine", |c| c.label.as_str());
-            ui.horizontal(|ui| {
-                egui::ComboBox::from_id_salt("transfer-target").selected_text(picked).width(260.0).show_ui(ui, |ui| {
-                    for c in choices {
-                        let text = match &c.reason {
-                            Some(why) if !c.eligible => format!("{} — {why}", c.label),
-                            _ => c.label.clone(),
-                        };
-                        let r = ui.add_enabled(c.eligible, egui::Button::selectable(view.picked.as_ref() == Some(&c.target), text));
-                        if r.clicked() {
-                            actions.push(Action::TransferTarget(c.target.clone()));
-                            app.ui.transfer_confirm = false;
-                        }
+            let selected = view.picked.as_ref().and_then(|target| choices.iter().find(|c| &c.target == target));
+            let choice = Choice {
+                selected: selected.map_or_else(String::new, |c| c.target.to_string()),
+                label: selected.map_or_else(|| "Choose a machine".into(), |c| c.label.clone()),
+                options: choices.iter().map(|c| {
+                    let mut option = ChoiceOption::new(c.target.to_string(), &c.label);
+                    if !c.eligible {
+                        option.disabled = Some(c.reason.clone().unwrap_or_else(|| "This target cannot receive the hub.".into()));
                     }
-                });
-                if ui.add_enabled_ui(view.can_start && !app.ui.transfer_confirm, |ui| widgets::primary(ui, &p, "Transfer hub…", None)).inner.clicked() {
-                    app.ui.transfer_confirm = true;
-                }
-                if widgets::plain(ui, &p, "Refresh", None).clicked() {
-                    actions.push(Action::TransferCandidates);
-                }
-            });
+                    option
+                }).collect(),
+            };
+            let rect = hubs::bounds(ui, row::ONE);
+            hubs::label(ui, &p, rect.with_max_x(rect.right() - metrics::CHOICE_MAX - space::L), "settings.row.transferTarget", "Destination", None);
+            if let Some(target) = setting_selector(ui, app, SettingId::TransferTarget, "Destination", &choice, rect.right(), rect.center().y, None) {
+                actions.push(Action::TransferTarget(TargetId::new(target)));
+                app.ui.transfer_confirm = None;
+            }
+            let reason = if view.progress.as_ref().is_some_and(|p| p.running) {
+                Some("A transfer is already running.")
+            } else if !view.can_start {
+                Some("Choose an eligible destination.")
+            } else {
+                None
+            };
+            let (clicked, _) = hubs::action_row(ui, &p, "transferStart", "Move to the selected destination", None, Some(("Transfer hub…", reason, false)));
+            if clicked {
+                app.ui.transfer_confirm = view.picked.clone();
+                ui.ctx().request_repaint();
+            }
         }
     }
-    if app.ui.transfer_confirm {
-        match (&view.confirm, view.can_start) {
-            (Some((title, text)), true) => {
-                egui::Frame::NONE.fill(p.faint).corner_radius(6.0).inner_margin(Margin::same(12)).show(ui, |ui| {
-                    ui.label(RichText::new(title).font(theme::bold(size::UI)));
-                    ui.label(widgets::secondary(text.as_str(), &p));
-                    ui.horizontal(|ui| {
-                        if widgets::primary(ui, &p, "Transfer", None).clicked() {
-                            app.ui.transfer_confirm = false;
-                            actions.push(Action::TransferStart);
-                        }
-                        if widgets::plain(ui, &p, "Cancel", None).clicked() {
-                            app.ui.transfer_confirm = false;
-                        }
-                    });
-                });
+    if existing_confirm.is_some() && app.ui.transfer_confirm == existing_confirm {
+        if app.ui.transfer_confirm == view.picked && view.can_start
+            && let Some((title, body)) = &view.confirm
+        {
+            if let Some(accepted) = hubs::confirm(ui, &p, Confirmation::Transfer, title, body) {
+                app.ui.transfer_confirm = None;
+                if accepted {
+                    actions.push(Action::TransferStart);
+                }
             }
-            _ => app.ui.transfer_confirm = false,
+        } else {
+            app.ui.transfer_confirm = None;
         }
     }
     if let Some(progress) = &view.progress {
-        ui.add_space(4.0);
-        ui.label(RichText::new(&progress.label).font(theme::ui(size::SMALL)).color(if progress.failed { p.failed } else { p.text }));
+        ui.add_space(space::S);
+        hubs::status(ui, &p, &progress.label, progress.failed);
         if progress.confirm_routes {
-            ui.horizontal(|ui| {
-                if widgets::primary(ui, &p, "Transfer and disable listed targets", None).clicked() {
-                    actions.push(Action::TransferConfirmRoutes(true));
-                }
-                if widgets::plain(ui, &p, "Cancel transfer", None).clicked() {
-                    actions.push(Action::TransferConfirmRoutes(false));
-                }
-            });
-        } else if progress.running {
-            match progress.percent {
-                Some(pct) => { ui.add(egui::ProgressBar::new((pct / 100.0) as f32).desired_width(320.0).show_percentage()); }
-                None => { ui.add(egui::Spinner::new().size(14.0)); }
+            let (accept, _) = hubs::action_row(ui, &p, "transferRoutes", "Review the routes to disable", None, Some(("Transfer and disable listed targets", None, true)));
+            let (cancel, _) = hubs::action_row(ui, &p, "transferCancel", "Keep the hub here", None, Some(("Cancel transfer", None, false)));
+            if accept || cancel {
+                actions.push(Action::TransferConfirmRoutes(accept && !cancel));
             }
+        } else if progress.running && let Some(percent) = progress.percent {
+            progress_meter(ui, &p, percent);
         }
-        if let Some(m) = &progress.message {
-            ui.label(RichText::new(m).font(theme::ui(size::SMALL)).color(if progress.failed { p.failed } else { p.text2 }));
+        if let Some(message) = &progress.message {
+            hubs::status(ui, &p, message, progress.failed);
         }
     }
 }
 
 /// Settings → Hubs: the saved hubs, switch, retry, remove, add.
 fn hubs_page(ui: &mut egui::Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
-    let p = app.p;
-    title_row(ui, "Hubs", |_| {});
     #[cfg(feature = "hub")]
-    if app.desk_hubs.is_some() {
-        ui.label(widgets::secondary("This window is attached to one hub at a time. Switching detaches from the current hub; its turns keep running.", &p));
-        ui.add_space(8.0);
-        for h in app.hub_rows() {
-            widgets::faint_frame(&p).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    hub_badge(ui, &p, &h.initial, h.selected);
-                    ui.vertical(|ui| {
-                        let name = if h.selected { format!("{}  ✓", h.name) } else { h.name.clone() };
-                        ui.label(RichText::new(name).font(theme::bold(size::UI)));
-                        ui.label(widgets::secondary(format!("{} · {}", h.detail, h.status), &p));
-                    });
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if app.ui.hub_rename.as_ref().is_some_and(|(k, _)| *k == h.key) {
-                            // Rename…: the label, inline; empty uses the hub's own name.
-                            let mut save = widgets::primary(ui, &p, "Save", None).clicked();
-                            if widgets::plain(ui, &p, "Cancel", None).clicked() {
-                                app.ui.hub_rename = None;
-                            }
-                            if let Some((_, label)) = &mut app.ui.hub_rename {
-                                let r = widgets::field(ui, &p, label, &format!("Empty: {}", h.own_name), 200.0, false);
-                                save |= r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                            }
-                            if save && let Some((key, label)) = app.ui.hub_rename.take() {
-                                actions.push(Action::RenameHub(key, label));
-                            }
-                        } else if app.ui.hub_remove_confirm == Some(h.index) {
-                            if widgets::plain(ui, &p, "Cancel", None).clicked() {
-                                app.ui.hub_remove_confirm = None;
-                            }
-                            if widgets::primary(ui, &p, "Remove", None).clicked() {
-                                app.ui.hub_remove_confirm = None;
-                                actions.push(Action::RemoveHub(h.index));
-                            }
-                            ui.label(widgets::secondary("Forget this hub? The hub itself is not touched.", &p));
-                        } else {
-                            let remove = ui.add_enabled_ui(h.removable, |ui| widgets::plain(ui, &p, "Remove", None)).inner;
-                            if remove.on_disabled_hover_text("Switch to another hub first.").clicked() {
-                                if h.local {
-                                    actions.push(Action::RemoveLocalOpen);
-                                } else {
-                                    app.ui.hub_remove_confirm = Some(h.index);
-                                }
-                            }
-                            if widgets::plain(ui, &p, "Rename…", None).clicked() {
-                                app.ui.hub_remove_confirm = None;
-                                app.ui.hub_rename = Some((h.key.clone(), h.label.clone()));
-                            }
-                            if h.retry && widgets::plain(ui, &p, "Retry", None).clicked() {
-                                actions.push(Action::RetryHub);
-                            }
-                            if !h.selected && widgets::primary(ui, &p, "Switch to this hub", None).clicked() {
-                                actions.push(Action::SelectHub(h.index));
-                            }
-                        }
-                    });
-                });
-            });
-            ui.add_space(6.0);
-        }
-        remove_local_panel(ui, app, actions);
-        if let Some(line) = app.local_hub_busy() {
-            ui.horizontal(|ui| {
-                ui.add(egui::Spinner::new().size(14.0));
-                ui.label(widgets::secondary(line, &p));
-            });
-        }
-        if let Some(e) = app.local_hub_error() {
-            ui.label(RichText::new(e).font(theme::ui(size::SMALL)).color(p.failed));
-        }
-        reclaim_offer(ui, app, actions);
-        add_hub_form(ui, app, actions);
-        if app.can_run_hub_here() {
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                if widgets::plain(ui, &p, crate::app::local_choice::copy::RUN_HERE, None).clicked() {
-                    actions.push(Action::UseThisComputer);
-                }
-                ui.label(widgets::secondary(crate::app::local_choice::copy::RUN_HERE_DETAIL, &p));
-            });
-        }
-        return;
+    hubs::show(ui, app, actions);
+    #[cfg(not(feature = "hub"))]
+    {
+        let _ = actions;
+        heading(ui, &app.p, "Hubs", text::TITLE, "settings.title");
+        ui.add_space(space::XL);
+        paragraph(ui, &app.p, "Hubs are kept by the app on this device.", text::CAPTION);
     }
-    let _ = actions;
-    ui.label(widgets::secondary("Hubs are kept by the app on this device.", &p));
 }
 
 /// Settings → Hubs → Remove This PC: what happens, the hub to switch to first, Remove.
 #[cfg(feature = "hub")]
 fn remove_local_panel(ui: &mut egui::Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
+    use yaac_core::settings::preferences::{Choice, ChoiceOption, SettingId};
     let p = app.p;
-    let Some(v) = app.remove_local_view() else { return };
-    widgets::faint_frame(&p).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.label(RichText::new(&v.title).font(theme::bold(size::UI)));
-        ui.label(widgets::secondary(&v.text, &p));
-        if v.switch_needed {
-            ui.add_space(4.0);
-            if v.switch_choices.is_empty() {
-                ui.label(widgets::secondary("This window is attached to it and no other hub is saved: it will ask where the hub runs again.", &p));
+    let Some(view) = app.remove_local_view() else { return };
+    ui.add_space(space::L);
+    let plate = inline_plate(ui, &p, "settings.flow.retireHub", &view.title, |ui, p| {
+        ui.add_space(space::L);
+        paragraph(ui, p, &view.text, text::CAPTION);
+        if view.switch_needed {
+            if view.switch_choices.is_empty() {
+                hubs::status(ui, p, "This window will ask where the hub runs because there is no other saved hub.", false);
             } else {
-                ui.label(widgets::secondary("This window is attached to it. Switch to:", &p));
-                for (index, name) in &v.switch_choices {
-                    if ui.radio(v.switch_to == Some(*index), name.as_str()).clicked() {
-                        actions.push(Action::RemoveLocalSwitch(*index));
-                    }
+                let choice = Choice {
+                    selected: view.switch_to.map(|index| index.to_string()).unwrap_or_default(),
+                    label: view.switch_choices.iter().find(|(index, _)| Some(*index) == view.switch_to)
+                        .map_or_else(|| "Choose a hub".into(), |(_, name)| name.clone()),
+                    options: view.switch_choices.iter().map(|(index, name)| ChoiceOption::new(index.to_string(), name)).collect(),
+                };
+                let row = hubs::bounds(ui, row::ONE);
+                hubs::label(ui, p, row.with_max_x(row.right() - metrics::CHOICE_MAX - space::L), "settings.row.retireHubDestination", "Switch to", None);
+                if let Some(index) = setting_selector(ui, app, SettingId::RetireHubDestination, "Switch to", &choice, row.right(), row.center().y, None)
+                    .and_then(|index| index.parse().ok())
+                {
+                    actions.push(Action::RemoveLocalSwitch(index));
                 }
             }
         }
-        if let Some(why) = &v.blocked {
-            ui.label(RichText::new(why).font(theme::ui(size::SMALL)).color(p.needs));
+        ui.add_space(space::XL);
+        let reason = view.blocked.as_deref().or((!view.switch_choices.is_empty() && view.switch_to.is_none()).then_some("Choose a hub to switch to."));
+        let id = egui::Id::unique("settings.flow.retireHub.action.submit");
+        if ui.memory(|m| m.has_focus(id)) {
+            ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
         }
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            let ok = v.blocked.is_none() && (v.switch_choices.is_empty() || v.switch_to.is_some());
-            if ui.add_enabled_ui(ok, |ui| widgets::primary(ui, &p, "Remove", None)).inner.clicked() {
-                actions.push(Action::RemoveLocalConfirm);
-            }
-            if widgets::plain(ui, &p, "Cancel", None).clicked() {
-                actions.push(Action::RemoveLocalCancel);
-            }
-        });
+        hubs::form_actions(ui, p, "retireHub", "Remove", reason)
     });
-    ui.add_space(6.0);
-}
-
-#[cfg(feature = "hub")]
-pub(crate) fn add_hub_form(ui: &mut egui::Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
-    let p = app.p;
-    widgets::heading(ui, "Add a hub");
-    ui.label(widgets::secondary("Enter the hub’s Tailscale name or address. On the hub, allow clients over Tailscale in the Android settings.", &p));
-    let add = ui.horizontal(|ui| {
-        let (address, label) = &mut app.ui.hub_add;
-        let r = widgets::field(ui, &p, address, "Tailscale name or address", 280.0, false);
-        let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-        widgets::field(ui, &p, label, "Label (optional)", 280.0, false);
-        (widgets::primary(ui, &p, "Add hub", None).clicked() || enter) && !address.trim().is_empty()
-    }).inner;
-    if add {
-        let (address, label) = std::mem::take(&mut app.ui.hub_add);
-        actions.push(Action::AddHub(address, label));
+    if plate.inner.1 || hubs::escape(ui, plate.response.rect) {
+        actions.push(Action::RemoveLocalCancel);
+    } else if plate.inner.0 {
+        actions.push(Action::RemoveLocalConfirm);
     }
-    if let Some(e) = app.hub_add_error() {
-        ui.label(RichText::new(e).font(theme::ui(size::SMALL)).color(p.failed));
-    }
-}
-
-/// The small accent square with a hub's initial (the badge left of the YAAC mark).
-pub(crate) fn hub_badge(ui: &mut egui::Ui, p: &crate::theme::Palette, initial: &str, filled: bool) -> egui::Response {
-    let font = theme::bold(if initial.chars().count() > 1 { 9.5 } else { 11.0 });
-    let (rect, resp) = ui.allocate_exact_size(vec2(20.0, 20.0), egui::Sense::click());
-    if filled {
-        ui.painter().rect_filled(rect, 4.0, p.primary);
-        ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, initial, font, p.on_primary);
-    } else {
-        ui.painter().rect_stroke(rect, 4.0, egui::Stroke::new(1.0, p.text2), egui::StrokeKind::Inside);
-        ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, initial, font, p.text2);
-    }
-    resp
 }

@@ -145,7 +145,9 @@ pub(super) fn show(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
             .then_some("This target has not reported a harness kind."),
         || {
             app.ui.set.providers_add_open = true;
-            request_field(&ctx, "addInstance", "name");
+            ctx.memory_mut(|memory| {
+                memory.request_focus(Id::unique("settings.row.providerKind.choice"))
+            });
         },
     );
     if app.ui.set.providers_add_open {
@@ -818,14 +820,17 @@ fn model_guidance(
         }
         if editing && let Some(edit) = &mut app.ui.set.model_guidance_edit {
             let done = form(ui, &p, "modelGuidance", "Edit model guidance", |ui, p| {
-                field(
+                ui.add_space(space::L);
+                paragraph(ui, p, "Best used as", text::CAPTION);
+                ui.add_space(space::LABEL_GAP);
+                super::auxiliary::multiline(
                     ui,
                     p,
-                    "modelGuidance",
-                    "guidance",
+                    "settings.flow.modelGuidance.field.guidance",
                     "Best used as",
                     &mut edit.text,
                     "",
+                    4,
                 );
                 let reason = disabled.or((!valid_model_guidance(&edit.text))
                     .then_some("Enter model guidance within the allowed length."));
@@ -976,7 +981,9 @@ fn form(
     body: impl FnOnce(&mut Ui, &Palette) -> bool,
 ) -> bool {
     ui.add_space(space::L);
-    inline_plate(ui, p, &format!("settings.flow.{id}"), name, body).inner
+    let plate = inline_plate(ui, p, &format!("settings.flow.{id}"), name, body);
+    plate.inner
+        || (!egui::Popup::is_any_open(ui.ctx()) && super::hubs::escape(ui, plate.response.rect))
 }
 
 fn field_id(form: &str, id: &str) -> String {

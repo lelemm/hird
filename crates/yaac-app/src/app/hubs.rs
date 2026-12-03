@@ -245,7 +245,6 @@ impl SavedHubs {
     }
 
     /// A list kept in memory only (tests).
-    #[cfg(test)]
     pub(crate) fn in_memory(hubs: Vec<SavedHub>, selected: usize) -> Self {
         let mut s = Self::from_file(File { hubs, selected: None }, true, None);
         s.selected = selected.min(s.hubs.len().saturating_sub(1));

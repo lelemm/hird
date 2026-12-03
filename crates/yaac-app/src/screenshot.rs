@@ -125,6 +125,8 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("67@capture", "settings-keyboard"),
     ("67@unbound", "settings-keyboard"),
     ("68", "settings-about"),
+    ("68@min", "settings-about"),
+    ("68@report", "settings-about"),
     ("settings-skills", "settings-skills"),
     ("settings-skills@min", "settings-skills"),
     ("settings-skills@new", "settings-skills"),
@@ -145,6 +147,9 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("settings-appearance@step-focus", "settings-appearance"),
     ("settings-appearance@limits", "settings-appearance"),
     ("settings-android", "settings-android"),
+    ("settings-android@min", "settings-android"),
+    ("settings-android@listening", "settings-android"),
+    ("settings-android@focus", "settings-android"),
     ("settings-keyboard", "settings-keyboard-default"),
     ("settings-terminal", "settings-terminal"),
     ("settings-terminal@min", "settings-terminal"),
@@ -158,7 +163,15 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("settings-notifications@menu", "settings-notifications"),
     ("settings-notifications@off", "settings-notifications"),
     ("settings-hubs", "settings-hubs"),
+    ("settings-hubs@min", "settings-hubs"),
+    ("settings-hubs@rename", "settings-hubs"),
+    ("settings-hubs@remove", "settings-hubs"),
+    ("settings-hubs@add", "settings-hubs"),
     ("settings-advanced", "settings-advanced"),
+    ("settings-advanced@min", "settings-advanced"),
+    ("settings-advanced@send", "settings-advanced"),
+    ("settings-advanced@target", "settings-advanced"),
+    ("settings-advanced@transfer", "settings-advanced"),
     ("69", "rows-selected"),
     ("70", "selection-menu"),
     ("71", "bulk-archive-confirm"),
@@ -382,7 +395,7 @@ impl Shots {
                     crop(&img, w * zoom(), h * zoom())
                 } else if id == "21" {
                     crop(&img, NARROW_SIZE[0] * zoom(), NARROW_SIZE[1] * zoom())
-                } else if matches!(id, "13n" | "13l@min" | "settings-notifications@min" | "49@min" | "49@min-language" | "settings-terminal@min" | "settings-approvals@min" | "settings-appearance@min" | "67@min" | "settings-skills@min" | "17@min") {
+                } else if matches!(id, "13n" | "13l@min" | "settings-notifications@min" | "49@min" | "49@min-language" | "settings-terminal@min" | "settings-approvals@min" | "settings-appearance@min" | "67@min" | "settings-skills@min" | "17@min" | "68@min" | "settings-hubs@min" | "settings-advanced@min" | "settings-android@min") {
                     let [w, h] = crate::DESKTOP_MIN_INNER_SIZE;
                     crop(&img, w * zoom(), h * zoom())
                 } else if matches!(id, "13c" | "67@column") {
@@ -464,7 +477,7 @@ impl Shots {
                 Some(egui::vec2(SHEET_SIZE[0], SHEET_SIZE[1]))
             } else if id == "21" {
                 Some(egui::vec2(NARROW_SIZE[0], NARROW_SIZE[1]))
-            } else if matches!(id, "13n" | "13l@min" | "settings-notifications@min" | "49@min" | "49@min-language" | "settings-terminal@min" | "settings-approvals@min" | "settings-appearance@min" | "67@min" | "settings-skills@min" | "17@min") {
+            } else if matches!(id, "13n" | "13l@min" | "settings-notifications@min" | "49@min" | "49@min-language" | "settings-terminal@min" | "settings-approvals@min" | "settings-appearance@min" | "67@min" | "settings-skills@min" | "17@min" | "68@min" | "settings-hubs@min" | "settings-advanced@min" | "settings-android@min") {
                 Some(egui::Vec2::from(crate::DESKTOP_MIN_INNER_SIZE))
             } else if matches!(id, "13c" | "67@column") {
                 Some(egui::Vec2::from(SETTINGS_NARROW_SIZE))
@@ -572,6 +585,11 @@ fn setup(app: &mut YaacApp, id: &str) {
 fn setup_scene(app: &mut YaacApp, id: &str) {
     let scenario = if matches!(id, "07" | "08" | "09") { Scenario::Fresh } else { Scenario::Fleet };
     app.reset_demo(scenario);
+    #[cfg(feature = "hub")]
+    {
+        app.desk_hubs = None;
+    }
+    app.troubleshoot = Default::default();
     app.ui.timeline = crate::timeline::TimelineUi::default();
     app.ui.worked = yaac_core::turns::Opened::default();
     app.host_windows = false;
@@ -1334,10 +1352,18 @@ git diff --check
             let keys = [threads::billing(), threads::users()];
             app.client.move_notice = Some(yaac_core::moving::notice(&app.client.state, &keys, "yaac"));
         }
-        "68" => {
+        "68" | "68@min" | "68@report" => {
             // Settings → About: version, build, links, components (D137).
             app.ui.settings = true;
             app.ui.settings_page = Page::About;
+            if id == "68@report" {
+                app.troubleshoot.open = true;
+                app.troubleshoot.symptom = "The target list continues to show an offline server.".into();
+                app.troubleshoot.report = "Source revision demo
+
+The target is offline. The hub retains its last provider list until the target reconnects.".into();
+                crate::ux_side::request_scroll(&app.ctx, "settings.scroll", 470.0);
+            }
         }
         "49" | "49@min" | "49@hover" | "49@focus" | "49@renderer" | "49@language" | "49@min-language" | "49@fallback" | "49@stale" => {
             use yaac_core::design::Interaction;
@@ -1372,16 +1398,71 @@ git diff --check
                 _ => {}
             }
         }
-        "settings-android"
-        | "settings-keyboard" | "settings-hubs"
-        | "settings-advanced" => {
+        "settings-keyboard" => {
             app.ui.settings = true;
-            app.ui.settings_page = match id {
-                "settings-android" => Page::Android,
-                "settings-keyboard" => Page::Keyboard,
-                "settings-hubs" => Page::Hubs,
-                _ => Page::Advanced,
-            };
+            app.ui.settings_page = Page::Keyboard;
+        }
+        "settings-android" | "settings-android@min" | "settings-android@listening" | "settings-android@focus" => {
+            app.ui.settings = true;
+            app.ui.settings_page = Page::Android;
+            if id != "settings-android" {
+                app.client.state.hub.tailscale_attach = Some(true);
+                app.client.state.hub.tailscale_status = Some("Listening on the PC’s Tailscale addresses.".into());
+            }
+            if id == "settings-android@focus" {
+                crate::ux_side::set_forced(vec![(
+                    "settings.row.tailscaleAttach.toggle".into(),
+                    yaac_core::design::Interaction { focused: true, ..Default::default() },
+                )]);
+            }
+        }
+        "settings-hubs" | "settings-hubs@min" | "settings-hubs@rename" | "settings-hubs@remove" | "settings-hubs@add" => {
+            app.ui.settings = true;
+            app.ui.settings_page = Page::Hubs;
+            #[cfg(feature = "hub")]
+            {
+                use crate::app::{DeskHubs, hubs::{SavedHub, SavedHubs}};
+                let remote = SavedHub {
+                    address: Some("workstation.example.test:9876".into()),
+                    label: Some("Workstation".into()),
+                    host_name: Some("workstation".into()),
+                    ..Default::default()
+                };
+                let key = remote.key();
+                app.desk_hubs = Some(DeskHubs::for_test(SavedHubs::in_memory(vec![
+                    SavedHub::default(),
+                    remote,
+                    SavedHub { address: Some("lab.example.test:9876".into()), label: Some("Lab".into()), ..Default::default() },
+                ], 0)));
+                app.ui.set.hub_add_open = id == "settings-hubs@add";
+                app.ui.hub_remove_confirm = (id == "settings-hubs@remove").then(|| key.clone());
+                app.ui.hub_rename = (id == "settings-hubs@rename").then(|| (key, "Workstation".into()));
+            }
+        }
+        "settings-advanced" | "settings-advanced@min" | "settings-advanced@send"
+        | "settings-advanced@target" | "settings-advanced@transfer" => {
+            use yaac_core::settings::preferences::SettingId;
+            app.ui.settings = true;
+            app.ui.settings_page = Page::Advanced;
+            app.client.state.hub.always = Some(true);
+            app.client.state.hub.transfer_candidates = Some(Ok(vec![
+                yaac_protocol::attach::HubTransferCandidate {
+                    target_id: "devbox".into(), label: "devbox".into(), eligible: true, reason: None, warning: None,
+                },
+                yaac_protocol::attach::HubTransferCandidate {
+                    target_id: "staging".into(), label: "staging".into(), eligible: false, reason: Some("This target is offline.".into()), warning: None,
+                },
+            ]));
+            app.ui.transfer_target = Some("devbox".into());
+            match id {
+                "settings-advanced@send" => app.ui.menu = Some(Menu::Preference(SettingId::SendKey)),
+                "settings-advanced@target" => {
+                    app.ui.menu = Some(Menu::Preference(SettingId::DiagnosticTarget));
+                    crate::ux_side::request_scroll(&app.ctx, "settings.scroll", 405.0);
+                }
+                "settings-advanced@transfer" => app.ui.transfer_confirm = Some("devbox".into()),
+                _ => {}
+            }
         }
         "settings-skills" | "settings-skills@min" | "settings-skills@new" | "settings-skills@editor"
         | "settings-skills@remove" | "settings-skills@name-hover" => {

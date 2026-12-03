@@ -57,10 +57,8 @@ pub(crate) enum Menu {
     Speed,
     Mode,
     Agents,
-    SettingsTarget,
     /// The WSL distro dropdown of Settings → Targets.
     WslDistro,
-    InstanceKind,
     /// A selector on a Settings preference row.
     Preference(yaac_core::settings::preferences::SettingId),
     Demo,
@@ -246,16 +244,16 @@ pub(crate) struct UiState {
     /// Settings → Hubs… → Add a hub, as typed (egui).
     pub hub_add: (String, String),
     /// egui's confirmations: Transfer, Remove this hub, Start the hub here again.
-    pub transfer_confirm: bool,
-    pub hub_remove_confirm: Option<usize>,
+    pub transfer_confirm: Option<TargetId>,
+    pub hub_remove_confirm: Option<String>,
     /// Settings → Hubs → Remove This PC, open (P435).
     #[cfg(feature = "hub")]
     pub remove_local: Option<local_choice::RemoveLocal>,
     /// Settings → Hubs… → Rename…: the hub's key and the label as typed (egui inline, WPF dialog).
     pub hub_rename: Option<(String, String)>,
-    pub reclaim_confirm: bool,
+    pub reclaim_confirm: Option<String>,
     /// Settings → Advanced → Hub → Update YAAC on <pc>…, confirming (P453).
-    pub pc_update_confirm: bool,
+    pub pc_update_confirm: Option<String>,
     pub theme: ThemeChoice,
     pub themes: std::sync::Arc<yaac_core::themes::Catalog>,
     pub font_size: f32,
@@ -438,13 +436,13 @@ impl UiState {
             transfer_asked: false,
             hubs_menu: false,
             hub_add: (String::new(), String::new()),
-            transfer_confirm: false,
+            transfer_confirm: None,
             hub_remove_confirm: None,
             #[cfg(feature = "hub")]
             remove_local: None,
             hub_rename: None,
-            reclaim_confirm: false,
-            pc_update_confirm: false,
+            reclaim_confirm: None,
+            pc_update_confirm: None,
             theme,
             themes: Default::default(),
             font_size: theme::size::UI,
@@ -944,7 +942,6 @@ impl DeskHubs {
     }
 
     /// Saved hubs on a local hub that is never attached (renderer tests).
-    #[cfg(test)]
     pub(crate) fn for_test(saved: hubs::SavedHubs) -> Self {
         let paths = yaac_hub::HubPaths { config_dir: "c".into(), data_dir: "d".into(), runtime_dir: "r".into() };
         let local = AttachConfig { paths, exe: std::path::PathBuf::new(), autostart: None, start_timeout: std::time::Duration::from_secs(1), remote: None, bridge: None, expected_hub_id: None };
@@ -2399,7 +2396,7 @@ impl YaacApp {
         self.browser_agent = Default::default();
         self.ui.composer_history_loading = None;
         self.ui.transfer_asked = false;
-        self.ui.pc_update_confirm = false;
+        self.ui.pc_update_confirm = None;
         self.ui.transfer_target = None;
         self.ui.hubs_menu = false;
     }

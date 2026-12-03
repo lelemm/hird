@@ -436,6 +436,8 @@ pub(crate) fn selector(
     entries.extend(choice.options.iter().map(|option| {
         ux_side::Entry::Item(ux_side::MenuRow {
             native_label: option.native_label.clone(),
+            disabled: option.disabled.is_some(),
+            reason: option.disabled.clone(),
             ..ux_side::MenuRow::new(&option.label)
                 .checked(option.id == choice.selected)
                 .id(format!("{scope}.{}", option.id))
@@ -472,6 +474,7 @@ mod tests {
         app: YaacApp,
         viewport: egui::Vec2,
         paint: fn(&mut Ui, &mut YaacApp),
+        copied: Option<String>,
     }
 
     impl Screen {
@@ -489,6 +492,7 @@ mod tests {
                 app,
                 viewport,
                 paint,
+                copied: None,
             };
             screen.frame(vec![]);
             screen.frame(vec![]);
@@ -509,6 +513,17 @@ mod tests {
                 |ui| (self.paint)(ui, &mut self.app),
             );
             output.textures_delta.clear();
+            if let Some(text) = output
+                .platform_output
+                .commands
+                .into_iter()
+                .find_map(|command| match command {
+                    egui::OutputCommand::CopyText(value) => Some(value),
+                    _ => None,
+                })
+            {
+                self.copied = Some(text);
+            }
         }
 
         fn key(&mut self, key: Key) {
@@ -642,6 +657,222 @@ mod tests {
     }
 
     #[test]
+    fn android_toggle_sends_the_new_tailscale_setting_once() {
+        let mut screen = Screen::open(Page::Android);
+        screen.app.client.state.hub.tailscale_attach = Some(false);
+        screen.frame(vec![]);
+        let requests = |screen: &Screen| {
+            screen
+                .app
+                .demo
+                .as_ref()
+                .unwrap()
+                .requests()
+                .into_iter()
+                .filter_map(|(_, method, params)| {
+                    (method == yaac_core::client::hub_names::SETTINGS_UPDATE)
+                        .then(|| params["tailscaleAttach"].as_bool())
+                        .flatten()
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(screen.app.client.state.hub.tailscale_attach, Some(false));
+        assert!(requests(&screen).is_empty());
+        screen.tab_to(Id::unique("settings.row.tailscaleAttach.toggle"));
+        screen.key(Key::Space);
+        screen.frame(vec![]);
+        assert_eq!(requests(&screen), vec![true]);
+    }
+
+    #[test]
+    fn advanced_can_change_send_key_and_clear_cache_only_on_explicit_activation() {
+        use yaac_core::prefs::SendKey;
+        let mut screen = Screen::open(Page::Advanced);
+        screen.app.ui.send_key = SendKey::Enter;
+        let choice = Id::unique("settings.row.sendKey.choice");
+        screen.tab_to(choice);
+        screen.key(Key::Enter);
+        assert_eq!(screen.app.ui.send_key, SendKey::Enter);
+        screen.key(Key::End);
+        screen.key(Key::Enter);
+        assert_eq!(screen.app.ui.send_key, SendKey::CtrlEnter);
+
+        let count = |screen: &Screen| {
+            screen
+                .app
+                .demo
+                .as_ref()
+                .unwrap()
+                .requests()
+                .iter()
+                .filter(|(_, method, _)| method == yaac_core::client::hub_names::CACHE_CLEAR)
+                .count()
+        };
+        let clear = Id::unique("settings.row.clearCache.action.activate");
+        screen.tab_to(clear);
+        assert_eq!(count(&screen), 0);
+        screen.key(Key::Enter);
+        screen.frame(vec![]);
+        assert_eq!(count(&screen), 0);
+        screen.key(Key::Space);
+        screen.frame(vec![]);
+        assert_eq!(count(&screen), 1);
+    }
+
+    #[cfg(feature = "hub")]
+    #[test]
+    fn hubs_saved_remove_opens_on_cancel_and_removes_only_the_displayed_hub() {
+        use crate::app::{
+            DeskHubs,
+            hubs::{SavedHub, SavedHubs},
+        };
+
+        let mut screen = Screen::open(Page::Hubs);
+        let remote = SavedHub {
+            address: Some("workstation.example.test:9876".into()),
+            label: Some("Workstation".into()),
+            ..Default::default()
+        };
+        let other = SavedHub {
+            address: Some("lab.example.test:9876".into()),
+            ..Default::default()
+        };
+        let remote_key = remote.key();
+        let other_key = other.key();
+        screen.app.desk_hubs = Some(DeskHubs::for_test(SavedHubs::in_memory(
+            vec![SavedHub::default(), remote, other],
+            0,
+        )));
+        screen.frame(vec![]);
+        let remove = Id::unique(format!("settings.row.hub.{remote_key}.action.remove"));
+        let dialog = Id::unique(("ux-dialog", "hubRemoveSaved"));
+        let cancel = dialog.with("action.cancel");
+        let confirm = dialog.with("action.confirm");
+        let keys = |screen: &Screen| {
+            screen
+                .app
+                .hub_rows()
+                .into_iter()
+                .map(|row| row.key)
+                .collect::<Vec<_>>()
+        };
+        assert!(keys(&screen).contains(&remote_key));
+        screen.tab_to(remove);
+        screen.key(Key::Enter);
+        screen.frame(vec![]);
+        assert!(screen.ctx.memory(|memory| memory.has_focus(cancel)));
+        assert!(keys(&screen).contains(&remote_key));
+        screen.key(Key::Escape);
+        assert!(screen.app.ui.hub_remove_confirm.is_none());
+        assert!(keys(&screen).contains(&remote_key));
+
+        screen.tab_to(remove);
+        screen.key(Key::Enter);
+        screen.frame(vec![]);
+        assert!(screen.ctx.memory(|memory| memory.has_focus(cancel)));
+        screen.tab_to(confirm);
+        screen.key(Key::Enter);
+        assert!(keys(&screen).contains(&remote_key));
+        assert!(screen.app.ui.hub_remove_confirm.is_some());
+        screen.key(Key::Space);
+        assert!(!keys(&screen).contains(&remote_key));
+        assert!(keys(&screen).contains(&other_key));
+    }
+
+    #[cfg(feature = "hub")]
+    #[test]
+    fn transfer_confirmation_sends_exactly_one_request_for_the_selected_destination() {
+        use yaac_protocol::attach::{HubTransferCandidate, names};
+        let mut screen = Screen::open(Page::Advanced);
+        let target = yaac_protocol::TargetId::new("devbox");
+        screen.app.client.state.hub.transfer_candidates = Some(Ok(vec![
+            HubTransferCandidate {
+                target_id: target.clone(),
+                label: "devbox".into(),
+                eligible: true,
+                reason: None,
+                warning: None,
+            },
+            HubTransferCandidate {
+                target_id: "staging".into(),
+                label: "staging".into(),
+                eligible: false,
+                reason: Some("Offline".into()),
+                warning: None,
+            },
+        ]));
+        screen.frame(vec![]);
+        assert!(screen.app.ui.transfer_target.is_none());
+        screen.tab_to(Id::unique("settings.row.transferTarget.choice"));
+        screen.key(Key::Enter);
+        screen.key(Key::Home);
+        screen.key(Key::Enter);
+        assert_eq!(screen.app.ui.transfer_target.as_ref(), Some(&target));
+        let requests = |screen: &Screen| {
+            screen
+                .app
+                .demo
+                .as_ref()
+                .unwrap()
+                .requests()
+                .into_iter()
+                .filter(|(_, method, _)| method == names::TRANSFER_START)
+                .collect::<Vec<_>>()
+        };
+        assert!(requests(&screen).is_empty());
+        screen.tab_to(Id::unique("settings.row.transferStart.action.activate"));
+        screen.key(Key::Enter);
+        screen.frame(vec![]);
+        let dialog = Id::unique(("ux-dialog", "hubTransfer"));
+        assert!(
+            screen
+                .ctx
+                .memory(|memory| memory.has_focus(dialog.with("action.cancel")))
+        );
+        screen.tab_to(dialog.with("action.confirm"));
+        screen.key(Key::Enter);
+        screen.frame(vec![]);
+        assert!(requests(&screen).is_empty());
+        screen.key(Key::Space);
+        screen.frame(vec![]);
+        let starts = requests(&screen);
+        assert_eq!(starts.len(), 1);
+        assert_eq!(starts[0].2["targetId"], target.as_str());
+    }
+
+    #[test]
+    fn about_refresh_requests_components_and_copy_reads_the_current_handoff() {
+        let mut screen = Screen::open(Page::About);
+        let count = |screen: &Screen| {
+            screen
+                .app
+                .demo
+                .as_ref()
+                .unwrap()
+                .requests()
+                .iter()
+                .filter(|(_, method, _)| method == yaac_protocol::attach::names::TARGETS_LIST)
+                .count()
+        };
+        let before = count(&screen);
+        screen.tab_to(Id::unique("settings.section.components.action.refresh"));
+        screen.key(Key::Space);
+        screen.frame(vec![]);
+        assert_eq!(count(&screen), before + 1);
+        screen.app.troubleshoot.open = true;
+        screen.app.troubleshoot.report = "The edited developer handoff.\nSecond line.".into();
+        screen.copied = None;
+        screen.frame(vec![]);
+        screen.tab_to(Id::unique("settings.flow.troubleshoot.action.copy"));
+        assert_eq!(screen.copied, None);
+        screen.key(Key::Space);
+        assert_eq!(
+            screen.copied.as_deref(),
+            Some(screen.app.troubleshoot.report.as_str())
+        );
+    }
+
+    #[test]
     fn providers_refresh_toggle_and_remove_dispatch_to_the_selected_instance() {
         use yaac_core::settings::providers_view;
         use yaac_protocol::{TargetId, methods::names as methods};
@@ -693,7 +924,11 @@ mod tests {
         screen.frame(vec![]);
         assert_eq!(
             requests(&screen, methods::PROVIDER_REFRESH),
-            vec![(Some(target.clone()), methods::PROVIDER_REFRESH.into(), serde_json::json!({}))]
+            vec![(
+                Some(target.clone()),
+                methods::PROVIDER_REFRESH.into(),
+                serde_json::json!({})
+            )]
         );
         assert!(requests(&screen, methods::PROVIDER_INSTANCE_UPDATE).is_empty());
         let toggle = Id::unique(format!("{prefix}.toggle"));
