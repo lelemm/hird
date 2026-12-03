@@ -1253,8 +1253,7 @@ const REATTACH_MAX: std::time::Duration = std::time::Duration::from_secs(30);
 
 fn hub_client(attach: &Arc<Mutex<HubAttach>>, remote: bool) -> Client {
     // The client id is a placeholder until `hub/hello` returns this host's own.
-    let mut c = Client::new(Box::new(SharedAttach(attach.clone())), crate::BUILD, ClientId::new("window"));
-    c.set_run(window_run());
+    let mut c = Client::new_for_run(Box::new(SharedAttach(attach.clone())), crate::BUILD, ClientId::new("window"), window_run());
     if remote {
         c.state.transcript_capacity = 3;
     }
@@ -1971,10 +1970,7 @@ impl YaacApp {
                     self.ui.archive = None;
                 }
                 Action::OpenBulkArchive(keys) => {
-                    if !self.client.review_bulk_family_archive(&keys) {
-                        let now = self.now();
-                        self.ui.bulk_archive = Some(yaac_core::bulk::BulkArchiveDialog::new(&self.client.state, &keys, now));
-                    }
+                    self.client.review_bulk_family_archive(&keys);
                     self.ui.menu = None;
                 }
                 Action::BulkArchive(keys) => {
@@ -4450,7 +4446,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn ctrl_click_two_rows_and_archive_selected_sends_one_archive_each_with_its_own_op_id() {
+    fn archive_selected_on_an_older_hub_leaves_both_selected_rows_unchanged() {
         let ctx = egui::Context::default();
         let mut app = demo_app(&ctx);
         for key in [threads::users(), threads::billing()] {
@@ -4472,28 +4468,18 @@ pub(crate) mod tests {
         // Its first entry, "Archive selected (2)…", opens one confirmation for both.
         let item = app.ui.list_rows.iter().find(|(k, _)| *k == billing).map(|(_, r)| egui::pos2(r.right() + 60.0, r.top() + 16.0)).unwrap();
         click_at(&ctx, &mut app, item, egui::PointerButton::Primary, Modifiers::NONE);
-        let d = app.ui.bulk_archive.clone().expect("the bulk confirmation");
-        assert_eq!(d.title, "Archive 2 threads?");
-        assert_eq!(d.skipped, None);
-        // Enter confirms: one `thread/archive` per thread, each with its own operation id.
+        let review = app.client.family_archive_review.as_ref().unwrap().dialog(|_| String::new());
+        assert_eq!(review.title, "Cannot archive the selected families yet");
+        assert_eq!(review.confirm, None);
+        assert!(review.body().contains("Update the hub"));
         let hub = app.demo.clone().unwrap();
         let before = hub.requests().len();
         keys(&ctx, &mut app, vec![press(Key::Enter, Modifiers::NONE)]);
-        assert!(app.ui.bulk_archive.is_none());
-        let archives: Vec<_> = hub.requests().into_iter().skip(before).filter(|(_, m, _)| m == "thread/archive").collect();
-        assert_eq!(archives.len(), 2, "{archives:?}");
-        let ops: BTreeSet<String> = archives.iter().map(|(_, _, p)| p["opId"].as_str().unwrap().to_owned()).collect();
-        assert_eq!(ops.len(), 2, "distinct operation ids");
-        let ids: BTreeSet<String> = archives.iter().map(|(_, _, p)| p["threadId"].as_str().unwrap().to_owned()).collect();
-        assert_eq!(ids, BTreeSet::from([users.thread.to_string(), billing.thread.to_string()]));
-        // Both moved to Archived; the selection is gone; nothing is sent again.
         app.pump_demo();
-        assert!(app.ui.list_sel.is_empty());
-        assert!(app.client.state.summary(&users).unwrap().archived && app.client.state.summary(&billing).unwrap().archived);
-        assert!(app.client.bulk_report.is_none(), "all succeeded: no report");
-        let n = hub.requests().len();
-        keys(&ctx, &mut app, vec![]);
-        assert!(hub.requests()[n..].iter().all(|(_, m, _)| m != "thread/archive"));
+        assert!(hub.requests()[before..].iter().all(|(_, method, _)| method != "thread/archive"));
+        assert_eq!(app.ui.list_sel.len(), 2);
+        for key in [&users, &billing] { assert!(!app.client.state.summary(key).unwrap().archived); }
+
     }
 
     #[test]
@@ -4512,14 +4498,18 @@ pub(crate) mod tests {
         assert!(applies().is_empty());
         crate::screenshot::family_archive_demo(&mut app, true);
         let review = app.client.family_archive_review.as_ref().unwrap().dialog(|_| "Fixture target".into());
-        assert_eq!(review.title, "Archive “Migration coordinator” and its 2 workers?");
-        assert!(review.body.contains("This worker has an approval waiting for you."));
+        assert_eq!(review.title, "Cannot archive Migration coordinator yet");
+        assert!(review.body().starts_with("Review billing retries has an approval waiting for you.\n\n"));
         assert_eq!(review.confirm, None);
         keys(&ctx, &mut app, vec![]);
         keys(&ctx, &mut app, vec![press(Key::Enter, Modifiers::NONE)]);
         assert!(applies().is_empty());
         assert!(hub.requests().into_iter().all(|(_, method, _)| method != "request/respond"));
         crate::screenshot::family_archive_demo(&mut app, false);
+        let review = app.client.family_archive_review.as_ref().unwrap().dialog(|_| "Fixture target".into());
+        assert_eq!(review.title, "Archive “Migration coordinator” and its 2 workers?");
+        assert_eq!(review.groups[0].len(), 3);
+        assert!(review.groups[1][0].starts_with("YAAC checks for pending work"));
         keys(&ctx, &mut app, vec![]);
         keys(&ctx, &mut app, vec![press(Key::Enter, Modifiers::NONE)]);
         assert!(applies().is_empty());

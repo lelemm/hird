@@ -151,6 +151,7 @@ enum Call {
     Delete(ThreadKey),
     FamilyArchiveReview(i64),
     FamilyArchiveStatus(String),
+    Archive { key: ThreadKey, archived: bool },
     /// `thread/takeOver` (D140).
     TakeOver(ThreadKey),
     Compact { key: ThreadKey, command: Option<String> },
@@ -427,6 +428,11 @@ impl std::fmt::Debug for Client {
 impl Client {
     /// Attach through `link`: sends `hub/hello` at once.
     pub fn new(link: Box<dyn HubLink>, build: impl Into<String>, client_id: ClientId) -> Self {
+        Self::new_for_run(link, build, client_id, String::new())
+    }
+
+    /// Attach with the process identity already set for this window's first hello.
+    pub fn new_for_run(link: Box<dyn HubLink>, build: impl Into<String>, client_id: ClientId, run: String) -> Self {
         let mut c = Self {
             state: AppState::new(),
             host_update_op: None,
@@ -436,7 +442,7 @@ impl Client {
             unavailable: Vec::new(),
             draft_ops: HashMap::new(),
             ops: 0,
-            run: String::new(),
+            run,
             build: build.into(),
             expected_hub_id: None,
             warm: Vec::new(),
@@ -517,7 +523,9 @@ impl Client {
     }
 
     fn hello(&mut self) {
-        self.request(attach::names::HELLO, json!({ "build": self.build }), Call::Hello);
+        let mut hello = json!({ "build": self.build });
+        if !self.run.is_empty() { hello["viewLease"] = json!(self.run); }
+        self.request(attach::names::HELLO, hello, Call::Hello);
     }
 
     /// Fail the old link's unanswered calls as uncertain while keeping the window's state.
@@ -1200,6 +1208,14 @@ impl Client {
                 }
             }
             Call::FamilyArchiveStatus(cleanup_id) => self.finish_family_archive_status(&cleanup_id, result),
+            Call::Archive { key, archived } => {
+                if let Some(record) = self.state.threads.get_mut(&key) { record.summary.archived = archived; }
+                if archived && self.state.view.get(&key).is_some_and(|view| view.pinned || view.muted) {
+                    self.set_view(&key, crate::state::ViewPatch {
+                        pinned: Some(false), muted: Some(false), muted_until: Some(None), ..Default::default()
+                    });
+                }
+            }
             Call::ImportTheme(_) | Call::ImportBlobBegin { .. } | Call::ImportBlobStep(_) | Call::ImportBlobEnd { .. }
             | Call::ImportFont(_) | Call::FontsList | Call::FontRead { .. } => self.on_import_result(call, result),
             Call::Hello => {
@@ -1800,6 +1816,13 @@ impl Client {
                 if let Some(report) = self.family_archive_report.as_mut().filter(|r| r.cleanup_id == cleanup_id) {
                     report.error = Some(error.message.clone());
                 }
+            }
+            Call::Archive { key, archived } => {
+                let verb = if archived { "archive" } else { "restore" };
+                let message = if error.code == ErrorCode::OutcomeUnknown {
+                    format!("Could not verify whether the thread was changed. YAAC will not repeat the {verb}.")
+                } else { format!("Could not {verb} this thread. {}", error.message) };
+                self.error(Some(key), message);
             }
             Call::ImportTheme(_) | Call::ImportBlobBegin { .. } | Call::ImportBlobStep(_) | Call::ImportBlobEnd { .. }
             | Call::ImportFont(_) | Call::FontsList | Call::FontRead { .. } => self.on_import_error(call, error),
@@ -3120,23 +3143,33 @@ impl Client {
     }
 
     /// Review a bulk archive as one guarded operation.
-    pub fn review_bulk_family_archive(&mut self, keys: &[ThreadKey]) -> bool {
-        if !self.state.hub.thread_family_retention { return false }
+    pub fn review_bulk_family_archive(&mut self, keys: &[ThreadKey]) {
         let roots: BTreeSet<_> = keys.iter().map(ThreadKey::address).collect();
-        let Some(root) = roots.first().cloned() else { return true };
+        let Some(root) = roots.first().cloned() else { return };
         let selection = yaac_protocol::ThreadFamilyForecastParams { root, action: yaac_protocol::ThreadFamilyAction::Archive };
         let request_id = self.next_id;
         self.family_archive_review = Some(crate::family_archive::FamilyArchiveReview {
-            request_id, selection, root_title: String::new(), bulk: true, result: None,
+            request_id, selection, root_title: String::new(), bulk: true,
+            result: (!self.state.hub.thread_family_retention)
+                .then(|| Err("Update the hub to review and archive multiple conversations together.".into())),
         });
+        if !self.state.hub.thread_family_retention { return; }
         self.request(attach::names::THREAD_FAMILY_BULK_FORECAST, json!({ "roots": roots }), Call::FamilyArchiveReview(request_id));
-        true
     }
 
     /// Accept only the plan whose exact scope was displayed and approved.
     pub fn confirm_family_archive(&mut self) {
         let Some(review) = self.family_archive_review.as_ref() else { return };
         let Some(Ok(forecast)) = review.result.as_ref() else { return };
+        if !review.bulk && forecast.legacy_write == Some(true) && forecast.blockers.is_empty() {
+            let Some(target) = review.selection.root.target() else { return };
+            let Some(thread) = review.selection.root.thread() else { return };
+            let archived = review.selection.action == yaac_protocol::ThreadFamilyAction::Archive;
+            self.family_archive_review = None;
+            let key = ThreadKey::new(target, thread);
+            if archived { self.archive(&key); } else { self.unarchive(&key); }
+            return;
+        }
         let Some(digest) = forecast.digest.clone() else { return };
         let members = forecast.members.clone();
         let cleanup_id = self.op_id().to_string();
@@ -3184,14 +3217,7 @@ impl Client {
     pub fn archive(&mut self, key: &ThreadKey) {
         let op = self.op_id();
         let params = json!({ "opId": op, "threadId": key.thread });
-        self.routed(&key.target, m::THREAD_ARCHIVE, params, Call::Ignore);
-        if let Some(r) = self.state.threads.get_mut(key) {
-            r.summary.archived = true;
-        }
-        let v = self.state.view.get(key).cloned().unwrap_or_default();
-        if v.pinned || v.muted {
-            self.set_view(key, crate::state::ViewPatch { pinned: Some(false), muted: Some(false), muted_until: Some(None), ..Default::default() });
-        }
+        self.routed(&key.target, m::THREAD_ARCHIVE, params, Call::Archive { key: key.clone(), archived: true });
     }
 
     /// Mute several threads (until a moment, or with no end) in one `hub/view/setMany` (D138).
@@ -3224,24 +3250,18 @@ impl Client {
             let op = self.op_id();
             let params = json!({ "opId": op, "threadId": key.thread });
             self.routed(&key.target, m::THREAD_ARCHIVE, params, Call::BulkArchive { batch, key: key.clone() });
-            if let Some(r) = self.state.threads.get_mut(key) {
-                r.summary.archived = true;
-            }
         }
     }
 
     /// One answer of a bulk Archive; the last one finishes it.
     fn archived_one(&mut self, batch: u64, key: &ThreadKey, outcome: crate::bulk::Outcome) {
         let Some(b) = self.batches.get_mut(&batch) else { return };
-        let refused = matches!(outcome, crate::bulk::Outcome::Failed(_));
+        let archived = matches!(outcome, crate::bulk::Outcome::Ok);
         if let Some(slot) = b.outcomes.iter_mut().find(|(k, o)| k == key && o.is_none()) {
             slot.1 = Some(outcome);
         }
-        // A refusal leaves the thread where it was.
-        if refused
-            && let Some(r) = self.state.threads.get_mut(key)
-        {
-            r.summary.archived = false;
+        if archived && let Some(r) = self.state.threads.get_mut(key) {
+            r.summary.archived = true;
         }
         if b.outcomes.iter().any(|(_, o)| o.is_none()) {
             return;
@@ -3358,10 +3378,7 @@ impl Client {
     pub fn unarchive(&mut self, key: &ThreadKey) {
         let op = self.op_id();
         let params = json!({ "opId": op, "threadId": key.thread });
-        self.routed(&key.target, hub_names::THREAD_UNARCHIVE, params, Call::Ignore);
-        if let Some(r) = self.state.threads.get_mut(key) {
-            r.summary.archived = false;
-        }
+        self.routed(&key.target, hub_names::THREAD_UNARCHIVE, params, Call::Archive { key: key.clone(), archived: false });
     }
 
     /// Rename a thread (`thread/rename`, under `threadRename`).

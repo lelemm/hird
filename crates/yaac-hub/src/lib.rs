@@ -199,17 +199,24 @@ fn run(config: HubConfig, only_if_wanted: bool) -> Result<HubExit, HubError> {
     let mut cache = cache::Cache::open(&paths.cache_file())?;
     let mut drafts = drafts::DraftStore::open(&paths.drafts_file())?;
     let relay = relay::RelayQueue::open(&paths.relay_file())?;
-    let retention = paths.retention_file().exists().then(||
-        retention_journal::RetentionJournal::open(&paths.retention_file()).map_err(|error| error.to_string()));
-    let recovered = retention.as_ref().and_then(|journal| journal.as_ref().ok())
-        .map(|journal| (journal.interrupted(), journal.latest_report()));
-    let (interrupted, latest_family_retention) = match recovered {
-        Some((Ok(operations), Ok(report))) => (operations, report),
-        Some((Err(error), _)) | Some((_, Err(error))) => {
+    let retention = match paths.retention_file().try_exists() {
+        Ok(false) => None,
+        Ok(true) => Some(retention_journal::RetentionJournal::open(&paths.retention_file()).map_err(|error| error.to_string())),
+        Err(error) => Some(Err(error.to_string())),
+    };
+    let recovered = match &retention {
+        None => Ok((Vec::new(), None)),
+        Some(Ok(journal)) => journal.interrupted().map_err(|error| error.to_string()).and_then(|operations| {
+            journal.latest_report().map(|report| (operations, report)).map_err(|error| error.to_string())
+        }),
+        Some(Err(error)) => Err(error.clone()),
+    };
+    let (interrupted, latest_family_retention, retention_problem) = match recovered {
+        Ok((operations, report)) => (operations, report, None),
+        Err(error) => {
             eprintln!("family retention journal could not be checked: {error}");
-            (Vec::new(), None)
+            (Vec::new(), None, Some(error))
         }
-        None => (Vec::new(), None),
     };
     // Operations that were in flight when the previous hub stopped have an unknown outcome.
     drafts.mark_all_uncertain()?;
@@ -225,6 +232,7 @@ fn run(config: HubConfig, only_if_wanted: bool) -> Result<HubExit, HubError> {
         rate_limits: limits::RateLimitBook::from_stored(cache.ui_state(limits::STORE_KEY).ok().flatten()).only(&known),
         interrupted,
         latest_family_retention,
+        retention_problem,
     };
     let _ = cache.checkpoint();
 

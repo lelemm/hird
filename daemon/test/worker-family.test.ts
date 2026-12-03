@@ -451,6 +451,75 @@ test("legacy archive, restore and both deletes refuse work before calling the ha
   }
 });
 
+for (const blocker of ["root question", "worker approval"] as const) {
+  test(`a late ${blocker} remains visible and answerable after the native archive took effect`, async (t) => {
+    const home = tmpHome("yaac-late-retention-");
+    const daemon = await startDaemon(home);
+    const host = await TestClient.connect(daemon.socketPath);
+    t.after(async () => {
+      await host.close();
+      await daemon.stop("test");
+      fs.rmSync(home, { recursive: true, force: true });
+    });
+    await host.request("initialize", {
+      protocol: { min: 1, max: 1 }, client: { name: "yaac-test", version: "0.0.0" },
+      clientFeatures: ["threadFamilyRetention"],
+    });
+    const root = await startThread(host, "/fake subagent Explore | Late archive worker | Finished before review.");
+    await host.request("thread/subscribe", { threadId: root.threadId });
+    await waitTurnDone(host, root.threadId, root.turnId);
+    await host.request("thread/unsubscribe", { threadId: root.threadId });
+    const index = () => host.request<ThreadSyncResult>("thread/sync", { token: "" });
+    const worker = (await index()).changed?.find((row) => row.title === "Late archive worker");
+    assert.ok(worker);
+    const harness = fakeOf(daemon);
+    const rootRt = daemon.core.thread(root.threadId)!;
+    const workerRt = daemon.core.thread(worker.id)!;
+    const affected = blocker === "root question" ? rootRt : workerRt;
+    const native = rootRt.record.native;
+    const census = harness.inspectArchiveScope.bind(harness);
+    harness.inspectArchiveScope = async (id) => (await census(id)).map((row) => ({ ...row, scopeRoot: id }));
+    const nativeArchive = harness.archive.bind(harness);
+    const calls: string[] = [];
+    const input = blocker === "root question" ? "/fake ask Keep this question visible? | Yes | No" : "/fake approve echo approval-fixture";
+    harness.archive = async (id) => {
+      calls.push(id);
+      await nativeArchive(id);
+      await nativeArchive(workerRt.record.native);
+      await harness.startTurn(affected.record.native, { parts: [{ type: "text", text: input }], text: input,
+        images: [], files: [], origin: "user" }, {});
+      await until(() => affected.pendingRequestCount() === 1, "native work raised its request during archive");
+    };
+
+    const family = daemon.mesh.addressOf(root.threadId);
+    const branch = await host.request<ThreadFamilyForecastResult>("thread/familyForecast", { root: family, action: "archive" });
+    assert.deepEqual(branch.members.map((member) => [member.archived, member.blockers]), [[false, []], [false, []]]);
+    const common = { cleanupId: "fixture-late", family, action: "archive", coordinatorEpoch: 1, planDigest: "f".repeat(64) };
+    await host.request("housekeeping/reserve", { ...common, opId: opId(), branches: [branch], memberCount: 2, guardHeadroom: true });
+    const outcome = await host.request<ThreadFamilyApplyResult>("thread/familyApply", { ...common, opId: opId(), scope: family });
+    assert.deepEqual(calls, [native]);
+    assert.equal(outcome.members.length, 2);
+    assert.match(outcome.stopReason ?? "", /request waiting/);
+    for (const member of outcome.members) {
+      assert.equal(member.disposition, "blocked");
+      assert.equal(member.archived, false);
+      assert.equal(member.nativeArchived, true);
+    }
+    const after = (await index()).changed ?? [];
+    assert.equal(after.find((row) => row.id === affected.id)?.state, "needsAttention");
+    assert.equal(after.find((row) => row.id === root.threadId)?.archived, false);
+    assert.equal(after.find((row) => row.id === worker.id)?.archived, false);
+    await host.request("housekeeping/release", { ...common, opId: opId() });
+    await host.request("thread/subscribe", { threadId: affected.id });
+    const pending = [...affected.requests.values()].find((request) => request.state === "pending")!;
+    await host.request("request/respond", { threadId: affected.id, opId: opId(), requestId: pending.requestId,
+      response: blocker === "root question" ? { requestKind: "question", answers: { q1: { selected: ["Yes"] } } }
+        : { requestKind: "approval", decision: "deny" } });
+    await until(() => affected.requests.get(pending.requestId)?.state === "resolved", "the user's actual answer");
+    assert.deepEqual(calls, [native]);
+  });
+}
+
 test("a lost native acknowledgement reconciles from the target journal without another invocation", async (t) => {
   const home = tmpHome("yaac-retention-journal-");
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
@@ -488,4 +557,155 @@ test("a lost native acknowledgement reconciles from the target journal without a
   assert.equal(read.status, "complete");
   assert.deepEqual(read.members, [{ address: family, wasArchived: false, archived: true, disposition: "done" }]);
   assert.equal(nativeCalls, 1);
+});
+
+test("an expired remote worker reservation stays fenced until native read-back and explicit release", async (t) => {
+  const home = tmpHome("yaac-retention-fences-");
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  let now = 0;
+  const root = "a/review-root";
+  const child = "b/review-worker";
+  const common = { cleanupId: "fenced-family", family: root, action: "archive" as const,
+    coordinatorEpoch: 1, planDigest: "a".repeat(64) };
+  const plan = (address: string) => ({
+    ...common, opId: "reserve", guardHeadroom: true, memberCount: 2,
+    branches: [{ root: address, action: common.action, remoteBranches: [], blockers: [], members: [{
+      address, title: "Fenced fixture", instance: "fake", storeKey: "store", nativeId: address,
+      incarnation: "fixture", revision: "revision", archived: false, nativeScope: address, blockers: [],
+    }] }],
+  });
+  const space = { directory: home, device: "fixture", spaceDevice: "fixture", measuredDirectory: home,
+    guestOnly: false, available: 2 ** 31, capacity: 2 ** 32, allocated: 0, perMember: 4096 };
+  const parent = new RetentionJournal(path.join(home, "a"), () => {}, () => now);
+  let worker = new RetentionJournal(path.join(home, "b"), () => {}, () => now);
+  assert.equal(worker.fenced(child), false);
+  parent.reserve(plan(root), [space]);
+  worker.reserve(plan(child), [space]);
+  let finish!: () => void;
+  const canFinish = new Promise<void>((resolve) => { finish = resolve; });
+  let entered!: () => void;
+  const nativeStarted = new Promise<void>((resolve) => { entered = resolve; });
+  let nativeCalls = 0;
+  const applied = parent.apply({ ...common, opId: "apply-root", scope: root }, async () => async () => {
+    nativeCalls++;
+    entered();
+    await canFinish;
+    return { members: [{ address: root, wasArchived: false, archived: true, disposition: "done" }] };
+  });
+  await nativeStarted;
+  try {
+    now = 120_001;
+    worker = new RetentionJournal(path.join(home, "b"), () => {}, () => now);
+    assert.equal(worker.fenced(child), true);
+    assert.equal(worker.fenced("b/unrelated"), false);
+    await assert.rejects(worker.renew({ ...common, opId: "late-renew" }, async () =>
+      assert.fail("expiry must stop the next renewable step")), { code: "family_reservation_lost" });
+    assert.equal(worker.fenced(child), true);
+  } finally {
+    finish();
+    await applied;
+  }
+  assert.equal(nativeCalls, 1);
+  assert.deepEqual(worker.release({ ...common, opId: "release-worker" }), [child]);
+  assert.equal(worker.fenced(child), false);
+});
+
+test("target read-back durably seals a pre-dispatch intent without ever starting it", async (t) => {
+  const home = tmpHome("yaac-retention-unstarted-");
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const family = "fixture/untouched";
+  const command = { cleanupId: "before-dispatch", family, action: "archive" as const,
+    coordinatorEpoch: 1, planDigest: "b".repeat(64) };
+  const params = { cleanupId: command.cleanupId, opId: "unseen-apply" };
+  let journal = new RetentionJournal(home, () => {});
+  const noRead = async () => assert.fail("there was no native call to read back");
+  assert.deepEqual(await journal.reconcile(params, noRead), { status: "unknown", members: [] });
+  journal.reserve({
+    ...command, opId: "reserve", guardHeadroom: false, memberCount: 1,
+    branches: [{ root: family, action: command.action, remoteBranches: [], blockers: [], members: [{
+      address: family, title: "Untouched", instance: "fake", storeKey: "fixture", nativeId: "untouched",
+      incarnation: "fixture", revision: "revision", archived: false, nativeScope: family, blockers: [],
+    }] }],
+  }, []);
+  assert.deepEqual(await journal.reconcile(params, noRead), { status: "notStarted", members: [] });
+  journal = new RetentionJournal(home, () => {});
+  assert.deepEqual(journal.status(params), { status: "notStarted", members: [] });
+  await assert.rejects(journal.apply({ ...command, ...params, scope: family }, noRead), { code: "retention_stopped" });
+  await assert.rejects(journal.apply({ ...command, opId: "replacement", scope: family }, noRead), { code: "retention_stopped" });
+  assert.deepEqual(journal.release({ ...command, opId: "release" }), [family]);
+  assert.equal(journal.fenced(family), false);
+});
+
+test("unreadable pending-work ledgers block legacy and reviewed retention without blocking history", async (t) => {
+  const home = tmpHome("yaac-retention-pending-unknown-");
+  let daemon = await startDaemon(home);
+  let host = await client(daemon);
+  t.after(async () => {
+    await host.close();
+    await daemon.stop("test");
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+  const createIdle = async (message: string) => {
+    const row = await startThread(host, `/fake say ${message}`);
+    await host.request("thread/subscribe", { threadId: row.threadId });
+    await waitTurnDone(host, row.threadId, row.turnId);
+    await host.request("thread/unsubscribe", { threadId: row.threadId });
+    return { ...row, dir: daemon.core.thread(row.threadId)!.dir };
+  };
+  const brokenRequests = await createIdle("Requests must stay reachable.");
+  const brokenQueue = await createIdle("Queue must stay reachable.");
+  const unreadableQueue = await createIdle("An unreadable file cannot prove the queue was empty.");
+  await host.close();
+  await daemon.stop("test");
+  fs.writeFileSync(path.join(brokenRequests.dir, "requests.json"), '[{"requestId":');
+  fs.writeFileSync(path.join(brokenQueue.dir, "queue.json"), "null");
+  fs.mkdirSync(path.join(unreadableQueue.dir, "queue.json"));
+  daemon = await startDaemon(home);
+  host = await TestClient.connect(daemon.socketPath);
+  const negotiated = await host.request<{ features?: string[] }>("initialize", {
+    protocol: { min: 1, max: 1 }, client: { name: "yaac-test", version: "0.0.0" },
+    clientFeatures: ["threadFamilyRetention"],
+  });
+  assert.ok(negotiated.features?.includes("threadFamilyRetention"));
+  const fake = fakeOf(daemon);
+  const calls: string[] = [];
+  fake.archive = async (native) => { calls.push(native); };
+  for (const row of [brokenRequests, brokenQueue, unreadableQueue]) {
+    const rt = daemon.core.thread(row.threadId)!;
+    const address = daemon.mesh.addressOf(rt.id);
+    assert.equal(rt.record.archived ?? false, false);
+    const review = await host.request<ThreadFamilyForecastResult>("thread/familyForecast", { root: address, action: "archive" });
+    assert.ok(review.members.find((m) => m.address === address)?.blockers.some((b) => b.code === "pending_work_unknown"));
+    await assert.rejects(host.request("thread/archive", { threadId: rt.id, opId: opId() }), { code: "pending_work_unknown" });
+    assert.equal(rt.record.archived ?? false, false);
+    assert.ok((await readAll(host, rt.id)).length);
+  }
+  assert.deepEqual(calls, []);
+});
+
+test("a corrupt target reservation journal keeps known fences and pauses writes with unknown scope", async (t) => {
+  const home = tmpHome("yaac-retention-corrupt-");
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const address = "fixture/reserved";
+  const cmd = { cleanupId: "still-guarded", family: address, action: "archive" as const,
+    coordinatorEpoch: 1, planDigest: "c".repeat(64) };
+  const write = new RetentionJournal(home, () => {});
+  write.reserve({
+    ...cmd, opId: "reserve", guardHeadroom: false, memberCount: 1,
+    branches: [{ root: address, action: cmd.action, remoteBranches: [], blockers: [], members: [{
+      address, title: "Reserved", instance: "fake", storeKey: "fixture", nativeId: "reserved",
+      incarnation: "fixture", revision: "revision", archived: false, nativeScope: address, blockers: [],
+    }] }],
+  }, []);
+  const ledger = path.join(home, "housekeeping", "ops", "thread-family.jsonl");
+  fs.appendFileSync(ledger, "{");
+  const notices: string[] = [];
+  const replay = new RetentionJournal(home, (line) => notices.push(line));
+  assert.equal(replay.fenced(address, true), true);
+  assert.equal(replay.fenced("fixture/unrelated", true), false);
+  assert.equal(replay.fenced("fixture/unrelated"), true);
+  assert.match(notices.join("\n"), /partial record/);
+  assert.throws(() => replay.status({ cleanupId: cmd.cleanupId }), { code: "retention_journal_unavailable" });
+  assert.throws(() => replay.release({ ...cmd, opId: "release-with-uncertain-ledger" }), { code: "retention_journal_unavailable" });
+  assert.equal(replay.fenced(address, true), true);
 });

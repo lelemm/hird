@@ -25,7 +25,7 @@ export interface FamilyArchiveHooks {
   forecast(params: ThreadFamilyForecastParams): Promise<ThreadFamilyForecastResult>;
   provider(instance: string, storeKey: string): HarnessProvider | null | undefined;
   isOpen(address: string): boolean;
-  publish(member: ThreadFamilyMember): void;
+  publish(member: ThreadFamilyMember, protect: boolean): void;
 }
 
 async function readScopes(hooks: FamilyArchiveHooks, plan: HousekeepingReserveParams): Promise<ThreadFamilyMember[]> {
@@ -61,6 +61,39 @@ function assertReviewed(prior: ThreadFamilyMember, current: ThreadFamilyMember, 
   if (completed ? completed.archived !== current.archived : prior.revision !== current.revision || prior.nativeScope !== current.nativeScope) {
     throw new RpcError("family_changed", `${current.title}: its activity or archive scope changed.`);
   }
+}
+
+/** A native change can settle while the user still has work to answer. Keep
+ * those facts separate and never invoke another native action to hide the race. */
+function recordReadBack(hooks: FamilyArchiveHooks, selected: readonly ThreadFamilyMember[], current: readonly ThreadFamilyMember[],
+  archive: boolean, stopReason?: string, nativeError?: string): ThreadFamilyApplyResult {
+  const observed = new Map(current.map((member) => [member.address, member]));
+  const result: ThreadFamilyApplyResult = { members: [], stopReason };
+  for (const prior of selected) {
+    const member = observed.get(prior.address);
+    if (!member) {
+      result.members.push({ address: prior.address, wasArchived: prior.archived, disposition: "unresolved", reason: stopReason });
+      continue;
+    }
+    const protect = Boolean(stopReason && member.archived);
+    const outcome: ThreadFamilyMemberResult = {
+      address: prior.address, wasArchived: prior.archived, archived: protect ? false : member.archived,
+      disposition: stopReason ? "blocked" : member.archived !== archive ? "failed" : prior.archived === archive ? "already" : "done",
+    };
+    if (protect) outcome.nativeArchived = true;
+    if (stopReason) {
+      outcome.reason = protect ? `${stopReason} The harness archived the session. YAAC kept it visible.` : stopReason;
+    } else if (outcome.disposition === "failed") outcome.reason = nativeError ?? "The harness did not make the requested change.";
+    if (outcome.disposition !== "failed") {
+      try { hooks.publish(member, protect); }
+      catch (error) {
+        outcome.disposition = "unresolved";
+        outcome.reason = (error as Error).message;
+      }
+    }
+    result.members.push(outcome);
+  }
+  return result;
 }
 
 async function releaseNativeViews(hooks: FamilyArchiveHooks, members: Iterable<ThreadFamilyMember>): Promise<void> {
@@ -237,16 +270,12 @@ export function applyFamilyArchive(journal: RetentionJournal, hooks: FamilyArchi
       if (invoke) {
         try { await perform!.call(provider, root.nativeId); } catch (error) { nativeError = (error as Error).message; }
       }
-      const result: ThreadFamilyApplyResult = { members: [] };
+      let stopReason: string | undefined;
       let readBack: ThreadFamilyMember[] = [];
       try {
         readBack = await readScopes(hooks, plan);
       } catch (error) {
-        const reason = (error as Error).message;
-        result.members = selected.map((member) => ({
-          address: member.address, wasArchived: member.archived, disposition: "unresolved", reason,
-        }));
-        result.stopReason = reason;
+        stopReason = (error as Error).message;
       }
       const selectedAddresses = new Set(selected.map((member) => member.address));
       for (const current of readBack) {
@@ -255,25 +284,10 @@ export function applyFamilyArchive(journal: RetentionJournal, hooks: FamilyArchi
           assertIdle(hooks, current);
           if (!selectedAddresses.has(current.address)) assertReviewed(prior, current, completed.get(current.address));
         } catch (error) {
-          result.stopReason ??= (error as Error).message;
+          stopReason ??= (error as Error).message;
         }
-        if (!selectedAddresses.has(current.address)) continue;
-        const verified: ThreadFamilyMemberResult = {
-          address: prior.address,
-          wasArchived: prior.archived,
-          archived: current.archived,
-          disposition: current.archived !== archive ? "failed" : prior.archived === archive ? "already" : "done",
-        };
-        if (verified.disposition === "failed") verified.reason = nativeError ?? "The harness did not make the requested change.";
-        else {
-          try { hooks.publish(current); }
-          catch (error) {
-            verified.disposition = "unresolved";
-            verified.reason = (error as Error).message;
-          }
-        }
-        result.members.push(verified);
       }
+      const result = recordReadBack(hooks, selected, readBack, archive, stopReason, nativeError);
       try {
         const after = await archiveStorage(hooks, plan);
         recordSpace(after);
@@ -297,19 +311,13 @@ export function familyArchiveStatus(
   return journal.reconcile(params, async (plan, scope) => {
     const expected = plan.branches.flatMap((branch) => branch.members).filter((member) => member.nativeScope === scope);
     try {
-      const observed = new Map((await readScopes(hooks, plan)).map((member) => [member.address, member]));
-      const members: ThreadFamilyMemberResult[] = [];
-      const desired = plan.action === "archive";
-      for (const prior of expected) {
-        const current = observed.get(prior.address);
-        if (!current) return { members: [] };
-        assertIdle(hooks, current);
-        const disposition = current.archived !== desired ? "failed"
-          : prior.archived === desired ? "already" : "done";
-        if (disposition !== "failed") hooks.publish(current);
-        members.push({ address: prior.address, wasArchived: prior.archived, archived: current.archived, disposition });
+      const observed = await readScopes(hooks, plan);
+      let stopReason: string | undefined;
+      for (const current of observed) {
+        try { assertIdle(hooks, current); }
+        catch (error) { stopReason ??= (error as Error).message; }
       }
-      return { members };
+      return recordReadBack(hooks, expected, observed, plan.action === "archive", stopReason);
     } catch (error) {
       return { members: [], stopReason: (error as Error).message };
     }

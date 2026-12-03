@@ -23,8 +23,16 @@ pub struct FamilyArchiveReport {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReviewDialog {
     pub title: String,
-    pub body: String,
+    /// Blockers, member rows, and notices in separate display groups.
+    pub groups: Vec<Vec<String>>,
     pub confirm: Option<&'static str>,
+}
+
+impl ReviewDialog {
+    /// Plain-text body for hosts that do not render rows separately yet.
+    pub fn body(&self) -> String {
+        self.groups.iter().map(|rows| rows.join("\n")).collect::<Vec<_>>().join("\n\n")
+    }
 }
 
 impl FamilyArchiveReview {
@@ -39,29 +47,38 @@ impl FamilyArchiveReview {
         } else {
             format!("{verb} “{}”?", self.root_title)
         };
+        let blocked_title = if self.bulk {
+            "Cannot archive the selected families yet".into()
+        } else {
+            format!("Cannot {} {} yet", verb.to_lowercase(), self.root_title)
+        };
         let review = match &self.result {
             None => {
                 return ReviewDialog {
-                    title,
-                    body: "Checking the family…".into(),
+                    title: "Checking the family".into(),
+                    groups: vec![vec!["Checking the family…".into()]],
                     confirm: None,
                 };
             }
             Some(Err(error)) => {
                 return ReviewDialog {
-                    title,
-                    body: error.clone(),
+                    title: blocked_title,
+                    groups: vec![vec![error.clone()]],
                     confirm: None,
                 };
             }
             Some(Ok(review)) => review,
         };
+        let legacy = review.legacy_write == Some(true);
+        let can_confirm = review.digest.is_some() || (legacy && review.blockers.is_empty());
         let workers = review
             .members
             .iter()
             .filter(|member| member.address != review.selection.root)
             .count();
-        let title = if self.bulk {
+        let title = if !can_confirm {
+            blocked_title
+        } else if self.bulk {
             format!("Archive {} reviewed threads?", review.members.len())
         } else {
             match workers {
@@ -70,7 +87,19 @@ impl FamilyArchiveReview {
                 _ => format!("{verb} “{}” and its {workers} workers?", self.root_title),
             }
         };
-        let mut lines = Vec::new();
+        let mut rows = Vec::new();
+        let mut blockers = Vec::new();
+        let mut notices = Vec::new();
+        let describe = |title: &str, detail: &str| {
+            if let Some(rest) = detail
+                .strip_prefix("This worker ")
+                .or_else(|| detail.strip_prefix("This thread "))
+            {
+                format!("{title} {rest}")
+            } else {
+                format!("{title} · {detail}")
+            }
+        };
         for member in &review.members {
             let mut line = member.title.clone();
             if let Some(target) = member.address.target() {
@@ -83,8 +112,13 @@ impl FamilyArchiveReview {
                     " · Already active"
                 });
             }
-            lines.push(line);
-            lines.extend(member.blockers.iter().map(|blocker| blocker.detail.clone()));
+            rows.push(line);
+            blockers.extend(
+                member
+                    .blockers
+                    .iter()
+                    .map(|blocker| describe(&member.title, &blocker.detail)),
+            );
         }
         for blocker in &review.blockers {
             if let Some(member) = review
@@ -92,25 +126,34 @@ impl FamilyArchiveReview {
                 .iter()
                 .find(|member| member.address == blocker.address)
             {
-                lines.push(format!("{} · {}", member.title, blocker.detail));
+                blockers.push(describe(&member.title, &blocker.detail));
             } else {
-                lines.push(blocker.detail.clone());
+                blockers.push(blocker.detail.clone());
             }
         }
         if review.digest.is_some() {
-            lines.push("YAAC checks for pending work and open views. It cannot always detect sessions opened outside YAAC.".into());
+            notices.push("YAAC checks for pending work and open views. It cannot always detect sessions opened outside YAAC.".into());
+        }
+        if legacy {
+            let target = review
+                .selection
+                .root
+                .target()
+                .map(|id| target_name(&id))
+                .unwrap_or_default();
+            notices.push(format!("The hub checks for work immediately before sending. Full protection needs the newer yaacd on {target}."));
         }
         if review.windows_host_disk_unmeasured == Some(true)
             && (self.bulk || review.members.len() > 1)
         {
-            lines.push(
+            notices.push(
                 "Windows host disk not measured. YAAC uses a larger WSL guest reserve.".into(),
             );
         }
         ReviewDialog {
             title,
-            body: lines.join("\n"),
-            confirm: review.digest.is_some().then_some(verb),
+            groups: [blockers, rows, notices].into_iter().filter(|group| !group.is_empty()).collect(),
+            confirm: can_confirm.then_some(verb),
         }
     }
 }

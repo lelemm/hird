@@ -57,8 +57,9 @@ pub(super) fn view(app: &YaacApp) -> Value {
         )
     } else if let Some(review) = &app.client.family_archive_review {
         let view = review.dialog(|target| app.client.state.target_name(target).into());
-        if let Some(label) = view.confirm { form("familyArchive", &view.title, &view.body, label, vec![]) }
-        else { form("familyArchiveBlocked", &view.title, &view.body, "Close", vec![]) }
+        let body = view.body();
+        if let Some(label) = view.confirm { form("familyArchive", &view.title, &body, label, vec![]) }
+        else { form("familyArchiveBlocked", &view.title, &body, "Close", vec![]) }
     } else if let Some(report) = &app.client.family_archive_report {
         if report.can_check_status() { form("familyArchiveStatus", "Family archive and restore", &report.body(), "Check status", vec![]) }
         else { form("familyArchiveReport", "Family archive and restore", &report.body(), "Close", vec![]) }

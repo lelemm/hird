@@ -431,6 +431,7 @@ pub(crate) fn family_archive_demo(app: &mut YaacApp, blocked: bool) {
         result: Some(Ok(HubThreadFamilyForecastResult {
             selection, members, blockers: vec![], digest: (!blocked).then(|| Sha256Hex::new("demo")),
             windows_host_disk_unmeasured: (!blocked).then_some(true),
+            legacy_write: None,
         })),
     });
 }
@@ -524,6 +525,7 @@ fn setup(app: &mut YaacApp, id: &str) {
             result.members = reviewed.members.iter().enumerate().map(|(i, member)| ThreadFamilyMemberResult {
                 address: member.address.clone(), was_archived: member.archived,
                 archived: if i == 1 { None } else { Some(true) },
+                native_archived: None,
                 disposition: [ThreadFamilyDisposition::Done, ThreadFamilyDisposition::Blocked, ThreadFamilyDisposition::Already][i].clone(),
                 reason: (i == 1).then(|| "devbox disconnected before this worker was changed.".into()),
             }).collect();

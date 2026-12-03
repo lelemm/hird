@@ -30,10 +30,11 @@ type Entry =
   | (Command & { kind: "renew"; expires: number })
   | (Command & { kind: "release" })
   | (Command & { kind: "apply"; scope: string })
+  | { kind: "unstarted"; cleanupId: string; opId: string }
   | { kind: "result"; cleanupId: string; opId: string; result: ThreadFamilyApplyResult; space?: ArchiveSpaceSample[] };
 
 interface Receipt {
-  entry: Exclude<Entry, { kind: "result" }>;
+  entry: Exclude<Entry, { kind: "result" | "unstarted" }>;
   result?: ThreadFamilyApplyResult;
 }
 
@@ -64,6 +65,9 @@ export class RetentionJournal {
   private readonly file: string;
   private readonly operations = new Map<string, Reservation>();
   private readonly receipts = new Map<string, Receipt>();
+  private readonly unstarted = new Map<string, string>();
+  private readonly preparing = new Map<string, string>();
+  private readonly sealed = new Set<string>();
   private readonly invoking = new Set<string>();
   private usable = true;
 
@@ -95,6 +99,12 @@ export class RetentionJournal {
     }
     const operation = this.operations.get(entry.cleanupId);
     if (!operation) throw new Error("A retention command has no reservation.");
+    if (entry.kind === "unstarted") {
+      if (this.receipts.has(entry.opId)) throw new Error("An admitted retention command cannot be sealed as unstarted.");
+      this.unstarted.set(entry.opId, entry.cleanupId);
+      this.sealed.add(entry.cleanupId);
+      return;
+    }
     if (entry.kind === "result") {
       const receipt = this.receipts.get(entry.opId);
       if (receipt?.entry.kind !== "apply" || receipt.entry.cleanupId !== entry.cleanupId) {
@@ -141,6 +151,7 @@ export class RetentionJournal {
   private duplicate(method: string, command: HousekeepingCommandRef): { info: Command; receipt?: Receipt } {
     validate(command);
     const info = { cleanupId: command.cleanupId, opId: command.opId, inputDigest: inputDigest(method, command) };
+    if (this.unstarted.has(command.opId)) throw new RpcError("retention_stopped", "This command was sealed before it could start.");
     const receipt = this.receipts.get(command.opId);
     if (receipt && receipt.entry.inputDigest !== info.inputDigest) {
       throw new RpcError("invalid_params", "The operation id belongs to another command.", { reason: "op_id_conflict" });
@@ -149,14 +160,20 @@ export class RetentionJournal {
   }
 
   private unsettled(operation: Reservation): boolean {
-    return [...operation.steps.values()].some(({ result }) => !result || result.members.some((m) => m.disposition === "unresolved"));
+    return [...this.preparing.values()].includes(operation.plan.cleanupId)
+      || [...operation.steps.values()].some(({ result }) => !result || result.members.some((m) => m.disposition === "unresolved"));
   }
 
   private holds(operation: Reservation): boolean {
-    return !operation.released && (operation.expires > this.now() || this.unsettled(operation));
+    // The lease controls starting a new invocation. Another target may still
+    // be inside a native call. Only an explicit release opens admission again.
+    return !operation.released;
   }
 
-  fenced(address: string): boolean {
+  get admissionUncertain(): boolean { return !this.usable; }
+
+  fenced(address: string, knownOnly = false): boolean {
+    if (!knownOnly && !this.usable) return true;
     for (const operation of this.operations.values()) {
       if (this.holds(operation) && operation.byAddress.has(address)) return true;
     }
@@ -229,7 +246,7 @@ export class RetentionJournal {
       throw new RpcError("outcome_unknown", "The native command is already in progress or needs reconciliation. Read its status.");
     }
     const operation = this.matching(params);
-    if (this.unsettled(operation) || operation.steps.has(params.scope) || [...operation.steps.values()].some((s) =>
+    if (this.sealed.has(params.cleanupId) || this.unsettled(operation) || operation.steps.has(params.scope) || [...operation.steps.values()].some((s) =>
       s.result?.stopReason || s.result?.members.some((m) => m.disposition !== "done" && m.disposition !== "already"))) {
       throw new RpcError("retention_stopped", "This family operation cannot start another native step.");
     }
@@ -239,10 +256,16 @@ export class RetentionJournal {
     const done = [...operation.steps.values()].flatMap((s) => s.result?.members ?? []);
     const settledScopes = operation.steps.size;
     let space: ArchiveSpaceSample[] | undefined;
-    const invoke = await prepare(operation.plan, params.scope, done, operation.baseline, (observed) => { space = observed; });
+    let invoke: () => Promise<ThreadFamilyApplyResult>;
+    this.preparing.set(params.opId, params.cleanupId);
+    try {
+      invoke = await prepare(operation.plan, params.scope, done, operation.baseline, (observed) => { space = observed; });
+    } finally {
+      this.preparing.delete(params.opId);
+    }
     // Prepare may have yielded while the lease expired or another command acquired the step.
     if (this.matching(params) !== operation || this.receipts.has(params.opId)
-      || this.unsettled(operation) || operation.steps.size !== settledScopes) {
+      || this.sealed.has(params.cleanupId) || this.unsettled(operation) || operation.steps.size !== settledScopes) {
       throw new RpcError("family_changed", "The family changed while the native step was being checked.");
     }
     this.write({ ...info, kind: "apply", scope: params.scope });
@@ -263,6 +286,11 @@ export class RetentionJournal {
     const opId = params.opId;
     const operation = this.operations.get(params.cleanupId);
     const receipt = opId ? this.receipts.get(opId) : undefined;
+    if (opId && operation && !receipt && !this.unstarted.has(opId) && !this.preparing.has(opId)) {
+      // Closing the intent is durable too. A delayed frame cannot start it
+      // after the coordinator has used the missing receipt to settle the step.
+      this.write({ kind: "unstarted", cleanupId: params.cleanupId, opId });
+    }
     if (!opId || !operation || receipt?.entry.kind !== "apply" || receipt.entry.cleanupId !== params.cleanupId
       || this.invoking.has(opId) || (receipt.result && !receipt.result.members.some((m) => m.disposition === "unresolved"))) {
       return this.status(params);
@@ -285,6 +313,8 @@ export class RetentionJournal {
     if (!this.usable) throw new RpcError("retention_journal_unavailable", "The target could not verify its retention journal.");
     const operation = this.operations.get(params.cleanupId);
     if (!operation) return { status: "unknown", members: [] };
+    if (params.opId && this.unstarted.get(params.opId) === params.cleanupId) return { status: "notStarted", members: [] };
+    if (params.opId && this.preparing.get(params.opId) === params.cleanupId) return { status: "running", members: [] };
     const receipt = params.opId ? this.receipts.get(params.opId) : null;
     if (params.opId && receipt?.entry.cleanupId !== params.cleanupId) return { status: "unknown", members: [] };
     const steps = receipt ? [receipt] : [...operation.steps.values()];

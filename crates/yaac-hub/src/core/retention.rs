@@ -28,19 +28,59 @@ const REVIEW_TTL: Duration = Duration::from_secs(5 * 60);
 const FORECAST_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_BRANCHES: usize = 256;
 const MAX_MEMBERS: usize = 10_000;
+const VIEW_RECONNECT_LEASE: Duration = Duration::from_secs(120);
+
+#[derive(Debug)]
+struct LostViewer {
+    owner: Option<String>,
+    remote: bool,
+    expires: Instant,
+}
+
+/// Observations from one older daemon connection. A reconnect needs a complete
+/// index before a single legacy write can use them.
+#[derive(Debug, Default)]
+pub(super) struct LegacyRetentionIndex {
+    pub(super) current: bool,
+    pub(super) threads: BTreeMap<yaac_protocol::ThreadId, LegacyRetentionThread>,
+}
+
+#[derive(Debug)]
+pub(super) struct LegacyRetentionThread {
+    title: String,
+    children: u32,
+    external: bool,
+    turn_active: bool,
+    unavailable: bool,
+}
+
+impl From<&yaac_protocol::ThreadSummary> for LegacyRetentionThread {
+    fn from(summary: &yaac_protocol::ThreadSummary) -> Self {
+        Self {
+            title: summary.title.clone(),
+            children: summary.children,
+            external: matches!(summary.control, yaac_protocol::Control::External),
+            turn_active: summary.turn_active == Some(true),
+            unavailable: summary.unavailable.is_some(),
+        }
+    }
+}
 
 #[derive(Debug, Default)]
 pub(super) struct Retention {
+    problem: Option<String>,
     next: u64,
     forecasts: BTreeMap<u64, Forecast>,
     bulk: BTreeMap<u64, BulkForecast>,
     reviews: BTreeMap<(ClientKey, Sha256Hex), Review>,
     fenced: BTreeMap<Key, String>,
     suspended_views: BTreeMap<Key, ClientKey>,
+    disconnected_viewers: BTreeMap<Key, Vec<LostViewer>>,
     running: BTreeSet<String>,
     recovery: BTreeSet<String>,
     interrupted: BTreeMap<String, ArchiveOperation>,
     latest: Option<yaac_protocol::attach::HubThreadFamilyUpdate>,
+    last_read_back: Option<Instant>,
 }
 
 #[derive(Debug)]
@@ -105,14 +145,27 @@ impl Retention {
     pub(super) fn recover(
         operations: Vec<ArchiveOperation>,
         report: Option<yaac_protocol::attach::HubThreadFamilyUpdate>,
+        problem: Option<String>,
     ) -> Self {
         let mut retention = Self {
             latest: report,
+            problem,
             ..Self::default()
         };
         for op in operations {
             for key in family_keys(&op) {
                 retention.fenced.insert(key, op.request.cleanup_id.clone());
+            }
+            if let Some(latest) = retention
+                .latest
+                .as_mut()
+                .filter(|r| r.cleanup_id == op.request.cleanup_id)
+            {
+                if latest.result.status == ThreadFamilyStatus::Running {
+                    latest.result.status = ThreadFamilyStatus::NeedsReconciliation;
+                    latest.result.stop_reason =
+                        Some("Checking the last recorded action with the targets.".into());
+                }
             }
             retention
                 .interrupted
@@ -125,6 +178,16 @@ impl Retention {
         self.latest.as_ref()
     }
 
+    fn latest_for(&self, operation: &ArchiveOperation) -> HousekeepingStatusResult {
+        self.latest
+            .as_ref()
+            .filter(|latest| latest.cleanup_id == operation.request.cleanup_id)
+            .map_or_else(
+                || operation.status(ThreadFamilyStatus::NeedsReconciliation),
+                |latest| latest.result.clone(),
+            )
+    }
+
     pub(super) fn contains(&self, key: &Key) -> bool {
         self.fenced.contains_key(key)
     }
@@ -135,8 +198,58 @@ impl Retention {
         }
     }
 
+    pub(super) fn remember_disconnected_view(
+        &mut self,
+        key: Key,
+        owner: Option<String>,
+        remote: bool,
+        now: Instant,
+    ) {
+        let viewers = self.disconnected_viewers.entry(key).or_default();
+        let expires = now + VIEW_RECONNECT_LEASE;
+        if let Some(claim) = viewers
+            .iter_mut()
+            .find(|viewer| viewer.owner == owner && viewer.remote == remote)
+        {
+            claim.expires = expires;
+        } else {
+            viewers.push(LostViewer {
+                owner,
+                remote,
+                expires,
+            });
+        }
+    }
+
+    pub(super) fn release_disconnected_view(&mut self, key: &Key, owner: &str, remote: bool) {
+        if let Some(viewers) = self.disconnected_viewers.get_mut(key) {
+            viewers
+                .retain(|viewer| viewer.remote != remote || viewer.owner.as_deref() != Some(owner));
+            if viewers.is_empty() {
+                self.disconnected_viewers.remove(key);
+            }
+        }
+    }
+
+    fn disconnected_view(&self, key: &Key, now: Instant) -> Option<&'static str> {
+        self.disconnected_viewers.get(key)?.iter().find(|viewer| viewer.expires > now).map(|viewer| {
+            if viewer.remote { "Another device lost its connection while viewing this thread. Its view is still protected." }
+            else { "Another window lost its connection while viewing this thread. Its view is still protected." }
+        })
+    }
+
+    pub(super) fn waiting_for_viewer(&self) -> bool {
+        !self.disconnected_viewers.is_empty()
+    }
+
     pub(super) fn active(&self) -> bool {
-        !self.fenced.is_empty()
+        self.problem.is_some() || !self.fenced.is_empty()
+    }
+
+    pub(super) fn verify_admission(&self) -> Result<(), ErrorObject> {
+        self.problem.as_ref().map_or(Ok(()), |reason| Err(super::hub_err("retention_journal_unavailable", format!(
+            "The hub cannot verify which threads are reserved. Thread writes are paused. {reason}"
+        ))))
     }
 
     pub(super) fn executing(&self) -> bool {
@@ -168,12 +281,76 @@ fn journal_error(error: JournalError) -> ErrorObject {
 }
 
 impl Core {
+    pub(super) fn check_legacy_retention(
+        &self,
+        target: &TargetId,
+        thread: &yaac_protocol::ThreadId,
+    ) -> Result<(), ErrorObject> {
+        let Some(conn) = self
+            .targets
+            .get(target)
+            .and_then(|target| target.conn.as_ref())
+            .filter(|conn| conn.ready)
+        else {
+            return Ok(());
+        };
+        let Some(legacy) = &conn.legacy_retention else {
+            return Ok(());
+        };
+        let fail = |code, detail: String| {
+            super::hub_err(
+                code,
+                format!(
+                    "{detail} Full protection needs the newer yaacd on {}.",
+                    self.family_target_name(target)
+                ),
+            )
+        };
+        let Some(member) = legacy.threads.get(thread).filter(|_| legacy.current) else {
+            return Err(fail(
+                "retention_state_unknown",
+                "The hub could not verify the thread's current state.".into(),
+            ));
+        };
+        let key = (target.clone(), thread.clone());
+        let (code, detail) = match self.thread_states.get(&key) {
+            Some(yaac_protocol::ThreadState::NeedsAttention) => (
+                "awaiting_user",
+                "has a question or approval waiting for you.",
+            ),
+            Some(yaac_protocol::ThreadState::Waiting) => {
+                ("worker_waiting", "is waiting for another agent.")
+            }
+            Some(yaac_protocol::ThreadState::Running) => ("turn_in_progress", "is running."),
+            _ if member.turn_active => ("turn_in_progress", "is running."),
+            _ if member.children > 0 || self.browser.has_indexed_child(&key) => (
+                "family_confirmation_required",
+                "has workers and needs a family review.",
+            ),
+            _ if member.external => ("thread_in_use", "is open in another program."),
+            Some(
+                yaac_protocol::ThreadState::Idle
+                | yaac_protocol::ThreadState::Done
+                | yaac_protocol::ThreadState::Failed
+                | yaac_protocol::ThreadState::Stopped,
+            ) if !member.unavailable => return Ok(()),
+            _ => (
+                "retention_state_unknown",
+                "does not have a verifiable idle state.",
+            ),
+        };
+        Err(fail(code, format!("{} {detail}", member.title)))
+    }
+
     pub(super) fn start_family_apply(
         &mut self,
         client: ClientKey,
         reply: &RpcId,
         request: HubThreadFamilyApplyParams,
     ) -> Option<Result<Value, ErrorObject>> {
+        if let Err(error) = self.retention.verify_admission() {
+            return Some(Err(error));
+        }
         if request.cleanup_id.is_empty()
             || request.cleanup_id.len() > 128
             || request.op_id.as_str().is_empty()
@@ -246,6 +423,9 @@ impl Core {
         }
         let keys = family_keys(&operation);
         for key in &keys {
+            if let Some(reason) = self.retention.disconnected_view(key, Instant::now()) {
+                return Some(Err(super::hub_err("open_view", reason)));
+            }
             if self.retention.contains(key) {
                 return Some(Err(super::hub_err(
                     "family_reserved",
@@ -401,6 +581,11 @@ impl Core {
         params: HousekeepingStatusParams,
     ) {
         self.reconcile_interrupted_families();
+        let recovered = self
+            .retention
+            .interrupted
+            .get(&params.cleanup_id)
+            .map(|op| self.retention.latest_for(op));
         let file = self.cfg.paths.retention_file();
         let id = reply.clone();
         self.worker.submit(move |stores| {
@@ -409,6 +594,15 @@ impl Core {
                 .map_err(|e| super::hub_err("retention_journal_unavailable", e))
                 .and_then(|s| s.status(&params.cleanup_id).map_err(journal_error))
                 .map(|status| {
+                    let status = match status {
+                        Some(status)
+                            if status.status == ThreadFamilyStatus::Running
+                                && recovered.is_some() =>
+                        {
+                            recovered
+                        }
+                        status => status,
+                    };
                     to_value(&status.unwrap_or_else(|| {
                         HousekeepingStatusResult::new(ThreadFamilyStatus::Unknown)
                     }))
@@ -429,21 +623,49 @@ impl Core {
             .filter(|op| {
                 !self.retention.running.contains(&op.request.cleanup_id)
                     && !self.retention.recovery.contains(&op.request.cleanup_id)
-                    && op
-                        .branches
-                        .iter()
-                        .filter_map(|b| b.root.target())
-                        .all(|id| {
-                            self.targets
-                                .get(&id)
-                                .and_then(|t| t.conn.as_ref())
-                                .is_some_and(|conn| conn.ready)
-                        })
             })
             .cloned()
             .collect();
         for op in candidates {
             let cleanup = op.request.cleanup_id.clone();
+            let mut pending = self.retention.latest_for(&op);
+            pending.status = ThreadFamilyStatus::NeedsReconciliation;
+            if let Some(target) = op
+                .branches
+                .iter()
+                .filter_map(|branch| branch.root.target())
+                .find(|id| {
+                    !self
+                        .targets
+                        .get(id)
+                        .and_then(|target| target.conn.as_ref())
+                        .is_some_and(|conn| conn.ready)
+                })
+            {
+                pending.stop_reason = Some(format!(
+                    "Waiting for {} to verify the outcome.",
+                    self.family_target_name(&target)
+                ));
+                if self
+                    .retention
+                    .latest
+                    .as_ref()
+                    .is_none_or(|notice| notice.result != pending)
+                {
+                    let tx = self.tx.clone();
+                    tokio::spawn(async move {
+                        let _ = update(
+                            &tx,
+                            JournalUpdate::Status {
+                                cleanup,
+                                status: pending,
+                            },
+                        )
+                        .await;
+                    });
+                }
+                continue;
+            }
             self.retention.recovery.insert(cleanup.clone());
             let file = self.cfg.paths.retention_file();
             let tx = self.tx.clone();
@@ -456,15 +678,43 @@ impl Core {
                 None
             });
             tokio::spawn(async move {
-                let released = match receive.await {
-                    Ok(Ok(commands)) => reconcile_family(&tx, &op, commands).await.is_ok(),
-                    _ => false,
+                let outcome = match receive.await {
+                    Ok(Ok(commands)) => reconcile_family(&tx, &op, commands).await,
+                    Ok(Err(error)) => Err(super::hub_err("retention_journal_unavailable", error)),
+                    Err(_) => Err(super::hub_err(
+                        "retention_journal_unavailable",
+                        "The hub could not read its retention journal.",
+                    )),
                 };
+                let released = outcome.is_ok();
+                if let Err(error) = outcome {
+                    pending.stop_reason = Some(error.message);
+                    let _ = update(
+                        &tx,
+                        JournalUpdate::Status {
+                            cleanup: op.request.cleanup_id.clone(),
+                            status: pending,
+                        },
+                    )
+                    .await;
+                }
                 let _ = tx.send(CoreEvent::FamilyFinished {
                     cleanup: op.request.cleanup_id.clone(),
                     release: released,
                 });
             });
+        }
+    }
+
+    pub(super) fn poll_family_read_back(&mut self, now: Instant) {
+        if !self.retention.interrupted.is_empty()
+            && self
+                .retention
+                .last_read_back
+                .is_none_or(|last| now.duration_since(last) >= Duration::from_secs(2))
+        {
+            self.retention.last_read_back = Some(now);
+            self.reconcile_interrupted_families();
         }
     }
 
@@ -811,6 +1061,16 @@ async fn reconcile_family(
                     reservations.remove(&command.target);
                 }
             }
+            methods::names::HOUSEKEEPING_RENEW => {
+                if let Some(reason) = command
+                    .outcome
+                    .as_ref()
+                    .and_then(|outcome| outcome.pointer("/error/message"))
+                    .and_then(Value::as_str)
+                {
+                    report.stop_reason.get_or_insert_with(|| reason.to_owned());
+                }
+            }
             methods::names::THREAD_FAMILY_APPLY => {
                 if !command_may_have_run(&command) {
                     let reason = command
@@ -843,13 +1103,20 @@ async fn reconcile_family(
                 } else {
                     let state =
                         observed_status(tx, &command.target, cleanup, &command.op_id).await?;
+                    if state.status == ThreadFamilyStatus::NotStarted {
+                        report.stop_reason.get_or_insert_with(|| "The participant sealed the interrupted command before a native action started. Review the family again to continue.".into());
+                        continue;
+                    }
                     if !matches!(
                         state.status,
                         ThreadFamilyStatus::Complete | ThreadFamilyStatus::Stopped
                     ) {
                         return Err(err(
                             ErrorCode::OutcomeUnknown,
-                            "A native scope still needs read-back.",
+                            format!(
+                                "{} still needs read-back for command {}.",
+                                command.target, command.op_id
+                            ),
                         ));
                     }
                     report.stop_reason = report.stop_reason.or(state.stop_reason);
@@ -904,6 +1171,7 @@ async fn reconcile_family(
             address: member.address.clone(),
             was_archived: member.archived,
             archived: None,
+            native_archived: None,
             disposition: ThreadFamilyDisposition::Blocked,
             reason: Some("The coordinator stopped before this member was invoked.".into()),
         });
@@ -958,13 +1226,17 @@ fn guest_measurement_path<'a>(directory: &'a Path, mounts: &str) -> Option<&'a P
             .replace("\\134", "\\");
         let mut source = source.split_ascii_whitespace();
         let mount = match source.next() {
-            Some("ext2" | "ext3" | "ext4" | "xfs" | "btrfs" | "f2fs" | "tmpfs" | "ramfs" | "zfs") => Mount::Guest,
+            Some(
+                "ext2" | "ext3" | "ext4" | "xfs" | "btrfs" | "f2fs" | "tmpfs" | "ramfs" | "zfs",
+            ) => Mount::Guest,
             Some("drvfs") => Mount::Windows,
             Some("9p") => {
                 let device = source.next().unwrap_or_default();
                 let options = source.next().unwrap_or_default();
                 if matches!(device.as_bytes(), [letter, b':', b'\\' | b'/', ..] if letter.is_ascii_alphabetic())
-                    || options.split([',', ';']).any(|option| option == "aname=drvfs")
+                    || options
+                        .split([',', ';'])
+                        .any(|option| option == "aname=drvfs")
                 {
                     Mount::Windows
                 } else {
@@ -1065,6 +1337,38 @@ async fn check_hub_space(data: &Path, guard: bool, count: u32) -> Result<u64, Er
         .map_err(|error| super::hub_err("volume_unavailable", error.to_string()))?
 }
 
+async fn verify_participants(
+    tx: &mpsc::UnboundedSender<CoreEvent>,
+    cleanup: &str,
+    targets: &[TargetId],
+    command: impl Fn() -> HousekeepingCommandRef,
+) -> Result<(), ErrorObject> {
+    // Renew as one round so a slow remote cannot exhaust another target's lease margin.
+    let mut renewals = tokio::task::JoinSet::new();
+    for target in targets {
+        let (tx, cleanup, target, input) = (
+            tx.clone(),
+            cleanup.to_owned(),
+            target.clone(),
+            to_value(&command()),
+        );
+        renewals.spawn(async move {
+            call(
+                &tx,
+                &cleanup,
+                &target,
+                methods::names::HOUSEKEEPING_RENEW,
+                input,
+            )
+            .await
+        });
+    }
+    while let Some(renewed) = renewals.join_next().await {
+        renewed.map_err(|error| err(ErrorCode::InternalError, error.to_string()))??;
+    }
+    Ok(())
+}
+
 async fn run_family(tx: mpsc::UnboundedSender<CoreEvent>, data: PathBuf, op: ArchiveOperation) {
     let cleanup = &op.request.cleanup_id;
     let mut status = op.status(ThreadFamilyStatus::Running);
@@ -1122,16 +1426,7 @@ async fn run_family(tx: mpsc::UnboundedSender<CoreEvent>, data: PathBuf, op: Arc
                     "The coordinator journal exceeded its cumulative space reserve.",
                 ));
             }
-            for target in &reserved {
-                call(
-                    &tx,
-                    cleanup,
-                    target,
-                    methods::names::HOUSEKEEPING_RENEW,
-                    to_value(&command()),
-                )
-                .await?;
-            }
+            verify_participants(&tx, cleanup, &reserved, command).await?;
             let target = scope.target().ok_or_else(|| {
                 err(
                     ErrorCode::InvalidParams,
@@ -1215,6 +1510,9 @@ async fn run_family(tx: mpsc::UnboundedSender<CoreEvent>, data: PathBuf, op: Arc
                 ));
             }
         }
+        // Also re-read the other targets after the final effect. A request
+        // could have arrived on a remote worker during that native call.
+        verify_participants(&tx, cleanup, &reserved, command).await?;
         Ok::<(), ErrorObject>(())
     }
     .await;
@@ -1232,6 +1530,7 @@ async fn run_family(tx: mpsc::UnboundedSender<CoreEvent>, data: PathBuf, op: Arc
                     address: member.address.clone(),
                     was_archived: member.archived,
                     archived: None,
+                    native_archived: None,
                     disposition: if unknown
                         && unresolved_scope.as_ref() == Some(&member.native_scope)
                     {
@@ -1378,6 +1677,7 @@ impl Forecast {
                 blockers,
                 digest,
                 windows_host_disk_unmeasured,
+                legacy_write: None,
             },
             bulk: false,
         }
@@ -1477,6 +1777,9 @@ impl Core {
         reply: &RpcId,
         selection: ThreadFamilyForecastParams,
     ) -> Option<Result<Value, ErrorObject>> {
+        if let Err(error) = self.retention.verify_admission() {
+            return Some(Err(error));
+        }
         if !selection.action.is_known()
             || selection.root.target().is_none()
             || selection.root.thread().is_none()
@@ -1485,6 +1788,34 @@ impl Core {
                 ErrorCode::InvalidParams,
                 "a qualified root and an archive or restore action are required",
             )));
+        }
+        if let Some(target) = selection.root.target()
+            && let Some(thread) = selection.root.thread()
+            && self
+                .targets
+                .get(&target)
+                .and_then(|target| target.conn.as_ref())
+                .is_some_and(|conn| conn.ready && conn.legacy_retention.is_some())
+        {
+            let check = self.check_legacy_retention(&target, &thread);
+            let legacy_write = check.is_ok().then_some(true);
+            let blockers = check
+                .err()
+                .into_iter()
+                .map(|error| ThreadFamilyBlocker {
+                    address: selection.root.clone(),
+                    code: error.code.as_str().into(),
+                    detail: error.message,
+                })
+                .collect();
+            return Some(Ok(to_value(&HubThreadFamilyForecastResult {
+                selection,
+                members: vec![],
+                blockers,
+                digest: None,
+                windows_host_disk_unmeasured: None,
+                legacy_write,
+            })));
         }
         if self.retention.forecasts.len() >= 16 {
             return Some(Err(err(
@@ -1507,6 +1838,9 @@ impl Core {
         reply: &RpcId,
         params: yaac_protocol::attach::HubThreadFamilyBulkForecastParams,
     ) -> Option<Result<Value, ErrorObject>> {
+        if let Err(error) = self.retention.verify_admission() {
+            return Some(Err(error));
+        }
         let roots: BTreeSet<_> = params.roots.into_iter().collect();
         if roots.is_empty()
             || roots.len() > MAX_BRANCHES
@@ -1631,6 +1965,13 @@ impl Core {
             .keys()
             .filter_map(|address| {
                 let key = (address.target()?, address.thread()?);
+                if let Some(reason) = self.retention.disconnected_view(&key, Instant::now()) {
+                    return Some(ThreadFamilyBlocker {
+                        address: address.clone(),
+                        code: "open_view".into(),
+                        detail: reason.into(),
+                    });
+                }
                 let others = self.open.get(&key)?;
                 let holder = others
                     .iter()
@@ -1706,6 +2047,10 @@ impl Core {
     }
 
     pub(super) fn expire_family_forecasts(&mut self, now: Instant) {
+        self.retention.disconnected_viewers.retain(|_, viewers| {
+            viewers.retain(|viewer| viewer.expires > now);
+            !viewers.is_empty()
+        });
         let expired: Vec<_> = self
             .retention
             .forecasts
@@ -1831,6 +2176,7 @@ fn merge_bulk_reviews(reviews: Vec<Review>, now: Instant) -> Review {
             blockers,
             digest,
             windows_host_disk_unmeasured,
+            legacy_write: None,
         },
     }
 }
@@ -1856,7 +2202,10 @@ mod tests {
             None
         );
         let foreign = format!("{mounts}\n4 1 0:4 / /unverified rw - 9p virtio rw");
-        assert_eq!(guest_measurement_path(Path::new("/unverified/store"), &foreign), None);
+        assert_eq!(
+            guest_measurement_path(Path::new("/unverified/store"), &foreign),
+            None
+        );
         assert_eq!(reserve_floor(4 * 1024_u64.pow(3), true), 1024_u64.pow(3));
         assert_eq!(
             reserve_floor(100 * 1024_u64.pow(3), true),

@@ -520,14 +520,14 @@ pub(crate) fn family_archive(ctx: &egui::Context, app: &mut YaacApp, actions: &m
     if let Some(review) = app.client.family_archive_review.as_ref() {
         let d = review.dialog(|target| app.client.state.target_name(target).into());
         let close = if d.confirm.is_some() { "Cancel" } else { "Close" };
-        match family_archive_window(ctx, app.p, &d.title, &d.body, d.confirm, close) {
+        match family_archive_window(ctx, app.p, &d.title, &d.groups, d.confirm, close) {
             Some(true) => actions.push(Action::ConfirmFamilyArchive),
             Some(false) => app.client.family_archive_review = None,
             None => {}
         }
     } else if let Some(report) = app.client.family_archive_report.as_ref() {
         let check = report.can_check_status().then_some("Check status");
-        match family_archive_window(ctx, app.p, "Family archive and restore", &report.body(), check, "Close") {
+        match family_archive_window(ctx, app.p, "Family archive and restore", &[vec![report.body()]], check, "Close") {
             Some(true) => app.client.check_family_archive(report.cleanup_id.clone()),
             Some(false) => app.client.close_family_archive_report(),
             None => {}
@@ -570,7 +570,7 @@ fn family_archive_window(
     ctx: &egui::Context,
     palette: crate::theme::Palette,
     title: &str,
-    body: &str,
+    groups: &[Vec<String>],
     confirm: Option<&str>,
     close_label: &str,
 ) -> Option<bool> {
@@ -581,7 +581,14 @@ fn family_archive_window(
         ui.label(RichText::new(title).font(theme::bold(size::SECTION + 1.5)));
         ui.add_space(10.0);
         egui::ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
-            ui.label(widgets::secondary(body, &palette));
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for (index, group) in groups.iter().enumerate() {
+                if index > 0 { ui.add_space(8.0); }
+                ui.scope(|ui| {
+                    ui.spacing_mut().item_spacing.y = 4.0;
+                    for row in group { ui.label(widgets::secondary(row, &palette)); }
+                });
+            }
         });
         ui.add_space(14.0);
         ui.horizontal(|ui| {

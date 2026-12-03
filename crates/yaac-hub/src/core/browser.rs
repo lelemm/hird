@@ -47,6 +47,10 @@ pub(super) struct BrowserCalls {
 }
 
 impl BrowserCalls {
+    pub(super) fn has_indexed_child(&self, parent: &Key) -> bool {
+        self.parents.values().any(|candidate| candidate == parent)
+    }
+
     pub(super) fn with_parents(parents: impl IntoIterator<Item = (Key, Key)>) -> Self {
         Self {
             parents: parents.into_iter().collect(),

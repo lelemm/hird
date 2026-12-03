@@ -6558,13 +6558,17 @@ export interface ThreadFamilyMemberResult {
    */
   address: Address;
   /**
-   * The current verified state, when it could be read back.
+   * The current archive presentation in YAAC, when it could be read back.
    */
   archived?: boolean | null;
   /**
    * Observed result including prior-state-only results.
    */
   disposition: ThreadFamilyDisposition;
+  /**
+   * The verified native archive state when YAAC kept a protected member visible.
+   */
+  nativeArchived?: boolean | null;
   /**
    * A human-readable error or protection detail, where applicable.
    */
@@ -6580,7 +6584,7 @@ export interface ThreadFamilyMemberResult {
  *
  * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
  */
-export type ThreadFamilyStatus = "unknown" | "running" | "complete" | "stopped" | "needsReconciliation";
+export type ThreadFamilyStatus = "unknown" | "running" | "notStarted" | "complete" | "stopped" | "needsReconciliation";
 
 /**
  * `thread/forkOnly`: create a new thread from an existing one **without** a first message.

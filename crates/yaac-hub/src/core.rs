@@ -206,6 +206,7 @@ struct Client {
     hello: Hello,
     /// Attached over Tailscale (admitted as this host's login), not the local socket.
     remote: bool,
+    view_lease: Option<String>,
     subs: HashSet<Key>,
     /// What the window shows (`hub/view/showing`, D114).
     showing: HashSet<Key>,
@@ -317,6 +318,7 @@ struct Conn {
     last_rx: Instant,
     last_ping: Instant,
     sync_full: bool,
+    legacy_retention: Option<retention::LegacyRetentionIndex>,
 }
 
 #[derive(Debug)]
@@ -587,6 +589,7 @@ impl std::fmt::Debug for Core {
 pub(crate) struct Loaded {
     pub(crate) interrupted: Vec<crate::retention_journal::ArchiveOperation>,
     pub(crate) latest_family_retention: Option<yaac_protocol::attach::HubThreadFamilyUpdate>,
+    pub(crate) retention_problem: Option<String>,
     pub(crate) positions: Vec<(TargetId, ThreadId, JournalPosition)>,
     pub(crate) tokens: Vec<(TargetId, SyncToken)>,
     pub(crate) states: Vec<(TargetId, ThreadId, ThreadState, Option<yaac_protocol::Address>)>,
@@ -642,7 +645,7 @@ impl Core {
             finder: Pager::default(),
             lookups: HashMap::new(),
             next_lookup: 0,
-            retention: retention::Retention::recover(loaded.interrupted, loaded.latest_family_retention),
+            retention: retention::Retention::recover(loaded.interrupted, loaded.latest_family_retention, loaded.retention_problem),
             steps: HashMap::new(),
             kept: HashMap::new(),
             unseen: loaded.unseen.into_iter().collect(),
@@ -720,7 +723,7 @@ impl Core {
             CoreEvent::NotificationAction(group, action) => self.notification_action(group, &action),
             CoreEvent::NotificationDestination(open, lineage) => self.show_notification_destination(open, &lineage),
             CoreEvent::Attached { client, tx, remote } => {
-                self.clients.insert(client, Client { tx, hello: Hello::None, remote, subs: HashSet::new(), showing: HashSet::new(), visible_requests: None, feed: false, browser_device: None, browser_watch: None });
+                self.clients.insert(client, Client { tx, hello: Hello::None, remote, view_lease: None, subs: HashSet::new(), showing: HashSet::new(), visible_requests: None, feed: false, browser_device: None, browser_watch: None });
             }
             CoreEvent::ClientData { client, stream, bytes } => {
                 if !self.attach_tunnel_input(client, stream, bytes.clone()) && !self.voice_input(client, stream, bytes.clone()) {
@@ -900,6 +903,9 @@ impl Core {
         self.browser_window_closed(client);
         self.cancel_preview_reads(client);
         for key in c.subs {
+            if c.hello == Hello::Attached {
+                self.retention.remember_disconnected_view(key.clone(), c.view_lease.clone(), c.remote, Instant::now());
+            }
             self.release(client, &key);
         }
     }
@@ -1502,6 +1508,9 @@ impl Core {
             std::cmp::Ordering::Less => Hello::WindowOutdated,
         };
         if let Some(c) = self.clients.get_mut(&client) {
+            if c.hello == Hello::None && state == Hello::Attached {
+                c.view_lease = hello.view_lease.filter(|lease| !lease.is_empty() && lease.len() <= 128 && !lease.chars().any(char::is_control));
+            }
             c.hello = state;
         }
         if state == Hello::WindowOutdated {
@@ -2025,6 +2034,7 @@ impl Core {
                     last_rx: now,
                     last_ping: now,
                     sync_full: false,
+                    legacy_retention: None,
                 });
                 self.step(id, "opened", None);
                 self.flush(id);
@@ -2215,6 +2225,9 @@ impl Core {
         let Some(t) = self.targets.get_mut(id) else { return };
         let Some(conn) = t.conn.as_mut() else { return };
         conn.ready = true;
+        if !conn.session.features().is_some_and(|features| features.allows(&yaac_protocol::Capability::ThreadFamilyRetention)) {
+            conn.legacy_retention = Some(retention::LegacyRetentionIndex::default());
+        }
         let generation = conn.generation;
         let terminal = conn.session.features().is_some_and(|f| f.allows(&yaac_protocol::Capability::Terminal));
         let file_view = conn.session.features().is_some_and(|f| f.allows(&yaac_protocol::Capability::FileView));
@@ -2395,7 +2408,9 @@ impl Core {
         self.send::<ProviderList>(id, &yaac_protocol::Empty {}, Pending::ProviderList);
         self.send::<ProjectList>(id, &yaac_protocol::ProjectListParams {}, Pending::ProjectList);
         self.send::<DiscoveryCapsMethod>(id, &yaac_protocol::DiscoveryCapsParams::default(), Pending::Discovery);
-        let token = self.tokens.get(id).cloned().unwrap_or_default();
+        let needs_fresh_legacy_index = self.targets.get(id).and_then(|target| target.conn.as_ref())
+            .and_then(|conn| conn.legacy_retention.as_ref()).is_some_and(|index| !index.current);
+        let token = if needs_fresh_legacy_index { SyncToken::default() } else { self.tokens.get(id).cloned().unwrap_or_default() };
         self.send::<ThreadSync>(id, &ThreadSyncParams { token, max_bytes: Some(256 * 1024) }, Pending::Sync);
         let open: Vec<ThreadId> = self.open.keys().filter(|(t, _)| t == id).map(|(_, th)| th.clone()).collect();
         for thread in open {
@@ -2602,6 +2617,11 @@ impl Core {
         let Some(conn) = self.targets.get_mut(id).and_then(|t| t.conn.as_mut()) else { return };
         let first_full = result.full && !conn.sync_full;
         conn.sync_full = result.full && result.more;
+        if let Some(index) = &mut conn.legacy_retention {
+            if first_full { index.threads.clear(); }
+            for removed in &result.removed { index.threads.remove(removed); }
+            index.current = !result.more;
+        }
         if first_full {
             self.thread_states.retain(|(t, _), _| t != id);
         }
@@ -2644,6 +2664,9 @@ impl Core {
             }
             Inbound::ThreadRemoved(p) => {
                 let key = (id.clone(), p.thread_id.clone());
+                if let Some(legacy) = self.targets.get_mut(id).and_then(|target| target.conn.as_mut()).and_then(|conn| conn.legacy_retention.as_mut()) {
+                    legacy.threads.remove(&p.thread_id);
+                }
                 self.thread_states.remove(&key);
                 self.browser_thread_removed(&key);
                 self.view_thread_removed(id, &p.thread_id);
@@ -3102,6 +3125,7 @@ impl Core {
     fn hold(&mut self, client: ClientKey, key: &Key) {
         self.open.entry(key.clone()).or_default().insert(client);
         if let Some(c) = self.clients.get_mut(&client) {
+            if let Some(owner) = &c.view_lease { self.retention.release_disconnected_view(key, owner, c.remote); }
             c.subs.insert(key.clone());
         }
     }
@@ -3110,6 +3134,7 @@ impl Core {
     fn release(&mut self, client: ClientKey, key: &Key) {
         self.retention.release_window_view(client, key);
         if let Some(c) = self.clients.get_mut(&client) {
+            if let Some(owner) = &c.view_lease { self.retention.release_disconnected_view(key, owner, c.remote); }
             c.subs.remove(key);
         }
         let Some(holders) = self.open.get_mut(key) else { return };
@@ -3142,6 +3167,10 @@ impl Core {
         }
         let method = request.method.as_str();
         let thread = request.params.get("threadId").or_else(|| request.params.get("source")).and_then(Value::as_str);
+        if thread.is_some() && methods::request_info(method).is_some_and(|info| info.state_changing)
+            && let Err(error) = self.retention.verify_admission() {
+            return Some(Err(error));
+        }
         if let Some(thread) = thread
             && (method == names::THREAD_SUBSCRIBE || methods::request_info(method).is_some_and(|info| info.state_changing))
             && self.retention.contains(&(target.clone(), ThreadId::new(thread)))
@@ -3149,6 +3178,12 @@ impl Core {
             return Some(Err(hub_err("family_reserved", "This thread is reserved for a family action.")));
         }
         match method {
+            names::THREAD_ARCHIVE | names::THREAD_UNARCHIVE | names::THREAD_DELETE => {
+                if let Some(thread) = thread
+                    && let Err(error) = self.check_legacy_retention(&target, &ThreadId::new(thread)) {
+                    return Some(Err(error));
+                }
+            }
             name if name.starts_with("terminal/") => return Some(Err(hub_err(ext::codes::NOT_ROUTABLE, "use the hub terminal methods"))),
             name if name.starts_with("voice/") => return Some(Err(hub_err(ext::codes::NOT_ROUTABLE, "use the hub voice methods"))),
             name if name.starts_with("voiceCall/") => return Some(Err(hub_err(ext::codes::NOT_ROUTABLE, "use the hub voice call methods"))),
@@ -3351,6 +3386,7 @@ impl Core {
     }
 
     fn deliver(&mut self, dest: &TargetId, message: MeshMessage) {
+        if self.retention.verify_admission().is_err() { return; }
         if message.to.thread().is_some_and(|thread| self.retention.contains(&(dest.clone(), thread))) {
             return; // Leave already accepted work in the durable relay until release.
         }
@@ -3731,6 +3767,9 @@ impl Core {
     /// Watch the journal of every blocked thread, including while its window is closed.
     fn note_state(&mut self, target: &TargetId, summary: &yaac_protocol::ThreadSummary) {
         let key = (target.clone(), summary.id.clone());
+        if let Some(legacy) = self.targets.get_mut(target).and_then(|target| target.conn.as_mut()).and_then(|conn| conn.legacy_retention.as_mut()) {
+            legacy.threads.insert(summary.id.clone(), summary.into());
+        }
         self.browser_lineage(key.clone(), summary.spawned_by.as_ref());
         let before = self.thread_states.insert(key.clone(), summary.state.clone());
         if before.as_ref().is_some_and(turn_going) && !turn_going(&summary.state) {
@@ -3806,6 +3845,7 @@ impl Core {
         self.expire_preview_reads(now);
         self.expire_mesh_queries(now);
         self.expire_family_forecasts(now);
+        self.poll_family_read_back(now);
         // Acknowledge what is committed.
         if now.duration_since(self.last_ack) >= self.cfg.ack_interval {
             self.last_ack = now;
@@ -3849,7 +3889,7 @@ impl Core {
         // Lifecycle.
         let busy = self.busy();
         let idle = busy == BusyReasons::default();
-        if self.settings.hub.always || !idle || self.wsl_update_running() || self.retention.executing() {
+        if self.settings.hub.always || !idle || self.wsl_update_running() || self.retention.executing() || self.retention.waiting_for_viewer() {
             self.idle_since = None;
             return;
         }

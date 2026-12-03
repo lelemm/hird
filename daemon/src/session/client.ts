@@ -100,7 +100,7 @@ export class ClientSession implements SessionHandler, ClientLink {
     const threadId = typeof p.threadId === "string" ? p.threadId : typeof p.source === "string" ? p.source : null;
     const info = METHOD_INFO[method as keyof typeof METHOD_INFO];
     const opensWork = method === METHODS.THREAD_SUBSCRIBE || info?.stateChanging;
-    if (threadId && opensWork) return this.core.admitRetentionWork(threadId, () => this.dispatch(method, p));
+    if (threadId && opensWork) return this.core.admitRetentionWork(threadId, () => this.dispatch(method, p), method === METHODS.THREAD_SUBSCRIBE);
     return this.dispatch(method, p);
   }
 

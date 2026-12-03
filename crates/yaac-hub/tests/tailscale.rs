@@ -203,3 +203,77 @@ fn an_address_that_cannot_be_bound_yet_is_retried() {
 
     hub.shutdown();
 }
+
+#[test]
+fn a_disconnected_phone_view_of_a_worker_blocks_archive_until_its_owner_releases_it() {
+    use support::FakeDaemon;
+    use yaac_protocol::attach::ConnectionStatus;
+    use yaac_protocol::{Address, Capability, InstanceId, Sha256Hex, ThreadFamilyAction, ThreadFamilyForecastResult, ThreadFamilyMember, ThreadId};
+
+    let home = Home::new();
+    let target = FakeDaemon::new("phone-family");
+    target.add_thread("child");
+    target.set_features(vec![Capability::ThreadFamilyRetention]);
+    home.fakes.add(&target);
+    let mut config = home.config();
+    config.tailnet = Arc::new(FakeTailnet {
+        up: Arc::new(Mutex::new(true)),
+        peer: Arc::new(Mutex::new(ME.into())),
+    });
+    config.tailscale_port = 0;
+    let hub = home.start_with(config);
+    let window = hub.client();
+    let id = window.add_target("phone-family").id;
+    window.wait_status(&id, ConnectionStatus::Connected);
+    let root = Address::new(&id, &ThreadId::new("root"));
+    let child = Address::new(&id, &ThreadId::new("child"));
+    let entry = |address: &Address, title: &str, parent: Option<Address>| ThreadFamilyMember {
+        address: address.clone(), title: title.into(), parent, instance: InstanceId::new("fixture"),
+        store_key: "fixture".into(), native_id: address.as_str().into(), incarnation: "observed".into(),
+        revision: Sha256Hex::new("observed"), archived: false, native_scope: address.clone(), blockers: vec![],
+    };
+    target.set_family_forecast(ThreadFamilyForecastResult {
+        root: root.clone(),
+        action: ThreadFamilyAction::Archive,
+        members: vec![entry(&root, "Root", None), entry(&child, "Worker", Some(root.clone()))],
+        remote_branches: vec![],
+        blockers: vec![],
+        windows_host_disk_unmeasured: None,
+    });
+    let review = || window.call(attach::names::THREAD_FAMILY_FORECAST, json!({
+        "root": root, "action": "archive",
+    })).unwrap();
+    assert!(review()["digest"].is_string());
+    set(&window, true);
+    let TailscaleAttach::Listening { addresses, .. } = wait_for(&window, "loopback phone attach", |s| matches!(s, TailscaleAttach::Listening { .. })) else { unreachable!() };
+    let addr: SocketAddr = addresses[0].parse().unwrap();
+    let connect = |lease| {
+        let phone = Client { link: HubClient::connect_tcp(addr, || {}).unwrap() };
+        phone.call(attach::names::HELLO, json!({ "build": BUILD, "viewLease": lease })).unwrap();
+        phone
+    };
+
+    let phone = connect("same-phone");
+    phone.subscribe(&id, "child");
+    assert_eq!(review()["blockers"][0]["address"], child.as_str());
+    drop(phone);
+    wait_until("the hub has seen that the phone disconnected", || {
+        window.call(ext::STATUS, json!({})).unwrap()["remoteClients"] == 0
+    });
+    let held = review();
+    assert!(held["digest"].is_null());
+    assert_eq!(held["blockers"][0]["address"], child.as_str());
+    assert!(held["blockers"][0]["detail"].as_str().unwrap().contains("lost its connection"));
+    let close = |phone: &Client| phone.routed(&id, "thread/unsubscribe", json!({ "threadId": "child" })).unwrap();
+    let other = connect("different-phone");
+    close(&other);
+    assert!(review()["digest"].is_null());
+    let reconnected = connect("same-phone");
+    close(&reconnected);
+    assert!(review()["digest"].is_string());
+    assert!(target.family_mutations().is_empty());
+    drop(reconnected);
+    drop(other);
+    drop(window);
+    hub.shutdown();
+}

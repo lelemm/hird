@@ -446,6 +446,9 @@ pub struct HelloParams {
     /// The window's build. If it differs from the hub's, the two are not the same build: a
     /// newer window replaces the hub, an older one tells the user to update.
     pub build: String,
+    /// A window-run identifier for reclaiming that window's view lease after reconnect.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view_lease: Option<String>,
 }
 
 /// `hub/hello` result.
@@ -1007,6 +1010,9 @@ pub struct HubThreadFamilyForecastResult {
     /// A WSL participant or coordinator can measure guest space only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub windows_host_disk_unmeasured: Option<bool>,
+    /// The hub can guard a single legacy write on this older daemon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub legacy_write: Option<bool>,
 }
 
 /// Roots selected for a bulk Archive review.

@@ -170,7 +170,7 @@ open_enum! {
         Done = "done",
         /// The member was already in the requested archive state.
         Already = "already",
-        /// A guard stopped the step before a native invocation.
+        /// A guard stopped the operation. A native invocation may already have settled.
         Blocked = "blocked",
         /// Native read-back verified the transition failed.
         Failed = "failed",
@@ -189,9 +189,12 @@ pub struct ThreadFamilyMemberResult {
     pub disposition: ThreadFamilyDisposition,
     /// The archive state in the accepted plan.
     pub was_archived: bool,
-    /// The current verified state, when it could be read back.
+    /// The current archive presentation in YAAC, when it could be read back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archived: Option<bool>,
+    /// The verified native archive state when YAAC kept a protected member visible.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_archived: Option<bool>,
     /// A human-readable error or protection detail, where applicable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
@@ -244,6 +247,8 @@ open_enum! {
         Unknown = "unknown",
         /// Accepted and still settling.
         Running = "running",
+        /// The same reservation ledger sealed an apply command before it was admitted.
+        NotStarted = "notStarted",
         /// Completed and read back.
         Complete = "complete",
         /// Settled with a blocker, failure, or partial result.

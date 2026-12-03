@@ -93,6 +93,8 @@ export interface ThreadRecord {
   uploadsKey?: string | null;
   /** Archived from YAAC (the user touched it: never cut by the discovery caps). */
   userArchived?: boolean;
+  /** Archive was observed natively, but a late blocker kept the thread visible in YAAC. */
+  protectedArchive?: boolean;
   /** Outside the discovery caps at the last scan: not listed unless something keeps it. */
   capped?: boolean;
   /** Brought in by a lookup by id or an older-threads page; dropped again at a scan once nothing keeps it. */
@@ -246,6 +248,8 @@ export class ThreadRuntime {
   external: ExternalControl = { external: false };
   lastStatus: string | null = null;
   requests = new Map<string, RequestRecord>();
+  requestLedgerUnknown = false;
+  queueLedgerUnknown = false;
   queue: Work[] = [];
   dispatching = false;
   /** Owns the thread from the manual compaction request through native completion. */
@@ -312,8 +316,11 @@ export class ThreadRuntime {
     let list: RequestRecord[] | undefined;
     try {
       list = readJson<RequestRecord[]>(path.join(this.dir, "requests.json"));
+      if (list !== undefined && (!Array.isArray(list) || list.some((item) => !item || typeof item.requestId !== "string"
+        || typeof item.state !== "string"))) throw new Error("Invalid request ledger");
     } catch {
       list = undefined;
+      this.requestLedgerUnknown = true;
     }
     for (const r of list ?? []) this.requests.set(r.requestId, r);
   }
@@ -324,9 +331,14 @@ export class ThreadRuntime {
 
   loadQueue(): void {
     try {
-      this.userQueue = readJson<QueuedEntry[]>(path.join(this.dir, "queue.json")) ?? [];
+      const ledger = readJson<QueuedEntry[]>(path.join(this.dir, "queue.json"));
+      if (ledger !== undefined && (!Array.isArray(ledger) || ledger.some((item) => !item || typeof item.queueId !== "string"))) {
+        throw new Error("Invalid queue ledger");
+      }
+      this.userQueue = ledger ?? [];
     } catch {
       this.userQueue = [];
+      this.queueLedgerUnknown = true;
     }
   }
 

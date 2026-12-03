@@ -873,6 +873,7 @@ export class Core {
       !!r.spawnedBy ||
       this.kept.has(rt.id) ||
       !!r.userArchived ||
+      !!r.protectedArchive ||
       !!r.hold ||
       !!rt.activeTurn ||
       rt.runningCommands.length > 0 ||
@@ -1571,7 +1572,7 @@ export class Core {
       originKind: r.originKind,
       createdAt: r.createdAt,
       updatedAt: r.updatedAt,
-      archived: r.archived ?? false,
+      archived: r.archived === true && !r.protectedArchive && state !== "needsAttention",
       agents: r.agents ?? "ask",
     };
     const away = this.storeAway(rt) ?? (r.metadataPending ? METADATA_PENDING : null);
@@ -4310,13 +4311,17 @@ export class Core {
 
   // ── Rename, archive, delete ────────────────────────────────────────────────────────────
 
-  retentionFencesThread(threadId: string): boolean {
+  retentionFencesThread(threadId: string, readOnly = false): boolean {
     const address = this.mesh?.addressOf?.(threadId);
-    return this.legacyRetention.has(threadId) || (!!address && this.retention.fenced(address));
+    return this.legacyRetention.has(threadId) || (!readOnly && this.retention.admissionUncertain)
+      || (!!address && this.retention.fenced(address, readOnly));
   }
 
-  async admitRetentionWork<T>(threadId: string, work: () => Promise<T>): Promise<T> {
-    if (this.retentionFencesThread(threadId)) throw rpc("family_reserved", "This thread is reserved for a family action.");
+  async admitRetentionWork<T>(threadId: string, work: () => Promise<T>, readOnly = false): Promise<T> {
+    if (!readOnly && this.retention.admissionUncertain) {
+      throw rpc("retention_journal_unavailable", "The target could not verify which threads are reserved. Thread writes are paused.");
+    }
+    if (this.retentionFencesThread(threadId, readOnly)) throw rpc("family_reserved", "This thread is reserved for a family action.");
     this.retentionAdmissions.set(threadId, (this.retentionAdmissions.get(threadId) ?? 0) + 1);
     try {
       return await work();
@@ -4329,7 +4334,10 @@ export class Core {
 
   private retentionWorkBlockers(rt: ThreadRuntime, unsettledSenders: ReadonlySet<string>): Array<{ code: string; detail: string }> {
     const blockers: Array<{ code: string; detail: string }> = [];
-    if ([...rt.requests.values()].some((request) => ["pending", "submitted", "outcomeUnknown"].includes(request.state))
+    if (rt.requestLedgerUnknown || rt.queueLedgerUnknown) {
+      blockers.push({ code: "pending_work_unknown", detail: "The thread's pending-work ledger could not be read." });
+    }
+    if ([...rt.requests.values()].some((request) => request.state !== "resolved" && request.state !== "expired")
       || this.channels.threadHasPending(rt.id)) {
       blockers.push({ code: "awaiting_user", detail: "This thread has a request waiting for you or still being settled." });
     }
@@ -4378,7 +4386,7 @@ export class Core {
         const id = address.slice(address.indexOf("/") + 1);
         return this.legacyRetention.has(id) || this.retentionAdmissions.has(id) || [...this.clients].some((client) => client.isSubscribed?.(id));
       },
-      publish: (member) => {
+      publish: (member, protect) => {
         const rt = this.thread(member.address.slice(member.address.indexOf("/") + 1));
         if (!rt || rt.deleted) return;
         if (rt.record.native !== member.nativeId || rt.record.storeKey !== member.storeKey) {
@@ -4386,6 +4394,7 @@ export class Core {
         }
         rt.record.archived = member.archived;
         rt.record.userArchived = member.archived;
+        rt.record.protectedArchive = protect && member.archived ? true : undefined;
         rt.saveRecord();
         this.updateIndex(rt);
       },
@@ -4583,10 +4592,15 @@ export class Core {
         const provider = await this.gated(rt, "threadArchive", "archive");
         this.assertRetentionWorkSettled(rt);
         await provider.archive!(rt.record.native);
+        let stopReason: string | undefined;
+        try { this.assertRetentionWorkSettled(rt); }
+        catch (error) { stopReason = (error as Error).message; }
         rt.record.archived = true;
         rt.record.userArchived = true;
+        rt.record.protectedArchive = stopReason ? true : undefined;
         rt.saveRecord();
         this.updateIndex(rt);
+        if (stopReason) throw rpc("retention_stopped", `${stopReason} The harness archived the session. YAAC kept it visible.`);
         return {};
       });
     });
@@ -4610,6 +4624,7 @@ export class Core {
         await provider.unarchive(rt.record.native);
         rt.record.archived = false;
         rt.record.userArchived = false;
+        rt.record.protectedArchive = undefined;
         rt.saveRecord();
         this.updateIndex(rt);
         return {};

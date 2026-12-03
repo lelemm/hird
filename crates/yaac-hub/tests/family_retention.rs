@@ -256,3 +256,196 @@ fn an_unknown_native_result_reads_the_original_command_status_without_repeating_
     drop(from_disk);
     restarted.shutdown();
 }
+
+#[test]
+fn restart_after_a_durable_pre_dispatch_intent_waits_for_the_target_and_seals_the_original_id() {
+    let home = Home::new();
+    let target = FakeDaemon::new("untouched-target");
+    target.set_features(vec![Capability::ThreadFamilyRetention]);
+    let first = home.start();
+    let window = first.client();
+    let id = window.add_target("untouched-target").id;
+    let root = Address::new(&id, &ThreadId::new("uninvoked"));
+    let root_member = member(root.clone(), None, "Untouched");
+    let cleanup = "pre-dispatch-crash";
+    let digest = "a".repeat(64);
+    drop(window);
+    first.shutdown();
+
+    // Copy the exact durable rows that would precede dispatch. No family
+    // command is sent to the fake target during setup.
+    let file = home.paths().retention_file();
+    let journal = rusqlite::Connection::open(file).unwrap();
+    journal
+        .execute_batch(
+            "
+        CREATE TABLE family_operations (
+          cleanup_id TEXT PRIMARY KEY, accepting_op TEXT UNIQUE NOT NULL,
+          plan TEXT NOT NULL, result TEXT NOT NULL
+        );
+        CREATE TABLE family_commands (
+          op_id TEXT PRIMARY KEY, cleanup_id TEXT NOT NULL, target TEXT NOT NULL,
+          method TEXT NOT NULL, input TEXT NOT NULL, outcome TEXT
+        );
+        CREATE INDEX family_commands_cleanup ON family_commands(cleanup_id);
+        PRAGMA user_version=1;
+    ",
+        )
+        .unwrap();
+    let digest_ref = json!({
+        "cleanupId": cleanup, "coordinatorEpoch": 1, "family": root,
+        "planDigest": digest, "action": "archive",
+    });
+    let branch = json!({
+        "root": root, "action": "archive", "members": [root_member], "blockers": [], "remoteBranches": [],
+    });
+    let plan = json!({
+        "request": { "cleanupId": cleanup, "opId": "acceptance", "planDigest": digest },
+        "guard_headroom": false, "branches": [branch],
+    });
+    journal
+        .execute(
+            "INSERT INTO family_operations VALUES (?1, 'acceptance', ?2, ?3)",
+            rusqlite::params![
+                cleanup,
+                plan.to_string(),
+                json!({"status": "running", "members": []}).to_string(),
+            ],
+        )
+        .unwrap();
+    let mut reserve = digest_ref.clone();
+    reserve["opId"] = json!("reserved");
+    reserve["branches"] = json!([branch]);
+    reserve["memberCount"] = json!(1);
+    reserve["guardHeadroom"] = json!(false);
+    let mut apply = digest_ref;
+    apply["opId"] = json!("never-dispatched");
+    apply["scope"] = json!(root);
+    for (method, input, outcome) in [
+        (
+            daemon::HOUSEKEEPING_RESERVE,
+            reserve,
+            Some(json!({"result": {}}).to_string()),
+        ),
+        (daemon::THREAD_FAMILY_APPLY, apply, None),
+    ] {
+        journal
+            .execute(
+                "INSERT INTO family_commands VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                rusqlite::params![
+                    input["opId"].as_str().unwrap(),
+                    cleanup,
+                    id.as_str(),
+                    method,
+                    input.to_string(),
+                    outcome,
+                ],
+            )
+            .unwrap();
+    }
+    drop(journal);
+
+    assert!(target.family_calls().is_empty());
+    let hub = home.start();
+    let window = hub.client();
+    let status = || {
+        window
+            .call(names::HOUSEKEEPING_STATUS, json!({ "cleanupId": cleanup }))
+            .unwrap()
+    };
+    support::wait_until("a named offline read-back in the durable status", || {
+        let current = status();
+        current["status"] == "needsReconciliation"
+            && current["stopReason"]
+                .as_str()
+                .is_some_and(|s| s.contains("untouched-target"))
+    });
+
+    target.set_family_answer(
+        daemon::HOUSEKEEPING_STATUS,
+        Ok(json!({"status": "notStarted", "members": []})),
+    );
+    target.set_family_answer(daemon::HOUSEKEEPING_RELEASE, Ok(json!({})));
+    home.fakes.add(&target);
+    window
+        .call(names::TARGETS_ENABLE, json!({ "id": id, "enabled": false }))
+        .unwrap();
+    window
+        .call(names::TARGETS_ENABLE, json!({ "id": id, "enabled": true }))
+        .unwrap();
+    window.wait_status(&id, ConnectionStatus::Connected);
+    support::wait_until("recovery settles the untouched command", || {
+        status()["status"] == "stopped"
+    });
+    assert_eq!(status()["members"][0]["address"], root.as_str());
+    assert!(status()["members"][0]["archived"].is_null());
+    assert!(
+        status()["stopReason"]
+            .as_str()
+            .unwrap()
+            .contains("before a native action started")
+    );
+    let calls = target.family_calls();
+    assert!(
+        calls
+            .iter()
+            .any(|(method, args)| method == daemon::HOUSEKEEPING_STATUS
+                && args["opId"] == "never-dispatched")
+    );
+    assert_eq!(target.family_mutations(), [daemon::HOUSEKEEPING_RELEASE]);
+    drop(window);
+    hub.shutdown();
+}
+
+#[test]
+fn corrupt_retention_journal_blocks_thread_writes_while_the_hub_serves_thread_reads() {
+    let home = Home::new();
+    let target = FakeDaemon::new("journal-target");
+    target.add_thread("thread-readable");
+    target.set_features(vec![Capability::ThreadFamilyRetention]);
+    home.fakes.add(&target);
+    let hub = home.start();
+    let client = hub.client();
+    let id = client.add_target("journal-target").id;
+    client.wait_status(&id, ConnectionStatus::Connected);
+    let read = |c: &support::Client| {
+        c.routed(
+            &id,
+            daemon::THREAD_READ,
+            json!({
+                "threadId": "thread-readable", "cursor": null,
+            }),
+        )
+    };
+    assert!(read(&client).is_ok());
+    drop(client);
+    hub.shutdown();
+    let file = home.paths().retention_file();
+    std::fs::write(&file, b"not an SQLite database").unwrap();
+
+    let hub = home.start();
+    let client = hub.client();
+    client.wait_status(&id, ConnectionStatus::Connected);
+    assert!(read(&client).is_ok());
+    let denied = client
+        .routed(
+            &id,
+            daemon::THREAD_ARCHIVE,
+            json!({
+                "threadId": "thread-readable", "opId": "cannot-authorize-this",
+            }),
+        )
+        .unwrap_err();
+    assert_eq!(denied.code.as_str(), "retention_journal_unavailable");
+    assert!(
+        client
+            .call(
+                names::HOUSEKEEPING_STATUS,
+                json!({ "cleanupId": "unreadable" })
+            )
+            .is_err()
+    );
+    assert!(target.family_mutations().is_empty());
+    drop(client);
+    hub.shutdown();
+}
