@@ -253,9 +253,9 @@ export class ClientSession implements SessionHandler, ClientLink {
           throw new RpcError("capability_missing", "The hub did not negotiate family retention.");
         }
         if (method === METHODS.THREAD_FAMILY_APPLY) return core.applyFamily(p as never);
-        if (method === METHODS.HOUSEKEEPING_STATUS) return core.retention.status(p as never);
+        if (method === METHODS.HOUSEKEEPING_STATUS) return core.familyStatus(p as never);
         if (method === METHODS.HOUSEKEEPING_RESERVE) await core.reserveFamily(p as never);
-        else if (method === METHODS.HOUSEKEEPING_RENEW) core.retention.renew(p as never);
+        else if (method === METHODS.HOUSEKEEPING_RENEW) await core.renewFamily(p as never);
         else core.releaseFamily(p as never);
         return {};
       case METHODS.THREAD_UNARCHIVE:

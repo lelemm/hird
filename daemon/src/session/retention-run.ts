@@ -1,5 +1,8 @@
 import type {
+  HousekeepingCommandRef,
   HousekeepingReserveParams,
+  HousekeepingStatusParams,
+  HousekeepingStatusResult,
   ThreadFamilyApplyParams,
   ThreadFamilyApplyResult,
   ThreadFamilyForecastParams,
@@ -10,8 +13,10 @@ import type {
 import { canonical } from "../protocol/json.js";
 import { RpcError } from "../protocol/rpc.js";
 import type { HarnessProvider } from "../providers/types.js";
-import { assertArchiveSpace, sampleArchiveSpace, verifyArchiveGrowth, type ArchiveSpaceSample } from "./retention-space.js";
+import { allocatedBytes, assertArchiveSpace, sampleArchiveSpace, verifyArchiveGrowth, type ArchiveSpaceSample } from "./retention-space.js";
 import type { RetentionJournal } from "./retention.js";
+import * as fs from "node:fs";
+import * as path from "node:path";
 
 /** Keep target inspection tied to the session core. The journal itself never
  * publishes results or opens native conversations. */
@@ -60,36 +65,76 @@ function assertReviewed(prior: ThreadFamilyMember, current: ThreadFamilyMember, 
 
 async function archiveStorage(hooks: FamilyArchiveHooks, plan: HousekeepingReserveParams): Promise<ArchiveSpaceSample[]> {
   if (!plan.guardHeadroom) return [];
-  const perInstance = new Map<string, number>();
-  for (const member of plan.branches.flatMap((branch) => branch.members)) {
-    perInstance.set(member.instance, (perInstance.get(member.instance) ?? 0) + 1);
+  const members = plan.branches.flatMap((branch) => branch.members);
+  const perInstance = new Map<string, ThreadFamilyMember[]>();
+  for (const member of members) {
+    const storeMembers = perInstance.get(member.instance) ?? [];
+    storeMembers.push(member);
+    perInstance.set(member.instance, storeMembers);
   }
-  const samples = [sampleArchiveSpace(hooks.home, 0, false)];
-  for (const [key, count] of perInstance) {
+  const journal = sampleArchiveSpace(hooks.home, 64 * 1024, false);
+  journal.members = members.map((member) => member.address);
+  const journalFile = path.join(hooks.home, "housekeeping", "ops", "thread-family.jsonl");
+  try {
+    const file = fs.lstatSync(journalFile);
+    if (!file.isFile() || String(file.dev) !== journal.device) {
+      throw new RpcError("volume_unavailable", "The target journal moved to an unverified volume.");
+    }
+    journal.allocated = allocatedBytes(file);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  const samples = [journal];
+  for (const [key, storeMembers] of perInstance) {
     const provider = hooks.provider(key);
     if (!provider?.archiveSpace) throw new RpcError("volume_unavailable", "The harness cannot verify its archive volume.");
-    for (const sample of await provider.archiveSpace()) samples.push({ ...sample, perMember: sample.perMember * count });
+    const addresses = storeMembers.map((member) => member.address);
+    for (const sample of await provider.archiveSpace(storeMembers.map((member) => member.nativeId))) {
+      samples.push({ ...sample, members: addresses });
+    }
   }
-  return samples.sort((a, b) => a.directory.localeCompare(b.directory) || a.perMember - b.perMember);
+  return samples
+    .sort((a, b) => a.directory.localeCompare(b.directory) || a.perMember - b.perMember);
 }
 
 function checkArchiveStorage(
   baseline: readonly ArchiveSpaceSample[],
   current: readonly ArchiveSpaceSample[],
-  consumedMembers: number,
-  localMembers: number,
+  completed: ReadonlySet<string>,
+  step?: { before: readonly ArchiveSpaceSample[]; members: ReadonlySet<string> },
 ): number {
   if (!baseline.length && !current.length) return 0;
   if (baseline.length !== current.length) throw new RpcError("volume_unavailable", "The verified archive volumes have changed.");
-  const byDevice = new Map<string, number>();
-  for (const sample of current) byDevice.set(sample.device, (byDevice.get(sample.device) ?? 0) + sample.perMember);
-  let growth = 0;
+  const byDevice = new Map<string, { initial: number; before: number; now: number; budget: number; pending: number; step: number; sample: ArchiveSpaceSample }>();
   for (const [index, sample] of current.entries()) {
-    const allowance = (byDevice.get(sample.device) ?? 0) + 64 * 1024 * localMembers;
-    const remaining = Math.ceil(allowance * Math.max(0, localMembers - consumedMembers) / localMembers);
-    assertArchiveSpace(sample, remaining);
-    // Keep the original plan baseline. A WAL can grow throughout a family.
-    growth = Math.max(growth, verifyArchiveGrowth(baseline[index]!, sample, allowance));
+    const initial = baseline[index]!;
+    const before = step?.before[index];
+    if (sample.directory !== initial.directory || sample.device !== initial.device || sample.perMember !== initial.perMember
+      || (step && (!before || sample.device !== before.device || sample.directory !== before.directory))) {
+      throw new RpcError("volume_unavailable", `The archive volume changed for ${sample.directory}.`);
+    }
+    const volume = byDevice.get(sample.device) ?? { initial: 0, before: 0, now: 0, budget: 0, pending: 0, step: 0, sample };
+    if (sample.available < volume.sample.available) volume.sample = sample;
+    volume.initial += initial.allocated;
+    volume.before += before?.allocated ?? 0;
+    volume.now += sample.allocated;
+    for (const member of sample.members ?? []) {
+      if (completed.has(member)) volume.budget += sample.perMember;
+      else volume.pending += sample.perMember;
+      if (step?.members.has(member)) volume.step += sample.perMember;
+    }
+    byDevice.set(sample.device, volume);
+  }
+  let growth = 0;
+  for (const volume of byDevice.values()) {
+    // Reserve one journal write to settle each outstanding observation, even
+    // after all native scopes have returned and their lease is being released.
+    const journalSettlement = 64 * 1024;
+    const cumulative = Math.max(0, volume.now - volume.initial);
+    assertArchiveSpace(volume.sample, volume.pending + journalSettlement);
+    if (step) verifyArchiveGrowth(volume.sample.directory, Math.max(0, volume.now - volume.before), volume.step);
+    verifyArchiveGrowth(volume.sample.directory, cumulative, volume.budget + journalSettlement);
+    growth += cumulative;
   }
   return growth;
 }
@@ -102,7 +147,7 @@ export async function reserveFamilyArchive(journal: RetentionJournal, hooks: Fam
   }
   const expected = new Map(plan.branches.flatMap((branch) => branch.members).map((member) => [member.address, member]));
   const space = await archiveStorage(hooks, plan);
-  checkArchiveStorage(space, space, 0, expected.size);
+  checkArchiveStorage(space, space, new Set());
   const current = await readScopes(hooks, plan);
   for (const member of current) {
     assertIdle(hooks, member);
@@ -111,12 +156,25 @@ export async function reserveFamilyArchive(journal: RetentionJournal, hooks: Fam
   journal.reserve(plan, space);
 }
 
+/** Refresh every participant's observation before the hub selects the next
+ * native scope. The executing participant rechecks locally at invocation. */
+export function renewFamilyArchive(journal: RetentionJournal, hooks: FamilyArchiveHooks, command: HousekeepingCommandRef): Promise<void> {
+  return journal.renew(command, async (plan, completed) => {
+    const expected = new Map(plan.branches.flatMap((branch) => branch.members).map((member) => [member.address, member]));
+    for (const member of await readScopes(hooks, plan)) {
+      assertIdle(hooks, member);
+      assertReviewed(expected.get(member.address)!, member, completed.get(member.address));
+    }
+  });
+}
+
 export function applyFamilyArchive(journal: RetentionJournal, hooks: FamilyArchiveHooks, params: ThreadFamilyApplyParams): Promise<ThreadFamilyApplyResult> {
-  return journal.apply(params, async (plan, scope, settled, baseline) => {
+  return journal.apply(params, async (plan, scope, settled, baseline, recordSpace) => {
     const expected = new Map(plan.branches.flatMap((branch) => branch.members).map((member) => [member.address, member]));
     const completed = new Map(settled.map((member) => [member.address, member]));
     const selected = [...expected.values()].filter((member) => member.nativeScope === scope);
-    checkArchiveStorage(baseline, await archiveStorage(hooks, plan), settled.length, expected.size);
+    const before = await archiveStorage(hooks, plan);
+    checkArchiveStorage(baseline, before, new Set(completed.keys()));
     const current = await readScopes(hooks, plan);
     for (const member of current) {
       assertIdle(hooks, member);
@@ -174,12 +232,43 @@ export function applyFamilyArchive(journal: RetentionJournal, hooks: FamilyArchi
         result.members.push(verified);
       }
       try {
-        result.storeGrowthBytes = checkArchiveStorage(baseline, await archiveStorage(hooks, plan),
-          settled.length + selected.length, expected.size);
+        const after = await archiveStorage(hooks, plan);
+        recordSpace(after);
+        result.storeGrowthBytes = checkArchiveStorage(baseline, after,
+          new Set([...completed.keys(), ...selectedAddresses]), { before, members: selectedAddresses });
       } catch (error) {
         result.stopReason ??= (error as Error).message;
+        if (error instanceof RpcError && error.data && typeof error.data === "object"
+          && "growthBytes" in error.data && typeof error.data.growthBytes === "number") {
+          result.storeGrowthBytes = error.data.growthBytes;
+        }
       }
       return result;
     };
+  });
+}
+
+export function familyArchiveStatus(
+  journal: RetentionJournal, hooks: FamilyArchiveHooks, params: HousekeepingStatusParams,
+): Promise<HousekeepingStatusResult> {
+  return journal.reconcile(params, async (plan, scope) => {
+    const expected = plan.branches.flatMap((branch) => branch.members).filter((member) => member.nativeScope === scope);
+    try {
+      const observed = new Map((await readScopes(hooks, plan)).map((member) => [member.address, member]));
+      const members: ThreadFamilyMemberResult[] = [];
+      const desired = plan.action === "archive";
+      for (const prior of expected) {
+        const current = observed.get(prior.address);
+        if (!current) return { members: [] };
+        assertIdle(hooks, current);
+        const disposition = current.archived !== desired ? "failed"
+          : prior.archived === desired ? "already" : "done";
+        if (disposition !== "failed") hooks.publish(current);
+        members.push({ address: prior.address, wasArchived: prior.archived, archived: current.archived, disposition });
+      }
+      return { members };
+    } catch (error) {
+      return { members: [], stopReason: (error as Error).message };
+    }
   });
 }

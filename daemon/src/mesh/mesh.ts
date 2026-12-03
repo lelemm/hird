@@ -2766,15 +2766,20 @@ export class Mesh implements CoreMeshHooks {
     return parent ? this.normalise(parent) : null;
   }
 
-  retentionBlocker(rt: ThreadRuntime): string | null {
+  retentionBlocker(rt: ThreadRuntime, unsettledSenders: ReadonlySet<string>): string | null {
     if (this.waiters.has(rt.id) || this.dispatches.has(rt.id) || this.nowInFlight.has(rt.id)) {
       return "This worker has mesh work in progress.";
     }
     if (this.store.inbox(rt.id, ["pending", "dispatching", "offered", "outcomeUnknown"]).length
-      || this.store.all().some((r) => r.sender === rt.id && (r.outState === "relayPending" || r.outState === "relayed"))) {
+      || unsettledSenders.has(rt.id)) {
       return "This worker has accepted mesh work that has not been settled.";
     }
     return null;
+  }
+
+  retentionUnsettledSenders(): ReadonlySet<string> {
+    return new Set(this.store.all().flatMap((row) => row.sender && (row.outState === "relayPending" || row.outState === "relayed")
+      ? [row.sender] : []));
   }
 
   stateChanged(rt: ThreadRuntime): void {

@@ -216,6 +216,19 @@ pub struct HousekeepingStatusResult {
     pub status: ThreadFamilyStatus,
     /// The member results known at this point.
     pub members: Vec<ThreadFamilyMemberResult>,
+    /// Why the coordinator stopped taking further steps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_reason: Option<String>,
+    /// Highest observed storage growth above the batch baseline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub store_growth_bytes: Option<u64>,
+}
+
+impl HousekeepingStatusResult {
+    /// A status without settled member results yet.
+    pub fn new(status: ThreadFamilyStatus) -> Self {
+        Self { status, members: Vec::new(), stop_reason: None, store_growth_bytes: None }
+    }
 }
 
 open_enum! {

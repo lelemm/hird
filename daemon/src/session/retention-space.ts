@@ -16,6 +16,12 @@ export interface ArchiveSpaceSample {
   allocated: number;
   /** Initial allowance per included member established by the adapter probe. */
   perMember: number;
+  /** Bound by the reservation after the adapter identifies the volume. */
+  members?: readonly string[];
+}
+
+export function allocatedBytes(metadata: fs.Stats): number {
+  return Number.isFinite(metadata.blocks) ? Math.max(metadata.size, metadata.blocks * 512) : metadata.size;
 }
 
 export function sampleArchiveSpace(location: string, perMember: number, database: boolean): ArchiveSpaceSample {
@@ -41,7 +47,7 @@ export function sampleArchiveSpace(location: string, perMember: number, database
         throw error;
       }
       if (!metadata.isFile() || metadata.dev !== identity.dev) throw new Error("A native database file is on an unverified volume.");
-      allocated += Math.max(metadata.size, metadata.blocks * 512);
+      allocated += allocatedBytes(metadata);
     }
   }
   return {
@@ -54,20 +60,15 @@ export function assertArchiveSpace(sample: ArchiveSpaceSample, pendingBudget: nu
   if (!sample.capacity) throw new RpcError("volume_unavailable", "The archive volume could not report its capacity.");
   const floor = Math.max(512 * MIB, Math.min(4 * GIB, Math.ceil(0.02 * sample.capacity)));
   if (sample.available < floor + pendingBudget) {
-    throw new RpcError("retention_headroom", "There is too little free space for the verified archive reserve.",
+    throw new RpcError("retention_headroom", `There is too little free space for the archive reserve on ${sample.directory}.`,
       { availableBytes: sample.available, neededBytes: floor + pendingBudget });
   }
 }
 
 /** One cumulative high-water mark across the groups reserved on this device. */
-export function verifyArchiveGrowth(before: ArchiveSpaceSample, after: ArchiveSpaceSample, budget: number): number {
-  if (before.device !== after.device || before.directory !== after.directory) {
-    throw new RpcError("volume_unavailable", "The native store volume changed during the archive operation.");
-  }
-  const growth = Math.max(0, after.allocated - before.allocated, before.available - after.available);
+export function verifyArchiveGrowth(volume: string, growth: number, budget: number): void {
   if (growth > budget) {
-    throw new RpcError("retention_headroom", "The native store used more space than the archive allowance. It may not shrink until the harness compacts it.",
+    throw new RpcError("retention_headroom", `The store on ${volume} used more space than the archive allowance. It may not shrink until the harness compacts it.`,
       { growthBytes: growth, budgetBytes: budget });
   }
-  return growth;
 }

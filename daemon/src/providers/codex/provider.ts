@@ -1755,7 +1755,15 @@ export class CodexProvider implements HarnessProvider {
     const sqliteHome = typeof configured === "string" ? configured : home;
     const database = sampleArchiveSpace(sqliteHome, 1024 * 1024, true);
     const rollouts = sampleArchiveSpace(home, 0, false);
-    return database.device === rollouts.device ? [database] : [database, rollouts];
+    const volumes = new Map([[database.device, database], [rollouts.device, database.device === rollouts.device ? database : rollouts]]);
+    for (const folder of ["sessions", "archived_sessions"]) {
+      const location = path.join(home, folder);
+      if (fs.existsSync(location)) {
+        const volume = sampleArchiveSpace(location, 1024 * 1024, false);
+        if (!volumes.has(volume.device)) volumes.set(volume.device, volume);
+      }
+    }
+    return [...volumes.values()];
   }
 
   async unarchive(thread: NativeId): Promise<void> {

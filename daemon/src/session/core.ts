@@ -9,8 +9,8 @@ import { MAX_SDP_BYTES, VoiceCalls } from "../voice/calls.js";
 import { isLanguageTag } from "../voice/language.js";
 import { Channels } from "./channels.js";
 import { RetentionJournal } from "./retention.js";
-import type { HousekeepingCommandRef, HousekeepingReserveParams, ThreadFamilyApplyParams, ThreadFamilyApplyResult } from "../protocol/generated/types.js";
-import { applyFamilyArchive, reserveFamilyArchive, type FamilyArchiveHooks } from "./retention-run.js";
+import type { HousekeepingCommandRef, HousekeepingReserveParams, HousekeepingStatusParams, HousekeepingStatusResult, ThreadFamilyApplyParams, ThreadFamilyApplyResult } from "../protocol/generated/types.js";
+import { applyFamilyArchive, familyArchiveStatus, renewFamilyArchive, reserveFamilyArchive, type FamilyArchiveHooks } from "./retention-run.js";
 import type { ConnectionView } from "../protocol/connection.js";
 // The session core: threads, journals, requests, control, the dispatcher, and the index —
 // everything between the providers and the connected clients. It knows no protocol version
@@ -236,7 +236,8 @@ export interface CoreMeshHooks {
   /** Verified ownership, independent of display-only native parent attribution. */
   retentionParent?(rt: ThreadRuntime): string | null;
   /** Work already accepted by the mesh that would be affected by retention. */
-  retentionBlocker?(rt: ThreadRuntime): string | null;
+  retentionBlocker?(rt: ThreadRuntime, unsettledSenders: ReadonlySet<string>): string | null;
+  retentionUnsettledSenders?(): ReadonlySet<string>;
 }
 
 /**
@@ -4351,8 +4352,16 @@ export class Core {
     return reserveFamilyArchive(this.retention, this.familyArchiveHooks(), plan);
   }
 
+  renewFamily(command: HousekeepingCommandRef): Promise<void> {
+    return renewFamilyArchive(this.retention, this.familyArchiveHooks(), command);
+  }
+
   applyFamily(params: ThreadFamilyApplyParams): Promise<ThreadFamilyApplyResult> {
     return applyFamilyArchive(this.retention, this.familyArchiveHooks(), params);
+  }
+
+  familyStatus(params: HousekeepingStatusParams): Promise<HousekeepingStatusResult> {
+    return familyArchiveStatus(this.retention, this.familyArchiveHooks(), params);
   }
 
   releaseFamily(command: HousekeepingCommandRef): void {
@@ -4370,7 +4379,7 @@ export class Core {
       throw rpc("invalid_params", "a family address and an archive or restore action are required");
     }
     const mesh = this.mesh;
-    if (!mesh?.addressOf || !mesh.childrenOf || !mesh.retentionParent || !mesh.retentionBlocker) {
+    if (!mesh?.addressOf || !mesh.childrenOf || !mesh.retentionParent || !mesh.retentionBlocker || !mesh.retentionUnsettledSenders) {
       throw rpc("family_confirmation_required", "This target cannot verify its mesh family.");
     }
     const local = (address: string) => {
@@ -4383,6 +4392,7 @@ export class Core {
     const blockers = result.blockers;
     const block = (address: string, code: string, detail: string) => blockers.push({ address, code, detail });
     const members = new Map<string, ThreadFamilyMember>();
+    const locals = new Map<string, ThreadRuntime>();
     const todo: Array<{ address: string; parent?: string }> = [{ address: p.root }];
     while (todo.length) {
       const { address, parent } = todo.pop()!;
@@ -4472,10 +4482,7 @@ export class Core {
           protect("turn_in_progress", "This worker is running.");
         }
         if (current?.queue.length || current?.userQueue.length) protect("queued_work", "This worker has queued work.");
-        if (current) {
-          const meshReason = mesh.retentionBlocker(current);
-          if (meshReason) protect("queued_work", meshReason);
-        }
+        if (current) locals.set(memberAddress, current);
         if (openReason) protect("native_view", openReason);
         if (!canChange && info.archived !== (p.action === "archive")) {
           protect("capability_missing", "The harness cannot make the requested archive change.");
@@ -4486,6 +4493,13 @@ export class Core {
           else result.remoteBranches.push({ parent: memberAddress, worker });
         }
       }
+    }
+    // All native reads have completed. One pass checks the current mesh inbox
+    // and outgoing relay state, without scanning the journal once per member.
+    const unsettledSenders = mesh.retentionUnsettledSenders();
+    for (const [address, runtime] of locals) {
+      const reason = mesh.retentionBlocker(runtime, unsettledSenders);
+      if (reason) members.get(address)!.blockers.push({ address, code: "queued_work", detail: reason });
     }
     result.members = [...members.values()].sort((a, b) => a.address.localeCompare(b.address));
     result.remoteBranches.sort((a, b) => a.worker.localeCompare(b.worker));
@@ -4524,6 +4538,7 @@ export class Core {
     await this.ops.run("thread/archive", p.opId, async () => {
       const rt = this.findThread(p.threadId);
       if (!rt || rt.deleted) throw notActed("thread_not_found", `no thread ${String(p.threadId)}`);
+      await this.requireArchiveSingleton(rt, "archive");
       const provider = await this.gated(rt, "threadArchive", "archive");
       await provider.archive!(rt.record.native);
       rt.record.archived = true;
@@ -4539,6 +4554,7 @@ export class Core {
     await this.ops.run("thread/unarchive", p.opId, async () => {
       const rt = this.findThread(p.threadId);
       if (!rt || rt.deleted) throw notActed("thread_not_found", `no thread ${String(p.threadId)}`);
+      await this.requireArchiveSingleton(rt, "restore");
       const away = this.storeAway(rt);
       if (away) throw notActed("provider_unavailable", away);
       const inst = this.registry.get(rt.record.instance);
@@ -4553,6 +4569,15 @@ export class Core {
       this.updateIndex(rt);
       return {};
     });
+  }
+
+  private async requireArchiveSingleton(rt: ThreadRuntime, action: "archive" | "restore"): Promise<void> {
+    const root = this.mesh?.addressOf?.(rt.id);
+    if (!root) throw notActed("family_confirmation_required", "YAAC could not verify that this thread has no workers.");
+    const reviewed = await this.familyForecast({ root, action });
+    if (reviewed.blockers.length || reviewed.remoteBranches.length || reviewed.members.length !== 1 || reviewed.members[0]?.address !== root) {
+      throw notActed("family_confirmation_required", "Verify and confirm the entire family before archiving or restoring it.");
+    }
   }
 
   /**

@@ -2494,6 +2494,14 @@ export interface HousekeepingStatusResult {
    * Current family status.
    */
   status: ThreadFamilyStatus;
+  /**
+   * Why the coordinator stopped taking further steps.
+   */
+  stopReason?: string | null;
+  /**
+   * Highest observed storage growth above the batch baseline.
+   */
+  storeGrowthBytes?: number | null;
 }
 
 /**

@@ -506,7 +506,7 @@ export interface HarnessProvider {
    * incomplete or unverifiable provider response rejects instead of truncating. */
   inspectArchiveScope?(root: NativeId, archive: boolean): Promise<NativeArchiveMember[]>;
   /** Sample space on the exact volume(s) the native archive can write. */
-  archiveSpace?(): Promise<import("../session/retention-space.js").ArchiveSpaceSample[]>;
+  archiveSpace?(members: readonly NativeId[]): Promise<import("../session/retention-space.js").ArchiveSpaceSample[]>;
   /** The harness's own unarchive. */
   unarchive?(thread: NativeId): Promise<void>;
   /**

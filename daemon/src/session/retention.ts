@@ -18,7 +18,7 @@ import { RpcError } from "../protocol/rpc.js";
 import { ensureDir, sha256Hex } from "../util/fsx.js";
 import type { ArchiveSpaceSample } from "./retention-space.js";
 
-const LEASE_MS = 30_000;
+const LEASE_MS = 120_000;
 
 type Command = {
   cleanupId: string;
@@ -30,7 +30,7 @@ type Entry =
   | (Command & { kind: "renew"; expires: number })
   | (Command & { kind: "release" })
   | (Command & { kind: "apply"; scope: string })
-  | { kind: "result"; cleanupId: string; opId: string; result: ThreadFamilyApplyResult };
+  | { kind: "result"; cleanupId: string; opId: string; result: ThreadFamilyApplyResult; space?: ArchiveSpaceSample[] };
 
 interface Receipt {
   entry: Exclude<Entry, { kind: "result" }>;
@@ -64,6 +64,7 @@ export class RetentionJournal {
   private readonly file: string;
   private readonly operations = new Map<string, Reservation>();
   private readonly receipts = new Map<string, Receipt>();
+  private readonly invoking = new Set<string>();
   private usable = true;
 
   constructor(private readonly home: string, log: (line: string) => void, private readonly now = Date.now) {
@@ -192,10 +193,19 @@ export class RetentionJournal {
     return operation;
   }
 
-  renew(command: HousekeepingCommandRef): void {
+  async renew(command: HousekeepingCommandRef, check: (plan: HousekeepingReserveParams,
+    completed: ReadonlyMap<string, ThreadFamilyMemberResult>) => Promise<void>): Promise<void> {
     const { info, receipt } = this.duplicate("renew", command);
     if (receipt) return;
-    this.matching(command);
+    const operation = this.matching(command);
+    if (this.unsettled(operation)) throw new RpcError("outcome_unknown", "The native command still needs reconciliation.");
+    const count = operation.steps.size;
+    const completed = new Map([...operation.steps.values()].flatMap((step) =>
+      (step.result?.members ?? []).map((member) => [member.address, member] as const)));
+    await check(operation.plan, completed);
+    if (this.matching(command) !== operation || operation.steps.size !== count || this.receipts.has(command.opId)) {
+      throw new RpcError("family_changed", "The verified reservation changed during its renewal.");
+    }
     this.write({ ...info, kind: "renew", expires: this.now() + LEASE_MS });
   }
 
@@ -211,7 +221,7 @@ export class RetentionJournal {
   async apply(
     params: ThreadFamilyApplyParams,
     prepare: (plan: HousekeepingReserveParams, scope: string, done: readonly ThreadFamilyMemberResult[],
-      baseline: readonly ArchiveSpaceSample[]) => Promise<() => Promise<ThreadFamilyApplyResult>>,
+      baseline: readonly ArchiveSpaceSample[], observe: (samples: ArchiveSpaceSample[]) => void) => Promise<() => Promise<ThreadFamilyApplyResult>>,
   ): Promise<ThreadFamilyApplyResult> {
     const { info, receipt } = this.duplicate("apply", params);
     if (receipt) {
@@ -228,30 +238,65 @@ export class RetentionJournal {
     }
     const done = [...operation.steps.values()].flatMap((s) => s.result?.members ?? []);
     const settledScopes = operation.steps.size;
-    const invoke = await prepare(operation.plan, params.scope, done, operation.baseline);
+    let space: ArchiveSpaceSample[] | undefined;
+    const invoke = await prepare(operation.plan, params.scope, done, operation.baseline, (observed) => { space = observed; });
     // Prepare may have yielded while the lease expired or another command acquired the step.
     if (this.matching(params) !== operation || this.receipts.has(params.opId)
       || this.unsettled(operation) || operation.steps.size !== settledScopes) {
       throw new RpcError("family_changed", "The family changed while the native step was being checked.");
     }
     this.write({ ...info, kind: "apply", scope: params.scope });
-    const result = await invoke();
-    this.write({ kind: "result", cleanupId: params.cleanupId, opId: params.opId, result });
-    return result;
+    this.invoking.add(params.opId);
+    try {
+      const result = await invoke();
+      this.write({ kind: "result", cleanupId: params.cleanupId, opId: params.opId, result, space });
+      return result;
+    } finally {
+      this.invoking.delete(params.opId);
+    }
+  }
+
+  async reconcile(
+    params: HousekeepingStatusParams,
+    readBack: (plan: HousekeepingReserveParams, scope: string) => Promise<ThreadFamilyApplyResult>,
+  ): Promise<HousekeepingStatusResult> {
+    const opId = params.opId;
+    const operation = this.operations.get(params.cleanupId);
+    const receipt = opId ? this.receipts.get(opId) : undefined;
+    if (!opId || !operation || receipt?.entry.kind !== "apply" || receipt.entry.cleanupId !== params.cleanupId
+      || this.invoking.has(opId) || (receipt.result && !receipt.result.members.some((m) => m.disposition === "unresolved"))) {
+      return this.status(params);
+    }
+    this.invoking.add(opId);
+    try {
+      const result = await readBack(operation.plan, receipt.entry.scope);
+      // A temporarily unavailable store leaves the pending command and its
+      // reservation intact. Only authoritative read-back settles the command.
+      if (result.members.length && !result.members.some((m) => m.disposition === "unresolved")) {
+        this.write({ kind: "result", cleanupId: params.cleanupId, opId, result });
+      }
+    } finally {
+      this.invoking.delete(opId);
+    }
+    return this.status(params);
   }
 
   status(params: HousekeepingStatusParams): HousekeepingStatusResult {
+    if (!this.usable) throw new RpcError("retention_journal_unavailable", "The target could not verify its retention journal.");
     const operation = this.operations.get(params.cleanupId);
     if (!operation) return { status: "unknown", members: [] };
     const receipt = params.opId ? this.receipts.get(params.opId) : null;
     if (params.opId && receipt?.entry.cleanupId !== params.cleanupId) return { status: "unknown", members: [] };
     const steps = receipt ? [receipt] : [...operation.steps.values()];
     const members = steps.flatMap((step) => step.result?.members ?? []);
+    const growth = Math.max(0, ...steps.map((step) => step.result?.storeGrowthBytes ?? 0));
+    const stopReason = steps.find((step) => step.result?.stopReason)?.result?.stopReason;
+    const details = { members, ...(growth ? { storeGrowthBytes: growth } : {}), ...(stopReason ? { stopReason } : {}) };
     if (steps.some((s) => s.entry.kind === "apply" && (!s.result || s.result.members.some((m) => m.disposition === "unresolved")))) {
-      return { status: "needsReconciliation", members };
+      return { status: "needsReconciliation", ...details };
     }
     if (steps.some((step) => step.result?.stopReason)
-      || members.some((member) => member.disposition === "blocked" || member.disposition === "failed")) return { status: "stopped", members };
-    return { status: operation.released || (receipt?.entry.kind === "apply" && receipt.result) ? "complete" : "running", members };
+      || members.some((member) => member.disposition === "blocked" || member.disposition === "failed")) return { status: "stopped", ...details };
+    return { status: operation.released || (receipt?.entry.kind === "apply" && receipt.result) ? "complete" : "running", ...details };
   }
 }

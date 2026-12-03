@@ -44,7 +44,7 @@ import { RpcError } from "../../protocol/rpc.js";
 import { ClaudeCommands, claudeCommandLogs } from "./commands.js";
 import { Emitter } from "../../util/emitter.js";
 import { readJson, sha256Hex, writeJsonAtomic } from "../../util/fsx.js";
-import { sampleArchiveSpace } from "../../session/retention-space.js";
+import { allocatedBytes, sampleArchiveSpace } from "../../session/retention-space.js";
 import type {
   ExternalControl,
   ForkOptions,
@@ -2444,8 +2444,38 @@ export class ClaudeProvider implements HarnessProvider {
     ];
   }
 
-  async archiveSpace() {
-    return [sampleArchiveSpace(this.configDir, 16 * 1024, false)];
+  async archiveSpace(members: readonly NativeId[]) {
+    const projects = path.join(this.configDir, "projects");
+    const sample = sampleArchiveSpace(projects, 16 * 1024, false);
+    const directories = fs.readdirSync(projects, { withFileTypes: true }).filter((entry) => entry.isDirectory());
+    for (const session of new Set(members.map((member) => parseSubagentNative(member)?.sessionId ?? member))) {
+      if (!/^[0-9a-f-]{36}$/i.test(session)) throw new Error("Claude Code did not supply a local native session id.");
+      const paths: string[] = [];
+      for (const directory of directories) {
+        const project = path.join(projects, directory.name);
+        try {
+          const transcript = fs.lstatSync(path.join(project, `${session}.jsonl`));
+          if (!transcript.isFile() || String(transcript.dev) !== sample.device) {
+            throw new Error("A Claude Code transcript is on an unverified volume.");
+          }
+          paths.push(project);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        }
+      }
+      if (paths.length !== 1) throw new Error("Claude Code did not expose exactly one local store for a reviewed session.");
+      const project = paths[0]!;
+      try {
+        const marker = fs.lstatSync(path.join(project, session, "archived.json"));
+        if (!marker.isFile() || String(marker.dev) !== sample.device) {
+          throw new Error("A Claude Code archive marker is on an unverified volume.");
+        }
+        sample.allocated += allocatedBytes(marker);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      }
+    }
+    return [sample];
   }
 
   async unarchive(thread: NativeId): Promise<void> {
