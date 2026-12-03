@@ -312,23 +312,33 @@ pub struct SidebarTop {
     pub new: String,
 }
 
-/// The two candidate group headers (OPEN in the plan).
+/// The two candidate group headers (OPEN in the plan). In both the name is left-aligned and
+/// the count follows it directly, so nothing shifts when the count appears.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum GroupStyle {
-    /// Closed `api · 3`: the count in a fixed slot, secondary; open `api`; no glyph.
+    /// Closed `api · 3` (the ` · 3` secondary); open `api`; no glyph.
     G1,
-    /// A count button with a small + (closed) or − (open).
+    /// The name, then (8 apart) one small quiet count button: `3 +` closed, `3 −` open.
     G2,
 }
 
 /// A sidebar group header; the whole header is the toggle. The state's `open` says whether
-/// its rows show. A group with no threads has no toggle.
+/// its rows show. A group with no threads shows its name only and has no toggle. The trailing
+/// slot, right-aligned in caption-secondary, holds the target: `devbox`, or for an offline
+/// target `staging · offline` and then `Retry`.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GroupHeader {
     pub style: GroupStyle,
     pub name: String,
     pub count: u32,
+    pub target: String,
+    /// The target's connection word when it is not connected (`offline`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub connection: Option<String>,
+    /// The action beside it (`Retry`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retry: Option<String>,
 }
 
 /// `Worked for 3m 18s · 3 steps`: closed it says what it holds; open, its steps follow.
@@ -704,6 +714,7 @@ fn controls() -> Page {
         let (sid, sname, state, offset) = scrolls[i % 3];
         let id = if i < 3 { "scroll-v" } else { "scroll-h" };
         let c = Component::Scroll(Scroll { axis, mono, lines: lines.clone(), offset });
+        b.surface(SurfaceRole::Panel, [x, y, w, scroll_h]);
         b.captioned(format!("{id}.{sid}"), format!("{name} scrollbar · {sname}"), [x, y, w, scroll_h], state, c);
     }
     b.page
@@ -718,7 +729,7 @@ fn disclosure() -> Page {
     // Left: the sidebar's top and groups, G1 beside G2.
     let mut y_end = 0.0_f32;
     for ((x, w), (style, tag, caption)) in columns(left, half, 2).into_iter().zip([
-        (GroupStyle::G1, "g1", "G1 · count in a fixed slot, no glyph"),
+        (GroupStyle::G1, "g1", "G1 · count after the name, no glyph"),
         (GroupStyle::G2, "g2", "G2 · count button with + and −"),
     ]) {
         let mut y = MARGIN + CAPTION;
@@ -726,9 +737,21 @@ fn disclosure() -> Page {
         // The field sits at the panel's top, so the caption is above both by the one rule.
         let top_rect = [x + inner, y, w - inner * 2.0, control::HEIGHT];
         let mut cy = top_rect[1] + control::HEIGHT + space::S;
-        let header = |name: &str, count: u32| Component::GroupHeader(GroupHeader { style, name: s(name), count });
+        let header = |name: &str, count: u32, target: &str| {
+            Component::GroupHeader(GroupHeader { style, name: s(name), count, target: s(target), connection: None, retry: None })
+        };
+        let offline = |name: &str, count: u32, target: &str| {
+            Component::GroupHeader(GroupHeader {
+                style,
+                name: s(name),
+                count,
+                target: s(target),
+                connection: Some(s("offline")),
+                retry: Some(s("Retry")),
+            })
+        };
         let mut items: Vec<(String, f32, Interaction, Component)> = vec![
-            (s("header-open"), row::ONE, open, header("api", 2)),
+            (s("header-open"), row::ONE, open, header("api", 2, "devbox")),
             (
                 s("row-1"),
                 row::TWO,
@@ -753,10 +776,10 @@ fn disclosure() -> Page {
                     action: false,
                 }),
             ),
-            (s("header-folded"), row::ONE, Interaction::default(), header("search", 2)),
-            (s("header-empty"), row::ONE, Interaction::default(), header("web", 0)),
-            (s("header-hover"), row::ONE, Interaction { hovered: true, ..Interaction::default() }, header("yaac", 2)),
-            (s("header-focus"), row::ONE, Interaction { focused: true, ..Interaction::default() }, header("docs", 1)),
+            (s("header-folded"), row::ONE, Interaction::default(), header("search", 2, "gpu-box")),
+            (s("header-empty"), row::ONE, Interaction::default(), header("web", 0, "devbox")),
+            (s("header-hover"), row::ONE, Interaction { hovered: true, ..Interaction::default() }, header("yaac", 2, "devbox")),
+            (s("header-focus"), row::ONE, Interaction { focused: true, ..Interaction::default() }, offline("docs", 1, "staging")),
         ];
         let body: f32 = items.iter().map(|i| i.1).sum();
         let panel = [x, y, w, control::HEIGHT + space::S + body + inner];
