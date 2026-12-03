@@ -80,7 +80,7 @@ import { CompactionUnconfirmed } from "../providers/types.js";
 import { ProviderRegistry, type Instance } from "../providers/registry.js";
 import { restoreGeneratedImage } from "../providers/codex/mapping.js";
 import { Emitter } from "../util/emitter.js";
-import { ensureDir, nowIso, randomId, readJson, sha256Hex, writeJsonAtomic } from "../util/fsx.js";
+import { ensureDir, nowIso, randomId, readJson, sha256Hex, syncDirectory, writeJsonAtomic } from "../util/fsx.js";
 import { OUTPUT_HEAD_BYTES, Projection, applyDelta, clone, utf8Head } from "./items.js";
 import { CommandExplanations } from "./command-explanations.js";
 import { lastSeqOf, type JournalEntry, type JournalOptions } from "./journal.js";
@@ -444,7 +444,7 @@ export class Core {
       (bytes, name) => this.uploads.storeToolImage(bytes, name));
     for (const f of opts.factories) this.registry.registerKind(f);
     this.index = new ThreadIndex(opts.home, opts.cleanStart);
-    this.ops = new OpLog(path.join(opts.home, "ops.jsonl"));
+    this.ops = new OpLog(path.join(opts.home, "ops.jsonl"), undefined, !opts.cleanStart);
     this.channels = new Channels(opts.home, {
       thread: (id, nativeThreadId) => {
         const rt = id ? this.threads.get(id) : this.threadForDialog(nativeThreadId);
@@ -4806,6 +4806,18 @@ export class Core {
     for (const rt of this.threads.values()) {
       this.flushDeltas(rt);
       if (rt.journal && !rt.journal.close()) journalsSealed = false;
+      try {
+        if (!rt.deleted) syncDirectory(rt.dir);
+      } catch (error) {
+        this.opts.log(`stop: could not seal thread files: ${(error as Error).message}`);
+        journalsSealed = false;
+      }
+    }
+    try {
+      syncDirectory(this.threadsDir);
+    } catch (error) {
+      this.opts.log(`stop: could not seal the threads directory: ${(error as Error).message}`);
+      journalsSealed = false;
     }
     this.index.save();
     this.ops.close();

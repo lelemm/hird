@@ -11,6 +11,7 @@ export const fsio = {
   openSync: fs.openSync as (file: string, flags: string, mode?: number) => number,
   closeSync: fs.closeSync as (fd: number) => void,
   renameSync: fs.renameSync as (from: string, to: string) => void,
+  syncJournal: (fd: number) => fsyncMeasuredSync(fd, "journal/events.jsonl"),
 };
 
 /** Rename errors Windows gives for a file another handle holds (libuv: ACCESS_DENIED → EPERM, SHARING_VIOLATION → EBUSY). */
@@ -72,9 +73,9 @@ export function fsyncMeasuredSync(fd: number, kind: string): void {
 }
 
 /** Makes a published file name durable on platforms that can sync a directory. */
-export function syncDirectory(file: string): void {
+export function syncDirectory(dir: string): void {
   if (process.platform === "win32") return;
-  const fd = fs.openSync(path.dirname(file), "r");
+  const fd = fs.openSync(dir, "r");
   try {
     fsyncMeasuredSync(fd, "directory");
   } finally {

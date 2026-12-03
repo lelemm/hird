@@ -73,10 +73,34 @@ export interface DaemonConfig {
 interface StateFile {
   stateFormat: number;
   clean: boolean;
+  legacyCheckpoint?: true;
 }
 
 export function defaultHome(env: NodeJS.ProcessEnv = process.env): string {
   return path.resolve(env.YAAC_HOME ?? path.join(os.homedir(), ".yaac"));
+}
+
+/** Offline load inspection uses the current durable marker, never a status from the report. */
+export function readLoadReport(home: string): string {
+  let sample = "";
+  try {
+    sample = fs.readFileSync(path.join(home, "logs", "yaacd-load.txt"), "utf8")
+      .split("\n").filter((line) => !line.startsWith("mesh downgrade:")).join("\n");
+  } catch {
+    // The marker can be inspected even if diagnostics could not be written.
+  }
+  let stoppedSafely = false;
+  try {
+    const state = readJson<StateFile>(path.join(home, "state.json"));
+    stoppedSafely = state?.stateFormat === STATE_FORMAT && state.clean === true
+      && state.legacyCheckpoint === true && !fs.existsSync(path.join(home, "run", "yaacd.pid"));
+  } catch {
+    // An unverified state must be reopened and cleanly closed by the same build first.
+  }
+  const downgrade = stoppedSafely
+    ? "mesh downgrade: clean stop verified; the legacy pair and retention state are saved"
+    : "mesh downgrade: requires a verified clean stop of this build before starting an older daemon";
+  return `${downgrade}\n${sample}`;
 }
 
 export function targetFacts(): TargetFacts {
@@ -215,11 +239,11 @@ export class Daemon implements FrozenCoreHost {
       if (state && state.stateFormat > STATE_FORMAT) {
         throw new Error(`the state in ${config.home} was written by a newer yaacd (state format ${state.stateFormat}); daemons only move forward`);
       }
+      writeJsonAtomic(stateFile, { stateFormat: STATE_FORMAT, clean: false } satisfies StateFile);
+      syncDirectory(config.home);
       daemon = new Daemon(config, state?.clean === true);
       daemon.server = server;
       if (server && process.platform !== "win32") daemon.socketId = fileId(socket);
-      writeJsonAtomic(stateFile, { stateFormat: STATE_FORMAT, clean: false } satisfies StateFile);
-      syncDirectory(stateFile);
       await daemon.core.start();
       daemon.mesh.start();
       if (server) await daemon.startChannels();
@@ -372,17 +396,13 @@ export class Daemon implements FrozenCoreHost {
     ];
   }
 
-  private async dumpLoad(lines: string[], stoppedCleanly?: boolean): Promise<void> {
-    if (stoppedCleanly !== undefined) await this.loadDumpPending;
+  private async dumpLoad(lines: string[], final = false): Promise<void> {
+    if (final) await this.loadDumpPending;
     else if (this.loadDumpPending || this.stopping) return;
     const dump = path.join(this.config.home, "logs", "yaacd-load.txt");
     const index = path.join(this.config.home, "index.json");
     const context = this.loadContext();
-    if (stoppedCleanly !== undefined) {
-      context[0] = stoppedCleanly
-        ? "mesh downgrade: this daemon stopped cleanly and saved legacy pair sequences"
-        : "mesh downgrade: start and cleanly stop this build once before using an older daemon";
-    }
+    context[0] = "historical load sample; run yaacd load to inspect the current downgrade marker";
     const tmp = `${dump}.${process.pid}.tmp`;
     this.loadDumpPending = (async () => {
       try {
@@ -474,9 +494,9 @@ export class Daemon implements FrozenCoreHost {
       // Keep the pid file as the ownership marker until all writes are complete.
       if (!this.server || this.ownsPidFile()) {
         const stateFile = path.join(this.config.home, "state.json");
-        writeJsonAtomic(stateFile, { stateFormat: STATE_FORMAT, clean } satisfies StateFile);
-        syncDirectory(stateFile);
-        await this.dumpLoad(this.load.lines(), clean);
+        writeJsonAtomic(stateFile, { stateFormat: STATE_FORMAT, clean, ...(clean ? { legacyCheckpoint: true } : {}) } satisfies StateFile);
+        syncDirectory(this.config.home);
+        await this.dumpLoad(this.load.lines(), true);
         if (this.server) {
           if (process.platform === "win32") removePipeKey(this.socketPath);
           else if (this.ownsSocket()) fs.rmSync(this.socketPath, { force: true });

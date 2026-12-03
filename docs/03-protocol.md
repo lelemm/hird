@@ -629,6 +629,9 @@ a client is attached. A journal position is a pair:
   surviving entries and assigns a new epoch. Windows also assigns a new epoch on clean
   restart because its Node filesystem interface cannot sync the directory entries.
 - **`seq`** increases by one per event within an epoch and is never reused.
+  Before marking a stop clean, the daemon syncs the journal data that was appended or
+  recovered without proof of a barrier. Replay may require both the primary and fallback
+  files. A failure leaves the stop unclean.
 
 ```
 UI:     thread/subscribe { threadId, epoch: 3, afterSeq: 398 }
@@ -655,8 +658,6 @@ yaacd:  { mode: "replay", epoch: 3, fromSeq: 399, headSeq: 431, control: "free" 
   acknowledgements. The daemon records each position in memory and checkpoints cursors at
   most every 30 seconds. A crash can lose that checkpoint without losing events. The hub
   resumes from its own stored position and discards any overlap by epoch and sequence.
-  Older hubs already report ordinary WAL/NORMAL commits. A machine or power failure may
-  roll back an acked cache position when such a hub is paired with either daemon version.
   Older hubs send this same message after a SQLite transaction without requiring a WAL
   checkpoint. A daemon still accepts those acknowledgements for compatibility, so an older
   hub can lose its last cache writes in a power failure after the daemon trimmed them.
@@ -668,9 +669,11 @@ yaacd:  { mode: "replay", epoch: 3, fromSeq: 399, headSeq: 431, control: "free" 
   across it sees the finished item instead of the deltas — same result, fewer bytes.
 - **Trimming.** Arrival of an ack performs no disk I/O. Maintenance can drop a prefix that
   all retained clients acknowledged when it reclaims at least 1 MiB. Compaction folds deltas
-  and reclaims that prefix in one rewrite. A client last
-  seen more than seven days ago no longer holds the journal back. A client returning before
-  the retained boundary gets a `reset`.
+  and reclaims that prefix in one rewrite. A client last seen more than seven days ago no
+  longer holds the journal back. A client returning before the retained boundary gets a
+  `reset`. When a restart could have lost a client's cursor, the daemon defers ack-based
+  reclamation for a full lease. A clean stop exports this limit as an expiring lease that a
+  legacy daemon can read.
 - **Ceiling.** A per-thread size cap trims the oldest events as a last resort. That can turn a
   replay into a `reset`; it cannot lose conversation content where the harness keeps the
   transcript.

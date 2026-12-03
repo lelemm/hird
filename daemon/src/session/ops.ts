@@ -39,10 +39,17 @@ export class OpLog {
   constructor(
     private readonly file: string,
     private readonly reconcile: Reconciler = async () => null,
+    dirtyStart = false,
   ) {
     fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
     this.load();
     this.fd = fs.openSync(file, "a", 0o600);
+    try {
+      if (dirtyStart) fsyncMeasuredSync(this.fd, "ops.jsonl");
+    } catch (error) {
+      fs.closeSync(this.fd);
+      throw error;
+    }
   }
 
   private load(): void {

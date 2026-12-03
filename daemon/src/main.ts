@@ -5,6 +5,7 @@
 //   yaacd channel    debug bridge to the local channel endpoint
 //   yaacd mcp        the `yaac` MCP server on stdio, for one harness thread (started by the
 //                    harness; see src/mesh/bridge.ts)
+//   yaacd load       inspect the latest load sample and the current stop marker
 //   yaacd version    print the build
 //
 // Environment: YAAC_HOME (state directory, default ~/.yaac), YAAC_SOCKET (socket path),
@@ -122,12 +123,17 @@ async function main(): Promise<void> {
       await runBridge(process.env, [process.argv[1]!]);
       return;
     }
+    case "load": {
+      const { defaultHome, readLoadReport } = await import("./session/daemon.js");
+      process.stdout.write(readLoadReport(defaultHome()));
+      return;
+    }
     case "version":
     case "--version":
       process.stdout.write(`${BUILD}\n`);
       return;
     default:
-      process.stderr.write("usage: yaacd serve [--idle-timeout <ms>] | yaacd connect | yaacd channel --name <app> | yaacd mcp | yaacd version\n");
+      process.stderr.write("usage: yaacd serve [--idle-timeout <ms>] | yaacd connect | yaacd channel --name <app> | yaacd mcp | yaacd load | yaacd version\n");
       process.exit(2);
   }
 }

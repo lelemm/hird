@@ -874,6 +874,9 @@ every ten seconds. It logs the heaviest synchronous disk stores in a window wher
 maximum observed event-loop delay exceeded 100 ms. The `load` section combines 10-second
 event-loop and CPU samples with process-lifetime timing histograms, counters, and current
 journal and transport sizes. The interval can lag when the loop is blocked.
+Run `yaacd load` on a target to print its latest sample with the current downgrade status.
+The command verifies the durable stop marker and checks that the daemon has released the
+state directory. The periodic sample is historical.
 
 Run `yaac hub --load` on the machine serving the hub to collect its latest sample and request
 each connected target's load section over the regular target connection. The command uses

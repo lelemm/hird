@@ -316,8 +316,9 @@ export class MeshStore {
 
   /** Publish recovered pair sequences before allowing a return to a pre-log-recovery build. */
   saveForDowngrade(): void {
+    fsyncMeasuredSync(this.fd, "mesh/messages.jsonl");
     this.save();
-    syncDirectory(this.stateFile);
+    syncDirectory(this.dir);
   }
 
   thread(id: string): ThreadMesh {

@@ -406,6 +406,92 @@ test("an unclean resume retains a slow client's uncheckpointed lease", () => {
   }
 });
 
+test("clean close syncs inherited primary and fallback tails before sealing the recovered epoch", () => {
+  const home = tmpHome();
+  const dir = path.join(home, "journal");
+  const events = path.join(dir, "events.jsonl");
+  const fallback = path.join(dir, "events.append.jsonl");
+  const first = journalIn(dir);
+  first.append({ type: "itemStarted", item: item("a", "", "inProgress") }, undefined, true);
+  first.close();
+  try {
+    const durable = new Map([[events, fs.readFileSync(events)]]);
+    const line = (seq: number, delta: string) => JSON.stringify({ seq, event: { type: "itemDelta", itemId: "a", field: "text", delta } }) + "\n";
+    // The first process died, leaving its writes visible in cache. Its original disk image
+    // covered only seq 1. The partial fallback line is truncated on recovery.
+    fs.appendFileSync(events, line(2, "primary"));
+    fs.writeFileSync(fallback, line(3, " fallback") + '{"seq":4');
+    const handles = new Map<number, string>();
+    fsio.openSync = (file, flags, mode) => {
+      const fd = real.openSync(file, flags, mode);
+      handles.set(fd, file);
+      return fd;
+    };
+    fsio.syncJournal = (fd) => {
+      real.syncJournal(fd);
+      const file = handles.get(fd)!;
+      durable.set(file, fs.readFileSync(file));
+    };
+
+    const recovered = Journal.open(dir, { ...DEFAULT_JOURNAL_OPTIONS, uncleanStartAt: Date.now() }, false);
+    assert.equal(recovered.headSeq, 3);
+    assert.equal(recovered.close(), true);
+    assert.ok(durable.has(fallback), "the fallback inode was synced");
+    assert.equal(durable.get(events)!.toString().split("\n").filter(Boolean).length, 2);
+    // The second failure loses only work still outside the barriers reached during close.
+    for (const [file, bytes] of durable) fs.writeFileSync(file, bytes);
+    const sealed = Journal.open(dir, DEFAULT_JOURNAL_OPTIONS, false);
+    try {
+      assert.equal(sealed.epoch, recovered.epoch);
+      assert.equal(sealed.canReplay(recovered.epoch, 1), true);
+      assert.equal(sealed.append({ type: "itemDelta", itemId: "a", field: "text", delta: " new" }).seq, 4);
+      assert.deepEqual(sealed.entries().map(({ seq }) => seq), [1, 2, 3, 4]);
+    } finally {
+      sealed.close();
+    }
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("failure syncing a recovered data inode withholds clean sealing", () => {
+  const home = tmpHome();
+  const dir = path.join(home, "journal");
+  const first = journalIn(dir);
+  fill(first);
+  first.close();
+  try {
+    const recovered = Journal.open(dir, { ...DEFAULT_JOURNAL_OPTIONS, uncleanStartAt: Date.now() }, false);
+    fsio.syncJournal = () => { throw new Error("inherited data fsync failed"); };
+    assert.equal(recovered.close(), false);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("a clean downgrade exports the unexpired recovery fence as a legacy lease", () => {
+  const home = tmpHome();
+  const dir = path.join(home, "journal");
+  const start = Date.now();
+  const first = journalIn(dir);
+  fill(first);
+  first.close();
+  try {
+    const recovered = Journal.open(dir, { ...DEFAULT_JOURNAL_OPTIONS, uncleanStartAt: start }, false);
+    recovered.ack("fast", recovered.epoch, 5, start);
+    assert.equal(recovered.close(), true);
+
+    const legacy = JSON.parse(fs.readFileSync(path.join(dir, "meta.json"), "utf8"));
+    const leases = Object.values(legacy.acks) as Array<{ seq: number; at: number }>;
+    const withinLease = start + DEFAULT_JOURNAL_OPTIONS.ackRetentionMs - 1;
+    const retained = leases.filter(({ at }) => withinLease - at <= DEFAULT_JOURNAL_OPTIONS.ackRetentionMs);
+    assert.equal(Math.min(...retained.map(({ seq }) => seq)), legacy.trimmedThrough);
+    assert.equal(legacy.acks.fast.seq, 5);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test("a crash before an ack checkpoint preserves the original journal positions and replay", () => {
   const home = tmpHome();
   const dir = path.join(home, "journal");

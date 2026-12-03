@@ -13,7 +13,7 @@ import { client, FAKE, fakeOf, opId, sleep, startDaemon, startThread, TestClient
 import { meshAgentCall } from "../src/providers/agentcalls.js";
 import { addressOf, childOf, itemsOf, kinds, startAllowed, stateOf, toolOutputs, untilIdle, untilTool } from "./mesh-helpers.js";
 import { InputOutcomeUnknown, type HarnessProvider } from "../src/providers/types.js";
-import type { Daemon } from "../src/session/daemon.js";
+import { readLoadReport, type Daemon } from "../src/session/daemon.js";
 import { MeshStore } from "../src/mesh/store.js";
 import { encodeMessageFrame } from "../src/protocol/frame.js";
 import { encodeMessage } from "../src/protocol/rpc.js";
@@ -705,8 +705,31 @@ test("a dirty mesh stop recovers the pair and a clean stop checkpoints it for th
     }
     assert.equal(legacySeq() + 1, 3, "the old reader only consults state.json");
     assert.equal(JSON.parse(fs.readFileSync(path.join(home, "state.json"), "utf8")).clean, true);
-    assert.match(fs.readFileSync(path.join(home, "logs", "yaacd-load.txt"), "utf8"), /stopped cleanly and saved legacy pair sequences/);
+    assert.match(readLoadReport(home), /clean stop verified/);
   } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("offline load inspection does not certify a fresh dirty run after dump I/O fails", async () => {
+  const home = tmpHome("ym-");
+  const dump = path.join(home, "logs", "yaacd-load.txt");
+  const temp = `${dump}.${process.pid}.tmp`;
+  let daemon = await startDaemon(home, { mesh: MESH_OPTS });
+  try {
+    await daemon.stop("test");
+    assert.match(readLoadReport(home), /clean stop verified/);
+    // Keep a legacy dump behind while injection prevents this run from replacing it.
+    fs.writeFileSync(dump, "mesh downgrade: this daemon stopped cleanly and saved legacy pair sequences\n");
+    fs.mkdirSync(temp);
+    daemon = await startDaemon(home, { mesh: MESH_OPTS });
+    assert.equal(JSON.parse(fs.readFileSync(path.join(home, "state.json"), "utf8")).clean, false);
+    assert.match(fs.readFileSync(dump, "utf8"), /stopped cleanly/);
+    const inspected = readLoadReport(home);
+    assert.match(inspected, /requires a verified clean stop/);
+    assert.doesNotMatch(inspected, /clean stop verified|stopped cleanly/);
+  } finally {
+    await daemon.stop("test");
     fs.rmSync(home, { recursive: true, force: true });
   }
 });

@@ -241,9 +241,11 @@ targets. This keeps the attach and target messages unchanged.
 report.
 
 **Proposed.** After an unclean restart, fence old journal epochs and retain the existing
-prefix until potentially missing acknowledgement leases expire. Sync ordinary appends
-and checkpoint all known cursors at clean exit. Return to an older daemon after a clean
-stop of the new build, which checkpoints recovered mesh pair sequences.
+prefix until potentially missing acknowledgement leases expire. Sync locally appended and
+recovered journal data before sealing the cursor and writing the clean marker. Export an
+active recovery lease in the legacy cursor format. Before returning to an older daemon,
+verify the current marker using `yaacd load`. The clean stop checkpoints recovered mesh
+pair sequences.
 
 ## Proposed
 

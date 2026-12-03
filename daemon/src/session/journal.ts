@@ -51,6 +51,10 @@ interface MetaFile {
   acks?: AckPositions;
 }
 
+// The legacy reader uses this lease like any other client cursor. It preserves the
+// conservative low water mark even though that reader does not know retentionFenceUntil.
+const LEGACY_RECOVERY_LEASE = "\u0000yaac:retention-recovery";
+
 type AckPositions = Record<string, { seq: number; at: number }>;
 interface AckCheckpoint {
   epoch: number;
@@ -103,6 +107,7 @@ export class Journal {
   private rewriteFailing = false;
   private closed = false;
   private unsyncedEvents = false;
+  private readonly recoveredUnsyncedFiles = new Set<string>();
 
   private constructor(
     readonly dir: string,
@@ -174,7 +179,7 @@ export class Journal {
     const last = this.list.at(-1);
     if (last) this.meta.headSeq = lastSeqOf(last);
     this.writeMeta();
-    syncDirectory(this.metaFile);
+    syncDirectory(this.dir);
   }
 
   private static setAside(file: string): void {
@@ -188,6 +193,7 @@ export class Journal {
       this.list = [];
       this.sizes = [];
       this.bytes = 0;
+      this.recoveredUnsyncedFiles.clear();
       this.meta = { epoch: this.meta.epoch + 1, headSeq: 0, trimmedThrough: 0, complete: false };
       this.writeMeta();
     }
@@ -240,6 +246,7 @@ export class Journal {
       }
     }
     if (cut < text.length) fs.truncateSync(file, Buffer.byteLength(text.slice(0, cut), "utf8"));
+    if (cut < text.length || this.opts.uncleanStartAt !== undefined) this.recoveredUnsyncedFiles.add(file);
     return true;
   }
 
@@ -293,7 +300,8 @@ export class Journal {
     fs.writeFileSync(this.fd, line);
     this.unsyncedEvents = true;
     if (durable || this.usingFallback) {
-      fsyncMeasuredSync(this.fd, "journal/events.jsonl");
+      fsio.syncJournal(this.fd);
+      this.recoveredUnsyncedFiles.delete(this.usingFallback ? this.fallbackFile : this.eventsFile);
       this.unsyncedEvents = false;
     }
     this.meta.headSeq = entry.seq;
@@ -409,6 +417,11 @@ export class Journal {
     // snapshot before a later ack arrived at the same journal.
     if (atShutdown) {
       Object.assign(this.acks, atShutdown);
+      const recovery = this.acks[LEGACY_RECOVERY_LEASE];
+      if (recovery) {
+        this.meta.retentionFenceUntil = Math.max(this.meta.retentionFenceUntil ?? 0, recovery.at + this.opts.ackRetentionMs);
+        delete this.acks[LEGACY_RECOVERY_LEASE];
+      }
       return;
     }
     try {
@@ -543,6 +556,7 @@ export class Journal {
     }
     if (swapped) {
       this.unsyncedEvents = false;
+      this.recoveredUnsyncedFiles.clear();
       this.list = entries;
       this.sizes = lines.map((l) => Buffer.byteLength(l, "utf8"));
       this.bytes = this.sizes.reduce((a, b) => a + b, 0);
@@ -600,6 +614,33 @@ export class Journal {
     writeJsonAtomic(this.metaFile, this.meta);
   }
 
+  private sealData(): void {
+    const appendFile = this.usingFallback ? this.fallbackFile : this.eventsFile;
+    if (this.fd !== null && (this.unsyncedEvents || this.recoveredUnsyncedFiles.has(appendFile))) {
+      fsio.syncJournal(this.fd);
+    }
+    // After an interrupted reopen or swap, replay can need both inodes.
+    for (const file of this.recoveredUnsyncedFiles) {
+      if (file === appendFile) continue;
+      const fd = fsio.openSync(file, "r+");
+      try {
+        fsio.syncJournal(fd);
+      } finally {
+        fsio.closeSync(fd);
+      }
+    }
+  }
+
+  private cursorsForClose(now: number): AckPositions {
+    this.lowestAck(now); // Discard expired leases before publishing the checkpoint.
+    const fence = this.meta.retentionFenceUntil ?? 0;
+    if (fence <= now) return this.acks;
+    return {
+      ...this.acks,
+      [LEGACY_RECOVERY_LEASE]: { seq: this.trimmedThrough, at: fence - this.opts.ackRetentionMs },
+    };
+  }
+
   /** Returns whether this journal can be reopened under its current epoch after clean exit. */
   close(): boolean {
     if (this.closed) return false;
@@ -607,10 +648,9 @@ export class Journal {
     clearTimeout(this.retryAppend);
     clearTimeout(this.ackTimer);
     try {
-      if (this.unsyncedEvents && this.fd !== null) fsyncMeasuredSync(this.fd, "journal/events.jsonl");
-      this.lowestAck(Date.now());
-      writeJsonAtomic(this.metaFile, { ...this.meta, acks: this.acks });
-      syncDirectory(this.metaFile);
+      this.sealData();
+      writeJsonAtomic(this.metaFile, { ...this.meta, acks: this.cursorsForClose(Date.now()) });
+      syncDirectory(this.dir);
       return true;
     } catch (error) {
       this.opts.log?.(`journal ${this.dir}: could not seal the journal for clean restart: ${(error as Error).message}`);
