@@ -75,6 +75,8 @@ pub struct MuteDialog {
     pub date_text: String,
     /// The calendar dropdown under the date field is open (D112).
     pub calendar_open: bool,
+    /// The calendar's keyboard cursor (a day; the shown month follows it).
+    pub cursor: (i64, u32, u32),
     /// A bulk mute (D138): every thread the choice applies to (`key` is the first). Empty for
     /// one thread.
     pub many: Vec<ThreadKey>,
@@ -125,6 +127,7 @@ impl MuteDialog {
             month: (later.year, later.month),
             date_text: date_label((later.year, later.month, later.day)),
             calendar_open: false,
+            cursor: (later.year, later.month, later.day),
             many: Vec::new(),
         }
     }
@@ -149,6 +152,7 @@ impl MuteDialog {
             d.time = format!("{:02}:{:02}", l.hour, l.minute);
             d.month = (l.year, l.month);
             d.date_text = date_label(d.date);
+            d.cursor = d.date;
         }
         d
     }
@@ -159,6 +163,7 @@ impl MuteDialog {
         if let Some(date) = parse_date(&self.date_text) {
             self.date = date;
             self.month = (date.0, date.1);
+            self.cursor = date;
         }
     }
 
@@ -221,6 +226,51 @@ impl MuteDialog {
             MuteOutcome::Mute(Some(t)) => Some(format!("until {}", time::moment_in(t, zone))),
             _ => None,
         }
+    }
+
+    /// Opens or closes the calendar; it opens on the chosen date's month, the cursor on it.
+    pub fn toggle_calendar(&mut self) {
+        self.calendar_open = !self.calendar_open;
+        self.month = (self.date.0, self.date.1);
+        self.cursor = self.date;
+        self.choice = MuteChoice::Until;
+    }
+
+    /// The calendar's cursor moved by `days` (Left/Right one, Up/Down seven); the shown month
+    /// follows it.
+    pub fn move_cursor(&mut self, days: i64) {
+        let (mut y, mut m, d) = self.cursor;
+        let mut d = i64::from(d) + days;
+        while d < 1 {
+            (y, m) = if m == 1 { (y - 1, 12) } else { (y, m - 1) };
+            d += i64::from(time::days_in_month(y, m));
+        }
+        while d > i64::from(time::days_in_month(y, m)) {
+            d -= i64::from(time::days_in_month(y, m));
+            (y, m) = if m == 12 { (y + 1, 1) } else { (y, m + 1) };
+        }
+        self.cursor = (y, m, u32::try_from(d).unwrap_or(1));
+        self.month = (y, m);
+    }
+
+    /// The calendar moved by `delta` months (PageUp/PageDown, its arrows): the cursor keeps its
+    /// day where the month has it.
+    pub fn shift_cursor_month(&mut self, delta: i32) {
+        self.shift_month(delta);
+        let (y, m) = self.month;
+        self.cursor = (y, m, self.cursor.2.min(time::days_in_month(y, m)));
+    }
+
+    /// Enter on the cursor: its day becomes the date (and the calendar closes) unless it is
+    /// past. Whether it was chosen.
+    pub fn choose_cursor(&mut self, now: i64, zone: Zone) -> bool {
+        let (y, m, d) = self.cursor;
+        self.month = (y, m);
+        if self.day_is_past(d, now, zone) {
+            return false;
+        }
+        self.pick_day(d);
+        true
     }
 
     /// Move the date picker by `delta` months.
@@ -449,4 +499,24 @@ mod tests {
         assert_eq!(d.month, (2026, 11));
         assert!(d.day_is_past(30, now, zone));
     }
+
+    #[test]
+    fn the_calendar_cursor_crosses_months_and_skips_past_days() {
+        let zone = Zone::UTC;
+        let now = time::from_local(2026, 11, 20, 9, 0, zone);
+        let mut d = MuteDialog::new(ThreadKey::new("local", "t"), "t", now, zone);
+        d.toggle_calendar();
+        assert_eq!(d.cursor, (2026, 11, 20));
+        d.move_cursor(14);
+        assert_eq!((d.cursor, d.month), ((2026, 12, 4), (2026, 12)));
+        d.shift_cursor_month(-1);
+        assert_eq!(d.cursor, (2026, 11, 4));
+        assert!(!d.choose_cursor(now, zone), "a past day is not chosen");
+        d.move_cursor(-7 * 6);
+        assert_eq!(d.cursor.1, 9);
+        d.cursor = (2026, 11, 30);
+        assert!(d.choose_cursor(now, zone));
+        assert_eq!((d.date, d.calendar_open), ((2026, 11, 30), false));
+    }
+
 }
