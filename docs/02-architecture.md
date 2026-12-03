@@ -951,6 +951,9 @@ seal any inherited journals. Two workers flush the replay data and publish its m
 off the event loop. `yaacd load` reports progress, and the root stays unclean until the
 work finishes. Changes to positions, leases, replay coverage, recovered data or file names
 also require their own barriers before a clean marker.
+Journal maintenance checks the home writer claim and the journal's lifetime before
+replacing files. A closing writer drains admitted cursor maintenance, including its
+temporary file cleanup, before releasing the home.
 
 ## Footprint budget
 

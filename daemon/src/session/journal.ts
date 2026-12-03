@@ -74,6 +74,8 @@ function validateAcks(file: string, acks: unknown): void {
 }
 
 export interface JournalOptions {
+  /** The home writer claim, including while event commits still use the legacy path. */
+  owner?: Persistence;
   persistence?: Persistence;
   /** Per-thread size cap in bytes; the oldest events are trimmed beyond it. */
   ceilingBytes: number;
@@ -158,6 +160,7 @@ export class Journal {
 
   /** Opens (or creates) the journal in `dir`. `fresh`: a newly created thread. */
   static open(dir: string, opts: JournalOptions, fresh: boolean): Journal {
+    (opts.owner ?? opts.persistence)?.assertWritable(`journal ${dir}`);
     ensureDir(dir);
     const metaFile = path.join(dir, "meta.json");
     const eventsFile = path.join(dir, "events.jsonl");
@@ -304,6 +307,7 @@ export class Journal {
   }
 
   private openWriter(file: string): { file: string; fd: number } {
+    this.assertOpen();
     const exists = fs.existsSync(file);
     const fd = fsio.openSync(file, "a", 0o600);
     if (!exists) this.unpublishedName = true;
@@ -311,18 +315,21 @@ export class Journal {
   }
 
   private syncData(file: string, fd: number): void {
+    this.assertOwner();
     fsio.syncJournal(fd);
     this.unsyncedFiles.delete(file);
     this.syncNames();
   }
 
   private syncNames(): void {
+    this.assertOwner();
     if (!this.unpublishedName) return;
     fsio.syncJournalDirectory(this.dir);
     this.unpublishedName = false;
   }
 
   private removeFallback(): void {
+    this.assertOpen();
     const hadEvents = (fs.lstatSync(this.fallbackFile, { throwIfNoEntry: false })?.size ?? 0) > 0;
     fs.rmSync(this.fallbackFile, { force: true });
     // A leftover empty fallback has no effect on replay or cursor coverage.
@@ -331,6 +338,7 @@ export class Journal {
   }
 
   private syncClosedFile(file: string): void {
+    this.assertOwner();
     const fd = fsio.openSync(file, "r+");
     try {
       this.syncData(file, fd);
@@ -406,11 +414,11 @@ export class Journal {
   private writeEntry(event: ThreadEvent, meta: EntryMeta | undefined, durable: boolean,
     deferred?: Required<Pick<PendingEntry, "resolve" | "reject">>,
   ): PendingEntry {
+    this.assertOpen();
     const entry: JournalEntry = { seq: (this.pending.at(-1)?.entry.seq ?? this.meta.headSeq) + 1, event };
     if (meta) entry.meta = meta;
     const line = `${JSON.stringify(entry)}\n`;
     if (this.appendFailure) throw this.appendFailure.error;
-    if (this.closed) throw new Error("journal is closed");
     const writer = this.writer ?? this.openReplayWriter(false);
     const bytes = Buffer.byteLength(line, "utf8");
     const queued = deferred !== undefined || this.pending.length > 0;
@@ -560,6 +568,7 @@ export class Journal {
    * (0 when the rewrite failed: the journal is then left as it was).
    */
   compact(now = Date.now()): number {
+    this.assertOpen();
     if (this.usingFallback) return 0;
     const completed = new Set<string>();
     for (const e of this.list) if (e.event.type === "itemCompleted") completed.add(e.event.item.id);
@@ -599,6 +608,7 @@ export class Journal {
   /** Records the already committed client position without doing disk I/O. */
   ack(client: string, epoch: number, seq: number, now = Date.now()): void {
     if (this.closed || epoch !== this.meta.epoch || !Number.isSafeInteger(seq) || seq < 0) return;
+    this.assertOwner();
     const prev = this.acks[client];
     const next = Math.min(Math.max(seq, prev?.seq ?? 0), this.meta.headSeq);
     if (prev?.seq === next) {
@@ -614,6 +624,8 @@ export class Journal {
 
   /** Marks a client as seen, without moving its position. */
   touch(client: string, now = Date.now()): void {
+    if (this.closed) return;
+    this.assertOwner();
     const prev = this.acks[client];
     if (prev && prev.at !== now) {
       prev.at = now;
@@ -662,7 +674,16 @@ export class Journal {
     if (this.closed || this.ackTimer || this.ackWriting || !this.ackDirty) return;
     this.ackTimer = setTimeout(() => {
       this.ackTimer = undefined;
-      this.ackWriting = this.checkpointAcks().finally(() => {
+      const write = async () => {
+        try {
+          const owner = this.owner;
+          if (owner) await owner.runMaintenance(() => this.checkpointAcks());
+          else await this.checkpointAcks();
+        } catch (error) {
+          this.opts.log?.(`journal ${this.dir}: could not start an ack checkpoint: ${error}`);
+        }
+      };
+      this.ackWriting = write().finally(() => {
         this.ackWriting = undefined;
         this.scheduleAckCheckpoint();
       });
@@ -671,6 +692,8 @@ export class Journal {
   }
 
   private async checkpointAcks(): Promise<void> {
+    if (this.closed) return;
+    this.assertOpen();
     const started = performance.now();
     this.ackDirty = false;
     const tmp = path.join(this.dir, randomId("acks.json.tmp-"));
@@ -678,7 +701,10 @@ export class Journal {
       this.lowestAck(Date.now());
       // A best-effort checkpoint of client state. No event or replay boundary depends on it.
       await fs.promises.writeFile(tmp, JSON.stringify({ epoch: this.epoch, acks: this.acks }), { mode: 0o600 });
-      if (!this.closed) await fs.promises.rename(tmp, this.ackFile);
+      if (!this.closed) {
+        this.assertOpen();
+        await fs.promises.rename(tmp, this.ackFile);
+      }
       this.ackFailing = false;
     } catch (e) {
       if (!this.closed && !this.ackFailing) this.opts.log?.(`journal ${this.dir}: could not save ack checkpoint: ${(e as Error).message}`);
@@ -695,6 +721,7 @@ export class Journal {
 
   /** Drops every event at or below `seq`. */
   trimThrough(seq: number): void {
+    this.assertOpen();
     if (this.usingFallback) return;
     const idx = this.indexAfter(seq);
     // A compacted entry straddling `seq` is kept whole; the trim point is what is really gone.
@@ -730,6 +757,7 @@ export class Journal {
    * next event can be persisted even if Windows denies reopening the primary file.
    */
   private rewrite(entries: JournalEntry[]): boolean {
+    this.assertOpen();
     if (this.syncTask || this.appendFailure || Date.now() < this.rewriteRetryAt) return false;
     const lines = entries.map((e) => `${JSON.stringify(e)}\n`);
     const tmp = `${this.eventsFile}.tmp`;
@@ -807,10 +835,14 @@ export class Journal {
     if (this.retryAppend || this.closed || this.appendFailure) return;
     this.retryAppend = setTimeout(() => {
       this.retryAppend = undefined;
-      if (!this.usingFallback) return;
-      this.rewrite(this.list);
-      if (this.usingFallback) this.scheduleAppendRecovery();
-      else if (this.bytes > this.opts.ceilingBytes) this.enforceCeiling();
+      if (this.closed || !this.usingFallback) return;
+      try {
+        this.rewrite(this.list);
+        if (this.usingFallback) this.scheduleAppendRecovery();
+        else if (this.bytes > this.opts.ceilingBytes) this.enforceCeiling();
+      } catch (error) {
+        this.opts.log?.(`journal ${this.dir}: could not run append recovery: ${error}`);
+      }
     }, Math.max(20, this.rewriteRetryAt - Date.now()));
     this.retryAppend.unref();
   }
@@ -833,7 +865,8 @@ export class Journal {
     }
   }
 
-  writeMeta(): void {
+  private writeMeta(): void {
+    this.assertOpen();
     writeJsonAtomic(this.metaFile, this.meta);
     this.unpublishedName = true;
     this.checkpointDirty = true;
@@ -871,6 +904,7 @@ export class Journal {
     clearTimeout(this.retryAppend);
     clearTimeout(this.ackTimer);
     try {
+      this.assertOwner();
       if (this.appendFailure) throw this.appendFailure.error;
       for (const file of this.unsyncedFiles) {
         const handle = await fs.promises.open(file, "r+");
@@ -900,6 +934,7 @@ export class Journal {
     clearTimeout(this.retryAppend);
     clearTimeout(this.ackTimer);
     try {
+      this.assertOwner();
       if (!this.checkpointDirty && !this.appendFailure && !this.unsyncedFiles.size && !this.unpublishedName) return true;
       this.sealData();
       writeJsonAtomic(this.metaFile, this.metadataForClose());
@@ -925,8 +960,22 @@ export class Journal {
 
   /** Deletes the journal's files (thread deleted). */
   destroy(): void {
+    this.assertOpen();
     this.abandon();
     fs.rmSync(this.dir, { recursive: true, force: true });
+  }
+
+  private get owner(): Persistence | undefined {
+    return this.opts.owner ?? this.opts.persistence;
+  }
+
+  private assertOwner(): void {
+    this.owner?.assertWritable(`journal ${this.dir}`);
+  }
+
+  private assertOpen(): void {
+    if (this.closed) throw new Error(`journal ${this.dir} is closed`);
+    this.assertOwner();
   }
 }
 

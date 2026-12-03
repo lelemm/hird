@@ -159,6 +159,12 @@ export class Persistence {
     return this.trackBarrier(this.perform(() => syncDir(dir)));
   }
 
+  /** Retains the home for admitted maintenance, including cleanup of its temporary file. */
+  runMaintenance(job: () => Promise<void>): Promise<void> {
+    this.assertWritable("storage maintenance");
+    return this.trackBarrier(this.perform(job));
+  }
+
   private pump(): void {
     while (this.active < MAX_RUNNING) {
       const task = this.pending.shift();

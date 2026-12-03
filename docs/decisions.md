@@ -273,8 +273,9 @@ Verify the binding before querying a recovered turn. Keep turns unclassified and
 pending while ownership or store identity is uncertain. Scope persisted ownership to its
 verified store and deduplicate restart subscriptions on each connection.
 Treat an absent recovery file and an uncertain read separately. For Claude child pruning,
-confirm exit or PID reuse before rewriting the ledger. Keep derived index and status caches
-eligible for rebuilding.
+confirm exit or PID reuse before rewriting the ledger. Keep the turn and child record when
+process inspection fails. Report the uncertainty and retry the inspection with bounded
+backoff. Keep derived index and status caches eligible for rebuilding.
 
 **Proposed.** Keep admitted work attached to a daemon's writer claim even after its transport
 disconnects. At shutdown, drain it and keep receiving provider events through detachment.
@@ -286,7 +287,11 @@ and check again before expanding tool images into local files.
 
 **Proposed.** Open a verified clean journal's append descriptor when first needed. Reuse its
 prior clean checkpoint while its replay inodes, name publication, position and leases remain
-unchanged. Preserve startup validation and turn reconciliation.
+unchanged and both the root seal version and journal inode identities match. Seal inherited
+legacy or copied data during stop with two asynchronous workers. Report progress in
+`yaacd load` and publish clean under the writer claim after the barriers. Guard delayed
+journal maintenance at publication and drain admitted cursor work before releasing the claim.
+Preserve startup validation and turn reconciliation.
 
 **Proposed.** A journal can allocate a durable entry before its per-file barrier completes.
 Its committed position and listeners advance in sequence after the barrier. Replay maintenance

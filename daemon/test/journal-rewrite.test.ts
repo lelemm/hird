@@ -178,6 +178,7 @@ test("a legacy or copied journal must seal its replay before the root can say cl
     assert.equal(state().clean, false);
     assert.equal(state().legacyCheckpoint, undefined);
     await until(() => readLoadReport(home).includes("inherited journal seals processed: 0/1"), "the offline progress report");
+    assert.ok(readLoadReport(home).includes(`runtime: Node ${process.versions.node}`));
     release();
     await stopping;
     assert.equal(state().journalSeal, 1);
@@ -208,6 +209,50 @@ test("a legacy or copied journal must seal its replay before the root can say cl
     assert.ok(reupgrade.core.thread(threadId)!.journal!.entries().some(({ seq, event }) => seq === nextTail && event.type === "itemDelta" && event.delta === "inherited tail"));
   } finally {
     await reupgrade.stop("cleanup");
+  }
+});
+
+test("a parked trim cannot publish after journal close and ownership handover", async (t) => {
+  const home = tmpHome();
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const dir = path.join(home, "journal");
+  const oldOwner = new Persistence(() => {});
+  const old = Journal.open(dir, { ...DEFAULT_JOURNAL_OPTIONS, owner: oldOwner }, true);
+  fill(old);
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const trim = assert.rejects(held.then(() => old.trimThrough(2)), /journal .* is closed/);
+  assert.equal(old.close(), true);
+  assert.equal(await oldOwner.close(), true);
+
+  const successorOwner = new Persistence(() => {});
+  const successor = Journal.open(dir, { ...DEFAULT_JOURNAL_OPTIONS, owner: successorOwner }, false);
+  const file = path.join(dir, "events.jsonl");
+  try {
+    successor.append({ type: "itemDelta", itemId: "successor", field: "text", delta: "successor data" }, undefined, true);
+    const latest = fs.readFileSync(file);
+    release();
+    await trim;
+    assert.throws(() => old.compact(), /journal .* is closed/);
+    assert.throws(() => old.destroy(), /journal .* is closed/);
+    assert.deepEqual(fs.readFileSync(file), latest);
+  } finally {
+    release();
+    assert.equal(successor.close(), true);
+    await successorOwner.close();
+  }
+
+  const abandonedOwner = new Persistence(() => {});
+  const abandoned = Journal.open(dir, { ...DEFAULT_JOURNAL_OPTIONS, owner: abandonedOwner }, false);
+  assert.equal(await abandonedOwner.close(), true);
+  try {
+    assert.throws(() => abandoned.trimThrough(2), /persistence is stopping/);
+    assert.throws(() => abandoned.compact(), /persistence is stopping/);
+    assert.throws(() => abandoned.ack("client", abandoned.epoch, abandoned.headSeq), /persistence is stopping/);
+    assert.throws(() => abandoned.touch("client"), /persistence is stopping/);
+    assert.throws(() => abandoned.destroy(), /persistence is stopping/);
+  } finally {
+    abandoned.abandon();
   }
 });
 

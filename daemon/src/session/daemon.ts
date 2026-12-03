@@ -212,6 +212,7 @@ export class Daemon implements FrozenCoreHost {
         fenceEpochOnOpen: process.platform === "win32",
         deferCleanWriters: true,
         trustPreviousSeal,
+        owner: persistence,
       },
       cleanStart,
       ...(config.tempDir ? { tempDir: config.tempDir } : {}),
@@ -491,8 +492,7 @@ export class Daemon implements FrozenCoreHost {
     if (this.released) return;
     const dump = path.join(this.config.home, "logs", "yaacd-load.txt");
     const index = path.join(this.config.home, "index.json");
-    const context = this.loadContext();
-    context[0] = "historical load sample; run yaacd load to inspect the current downgrade marker";
+    const context = ["historical load sample; run yaacd load to inspect the current downgrade marker", ...this.loadContext()];
     const tmp = `${dump}.${process.pid}.tmp`;
     this.loadDumpPending = (async () => {
       try {
