@@ -24,6 +24,9 @@ pub enum SettingId {
     ConfirmMultilinePaste,
     ApprovalMain,
     ApprovalFallback,
+    ThemeMode,
+    NormalFont,
+    CodeFont,
 }
 
 impl SettingId {
@@ -43,6 +46,9 @@ impl SettingId {
             Self::ConfirmMultilinePaste => "confirmMultilinePaste",
             Self::ApprovalMain => "approvalMain",
             Self::ApprovalFallback => "approvalFallback",
+            Self::ThemeMode => "themeMode",
+            Self::NormalFont => "normalFont",
+            Self::CodeFont => "codeFont",
         }
     }
 }
@@ -76,7 +82,7 @@ pub struct Choice {
 }
 
 impl Choice {
-    fn new(
+    pub(super) fn new(
         selected: impl Into<String>,
         label: impl Into<String>,
         options: Vec<ChoiceOption>,
