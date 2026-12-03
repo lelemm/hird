@@ -736,16 +736,20 @@ fn narrow_pane_cards_notices_and_attachments_stay_in_their_own_regions() {
             let regions = anchors::regions(&ctx);
             assert!(regions.contains_key("pane"), "{scene} does not paint a pane");
             let snapshot = anchors::snapshot(&ctx);
-            let jump = snapshot.get("transcript.jump").map(|a| a.visual);
-            for (id, anchor) in snapshot {
-                if id.starts_with("transcript.card.") && id.contains(".question.")
-                    && let Some(jump) = jump
-                    && (anchor.hit.is_some_and(|hit| jump.contains(hit.center()))
-                        || anchor.text.is_some_and(|text| jump.intersect(text).is_positive()))
-                {
-                    violations.push(format!("{scene} {id} is covered by Jump to bottom"));
+            for (id, anchor) in &snapshot {
+                if anchors::overlay_policy(id, &regions) == Some("paint-only") && anchor.hit.is_some() {
+                    violations.push(format!("{scene} {id} registers a hit"));
                 }
-                let Some(owner) = anchors::owner(&id, &regions) else { continue };
+                if anchors::chat_control(id) && anchor.hit.is_some() && anchors::overlay_policy(id, &regions).is_none() {
+                    for (overlay, surface) in &snapshot {
+                        if anchors::overlay_policy(overlay, &regions) == Some("clear")
+                            && [anchor.hit, anchor.text].into_iter().flatten().any(|rect| surface.visual.shrink(0.05).intersect(rect).is_positive())
+                        {
+                            violations.push(format!("{scene} {id} is covered by {overlay}"));
+                        }
+                    }
+                }
+                let Some(owner) = anchors::owner(id, &regions) else { continue };
                 for (part, rect) in [("visual", Some(anchor.visual)), ("hit", anchor.hit), ("text", anchor.text)] {
                     let Some(rect) = rect else { continue };
                     if !regions[owner].expand(0.05).contains_rect(rect) {
@@ -1192,4 +1196,161 @@ fn shell_usage_popover_opens_from_the_strip_and_exports_both_headings() {
         assert!(surface.contains_rect(heading.visual));
         assert!(heading.text.is_some());
     }
+    let editor = narrow_hit(&ctx, "composer.editor");
+    let outside = egui::pos2(editor.right() - yaac_core::design::space::S, editor.center().y);
+    assert!(!surface.contains(outside));
+    narrow_click(&ctx, &mut app, outside);
+    assert!(!drawn(&ctx, "menu.surface.sidebar.usage"), "an outside click closes the transient popover");
+    narrow_click(&ctx, &mut app, editor.center());
+    let draft = yaac_core::attachments::DraftRef::Thread(threads::orchestrator());
+    assert!(ctx.memory(|m| m.has_focus(crate::composer::composer_id(&draft))));
+}
+
+#[test]
+fn shell_permission_actions_take_their_own_centres_in_the_split() {
+    for (scene, button, decision, always) in [
+        ("25@budget", "deny", "deny", false),
+        ("25@budget", "allow", "allow", false),
+        ("25@budget", "always", "allow", true),
+        ("25", "always", "allow", true),
+    ] {
+        let ctx = egui::Context::default();
+        let mut app = narrow_fixture(&ctx, scene);
+        let hub = app.demo.clone().unwrap();
+        let before = hub.requests().len();
+        let target = format!("transcript.card.r-perm.permission:{button}");
+        let hit = narrow_hit(&ctx, &target);
+        assert_eq!(hit.height(), yaac_core::design::control::HEIGHT, "{scene}: {button}");
+        assert!(!hit.intersect(crate::anchors::snapshot(&ctx)["transcript.jump"].visual).is_positive());
+        narrow_click(&ctx, &mut app, hit.center());
+        let responses: Vec<_> = hub.requests().into_iter().skip(before)
+            .filter(|(_, method, _)| method == "request/respond").collect();
+        assert_eq!(responses.len(), 1, "{scene}: {button}");
+        let reply = &responses[0].2;
+        assert_eq!(reply["threadId"], threads::orchestrator().thread.as_str());
+        assert_eq!(reply["requestId"], "r-perm");
+        assert_eq!(reply["response"]["decision"], decision);
+        assert_eq!(reply["response"]["alwaysAllow"], always);
+        assert!(app.ui.away_from_end.is_some(), "answering should not jump to the newest item");
+    }
+}
+
+#[test]
+fn shell_wide_split_permission_origin_link_opens_its_exact_worker_item() {
+    let ctx = egui::Context::default();
+    let mut app = app(&ctx);
+    crate::screenshot::setup(&mut app, "25@e-wide-pane");
+    for _ in 0..16 {
+        app.pump_demo();
+        frame(&ctx, &mut app, Vec::new());
+    }
+    let worker = threads::index();
+    assert_eq!(app.client.state.selected_thread(), Some(&threads::orchestrator()));
+    let origin = anchors::snapshot(&ctx)["transcript.card.r-index.originLink"].hit.unwrap();
+    let before = app.ui.applied.len();
+    click(&ctx, &mut app, origin.center(), PointerButton::Primary);
+    assert_eq!(app.client.state.selected_thread(), Some(&worker));
+    assert!(since(&app, before).iter().any(|action| matches!(action, Action::OpenAt(key, Some(item))
+        if key == &worker && item.as_str() == "i3")));
+}
+
+#[test]
+fn shell_narrow_request_cards_leave_their_first_actions_reachable() {
+    for (scene, id) in [
+        ("01", "transcript.card.r-fix.approval:allow"),
+        ("20", "transcript.budget.o-budget.continue"),
+        ("05@unknown", "transcript.card.r-q5.latest"),
+        ("10", "thread.banner.held.takeOver"),
+        ("74", "thread.banner.held.fork"),
+        ("96", "thread.banner.subagent.parent"),
+    ] {
+        let ctx = egui::Context::default();
+        let mut app = narrow_fixture(&ctx, scene);
+        for _ in 0..12 {
+            app.pump_demo();
+            narrow_frame(&ctx, &mut app, Vec::new());
+        }
+        let hub = app.demo.clone().unwrap();
+        let request_count = hub.requests().len();
+        let before = app.ui.applied.len();
+        let at = narrow_hit(&ctx, id).center();
+        narrow_click(&ctx, &mut app, at);
+        let sent = &hub.requests()[request_count..];
+        let actions = since(&app, before);
+        match scene {
+            "01" => {
+                let replies: Vec<_> = sent.iter().filter(|(_, method, _)| method == "request/respond").collect();
+                assert_eq!(replies.len(), 1);
+                assert_eq!(replies[0].2["requestId"], "r-fix");
+                assert_eq!(replies[0].2["response"]["decision"], "allow");
+                assert_eq!(replies[0].2["threadId"], threads::fix().thread.as_str());
+            }
+            "20" => {
+                let root = threads::orchestrator().address();
+                assert_eq!(actions.iter().filter(|a| matches!(a, Action::ContinueBudget(k) if k == &root)).count(), 1);
+                app.pump_demo();
+                assert!(!app.client.state.budgets[&root].exhausted);
+            }
+            "05@unknown" => assert_eq!(sent.iter().filter(|(_, method, params)| {
+                method == "thread/subscribe" && params["threadId"] == threads::fix().thread.as_str()
+            }).count(), 1),
+            "10" => assert_eq!(sent.iter().filter(|(_, method, params)| {
+                method == "thread/takeOver" && params["threadId"] == threads::handshake().thread.as_str()
+            }).count(), 1),
+            "74" => assert!(actions.iter().any(|a| matches!(a, Action::OpenFork(k) if k == &threads::handshake())) && app.ui.fork.is_some()),
+            _ => assert_eq!(app.client.state.selected_thread(), Some(&threads::search())),
+        }
+    }
+}
+
+#[test]
+fn shell_strip_move_and_archive_notices_leave_the_editors_centre_reachable() {
+    use yaac_core::attachments::DraftRef;
+    for scene in ["73", "82"] {
+        let ctx = egui::Context::default();
+        let mut app = narrow_fixture(&ctx, scene);
+        let draft = DraftRef::Thread(app.client.state.selected_thread().unwrap().clone());
+        let id = crate::composer::composer_id(&draft);
+        let editor = narrow_hit(&ctx, "composer.editor");
+        let notice = anchors::snapshot(&ctx)["sidebar.notice"].visual;
+        assert!(!notice.intersect(editor).is_positive());
+        assert!(!ctx.memory(|m| m.has_focus(id)));
+        narrow_click(&ctx, &mut app, editor.center());
+        assert!(ctx.memory(|m| m.has_focus(id)));
+        let marker = "Composer input while a sidebar notice is visible.";
+        assert!(!app.client.draft(&draft).is_some_and(|d| d.text.contains(marker)));
+        narrow_frame(&ctx, &mut app, vec![Event::Text(marker.into())]);
+        assert!(app.client.draft(&draft).unwrap().text.contains(marker));
+        let action = if scene == "82" { "sidebar.move.undo" } else { "sidebar.report.dismiss" };
+        let before = app.ui.applied.len();
+        narrow_click(&ctx, &mut app, hit(&ctx, action).center());
+        assert!(!drawn(&ctx, "sidebar.notice"));
+        assert_eq!(since(&app, before).iter().filter(|a| matches!(a, Action::UndoMove)).count(), usize::from(scene == "82"));
+        assert!(app.client.draft(&draft).unwrap().text.contains(marker));
+    }
+}
+
+#[test]
+fn shell_jump_button_uses_a_separate_band_after_a_user_scroll() {
+    let ctx = egui::Context::default();
+    let mut app = narrow_fixture(&ctx, "25@budget");
+    let initial = anchors::snapshot(&ctx);
+    let band = initial["transcript.jump"].hit.unwrap();
+    assert!(initial["thread.transcript"].visual.bottom() < band.top());
+    assert!(!app.ui.at_end.as_ref().is_some_and(|key| key == &threads::orchestrator()));
+    let hub = app.demo.clone().unwrap();
+    let before = hub.requests().len();
+    narrow_click(&ctx, &mut app, band.center());
+    assert_eq!(app.ui.at_end.as_ref(), Some(&threads::orchestrator()));
+    assert!(!drawn(&ctx, "transcript.jump"));
+    let viewport = anchors::snapshot(&ctx)["thread.transcript"].visual;
+    narrow_frame(&ctx, &mut app, vec![Event::PointerMoved(viewport.center())]);
+    narrow_frame(&ctx, &mut app, vec![Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, 192.0), modifiers: Modifiers::NONE,
+        phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Wheel,
+    }]);
+    for _ in 0..6 { narrow_frame(&ctx, &mut app, vec![]); }
+    let snapshot = anchors::snapshot(&ctx);
+    assert!(snapshot["thread.transcript"].visual.bottom() < snapshot["transcript.jump"].visual.top());
+    assert!(hub.requests()[before..].iter().all(|(_, method, _)| method != "request/respond"));
 }

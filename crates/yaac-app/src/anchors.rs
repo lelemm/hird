@@ -130,7 +130,7 @@ pub(crate) fn owner(id: &str, regions: &Regions) -> Option<&'static str> {
         if regions.contains_key("composer") { "composer" } else { "chat" }
     } else if id == "timeline" || id.starts_with("timeline.cell.") {
         "chat"
-    } else if id == "sidebar.move.ghost" {
+    } else if matches!(id, "sidebar.move.ghost" | "sidebar.rail-preview") {
         return None;
     } else if id.starts_with("sidebar.") || id == "shell.sidebar" {
         if regions.contains_key("sidebar-notice") &&
@@ -145,6 +145,25 @@ pub(crate) fn owner(id: &str, regions: &Regions) -> Option<&'static str> {
         return None;
     };
     regions.contains_key(owner).then_some(owner)
+}
+
+/// A persistent surface keeps clear of chat controls. Transient surfaces own their input
+/// until dismissed. Paint-only overlays may cross a control but never register a hit.
+pub(crate) fn overlay_policy(id: &str, regions: &Regions) -> Option<&'static str> {
+    match id {
+        "transcript.jump" | "timeline" | "agents.floating.pill" => Some("clear"),
+        "sidebar.notice" if regions.contains_key("sidebar-notice") => Some("clear"),
+        "timeline.tooltip" | "sidebar.move.ghost" => Some("paint-only"),
+        "agents.compact.card" | "agents.floating.card" | "sidebar.rail-preview" | "composer.attach.drop" => Some("transient"),
+        _ if id.starts_with("menu.surface.") => Some("transient"),
+        _ if id.strip_prefix("dialog.").is_some_and(|part| !part.contains('.')) => Some("transient"),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn chat_control(id: &str) -> bool {
+    id.starts_with("thread.") || id.starts_with("transcript.") || id.starts_with("composer.")
 }
 
 fn r(v: Rect, origin: egui::Pos2) -> Value {
@@ -179,7 +198,10 @@ pub(crate) fn to_json(scene: &str, theme: &str, viewport: [f32; 2], origin: egui
     let owners: serde_json::Map<String, Value> = anchors.keys().filter_map(|id| {
         owner(id, regions).filter(|owner| boxes.contains_key(*owner)).map(|owner| (id.clone(), json!(owner)))
     }).collect();
-    json!({ "scene": scene, "theme": theme, "viewport": viewport, "anchors": anchors, "regions": boxes, "regionOwners": owners })
+    let overlays: serde_json::Map<String, Value> = anchors.keys().filter_map(|id| {
+        overlay_policy(id, regions).map(|policy| (id.clone(), json!(policy)))
+    }).collect();
+    json!({ "scene": scene, "theme": theme, "viewport": viewport, "anchors": anchors, "regions": boxes, "regionOwners": owners, "overlays": overlays })
 }
 
 #[cfg(test)]

@@ -475,6 +475,12 @@ fn floating_at(ctx: &egui::Context, app: &mut YaacApp, thread: Rect, panel: &Age
             }
         });
     });
+    if compact.is_none() {
+        let id = if card { "agents.floating.card" } else { "agents.floating.pill" };
+        crate::anchors::record_visible(ctx, ctx.content_rect(), id, crate::anchors::Anchor {
+            visual: resp.response.rect, hit: None, text: None,
+        });
+    }
     app.p = base_p;
     app.ui.card_to_hidden = to_hidden;
     if let Some(trigger) = compact {
