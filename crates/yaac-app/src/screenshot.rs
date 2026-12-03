@@ -78,6 +78,7 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("feedback-1280-composer-fence-long", "composer-fence-scrolled"),
     ("feedback-1280-code-prose", "user-code-prose"),
     ("feedback-1280-code-languages", "agent-code-languages"),
+    ("feedback-1280-glyphs", "transcript-symbols"),
     ("feedback-1280-live-pill", "worker-states"),
     ("feedback-1920-request", "chat-width"),
     ("feedback-2560-request", "chat-width"),
@@ -1005,7 +1006,7 @@ pub(crate) fn setup(app: &mut YaacApp, id: &str) {
         return;
     }
 
-    if matches!(id, "feedback-1280-code-prose" | "feedback-1280-code-languages") {
+    if matches!(id, "feedback-1280-code-prose" | "feedback-1280-code-languages" | "feedback-1280-glyphs") {
         use yaac_protocol::{AgentMessageItem, InputPart, Item, ItemBody, ItemStatus, UserMessageItem};
         setup(app, "03");
         let key = threads::billing();
@@ -1016,6 +1017,16 @@ pub(crate) fn setup(app: &mut YaacApp, id: &str) {
                 "Construção\nNão iniciou (spec aprovada)\nÍcones de projeto + Settings → Projects\n",
                 "Construção\nNão iniciou (spec aprovada)\nAba Housekeeping\nConstrução\nNão iniciou (spec aprovada)\n```",
             ))], op_id: None })
+        } else if id.ends_with("glyphs") {
+            ItemBody::AgentMessage(AgentMessageItem { text: concat!(
+                "| Stage | Status |\n| --- | --- |\n",
+                "| **Review** | ✅ Approved · Cancel→Delete |\n",
+                "| **Deploy** | ❌ Pending · Recheck↗ |\n\n",
+                "**Bold checks ✓ ✗ ✅ ❌ · arrows ← ↑ → ↓ ↔ ↗**\n\n",
+                "Math ≥ ≤ ≠ ± ∑ · ‘single’ and “double” · • ◦ ▪\n\n",
+                "Emoji 🚀 🎉 😀 🤔 👍 📎 🧪 🔧 🤖 💡 🔥 ✨\n\n",
+                "```text\n┌────┬────┐\n│ ✓  │ ✅ │\n└────┴────┘\nCancel→Delete ≥ ≤ ≠ ±\n```",
+            ).into() })
         } else {
             ItemBody::AgentMessage(AgentMessageItem { text: concat!(
                 "```rust\nlet Ações = \"construção\";\n```\n\n",
