@@ -3547,10 +3547,10 @@ impl Client {
     pub fn host_update_unavailable(&self) -> Option<&'static str> {
         let hub = &self.state.hub;
         match &hub.outcome {
-            HelloOutcome::Attached if hub.attached => None,
+            HelloOutcome::WrongHub => Some(crate::state::WRONG_HUB),
+            _ if hub.attached => None,
             HelloOutcome::HubOutdated { hub_build }
                 if !hub_build.is_empty() && hub.build.as_ref() == Some(hub_build) => None,
-            HelloOutcome::WrongHub => Some(crate::state::WRONG_HUB),
             _ => Some("Reconnect to this hub first."),
         }
     }
