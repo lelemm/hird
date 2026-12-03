@@ -4389,6 +4389,78 @@ pub(crate) mod tests {
         }
     }
 
+    #[test]
+    fn shell_question_choices_submit_the_exact_answers_only_after_required_fields() {
+        use egui::{Event, Key, PointerButton};
+        use yaac_protocol::{QuestionId, RequestId};
+
+        for by_keys in [false, true] {
+            let ctx = egui::Context::default();
+            let mut app = demo_app(&ctx);
+            crate::screenshot::setup(&mut app, "05@pending");
+            crate::anchors::enable(true);
+            let frame = |app: &mut YaacApp, events| {
+                full_pass(&ctx, app, egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280., 900.))),
+                    events, ..Default::default()
+                });
+            };
+            let click = |app: &mut YaacApp, part: &str| {
+                let id = format!("transcript.card.r-q1.question.{part}");
+                let anchor = crate::anchors::snapshot(&ctx)[&id];
+                let pos = anchor.visual.center();
+                frame(app, vec![Event::PointerMoved(pos)]);
+                for pressed in [true, false] {
+                    frame(app, vec![Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }]);
+                }
+            };
+            let key = |app: &mut YaacApp, key| {
+                frame(app, [true, false].into_iter().map(|pressed| Event::Key {
+                    key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE,
+                }).collect());
+            };
+            let sent = |app: &YaacApp| {
+                app.demo.as_ref().unwrap().requests().into_iter().filter(|(_, method, params)| {
+                    method == "request/respond" && params["requestId"] == "r-q1"
+                }).collect::<Vec<_>>()
+            };
+            let draft_key = (threads::fix(), RequestId::new("r-q1"));
+            app.ui.focus_card = Some("q1".into());
+            for _ in 0..8 {
+                app.pump_demo();
+                frame(&mut app, vec![]);
+            }
+            let submit = || crate::anchors::snapshot(&ctx)["transcript.card.r-q1.question.submit"].hit;
+            assert!(submit().is_none());
+            assert!(sent(&app).is_empty());
+            if by_keys {
+                key(&mut app, Key::ArrowDown);
+                assert!(app.ui.questions[&draft_key].selected[&QuestionId::new("approach")].is_empty());
+                key(&mut app, Key::Enter);
+            } else {
+                click(&mut app, "submit");
+                assert!(sent(&app).is_empty());
+                click(&mut app, "approach.option.1");
+            }
+            assert_eq!(app.ui.questions[&draft_key].selected[&QuestionId::new("approach")], ["Rewrite the reader".to_owned()].into_iter().collect());
+            assert!(submit().is_none(), "Scope still needs an answer");
+            assert!(sent(&app).is_empty());
+            click(&mut app, "scope.option.2");
+            click(&mut app, "scope.option.0");
+            assert!(submit().is_some());
+            assert!(sent(&app).is_empty(), "editing selections does not submit");
+            click(&mut app, "ownWords");
+            frame(&mut app, vec![Event::Text("Keep the length check".into())]);
+            click(&mut app, "submit");
+            let calls = sent(&app);
+            assert_eq!(calls.len(), 1);
+            let answers = &calls[0].2["response"]["answers"];
+            assert_eq!(answers["approach"]["selected"], serde_json::json!(["Rewrite the reader"]));
+            assert_eq!(answers["approach"]["other"], "Keep the length check");
+            assert_eq!(answers["scope"]["selected"], serde_json::json!(["yaac-protocol","yaac-core"]));
+        }
+    }
+
     /// D140: the banner's **Take over** sends `thread/takeOver` with an operation id, once;
     /// when it is answered the banner goes and the composer unlocks.
     #[test]

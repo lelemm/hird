@@ -26,6 +26,15 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("05@answered", "question-answered"),
     ("05@expired", "approval-expired"),
     ("05@unknown", "question-unknown"),
+    ("05@choices", "question-choices"),
+    ("05@choices@e-min", "question-choices"),
+    ("05@choices@e-pane", "question-choices"),
+    ("25@actions", "permission-actions"),
+    ("25@actions@e-min", "permission-actions"),
+    ("25@actions@e-pane", "permission-actions"),
+    ("25@budget", "permission-budget"),
+    ("25@budget@e-min", "permission-budget"),
+    ("25@budget@e-pane", "permission-budget"),
     ("07@e-min", "first-run"),
     ("10@e-min", "in-use"),
     ("10@e-pane", "in-use"),
@@ -561,16 +570,31 @@ pub(crate) fn setup(app: &mut YaacApp, id: &str) {
         "05@answered" => Some("q3"),
         "05@expired" => Some("q4"),
         "05@unknown" => Some("q5"),
+        "25@budget" | "25@actions" => Some("p2"),
+        "05@choices" => Some("q1"),
         _ => None,
     };
     if pane || item.is_some() || shell_e_min(id) {
-        setup(app, if item.is_some() { "05" } else { variant });
+        setup(app, if matches!(variant, "25@budget" | "25@actions") { "25" } else if item.is_some() { "05" } else { variant });
         if let Some(item) = item {
             if item == "f5" {
                 app.ui.worked.toggle(&threads::fix(), &"f-t1".into());
             }
-            app.ui.scroll_to = Some(item.into());
+            if variant == "25@budget" {
+                app.ui.timeline.go_to = Some(item.into());
+            } else if variant == "25@actions" {
+                app.ui.restore = Some(yaac_core::history::Anchor { item: item.into(), offset: 160.0 });
+            } else {
+                app.ui.scroll_to = Some(item.into());
+            }
             app.ui.scroll_end = false;
+        }
+        if variant == "05@choices" {
+            let draft = app.ui.questions.entry((threads::fix(), "r-q1".into())).or_default();
+            draft.selected.insert("approach".into(), ["Rewrite the reader".to_owned()].into_iter().collect());
+            draft.selected.insert("scope".into(), ["yaac-core".to_owned()].into_iter().collect());
+            app.ui.focus_card = Some("q1".into());
+            crate::ux_side::set_last_input_keys(&app.ctx, true);
         }
         if pane && let Some(key) = app.client.state.selected_thread().cloned() {
             let b = &mut app.browsers;

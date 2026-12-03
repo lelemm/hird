@@ -8,7 +8,7 @@ use yaac_core::ThreadKey;
 use yaac_core::agents::root_of;
 use yaac_core::attention::Mark;
 use yaac_core::permission::{self, PermissionDecision};
-use yaac_core::requests::{self, CardState, SECRET_MASK, card_state, decision_keys, started_by_agent};
+use yaac_core::requests::{self, CardState, card_state, decision_keys, started_by_agent};
 use yaac_core::transcript::Transcript;
 use yaac_protocol::{
     ApprovalAnswer, DecisionKind, ItemBody, QuestionAnswer, QuestionAnswers, RequestBody, RequestItem, RequestResponse,
@@ -18,6 +18,7 @@ use crate::app::Action;
 use crate::theme::{self, size};
 use crate::thread::View;
 use crate::ux::{self, GroupButton};
+use crate::ux_side;
 use yaac_core::design::sheet::ButtonVariant::{Primary, Quiet};
 use crate::widgets;
 
@@ -565,87 +566,161 @@ fn question_body(
     item: &yaac_protocol::Item,
     actions: &mut Vec<Action>,
 ) {
+    use yaac_core::design::{control, space, text};
+
     let p = v.p;
     let draft = v.ui.questions.entry((key.clone(), r.request_id.clone())).or_default();
-    for qq in &q.questions {
-        // The chip, then the question wrapping beside it and under it, within the card.
-        ui.horizontal_wrapped(|ui| {
-            if let Some(h) = &qq.header {
-                egui::Frame::NONE.fill(p.faint).corner_radius(4).inner_margin(egui::Margin::symmetric(7, 2)).show(ui, |ui| {
-                    ui.label(egui::RichText::new(h).font(theme::bold(size::SMALL)));
-                });
+    let mut other_focus = None;
+    let mut answers = std::collections::BTreeMap::new();
+    for question in &q.questions {
+        let label = question.header.as_deref().unwrap_or(&question.text);
+        if let Some(h) = &question.header {
+            role_label(ui, h, text::CAPTION, p.text2);
+        }
+        role_label(ui, &question.text, text::UI, p.text);
+        let selected = draft.selected.entry(question.id.clone()).or_default();
+        let prefix = format!("transcript.card.{}.question.{}", r.request_id, question.id);
+        let id = ui.scope_id().with(&prefix);
+        if !question.options.is_empty() {
+            question_choices(ui, &p, question, id, &prefix, selected);
+        }
+        let other = if question.allow_other || question.options.is_empty() {
+            let input_id = id.with("other");
+            let other = draft.other.entry(question.id.clone()).or_default();
+            let placeholder = if question.options.is_empty() { requests::QUESTION_TEXT_PLACEHOLDER } else { requests::QUESTION_OTHER_PLACEHOLDER };
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), control::HEIGHT), egui::Sense::hover());
+            let hover = ui.interact(rect, input_id.with("plate"), egui::Sense::hover());
+            let st = ux::interaction(&hover);
+            let response = crate::ux_dialog::edit_text_with(ui, &p, rect, input_id, other, placeholder, 1, st, question.secret);
+            ui.ctx().accesskit_node_builder(response.id, |node| node.set_label(label));
+            if response.gained_focus() && !ui.clip_rect().contains_rect(rect) {
+                ui.scroll_to_rect(rect, None);
             }
-            ui.label(&qq.text);
+            crate::ux_side::record_visible(ui, format!("{prefix}.other"), crate::anchors::Anchor { visual: rect, hit: Some(rect), text: None });
+            other_focus.get_or_insert(input_id);
+            (!other.trim().is_empty()).then(|| other.clone())
+        } else {
+            None
+        };
+        let selected = question.options.iter().filter(|option| selected.contains(&option.label)).map(|option| option.label.clone()).collect();
+        answers.insert(question.id.clone(), QuestionAnswer { selected, other, redacted: false });
+        ui.add_space(space::XS);
+    }
+    let answers = QuestionAnswers { answers };
+    let reason = requests::question_blocked(q, &answers);
+    let send_id = ui.scope_id().with(("send-answers", &r.request_id));
+    let mut send = GroupButton::new(Primary, requests::QUESTION_SUBMIT, Some("Enter"));
+    send.enabled = reason.is_none();
+    send.id = Some(send_id);
+    let mut buttons = vec![send];
+    if other_focus.is_some() {
+        buttons.push(GroupButton::new(Quiet, requests::QUESTION_OTHER, None));
+    }
+    for (i, resp) in ux::action_group(ui, &p, &buttons, None, None).decisions {
+        let part = if i == 0 { "submit" } else { "ownWords" };
+        crate::ux_side::record_visible(ui, format!("transcript.card.{}.question.{part}", r.request_id), crate::anchors::Anchor {
+            visual: resp.rect, hit: buttons[i].enabled.then_some(resp.rect), text: None,
         });
-        let sel = draft.selected.entry(qq.id.clone()).or_default();
-        for o in &qq.options {
-            let mut on = sel.contains(&o.label);
-            let changed = if qq.multi_select {
-                ui.checkbox(&mut on, &o.label).changed()
-            } else {
-                ui.radio(on, &o.label).clicked() && {
-                    on = true;
-                    true
-                }
-            };
-            if changed {
-                if !qq.multi_select {
-                    sel.clear();
-                }
-                if on {
-                    sel.insert(o.label.clone());
-                } else {
-                    sel.remove(&o.label);
-                }
+        if i == 0 {
+            if let Some(reason) = &reason {
+                ui.ctx().accesskit_node_builder(resp.id, |node| node.set_description(reason));
             }
-            if let Some(d) = &o.description {
-                ui.indent(("option-detail", &qq.id, &o.label), |ui| ui.label(widgets::secondary(d, &p)));
-            }
-        }
-        if qq.allow_other || qq.options.is_empty() {
-            let other = draft.other.entry(qq.id.clone()).or_default();
-            // A secret is masked while it is typed, and lives only in this widget's memory.
-            let te = egui::TextEdit::singleline(other)
-                .password(qq.secret)
-                .hint_text(if qq.options.is_empty() { "Your answer…" } else { "Something else…" })
-                .frame(egui::Frame::NONE.fill(p.faint).corner_radius(5).inner_margin(egui::Margin::symmetric(8, 5)))
-                .desired_width(ui.available_width());
-            ui.add(te);
-        }
-        ui.add_space(6.0);
-    }
-    let buttons = [GroupButton::new(Primary, "Send answers", Some("Enter")), GroupButton::new(Quiet, "Answer in my own words", None)];
-    let group = ux::action_group(ui, &p, &buttons, None, None);
-    if let Some((_, send)) = group.decisions.first() {
-        if v.ui.focus_card.as_ref() == Some(&item.id) {
-            send.request_focus();
-            v.ui.focus_card = None;
-        }
-        if send.clicked() {
-            let draft = v.ui.questions.get(&(key.clone(), r.request_id.clone())).cloned().unwrap_or_default();
-            let mut answers = std::collections::BTreeMap::new();
-            let mut parts = Vec::new();
-            for qq in &q.questions {
-                let selected: Vec<String> = draft.selected.get(&qq.id).map(|s| s.iter().cloned().collect()).unwrap_or_default();
-                let other = draft.other.get(&qq.id).cloned().filter(|s| !s.is_empty());
-                if qq.secret {
-                    parts.push(SECRET_MASK.to_owned());
-                } else {
-                    parts.extend(selected.iter().cloned());
-                    if let Some(o) = &other {
-                        parts.push(o.clone());
-                    }
+            if v.ui.focus_card.as_ref() == Some(&item.id) {
+                if send.enabled {
+                    resp.request_focus();
+                } else if let Some(first) = q.questions.first() {
+                    let prefix = format!("transcript.card.{}.question.{}", r.request_id, first.id);
+                    let id = ui.scope_id().with(prefix);
+                    let first_control = if first.options.is_empty() { id.with("other") } else if first.multi_select { id.with(("option", 0)) } else { id };
+                    ui.memory_mut(|mem| mem.request_focus(first_control));
                 }
-                answers.insert(qq.id.clone(), QuestionAnswer { selected, other, redacted: false });
+                v.ui.focus_card = None;
             }
-            actions.push(Action::Respond { viewing: viewing.clone(),
-                key: key.clone(),
-                request: r.request_id.clone(),
-                response: RequestResponse::Question(QuestionAnswers { answers }),
-                summary: parts.join(" · "),
-            });
+            if resp.clicked() && send.enabled {
+                let response = RequestResponse::Question(answers.clone());
+                let summary = requests::answer_summary(&r.body, &response);
+                actions.push(Action::Respond { viewing: viewing.clone(), key: key.clone(), request: r.request_id.clone(), response, summary });
+            }
+        } else if resp.clicked() && let Some(input) = other_focus {
+            ui.memory_mut(|mem| mem.request_focus(input));
         }
     }
+    if let Some(reason) = reason {
+        role_label(ui, &reason, text::CAPTION, p.text2);
+    }
+}
+
+fn question_choices(
+    ui: &mut egui::Ui, p: &crate::theme::Palette, question: &yaac_protocol::Question,
+    id: egui::Id, anchor: &str, selected: &mut std::collections::BTreeSet<String>,
+) {
+    use egui::{Key, Modifiers, Sense};
+    let focused = !question.multi_select && ui.memory(|m| m.has_focus(id));
+    let chosen = question.options.iter().position(|o| selected.contains(&o.label));
+    let cursor_id = id.with("cursor");
+    let count = question.options.len();
+    let mut cursor = ui.data(|d| d.get_temp::<usize>(cursor_id)).or(chosen).unwrap_or(0).min(count - 1);
+    let mut activate = false;
+    if focused {
+        ui.memory_mut(|m| m.set_focus_lock_filter(id, egui::EventFilter {
+            vertical_arrows: true, ..Default::default()
+        }));
+        ui.input_mut(|input| {
+            let mut take = |key| input.consume_key(Modifiers::NONE, key);
+            if take(Key::ArrowUp) {
+                cursor = cursor.saturating_sub(1);
+            } else if take(Key::ArrowDown) {
+                cursor = (cursor + 1).min(count - 1);
+            } else if take(Key::Home) {
+                cursor = 0;
+            } else if take(Key::End) {
+                cursor = count - 1;
+            }
+            activate = take(Key::Enter) || take(Key::Space);
+        });
+    }
+    let mut picked = activate.then_some(cursor);
+    let group = ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        for (i, option) in question.options.iter().enumerate() {
+            let row_id = id.with(("option", i));
+            let marked = selected.contains(&option.label);
+            let sense = if question.multi_select { Sense::click() } else { Sense::CLICK };
+            let active = focused && i == cursor && crate::ux_side::last_input_was_key(ui.ctx());
+            let (r, text) = crate::dialog_ui::choice_row(ui, p, row_id, &option.label, option.description.as_deref(), marked, true, question.multi_select, active, sense);
+            if (active || r.gained_focus()) && !ui.clip_rect().contains_rect(r.rect) {
+                ui.scroll_to_rect(r.rect, None);
+            }
+            crate::ux_side::record_visible(ui, format!("{anchor}.option.{i}"), crate::anchors::Anchor { visual: r.rect, hit: Some(r.rect), text: Some(text) });
+            if r.clicked() {
+                picked = Some(i);
+            }
+        }
+    });
+    if !question.multi_select {
+        ui.interact(group.response.rect, id, Sense::focusable_noninteractive());
+        ui.ctx().accesskit_node_builder(id, |node| {
+            node.set_role(egui::accesskit::Role::RadioGroup);
+            node.set_label(&question.text);
+            node.set_active_descendant(id.with(("option", cursor)).accesskit_id());
+        });
+        if picked.is_some() && !focused {
+            ui.memory_mut(|mem| mem.request_focus(id));
+        }
+    }
+    if let Some(i) = picked {
+        let label = &question.options[i].label;
+        cursor = i;
+        if question.multi_select {
+            if !selected.remove(label) {
+                selected.insert(label.clone());
+            }
+        } else {
+            selected.clear();
+            selected.insert(label.clone());
+        }
+    }
+    ui.data_mut(|d| d.insert_temp(cursor_id, cursor));
 }
 
 fn permission_body(
@@ -666,14 +741,7 @@ fn permission_body(
     ui.add_space(8.0);
     ui.label(egui::RichText::new("Budget for this orchestration").font(theme::bold(size::UI)));
     let b = v.ui.budgets.entry((key.clone(), r.request_id.clone())).or_insert(pr.budget);
-    ui.horizontal(|ui| {
-        // Hours 0 is no time limit (P351).
-        for (label, val, min) in [("Agent turns", &mut b.agent_turns, 1), ("Hours (0 = no limit)", &mut b.hours, 0)] {
-            ui.label(widgets::secondary(label, &p));
-            ui.add(egui::DragValue::new(val).range(min..=10_000));
-            ui.add_space(10.0);
-        }
-    });
+    permission_budget_fields(ui, &p, &r.request_id, b);
     ui.label(widgets::secondary("When a budget runs out, work pauses and asks you. Nothing is cancelled.", &p));
     ui.add_space(8.0);
     let budget = *b;
@@ -709,6 +777,57 @@ fn permission_body(
         }
         actions.push(Action::Respond { viewing: viewing.clone(), key: key.clone(), request: r.request_id.clone(), response, summary });
     }
+}
+
+fn permission_budget_fields(ui: &mut egui::Ui, p: &crate::theme::Palette, request: &yaac_protocol::RequestId, b: &mut permission::BudgetFields) {
+    use yaac_core::design::{space, text};
+    let fields = [
+        ("turns", permission::AGENT_TURNS, &mut b.agent_turns, 1),
+        ("hours", permission::HOURS, &mut b.hours, 0),
+    ];
+    let width = ui.available_width();
+    let per_field = (width - space::S) / 2.0;
+    let sizes = fields.each_ref().map(|(_, label, _, _)| ux_side::width(ui, label, ux::font(text::CAPTION)));
+    let share = if sizes.into_iter().all(|size| size <= per_field) { per_field } else { width };
+    if share < width {
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = space::S;
+            for (id, label, value, min) in fields {
+                permission_budget_field(ui, p, request, id, label, value, min, share);
+            }
+        });
+    } else {
+        for (id, label, value, min) in fields {
+            permission_budget_field(ui, p, request, id, label, value, min, share);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments, reason = "a labelled numeric field with shared dimensions")]
+fn permission_budget_field(ui: &mut egui::Ui, p: &crate::theme::Palette, request: &yaac_protocol::RequestId, id: &str, label: &str, value: &mut u32, min: u32, share: f32) {
+    use yaac_core::design::{control, radius, space, text};
+    ui.allocate_ui_with_layout(egui::vec2(share, control::HEIGHT), egui::Layout::top_down(egui::Align::Min), |ui| {
+        ui.set_width(share);
+        ui.spacing_mut().item_spacing.y = space::LABEL_GAP;
+        let name = role_label(ui, label, text::CAPTION, p.text2);
+        let response = ui.scope(|ui| {
+            let visuals = &mut ui.visuals_mut().widgets;
+            for (widget, fill) in [(&mut visuals.inactive, p.faint), (&mut visuals.hovered, p.hover), (&mut visuals.active, p.faint)] {
+                widget.weak_bg_fill = fill;
+                widget.bg_fill = fill;
+                widget.bg_stroke = egui::Stroke::NONE;
+                widget.fg_stroke.color = p.text;
+                widget.corner_radius = radius::CONTROL.into();
+            }
+            ui.add_sized(egui::vec2(share, control::HEIGHT), egui::DragValue::new(value).range(min..=10_000))
+        }).inner.labelled_by(name.id);
+        if response.has_focus() {
+            ux::focus_ring(ui.painter(), response.rect, p.focus);
+        }
+        crate::ux_side::record_visible(ui, format!("transcript.card.{request}.budget.{id}"), crate::anchors::Anchor {
+            visual: response.rect, hit: Some(response.rect), text: None,
+        });
+    });
 }
 
 /// An external dialog in a thread (P418): its layout, its buttons, and Dismiss. A press that

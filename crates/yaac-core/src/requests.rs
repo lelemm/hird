@@ -28,6 +28,22 @@ pub const UNKNOWN_DETAIL: &str = "YAAC lost contact while sending your answer. I
 pub const UNKNOWN_CHECK: &str = "Check latest status";
 pub const UNKNOWN_NO_RETRY: &str = "Your answer will not be sent again.";
 
+/// A question can be answered by selecting a choice or typing in its permitted free-text
+/// field. Returns the first missing answer so both renderers can explain a disabled submit.
+pub fn question_blocked(question: &yaac_protocol::QuestionRequest, answers: &yaac_protocol::QuestionAnswers) -> Option<String> {
+    question.questions.iter().find_map(|q| {
+        let answered = answers.answers.get(&q.id).is_some_and(|a| {
+            (!q.options.is_empty() && !a.selected.is_empty())
+                || ((q.allow_other || q.options.is_empty()) && a.other.as_deref().is_some_and(|s| !s.trim().is_empty()))
+        });
+        (!answered).then(|| {
+            let label = q.header.as_deref().unwrap_or(&q.text);
+            let reason = if q.options.is_empty() { "Enter an answer" } else { "Choose an option" };
+            format!("{label} · {reason}")
+        })
+    })
+}
+
 /// What a request card shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CardState {

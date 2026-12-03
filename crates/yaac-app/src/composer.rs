@@ -558,7 +558,7 @@ pub(crate) fn bottom(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, k
                     ui.spacing_mut().item_spacing.x = space::S;
                     crate::ux::status_glyph(ui, icon::INFO, p.text2, text::CAPTION.line);
                     crate::cards::role_label(ui, &holder_line, text::CAPTION, p.text2).rect
-                });
+                })
             });
             crate::ux_side::record_visible(ui, "composer.readOnly.status", crate::anchors::Anchor {
                 visual: status.response.rect, hit: None, text: Some(status.inner.inner),
