@@ -359,8 +359,8 @@ export type ProviderEvent =
     }
   | { type: "itemStarted"; thread: NativeId; item: Item }
   | { type: "itemDelta"; thread: NativeId; itemId: ItemId; field: DeltaField; delta: string }
-  | { type: "itemUpdated"; thread: NativeId; item: Item }
-  | { type: "itemCompleted"; thread: NativeId; item: Item }
+  | { type: "itemUpdated"; thread: NativeId; item: Item; persisted?: (error?: unknown) => void }
+  | { type: "itemCompleted"; thread: NativeId; item: Item; persisted?: (error?: unknown) => void }
   | {
       type: "requestRaised";
       thread: NativeId;

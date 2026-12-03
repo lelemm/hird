@@ -694,13 +694,19 @@ export class Core {
       const turn = rt.activeTurn;
       // A durable ending wins over the runtime file, which may have survived a crash
       // between journaling the ending and clearing the runner.
-      const end = turn ? journal.entries().findLast(({ event }) => event.type === "turnCompleted" && event.turnId === turn)?.event : undefined;
+      const ending = () => turn ? journal.entries().findLast(({ event }) => event.type === "turnCompleted" && event.turnId === turn)?.event : undefined;
+      let end = ending();
       const knownOwn = turn && journal.entries().some(({ event }) => event.type === "turnStarted" && event.turnId === turn &&
         (event.origin === "user" || event.origin === "mesh" || event.origin === "yaac")) ? turn : undefined;
       // Without positive ownership evidence, leave a cold Codex turn unclassified. A
       // native id on a different store can name a completely different conversation.
       const canProbe = rt.record.kind !== "codex" || knownOwn !== undefined;
       const running = turn && !end && canProbe ? await this.probeRunningTurn(rt, NOW_INTERRUPT_WAIT_MS, knownOwn) : undefined;
+      if (turn && !end && rt.record.kind === "codex") {
+        // A verified history probe can feed the ending through the normal provider lane.
+        end = ending();
+        if (end) await this.providerTails.get(this.nativeKey(rt.record.instance, rt.record.native));
+      }
       const ended = turn !== null && rt.activeTurn === turn && (!!end || running === null);
       let interrupted = end?.type === "turnCompleted" && end.status.startsWith("interrupted");
       if (ended && !end && turn && [...rt.requests.values()].some(r => r.meshQuestion && r.turnId === turn && r.state === "pending")) {
@@ -5022,6 +5028,11 @@ export class Core {
       case "itemCompleted": {
         const item = clone(ev.item);
         const final = ev.type === "itemCompleted";
+        const confirm = "persisted" in ev ? ev.persisted : undefined;
+        if (confirm && this.journalOf(rt).entries().some(({ event }) => event.type === "itemCompleted" && event.item.id === item.id)) {
+          confirm();
+          return;
+        }
         const durable = (item.kind === "toolCall" && (item.workflow !== undefined || !!item.images?.length)) ||
           (item.kind === "notice" && item.id.startsWith("notice:command:")) ||
           (final && item.kind === "agentMessage" && !!rt.record.spawnedBy);
@@ -5031,12 +5042,13 @@ export class Core {
           this.stampItem(rt, item, final);
           const meta = outputVersion && item.kind === "toolCall" ? { output: { version: outputVersion, bytes: item.outputBytes! } } : undefined;
           const closeWriter = writer && (final || (suppliedOutput && outputVersion !== writer.version));
-          if (durable || meta || closeWriter) {
+          if (durable || meta || closeWriter || confirm) {
             return this.appendDurable(rt, { type: ev.type, item }, undefined, meta, undefined, admission).then(() => {
               if (closeWriter && rt.outputs.get(item.id) === writer) {
                 rt.outputs.delete(item.id);
                 this.scheduleOutputSweep(rt);
               }
+              confirm?.();
             });
           }
           return this.appendObserved(rt, { type: ev.type, item }, admission);
@@ -5075,7 +5087,7 @@ export class Core {
           resolution.clientId = rec.submittedBy.key;
           if (rec.submittedBy.host) resolution.clientHost = rec.submittedBy.host;
         }
-        const answer = this.redact(rec, ev.answer);
+        const answer = this.redact(rec, ev.answer) ?? (ev.by === "client" ? rec.resolution?.answer : undefined);
         if (answer) resolution.answer = answer;
         return this.setRequestState(rt, rec, "resolved", resolution, undefined, false, admission).then(() => ev.persisted?.());
       }

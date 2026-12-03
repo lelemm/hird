@@ -949,9 +949,13 @@ Providers that pull their input pause at the input watermark. If Codex saturates
 yaacd detaches only its connection and uses the verified store and thread subscription to
 recover native items and pending requests. A separate part of the read-ahead allowance keeps
 closed-turn and resolved-request observations through the detach. Their native identities
-remain owned until the session journal confirms the transition. Shutdown drains this handoff
-while the journal is open. The load report shows current and peak input bytes and admission
-refusals.
+remain owned until the session journal confirms the transition. When a recovered item is
+refused, the next verified history read completes the items before their turn's ending is
+published. An unavailable history read can be retried with backoff on the existing verified
+subscription. An oversized native error uses a bounded preview with a truncation marker. Shutdown
+drains accepted observations while the journal is open. If native history is still missing, the
+next start can recover from the original store using the recorded turn identity. The load report
+shows current and peak input bytes and admission refusals.
 Operation-log compaction at startup uses that writer's replacement path and completes the
 directory barrier before the daemon opens the log for new operations. A repaired tail also
 crosses a recovery barrier. The dispatcher bounds batch copies and rotates between files.

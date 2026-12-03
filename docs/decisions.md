@@ -322,6 +322,9 @@ Pause pull-based providers before the input allowance fills. Detach and resubscr
 the daemon cannot admit a received frame. Reserve part of read-ahead for terminal observations
 that the native subscription may never reissue. Release native turn or request identities on
 the journal's confirmation and drain accepted observations during provider detachment.
+If an item is refused during history recovery, keep the turn's ending pending for the next
+verified history read. Use bounded error previews for oversized native endings and keep their
+identities available for recovery even if the terminal queue has no room.
 An admitted provider event transfers its reservation
 to the journal or stays accounted in the provider lane while waiting for writable capacity.
 Streamed snapshots allocate their fixed-size buffers only on active persistence workers,

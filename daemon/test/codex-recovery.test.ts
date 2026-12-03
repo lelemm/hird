@@ -344,3 +344,155 @@ test("a Codex peer follow-on waits for the previous turn's journal ending", asyn
     fs.rmSync(home, { recursive: true, force: true });
   }
 });
+
+test("refusing each Codex event boundary recovers the same final journal state", async () => {
+  const boundaries = ["turn start", "item start", "delta", "request raised", "request resolved", "item completion", "turn ending", "history read", "history unavailable", "stop before history"] as const;
+  type Boundary = typeof boundaries[number];
+  async function run(pressure?: Boundary) {
+    const home = tmpHome("cx-boundary-");
+    const fake = await FakeCodex.start(path.join(home, "cc.sock"));
+    let d: Awaited<ReturnType<typeof startDaemon>> | undefined;
+    let c: Awaited<ReturnType<typeof client>> | undefined;
+    let release = () => {};
+    try {
+      backend(fake, home, path.join(home, "native-store"));
+      let active = true;
+      let questionOpen = false;
+      let itemPresent = false;
+      let body = "";
+      const thread = () => ({ id: native, status: { type: active ? "active" : "idle" }, cwd: home });
+      const item = () => ({ id: "generated-item", type: "agentMessage", text: body });
+      fake.handlers.set("thread/read", () => ({ thread: thread() }));
+      fake.handlers.set("thread/resume", () => {
+        if (questionOpen) setImmediate(() => approval(fake, home, 81));
+        return { thread: thread() };
+      });
+      d = await startDaemon(home, options);
+      c = await client(d);
+      const { instance } = await c.request("providerInstance/add", { opId: opId(), kind: "codex", endpoint: { socket: fake.socket } });
+      const storage = (d.core as unknown as { opts: { persistence: Persistence } }).opts.persistence;
+      const capacity = 64 * 1024;
+      Object.defineProperty(storage, "maxInputBytes", { value: capacity });
+      const fill = () => {
+        const room = capacity - capacity / 8 - storage.inputLoad.queued;
+        assert.ok(storage.reserveInput(room));
+        release = () => { storage.releaseInput(room); release = () => {}; };
+      };
+      let holdNativeRead = pressure === "history read";
+      let unavailable = pressure === "history unavailable";
+      fake.handlers.set("thread/turns/list", () => {
+        if (holdNativeRead) {
+          holdNativeRead = false;
+          fill();
+        }
+        if (unavailable) {
+          unavailable = false;
+          return { data: [], nextCursor: null };
+        }
+        return { data: [{ id: turn, status: active ? "inProgress" : "completed", items: itemPresent ? [item()] : [] }], nextCursor: null };
+      });
+      const refusalsBeforeStart = storage.inputLoad.refusals;
+      const resumesBeforeStart = fake.requests("thread/resume").length;
+      if (pressure === "turn start") fill();
+      const started = c.request("thread/start", { opId: opId(), instance: instance.id, cwd: home, input: text("go") });
+      void started.catch(() => {});
+      if (pressure === "turn start") {
+        await until(() => storage.inputLoad.refusals > refusalsBeforeStart, "the turn start to reach the capacity gate");
+        release();
+      }
+      const { threadId } = await started;
+      if (pressure === "turn start") await until(() => fake.requests("thread/resume").length > resumesBeforeStart, "the native turn to rejoin after launch");
+      let rt = d.core.thread(threadId)!;
+      let journal = rt.journal!;
+
+      const notify = (method: string, params: Record<string, unknown>) => fake.push({ method, params: { threadId: native, turnId: turn, ...params } });
+      const emit = async (boundary: Boundary, action: () => void) => {
+        const refused = pressure === boundary || ((pressure === "history read" || pressure === "history unavailable" || pressure === "stop before history") && boundary === "turn ending");
+        const refusals = storage.inputLoad.refusals;
+        if (refused) fill();
+        action();
+        if (!refused) return;
+        await until(() => storage.inputLoad.refusals > refusals, `${boundary} to reach the capacity gate`);
+        if (pressure === "stop before history") return;
+        release();
+        if (pressure === "history read") {
+          await until(() => storage.inputLoad.refusals > refusals + 1, "the first recovered item to reach the capacity gate");
+          release();
+        }
+      };
+      const observed = () => {
+        const value = journal.itemStateAt(item().id, journal.headSeq);
+        return value?.kind === "agentMessage" ? value : undefined;
+      };
+      await emit("item start", () => {
+        itemPresent = true;
+        notify("item/started", { item: item() });
+      });
+      await until(observed, "the item to appear");
+      await emit("delta", () => {
+        body = "final item body";
+        notify("item/agentMessage/delta", { itemId: item().id, delta: body });
+      });
+      await until(() => observed()?.text === body, "the current item body");
+      await emit("request raised", () => {
+        questionOpen = true;
+        approval(fake, home, 81);
+      });
+      const request = await until(() => [...rt.requests.values()][0]);
+      await emit("request resolved", () => {
+        questionOpen = false;
+        notify("serverRequest/resolved", { requestId: 81 });
+      });
+      await until(() => request.state === "resolved", "the confirmed request");
+      if (pressure !== "history read" && pressure !== "history unavailable" && pressure !== "stop before history") {
+        const beforeCompletion = journal.headSeq;
+        await emit("item completion", () => notify("item/completed", { item: item() }));
+        await until(() => journal.headSeq > beforeCompletion, "the accepted item completion or recovered update");
+      }
+      await emit("turn ending", () => {
+        active = false;
+        notify("turn/completed", { turn: { id: turn, status: "completed", items: [] } });
+      });
+      if (pressure === "stop before history") {
+        await c.close();
+        await d.stop("unrecovered native history");
+        assert.equal(JSON.parse(fs.readFileSync(path.join(home, "state.json"), "utf8")).clean, false);
+        release();
+        d = await startDaemon(home, options);
+        c = await client(d);
+        rt = d.core.thread(threadId)!;
+        journal = rt.journal!;
+      }
+      await until(() => !rt.activeTurn, "the finished turn");
+      if (pressure === "history unavailable") assert.equal(fake.requests("thread/resume").length - resumesBeforeStart, 1);
+      assert.equal(fake.requests("turn/start").length, 1);
+      assert.equal(fake.replies.size, 0);
+      const opening = journal.entries().filter(({ event }) => event.type === "turnStarted" && event.turnId === turn);
+      assert.equal(opening.length, 1);
+      const end = journal.entries().find(({ event }) => event.type === "turnCompleted" && event.turnId === turn);
+      assert.ok(end);
+      const finished = journal.entries().filter(({ event }) => event.type === "itemCompleted" && event.item.id === item().id);
+      assert.equal(finished.length, 1);
+      assert.ok(finished[0]!.seq < end.seq);
+      const final = journal.itemStateAt(item().id, end.seq);
+      assert.ok(final?.kind === "agentMessage");
+      return {
+        item: { id: final.id, status: final.status, text: final.text },
+        resolution: journal.entries().filter(({ event }) => event.type === "requestChanged" && event.requestId === request.requestId)
+          .map(({ event }) => event.type === "requestChanged" ? event.state : null),
+        origin: opening[0]?.event.type === "turnStarted" ? opening[0].event.origin : undefined,
+        turn: end.event.type === "turnCompleted" ? end.event.status : undefined,
+      };
+    } finally {
+      release();
+      await c?.close();
+      await d?.stop("test cleanup");
+      await fake.close();
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  }
+
+  const unpressured = await run();
+  assert.deepEqual(unpressured, { item: { id: "generated-item", status: "completed", text: "final item body" }, resolution: ["resolved"], origin: "user", turn: "completed" });
+  for (const boundary of boundaries) assert.deepEqual(await run(boundary), unpressured, boundary);
+});
