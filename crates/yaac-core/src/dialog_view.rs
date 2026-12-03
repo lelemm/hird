@@ -454,10 +454,17 @@ impl DialogView {
         }
     }
 
-    /// What Esc presses: Cancel (or Close) — never while an agent's request is pending.
+    /// What Esc presses: Cancel (or Close), or a dialog's only action — never while an agent's
+    /// request is pending.
     pub fn esc_action(&self) -> Option<&str> {
         if self.keeps_on_esc {
             return None;
+        }
+        // An acknowledgement (one action, not destructive): Esc presses it too.
+        if let [only] = self.actions.as_slice()
+            && !only.destructive
+        {
+            return Some(only.name.as_str());
         }
         self.actions.iter().find(|a| a.kind == ActionKind::Cancel).map(|a| a.name.as_str())
     }
@@ -485,6 +492,33 @@ impl DialogView {
     pub fn anchor(&self, part: &str) -> String {
         format!("dialog.{}.{part}", self.id)
     }
+}
+
+/// "Quit YAAC?" — Quit from the Commander or its key while the tray is not in use: Quit
+/// (Enter) or Cancel. The hub keeps running either way.
+pub fn quit() -> DialogView {
+    let mut v = DialogView::new("quit", "Quit YAAC?", DialogWidth::Confirm);
+    v.body.push(Block::prose("The window closes. The hub keeps running, and so do the agents' turns; open YAAC again to see them."));
+    v.actions = vec![Action::primary("quit", "Quit"), Action::cancel()];
+    v
+}
+
+/// An update that did not install (D136), said once as the window starts: one OK (Enter or
+/// Esc).
+pub fn update_failed(message: &str) -> DialogView {
+    let mut v = DialogView::new("update-notice", "The update was not installed", DialogWidth::Confirm);
+    v.body.push(Block::prose(message));
+    v.actions = vec![Action::primary("ok", "OK")];
+    v
+}
+
+/// Ultrafast's consent for the session: the filled danger "Enable Ultrafast" (no key; it opens
+/// on Cancel) and Cancel.
+pub fn ultrafast_consent() -> DialogView {
+    let mut v = DialogView::new("ultrafast", crate::controls::ULTRAFAST_CONFIRM_TITLE, DialogWidth::Confirm);
+    v.body.push(Block::warning(crate::controls::ULTRAFAST_CONFIRM_BODY));
+    v.actions = vec![Action::destructive("enable", "Enable Ultrafast"), Action::cancel()];
+    v
 }
 
 #[cfg(test)]
