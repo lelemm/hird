@@ -113,6 +113,60 @@ test("a snapshot-only automatic approval recovers pending without sending an ans
   }
 });
 
+test("stopping during the automatic approval barrier keeps the request without calling the disposed adapter", async () => {
+  const { d, c, done } = await setup();
+  const sync = Persistence.prototype.syncOpenFile;
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  let enter!: () => void;
+  const entered = new Promise<void>((resolve) => { enter = resolve; });
+  try {
+    const { threadId } = await startThread(c, "/fake say ready", { mode: "f-bypass" });
+    const rt = d.core.thread(threadId)!;
+    await until(() => !rt.activeTurn);
+    const fake = fakeOf(d);
+    const originalDispose = fake.dispose;
+    const respond = fake.respond;
+    let disposing = false;
+    let invocations = 0;
+    fake.dispose = async () => { disposing = true; await originalDispose(); };
+    fake.respond = (...args) => { invocations++; return respond(...args); };
+    const capturedAnswer = fake.respond;
+    const log = path.join(rt.journal!.dir, "events.jsonl");
+    const inode = fs.statSync(log);
+    let intercept = false;
+    Persistence.prototype.syncOpenFile = async function(fd, kind, dir) {
+      const stat = fs.fstatSync(fd);
+      if (!intercept && stat.ino === inode.ino && stat.dev === inode.dev && fs.readFileSync(log, "utf8").includes('"by":"yaacd"')) {
+        intercept = true;
+        enter();
+        await held;
+      }
+      return sync.call(this, fd, kind, dir);
+    };
+    const start = c.request("turn/start", { opId: opId(), threadId, input: text("/fake approve preview checksum") }).catch(() => null);
+    await entered;
+    const stopping = d.stop("held approval during shutdown");
+    await until(() => disposing, "provider to enter disposal");
+    assert.equal(invocations, 0);
+    release();
+    await stopping;
+    void start;
+    const [request] = [...rt.requests.values()];
+    assert.equal(request?.state, "pending");
+    assert.equal(invocations, 0);
+    assert.throws(() => capturedAnswer(rt.record.native, request!.requestId, { requestKind: "approval", decision: "allow" }), /generation has closed/);
+    assert.equal(invocations, 0);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(d.config.home, "state.json"), "utf8")).clean, true);
+    const journal = fs.readFileSync(log, "utf8");
+    assert.ok(journal.includes(`"requestId":"${request!.requestId}","state":"pending"`));
+  } finally {
+    release();
+    Persistence.prototype.syncOpenFile = sync;
+    await done();
+  }
+});
+
 for (const automatic of [false, true]) {
   for (const order of ["confirm first", "reject first", "client disconnects"] as const) {
     test(`${automatic ? "automatic" : "manual"} answer reconciles ${order} without sending a second answer`, async () => {

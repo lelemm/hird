@@ -926,6 +926,8 @@ The daemon's ordered persistence service groups writes for one file behind that 
 barrier. It handles short writes at known byte offsets, publishes authoritative replacements in
 order, and fences a file after an uncertain write or sync failure. The stores determine which
 effects can follow a completed barrier. The daemon keeps ownership through the final drain.
+Provider disposal ends the captured adapter generation before teardown begins. A continuation
+that was waiting for a journal barrier cannot invoke that adapter after teardown.
 The live journal, transcript snapshots and thread summaries publish request state after both
 the request snapshot and journal barriers. Successive provider inputs for a thread wait for
 its pending requests and turn transitions. The daemon holds turns through the journaled

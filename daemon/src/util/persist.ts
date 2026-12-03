@@ -7,6 +7,7 @@ import { randomBytes } from "node:crypto";
 import { recordCount, recordTime } from "./load.js";
 import { recoverFileLines } from "./recovery.js";
 import { syncDirectory, writeAtomic } from "./fsx.js";
+import { Generation } from "./generation.js";
 
 const MAX_PENDING_BYTES = 64 * 1024 * 1024;
 const MAX_RUNNING = 2;
@@ -67,7 +68,7 @@ export class Persistence {
   private readonly descriptorBarriers = new Set<Promise<void>>();
   private logs = new Map<string, DurableLog>();
   private stopping = false;
-  private generation = 0;
+  private readonly generation = new Generation();
   private closed?: Promise<boolean>;
 
   constructor(
@@ -104,7 +105,7 @@ export class Persistence {
   }
 
   reserve(bytes: number, generation = this.generation): boolean {
-    if (generation !== this.generation || this.stopping || this.bytes + bytes + WRITE_OVERHEAD > this.maxPendingBytes) return false;
+    if (!generation.current || this.stopping || this.bytes + bytes + WRITE_OVERHEAD > this.maxPendingBytes) return false;
     this.bytes += bytes + WRITE_OVERHEAD;
     return true;
   }
@@ -119,6 +120,7 @@ export class Persistence {
 
   assertWritable(kind: string): void {
     if (this.stopping) throw new Error(`${kind}: persistence is stopping`);
+    this.generation.check(kind);
   }
 
   release(bytes: number): void {
@@ -242,7 +244,7 @@ export class Persistence {
     const previous = this.replacements.get(file) ?? Promise.resolve();
     const generation = this.generation;
     const done = previous.catch(() => {}).then(() => this.perform(async () => {
-      if (generation !== this.generation) throw new Error(`${kind}: writer generation has closed`);
+      generation.check(kind);
       if (this.failures.has(file)) throw this.failures.get(file);
       const started = performance.now();
       const dir = path.dirname(file);
@@ -297,7 +299,7 @@ export class Persistence {
       const replacements = Promise.allSettled(this.replacements.values());
       const barriers = Promise.allSettled(this.descriptorBarriers);
       const [sealed] = await Promise.all([logs, replacements, barriers]);
-      this.generation++;
+      this.generation.end();
       return sealed.every(Boolean) && this.failures.size === 0 && this.unpublishedReplacements.size === 0;
     })();
   }
@@ -343,7 +345,7 @@ export class DurableLog {
     private directories: readonly string[],
     recoverExisting: boolean,
     private readonly sealNameOnClose: boolean,
-    private readonly generation: number,
+    private readonly generation: Generation,
     private readonly onClose: () => void,
   ) {
     this.ready = recoverExisting ? owner.perform(() => this.barrier()).catch((error: unknown) => {

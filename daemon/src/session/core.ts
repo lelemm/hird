@@ -83,6 +83,7 @@ import { ProviderRegistry, type Instance } from "../providers/registry.js";
 import { restoreGeneratedImage } from "../providers/codex/mapping.js";
 import { Emitter } from "../util/emitter.js";
 import { ensureDir, nowIso, randomId, sha256Hex, syncDirectory, writeCompleteSync } from "../util/fsx.js";
+import { GenerationClosed } from "../util/generation.js";
 import { OUTPUT_HEAD_BYTES, Projection, applyDelta, clone, utf8Head } from "./items.js";
 import { CommandExplanations } from "./command-explanations.js";
 import { lastSeqOf, type JournalEntry, type JournalOptions } from "./journal.js";
@@ -2849,8 +2850,8 @@ export class Core {
           const auto = this.automaticApproval(rt, r.approval, mode.id, null);
           if (!auto) continue;
           await this.setRequestState(rt, r, "submitted", { by: "yaacd", answer: auto.answer, automatic: auto.automatic, at: nowIso() }, { automatic: auto.automatic }, true);
-          try { await provider.respond(rt.record.native, r.requestId, auto.answer); }
-          catch (e) { if (!await this.automaticFailed(rt, r, (e as Error).message)) throw e; }
+          const refusal = await this.dispatchAutomatic(rt, r, auto.answer, provider);
+          if (refusal) throw refusal;
         }
         let resume = false;
         if (interrupt && rt.activeTurn === turn) {
@@ -3873,18 +3874,26 @@ export class Core {
    * journaled `submitted` by yaacd. The harness's confirmation records it resolved `by: yaacd`.
    * An answer that may have reached the harness remains uncertain until it confirms.
    */
-  private approveAutomatically(rt: ThreadRuntime, rec: RequestRecord, answer: RequestResponse): void {
+  private approveAutomatically(rt: ThreadRuntime, rec: RequestRecord, answer: RequestResponse, source?: HarnessProvider | null): void {
     this.updateIndex(rt);
     this.activity.emit();
-    let provider: HarnessProvider;
+    this.trackProviderEvent(`automatic approval of ${rec.requestId}`, this.dispatchAutomatic(rt, rec, answer, source).then(() => {}));
+  }
+
+  private async dispatchAutomatic(rt: ThreadRuntime, rec: RequestRecord, answer: RequestResponse, source?: HarnessProvider | null): Promise<Error | undefined> {
     try {
-      provider = this.provider(rt);
+      if (this.admissionStopped || !source || this.provider(rt) !== source) throw new GenerationClosed("automatic approval source");
     } catch (e) {
-      this.trackProviderEvent(`automatic approval of ${rec.requestId}`, this.automaticFailed(rt, rec, (e as Error).message, true).then(() => {}));
-      return;
+      return await this.automaticFailed(rt, rec, (e as Error).message, true) ? undefined : e as Error;
     }
-    this.trackProviderEvent(`automatic approval of ${rec.requestId}`, provider.respond(rt.record.native, rec.requestId, answer)
-      .catch(async (e: Error) => { await this.automaticFailed(rt, rec, e.message); }));
+    let responding: Promise<void>;
+    try {
+      responding = source.respond(rt.record.native, rec.requestId, answer);
+    } catch (e) {
+      return await this.automaticFailed(rt, rec, (e as Error).message, e instanceof GenerationClosed) ? undefined : e as Error;
+    }
+    try { await responding; }
+    catch (e) { return await this.automaticFailed(rt, rec, (e as Error).message) ? undefined : e as Error; }
   }
 
   private async automaticFailed(rt: ThreadRuntime, rec: RequestRecord, why: string, neverSent = false): Promise<boolean> {
@@ -4200,9 +4209,18 @@ export class Core {
         this.approvalTimings.set(rec, invoked);
       }
       try {
-        await provider.respond(rt.record.native, rec.requestId, p.response);
+        let responding: Promise<void>;
+        try { responding = provider.respond(rt.record.native, rec.requestId, p.response); }
+        catch (e) {
+          if (!(e instanceof GenerationClosed)) throw e;
+          if (await this.confirmedAnswer(rec)) return {};
+          await this.setRequestState(rt, rec, "pending", null, { submittedBy: undefined });
+          throw notActed("provider_unavailable", e.message);
+        }
+        await responding;
       } catch (e) {
         this.approvalTimings.delete(rec);
+        if (e instanceof NotActed) throw e;
         if (await this.confirmedAnswer(rec)) return {};
         await this.setRequestState(rt, rec, "unknown", null);
         if (await this.confirmedAnswer(rec)) return {};
@@ -4917,6 +4935,7 @@ export class Core {
   }
 
   private async recordProviderRequest(rt: ThreadRuntime, ev: Extract<ProviderEvent, { type: "requestRaised" }>): Promise<void> {
+    const source = this.registry.get(rt.record.instance)?.provider;
     const req = clone(ev.request);
     const secret = req.requestKind === "question" ? (req.questions ?? []).filter((q) => q.secret).map((q) => q.id) : [];
     const rec: RequestRecord = {
@@ -4933,7 +4952,7 @@ export class Core {
     }
     const item = this.raisedRequestItem(rec);
     if (!(await this.recordRaisedRequest(rt, rec, (snapshot) => this.appendDurable(rt, { type: "itemStarted", item }, snapshot)))) return;
-    if (auto) this.approveAutomatically(rt, rec, auto.answer);
+    if (auto) this.approveAutomatically(rt, rec, auto.answer, source);
     else {
       this.updateIndex(rt);
       this.activity.emit();

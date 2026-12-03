@@ -309,6 +309,8 @@ Keep request bodies in the recovery snapshot so a surviving request can be journ
 it is shown after restart. Publish captured output bytes and their file names before the
 journal advertises a spool reference. Keep references needed by item/read when trimming.
 Revalidate reused uploads when their file identities change.
+Fence captured provider calls with the same generation primitive as storage. An automatic
+answer that never reached the adapter returns to the pending request state during shutdown.
 
 **Proposed.** Include local window pump and frame aggregates in the existing Troubleshoot
 report.

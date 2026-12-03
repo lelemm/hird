@@ -18,6 +18,7 @@ import type {
 import { canonical } from "../protocol/json.js";
 import { RpcError } from "../protocol/rpc.js";
 import { ensureDir, randomId, syncDirectory } from "../util/fsx.js";
+import { Generation } from "../util/generation.js";
 import { Persistence } from "../util/persist.js";
 import { recoveryJson, recoveryObject, RecoveryError } from "../util/recovery.js";
 import { hasModelBestUse, ModelBestUses, modelUseId } from "./model-best-use.js";
@@ -45,6 +46,29 @@ export function implicitId(kind: string): string {
 
 function kindDisplayName(kind: string): string {
   return kind.length > 0 ? kind[0]!.toUpperCase() + kind.slice(1) : kind;
+}
+
+function guardAdapter(adapter: HarnessProvider, id: string): HarnessProvider {
+  const generation = new Generation();
+  const methods = new Map<PropertyKey, { method: unknown; guarded: (...args: unknown[]) => unknown }>();
+  return new Proxy(adapter, {
+    get(target, key) {
+      const method = Reflect.get(target, key, target);
+      if (typeof method !== "function") return method;
+      const known = methods.get(key);
+      if (known && known.method === method) return known.guarded;
+      const guarded = (...args: unknown[]): unknown => {
+        if (key === "dispose") {
+          generation.end();
+          return Reflect.apply(method, target, args);
+        }
+        generation.check(`provider ${id} ${String(key)}`);
+        return Reflect.apply(method, target, args);
+      };
+      methods.set(key, { method, guarded });
+      return guarded;
+    },
+  });
 }
 
 export class ProviderRegistry {
@@ -236,7 +260,7 @@ export class ProviderRegistry {
       ensureDir(stateDir);
       syncDirectory(path.dirname(stateDir));
       syncDirectory(this.home);
-      provider = factory.create({
+      provider = guardAdapter(factory.create({
         config: this.applied(config),
         stateDir,
         persistence: this.persistence,
@@ -244,7 +268,7 @@ export class ProviderRegistry {
         env: this.env,
         log: (l) => this.log(`[${config.id}] ${l}`),
         storeToolImage: this.storeToolImage,
-      });
+      }), config.id);
       if (this.meshHooks) provider.attachMesh?.(this.meshHooks(config.id));
       descriptor = this.placeholder(config, "probing");
     }
