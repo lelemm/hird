@@ -1348,38 +1348,98 @@ impl Modal {
     ];
 }
 
+/// What the window shows under its title strip this pass — the one rule `ui` draws by, asked
+/// again by the keyboard gate ([`Modal`]): the shell's dialogs paint only with the shell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Surface {
+    ChooseHub,
+    Outdated,
+    Settings,
+    Shell,
+}
+
 impl YaacApp {
-    /// Whether the state that opens `m` is set: it is painted this pass (where it can be).
+    pub(crate) fn surface(&self) -> Surface {
+        #[cfg(feature = "hub")]
+        if self.choosing_hub() && !self.ui.settings {
+            return Surface::ChooseHub;
+        }
+        if matches!(self.client.state.hub.outcome, HelloOutcome::WindowOutdated { .. } | HelloOutcome::HubOutdated { .. }) && !self.ui.settings {
+            Surface::Outdated
+        } else if self.ui.settings {
+            Surface::Settings
+        } else {
+            Surface::Shell
+        }
+    }
+
+    /// Whether dialog `m` paints this pass: the state that opens it is set **and** the
+    /// condition its painter draws by holds now (the same function the painter asks) — most
+    /// dialogs paint wherever the window is; the shell's with the shell; a terminal's paste
+    /// question and a page's own dialog only while their pane is on screen.
     pub(crate) fn modal_requested(&self, m: Modal) -> bool {
         let ui = &self.ui;
         let state = &self.client.state;
+        let shell = self.surface() == Surface::Shell;
         match m {
             Modal::UltrafastConsent => ui.ultrafast_confirm.is_some(),
             Modal::ModeConfirm => state.mode_confirm.as_ref().is_some_and(|p| yaac_core::mode_confirm::still_relevant(state, p)),
-            Modal::Fork => ui.fork.as_ref().is_some_and(|d| yaac_core::fork::view(state, &d.key, &d.choice).is_some()),
-            Modal::Delete => ui.delete.is_some(),
-            Modal::Archive => ui.archive.is_some(),
-            Modal::BulkArchive => ui.bulk_archive.is_some(),
-            Modal::Move => ui.move_dialog.is_some(),
+            Modal::Fork => shell && ui.fork.as_ref().is_some_and(|d| yaac_core::fork::view(state, &d.key, &d.choice).is_some()),
+            Modal::Delete => shell && ui.delete.is_some(),
+            Modal::Archive => shell && ui.archive.is_some(),
+            Modal::BulkArchive => shell && ui.bulk_archive.is_some(),
+            Modal::Move => shell && ui.move_dialog.is_some(),
             Modal::Mute => ui.mute.is_some(),
-            Modal::Rename => ui.rename.is_some(),
-            Modal::CreateProject => ui.create_project.is_some(),
+            Modal::Rename => shell && ui.rename.is_some(),
+            Modal::CreateProject => shell && ui.create_project.is_some(),
             Modal::CreatePr => state.create_pr.is_some(),
             Modal::UpdateNow => ui.update_now.is_some(),
             Modal::UpdateNotice => self.updater.notice.is_some(),
             Modal::Quit => ui.quit_confirm,
             Modal::OpenAddress => ui.open_address.is_some(),
-            Modal::Inbox => ui.inbox_dialog.is_some(),
-            Modal::TargetConfirmation => ui.settings && ui.set.confirming(),
-            Modal::TerminalPaste => self.browsers.terms.asks_paste(),
-            Modal::PageDialog => self.preview_ui.page_dialog(),
+            Modal::Inbox => shell && ui.inbox_dialog.as_ref().is_some_and(|(t, r)| state.inbox.request(t, r).is_some_and(|q| yaac_core::dialogs::of(&q).is_some())),
+            Modal::TargetConfirmation => self.surface() == Surface::Settings && ui.settings_page == Page::Targets && ui.set.confirming(),
+            Modal::TerminalPaste => {
+                let on = crate::preview_ui::on_screen(self);
+                on.panel.into_iter().chain(on.tab.and_then(|(_, t)| t)).any(|sid| self.browsers.terms.asks_paste(sid))
+            }
+            Modal::PageDialog => crate::preview_ui::on_screen(self).tab.is_some_and(|(id, terminal)| terminal.is_none() && self.preview_ui.page_dialog(id)),
             Modal::Scene => ui.scene_dialog.is_some(),
         }
     }
 
-    /// Whether any dialog is requested ([`Modal`]): the keyboard gate's question.
-    pub(crate) fn dialog_requested(&self) -> bool {
-        Modal::ALL.iter().any(|m| self.modal_requested(*m))
+    /// The dialog host's id for `m` (its `DialogView::id`): what the gate's debug check matches
+    /// a painted dialog against.
+    pub(crate) fn modal_id(&self, m: Modal) -> String {
+        match m {
+            Modal::UltrafastConsent => "ultrafast",
+            Modal::ModeConfirm => "mode",
+            Modal::Fork => "fork",
+            Modal::Delete => "delete",
+            Modal::Archive => "archive",
+            Modal::BulkArchive => "bulk-archive",
+            Modal::Move => "move",
+            Modal::Mute => "mute",
+            Modal::Rename => "rename",
+            Modal::CreateProject => "create-project",
+            Modal::CreatePr => "create-pr",
+            Modal::UpdateNow => "update-now",
+            Modal::UpdateNotice => "update-notice",
+            Modal::Quit => "quit",
+            Modal::OpenAddress => "open-address",
+            Modal::Inbox => "inbox",
+            Modal::TargetConfirmation => "settingsTarget",
+            Modal::TerminalPaste => "paste",
+            Modal::PageDialog => "page",
+            Modal::Scene => return self.ui.scene_dialog.as_ref().map(|v| v.id.clone()).unwrap_or_default(),
+        }
+        .to_owned()
+    }
+
+    /// The dialogs that paint this pass ([`Modal`]), by their host ids: the keyboard gate's
+    /// question.
+    pub(crate) fn requested_dialogs(&self) -> Vec<String> {
+        Modal::ALL.iter().filter(|m| self.modal_requested(**m)).map(|m| self.modal_id(*m)).collect()
     }
 }
 
@@ -3290,12 +3350,15 @@ impl YaacApp {
             return;
         }
         // The keyboard gate: while a dialog is open, nothing but the dialog gets the keyboard.
-        crate::ux_dialog::hold_keys(&ctx, self.dialog_requested());
+        crate::ux_dialog::hold_keys(&ctx, &self.requested_dialogs());
         crate::ux_side::note_input(&ctx);
         let mut actions = Vec::new();
         // The Ultrafast consent is on the dialog host, which owns its keys.
         if !self.images.is_open() {
             self.keyboard(&ctx, &mut actions);
+            // A shortcut may have brought a dialog on screen (a terminal panel whose paste is
+            // pending): from here the rest of the input is that dialog's.
+            crate::ux_dialog::hold_keys(&ctx, &self.requested_dialogs());
         }
         let map = AttentionMap::compute(&self.client.state);
         let now = self.now();
@@ -3306,20 +3369,15 @@ impl YaacApp {
             None => ui.max_rect(),
         };
         crate::titlebar::drag_area(ui, window);
-        #[cfg(feature = "hub")]
-        let choosing_hub = self.choosing_hub() && !self.ui.settings;
-        #[cfg(not(feature = "hub"))]
-        let choosing_hub = false;
+        let surface = self.surface();
         let rest = egui::Rect::from_min_max(egui::pos2(window.left(), window.top() + crate::titlebar::HEIGHT), window.max);
         let mut card_update = None;
-        let previewing = if choosing_hub {
+        let previewing = if surface == Surface::ChooseHub {
             ui.painter().rect_filled(window, 0.0, p.bg);
             #[cfg(feature = "hub")]
             ui.scope_builder(egui::UiBuilder::new().max_rect(rest), |ui| crate::first_run::choose_hub(ui, self, &mut actions));
             false
-        } else if matches!(self.client.state.hub.outcome, HelloOutcome::WindowOutdated { .. } | HelloOutcome::HubOutdated { .. })
-            && !self.ui.settings
-        {
+        } else if surface == Surface::Outdated {
             ui.painter().rect_filled(window, 0.0, p.bg);
             let message = match &self.client.state.hub.outcome {
                 HelloOutcome::WindowOutdated { message } => message.clone(),
@@ -3330,7 +3388,7 @@ impl YaacApp {
                 card_update = crate::first_run::update_needed(ui, self, &message, caption.as_ref(), &mut actions);
             });
             false
-        } else if self.ui.settings {
+        } else if surface == Surface::Settings {
             if ctx.input(|i| i.focused && i.events.iter().any(|event| {
                 crate::shell::browser_keyboard_input(event) || matches!(
                     event, egui::Event::PointerButton { pressed: true, .. } | egui::Event::MouseWheel { .. }
@@ -4455,6 +4513,133 @@ pub(crate) mod tests {
         assert_eq!(app.client.state.selected_thread(), Some(&fix), "the thread is unchanged");
         assert_eq!(app.client.draft(&d).map(|x| x.text.clone()), draft, "the draft is unchanged");
         assert!(app.ui.delete.is_some() && app.ui.rename.is_none(), "Delete open, nothing else");
+    }
+
+    /// A terminal session on `key` with a multi-line paste waiting for its question.
+    fn pending_paste(app: &mut YaacApp, key: &ThreadKey) -> u64 {
+        let sid = app.browsers.terms.insert(key, None, "/work".into());
+        app.browsers.terms.detach_demo(sid);
+        app.browsers.terms.get_mut(sid).unwrap().paste_confirm = Some("ls\nrm -rf build\n".into());
+        sid
+    }
+
+    /// Review 2, round 7: a pending dialog off screen does not weaken another's opening pass.
+    /// A terminal tab on the parser thread waits on its paste question while fix is selected;
+    /// Delete opens from its row menu, and the very next input carries a Click on another
+    /// row, a SetValue on the composer and F2: nothing changes, and the paste stays pending.
+    #[test]
+    fn a_hidden_pending_dialog_does_not_weaken_an_opening() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = demo_app(&ctx);
+        let fix = threads::fix();
+        let parser = threads::parser();
+        let sid = pending_paste(&mut app, &parser);
+        let tab = app.browsers.insert(&parser);
+        app.browsers.tab_mut(&parser, tab).unwrap().kind = crate::file_pane::TabKind::Terminal(sid);
+        app.apply(vec![Action::Open(fix.clone())]);
+        keys(&ctx, &mut app, vec![]);
+        let d = DraftRef::Thread(fix.clone());
+        let composer = crate::composer::composer_id(&d);
+        ctx.memory_mut(|m| m.request_focus(composer));
+        keys(&ctx, &mut app, vec![]);
+        keys(&ctx, &mut app, vec![egui::Event::Text("Original unsent draft".into())]);
+        let draft = app.client.draft(&d).map(|x| x.text.clone());
+        assert_eq!(draft.as_deref(), Some("Original unsent draft"), "the hidden question leaves the keyboard to the window");
+        let section = crate::commander::sidebar_sections(&app).into_iter().find(|s| s.rows.iter().any(|r| r.key == parser)).expect("listed").id;
+        let row = egui::Id::unique(("row", section.as_str(), parser.to_string()));
+        ctx.memory_mut(|m| m.request_focus(row));
+        keys(&ctx, &mut app, vec![]);
+        keys(&ctx, &mut app, vec![press(Key::F10, Modifiers::SHIFT)]);
+        keys(&ctx, &mut app, vec![press(Key::End, Modifiers::NONE)]);
+        keys(&ctx, &mut app, vec![press(Key::Enter, Modifiers::NONE)]);
+        assert!(app.ui.delete.is_some(), "Delete is open (not yet painted)");
+        let handshake = threads::handshake();
+        let other = crate::commander::sidebar_sections(&app).into_iter().find(|s| s.rows.iter().any(|r| r.key == handshake)).expect("listed").id;
+        let other_row = egui::Id::unique(("row", other.as_str(), handshake.to_string()));
+        keys(&ctx, &mut app, vec![
+            assistive(other_row, egui::accesskit::Action::Click, None),
+            assistive(composer, egui::accesskit::Action::SetValue, Some("Late value")),
+            press(Key::F2, Modifiers::NONE),
+        ]);
+        keys(&ctx, &mut app, vec![]);
+        assert_eq!(app.client.state.selected_thread(), Some(&fix), "the thread is unchanged");
+        assert_eq!(app.client.draft(&d).map(|x| x.text.clone()), draft, "the draft is unchanged");
+        assert!(app.ui.delete.is_some() && app.ui.rename.is_none(), "Delete open, nothing else");
+        assert!(app.browsers.terms.asks_paste(sid), "the hidden paste is still pending");
+    }
+
+    /// Review 2, round 7: a pending dialog off screen leaves the window its keyboard. The
+    /// parser thread's terminal tab waits on its paste question while fix is selected: typing
+    /// reaches the composer, Ctrl+Space opens the Commander, and an assistive SetValue reaches
+    /// the sidebar search.
+    #[test]
+    fn a_hidden_pending_dialog_leaves_the_keyboard_to_the_window() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = demo_app(&ctx);
+        let fix = threads::fix();
+        let parser = threads::parser();
+        let sid = pending_paste(&mut app, &parser);
+        let tab = app.browsers.insert(&parser);
+        app.browsers.tab_mut(&parser, tab).unwrap().kind = crate::file_pane::TabKind::Terminal(sid);
+        app.apply(vec![Action::Open(fix.clone())]);
+        keys(&ctx, &mut app, vec![]);
+        let d = DraftRef::Thread(fix);
+        ctx.memory_mut(|m| m.request_focus(crate::composer::composer_id(&d)));
+        keys(&ctx, &mut app, vec![]);
+        keys(&ctx, &mut app, vec![egui::Event::Text("typed".into())]);
+        assert_eq!(app.client.draft(&d).map(|x| x.text.clone()).as_deref(), Some("typed"), "the composer has the keys");
+        keys(&ctx, &mut app, vec![assistive(crate::sidebar::search_field_id(), egui::accesskit::Action::SetValue, Some("bill"))]);
+        assert_eq!(app.ui.search, "bill", "assistive actions reach the window");
+        keys(&ctx, &mut app, vec![press(Key::Space, CTRL)]);
+        assert!(app.ui.commander.is_some(), "and its shortcuts");
+        assert!(app.browsers.terms.asks_paste(sid), "the paste still waits, off screen");
+    }
+
+    /// Review 2, round 7: a pending dialog that comes on screen owns the input from the pass
+    /// its pane appears in. Fix's terminal panel is closed with a paste waiting; one batch
+    /// opens the panel (Ctrl+`) and types "x": the shell gets nothing, the composer nothing,
+    /// and the paste question is shown.
+    #[test]
+    fn a_pending_dialog_owns_the_input_from_the_pass_its_pane_appears() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        let fix = threads::fix();
+        let sid = pending_paste(&mut app, &fix);
+        // The machine offers terminals (the toggle's own condition).
+        for t in app.client.state.targets.iter_mut().filter(|t| t.entry.id == fix.target) {
+            t.entry.state.daemon = Some(yaac_protocol::attach::DaemonSummary {
+                build: "test".into(),
+                older: false,
+                schema_hash_matches: true,
+                can_update: false,
+                port_forward: false,
+                file_view: false,
+                terminal: true,
+                budget_time_limit: false,
+                terminal_unavailable_reason: None,
+            });
+        }
+        app.browsers.terms.panels.insert(fix.clone(), crate::terminal::Panel { tabs: vec![sid], active: sid, open: false, maximised: false });
+        app.apply(vec![Action::Open(fix.clone())]);
+        keys(&ctx, &mut app, vec![]);
+        let d = DraftRef::Thread(fix.clone());
+        let composer = crate::composer::composer_id(&d);
+        ctx.memory_mut(|m| m.request_focus(composer));
+        keys(&ctx, &mut app, vec![]);
+        // Hidden, it leaves the keyboard to the window.
+        keys(&ctx, &mut app, vec![egui::Event::Text("ok".into())]);
+        assert_eq!(app.client.draft(&d).map(|x| x.text.clone()).as_deref(), Some("ok"));
+        let typed_before = app.browsers.terms.get(sid).unwrap().last_key;
+        keys(&ctx, &mut app, vec![press(Key::Backtick, CTRL), egui::Event::Text("x".into())]);
+        keys(&ctx, &mut app, vec![]);
+        assert!(app.browsers.terms.panel_open(&fix), "the panel is open");
+        assert_eq!(app.browsers.terms.get(sid).unwrap().last_key, typed_before, "the shell got no key");
+        assert_eq!(app.client.draft(&d).map(|x| x.text.clone()).as_deref(), Some("ok"), "nor the composer");
+        assert!(app.browsers.terms.asks_paste(sid), "the paste still waits on its question");
+        assert!(crate::ux_dialog::part_rect(&ctx, "paste", "title").is_some(), "the question is shown");
+        assert!(ctx.memory(|m| m.focused()).is_some_and(|f| f == egui::Id::unique(("ux-dialog", "paste")).with("action.cancel")), "and has the focus");
     }
 
     /// Review 2, round 6: the pass a dialog closes in is still its own. One batch with Esc (it

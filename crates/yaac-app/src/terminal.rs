@@ -254,9 +254,9 @@ impl Terminals {
         }
     }
 
-    /// Whether a terminal asks to confirm a paste (its dialog).
-    pub(crate) fn asks_paste(&self) -> bool {
-        self.sessions.values().any(|s| s.paste_confirm.is_some())
+    /// Whether terminal `id` asks to confirm a paste (its dialog).
+    pub(crate) fn asks_paste(&self, id: u64) -> bool {
+        self.sessions.get(&id).is_some_and(|s| s.paste_confirm.is_some())
     }
 
     pub(crate) fn get(&self, id: u64) -> Option<&Session> {

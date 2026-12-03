@@ -850,8 +850,8 @@ pub(crate) fn grid(ui: &mut egui::Ui, app: &mut YaacApp, session: u64, area: Rec
     let mut cycle: Option<bool> = None;
     let mut paste_now = false;
 
-    // Keys.
-    if focused {
+    // Keys — none while the terminal asks to confirm a paste: they are the question's.
+    if focused && s.paste_confirm.is_none() {
         let events = ui.input(|i| i.events.clone());
         let mut skip_text = false;
         for e in &events {
@@ -1307,7 +1307,10 @@ pub(crate) fn session_view(ui: &mut egui::Ui, app: &mut YaacApp, session: u64, a
         });
     }
     exited_banner(ui, app, session, area);
-    paste_question(ui, app, session, area);
+    // The question paints by the rule the keyboard gate asks (`terminal_on_screen`).
+    if crate::preview_ui::terminal_on_screen(app, session) {
+        paste_question(ui, app, session, area);
+    }
 }
 
 /// A side-pane Terminal tab: the toolbar (shell and folder; Search, Clear, Restart) and the
