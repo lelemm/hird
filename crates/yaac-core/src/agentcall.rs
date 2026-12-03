@@ -440,7 +440,8 @@ pub fn line(state: &AppState, map: &AttentionMap, caller: &ThreadKey, t: Option<
         }
         AgentCallKind::Spawn => {
             let mesh = mesh_spawn_args(item);
-            let harness_own = mesh.is_none() && call.peers.iter().all(|r| r.address.is_none());
+            let harness_own = mesh.is_none() && call.peers.iter().all(|r| r.address.is_none())
+                && of(item).is_some_and(|(tool, _)| tool.tool == yaac_protocol::ToolKind::Subagent);
             let target = mesh.and_then(|args| spawn_target(state, caller,
                 args.get("target").and_then(serde_json::Value::as_str).or(call.target.as_deref())));
             let instance = mesh.and_then(|args| args.get("instance")).and_then(serde_json::Value::as_str);
@@ -458,7 +459,7 @@ pub fn line(state: &AppState, map: &AttentionMap, caller: &ThreadKey, t: Option<
                 if pill.key.is_none() && let Some(title) = &call.title {
                     pill.label.clone_from(title);
                 }
-                if pill.kind.is_none() {
+                if pill.kind.is_none() || (!harness_own && pill.key.is_none()) {
                     pill.kind = requested.map(|p| p.kind.to_string());
                 }
             }
