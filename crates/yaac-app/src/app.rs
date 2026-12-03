@@ -107,6 +107,7 @@ pub(crate) struct UiState {
     pub visible_requests: Vec<yaac_protocol::attach::RequestLocation>,
     pub grouping: Grouping,
     pub collapsed_groups: BTreeSet<String>,
+    pub sidebar_discovery: yaac_core::sidebar_discovery::Prefs,
     pub search: String,
     pub muted_open: bool,
     pub commands_collapsed: BTreeSet<ThreadKey>,
@@ -370,6 +371,7 @@ impl UiState {
             visible_requests: Vec::new(),
             grouping: Grouping::default(),
             collapsed_groups: BTreeSet::new(),
+            sidebar_discovery: Default::default(),
             search: String::new(),
             muted_open: false,
             commands_collapsed: BTreeSet::new(),
@@ -527,6 +529,7 @@ impl UiState {
             diff_side_by_side: false, // Side pane preferences are collected in persist_prefs.
             grouping: self.grouping,
             collapsed_groups: self.collapsed_groups.clone(),
+            sidebar_discovery: self.sidebar_discovery.clone(),
             ordering: self.ordering,
             docked: self.panel == PanelMode::Docked,
             theme: self.theme,
@@ -554,6 +557,7 @@ impl UiState {
     fn load_prefs(&mut self, p: &UiPrefs) {
         self.grouping = p.grouping;
         self.collapsed_groups = p.collapsed_groups.clone();
+        self.sidebar_discovery = p.sidebar_discovery.clone();
         self.ordering = p.ordering;
         self.panel = if p.docked { PanelMode::Docked } else { PanelMode::Pill };
         self.theme = p.theme;

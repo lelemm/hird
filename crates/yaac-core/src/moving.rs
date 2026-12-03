@@ -528,7 +528,8 @@ pub fn drop_on(state: &AppState, grouping: Grouping, section: &Section, dragged:
     if dragged.iter().all(|k| crate::sidebar::section_of(state, grouping, k).as_deref() == Some(section.id.as_str())) {
         return Drop::Nothing;
     }
-    let rows: Vec<&ThreadKey> = section.rows.iter().map(|r| &r.key).filter(|k| &k.target == machine).collect();
+    let action_keys = section.action_keys();
+    let rows: Vec<&ThreadKey> = action_keys.iter().filter(|k| &k.target == machine).collect();
     if rows.is_empty() {
         return Drop::Refused(OTHER_MACHINE.to_owned());
     }

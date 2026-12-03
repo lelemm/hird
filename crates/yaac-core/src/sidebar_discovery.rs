@@ -1,0 +1,338 @@
+//! Discovery disclosures are a projection of the sidebar's existing eligible rows. They
+//! change the view without changing target discovery, thread state, or header action scope.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::{Deserialize, Serialize};
+use yaac_protocol::{Address, OriginKind, ThreadState};
+
+use crate::attention::{AttentionMap, Mark, display};
+use crate::key::ThreadKey;
+use crate::sidebar::{Grouping, Header, Section, SectionKind, ThreadRow};
+use crate::state::AppState;
+
+pub const PROJECTS: &str = "discovered-projects";
+pub const SESSIONS: &str = "discovered-sessions";
+
+/// One preference value in the attached hub's existing UI state store.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Prefs {
+    pub projects_open: bool,
+    pub revealed_sections: BTreeSet<String>,
+}
+
+impl Prefs {
+    pub fn toggle_sessions(&mut self, section: &str) -> bool {
+        if self.revealed_sections.remove(section) {
+            false
+        } else {
+            self.revealed_sections.insert(section.to_owned());
+            true
+        }
+    }
+}
+
+/// Extra facts a shared section carries when it splits its discovery rows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sessions {
+    /// Additional eligible indexed sessions, even while the eye is open.
+    pub count: usize,
+    pub revealed: bool,
+    /// Where the inserted caption goes in the visible row stream.
+    pub caption_at: Option<usize>,
+    /// A saved project fold is closed, but protected rows still have a visible home.
+    pub keeps_rows_when_folded: bool,
+    /// The pre-disclosure action scope, in the existing order.
+    pub action_keys: Vec<ThreadKey>,
+}
+
+/// The session eye's copy, also used by the strip menu and Commander.
+pub fn session_label(count: usize, revealed: bool) -> String {
+    if revealed {
+        "Hide discovered sessions".into()
+    } else {
+        format!(
+            "Show {count} discovered {}",
+            if count == 1 { "session" } else { "sessions" }
+        )
+    }
+}
+
+/// A lookup initiated in this window has a finite lifetime. A cached summary alone is not
+/// evidence that the current user looked it up.
+fn exact_lookup(state: &AppState, key: &ThreadKey) -> bool {
+    state.find.as_ref().is_some_and(|find| {
+        let query = find.query.trim();
+        !query.is_empty()
+            && find.results.contains(key)
+            && (key.thread.as_str() == query
+                || state
+                    .summary(key)
+                    .and_then(|summary| summary.native_id.as_deref())
+                    == Some(query))
+    })
+}
+
+fn live_state(state: &ThreadState) -> bool {
+    matches!(
+        state,
+        ThreadState::Running | ThreadState::Waiting | ThreadState::NeedsAttention
+    )
+}
+
+struct Visibility<'a> {
+    state: &'a AppState,
+    attention: &'a AttentionMap,
+    live_roots: BTreeSet<Address>,
+    show_dismissed: bool,
+}
+
+impl Visibility<'_> {
+    fn protected(&self, row: &ThreadRow) -> bool {
+        let key = &row.key;
+        let Some(summary) = self.state.summary(key) else {
+            return false;
+        };
+        self.attention.of(key).is_some()
+            || live_state(&summary.state)
+            || matches!(
+                display(self.state, self.attention, key).mark,
+                Mark::Waiting | Mark::Background
+            )
+            || row.selected
+            || self.state.is_pinned(key)
+            || summary.placement.is_some()
+            || (summary.spawned_by.is_some() && summary.subagent.is_none())
+            || crate::agents::root_of(self.state, key)
+                .is_some_and(|root| self.live_roots.contains(&root))
+            || exact_lookup(self.state, key)
+            || (self.show_dismissed && row.dismissed)
+    }
+
+    fn external(&self, row: &ThreadRow) -> bool {
+        self.state
+            .summary(&row.key)
+            .is_some_and(|s| s.origin_kind != OriginKind::Yaac)
+    }
+
+    fn off(&self, row: &ThreadRow) -> bool {
+        self.state
+            .project_of(&row.key)
+            .is_some_and(|project| project.discovery == Some(false))
+    }
+}
+
+fn heading(id: &str, title: &str, kind: SectionKind, count: usize, open: bool) -> Section {
+    Section {
+        id: id.into(),
+        kind,
+        header: Some(Header {
+            left: title.into(),
+            temporary: false,
+            folder: None,
+            project: None,
+            machine: None,
+            connection: None,
+            older_daemon: false,
+            retry: false,
+        }),
+        collapsed: !open,
+        rows: Vec::new(),
+        count,
+        discovery: None,
+    }
+}
+
+fn apply_fold(section: &mut Section, folded: &BTreeSet<String>) {
+    if section.header.is_some()
+        && matches!(section.kind, SectionKind::Pinned | SectionKind::Group)
+        && folded.contains(&section.id)
+    {
+        section.collapsed = true;
+        if section.kind == SectionKind::Group
+            && let Some(header) = &mut section.header
+        {
+            header.left = format!("{} · {}", header.left, section.count);
+        }
+    }
+}
+
+fn split_group(
+    mut section: Section,
+    presence: &Visibility<'_>,
+    prefs: &Prefs,
+    folded: &BTreeSet<String>,
+) -> (Section, Vec<ThreadRow>) {
+    let action_keys = section.action_keys();
+    let mut ordinary = Vec::new();
+    let mut hidden = Vec::new();
+    let mut keep_while_folded = false;
+    for row in std::mem::take(&mut section.rows) {
+        if !presence.external(&row) {
+            ordinary.push((row, false));
+        } else if presence.protected(&row) {
+            ordinary.push((row, true));
+            keep_while_folded = true;
+        } else if !presence.off(&row) {
+            hidden.push(row);
+        }
+    }
+    section.count = ordinary.len();
+    apply_fold(&mut section, folded);
+    let reveal = prefs.revealed_sections.contains(&section.id);
+    section.rows = ordinary
+        .into_iter()
+        .filter(|(_, keep)| !section.collapsed || !keep_while_folded || *keep)
+        .map(|(row, _)| row)
+        .collect();
+    let caption_at =
+        (!section.collapsed && reveal && !hidden.is_empty()).then_some(section.rows.len());
+    section.discovery = Some(Sessions {
+        count: hidden.len(),
+        revealed: reveal,
+        caption_at,
+        keeps_rows_when_folded: keep_while_folded,
+        action_keys,
+    });
+    (section, hidden)
+}
+
+/// Project only the empty-query main list. The Finder and active search keep their full
+/// baseline scope. The returned sections carry both their visible rows and header action keys.
+pub fn project(
+    mut sections: Vec<Section>,
+    state: &AppState,
+    attention: &AttentionMap,
+    grouping: Grouping,
+    prefs: &Prefs,
+    folded: &BTreeSet<String>,
+    searching: bool,
+) -> Vec<Section> {
+    if searching {
+        return sections;
+    }
+    let live_roots = state
+        .threads
+        .iter()
+        .filter(|(_, record)| live_state(&record.summary.state))
+        .filter_map(|(key, _)| crate::agents::root_of(state, key))
+        .collect();
+    let visibility = Visibility {
+        state,
+        attention,
+        live_roots,
+        show_dismissed: grouping.show_dismissed,
+    };
+    let mut normal = Vec::with_capacity(sections.len());
+    let mut temporary = Vec::new();
+    let mut trailing = Vec::new();
+    let mut all_hidden = Vec::new();
+    // A worktree grouping can place the same temporary folder into multiple sections. If
+    // one needs promotion the folder belongs to the normal side only, with no idle siblings
+    // leaking into the aggregate. Coalesce its sections by target and folder first.
+    let mut temporary_sections = BTreeMap::new();
+    if grouping.project && grouping.worktree {
+        let mut merged: Vec<Section> = Vec::new();
+        for section in sections {
+            if let Some(folder) = section.header.as_ref().and_then(|h| h.folder.as_ref()) {
+                if let Some(&at) = temporary_sections.get(folder) {
+                    let base: &mut Section = &mut merged[at];
+                    base.count += section.count;
+                    base.rows.extend(section.rows);
+                    continue;
+                }
+                temporary_sections.insert(folder.clone(), merged.len());
+            }
+            merged.push(section);
+        }
+        sections = merged;
+    }
+    for mut section in sections {
+        if matches!(section.kind, SectionKind::Muted | SectionKind::Archived) {
+            trailing.push(section);
+            continue;
+        }
+        let external = section.rows.iter().any(|row| visibility.external(row));
+        if !external {
+            apply_fold(&mut section, folded);
+            normal.push(section);
+            continue;
+        }
+        if section.kind == SectionKind::Pinned {
+            apply_fold(&mut section, folded);
+            if section.collapsed {
+                let action_keys = section.action_keys();
+                section.rows.retain(|row| visibility.external(row));
+                section.discovery = Some(Sessions {
+                    count: 0,
+                    revealed: false,
+                    caption_at: None,
+                    keeps_rows_when_folded: true,
+                    action_keys,
+                });
+            }
+            normal.push(section);
+            continue;
+        }
+        let is_temporary = section
+            .header
+            .as_ref()
+            .is_some_and(|header| header.temporary);
+        if is_temporary
+            && section
+                .rows
+                .iter()
+                .all(|row| visibility.external(row) && !visibility.protected(row))
+        {
+            apply_fold(&mut section, folded);
+            temporary.push(section);
+            continue;
+        }
+        let (mut section, hidden) = split_group(section, &visibility, prefs, folded);
+        if section.header.is_none() {
+            all_hidden.extend(hidden);
+        } else if section
+            .discovery
+            .as_ref()
+            .is_some_and(|d| d.caption_at.is_some())
+        {
+            section.rows.extend(hidden);
+        }
+        if section.header.is_some() || !section.rows.is_empty() {
+            normal.push(section);
+        }
+    }
+    if !temporary.is_empty() {
+        let folders: BTreeSet<_> = temporary
+            .iter()
+            .filter_map(|section| section.header.as_ref()?.folder.as_ref())
+            .collect();
+        normal.push(heading(
+            PROJECTS,
+            "Discovered projects",
+            SectionKind::DiscoveredProjects,
+            folders.len(),
+            prefs.projects_open,
+        ));
+        if prefs.projects_open {
+            normal.extend(temporary);
+        }
+    }
+    if !all_hidden.is_empty() {
+        let open = prefs.revealed_sections.contains(SESSIONS);
+        let mut section = heading(
+            SESSIONS,
+            "Discovered sessions",
+            SectionKind::DiscoveredSessions,
+            all_hidden.len(),
+            open,
+        );
+        if open {
+            section.rows = all_hidden;
+        }
+        normal.push(section);
+    }
+    normal.extend(trailing);
+    normal
+}

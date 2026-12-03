@@ -208,6 +208,10 @@ pub enum SectionKind {
     Pinned,
     /// A group of the chosen grouping.
     Group,
+    /// Folded group of temporary projects.
+    DiscoveredProjects,
+    /// A single session disclosure when all grouping levels are off.
+    DiscoveredSessions,
     /// "Muted · N", collapsed unless opened.
     Muted,
     /// "Archived · N", the last, collapsed unless opened.
@@ -248,15 +252,28 @@ pub struct Section {
     pub header: Option<Header>,
     /// Collapsed to its header.
     pub collapsed: bool,
-    /// Rows available to the section's header actions.
+    /// Rows in display order. Discovery may hold some of the eligible keys separately.
     pub rows: Vec<ThreadRow>,
     /// Rows it holds, collapsed or not.
     pub count: usize,
+    /// The split between ordinary and discovered sessions, when this group uses it.
+    pub discovery: Option<crate::sidebar_discovery::Sessions>,
 }
 
 impl Section {
     pub fn visible_rows(&self) -> &[ThreadRow] {
-        if self.collapsed { &[] } else { &self.rows }
+        if self.collapsed && !self.discovery.as_ref().is_some_and(|d| d.keeps_rows_when_folded) {
+            &[]
+        } else {
+            &self.rows
+        }
+    }
+
+    pub fn action_keys(&self) -> Vec<ThreadKey> {
+        self.discovery.as_ref().map_or_else(
+            || self.rows.iter().map(|row| row.key.clone()).collect(),
+            |discovery| discovery.action_keys.clone(),
+        )
     }
 }
 
@@ -509,7 +526,11 @@ pub fn sections(state: &AppState, map: &AttentionMap, grouping: Grouping, orderi
         if !matches(key, s) && !(map.of(key).is_some() && text_matches(s)) {
             continue;
         }
-        if ordering.running_only && selected != Some(key) && !shown_when_running_only(state, map, key, ordering) {
+        if ordering.running_only
+            && selected != Some(key)
+            && !shown_when_running_only(state, map, key, ordering)
+            && !(s.origin_kind != yaac_protocol::OriginKind::Yaac && map.of(key).is_some())
+        {
             continue;
         }
         // A blocked thread is never hidden: a muted (or dismissed) one that needs the user is
@@ -557,6 +578,7 @@ pub fn sections(state: &AppState, map: &AttentionMap, grouping: Grouping, orderi
             header: Some(simple_header(format!("Pinned · {}", rows.len()))),
             collapsed: false,
             count: rows.len(),
+            discovery: None,
             rows,
         });
     }
@@ -592,7 +614,7 @@ pub fn sections(state: &AppState, map: &AttentionMap, grouping: Grouping, orderi
     for (id, (header, mut keys)) in groups {
         ordered(&mut keys);
         let rows: Vec<ThreadRow> = keys.iter().map(|k| row(k, age(k), true)).collect();
-        out.push(Section { id, kind: SectionKind::Group, header, collapsed: false, count: rows.len(), rows });
+        out.push(Section { id, kind: SectionKind::Group, header, collapsed: false, count: rows.len(), discovery: None, rows });
     }
     if !muted.is_empty() {
         newest_first(&mut muted);
@@ -617,6 +639,7 @@ pub fn sections(state: &AppState, map: &AttentionMap, grouping: Grouping, orderi
                 Vec::new()
             },
             count,
+            discovery: None,
         });
     }
     if !archived.is_empty() {
@@ -629,6 +652,7 @@ pub fn sections(state: &AppState, map: &AttentionMap, grouping: Grouping, orderi
             collapsed: !open.archived,
             rows: if open.archived { archived.iter().map(|k| row(k, age(k), false)).collect() } else { Vec::new() },
             count,
+            discovery: None,
         });
     }
     out

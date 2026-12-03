@@ -368,6 +368,17 @@ pub struct HeaderView {
     /// The connection's whole word (`offline · last seen 3h`), for the tooltip.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub connection_detail: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sessions: Option<DiscoveredSessionsView>,
+}
+
+/// The separate control for eligible sessions in a group header.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscoveredSessionsView {
+    pub count: usize,
+    pub revealed: bool,
+    pub accessible_name: String,
 }
 
 /// The header of `section`; `toggles` comes from the window (a search hides the toggles).
@@ -385,13 +396,19 @@ pub fn header(section: &Section, toggles: bool) -> Option<HeaderView> {
     Some(HeaderView {
         name,
         count: section.count,
-        folded: section.collapsed || section.visible_rows().is_empty(),
-        toggles: toggles && section.count > 0,
+        folded: section.collapsed
+            || (section.kind != SectionKind::DiscoveredProjects && section.visible_rows().is_empty()),
+        toggles: toggles && (section.count > 0 || section.discovery.as_ref().is_some_and(|d| d.count > 0)),
         temporary: h.temporary,
         target,
         older: h.older_daemon,
         retry: h.retry,
         connection_detail: h.connection.as_ref().map(|(_, w)| w.clone()),
+        sessions: section.discovery.as_ref().filter(|d| d.count > 0).map(|d| DiscoveredSessionsView {
+            count: d.count,
+            revealed: d.revealed,
+            accessible_name: crate::sidebar_discovery::session_label(d.count, d.revealed),
+        }),
     })
 }
 
