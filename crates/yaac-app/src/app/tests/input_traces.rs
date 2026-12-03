@@ -1353,7 +1353,12 @@ fn expectation(name: &str, r: &Run, truth: bool) -> Vec<String> {
         "r18 Take over: click below, move onto it" => want(&[(sent(r, "thread/takeOver") == 0, "no takeover")]),
         "wheel then a press" => want(&[(!r.obs.requests.iter().any(|q| q.contains("allow")), "never an allow")]),
         "touch: press Delete, cancelled" => want(&[(deletes == 0 && open(r, "delete"), "nothing; Delete stays")]),
-        "exit guard: a later click on a row acts" | "exit guard: a click outside the card acts" => want(&[(!open(r, "delete") && deletes == 0, "cancelled"), (r.obs.selected == Some(threads::ci()), "the row click selected ci")]),
+        "exit guard: a later click on a row acts" | "exit guard: a click outside the card acts" => {
+            // A row press made while Delete was still painted (both clicks in one stalled
+            // batch) belongs to Delete's scrim: it expires and selects nothing.
+            let expired_press = r.expired.iter().any(|(e, _)| matches!(e, egui::Event::PointerButton { pressed: true, .. }));
+            want(&[(!open(r, "delete") && deletes == 0, "cancelled"), (if expired_press { r.obs.selected == Some(threads::fix()) } else { r.obs.selected == Some(threads::ci()) }, "the row click selected ci (or, made over the painted dialog, nothing)")])
+        }
         "a burst of clicks and typing" => want(&[(draft(r, "t-fix") == "135", "the composer has 135"), (r.obs.search == "24", "Search has 24")]),
         // One event per frame presents the revealed surface before the Enter: there it is a
         // fresh key; in a batch it was captured over the dialog and expires.
@@ -1491,6 +1496,12 @@ fn input_traces_match_one_event_per_frame() {
 /// the closing revealed, the Enter acts once. Returns (painted the dialog with its state
 /// already closed, the Enter acted) per case.
 fn painted_owner_cases(setup: fn(&egui::Context, &mut YaacApp), close: &dyn Fn(&Window) -> Vec<egui::Event>, title: &str, closed: &dyn Fn(&YaacApp) -> bool, acted: &dyn Fn(&Window) -> bool) -> Vec<(String, bool, bool)> {
+    painted_owner_cases_with(setup, close, title, closed, None, acted)
+}
+
+/// [`painted_owner_cases`], the fresh action a click at `aim` (taken while the dialog is on
+/// screen: a control under it) instead of Enter.
+fn painted_owner_cases_with(setup: fn(&egui::Context, &mut YaacApp), close: &dyn Fn(&Window) -> Vec<egui::Event>, title: &str, closed: &dyn Fn(&YaacApp) -> bool, aim: Option<&dyn Fn(&Window) -> egui::Pos2>, acted: &dyn Fn(&Window) -> bool) -> Vec<(String, bool, bool)> {
     let mut out = Vec::new();
     for passes in [4usize, 1] {
         for gap in [0.0167, 0.05, 0.1, 0.15, 0.2, 0.3] {
@@ -1500,6 +1511,7 @@ fn painted_owner_cases(setup: fn(&egui::Context, &mut YaacApp), close: &dyn Fn(&
                 w.frame(T0, Vec::new(), true);
                 let mut t = T0 + 0.0167;
                 assert!(w.frame_painted(t, Vec::new(), true).contains(title), "{title} is on screen");
+                let target = aim.map(|a| a(&w));
                 t += 0.0167;
                 let batch = close(&w);
                 w.frame(t, batch, true);
@@ -1512,8 +1524,18 @@ fn painted_owner_cases(setup: fn(&egui::Context, &mut YaacApp), close: &dyn Fn(&
                 }
                 let stale = painted.contains(title) && closed(&w.app);
                 t += 0.05;
-                let enter = [egui::Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }, egui::Event::Key { key: Key::Enter, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE }];
-                w.frame(t, enter.to_vec(), true);
+                match target {
+                    Some(at) => {
+                        let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+                        w.frame(t, vec![egui::Event::PointerMoved(at), button(true)], true);
+                        t += 0.05;
+                        w.frame(t, vec![button(false)], true);
+                    }
+                    None => {
+                        let enter = [egui::Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }, egui::Event::Key { key: Key::Enter, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE }];
+                        w.frame(t, enter.to_vec(), true);
+                    }
+                }
                 for _ in 0..30 {
                     t += 0.0167;
                     w.frame(t, Vec::new(), true);
@@ -1521,9 +1543,9 @@ fn painted_owner_cases(setup: fn(&egui::Context, &mut YaacApp), close: &dyn Fn(&
                 let did = acted(&w);
                 let case = format!("passes {passes}, gap {gap}, control {control}: painted {}, closed {}, acted {did}", painted.contains(title), closed(&w.app));
                 if painted.contains(title) {
-                    assert!(!did, "{case}: the Enter was pressed with {title} on screen — it acts on nothing");
+                    assert!(!did, "{case}: the input was made with {title} on screen — it acts on nothing");
                 } else {
-                    assert!(did, "{case}: the frame showed what the closing revealed — a fresh Enter acts");
+                    assert!(did, "{case}: the frame showed what the closing revealed — fresh input acts");
                 }
                 out.push((case, stale, did));
             }
@@ -1573,6 +1595,24 @@ fn an_enter_after_a_frame_that_still_paints_the_paste_question_never_submits() {
             let s = w.app.browsers.terms.session_ids()[0];
             String::from_utf8_lossy(&w.app.browsers.terms.get(s).expect("the session").typed_log).ends_with('\r')
         },
+    );
+    assert!(cases.iter().any(|(_, stale, _)| *stale), "the reviewer's case (painted, already closed) is exercised: {cases:#?}");
+}
+
+/// Follow-up to review 2, round 22 (stall/batch #1): a new pointer press belongs to what the
+/// frame on screen painted too. Update notice over the Commander's Allow once; Tab, Tab, Esc in
+/// one capture; a click on the Allow once row (under the notice's scrim). While the frame
+/// returned still paints the notice, the click lands on its scrim and answers nothing; once the
+/// Commander was shown, it answers once.
+#[test]
+fn a_click_after_a_frame_that_still_paints_the_notice_never_answers() {
+    let cases = painted_owner_cases_with(
+        notice_over_allow_once,
+        &|_| keys2(Key::Tab).into_iter().chain(keys2(Key::Tab)).chain(keys2(Key::Escape)).collect(),
+        "The update was not installed",
+        &|app| app.updater.notice.is_none(),
+        Some(&|w: &Window| (commander_first().0)(&w.ctx, &w.app)),
+        &|w| sent(&observe_run(w), "request/respond") == 1,
     );
     assert!(cases.iter().any(|(_, stale, _)| *stale), "the reviewer's case (painted, already closed) is exercised: {cases:#?}");
 }

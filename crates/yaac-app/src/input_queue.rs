@@ -40,7 +40,9 @@
 //! **Input captured over a dialog belongs to that opening** (review 2, round 19). Each event
 //! remembers the dialog opening on top of what the user saw when it was captured: the one the
 //! frame last returned for display painted (round 21) — never the app's state, which a frame's
-//! last pass may already have closed without that result being shown. Once that
+//! last pass may already have closed without that result being shown. A new pointer press is
+//! owned the same way: made over an opening that is no longer the live one, it expires with
+//! its release (follow-up to round 22). Once that
 //! opening is no longer on top, what could act — an activation key, an assistive action —
 //! expires, and typing goes on only to the widget it was typed into if that widget still has
 //! the focus: nothing captured over a dialog acts on what its closing reveals (an approval
@@ -128,6 +130,8 @@ pub(crate) struct InputQueue {
     held: bool,
     /// The exit guard swallowed a press: its release goes too.
     swallow_release: bool,
+    /// That press expired (it was made over another opening): so does its release.
+    release_expires: bool,
     /// The press delivered in this pass, to note what is under it at the pass's start.
     press_this_pass: bool,
     /// This pass delivered input; and an ownership change among it.
@@ -436,7 +440,21 @@ impl InputQueue {
             self.owner_change |= self.items.iter().take(n).any(|q| transition(&q.event));
             let mut seg: Vec<Queued> = self.items.drain(..n).collect();
             let at = seg.iter().find_map(|q| q.at);
-            if let Some(press) = seg.iter().find_map(|q| is_press(&q.event)) {
+            // A new press belongs to what the frame on screen painted, as keys do: made over an
+            // opening that is no longer the live one (a scrim still painted over a dialog the
+            // last pass closed, or a dialog that opened since), it expires with its release.
+            if let Some(q) = seg.iter().find(|q| is_press(&q.event).is_some())
+                && q.opening != crate::ux_dialog::top_open(ctx)
+            {
+                #[cfg(test)]
+                self.expired.push((q.event.clone(), q.nth));
+                self.swallow_release = true;
+                self.release_expires = true;
+                seg.retain(|q| is_press(&q.event).is_none());
+                if seg.is_empty() {
+                    continue;
+                }
+            } else if let Some(press) = seg.iter().find_map(|q| is_press(&q.event)) {
                 // The exit guard: the press lands where a dialog just closed by the pointer.
                 let t = at.or(now).unwrap_or_else(|| ctx.input(|i| i.time));
                 let guards = ctx.data(|d| d.get_temp::<Vec<Guard>>(guard_key())).unwrap_or_default();
@@ -458,7 +476,12 @@ impl InputQueue {
             if let Some(i) = seg.iter().position(|q| matches!(q.event, Event::PointerButton { pressed: false, .. })) {
                 let Event::PointerButton { pos, .. } = seg[i].event else { unreachable!() };
                 if std::mem::take(&mut self.swallow_release) {
-                    seg.remove(i);
+                    let released = seg.remove(i);
+                    if std::mem::take(&mut self.release_expires) {
+                        #[cfg(test)]
+                        self.expired.push((released.event.clone(), released.nth));
+                    }
+                    let _ = released;
                     if seg.is_empty() {
                         continue;
                     }
