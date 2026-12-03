@@ -196,8 +196,15 @@ fn manual_family_archive_and_restore_survive_the_confirming_window_closing() {
     first.call(apply, child_accept).unwrap();
     wait_until("the separately archived child", || first.call(status, json!({ "cleanupId": "fixture-archive-child" })).ok()
         .is_some_and(|result| result["status"] == "complete" && result["members"][0]["archived"] == true));
+    let confirming_window = || {
+        let window = support::Client { link: yaac_hub::client::HubClient::connect(&hub.socket).unwrap() };
+        window.call(yaac_protocol::attach::names::HELLO, json!({
+            "build": BUILD, "viewLease": "retention-fixture-window",
+        })).unwrap();
+        window
+    };
     for (action, archive) in [("archive", true), ("restore", false)] {
-        let window = hub.client();
+        let window = confirming_window();
         // The hub must release this window's view before reserving the family.
         window.subscribe(&target, thread);
         for row in visible(&window)["changed"].as_array().unwrap() {
@@ -224,6 +231,16 @@ fn manual_family_archive_and_restore_survive_the_confirming_window_closing() {
             assert_eq!(row["archived"], archive);
             assert_eq!(row["disposition"], if archive && address == &child_addr { "already" } else { "done" });
         }
+        let next_action = if archive { "restore" } else { "archive" };
+        let blocked = observer.call(forecast, json!({ "root": root, "action": next_action })).unwrap();
+        assert!(blocked["digest"].is_null(), "{blocked}");
+        assert_eq!(blocked["blockers"][0]["code"], "open_view");
+        assert_eq!(blocked["blockers"][0]["address"], root.as_str());
+        // A completed family change does not release the initiating view
+        // after its disconnected owner returns.
+        confirming_window().routed(&target, "thread/unsubscribe", json!({ "threadId": thread })).unwrap();
+        let unblocked = observer.call(forecast, json!({ "root": root, "action": next_action })).unwrap();
+        assert!(unblocked["digest"].is_string(), "{unblocked}");
     }
     drop(first);
     hub.shutdown();
