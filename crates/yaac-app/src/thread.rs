@@ -1126,6 +1126,9 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
     if app.ui.textsel.end(ui, area, |n| item_units(&bl, t, n)) {
         ui.ctx().request_repaint();
     }
+    if let Some(url) = app.ui.textsel.take_opened_link() {
+        actions_local.push(Action::OpenUrl(url));
+    }
     actions.extend(actions_local);
     // A prompt just gone to (D153): while heights around it are still being measured, aim
     // again, a few frames at most.
@@ -1959,7 +1962,7 @@ fn activity_line(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, t: &Trans
             ItemBody::ToolCall(tc) => {
                 // The line above already says it; repeat the title only when it says more.
                 if tc.title.replace('`', "").trim() != l.text.replace('`', "").trim() {
-                    sc.job(ui, markdown::inline_job(&tc.title, &small, p.text2, ui.available_width()), p.text2);
+                    markdown::show_inline(ui, &mut sc, &tc.title, &small, p.text2);
                 }
                 if let Some(cwd) = &tc.cwd {
                     sc.text(ui, cwd.as_str(), small.clone(), p.text2);
@@ -1992,7 +1995,7 @@ fn activity_line(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, t: &Trans
                     peer_link(ui, &p, v.state, &s.to, Some(&s.message.id), gone, actions);
                     sc.text(ui, &peer_rest(&s.to), ui_font.clone(), p.text2);
                 });
-                sc.job(ui, markdown::inline_job(&s.message.text, &ui_font, p.text, ui.available_width()), p.text);
+                markdown::show_inline(ui, &mut sc, &s.message.text, &ui_font, p.text);
                 let target = s.to.target_name.clone().unwrap_or_default();
                 let mut receipt = yaac_core::header::receipt_text(&s.receipt.status, s.receipt.reason.as_ref(), s.receipt.detail.as_deref(), &target);
                 if s.receipt.status == ReceiptStatus::Delivered
@@ -2018,7 +2021,7 @@ fn activity_line(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, t: &Trans
                     peer_link(ui, &p, v.state, &r.from, Some(&r.message.id), false, actions);
                     sc.text(ui, &peer_rest(&r.from), ui_font.clone(), p.text2);
                 });
-                sc.job(ui, markdown::inline_job(&r.message.text, &ui_font, p.text, ui.available_width()), p.text);
+                markdown::show_inline(ui, &mut sc, &r.message.text, &ui_font, p.text);
                 if let Some(ago) = yaac_core::time::ago(now, &r.message.sent_at) {
                     body_line(ui, yaac_core::design::text::CAPTION.line, |ui| {
                         sc.text(ui, &format!("Sent {ago}"), caption.clone(), p.text2);

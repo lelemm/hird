@@ -519,3 +519,103 @@ fn muted_and_archived_headings_reveal_only_their_own_threads() {
     assert!(!app.ui.archived_open && !drawn(&ctx, &archived_row));
     assert_eq!(app.client.state.selected_thread(), Some(&current));
 }
+
+
+#[test]
+fn transcript_links_open_the_exact_uri_by_pointer_or_keyboard_and_preserve_selection() {
+    use yaac_core::selection::Unit;
+
+    const URL: &str = "https://example.com/reader?q=frame%20length#output";
+    const NEXT: &str = "http://example.com/next";
+    let message = format!("Read the [**provider** notes]({URL}) then [continue]({NEXT}). [Unsupported](ftp://example.com/reader) stays text.");
+    let expected_text = "Read the provider notes then continue. Unsupported stays text.";
+    for keyboard in [false, true] {
+        let ctx = egui::Context::default();
+        let mut app = app(&ctx);
+        let thread = threads::fix();
+        app.open(&thread, None);
+        for _ in 0..6 { app.pump_demo(); }
+        let item = serde_json::from_value(serde_json::json!({
+            "id":"links-fixture", "turnId":"f-t1", "status":"completed", "kind":"agentMessage", "text":message
+        })).unwrap();
+        app.client.state.transcripts.get_mut(&thread).unwrap().replace_all(vec![item], 100_000);
+        settle(&ctx, &mut app);
+
+        let actions: fn(&YaacApp) -> Vec<&str> = |app| app.ui.applied.iter().filter_map(|a| {
+            if let Action::OpenUrl(url) = a { Some(url.as_str()) } else { None }
+        }).collect();
+        assert!(actions(&app).is_empty());
+        let anchors = anchors::snapshot(&ctx);
+        let first = anchors["transcript.link.0"];
+        let next = anchors["transcript.link.1"];
+        let unsupported = anchors["transcript.link.2"];
+        assert_eq!(first.hit, first.text);
+        assert!(first.hit.unwrap().width() > 40.0, "formatted runs share one link");
+        assert!(unsupported.hit.is_none());
+
+        if keyboard {
+            tab_to(&ctx, &mut app, first.hit.unwrap());
+            key(&ctx, &mut app, Key::Space, Modifiers::NONE);
+            assert!(actions(&app).is_empty());
+            key(&ctx, &mut app, Key::Enter, Modifiers::NONE);
+            assert_eq!(actions(&app), [URL]);
+            key(&ctx, &mut app, Key::Tab, Modifiers::NONE);
+            let focused = ctx.memory(|m| m.focused()).and_then(|id| ctx.read_response(id)).unwrap();
+            assert_eq!(focused.rect, next.hit.unwrap());
+            key(&ctx, &mut app, Key::Enter, Modifiers::NONE);
+        } else {
+            click(&ctx, &mut app, first.hit.unwrap().center(), PointerButton::Primary);
+            assert_eq!(actions(&app), [URL]);
+            click(&ctx, &mut app, next.hit.unwrap().center(), PointerButton::Primary);
+        }
+        assert_eq!(actions(&app), [URL, NEXT]);
+
+        click(&ctx, &mut app, unsupported.text.unwrap().center(), PointerButton::Primary);
+        assert_eq!(actions(&app), [URL, NEXT]);
+        let text = app.ui.textsel.drawn(Unit::new(0, 0)).unwrap();
+        let start = egui::pos2(text.left() + 0.25, text.center().y);
+        let end = egui::pos2(text.right() - 0.25, text.center().y);
+        let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        for pos in [start, first.hit.unwrap().center()] {
+            frame(&ctx, &mut app, vec![Event::PointerMoved(pos)]);
+            frame(&ctx, &mut app, vec![button(pos, true)]);
+            frame(&ctx, &mut app, vec![Event::PointerMoved(end)]);
+            frame(&ctx, &mut app, vec![button(end, false)]);
+            assert_eq!(actions(&app), [URL, NEXT]);
+        }
+        assert!(app.ui.textsel.copy(|_| Vec::new()).contains("notes then continue."));
+        frame(&ctx, &mut app, vec![Event::PointerMoved(start), button(start, true)]);
+        frame(&ctx, &mut app, vec![Event::PointerMoved(end)]);
+        frame(&ctx, &mut app, vec![button(end, false)]);
+        assert_eq!(app.ui.textsel.copy(|_| Vec::new()), expected_text);
+        assert_eq!(actions(&app), [URL, NEXT]);
+    }
+}
+
+#[test]
+fn a_wrapped_transcript_link_has_multiple_hits_and_one_focus_stop() {
+    let ctx = egui::Context::default();
+    let mut app = app(&ctx);
+    let thread = threads::fix();
+    app.open(&thread, None);
+    for _ in 0..6 { app.pump_demo(); }
+    let link = "https://example.com/long";
+    let label = "A readable wrapped link ".repeat(6);
+    let item = serde_json::from_value(serde_json::json!({
+        "id":"wrapped-link", "turnId":"f-t1", "status":"completed", "kind":"agentMessage",
+        "text":format!("[{}]({link}) [Next](https://example.com/next)", label.trim_end())
+    })).unwrap();
+    app.client.state.transcripts.get_mut(&thread).unwrap().replace_all(vec![item], 100_000);
+    settle(&ctx, &mut app);
+    let before = app.ui.applied.len();
+    let first = hit(&ctx, "transcript.link.0");
+    let second = hit(&ctx, "transcript.link.0.line.1");
+    assert!(first.bottom() <= second.center().y);
+    click(&ctx, &mut app, second.center(), PointerButton::Primary);
+    let opened = since(&app, before).iter().filter(|a| matches!(a, Action::OpenUrl(_))).collect::<Vec<_>>();
+    assert!(matches!(opened.as_slice(), [Action::OpenUrl(url)] if url == link));
+    let at = || ctx.memory(|m| m.focused()).and_then(|id| ctx.read_response(id)).map(|r| r.rect);
+    assert_eq!(at(), Some(first));
+    key(&ctx, &mut app, Key::Tab, Modifiers::NONE);
+    assert_eq!(at(), Some(hit(&ctx, "transcript.link.1")));
+}

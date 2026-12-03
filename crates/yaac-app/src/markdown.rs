@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 
-use egui::{self, Color32, FontId, text::LayoutJob};
+use egui::{self, Color32, FontId, Galley, Pos2, Rect, text::LayoutJob};
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 use yaac_protocol::ItemId;
 
@@ -21,6 +21,7 @@ pub(crate) struct Span {
     pub italic: bool,
     pub code: bool,
     pub link: Option<String>,
+    link_start: bool,
 }
 
 /// A block.
@@ -56,6 +57,7 @@ fn parse_with(text: &str, typed: bool) -> Vec<Block> {
     let mut spans: Vec<Span> = Vec::new();
     let (mut bold, mut italic) = (0u32, 0u32);
     let mut link = None;
+    let mut link_start = false;
     let mut code: Option<(String, String)> = None;
     let mut lists: Vec<Option<u64>> = Vec::new();
     let mut item_marker: Option<(u8, String)> = None;
@@ -92,8 +94,9 @@ fn parse_with(text: &str, typed: bool) -> Vec<Block> {
             }
             continue;
         }
-        let push = |spans: &mut Vec<Span>, t: &str, c: bool, b: u32, i: u32, l: Option<&str>| {
-            spans.push(Span { text: t.to_owned(), bold: b > 0, italic: i > 0, code: c, link: l.map(str::to_owned) });
+        let mut push = |spans: &mut Vec<Span>, t: &str, c: bool, b: u32, i: u32, l: Option<&str>| {
+            let link_start = l.is_some() && std::mem::take(&mut link_start);
+            spans.push(Span { text: t.to_owned(), bold: b > 0, italic: i > 0, code: c, link: l.map(str::to_owned), link_start });
         };
         match ev {
             Event::Start(Tag::Paragraph) => {}
@@ -141,7 +144,10 @@ fn parse_with(text: &str, typed: bool) -> Vec<Block> {
             Event::End(TagEnd::Strong) => bold = bold.saturating_sub(1),
             Event::Start(Tag::Emphasis) => italic += 1,
             Event::End(TagEnd::Emphasis) => italic = italic.saturating_sub(1),
-            Event::Start(Tag::Link { dest_url, .. }) => link = Some(dest_url.into_string()),
+            Event::Start(Tag::Link { dest_url, .. }) => {
+                link = Some(dest_url.into_string());
+                link_start = true;
+            }
             Event::End(TagEnd::Link) => link = None,
             Event::Text(t) => push(&mut spans, &t, false, bold, italic, link.as_deref()),
             Event::Code(t) => push(&mut spans, &t, true, bold, italic, link.as_deref()),
@@ -183,8 +189,8 @@ fn parse_with(text: &str, typed: bool) -> Vec<Block> {
                     out.push(Block::Table { head, rows });
                 }
             }
-            Event::SoftBreak => push(&mut spans, if typed { "\n" } else { " " }, false, 0, 0, None),
-            Event::HardBreak => push(&mut spans, "\n", false, 0, 0, None),
+            Event::SoftBreak => push(&mut spans, if typed { "\n" } else { " " }, false, 0, 0, link.as_deref()),
+            Event::HardBreak => push(&mut spans, "\n", false, 0, 0, link.as_deref()),
             Event::Rule => out.push(Block::Rule),
             _ => {}
         }
@@ -251,7 +257,7 @@ impl Parsed {
         }
         let tail = &text[self.stable_end..];
         self.tail = if tail.len() > MAX_TAIL {
-            vec![Block::Para(vec![Span { text: tail.to_owned(), bold: false, italic: false, code: false, link: None }])]
+            vec![Block::Para(vec![Span { text: tail.to_owned(), bold: false, italic: false, code: false, link: None, link_start: false }])]
         } else {
             parse(tail)
         };
@@ -294,7 +300,7 @@ fn job_for(spans: &[Span], font: &FontId, color: Color32, wrap: f32) -> LayoutJo
     for s in spans {
         let font_id = if s.code {
             theme::mono(code_size(font.size))
-        } else if s.bold || s.link.is_some() {
+        } else if s.bold {
             theme::bold(font.size)
         } else {
             font.clone()
@@ -391,25 +397,33 @@ fn code_size(size: f32) -> f32 {
 
 /// Inline markdown in a single string (tool titles, message bodies).
 pub(crate) fn inline_job(text: &str, font: &FontId, color: Color32, wrap: f32) -> LayoutJob {
-    let spans: Vec<Span> = parse(text)
+    job_for(&inline_spans(text), font, color, wrap)
+}
+
+fn inline_spans(text: &str) -> Vec<Span> {
+    parse(text)
         .into_iter()
         .flat_map(|b| match b {
             Block::Para(s) | Block::Heading(_, s) | Block::Quote(s) | Block::Item { spans: s, .. } => s,
-            Block::Code { text, .. } => vec![Span { text, bold: false, italic: false, code: true, link: None }],
+            Block::Code { text, .. } => vec![Span { text, bold: false, italic: false, code: true, link: None, link_start: false }],
             Block::Rule => vec![],
             Block::Table { head, rows } => {
                 let mut out = Vec::new();
                 for cell in head.into_iter().chain(rows.into_iter().flatten()) {
                     if !out.is_empty() {
-                        out.push(Span { text: " · ".into(), bold: false, italic: false, code: false, link: None });
+                        out.push(Span { text: " · ".into(), bold: false, italic: false, code: false, link: None, link_start: false });
                     }
                     out.extend(cell);
                 }
                 out
             }
         })
-        .collect();
-    job_for(&spans, font, color, wrap)
+        .collect()
+}
+
+pub(crate) fn show_inline(ui: &mut egui::Ui, sc: &mut SelCx<'_>, text: &str, font: &FontId, color: Color32) {
+    let spans = inline_spans(text);
+    inline(ui, sc, job_for(&spans, font, color, ui.available_width()), &spans, 0, color);
 }
 
 const KEYWORDS: &[&str] = &[
@@ -532,6 +546,51 @@ pub(crate) fn guess_height(text: &str, width: f32, char_w: f32, font_size: f32, 
 
 /// Draw blocks. `color` is the prose colour (primary, or secondary for inherited history).
 /// Text is drawn through `sc`, so it can be selected across items.
+/// Lay out and register the text as a single selectable part.
+fn inline(ui: &mut egui::Ui, sc: &mut SelCx<'_>, job: LayoutJob, spans: &[Span], leading: usize, color: Color32) {
+    let galley = ui.fonts_mut(|f| f.layout_job(job));
+    let response = sc.label(ui, galley.clone(), color);
+    inline_links(ui, sc, spans, leading, &galley, response.rect.min, color);
+}
+
+/// A wrapped link has a separate hit for each line and one keyboard focus stop.
+#[allow(clippy::too_many_arguments, reason = "the text already has a positioned galley")]
+fn inline_links(ui: &egui::Ui, sc: &mut SelCx<'_>, spans: &[Span], leading: usize, galley: &Galley, at: Pos2, color: Color32) {
+    if spans.iter().all(|span| span.link.is_none()) {
+        return;
+    }
+    let mut offset = leading;
+    let mut spans = spans.iter().peekable();
+    while let Some(span) = spans.next() {
+        let start = offset;
+        offset += span.text.chars().count();
+        let Some(url) = span.link.as_deref() else { continue };
+        let mut label = span.text.clone();
+        while let Some(next) = spans.peek().filter(|s| !s.link_start && s.link.as_deref() == Some(url)) {
+            offset += next.text.chars().count();
+            label.push_str(&next.text);
+            spans.next();
+        }
+        let mut row_start = 0;
+        let mut fragments = Vec::new();
+        for row in &galley.rows {
+            let a = start.saturating_sub(row_start);
+            let b = offset.saturating_sub(row_start).min(row.glyphs.len());
+            if a < b {
+                let fragment = row.glyphs[a..b].iter().fold(Rect::NOTHING, |r, g| r.union(g.logical_rect()));
+                let ink = fragment.translate(at.to_vec2() + row.pos.to_vec2());
+                let baseline = at.y + row.pos.y + row.glyphs[a].pos.y;
+                fragments.push((ink, baseline));
+            }
+            row_start += row.char_count_including_newline().0;
+            if row_start >= offset {
+                break;
+            }
+        }
+        sc.inline_link(ui, start, url, &label, &fragments, color);
+    }
+}
+
 pub(crate) fn show(ui: &mut egui::Ui, sc: &mut SelCx<'_>, blocks: &[&Block], p: &Palette, color: Color32, font_size: f32) {
     let width = ui.available_width();
     let font = theme::ui(font_size);
@@ -553,7 +612,7 @@ fn show_blocks(ui: &mut egui::Ui, sc: &mut SelCx<'_>, blocks: &[&Block], p: &Pal
         }
         match b {
             Block::Para(s) => {
-                sc.job(ui, job_for(s, &font, color, width), color);
+                inline(ui, sc, job_for(s, &font, color, width), s, 0, color);
             }
             Block::Heading(level, s) => {
                 let size = match level {
@@ -567,7 +626,7 @@ fn show_blocks(ui: &mut egui::Ui, sc: &mut SelCx<'_>, blocks: &[&Block], p: &Pal
                         sec.format.font_id = theme::bold(size);
                     }
                 }
-                sc.job(ui, job, color);
+                inline(ui, sc, job, s, 0, color);
             }
             Block::Item { depth, marker, spans } => {
                 ui.horizontal_top(|ui| {
@@ -585,12 +644,12 @@ fn show_blocks(ui: &mut egui::Ui, sc: &mut SelCx<'_>, blocks: &[&Block], p: &Pal
                         job.append(&rest.text[sec.byte_range.start.0..sec.byte_range.end.0], 0.0, sec.format);
                     }
                     job.wrap.max_width = ui.available_width();
-                    sc.job(ui, job, color);
+                    inline(ui, sc, job, spans, marker.chars().count() + 1, color);
                 });
             }
             Block::Quote(s) => {
                 egui::Frame::NONE.inner_margin(egui::Margin { left: 12, right: 0, top: 0, bottom: 0 }).show(ui, |ui| {
-                    sc.job(ui, job_for(s, &font, p.text2, width - 12.0), p.text2);
+                    inline(ui, sc, job_for(s, &font, p.text2, width - 12.0), s, 0, p.text2);
                 });
             }
             Block::Rule => {
@@ -673,7 +732,10 @@ fn table(ui: &mut egui::Ui, sc: &mut SelCx<'_>, head: &[Vec<Span>], rows: &[Vec<
     for (n, ((gs, header), h)) in laid.into_iter().zip(&heights).enumerate() {
         let mut x = rect.left();
         for (c, g) in gs.into_iter().enumerate() {
-            sc.paint(ui, egui::pos2(x, y), g, color);
+            let at = egui::pos2(x, y);
+            sc.paint(ui, at, g.clone(), color);
+            let spans = if header { cell(head, c) } else { cell(&rows[n - usize::from(!head.is_empty())], c) };
+            inline_links(ui, sc, spans, 0, &g, at, color);
             x += widths[c] + GAP;
         }
         y += h;

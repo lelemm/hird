@@ -244,6 +244,8 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("84", "tool-open"),
     ("85", "silent-reasoning"),
     ("86", "markdown-parity"),
+    ("86@link-hover", "markdown-link-hover"),
+    ("86@link-keyboard", "markdown-link-keyboard"),
     ("90", "agent-calls"),
     ("91", "agent-calls-open"),
     ("92", "subagents"),
@@ -674,6 +676,14 @@ pub(crate) fn setup(app: &mut YaacApp, id: &str) {
                 }]);
             }
         }
+        return;
+    }
+    if matches!(id, "86@link-hover" | "86@link-keyboard") {
+        setup(app, "86");
+        let focused = id == "86@link-keyboard";
+        app.ui.forced.insert("transcript.link.0".into(), yaac_core::design::Interaction {
+            hovered: !focused, focused, ..Default::default()
+        });
         return;
     }
     if matches!(id, "02@compact" | "02@compact-open" | "02@fit-tabs") {
