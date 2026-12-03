@@ -870,7 +870,7 @@ fn header(ui: &mut egui::Ui, app: &mut YaacApp, s: &Section, rect: Rect, actions
         menu: has_menu,
     };
     let painted = ux_side::group_head(ui, &p, rect, st, &g);
-    ux_side::record_visible(ui, anchor.clone(), painted.whole);
+    ux_side::record_visible(ui, anchor, painted.whole);
     if let Some(word) = &view.connection_detail {
         let _ = resp.clone().on_hover_text(match &h.machine {
             Some(m) => format!("{m} · {word}"),
@@ -1298,10 +1298,10 @@ fn selection_menu(ui: &egui::Ui, app: &mut YaacApp, key: &yaac_core::ThreadKey, 
         });
     let unmute = usize::from(any_muted);
     match picked {
-        Some(0) => actions.push(Action::OpenBulkArchive(keys.clone())),
-        Some(1) => actions.push(Action::OpenBulkMute(keys.clone())),
-        Some(2) if any_muted => actions.push(Action::UnmuteMany(keys.clone())),
-        Some(i) if i == 2 + unmute => actions.push(Action::OpenMove(keys.clone(), None)),
+        Some(0) => actions.push(Action::OpenBulkArchive(keys)),
+        Some(1) => actions.push(Action::OpenBulkMute(keys)),
+        Some(2) if any_muted => actions.push(Action::UnmuteMany(keys)),
+        Some(i) if i == 2 + unmute => actions.push(Action::OpenMove(keys, None)),
         Some(i) if i == 4 + unmute => actions.push(Action::ClearSelection),
         _ => {}
     }
