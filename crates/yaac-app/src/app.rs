@@ -66,10 +66,6 @@ pub(crate) enum Menu {
     Demo,
     /// A row's PR badge menu (D119): Create a new PR, Copy link.
     PrBadge(ThreadKey),
-    /// The Move dialog's Project dropdown (D144).
-    MoveProject,
-    /// The Move dialog's Worktree dropdown (D144).
-    MoveWorktree,
 }
 
 /// Sidebar rows being dragged to another group (D144).

@@ -973,4 +973,51 @@ mod tests {
         let ev = pass(&ctx, Some(&v), vec![key(egui::Key::Escape)]);
         assert!(ev.is_empty(), "{ev:?}");
     }
+
+    #[test]
+    fn the_wheel_over_the_preview_scrolls_it_then_the_body() {
+        let ctx = egui::Context::default();
+        let p = crate::theme::Palette::DARK;
+        let mut v = DialogView::new("t-scroll", "Fork this thread", DialogWidth::Form);
+        let preview: String = (1..=30).map(|i| format!("line {i}\n")).collect();
+        v.body.push(Block::Disclosure { name: "preview".into(), closed: "Show".into(), open: "Hide".into(), is_open: true, body: Some(preview), waiting: String::new() });
+        for i in 0..30 {
+            v.body.push(Block::prose(format!("Paragraph {i} of a body long enough to scroll inside the card.")));
+        }
+        v.actions = vec![Action::primary("ok", "OK"), Action::cancel()];
+        let mut t = 0.0;
+        let mut frame = |events: Vec<egui::Event>| {
+            t += 1.0 / 60.0;
+            let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 600.0))), time: Some(t), events, ..Default::default() };
+            ctx.run_ui(raw, |ui| {
+                let _ = show(ui.ctx(), &p, &v);
+            })
+            .textures_delta
+            .clear();
+        };
+        for _ in 0..3 {
+            frame(vec![]);
+        }
+        let verb = || part_rect(&ctx, "t-scroll", "field.preview").expect("drawn").top();
+        let start = verb();
+        // The pointer over the preview's block, under its verb.
+        let at = pos2(640.0, start + control::HEIGHT_SMALL + space::S + 40.0);
+        let wheel = || egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, -40.0), phase: egui::TouchPhase::Move, modifiers: egui::Modifiers::NONE, source: egui::MouseWheelSource::Wheel };
+        frame(vec![egui::Event::PointerMoved(at)]);
+        // The first notch scrolls the preview: the body holds still.
+        frame(vec![egui::Event::PointerMoved(at), wheel()]);
+        for _ in 0..10 {
+            frame(vec![egui::Event::PointerMoved(at)]);
+        }
+        assert!((verb() - start).abs() < 0.5, "the body moved while the preview could scroll: {} -> {}", start, verb());
+        // Past the preview's end the wheel goes on to the body.
+        for _ in 0..30 {
+            frame(vec![egui::Event::PointerMoved(at), wheel()]);
+        }
+        for _ in 0..10 {
+            frame(vec![egui::Event::PointerMoved(at)]);
+        }
+        assert!(verb() < start - 1.0, "the body scrolled once the preview was at its end: {} -> {}", start, verb());
+    }
+
 }

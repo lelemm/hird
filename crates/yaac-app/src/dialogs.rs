@@ -4,7 +4,6 @@
 use egui::{self, Align2, Margin, RichText, vec2};
 
 use crate::app::{Action, Menu, YaacApp};
-use crate::icons;
 use crate::theme::{self, Palette, size};
 use crate::widgets;
 use crate::ux_dialog::{self, Event};
@@ -149,8 +148,8 @@ pub(crate) fn mute(ctx: &egui::Context, app: &mut YaacApp, actions: &mut Vec<Act
     let zone = app.zone;
     let Some(mut d) = app.ui.mute.take() else { return };
     let cal_id = egui::Id::unique("mute-calendar");
-    if d.calendar_open && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
-        d.calendar_open = false;
+    if d.calendar_open {
+        calendar_keys(ctx, &mut d, now, zone);
     }
     let mut keep = true;
     for e in ux_dialog::show(ctx, &p, &d.view(now, zone)) {
@@ -164,10 +163,7 @@ pub(crate) fn mute(ctx: &egui::Context, app: &mut YaacApp, actions: &mut Vec<Act
                 }
                 _ => d.time = text,
             },
-            Event::Icon(..) => {
-                d.calendar_open = !d.calendar_open;
-                d.month = (d.date.0, d.date.1);
-            }
+            Event::Icon(..) => d.toggle_calendar(),
             Event::Action(a) if a == "mute" => {
                 if let yaac_core::mute::MuteOutcome::Mute(until) = d.outcome_in(now, zone) {
                     actions.push(if d.many.is_empty() { Action::MuteUntil(d.key.clone(), until) } else { Action::MuteMany(d.many.clone(), until) });
@@ -181,11 +177,11 @@ pub(crate) fn mute(ctx: &egui::Context, app: &mut YaacApp, actions: &mut Vec<Act
     if keep && d.calendar_open {
         // Above the dialog (its modal layer), under the calendar icon by the menu rule.
         let at = ux_dialog::part_rect(ctx, "mute", "field.calendar").unwrap_or(egui::Rect::NOTHING);
-        let size = vec2(30.0 * 7.0, 24.0 * 8.0 + 4.0) + egui::Vec2::splat(yaac_core::design::space::S * 2.0);
-        let pos = crate::ux_side::place(ctx.content_rect(), at, size);
+        let pos = crate::ux_side::place(ctx.content_rect(), at, CALENDAR);
         let rp = p.on_raised();
         let shown = egui::Area::new(cal_id).order(egui::Order::Tooltip).fixed_pos(pos).show(ctx, |ui| {
-            crate::ux_side::surface_frame(&p, yaac_core::design::space::S).show(ui, |ui| month_grid(ui, &rp, &mut d, now, zone));
+            let (rect, _) = ui.allocate_exact_size(CALENDAR, egui::Sense::hover());
+            month_grid(ui, &rp, rect, &mut d, now, zone);
         });
         let clicked_out = ctx.input(|i| i.pointer.any_click()) && ctx.pointer_interact_pos().is_some_and(|pt| !shown.response.rect.contains(pt) && !at.contains(pt));
         if clicked_out {
@@ -197,60 +193,115 @@ pub(crate) fn mute(ctx: &egui::Context, app: &mut YaacApp, actions: &mut Vec<Act
     }
 }
 
-/// The calendar dropdown in the calm style: the month and two arrows, weekday initials, six
-/// rows of days; past days unavailable, the chosen day on the selected-row tint.
-fn month_grid(ui: &mut egui::Ui, p: &Palette, d: &mut yaac_core::mute::MuteDialog, now: i64, zone: yaac_core::time::Zone) {
-    use yaac_core::time;
-    let cell = vec2(30.0, 24.0);
-    let cell_size = cell;
-    ui.vertical(|ui| {
-        ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
-        ui.horizontal(|ui| {
-            let arrow = |ui: &mut egui::Ui, forward: bool| {
-                let (r, resp) = ui.allocate_exact_size(cell, egui::Sense::click());
-                if resp.hovered() || resp.has_focus() {
-                    ui.painter().rect_filled(r.shrink(1.0), 5.0, p.hover);
-                }
-                icons::nav(ui.painter(), r.center(), 14.0, forward, p.text);
-                resp
-            };
-            let back = arrow(ui, false);
-            ui.add_sized(vec2(cell.x * 5.0, cell.y), egui::Label::new(RichText::new(time::month_title(d.month.0, d.month.1)).font(theme::bold(size::UI))));
-            let fwd = arrow(ui, true);
-            if back.clicked() {
-                d.shift_month(-1);
-            }
-            if fwd.clicked() {
-                d.shift_month(1);
-            }
-        });
-        ui.horizontal(|ui| {
-            for w in ["M", "T", "W", "T", "F", "S", "S"] {
-                ui.add_sized(cell, egui::Label::new(widgets::secondary(w, p)));
-            }
-        });
-        // Always six week rows: the dropdown never changes size between months (D112).
-        for week in d.month_cells() {
-            ui.horizontal(|ui| {
-                for cell in week {
-                    let (r, resp) = ui.allocate_exact_size(cell_size, egui::Sense::click());
-                    let Some(day) = cell else { continue };
-                    let past = d.day_is_past(day, now, zone);
-                    let chosen = d.date == (d.month.0, d.month.1, day);
-                    if chosen {
-                        ui.painter().rect_filled(r.shrink(1.0), 5.0, p.selected);
-                    } else if resp.hovered() && !past {
-                        ui.painter().rect_filled(r.shrink(1.0), 5.0, p.hover);
-                    }
-                    let c = if past { p.unavailable } else { p.text };
-                    ui.painter().text(r.center(), Align2::CENTER_CENTER, day.to_string(), theme::ui(size::SMALL + 0.5), c);
-                    if resp.clicked() && !past {
-                        d.pick_day(day);
-                    }
-                }
-            });
-        }
+/// The calendar's size: a header row (32), the weekday row (24), six weeks of 32 × 32 days,
+/// seven wide, inside the menu's padding.
+const CALENDAR: egui::Vec2 = egui::Vec2::new(
+    yaac_core::design::row::ICON_HIT * 7.0 + yaac_core::design::menu::PAD * 2.0,
+    yaac_core::design::row::ICON_HIT * 7.0 + yaac_core::design::menu::HEADER + yaac_core::design::menu::PAD * 2.0,
+);
+
+/// The calendar's keys while it is open (taken before the dialog's): arrows move the cursor
+/// by a day or a week, PageUp / PageDown by a month, Enter chooses its day (not a past one),
+/// Esc closes the calendar only.
+fn calendar_keys(ctx: &egui::Context, d: &mut yaac_core::mute::MuteDialog, now: i64, zone: yaac_core::time::Zone) {
+    use egui::Key;
+    let n = egui::Modifiers::NONE;
+    let (left, right, up, down, pgup, pgdn, enter, esc) = ctx.input_mut(|i| {
+        (
+            i.consume_key(n, Key::ArrowLeft),
+            i.consume_key(n, Key::ArrowRight),
+            i.consume_key(n, Key::ArrowUp),
+            i.consume_key(n, Key::ArrowDown),
+            i.consume_key(n, Key::PageUp),
+            i.consume_key(n, Key::PageDown),
+            i.consume_key(n, Key::Enter),
+            i.consume_key(n, Key::Escape),
+        )
     });
+    let step = i64::from(right) - i64::from(left) + 7 * (i64::from(down) - i64::from(up));
+    if step != 0 {
+        d.move_cursor(step);
+        ctx.data_mut(|m| m.insert_temp(egui::Id::unique("mute-calendar-keys"), true));
+    }
+    if pgup || pgdn {
+        d.shift_cursor_month(if pgdn { 1 } else { -1 });
+        ctx.data_mut(|m| m.insert_temp(egui::Id::unique("mute-calendar-keys"), true));
+    }
+    if enter {
+        d.choose_cursor(now, zone);
+    }
+    if esc {
+        d.calendar_open = false;
+    }
+    if !d.calendar_open {
+        // Back to the icon that opened it.
+        ctx.memory_mut(|m| m.request_focus(egui::Id::unique(("ux-dialog", "mute")).with("field.calendar")));
+        ctx.data_mut(|m| m.remove::<bool>(egui::Id::unique("mute-calendar-keys")));
+    }
+}
+
+/// The calendar (D112) on its raised surface in `rect`: the month between the previous and
+/// next arrows (icon actions), the weekday initials, six weeks of 32 × 32 days — today bold,
+/// the chosen day on the selected fill, the cursor on the hover fill (with the ring once the
+/// keys moved it), past days unavailable and not chosen. Anchored `dialog.mute.calendar.*`.
+fn month_grid(ui: &mut egui::Ui, p: &Palette, rect: egui::Rect, d: &mut yaac_core::mute::MuteDialog, now: i64, zone: yaac_core::time::Zone) {
+    use yaac_core::design::{Interaction, icon, menu, radius, row, text};
+    use yaac_core::time;
+    crate::ux::popup_surface(ui.painter(), p, rect);
+    crate::anchors::record(ui.ctx(), "dialog.mute.calendar", crate::anchors::Anchor { visual: rect, hit: None, text: None });
+    let inner = rect.shrink(menu::PAD);
+    let cell = row::ICON_HIT;
+    let keys = ui.ctx().data(|m| m.get_temp::<bool>(egui::Id::unique("mute-calendar-keys"))).unwrap_or(false);
+    // The month and its arrows.
+    for (forward, code, part) in [(false, icon::BACK, "prev"), (true, icon::FORWARD, "next")] {
+        let x = if forward { inner.right() - cell } else { inner.left() };
+        let r = egui::Rect::from_min_size(egui::pos2(x, inner.top()), egui::Vec2::splat(cell));
+        let resp = ui.interact(r, egui::Id::unique(("mute-calendar", part)), egui::Sense::click());
+        let painted = crate::ux_side::icon_action(ui.painter(), p, r, crate::ux::interaction(&resp), code);
+        crate::anchors::record(ui.ctx(), format!("dialog.mute.calendar.{part}"), painted);
+        if resp.on_hover_text(if forward { "Next month" } else { "Previous month" }).clicked() {
+            d.shift_cursor_month(if forward { 1 } else { -1 });
+        }
+    }
+    let title = time::month_title(d.month.0, d.month.1);
+    let font = crate::ux::font(yaac_core::design::Type { bold: true, ..text::UI });
+    ui.painter().text(egui::pos2(inner.center().x, inner.top() + cell / 2.0), Align2::CENTER_CENTER, title, font, p.text);
+    // The weekday initials.
+    let wy = inner.top() + cell;
+    for (i, w) in ["M", "T", "W", "T", "F", "S", "S"].iter().enumerate() {
+        let cx = inner.left() + cell * (i as f32 + 0.5);
+        ui.painter().text(egui::pos2(cx, wy + menu::HEADER / 2.0), Align2::CENTER_CENTER, *w, crate::ux::font(text::CAPTION), p.text2);
+    }
+    let today = time::local(now, zone);
+    let top = wy + menu::HEADER;
+    for (wk, week) in d.month_cells().iter().enumerate() {
+        for (col, day) in week.iter().enumerate() {
+            let Some(day) = *day else { continue };
+            let r = egui::Rect::from_min_size(egui::pos2(inner.left() + cell * col as f32, top + cell * wk as f32), egui::Vec2::splat(cell));
+            let past = d.day_is_past(day, now, zone);
+            let sense = if past { egui::Sense::hover() } else { egui::Sense::click() };
+            let resp = ui.interact(r, egui::Id::unique(("mute-calendar-day", day)), sense);
+            let at = (d.month.0, d.month.1, day);
+            let cursor = d.cursor == at;
+            let st = Interaction { hovered: !past && (resp.hovered() || cursor), selected: d.date == at, disabled: past, focused: cursor && keys && !past, ..Interaction::default() };
+            let fill = if st.selected { Some(p.selected) } else if st.hovered { Some(p.hover) } else { None };
+            if let Some(f) = fill {
+                ui.painter().rect_filled(r, radius::CONTROL, f);
+            }
+            let is_today = (today.year, today.month, today.day) == at;
+            let t = yaac_core::design::Type { bold: is_today, ..text::UI };
+            let c = if past { p.unavailable } else { p.text };
+            let tr = ui.painter().text(r.center(), Align2::CENTER_CENTER, day.to_string(), crate::ux::font(t), c);
+            if st.focused {
+                crate::ux::focus_ring(ui.painter(), r, p.focus);
+            }
+            crate::anchors::record(ui.ctx(), format!("dialog.mute.calendar.day.{day}"), crate::anchors::Anchor { visual: r, hit: (!past).then_some(r), text: Some(tr) });
+            if resp.clicked() && !past {
+                d.cursor = at;
+                d.pick_day(day);
+            }
+        }
+    }
 }
 
 /// D110: "Delete <title>?" (screen 42) on the dialog host: "Also delete the session from
@@ -434,169 +485,32 @@ pub(crate) fn bulk_archive(ctx: &egui::Context, app: &mut YaacApp, actions: &mut
     }
 }
 
-/// A field-shaped dropdown: the value on a faint fill, a chevron at the right end. Disabled,
-/// it is drawn in secondary text with no chevron.
-fn dropdown(ui: &mut egui::Ui, p: &Palette, label: &str, enabled: bool) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), if enabled { egui::Sense::click() } else { egui::Sense::hover() });
-    let fill = if enabled && (resp.hovered() || resp.has_focus()) { p.selected } else { p.faint };
-    ui.painter().rect_filled(rect, 5.0, fill);
-    let color = if enabled { p.text } else { p.text2 };
-    let g = widgets::elided(ui, label, &theme::ui(size::UI), color, rect.width() - 36.0);
-    ui.painter().galley(egui::pos2(rect.left() + 9.0, rect.center().y - g.size().y / 2.0), g, color);
-    if enabled {
-        icons::chevron(ui.painter(), egui::pos2(rect.right() - 14.0, rect.center().y + 1.0), 12.0, true, p.text2);
-    }
-    if resp.has_focus() {
-        widgets::focus_ring(ui, rect, p);
-    }
-    resp
-}
-
-/// A dropdown row: a label and, under it, a secondary line (a folder).
-fn dropdown_row(ui: &mut egui::Ui, p: &Palette, label: &str, detail: &str, selected: bool) -> egui::Response {
-    let h = 40.0;
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), egui::Sense::click());
-    let fill = if resp.is_pointer_button_down_on() || selected { Some(p.selected) } else if resp.hovered() { Some(p.faint) } else { None };
-    if let Some(f) = fill {
-        ui.painter().rect_filled(rect, 4.0, f);
-    }
-    let w = rect.width() - 16.0;
-    let g = widgets::elided(ui, label, &theme::ui(size::UI), p.text, w);
-    ui.painter().galley(egui::pos2(rect.left() + 8.0, rect.top() + 4.0), g, p.text);
-    let d = widgets::elided(ui, detail, &theme::mono(size::SMALL), p.text2, w);
-    ui.painter().galley(egui::pos2(rect.left() + 8.0, rect.top() + 22.0), d, p.text2);
-    resp
-}
-
-/// D144: Move — Project (the machine's projects), Worktree (optional: the project's known
-/// checkouts), and the one sentence saying what happens to the working directory: "The agent
-/// will work in <path> from its next turn" where its harness can change it, otherwise "Only
-/// where YAAC lists it changes; the agent keeps working in <old path>". The machine is shown,
-/// never chosen. Move (Enter) or Cancel (Esc); with nothing movable only Close.
+/// D144: Move (screens 78, 79) on the dialog host (`yaac_core::moving::MoveDialog::view`):
+/// the machine shown, never chosen; Project and Worktree selectors; the one sentence saying
+/// what happens to the working directory. Move (Enter) or Cancel (Esc); with nothing movable
+/// only Close.
 pub(crate) fn move_dialog(ctx: &egui::Context, app: &mut YaacApp, actions: &mut Vec<Action>) {
     let p = app.p;
     let Some(mut d) = app.ui.move_dialog.take() else { return };
-    scrim(ctx, &p, "move");
-    let dropdown_open = matches!(app.ui.menu, Some(Menu::MoveProject | Menu::MoveWorktree));
-    if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
-        if dropdown_open {
-            app.ui.menu = None;
-            app.ui.move_dialog = Some(d);
-        }
-        return;
-    }
-    let enter = !dropdown_open && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
-    let st = &app.client.state;
-    let machine = st.target_name(&d.target);
-    let projects = d.projects(st);
-    let worktrees = d.worktrees(st);
-    let project_label = d.project_label(st);
-    let worktree_label = d.worktree_label(st);
-    let sentence = d.sentence(st);
-    let can_move = d.can_move(st);
-    let moves = d.moves(st);
-    let changes = d.changes_folder(st);
-    let label = d.destination().map(|to| yaac_core::moving::label(st, &d.target, &to)).unwrap_or_default();
-    let notice = (!changes).then(|| yaac_core::moving::notice(st, &moves.iter().map(|(k, _)| k.clone()).collect::<Vec<_>>(), &label));
+    let view = d.view(&app.client.state);
     let mut keep = true;
-    let mut picked_project: Option<String> = None;
-    let mut picked_worktree: Option<Option<String>> = None;
-    window("move", &p, ctx).show(ctx, |ui| {
-        ui.set_width(460.0);
-        ui.label(RichText::new(&d.title).font(theme::bold(size::SECTION + 1.5)));
-        ui.add_space(12.0);
-        let caption = |ui: &mut egui::Ui, text: &str| {
-            ui.add_space(4.0);
-            ui.label(widgets::secondary(text, &p));
-            ui.add_space(2.0);
-        };
-        caption(ui, "Machine");
-        ui.horizontal(|ui| {
-            ui.label(&machine);
-            ui.label(widgets::secondary("· a thread stays on its machine", &p));
-        });
-        if d.blocked.is_none() {
-            ui.add_space(6.0);
-            caption(ui, "Project");
-            let r = dropdown(ui, &p, &project_label, true);
-            if r.clicked() {
-                app.ui.toggle_menu(Menu::MoveProject);
-            }
-            let mut open = app.ui.menu == Some(Menu::MoveProject);
-            crate::widgets::menu_popup(egui::Popup::from_response(&r), &p).kind(egui::PopupKind::Menu).open_bool(&mut open).close_behavior(egui::PopupCloseBehavior::CloseOnClick).show(|ui| {
-                ui.set_width(r.rect.width());
-                for c in &projects {
-                    if dropdown_row(ui, &p, &c.name, &c.folder, d.project.as_deref() == Some(c.id.as_str())).clicked() {
-                        picked_project = Some(c.id.clone());
-                    }
-                }
-            });
-            if !open && app.ui.menu == Some(Menu::MoveProject) {
-                app.ui.menu = None;
-            }
-            ui.add_space(6.0);
-            caption(ui, "Worktree · optional");
-            let r = dropdown(ui, &p, &worktree_label, worktrees.len() > 1);
-            if r.clicked() && worktrees.len() > 1 {
-                app.ui.toggle_menu(Menu::MoveWorktree);
-            }
-            let mut open = app.ui.menu == Some(Menu::MoveWorktree);
-            crate::widgets::menu_popup(egui::Popup::from_response(&r), &p).kind(egui::PopupKind::Menu).open_bool(&mut open).close_behavior(egui::PopupCloseBehavior::CloseOnClick).show(|ui| {
-                ui.set_width(r.rect.width());
-                for w in &worktrees {
-                    let chosen = if w.own { d.worktree.is_none() } else { d.worktree.as_deref() == Some(w.root.as_str()) };
-                    let text = if w.own { format!("{} · the project's own", w.label) } else { w.label.clone() };
-                    if dropdown_row(ui, &p, &text, &w.root, chosen).clicked() {
-                        picked_worktree = Some((!w.own).then(|| w.root.clone()));
-                    }
-                }
-            });
-            if !open && app.ui.menu == Some(Menu::MoveWorktree) {
-                app.ui.menu = None;
-            }
-            if worktrees.len() <= 1 {
-                ui.label(widgets::secondary(if worktrees.is_empty() { "This project is not in git." } else { "YAAC knows no other checkout of this project here." }, &p));
-            }
-        }
-        ui.add_space(12.0);
-        ui.horizontal_wrapped(|ui| {
-            crate::widgets::icon(ui, 14.0, |pa, c, dd| crate::icons::info(pa, c, dd, p.text2));
-            ui.add(egui::Label::new(RichText::new(&sentence).font(theme::ui(size::UI)).color(p.text)).wrap());
-        });
-        if let Some(why) = &d.skipped {
-            ui.add_space(4.0);
-            ui.label(widgets::secondary(format!("{why}."), &p));
-        }
-        ui.add_space(16.0);
-        ui.horizontal(|ui| {
-            if d.blocked.is_some() {
-                if widgets::primary(ui, &p, "Close", Some("Esc")).clicked() || enter {
-                    keep = false;
-                }
-                return;
-            }
-            let go = ui.add_enabled_ui(can_move, |ui| widgets::primary(ui, &p, "Move", Some("Enter"))).inner;
-            if can_move && (go.clicked() || enter) {
-                actions.push(Action::Move(moves.clone(), notice.clone()));
+    for e in ux_dialog::show(ctx, &p, &view) {
+        match e {
+            Event::Choose(_, item) => d.choose(&app.client.state, &item),
+            Event::Action(a) if a == "move" => {
+                let st = &app.client.state;
+                let moves = d.moves(st);
+                let label = d.destination().map(|to| yaac_core::moving::label(st, &d.target, &to)).unwrap_or_default();
+                let notice = (!d.changes_folder(st)).then(|| yaac_core::moving::notice(st, &moves.iter().map(|(k, _)| k.clone()).collect::<Vec<_>>(), &label));
+                actions.push(Action::Move(moves, notice));
                 keep = false;
             }
-            if widgets::plain(ui, &p, "Cancel", Some("Esc")).clicked() {
-                keep = false;
-            }
-        });
-    });
-    if let Some(id) = picked_project {
-        d.set_project(&id);
-        app.ui.menu = None;
-    }
-    if let Some(w) = picked_worktree {
-        d.set_worktree(&app.client.state, w.as_deref());
-        app.ui.menu = None;
+            Event::Action(_) => keep = false,
+            _ => {}
+        }
     }
     if keep {
         app.ui.move_dialog = Some(d);
-    } else if dropdown_open {
-        app.ui.menu = None;
     }
 }
 
@@ -794,6 +708,51 @@ mod tests {
         assert!(focused(&ctx, "mute", "field.amount"));
         let acts = pass(&ctx, &mut app, &[(egui::Key::Enter, N)], mute);
         assert!(matches!(acts.as_slice(), [Action::MuteUntil(k, Some(_))] if *k == billing), "{acts:?}");
+    }
+
+
+    #[test]
+    fn move_confirms_with_enter_and_cancels_with_esc() {
+        let (ctx, mut app) = setup();
+        app.ui.move_dialog = Some(yaac_core::moving::MoveDialog::new(&app.client.state, &[threads::fix()]));
+        for _ in 0..2 {
+            pass(&ctx, &mut app, &[], move_dialog);
+        }
+        let acts = pass(&ctx, &mut app, &[(egui::Key::Enter, N)], move_dialog);
+        assert!(matches!(acts.as_slice(), [Action::Move(moves, _)] if moves.len() == 1), "{acts:?}");
+        app.ui.move_dialog = Some(yaac_core::moving::MoveDialog::new(&app.client.state, &[threads::fix()]));
+        pass(&ctx, &mut app, &[], |_, _, _| {});
+        for _ in 0..2 {
+            pass(&ctx, &mut app, &[], move_dialog);
+        }
+        let acts = pass(&ctx, &mut app, &[(egui::Key::Escape, N)], move_dialog);
+        assert!(acts.is_empty() && app.ui.move_dialog.is_none());
+    }
+
+    #[test]
+    fn the_calendar_takes_the_keys_and_esc_closes_only_it() {
+        let (ctx, mut app) = setup();
+        app.apply(vec![Action::OpenMute(threads::billing(), false)]);
+        let d = app.ui.mute.as_mut().expect("open");
+        d.toggle_calendar();
+        let start = d.date;
+        for _ in 0..2 {
+            pass(&ctx, &mut app, &[], mute);
+        }
+        // Right, then Down: a week and a day later; Enter chooses it and closes the calendar.
+        pass(&ctx, &mut app, &[(egui::Key::ArrowRight, N)], mute);
+        pass(&ctx, &mut app, &[(egui::Key::ArrowDown, N)], mute);
+        let acts = pass(&ctx, &mut app, &[(egui::Key::Enter, N)], mute);
+        let d = app.ui.mute.as_ref().expect("the dialog stays");
+        assert!(acts.is_empty() && !d.calendar_open);
+        assert_ne!(d.date, start);
+        assert_eq!(d.date_text, yaac_core::mute::date_label(d.date));
+        // Esc with the calendar open closes it, not the dialog.
+        app.ui.mute.as_mut().map(yaac_core::mute::MuteDialog::toggle_calendar);
+        pass(&ctx, &mut app, &[], mute);
+        let acts = pass(&ctx, &mut app, &[(egui::Key::Escape, N)], mute);
+        assert!(acts.is_empty());
+        assert!(app.ui.mute.as_ref().is_some_and(|d| !d.calendar_open));
     }
 
 }
