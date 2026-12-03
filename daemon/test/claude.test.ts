@@ -1467,6 +1467,32 @@ test("subagents: listed under their session from listSubagents and the sidecar; 
   await r.provider.dispose();
 });
 
+test("archive scope requires terminal evidence for a Claude subagent even when the old transcript looks stopped", async () => {
+  const fx = JSON.parse(fs.readFileSync(path.join(FIXTURES, "subagents.json"), "utf8")) as SubagentFixture;
+  const config = subagentStore(fx);
+  const r = rig({ env: { CLAUDE_CONFIG_DIR: config } });
+  try {
+    const [finished, unfinished] = fx.agents;
+    r.sdk.sessions = [{ sessionId: fx.session, summary: "Orchestrate", archived: false, lastModified: Date.now(), cwd: "/work/repo" }];
+    r.sdk.subagents[fx.session] = [finished!, unfinished!];
+    const projects = path.join(config, "projects");
+    const project = fs.readdirSync(projects)[0]!;
+    const sidecar = path.join(projects, project, fx.session, "subagents", `agent-${unfinished}.meta.json`);
+    const preceding = JSON.parse(fs.readFileSync(sidecar, "utf8"));
+    fs.writeFileSync(sidecar, JSON.stringify({ ...preceding, finished: false, stoppedByUser: false }));
+    const check = async () => (await r.provider.inspectArchiveScope(fx.session)).map(({ info, openReason }) => [info.title, openReason]);
+    assert.deepEqual(await check(), [
+      ["Orchestrate", null],
+      ["Map the parser", null],
+      ["Try the fix", "Claude Code could not verify that this subagent finished."],
+    ]);
+    fs.writeFileSync(sidecar, JSON.stringify({ ...preceding, stoppedByUser: true }));
+    assert.deepEqual(await check(), [["Orchestrate", null], ["Map the parser", null], ["Try the fix", null]]);
+  } finally {
+    await r.provider.dispose();
+  }
+});
+
 test("a running Agent call is named and linked to its subagent, whatever order the stream comes in (D164)", async () => {
   const r = rig();
   const { thread, turn, q } = await startedThread(r, "spawn one");

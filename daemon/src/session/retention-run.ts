@@ -77,6 +77,14 @@ async function releaseNativeViews(hooks: FamilyArchiveHooks, members: Iterable<T
 }
 
 async function archiveStorage(hooks: FamilyArchiveHooks, plan: HousekeepingReserveParams): Promise<ArchiveSpaceSample[]> {
+  try { return await sampleArchives(hooks, plan); }
+  catch (error) {
+    if (error instanceof RpcError) throw error;
+    throw new RpcError("volume_unavailable", `Could not verify archive storage: ${(error as Error).message}`);
+  }
+}
+
+async function sampleArchives(hooks: FamilyArchiveHooks, plan: HousekeepingReserveParams): Promise<ArchiveSpaceSample[]> {
   if (!plan.guardHeadroom) return [];
   const members = plan.branches.flatMap((branch) => branch.members);
   const perInstance = new Map<string, ThreadFamilyMember[]>();
@@ -85,7 +93,7 @@ async function archiveStorage(hooks: FamilyArchiveHooks, plan: HousekeepingReser
     storeMembers.push(member);
     perInstance.set(member.instance, storeMembers);
   }
-  const journal = sampleArchiveSpace(hooks.home, 64 * 1024, false);
+  const journal = sampleArchiveSpace(hooks.home, 64 * 1024);
   journal.members = members.map((member) => member.address);
   const journalFile = path.join(hooks.home, "housekeeping", "ops", "thread-family.jsonl");
   try {
@@ -106,7 +114,22 @@ async function archiveStorage(hooks: FamilyArchiveHooks, plan: HousekeepingReser
       samples.push({ ...sample, members: addresses });
     }
   }
-  return samples
+  // Two configured instances can use the same physical native database.
+  // Measure that allocation once, while charging each reviewed member once.
+  const stores = new Map<string, ArchiveSpaceSample>();
+  for (const sample of samples) {
+    const key = `${sample.directory}\0${sample.perMember}\0${sample.checkpointBudget ?? 0}`;
+    const prior = stores.get(key);
+    if (prior) {
+      if (prior.device !== sample.device || prior.spaceDevice !== sample.spaceDevice) {
+        throw new RpcError("volume_unavailable", "The archive store moved between volumes.");
+      }
+      prior.members = [...new Set([...prior.members ?? [], ...sample.members ?? []])];
+      prior.available = Math.min(prior.available, sample.available);
+      prior.allocated = Math.max(prior.allocated, sample.allocated);
+    } else stores.set(key, sample);
+  }
+  return [...stores.values()]
     .sort((a, b) => a.directory.localeCompare(b.directory) || a.perMember - b.perMember);
 }
 
@@ -118,21 +141,24 @@ function checkArchiveStorage(
 ): number {
   if (!baseline.length && !current.length) return 0;
   if (baseline.length !== current.length) throw new RpcError("volume_unavailable", "The verified archive volumes have changed.");
-  const byDevice = new Map<string, { initial: number; before: number; now: number; budget: number; pending: number; step: number; sample: ArchiveSpaceSample }>();
+  const byDevice = new Map<string, { initial: number; before: number; now: number; budget: number; pending: number; step: number; checkpoint: number; stepCheckpoint: number; sample: ArchiveSpaceSample }>();
   for (const [index, sample] of current.entries()) {
     const initial = baseline[index]!;
     const before = step?.before[index];
     if (sample.directory !== initial.directory || sample.device !== initial.device || sample.perMember !== initial.perMember
-      || sample.spaceDevice !== initial.spaceDevice || sample.measuredDirectory !== initial.measuredDirectory
+      || sample.checkpointBudget !== initial.checkpointBudget || sample.spaceDevice !== initial.spaceDevice || sample.measuredDirectory !== initial.measuredDirectory
       || (step && (!before || sample.device !== before.device || sample.directory !== before.directory
         || sample.spaceDevice !== before.spaceDevice || sample.measuredDirectory !== before.measuredDirectory))) {
       throw new RpcError("volume_unavailable", `The archive volume changed for ${sample.directory}.`);
     }
-    const volume = byDevice.get(sample.spaceDevice) ?? { initial: 0, before: 0, now: 0, budget: 0, pending: 0, step: 0, sample };
+    const volume = byDevice.get(sample.spaceDevice) ?? { initial: 0, before: 0, now: 0, budget: 0, pending: 0, step: 0, checkpoint: 0, stepCheckpoint: 0, sample };
     if (sample.available < volume.sample.available) volume.sample = sample;
     volume.initial += initial.allocated;
     volume.before += before?.allocated ?? 0;
     volume.now += sample.allocated;
+    const allowance = sample.checkpointBudget ?? 0;
+    volume.checkpoint += allowance;
+    if (sample.members?.some((member) => step?.members.has(member))) volume.stepCheckpoint += allowance;
     for (const member of sample.members ?? []) {
       if (completed.has(member)) volume.budget += sample.perMember;
       else volume.pending += sample.perMember;
@@ -146,9 +172,9 @@ function checkArchiveStorage(
     // after all native scopes have returned and their lease is being released.
     const journalSettlement = 64 * 1024;
     const cumulative = Math.max(0, volume.now - volume.initial);
-    assertArchiveSpace(volume.sample, volume.pending + journalSettlement);
-    if (step) verifyArchiveGrowth(volume.sample.directory, Math.max(0, volume.now - volume.before), volume.step);
-    verifyArchiveGrowth(volume.sample.directory, cumulative, volume.budget + journalSettlement);
+    assertArchiveSpace(volume.sample, volume.pending + volume.checkpoint + journalSettlement);
+    if (step) verifyArchiveGrowth(volume.sample.directory, Math.max(0, volume.now - volume.before), volume.step + volume.stepCheckpoint);
+    verifyArchiveGrowth(volume.sample.directory, cumulative, volume.budget + volume.checkpoint + journalSettlement);
     growth += cumulative;
   }
   return growth;

@@ -918,19 +918,24 @@ export class ClaudeProvider implements HarnessProvider {
     return ids.map((agentId) => this.subagentInfo(parent, agentId, files.get(agentId) ?? null));
   }
 
+  private subagentOutcome(parent: NativeId, agentId: string, file: SubagentFile | null): SubagentStatus | null {
+    const live = this.live.get(parent)?.subagents.get(agentId);
+    if (live) return live.running ? "running" : "completed";
+    if (file?.meta?.finished || file?.outcome === "completed") return "completed";
+    if (file?.outcome === "failed") return "failed";
+    if (file?.meta?.stoppedByUser) return "stopped";
+    return null;
+  }
+
   /** What is known of one subagent: its live task when this query runs it, else its files. */
   private subagentInfo(parent: Pick<NativeThreadInfo, "native" | "cwd" | "updatedAt" | "archived">, agentId: string, file: SubagentFile | null): NativeThreadInfo {
     const native = subagentNative(parent.native, agentId);
     const live = this.live.get(parent.native)?.subagents.get(agentId);
     const meta = file?.meta ?? null;
-    let status: SubagentStatus;
-    if (live) status = live.running ? "running" : "completed";
-    else if (meta?.finished || file?.outcome === "completed") status = "completed";
-    else if (file?.outcome === "failed") status = "failed";
-    else if (meta?.stoppedByUser) status = "stopped";
-    // No ending stored: running while its transcript is still being written (a session in a
-    // terminal), else it ended without saying (its process went away).
-    else status = file && Date.now() - file.modifiedMs < SUBAGENT_LIVE_MS ? "running" : "stopped";
+    // The age heuristic is for display only. A stale transcript with no terminal
+    // marker does not give the retention gate evidence of a stopped process.
+    const status = this.subagentOutcome(parent.native, agentId, file) ??
+      (file && Date.now() - file.modifiedMs < SUBAGENT_LIVE_MS ? "running" : "stopped");
     const agentType = live?.agentType ?? meta?.agentType ?? null;
     const title = live?.description ?? meta?.description ?? agentType ?? "Subagent";
     return {
@@ -2433,11 +2438,12 @@ export class ClaudeProvider implements HarnessProvider {
         const file = files.get(id);
         if (!file) throw new Error("Claude Code could not verify a listed subagent's transcript.");
         const child = this.subagentInfo(info, id, file);
+        const outcome = this.subagentOutcome(root, id, file);
         return {
           info: { ...child, archived },
           scopeRoot: root,
-          openReason: child.subagent?.status === "running"
-            ? "This subagent is still working."
+          openReason: outcome === "running" ? "This subagent is still working."
+            : outcome === null ? "Claude Code could not verify that this subagent finished."
             : openReason,
         };
       }),
@@ -2446,7 +2452,7 @@ export class ClaudeProvider implements HarnessProvider {
 
   async archiveSpace(members: readonly NativeId[]) {
     const projects = path.join(this.configDir, "projects");
-    const sample = sampleArchiveSpace(projects, 16 * 1024, false);
+    const sample = sampleArchiveSpace(projects, 16 * 1024);
     const directories = fs.readdirSync(projects, { withFileTypes: true }).filter((entry) => entry.isDirectory());
     for (const session of new Set(members.map((member) => parseSubagentNative(member)?.sessionId ?? member))) {
       if (!/^[0-9a-f-]{36}$/i.test(session)) throw new Error("Claude Code did not supply a local native session id.");
@@ -2464,11 +2470,20 @@ export class ClaudeProvider implements HarnessProvider {
         }
       }
       if (paths.length !== 1) throw new Error("Claude Code did not expose exactly one local store for a reviewed session.");
-      const project = paths[0]!;
+      const sessionDirectory = path.join(paths[0]!, session);
       try {
-        const marker = fs.lstatSync(path.join(project, session, "archived.json"));
+        const directory = fs.lstatSync(sessionDirectory);
+        if (!directory.isDirectory() || String(directory.dev) !== sample.device) {
+          throw new Error("A Claude Code session directory is on an unverified volume.");
+        }
+        const marker = fs.lstatSync(path.join(sessionDirectory, "archived.json"));
         if (!marker.isFile() || String(marker.dev) !== sample.device) {
           throw new Error("A Claude Code archive marker is on an unverified volume.");
+        }
+        // The observed local SDK format writes a 60-byte archive marker.
+        // Change of layout or allocation must stop before another native write.
+        if (marker.size > 60 || allocatedBytes(marker) > 4096) {
+          throw new RpcError("archive_store_uncalibrated", "The Claude archive marker is outside the measured store envelope.");
         }
         sample.allocated += allocatedBytes(marker);
       } catch (error) {

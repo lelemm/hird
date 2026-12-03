@@ -5,7 +5,7 @@ import * as path from "node:path";
 import type { HousekeepingStatusResult, ThreadFamilyApplyResult, ThreadFamilyForecastResult, ThreadOlderResult, ThreadSyncResult } from "../src/protocol/generated/types.js";
 import { fsio } from "../src/util/fsx.js";
 import { RetentionJournal } from "../src/session/retention.js";
-import { archiveReserveFloor, assertArchiveSpace, guestVolumePath } from "../src/session/retention-space.js";
+import { archiveReserveFloor, assertArchiveSpace, guestVolumePath, sampleCodexArchiveSpace } from "../src/session/retention-space.js";
 import { client, fakeOf, FAKE, opId, startDaemon, startThread, TestClient, tmpHome, until, waitTurnDone, readAll } from "./helpers.js";
 
 test("WSL retention samples only guest volumes and uses the larger reserve with an explicit notice", () => {
@@ -14,9 +14,13 @@ test("WSL retention samples only guest volumes and uses the larger reserve with 
     "2 1 0:2 / /mnt/c rw - 9p C:\\ rw",
     "3 1 8:2 / /srv/guest\\040data rw - ext4 /dev/sdb rw",
     "4 1 0:4 / /another rw - drvfs D:\\ rw",
+    "5 1 0:5 / /unverified rw - 9p virtio rw",
   ].join("\n");
   assert.equal(guestVolumePath("/srv/guest data/store", mounts), "/srv/guest data/store");
   for (const directory of ["/mnt/c/fixture", "/another/fixture"]) assert.equal(guestVolumePath(directory, mounts), "/");
+  assert.equal(guestVolumePath("/unverified/store", mounts), null);
+  assert.equal(guestVolumePath("/mnt/c/fixture", ""), null);
+  assert.equal(guestVolumePath("/mnt/c/fixture", "2 1 0:2 / /mnt/c rw - drvfs C:\\ rw"), null);
   const gib = 1024 ** 3;
   assert.equal(archiveReserveFloor(100 * gib, true), 4 * gib);
   assert.equal(archiveReserveFloor(100 * gib, false), 2 * gib);
@@ -26,6 +30,23 @@ test("WSL retention samples only guest volumes and uses the larger reserve with 
     guestOnly: true, allocated: 0, perMember: 0, capacity: 100 * gib, available: 3 * gib };
   assert.throws(() => assertArchiveSpace(sample, 1024), /Windows host disk not measured/);
   assert.doesNotThrow(() => assertArchiveSpace({ ...sample, available: 5 * gib }, 1024));
+});
+
+test("the Codex archive allowance requires a calibrated database layout and bounded allocation", (t) => {
+  const home = tmpHome("yaac-retention-calibration-");
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const group = ["goals_1.sqlite", "logs_2.sqlite", "memories_1.sqlite", "queue_1.sqlite", "state_5.sqlite", "thread_history_1.sqlite"];
+  for (const file of group) fs.writeFileSync(path.join(home, file), "fixture");
+  const measured = sampleCodexArchiveSpace(home);
+  assert.equal(measured.perMember, 1024 ** 2);
+  assert.equal(measured.checkpointBudget, 9 * 1024 ** 2);
+  const wal = path.join(home, "state_5.sqlite-wal");
+  fs.closeSync(fs.openSync(wal, "w"));
+  fs.truncateSync(wal, 32 * 1024 ** 2);
+  assert.throws(() => sampleCodexArchiveSpace(home), { code: "archive_store_uncalibrated" });
+  fs.unlinkSync(wal);
+  fs.writeFileSync(path.join(home, "unmeasured_1.sqlite"), "uncalibrated");
+  assert.throws(() => sampleCodexArchiveSpace(home), { code: "archive_store_uncalibrated" });
 });
 
 test("local-only parent deletion preserves native subagent ancestry and history across restart", async (t) => {

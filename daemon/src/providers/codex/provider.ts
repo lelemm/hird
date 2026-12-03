@@ -34,7 +34,7 @@ import { CODEX_VOICE_FORMAT, VOICE_SOURCE, startCodexDictation } from "./voice.j
 import type { Dictation, DictationEvents, DictationOptions, VoiceCall, VoiceCallEvents, VoiceCallOptions } from "../../voice/types.js";
 import { startCodexVoiceCall } from "./voice-call.js";
 import { randomId, readJson, sha256Hex, writeJsonAtomic } from "../../util/fsx.js";
-import { sampleArchiveSpace } from "../../session/retention-space.js";
+import { sampleArchiveSpace, sampleCodexArchiveSpace } from "../../session/retention-space.js";
 import { QUESTION_INSTRUCTIONS, QUESTION_SERVER_NAME, QUESTION_TIMEOUT_SECS } from "../../mesh/user-questions.js";
 import type {
   ExternalControl,
@@ -1762,7 +1762,7 @@ export class CodexProvider implements HarnessProvider {
     }
   }
 
-  async archiveSpace() {
+  async archiveSpace(members: readonly NativeId[]) {
     const connection = await this.ensure();
     const home = this.init?.codexHome;
     if (!home) throw new Error("Codex did not identify the archive store.");
@@ -1772,17 +1772,37 @@ export class CodexProvider implements HarnessProvider {
       throw new Error("Codex did not identify the native database volume.");
     }
     const sqliteHome = typeof configured === "string" ? configured : home;
-    const database = sampleArchiveSpace(sqliteHome, 1024 * 1024, true);
-    const rollouts = sampleArchiveSpace(home, 0, false);
-    const volumes = new Map([[database.device, database], [rollouts.device, database.device === rollouts.device ? database : rollouts]]);
+    const database = sampleCodexArchiveSpace(sqliteHome);
+    const rollouts = sampleArchiveSpace(home, 0);
+    const volumes = database.device === rollouts.device ? [database] : [database, rollouts];
     for (const folder of ["sessions", "archived_sessions"]) {
       const location = path.join(home, folder);
-      if (fs.existsSync(location)) {
-        const volume = sampleArchiveSpace(location, 1024 * 1024, false);
-        if (!volumes.has(volume.device)) volumes.set(volume.device, volume);
+      try {
+        const metadata = fs.lstatSync(location);
+        if (!metadata.isDirectory()) throw new Error("Codex did not expose an ordinary local rollout directory.");
+        const volume = sampleArchiveSpace(location, 1024 * 1024);
+        if (volume.device !== rollouts.device) {
+          throw new Error("Codex rollout stores mounted on separate volumes are outside the measured archive envelope.");
+        }
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       }
     }
-    return [...volumes.values()];
+    for (let i = 0; i < members.length; i += 16) {
+      await Promise.all(members.slice(i, i + 16).map(async (native) => {
+        const { thread } = await connection.request("thread/read", { threadId: native, includeTurns: false }) as {
+          thread: Thread & { path?: string | null };
+        };
+        if (thread?.id !== native || !thread.path) throw new Error("Codex did not identify a reviewed rollout.");
+        const file = fs.realpathSync(thread.path);
+        const relative = path.relative(rollouts.directory, file);
+        const metadata = fs.statSync(file);
+        if (!/^(?:sessions|archived_sessions)[\\/]/.test(relative) || !metadata.isFile() || String(metadata.dev) !== rollouts.device) {
+          throw new Error("A Codex rollout is on an unverified volume.");
+        }
+      }));
+    }
+    return volumes;
   }
 
   async unarchive(thread: NativeId): Promise<void> {

@@ -934,8 +934,16 @@ fn hub_in_wsl() -> bool {
                 .is_ok_and(|release| release.to_ascii_lowercase().contains("microsoft")))
 }
 
-fn guest_measurement_path<'a>(directory: &'a Path, mounts: &str) -> &'a Path {
-    let mut nearest = (0, false);
+fn guest_measurement_path<'a>(directory: &'a Path, mounts: &str) -> Option<&'a Path> {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Mount {
+        Guest,
+        Windows,
+        Unknown,
+    }
+
+    let mut nearest = (0, Mount::Unknown);
+    let mut guest_root = false;
     for line in mounts.lines() {
         let Some((fields, source)) = line.split_once(" - ") else {
             continue;
@@ -948,17 +956,35 @@ fn guest_measurement_path<'a>(directory: &'a Path, mounts: &str) -> &'a Path {
             .replace("\\011", "\t")
             .replace("\\012", "\n")
             .replace("\\134", "\\");
-        if point.len() > nearest.0 && directory.starts_with(&point) {
-            let guest = matches!(
-                source.split_ascii_whitespace().next(),
-                Some(
-                    "ext2" | "ext3" | "ext4" | "xfs" | "btrfs" | "f2fs" | "tmpfs" | "ramfs" | "zfs"
-                )
-            );
-            nearest = (point.len(), guest);
+        let mut source = source.split_ascii_whitespace();
+        let mount = match source.next() {
+            Some("ext2" | "ext3" | "ext4" | "xfs" | "btrfs" | "f2fs" | "tmpfs" | "ramfs" | "zfs") => Mount::Guest,
+            Some("drvfs") => Mount::Windows,
+            Some("9p") => {
+                let device = source.next().unwrap_or_default();
+                let options = source.next().unwrap_or_default();
+                if matches!(device.as_bytes(), [letter, b':', b'\\' | b'/', ..] if letter.is_ascii_alphabetic())
+                    || options.split([',', ';']).any(|option| option == "aname=drvfs")
+                {
+                    Mount::Windows
+                } else {
+                    Mount::Unknown
+                }
+            }
+            _ => Mount::Unknown,
+        };
+        if point == "/" {
+            guest_root = mount == Mount::Guest;
+        }
+        if point.len() >= nearest.0 && directory.starts_with(&point) {
+            nearest = (point.len(), mount);
         }
     }
-    if nearest.1 { directory } else { Path::new("/") }
+    match nearest.1 {
+        Mount::Guest => Some(directory),
+        Mount::Windows if guest_root => Some(Path::new("/")),
+        _ => None,
+    }
 }
 
 fn reserve_floor(capacity: u64, guest_only: bool) -> u64 {
@@ -975,8 +1001,14 @@ fn hub_space(dir: &Path, count: u32) -> Result<u64, ErrorObject> {
         .canonicalize()
         .map_err(|error| super::hub_err("volume_unavailable", error.to_string()))?;
     let measured = if on_wsl {
-        let mounts = std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
-        guest_measurement_path(&directory, &mounts)
+        let mounts = std::fs::read_to_string("/proc/self/mountinfo")
+            .map_err(|error| super::hub_err("volume_unavailable", error.to_string()))?;
+        guest_measurement_path(&directory, &mounts).ok_or_else(|| {
+            super::hub_err(
+                "volume_unavailable",
+                "Cannot identify the hub journal's WSL guest volume. Windows host disk not measured.",
+            )
+        })?
     } else {
         &directory
     };
@@ -1814,15 +1846,17 @@ mod tests {
                       2 1 0:2 / /mnt/c rw - 9p C:\\ rw\n\
                       3 1 8:2 / /srv/guest\\040data rw - ext4 /dev/sdb rw";
         let guest = Path::new("/srv/guest data/archive");
-        assert_eq!(guest_measurement_path(guest, mounts), guest);
+        assert_eq!(guest_measurement_path(guest, mounts), Some(guest));
         assert_eq!(
             guest_measurement_path(Path::new("/mnt/c/archive"), mounts),
-            Path::new("/")
+            Some(Path::new("/"))
         );
         assert_eq!(
             guest_measurement_path(Path::new("/mnt/c/archive"), ""),
-            Path::new("/")
+            None
         );
+        let foreign = format!("{mounts}\n4 1 0:4 / /unverified rw - 9p virtio rw");
+        assert_eq!(guest_measurement_path(Path::new("/unverified/store"), &foreign), None);
         assert_eq!(reserve_floor(4 * 1024_u64.pow(3), true), 1024_u64.pow(3));
         assert_eq!(
             reserve_floor(100 * 1024_u64.pow(3), true),

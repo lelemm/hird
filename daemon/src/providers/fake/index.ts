@@ -1032,7 +1032,7 @@ export class FakeProvider implements HarnessProvider {
 
   async archiveSpace() {
     const { sampleArchiveSpace } = await import("../../session/retention-space.js");
-    return [sampleArchiveSpace(this.ctx.home, 16 * 1024, false)];
+    return [sampleArchiveSpace(this.ctx.home, 16 * 1024)];
   }
 
   async unarchive(thread: NativeId): Promise<void> {

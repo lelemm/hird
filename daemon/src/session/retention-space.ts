@@ -26,6 +26,8 @@ export interface ArchiveSpaceSample {
   allocated: number;
   /** Initial allowance per included member established by the adapter probe. */
   perMember: number;
+  /** One allowance per physical store for checkpoint growth. */
+  checkpointBudget?: number;
   /** Bound by the reservation after the adapter identifies the volume. */
   members?: readonly string[];
 }
@@ -34,29 +36,38 @@ export function allocatedBytes(metadata: fs.Stats): number {
   return Number.isFinite(metadata.blocks) ? Math.max(metadata.size, metadata.blocks * 512) : metadata.size;
 }
 
-/** Keep statfs inside the WSL guest. Unrecognized mounts get the guest root's
- * conservative reserve and never a free-space claim about their backing disk. */
-export function guestVolumePath(directory: string, mountInfo: string): string {
-  let best = { point: "", guest: false };
+/** Classify the actual mount before sampling. Only an explicitly identified
+ * Windows drive gets the guest-root fallback, and only if the root is verified. */
+export function guestVolumePath(directory: string, mountInfo: string): string | null {
+  const guest = /^(?:ext[234]|xfs|btrfs|f2fs|tmpfs|ramfs|zfs)$/;
+  let best = { point: "", kind: "unknown" };
+  let guestRoot = false;
   for (const line of mountInfo.split("\n")) {
     const [fields, source] = line.split(" - ");
     const mount = fields?.split(" ")[4];
     if (!mount || !source) continue;
     const point = mount.replace(/\\([0-7]{3})/g, (_, octal: string) => String.fromCharCode(parseInt(octal, 8)));
-    if (point.length <= best.point.length || !(point === "/" || directory === point || directory.startsWith(`${point}/`))) continue;
-    best = { point, guest: /^(?:ext[234]|xfs|btrfs|f2fs|tmpfs|ramfs|zfs) /.test(source) };
+    const [type = "", device = "", options = ""] = source.split(" ");
+    const windows = type === "drvfs" ||
+      (type === "9p" && (/^[a-z]:[\\/]/i.test(device) || options.split(/[;,]/).includes("aname=drvfs")));
+    const kind = guest.test(type) ? "guest" : windows ? "windows" : "unknown";
+    if (point === "/") guestRoot = kind === "guest";
+    if (point.length < best.point.length || !(point === "/" || directory === point || directory.startsWith(`${point}/`))) continue;
+    best = { point, kind };
   }
-  return best.guest ? directory : "/";
+  if (best.kind === "guest") return directory;
+  return best.kind === "windows" && guestRoot ? "/" : null;
 }
 
-export function sampleArchiveSpace(location: string, perMember: number, database: boolean): ArchiveSpaceSample {
+export function sampleArchiveSpace(location: string, perMember: number): ArchiveSpaceSample {
   const directory = fs.realpathSync(location);
   const identity = fs.statSync(directory);
   let measuredDirectory = directory;
   if (WSL_GUEST) {
-    let mountInfo = "";
-    try { mountInfo = fs.readFileSync("/proc/self/mountinfo", "utf8"); } catch { /* The guest root remains available. */ }
-    measuredDirectory = guestVolumePath(directory, mountInfo);
+    const mountInfo = fs.readFileSync("/proc/self/mountinfo", "utf8");
+    const guestDirectory = guestVolumePath(directory, mountInfo);
+    if (!guestDirectory) throw new RpcError("volume_unavailable", `Cannot identify the WSL guest volume for ${directory}. Windows host disk not measured.`);
+    measuredDirectory = guestDirectory;
   }
   const volume = fs.statfsSync(measuredDirectory, { bigint: true });
   const number = (value: bigint) => {
@@ -64,28 +75,45 @@ export function sampleArchiveSpace(location: string, perMember: number, database
     if (!Number.isSafeInteger(bytes) || bytes < 0) throw new Error("The volume could not report a verifiable size.");
     return bytes;
   };
-  let allocated = 0;
-  if (database) {
-    const files = fs.readdirSync(directory).filter((name) => /\.sqlite(?:-(?:wal|shm))?$/.test(name));
-    if (!files.some((file) => file.endsWith(".sqlite"))) throw new Error("The native database volume could not be verified.");
-    for (const name of files) {
-      let metadata: fs.Stats;
-      try {
-        metadata = fs.lstatSync(path.join(directory, name));
-      } catch (error) {
-        // A checkpoint can retire a sidecar between the directory read and stat.
-        if (!name.endsWith(".sqlite") && (error as NodeJS.ErrnoException).code === "ENOENT") continue;
-        throw error;
-      }
-      if (!metadata.isFile() || metadata.dev !== identity.dev) throw new Error("A native database file is on an unverified volume.");
-      allocated += allocatedBytes(metadata);
-    }
-  }
   return {
-    directory, device: String(identity.dev), allocated, perMember, measuredDirectory, guestOnly: WSL_GUEST,
+    directory, device: String(identity.dev), allocated: 0, perMember, measuredDirectory, guestOnly: WSL_GUEST,
     spaceDevice: String(fs.statSync(measuredDirectory).dev),
     available: number(volume.bavail * volume.bsize), capacity: number(volume.blocks * volume.bsize),
   };
+}
+
+// Calibrated with the app-server's local SQLite layout and 321 disposable
+// sessions. Use metadata only. See docs/research/harness-surfaces.md.
+const CODEX_DATABASES = ["goals_1.sqlite", "logs_2.sqlite", "memories_1.sqlite", "queue_1.sqlite", "state_5.sqlite", "thread_history_1.sqlite"];
+const CODEX_DATABASE_CEILING = 3_145_728 + 12_349_440 + 196_608;
+
+export function sampleCodexArchiveSpace(directory: string): ArchiveSpaceSample {
+  const sample = sampleArchiveSpace(directory, MIB);
+  const expected = new Set(CODEX_DATABASES);
+  const files = fs.readdirSync(sample.directory).filter((name) => /\.sqlite(?:-(?:wal|shm|journal))?$/.test(name));
+  for (const name of files) {
+    const database = name.replace(/-(wal|shm)$/, "");
+    if (!CODEX_DATABASES.includes(database)) {
+      throw new RpcError("archive_store_uncalibrated", "The Codex database layout is outside the measured archive envelope.");
+    }
+    let metadata: fs.Stats;
+    try { metadata = fs.lstatSync(path.join(sample.directory, name)); }
+    catch (error) {
+      // A checkpoint can retire a sidecar between readdir and stat.
+      if (name !== database && (error as NodeJS.ErrnoException).code === "ENOENT") continue;
+      throw error;
+    }
+    if (!metadata.isFile() || String(metadata.dev) !== sample.device) {
+      throw new RpcError("volume_unavailable", "A Codex database file is on an unverified volume.");
+    }
+    if (name === database) expected.delete(database);
+    sample.allocated += allocatedBytes(metadata);
+  }
+  if (expected.size || sample.allocated > CODEX_DATABASE_CEILING) {
+    throw new RpcError("archive_store_uncalibrated", "The Codex store is outside the measured archive envelope.");
+  }
+  sample.checkpointBudget = 9 * MIB;
+  return sample;
 }
 
 export function assertArchiveSpace(sample: ArchiveSpaceSample, pendingBudget: number): void {

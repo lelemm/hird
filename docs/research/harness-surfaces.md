@@ -1181,3 +1181,24 @@ measured maximum, rounded upward, as an initial allowance per included member:
 for Claude. The probes give a starting allowance, not a bound on a larger
 store's WAL. Leave the independent per-volume floor, account separately for
 journal writes and sample observed space before and after each native step.
+
+A follow-up archive/restore run used the same private Codex 0.173.0 app-server
+fixture. It forked 319 disposable roots, archived and restored all 320 roots
+by RPC, and checked both archive partitions afterward. One root had a native
+worker. Across the run the separately observed category peaks was 3,145,728 bytes of databases, 12,349,440 bytes of WAL and
+196,608 bytes of SHM. The six local SQLite names were
+`goals_1`, `logs_2`, `memories_1`, `queue_1`, `state_5` and `thread_history_1`.
+The largest measured rollout was 43,111 bytes. During archive the maximum
+positive between-call changes per category were 1,916,928 bytes of databases
+and 249,856 bytes of WAL. Checkpoints could grow the database without shrinking
+the still-allocated WAL. The guarded archive/restore uses the measured layout
+and combined allocation as an eligibility envelope. It reserves 1 MiB per
+member plus 9 MiB per distinct database store for checkpoint growth, four
+times the combined between-call peaks rounded up. Larger databases, alternate SQLite layouts, relocated rollout stores
+and unverifiable volumes require new calibration. A direct verified singleton remains exempt from the size guard.
+In the Claude native local layout, the archive marker was a 60-byte
+`<session>/archived.json` file with one 4 KiB allocation. The 16 KiB allowance
+covers this layout, with space checked again after the call.
+
+The larger Codex sample exercised archive and restore only. It did not measure
+hundreds of native Deletes and supplies no bulk Delete allowance.
