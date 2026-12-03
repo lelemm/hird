@@ -32,7 +32,7 @@ pub(crate) fn draw(ui: &mut Ui, app: &mut YaacApp, key: &ThreadKey, id: u64) {
     let mut jump = None;
     let tree_root = ui.scope_id().with("files-tree");
     // Shortcuts while nothing else holds the keyboard, or the viewer does.
-    let free = ui.memory(|m| m.focused().is_none_or(|f| {
+    let free = !crate::ux_dialog::any_open(ui.ctx()) && ui.memory(|m| m.focused().is_none_or(|f| {
         Some(f) == app.preview_ui.file_focus || kind == TabKind::Files && Some(f) == state.tree_focus
     }));
     let (mut reload, mut next, mut prev) = (false, false, false);

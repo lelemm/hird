@@ -29,7 +29,7 @@ fn card<R>(ui: &mut egui::Ui, p: &Palette, width: f32, add: impl FnOnce(&mut egu
 pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
     let p = app.p;
     let v = yaac_core::first_run::first_run(&app.client.state);
-    if ui.input(|i| i.key_pressed(egui::Key::Enter)) && v.can_start && ui.memory(|m| m.focused().is_none()) {
+    if ui.input(|i| i.key_pressed(egui::Key::Enter)) && v.can_start && ui.memory(|m| m.focused().is_none()) && !crate::ux_dialog::any_open(ui.ctx()) {
         actions.push(Action::StartFirstThread);
     }
     let avail = ui.available_size();

@@ -1295,33 +1295,32 @@ fn exited_banner(ui: &mut egui::Ui, app: &mut YaacApp, session: u64, area: Rect)
     }
 }
 
-/// Terminal paste uses the shared window dialog and keeps its decision local to this session.
-pub(crate) fn paste_dialog(ctx: &egui::Context, app: &mut YaacApp, session: u64) {
-    let Some(text) = app.browsers.terms.get(session).and_then(|s| s.paste_confirm.as_deref()) else { return };
-    let state = egui::Id::unique((pane_view::PASTE_DIALOG, session));
-    let mut remember = ctx.data(|d| d.get_temp::<bool>(state)).unwrap_or(false);
-    let view = pane_view::paste_confirmation(yaac_term::paste_line_count(text), remember);
-    let mut action = None;
+/// The multi-line paste question on the shared dialog host. The terminal gets focus back
+/// when the decision is made.
+pub(crate) fn paste_question(ctx: &egui::Context, app: &mut YaacApp, session: u64) {
+    let Some(lines) = app.browsers.terms.get(session).and_then(|s| s.paste_confirm.as_deref()).map(yaac_term::paste_line_count) else { return };
+    let state = egui::Id::unique(("paste-dont-ask", session));
+    let mut dont_ask = ctx.data(|d| d.get_temp::<bool>(state)).unwrap_or(false);
+    let view = yaac_core::dialog_view::paste_confirm(lines, dont_ask);
     for event in crate::ux_dialog::show(ctx, &app.p, &view) {
         match event {
-            crate::ux_dialog::Event::Toggle(name) if name == pane_view::PASTE_CHECK => {
-                remember = !remember;
-                ctx.data_mut(|d| d.insert_temp(state, remember));
+            crate::ux_dialog::Event::Toggle(name) if name == "dont_ask" => {
+                dont_ask = !dont_ask;
+                ctx.data_mut(|d| d.insert_temp(state, dont_ask));
             }
-            crate::ux_dialog::Event::Action(name) => action = Some(name),
+            crate::ux_dialog::Event::Action(action) => {
+                let Some(text) = app.browsers.terms.get_mut(session).and_then(|s| s.paste_confirm.take()) else { return };
+                if action == "paste" {
+                    if dont_ask {
+                        app.ui.terminal.confirm_multiline_paste = false;
+                    }
+                    app.browsers.terms.paste(&mut app.client, session, &text, true);
+                }
+                ctx.data_mut(|d| d.remove::<bool>(state));
+                app.browsers.terms.focus = Some(session);
+            }
             _ => {}
         }
-    }
-    if let Some(action) = action {
-        let Some(text) = app.browsers.terms.get_mut(session).and_then(|s| s.paste_confirm.take()) else { return };
-        if action == pane_view::PASTE_ACTION {
-            if remember {
-                app.ui.terminal.confirm_multiline_paste = false;
-            }
-            app.browsers.terms.paste(&mut app.client, session, &text, true);
-        }
-        ctx.data_mut(|d| d.remove::<bool>(state));
-        app.browsers.terms.focus = Some(session);
     }
 }
 
@@ -1338,23 +1337,7 @@ pub(crate) fn session_view(ui: &mut egui::Ui, app: &mut YaacApp, session: u64, a
         });
     }
     exited_banner(ui, app, session, area);
-    if app.browsers.terms.get(session).is_some_and(|s| s.paste_confirm.is_some()) {
-        let pass = ui.ctx().cumulative_pass_nr();
-        ui.data_mut(|d| d.insert_temp(paste_overlay_slot(), (session, pass)));
-    }
-}
-
-fn paste_overlay_slot() -> egui::Id {
-    egui::Id::unique("terminal-paste-overlay")
-}
-
-/// Render after the shell, alongside the other window dialogs, so the scrim also covers
-/// floating shell chrome. A hidden terminal's pending decision stays with the session.
-pub(crate) fn show_paste_dialog(ctx: &egui::Context, app: &mut YaacApp) {
-    let pass = ctx.cumulative_pass_nr();
-    if let Some((session, _)) = ctx.data(|d| d.get_temp::<(u64, u64)>(paste_overlay_slot())).filter(|(_, at)| *at == pass) {
-        paste_dialog(ctx, app, session);
-    }
+    paste_question(ui.ctx(), app, session);
 }
 
 /// A side-pane Terminal tab: its controls and the shell's grid.
@@ -1564,6 +1547,42 @@ mod tests {
             let r = r.lock().unwrap();
             (r.rows_built, r.assembled)
         }
+    }
+
+    /// The multi-line paste question on the dialog host, by keyboard: it opens on Cancel, Enter
+    /// on Paste does nothing, Space on "Don't ask again" ticks it, Space on Paste pastes and
+    /// turns the question off.
+    #[test]
+    fn the_paste_question_opens_on_cancel_and_pastes_only_explicitly() {
+        let mut rig = Rig::new();
+        rig.session().paste_confirm = Some("ls\nrm -rf build\n".into());
+        let key = |k: egui::Key, modifiers: egui::Modifiers| egui::Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers };
+        let mut pass = |rig: &mut Rig, events: Vec<egui::Event>| {
+            let id = rig.id;
+            let app = &mut rig.app;
+            rig.ctx
+                .run_ui(egui::RawInput { screen_rect: Some(AREA), events, ..Default::default() }, |ui| {
+                    paste_question(ui.ctx(), app, id);
+                    crate::ux_dialog::end_pass(ui.ctx());
+                })
+                .textures_delta
+                .clear();
+        };
+        let at = |rig: &Rig, part: &str| rig.ctx.memory(|m| m.focused()) == Some(egui::Id::unique(("ux-dialog", "paste")).with(part));
+        pass(&mut rig, vec![]);
+        pass(&mut rig, vec![]);
+        assert!(at(&rig, "action.cancel"), "it opens on Cancel");
+        pass(&mut rig, vec![key(egui::Key::Tab, egui::Modifiers::SHIFT)]);
+        assert!(at(&rig, "action.paste"));
+        pass(&mut rig, vec![key(egui::Key::Enter, egui::Modifiers::NONE)]);
+        assert!(rig.session().paste_confirm.is_some(), "Enter does not paste");
+        pass(&mut rig, vec![key(egui::Key::Tab, egui::Modifiers::SHIFT)]);
+        pass(&mut rig, vec![key(egui::Key::Space, egui::Modifiers::NONE)]);
+        pass(&mut rig, vec![key(egui::Key::Tab, egui::Modifiers::NONE)]);
+        assert!(at(&rig, "action.paste"));
+        pass(&mut rig, vec![key(egui::Key::Space, egui::Modifiers::NONE)]);
+        assert!(rig.session().paste_confirm.is_none(), "Space on Paste pastes");
+        assert!(!rig.app.ui.terminal.confirm_multiline_paste, "and Don't ask again turned the question off");
     }
 
     #[test]

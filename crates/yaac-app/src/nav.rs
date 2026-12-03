@@ -93,7 +93,8 @@ fn menu(ui: &mut egui::Ui, app: &mut YaacApp, button: egui::Rect, forward: bool,
             let (t, m) = label(app, e);
             (n, t, m)
         }).collect();
-    if rows.is_empty() {
+    // Empty, or a dialog opened over it (a dialog owns the keyboard): it closes.
+    if rows.is_empty() || crate::ux_dialog::any_open(ui.ctx()) {
         app.ui.nav_menu = None;
         return;
     }

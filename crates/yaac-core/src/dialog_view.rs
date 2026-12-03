@@ -120,6 +120,40 @@ pub enum Block {
         /// Shown in the block while `body` is None.
         waiting: String,
     },
+    /// A small quiet button on its own line (its verb on the body's edge), with a caption
+    /// after it: "Use the repository root" · `/home/dev/api`.
+    Button {
+        name: String,
+        label: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        caption: Option<String>,
+    },
+    /// A list to choose from inside the dialog (a folder browser): a header line (where it is,
+    /// and an action on it), rows of 32 on a code surface that scrolls past its own max height,
+    /// or a note while it reads or when it fails.
+    List(ListView),
+    /// A region the renderer draws itself from what the dialog belongs to — an integrator's
+    /// layout (docs/16-external-dialogs.md), walked by the renderer's generic layout code on the
+    /// dialog tokens. Its height is measured; its controls join the dialog's Tab order where
+    /// it stands.
+    Embedded { name: String },
+}
+
+/// A list inside a dialog.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListView {
+    pub name: String,
+    /// Where it is (a folder), mono.
+    pub header: String,
+    /// An action on the header's line ("Use this folder"): its name and label.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub action: Option<(String, String)>,
+    /// Its rows: an id and a label.
+    pub items: Vec<(String, String)>,
+    /// Instead of rows, or under them: "Reading the folder…", an error, "Only the first …".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 /// A run of prose.
@@ -162,6 +196,8 @@ pub enum Control {
     Selector(Selector),
     /// An icon action (a date field's calendar): 32 square.
     Icon { name: String, icon: char, tip: String },
+    /// A quiet button beside a field ("Browse…").
+    Button { name: String, label: String },
 }
 
 /// A selector and its menu.
@@ -361,13 +397,14 @@ impl Block {
             Self::Group { value: Value::Controls { controls }, .. } => controls
                 .iter()
                 .map(|c| match c {
-                    Control::Field { name, .. } | Control::Icon { name, .. } => name.as_str(),
+                    Control::Field { name, .. } | Control::Icon { name, .. } | Control::Button { name, .. } => name.as_str(),
                     Control::Selector(s) => s.name.as_str(),
                 })
                 .collect(),
             Self::Selector(s) => vec![s.name.as_str()],
-            Self::Check { name, .. } | Self::Disclosure { name, .. } => vec![name.as_str()],
-            Self::Prose { .. } | Self::Group { .. } | Self::Status { .. } => Vec::new(),
+            Self::Check { name, .. } | Self::Disclosure { name, .. } | Self::Button { name, .. } => vec![name.as_str()],
+            Self::List(l) => l.action.iter().map(|(n, _)| n.as_str()).chain(std::iter::once(l.name.as_str())).collect(),
+            Self::Prose { .. } | Self::Group { .. } | Self::Status { .. } | Self::Embedded { .. } => Vec::new(),
         }
     }
 }
@@ -442,6 +479,13 @@ impl DialogView {
         self.actions.iter().find(|a| a.kind == ActionKind::Primary && !a.keyless && !a.destructive && a.enabled()).map(|a| a.name.as_str())
     }
 
+    /// What Enter presses before this pass's edits are known: the primary Enter may reach
+    /// ([`Self::enter_action`]) whether or not it can be pressed now — an edit in the same input
+    /// batch may make it valid (or not); the caller decides on the updated draft.
+    pub fn enter_candidate(&self) -> Option<&str> {
+        self.actions.iter().find(|a| a.kind == ActionKind::Primary && !a.keyless && !a.destructive).map(|a| a.name.as_str())
+    }
+
     /// The key hint inside `a`'s button: the confirming chord on what it confirms, `Esc` on
     /// what Esc presses, nothing else. From the same rules the keys follow.
     pub fn hint(&self, a: &Action) -> Option<String> {
@@ -454,10 +498,17 @@ impl DialogView {
         }
     }
 
-    /// What Esc presses: Cancel (or Close) — never while an agent's request is pending.
+    /// What Esc presses: Cancel (or Close), or a dialog's only action — never while an agent's
+    /// request is pending.
     pub fn esc_action(&self) -> Option<&str> {
         if self.keeps_on_esc {
             return None;
+        }
+        // An acknowledgement (one action, not destructive): Esc presses it too.
+        if let [only] = self.actions.as_slice()
+            && !only.destructive
+        {
+            return Some(only.name.as_str());
         }
         self.actions.iter().find(|a| a.kind == ActionKind::Cancel).map(|a| a.name.as_str())
     }
@@ -466,7 +517,9 @@ impl DialogView {
     /// field; else the primary (or the first action).
     pub fn initial_focus(&self) -> Option<String> {
         if self.destructive() {
-            return self.actions.iter().find(|a| a.kind == ActionKind::Cancel).map(|a| format!("action.{}", a.name));
+            // Cancel; without one (a pending request has Later), the last quiet action.
+            let calm = self.actions.iter().find(|a| a.kind == ActionKind::Cancel).or_else(|| self.actions.iter().rev().find(|a| a.kind == ActionKind::Quiet && !a.destructive));
+            return calm.map(|a| format!("action.{}", a.name));
         }
         let field = self.body.iter().find_map(|b| match b {
             Block::Group { value: Value::Controls { controls }, .. } => controls.iter().find_map(|c| match c {
@@ -485,6 +538,89 @@ impl DialogView {
     pub fn anchor(&self, part: &str) -> String {
         format!("dialog.{}.{part}", self.id)
     }
+}
+
+/// "Quit YAAC?" — Quit from the Commander or its key while the tray is not in use: Quit
+/// (Enter) or Cancel. The hub keeps running either way.
+pub fn quit() -> DialogView {
+    let mut v = DialogView::new("quit", "Quit YAAC?", DialogWidth::Confirm);
+    v.body.push(Block::prose("The window closes. The hub keeps running, and so do the agents' turns; open YAAC again to see them."));
+    v.actions = vec![Action::primary("quit", "Quit"), Action::cancel()];
+    v
+}
+
+/// An update that did not install (D136), said once as the window starts: one OK (Enter or
+/// Esc).
+pub fn update_failed(message: &str) -> DialogView {
+    let mut v = DialogView::new("update-notice", "The update was not installed", DialogWidth::Confirm);
+    v.body.push(Block::prose(message));
+    v.actions = vec![Action::primary("ok", "OK")];
+    v
+}
+
+/// The terminal's multi-line paste question: the lines run as they arrive, so Paste is
+/// explicit (the dialog opens on Cancel), with "Don't ask again" (`dont_ask`).
+pub fn paste_confirm(lines: usize, dont_ask: bool) -> DialogView {
+    let title = if lines == 1 { "Paste 1 line?".to_owned() } else { format!("Paste {lines} lines?") };
+    let mut v = DialogView::new("paste", title, DialogWidth::Confirm);
+    v.body.push(Block::warning("Without bracketed paste each line runs in the terminal as it arrives."));
+    v.body.push(Block::Check { name: "dont_ask".into(), label: "Don't ask again".into(), checked: dont_ask, tip: Some("Settings → Terminal can turn the question back on.".into()) });
+    v.actions = vec![Action::destructive("paste", "Paste"), Action::cancel()];
+    v
+}
+
+/// A page's own dialog in the side pane's browser: `alert` (kind 0: OK), `confirm` (1: OK and
+/// Cancel) or `prompt` (2: a field, OK and Cancel), titled by the page's origin. It is not an
+/// agent's request: Esc cancels it.
+pub fn page_dialog(kind: u32, origin: &str, message: &str, text: &str) -> DialogView {
+    let title = if origin.is_empty() { "This page says".to_owned() } else { format!("{origin} says") };
+    let mut v = DialogView::new("page", title, DialogWidth::Confirm);
+    v.body.push(Block::prose(message));
+    if kind == 2 {
+        v.body.push(Block::Group {
+            label: "Answer".into(),
+            value: Value::Controls { controls: vec![Control::Field { name: "answer".into(), value: text.into(), placeholder: String::new(), lines: 1, width: None, error: None }] },
+            caption: None,
+        });
+    }
+    v.actions = if kind == 0 { vec![Action::primary("ok", "OK")] } else { vec![Action::primary("ok", "OK"), Action::cancel()] };
+    v
+}
+
+/// "Open in browser…" from the side pane's `+` menu: an address (a URL or a port on the
+/// thread's machine), Open in browser (Enter) and Cancel. A failure shows inside it and keeps
+/// what was typed.
+pub fn open_address(address: &str, error: Option<&str>) -> DialogView {
+    let mut v = DialogView::new("open-address", "Open in browser", DialogWidth::Confirm);
+    v.body.push(Block::Group {
+        label: "Address".into(),
+        value: Value::Controls {
+            controls: vec![Control::Field { name: "address".into(), value: address.into(), placeholder: "URL or port".into(), lines: 1, width: None, error: error.map(str::to_owned) }],
+        },
+        caption: Some("A port opens on the thread's machine.".into()),
+    });
+    let why = address.trim().is_empty().then_some("Enter a URL or a port");
+    v.actions = vec![Action::primary("open", "Open in browser").disabled(why), Action::cancel()];
+    v
+}
+
+/// Rename (a row's menu, under `threadRename`): the title (`title`), Rename (Enter;
+/// unavailable while empty) and Cancel.
+pub fn rename(title: &str) -> DialogView {
+    let mut v = DialogView::new("rename", "Rename thread", DialogWidth::Confirm);
+    v.body.push(Block::field("Title", "title", title, "A name for the thread"));
+    let why = title.trim().is_empty().then_some("Give it a name");
+    v.actions = vec![Action::primary("rename", "Rename").disabled(why), Action::cancel()];
+    v
+}
+
+/// Ultrafast's consent for the session: the filled danger "Enable Ultrafast" (no key; it opens
+/// on Cancel) and Cancel.
+pub fn ultrafast_consent() -> DialogView {
+    let mut v = DialogView::new("ultrafast", crate::controls::ULTRAFAST_CONFIRM_TITLE, DialogWidth::Confirm);
+    v.body.push(Block::warning(crate::controls::ULTRAFAST_CONFIRM_BODY));
+    v.actions = vec![Action::destructive("enable", "Enable Ultrafast"), Action::cancel()];
+    v
 }
 
 #[cfg(test)]
@@ -581,7 +717,7 @@ mod tests {
         assert_eq!(v.enter_action(), None);
         assert_eq!(v.initial_focus().as_deref(), Some("action.cancel"));
         assert!(v.actions.iter().filter(|a| a.kind != ActionKind::Cancel).all(|a| v.hint(a).is_none()));
-        let mut calm = v.clone();
+        let mut calm = v;
         calm.actions = vec![Action::primary("confirm", "Only this thread").explicit(false), Action::quiet("all", "Apply to all"), Action::cancel()];
         assert_eq!(calm.enter_action(), Some("confirm"));
     }
@@ -594,6 +730,20 @@ mod tests {
         assert_eq!(v.accessible_name(), "Delete “Fix frame decoder”?");
         assert_eq!(v.accessible_description(), "It leaves the sidebar and its history is removed. Machine: devbox");
         assert_eq!(v.field_label("name"), Some("Name"));
+    }
+
+
+    #[test]
+    fn a_page_dialog_is_alert_confirm_or_prompt_and_esc_cancels_it() {
+        let alert = page_dialog(0, "localhost:5173", "Saved.", "");
+        assert_eq!(alert.title, "localhost:5173 says");
+        assert_eq!((alert.enter_action(), alert.esc_action()), (Some("ok"), Some("ok")));
+        let confirm = page_dialog(1, "", "Leave the page?", "");
+        assert_eq!(confirm.title, "This page says");
+        assert_eq!((confirm.enter_action(), confirm.esc_action()), (Some("ok"), Some("cancel")));
+        let prompt = page_dialog(2, "localhost:5173", "Your name?", "Ana");
+        assert_eq!(prompt.initial_focus().as_deref(), Some("field.answer"));
+        assert_eq!(prompt.field_label("answer"), Some("Answer"));
     }
 
 }

@@ -66,6 +66,7 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("27", "agents-pill"),
     ("28", "agents-card"),
     ("29", "create-project"),
+    ("29@browse", "create-project-browse"),
     ("30", "bypass-confirm"),
     ("30a", "worker-mode-confirm"),
     ("31", "history-list"),
@@ -120,6 +121,17 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("69", "rows-selected"),
     ("70", "selection-menu"),
     ("71", "bulk-archive-confirm"),
+    // The window's own confirmations on the dialog host (stage 3 B).
+    ("d-quit", "quit-confirm"),
+    ("d-update-now", "update-now-confirm"),
+    ("d-update-notice", "update-not-installed"),
+    ("d-paste", "terminal-paste"),
+    ("d-open-address", "open-in-browser"),
+    // An integrator's dialog from a target's inbox (docs/16): its layout on the dialog host.
+    ("d-inbox-table", "integrator-table"),
+    ("d-inbox-inputs", "integrator-inputs"),
+    ("d-inbox-image", "integrator-image"),
+    ("d-inbox-nested", "integrator-nested"),
     ("72", "group-header-menu"),
     ("73", "bulk-archive-report"),
     ("74", "take-over-blocked"),
@@ -487,6 +499,7 @@ fn setup(app: &mut YaacApp, id: &str) {
         "02@dock-menu" => "02",
         "28@card-menu" => "28",
         "36@usage" | "36@usage-hover" => "36",
+        "29@browse" => "29",
         "131h" => "131",
         "41@keyboard" => "41",
         _ if id.starts_with("pane-") || id.starts_with("term-") => id.split_once('@').map_or(id, |(base, _)| base),
@@ -532,6 +545,16 @@ fn setup(app: &mut YaacApp, id: &str) {
         }
         // The Usage and hub popover open.
         "36@usage" => app.ui.limits_tip_force = Some("usage".into()),
+        // Create project with its folder browser open at the home folder.
+        "29@browse" => {
+            if let Some(cp) = app.ui.create_project.as_mut() {
+                let start = "/home/dev".to_owned();
+                cp.browse = Some(start.clone());
+                let target = cp.target.clone();
+                app.apply(vec![crate::app::Action::FsList(target, start)]);
+                app.pump_demo();
+            }
+        }
         // The same with a row under the pointer: the raised hover fill on the popover.
         "36@usage-hover" => {
             app.ui.limits_tip_force = Some("usage".into());
@@ -1314,6 +1337,86 @@ git diff --check
             }
             app.ui.scroll_to = Some("um1".into());
             app.ui.scroll_end = false;
+        }
+        "d-paste" => {
+            // The terminal panel open, a three-line paste waiting for the user.
+            terminal(app, "panel-open");
+            let key = app.client.state.selected_thread().cloned();
+            if let Some(id) = key.and_then(|k| app.browsers.terms.panels.get(&k).map(|p| p.active))
+                && let Some(s) = app.browsers.terms.get_mut(id)
+            {
+                s.paste_confirm = Some("cargo build\ncargo test -p auth\nrm -rf target/tmp\n".into());
+            }
+        }
+        "d-open-address" => {
+            app.open(&threads::fix(), None);
+            app.ui.open_address = Some((threads::fix(), "5173".into(), None));
+        }
+        "d-inbox-table" | "d-inbox-inputs" | "d-inbox-image" | "d-inbox-nested" => {
+            app.open(&threads::fix(), None);
+            let layout = match id {
+                "d-inbox-table" => serde_json::json!({ "type": "column", "children": [
+                    { "type": "text", "text": "Three migrations are waiting for staging." },
+                    { "type": "table", "columns": ["Migration", "Tables", "Estimate"], "rows": [
+                        ["0042_split_sessions", "sessions, tokens", "4 min"],
+                        ["0043_drop_legacy_auth", "auth_legacy", "under a minute"],
+                        ["0044_backfill_refresh_tokens", "tokens", "about 20 min on the full table"] ] },
+                    { "type": "text", "text": "The backfill locks tokens while it runs.", "tone": "warning" },
+                    { "type": "button", "id": "run", "label": "Run all three", "kind": "primary" },
+                    { "type": "button", "id": "first", "label": "Run the first two" } ] }),
+                "d-inbox-inputs" => serde_json::json!({ "type": "column", "children": [
+                    { "type": "select", "id": "env", "label": "Environment", "required": true,
+                      "options": [{ "value": "staging", "label": "Staging" }, { "value": "prod", "label": "Production" }] },
+                    { "type": "number", "id": "replicas", "label": "Replicas", "default": 3, "help": "Between 1 and 12." },
+                    { "type": "slider", "id": "canary", "label": "Canary share", "min": 0, "max": 100, "step": 5, "default": 10 },
+                    { "type": "toggle", "id": "notify", "label": "Tell the release channel" },
+                    { "type": "progress", "value": 0.4 },
+                    { "type": "button", "id": "go", "label": "Deploy", "kind": "primary" } ] }),
+                "d-inbox-image" => serde_json::json!({ "type": "column", "children": [
+                    { "type": "text", "text": "The visual diff found one change on the login page." },
+                    { "type": "image", "src": "https://ci.example.com/diffs/login-1042.png", "alt": "Login page · before and after" },
+                    { "type": "radio", "id": "verdict", "label": "Is it intended?", "options": [
+                        { "value": "yes", "label": "Yes, accept the new baseline" },
+                        { "value": "no", "label": "No, fail the build", "detail": "The pull request is marked failing." } ] },
+                    { "type": "button", "id": "send", "label": "Send", "kind": "primary" },
+                    { "type": "button", "id": "reject", "label": "Fail the build", "kind": "danger" } ] }),
+                _ => serde_json::json!({ "type": "column", "children": [
+                    { "type": "group", "label": "Source", "children": [
+                        { "type": "textInput", "id": "repo", "label": "Repository", "default": "acme/platform" },
+                        { "type": "row", "children": [
+                            { "type": "checkbox", "id": "tags", "label": "Include tags" },
+                            { "type": "checkbox", "id": "lfs", "label": "Fetch LFS objects" } ] } ] },
+                    { "type": "group", "label": "Credentials", "children": [
+                        { "type": "textInput", "id": "token", "label": "Token", "secret": true, "required": true },
+                        { "type": "text", "text": "Kept only until the mirror is set up.", "style": "caption" } ] },
+                    { "type": "multiSelect", "id": "branches", "label": "Branches", "options": [
+                        { "value": "main", "label": "main" }, { "value": "release", "label": "release/*" } ] },
+                    { "type": "button", "id": "mirror", "label": "Set up the mirror", "kind": "primary" } ] }),
+            };
+            let target = app.client.state.targets[0].entry.id.clone();
+            let title = match id { "d-inbox-table" => "Run the staging migrations?", "d-inbox-inputs" => "Deploy billing-service", "d-inbox-image" => "Review a visual change", _ => "Mirror a repository" };
+            let request = serde_json::json!({ "requestId": "d1", "state": "pending", "requestKind": "dialog", "title": title,
+                "source": { "channelId": "c1", "name": "deployer" }, "channelOpen": true, "layout": layout });
+            if let Ok(inbox) = serde_json::from_value(serde_json::json!({ "target": target, "requests": [request], "channels": [{ "channelId": "c1", "name": "deployer", "connected": true }] })) {
+                app.client.state.inbox.replace(inbox);
+                app.ui.inbox_dialog = Some((target, "d1".into()));
+            }
+        }
+        "d-quit" => {
+            app.open(&threads::fix(), None);
+            app.ui.quit_confirm = true;
+        }
+        "d-update-now" => {
+            app.open(&threads::fix(), None);
+            app.ui.update_now = Some(yaac_core::components::UpdateNowDialog {
+                target: threads::fix().target.clone(),
+                title: "Update yaacd on devbox now?".into(),
+                body: "2 turns running there are interrupted while it restarts; they continue when it is back.".into(),
+            });
+        }
+        "d-update-notice" => {
+            app.open(&threads::fix(), None);
+            app.updater.notice = Some("The installer ran, but this is still build 1064. Run it again from Settings → About.".into());
         }
         "71" => {
             // The bulk Archive confirmation (D111, D138): five chosen, two can be archived;

@@ -996,7 +996,6 @@ mod tests {
     #[test]
     fn pane_terminal_paste_requires_explicit_activation_and_queues_bytes_once() {
         use egui::{Event, Key, Modifiers, PointerButton};
-        use yaac_core::pane_view as view;
 
         for decision in ["cancel", "keyboard", "pointer"] {
             let ctx = egui::Context::default();
@@ -1008,7 +1007,7 @@ mod tests {
             let input = "one\r\ntwo\n";
             app.browsers.terms.paste(&mut app.client, id, input, false);
             let grid = crate::terminal_ui::widget_id(id);
-            let base = egui::Id::unique(("ux-dialog", view::PASTE_DIALOG));
+            let base = egui::Id::unique(("ux-dialog", "paste"));
             let cancel = base.with("action.cancel");
             let approve = base.with("action.paste");
             let frame = |app: &mut crate::app::YaacApp, events| {
@@ -1041,7 +1040,7 @@ mod tests {
                 "cancel" => frame(&mut app, key(Key::Escape)),
                 "keyboard" => frame(&mut app, key(Key::Space)),
                 "pointer" => {
-                    let pos = crate::ux_dialog::part_rect(&ctx, view::PASTE_DIALOG, "action.paste").unwrap().center();
+                    let pos = crate::ux_dialog::part_rect(&ctx, "paste", "action.paste").unwrap().center();
                     frame(&mut app, vec![Event::PointerMoved(pos)]);
                     for pressed in [true, false] {
                         frame(&mut app, vec![Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }]);
@@ -1062,7 +1061,7 @@ mod tests {
     fn ux_paste_frame(ui: &mut egui::Ui, app: &mut crate::app::YaacApp, id: u64, grid: egui::Id) {
         let ctx = ui.ctx();
         ui.interact(ui.max_rect(), grid, egui::Sense::click());
-        crate::terminal_ui::paste_dialog(ctx, app, id);
+        crate::terminal_ui::paste_question(ctx, app, id);
         crate::ux_dialog::end_pass(ctx);
     }
 

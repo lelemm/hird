@@ -1207,7 +1207,7 @@ fn dialog() -> Page {
             caption: None,
         },
     ];
-    form.actions = vec![Action::primary("fork", "Fork").keyless().disabled(Some("Write the first message")), Action::cancel()];
+    form.actions = vec![Action::primary("fork", "Fork").keyless().disabled(Some("Fix the branch name and write the first message")), Action::cancel()];
     let form_h = SIZE[1] - MARGIN - top;
     b.captioned(
         "form",
