@@ -8,6 +8,8 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { spawn, type ChildProcess } from "node:child_process";
+import { once } from "node:events";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import { performance } from "node:perf_hooks";
 import { Daemon } from "../src/session/daemon.js";
@@ -15,6 +17,7 @@ import { TestClient } from "../test/helpers.js";
 
 const P = Number(process.env.P ?? 50);
 const SUBS = Number(process.env.SUBS ?? 0);
+const PHASES = process.env.PHASES === "1";
 const FAKE = "pi_fake";
 
 const cfs = createRequire(import.meta.url)("node:fs") as typeof fs;
@@ -24,6 +27,8 @@ const fdBytes = new Map<number, number>();
 const byFile: Record<string, { fsyncs: number; ms: number; kb: number }> = {};
 const kindOf = (file: string): string => {
   const base = path.basename(file).replace(/\.tmp.*$/, "");
+  if (base === "journal" || base === "mesh") return `${base}/directory`;
+  if (/^[a-f0-9]{32}$/.test(base)) return "thread/directory";
   return file.includes(`${path.sep}mesh${path.sep}`) ? `mesh/${base}` : file.includes("journal") ? `journal/${base}` : file.includes("threads") ? `thread/${base}` : base;
 };
 const origOpen = cfs.openSync;
@@ -42,7 +47,11 @@ cfs.fsyncSync = ((fd: number) => {
     const ms = performance.now() - t;
     disk.fsyncs++;
     disk.fsyncMs += ms;
-    const k = (byFile[kindOf(fdPath.get(fd) ?? "?")] ??= { fsyncs: 0, ms: 0, kb: 0 });
+    let file = fdPath.get(fd) ?? "?";
+    if (process.platform === "linux") {
+      try { file = fs.readlinkSync(`/proc/self/fd/${fd}`); } catch { /* use the recorded path */ }
+    }
+    const k = (byFile[kindOf(file)] ??= { fsyncs: 0, ms: 0, kb: 0 });
     k.fsyncs++;
     k.ms += ms;
     k.kb += (fdBytes.get(fd) ?? 0) / 1024;
@@ -51,17 +60,42 @@ cfs.fsyncSync = ((fd: number) => {
 }) as typeof cfs.fsyncSync;
 const origWrite = cfs.writeSync;
 cfs.writeSync = ((...a: unknown[]) => {
-  const n = typeof a[1] === "string" ? a[1].length : 0;
+  const n = (origWrite as (...x: unknown[]) => number)(...a);
   fdBytes.set(a[0] as number, (fdBytes.get(a[0] as number) ?? 0) + n);
   if (n > 64 * 1024) {
     disk.bigWrites++;
     disk.bigWriteBytes += n;
   }
-  return (origWrite as (...x: unknown[]) => number)(...a);
+  return n;
 }) as typeof cfs.writeSync;
 syncBuiltinESMExports();
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+async function pingRole(): Promise<void> {
+  const c = await TestClient.connect(process.env.EXP_MESH_SOCKET!);
+  try {
+    await c.initialize("c_mesh_ping", "experiment-ping");
+    const samples: number[] = [];
+    const pending = new Set<Promise<void>>();
+    const timer = setInterval(() => {
+      const start = performance.now();
+      const ping = c.request("ping", {}).then(() => { samples.push(performance.now() - start); });
+      pending.add(ping);
+      void ping.then(() => pending.delete(ping), () => pending.delete(ping));
+    }, 100);
+    const done = once(process, "message");
+    process.send?.("ready");
+    await done;
+    clearInterval(timer);
+    await Promise.allSettled([...pending]);
+    samples.sort((a, b) => a - b);
+    process.send?.({ n: samples.length, p99: samples[Math.max(0, Math.ceil(samples.length * 0.99) - 1)] ?? null });
+  } finally {
+    c.socket.destroy();
+    process.disconnect?.();
+  }
+}
 
 async function main(): Promise<void> {
   const home = fs.mkdtempSync(path.join(process.env.EXP_TMP ?? os.tmpdir(), "ym-"));
@@ -108,54 +142,76 @@ async function main(): Promise<void> {
     await allIdle();
     for (const id of [...a, ...b].slice(0, SUBS)) await c.request("thread/subscribe", { threadId: id });
     await sleep(300);
-    c.notifications.length = 0;
-    c.rawIn.length = 0;
-    const d0 = { ...disk };
-    for (const k of Object.keys(byFile)) delete byFile[k];
-    const t0 = performance.now();
-    const turnsBefore = b.map((id) => running.core.thread(id)!.journal!.entries().filter((e) => e.event.type === "turnCompleted").length);
-    await Promise.all(
-      a.map((id, i) =>
-        c.request("turn/start", {
+    const firstPairs = a.map((id, i) => ({ from: id, to: b[i]! }));
+    async function measure(phase: string, pairs: typeof firstPairs, reportParent?: string): Promise<void> {
+      let ping: ChildProcess | undefined;
+      try {
+        if (PHASES) {
+          ping = spawn(process.execPath, [process.argv[1]!], {
+            stdio: ["ignore", "ignore", "inherit", "ipc"],
+            env: { ...process.env, EXP_MESH_SOCKET: running.socketPath },
+          });
+          const signal = await Promise.race([once(ping, "message"), once(ping, "exit")]);
+          if (signal[0] !== "ready") throw new Error("mesh ping probe exited before connecting");
+        }
+        c.notifications.length = 0;
+        c.rawIn.length = 0;
+        const d0 = { ...disk };
+        for (const kind of Object.keys(byFile)) delete byFile[kind];
+        const turns = (id: string) => running.core.thread(id)!.journal!.entries().filter((e) => e.event.type === "turnCompleted").length;
+        const turnsBefore = reportParent ? [] : pairs.map(({ to }) => turns(to));
+        const t0 = performance.now();
+        await Promise.all(pairs.map(({ from, to }) => c.request("turn/start", {
           opId: `op-${process.pid}-${++op}`,
-          threadId: id,
-          input: [{ type: "text", text: `/fake mesh-send ${running.mesh.addressOf(b[i]!)} | /fake say ok` }],
-        }),
-      ),
-    );
-    // Until every B has run the turn the message woke.
-    for (;;) {
-      const done = b.every((id, i) => running.core.thread(id)!.journal!.entries().filter((e) => e.event.type === "turnCompleted").length > turnsBefore[i]!);
-      if (done) break;
-      await sleep(20);
-    }
-    await allIdle();
-    await sleep(200);
-    const ms = performance.now() - t0;
-    const byMethod: Record<string, number> = {};
-    for (const n of c.notifications) byMethod[n.method] = (byMethod[n.method] ?? 0) + 1;
-    const bytes = c.rawIn.reduce((x, y) => x + y.length, 0);
-    const r = (x: number) => Math.round(x * 10) / 10;
-    console.log(
-      JSON.stringify({
-        scenario: { pairs: P, messages: P, SUBS, threadsOnTarget: 2 * P },
-        wallMs: Math.round(ms),
-        perMessage: {
-          fsyncs: r((disk.fsyncs - d0.fsyncs) / P),
-          fsyncMs: r((disk.fsyncMs - d0.fsyncMs) / P),
-          wholeFileRewritesOver64KB: r((disk.bigWrites - d0.bigWrites) / P),
-          wholeFileKB: r((disk.bigWriteBytes - d0.bigWriteBytes) / 1024 / P),
-          hostNotifications: Object.fromEntries(Object.entries(byMethod).map(([k, v]) => [k, r(v / P)])),
-          hostWireKB: r(bytes / 1024 / P),
-        },
-        perMessageByFile: Object.fromEntries(
-          Object.entries(byFile)
+          threadId: from,
+          input: [{ type: "text", text: `/fake mesh-send ${running.mesh.addressOf(to)} | /fake say ok` }],
+        })));
+        while (!reportParent && !pairs.every(({ to }, i) => turns(to) > turnsBefore[i]!)) await sleep(20);
+        await allIdle();
+        if (reportParent) {
+          const mailbox = running.mesh.store.all().filter((record) => record.inbox && record.recipient === reportParent);
+          if (mailbox.length !== pairs.length) throw new Error(`the parent received ${mailbox.length} of ${pairs.length} reports`);
+        }
+        const ms = performance.now() - t0;
+        let pingMs;
+        if (ping) {
+          const report = Promise.race([once(ping, "message"), once(ping, "exit")]);
+          ping.send("stop");
+          [pingMs] = await report;
+          if (!pingMs || typeof pingMs !== "object") throw new Error("mesh ping probe exited without measurements");
+        }
+        const byMethod: Record<string, number> = {};
+        for (const n of c.notifications) byMethod[n.method] = (byMethod[n.method] ?? 0) + 1;
+        const bytes = c.rawIn.reduce((x, y) => x + y.length, 0);
+        const r = (x: number) => Math.round(x * 10) / 10;
+        const n = pairs.length;
+        console.log(JSON.stringify({
+          scenario: { phase, pairs: reportParent ? n : P, messages: n, SUBS, threadsOnTarget: 2 * P + Number(!!reportParent) },
+          wallMs: Math.round(ms), pingMs,
+          perMessage: {
+            fsyncs: r((disk.fsyncs - d0.fsyncs) / n),
+            fsyncMs: r((disk.fsyncMs - d0.fsyncMs) / n),
+            wholeFileRewritesOver64KB: r((disk.bigWrites - d0.bigWrites) / n),
+            wholeFileKB: r((disk.bigWriteBytes - d0.bigWriteBytes) / 1024 / n),
+            hostNotifications: Object.fromEntries(Object.entries(byMethod).map(([k, v]) => [k, r(v / n)])),
+            hostWireKB: r(bytes / 1024 / n),
+          },
+          perMessageByFile: Object.fromEntries(Object.entries(byFile)
             .sort((x, y) => y[1].ms - x[1].ms)
-            .map(([k, v]) => [k, { fsyncs: r(v.fsyncs / P), ms: r(v.ms / P), kb: r(v.kb / P) }]),
-        ),
-        fsyncBlockedPctOfWall: Math.round(((disk.fsyncMs - d0.fsyncMs) / ms) * 100),
-      }),
-    );
+            .map(([k, v]) => [k, { fsyncs: r(v.fsyncs / n), ms: r(v.ms / n), kb: r(v.kb / n) }])),
+          fsyncBlockedPctOfWall: Math.round(((disk.fsyncMs - d0.fsyncMs) / ms) * 100),
+        }));
+      } finally {
+        ping?.kill();
+      }
+    }
+    await measure("first", firstPairs);
+    if (PHASES) {
+      await measure("established", firstPairs);
+      const parent = await start();
+      while (!idle(parent)) await sleep(20);
+      await measure("report burst", [...a, ...b].map((from) => ({ from, to: parent })), parent);
+    }
   } finally {
     client?.socket.destroy();
     await daemon?.stop("experiment over").catch(() => {});
@@ -163,4 +219,4 @@ async function main(): Promise<void> {
   }
 }
 
-void main();
+void (process.env.EXP_MESH_SOCKET ? pingRole() : main());
