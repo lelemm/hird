@@ -8,7 +8,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{ClientId, TargetPath};
+use super::{Capability, ClientId, TargetPath};
 use crate::dialect::{AgreedProtocol, ProtocolRange};
 use crate::macros::open_enum;
 
@@ -42,6 +42,9 @@ pub struct InitializeParams {
     /// This client can display the optional workflow field on tool calls.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workflow_cards: Option<bool>,
+    /// Additive capabilities the coordinating client supports.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_features: Option<Vec<Capability>>,
 }
 
 /// The daemon's build and on-disk state format.

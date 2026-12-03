@@ -306,6 +306,12 @@ pub mod names {
     pub const TARGET_STATE: &str = "hub/target/state";
     /// Window → hub: carry a YAAC request to a target; answered with the target's result.
     pub const REQUEST: &str = "hub/request";
+    /// Review one parent and its descendants before ordinary archive or restore.
+    pub const THREAD_FAMILY_FORECAST: &str = "hub/thread/familyForecast";
+    /// Accept a reviewed archive or restore family.
+    pub const THREAD_FAMILY_APPLY: &str = "hub/thread/familyApply";
+    /// Read a durable manual or Housekeeping family result.
+    pub const HOUSEKEEPING_STATUS: &str = "hub/housekeeping/status";
     /// Window → hub: resize a target upload for inline display.
     /// See [`super::HubUploadPreviewParams`] and [`super::HubUploadPreviewResult`].
     pub const UPLOAD_PREVIEW: &str = "hub/upload/preview";
@@ -973,6 +979,34 @@ pub struct RoutedRequest {
     pub method: String,
     /// Its params, in current shape.
     pub params: Value,
+}
+
+/// The hub's immutable review of a complete family across targets.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HubThreadFamilyForecastResult {
+    /// The reviewed root and action.
+    pub selection: crate::ThreadFamilyForecastParams,
+    /// Exact members in stable target/address order.
+    pub members: Vec<crate::ThreadFamilyMember>,
+    /// Blockers that apply to a participant or to the review as a whole.
+    pub blockers: Vec<crate::ThreadFamilyBlocker>,
+    /// Present only when the reviewed operation is eligible to start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub digest: Option<crate::Sha256Hex>,
+}
+
+/// Accept a family review by digest. The window allocates its operation and
+/// command ids before it sends this request.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HubThreadFamilyApplyParams {
+    /// The id of this acceptance request.
+    pub op_id: crate::OpId,
+    /// Stable family operation id for subsequent status reads.
+    pub cleanup_id: String,
+    /// The plan the window showed to the user and received confirmation for.
+    pub plan_digest: crate::Sha256Hex,
 }
 
 /// `hub/notification` params: a YAAC notification to or from a target.

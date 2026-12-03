@@ -34,6 +34,7 @@ import { CODEX_VOICE_FORMAT, VOICE_SOURCE, startCodexDictation } from "./voice.j
 import type { Dictation, DictationEvents, DictationOptions, VoiceCall, VoiceCallEvents, VoiceCallOptions } from "../../voice/types.js";
 import { startCodexVoiceCall } from "./voice-call.js";
 import { randomId, readJson, sha256Hex, writeJsonAtomic } from "../../util/fsx.js";
+import { sampleArchiveSpace } from "../../session/retention-space.js";
 import { QUESTION_INSTRUCTIONS, QUESTION_SERVER_NAME, QUESTION_TIMEOUT_SECS } from "../../mesh/user-questions.js";
 import type {
   ExternalControl,
@@ -42,6 +43,7 @@ import type {
   HarnessProvider,
   ItemPage,
   MeshHooks,
+  NativeArchiveMember,
   NativeId,
   PageRequest,
   ScanRequest,
@@ -1643,6 +1645,117 @@ export class CodexProvider implements HarnessProvider {
   async archive(thread: NativeId): Promise<void> {
     const conn = await this.ensure();
     await conn.request("thread/archive", { threadId: thread });
+  }
+
+  async inspectArchiveScope(root: NativeId, archive: boolean): Promise<NativeArchiveMember[]> {
+    const conn = await this.ensure();
+    const listed = async (archived: boolean, filter: Record<string, unknown>): Promise<Thread[]> => {
+      const threads: Thread[] = [];
+      const cursors = new Set<string>();
+      let cursor: string | null = null;
+      do {
+        const result: Paged<Thread> = await conn.request("thread/list", {
+          archived, cursor, limit: 100, sourceKinds: THREAD_SOURCE_KINDS, ...filter,
+        }) as Paged<Thread>;
+        if (!Array.isArray(result.data)) throw new Error("Codex returned an incomplete archive inventory.");
+        threads.push(...result.data);
+        cursor = result.nextCursor ?? null;
+        if (threads.length > 10_000 || cursors.size >= 100 || (cursor && cursors.has(cursor))) {
+          throw new Error("Codex's archive inventory exceeds the supported review size.");
+        }
+        if (cursor) cursors.add(cursor);
+      } while (cursor);
+      return threads;
+    };
+    const roots = await Promise.all([listed(false, { includedThreadIds: [root] }), listed(true, { includedThreadIds: [root] })]);
+    if (roots.flat().length !== 1 || roots.flat()[0]?.id !== root) {
+      throw new Error("Codex could not verify the requested native archive root.");
+    }
+    const rootArchived = roots[1].length !== 0;
+    const parent = roots[rootArchived ? 1 : 0][0]!;
+    if (parent.attachedToThreadId || parent.ephemeral) {
+      throw new Error("Codex cannot verify a separate archive scope for an attached or temporary thread.");
+    }
+    // Older servers can ignore unknown filters. The root is a known positive
+    // match without the ancestry filter and must be excluded by it.
+    const impossible = await Promise.all([
+      listed(rootArchived, { ancestorThreadId: root, includedThreadIds: [root] }),
+      listed(rootArchived, { attachedToThreadId: root, includedThreadIds: [root] }),
+    ]);
+    if (impossible.some((result) => result.length)) throw new Error("Codex does not honor the archive ancestry filters.");
+    const descendants = await Promise.all([
+      listed(false, { ancestorThreadId: root }),
+      listed(true, { ancestorThreadId: root }),
+    ]);
+    const threads = new Map<string, { thread: Thread; archived: boolean }>([[root, { thread: parent, archived: rootArchived }]]);
+    for (const [partition, items] of descendants.entries()) {
+      for (const thread of items) {
+        if (!thread.id || threads.has(thread.id) || !thread.parentThreadId || thread.attachedToThreadId || thread.ephemeral) {
+          throw new Error("Codex returned inconsistent native archive members.");
+        }
+        threads.set(thread.id, { thread, archived: partition === 1 });
+      }
+    }
+    const scopeRoots = new Map<string, string>();
+    for (const { thread } of threads.values()) {
+      const visited = new Set<string>();
+      let current = thread;
+      let scopeRoot = thread.id;
+      while (current.id !== root) {
+        const ancestor = current.parentThreadId && threads.get(current.parentThreadId);
+        if (!ancestor || visited.has(current.id)) throw new Error("Codex returned incomplete native ancestry.");
+        visited.add(current.id);
+        if (ancestor.archived !== archive) scopeRoot = ancestor.thread.id;
+        current = ancestor.thread;
+      }
+      scopeRoots.set(thread.id, scopeRoot);
+      const possibleAttachments = await Promise.all([
+        listed(false, { attachedToThreadId: thread.id }),
+        listed(true, { attachedToThreadId: thread.id }),
+      ]);
+      if (possibleAttachments.some((result) => result.length)) {
+        throw new Error("Codex has attached threads whose archive scope is unverified.");
+      }
+    }
+    const loaded = new Set<string>();
+    const loadedCursors = new Set<string>();
+    let cursor: string | null = null;
+    do {
+      const page: Paged<string> = await conn.request("thread/loaded/list", { cursor, limit: 100 }) as Paged<string>;
+      if (!Array.isArray(page.data) || page.data.some((id) => typeof id !== "string")) {
+        throw new Error("Codex could not account for its loaded threads.");
+      }
+      for (const id of page.data) loaded.add(id);
+      cursor = page.nextCursor ?? null;
+      if (loadedCursors.size >= 100 || (cursor && loadedCursors.has(cursor))) {
+        throw new Error("Codex could not finish checking its loaded threads.");
+      }
+      if (cursor) loadedCursors.add(cursor);
+    } while (cursor);
+    return [...threads.values()].map(({ thread, archived }) => ({
+      info: { ...threadInfo(thread, archived), archived },
+      scopeRoot: scopeRoots.get(thread.id)!,
+      openReason: thread.status?.type === "active"
+        ? "Codex reports an active turn or pending request."
+        : !["notLoaded", "idle"].includes(thread.status?.type ?? "") || (loaded.has(thread.id) && thread.status?.type === "notLoaded")
+          ? "Codex could not verify that this conversation is idle."
+          : null,
+    }));
+  }
+
+  async archiveSpace() {
+    const connection = await this.ensure();
+    const home = this.init?.codexHome;
+    if (!home) throw new Error("Codex did not identify the archive store.");
+    const { config } = await connection.request("config/read", { includeLayers: false }) as { config?: Record<string, unknown> };
+    const configured = config?.sqlite_home;
+    if (!config || (configured != null && (typeof configured !== "string" || !path.isAbsolute(configured)))) {
+      throw new Error("Codex did not identify the native database volume.");
+    }
+    const sqliteHome = typeof configured === "string" ? configured : home;
+    const database = sampleArchiveSpace(sqliteHome, 1024 * 1024, true);
+    const rollouts = sampleArchiveSpace(home, 0, false);
+    return database.device === rollouts.device ? [database] : [database, rollouts];
   }
 
   async unarchive(thread: NativeId): Promise<void> {

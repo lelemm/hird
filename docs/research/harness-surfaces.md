@@ -1132,9 +1132,18 @@ was opened directly.
   with explicit source kinds. Check active and archived partitions using the
   ancestry filter. `thread/archive` on the parent moved both to the archived
   listing and `thread/unarchive` moved both back. In a separate run both were
-  still loaded before archive. The archive succeeded there too. `thread/delete`
+  still loaded before archive. The archive succeeded there too. After the last
+  unsubscribe both remained idle and loaded at 55 seconds and disappeared from
+  the loaded listing by 60 seconds. That listing contains IDs and a cursor,
+  with no subscriber count or client identity.
+  Directly unarchiving the child left the parent archived. Issuing archive on
+  that already archived parent failed with “no rollout found”. A mixed-state
+  family must call the topmost member that needs a transition in each native
+  branch, then read back its full scope. `thread/delete`
   on the parent in these fixtures removed both known rollouts and both native
-  records became unreadable. Those are two observed rollouts, not an exhaustive
+  records became unreadable. In another run, deleting the leaf first removed its
+  record and rollout while the parent's state and rollout remained. The subsequent
+  parent deletion removed its record and rollout. These are observed rollouts, not an exhaustive
   contract for attached threads or generated and companion artifacts.
 - **Claude Code 2.1.332 and Agent SDK 0.3.329.** The local SDK found one isolated
   parent fixture and its child via `getSessionInfo` and `listSubagents`.
@@ -1153,3 +1162,22 @@ was opened directly.
   own admission paths. A native archive policy that relies on preflight and
   read-back still has this external race. No native Delete eligibility follows
   from these probes.
+
+Five fresh two-member fixtures per harness sampled file metadata during the
+native calls. The Codex probe included its database, WAL and shared-memory
+sidecars, without opening them. The Claude probe included the transcript,
+subagent directory and any files the SDK created in the local store. The
+maximum observed positive growth was:
+
+| Native call | Codex logical / allocated bytes | Claude logical / allocated bytes |
+| --- | ---: | ---: |
+| Archive parent | 173,040 / 172,032 | 60 / 4,096 |
+| Restore parent | 148,320 / 147,456 | 1 / 0 |
+| Delete one leaf or parent scope | 403,760 / 401,408 | 0 / 0 |
+
+Codex growth in these runs was in the WAL. Use four times the respective
+measured maximum, rounded upward, as an initial allowance per included member:
+1 MiB for Codex archive or restore, 2 MiB for Codex Delete, and a 16 KiB minimum
+for Claude. The probes give a starting allowance, not a bound on a larger
+store's WAL. Leave the independent per-volume floor, account separately for
+journal writes and sample observed space before and after each native step.

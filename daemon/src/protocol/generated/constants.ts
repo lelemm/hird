@@ -48,6 +48,10 @@ import type {
   FsTreeResult,
   GitFileDiffParams,
   GitFileDiffResult,
+  HousekeepingCommandRef,
+  HousekeepingReserveParams,
+  HousekeepingStatusParams,
+  HousekeepingStatusResult,
   HubHostAbortParams,
   HubHostCheckRouteParams,
   HubHostInstallParams,
@@ -128,6 +132,10 @@ import type {
   ThreadCompactParams,
   ThreadDeleteParams,
   ThreadEventParams,
+  ThreadFamilyApplyParams,
+  ThreadFamilyApplyResult,
+  ThreadFamilyForecastParams,
+  ThreadFamilyForecastResult,
   ThreadForkOnlyParams,
   ThreadForkOnlyResult,
   ThreadForkParams,
@@ -244,6 +252,12 @@ export const METHODS = {
   THREAD_FORK_PREVIEW: "thread/forkPreview",
   THREAD_RENAME: "thread/rename",
   THREAD_ARCHIVE: "thread/archive",
+  THREAD_FAMILY_FORECAST: "thread/familyForecast",
+  HOUSEKEEPING_RESERVE: "housekeeping/reserve",
+  HOUSEKEEPING_RENEW: "housekeeping/renew",
+  HOUSEKEEPING_RELEASE: "housekeeping/release",
+  THREAD_FAMILY_APPLY: "thread/familyApply",
+  HOUSEKEEPING_STATUS: "housekeeping/status",
   THREAD_DELETE: "thread/delete",
   THREAD_TAKE_OVER: "thread/takeOver",
   THREAD_CHECK_CONTROL: "thread/checkControl",
@@ -466,6 +480,18 @@ export interface RequestMap {
   "thread/rename": { params: ThreadRenameParams; result: Empty };
   /** Archive a thread (under `threadArchive`). */
   "thread/archive": { params: ThreadArchiveParams; result: Empty };
+  /** Read a target's verified branch for a family retention review. */
+  "thread/familyForecast": { params: ThreadFamilyForecastParams; result: ThreadFamilyForecastResult };
+  /** Durably reserve the verified target branches before the first mutation. */
+  "housekeeping/reserve": { params: HousekeepingReserveParams; result: Empty };
+  /** Renew the same fenced lease. */
+  "housekeeping/renew": { params: HousekeepingCommandRef; result: Empty };
+  /** Release a settled or unused target reservation. */
+  "housekeeping/release": { params: HousekeepingCommandRef; result: Empty };
+  /** Apply one native scope of the reserved family. */
+  "thread/familyApply": { params: ThreadFamilyApplyParams; result: ThreadFamilyApplyResult };
+  /** Read the outcome of an existing retention operation or command. */
+  "housekeeping/status": { params: HousekeepingStatusParams; result: HousekeepingStatusResult };
   /** Delete a thread (under `threadDelete`). */
   "thread/delete": { params: ThreadDeleteParams; result: Empty };
   /** Continue here a thread another program holds (under `threadTakeOver`, D140): the */
@@ -731,6 +757,12 @@ export const METHOD_INFO: { readonly [M in keyof RequestMap]: MethodInfo } = {
   "thread/forkPreview": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "bulk" },
   "thread/rename": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "thread/archive": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
+  "thread/familyForecast": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "bulk" },
+  "housekeeping/reserve": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
+  "housekeeping/renew": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
+  "housekeeping/release": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
+  "thread/familyApply": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "bulk" },
+  "housekeeping/status": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "bulk" },
   "thread/delete": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "thread/takeOver": { direction: "hostToDaemon", frozen: false, stateChanging: true, requestClass: "control", responseClass: "control" },
   "thread/checkControl": { direction: "hostToDaemon", frozen: false, stateChanging: false, requestClass: "control", responseClass: "control" },

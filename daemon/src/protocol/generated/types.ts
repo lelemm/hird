@@ -686,7 +686,7 @@ export interface BrowserTypeParams {
  *
  * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
  */
-export type Capability = "channels" | "portForward" | "hubHost" | "hubHostRoutes" | "terminal" | "fileView" | "budgetTimeLimit" | "transcription" | "voiceCall" | "voiceCallLanguage" | "modeChangeLive" | "threadList" | "threadRead" | "threadResume" | "threadFork" | "forkKeepChildren" | "threadForkAtTurn" | "threadRename" | "threadArchive" | "threadDelete" | "threadTakeOver" | "threadTakeOverInterrupt" | "threadCheckControl" | "threadMove" | "threadMoveWorkingDirectory" | "followExternal" | "folderTrust" | "configurableHome" | "modelBestUse" | "modelAvailability" | "commandExplanations" | "streamText" | "streamReasoning" | "interrupt" | "steer" | "compact" | "userShellCommand" | "rewindConversation" | "rewindFiles" | "approvals" | "userQuestions" | "userForms" | "modes" | "modelSwitch" | "effortSwitch" | "imageInput" | "documentInput" | "nativeFileMentions" | "audioInput" | "reasoning" | "reasoningSummary" | "fastMode" | "ultrafastMode" | "tokenUsage" | "contextUsage" | "rateLimits" | "modelList" | "meshTools" | "troubleshoot" | "plan" | "slashCommands" | "skills" | "inlineSkills" | "subagents" | "subagentThreads" | "workflowCards" | "webSearch" | "fileDiffs";
+export type Capability = "channels" | "portForward" | "hubHost" | "hubHostRoutes" | "terminal" | "fileView" | "budgetTimeLimit" | "transcription" | "voiceCall" | "voiceCallLanguage" | "modeChangeLive" | "threadList" | "threadRead" | "threadResume" | "threadFork" | "forkKeepChildren" | "threadForkAtTurn" | "threadRename" | "threadArchive" | "threadFamilyRetention" | "threadDelete" | "threadTakeOver" | "threadTakeOverInterrupt" | "threadCheckControl" | "threadMove" | "threadMoveWorkingDirectory" | "followExternal" | "folderTrust" | "configurableHome" | "modelBestUse" | "modelAvailability" | "commandExplanations" | "streamText" | "streamReasoning" | "interrupt" | "steer" | "compact" | "userShellCommand" | "rewindConversation" | "rewindFiles" | "approvals" | "userQuestions" | "userForms" | "modes" | "modelSwitch" | "effortSwitch" | "imageInput" | "documentInput" | "nativeFileMentions" | "audioInput" | "reasoning" | "reasoningSummary" | "fastMode" | "ultrafastMode" | "tokenUsage" | "contextUsage" | "rateLimits" | "modelList" | "meshTools" | "troubleshoot" | "plan" | "slashCommands" | "skills" | "inlineSkills" | "subagents" | "subagentThreads" | "workflowCards" | "webSearch" | "fileDiffs";
 
 /**
  * Complete bundle staged on a target on demand.
@@ -2396,6 +2396,107 @@ export interface HoldChangedEvent {
 }
 
 /**
+ * The exact epoch and plan a mutating participant command belongs to. The
+ * command journal binds its op id to this reference and its canonical input.
+ */
+export interface HousekeepingCommandRef {
+  /**
+   * The approved action.
+   */
+  action: ThreadFamilyAction;
+  /**
+   * The stable operation id that the window allocated before starting.
+   */
+  cleanupId: string;
+  /**
+   * Coordinator epoch, incremented if custody moves.
+   */
+  coordinatorEpoch: number;
+  /**
+   * Root of the complete reviewed family.
+   */
+  family: Address;
+  /**
+   * A distinct id for this command, never reused for another input.
+   */
+  opId: OpId;
+  /**
+   * The immutable review digest accepted by the window.
+   */
+  planDigest: Sha256Hex;
+}
+
+/**
+ * Reserve all branches of the family that this target verified.
+ */
+export interface HousekeepingReserveParams {
+  /**
+   * The approved action.
+   */
+  action: ThreadFamilyAction;
+  /**
+   * Exact scopes previously returned by this target's forecast.
+   */
+  branches: ThreadFamilyForecastResult[];
+  /**
+   * The stable operation id that the window allocated before starting.
+   */
+  cleanupId: string;
+  /**
+   * Coordinator epoch, incremented if custody moves.
+   */
+  coordinatorEpoch: number;
+  /**
+   * Root of the complete reviewed family.
+   */
+  family: Address;
+  /**
+   * False only for the direct manual action on one verified singleton.
+   */
+  guardHeadroom: boolean;
+  /**
+   * Total reviewed family size, including members on other targets.
+   */
+  memberCount: number;
+  /**
+   * A distinct id for this command, never reused for another input.
+   */
+  opId: OpId;
+  /**
+   * The immutable review digest accepted by the window.
+   */
+  planDigest: Sha256Hex;
+}
+
+/**
+ * Read durable status after a lost response. This never restarts native work.
+ */
+export interface HousekeepingStatusParams {
+  /**
+   * The operation the window allocated before starting.
+   */
+  cleanupId: string;
+  /**
+   * An optional participant command to look up within that operation.
+   */
+  opId?: OpId | null;
+}
+
+/**
+ * Status of a participant command or the entire family operation.
+ */
+export interface HousekeepingStatusResult {
+  /**
+   * The member results known at this point.
+   */
+  members: ThreadFamilyMemberResult[];
+  /**
+   * Current family status.
+   */
+  status: ThreadFamilyStatus;
+}
+
+/**
  * `hubHost/abort`: discard the transfer's staging and disarm startup.
  */
 export interface HubHostAbortParams {
@@ -2642,6 +2743,10 @@ export interface InitializeParams {
    * Who the client is.
    */
   client: ClientInfo;
+  /**
+   * Additive capabilities the coordinating client supports.
+   */
+  clientFeatures?: Capability[] | null;
   /**
    * Whether the client accepts the optional oversized-message extension.
    */
@@ -6236,6 +6341,230 @@ export interface ThreadEventParams {
    */
   threadId: ThreadId;
 }
+
+/**
+ * The ordinary thread menu's family retention action.
+ *
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type ThreadFamilyAction = "archive" | "restore";
+
+/**
+ * Verify and apply one native scope already covered by the participant's lease.
+ */
+export interface ThreadFamilyApplyParams {
+  /**
+   * The approved action.
+   */
+  action: ThreadFamilyAction;
+  /**
+   * The stable operation id that the window allocated before starting.
+   */
+  cleanupId: string;
+  /**
+   * Coordinator epoch, incremented if custody moves.
+   */
+  coordinatorEpoch: number;
+  /**
+   * Root of the complete reviewed family.
+   */
+  family: Address;
+  /**
+   * A distinct id for this command, never reused for another input.
+   */
+  opId: OpId;
+  /**
+   * The immutable review digest accepted by the window.
+   */
+  planDigest: Sha256Hex;
+  /**
+   * The native scope anchor shown in the review.
+   */
+  scope: Address;
+}
+
+/**
+ * Journaled outcome of one native scope.
+ */
+export interface ThreadFamilyApplyResult {
+  /**
+   * Every reviewed member in the native invocation.
+   */
+  members: ThreadFamilyMemberResult[];
+  /**
+   * Refuse another scope even when this scope's archive changes settled.
+   */
+  stopReason?: string | null;
+  /**
+   * Highest observed storage growth above the plan baseline.
+   */
+  storeGrowthBytes?: number | null;
+}
+
+/**
+ * A specific reason that prevents this reviewed operation.
+ */
+export interface ThreadFamilyBlocker {
+  /**
+   * The member or participant whose evidence is missing.
+   */
+  address: Address;
+  /**
+   * Stable reason code that clients can render generically when unknown.
+   */
+  code: string;
+  /**
+   * User-facing explanation.
+   */
+  detail: string;
+}
+
+/**
+ * The settled or as-yet-unknown result for a member of the family.
+ *
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type ThreadFamilyDisposition = "done" | "already" | "blocked" | "failed" | "unresolved";
+
+/**
+ * Verified parent-to-worker edge for a family forecast.
+ */
+export interface ThreadFamilyEdge {
+  /**
+   * The parent in the current participant's verified scope.
+   */
+  parent: Address;
+  /**
+   * The worker named by that parent's live ownership record.
+   */
+  worker: Address;
+}
+
+/**
+ * Read a family's current scope. The target participant resolves the root in
+ * its authoritative records, even when discovery excludes it from the index.
+ */
+export interface ThreadFamilyForecastParams {
+  /**
+   * The proposed action. It determines which capabilities the forecast checks.
+   */
+  action: ThreadFamilyAction;
+  /**
+   * Full address of the family or of a branch that starts on this target.
+   */
+  root: Address;
+}
+
+/**
+ * One participant's exact part of a forecast. The hub reconciles the branch
+ * list across its connected targets before it can prepare a plan.
+ */
+export interface ThreadFamilyForecastResult {
+  /**
+   * The action this branch was inspected for.
+   */
+  action: ThreadFamilyAction;
+  /**
+   * Reasons this participant could not account for the full scope.
+   */
+  blockers: ThreadFamilyBlocker[];
+  /**
+   * Every local member, including the branch root.
+   */
+  members: ThreadFamilyMember[];
+  /**
+   * Authoritative edges to branches outside this target.
+   */
+  remoteBranches: ThreadFamilyEdge[];
+  /**
+   * The root of this participant's branch.
+   */
+  root: Address;
+}
+
+/**
+ * Physical identity and prior state of one reviewed participant.
+ */
+export interface ThreadFamilyMember {
+  /**
+   * Address within the participant's target.
+   */
+  address: Address;
+  /**
+   * Verified native archive state before the operation.
+   */
+  archived: boolean;
+  /**
+   * Why the member is currently protected or cannot make this transition.
+   */
+  blockers: ThreadFamilyBlocker[];
+  /**
+   * Native incarnation, stable across archive and restore.
+   */
+  incarnation: string;
+  /**
+   * The provider instance that owns its native session.
+   */
+  instance: InstanceId;
+  /**
+   * Native session identity at the time of review.
+   */
+  nativeId: string;
+  /**
+   * This member's scope anchor. A single native call at the anchor covers
+   * all its listed members. For an independent session this is its address.
+   */
+  nativeScope: Address;
+  /**
+   * Its verified parent, when the participant can attest to the relationship.
+   */
+  parent?: Address | null;
+  /**
+   * Fingerprint of the identity, relationships and operation-relevant state.
+   */
+  revision: Sha256Hex;
+  /**
+   * The identity of that instance's physical store.
+   */
+  storeKey: string;
+  /**
+   * Display title at the time of review.
+   */
+  title: string;
+}
+
+/**
+ * What the target could verify about a member after the action.
+ */
+export interface ThreadFamilyMemberResult {
+  /**
+   * Exact reviewed member address.
+   */
+  address: Address;
+  /**
+   * The current verified state, when it could be read back.
+   */
+  archived?: boolean | null;
+  /**
+   * Observed result including prior-state-only results.
+   */
+  disposition: ThreadFamilyDisposition;
+  /**
+   * A human-readable error or protection detail, where applicable.
+   */
+  reason?: string | null;
+  /**
+   * The archive state in the accepted plan.
+   */
+  wasArchived: boolean;
+}
+
+/**
+ * Durable retention status; an unknown value cannot authorize work.
+ *
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type ThreadFamilyStatus = "unknown" | "running" | "complete" | "stopped" | "needsReconciliation";
 
 /**
  * `thread/forkOnly`: create a new thread from an existing one **without** a first message.

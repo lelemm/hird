@@ -8,6 +8,9 @@ import { VoiceSessions } from "../voice/sessions.js";
 import { MAX_SDP_BYTES, VoiceCalls } from "../voice/calls.js";
 import { isLanguageTag } from "../voice/language.js";
 import { Channels } from "./channels.js";
+import { RetentionJournal } from "./retention.js";
+import type { HousekeepingCommandRef, HousekeepingReserveParams, ThreadFamilyApplyParams, ThreadFamilyApplyResult } from "../protocol/generated/types.js";
+import { applyFamilyArchive, reserveFamilyArchive, type FamilyArchiveHooks } from "./retention-run.js";
 import type { ConnectionView } from "../protocol/connection.js";
 // The session core: threads, journals, requests, control, the dispatcher, and the index —
 // everything between the providers and the connected clients. It knows no protocol version
@@ -29,6 +32,9 @@ import type {
   RequestResponse,
   ThreadEffective,
   ThreadEvent,
+  ThreadFamilyForecastParams,
+  ThreadFamilyForecastResult,
+  ThreadFamilyMember,
   ThreadForkParams,
   ThreadForkPreviewParams,
   ThreadForkPreviewResult,
@@ -227,6 +233,10 @@ export interface CoreMeshHooks {
   addressOf?(threadId: string): string;
   /** The source's direct mesh children, including children on other targets. */
   childrenOf?(rt: ThreadRuntime): readonly string[];
+  /** Verified ownership, independent of display-only native parent attribution. */
+  retentionParent?(rt: ThreadRuntime): string | null;
+  /** Work already accepted by the mesh that would be affected by retention. */
+  retentionBlocker?(rt: ThreadRuntime): string | null;
 }
 
 /**
@@ -396,6 +406,7 @@ export class Core {
   private readonly titleJobs = new AbortController();
   readonly index: ThreadIndex;
   readonly ops: OpLog;
+  readonly retention: RetentionJournal;
   readonly channels: Channels;
   readonly uploads: UploadStore;
   readonly projects: ProjectStore;
@@ -412,6 +423,7 @@ export class Core {
   /** The agent mesh, when one is attached (WP7). */
   mesh: CoreMeshHooks | null = null;
   private threads = new Map<string, ThreadRuntime>();
+  private readonly retentionAdmissions = new Map<string, number>();
   private readonly questionWaiters = new Map<RequestRecord, (answer: RequestResponse | null) => void>();
   private byNative = new NativeIndex();
   /** Harness sub-agents (D151) of each parent, by `nativeKey(instance, parent native)`: thread ids. */
@@ -447,6 +459,7 @@ export class Core {
     for (const f of opts.factories) this.registry.registerKind(f);
     this.index = new ThreadIndex(opts.home, opts.cleanStart);
     this.ops = new OpLog(path.join(opts.home, "ops.jsonl"));
+    this.retention = new RetentionJournal(opts.home, opts.log);
     this.channels = new Channels(opts.home, {
       thread: (id, nativeThreadId) => {
         const rt = id ? this.threads.get(id) : this.threadForDialog(nativeThreadId);
@@ -3337,7 +3350,7 @@ export class Core {
   }
 
   private pump(rt: ThreadRuntime): void {
-    if (!rt.canDispatch()) return;
+    if (!rt.canDispatch() || this.retentionFencesThread(rt.id)) return;
     if (rt.userQueue.length > 0 && !rt.queuePaused) {
       this.dispatchQueued(rt);
       return;
@@ -4293,6 +4306,191 @@ export class Core {
   }
 
   // ── Rename, archive, delete ────────────────────────────────────────────────────────────
+
+  retentionFencesThread(threadId: string): boolean {
+    const address = this.mesh?.addressOf?.(threadId);
+    return !!address && this.retention.fenced(address);
+  }
+
+  async admitRetentionWork<T>(threadId: string, work: () => Promise<T>): Promise<T> {
+    if (this.retentionFencesThread(threadId)) throw rpc("family_reserved", "This thread is reserved for a family action.");
+    this.retentionAdmissions.set(threadId, (this.retentionAdmissions.get(threadId) ?? 0) + 1);
+    try {
+      return await work();
+    } finally {
+      const count = (this.retentionAdmissions.get(threadId) ?? 1) - 1;
+      if (count) this.retentionAdmissions.set(threadId, count);
+      else this.retentionAdmissions.delete(threadId);
+    }
+  }
+
+  private familyArchiveHooks(): FamilyArchiveHooks {
+    return {
+      home: this.opts.home,
+      forecast: (params) => this.familyForecast(params),
+      provider: (id) => this.registry.get(id)?.provider,
+      isOpen: (address) => {
+        const id = address.slice(address.indexOf("/") + 1);
+        return this.retentionAdmissions.has(id) || [...this.clients].some((client) => client.isSubscribed?.(id));
+      },
+      publish: (member) => {
+        const rt = this.thread(member.address.slice(member.address.indexOf("/") + 1));
+        if (!rt || rt.deleted) return;
+        if (rt.record.native !== member.nativeId || rt.record.storeKey !== member.storeKey) {
+          throw rpc("family_changed", "The thread's bound record changed before the archive state could be saved.");
+        }
+        rt.record.archived = member.archived;
+        rt.record.userArchived = member.archived;
+        rt.saveRecord();
+        this.updateIndex(rt);
+      },
+    };
+  }
+
+  reserveFamily(plan: HousekeepingReserveParams): Promise<void> {
+    return reserveFamilyArchive(this.retention, this.familyArchiveHooks(), plan);
+  }
+
+  applyFamily(params: ThreadFamilyApplyParams): Promise<ThreadFamilyApplyResult> {
+    return applyFamilyArchive(this.retention, this.familyArchiveHooks(), params);
+  }
+
+  releaseFamily(command: HousekeepingCommandRef): void {
+    for (const address of this.retention.release(command)) {
+      const rt = this.thread(address.slice(address.indexOf("/") + 1));
+      if (!rt) continue;
+      this.pump(rt);
+      this.mesh?.holdReleased?.(rt);
+    }
+  }
+
+  /** Read the complete local branch without bringing a thread or a memo into sync. */
+  async familyForecast(p: ThreadFamilyForecastParams): Promise<ThreadFamilyForecastResult> {
+    if (typeof p.root !== "string" || !["archive", "restore"].includes(p.action)) {
+      throw rpc("invalid_params", "a family address and an archive or restore action are required");
+    }
+    const mesh = this.mesh;
+    if (!mesh?.addressOf || !mesh.childrenOf || !mesh.retentionParent || !mesh.retentionBlocker) {
+      throw rpc("family_confirmation_required", "This target cannot verify its mesh family.");
+    }
+    const local = (address: string) => {
+      const slash = address.indexOf("/");
+      const id = slash > 0 ? address.slice(slash + 1) : "";
+      return id && mesh.addressOf!(id) === address ? id : null;
+    };
+    if (!local(p.root)) throw rpc("invalid_params", "the family branch is not on this target");
+    const result: ThreadFamilyForecastResult = { root: p.root, action: p.action, members: [], remoteBranches: [], blockers: [] };
+    const blockers = result.blockers;
+    const block = (address: string, code: string, detail: string) => blockers.push({ address, code, detail });
+    const members = new Map<string, ThreadFamilyMember>();
+    const todo: Array<{ address: string; parent?: string }> = [{ address: p.root }];
+    while (todo.length) {
+      const { address, parent } = todo.pop()!;
+      if (members.has(address)) {
+        block(address, "family_changed", "The family has a duplicate or cyclic ownership edge.");
+        continue;
+      }
+      const id = local(address)!;
+      const rt = this.thread(id);
+      const memo = rt ? undefined : this.olderMemo.get(id);
+      const instanceId = rt?.record.instance ?? memo?.instance;
+      const instance = instanceId ? this.registry.get(instanceId) : undefined;
+      const provider = instance?.provider;
+      const storeKey = instance?.descriptor.store.key;
+      const native = rt?.record.native ?? memo?.info.native;
+      if (!instance || !storeKey || !native || rt?.deleted || rt?.record.metadataPending
+        || (rt && rt.record.storeKey !== storeKey)
+        || (!rt && threadIdFor(instance.config.kind, storeKey, instance.config.id, native) !== id)) {
+        block(address, "identity_unverified", "The conversation or its bound store could not be verified.");
+        continue;
+      }
+      const meshParent = rt ? mesh.retentionParent(rt) : null;
+      if (parent && meshParent !== parent) {
+        block(address, "family_changed", "The worker does not confirm the parent's ownership edge.");
+        continue;
+      }
+      if (!provider?.inspectArchiveScope) {
+        block(address, "archive_scope_unavailable", "The harness cannot verify its native archive scope.");
+        continue;
+      }
+      let scope: Awaited<ReturnType<NonNullable<HarnessProvider["inspectArchiveScope"]>>>;
+      try {
+        scope = await provider.inspectArchiveScope(native, p.action === "archive");
+      } catch (error) {
+        block(address, "archive_scope_unavailable", (error as Error).message);
+        continue;
+      }
+      if (instance.provider !== provider || instance.descriptor.store.key !== storeKey
+        || (rt && (rt.deleted || this.thread(rt.id) !== rt || mesh.retentionParent(rt) !== meshParent))
+        || scope.length > 10_000 || (members.size + scope.length) > 10_000) {
+        block(address, "family_changed", "The reviewed branch changed or exceeds the supported size.");
+        continue;
+      }
+      const byNative = new Map(scope.map((member) => {
+        const current = this.threadByNative(instance.config.id, member.info.native);
+        const threadId = member.info.native === native ? id
+          : current?.id ?? threadIdFor(instance.config.kind, storeKey, instance.config.id, member.info.native);
+        return [member.info.native, mesh.addressOf!(threadId)];
+      }));
+      if (byNative.size !== scope.length || byNative.get(native) !== address) {
+        block(address, "archive_scope_unavailable", "The harness returned an inconsistent scope.");
+        continue;
+      }
+      const canChange = instance.descriptor.capabilities?.includes("threadArchive")
+        && (p.action === "archive" ? typeof provider.archive === "function" : typeof provider.unarchive === "function");
+      for (const { info, scopeRoot, openReason } of scope) {
+        const memberAddress = byNative.get(info.native)!;
+        const current = this.threadByNative(instance.config.id, info.native);
+        const nativeParent = info.parent ? byNative.get(info.parent) : undefined;
+        const relation = info.native === native ? meshParent ?? undefined : nativeParent;
+        const nativeScope = byNative.get(scopeRoot);
+        if (!nativeScope || members.has(memberAddress) || (!nativeParent && info.native !== native)
+          || (current && current.record.storeKey !== storeKey)) {
+          block(memberAddress, "family_changed", "Two scopes overlap, or a native member's ancestry is unverified.");
+          continue;
+        }
+        const member: ThreadFamilyMember = {
+          address: memberAddress,
+          ...(relation ? { parent: relation } : {}),
+          title: current?.record.titleOverride ?? current?.record.generatedTitle ?? info.title ?? "Untitled",
+          instance: instance.config.id,
+          storeKey,
+          nativeId: info.native,
+          incarnation: info.createdAt,
+          revision: sha256Hex(JSON.stringify([memberAddress, relation ?? null, storeKey, info.native, info.createdAt, info.updatedAt, info.archived])),
+          archived: info.archived,
+          nativeScope,
+          blockers: [],
+        };
+        const protect = (code: string, detail: string) => member.blockers.push({ address: memberAddress, code, detail });
+        if (current?.pendingRequestCount() || (current && this.channels.threadHasPending(current.id))) {
+          protect("awaiting_user", "This worker has a request waiting for you.");
+        }
+        if (current?.waiting.size) protect("worker_waiting", "This worker is waiting for another agent.");
+        if (current?.activeTurn || current?.dispatching || current?.claimed || current?.compactDriver
+          || info.subagent?.status === "running") {
+          protect("turn_in_progress", "This worker is running.");
+        }
+        if (current?.queue.length || current?.userQueue.length) protect("queued_work", "This worker has queued work.");
+        if (current) {
+          const meshReason = mesh.retentionBlocker(current);
+          if (meshReason) protect("queued_work", meshReason);
+        }
+        if (openReason) protect("native_view", openReason);
+        if (!canChange && info.archived !== (p.action === "archive")) {
+          protect("capability_missing", "The harness cannot make the requested archive change.");
+        }
+        members.set(memberAddress, member);
+        for (const worker of current ? new Set(mesh.childrenOf(current)) : []) {
+          if (local(worker)) todo.push({ address: worker, parent: memberAddress });
+          else result.remoteBranches.push({ parent: memberAddress, worker });
+        }
+      }
+    }
+    result.members = [...members.values()].sort((a, b) => a.address.localeCompare(b.address));
+    result.remoteBranches.sort((a, b) => a.worker.localeCompare(b.worker));
+    return result;
+  }
 
   private async gated(rt: ThreadRuntime, cap: Capability, method: "rename" | "archive" | "remove"): Promise<HarnessProvider> {
     const readOnly = rt.record.metadataPending ? METADATA_PENDING : this.subagentReadOnly(rt);

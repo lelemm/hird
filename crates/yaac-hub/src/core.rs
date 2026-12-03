@@ -9,6 +9,7 @@ mod inbox;
 mod notifications;
 mod limits;
 mod preview;
+mod retention;
 mod terminal;
 mod ssh;
 mod transfer;
@@ -230,6 +231,7 @@ enum Pending {
     Discovery,
     /// One target's answer to a `thread/lookup` the hub fans out.
     Lookup { lookup: u64, deadline: Option<Instant> },
+    FamilyForecast { serial: u64, root: yaac_protocol::Address, parent: Option<yaac_protocol::Address> },
     Deliver { message_id: MessageId },
     Receipt { message_id: MessageId, receipt: Receipt },
     UploadBegin { handle: String },
@@ -493,6 +495,7 @@ pub(crate) struct Core {
     /// `thread/lookup`s fanned out to targets, waiting for their answers.
     lookups: HashMap<u64, Lookup>,
     next_lookup: u64,
+    retention: retention::Retention,
     /// Each target's recent connection steps (diagnostics), newest last.
     steps: HashMap<TargetId, std::collections::VecDeque<ConnectionStep>>,
     /// Threads the user keeps (pinned or muted), per target: sent as `thread/keep`.
@@ -631,6 +634,7 @@ impl Core {
             finder: Pager::default(),
             lookups: HashMap::new(),
             next_lookup: 0,
+            retention: Default::default(),
             steps: HashMap::new(),
             kept: HashMap::new(),
             unseen: loaded.unseen.into_iter().collect(),
@@ -1026,6 +1030,10 @@ impl Core {
             attach::names::REQUEST => match parse::<RoutedRequest>(params) {
                 Ok(request) => self.on_routed(client, id, request),
                 Err(e) => Some(Err(e)),
+            },
+            attach::names::THREAD_FAMILY_FORECAST => match parse(params) {
+                Ok(selection) => self.start_family_forecast(client, id, selection),
+                Err(error) => Some(Err(error)),
             },
             ext::names::TARGETS_RECONNECT => Some(parse::<TargetRef>(params).and_then(|p| {
                 let t = self.targets.get(&p.id).ok_or_else(|| err(ErrorCode::TargetUnknown, "no such target"))?;
@@ -2075,6 +2083,9 @@ impl Core {
                     self.respond_peer(&source, generation, peer_id, names::MESH_QUERY, Err(e));
                 }
                 Pending::Lookup { lookup, .. } => self.lookup_answered(lookup, id, None),
+                Pending::FamilyForecast { serial, root, parent } => self.family_forecast_answered(
+                    serial, root, parent, Err(err(ErrorCode::TargetOffline, "This family participant disconnected.")),
+                ),
                 Pending::Handover { reply: Some((client, rid)) } => {
                     // Never asked again: the update shows how it went once the target is back.
                     let e = err(ErrorCode::OutcomeUnknown, "the connection dropped before yaacd answered; it may be handing over");
@@ -2411,6 +2422,9 @@ impl Core {
             outcome
         };
         match pending {
+            Pending::FamilyForecast { serial, root, parent } => {
+                self.family_forecast_answered(serial, root, parent, outcome);
+            }
             Pending::Routed { client, id: rid, method: m, op } => {
                 let outcome = outcome.and_then(|wire| self.decode_current(id, m, wire));
                 if let Some(op) = op {
@@ -3089,6 +3103,11 @@ impl Core {
             names::INITIALIZE | names::MESH_RELAY | names::MESH_DELIVER | names::MESH_RECEIPT | names::MESH_DELIVERY_RECEIPT | names::MESH_ROSTER | names::TUNNEL_OPEN => {
                 return Some(Err(hub_err(ext::codes::NOT_ROUTABLE, format!("{method} is handled by the hub itself"))));
             }
+            names::THREAD_FAMILY_FORECAST | names::THREAD_FAMILY_APPLY
+            | names::HOUSEKEEPING_RESERVE | names::HOUSEKEEPING_RENEW
+            | names::HOUSEKEEPING_RELEASE | names::HOUSEKEEPING_STATUS => {
+                return Some(Err(hub_err(ext::codes::NOT_ROUTABLE, "use the hub family review")));
+            }
             names::PREVIEW_PORTS => {
                 if let Err(error) = self.preview_check(&target) {
                     return Some(Err(error));
@@ -3731,6 +3750,7 @@ impl Core {
         self.expire_browser_calls(now);
         self.expire_preview_reads(now);
         self.expire_mesh_queries(now);
+        self.expire_family_forecasts(now);
         // Acknowledge what is committed.
         if now.duration_since(self.last_ack) >= self.cfg.ack_interval {
             self.last_ack = now;

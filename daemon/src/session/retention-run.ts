@@ -1,0 +1,185 @@
+import type {
+  HousekeepingReserveParams,
+  ThreadFamilyApplyParams,
+  ThreadFamilyApplyResult,
+  ThreadFamilyForecastParams,
+  ThreadFamilyForecastResult,
+  ThreadFamilyMember,
+  ThreadFamilyMemberResult,
+} from "../protocol/generated/types.js";
+import { canonical } from "../protocol/json.js";
+import { RpcError } from "../protocol/rpc.js";
+import type { HarnessProvider } from "../providers/types.js";
+import { assertArchiveSpace, sampleArchiveSpace, verifyArchiveGrowth, type ArchiveSpaceSample } from "./retention-space.js";
+import type { RetentionJournal } from "./retention.js";
+
+/** Keep target inspection tied to the session core. The journal itself never
+ * publishes results or opens native conversations. */
+export interface FamilyArchiveHooks {
+  home: string;
+  forecast(params: ThreadFamilyForecastParams): Promise<ThreadFamilyForecastResult>;
+  provider(instance: string): HarnessProvider | null | undefined;
+  isOpen(address: string): boolean;
+  publish(member: ThreadFamilyMember): void;
+}
+
+async function readScopes(hooks: FamilyArchiveHooks, plan: HousekeepingReserveParams): Promise<ThreadFamilyMember[]> {
+  const members: ThreadFamilyMember[] = [];
+  for (const branch of plan.branches) {
+    if (branch.action !== plan.action) throw new RpcError("invalid_params", "The scope was reviewed for a different action.");
+    const observation = await hooks.forecast({ root: branch.root, action: plan.action });
+    if (observation.members.length !== branch.members.length || observation.blockers.length
+      || canonical(observation.remoteBranches) !== canonical(branch.remoteBranches)) {
+      throw new RpcError("family_changed", observation.blockers[0]?.detail ?? "The reviewed family membership changed.");
+    }
+    const expected = new Map(branch.members.map((member) => [member.address, member]));
+    for (const current of observation.members) {
+      const prior = expected.get(current.address);
+      if (!prior || prior.storeKey !== current.storeKey || prior.instance !== current.instance
+        || prior.nativeId !== current.nativeId || prior.incarnation !== current.incarnation
+        || prior.parent !== current.parent) {
+        throw new RpcError("family_changed", `${current.title}: its identity or ownership changed.`);
+      }
+      members.push(current);
+    }
+  }
+  return members;
+}
+
+function assertIdle(hooks: FamilyArchiveHooks, member: ThreadFamilyMember): void {
+  const blocker = member.blockers[0];
+  if (blocker) throw new RpcError(blocker.code, `${member.title}: ${blocker.detail}`);
+  if (hooks.isOpen(member.address)) throw new RpcError("thread_in_use", `${member.title} still has an open view or admitted work.`);
+}
+
+function assertReviewed(prior: ThreadFamilyMember, current: ThreadFamilyMember, completed: ThreadFamilyMemberResult | undefined): void {
+  if (completed ? completed.archived !== current.archived : prior.revision !== current.revision || prior.nativeScope !== current.nativeScope) {
+    throw new RpcError("family_changed", `${current.title}: its activity or archive scope changed.`);
+  }
+}
+
+async function archiveStorage(hooks: FamilyArchiveHooks, plan: HousekeepingReserveParams): Promise<ArchiveSpaceSample[]> {
+  if (!plan.guardHeadroom) return [];
+  const perInstance = new Map<string, number>();
+  for (const member of plan.branches.flatMap((branch) => branch.members)) {
+    perInstance.set(member.instance, (perInstance.get(member.instance) ?? 0) + 1);
+  }
+  const samples = [sampleArchiveSpace(hooks.home, 0, false)];
+  for (const [key, count] of perInstance) {
+    const provider = hooks.provider(key);
+    if (!provider?.archiveSpace) throw new RpcError("volume_unavailable", "The harness cannot verify its archive volume.");
+    for (const sample of await provider.archiveSpace()) samples.push({ ...sample, perMember: sample.perMember * count });
+  }
+  return samples.sort((a, b) => a.directory.localeCompare(b.directory) || a.perMember - b.perMember);
+}
+
+function checkArchiveStorage(
+  baseline: readonly ArchiveSpaceSample[],
+  current: readonly ArchiveSpaceSample[],
+  consumedMembers: number,
+  localMembers: number,
+): number {
+  if (!baseline.length && !current.length) return 0;
+  if (baseline.length !== current.length) throw new RpcError("volume_unavailable", "The verified archive volumes have changed.");
+  const byDevice = new Map<string, number>();
+  for (const sample of current) byDevice.set(sample.device, (byDevice.get(sample.device) ?? 0) + sample.perMember);
+  let growth = 0;
+  for (const [index, sample] of current.entries()) {
+    const allowance = (byDevice.get(sample.device) ?? 0) + 64 * 1024 * localMembers;
+    const remaining = Math.ceil(allowance * Math.max(0, localMembers - consumedMembers) / localMembers);
+    assertArchiveSpace(sample, remaining);
+    // Keep the original plan baseline. A WAL can grow throughout a family.
+    growth = Math.max(growth, verifyArchiveGrowth(baseline[index]!, sample, allowance));
+  }
+  return growth;
+}
+
+export async function reserveFamilyArchive(journal: RetentionJournal, hooks: FamilyArchiveHooks, plan: HousekeepingReserveParams): Promise<void> {
+  if (journal.isAcceptedReserve(plan)) return;
+  if (!Array.isArray(plan.branches) || !plan.branches.length || !Number.isSafeInteger(plan.memberCount)
+    || plan.memberCount < 1 || (plan.memberCount !== 1 && !plan.guardHeadroom)) {
+    throw new RpcError("invalid_params", "The complete reviewed target scopes are required.");
+  }
+  const expected = new Map(plan.branches.flatMap((branch) => branch.members).map((member) => [member.address, member]));
+  const space = await archiveStorage(hooks, plan);
+  checkArchiveStorage(space, space, 0, expected.size);
+  const current = await readScopes(hooks, plan);
+  for (const member of current) {
+    assertIdle(hooks, member);
+    assertReviewed(expected.get(member.address)!, member, undefined);
+  }
+  journal.reserve(plan, space);
+}
+
+export function applyFamilyArchive(journal: RetentionJournal, hooks: FamilyArchiveHooks, params: ThreadFamilyApplyParams): Promise<ThreadFamilyApplyResult> {
+  return journal.apply(params, async (plan, scope, settled, baseline) => {
+    const expected = new Map(plan.branches.flatMap((branch) => branch.members).map((member) => [member.address, member]));
+    const completed = new Map(settled.map((member) => [member.address, member]));
+    const selected = [...expected.values()].filter((member) => member.nativeScope === scope);
+    checkArchiveStorage(baseline, await archiveStorage(hooks, plan), settled.length, expected.size);
+    const current = await readScopes(hooks, plan);
+    for (const member of current) {
+      assertIdle(hooks, member);
+      assertReviewed(expected.get(member.address)!, member, completed.get(member.address));
+    }
+    const root = current.find((member) => member.address === scope);
+    if (!root || !selected.length) throw new RpcError("family_changed", "The native archive scope changed.");
+    const provider = hooks.provider(root.instance);
+    const archive = plan.action === "archive";
+    const perform = archive ? provider?.archive : provider?.unarchive;
+    const invoke = selected.some((member) => member.archived !== archive);
+    if (invoke && (!provider || !perform)) throw new RpcError("capability_missing", "This native scope cannot make the archive transition.");
+    return async () => {
+      let nativeError: string | undefined;
+      if (invoke) {
+        try { await perform!.call(provider, root.nativeId); } catch (error) { nativeError = (error as Error).message; }
+      }
+      const result: ThreadFamilyApplyResult = { members: [] };
+      let readBack: ThreadFamilyMember[];
+      try {
+        readBack = await readScopes(hooks, plan);
+      } catch (error) {
+        const reason = (error as Error).message;
+        return {
+          members: selected.map((member) => ({
+            address: member.address, wasArchived: member.archived, disposition: "unresolved", reason,
+          })),
+          stopReason: reason,
+        };
+      }
+      const selectedAddresses = new Set(selected.map((member) => member.address));
+      for (const current of readBack) {
+        const prior = expected.get(current.address)!;
+        try {
+          assertIdle(hooks, current);
+          if (!selectedAddresses.has(current.address)) assertReviewed(prior, current, completed.get(current.address));
+        } catch (error) {
+          result.stopReason ??= (error as Error).message;
+        }
+        if (!selectedAddresses.has(current.address)) continue;
+        const verified: ThreadFamilyMemberResult = {
+          address: prior.address,
+          wasArchived: prior.archived,
+          archived: current.archived,
+          disposition: current.archived !== archive ? "failed" : prior.archived === archive ? "already" : "done",
+        };
+        if (verified.disposition === "failed") verified.reason = nativeError ?? "The harness did not make the requested change.";
+        else {
+          try { hooks.publish(current); }
+          catch (error) {
+            verified.disposition = "unresolved";
+            verified.reason = (error as Error).message;
+          }
+        }
+        result.members.push(verified);
+      }
+      try {
+        result.storeGrowthBytes = checkArchiveStorage(baseline, await archiveStorage(hooks, plan),
+          settled.length + selected.length, expected.size);
+      } catch (error) {
+        result.stopReason ??= (error as Error).message;
+      }
+      return result;
+    };
+  });
+}

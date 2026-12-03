@@ -35,6 +35,7 @@ import type {
   MeshHooks,
   NativeId,
   NativeThreadInfo,
+  NativeArchiveMember,
   PageRequest,
   ScanRequest,
   ProbeResult,
@@ -1008,6 +1009,30 @@ export class FakeProvider implements HarnessProvider {
     t.info.archived = true;
     this.save();
     this.emit({ type: "threadChanged", info: { ...t.info } });
+  }
+
+  async inspectArchiveScope(root: NativeId): Promise<NativeArchiveMember[]> {
+    const known = Object.values(this.store.threads);
+    const pending = [this.thread(root)];
+    const seen = new Set<NativeId>();
+    const scope: NativeArchiveMember[] = [];
+    while (pending.length) {
+      const { info } = pending.pop()!;
+      if (seen.has(info.native)) throw new Error("fake: cyclic archive scope");
+      seen.add(info.native);
+      scope.push({
+        info: { ...info, archived: info.archived === true },
+        scopeRoot: info.native,
+        openReason: this.live.has(info.native) || info.subagent?.status === "running" ? "This fixture thread is running." : null,
+      });
+      pending.push(...known.filter(({ info: child }) => child.parent === info.native));
+    }
+    return scope;
+  }
+
+  async archiveSpace() {
+    const { sampleArchiveSpace } = await import("../../session/retention-space.js");
+    return [sampleArchiveSpace(this.ctx.home, 16 * 1024, false)];
   }
 
   async unarchive(thread: NativeId): Promise<void> {

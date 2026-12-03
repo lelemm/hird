@@ -273,6 +273,26 @@ show which member and why, and leave the family unchanged. A bulk archive can
 continue with independent, eligible families. Members already in the requested
 state are recorded as such after identity, state and reservation are verified.
 
+For P547, check the entire reserved native scope for idle state, pending work
+and observable outside opens immediately before each archive or restore call.
+Read back identity, ancestry and archive state for each member afterwards. An
+unexpected or uncertain observation stops the family and leaves its journaled
+partial result. A terminal or another app can still open a session outside
+YAAC's reservation between the check and the call.
+
+For **P549** (Proposed), a loaded Codex session that reports idle is eligible
+after YAAC releases its own subscription and fences its views and work. An
+active or unknown state blocks. The supported native loaded-session listing
+does not distinguish a cached session with no subscriber from an idle session
+another native client has subscribed to.
+
+P548 applies the same observable protections before each native Delete, with
+durable admission closure and one member at a time where the harness allows it.
+The confirmation explains that a session opened outside YAAC cannot always be
+detected. Check and read back every member of an unavoidable native cascade as
+one scope. Stop the whole operation on any changed or uncertain observation and
+retain the per-member result. This Delete flow remains pending implementation.
+
 ### Workers whose parent is unavailable
 
 Workers remain under their parent. The recorded archive state of an ancestor applies to

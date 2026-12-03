@@ -44,12 +44,14 @@ import { RpcError } from "../../protocol/rpc.js";
 import { ClaudeCommands, claudeCommandLogs } from "./commands.js";
 import { Emitter } from "../../util/emitter.js";
 import { readJson, sha256Hex, writeJsonAtomic } from "../../util/fsx.js";
+import { sampleArchiveSpace } from "../../session/retention-space.js";
 import type {
   ExternalControl,
   ForkOptions,
   HarnessProvider,
   ItemPage,
   MeshHooks,
+  NativeArchiveMember,
   NativeId,
   NativeThreadInfo,
   PageRequest,
@@ -2402,6 +2404,48 @@ export class ClaudeProvider implements HarnessProvider {
   async archive(thread: NativeId): Promise<void> {
     await (await this.sdk()).archiveSession(thread);
     await this.refreshInfo(thread);
+  }
+
+  async inspectArchiveScope(root: NativeId): Promise<NativeArchiveMember[]> {
+    if (parseSubagentNative(root)) throw new Error("Claude Code archives this subagent through its native parent.");
+    const info = await this.lookupThread(root);
+    if (!info?.cwd || typeof info.archived !== "boolean") {
+      throw new Error("Claude Code could not verify the archive state of this conversation.");
+    }
+    const sdk = await this.sdk();
+    const [ids, agents] = await Promise.all([
+      sdk.listSubagents(root, { dir: info.cwd }),
+      this.agents(true),
+    ]);
+    if (!Array.isArray(ids) || ids.length > 10_000 || new Set(ids).size !== ids.length) {
+      throw new Error("Claude Code returned an invalid archive inventory.");
+    }
+    const openReason = this.live.has(root) || this.orphans.has(root) || agents.some((entry) => entry.sessionId === root)
+      ? "This conversation is open in Claude Code."
+      : agents.some((entry) => typeof entry.sessionId !== "string")
+        ? "Claude Code could not identify all open conversations."
+        : null;
+    const archived = info.archived;
+    const files = (this.options.subagentFiles ?? subagentFiles)(this.configDir, root);
+    return [
+      { info: { ...info, archived }, scopeRoot: root, openReason },
+      ...ids.map((id) => {
+        const file = files.get(id);
+        if (!file) throw new Error("Claude Code could not verify a listed subagent's transcript.");
+        const child = this.subagentInfo(info, id, file);
+        return {
+          info: { ...child, archived },
+          scopeRoot: root,
+          openReason: child.subagent?.status === "running"
+            ? "This subagent is still working."
+            : openReason,
+        };
+      }),
+    ];
+  }
+
+  async archiveSpace() {
+    return [sampleArchiveSpace(this.configDir, 16 * 1024, false)];
   }
 
   async unarchive(thread: NativeId): Promise<void> {

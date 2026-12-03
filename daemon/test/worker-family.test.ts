@@ -2,9 +2,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import type { ThreadOlderResult, ThreadSyncResult } from "../src/protocol/generated/types.js";
+import type { HousekeepingStatusResult, ThreadFamilyApplyResult, ThreadFamilyForecastResult, ThreadOlderResult, ThreadSyncResult } from "../src/protocol/generated/types.js";
 import { fsio } from "../src/util/fsx.js";
-import { client, fakeOf, FAKE, opId, startDaemon, startThread, tmpHome, waitTurnDone, readAll } from "./helpers.js";
+import { client, fakeOf, FAKE, opId, startDaemon, startThread, TestClient, tmpHome, waitTurnDone, readAll } from "./helpers.js";
 
 test("local-only parent deletion preserves native subagent ancestry and history across restart", async (t) => {
   const home = tmpHome("yf-");
@@ -85,12 +85,23 @@ test("worker ancestry and ordinary sync preserve P428, discovery caps and older-
   };
   await missingFromIndex();
   const worker = await startThread(host, "/fake say New worker history.");
+  await host.request("thread/subscribe", { threadId: worker.threadId });
+  await waitTurnDone(host, worker.threadId, worker.turnId);
   const child = daemon.core.thread(worker.threadId)!;
   child.record.spawnedBy = daemon.mesh.addressOf(paused);
   child.saveRecord();
+  daemon.mesh.store.thread(paused).children.push(daemon.mesh.addressOf(worker.threadId));
   daemon.core.updateIndex(child);
   const before = await missingFromIndex();
   assert.ok(before.changed?.some((s) => s.id === worker.threadId && s.spawnedBy === daemon.mesh.addressOf(paused)));
+  const forecast = (id: string) => host.request<ThreadFamilyForecastResult>("thread/familyForecast", {
+    root: daemon.mesh.addressOf(id), action: "archive",
+  });
+  const planned = await forecast(paused);
+  assert.deepEqual(planned.members.map((s) => s.address).sort(), [paused, worker.threadId].map((id) => daemon.mesh.addressOf(id)).sort());
+  assert.deepEqual(planned.blockers, []);
+  assert.equal((await forecast(capped)).members[0]?.nativeId, "capped-0");
+  assert.equal((await forecast(memo)).members[0]?.nativeId, "memo-0");
   assert.deepEqual(await missingFromIndex(), before);
   const incremental = await sync(before.token);
   assert.deepEqual(incremental.changed ?? [], []);
@@ -172,3 +183,62 @@ for (const fault of ["EACCES", "ENOSPC", "EROFS", "ENOENT"]) {
     assert.equal(record().nativeParentThreadId, parent, "the normal write persisted the in-memory ancestry");
   });
 }
+
+test("target reservation archives and restores the verified native family once", async (t) => {
+  const home = tmpHome("yaac-retention-");
+  const daemon = await startDaemon(home);
+  const host = await TestClient.connect(daemon.socketPath);
+  t.after(async () => {
+    await host.close();
+    await daemon.stop("test");
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+  const ready = await host.request<{ features?: string[] }>("initialize", {
+    protocol: { min: 1, max: 1 }, client: { name: "yaac-test", version: "0.0.0" },
+    clientFeatures: ["threadFamilyRetention"],
+  });
+  assert.ok(ready.features?.includes("threadFamilyRetention"));
+  const started = await startThread(host, "/fake subagent Explore | Native child | Finished.");
+  await host.request("thread/subscribe", { threadId: started.threadId });
+  await waitTurnDone(host, started.threadId, started.turnId);
+  await host.request("thread/unsubscribe", { threadId: started.threadId });
+  const sync = () => host.request<ThreadSyncResult>("thread/sync", { token: "" });
+  const child = (await sync()).changed?.find((row) => row.title === "Native child");
+  assert.ok(child);
+  const family = daemon.mesh.addressOf(started.threadId);
+  const childAddress = daemon.mesh.addressOf(child.id);
+  const fake = fakeOf(daemon);
+  const parentNative = daemon.core.thread(started.threadId)!.record.native;
+  const childNative = daemon.core.thread(child.id)!.record.native;
+  const archiveEffects: string[] = [];
+  const restoreEffects: string[] = [];
+  const archive = fake.archive.bind(fake);
+  const restore = fake.unarchive.bind(fake);
+  fake.archive = async (native) => { archiveEffects.push(native); await archive(native); };
+  fake.unarchive = async (native) => { restoreEffects.push(native); await restore(native); };
+  for (const action of ["archive", "restore"] as const) {
+    const desired = action === "archive";
+    assert.deepEqual(await Promise.all([parentNative, childNative].map(async (native) => !!(await fake.lookupThread(native))?.archived)), [!desired, !desired]);
+    const branch = await host.request<ThreadFamilyForecastResult>("thread/familyForecast", { root: family, action });
+    assert.deepEqual(branch.members.map((m) => m.address).sort(), [family, childAddress].sort());
+    assert.deepEqual(branch.members.flatMap((m) => m.blockers), []);
+    const common = { cleanupId: `fixture-${action}`, family, action, coordinatorEpoch: 1, planDigest: "c".repeat(64) };
+    await host.request("housekeeping/reserve", {
+      ...common, opId: opId(), branches: [branch], memberCount: 2, guardHeadroom: true,
+    });
+    await assert.rejects(host.request("thread/subscribe", { threadId: child.id }), { code: "family_reserved" });
+    for (const scope of [childAddress, family]) {
+      const command = { ...common, opId: opId(), scope };
+      const first = await host.request<ThreadFamilyApplyResult>("thread/familyApply", command);
+      assert.deepEqual(first.members, [{ address: scope, wasArchived: !desired, archived: desired, disposition: "done" }]);
+      assert.deepEqual(await host.request("thread/familyApply", command), first);
+      const status = await host.request<HousekeepingStatusResult>("housekeeping/status", { cleanupId: common.cleanupId, opId: command.opId });
+      assert.deepEqual(status, { status: "complete", members: first.members });
+    }
+    await host.request("housekeeping/release", { ...common, opId: opId() });
+    const final = await sync();
+    for (const id of [started.threadId, child.id]) assert.equal(final.changed?.find((r) => r.id === id)?.archived ?? false, desired);
+  }
+  assert.deepEqual(archiveEffects, [childNative, parentNative]);
+  assert.deepEqual(restoreEffects, [childNative, parentNative]);
+});
