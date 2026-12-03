@@ -319,7 +319,7 @@ impl SelCx<'_> {
     }
 
     /// Give one logical link a focus stop, even when its text wraps across several lines.
-    pub(crate) fn inline_link(&mut self, ui: &Ui, offset: usize, url: &str, label: &str, fragments: &[(Rect, f32)], color: Color32) {
+    pub(crate) fn inline_link(&mut self, ui: &Ui, offset: usize, url: &str, label: &str, fragments: &[(Rect, f32)], (color, prose): (Color32, bool)) {
         use crate::anchors::{self, Anchor};
         use yaac_core::design::line;
 
@@ -367,7 +367,7 @@ impl SelCx<'_> {
         }
         let focused = ui.memory(|m| m.has_focus(focus));
         let state = crate::ux::with_forced(ui.ctx(), &anchor, yaac_core::design::Interaction { hovered, focused, ..Default::default() });
-        if enabled && (state.hovered || state.focused) {
+        if enabled && (prose || state.hovered || state.focused) {
             for (ink, baseline) in fragments {
                 ui.painter().hline(ink.x_range(), baseline + line::HAIRLINE, egui::Stroke::new(line::HAIRLINE, color));
             }
