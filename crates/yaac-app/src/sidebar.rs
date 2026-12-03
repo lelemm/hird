@@ -395,6 +395,8 @@ fn bar_height(ui: &egui::Ui, app: &YaacApp, width: f32) -> Option<f32> {
 fn selection_bar(ui: &mut egui::Ui, app: &mut YaacApp, rect: Rect, actions: &mut Vec<Action>) {
     let p = app.p;
     ui.painter().rect_filled(rect, radius::CONTROL, p.faint);
+    // The bar itself is a surface; its buttons record their own hits.
+    crate::anchors::record(ui.ctx(), "sidebar.bulk", crate::anchors::Anchor { visual: rect, hit: None, text: None });
     let cy = rect.top() + BAR_H / 2.0;
     let x0 = rect.left() + row::PAD_X;
     let close_r = Rect::from_min_size(pos2(rect.right() - row::ICON_HIT, cy - row::ICON_HIT / 2.0), egui::Vec2::splat(row::ICON_HIT));

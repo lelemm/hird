@@ -311,7 +311,7 @@ fn hover_card(ui: &mut egui::Ui, app: &mut YaacApp, secs: &[Section], hovered: O
     }
     let Some((si, ri)) = secs.iter().enumerate().find_map(|(si, s)| s.rows.iter().position(|r| r.key == key).map(|ri| (si, ri))) else { return };
     let p = app.p;
-    egui::Area::new(egui::Id::unique("strip-card")).order(egui::Order::Foreground).fixed_pos(card.min).show(&ctx, |ui| {
+    let shown = egui::Area::new(egui::Id::unique("strip-card")).order(egui::Order::Foreground).fixed_pos(card.min).show(&ctx, |ui| {
         ux_side::surface_frame(&p, menu_pad()).show(ui, |ui| {
             let w = CARD_W - menu_pad() * 2.0;
             ui.set_width(w);
@@ -320,4 +320,6 @@ fn hover_card(ui: &mut egui::Ui, app: &mut YaacApp, secs: &[Section], hovered: O
             crate::sidebar::row(ui, app, &secs[si], ri, r, None, now, actions);
         });
     });
+    // The card is a surface; its row records its own hit.
+    crate::anchors::record(&ctx, "sidebar.rail-preview", crate::anchors::Anchor { visual: shown.response.rect, hit: None, text: None });
 }
