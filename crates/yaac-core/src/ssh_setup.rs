@@ -320,6 +320,17 @@ pub enum Phase {
     Unreached(String),
 }
 
+/// The SSH operation running while the setup is in [`Phase::Working`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Work {
+    Reach,
+    Probe,
+    SignIn,
+    Install,
+    Verify,
+    CleanUp,
+}
+
 /// The setup of one connection.
 #[derive(Clone, Debug)]
 pub struct SshSetup {
@@ -331,6 +342,7 @@ pub struct SshSetup {
     pub steps: Vec<StepLine>,
     /// The method chosen at the sign-in step (kept to grey it as completed afterwards).
     pub method: SignInMethod,
+    work: Work,
     host_key: Option<HostKey>,
     installed: Option<InstalledKey>,
     today: String,
@@ -345,7 +357,7 @@ impl SshSetup {
     /// A setup for `conn`; `now` (seconds since the epoch) dates the record.
     pub fn new(conn: SshConn, now: i64) -> Self {
         let today = crate::time::format_rfc3339(now).chars().take(10).collect();
-        Self { conn, phase: Phase::Form, steps: Vec::new(), method: SignInMethod::Password, host_key: None, installed: None, today }
+        Self { conn, phase: Phase::Form, steps: Vec::new(), method: SignInMethod::Password, work: Work::Reach, host_key: None, installed: None, today }
     }
 
     /// Date the record in the host's local time zone (D91): `now` is the same instant given
@@ -359,17 +371,21 @@ impl SshSetup {
         self.steps.push(StepLine { mark, text: text.into(), detail });
     }
 
+    /// The operation in progress, if any.
+    pub fn work(&self) -> Option<Work> {
+        matches!(self.phase, Phase::Working).then_some(self.work)
+    }
+
     /// The step being waited on, as a "current" line (drawn after [`SshSetup::steps`]).
     pub fn current(&self) -> Option<StepLine> {
         let text = match &self.phase {
-            Phase::Working => match self.steps.last().map(|l| l.text.as_str()) {
-                None => format!("Reaching {}…", self.conn.host),
-                Some(t) if t.starts_with("Reached") => "Confirming the server…".to_owned(),
-                Some(t) if t.starts_with("Server confirmed") => "Trying to sign in without a password…".to_owned(),
-                Some(t) if t.starts_with("Signed in") => format!("Installing YAAC's key for {}…", self.conn.user),
-                Some(t) if t.starts_with("Installed") => "Checking that the key works…".to_owned(),
-                Some(t) if t.starts_with("Verified") && self.installed.is_some() => "Removing the key again…".to_owned(),
-                _ => format!("Signing in to {}…", self.conn.host),
+            Phase::Working => match self.work {
+                Work::Reach => format!("Reaching {}…", self.conn.host),
+                Work::Probe => "Trying to sign in without a password…".to_owned(),
+                Work::SignIn => format!("Signing in to {}…", self.conn.host),
+                Work::Install => format!("Installing YAAC's key for {}…", self.conn.user),
+                Work::Verify => "Checking that the key works…".to_owned(),
+                Work::CleanUp => "Removing the key again…".to_owned(),
             },
             Phase::ConfirmHost(_) => "Confirm this is the right server".to_owned(),
             Phase::SignIn { .. } => "Sign in once so YAAC can set up password-less access".to_owned(),
@@ -390,6 +406,7 @@ impl SshSetup {
         }
         self.steps.clear();
         self.phase = Phase::Working;
+        self.work = Work::Reach;
         backend.reach(&self.conn);
     }
 
@@ -398,6 +415,7 @@ impl SshSetup {
         let Phase::ConfirmHost(key) = self.phase.clone() else { return };
         self.line(StepMark::Done, "Server confirmed", None);
         self.phase = Phase::Working;
+        self.work = Work::Probe;
         backend.probe(&self.conn, &key);
     }
 
@@ -412,6 +430,7 @@ impl SshSetup {
             Credential::KeyFile { .. } => SignInMethod::KeyFile,
         };
         self.phase = Phase::Working;
+        self.work = Work::SignIn;
         backend.sign_in(&self.conn, credential);
     }
 
@@ -458,6 +477,7 @@ impl SshSetup {
                 };
                 self.line(StepMark::Done, format!("Signed in with {with}"), None);
                 self.phase = Phase::Working;
+                self.work = Work::Install;
                 backend.install_key(&self.conn);
             }
             // Nothing was changed on the server: show the SSH error and let the user try again.
@@ -466,6 +486,7 @@ impl SshSetup {
                 self.line(StepMark::Done, format!("Installed YAAC's key for {}", self.conn.user), None);
                 self.installed = Some(key.clone());
                 self.phase = Phase::Working;
+                self.work = Work::Verify;
                 backend.verify(&self.conn, &key);
             }
             StepReport::KeyInstalled(Err(e)) => {
@@ -485,6 +506,7 @@ impl SshSetup {
                 match self.installed.clone() {
                     Some(key) => {
                         self.phase = Phase::Working;
+                        self.work = Work::CleanUp;
                         backend.remove_key(&self.conn, &key);
                     }
                     None => self.phase = Phase::Failed { cleaned_up: false },

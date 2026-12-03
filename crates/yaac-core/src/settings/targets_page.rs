@@ -765,10 +765,7 @@ pub fn setup_flow(setup: &SshSetup, input: SetupInput<'_>) -> Flow {
             flow
         }
         Phase::Working => {
-            let probing = setup
-                .steps
-                .last()
-                .is_some_and(|step| step.text == "Server confirmed");
+            let probing = setup.work() == Some(crate::ssh_setup::Work::Probe);
             Flow::new(
                 if probing { Step::Probe } else { Step::Progress },
                 "Add SSH server",
@@ -983,6 +980,32 @@ mod tests {
         assert_eq!(wire["fields"][0]["id"], "password");
         assert!(wire["fields"][0].get("value").is_none());
         assert_eq!(serde_json::from_value::<Flow>(wire).unwrap(), flow);
+    }
+
+    #[test]
+    fn probe_step_follows_the_work_instead_of_the_copy() {
+        use crate::demo::ssh::{ScriptedSsh, SshScript};
+        let conn = SshConn {
+            name: "devbox".into(),
+            user: "dev".into(),
+            host: "dev.example".into(),
+            port: 22,
+        };
+        let mut setup = SshSetup::new(conn, 0);
+        let mut backend = ScriptedSsh::new(SshScript::Happy);
+        setup.start(&mut backend);
+        let input = || SetupInput {
+            host: "dev.example",
+            port: "22",
+            method: SignInMethod::Password,
+            password_revealed: false,
+            local_key_picker: false,
+        };
+        assert_eq!(setup_flow(&setup, input()).step, Step::Progress);
+        setup.pump(&mut backend);
+        setup.confirm_host(&mut backend);
+        setup.steps.last_mut().unwrap().text.clear();
+        assert_eq!(setup_flow(&setup, input()).step, Step::Probe);
     }
 
     #[test]
