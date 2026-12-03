@@ -1941,18 +1941,7 @@ fn activity_line(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, t: &Trans
                 }
                 if !tc.output.is_empty() {
                     let out = bounded(&tc.output);
-                    // Output: mono 13/20 on the code surface (radius 8, padding 12).
-                    #[allow(clippy::cast_possible_truncation, reason = "a token")]
-                    let pad = yaac_core::design::space::M as i8;
-                    let fr = egui::Frame::NONE.fill(p.code_bg).corner_radius(yaac_core::design::radius::CARD).inner_margin(Margin::same(pad)).show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        // On the mono role's 20 lines: one line is 12 + 20 + 12.
-                        let mono = yaac_core::design::text::MONO;
-                        let mut job = egui::text::LayoutJob::single_section(out.to_string(), egui::TextFormat { font_id: theme::mono(mono.size), color: p.text, line_height: Some(mono.line), ..Default::default() });
-                        job.wrap.max_width = ui.available_width();
-                        sc.job(ui, job, p.text);
-                    });
-                    markdown::copy_button(ui, &p, fr.response.rect, &tc.output, ui.scope_id().with(("out-copy", &item.id)));
+                    code_surface(ui, &mut sc, &p, &out, &tc.output, ui.scope_id().with(("out-copy", &item.id)));
                 }
                 if tc.output_truncated {
                     sc.text(ui, &format!("Output is longer ({} bytes); the rest is on the target.", tc.output_bytes.unwrap_or(0)), small.clone(), p.text2);
@@ -2058,6 +2047,22 @@ fn activity_line(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, t: &Trans
             v.ui.expansion.toggle_line(key, &l.id);
         }
     }
+}
+
+/// A code surface (a tool's output, a raw call's input or output): mono 13 on the role's 20
+/// lines, padding 12, radius 8, `Copy` over its top right copying `copy` (the whole text when
+/// `shown` is cut). One line is 12 + 20 + 12.
+fn code_surface(ui: &mut egui::Ui, sc: &mut SelCx<'_>, p: &Palette, shown: &str, copy: &str, copy_id: egui::Id) {
+    use yaac_core::design::{radius, space, text::MONO};
+    #[allow(clippy::cast_possible_truncation, reason = "a token")]
+    let pad = space::M as i8;
+    let fr = egui::Frame::NONE.fill(p.code_bg).corner_radius(radius::CARD).inner_margin(Margin::same(pad)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        let mut job = egui::text::LayoutJob::single_section(shown.to_owned(), egui::TextFormat { font_id: theme::mono(MONO.size), color: p.text, line_height: Some(MONO.line), ..Default::default() });
+        job.wrap.max_width = ui.available_width();
+        sc.job(ui, job, p.text);
+    });
+    markdown::copy_button(ui, p, fr.response.rect, copy, copy_id);
 }
 
 /// The guide down an open body, 12 left of its text: clicking it (or the line) closes it, so
@@ -2184,13 +2189,11 @@ fn call_detail(
             if body.is_empty() {
                 continue;
             }
-            v.sel(unit).text(ui, label, small.clone(), p.text2);
-            let mut sc = v.sel(unit);
-            let fr = egui::Frame::NONE.fill(p.code_bg).corner_radius(4).inner_margin(Margin::symmetric(8, 6)).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                sc.text(ui, body, theme::mono(size::MONO - 1.0), p.text2);
+            body_line(ui, CAPTION.line, |ui| {
+                v.sel(unit).text(ui, label, small.clone(), p.text2);
             });
-            markdown::copy_button(ui, &p, fr.response.rect, body, ui.scope_id().with(("raw-copy", &item.id, label)));
+            let copy = ui.scope_id().with(("raw-copy", &item.id, label));
+            code_surface(ui, &mut v.sel(unit), &p, body, body, copy);
         }
         if tc.output_truncated {
             let notice = tc.output_bytes.map_or_else(

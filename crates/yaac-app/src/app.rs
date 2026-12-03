@@ -145,6 +145,19 @@ pub(crate) struct UiState {
     /// What the floating pill drew last frame: its icons and its "more" item (D168).
     pub pill_icons: usize,
     pub pill_more: Option<egui::Rect>,
+    /// The keyboard is on the pill: the index of its icon that had the focus. The card it
+    /// opened stays open, Enter or Down moves the focus to the card's first control (Dock),
+    /// Esc gives it back to this icon and closes the card.
+    pub pill_keys: Option<usize>,
+    /// The card was entered from the pill by keyboard (that icon's index): Esc goes back.
+    pub card_keys: Option<usize>,
+    /// Focus this pill icon when the pill is next drawn.
+    pub pill_focus: Option<usize>,
+    /// Focus the card's Dock when it is next drawn.
+    pub card_focus_dock: bool,
+    /// Esc gave the focus back to this pill icon: its focus does not open the card again until
+    /// Enter or Down (or the focus moves on).
+    pub pill_quiet: Option<usize>,
     /// The card opens scrolled to the agents the pill hides (the pointer came from "more").
     pub card_to_hidden: bool,
     /// The docked panel's "N finished" folds that are open, by relation (D168).
@@ -379,6 +392,11 @@ impl UiState {
             dock_preview: crate::agents_ui::DockPreview::default(),
             pill_icons: 0,
             pill_more: None,
+            pill_keys: None,
+            card_keys: None,
+            pill_focus: None,
+            card_focus_dock: false,
+            pill_quiet: None,
             card_to_hidden: false,
             dock_folds_open: [false; 3],
             dock_to_fold: false,

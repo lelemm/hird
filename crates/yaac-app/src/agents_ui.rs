@@ -290,6 +290,9 @@ pub(crate) fn floating(ctx: &egui::Context, app: &mut YaacApp, thread: Rect, pan
                         ui.spacing_mut().item_spacing.x = 0.0;
                         ui.add_space(CARD_ROW_INSET);
                         let d = quiet_button(ui, &p, "Dock", "agents.dock-button").on_hover_text("Pin to the side");
+                        if std::mem::take(&mut app.ui.card_focus_dock) {
+                            d.request_focus();
+                        }
                         any_focus |= d.has_focus();
                         if d.clicked() {
                             actions.push(Action::Panel(PanelInput::Dock));
@@ -337,6 +340,12 @@ pub(crate) fn floating(ctx: &egui::Context, app: &mut YaacApp, thread: Rect, pan
                         // The budget, on the pill too (D164): its card has Continue.
                         widgets::mark(ui, &p, Mark::Paused, BUDGET_H).on_hover_text("Agent budget reached · Continue in this card");
                     }
+                    let mut icon = 0;
+                    // Back on the pill by Esc: Enter or Down opens the card at its Dock (taken
+                    // here, before the icon would read Enter as a click).
+                    let reopen = app.ui.pill_quiet.is_some()
+                        && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter) | i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown));
+                    let mut quiet_focused = false;
                     for (i, c) in pl.clusters.iter().enumerate() {
                         if i > 0 {
                             hairline(ui, &p);
@@ -346,7 +355,24 @@ pub(crate) fn floating(ctx: &egui::Context, app: &mut YaacApp, thread: Rect, pan
                         resp.on_hover_text(c.relation.heading());
                         for row in &c.rows {
                             let (r, resp) = ui.allocate_exact_size(vec2(32.0, PILL_ROW), Sense::click());
-                            any_focus |= resp.has_focus();
+                            if app.ui.pill_focus == Some(icon) {
+                                app.ui.pill_focus = None;
+                                resp.request_focus();
+                            }
+                            let quiet = app.ui.pill_quiet == Some(icon);
+                            if resp.has_focus() && quiet && !reopen {
+                                // Returned here by Esc: the card stays closed.
+                                quiet_focused = true;
+                            } else if resp.has_focus() {
+                                // The keyboard is on the pill (its card opens on focus).
+                                app.ui.pill_keys = Some(icon);
+                                any_focus = true;
+                                if quiet {
+                                    app.ui.pill_quiet = None;
+                                    app.ui.card_focus_dock = true;
+                                }
+                            }
+                            icon += 1;
                             harness_icon(ui.painter(), r.center(), 22.0, row, &p);
                             if let Some(f) = row.flow {
                                 arrow(ui.painter(), pos2(r.right() - 1.0, r.top() + 8.0), f, &p);
@@ -357,6 +383,9 @@ pub(crate) fn floating(ctx: &egui::Context, app: &mut YaacApp, thread: Rect, pan
                                 actions.push(Action::Open(k.clone()));
                             }
                         }
+                    }
+                    if !quiet_focused && app.ui.pill_focus.is_none() {
+                        app.ui.pill_quiet = None;
                     }
                     if pl.more.hidden > 0 {
                         if !pl.clusters.is_empty() {
@@ -371,6 +400,42 @@ pub(crate) fn floating(ctx: &egui::Context, app: &mut YaacApp, thread: Rect, pan
         });
     });
     app.ui.card_to_hidden = to_hidden;
+    if card {
+        // From the pill by keyboard: the card holds the keys until a control in it has them.
+        let focused_elsewhere = !any_focus && ctx.memory(|m| m.focused()).is_some();
+        if any_focus || focused_elsewhere {
+            if any_focus && let Some(i) = app.ui.pill_keys.take() {
+                app.ui.card_keys = Some(i);
+            }
+            if focused_elsewhere {
+                app.ui.pill_keys = None;
+                app.ui.card_keys = None;
+            }
+        }
+        if app.ui.pill_keys.is_some() {
+            any_focus = true;
+            let n = egui::Modifiers::NONE;
+            if ctx.input_mut(|i| i.consume_key(n, egui::Key::Enter) | i.consume_key(n, egui::Key::ArrowDown)) {
+                app.ui.card_focus_dock = true;
+                ctx.request_repaint();
+            }
+        }
+        // Esc in the card entered by keyboard: back to the pill's icon, the card closed.
+        if let Some(i) = app.ui.pill_keys.or(app.ui.card_keys)
+            && ctx.input_mut(|inp| inp.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        {
+            app.ui.pill_keys = None;
+            app.ui.card_keys = None;
+            app.ui.pill_focus = Some(i);
+            app.ui.pill_quiet = Some(i);
+            app.ui.hover.close();
+            actions.push(Action::Panel(PanelInput::Leave));
+            ctx.request_repaint();
+            any_focus = false;
+        }
+    } else if app.ui.pill_focus.is_none() && !any_focus {
+        app.ui.pill_keys = None;
+    }
     if !card {
         app.ui.pill_icons = pl.icons();
         app.ui.pill_more = more_rect;

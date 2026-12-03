@@ -405,3 +405,51 @@ fn menus_and_the_dock_by_keyboard() {
     key(&ctx, &mut app, Key::Enter, Modifiers::NONE);
     assert!(since(&app, n).iter().any(|a| matches!(a, Action::Panel(PanelInput::Undock))), "{:?}", since(&app, n));
 }
+
+/// Dock by keyboard: Tab onto a pill icon opens its card; Enter (or Down) moves the focus to
+/// the card's first control, Dock; Tab walks on to Mark all as read; Esc gives the focus back
+/// to the pill's icon and closes the card; then Enter on Dock docks.
+#[test]
+fn the_pill_hands_the_keyboard_to_its_card() {
+    let ctx = egui::Context::default();
+    let mut app = app(&ctx);
+    app.apply(vec![Action::Open(threads::orchestrator())]);
+    app.ui.panel = PanelMode::Pill;
+    settle(&ctx, &mut app);
+    frame(&ctx, &mut app, vec![Event::PointerGone]);
+    let mut tabs = 0;
+    while app.ui.panel != PanelMode::Card {
+        key(&ctx, &mut app, Key::Tab, Modifiers::NONE);
+        tabs += 1;
+        assert!(tabs < 150, "Tab never reaches the pill");
+    }
+    settle(&ctx, &mut app);
+    assert_eq!(app.ui.panel, PanelMode::Card, "the card stays open while the keyboard is on the pill");
+    let focused = |ctx: &egui::Context| ctx.memory(|m| m.focused()).and_then(|id| ctx.read_response(id)).map(|r| r.rect);
+    key(&ctx, &mut app, Key::Enter, Modifiers::NONE);
+    settle(&ctx, &mut app);
+    let dock = hit(&ctx, "agents.dock-button");
+    assert_eq!(focused(&ctx), Some(dock), "Enter: the focus on Dock");
+    // Tab: the card's next control (Mark all as read when something is unseen, else its first
+    // row); the card stays open.
+    key(&ctx, &mut app, Key::Tab, Modifiers::NONE);
+    settle(&ctx, &mut app);
+    let next = focused(&ctx).expect("a control in the card has the focus");
+    assert_ne!(next, dock);
+    assert!(next.left() >= dock.left() - 300.0 && next.right() <= 1280.0, "{next:?}");
+    assert_eq!(app.ui.panel, PanelMode::Card, "the card stays open while a control in it has the focus");
+    // Esc: back to the pill's icon, the card closed (and staying closed).
+    key(&ctx, &mut app, Key::Escape, Modifiers::NONE);
+    settle(&ctx, &mut app);
+    assert_eq!(app.ui.panel, PanelMode::Pill, "Esc closes the card");
+    let on = focused(&ctx).expect("a focused widget");
+    assert!(on.left() > 1180.0 && on.width() <= 32.0, "the pill's icon has the focus: {on:?}");
+    // Down this time, then Enter on Dock.
+    key(&ctx, &mut app, Key::ArrowDown, Modifiers::NONE);
+    settle(&ctx, &mut app);
+    assert_eq!(focused(&ctx), Some(hit(&ctx, "agents.dock-button")), "Down: the focus on Dock");
+    let n = app.ui.applied.len();
+    key(&ctx, &mut app, Key::Enter, Modifiers::NONE);
+    assert!(since(&app, n).iter().any(|a| matches!(a, Action::Panel(PanelInput::Dock))), "{:?}", since(&app, n));
+    assert_eq!(app.ui.panel, PanelMode::Docked);
+}
