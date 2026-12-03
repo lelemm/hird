@@ -242,7 +242,7 @@ interface ThreadState {
   /** A running turn yaacd did not start. */
   foreignTurn: TurnId | null;
   /** Its ending is known and still waiting for the session journal. */
-  finishing: Set<TurnId>;
+  finishing: Map<TurnId, Promise<boolean>>;
   /** Another client drove this thread; cleared only when Codex unloads it. */
   foreignSeen: boolean;
   /** A voice call YAAC started is live in this thread: turns that start meanwhile are its. */
@@ -418,7 +418,7 @@ export class CodexProvider implements HarnessProvider {
   private inputInterrupted = false;
   private readonly inputStop = new AbortController();
   private readonly terminalInput: Array<{ event: TerminalInput; bytes: number }> = [];
-  private readonly terminalWrites = new Set<Promise<void>>();
+  private readonly terminalWrites = new Set<Promise<boolean>>();
   private terminalDrain?: Promise<void>;
 
   private emit(ev: ProviderEvent): boolean {
@@ -434,9 +434,9 @@ export class CodexProvider implements HarnessProvider {
     this.conn?.close();
   }
 
-  private emitTerminal(event: TerminalInput, committed: () => void): void {
-    let resolve!: () => void;
-    const barrier = new Promise<void>((finish) => { resolve = finish; });
+  private emitTerminal(event: TerminalInput, committed: () => void): Promise<boolean> {
+    let resolve!: (confirmed: boolean) => void;
+    const barrier = new Promise<boolean>((finish) => { resolve = finish; });
     this.terminalWrites.add(barrier);
     const persisted = (error?: unknown) => {
       if (!this.terminalWrites.delete(barrier)) return;
@@ -446,15 +446,16 @@ export class CodexProvider implements HarnessProvider {
           this.ctx.log(`could not journal Codex ${event.type}: ${error}`);
         } else committed();
       } finally {
-        resolve();
+        resolve(error === undefined);
       }
     };
     const input = { ...this.shellAlias(event), persisted } as TerminalInput;
-    if (this.terminalInput.length === 0 && this.sendTerminal(input)) return;
+    if (this.terminalInput.length === 0 && this.sendTerminal(input)) return barrier;
     const bytes = incomingBytes(input);
     if (this.persistence.reserveReadAhead(bytes, true)) this.terminalInput.push({ event: input, bytes });
     else persisted(new Error("Codex terminal input reserve is full"));
     this.recoverInputOnReconnect();
+    return barrier;
   }
 
   private sendTerminal(event: TerminalInput): boolean {
@@ -688,7 +689,7 @@ export class CodexProvider implements HarnessProvider {
         ownTurn: null,
         ownOrigin: "user",
         foreignTurn: null,
-        finishing: new Set(),
+        finishing: new Map(),
         foreignSeen: false,
         lastForeignTurn: null,
         starting: false,
@@ -1297,6 +1298,11 @@ export class CodexProvider implements HarnessProvider {
         st.held = st.held.filter((h) => !later.includes(h));
         try {
           this.flushHeld(st);
+          const ending = st.finishing.get(turn);
+          if (ending) {
+            if (!await ending) throw new Error("the previous Codex turn's ending could not be recorded");
+            this.connectionStore(conn);
+          }
           if (st.ownTurn || st.foreignTurn || st.turnsSeen.has(accepted.id)) {
             throw new Error("Codex returned a turn that YAAC could not claim");
           }
@@ -2253,7 +2259,6 @@ export class CodexProvider implements HarnessProvider {
     const native = st.native;
     const turnId = turn.id;
     if (st.finishing.has(turnId)) return;
-    st.finishing.add(turnId);
     if (st.plan?.turnId === turnId) {
       if (this.emit({ type: "itemCompleted", thread: native, item: { ...st.plan, status: "completed" } as Item })) st.plan = null;
     }
@@ -2279,7 +2284,7 @@ export class CodexProvider implements HarnessProvider {
         st.compact.finish(new Error(error ?? "Codex did not confirm compaction"));
       }
     }
-    this.emitTerminal({ type: "turnCompleted", thread: native, turnId, status, error, usage, at: new Date().toISOString() }, () => {
+    const completion = this.emitTerminal({ type: "turnCompleted", thread: native, turnId, status, error, usage, at: new Date().toISOString() }, () => {
       st.finishing.delete(turnId);
       if (whose === "own" && st.ownTurn === turnId) {
         st.ownTurn = null;
@@ -2300,6 +2305,7 @@ export class CodexProvider implements HarnessProvider {
       if (st.shell && (st.shell.turn === turnId || st.shell.answer === turnId)) delete st.shell;
       this.publishControl(st);
     });
+    if ((whose === "own" ? st.ownTurn : st.foreignTurn) === turnId) st.finishing.set(turnId, completion);
   }
 }
 

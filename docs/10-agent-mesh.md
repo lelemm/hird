@@ -622,7 +622,8 @@ instructions for replying with `send_message`. Both transcripts link to that add
 
 - Codex app-server takes `turn/start` with empty user input and a retained
   `codex_app.send_message_to_thread` tool output. It can accept the output inside a running
-  turn or start an idle one.
+  turn or start an idle one. If the running turn ended as it accepted the input, YAAC waits
+  for that ending's journal barrier before adopting the turn returned by Codex.
 - Claude Code accepts `priority: next` and peer origin on the SDK input stream, with a
   `cross-session-message` envelope. Its command lifecycle acknowledges the submission. It
   may fold the message in at a tool boundary or run it after the current reply.

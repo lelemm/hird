@@ -285,3 +285,62 @@ for (const [terminal, stopWhileWaiting] of [["turn", false], ["request", false],
     }
   });
 }
+
+test("a Codex peer follow-on waits for the previous turn's journal ending", async () => {
+  const home = tmpHome("cx-follow-on-");
+  const fake = await FakeCodex.start(path.join(home, "cc.sock"));
+  let d: Awaited<ReturnType<typeof startDaemon>> | undefined;
+  let c: Awaited<ReturnType<typeof client>> | undefined;
+  let delivery: Promise<string | null> | undefined;
+  const normalSync = Persistence.prototype.syncOpenFile;
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  try {
+    backend(fake, home, path.join(home, "native-store"));
+    fake.handlers.set("initialize", () => ({ userAgent: "codex/0.172.0", codexHome: path.join(home, "native-store"), platformFamily: "unix", platformOs: "linux" }));
+    d = await startDaemon(home, options);
+    c = await client(d);
+    const { instance } = await c.request("providerInstance/add", { opId: opId(), kind: "codex", endpoint: { socket: fake.socket } });
+    const { threadId } = await c.request("thread/start", { opId: opId(), instance: instance.id, cwd: home, input: text("first") });
+    const rt = d.core.thread(threadId)!;
+    const following = "follow-on-turn";
+    fake.handlers.set("turn/start", () => {
+      fake.push({ method: "turn/completed", params: { threadId: native, turn: { id: turn, status: "completed", items: [] } } });
+      fake.push({ method: "turn/started", params: { threadId: native, turn: { id: following, status: "inProgress" } } });
+      return { turn: { id: following, status: "inProgress" } };
+    });
+    let entered = false;
+    Persistence.prototype.syncOpenFile = async function(fd, kind, directory) {
+      if (kind === "journal/events.jsonl" && !entered) {
+        entered = true;
+        await held;
+      }
+      return normalSync.call(this, fd, kind, directory);
+    };
+    let handedOn = false;
+    delivery = d.core.deliverPeer(rt, { input: text("peer body"), mesh: [
+      { id: "m_follow", kind: "message", from: "other-target/peer", fromLabel: "Peer", text: "peer body" },
+    ] }, () => true, () => { handedOn = true; });
+    void delivery.catch(() => {});
+    await Promise.race([until(() => entered, "the previous turn's terminal journal write"), delivery.then(() => {
+      throw new Error("the peer handoff settled before the journal barrier");
+    })]);
+    assert.equal(handedOn, false);
+    assert.equal(rt.activeTurn, turn);
+    await c.request("ping");
+    release();
+    assert.equal(await delivery, following);
+    await until(() => rt.activeTurn === following && rt.journal?.entries().some(({ event }) => event.type === "turnStarted" && event.turnId === following));
+    const boundary = rt.journal!.entries().filter(({ event }) => event.type === "turnCompleted" || (event.type === "turnStarted" && event.turnId === following));
+    assert.deepEqual(boundary.map(({ event }) => "turnId" in event && [event.type, event.turnId]), [["turnCompleted", turn], ["turnStarted", following]]);
+    assert.equal(fake.requests("turn/start").length, 2);
+  } finally {
+    release();
+    await delivery?.catch(() => {});
+    Persistence.prototype.syncOpenFile = normalSync;
+    await c?.close();
+    await d?.stop("test cleanup");
+    await fake.close();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
