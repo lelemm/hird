@@ -25,6 +25,7 @@ pub(crate) fn show(ui: &mut Ui, app: &mut YaacApp) {
     ui.add_space(space::S);
     paragraph(ui, &p, GUIDANCE, text::CAPTION);
 
+    let confirming_remove = app.catalog_settings.confirmation;
     let rows = model::rows(&app.client.state.catalog_skills, disabled);
     let mut opened = None;
     ui.add_space(space::S);
@@ -57,7 +58,8 @@ pub(crate) fn show(ui: &mut Ui, app: &mut YaacApp) {
         app.catalog_settings.opener = None;
         ui.memory_mut(|memory| memory.request_focus(opener));
     }
-    if app.catalog_settings.confirmation
+    if confirming_remove
+        && app.catalog_settings.confirmation
         && let Some(draft) = &app.catalog_settings.draft
     {
         let view = model::remove_dialog(&draft.id, disabled);
@@ -378,6 +380,8 @@ fn editor(ui: &mut Ui, app: &mut YaacApp, disabled: Option<&str>) {
                     if quiet_setting_action(ui, p, rect, &id, label, label, disabled) {
                         if key == "remove" {
                             app.catalog_settings.confirmation = true;
+                            ui.memory_mut(|m| m.request_focus(Id::unique(&id)));
+                            ui.ctx().request_repaint();
                         } else {
                             app.catalog_settings.edit(None);
                         }
