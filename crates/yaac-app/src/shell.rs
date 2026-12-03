@@ -340,32 +340,17 @@ fn rename_dialog(ctx: &egui::Context, app: &mut YaacApp, actions: &mut Vec<Actio
     let p = app.p;
     let Some((key, mut title)) = app.ui.rename.take() else { return };
     let mut keep = true;
-    egui::Window::new("Rename thread")
-        .title_bar(false)
-        .collapsible(false)
-        .resizable(false)
-        .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
-        .frame(egui::Frame::popup(&ctx.global_style()).fill(p.raised).inner_margin(Margin::same(16)))
-        .show(ctx, |ui| {
-            ui.label(egui::RichText::new("Rename thread").font(theme::bold(size::SECTION + 1.0)));
-            ui.add_space(6.0);
-            let te = egui::TextEdit::singleline(&mut title)
-                .frame(egui::Frame::NONE.fill(p.faint).corner_radius(5).inner_margin(Margin::symmetric(8, 5)))
-                .desired_width(320.0);
-            let r = ui.add(te);
-            r.request_focus();
-            let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                if widgets::primary(ui, &p, "Rename", Some("Enter")).clicked() || enter {
-                    actions.push(Action::Rename(key.clone(), title.clone()));
-                    keep = false;
-                }
-                if widgets::plain(ui, &p, "Cancel", Some("Esc")).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                    keep = false;
-                }
-            });
-        });
+    for e in crate::ux_dialog::show(ctx, &p, &yaac_core::dialog_view::rename(&title)) {
+        match e {
+            crate::ux_dialog::Event::Edit(_, t) => title = t,
+            crate::ux_dialog::Event::Action(a) if a == "rename" => {
+                actions.push(Action::Rename(key.clone(), title.clone()));
+                keep = false;
+            }
+            crate::ux_dialog::Event::Action(_) => keep = false,
+            _ => {}
+        }
+    }
     if keep {
         app.ui.rename = Some((key, title));
     }
@@ -546,4 +531,33 @@ mod tests {
         let acts = pass(&ctx, &mut app, &[(egui::Key::Enter, N)]);
         assert!(matches!(acts.as_slice(), [Action::CreateProject(_)]), "{acts:?}");
     }
+
+    #[test]
+    fn rename_by_keyboard() {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::demo_app(&ctx);
+        let key = yaac_core::demo::threads::parser();
+        app.ui.rename = Some((key.clone(), "Try the new parser".into()));
+        let mut run = |app: &mut YaacApp, k: Option<egui::Key>| {
+            let mut acts = Vec::new();
+            let events = k.map(|k| egui::Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: N }).into_iter().collect();
+            ctx.run_ui(egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 800.0))), events, ..Default::default() }, |ui| {
+                rename_dialog(ui.ctx(), app, &mut acts);
+                crate::ux_dialog::end_pass(ui.ctx());
+            })
+            .textures_delta
+            .clear();
+            acts
+        };
+        run(&mut app, None);
+        run(&mut app, None);
+        let acts = run(&mut app, Some(egui::Key::Enter));
+        assert!(matches!(acts.as_slice(), [Action::Rename(k, t)] if *k == key && t == "Try the new parser"), "{acts:?}");
+        app.ui.rename = Some((key, "x".into()));
+        run(&mut app, None);
+        run(&mut app, None);
+        let acts = run(&mut app, Some(egui::Key::Escape));
+        assert!(acts.is_empty() && app.ui.rename.is_none());
+    }
+
 }
