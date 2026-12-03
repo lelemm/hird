@@ -747,8 +747,33 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
     let total = y + (card_y - start);
     // egui's bars are hidden: the transcript's scrollbar is painted below (spec-shell §1, the
     // 12 gutter at the region's right end, reserved always).
+    use yaac_core::design::{control, space};
+    // A brought-into-view question keeps its controls out of the jump button's band.
+    // Keep the reservation while the question is pending, including between focus moves.
+    let jump_band_id = egui::Id::unique(("question-jump-band", key));
+    let requested = app.ui.focus_card.as_ref().or(app.ui.scroll_to.as_ref());
+    let question = requested.cloned().or_else(|| ui.data(|d| d.get_temp::<yaac_protocol::ItemId>(jump_band_id)));
+    let question = question.filter(|id| {
+        let owner_item = t.item(id).or_else(|| bl.iter().find_map(|block| match block {
+            Block::Copy { worker, item } if yaac_core::copies::copy_id(worker, item) == *id => state.transcripts.get(worker)?.item(item),
+            _ => None,
+        }));
+        owner_item.is_some_and(|item| matches!(&item.body, ItemBody::Request(request)
+            if matches!(request.body, yaac_protocol::RequestBody::Question(_))
+                && request.state == yaac_protocol::RequestState::Pending))
+    });
+    let ended = app.ui.scroll_end || app.ui.at_end.as_ref().is_some_and(|(k, _)| k == key);
+    let focus_band = if let Some(question) = question.filter(|_| !preview && (!ended || requested.is_some())) {
+        ui.data_mut(|d| d.insert_temp(jump_band_id, question));
+        control::HEIGHT_SMALL + space::M
+    } else {
+        ui.data_mut(|d| d.remove::<yaac_protocol::ItemId>(jump_band_id));
+        0.0
+    };
+    let viewport_height = (ui.available_height() - focus_band).max(0.0);
     let mut sa = egui::ScrollArea::vertical()
         .id_salt(("transcript", key.to_string()))
+        .max_height(viewport_height)
         .auto_shrink([false, false])
         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
         .stick_to_bottom(!t.history_away);
@@ -798,7 +823,10 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
             // when it was last drawn. The bottom does not pull it away.
             let inner = ui.ctx().data(|d| d.get_temp::<(yaac_protocol::ItemId, f32)>(pin_inner_id(key))).filter(|(i, _)| *i == item).map_or(0.0, |(_, y)| y);
             // Clamped to the extent here, not by egui, which would spring back from beyond it.
-            let aim = yaac_core::timeline::item_target(tops[bi] + inner).min((total - ui.available_height()).max(0.0));
+            // Give the reserved band back to the card's launch spacing so the same rows
+            // remain visible when the jump button gets its own space.
+            let aimed = yaac_core::timeline::item_target(tops[bi] + inner + focus_band);
+            let aim = aimed.min((total - viewport_height).max(0.0));
             sa = sa.vertical_scroll_offset(aim).stick_to_bottom(false);
             ui.ctx().data_mut(|d| d.insert_temp(pin_watch_id(), item.clone()));
             pinned = Some((item, bi, inner, aim));
@@ -972,6 +1000,7 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
             Some(yaac_core::history::Anchor { item, offset: view.top() - tops[i] })
         });
     });
+    ui.add_space(focus_band);
     // Re-measure changed blocks before showing the frame.
     if changed {
         ui.ctx().request_discard("a transcript block changed height");
@@ -1089,13 +1118,13 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
         let binding = app.ui.bindings.label(yaac_core::commands::Cmd::JumpToBottom);
         // A quiet pill (popup fill, menu shadow) centred over the transcript's bottom edge, 12
         // above the composer (spec-shell §4).
-        use yaac_core::design::{control, depth, space, text as tx};
+        use yaac_core::design::{depth, text as tx};
         let font = theme::ui(tx::CAPTION.size);
         let label = ui.fonts_mut(|f| f.layout_no_wrap(text.clone(), font.clone(), p.text));
         let hint = (!binding.is_empty()).then(|| ui.fonts_mut(|f| f.layout_no_wrap(binding.clone(), font, p.text2)));
         let width_hint = hint.as_ref().map_or(0.0, |g| g.size().x + space::S);
         let size = vec2(label.size().x + width_hint + control::PAD_X * 2.0, control::HEIGHT_SMALL);
-        let r = Rect::from_center_size(pos2(x0 + width / 2.0, area.bottom() + space::S - space::M - size.y / 2.0), size);
+        let r = Rect::from_center_size(pos2(x0 + width / 2.0, area.bottom() + focus_band + space::S - space::M - size.y / 2.0), size);
         let resp = ui.interact(r, ui.scope_id().with(("jump-to-bottom", key.to_string())), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
         let st = crate::ux::interaction(&resp);
         let d = depth::MENU;
