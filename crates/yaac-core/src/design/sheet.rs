@@ -9,13 +9,14 @@
 use serde::Serialize;
 use serde_json::Value;
 
-use super::{Interaction, control, menu, row, space, text};
+use super::{Interaction, control, depth, menu, row, space, text};
+use crate::dialog_view::{self as dv, Action, Block, Control, DialogView, DialogWidth, MenuEntry, Span};
 
 /// A rectangle in logical units: x, y, width, height.
 pub type Rect = [f32; 4];
 
 /// The pages, by id. The screenshot scene of page `p` is `ux-states-<p>`.
-pub const PAGES: [&str; 5] = ["rows", "dock", "controls", "disclosure", "icons"];
+pub const PAGES: [&str; 6] = ["rows", "dock", "controls", "disclosure", "icons", "dialog"];
 
 /// Every page's size in logical units.
 pub const SIZE: [f32; 2] = [1280.0, 800.0];
@@ -93,6 +94,9 @@ pub enum Component {
     /// One icon of the table: the glyph at 16 and at 12, its name and codepoint.
     Icon(IconCell),
     ShowMore(Reveal),
+    /// A whole dialog: its card from the cell's top-left, never taller than the cell (its body
+    /// scrolls beyond that), with states forced on its parts.
+    Dialog(DialogCell),
     /// A dialog section: `Show transcript preview` ↔ `Hide preview`.
     SectionToggle(Reveal),
 }
@@ -247,8 +251,10 @@ pub enum ButtonVariant {
     Primary,
     /// Text with a hover fill.
     Quiet,
-    /// Quiet, in the failed colour (filled only in a confirmation).
+    /// Quiet, in the failed colour.
     Danger,
+    /// Filled in the failed colour: a confirmation's destructive primary (never on Enter).
+    Destructive,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -459,6 +465,22 @@ pub struct Reveal {
     pub open: String,
 }
 
+/// A dialog in a sheet: the shared descriptor and the states forced on its parts (by part:
+/// `action.cancel`, `field.name`).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DialogCell {
+    pub view: DialogView,
+    pub parts: Vec<PartState>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PartState {
+    pub part: String,
+    pub state: Interaction,
+}
+
 /// The page with this id.
 pub fn page(id: &str) -> Option<Page> {
     match id {
@@ -467,6 +489,7 @@ pub fn page(id: &str) -> Option<Page> {
         "controls" => Some(controls()),
         "disclosure" => Some(disclosure()),
         "icons" => Some(icons()),
+        "dialog" => Some(dialog()),
         _ => None,
     }
 }
@@ -1059,6 +1082,140 @@ fn icons() -> Page {
 
 /// Between the disclosure page's two halves.
 const XL_GAP: f32 = space::XL;
+
+/// The dialog primitives: a destructive confirmation as it opens (focus on Cancel), a form
+/// with a focused field, an invalid one, an S1 selector, an open disclosure and a disabled
+/// primary with its reason; a confirmation whose body scrolls; the filled danger button.
+fn dialog() -> Page {
+    let mut b = Builder::new("dialog");
+    let focus = Interaction { focused: true, ..Interaction::default() };
+    let part = |part: &str, state: Interaction| PartState { part: s(part), state };
+    let left = MARGIN;
+    let confirm_w = depth::DIALOG_CONFIRM;
+    let form_x = left + confirm_w + XL_GAP;
+    let top = MARGIN + CAPTION;
+
+    // A destructive confirmation, as it opens.
+    let mut del = DialogView::new("delete", "Delete “Fix frame decoder”?", DialogWidth::Confirm);
+    del.body = vec![
+        Block::prose("It leaves the sidebar, and its transcript is removed from devbox."),
+        Block::Check { name: s("harness"), label: s("Also delete the session in Codex"), checked: true, tip: None },
+        Block::warning("This cannot be undone."),
+    ];
+    del.actions = vec![Action::destructive("delete", "Delete"), Action::cancel()];
+    let confirm_h = 288.0;
+    b.captioned("confirm", "Destructive confirmation · as it opens (focus on Cancel)", [left, top, confirm_w, confirm_h], Interaction::default(), Component::Dialog(DialogCell { view: del, parts: vec![part("action.cancel", focus)] }));
+
+    // A confirmation whose body is taller than its room: the body scrolls under the title.
+    let mut long = DialogView::new("mode", "Let this agent act without asking?", DialogWidth::Confirm);
+    long.body = vec![
+        Block::Prose {
+            spans: vec![
+                Span { text: s("“Migrate auth module” will run in "), bold: false },
+                Span { text: s("Bypass permissions"), bold: true },
+                Span { text: s(": it edits files and runs commands without asking first."), bold: false },
+            ],
+        },
+        Block::fact("Thread", "Migrate auth module · orchestrator"),
+        Block::fact("Machine", "devbox"),
+        Block::fact("Folder", "~/src/auth-service"),
+        Block::prose("Its workers keep their own modes. You can change it back from the control row at any time."),
+        Block::warning("Commands run with your permissions on devbox."),
+    ];
+    long.actions = vec![Action::destructive("confirm", "Bypass permissions"), Action::cancel()];
+    let long_top = top + confirm_h + GROUP_GAP + CAPTION;
+    let long_h = 264.0;
+    b.captioned("scrolling", "Confirmation · a long body scrolls; title and actions stay", [left, long_top, confirm_w, long_h], Interaction::default(), Component::Dialog(DialogCell { view: long, parts: Vec::new() }));
+
+    // The filled danger button's states, in the third column.
+    let side_x = form_x + depth::DIALOG_FORM + XL_GAP;
+    let side_w = SIZE[0] - MARGIN - side_x;
+    let mut y = top;
+    let states = [
+        ("rest", "rest", Interaction::default()),
+        ("hover", "hover", Interaction { hovered: true, ..Interaction::default() }),
+        ("pressed", "pressed", Interaction { hovered: true, pressed: true, ..Interaction::default() }),
+        ("focus", "focus", focus),
+        ("disabled", "disabled", Interaction { disabled: true, ..Interaction::default() }),
+    ];
+    for (sid, sname, state) in states {
+        let c = Component::Button(Button { variant: ButtonVariant::Destructive, label: s("Delete"), hint: None });
+        b.captioned(format!("button-destructive.{sid}"), format!("Destructive · {sname}"), [side_x, y, side_w, control::HEIGHT], state, c);
+        y += control::HEIGHT + LINE_GAP + CAPTION;
+    }
+
+    // A form: a selector, a focused field, an invalid one, an open disclosure, a status row,
+    // and its primary disabled with the reason.
+    let model = |id: &str, label: &str, checked: bool, default: bool| MenuEntry::Item {
+        id: s(id),
+        label: s(label),
+        checked,
+        trailing: default.then(|| s("default")),
+        detail: None,
+        disabled: None,
+    };
+    let mut form = DialogView::new("fork", "Fork this thread", DialogWidth::Form);
+    form.body = vec![
+        Block::fact("From", "Migrate auth module · after “Run the migration on staging”").with_caption(Some("Today 14:32 · devbox")),
+        Block::Selector(dv::Selector {
+            name: s("dest"),
+            label: s("Continue with"),
+            value: s("Claude Code · claude-opus"),
+            reason: None,
+            menu: vec![
+                MenuEntry::Header { label: s("Codex · native") },
+                model("codex.gpt", "gpt-5", false, true),
+                MenuEntry::Header { label: s("Claude Code · handoff") },
+                model("claude.opus", "claude-opus", true, true),
+            ],
+        }),
+        Block::Group {
+            label: s("Name"),
+            value: dv::Value::Controls {
+                controls: vec![Control::Field { name: s("name"), value: s("Migrate auth module (Claude)"), placeholder: s("A name for the fork"), lines: 1, width: None, error: None }],
+            },
+            caption: None,
+        },
+        Block::Group {
+            label: s("Branch"),
+            value: dv::Value::Controls {
+                controls: vec![Control::Field {
+                    name: s("branch"),
+                    value: s("auth migration"),
+                    placeholder: s("fork/auth-migration"),
+                    lines: 1,
+                    width: None,
+                    error: Some(s("A branch name cannot contain spaces")),
+                }],
+            },
+            caption: None,
+        },
+        Block::info("A handoff starts a new conversation: the agent reads the transcript first."),
+        Block::Disclosure {
+            name: s("preview"),
+            closed: s("Show transcript preview"),
+            open: s("Hide preview"),
+            is_open: true,
+            body: Some(s("user: Run the migration on staging.\nassistant: Ran it: 14 tables, no errors.\nuser: Merge it when CI is green.")),
+            waiting: s("Reading the transcript…"),
+        },
+        Block::Group {
+            label: s("First message to the new agent"),
+            value: dv::Value::Controls { controls: vec![Control::Field { name: s("message"), value: String::new(), placeholder: s("What should it do next?"), lines: 3, width: None, error: None }] },
+            caption: None,
+        },
+    ];
+    form.actions = vec![Action::primary("fork", "Fork").no_hint().disabled(Some("Write the first message")), Action::cancel()];
+    let form_h = SIZE[1] - MARGIN - top;
+    b.captioned(
+        "form",
+        "Form · a field focused, one invalid, a disclosure open, the primary disabled with its reason",
+        [form_x, top, depth::DIALOG_FORM, form_h],
+        Interaction::default(),
+        Component::Dialog(DialogCell { view: form, parts: vec![part("field.name", focus), part("field.dest", Interaction { hovered: true, ..Interaction::default() })] }),
+    );
+    b.page
+}
 
 #[cfg(test)]
 mod tests {
