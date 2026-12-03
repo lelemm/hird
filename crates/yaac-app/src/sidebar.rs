@@ -653,7 +653,7 @@ fn status(ui: &mut egui::Ui, app: &mut YaacApp, now: i64, room: Rect, actions: &
         crate::anchors::record(ui.ctx(), "menu.surface.sidebar.usage", crate::anchors::Anchor { visual: shown.response.rect, hit: None, text: None });
     }
     if demo {
-        app.ui.toggle_menu(Menu::Demo);
+        open_demo(ui.ctx(), app);
         egui::Popup::close_id(ui.ctx(), popup_id);
     }
     if app.demo.is_some() {
@@ -763,6 +763,14 @@ fn search_field(ui: &mut egui::Ui, app: &mut YaacApp, rect: Rect, enabled: bool)
         hit(2.0).left()
     };
     let edit = Rect::from_min_max(pos2(a.text_x, rect.center().y - text::UI.line / 2.0), pos2(icons_left - space::XS, rect.center().y + text::UI.line / 2.0));
+    // Esc clears the query and keeps the caret in the field. egui drops a text field's focus
+    // on Esc before the pass reaches it, so the focus the field had last pass decides.
+    let had_focus = egui::Id::unique("sidebar-search-had-focus");
+    let focused_before = ui.ctx().data(|d| d.get_temp::<bool>(had_focus)).unwrap_or(false);
+    if focused_before && !app.ui.search.is_empty() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        app.ui.search.clear();
+        app.ui.focus_search = true;
+    }
     let te = egui::TextEdit::singleline(&mut app.ui.search)
         .id(search_field_id())
         .interactive(enabled)
@@ -774,13 +782,11 @@ fn search_field(ui: &mut egui::Ui, app: &mut YaacApp, rect: Rect, enabled: bool)
         .align(egui::Align2::LEFT_CENTER)
         .desired_width(edit.width());
     let r = ui.put(edit, te);
+    let focused_now = r.has_focus();
+    ui.ctx().data_mut(|d| d.insert_temp(had_focus, focused_now));
     if app.ui.focus_search {
         r.request_focus();
         app.ui.focus_search = false;
-    }
-    // Esc clears the query (and keeps the caret in the field).
-    if r.has_focus() && !app.ui.search.is_empty() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
-        app.ui.search.clear();
     }
     let focused = r.has_focus() || ux_side::forced("sidebar.search").focused;
     if focused {
@@ -880,6 +886,10 @@ fn header(ui: &mut egui::Ui, app: &mut YaacApp, s: &Section, rect: Rect, actions
         menu: has_menu,
     };
     let painted = ux_side::group_head(ui, &p, rect, st, &g);
+    // Its Retry (an offline machine's group): the word's hit, as the state sheet records it.
+    if let Some(r) = painted.retry {
+        ux_side::record_visible(ui, format!("{anchor}.retry"), Painted { visual: r, hit: r, text: None });
+    }
     // A header that neither toggles nor has a menu is a label.
     if can_toggle || has_menu {
         ux_side::record_visible(ui, anchor, painted.whole);
@@ -1335,11 +1345,26 @@ fn selection_menu(ui: &egui::Ui, app: &mut YaacApp, key: &yaac_core::ThreadKey, 
 
 /// The demo's story (demo only), opened from the Usage and hub popover's "Play the story": the
 /// scenes, then streaming a reply and starting again.
-pub(crate) fn demo_menu(_ui: &mut egui::Ui, app: &mut YaacApp, resp: &egui::Response, actions: &mut Vec<Action>) {
+/// Opens the story's menu from the popover's Play the story. The click that chose it is still
+/// in this pass: the menu must not take it for a click elsewhere and close at once.
+pub(crate) fn open_demo(ctx: &egui::Context, app: &mut YaacApp) {
+    app.ui.toggle_menu(Menu::Demo);
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| d.insert_temp(demo_opened_id(), pass));
+}
+
+fn demo_opened_id() -> egui::Id {
+    egui::Id::unique("demo-menu-opened")
+}
+
+pub(crate) fn demo_menu(ui: &mut egui::Ui, app: &mut YaacApp, resp: &egui::Response, actions: &mut Vec<Action>) {
     let mut open = app.ui.menu == Some(Menu::Demo);
     if !open {
         return;
     }
+    let pass = ui.ctx().cumulative_pass_nr();
+    let opening = ui.ctx().data(|d| d.get_temp::<u64>(demo_opened_id())) == Some(pass);
+    let close = if opening { egui::PopupCloseBehavior::IgnoreClicks } else { egui::PopupCloseBehavior::CloseOnClick };
     let p = app.p;
     let mut entries = vec![Entry::Header("Play the next moment of the story".into())];
     entries.extend(yaac_core::demo::Scene::ALL.iter().enumerate().map(|(i, s)| Entry::Item(MenuRow::new(s.label()).id(format!("demo.scene.{i}")))));
@@ -1351,7 +1376,7 @@ pub(crate) fn demo_menu(_ui: &mut egui::Ui, app: &mut YaacApp, resp: &egui::Resp
     ux_side::placed(ux_side::popup(egui::Popup::from_response(resp)), resp.rect)
         .kind(egui::PopupKind::Menu)
         .open_bool(&mut open)
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
+        .close_behavior(close)
         .show(|ui| match ux_side::menu_body(ui, &p, egui::Id::unique("demo-menu"), &entries, 320.0, resp.id) {
             Some(i) if (1..=n).contains(&i) => actions.push(Action::Scene(yaac_core::demo::Scene::ALL[i - 1])),
             Some(i) if i == n + 2 => actions.push(Action::StreamReply),

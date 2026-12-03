@@ -1,0 +1,314 @@
+//! Continuity of the refreshed shell (the UX pass): each control redrawn by the refresh is
+//! driven headlessly, by pointer and, where it has one, by keyboard, and does what it did
+//! before — the same [`Action`] or the same state change. Controls are found by their anchor
+//! (the ids the screenshots record), so a test follows the control wherever it is drawn.
+
+use egui::{Event, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, vec2};
+use yaac_core::agents::{PanelInput, PanelMode};
+use yaac_core::demo::{Scene, threads};
+
+use crate::anchors;
+use crate::app::tests::{demo_app, window_frame};
+use crate::app::{Action, Menu, STORY_NOW, YaacApp};
+
+fn screen() -> Option<Rect> {
+    Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0)))
+}
+
+fn frame(ctx: &egui::Context, app: &mut YaacApp, events: Vec<Event>) {
+    window_frame(ctx, app, RawInput { screen_rect: screen(), events, ..Default::default() });
+}
+
+/// A few frames with nothing happening: layout, anchors and popups settle.
+fn settle(ctx: &egui::Context, app: &mut YaacApp) {
+    for _ in 0..4 {
+        frame(ctx, app, Vec::new());
+    }
+}
+
+/// A fresh app on the demo, recording anchors.
+fn app(ctx: &egui::Context) -> YaacApp {
+    anchors::enable(true);
+    demo_app(ctx)
+}
+
+/// Where the control recorded as `id` takes a click.
+fn hit(ctx: &egui::Context, id: &str) -> Rect {
+    let a = anchors::snapshot(ctx).get(id).cloned().unwrap_or_else(|| panic!("{id} is drawn"));
+    a.hit.unwrap_or(a.visual)
+}
+
+/// Whether `id` was drawn since the anchors were last cleared.
+fn drawn(ctx: &egui::Context, id: &str) -> bool {
+    anchors::snapshot(ctx).contains_key(id)
+}
+
+fn ids(ctx: &egui::Context, prefix: &str) -> Vec<String> {
+    anchors::snapshot(ctx).into_keys().filter(|k| k.starts_with(prefix)).collect()
+}
+
+fn click(ctx: &egui::Context, app: &mut YaacApp, at: Pos2, button: PointerButton) {
+    frame(ctx, app, vec![Event::PointerMoved(at)]);
+    frame(ctx, app, vec![Event::PointerButton { pos: at, button, pressed: true, modifiers: Modifiers::NONE }]);
+    frame(ctx, app, vec![Event::PointerButton { pos: at, button, pressed: false, modifiers: Modifiers::NONE }]);
+    frame(ctx, app, Vec::new());
+}
+
+fn key(ctx: &egui::Context, app: &mut YaacApp, k: Key, m: Modifiers) {
+    let ev = |pressed| Event::Key { key: k, physical_key: None, pressed, repeat: false, modifiers: m };
+    frame(ctx, app, vec![ev(true)]);
+    frame(ctx, app, vec![ev(false)]);
+    frame(ctx, app, Vec::new());
+}
+
+/// Tab until the focused widget is the one at `rect`. Moves the pointer away first, so the
+/// focus is the keyboard's alone.
+fn tab_to(ctx: &egui::Context, app: &mut YaacApp, rect: Rect) {
+    frame(ctx, app, vec![Event::PointerGone]);
+    for _ in 0..120 {
+        let on = ctx.memory(|m| m.focused()).and_then(|id| ctx.read_response(id)).is_some_and(|r| r.rect.center().distance(rect.center()) < 1.0);
+        if on {
+            return;
+        }
+        key(ctx, app, Key::Tab, Modifiers::NONE);
+    }
+    panic!("Tab never reaches the control at {rect:?}");
+}
+
+/// The actions applied since `n` were.
+fn since(app: &YaacApp, n: usize) -> &[Action] {
+    &app.ui.applied[n..]
+}
+
+/// The search field's clear button (×) and Esc in the field both empty the query; the field
+/// keeps the caret.
+#[test]
+fn search_clears_by_its_button_and_by_esc() {
+    let ctx = egui::Context::default();
+    let mut app = app(&ctx);
+    app.apply(vec![Action::Open(threads::fix())]);
+    app.ui.search = "fix".into();
+    settle(&ctx, &mut app);
+    click(&ctx, &mut app, hit(&ctx, "sidebar.search.clear").center(), PointerButton::Primary);
+    assert!(app.ui.search.is_empty(), "× clears the query");
+    frame(&ctx, &mut app, vec![Event::Text("ci".into())]);
+    assert_eq!(app.ui.search, "ci", "the field kept the caret");
+    key(&ctx, &mut app, Key::Escape, Modifiers::NONE);
+    assert!(app.ui.search.is_empty(), "Esc clears the query");
+}
+
+/// An offline machine's group offers Retry: by pointer and by keyboard it asks to connect to
+/// that machine again.
+#[test]
+fn an_offline_groups_retry_connects_again() {
+    let ctx = egui::Context::default();
+    let mut app = app(&ctx);
+    app.apply(vec![Action::Open(threads::fix())]);
+    settle(&ctx, &mut app);
+    let staging = app.client.state.targets.iter().find(|t| t.entry.name.as_str() == "staging").expect("staging").entry.id.clone();
+    let retry = ids(&ctx, "sidebar.group.").into_iter().find(|k| k.ends_with(".retry")).expect("an offline group shows Retry");
+    let rect = hit(&ctx, &retry);
+    let n = app.ui.applied.len();
+    click(&ctx, &mut app, rect.center(), PointerButton::Primary);
+    assert!(since(&app, n).iter().any(|a| matches!(a, Action::Retry(t) if *t == staging)), "{:?}", since(&app, n));
+    let n = app.ui.applied.len();
+    tab_to(&ctx, &mut app, rect);
+    key(&ctx, &mut app, Key::Enter, Modifiers::NONE);
+    assert!(since(&app, n).iter().any(|a| matches!(a, Action::Retry(t) if *t == staging)), "{:?}", since(&app, n));
+}
+
+/// A group in the strip folds and unfolds in place (pointer and keyboard), and its menu's New
+/// Thread starts a thread in that group's checkout.
+#[test]
+fn a_strip_group_toggles_in_place_and_offers_new_thread() {
+    let ctx = egui::Context::default();
+    let mut app = app(&ctx);
+    app.apply(vec![Action::Open(threads::orchestrator())]);
+    app.ui.sidebar.collapsed = true;
+    settle(&ctx, &mut app);
+    let anchor = ids(&ctx, "sidebar.group.g|p:").into_iter().next().expect("a project group in the strip");
+    let id = anchor.trim_start_matches("sidebar.group.").to_owned();
+    let rect = hit(&ctx, &anchor);
+    let folded = app.ui.collapsed_groups.contains(&id);
+    click(&ctx, &mut app, rect.center(), PointerButton::Primary);
+    assert_ne!(app.ui.collapsed_groups.contains(&id), folded, "a click toggles it");
+    assert!(app.ui.sidebar.collapsed, "in place: the strip stays");
+    tab_to(&ctx, &mut app, rect);
+    key(&ctx, &mut app, Key::Enter, Modifiers::NONE);
+    assert_eq!(app.ui.collapsed_groups.contains(&id), folded, "Enter toggles it back");
+    // Its menu: New Thread.
+    click(&ctx, &mut app, rect.center(), PointerButton::Secondary);
+    assert_eq!(app.ui.menu, Some(Menu::Header(format!("strip:{id}"))));
+    settle(&ctx, &mut app);
+    let n = app.ui.applied.len();
+    click(&ctx, &mut app, hit(&ctx, "menu.item.section.newThread").center(), PointerButton::Primary);
+    assert!(since(&app, n).iter().any(|a| matches!(a, Action::NewAt { .. })), "{:?}", since(&app, n));
+}
+
+/// The footer: Settings opens Settings (pointer and keyboard); the Usage and hub button opens
+/// its popover, whose Play the story opens the story's menu, whose rows play its moments.
+#[test]
+fn the_footer_opens_settings_and_the_popover_plays_the_story() {
+    let ctx = egui::Context::default();
+    let mut app = app(&ctx);
+    app.apply(vec![Action::Open(threads::fix())]);
+    settle(&ctx, &mut app);
+    let settings = hit(&ctx, "sidebar.footer.settings");
+    let n = app.ui.applied.len();
+    click(&ctx, &mut app, settings.center(), PointerButton::Primary);
+    assert!(since(&app, n).iter().any(|a| matches!(a, Action::Settings(true))) && app.ui.settings);
+    app.apply(vec![Action::Settings(false)]);
+    settle(&ctx, &mut app);
+    let n = app.ui.applied.len();
+    tab_to(&ctx, &mut app, settings);
+    key(&ctx, &mut app, Key::Enter, Modifiers::NONE);
+    assert!(since(&app, n).iter().any(|a| matches!(a, Action::Settings(true))) && app.ui.settings);
+    app.apply(vec![Action::Settings(false)]);
+    settle(&ctx, &mut app);
+    // The popover, by pointer.
+    let status = hit(&ctx, "sidebar.footer.status");
+    anchors::clear(&ctx);
+    click(&ctx, &mut app, status.center(), PointerButton::Primary);
+    settle(&ctx, &mut app);
+    assert!(drawn(&ctx, "menu.surface.sidebar.usage"), "the popover is open");
+    let at = hit(&ctx, "menu.item.shell.story").center();
+    click(&ctx, &mut app, at, PointerButton::Primary);
+    assert_eq!(app.ui.menu, Some(Menu::Demo), "Play the story opens the story's menu");
+    settle(&ctx, &mut app);
+    let n = app.ui.applied.len();
+    click(&ctx, &mut app, hit(&ctx, "menu.item.demo.scene.0").center(), PointerButton::Primary);
+    assert!(since(&app, n).iter().any(|a| matches!(a, Action::Scene(s) if *s == Scene::ALL[0])), "{:?}", since(&app, n));
+    // The popover, by keyboard.
+    settle(&ctx, &mut app);
+    anchors::clear(&ctx);
+    tab_to(&ctx, &mut app, status);
+    key(&ctx, &mut app, Key::Enter, Modifiers::NONE);
+    settle(&ctx, &mut app);
+    assert!(drawn(&ctx, "menu.surface.sidebar.usage"), "Enter opens the popover");
+}
+
+/// Related agents: Dock in the pill's card docks the panel; the dock's Undock floats it again.
+#[test]
+fn related_agents_dock_and_undock() {
+    let ctx = egui::Context::default();
+    let mut app = app(&ctx);
+    app.apply(vec![Action::Open(threads::orchestrator())]);
+    // The card the pill opens on hover holds Dock: open, as after the pointer reached it.
+    app.ui.panel = PanelMode::Card;
+    app.ui.hover.open();
+    settle(&ctx, &mut app);
+    let n = app.ui.applied.len();
+    click(&ctx, &mut app, hit(&ctx, "agents.dock-button").center(), PointerButton::Primary);
+    assert!(since(&app, n).iter().any(|a| matches!(a, Action::Panel(PanelInput::Dock))), "{:?}", since(&app, n));
+    assert_eq!(app.ui.panel, PanelMode::Docked);
+    settle(&ctx, &mut app);
+    let n = app.ui.applied.len();
+    click(&ctx, &mut app, hit(&ctx, "agents.undock").center(), PointerButton::Primary);
+    assert!(since(&app, n).iter().any(|a| matches!(a, Action::Panel(PanelInput::Undock))), "{:?}", since(&app, n));
+    assert_ne!(app.ui.panel, PanelMode::Docked);
+}
+
+/// The dock's fold (`Show 17 inactive agents` ↔ `Show fewer`) opens and closes by pointer
+/// and by keyboard.
+#[test]
+fn the_docks_fold_opens_and_closes() {
+    let ctx = egui::Context::default();
+    let mut app = app(&ctx);
+    if let Some(h) = &app.demo {
+        h.play(Scene::ManyAgents);
+        h.drain();
+    }
+    app.pump_demo();
+    app.apply(vec![Action::Open(threads::orchestrator())]);
+    app.ui.panel = PanelMode::Docked;
+    app.ui.dock_to_fold = true;
+    settle(&ctx, &mut app);
+    let fold = ids(&ctx, "agents.fold.").into_iter().next().expect("a fold in the dock");
+    let before = app.ui.dock_folds_open;
+    click(&ctx, &mut app, hit(&ctx, &fold).center(), PointerButton::Primary);
+    assert_ne!(app.ui.dock_folds_open, before, "a click opens it");
+    settle(&ctx, &mut app);
+    let rect = hit(&ctx, &fold);
+    tab_to(&ctx, &mut app, rect);
+    key(&ctx, &mut app, Key::Enter, Modifiers::NONE);
+    assert_eq!(app.ui.dock_folds_open, before, "Enter closes it");
+}
+
+/// A pull request's link opens the pull request.
+#[test]
+fn a_pull_request_link_opens_it() {
+    let ctx = egui::Context::default();
+    let mut app = app(&ctx);
+    // The orchestrator, docked: its workers' pull requests in the dock and the sidebar.
+    app.apply(vec![Action::Open(threads::orchestrator())]);
+    app.ui.panel = PanelMode::Docked;
+    let keys: Vec<_> = app.client.state.threads.keys().cloned().collect();
+    app.client.forge_visible(&keys, STORY_NOW);
+    if let Some(h) = app.demo.clone() {
+        h.drain();
+    }
+    app.pump_demo();
+    settle(&ctx, &mut app);
+    // A row's link (its widget, by the id pr_ui gives it): the sidebar's or the dock's.
+    let links: Vec<Rect> = app.client.state.threads.keys().flat_map(|k| ["side", "dock"].map(|salt| ctx.read_response(egui::Id::unique(("pr-link", salt, k.to_string()))))).flatten().map(|r| r.rect).collect();
+    let rect = *links.first().expect("a row with a pull request");
+    let n = app.ui.applied.len();
+    click(&ctx, &mut app, rect.center(), PointerButton::Primary);
+    assert!(since(&app, n).iter().any(|a| matches!(a, Action::OpenUrl(_) | Action::OpenCreatePr(_))), "{:?}", since(&app, n));
+}
+
+/// A mirrored request's origin: the worker's name opens the worker's thread at the request,
+/// as the card's Open does.
+#[test]
+fn a_mirrored_requests_origin_link_opens_the_worker() {
+    let ctx = egui::Context::default();
+    let mut app = app(&ctx);
+    let root = threads::orchestrator();
+    app.apply(vec![Action::Open(root.clone())]);
+    app.client.set_showing(vec![root]);
+    app.pump_demo();
+    settle(&ctx, &mut app);
+    let link = ids(&ctx, "transcript.card.").into_iter().find(|k| k.ends_with(".originLink")).expect("a mirrored request");
+    let n = app.ui.applied.len();
+    click(&ctx, &mut app, hit(&ctx, &link).center(), PointerButton::Primary);
+    assert!(since(&app, n).iter().any(|a| matches!(a, Action::OpenAt(k, Some(_)) if *k == threads::index())), "{:?}", since(&app, n));
+}
+
+/// Several saved hubs: the badge after the wordmark opens the hub menu, whose row switches
+/// hub. Drawn without applying, so no hub is attached.
+#[cfg(feature = "hub")]
+#[test]
+fn the_hub_badge_switches_hub() {
+    use crate::app::hubs::{SavedHub, SavedHubs};
+    let ctx = egui::Context::default();
+    let mut app = app(&ctx);
+    let remote = SavedHub { address: Some("lab:47380".into()), label: Some("Lab".into()), ..Default::default() };
+    app.desk_hubs = Some(crate::app::DeskHubs::for_test(SavedHubs::in_memory(vec![SavedHub::default(), remote], 0)));
+    let side = Rect::from_min_size(Pos2::ZERO, vec2(280.0, 800.0));
+    let mut sidebar = |app: &mut YaacApp, events: Vec<Event>| {
+        let mut actions = Vec::new();
+        let mut out = ctx.run_ui(RawInput { screen_rect: screen(), events, ..Default::default() }, |ui| {
+            let map = yaac_core::attention::AttentionMap::compute(&app.client.state);
+            crate::sidebar::show(ui, app, &map, STORY_NOW, side, &mut actions);
+        });
+        out.textures_delta.clear();
+        actions
+    };
+    for _ in 0..3 {
+        sidebar(&mut app, Vec::new());
+    }
+    let press = |at: Pos2, pressed| Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    let mut tap = |app: &mut YaacApp, at: Pos2| {
+        let mut got = sidebar(app, vec![Event::PointerMoved(at)]);
+        got.extend(sidebar(app, vec![press(at, true)]));
+        got.extend(sidebar(app, vec![press(at, false)]));
+        got.extend(sidebar(app, Vec::new()));
+        got
+    };
+    let badge = hit(&ctx, "sidebar.bar.hub");
+    tap(&mut app, badge.center());
+    assert!(app.ui.hubs_menu, "the badge opens the hub menu");
+    let row = hit(&ctx, "menu.item.hub.1");
+    let got = tap(&mut app, row.center());
+    assert!(got.iter().any(|a| matches!(a, Action::SelectHub(1))), "{got:?}");
+}

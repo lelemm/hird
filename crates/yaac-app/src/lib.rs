@@ -80,6 +80,8 @@ mod catalog_settings;
 mod troubleshoot;
 mod strip;
 mod shell;
+#[cfg(test)]
+mod shell_continuity;
 mod sidebar;
 mod skills_ui;
 mod terminal;

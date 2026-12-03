@@ -262,7 +262,7 @@ fn status(ui: &mut egui::Ui, app: &mut YaacApp, now: i64, cx: f32, bottom: f32, 
         });
     });
     if demo {
-        app.ui.toggle_menu(Menu::Demo);
+        crate::sidebar::open_demo(ui.ctx(), app);
         egui::Popup::close_id(ui.ctx(), popup_id);
     }
     if app.demo.is_some() {

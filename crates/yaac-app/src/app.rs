@@ -303,6 +303,9 @@ pub(crate) struct UiState {
     /// Tests only: the transcript's geometry, one entry per pass.
     #[cfg(test)]
     pub geom: Vec<crate::thread::Geom>,
+    /// Tests only: every action applied, in order (what a control dispatched).
+    #[cfg(test)]
+    pub applied: Vec<Action>,
     /// Tests only: guess every unmeasured message block at a flat 60 points, as before D163.
     #[cfg(test)]
     pub flat_guesses: bool,
@@ -460,6 +463,8 @@ impl UiState {
             guesses: HashMap::new(),
             #[cfg(test)]
             geom: Vec::new(),
+            #[cfg(test)]
+            applied: Vec::new(),
             #[cfg(test)]
             flat_guesses: false,
             textsel: crate::seltext::TextSel::default(),
@@ -1756,6 +1761,8 @@ impl YaacApp {
         if matches!(self.updater.phase, crate::updater::Phase::Installing(_)) {
             return;
         }
+        #[cfg(test)]
+        self.ui.applied.extend(actions.iter().cloned());
         for a in actions {
             match a {
                 Action::Artifact(key, card, crate::artifacts::Command::Dismiss) => {
