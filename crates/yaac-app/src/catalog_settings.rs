@@ -371,6 +371,8 @@ pub(crate) fn seed_demo_catalog(app: &mut YaacApp) {
         }],
     }).collect();
     hub.set_catalog_fixture(skills);
+    app.catalog_settings.edit(None);
+    app.catalog_settings.confirmation = false;
     app.client.catalog_list();
     app.pump_demo();
 }
