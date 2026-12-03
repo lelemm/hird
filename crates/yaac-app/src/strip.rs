@@ -73,7 +73,7 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, now
         let r = Rect::from_min_size(pos2(cx - w / 2.0, foot), vec2(w, CELL));
         crate::sidebar::needs_button(ui, app, r, needs, actions);
     }
-    let list = Rect::from_min_max(pos2(side.left(), y), pos2(side.right(), foot - space::S));
+    let list = Rect::from_min_max(pos2(side.left(), y), pos2(side.right(), foot));
     let secs = crate::sidebar::sections_for_query(app, map, now, "");
     let mut hovered: Option<(yaac_core::ThreadKey, Rect)> = None;
     ui.scope_builder(egui::UiBuilder::new().max_rect(list).id_salt("strip-list"), |ui| {
@@ -163,7 +163,8 @@ fn label(ui: &mut egui::Ui, app: &mut YaacApp, s: &Section, width: f32, actions:
         ui.allocate_exact_size(vec2(width, CELL), sense)
     } else {
         let g = ux_side::elided(ui, &name, &ux::font(text::CAPTION), p.text2, 110.0);
-        let (outer, resp) = ui.allocate_exact_size(vec2(width, g.size().x + space::L), sense);
+        // Its height in whole units: the name plus 8 at each end, rounded up.
+        let (outer, resp) = ui.allocate_exact_size(vec2(width, (g.size().x + space::L).ceil()), sense);
         let pos = pos2(outer.center().x - g.size().y / 2.0, outer.bottom() - space::S);
         ui.painter().add(egui::epaint::TextShape::new(pos, g, p.text2).with_angle(-std::f32::consts::FRAC_PI_2));
         (outer, resp)
