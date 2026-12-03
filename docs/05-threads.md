@@ -291,13 +291,17 @@ that command's original ID on the target. The target can record that it never
 admitted the action, close the old command and leave the member untouched. The
 window names any disconnected target that must reconnect for read-back.
 
-A viewer that loses its connection remains protected on the running hub for up
-to two minutes. The same window run can reclaim or explicitly release its view
-after it reconnects. Clients without a window-run identity keep their claim
-until it expires. The other members' target reservations close admission until
-explicit release even if their 120-second allowances for starting a native
-step expire. The hub checks every participant together before moving on and
-again after the final native call.
+The hub saves each open view before it acknowledges the subscription. If a
+window or phone loses its connection, its claim continues to protect the thread
+across hub restart and transfer. The original viewer can reclaim or explicitly
+release its view after reconnecting with the same window-run identity. A
+deliberate Quit on a connected client closes its views. An unreconciled claim,
+including one from an older client without a window-run identity, continues to
+block retention. A disconnect or elapsed time does not release it. The other
+members' target reservations close admission until explicit release even if
+their 120-second allowances for starting a native step expire. The hub checks
+every participant together before moving on and again after the final native
+call.
 
 For **P549** (Proposed), a loaded Codex session that reports idle is eligible
 after YAAC releases its own subscription and fences its views and work. An
@@ -305,8 +309,8 @@ active or unknown state blocks. The supported native loaded-session listing
 does not distinguish a cached session with no subscriber from an idle session
 another native client has subscribed to.
 
-A family or bulk archive checks the store and journal volumes before each native
-step. Only a direct manual action on one verified singleton is exempt. Stores
+For **P550** (Proposed), a family or bulk archive checks the store and journal
+volumes before each native step. Only a direct manual action on one verified singleton is exempt. Stores
 outside the harness's measured write envelope and unidentified required volumes
 block the plan. After a call the target checks both the step and cumulative
 store growth against the allowances. Results report observed growth and explain
@@ -331,6 +335,17 @@ target. A request can arrive between the hub's check and the old daemon's
 action. Archive and Restore update the row and its view preferences after
 acknowledgement. Family archive and multi-select require the negotiated feature.
 The new daemon enforces its own guards even for calls sent from an older hub.
+If work arrives during a singleton native Delete, YAAC stops and preserves the
+thread's journal and pending work. The result says whether the harness session
+is still present, removed, or could not be checked. A preserved request remains
+answerable if the native session is still present. Otherwise its history remains
+available and YAAC explains why the harness cannot accept an answer.
+
+An unreadable queue or request ledger blocks retention. YAAC preserves the
+original ledger and saves newly arriving work in a separate recovery file. It
+can use the complete ledger again only after successfully reading and merging
+both copies. Queued messages with an uncertain delivery are never sent again
+by recovery.
 
 P548 applies the same observable protections before each native Delete, with
 durable admission closure and one member at a time where the harness allows it.

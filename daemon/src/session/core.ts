@@ -702,12 +702,15 @@ export class Core {
         }
         // An answer handed over but not confirmed: yaacd cannot tell whether it arrived.
         if (r.state === "submitted") this.setRequestState(rt, r, "unknown", null);
-        else if (r.state === "pending" && ended && r.turnId === turn && r.requestKind !== "meshPermission") this.setRequestState(rt, r, "expired", null);
+        else if (r.state === "pending" && ended && r.turnId === turn && r.requestKind !== "meshPermission"
+          && !rt.record.nativeDeleteInterrupted) this.setRequestState(rt, r, "expired", null);
       }
       // A queued message handed over when the previous daemon stopped: yaacd cannot tell
       // whether the harness took it. It is shown, never re-sent.
-      for (const q of rt.userQueue.filter((q) => q.dispatching)) {
-        this.uncertainQueued(rt, q, "yaacd stopped during delivery.");
+      if (!rt.queueLedgerUnknown) {
+        for (const q of rt.userQueue.filter((q) => q.dispatching)) {
+          this.uncertainQueued(rt, q, "yaacd stopped during delivery.");
+        }
       }
       if (rt.activeTurn && !ended) rt.saveRuntime();
       if (rt.activeTurn && ended) {
@@ -2931,6 +2934,7 @@ export class Core {
   }
 
   private queuedEntry(rt: ThreadRuntime, queueId: unknown): QueuedEntry {
+    if (rt.queueLedgerUnknown) throw notActed("pending_work_unknown", "YAAC is holding queued messages until it can read and reconcile their ledger.");
     const e = rt.userQueue.find((q) => q.queueId === queueId);
     if (!e) throw notActed("queue_entry_not_found", `no queued message ${String(queueId)} in this thread (it may have been delivered)`);
     if (e.dispatching) throw notActed("queue_entry_not_found", "that message is being delivered now");
@@ -3354,7 +3358,12 @@ export class Core {
   }
 
   private pump(rt: ThreadRuntime): void {
-    if (!rt.canDispatch() || this.retentionFencesThread(rt.id)) return;
+    if (!rt.canDispatch() || this.retentionFencesThread(rt.id) || rt.queueLedgerUnknown || rt.requestLedgerUnknown) return;
+    // A queue recovered after startup can contain an older, unacknowledged
+    // delivery. It has the same no-replay path as recovery during startup.
+    for (const entry of rt.userQueue.filter((q) => q.dispatching)) {
+      this.uncertainQueued(rt, entry, "YAAC recovered the queue without an acknowledgement for this delivery.");
+    }
     if (rt.userQueue.length > 0 && !rt.queuePaused) {
       this.dispatchQueued(rt);
       return;
@@ -3971,6 +3980,11 @@ export class Core {
         this.enqueueQuestionFollowup(rt, rec);
         this.pump(rt);
         return {};
+      }
+      if (rt.record.nativeDeleteInterrupted) {
+        const detail = rt.record.nativeDeleteInterrupted === "removed" ? "The harness session was removed."
+          : "YAAC could not verify that the harness session is still available.";
+        throw notActed("provider_unavailable", `${detail} The request is preserved in YAAC's history.`);
       }
       let provider: HarnessProvider;
       try {
@@ -4647,10 +4661,9 @@ export class Core {
   }
 
   /**
-   * `thread/delete` (D110). YAAC's own record and journal always go. With `alsoInHarness`
-   * (under `threadDelete`) the harness is asked to delete its session first; if that fails
-   * nothing is removed. Without it the harness keeps the session, and discovery leaves it
-   * out from then on (an explicit `thread/lookup` by id brings it back).
+   * `thread/delete` (D110). The native call precedes local removal. If work
+   * arrives inside that call, reconcile the native outcome and keep the YAAC
+   * journal. Local-only deletion leaves the native session undiscovered.
    */
   async threadDelete(client: ClientLink, p: { opId: string; threadId: string; alsoInHarness?: boolean }): Promise<void> {
     await this.ops.run("thread/delete", p.opId, async () => {
@@ -4663,7 +4676,26 @@ export class Core {
           const provider = await this.gated(rt, "threadDelete", "remove");
           await this.requireRetentionSingleton(rt, "delete");
           this.assertRetentionWorkSettled(rt);
-          await provider.remove!(rt.record.native);
+          const removal = await provider.remove!(rt.record.native)
+            .then(() => ({ ok: true as const }), (error: unknown) => ({ ok: false as const, error }));
+          try { this.assertRetentionWorkSettled(rt); }
+          catch (error) {
+            // An adapter can already have removed its session. The journal is
+            // still ours, and keeping it is independent of the native result.
+            let observed: Awaited<ReturnType<NonNullable<HarnessProvider["lookupThread"]>>> | undefined;
+            try { observed = await provider.lookupThread?.(rt.record.native); }
+            catch { /* A failed read-back is uncertain. */ }
+            const present = observed?.native === rt.record.native;
+            rt.record.nativeDeleteInterrupted = observed === null ? "removed" : present ? undefined : "unverified";
+            rt.saveRecord();
+            const native = observed === null ? "The harness session was removed."
+              : present ? "The harness session is still present." : "YAAC could not verify whether the harness session was removed.";
+            const message = `${(error as Error).message} ${native} YAAC kept the thread and its history.`;
+            this.noticeItem(rt, "warning", message);
+            this.updateIndex(rt);
+            throw rpc("retention_stopped", message);
+          }
+          if (!removal.ok) throw removal.error;
         } else {
           this.assertRetentionWorkSettled(rt);
           this.forgotten.add(this.nativeKey(rt.record.instance, rt.record.native));

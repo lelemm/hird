@@ -27,6 +27,7 @@ import type {
 import type { ExternalControl, MeshInputMessage, NativeId, TurnOverrides } from "../providers/types.js";
 import { Journal, type JournalOptions } from "./journal.js";
 import type { Projection } from "./items.js";
+import { PendingLedger } from "./pending-ledger.js";
 import { readJson, sha256Hex, writeJsonAtomic } from "../util/fsx.js";
 
 /** The immutable binding plus what YAAC itself knows about a thread (`thread.json`). */
@@ -95,6 +96,8 @@ export interface ThreadRecord {
   userArchived?: boolean;
   /** Archive was observed natively, but a late blocker kept the thread visible in YAAC. */
   protectedArchive?: boolean;
+  /** Keep this journal after native Delete encountered late work. */
+  nativeDeleteInterrupted?: "removed" | "unverified";
   /** Outside the discovery caps at the last scan: not listed unless something keeps it. */
   capped?: boolean;
   /** Brought in by a lookup by id or an older-threads page; dropped again at a scan once nothing keeps it. */
@@ -236,6 +239,12 @@ export function threadDirName(id: string): string {
 }
 
 export class ThreadRuntime {
+  private readonly requestLedger: PendingLedger<RequestRecord>;
+  private readonly queueLedger: PendingLedger<QueuedEntry>;
+
+  get requestLedgerUnknown(): boolean { return this.requestLedger.isUnknown; }
+  get queueLedgerUnknown(): boolean { return this.queueLedger.isUnknown; }
+
   journal: Journal | null = null;
   projection: Projection | null = null;
   projectionLoading: Promise<Projection> | null = null;
@@ -248,8 +257,7 @@ export class ThreadRuntime {
   external: ExternalControl = { external: false };
   lastStatus: string | null = null;
   requests = new Map<string, RequestRecord>();
-  requestLedgerUnknown = false;
-  queueLedgerUnknown = false;
+
   queue: Work[] = [];
   dispatching = false;
   /** Owns the thread from the manual compaction request through native completion. */
@@ -279,7 +287,17 @@ export class ThreadRuntime {
   constructor(
     public record: ThreadRecord,
     readonly dir: string,
-  ) {}
+  ) {
+    this.requestLedger = new PendingLedger(path.join(dir, "requests.json"), (entry): entry is RequestRecord => {
+      const request = entry as RequestRecord | null;
+      return !!request && typeof request.requestId === "string" && typeof request.state === "string" &&
+        typeof request.itemId === "string" && typeof request.turnId === "string" && Array.isArray(request.secretQuestions);
+    }, (entry) => entry.requestId, (entry) => JSON.stringify([entry.requestId, entry.turnId, entry.itemId]));
+    this.queueLedger = new PendingLedger(path.join(dir, "queue.json"), (entry): entry is QueuedEntry => {
+      const queued = entry as QueuedEntry | null;
+      return !!queued && typeof queued.queueId === "string" && Array.isArray(queued.input);
+    }, (entry) => entry.queueId, (entry) => entry.queueId, (previous) => previous);
+  }
 
   get id(): string {
     return this.record.id;
@@ -309,37 +327,26 @@ export class ThreadRuntime {
   }
 
   saveRequests(): void {
-    if (!this.deleted) writeJsonAtomic(path.join(this.dir, "requests.json"), [...this.requests.values()]);
+    if (this.deleted) return;
+    const merged = this.requestLedger.save([...this.requests.values()]);
+    for (const record of merged ?? []) {
+      // Keep live objects used by the original request's waiter.
+      if (!this.requests.has(record.requestId)) this.requests.set(record.requestId, record);
+    }
   }
 
   loadRequests(): void {
-    let list: RequestRecord[] | undefined;
-    try {
-      list = readJson<RequestRecord[]>(path.join(this.dir, "requests.json"));
-      if (list !== undefined && (!Array.isArray(list) || list.some((item) => !item || typeof item.requestId !== "string"
-        || typeof item.state !== "string"))) throw new Error("Invalid request ledger");
-    } catch {
-      list = undefined;
-      this.requestLedgerUnknown = true;
-    }
-    for (const r of list ?? []) this.requests.set(r.requestId, r);
+    for (const record of this.requestLedger.load()) this.requests.set(record.requestId, record);
   }
 
   saveQueue(): void {
-    if (!this.deleted) writeJsonAtomic(path.join(this.dir, "queue.json"), this.userQueue);
+    if (this.deleted) return;
+    const combined = this.queueLedger.save(this.userQueue);
+    if (combined) this.userQueue = combined;
   }
 
   loadQueue(): void {
-    try {
-      const ledger = readJson<QueuedEntry[]>(path.join(this.dir, "queue.json"));
-      if (ledger !== undefined && (!Array.isArray(ledger) || ledger.some((item) => !item || typeof item.queueId !== "string"))) {
-        throw new Error("Invalid queue ledger");
-      }
-      this.userQueue = ledger ?? [];
-    } catch {
-      this.userQueue = [];
-      this.queueLedgerUnknown = true;
-    }
+    this.userQueue = this.queueLedger.load();
   }
 
   pendingRequestCount(): number {
