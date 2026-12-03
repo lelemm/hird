@@ -3379,8 +3379,13 @@ impl eframe::App for YaacApp {
         // Into the window's queue, in order, stamped with when they were captured; the queue's
         // plugin hands egui one segment a pass (`input_queue`).
         let focus = _ctx.memory(|m| m.focused());
-        let opening = crate::ux_dialog::top_open(_ctx);
-        crate::input_queue::on(_ctx).lock().expect("the input queue").push(replies, raw.time, focus, raw.screen_rect, opening.as_ref());
+        // What the user saw when making this batch: the opening the frame last returned for
+        // display painted on top — not the app's state, which may already have closed it in a
+        // pass whose result was never shown.
+        let queue = crate::input_queue::on(_ctx);
+        let mut queue = queue.lock().expect("the input queue");
+        let opening = queue.presented();
+        queue.push(replies, raw.time, focus, raw.screen_rect, opening.as_ref());
         raw.events.clear();
     }
 

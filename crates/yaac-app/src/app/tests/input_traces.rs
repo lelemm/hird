@@ -302,6 +302,11 @@ impl Window {
     /// One frame as eframe runs it: the input carried from hidden frames first, the app's
     /// hook, then `logic` and `ui` (or `logic` alone while hidden, keeping the input).
     fn frame(&mut self, time: f64, events: Vec<egui::Event>, visible: bool) {
+        self.frame_painted(time, events, visible);
+    }
+
+    /// A frame, returning the text the frame it returns for display paints.
+    fn frame_painted(&mut self, time: f64, events: Vec<egui::Event>, visible: bool) -> String {
         let app = &mut self.app;
         self.whens.retain(|w| !w(app));
         if !self.answers.is_empty() && self.app.files.held_pastes.as_ref().is_some_and(|h| !h.is_empty()) {
@@ -323,11 +328,31 @@ impl Window {
                 eframe::App::ui(app, ui, &mut frame);
             });
             out.textures_delta.clear();
+            fn texts(shape: &egui::Shape, into: &mut String) {
+                match shape {
+                    egui::Shape::Text(t) => {
+                        into.push_str(t.galley.text());
+                        into.push('\n');
+                    }
+                    egui::Shape::Vec(v) => v.iter().for_each(|s| texts(s, into)),
+                    _ => {}
+                }
+            }
+            let mut painted = String::new();
+            for c in &out.shapes {
+                texts(&c.shape, &mut painted);
+            }
+            painted
         } else {
             let app = &mut self.app;
             let _ = self.ctx.run_logic(&raw, |ctx| eframe::App::logic(app, ctx, &mut frame));
             self.pending = Some(raw);
+            String::new()
         }
+    }
+
+    fn observe_now(&self) -> Obs {
+        observe(&self.ctx, &self.app, self.skip)
     }
 
     fn queued(&self) -> usize {
@@ -1456,3 +1481,98 @@ fn input_traces_match_one_event_per_frame() {
     assert!(failing.is_empty(), "{} runs differ from one event per frame", failing.len());
 }
 
+
+/// Review 2, round 21: a batch's owner is the dialog opening the last frame returned for
+/// display painted, not the app's state. A dialog over a surface that would act on Enter; one
+/// capture closes it (`close`); after `gap` seconds a second frame takes the rest of the queue
+/// (catch-up), then, optionally, an empty frame (`control`); a fresh Enter 50 ms after the
+/// last frame. Whatever the timing and pass limit: if the frame returned before the Enter
+/// still painted the dialog, the Enter acts on nothing (`acted` is false); if it showed what
+/// the closing revealed, the Enter acts once. Returns (painted the dialog with its state
+/// already closed, the Enter acted) per case.
+fn painted_owner_cases(setup: fn(&egui::Context, &mut YaacApp), close: &dyn Fn(&Window) -> Vec<egui::Event>, title: &str, closed: &dyn Fn(&YaacApp) -> bool, acted: &dyn Fn(&Window) -> bool) -> Vec<(String, bool, bool)> {
+    let mut out = Vec::new();
+    for passes in [4usize, 1] {
+        for gap in [0.0167, 0.05, 0.1, 0.15, 0.2, 0.3] {
+            for control in [false, true] {
+                let trace = Trace { name: "r21", setup, steps: Vec::new(), passes: Some(passes) };
+                let mut w = Window::new(&trace);
+                w.frame(T0, Vec::new(), true);
+                let mut t = T0 + 0.0167;
+                assert!(w.frame_painted(t, Vec::new(), true).contains(title), "{title} is on screen");
+                t += 0.0167;
+                let batch = close(&w);
+                w.frame(t, batch, true);
+                t += gap;
+                let mut painted;
+                painted = w.frame_painted(t, Vec::new(), true);
+                if control {
+                    t += 0.0167;
+                    painted = w.frame_painted(t, Vec::new(), true);
+                }
+                let stale = painted.contains(title) && closed(&w.app);
+                t += 0.05;
+                let enter = [egui::Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }, egui::Event::Key { key: Key::Enter, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE }];
+                w.frame(t, enter.to_vec(), true);
+                for _ in 0..30 {
+                    t += 0.0167;
+                    w.frame(t, Vec::new(), true);
+                }
+                let did = acted(&w);
+                let case = format!("passes {passes}, gap {gap}, control {control}: painted {}, closed {}, acted {did}", painted.contains(title), closed(&w.app));
+                if painted.contains(title) {
+                    assert!(!did, "{case}: the Enter was pressed with {title} on screen — it acts on nothing");
+                } else {
+                    assert!(did, "{case}: the frame showed what the closing revealed — a fresh Enter acts");
+                }
+                out.push((case, stale, did));
+            }
+        }
+    }
+    out
+}
+
+fn observe_run(w: &Window) -> Run {
+    Run { obs: w.observe_now(), clicked: Vec::new(), max_age_ms: 0.0, notice: false, drain_frames: 0, expired: Vec::new() }
+}
+
+fn keys2(k: Key) -> [egui::Event; 2] {
+    [egui::Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }, egui::Event::Key { key: k, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE }]
+}
+
+/// Review 2, round 21: update notice over the Commander's Allow once; Tab, Tab, Esc in one
+/// capture. The reviewer's case — Esc applied in a frame's last pass, that frame still painting
+/// the notice — is among the cases, and its Enter authorizes nothing.
+#[test]
+fn an_enter_after_a_frame_that_still_paints_the_notice_never_answers() {
+    let cases = painted_owner_cases(
+        notice_over_allow_once,
+        &|_| keys2(Key::Tab).into_iter().chain(keys2(Key::Tab)).chain(keys2(Key::Escape)).collect(),
+        "The update was not installed",
+        &|app| app.updater.notice.is_none(),
+        &|w| sent(&observe_run(w), "request/respond") == 1,
+    );
+    assert!(cases.iter().any(|(_, stale, _)| *stale), "the reviewer's case (painted, already closed) is exercised: {cases:#?}");
+}
+
+/// Review 2, round 21, the terminal: the paste question over `echo held`; a click on its card's
+/// body, Tab and Esc in one capture. While the frame returned still paints "Paste 2 lines?",
+/// the Enter submits nothing; once the terminal was shown, it submits the line.
+#[test]
+fn an_enter_after_a_frame_that_still_paints_the_paste_question_never_submits() {
+    let cases = painted_owner_cases(
+        shell_line_under_paste_question,
+        &|w| {
+            let body = crate::ux_dialog::part_rect(&w.ctx, "paste", "title").expect("the question's title").center();
+            let button = |pressed| egui::Event::PointerButton { pos: body, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+            [egui::Event::PointerMoved(body), button(true), button(false)].into_iter().chain(keys2(Key::Tab)).chain(keys2(Key::Escape)).collect()
+        },
+        "Paste 2 lines?",
+        &|app| app.browsers.terms.session_ids().first().is_some_and(|s| !app.browsers.terms.asks_paste(*s)),
+        &|w| {
+            let s = w.app.browsers.terms.session_ids()[0];
+            String::from_utf8_lossy(&w.app.browsers.terms.get(s).expect("the session").typed_log).ends_with('\r')
+        },
+    );
+    assert!(cases.iter().any(|(_, stale, _)| *stale), "the reviewer's case (painted, already closed) is exercised: {cases:#?}");
+}

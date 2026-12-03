@@ -38,7 +38,9 @@
 //! click duration and double-click window see when the input was made, to a frame.
 //!
 //! **Input captured over a dialog belongs to that opening** (review 2, round 19). Each event
-//! remembers the dialog opening on top of what the user saw when it was captured. Once that
+//! remembers the dialog opening on top of what the user saw when it was captured: the one the
+//! frame last returned for display painted (round 21) — never the app's state, which a frame's
+//! last pass may already have closed without that result being shown. Once that
 //! opening is no longer on top, what could act — an activation key, an assistive action —
 //! expires, and typing goes on only to the widget it was typed into if that widget still has
 //! the focus: nothing captured over a dialog acts on what its closing reveals (an approval
@@ -99,6 +101,9 @@ pub(crate) struct InputQueue {
     /// against the layout the user saw).
     batches: u64,
     sizes: VecDeque<(u64, Rect)>,
+    /// The dialog opening painted on top in the last pass — after a frame, in the frame
+    /// returned for display: what the user saw when the next batch was made.
+    presented: Option<(String, u64)>,
     /// The keys down, each with the opening under its first down.
     held_keys: std::collections::HashMap<Key, Option<(String, u64)>>,
     /// The window size egui is given while input waits.
@@ -236,6 +241,12 @@ impl InputQueue {
         if let Some(r) = size {
             self.sizes.push_back((batch, r));
         }
+    }
+
+    /// The dialog opening on top of the frame last returned for display: a batch captured
+    /// now was made over it (its input belongs to it).
+    pub(crate) fn presented(&self) -> Option<(String, u64)> {
+        self.presented.clone()
     }
 
     /// The window size for this pass: that of the last batch whose input is all delivered.
@@ -602,6 +613,7 @@ impl egui::Plugin for Deliver {
         let ctx = ui.ctx().clone();
         let mut q = self.q.lock().expect("the input queue");
         q.note_pressed(&ctx);
+        q.presented = crate::ux_dialog::drawn_top(&ctx);
         q.unsettled = match (q.delivered, q.owner_change) {
             (false, _) => Settle::Settled,
             (true, false) => Settle::Input,

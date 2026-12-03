@@ -1457,6 +1457,12 @@ pub(crate) fn note_requested(ctx: &egui::Context, requested: &[String]) {
     });
 }
 
+/// The top-most dialog opening drawn in this pass (what this pass paints over the window).
+pub(crate) fn drawn_top(ctx: &egui::Context) -> Option<(String, u64)> {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data(|d| d.get_temp::<Open>(open_key())).and_then(|o| o.iter().rev().find(|o| o.last == pass).map(|o| (o.id.clone(), o.instance)))
+}
+
 /// Whether a dialog was painted in this pass.
 pub(crate) fn shown_this_pass(ctx: &egui::Context) -> bool {
     let pass = ctx.cumulative_pass_nr();
