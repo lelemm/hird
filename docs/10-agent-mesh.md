@@ -682,6 +682,9 @@ any other. Each provider adapter has a test proving the model can tell an agent'
   again and stop it cleanly first. Use `yaacd load` on the target to verify the current
   durable marker before starting the older daemon. The marker covers the legacy pair
   counters and any retained journal leases.
+- Recovery reads the complete mailbox log and pair snapshot before serving. `ENOENT` means a
+  file is absent. A read error, a short or changing read, or a malformed complete record
+  blocks startup and downgrade verification. An interrupted final append can be discarded.
 - Being *stored in the mailbox* and being *consumed by a turn* are tracked separately. Before
   `yaacd` asks the harness to accept the message, it records the intent on disk. Once the
   harness acknowledges, it records the turn id. A timeout, disconnect, or daemon crash during

@@ -178,7 +178,7 @@ test("reset when the position predates a size-based journal trim", async () => {
   await daemon.stop("test");
 });
 
-test("reset when the epoch changed (a corrupt journal is started afresh)", async () => {
+test("refuse a corrupt journal and reset the epoch when the original data is restored", async () => {
   const home = tmpHome();
   let daemon = await startDaemon(home);
   let c = await client(daemon);
@@ -190,9 +190,13 @@ test("reset when the epoch changed (a corrupt journal is started afresh)", async
   await daemon.stop("test");
   // Corrupt a line in the middle of the journal.
   const file = path.join(home, "threads", threadDirName(threadId), "journal", "events.jsonl");
-  const lines = fs.readFileSync(file, "utf8").split("\n");
+  const original = fs.readFileSync(file, "utf8");
+  const lines = original.split("\n");
   lines[1] = "{not json";
   fs.writeFileSync(file, lines.join("\n"));
+  await assert.rejects(startDaemon(home), /cannot recover .*events\.jsonl.*line 2/);
+  assert.equal(fs.readFileSync(file, "utf8"), lines.join("\n"));
+  fs.writeFileSync(file, original);
   daemon = await startDaemon(home);
   c = await client(daemon);
   const sub: any = await c.request("thread/subscribe", { threadId, epoch: before.epoch, afterSeq: before.seq });

@@ -27,7 +27,8 @@ import type {
 import type { ExternalControl, MeshInputMessage, NativeId, TurnOverrides } from "../providers/types.js";
 import { Journal, type JournalOptions } from "./journal.js";
 import type { Projection } from "./items.js";
-import { readJson, sha256Hex, writeJsonAtomic } from "../util/fsx.js";
+import { sha256Hex, writeJsonAtomic } from "../util/fsx.js";
+import { recoveryJson, RecoveryError, recoveryObject } from "../util/recovery.js";
 
 /** The immutable binding plus what YAAC itself knows about a thread (`thread.json`). */
 export interface ThreadRecord {
@@ -293,11 +294,10 @@ export class ThreadRuntime {
   }
 
   loadRuntime(): RuntimeFile | undefined {
-    try {
-      return readJson<RuntimeFile>(path.join(this.dir, "runtime.json"));
-    } catch {
-      return undefined;
-    }
+    const file = path.join(this.dir, "runtime.json");
+    const runtime = recoveryJson<RuntimeFile>(file);
+    if (runtime !== undefined && !recoveryObject(runtime)) throw new RecoveryError(file, "invalid thread runtime");
+    return runtime;
   }
 
   saveRequests(): void {
@@ -305,13 +305,14 @@ export class ThreadRuntime {
   }
 
   loadRequests(): void {
-    let list: RequestRecord[] | undefined;
-    try {
-      list = readJson<RequestRecord[]>(path.join(this.dir, "requests.json"));
-    } catch {
-      list = undefined;
+    const file = path.join(this.dir, "requests.json");
+    const list = recoveryJson<RequestRecord[]>(file);
+    if (list === undefined) return;
+    if (!Array.isArray(list) || list.some((record) => !recoveryObject(record) || typeof record.requestId !== "string"
+      || typeof record.itemId !== "string" || typeof record.state !== "string")) {
+      throw new RecoveryError(file, "invalid request records");
     }
-    for (const r of list ?? []) this.requests.set(r.requestId, r);
+    for (const record of list) this.requests.set(record.requestId, record);
   }
 
   saveQueue(): void {
@@ -319,11 +320,13 @@ export class ThreadRuntime {
   }
 
   loadQueue(): void {
-    try {
-      this.userQueue = readJson<QueuedEntry[]>(path.join(this.dir, "queue.json")) ?? [];
-    } catch {
-      this.userQueue = [];
+    const file = path.join(this.dir, "queue.json");
+    const queue = recoveryJson<QueuedEntry[]>(file);
+    if (queue === undefined) return;
+    if (!Array.isArray(queue) || queue.some((entry) => !recoveryObject(entry) || typeof entry.queueId !== "string")) {
+      throw new RecoveryError(file, "invalid queued entries");
     }
+    this.userQueue = queue;
   }
 
   pendingRequestCount(): number {

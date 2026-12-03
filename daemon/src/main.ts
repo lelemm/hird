@@ -60,11 +60,18 @@ async function serve(args: string[]): Promise<void> {
 
 async function connect(channel?: { name: string; description?: string }): Promise<void> {
   const env = process.env;
-  const { defaultHome } = await import("./session/daemon.js");
+  const { defaultHome, readStartupError } = await import("./session/daemon.js");
   const { channelPathFor, connectChannelSocket, connectDaemonSocket, socketPathFor } = await import("./session/server.js");
   const home = defaultHome(env);
   const socket = channel ? channelPathFor(home) : socketPathFor(home, env);
   const dial = channel ? connectChannelSocket : connectDaemonSocket;
+  const startupError = (): string | undefined => {
+    try {
+      return readStartupError(home);
+    } catch (error) {
+      return (error as Error).message;
+    }
+  };
   let sock = await dial(socket);
   if (!sock) {
     // Nothing is serving: start the daemon, detached, so it outlives this bridge.
@@ -81,7 +88,7 @@ async function connect(channel?: { name: string; description?: string }): Promis
       sock = await dial(socket);
     }
     if (!sock) {
-      process.stderr.write(`yaacd ${channel ? "channel" : "connect"}: no daemon is serving on ${socket}\n`);
+      process.stderr.write(`yaacd ${channel ? "channel" : "connect"}: ${startupError() ?? `no daemon is serving on ${socket}`}\n`);
       process.exit(1);
     }
   }
@@ -93,11 +100,16 @@ async function connect(channel?: { name: string; description?: string }): Promis
   }
   process.stdin.pipe(s);
   s.pipe(process.stdout);
+  let receivedData = false;
+  let socketFailed = false;
+  s.once("data", () => { receivedData = true; });
   process.stdin.on("end", () => s.end());
   s.on("close", () => {
-    process.stdout.end(() => process.exit(0));
+    const error = receivedData ? undefined : startupError();
+    if (error) process.stderr.write(`yaacd ${channel ? "channel" : "connect"}: ${error}\n`);
+    process.stdout.end(() => process.exit(error || socketFailed ? 1 : 0));
   });
-  s.on("error", () => process.exit(1));
+  s.on("error", () => { socketFailed = true; });
 }
 
 async function main(): Promise<void> {

@@ -228,6 +228,10 @@ A durable mesh put advances its pair sequence. Relationship state is saved when 
 first added. See [journal and replay](03-protocol.md#journal-and-replay) and
 [mesh ordering](10-agent-mesh.md#exactly-once-in-order).
 
+**Proposed.** Refuse to serve or certify a target when recovery cannot read its authoritative
+files. Report the path through the connection bridge and target diagnostics. Discard only an
+unterminated final log record when recovering an interrupted append.
+
 **Proposed.** Keep bounded daemon load measurements in the server's existing diagnostics
 and a replaceable local dump. Update the dump at ten-second intervals and log sustained
 diagnostic windows with a maximum loop delay over 100 ms. Retain timings, counts and byte

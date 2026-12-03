@@ -15,7 +15,8 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import type { Address, MeshBudget, MeshLimits, MeshMessage, MeshPeer, Receipt, RosterEntry, SpawnedThread, ThreadState, TurnId } from "../protocol/generated/types.js";
 import { recordBytes, recordTime } from "../util/load.js";
-import { ensureDir, fsyncMeasuredSync, readJson, removeQuietly, renameReplacing, syncDirectory, writeJsonAtomic } from "../util/fsx.js";
+import { natural, recoverLines, recoveryBytes, recoveryJson, RecoveryError, recoveryObject } from "../util/recovery.js";
+import { ensureDir, fsyncMeasuredSync, removeQuietly, renameReplacing, syncDirectory, writeJsonAtomic } from "../util/fsx.js";
 
 /** A message's life on this target. */
 export interface MessageRecord {
@@ -173,7 +174,7 @@ export class MeshStore {
     }
     this.stateFile = path.join(this.dir, "state.json");
     this.logFile = path.join(this.dir, "messages.jsonl");
-    const loaded = readJson<Partial<StateFile>>(this.stateFile) ?? {};
+    const loaded = this.loadState();
     this.state = {
       self: loaded.self ?? null,
       roster: loaded.roster ?? [],
@@ -201,46 +202,57 @@ export class MeshStore {
         if (rs?.allowance?.wallClockSecs === OLD_DEFAULT_WALL_CLOCK) rs.allowance.wallClockSecs = NO_TIME_LIMIT;
       }
     }
-    const incompleteLine = this.load();
+    this.load();
     this.fd = fs.openSync(this.logFile, "a", 0o600);
-    if (incompleteLine) fs.writeSync(this.fd, "\n");
     if (this.lines > 2 * this.records.size + 1000) this.compact();
   }
 
-  private load(): boolean {
-    let text = "";
-    try {
-      text = fs.readFileSync(this.logFile, "utf8");
-    } catch {
-      return false;
+  private loadState(): Partial<StateFile> {
+    const state = recoveryJson<Partial<StateFile>>(this.stateFile);
+    if (state === undefined) return {};
+    if (!recoveryObject(state)) throw new RecoveryError(this.stateFile, "expected a state object");
+    for (const key of ["threads", "roots", "remoteRoots", "tickets", "seqs", "labels", "policy"] as const) {
+      if (state[key] !== undefined && !recoveryObject(state[key])) {
+        throw new RecoveryError(this.stateFile, `invalid ${key} table`);
+      }
     }
-    for (const raw of text.split("\n")) {
-      if (!raw.trim()) continue;
-      let line: LogLine;
-      try {
-        line = JSON.parse(raw) as LogLine;
-      } catch {
-        continue; // a torn last line: that write was never acknowledged
+    if (state.roster !== undefined && !Array.isArray(state.roster)) {
+      throw new RecoveryError(this.stateFile, "invalid roster");
+    }
+    if (Object.values(state.seqs ?? {}).some((seq) => !natural(seq))) {
+      throw new RecoveryError(this.stateFile, "invalid pair sequence");
+    }
+    return state;
+  }
+
+  private load(): void {
+    const bytes = recoveryBytes(this.logFile);
+    if (!bytes) return;
+    const cut = recoverLines(this.logFile, bytes, (line) => {
+      if (!recoveryObject(line)) throw new Error("expected a mesh log record");
+      if (line.op === "put") {
+        if (!recoveryObject(line.rec)) throw new Error("missing message record");
+        const rec = line.rec as unknown as MessageRecord;
+        const message = rec.message;
+        if (!recoveryObject(message) || typeof message.id !== "string" || typeof message.from !== "string"
+          || typeof message.to !== "string" || !natural(message.seq) || typeof message.text !== "string") {
+          throw new Error("invalid message");
+        }
+        if (this.records.has(message.id)) throw new Error("duplicate mesh message put");
+        this.records.set(message.id, rec);
+        const key = this.pairKey(message.from, message.to);
+        this.state.seqs[key] = Math.max(this.state.seqs[key] ?? 0, message.seq);
+      } else if (line.op === "upd") {
+        if (typeof line.id !== "string" || !recoveryObject(line.patch)) throw new Error("invalid message update");
+        const record = this.records.get(line.id);
+        if (!record) throw new Error("message update has no original put");
+        Object.assign(record, line.patch);
+      } else {
+        throw new Error("unknown mesh log record");
       }
       this.lines++;
-      if (line.op === "put") {
-        const { id, from, to, seq } = line.rec.message;
-        if (!this.records.has(id)) {
-          this.records.set(id, line.rec);
-          // The durable put advances the pair even if the relationship already existed and
-          // state.json was never written. Keep older checkpoints that are ahead of the log.
-          if (Number.isSafeInteger(seq)) {
-            const key = this.pairKey(from, to);
-            this.state.seqs[key] = Math.max(this.state.seqs[key] ?? 0, seq);
-          }
-        }
-      } else {
-        const r = this.records.get(line.id);
-        if (r) Object.assign(r, line.patch);
-      }
-    }
-    // Keep future puts readable even if the last write stopped partway through a line.
-    return text.length > 0 && !text.endsWith("\n");
+    });
+    if (cut < bytes.length) fs.truncateSync(this.logFile, cut);
   }
 
   private append(line: LogLine): void {

@@ -1,4 +1,5 @@
 import { fsyncMeasuredSync } from "../util/fsx.js";
+import { natural, recoverLines, recoveryBytes, recoveryObject } from "../util/recovery.js";
 // Operation ids (docs/03-protocol.md#idempotency).
 //
 // Every state-changing request carries a client-generated `opId`. The record is written to
@@ -53,27 +54,23 @@ export class OpLog {
   }
 
   private load(): void {
-    let text = "";
-    try {
-      text = fs.readFileSync(this.file, "utf8");
-    } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
-    }
-    for (const line of text.split("\n")) {
-      if (!line) continue;
-      let l: Line;
-      try {
-        l = JSON.parse(line) as Line;
-      } catch {
-        continue; // a partial last line from a crash
+    const bytes = recoveryBytes(this.file);
+    if (!bytes) return;
+    const cut = recoverLines(this.file, bytes, (value) => {
+      if (!recoveryObject(value) || typeof value.op !== "string" || !natural(value.at)) throw new Error("invalid operation record");
+      const line = value as unknown as Line;
+      if (line.phase === "begin") {
+        if (typeof line.method !== "string" || this.records.has(line.op)) throw new Error("invalid operation begin");
+        this.records.set(line.op, { opId: line.op, method: line.method, at: line.at });
+        return;
       }
-      if (l.phase === "begin") this.records.set(l.op, { opId: l.op, method: l.method, at: l.at });
-      else if (l.phase === "forget") this.records.delete(l.op);
-      else {
-        const r = this.records.get(l.op);
-        if (r) r.outcome = l.outcome;
-      }
-    }
+      const record = this.records.get(line.op);
+      if (!record) throw new Error("operation has no recorded begin");
+      if (line.phase === "forget") this.records.delete(line.op);
+      else if (line.phase === "end" && recoveryObject(line.outcome) && typeof line.outcome.ok === "boolean") record.outcome = line.outcome;
+      else throw new Error("invalid operation outcome");
+    });
+    if (cut < bytes.length) fs.truncateSync(this.file, cut);
     // Keep the file bounded: rewrite without records older than the retention period.
     const cutoff = Date.now() - OP_RETENTION_MS;
     let dropped = false;

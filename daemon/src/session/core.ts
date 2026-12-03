@@ -1,4 +1,5 @@
 import { recordTime } from "../util/load.js";
+import { recoveryJson, RecoveryError, recoveryObject } from "../util/recovery.js";
 import { Troubleshooter } from "./troubleshoot.js";
 import { chooseWorkerMode, exceeds, neverAsks } from "../mesh/modes.js";
 import { BRIDGE_DISCONNECTED } from "../mesh/link.js";
@@ -444,7 +445,6 @@ export class Core {
       (bytes, name) => this.uploads.storeToolImage(bytes, name));
     for (const f of opts.factories) this.registry.registerKind(f);
     this.index = new ThreadIndex(opts.home, opts.cleanStart);
-    this.ops = new OpLog(path.join(opts.home, "ops.jsonl"), undefined, !opts.cleanStart);
     this.channels = new Channels(opts.home, {
       thread: (id, nativeThreadId) => {
         const rt = id ? this.threads.get(id) : this.threadForDialog(nativeThreadId);
@@ -488,23 +488,26 @@ export class Core {
     }
     this.caps = { ...DEFAULT_CAPS, ...(stored ?? {}) };
     this.forgottenFile = path.join(opts.home, "forgotten.json");
-    try {
-      this.forgotten = new Set(readJson<{ natives?: string[] }>(this.forgottenFile)?.natives ?? []);
-    } catch {
-      this.forgotten = new Set();
+    const forgotten = recoveryJson<{ natives?: string[] }>(this.forgottenFile);
+    if (forgotten !== undefined && (!recoveryObject(forgotten) || (forgotten.natives !== undefined
+      && (!Array.isArray(forgotten.natives) || forgotten.natives.some((id) => typeof id !== "string"))))) {
+      throw new RecoveryError(this.forgottenFile, "invalid forgotten-thread list");
     }
+    this.forgotten = new Set(forgotten?.natives);
     this.keepFile = path.join(opts.home, "keep.json");
     try {
       this.kept = new Set(readJson<{ threadIds?: string[] }>(this.keepFile)?.threadIds ?? []);
     } catch {
       this.kept = new Set();
     }
+    this.ops = new OpLog(path.join(opts.home, "ops.jsonl"), undefined, !opts.cleanStart);
   }
 
   // ── Start-up ───────────────────────────────────────────────────────────────────────────
 
   async start(): Promise<void> {
     this.loadThreads();
+    for (const rt of this.threads.values()) rt.openJournal(this.opts.journal, false);
     this.registry.load();
     await this.registry.probe();
     await this.reconcileAfterRestart();
@@ -551,13 +554,13 @@ export class Core {
   private loadThreads(): void {
     for (const name of fs.readdirSync(this.threadsDir)) {
       const dir = path.join(this.threadsDir, name);
-      let record: ThreadRecord | undefined;
-      try {
-        record = readJson<ThreadRecord>(path.join(dir, "thread.json"));
-      } catch {
-        record = undefined;
+      const file = path.join(dir, "thread.json");
+      const record = recoveryJson<ThreadRecord>(file);
+      if (record === undefined) continue;
+      if (!recoveryObject(record) || typeof record.id !== "string" || typeof record.instance !== "string"
+        || typeof record.native !== "string" || typeof record.cwd !== "string") {
+        throw new RecoveryError(file, "invalid thread record");
       }
-      if (!record) continue;
       const rt = new ThreadRuntime(record, dir);
       rt.loadRequests();
       rt.loadQueue();
@@ -4782,6 +4785,12 @@ export class Core {
       });
     }
     return { sections };
+  }
+
+  /** Release files opened before recovery failed, without writing a clean checkpoint. */
+  abandonRecovery(): void {
+    for (const rt of this.threads.values()) rt.journal?.abandon();
+    this.ops.close();
   }
 
   /**

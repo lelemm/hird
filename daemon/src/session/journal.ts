@@ -17,7 +17,8 @@ import * as path from "node:path";
 import type { Item, ThreadEvent } from "../protocol/generated/types.js";
 import { applyDelta, clone, eventItemId } from "./items.js";
 import { recordBytes, recordTime } from "../util/load.js";
-import { ensureDir, fsio, randomId, readJson, removeQuietly, renameReplacing, writeJsonAtomic } from "../util/fsx.js";
+import { ensureDir, fsio, randomId, removeQuietly, renameReplacing, writeJsonAtomic } from "../util/fsx.js";
+import { natural, recoverLines, recoveryBytes, recoveryJson, RecoveryError, recoveryObject } from "../util/recovery.js";
 
 /** Who the event concerns for per-client rendering (control is relative to the receiver). */
 export interface EntryMeta {
@@ -61,6 +62,12 @@ type AckPositions = Record<string, { seq: number; at: number }>;
 interface AckCheckpoint {
   epoch: number;
   acks: AckPositions;
+}
+
+function validateAcks(file: string, acks: unknown): void {
+  if (!recoveryObject(acks) || Object.values(acks).some((ack) =>
+    !recoveryObject(ack) || !natural(ack.seq) || !natural(ack.at)
+  )) throw new RecoveryError(file, "invalid client cursors");
 }
 
 export interface JournalOptions {
@@ -131,49 +138,43 @@ export class Journal {
   static open(dir: string, opts: JournalOptions, fresh: boolean): Journal {
     ensureDir(dir);
     const metaFile = path.join(dir, "meta.json");
-    let meta: MetaFile | undefined;
-    let metaBroken = false;
-    try {
-      meta = readJson<MetaFile>(metaFile);
-      if (meta && (typeof meta.epoch !== "number" || typeof meta.headSeq !== "number")) {
-        meta = undefined;
-        metaBroken = true;
-      }
-    } catch {
-      metaBroken = true;
-    }
     const eventsFile = path.join(dir, "events.jsonl");
-    // A rewrite's temp file is never the journal: the rename is the commit point, so a temp
-    // file still here is from a rewrite that did not happen.
-    removeQuietly(`${eventsFile}.tmp`);
-    const hasEvents = fs.existsSync(eventsFile) && fs.statSync(eventsFile).size > 0;
-    const createdMeta = meta === undefined;
-    if (!meta) {
-      if (metaBroken || hasEvents) {
-        // The position bookkeeping is gone: start afresh in an epoch no client can hold.
-        Journal.setAside(eventsFile);
-        meta = { epoch: Math.floor(Date.now() / 1000), headSeq: 0, trimmedThrough: 0, complete: false, acks: {} };
-      } else {
-        meta = { epoch: 1, headSeq: 0, trimmedThrough: 0, complete: fresh, acks: {} };
+    const fallbackFile = path.join(dir, "events.append.jsonl");
+    const primary = recoveryBytes(eventsFile);
+    const fallback = recoveryBytes(fallbackFile);
+    let meta = recoveryJson<MetaFile>(metaFile);
+    const created = meta === undefined;
+    if (meta === undefined) {
+      if (primary?.length || fallback?.length) {
+        throw new RecoveryError(metaFile, "journal entries exist without position metadata");
       }
+      meta = { epoch: 1, headSeq: 0, trimmedThrough: 0, complete: fresh, acks: {} };
       writeJsonAtomic(metaFile, meta);
+    } else if (!recoveryObject(meta) || !natural(meta.epoch) || meta.epoch === 0 || !natural(meta.headSeq)
+      || !natural(meta.trimmedThrough) || meta.trimmedThrough > meta.headSeq || typeof meta.complete !== "boolean"
+      || (meta.retentionFenceUntil !== undefined && !natural(meta.retentionFenceUntil))
+      || (meta.replayAfterGap !== undefined && (!natural(meta.replayAfterGap) || meta.replayAfterGap > meta.headSeq))) {
+      throw new RecoveryError(metaFile, "invalid journal position metadata");
     }
+    if (meta.acks !== undefined) validateAcks(metaFile, meta.acks);
+    if (!primary && !fallback && meta.headSeq > 0) throw new RecoveryError(eventsFile, "both journal data files are missing");
     const shutdownAcks = meta.acks;
     delete meta.acks;
     const j = new Journal(dir, opts, meta);
-    j.unpublishedName = createdMeta;
-    const gap = j.load();
-    if (gap || (!fresh && (opts.uncleanStartAt !== undefined || opts.fenceEpochOnOpen))) {
-      // A remote cache can have ordinary events that the target's disk lost. Keep the contents
-      // that survived and force the remote cache to reset, even if the new seqs overlap the old.
-      // Preserve a clean shutdown's known leases even when the platform requires a new
-      // epoch. A dirty shutdown may have acquired leases missing from *any* checkpoint.
-      if (!gap && opts.uncleanStartAt === undefined && j.epoch === meta.epoch) j.loadAcks(shutdownAcks);
-      j.fenceEpoch(gap ? opts.uncleanStartAt ?? Date.now() : opts.uncleanStartAt);
-    } else if (j.epoch === meta.epoch) {
-      j.loadAcks(shutdownAcks);
+    j.unpublishedName = created;
+    try {
+      const gap = j.load(primary, fallback);
+      if (!gap && opts.uncleanStartAt === undefined) j.loadAcks(shutdownAcks);
+      if (gap || (!fresh && (opts.uncleanStartAt !== undefined || opts.fenceEpochOnOpen))) {
+        // A remote cache can have ordinary events that the target's disk lost. Preserve
+        // surviving entries in a new epoch and fence uncheckpointed retention leases.
+        j.fenceEpoch(gap ? opts.uncleanStartAt ?? Date.now() : opts.uncleanStartAt);
+      }
+      return j;
+    } catch (error) {
+      j.abandon();
+      throw error;
     }
-    return j;
   }
 
   private fenceEpoch(uncleanStartAt: number | undefined): void {
@@ -186,25 +187,19 @@ export class Journal {
     }
     const last = this.list.at(-1);
     if (last) this.meta.headSeq = lastSeqOf(last);
+    if (this.meta.replayAfterGap !== undefined) this.meta.replayAfterGap = Math.min(this.meta.replayAfterGap, this.headSeq);
     this.writeMeta();
     this.syncNames();
   }
 
-  private static setAside(file: string): void {
-    if (fs.existsSync(file)) fs.renameSync(file, `${file}.corrupt-${Date.now()}`);
-  }
-
-  private load(): boolean {
-    if (!this.loadEntries(this.eventsFile) || !this.loadEntries(this.fallbackFile)) {
-      Journal.setAside(this.eventsFile);
-      Journal.setAside(this.fallbackFile);
-      this.list = [];
-      this.byteOffsets = [];
-      this.bytes = 0;
-      this.unsyncedFiles.clear();
-      this.meta = { epoch: this.meta.epoch + 1, headSeq: 0, trimmedThrough: 0, complete: false };
-      this.writeMeta();
-    }
+  private load(primary: Buffer | undefined, fallback: Buffer | undefined): boolean {
+    const primaryCut = this.loadEntries(this.eventsFile, primary);
+    const fallbackCut = this.loadEntries(this.fallbackFile, fallback);
+    if (primaryCut !== undefined) fs.truncateSync(this.eventsFile, primaryCut);
+    if (fallbackCut !== undefined) fs.truncateSync(this.fallbackFile, fallbackCut);
+    // A completed replacement always has the primary name. A leftover temp file is
+    // never an authoritative part of the journal, even if the writer synced it.
+    removeQuietly(`${this.eventsFile}.tmp`);
     const last = this.list.at(-1);
     if (last) this.meta.headSeq = Math.max(this.meta.headSeq, lastSeqOf(last));
     // The swap commits the trim. Recover the boundary if a crash kept the previous meta.
@@ -212,7 +207,7 @@ export class Journal {
     if (this.meta.trimmedThrough > 0) this.meta.complete = false;
     const newGap = this.inspectCoverage();
     try {
-      if (fs.existsSync(this.fallbackFile)) {
+      if (fallback !== undefined) {
         // The fallback may contain events beyond the primary file, even after a failed swap.
         this.writer = this.openWriter(this.fallbackFile);
         this.scheduleAppendRecovery();
@@ -220,7 +215,8 @@ export class Journal {
         this.writer = this.openWriter(this.eventsFile);
       }
     } catch (e) {
-      if (fs.existsSync(this.fallbackFile)) throw e;
+      const code = (e as NodeJS.ErrnoException).code;
+      if (fallback !== undefined || (code !== "EPERM" && code !== "EACCES" && code !== "EBUSY")) throw e;
       this.writer = this.openWriter(this.fallbackFile);
       this.scheduleAppendRecovery();
     }
@@ -241,38 +237,23 @@ export class Journal {
     return missingTail || floor > knownGap;
   }
 
-  private loadEntries(file: string): boolean {
-    let text: string;
-    try {
-      text = fs.readFileSync(file, "utf8");
-    } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
-      return true;
-    }
-    // Cut off a partial last line left by a crash mid-write.
-    const cut = text.endsWith("\n") ? text.length : text.lastIndexOf("\n") + 1;
+  private loadEntries(file: string, bytes: Buffer | undefined): number | undefined {
+    if (!bytes) return undefined;
     const alreadyMerged = this.list.at(-1);
-    for (const line of text.slice(0, cut).split("\n")) {
-      if (!line) continue;
-      try {
-        const entry = JSON.parse(line) as JournalEntry;
-        if (!Number.isSafeInteger(entry.seq) || entry.seq < 1 || !entry.event
-          || !Number.isSafeInteger(lastSeqOf(entry)) || lastSeqOf(entry) < entry.seq) return false;
-        // A crash can leave the fallback in place after successfully merging it.
-        if (alreadyMerged && lastSeqOf(entry) <= lastSeqOf(alreadyMerged)) continue;
-        const previous = this.list.at(-1);
-        if (previous && entry.seq <= lastSeqOf(previous)) return false;
-        const size = Buffer.byteLength(line, "utf8") + 1;
-        this.list.push(entry);
-        this.bytes += size;
-        this.byteOffsets.push(this.bytes);
-      } catch {
-        return false;
-      }
-    }
-    if (cut < text.length || this.opts.uncleanStartAt !== undefined) this.unsyncedFiles.add(file);
-    if (cut < text.length) fs.truncateSync(file, Buffer.byteLength(text.slice(0, cut), "utf8"));
-    return true;
+    const cut = recoverLines(file, bytes, (value, size) => {
+      if (!recoveryObject(value) || !natural(value.seq) || value.seq === 0 || !recoveryObject(value.event)
+        || typeof value.event.type !== "string") throw new Error("invalid journal event");
+      const entry = value as unknown as JournalEntry;
+      if (!natural(lastSeqOf(entry)) || lastSeqOf(entry) < entry.seq) throw new Error("invalid journal range");
+      if (alreadyMerged && lastSeqOf(entry) <= lastSeqOf(alreadyMerged)) return;
+      const previous = this.list.at(-1);
+      if (previous && entry.seq <= lastSeqOf(previous)) throw new Error("overlapping journal ranges");
+      this.list.push(entry);
+      this.bytes += size;
+      this.byteOffsets.push(this.bytes);
+    });
+    if (cut < bytes.length || this.opts.uncleanStartAt !== undefined) this.unsyncedFiles.add(file);
+    return cut < bytes.length ? cut : undefined;
   }
 
   private get usingFallback(): boolean {
@@ -487,12 +468,14 @@ export class Journal {
       }
       return;
     }
-    try {
-      const saved = readJson<AckCheckpoint>(this.ackFile);
-      if (saved?.epoch === this.epoch) Object.assign(this.acks, saved.acks);
-    } catch {
-      // A missing or unreadable checkpoint does not change what can be replayed.
+    const saved = recoveryJson<AckCheckpoint>(this.ackFile);
+    if (saved === undefined) {
+      if (this.headSeq > 0) this.meta.retentionFenceUntil = Date.now() + this.opts.ackRetentionMs;
+      return;
     }
+    if (!recoveryObject(saved) || !natural(saved.epoch)) throw new RecoveryError(this.ackFile, "invalid cursor checkpoint");
+    validateAcks(this.ackFile, saved.acks);
+    if (saved.epoch === this.epoch) Object.assign(this.acks, saved.acks);
   }
 
   private lowestAck(now: number): number {
@@ -729,12 +712,17 @@ export class Journal {
     }
   }
 
-  /** Deletes the journal's files (thread deleted). */
-  destroy(): void {
+  /** Recovery failed elsewhere. Release handles without writing a clean checkpoint. */
+  abandon(): void {
     this.closed = true;
     clearTimeout(this.retryAppend);
     clearTimeout(this.ackTimer);
     this.closeFd();
+  }
+
+  /** Deletes the journal's files (thread deleted). */
+  destroy(): void {
+    this.abandon();
     fs.rmSync(this.dir, { recursive: true, force: true });
   }
 }

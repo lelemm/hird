@@ -249,8 +249,9 @@ export class Mesh implements CoreMeshHooks {
   constructor(
     private readonly core: Core,
     private readonly opts: MeshOptions,
+    store = new MeshStore(opts.home),
   ) {
-    this.store = new MeshStore(opts.home);
+    this.store = store;
     this.git = gitRunner(opts.env);
     this.waitMaxMs = Math.min(opts.waitMaxMs ?? WAIT_MAX_SECS * 1000, WAIT_MAX_SECS * 1000);
     this.permissionWaitMs = opts.permissionWaitMs ?? 40_000;

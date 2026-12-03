@@ -621,6 +621,10 @@ that was already running keeps the umask it started with until Codex restarts it
   journal is what makes "nothing is lost" true even if `yaacd` itself restarts. An unclean
   restart keeps surviving entries and issues a new journal epoch, so the host rebuilds
   a transcript whose old positions could be ambiguous.
+- Before serving, `yaacd` reads the persisted thread records, journal, operation log and
+  mailbox. An unreadable file, a file that changes during recovery, or a malformed complete
+  record blocks startup. `yaacd serve`, the connection bridge, and `yaacd load` report the
+  affected file. The failed startup cannot certify a clean stop.
 - Approvals and questions stay **pending**. The agent waits; `yaacd` never answers for the user
   and never times a request out on its own — the one exception is a tool approval in a thread
   whose mode never asks, which `yaacd` approves and records as automatic

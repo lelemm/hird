@@ -17,12 +17,14 @@ import type { ProviderFactory } from "../providers/types.js";
 import { fakeProviderFactory } from "../providers/fake/index.js";
 import { codexProviderFactory } from "../providers/codex/index.js";
 import { claudeProviderFactory } from "../providers/claude/index.js";
-import { ensureDir, readJson, syncDirectory, writeJsonAtomic } from "../util/fsx.js";
+import { ensureDir, syncDirectory, writeAtomic, writeJsonAtomic } from "../util/fsx.js";
+import { natural, recoveryBytes, RecoveryError, recoveryJson, recoveryObject } from "../util/recovery.js";
 import { Core } from "./core.js";
 import { ClientSession, DEFAULT_CLIENT_OPTIONS, type ClientOptions, type MethodHandler } from "./client.js";
 import { DEFAULT_JOURNAL_OPTIONS, type JournalOptions } from "./journal.js";
 import { channelPathFor, listenChannels, listenExclusive, removePipeKey, sniffConnection, socketPathFor } from "./server.js";
 import { Mesh, type MeshOptions } from "../mesh/mesh.js";
+import { MeshStore } from "../mesh/store.js";
 import { serveBridge } from "../mesh/mcp.js";
 import { Forge, type ForgeOptions } from "../forge/forge.js";
 import { PrTools } from "../forge/pr-tools.js";
@@ -77,6 +79,24 @@ interface StateFile {
   legacyJournalGap?: true;
 }
 
+function readStopState(file: string): StateFile | undefined {
+  const state = recoveryJson<StateFile>(file);
+  if (state !== undefined && (!recoveryObject(state) || !natural(state.stateFormat) || typeof state.clean !== "boolean"
+    || (state.legacyCheckpoint !== undefined && state.legacyCheckpoint !== true)
+    || (state.legacyJournalGap !== undefined && state.legacyJournalGap !== true))) {
+    throw new RecoveryError(file, "invalid stop marker");
+  }
+  return state;
+}
+
+function startupErrorPath(home: string): string {
+  return path.join(home, "run", "startup-error.txt");
+}
+
+export function readStartupError(home: string): string | undefined {
+  return recoveryBytes(startupErrorPath(home))?.toString("utf8").trim();
+}
+
 export function defaultHome(env: NodeJS.ProcessEnv = process.env): string {
   return path.resolve(env.YAAC_HOME ?? path.join(os.homedir(), ".yaac"));
 }
@@ -92,21 +112,23 @@ export function readLoadReport(home: string): string {
   }
   let stoppedSafely = false;
   let legacyJournalGap = false;
+  let error: string | undefined;
   try {
-    const state = readJson<StateFile>(path.join(home, "state.json"));
+    error = readStartupError(home);
+    const state = readStopState(path.join(home, "state.json"));
     const stopped = state?.stateFormat === STATE_FORMAT && state.clean === true
-      && !fs.existsSync(path.join(home, "run", "yaacd.pid"));
+      && error === undefined && !recoveryBytes(path.join(home, "run", "yaacd.pid"));
     stoppedSafely = stopped && state?.legacyCheckpoint === true;
     legacyJournalGap = stopped && state?.legacyJournalGap === true;
-  } catch {
-    // An unverified state must be reopened and cleanly closed by the same build first.
+  } catch (cause) {
+    error ??= (cause as Error).message;
   }
   const downgrade = stoppedSafely
     ? "mesh downgrade: clean stop verified; the legacy pair and retention state are saved"
     : legacyJournalGap
       ? "mesh downgrade: the legacy reader cannot safely replay a retained journal gap"
       : "mesh downgrade: requires a verified clean stop of this build before starting an older daemon";
-  return `${downgrade}\n${sample}`;
+  return `${downgrade}\n${error === undefined ? "" : `startup error: ${error}\n`}${sample}`;
 }
 
 export function targetFacts(): TargetFacts {
@@ -159,11 +181,11 @@ export class Daemon implements FrozenCoreHost {
   private constructor(
     readonly config: DaemonConfig & { env: NodeJS.ProcessEnv; idleTimeoutMs: number },
     cleanStart: boolean,
+    meshStore: MeshStore,
   ) {
     ensureDir(config.home);
     ensureDir(path.join(config.home, "logs"));
     this.logFile = path.join(config.home, "logs", "yaacd.log");
-    this.load = monitorLoad((line) => this.log(line), (lines) => { void this.dumpLoad(lines); });
     this.socketPath = config.socketPath ?? socketPathFor(config.home, config.env);
     this.clientOptions = { ...DEFAULT_CLIENT_OPTIONS, ...config.client };
     this.core = new Core({
@@ -191,7 +213,7 @@ export class Daemon implements FrozenCoreHost {
     }
     this.core.activity.on(() => this.checkIdle());
     // The agent mesh (WP7): its tools, mailbox, and the daemon side of the hub's relay.
-    this.mesh = new Mesh(this.core, { ...config.mesh, log: (l) => this.log(l), socketPath: this.socketPath, home: config.home, env: config.env });
+    this.mesh = new Mesh(this.core, { ...config.mesh, log: (l) => this.log(l), socketPath: this.socketPath, home: config.home, env: config.env }, meshStore);
     for (const [method, handler] of this.mesh.methods()) this.extraMethods.set(method, handler);
     // Pull requests (D119–D121): the forge methods and the agents' PR tools.
     this.forge = new Forge(this.core, { home: config.home, env: config.env, targetName: () => this.mesh.selfName(), log: (l) => this.log(l), ...config.forge });
@@ -202,6 +224,7 @@ export class Daemon implements FrozenCoreHost {
     for (const [method, handler] of this.rateLimits.methods()) this.extraMethods.set(method, handler);
     // Skills: what an instance offers for a folder.
     for (const [method, handler] of new Skills(this.core.registry).methods()) this.extraMethods.set(method, handler);
+    this.load = monitorLoad((line) => this.log(line), (lines) => { void this.dumpLoad(lines); });
   }
 
   /** Starts a daemon: state, providers, the thread index, and (unless `noSocket`) the socket. */
@@ -213,6 +236,7 @@ export class Daemon implements FrozenCoreHost {
     const runDir = path.join(config.home, "run");
     const socket = config.socketPath ?? socketPathFor(config.home, config.env);
     let daemon: Daemon | undefined;
+    let meshStore: MeshStore | undefined;
     // Bind IPC before constructing the thread index or writing any shared daemon state.
     const server = config.noSocket ? null : await listenExclusive(socket, runDir, (s) => {
       const serving = daemon;
@@ -236,30 +260,47 @@ export class Daemon implements FrozenCoreHost {
       });
     });
     try {
-      let state: StateFile | undefined;
-      try {
-        state = readJson<StateFile>(stateFile);
-      } catch {
-        state = undefined;
-      }
+      const state = readStopState(stateFile);
       if (state && state.stateFormat > STATE_FORMAT) {
         throw new Error(`the state in ${config.home} was written by a newer yaacd (state format ${state.stateFormat}); daemons only move forward`);
       }
       writeJsonAtomic(stateFile, { stateFormat: STATE_FORMAT, clean: false } satisfies StateFile);
       syncDirectory(config.home);
-      daemon = new Daemon(config, state?.clean === true);
+      meshStore = new MeshStore(config.home);
+      daemon = new Daemon(config, state?.clean === true, meshStore);
       daemon.server = server;
       if (server && process.platform !== "win32") daemon.socketId = fileId(socket);
       await daemon.core.start();
       daemon.mesh.start();
       if (server) await daemon.startChannels();
+      const startupError = startupErrorPath(config.home);
+      if (fs.lstatSync(startupError, { throwIfNoEntry: false })) {
+        fs.unlinkSync(startupError);
+        syncDirectory(runDir);
+      }
       daemon.markReady();
       void daemon.dumpLoad(daemon.load.lines());
       daemon.log(`serving build ${config.build} on ${socket}`);
       daemon.checkIdle();
       return daemon;
     } catch (error) {
+      const message = (error as Error).message;
+      let reported = false;
+      try {
+        writeAtomic(startupErrorPath(config.home), `${message}\n`);
+        syncDirectory(runDir);
+        reported = true;
+      } catch (reportError) {
+        daemon?.log(`could not record startup failure: ${(reportError as Error).message}`);
+      }
+      daemon?.log(`startup failed: ${message}`);
+      daemon?.load.stop();
+      daemon?.core.abandonRecovery();
+      meshStore?.close();
+      daemon?.channelServer?.close();
+      for (const link of daemon?.localLinks ?? []) link.destroy();
       server?.close();
+      if (server && reported) fs.rmSync(path.join(runDir, "yaacd.pid"), { force: true });
       throw error;
     }
   }

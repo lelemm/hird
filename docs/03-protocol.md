@@ -635,6 +635,8 @@ a client is attached. A journal position is a pair:
   It syncs a dirty primary before switching its writer to a fallback during a rewrite.
   The fallback stays available until the replacement name has crossed its directory barrier
   on platforms that support directory fsync.
+  Recovery discards an unterminated final append. An unreadable file or an invalid complete
+  event or position record prevents startup and leaves that file available for recovery.
 
 ```
 UI:     thread/subscribe { threadId, epoch: 3, afterSeq: 398 }
