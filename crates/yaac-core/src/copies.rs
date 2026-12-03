@@ -264,6 +264,24 @@ pub fn header(state: &AppState, worker: &ThreadKey) -> CopyHeader {
     CopyHeader { title, rest }
 }
 
+/// A copy's origin line, the same copy in every renderer: one caption run (`From
+/// index-rebuild · Claude on gpu-box`) whose worker name is the link that opens the worker's
+/// thread, the shape of [`crate::activity::MeshLine`]'s `text` and `link`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OriginLine {
+    /// The whole line.
+    pub text: String,
+    /// The worker's name inside `text` (a byte range) and the thread it opens.
+    pub link: (std::ops::Range<usize>, ThreadKey),
+}
+
+/// The origin line of a copy of `worker`'s request.
+pub fn origin(state: &AppState, worker: &ThreadKey) -> OriginLine {
+    let h = header(state, worker);
+    let start = "From ".len();
+    OriginLine { text: h.text(), link: (start..start + h.title.len(), worker.clone()) }
+}
+
 /// Where the user answered a request in this window, said on a card in `viewing` (a copy or
 /// the worker's own card): "Answered here", "Answered in search-service". `None` when this
 /// window did not answer it (the card's own text says where it was answered then), or when
