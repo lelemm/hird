@@ -662,8 +662,8 @@ yaacd:  { mode: "replay", epoch: 3, fromSeq: 399, headSeq: 431, control: "free" 
   `itemUpdated` snapshot marked as covering that range of sequence numbers. A client replaying
   across it sees the finished item instead of the deltas — same result, fewer bytes.
 - **Trimming.** Arrival of an ack performs no disk I/O. Maintenance can drop a prefix that
-  all retained clients acknowledged once it occupies 1 MiB or half the file. Compaction
-  drops an acknowledged prefix in the same rewrite even below that threshold. A client last
+  all retained clients acknowledged when it reclaims at least 1 MiB. Compaction folds deltas
+  and reclaims that prefix in one rewrite. A client last
   seen more than seven days ago no longer holds the journal back. A client returning before
   the retained boundary gets a `reset`.
 - **Ceiling.** A per-thread size cap trims the oldest events as a last resort. That can turn a

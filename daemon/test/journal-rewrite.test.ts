@@ -292,11 +292,12 @@ test("acknowledgements checkpoint the latest position without rewriting events",
   }
 });
 
-test("ack maintenance trims a large prefix in a single rewrite", async () => {
+test("compaction reclaims a large acknowledged prefix in a single rewrite", async () => {
   const home = tmpHome();
   const dir = path.join(home, "journal");
   const j = journalIn(dir, { ackCheckpointMs: 0 });
   try {
+    j.append({ type: "itemStarted", item: item("large", "x".repeat(1024 * 1024), "completed") });
     fill(j);
     let swaps = 0;
     fsio.renameSync = (from, to) => {
@@ -305,12 +306,14 @@ test("ack maintenance trims a large prefix in a single rewrite", async () => {
     };
     for (let i = 0; i < 1000; i++) j.ack("c", j.epoch, 5);
     assert.equal(swaps, 0);
-    await until(() => fs.existsSync(path.join(dir, "acks.json")), "ack maintenance");
+    await until(() => fs.existsSync(path.join(dir, "acks.json")), "ack checkpoint");
+    assert.equal(swaps, 0);
+    j.compact();
     assert.equal(swaps, 1);
     assert.equal(j.trimmedThrough, 5);
     assert.equal(j.canReplay(j.epoch, 4), false);
     assert.equal(j.canReplay(j.epoch, 5), true);
-    assert.deepEqual(onDisk(dir).map((e) => e.seq), [6]);
+    assert.deepEqual(onDisk(dir).map((e) => e.seq), [6, 7]);
   } finally {
     j.close();
     fs.rmSync(home, { recursive: true, force: true });

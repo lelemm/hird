@@ -223,7 +223,7 @@ All dated entries are from 2026-11-20.
 **Proposed.** The hub checks for changed transcript cursors every five seconds and when a
 window unsubscribes or detaches. The store worker verifies these cursors after an SQLite WAL
 checkpoint. The daemon checkpoints cursors separately from journal head metadata every
-30 seconds when dirty, and trims acknowledged prefixes by size or during compaction.
+30 seconds when dirty. Compaction can reclaim at least 1 MiB of acknowledged events in the same rewrite.
 A durable mesh put advances its pair sequence. Relationship state is saved when a peer is
 first added. See [journal and replay](03-protocol.md#journal-and-replay) and
 [mesh ordering](10-agent-mesh.md#exactly-once-in-order).

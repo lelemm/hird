@@ -309,7 +309,7 @@ export class Journal {
     for (const e of this.list) if (e.event.type === "itemCompleted") completed.add(e.event.item.id);
     const out: JournalEntry[] = [];
     let folded = 0;
-    const drop = this.indexAfter(this.lowestAck(Date.now()));
+    const drop = this.compactionTrimIndex();
     const trimThrough = drop ? lastSeqOf(this.list[drop - 1]!) : this.trimmedThrough;
     for (let i = drop; i < this.list.length; ) {
       const e = this.list[i]!;
@@ -334,7 +334,7 @@ export class Journal {
       out.push(e);
       i++;
     }
-    if (folded === 0) return 0;
+    if (folded === 0 && drop === 0) return 0;
     if (!this.rewrite(out)) return 0;
     this.markTrimmed(trimThrough);
     return folded;
@@ -379,6 +379,16 @@ export class Journal {
     return Number.isFinite(lowest) ? lowest : this.trimmedThrough;
   }
 
+  private compactionTrimIndex(): number {
+    const drop = this.indexAfter(this.lowestAck(Date.now()));
+    let bytes = 0;
+    for (let i = 0; i < drop; i++) {
+      bytes += this.sizes[i]!;
+      if (bytes >= 1024 * 1024) return drop;
+    }
+    return 0;
+  }
+
   private scheduleAckCheckpoint(): void {
     if (this.closed || this.ackTimer || this.ackWriting || !this.ackDirty) return;
     this.ackTimer = setTimeout(() => {
@@ -393,13 +403,7 @@ export class Journal {
     this.ackWriting = true;
     const tmp = path.join(this.dir, randomId("acks.json.tmp-"));
     try {
-      const lowest = this.lowestAck(Date.now());
-      const drop = this.indexAfter(lowest);
-      if (drop > 0 && !this.usingFallback) {
-        let bytes = 0;
-        for (let i = 0; i < drop; i++) bytes += this.sizes[i]!;
-        if (bytes >= 1024 * 1024 || bytes * 2 >= this.bytes) this.trimThrough(lowest);
-      }
+      this.lowestAck(Date.now());
       // A best-effort checkpoint of client state. No event or replay boundary depends on it.
       await fs.promises.writeFile(tmp, JSON.stringify({ epoch: this.epoch, acks: this.acks }), { mode: 0o600 });
       if (!this.closed) await fs.promises.rename(tmp, this.ackFile);

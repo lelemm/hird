@@ -818,3 +818,30 @@ fn apply_one(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod ack_checkpoint_tests {
+    use super::*;
+
+    #[test]
+    fn a_reader_pinning_the_wal_prevents_verification_of_later_positions() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("cache.sqlite");
+        let mut cache = Cache::open(&db).unwrap();
+        let target = TargetId::new("target");
+        let thread = ThreadId::new("thread");
+        let first = JournalPosition { epoch: yaac_protocol::Epoch(1), seq: yaac_protocol::Seq(1) };
+        let second = JournalPosition { seq: yaac_protocol::Seq(2), ..first };
+
+        cache.commit_events(&target, &thread, &[], first).unwrap();
+        assert!(cache.sync_ack_positions().unwrap());
+        let reader = Cache::open_read_only(&db).unwrap();
+        reader.conn.execute_batch("BEGIN; SELECT count(*) FROM thread_positions;").unwrap();
+        cache.replace_thread(&target, &thread, &[], second, &LiveState::default()).unwrap();
+        assert!(cache.holds_position(&target, &thread, second).unwrap());
+        assert!(!cache.sync_ack_positions().unwrap(), "a visible row is not a verified durable position");
+        reader.conn.execute_batch("ROLLBACK").unwrap();
+        assert!(cache.sync_ack_positions().unwrap());
+        assert!(cache.holds_position(&target, &thread, second).unwrap());
+    }
+}
