@@ -208,6 +208,27 @@ pub const NO_FILES: &str = "No files to show.";
 pub const TREE_LIMIT: &str = "Listing limited to 5,000 entries per folder.";
 pub const COPY: &str = "Copy";
 pub const ADD_TO_COMPOSER: &str = "Add to composer";
+pub const DOCUMENT_MENU: &str = "pane.document";
+pub const DOCUMENT_SELECTION_REQUIRED: &str = "Select text in the document first.";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DocumentAction {
+    Copy,
+    AddToComposer,
+}
+
+impl DocumentAction {
+    pub const MENU: [Self; 2] = [Self::Copy, Self::AddToComposer];
+
+    pub const fn view(self) -> (&'static str, &'static str, &'static str) {
+        match self {
+            Self::Copy => ("pane.document.copy", COPY, "Ctrl+C"),
+            Self::AddToComposer => ("pane.document.add", ADD_TO_COMPOSER, "Ctrl+Shift+A"),
+        }
+    }
+}
+
 pub const DIFF_UNIFIED: &str = "Unified";
 pub const DIFF_SIDE_BY_SIDE: &str = "Side by side";
 pub const SEARCH_TERMINAL: &str = "Search";

@@ -203,6 +203,8 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("pane-wide-diff@fold", "pane"),
     ("pane-wide-diff@expanded", "pane"),
     ("pane-wide-diff@side", "pane"),
+    ("pane-wide-diff@menu-empty", "pane"),
+    ("pane-wide-diff@menu-selection", "pane"),
     ("pane-wide-many-tabs", "pane"),
     ("pane-wide-full-chat", "pane"),
     ("pane-wide-full-browser", "pane"),
@@ -559,6 +561,14 @@ fn setup(app: &mut YaacApp, id: &str) {
             };
             let state = yaac_core::design::Interaction { hovered: !open, open, ..Default::default() };
             crate::ux_side::set_forced(vec![(anchor, state)]);
+        }
+        "pane-wide-diff@menu-empty" | "pane-wide-diff@menu-selection" => {
+            let state = yaac_core::design::Interaction {
+                open: true,
+                selected: variant.ends_with("@menu-selection"),
+                ..Default::default()
+            };
+            crate::ux_side::set_forced(vec![(yaac_core::pane_view::DOCUMENT_MENU.to_owned(), state)]);
         }
         "pane-wide-diff@fold" | "pane-wide-diff@expanded" | "pane-wide-diff@side" => {
             let key = threads::orchestrator();

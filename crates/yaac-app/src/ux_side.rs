@@ -1126,16 +1126,18 @@ pub(crate) fn menu_keys(ui: &mut Ui, id: egui::Id, enabled: &[bool], checked: Op
         ui.memory_mut(|m| m.surrender_focus(trigger));
     }
     let mut keys = MenuKeys { cursor: cur, by_keys, chosen: None };
-    if enabled.iter().any(|e| *e) && !ui.ctx().text_edit_focused() {
-        let (mut nav, esc) = ui.input_mut(|i| (MenuNav::take(i, true), i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)));
-        // Activation opens the menu. Only a subsequent key press chooses its cursor row.
-        if opened_by_activation {
-            nav.choose = false;
-        }
-        nav.apply(&mut keys, enabled);
+    if !ui.ctx().text_edit_focused() {
+        let esc = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
         if esc {
             ui.close();
             ui.memory_mut(|m| m.request_focus(trigger));
+        } else if enabled.iter().any(|e| *e) {
+            let mut nav = ui.input_mut(|i| MenuNav::take(i, true));
+            // Activation opens the menu. Only a subsequent key press chooses its cursor row.
+            if opened_by_activation {
+                nav.choose = false;
+            }
+            nav.apply(&mut keys, enabled);
         }
     }
     menu_cursor_store(ui, id, keys.cursor);

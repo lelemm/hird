@@ -11,7 +11,7 @@ use std::{collections::BTreeMap, ops::Range};
 use yaac_code::{DiffRow, DiffView, Highlighted, ScopeClass};
 use yaac_core::{ThreadKey, attachments::DraftRef};
 use yaac_core::design::{icon, radius, row, scroll, space, text};
-use yaac_core::pane_view::{self, DiffKind as Kind, DiffRowView, Tool, TreeRow};
+use yaac_core::pane_view::{self, DiffKind as Kind, DiffRowView, DocumentAction, Tool, TreeRow};
 use crate::preview_ui::pane_tool;
 
 pub(crate) fn draw(ui: &mut Ui, app: &mut YaacApp, key: &ThreadKey, id: u64) {
@@ -581,6 +581,24 @@ impl<'a> Layout<'a> {
         }
     }
 
+    fn selected_parts(&self, state: &Viewer) -> impl Iterator<Item = (usize, Kind, &'a str)> {
+        let count = self.count(state);
+        state.selection.filter(|sel| sel.anchor != sel.end).into_iter().flat_map(move |sel| {
+            let first = sel.anchor.0.min(sel.end.0);
+            let last = sel.anchor.0.max(sel.end.0).saturating_add(1).min(count);
+            (first..last).filter_map(move |row| {
+                let cell = self.cell(state, row, sel.right)?;
+                let text = cell.src.line_text(cell.view.line);
+                Some((cell.view.line + 1, cell.view.kind, &text[sel.range(row, text.len())?]))
+            })
+        })
+    }
+
+    fn has_selection(&self, state: &Viewer) -> bool {
+        let mut parts = self.selected_parts(state);
+        parts.next().is_some_and(|(_, _, text)| !text.is_empty() || parts.next().is_some())
+    }
+
     fn cell(&self, state: &Viewer, row: usize, right: bool) -> Option<Cell<'a>> {
         let (src, line, kind, words) = match self.doc {
             Document::File(src) => (src, row, Kind::Context, &[][..]),
@@ -701,11 +719,14 @@ fn viewer(
         scroll = scroll.vertical_scroll_offset(top);
     }
 
-    let mut add = false;
-    let mut copy = false;
     let focus = ui.scope_id().with(("selection", path));
     let fold_root = focus.with("fold");
-    ui.interact(outer, focus, egui::Sense::focusable_noninteractive());
+    let document = ui.interact(content, focus, egui::Sense::click());
+    let mut menu_at = document.secondary_clicked().then(|| document.interact_pointer_pos()).flatten();
+    let forced = ux_side::forced(pane_view::DOCUMENT_MENU);
+    if forced.selected && let Some(cell) = layout.cell(state, 0, false) {
+        state.selection = Some(Selection { anchor: (0, 0), end: (0, cell.src.line_text(cell.view.line).len()), right: false });
+    }
     let mut toggle_fold = None;
     let mut columns = Vec::new();
     let result = ui.scope_builder(egui::UiBuilder::new().max_rect(content), |ui| {
@@ -805,16 +826,9 @@ fn viewer(
                                         sel.end = (row, byte);
                                     }
                                 }
-                                response.context_menu(|ui| {
-                                    if ui.button(pane_view::COPY).clicked() {
-                                        copy = true;
-                                        ui.close();
-                                    }
-                                    if ui.button(pane_view::ADD_TO_COMPOSER).clicked() {
-                                        add = true;
-                                        ui.close();
-                                    }
-                                });
+                                if response.secondary_clicked() {
+                                    menu_at = response.interact_pointer_pos();
+                                }
                             });
                         }
                     });
@@ -859,51 +873,82 @@ fn viewer(
         state.selection = None;
         ui.ctx().request_repaint();
     }
-    if ui.memory(|m| m.has_focus(focus)) {
-        add |= ui.input_mut(|i| {
-            i.consume_key(egui::Modifiers::CTRL | egui::Modifiers::SHIFT, egui::Key::A)
-        });
-        copy |= ui.input(|i| i.events.contains(&egui::Event::Copy));
+    let mut action = document_menu(ui, p, &document, menu_at, forced.open, || layout.has_selection(state));
+    if action.is_none() && document.has_focus() {
+        if ui.input_mut(|i| i.consume_key(egui::Modifiers::CTRL | egui::Modifiers::SHIFT, egui::Key::A)) {
+            action = Some(DocumentAction::AddToComposer);
+        } else if ui.input(|i| i.events.contains(&egui::Event::Copy)) {
+            action = Some(DocumentAction::Copy);
+        }
     }
-    if !add && !copy {
+    let action = action?;
+    let parts: Vec<_> = layout.selected_parts(state).collect();
+    if parts.is_empty() || matches!(parts.as_slice(), [(_, _, "")]) {
         return None;
     }
-    let sel = state.selection.filter(|s| s.anchor != s.end)?;
-    let first = sel.anchor.0.min(sel.end.0);
-    let last = sel.anchor.0.max(sel.end.0);
-    let mut parts = Vec::new();
-    let mut min = usize::MAX;
-    let mut max = 0;
-    for row in first..=last {
-        let Some(cell) = layout.cell(state, row, sel.right) else {
-            continue;
-        };
-        let s = cell.src.line_text(cell.view.line);
-        min = min.min(cell.view.line + 1);
-        max = max.max(cell.view.line + 1);
-        let kind = match cell.view.kind {
-            Kind::Context => yaac_code::DiffLineKind::Context,
-            Kind::Added => yaac_code::DiffLineKind::Added,
-            Kind::Removed => yaac_code::DiffLineKind::Removed,
-        };
-        parts.push((kind, &s[sel.range(row, s.len())?]));
-    }
-    if parts.is_empty() {
+    let plain = || parts.iter().map(|(_, _, text)| *text).collect::<Vec<_>>().join("\n");
+    if action == DocumentAction::Copy {
+        ui.ctx().copy_text(plain());
         return None;
     }
-    let plain = parts.iter().map(|(_, s)| *s).collect::<Vec<_>>().join("\n");
-    if copy {
-        ui.ctx().copy_text(plain.clone());
-    }
-    add.then(|| match layout.doc {
+    let first = parts.iter().map(|(line, _, _)| *line).min()?;
+    let last = parts.iter().map(|(line, _, _)| *line).max()?;
+    Some(match layout.doc {
         Document::File(f) => yaac_code::file_excerpt(
-            path,
-            f.language.as_ref().map(|l| l.fence.as_str()),
-            min..=max,
-            &plain,
+            path, f.language.as_ref().map(|l| l.fence.as_str()), first..=last, &plain(),
         ),
-        _ => yaac_code::diff_excerpt(path, min..=max, parts),
+        _ => yaac_code::diff_excerpt(path, first..=last, parts.into_iter().map(|(_, kind, text)| {
+            let kind = match kind {
+                Kind::Context => yaac_code::DiffLineKind::Context,
+                Kind::Added => yaac_code::DiffLineKind::Added,
+                Kind::Removed => yaac_code::DiffLineKind::Removed,
+            };
+            (kind, text)
+        })),
     })
+}
+
+fn document_menu(
+    ui: &Ui,
+    p: &Palette,
+    document: &egui::Response,
+    pointer: Option<egui::Pos2>,
+    force_open: bool,
+    has_selection: impl FnOnce() -> bool,
+) -> Option<DocumentAction> {
+    let id = egui::Popup::default_response_id(document);
+    let keyboard = document.has_focus()
+        && ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::F10));
+    let start = document.rect.left_top() + egui::vec2(row::INSET, row::ONE);
+    if let Some(point) = pointer.or(keyboard.then_some(start)) {
+        ux_side::set_menu_anchor(ui.ctx(), egui::Rect::from_min_size(point, egui::Vec2::ZERO));
+        egui::Popup::open_id(ui.ctx(), id);
+    }
+    let popup = ux_side::popup(egui::Popup::from_response(document))
+        .kind(egui::PopupKind::Menu)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+    let (popup, anchor) = if force_open {
+        (popup.open(true), egui::Rect::from_min_size(start, egui::Vec2::ZERO))
+    } else {
+        (popup.open_memory(None), ux_side::menu_anchor(ui.ctx(), document.rect))
+    };
+    ux_side::placed(popup, anchor).show(|ui| {
+        let selected = has_selection();
+        let mut entries: Vec<_> = DocumentAction::MENU.iter().map(|action| {
+            let (id, label, shortcut) = action.view();
+            ux_side::Entry::Item(ux_side::MenuRow {
+                disabled: !selected,
+                reason: (!selected).then(|| pane_view::DOCUMENT_SELECTION_REQUIRED.to_owned()),
+                shortcut: Some(shortcut.to_owned()),
+                ..ux_side::MenuRow::new(label).id(id).trailing(shortcut)
+            })
+        }).collect();
+        entries.push(ux_side::Entry::Scope(pane_view::DOCUMENT_MENU.to_owned()));
+        let index = ux_side::menu_body(ui, p, id.with("items"), &entries, yaac_core::design::pane::MENU_W, document.id)?;
+        ui.close();
+        ui.memory_mut(|m| m.request_focus(document.id));
+        Some(DocumentAction::MENU[index])
+    }).and_then(|shown| shown.inner)
 }
 
 fn fold_row(ui: &Ui, p: &Palette, rect: egui::Rect, root: egui::Id, fold: pane_view::DiffFold) -> bool {
@@ -1069,6 +1114,96 @@ mod tests {
         assert!(state.expanded.is_empty());
         assert_eq!(layout.count(&state), 3);
         assert!(ctx.memory(|m| m.has_focus(id)));
+    }
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn pane_document_menu_disables_empty_actions_copies_exact_text_and_inserts_the_excerpt() {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::demo_app(&ctx);
+        let thread = yaac_core::demo::threads::orchestrator();
+        app.open(&thread, None);
+        let draft = DraftRef::Thread(thread.clone());
+        let path = "src/main.rs";
+        let kind = TabKind::File(path.into());
+        let doc = std::sync::Arc::new(Document::File(Highlighted {
+            text: "alpha\nbravo".into(),
+            language: None,
+            lines: [0..5, 6..11].into_iter().map(|range| yaac_code::Line { range, spans: vec![] }).collect(),
+        }));
+        let frame = |app: &mut YaacApp, state: &mut Viewer, events| {
+            let mut focus = egui::Id::NULL;
+            let mut output = ctx.run_ui(egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(800., 500.))),
+                events,
+                ..Default::default()
+            }, |ui| {
+                ux_side::note_input(ui.ctx());
+                focus = ui.scope_id().with(("selection", path));
+                body(ui, app, &thread, &kind, Some(doc.clone()), None, focus.with("files-tree"), state, None);
+            });
+            output.textures_delta.clear();
+            let copied: Vec<_> = output.platform_output.commands.into_iter().filter_map(|cmd| match cmd {
+                egui::OutputCommand::CopyText(text) => Some(text),
+                _ => None,
+            }).collect();
+            (focus, copied)
+        };
+        let press = |key, modifiers| [true, false].into_iter().map(|pressed| Event::Key {
+            key, physical_key: None, pressed, repeat: false, modifiers,
+        }).collect();
+        let mut state = Viewer::default();
+        let (focus, _) = frame(&mut app, &mut state, vec![]);
+        let popup = egui::Popup::default_response_id(&ctx.read_response(focus).unwrap());
+
+        let at = Pos2::new(34., 10.);
+        for pressed in [true, false] {
+            frame(&mut app, &mut state, vec![
+                Event::PointerMoved(at),
+                Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE },
+            ]);
+        }
+        assert!(egui::Popup::is_id_open(&ctx, popup), "right-click opens the document's menu");
+        for key in [Key::ArrowDown, Key::Enter] {
+            let (_, copied) = frame(&mut app, &mut state, press(key, Modifiers::NONE));
+            assert!(copied.is_empty());
+            assert!(app.client.draft(&draft).is_none_or(|d| d.excerpts.is_empty()));
+            assert!(egui::Popup::is_id_open(&ctx, popup), "empty selection cannot activate and close the menu");
+        }
+        for index in 0..DocumentAction::MENU.len() {
+            let at = ctx.read_response(popup.with("items").with(index)).unwrap().rect.center();
+            for pressed in [true, false] {
+                let (_, copied) = frame(&mut app, &mut state, vec![
+                    Event::PointerMoved(at),
+                    Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE },
+                ]);
+                assert!(copied.is_empty());
+                assert!(app.client.draft(&draft).is_none_or(|d| d.excerpts.is_empty()));
+                assert!(egui::Popup::is_id_open(&ctx, popup), "clicking a disabled action keeps the menu open");
+            }
+        }
+        frame(&mut app, &mut state, press(Key::Escape, Modifiers::NONE));
+        assert!(!egui::Popup::is_id_open(&ctx, popup));
+        assert!(ctx.memory(|m| m.has_focus(focus)), "Esc returns to the document even with both rows disabled");
+
+        state.selection = Some(Selection { anchor: (0, 2), end: (1, 3), right: false });
+        let (_, opening) = frame(&mut app, &mut state, press(Key::F10, Modifiers::SHIFT));
+        assert!(opening.is_empty());
+        assert!(egui::Popup::is_id_open(&ctx, popup));
+        let (_, copied) = frame(&mut app, &mut state, press(Key::Enter, Modifiers::NONE));
+        assert_eq!(copied, ["pha\nbra"]);
+        assert!(app.client.draft(&draft).is_none_or(|d| d.excerpts.is_empty()));
+
+        frame(&mut app, &mut state, press(Key::F10, Modifiers::SHIFT));
+        assert!(egui::Popup::is_id_open(&ctx, popup));
+        frame(&mut app, &mut state, press(Key::End, Modifiers::NONE));
+        let (_, copied) = frame(&mut app, &mut state, press(Key::Enter, Modifiers::NONE));
+        assert!(copied.is_empty());
+        let excerpts = &app.client.draft(&draft).unwrap().excerpts;
+        assert_eq!(excerpts.len(), 1);
+        assert_eq!(excerpts[0].label, "main.rs:1–2");
+        assert_eq!(excerpts[0].formatted, "src/main.rs:1–2\n```\npha\nbra\n```\n");
+        assert!(app.ui.focus_composer);
     }
 
     #[test]
