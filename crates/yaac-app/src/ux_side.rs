@@ -164,7 +164,7 @@ pub(crate) fn wordmark(ui: &Ui, p: &Palette, x: f32, cy: f32) -> Rect {
 /// The needs-you count: the `!` mark and the number (caption bold, failed colour), in a
 /// control as wide as an icon action plus the number.
 pub(crate) fn needs_width(ui: &Ui, n: usize) -> f32 {
-    (row::ICON_HIT - row::ICON) / 2.0 + row::ICON + space::XS + width(ui, &n.to_string(), font(BOLD_CAPTION)) + (row::ICON_HIT - row::ICON) / 2.0
+    ((row::ICON_HIT - row::ICON) / 2.0 + row::ICON + space::XS + width(ui, &n.to_string(), font(BOLD_CAPTION)) + (row::ICON_HIT - row::ICON) / 2.0).ceil()
 }
 
 pub(crate) fn needs_count(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, n: usize) -> Painted {
@@ -175,17 +175,20 @@ pub(crate) fn needs_count(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, n: 
         painter.rect_filled(rect, radius::CONTROL, p.hover);
     }
     let gx = rect.left() + (row::ICON_HIT - row::ICON) / 2.0;
-    ux::glyph(painter, pos2(gx + row::ICON / 2.0, rect.center().y), row::ICON, icon::NEEDS_YOU, p.failed);
+    let g = ux::glyph(painter, pos2(gx + row::ICON / 2.0, rect.center().y), row::ICON, icon::NEEDS_YOU, p.failed);
     let t = put(painter, galley(ui, &n.to_string(), font(BOLD_CAPTION), p.failed), gx + row::ICON + space::XS, rect.center().y - text::CAPTION.line / 2.0, text::CAPTION.line, p.failed);
     if st.focused {
         ux::focus_ring(painter, rect, p.focus);
     }
-    Painted { visual: rect, hit: rect, text: Some(t) }
+    // Its text: the `!` and the number, one ink box.
+    Painted { visual: rect, hit: rect, text: Some(g.union(t)) }
 }
 
 /// A quiet button sized to its label, `right`-aligned or from `left`.
+/// Button widths are rounded up to a whole unit (in every renderer).
 pub(crate) fn quiet_size(ui: &Ui, label: &str) -> Vec2 {
-    ux::button_size(ui, &ux::ButtonText { variant: ButtonVariant::Quiet, label, hint: None })
+    let s = ux::button_size(ui, &ux::ButtonText { variant: ButtonVariant::Quiet, label, hint: None });
+    vec2(s.x.ceil(), s.y)
 }
 
 pub(crate) fn quiet(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, label: &str) -> Painted {
@@ -194,7 +197,7 @@ pub(crate) fn quiet(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, label: &s
 
 /// A small quiet button (caption text, 24 high): `Retry`.
 pub(crate) fn small_size(ui: &Ui, label: &str) -> Vec2 {
-    vec2(control::PAD_X_SMALL * 2.0 + width(ui, label, font(text::CAPTION)), control::HEIGHT_SMALL)
+    vec2((control::PAD_X_SMALL * 2.0 + width(ui, label, font(text::CAPTION))).ceil(), control::HEIGHT_SMALL)
 }
 
 pub(crate) fn small_button(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, label: &str) -> Painted {
@@ -766,8 +769,9 @@ pub(crate) fn surface_frame(p: &Palette, pad: f32) -> egui::Frame {
     let alpha = if p.dark { d.dark } else { d.light };
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "small positive token values")]
     let shadow = egui::epaint::Shadow { offset: [0, d.y as i8], blur: d.blur as u8, spread: 0, color: Color32::from_black_alpha((alpha * 255.0) as u8) };
+    // egui adds the stroke to the margin: `pad` is from the surface's outer edge.
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "small positive token values")]
-    let m = pad as i8;
+    let m = (pad - line::HAIRLINE) as i8;
     egui::Frame::NONE
         .fill(p.raised)
         .stroke(Stroke::new(line::HAIRLINE, p.border))
@@ -854,9 +858,16 @@ fn sync_text(hub: Hub) -> Vec<String> {
 
 /// The plan for a cluster at most `room` wide.
 pub(crate) fn plan(ui: &Ui, usage: &[Usage<'_>], hub: Hub, room: f32) -> Plan {
+    // A button: its width in whole units.
+    let mut p = plan_items(ui, usage, hub, room);
+    p.width = p.width.ceil();
+    p
+}
+
+fn plan_items(ui: &Ui, usage: &[Usage<'_>], hub: Hub, room: f32) -> Plan {
     let cap = font(text::CAPTION);
     let unit = usage::GLYPH + usage::GLYPH_GAP + BAR_W + usage::ITEM_GAP;
-    // Its content starts 8 inside the plate and ends 12 inside it (at width − 20).
+    // Its content starts and ends `usage::PAD` inside the plate.
     let mut p = Plan { shown: vec![false; usage.len()], text: None, sync: false, width: usage::PAD * 2.0 + usage::GLYPH };
     let tight = usage.iter().enumerate().max_by_key(|(_, u)| u.percent).map(|(i, _)| i);
     let mut order: Vec<usize> = Vec::new();

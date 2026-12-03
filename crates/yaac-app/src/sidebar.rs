@@ -585,7 +585,7 @@ fn find_results(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, area: 
 fn footer(ui: &mut egui::Ui, app: &mut YaacApp, now: i64, rect: Rect, actions: &mut Vec<Action>) {
     let p = app.p;
     let label = ux_side::galley(ui, "Settings", ux::font(text::UI), p.text);
-    let settings = Rect::from_min_max(rect.min, pos2(rect.left() + row::PAD_X + row::SLOT + row::GAP + label.size().x + row::PAD_X, rect.bottom()));
+    let settings = Rect::from_min_max(rect.min, pos2(rect.left() + (row::PAD_X + row::SLOT + row::GAP + label.size().x + row::PAD_X).ceil(), rect.bottom()));
     let resp = ui.interact(settings, egui::Id::unique("settings-button"), Sense::click()).on_hover_text(crate::commander::tip(app, "Settings", Cmd::Settings));
     let st = ux_side::state(&resp, "sidebar.footer.settings");
     let painted = ux::line_row(ui, &p, settings, st, &ux::LineRow { lead: ux::Lead::None, label: "", trailing: None, depth: 0 });
