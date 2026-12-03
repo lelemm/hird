@@ -4,11 +4,26 @@ use serde::Serialize;
 use yaac_protocol::TargetId;
 
 use crate::components::{self, ComponentStatus};
+use crate::dialog_view::{Action, Block, DialogView, DialogWidth};
 use crate::prefs::SendKey;
 use crate::state::AppState;
 use crate::update::ReleaseCheck;
 
 use super::preferences::{Choice, ChoiceOption};
+
+pub const CLEAR_CACHE: &str = "Clear cache";
+
+pub fn clear_cache_confirmation() -> DialogView {
+    let mut dialog = DialogView::new("clearCache", "Clear the cache?", DialogWidth::Confirm);
+    dialog.body.push(Block::prose(
+        "Thread lists and transcripts are read again from their targets. Drafts are kept.",
+    ));
+    dialog
+        .actions
+        .push(Action::destructive("confirm", CLEAR_CACHE));
+    dialog.actions.push(Action::cancel());
+    dialog
+}
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
