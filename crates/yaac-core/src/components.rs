@@ -52,6 +52,7 @@ pub fn components(state: &AppState, window_build: &str) -> Vec<Component> {
             Component { name: "Hub".into(), build: state.hub.build.clone(), status: ComponentStatus::Current }
         }
         HelloOutcome::Pending => Component { name: "Hub".into(), build: None, status: ComponentStatus::Unknown("not reached yet".into()) },
+        HelloOutcome::WrongHub => Component { name: "Hub".into(), build: None, status: ComponentStatus::Unknown(crate::state::WRONG_HUB.into()) },
     };
     out.push(hub);
     for t in state.targets.iter().filter(|t| t.entry.enabled) {

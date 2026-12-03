@@ -1187,15 +1187,20 @@ impl Client {
                 if let Some(expected) = &self.expected_hub_id
                     && hello.hub_id.as_ref() != Some(expected)
                 {
-                    self.state.hub.last_error = Some("This address answered as a different hub.".into());
+                    self.state.hub.attached = false;
+                    self.state.hub.outcome = HelloOutcome::WrongHub;
+                    self.state.hub.last_error = Some(crate::state::WRONG_HUB.into());
                     return;
                 }
                 self.expected_hub_id = hello.hub_id.clone().filter(|id| !id.is_empty());
                 self.state.hub.hub_kind = hello.hub_kind;
+                self.state.hub.hub_id.clone_from(&self.expected_hub_id);
+                self.state.hub.host_name = hello.host_name;
                 self.host_update_after_hello(&hello.build);
                 if hello.build != self.build {
-                    // The hub accepted the hello but is another build: only `hub/shutdown` is
-                    // allowed now. (An older window is refused with an error instead.)
+                    // The hub accepted the hello but only serves recovery requests on this
+                    // link. (An older window is refused with an error instead.)
+                    self.state.hub.reconnecting = false;
                     self.state.hub.outcome = HelloOutcome::HubOutdated { hub_build: hello.build.clone() };
                     self.state.hub.build = Some(hello.build);
                     return;
@@ -1219,8 +1224,6 @@ impl Client {
                 if let Some(id) = hello.client_id {
                     self.state.client_id = Some(id);
                 }
-                self.state.hub.hub_id = hello.hub_id;
-                self.state.hub.host_name = hello.host_name;
                 self.state.hub.moved_from = hello.moved_from;
                 self.state.hub.build = Some(hello.build);
                 self.request(hub_names::SETTINGS_GET, json!({}), Call::HubSettings);
@@ -3539,10 +3542,24 @@ impl Client {
         self.request_host_update_to(self.build.clone());
     }
 
+    /// Whether the current link completed hello with the expected hub. An older hub can
+    /// accept a recovery update even though it does not attach for ordinary requests.
+    pub fn host_update_unavailable(&self) -> Option<&'static str> {
+        let hub = &self.state.hub;
+        match &hub.outcome {
+            HelloOutcome::Attached if hub.attached => None,
+            HelloOutcome::HubOutdated { hub_build }
+                if !hub_build.is_empty() && hub.build.as_ref() == Some(hub_build) => None,
+            HelloOutcome::WrongHub => Some(crate::state::WRONG_HUB),
+            _ => Some("Reconnect to this hub first."),
+        }
+    }
+
     /// A desktop updating its own PC through its WSL hub can request the exact build it has
     /// selected for Windows Setup. The same request then services both installations.
     pub fn request_host_update_to(&mut self, build: String) -> bool {
-        if self.state.hub.host_update.as_ref().is_some_and(|u| u.phase.active())
+        if self.host_update_unavailable().is_some()
+            || self.state.hub.host_update.as_ref().is_some_and(|u| u.phase.active())
             || !crate::update::offers_host_update(&build, self.state.hub.build.as_deref())
         {
             return false;

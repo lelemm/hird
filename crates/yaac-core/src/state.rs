@@ -293,7 +293,11 @@ pub enum HelloOutcome {
         /// The hub's message, shown as-is.
         message: String,
     },
+    /// The address answered, but its hub identity is different from the saved one.
+    WrongHub,
 }
+
+pub const WRONG_HUB: &str = "This address answered as a different hub.";
 
 /// The hub attachment.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

@@ -263,19 +263,33 @@ fn about_and_advanced_download_retry_and_restart_via_the_update_worker() {
 
 #[cfg(feature = "hub")]
 #[test]
-fn about_remote_pc_update_confirms_the_current_identity_and_sends_once() {
+fn about_remote_pc_update_from_a_mismatched_hello_requires_a_verified_live_identity() {
+    use yaac_core::state::{HelloOutcome, HostUpdatePhase};
+
     let own = "0.1.0+1075";
+    let older = "0.1.0+1074";
     let mut screen = Screen::open(Page::About);
     let demo = screen.app.demo.clone().unwrap();
+    demo.set_hello_fixture(older, "lab-hub", "Lab");
     screen.app.client = yaac_core::client::Client::new(
-        Box::new(demo),
+        Box::new(demo.clone()),
         own,
         yaac_protocol::ClientId::new("settings-update-review"),
     );
     screen.app.pump_demo();
-    screen.app.client.state.hub.build = Some("0.1.0+1074".into());
-    screen.app.client.state.hub.hub_id = Some("lab-hub".into());
-    screen.app.client.state.hub.host_name = Some("Lab".into());
+    let state = &screen.app.client.state.hub;
+    assert!(
+        !state.attached,
+        "ordinary requests require a matching build"
+    );
+    assert_eq!(
+        state.outcome,
+        HelloOutcome::HubOutdated {
+            hub_build: older.into()
+        }
+    );
+    assert_eq!(state.hub_id.as_deref(), Some("lab-hub"));
+    assert_eq!(state.host_name.as_deref(), Some("Lab"));
     screen.frame(vec![]);
     let opener = Id::unique("settings.row.hubPcUpdate.action.activate");
     let modal = Id::unique(("ux-dialog", "hubUpdatePc"));
@@ -312,14 +326,39 @@ fn about_remote_pc_update_confirms_the_current_identity_and_sends_once() {
             .ctx
             .memory(|m| m.has_focus(modal.with("action.cancel")))
     );
-    screen.app.client.state.hub.hub_id = Some("other-hub".into());
+    screen.app.client.connection_lost();
     screen.frame(vec![]);
     assert!(screen.app.ui.pc_update_confirm.is_none());
+    assert_eq!(
+        screen.app.pc_update_identity(),
+        Err("Reconnect to this hub first.")
+    );
+    screen.tab_to(opener);
+    screen.key(Key::Space);
+    assert!(screen.app.ui.pc_update_confirm.is_none());
     assert!(requests(&screen).is_empty());
-    screen.app.client.state.hub.hub_id = Some("lab-hub".into());
+
+    demo.set_hello_fixture(older, "other-hub", "Other");
+    screen.app.client.rebind(Box::new(demo.clone()));
+    screen.frame(vec![]);
+    assert_eq!(screen.app.client.state.hub.outcome, HelloOutcome::WrongHub);
+    assert_eq!(
+        screen.app.pc_update_identity(),
+        Err(yaac_core::state::WRONG_HUB)
+    );
+    screen.tab_to(opener);
+    screen.key(Key::Space);
+    assert!(screen.app.ui.pc_update_confirm.is_none());
+    assert!(requests(&screen).is_empty());
+
+    demo.set_hello_fixture(older, "lab-hub", "Lab");
+    screen.app.client.rebind(Box::new(demo));
+    screen.frame(vec![]);
+    assert_eq!(screen.app.pc_update_identity(), Ok("lab-hub"));
     screen.tab_to(opener);
     screen.key(Key::Enter);
     screen.frame(vec![]);
+    assert_eq!(screen.app.ui.pc_update_confirm.as_deref(), Some("lab-hub"));
     screen.tab_to(modal.with("action.confirm"));
     screen.key(Key::Enter);
     assert!(requests(&screen).is_empty());
@@ -328,6 +367,20 @@ fn about_remote_pc_update_confirms_the_current_identity_and_sends_once() {
     let sent = requests(&screen);
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].2["build"], own);
+    assert!(matches!(
+        screen
+            .app
+            .client
+            .state
+            .hub
+            .host_update
+            .as_ref()
+            .map(|u| &u.phase),
+        Some(HostUpdatePhase::Downloading {
+            done: 0,
+            total: 1000
+        })
+    ));
 }
 
 #[cfg(feature = "hub")]

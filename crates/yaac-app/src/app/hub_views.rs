@@ -77,6 +77,20 @@ impl YaacApp {
         pc_update(&self.update_hub_name()?, self.client.build(), &self.client.state.hub)
     }
 
+    /// The exact hub the current link can update, for both Settings and the mismatch screen.
+    pub(crate) fn pc_update_identity(&self) -> Result<&str, &'static str> {
+        if let Some(reason) = self.client.host_update_unavailable() {
+            return Err(reason);
+        }
+        if self.hub.as_ref().is_some_and(|hub| {
+            !hub.attach.lock().is_ok_and(|link| link.status() == LinkStatus::Connected)
+        }) {
+            return Err("Reconnect to this hub first.");
+        }
+        self.client.state.hub.hub_id.as_deref().or_else(|| self.hub_address())
+            .ok_or("Wait for the hub to identify itself.")
+    }
+
     /// The label for an update to the current hub, local socket or bridge included.
     pub(crate) fn update_hub_name(&self) -> Option<String> {
         if self.hub.is_none() && self.client.state.hub.build.is_none() {

@@ -2277,7 +2277,12 @@ impl YaacApp {
                     #[cfg(feature = "hub")]
                     self.reclaim_hub();
                 }
-                Action::UpdatePc => self.client.request_host_update(),
+                Action::UpdatePc => {
+                    #[cfg(feature = "hub")]
+                    if self.pc_update_identity().is_ok() {
+                        self.client.request_host_update();
+                    }
+                }
                 Action::TransferCandidates => self.client.load_transfer_candidates(),
                 Action::TransferTarget(target) => self.ui.transfer_target = Some(target),
                 Action::TransferConfirmRoutes(accept) => self.client.confirm_hub_transfer(accept),

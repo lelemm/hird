@@ -1521,11 +1521,9 @@ git diff --check
                 "68@offer" | "68@ready" | "68@retry" => demo_update_offer(app, id),
                 "68@pc-update" => {
                     let hub = app.demo.clone().unwrap();
+                    hub.set_hello_fixture("0.1.0+1074", "lab-hub", "Lab");
                     app.client = yaac_core::client::Client::new(Box::new(hub), "0.1.0+1075", yaac_protocol::ClientId::new("about-review"));
                     app.pump_demo();
-                    app.client.state.hub.build = Some("0.1.0+1074".into());
-                    app.client.state.hub.hub_id = Some("lab-hub".into());
-                    app.client.state.hub.host_name = Some("Lab".into());
                 }
                 "68@diagnosis-error" => {
                     app.troubleshoot.open = true;

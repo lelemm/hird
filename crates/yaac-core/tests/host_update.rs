@@ -94,6 +94,19 @@ fn only_a_newer_phone_sends_the_request_and_only_once() {
 }
 
 #[test]
+fn a_cached_older_build_cannot_authorize_an_update_after_disconnect() {
+    let hub = Hub::new("0.1.0+1050");
+    let mut c = phone(&hub);
+    assert_eq!(c.host_update_unavailable(), None);
+    c.connection_lost();
+    assert_eq!(c.state.hub.build.as_deref(), Some("0.1.0+1050"));
+    assert_eq!(c.host_update_unavailable(), Some("Reconnect to this hub first."));
+    assert!(!c.request_host_update_to(PHONE.to_owned()));
+    assert!(c.state.hub.host_update.is_none());
+    assert!(hub.requests(names::UPDATE_REQUEST).is_empty());
+}
+
+#[test]
 fn the_phone_follows_the_update_and_lands_on_the_new_build() {
     let hub = Hub::new("0.1.0+1050");
     let mut c = phone(&hub);

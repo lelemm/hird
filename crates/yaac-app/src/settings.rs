@@ -441,12 +441,9 @@ pub(crate) fn pc_update_section(ui: &mut egui::Ui, app: &mut YaacApp, actions: &
         app.ui.pc_update_confirm = None;
         return;
     };
-    let identity = app.client.state.hub.hub_id.as_deref().or_else(|| app.hub_address()).map(str::to_owned);
-    let disabled = if !app.client.state.hub.attached {
-        Some("Reconnect to this hub first.")
-    } else {
-        identity.is_none().then_some("Wait for the hub to identify itself.")
-    };
+    let eligible = app.pc_update_identity();
+    let identity = eligible.ok().map(str::to_owned);
+    let disabled = eligible.err();
     ui.add_space(space::L);
     let (clicked, _) = hubs::action_row(
         ui, &p, "hubPcUpdate", "Remote PC update", Some(&view.detail),
