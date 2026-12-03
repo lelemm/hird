@@ -23,6 +23,9 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("01", "approval"),
     ("01e", "approval-expanded"),
     ("02", "orchestrator"),
+    // 02 with one sidebar row hovered and another keyboard-focused (forced, as the state
+    // sheets force them).
+    ("02h", "orchestrator-states"),
     ("03", "worker-side"),
     ("04", "blocked-worker"),
     ("05", "request-states"),
@@ -123,6 +126,8 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("130", "many-agents-pill"),
     ("131", "many-agents-card"),
     ("132", "many-agents-docked"),
+    // 132 with one dock row hovered (forced).
+    ("132h", "many-agents-docked-hover"),
     ("133", "many-agents-alive-overflow"),
     // The budget line (P351, P352): both limits, which ran out, the time-limit menu.
     ("150", "budget-unlimited"),
@@ -379,11 +384,12 @@ fn setup_scene(app: &mut YaacApp, id: &str) {
         }
         app.pump_demo();
     };
+    crate::ux_side::set_forced(Vec::new());
     app.ui.ux_sheet = id.strip_prefix("ux-states-").map(str::to_owned);
     if app.ui.ux_sheet.is_some() {
         return;
     }
-    let docked = matches!(id, "02" | "03" | "04" | "20" | "21" | "23" | "24" | "44" | "48" | "50" | "60" | "61" | "62" | "95");
+    let docked = matches!(id, "02" | "02h" | "03" | "04" | "20" | "21" | "23" | "24" | "44" | "48" | "50" | "60" | "61" | "62" | "95");
     app.ui.panel = if docked { PanelMode::Docked } else { PanelMode::Pill };
     if let Some(scene) = id.strip_prefix("pane-") {
         pane(app, scene);
@@ -398,12 +404,19 @@ fn setup_scene(app: &mut YaacApp, id: &str) {
             let k = if id != "10" { threads::fix() } else { threads::handshake() };
             app.open(&k, None);
         }
-        "02" | "27" | "28" => {
+        "02" | "02h" | "27" | "28" => {
             let k = threads::orchestrator();
             // Came here from the frame decoder: Back is available, Forward is not.
             app.open(&threads::fix(), None);
             app.open(&k, None);
-            if id == "02" {
+            if id == "02h" {
+                use yaac_core::design::Interaction;
+                crate::ux_side::set_forced(vec![
+                    (format!("sidebar.row.{}", threads::ci()), Interaction { hovered: true, ..Interaction::default() }),
+                    (format!("sidebar.row.{}", threads::notes()), Interaction { focused: true, ..Interaction::default() }),
+                ]);
+            }
+            if matches!(id, "02" | "02h") {
                 // A three-line message being written: the composer has grown to three lines.
                 app.client.state.drafts.entry(k.clone()).or_default().text =
                     "When search-service finishes:\n- merge it behind the flag\n- then tell CI to run the full suite".into();
@@ -878,7 +891,7 @@ git diff --check
             app.ui.panel = if id == "156" { PanelMode::Docked } else { PanelMode::Card };
             app.ui.open_budget_menu = matches!(id, "154" | "155");
         }
-        "130" | "131" | "132" | "133" => {
+        "130" | "131" | "132" | "132h" | "133" => {
             // An orchestrator with 30 related agents (D168), 7 of them alive. 130: the pill —
             // the alive ones, then "more (23)". 131: the card opened from "more", scrolled to
             // the hidden ones. 132: docked, the finished folded under "17 inactive". 133: two
@@ -890,9 +903,12 @@ git diff --check
                     app.ui.panel = PanelMode::Card;
                     app.ui.card_to_hidden = true;
                 }
-                "132" => {
+                "132" | "132h" => {
                     app.ui.panel = PanelMode::Docked;
                     app.ui.dock_to_fold = true;
+                    if id == "132h" {
+                        crate::ux_side::set_forced(vec![(format!("agents.row.{}", threads::search()), yaac_core::design::Interaction { hovered: true, ..Default::default() })]);
+                    }
                 }
                 "133" => {
                     for t in ["t-many-cx01", "t-many-cx02"] {
