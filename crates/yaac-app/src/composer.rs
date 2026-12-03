@@ -235,6 +235,11 @@ fn file_text_box(ui: &mut egui::Ui, app: &mut YaacApp, draft: &DraftRef, text: &
     }
     let p = app.p;
     let submit = text_box(ui, text, id, placeholder, &p, &mut app.ui.ime_composing, enabled, &mut app.ui.focus_composer, app.ui.send_key);
+    if let Some(rect) = ui.data(|d| d.get_temp::<egui::Rect>(id.with("file-picker-anchor"))) {
+        crate::ux_side::record_visible(ui, "composer.editor", crate::anchors::Anchor {
+            visual: rect, hit: enabled.then_some(rect), text: None,
+        });
+    }
     let active = enabled && enabled_picker && !app.ui.ime_composing && (ui.memory(|m| m.has_focus(id))
         || (picker.token.is_some() && ui.input(|i| i.pointer.any_down() || i.pointer.any_released())));
     let token = active.then(|| caret_token(ui, id, text)).flatten();
@@ -686,6 +691,7 @@ pub(crate) fn bottom(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, k
         ui.horizontal(|ui| {
             widgets::icon(ui, 14.0, |pa, c, d| icons::warning(pa, c, d, p.needs, p.bg));
             let r = ui.add(egui::Label::new(widgets::secondary(format!("{title} needs {} {} · {} to go there", article(a.kind.word()), a.kind.word(), app.ui.bindings.label(yaac_core::commands::Cmd::NeedsNext)), &p)).sense(egui::Sense::click()));
+            crate::ux_side::record_visible(ui, "composer.request.open", crate::ux::Painted::same(r.rect));
             if r.clicked() {
                 actions.push(Action::OpenRequest(k));
             }
@@ -818,10 +824,10 @@ pub(crate) fn bottom(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, k
                     }
                     if editing {
                         let can = app.client.state.queue_edits.get(key).is_some_and(|e| e.input().is_some());
-                        if composer_button(ui, &p, true, "Save", Some(queue_key), can).clicked() && can {
+                        if composer_action(ui, &p, "queue.save", true, "Save", Some(queue_key), can).clicked() && can {
                             actions.push(Action::Send(key.clone()));
                         }
-                        if composer_button(ui, &p, false, "Cancel edit", None, true).on_hover_text("Leave it as it was (Esc)").clicked() {
+                        if composer_action(ui, &p, "queue.cancelEdit", false, "Cancel edit", None, true).on_hover_text("Leave it as it was (Esc)").clicked() {
                             actions.push(Action::QueueEditEnd(key.clone()));
                         }
                         return;
@@ -829,10 +835,10 @@ pub(crate) fn bottom(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, k
                     if let Some(sh) = &shell {
                         // Run (Queue run while a turn runs); no Send now, no attachments.
                         let tip = if running { "Runs when the running turn ends, then the agent answers" } else { "Run it here, then the agent answers" };
-                        if running && stop && composer_button(ui, &p, false, "Stop", None, true).on_hover_text("Stop the running turn; nothing is sent (Esc)").clicked() {
+                        if running && stop && composer_action(ui, &p, "action.stop", false, "Stop", None, true).on_hover_text("Stop the running turn; nothing is sent (Esc)").clicked() {
                             actions.push(Action::Stop(key.clone()));
                         }
-                        if composer_button(ui, &p, true, sh.run_label, Some(queue_key), sh.ready).on_hover_text(tip).clicked() && sh.ready {
+                        if composer_action(ui, &p, "action.run", true, sh.run_label, Some(queue_key), sh.ready).on_hover_text(tip).clicked() && sh.ready {
                             *submit = Submit::Send;
                         }
                         return;
@@ -842,7 +848,7 @@ pub(crate) fn bottom(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, k
                         if sending {
                             composer_button(ui, &p, false, "Sending…", None, false);
                         } else {
-                            let r = composer_button(ui, &p, true, "Send", Some("Enter"), has && blocked.is_none());
+                            let r = composer_action(ui, &p, "action.send", true, "Send", Some("Enter"), has && blocked.is_none());
                             let r = match blocked.as_deref() {
                                 Some(why) if has => r.on_hover_text(why),
                                 _ => r,
@@ -852,7 +858,7 @@ pub(crate) fn bottom(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, k
                             }
                         }
                     } else {
-                        if stop && composer_button(ui, &p, false, "Stop", None, true).on_hover_text("Stop the running turn; nothing is sent (Esc)").clicked() {
+                        if stop && composer_action(ui, &p, "action.stop", false, "Stop", None, true).on_hover_text("Stop the running turn; nothing is sent (Esc)").clicked() {
                             actions.push(Action::Stop(key.clone()));
                         }
                         if let Some(what) = send_now {
@@ -956,6 +962,14 @@ const MENU_INNER: f32 = yaac_core::design::menu::WIDTH - 2.0 * yaac_core::design
 fn composer_button(ui: &mut egui::Ui, p: &Palette, primary: bool, label: &str, hint: Option<&str>, enabled: bool) -> egui::Response {
     let variant = if primary { yaac_core::design::sheet::ButtonVariant::Primary } else { yaac_core::design::sheet::ButtonVariant::Quiet };
     crate::ux::button(ui, p, &crate::ux::ButtonText { variant, label, hint }, enabled)
+}
+
+fn composer_action(ui: &mut egui::Ui, p: &Palette, id: &str, primary: bool, label: &str, hint: Option<&str>, enabled: bool) -> egui::Response {
+    let response = composer_button(ui, p, primary, label, hint, enabled);
+    crate::ux_side::record_visible(ui, format!("composer.{id}"), crate::anchors::Anchor {
+        visual: response.rect, hit: enabled.then_some(response.rect), text: None,
+    });
+    response
 }
 
 /// The text box of a started thread's composer, on its draft — or, while a queued message is

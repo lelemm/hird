@@ -735,7 +735,16 @@ fn narrow_pane_cards_notices_and_attachments_stay_in_their_own_regions() {
             for _ in 0..4 { narrow_frame(&ctx, &mut app, Vec::new()); }
             let regions = anchors::regions(&ctx);
             assert!(regions.contains_key("pane"), "{scene} does not paint a pane");
-            for (id, anchor) in anchors::snapshot(&ctx) {
+            let snapshot = anchors::snapshot(&ctx);
+            let jump = snapshot.get("transcript.jump").map(|a| a.visual);
+            for (id, anchor) in snapshot {
+                if id.starts_with("transcript.card.") && id.contains(".question.")
+                    && let Some(jump) = jump
+                    && (anchor.hit.is_some_and(|hit| jump.contains(hit.center()))
+                        || anchor.text.is_some_and(|text| jump.intersect(text).is_positive()))
+                {
+                    violations.push(format!("{scene} {id} is covered by Jump to bottom"));
+                }
                 let Some(owner) = anchors::owner(&id, &regions) else { continue };
                 for (part, rect) in [("visual", Some(anchor.visual)), ("hit", anchor.hit), ("text", anchor.text)] {
                     let Some(rect) = rect else { continue };
@@ -754,4 +763,426 @@ fn narrow_pane_cards_notices_and_attachments_stay_in_their_own_regions() {
         }
     }
     assert!(violations.is_empty(), "{}", violations.join("\n"));
+}
+
+#[test]
+fn shell_budget_header_continue_resumes_exactly_the_open_root() {
+    let ctx = egui::Context::default();
+    let mut app = app(&ctx);
+    crate::screenshot::setup(&mut app, "20");
+    settle(&ctx, &mut app);
+    let root = threads::orchestrator().address();
+    assert!(app.client.state.budgets[&root].exhausted);
+    // Scene 20 normally has held messages, so it shows the separate Paused card.
+    // An exhausted budget with nothing held is the branch with a header Continue.
+    app.client.state.budgets.get_mut(&root).unwrap().held = Some(0);
+    settle(&ctx, &mut app);
+    let before = app.ui.applied.len();
+    click(&ctx, &mut app, hit(&ctx, "thread.header.budget.continue").center(), PointerButton::Primary);
+    let continued: Vec<_> = since(&app, before).iter().filter_map(|a| match a {
+        Action::ContinueBudget(root) => Some(root),
+        _ => None,
+    }).collect();
+    assert_eq!(continued, [&root]);
+    app.pump_demo();
+    assert!(!app.client.state.budgets[&root].exhausted);
+}
+
+#[test]
+fn shell_unknown_request_check_latest_refreshes_the_thread_without_answering() {
+    let ctx = egui::Context::default();
+    let mut app = app(&ctx);
+    crate::screenshot::setup(&mut app, "05@unknown");
+    settle(&ctx, &mut app);
+    let thread = threads::fix();
+    let before = app.ui.applied.len();
+    let requests = app.demo.as_ref().unwrap().requests().len();
+    click(&ctx, &mut app, hit(&ctx, "transcript.card.r-q5.latest").center(), PointerButton::Primary);
+    let refreshed: Vec<_> = since(&app, before).iter().filter_map(|a| match a {
+        Action::CheckLatest(thread) => Some(thread),
+        _ => None,
+    }).collect();
+    assert_eq!(refreshed, [&thread]);
+    app.pump_demo();
+    assert!(app.demo.as_ref().unwrap().requests().iter().skip(requests).all(|(_, method, _)| method != "request/respond"));
+}
+
+#[test]
+fn shell_queue_edit_loads_the_clicked_item_in_its_own_thread() {
+    let ctx = egui::Context::default();
+    let mut app = app(&ctx);
+    crate::screenshot::setup(&mut app, "141");
+    settle(&ctx, &mut app);
+    let thread = threads::billing();
+    assert!(app.client.state.queue_edits.is_empty());
+    click(&ctx, &mut app, hit(&ctx, "composer.queue.bang-q.edit").center(), PointerButton::Primary);
+    assert_eq!(app.client.state.queue_edits.len(), 1);
+    let edit = &app.client.state.queue_edits[&thread];
+    assert_eq!(edit.queue_id, "bang-q");
+    assert_eq!(edit.text, "!cargo clippy -p billing");
+    assert_eq!(app.client.state.drafts[&thread].text, "!git status --short");
+}
+
+#[test]
+fn shell_composer_editor_click_and_binding_focus_the_open_draft() {
+    use yaac_core::attachments::DraftRef;
+    let ctx = egui::Context::default();
+    let mut app = app(&ctx);
+    let thread = threads::billing();
+    app.open(&thread, None);
+    let editor = crate::composer::composer_id(&DraftRef::Thread(thread.clone()));
+    settle(&ctx, &mut app);
+    for by_key in [false, true] {
+        click(&ctx, &mut app, hit(&ctx, "sidebar.search").center(), PointerButton::Primary);
+        assert!(!ctx.memory(|m| m.has_focus(editor)));
+        if by_key {
+            key(&ctx, &mut app, Key::L, Modifiers::CTRL);
+        } else {
+            click(&ctx, &mut app, hit(&ctx, "composer.editor").center(), PointerButton::Primary);
+        }
+        assert!(ctx.memory(|m| m.has_focus(editor)));
+        frame(&ctx, &mut app, vec![Event::Text("typed in Billing".into())]);
+        assert!(app.client.state.drafts[&thread].text.contains("typed in Billing"));
+    }
+}
+
+#[test]
+fn shell_composer_send_run_and_stop_dispatch_from_their_own_buttons() {
+    for (scene, control, method) in [
+        ("02", "send", "turn/start"),
+        ("140", "run", "turn/shellCommand"),
+        ("141", "stop", "turn/interrupt"),
+    ] {
+        let ctx = egui::Context::default();
+        let mut app = app(&ctx);
+        crate::screenshot::setup(&mut app, scene);
+        let thread = match scene {
+            "02" => threads::billing(),
+            "140" => threads::users(),
+            _ => threads::billing(),
+        };
+        if control == "send" {
+            app.open(&thread, None);
+            app.client.state.drafts.entry(thread.clone()).or_default().text = "Send this from the shell.".into();
+        }
+        settle(&ctx, &mut app);
+        let hub = app.demo.clone().unwrap();
+        let before = hub.requests().len();
+        click(&ctx, &mut app, hit(&ctx, &format!("composer.action.{control}")).center(), PointerButton::Primary);
+        let calls: Vec<_> = hub.requests().into_iter().skip(before).filter(|(_, m, _)| m == method).collect();
+        assert_eq!(calls.len(), 1, "{control}");
+        assert_eq!(calls[0].2["threadId"], thread.thread.as_str());
+        match control {
+            "send" => assert_eq!(calls[0].2["input"][0]["text"], "Send this from the shell."),
+            "run" => assert_eq!(calls[0].2["command"], "cargo test -p users -- --nocapture"),
+            _ => assert_eq!(calls[0].2["turnId"], "b-run"),
+        }
+    }
+}
+
+#[test]
+fn shell_composer_paste_delivers_clipboard_image_and_text_to_the_focused_draft() {
+    let ctx = egui::Context::default();
+    let mut app = app(&ctx);
+    app.open(&threads::billing(), None);
+    app.files.test_clipboard_image = Some((2, 2, vec![127; 2 * 2 * 4]));
+    settle(&ctx, &mut app);
+    let thread = threads::billing();
+    assert!(app.client.state.drafts.get(&thread).is_none_or(|d| d.attachments.is_empty()));
+    click(&ctx, &mut app, hit(&ctx, "composer.editor").center(), PointerButton::Primary);
+    key(&ctx, &mut app, Key::V, Modifiers::COMMAND);
+    app.upkeep(&ctx);
+    settle(&ctx, &mut app);
+    assert_eq!(app.client.state.drafts[&thread].attachments.len(), 1);
+    let text = "Pasted into this composer.";
+    assert_ne!(app.client.state.drafts[&thread].text, text);
+    frame(&ctx, &mut app, vec![Event::Paste(text.into())]);
+    assert_eq!(app.client.state.drafts[&thread].text, text);
+}
+
+#[test]
+fn shell_composer_request_notice_opens_the_thread_that_needs_an_answer() {
+    let ctx = egui::Context::default();
+    let mut app = app(&ctx);
+    crate::screenshot::setup(&mut app, "05@pending");
+    app.open(&threads::billing(), None);
+    let waiting = threads::fix();
+    app.client.state.arrivals.push(yaac_core::state::Arrival { key: waiting.clone(), kind: yaac_core::hints::RequestKindWord::Question });
+    settle(&ctx, &mut app);
+    assert_eq!(app.client.state.selected_thread(), Some(&threads::billing()));
+    let before = app.ui.applied.len();
+    click(&ctx, &mut app, hit(&ctx, "composer.request.open").center(), PointerButton::Primary);
+    assert!(since(&app, before).iter().any(|a| matches!(a, Action::OpenRequest(k) if k == &waiting)));
+    assert_eq!(app.client.state.selected_thread(), Some(&waiting));
+    assert!(drawn(&ctx, "transcript.card.r-q1.question.approach.option.0"));
+}
+
+#[test]
+fn shell_queue_save_and_cancel_act_on_the_exact_edit() {
+    for save in [false, true] {
+        let ctx = egui::Context::default();
+        let mut app = app(&ctx);
+        crate::screenshot::setup(&mut app, "141");
+        settle(&ctx, &mut app);
+        let thread = threads::billing();
+        click(&ctx, &mut app, hit(&ctx, "composer.queue.bq-1.edit").center(), PointerButton::Primary);
+        assert_eq!(app.client.state.queue_edits[&thread].queue_id, "bq-1");
+        let changed = "Use info-level logging for each retry.";
+        app.client.state.queue_edits.get_mut(&thread).unwrap().text = changed.into();
+        settle(&ctx, &mut app);
+        let hub = app.demo.clone().unwrap();
+        let before = hub.requests().len();
+        let id = if save { "composer.queue.save" } else { "composer.queue.cancelEdit" };
+        click(&ctx, &mut app, hit(&ctx, id).center(), PointerButton::Primary);
+        assert!(!app.client.state.queue_edits.contains_key(&thread));
+        let calls: Vec<_> = hub.requests().into_iter().skip(before).filter(|(_, m, _)| m.starts_with("turn/")).collect();
+        if save {
+            assert_eq!(calls.len(), 1);
+            assert_eq!(calls[0].1, "turn/queueEdit");
+            assert_eq!(calls[0].2["threadId"], thread.thread.as_str());
+            assert_eq!(calls[0].2["queueId"], "bq-1");
+            assert_eq!(calls[0].2["input"][0]["text"], changed);
+        } else {
+            assert!(calls.is_empty(), "{calls:?}");
+            let queued = &app.client.state.transcripts[&thread].queued;
+            assert_eq!(queued.iter().find(|q| q.queue_id == "bq-1").unwrap().input, [yaac_protocol::InputPart::text("Also log each retry at debug level, with the attempt number.")]);
+        }
+    }
+}
+
+#[test]
+fn shell_back_history_menu_opens_its_second_previous_entry() {
+    let ctx = egui::Context::default();
+    let mut app = app(&ctx);
+    for thread in [threads::users(), threads::billing(), threads::fix()] {
+        app.open(&thread, None);
+    }
+    settle(&ctx, &mut app);
+    assert_eq!(app.client.state.selected_thread(), Some(&threads::fix()));
+    click(&ctx, &mut app, hit(&ctx, "sidebar.bar.back").center(), PointerButton::Secondary);
+    assert_eq!(app.ui.nav_menu, Some(false));
+    click(&ctx, &mut app, hit(&ctx, "menu.item.history.1").center(), PointerButton::Primary);
+    assert_eq!(app.client.state.selected_thread(), Some(&threads::users()));
+}
+
+#[test]
+fn shell_header_parent_and_blocked_takeover_fork_open_exact_source_threads() {
+    let ctx = egui::Context::default();
+    let mut app = app(&ctx);
+    app.open(&threads::users(), None);
+    settle(&ctx, &mut app);
+    let parent = threads::orchestrator();
+    assert_eq!(app.client.state.selected_thread(), Some(&threads::users()));
+    click(&ctx, &mut app, hit(&ctx, &format!("thread.parent.{parent}")).center(), PointerButton::Primary);
+    assert_eq!(app.client.state.selected_thread(), Some(&parent));
+
+    crate::screenshot::setup(&mut app, "74");
+    settle(&ctx, &mut app);
+    assert!(app.ui.fork.is_none());
+    let before = app.ui.applied.len();
+    click(&ctx, &mut app, hit(&ctx, "thread.banner.held.fork").center(), PointerButton::Primary);
+    assert!(since(&app, before).iter().any(|a| matches!(a, Action::OpenFork(k) if k == &threads::handshake())));
+    assert!(app.ui.fork.is_some());
+}
+
+#[test]
+fn shell_settings_selectors_apply_a_different_model_effort_and_mode() {
+    let ctx = egui::Context::default();
+    let mut app = app(&ctx);
+    let thread = threads::orchestrator();
+    app.open(&thread, None);
+    settle(&ctx, &mut app);
+    for (selector, choice) in [
+        ("model", "model:[codex,gpt-6.2-astra]"),
+        ("effort", "effort:low"),
+        ("mode", "mode:auto"),
+    ] {
+        assert!(app.client.state.next_settings.get(&thread).is_none_or(|s| match selector {
+            "model" => s.model.as_ref().is_none_or(|id| id.as_str() != "gpt-6.2-astra"),
+            "effort" => s.effort.as_ref().is_none_or(|id| id.as_str() != "low"),
+            _ => s.mode.as_ref().is_none_or(|id| id.as_str() != "auto"),
+        }));
+        assert!(drawn(&ctx, &format!("composer.controls.{selector}")), "missing {selector} in the started thread");
+        click(&ctx, &mut app, hit(&ctx, &format!("composer.controls.{selector}")).center(), PointerButton::Primary);
+        let before = app.ui.applied.len();
+        click(&ctx, &mut app, hit(&ctx, &format!("menu.item.{choice}")).center(), PointerButton::Primary);
+        let actions = since(&app, before);
+        assert_eq!(actions.iter().filter(|a| match a {
+            Action::SetModel(k, id) if selector == "model" => k == &thread && id.as_str() == "gpt-6.2-astra",
+            Action::SetEffort(k, id) if selector == "effort" => k == &thread && id.as_str() == "low",
+            Action::ChooseMode(yaac_core::mode_confirm::ModeTarget::Thread(k), id) if selector == "mode" => k == &thread && id.as_str() == "auto",
+            _ => false,
+        }).count(), 1, "{selector}: {actions:?}");
+    }
+
+    let ctx = egui::Context::default();
+    let mut app = self::app(&ctx);
+    app.start_first_thread();
+    settle(&ctx, &mut app);
+    let id = app.client.state.new_threads.last().unwrap().id;
+    let before = app.ui.applied.len();
+    click(&ctx, &mut app, hit(&ctx, "composer.controls.model").center(), PointerButton::Primary);
+    click(&ctx, &mut app, hit(&ctx, "menu.item.model:[claude,haiku-5]").center(), PointerButton::Primary);
+    assert!(since(&app, before).iter().any(|a| matches!(a, Action::DraftModel(draft, instance, model)
+        if *draft == id && instance.as_str() == "claude" && model.as_str() == "haiku-5")));
+}
+
+#[test]
+fn shell_ask_agent_button_requests_and_fills_the_billing_pr_draft() {
+    let ctx = egui::Context::default();
+    let mut app = app(&ctx);
+    let thread = threads::billing();
+    app.open(&thread, None);
+    app.client.open_create_pr(&thread);
+    app.pump_demo();
+    settle(&ctx, &mut app);
+    let title = "Fix the frame decoder's off-by-one on the last frame";
+    let dialog = app.client.state.create_pr.as_ref().unwrap();
+    assert_ne!(dialog.title, title);
+    assert!(dialog.agent.is_none());
+    let hub = app.demo.clone().unwrap();
+    let before = hub.requests().len();
+    click(&ctx, &mut app, hit(&ctx, "dialog.create-pr.field.ask").center(), PointerButton::Primary);
+    let calls: Vec<_> = hub.requests().into_iter().skip(before).filter(|(_, method, _)| method == "turn/start").collect();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].2["threadId"], thread.thread.as_str());
+    assert!(calls[0].2["input"][0]["text"].as_str().unwrap().contains("Write a title and a description"));
+    for _ in 0..200 {
+        hub.drain();
+        app.pump_demo();
+        app.client.poll_create_pr();
+        if app.client.state.create_pr.as_ref().unwrap().agent.is_none() { break; }
+    }
+    let dialog = app.client.state.create_pr.as_ref().unwrap();
+    assert_eq!(dialog.title, title);
+    assert!(dialog.body.starts_with("The length prefix already counts the kind byte"));
+}
+
+#[test]
+fn shell_failed_send_buttons_retry_edit_or_dismiss_the_exact_echo() {
+    use serde_json::json;
+    use yaac_core::sending::{Pending, SendState};
+    use yaac_core::state::Draft;
+    use yaac_protocol::{InputPart, OpId};
+
+    for action in ["retry", "edit", "dismiss"] {
+        let ctx = egui::Context::default();
+        let mut app = app(&ctx);
+        let thread = threads::billing();
+        app.open(&thread, None);
+        let text = "Send this echo only when I ask.";
+        let parts = vec![InputPart::text(text)];
+        let op = OpId::new("send-shell-fixture");
+        let draft = Draft { text: text.into(), ..Default::default() };
+        let params = json!({"threadId": thread.thread, "opId": op, "input": parts});
+        let mut pending = Pending::new(op.clone(), parts, draft, "turn/start", params);
+        pending.state = if action == "dismiss" { SendState::Unknown } else { SendState::Failed("Refused by the fixture".into()) };
+        let echo = pending.item.clone();
+        assert_eq!(echo.as_str(), "pending:send-shell-fixture");
+        app.client.state.transcripts.get_mut(&thread).unwrap().add_pending(pending, 1_000_000);
+        settle(&ctx, &mut app);
+        assert!(app.client.state.transcripts[&thread].pending_of(&echo).is_some());
+        assert!(app.client.state.drafts.get(&thread).is_none_or(|d| d.text.is_empty()));
+        let hub = app.demo.clone().unwrap();
+        let before = hub.requests().len();
+        click(&ctx, &mut app, hit(&ctx, &format!("transcript.send.pending:send-shell-fixture.{action}")).center(), PointerButton::Primary);
+        let calls: Vec<_> = hub.requests().into_iter().skip(before).filter(|(_, m, _)| m == "turn/start").collect();
+        match action {
+            "retry" => {
+                assert_eq!(calls.len(), 1);
+                assert_eq!(calls[0].2["threadId"], thread.thread.as_str());
+                assert_eq!(calls[0].2["input"][0]["text"], text);
+                assert_ne!(calls[0].2["opId"], "send-shell-fixture");
+            }
+            "edit" => assert_eq!(app.client.state.drafts[&thread].text, text),
+            _ => assert!(app.client.state.transcripts[&thread].pending_of(&echo).is_none()),
+        }
+        if action != "retry" { assert!(calls.is_empty()); }
+    }
+}
+
+#[test]
+fn shell_transcript_activity_controls_toggle_the_named_thought_tool_file_and_turn() {
+    let ctx = egui::Context::default();
+    let mut app = app(&ctx);
+    let thread = threads::billing();
+    app.open(&thread, None);
+    app.ui.worked.toggle(&thread, &"b-t1".into());
+    settle(&ctx, &mut app);
+    let thought = (thread.clone(), "b2".into());
+    let tool = (thread.clone(), "b4".into());
+    let file = (thread.clone(), "b3".into(), 1);
+    let turn = (thread.clone(), "b-t1".into());
+    let thought_open = |app: &YaacApp| {
+        use yaac_core::activity::{Block, blocks};
+        let state = &app.client.state;
+        let map = yaac_core::attention::AttentionMap::compute(state);
+        blocks(state, &map, &thread, &app.ui.expansion).iter().any(|block| {
+            matches!(block, Block::Run { lines } if lines.iter().any(|line| line.id == thought.1 && line.expanded))
+        })
+    };
+    assert!(thought_open(&app));
+    assert!(!app.ui.expansion.lines.contains(&tool));
+    assert!(!app.ui.expansion.files.contains(&file));
+    assert!(!app.ui.expansion.turns.contains(&turn));
+    for id in ["b2", "b4", "b3#1", "~changes:b-t1"] {
+        click(&ctx, &mut app, hit(&ctx, &format!("transcript.row.{id}")).center(), PointerButton::Primary);
+        match id {
+            "b2" => assert!(!thought_open(&app)),
+            "b4" => assert!(app.ui.expansion.lines.contains(&tool)),
+            "b3#1" => assert!(app.ui.expansion.files.contains(&file)),
+            _ => {
+                assert!(app.ui.expansion.turns.contains(&turn));
+                use yaac_core::activity::{Block, blocks};
+                let state = &app.client.state;
+                let map = yaac_core::attention::AttentionMap::compute(state);
+                let expanded: Vec<_> = blocks(state, &map, &thread, &app.ui.expansion).into_iter().flat_map(|block| {
+                    if let Block::Run { lines } = block { lines } else { Vec::new() }
+                }).filter(|line| line.id.as_str() == "b3" && line.expanded).filter_map(|line| line.diff.map(|diff| diff.file)).collect();
+                assert_eq!(expanded, [0, 1, 2, 3]);
+            }
+        }
+    }
+}
+
+#[test]
+fn shell_focused_question_choice_clears_the_jump_button_in_the_narrow_split() {
+    let ctx = egui::Context::default();
+    let mut app = narrow_fixture(&ctx, "05@choices");
+    let snapshot = anchors::snapshot(&ctx);
+    let option = snapshot["transcript.card.r-q1.question.approach.option.2"];
+    let jump = snapshot["transcript.jump"];
+    assert!(!jump.visual.contains(option.hit.unwrap().center()));
+    assert!(!jump.visual.intersect(option.text.unwrap()).is_positive());
+    let draft = (threads::fix(), "r-q1".into());
+    assert_eq!(app.ui.questions[&draft].selected["approach"], ["Rewrite the reader".to_owned()].into_iter().collect());
+    let pos = option.hit.unwrap().center();
+    narrow_frame(&ctx, &mut app, vec![Event::PointerMoved(pos)]);
+    for pressed in [true, false] {
+        narrow_frame(&ctx, &mut app, vec![Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }]);
+    }
+    assert_eq!(app.ui.questions[&draft].selected["approach"], ["Add a compatibility shim".to_owned()].into_iter().collect());
+}
+
+#[test]
+fn shell_usage_popover_opens_from_the_strip_and_exports_both_headings() {
+    let ctx = egui::Context::default();
+    let mut app = narrow_fixture(&ctx, "110");
+    let status = hit(&ctx, "sidebar.footer.status").center();
+    assert!(!drawn(&ctx, "menu.surface.sidebar.usage"));
+    narrow_frame(&ctx, &mut app, vec![Event::PointerMoved(status)]);
+    for pressed in [true, false] {
+        narrow_frame(&ctx, &mut app, vec![Event::PointerButton {
+            pos: status, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE,
+        }]);
+    }
+    narrow_frame(&ctx, &mut app, vec![]);
+    let snapshot = anchors::snapshot(&ctx);
+    let surface = snapshot["menu.surface.sidebar.usage"].visual;
+    assert_eq!(surface.width(), 316.0);
+    for section in ["usage", "hub"] {
+        let heading = snapshot[&format!("menu.header.sidebar.usage.{section}")];
+        assert!(surface.contains_rect(heading.visual));
+        assert!(heading.text.is_some());
+    }
 }

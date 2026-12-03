@@ -288,7 +288,9 @@ fn header_view(ui: &mut egui::Ui, p: &Palette, key: &ThreadKey, h: &HeaderView, 
         if let Some(root) = &h.budget {
             ui.add(egui::Label::new(egui::RichText::new(format!(" · {BUDGET} · ")).font(caption.clone()).color(p.text2)).selectable(false))
                 .on_hover_text("Agents working for this chat have used their budget: what they start is held back until you choose Continue. Your own turns are not affected.");
-            if widgets::link(ui, p, "Continue", caption.clone()).clicked() {
+            let continue_budget = widgets::link(ui, p, "Continue", caption.clone());
+            crate::anchors::record_visible(ui.ctx(), ui.clip_rect(), "thread.header.budget.continue", crate::anchors::Anchor { visual: continue_budget.rect, hit: Some(continue_budget.rect), text: Some(continue_budget.rect) });
+            if continue_budget.clicked() {
                 actions.push(Action::ContinueBudget(root.clone()));
             }
         }
@@ -428,7 +430,9 @@ pub(crate) const TAKE_OVER_BUTTON: &str = "thread-take-over";
 pub(crate) fn link_part(ui: &mut egui::Ui, p: &Palette, title: &str, key: Option<&ThreadKey>, actions: &mut Vec<Action>) {
     match key {
         Some(k) => {
-            if crate::ux::quiet_link(ui, p, title, yaac_core::design::text::CAPTION.size).clicked() {
+            let link = crate::ux::quiet_link(ui, p, title, yaac_core::design::text::CAPTION.size);
+            crate::ux_side::record_visible(ui, format!("thread.parent.{k}"), crate::ux::Painted::same(link.rect));
+            if link.clicked() {
                 actions.push(Action::Open(k.clone()));
             }
         }
@@ -1502,6 +1506,11 @@ fn render_block(ui: &mut egui::Ui, mut v: View<'_>, key: &ThreadKey, t: &Transcr
 /// outcome's sentence with **Edit** and **Dismiss** — never a Retry.
 fn send_state(ui: &mut egui::Ui, p: &Palette, key: &ThreadKey, pending: &yaac_core::sending::Pending, actions: &mut Vec<Action>) {
     let Some(note) = pending.note() else { return };
+    let control = |ui: &mut egui::Ui, label: &str| {
+        let response = widgets::plain(ui, p, label, None);
+        crate::ux_side::record_visible(ui, format!("transcript.send.{}.{}", pending.item, label.to_ascii_lowercase()), crate::ux::Painted::same(response.rect));
+        response
+    };
     if !pending.settled() {
         let drawn = ui.min_rect();
         let g = ui.fonts_mut(|f| f.layout_no_wrap(note, theme::ui(size::SMALL - 0.5), p.text2));
@@ -1520,13 +1529,13 @@ fn send_state(ui: &mut egui::Ui, p: &Palette, key: &ThreadKey, pending: &yaac_co
         ui.add_space(2.0);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if pending.can_retry() {
-                if widgets::plain(ui, p, "Retry", None).clicked() {
+                if control(ui, "Retry").clicked() {
                     actions.push(Action::RetrySend(key.clone(), pending.item.clone()));
                 }
-            } else if widgets::plain(ui, p, "Dismiss", None).clicked() {
+            } else if control(ui, "Dismiss").clicked() {
                 actions.push(Action::DismissSend(key.clone(), pending.item.clone()));
             }
-            if widgets::plain(ui, p, "Edit", None).clicked() {
+            if control(ui, "Edit").clicked() {
                 actions.push(Action::EditSend(key.clone(), pending.item.clone()));
             }
         });

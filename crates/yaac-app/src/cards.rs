@@ -353,7 +353,9 @@ fn request(ui: &mut egui::Ui, v: &mut View<'_>, viewing: &ThreadKey, key: &Threa
                 });
                 ui.label(requests::UNKNOWN_DETAIL);
                 ui.add_space(4.0);
-                if crate::ux::button(ui, &p, &crate::ux::ButtonText { variant: yaac_core::design::sheet::ButtonVariant::Quiet, label: requests::UNKNOWN_CHECK, hint: None }, true).clicked() {
+                let latest = crate::ux::button(ui, &p, &crate::ux::ButtonText { variant: yaac_core::design::sheet::ButtonVariant::Quiet, label: requests::UNKNOWN_CHECK, hint: None }, true);
+                crate::anchors::record_visible(ui.ctx(), ui.clip_rect(), format!("transcript.card.{}.latest", r.request_id), crate::anchors::Anchor { visual: latest.rect, hit: Some(latest.rect), text: None });
+                if latest.clicked() {
                     actions.push(Action::CheckLatest(key.clone()));
                 }
                 ui.label(widgets::secondary(requests::UNKNOWN_NO_RETRY, &p));

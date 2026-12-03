@@ -7185,6 +7185,95 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn shell_sidebar_thread_menu_dispatches_each_original_action_for_the_clicked_row() {
+        use egui::PointerButton::Secondary;
+        crate::anchors::enable(true);
+        for item in ["takeOver", "createPr", "move", "pin", "unpin", "mute", "changeMute", "unmute", "archive", "unarchive"] {
+            let ctx = egui::Context::default();
+            let mut app = demo_app(&ctx);
+            let target = match item {
+                "takeOver" => threads::handshake(),
+                "createPr" => threads::fix(),
+                _ => threads::billing(),
+            };
+            app.client.state.threads.get_mut(&target).unwrap().summary.spawned_by = None;
+            app.open(&target, None);
+            if item == "createPr" {
+                app.client.forge_visible(std::slice::from_ref(&target), app.now());
+                app.pump_demo();
+            }
+            let now = app.now();
+            let pref = app.client.state.view.entry(target.clone()).or_default();
+            pref.pinned = item == "unpin";
+            if item == "unarchive" {
+                app.client.state.threads.get_mut(&target).unwrap().summary.archived = true;
+                app.ui.archived_open = true;
+            }
+            if matches!(item, "changeMute" | "unmute") {
+                app.client.set_muted(&target, true);
+                app.ui.muted_open = true;
+                app.pump_demo();
+            }
+            shell_draw_fixture(&mut app, &ctx);
+            assert!(app.ui.menu.is_none());
+            for dialog in [app.ui.archive.is_some(), app.ui.move_dialog.is_some(), app.client.state.create_pr.is_some()] {
+                assert!(!dialog);
+            }
+            if !app.ui.list_rows.iter().any(|(key, _)| key == &target) {
+                app.ui.sidebar_to_end = true;
+                shell_draw_fixture(&mut app, &ctx);
+            }
+            assert!(app.ui.list_rows.iter().any(|(key, _)| key == &target), "{item} fixture: {target}");
+            click_row(&ctx, &mut app, &target, Secondary, Modifiers::NONE);
+            assert_eq!(app.ui.menu, Some(Menu::Context(target.clone())), "{item}");
+            shell_draw_fixture(&mut app, &ctx);
+            let before = app.ui.applied.len();
+            shell_press_anchor(&mut app, &ctx, &format!("menu.item.{item}"));
+            let actions = &app.ui.applied[before..];
+            let got = actions.iter().filter(|a| match (item, a) {
+                ("takeOver", Action::TakeOver(k)) | ("createPr", Action::OpenCreatePr(k))
+                | ("archive", Action::OpenArchive(k)) => k == &target,
+                ("move", Action::OpenMove(keys, None)) => keys == std::slice::from_ref(&target),
+                ("pin", Action::SetPinned(k, true)) | ("unpin", Action::SetPinned(k, false))
+                | ("mute", Action::OpenMute(k, false)) | ("changeMute", Action::OpenMute(k, true))
+                | ("unmute", Action::SetMuted(k, false)) | ("unarchive", Action::Unarchive(k)) => k == &target,
+                _ => false,
+            }).count();
+            assert_eq!(got, 1, "{item} on {target}: {actions:?}");
+            if matches!(item, "pin" | "unpin") {
+                assert_eq!(app.client.state.view[&target].pinned, item == "pin");
+            }
+            if item == "unmute" {
+                assert!(!app.client.state.is_muted(&target, now));
+            }
+        }
+    }
+
+    #[test]
+    fn shell_selection_menu_move_opens_with_both_selected_threads() {
+        use egui::PointerButton::{Primary, Secondary};
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        let (a, b) = (threads::ci(), threads::billing());
+        app.client.state.threads.get_mut(&b).unwrap().summary.spawned_by = None;
+        crate::anchors::enable(true);
+        shell_draw_fixture(&mut app, &ctx);
+        click_row(&ctx, &mut app, &a, Primary, CTRL);
+        click_row(&ctx, &mut app, &b, Primary, CTRL);
+        assert!(app.ui.move_dialog.is_none());
+        click_row(&ctx, &mut app, &b, Secondary, Modifiers::NONE);
+        assert_eq!(app.ui.menu, Some(Menu::Selection(b.clone())));
+        shell_draw_fixture(&mut app, &ctx);
+        let before = app.ui.applied.len();
+        shell_press_anchor(&mut app, &ctx, "menu.item.bulk.move");
+        assert!(app.ui.applied[before..].iter().any(|action| match action {
+            Action::OpenMove(keys, None) => keys.len() == 2 && keys.contains(&a) && keys.contains(&b),
+            _ => false,
+        }));
+        assert!(app.ui.move_dialog.is_some());
+    }
+
+    #[test]
     fn settings_keyboard_records_flags_a_conflict_and_replaces() {
         use yaac_core::commands::Cmd;
         let ctx = egui::Context::default();
