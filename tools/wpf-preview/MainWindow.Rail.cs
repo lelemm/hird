@@ -98,28 +98,35 @@ public partial class MainWindow
             }
 
             var header = section.Get("header");
-            bool collapsed = section.Flag("collapsed");
             if (header.ValueKind == JsonValueKind.Object)
             {
                 var heading = (Button)Place("header", id, () => CreateRailHeading(id));
                 var text = header.Text("label").Split(" · ", 2)[0];
                 var label = (TextBlock)heading.Content;
-                label.Text = id == "pinned" ? (collapsed ? "\uF435  ▸" : "\uF435") : (collapsed ? "▸  " : "") + text;
-                heading.ToolTip = collapsed ? $"{text} (collapsed)" : text;
-                AutomationProperties.SetName(heading, $"{(collapsed ? "Expand" : "Collapse")} {text}");
-                heading.IsEnabled = header.Get("toggle").Flag("enabled");
-                bool canStart = header.Get("actions").Items()
-                    .Any(action => action.Text("id") == "section.newThread" && action.Flag("enabled"));
-                if (canStart && heading.ContextMenu is null)
+                label.Text = id == "pinned" ? "\uF435" : text;
+                var toggle = header.Get("toggle");
+                heading.ToolTip = toggle.Text("detail") is { Length: > 0 } detail ? detail : text;
+                AutomationProperties.SetName(heading, toggle.Text("label"));
+                heading.IsEnabled = toggle.Flag("enabled");
+                var menu = new ContextMenu();
+                foreach (var action in header.Get("actions").Items().Concat(section.Get("older").Items()))
                 {
-                    var item = new MenuItem { Header = "New Thread" };
-                    item.Click += (_, _) => Send("sidebar.action", new { action = "section.newThread", sectionId = id });
-                    heading.ContextMenu = new ContextMenu { Items = { item } };
+                    var actionId = action.Text("id");
+                    if (actionId.Length == 0 || actionId == "status") continue;
+                    AddAction(action, actionId);
+                    if (action.Get("secondary") is { ValueKind: JsonValueKind.Object } nested)
+                        AddAction(nested, nested.Text("id"));
                 }
-                else if (!canStart && heading.ContextMenu is not null)
-                    heading.ClearValue(ContextMenuProperty);
+                heading.ContextMenu = menu.Items.Count > 0 ? menu : null;
+
+                void AddAction(JsonElement action, string actionId)
+                {
+                    var item = new MenuItem { Header = action.Text("label"), IsEnabled = action.Flag("enabled"),
+                        ToolTip = action.Text("detail") };
+                    item.Click += (_, _) => Send("sidebar.action", new { action = actionId, sectionId = id, rail = true });
+                    menu.Items.Add(item);
+                }
             }
-            if (collapsed) continue;
 
             foreach (var data in section.Get("rows").Items())
             {

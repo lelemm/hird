@@ -3,6 +3,7 @@ use yaac_core::attention::Mark;
 use yaac_core::bulk::{self, BulkKind, Click};
 use yaac_core::moving::{self, Drop};
 use yaac_core::sidebar::{Order, RowRight, Section, SectionKind};
+use yaac_core::sidebar_discovery::{self as discovery, OlderLine};
 use yaac_core::thread_menu::{self, MenuAction};
 use yaac_protocol::TargetId;
 
@@ -281,7 +282,11 @@ pub(super) fn view(app: &YaacApp, map: &AttentionMap, selection_epoch: u64) -> V
     let group = |s: &Section, rail: bool| {
         let header = s.header.as_ref().map(|h| {
             let toggle = (rail || crate::sidebar::can_toggle_section(app, s)).then(|| {
-                let label = format!("{} {}", if s.collapsed { "Expand" } else { "Collapse" }, h.left);
+                let label = match s.kind {
+                    SectionKind::DiscoveredProjects => discovery::projects_label(s.count, !s.collapsed),
+                    SectionKind::DiscoveredSessions => discovery::session_label(s.count, !s.collapsed),
+                    _ => format!("{} {}", if s.collapsed { "Expand" } else { "Collapse" }, h.left),
+                };
                 json!({ "id": "section.toggle", "label": label, "detail": label, "enabled": true })
             });
             let target = h.machine.as_ref().and_then(|name| state.targets.iter().find(|t| t.entry.name.as_str() == name)).map(|t| &t.entry.id);
@@ -297,8 +302,9 @@ pub(super) fn view(app: &YaacApp, map: &AttentionMap, selection_epoch: u64) -> V
                     actions.push(action("", "", false));
                 }
             }
-            if matches!(s.kind, SectionKind::Group | SectionKind::Pinned) && !s.rows.is_empty() {
-                actions.push(action("section.archiveAll", &format!("Archive all ({})…", s.rows.len()), true));
+            let relevant = s.action_keys();
+            if matches!(s.kind, SectionKind::Group | SectionKind::Pinned) && !relevant.is_empty() {
+                actions.push(action("section.archiveAll", &format!("Archive all ({})…", relevant.len()), true));
                 actions.push(action("section.muteAll", "Mute all…", true));
             }
             // A user project's thread discovery (P428), last.
@@ -308,13 +314,24 @@ pub(super) fn view(app: &YaacApp, map: &AttentionMap, selection_epoch: u64) -> V
                 }
                 actions.push(action("section.discovery", label, true));
             }
+            let session_toggle = s.discovery.as_ref().filter(|session| session.count > 0)
+                .map(|session| action("section.sessions", &discovery::session_label(session.count, session.revealed), true));
+            if rail {
+                actions.extend(session_toggle);
+            }
+            let label = match s.kind {
+                SectionKind::DiscoveredProjects if rail => discovery::STRIP_PROJECTS_LABEL.to_owned(),
+                SectionKind::DiscoveredProjects | SectionKind::DiscoveredSessions => toggle.as_ref()
+                    .and_then(|toggle| toggle["label"].as_str()).unwrap_or(&h.left).to_owned(),
+                _ => h.left.clone(),
+            };
             json!({
-                "label": h.left, "machine": h.machine, "connection": h.connection.as_ref().map(|(_, s)| s),
+                "label": label, "machine": h.machine, "plainHeading": matches!(s.kind, SectionKind::DiscoveredProjects | SectionKind::DiscoveredSessions), "connection": h.connection.as_ref().map(|(_, s)| s),
                 "tone": h.connection.as_ref().map(|(mark, _)| tone(*mark)), "temporary": h.temporary,
                 "olderDaemon": h.older_daemon, "toggle": toggle, "primary": retry, "actions": actions,
             })
         });
-        let rows: Vec<_> = s.rows.iter().map(|r| {
+        let rows: Vec<_> = s.visible_rows().iter().map(|r| {
             let right = match &r.right {
                 RowRight::Age(s) | RowRight::Until(s) => s.clone(),
                 RowRight::Machine { name, muted } => if *muted { format!("{name} · muted") } else { name.clone() },
@@ -358,13 +375,30 @@ pub(super) fn view(app: &YaacApp, map: &AttentionMap, selection_epoch: u64) -> V
         } else {
             None
         };
-        json!({ "id": s.id, "header": header, "rows": rows, "collapsed": s.collapsed, "drop": drop })
+        let sessions = s.discovery.as_ref().filter(|session| session.count > 0).map(|session| json!({
+            "action": action("section.sessions", &discovery::session_label(session.count, session.revealed), true),
+            "captionAt": session.caption_at,
+        }));
+        let older = discovery::older_lines(state, s, if rail { "" } else { &app.ui.search })
+            .map(|(scope, lines)| lines.into_iter().map(|line| match line {
+                OlderLine::Fetch => {
+                    let reason = discovery::older_unavailable(state, &scope);
+                    json!({"id": "section.olderFetch", "label": discovery::older_fetch_label(state, &scope),
+                        "enabled": reason.is_none(), "detail": reason})
+                }
+                OlderLine::Status(label, failed) => json!({"id": "status", "title": label,
+                    "tone": if failed { "failed" } else { "" }}),
+                OlderLine::Result(key, title) => json!({
+                    "id": format!("section.olderOpen:{}", key.address()), "label": title, "enabled": true,
+                    "secondary": action(&format!("section.olderPin:{}", key.address()), "Pin thread", true),
+                }),
+            }).collect::<Vec<_>>()).unwrap_or_default();
+        json!({ "id": s.id, "header": header, "rows": rows, "collapsed": s.collapsed, "drop": drop,
+            "sessions": sessions, "older": older })
     };
     let groups: Vec<_> = sections.iter().map(|s| group(s, false)).collect();
-    let rail_groups = (!app.ui.search.trim().is_empty()).then(|| {
-        crate::sidebar::sections_for_query(app, map, now, "").iter()
-            .map(|s| group(s, true)).collect::<Vec<_>>()
-    });
+    let rail_groups = crate::sidebar::sections_for_query(app, map, now, "").iter()
+        .map(|s| group(s, true)).collect::<Vec<_>>();
     let footer = sidebar::hub_footer(state);
     let down = if footer.down > 0 {
         format!("   ↓ {}", footer.down)
@@ -531,7 +565,11 @@ pub(super) fn command(
         s if s.starts_with("target.retry:") => {
             Some(Action::Retry(TargetId::from(&s["target.retry:".len()..])))
         }
+        s if s.starts_with("section.olderOpen:") || s.starts_with("section.olderPin:") =>
+            section_action(app, s, p),
         "section.toggle"
+        | "section.sessions"
+        | "section.olderFetch"
         | "section.drop"
         | "section.newThread"
         | "section.createProject"
@@ -569,10 +607,34 @@ pub(super) fn command(
 
 fn section_action(app: &mut YaacApp, id: &str, p: &Value) -> Option<Action> {
     let state = &app.client.state;
-    let section = sections(app, &AttentionMap::compute(state))
+    let attention = AttentionMap::compute(state);
+    let from_rail = p["rail"] == true;
+    let query = if from_rail { "" } else { &app.ui.search };
+    let section = crate::sidebar::sections_for_query(app, &attention, app.now(), query)
         .into_iter()
         .find(|s| s.id == string(p, "sectionId"))?;
     match id {
+        "section.sessions" if section.discovery.as_ref().is_some_and(|d| d.count > 0) => {
+            crate::sidebar::toggle_discovered_sessions(app, &section);
+        }
+        "section.olderFetch" => {
+            let (scope, lines) = discovery::older_lines(state, &section, query)?;
+            if lines.iter().any(|line| matches!(line, OlderLine::Fetch)) && discovery::older_unavailable(state, &scope).is_none() {
+                app.client.fetch_sidebar_older(scope);
+            }
+        }
+        id if id.starts_with("section.olderOpen:") || id.starts_with("section.olderPin:") => {
+            let (command, address) = id.split_once(':')?;
+            let (scope, lines) = discovery::older_lines(state, &section, query)?;
+            let key = lines.into_iter().find_map(|line| match line {
+                OlderLine::Result(key, _) if key.address().as_str() == address => Some(key),
+                _ => None,
+            })?;
+            if app.client.admit_sidebar_older(&scope, &key) {
+                if command == "section.olderPin" { app.client.set_pinned(&key, true); }
+                else { return Some(Action::Open(key)); }
+            }
+        }
         "section.newThread" => return crate::sidebar::new_thread_in_section(app, &section),
         "section.createProject" => {
             let (target, folder) = section.header?.folder?;
@@ -589,9 +651,9 @@ fn section_action(app: &mut YaacApp, id: &str, p: &Value) -> Option<Action> {
         }
         "section.archiveAll" | "section.muteAll"
             if matches!(section.kind, SectionKind::Group | SectionKind::Pinned)
-                && !section.rows.is_empty() =>
+                && !section.action_keys().is_empty() =>
         {
-            let keys = section.rows.into_iter().map(|r| r.key).collect();
+            let keys = section.action_keys();
             return Some(if id == "section.archiveAll" {
                 Action::OpenBulkArchive(keys)
             } else {

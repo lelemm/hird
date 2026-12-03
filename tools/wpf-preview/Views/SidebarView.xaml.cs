@@ -223,8 +223,25 @@ public partial class SidebarView : UserControl
                 item.Update(header, sectionId, collapsed, next.Count > 0);
                 next.Add(item);
             }
-            if (!collapsed)
-                AddRows(section.Get("rows"), sectionId);
+            var sessions = section.Get("sessions");
+            var rows = section.Get("rows");
+            var caption = sessions.Get("captionAt");
+            var captionAt = caption.ValueKind == JsonValueKind.Number ? caption.GetInt32() : -1;
+            var discoveryAction = sessions.Get("action");
+            if (captionAt < 0)
+                AddDiscovery(discoveryAction, sectionId, "sessions");
+            AddRows(rows, sectionId, captionAt, discoveryAction);
+            foreach (var older in section.Get("older").Items())
+            {
+                var id = older.Text("id");
+                if (id == "status")
+                {
+                    var olderStatus = GetItem(SidebarItemKind.Status, sectionId + ".older.status");
+                    olderStatus.Update(older, sectionId);
+                    next.Add(olderStatus);
+                }
+                else AddDiscovery(older, sectionId, id);
+            }
         }
         desired = next;
         dropActions = nextDrops;
@@ -232,10 +249,20 @@ public partial class SidebarView : UserControl
         UpdateBar();
         refreshActiveMenu?.Invoke();
 
-        void AddRows(JsonElement rows, string sectionId)
+        void AddDiscovery(JsonElement data, string sectionId, string id)
         {
+            if (data.ValueKind != JsonValueKind.Object) return;
+            var item = GetItem(SidebarItemKind.More, sectionId + ".discovery." + id);
+            item.Update(data, sectionId);
+            next.Add(item);
+        }
+
+        void AddRows(JsonElement rows, string sectionId, int captionAt = -1, JsonElement disclosure = default)
+        {
+            var index = 0;
             foreach (var data in rows.Items())
             {
+                if (index++ == captionAt) AddDiscovery(disclosure, sectionId, "sessions");
                 string id = data.Text("id");
                 if (id.Length == 0 || !seen.Add((SidebarItemKind.Row, id)))
                     continue;
@@ -978,8 +1005,19 @@ public partial class SidebarView : UserControl
 
     private void OnSearchMore(object sender, RoutedEventArgs e)
     {
+        if (sender is FrameworkElement { DataContext: SidebarItem item } && item != searchMore)
+        {
+            InvokeAction(item.State.Primary, [], item.SectionId);
+            return;
+        }
         if (pendingSearch is null && searchMore.State.Primary?.Enabled == true)
             Command?.Invoke("sidebar.searchMore", new { query = SearchBox.Text });
+    }
+
+    private void OnDiscoverySecondary(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: SidebarItem item })
+            InvokeAction(item.State.Secondary, [], item.SectionId);
     }
 
     private void OnSearchChanged(object sender, TextChangedEventArgs e)

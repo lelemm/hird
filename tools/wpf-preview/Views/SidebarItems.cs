@@ -79,6 +79,7 @@ internal sealed class SidebarItem(SidebarItemKind kind, string id) : INotifyProp
     public string SectionId { get; private set; } = "";
     public bool GappedHeader { get; private set; }
     public double Height => Kind == SidebarItemKind.Header ? (GappedHeader ? 38 : 26)
+        : Kind == SidebarItemKind.More && SectionId.Length > 0 ? DesignResources.Number("row.one")
         : State.HasLine2 ? 44 : 28;
     public SidebarItemState State { get; private set; } = new();
     public bool IsMulti => multi;
@@ -139,6 +140,7 @@ internal sealed class SidebarItemState
         if (kind == SidebarItemKind.More)
         {
             Primary = SidebarAction.Read(value);
+            Secondary = SidebarAction.Read(value.Get("secondary"));
             Title = Primary?.Label ?? "";
             Detail = Primary?.Detail ?? "";
             return;
@@ -156,7 +158,7 @@ internal sealed class SidebarItemState
             OlderDaemon = value.Flag("olderDaemon");
             Toggle = SidebarAction.Read(value.Get("toggle"));
             Primary = SidebarAction.Read(value.Get("primary"));
-            HeaderGlyph = Toggle is not null ? (collapsed ? "▸" : "▾") : Temporary ? "◌" : "";
+            HeaderGlyph = value.Flag("plainHeading") ? "" : Toggle is not null ? (collapsed ? "▸" : "▾") : Temporary ? "◌" : "";
             TemporaryGlyph = Toggle is not null && Temporary ? "◌" : "";
             return;
         }
@@ -236,6 +238,8 @@ internal sealed class SidebarItemState
     public bool HasToggle => Toggle is not null;
     public SidebarAction? Toggle { get; }
     public SidebarAction? Primary { get; }
+    public SidebarAction? Secondary { get; }
+    public bool HasSecondary => Secondary is not null;
     public PullRequestBadgeState? Badge { get; }
     public string HarnessName { get; } = "";
     public Geometry? HarnessLogo { get; }

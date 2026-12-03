@@ -191,6 +191,70 @@ impl Older {
     }
 }
 
+/// One line displayed under the scoped session list.
+pub enum OlderLine {
+    Fetch,
+    Status(String, bool),
+    Result(ThreadKey, String),
+}
+
+/// Project the results, status and next action for a visible folder's older sessions.
+pub fn older_lines(state: &AppState, section: &Section, query: &str) -> Option<(OlderScope, Vec<OlderLine>)> {
+    if section.collapsed || !query.trim().is_empty() {
+        return None;
+    }
+    let header = section.header.as_ref()?;
+    let scope = OlderScope::from_header(state, header)?;
+    let page = state.sidebar_older.get(&scope);
+    let unsupported = older_unsupported(state, &scope);
+    let paused = header.project.as_deref().and_then(|id| state.project(id))
+        .is_some_and(|project| project.discovery == Some(false));
+    let discovered_folder = header.temporary && section.visible_rows().iter().any(|row| {
+        state.summary(&row.key).is_some_and(|summary| summary.origin_kind != OriginKind::Yaac)
+    });
+    let discovered_sessions = section.count > 0
+        && section.discovery.as_ref().is_some_and(|discovery| discovery.count > 0);
+    if page.is_none() && (unsupported || (!paused && !discovered_folder && !discovered_sessions)) {
+        return None;
+    }
+    let mut lines = Vec::new();
+    if let Some(page) = page {
+        lines.extend(page.rows.iter().filter_map(|summary| {
+            let key = ThreadKey::new(scope.target.clone(), summary.id.clone());
+            (!state.threads.contains_key(&key)).then(|| {
+                let title = if summary.title.trim().is_empty() { summary.id.to_string() }
+                    else { summary.title.clone() };
+                OlderLine::Result(key, title)
+            })
+        }));
+        if unsupported {
+            lines.push(OlderLine::Status(OLDER_UNSUPPORTED.into(), true));
+        } else if page.loading {
+            lines.push(OlderLine::Status(LOADING_OLDER.into(), false));
+        } else if let Some(error) = &page.error {
+            lines.push(OlderLine::Status(error.reason.clone(), true));
+            if error.retryable {
+                lines.push(OlderLine::Fetch);
+            }
+        } else if page.cursor.is_some() || !page.loaded {
+            lines.push(OlderLine::Fetch);
+        } else if page.rows.is_empty() {
+            lines.push(OlderLine::Status(NO_OLDER.into(), false));
+        }
+    } else {
+        lines.push(OlderLine::Fetch);
+    }
+    Some((scope, lines))
+}
+
+
+pub fn older_fetch_label(state: &AppState, scope: &OlderScope) -> &'static str {
+    let page = state.sidebar_older.get(scope);
+    if page.is_some_and(|page| page.error.is_some()) { "Retry" }
+    else if page.is_some_and(|page| page.cursor.is_some()) { MORE_OLDER }
+    else { SHOW_OLDER }
+}
+
 pub const SHOW_OLDER: &str = "Show older";
 pub const MORE_OLDER: &str = "Load more older sessions";
 pub const LOADING_OLDER: &str = "Loading older sessions…";

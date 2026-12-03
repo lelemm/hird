@@ -250,9 +250,18 @@
       </DataTemplate.Triggers>
     </DataTemplate>
     <DataTemplate x:Key="SidebarMoreTemplate">
-      <Button HorizontalAlignment="Left" Margin="6,0" Style="{StaticResource SidebarSmallButton}"
-              Content="{Binding State.Title}" IsEnabled="{Binding State.Primary.Enabled}"
-              ToolTip="{Binding State.Primary.ToolTip}" Click="OnSearchMore" />
+      <DockPanel Margin="24,0,5,0">
+        <Button DockPanel.Dock="Right" MinWidth="{DynamicResource Design.row.iconHit}"
+                Style="{StaticResource SidebarSmallButton}" Content="{DynamicResource Design.icons.pin}"
+                FontFamily="{DynamicResource YaacCodeFont}" ToolTip="{Binding State.Secondary.Label}"
+                AutomationProperties.Name="{Binding State.Secondary.Label}" Click="OnDiscoverySecondary"
+                Visibility="{Binding State.HasSecondary, Converter={StaticResource SidebarBooleanVisibility}}" />
+        <Button HorizontalAlignment="Left" MaxWidth="{Binding ActualWidth, RelativeSource={RelativeSource AncestorType=DockPanel}}"
+                Style="{StaticResource SidebarSmallButton}" IsEnabled="{Binding State.Primary.Enabled}"
+                ToolTip="{Binding State.Primary.ToolTip}" Click="OnSearchMore">
+          <TextBlock Text="{Binding State.Title}" TextTrimming="CharacterEllipsis" />
+        </Button>
+      </DockPanel>
     </DataTemplate>
 
     <Style x:Key="SidebarContainer" TargetType="ListBoxItem">

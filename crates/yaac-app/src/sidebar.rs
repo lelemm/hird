@@ -7,7 +7,7 @@ use yaac_core::attention::{AttentionMap, Mark};
 use yaac_core::commands::Cmd;
 use yaac_core::design::{Interaction, control, icon, radius, row, space, text};
 use yaac_core::sidebar::{NeedsCycle, Section, SectionKind, hub_footer, needs_you, sections};
-use yaac_core::sidebar_discovery::{self, OlderScope};
+use yaac_core::sidebar_discovery::{self, OlderLine, OlderScope};
 use yaac_core::thread_menu::{MenuAction, MenuEntry, thread_menu};
 use yaac_core::state::Selection;
 use yaac_core::ThreadKey;
@@ -32,60 +32,6 @@ enum Line<'a> {
     Older(&'a Section, OlderScope, OlderLine),
 }
 
-enum OlderLine {
-    Fetch,
-    Status(String, bool),
-    Result(ThreadKey, String),
-}
-
-fn older_lines(app: &YaacApp, section: &Section) -> Option<(OlderScope, Vec<OlderLine>)> {
-    if section.collapsed || !app.ui.search.trim().is_empty() {
-        return None;
-    }
-    let state = &app.client.state;
-    let header = section.header.as_ref()?;
-    let scope = OlderScope::from_header(state, header)?;
-    let page = state.sidebar_older.get(&scope);
-    let unsupported = sidebar_discovery::older_unsupported(state, &scope);
-    let paused = header.project.as_deref().and_then(|id| state.project(id))
-        .is_some_and(|project| project.discovery == Some(false));
-    let discovered_folder = header.temporary && section.visible_rows().iter().any(|row| {
-        state.summary(&row.key).is_some_and(|summary| summary.origin_kind != yaac_protocol::OriginKind::Yaac)
-    });
-    let discovered_sessions = section.count > 0
-        && section.discovery.as_ref().is_some_and(|discovery| discovery.count > 0);
-    if page.is_none() && (unsupported || (!paused && !discovered_folder && !discovered_sessions)) {
-        return None;
-    }
-    let mut lines = Vec::new();
-    if let Some(page) = page {
-        lines.extend(page.rows.iter().filter_map(|summary| {
-            let key = ThreadKey::new(scope.target.clone(), summary.id.clone());
-            (!state.threads.contains_key(&key)).then(|| {
-                let title = if summary.title.trim().is_empty() { summary.id.to_string() }
-                    else { summary.title.clone() };
-                OlderLine::Result(key, title)
-            })
-        }));
-        if unsupported {
-            lines.push(OlderLine::Status(sidebar_discovery::OLDER_UNSUPPORTED.into(), true));
-        } else if page.loading {
-            lines.push(OlderLine::Status(sidebar_discovery::LOADING_OLDER.into(), false));
-        } else if let Some(error) = &page.error {
-            lines.push(OlderLine::Status(error.reason.clone(), true));
-            if error.retryable {
-                lines.push(OlderLine::Fetch);
-            }
-        } else if page.cursor.is_some() || !page.loaded {
-            lines.push(OlderLine::Fetch);
-        } else if page.rows.is_empty() {
-            lines.push(OlderLine::Status(sidebar_discovery::NO_OLDER.into(), false));
-        }
-    } else {
-        lines.push(OlderLine::Fetch);
-    }
-    Some((scope, lines))
-}
 
 fn older_line(ui: &egui::Ui, app: &mut YaacApp, section: &Section, scope: &OlderScope, line: &OlderLine, rect: Rect, actions: &mut Vec<Action>) {
     let p = app.p;
@@ -93,10 +39,7 @@ fn older_line(ui: &egui::Ui, app: &mut YaacApp, section: &Section, scope: &Older
     let a = ux::anatomy(rect, true, 0);
     match line {
         OlderLine::Fetch => {
-            let page = app.client.state.sidebar_older.get(scope);
-            let label = if page.is_some_and(|p| p.error.is_some()) { "Retry" }
-                else if page.is_some_and(|p| p.cursor.is_some()) { sidebar_discovery::MORE_OLDER }
-                else { sidebar_discovery::SHOW_OLDER };
+            let label = sidebar_discovery::older_fetch_label(&app.client.state, scope);
             let anchor = format!("{anchor}.fetch");
             let hit = Rect::from_min_size(pos2(a.text_x - control::PAD_X_SMALL, rect.top()),
                 vec2(ux_side::small_size(ui, label).x, ROW));
@@ -608,7 +551,7 @@ fn list(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, now: i64, area
             lines.push((y, h, Line::Row(s, r)));
             y += h;
         }
-        if let Some((scope, older)) = older_lines(app, s)
+        if let Some((scope, older)) = sidebar_discovery::older_lines(&app.client.state, s, &app.ui.search)
             && older_scopes.insert(scope.clone())
         {
             for line in older {
