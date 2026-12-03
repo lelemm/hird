@@ -3,7 +3,7 @@
 use std::hash::{Hash, Hasher};
 
 use egui::{self, Margin, Panel, Rect, Sense, UiBuilder, pos2, vec2};
-use yaac_core::agentcall::{CallLine, Pill};
+use yaac_core::agentcall::CallLine;
 use yaac_core::activity::{ActivityLine, Block, LineMark, blocks, thought_text};
 use yaac_core::diff::{FileDiff, LineKind};
 use yaac_core::selection::Unit;
@@ -77,7 +77,7 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, key
     if let Some(header) = header {
         Panel::top("thread-header")
             .show_separator_line(false)
-            .frame(egui::Frame::NONE.fill(p.bg).inner_margin(Margin { left: 0, right: 0, top: 0, bottom: yaac_core::design::space::L as i8 }))
+            .frame(egui::Frame::NONE.fill(p.bg).inner_margin(Margin { left: 0, right: 0, top: 0, bottom: yaac_core::design::space::XS as i8 }))
             .show(ui, |ui| {
                 // The header's lines in the transcript's column (the pane, the dock and the
                 // pill's gutter narrow the region the same way below).
@@ -230,9 +230,11 @@ pub(crate) fn title_row(ui: &mut egui::Ui, p: &Palette, h: &HeaderView, _actions
     use yaac_core::design::{row, text};
     let bar = ui.max_rect();
     let (left, _) = ui.ctx().data(|d| d.get_temp::<(f32, f32)>(column_memory())).unwrap_or((bar.left() + row::SLOT + row::GAP, bar.right()));
-    let left = left.max(bar.left());
+    // The mark hangs in the gutter; where the bar gives it no room there (a narrow column
+    // region), the title steps right of it instead of running under it.
+    let left = left.max(bar.left() + row::SLOT + row::GAP);
     let painter = ui.painter();
-    let mark_c = pos2((left - row::GAP - row::SLOT / 2.0).max(bar.left() + row::SLOT / 2.0), bar.center().y);
+    let mark_c = pos2(left - row::GAP - row::SLOT / 2.0, bar.center().y);
     ux_mark(painter, p, mark_c, &h.display);
     let mark_hit = Rect::from_center_size(mark_c, egui::Vec2::splat(row::SLOT));
     if let Some(tip) = &h.mark_tip {
@@ -669,7 +671,9 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
     let idents: Vec<u64> = bl.iter().map(|b| block_ident(b, t)).collect();
     let mut heights = Vec::with_capacity(bl.len());
     let mut tops = Vec::with_capacity(bl.len());
-    let mut y = 0.0;
+    // 16 from the header to the first item: 4 under the header, 12 here (the room a prompt
+    // gone to keeps above it, timeline::MARGIN).
+    let mut y = yaac_core::design::space::M;
     let metrics = Metrics::of(ui, width);
     for (i, b) in bl.iter().enumerate() {
         tops.push(y);
@@ -688,8 +692,12 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
         heights.push(h);
         // The rhythm (spec-shell §4): the larger of the two rules, never their sum; a message
         // keeps a line under it for its time (D154) inside that space.
-        let gap = bl.get(i + 1).map_or(GAP, |next| rhythm(b, next));
-        y += h + gap.max(crate::messages::stamp_space(b));
+        // The last block keeps the gap and its time line both: the room under the newest line
+        // is the same whatever it is (see `total`).
+        y += h + match bl.get(i + 1) {
+            Some(next) => rhythm(b, next).max(crate::messages::stamp_space(b)),
+            None => GAP + crate::messages::stamp_space(b),
+        };
     }
     // The same room under the last block whatever it is, so the newest line does not move
     // when a message (with its time line, D154) gives way to an activity line.
@@ -1278,7 +1286,7 @@ fn render_block(ui: &mut egui::Ui, mut v: View<'_>, key: &ThreadKey, t: &Transcr
             }
         }
         Block::Folded { first, text, failed, .. } => {
-            let resp = line_row(ui, &mut v.sel(unit), &p, Row { state_mark: if *failed { Some(Mark::Failed) } else { None }, mark: LineMark::Other, text, highlighted: false, folded: true, counts: None, trailer: None, open: None, label: None, running: false });
+            let resp = line_row(ui, &mut v.sel(unit), &p, Row { state_mark: if *failed { Some(Mark::Failed) } else { None }, mark: LineMark::Other, text, highlighted: false, folded: true, counts: None, trailer: None, open: None, label: None, running: false, link: None }, actions);
             crate::anchors::record_visible(ui.ctx(), ui.clip_rect(), format!("transcript.row.~folded:{first}"), crate::anchors::Anchor { visual: resp.rect, hit: Some(resp.rect), text: None });
             if resp.clicked() {
                 v.ui.expansion.toggle_run(key, first);
@@ -1300,7 +1308,9 @@ fn render_block(ui: &mut egui::Ui, mut v: View<'_>, key: &ThreadKey, t: &Transcr
                     open: None,
                     label: None,
                     running: false,
+                    link: None,
                 },
+                actions,
             );
             crate::anchors::record_visible(ui.ctx(), ui.clip_rect(), format!("transcript.row.~changes:{turn}"), crate::anchors::Anchor { visual: resp.rect, hit: Some(resp.rect), text: None });
             if resp.clicked() {
@@ -1308,8 +1318,7 @@ fn render_block(ui: &mut egui::Ui, mut v: View<'_>, key: &ThreadKey, t: &Transcr
             }
         }
         Block::Worked { turn, text, failed, error, expanded, steps } => {
-            let label = yaac_core::turns::worked_label(text, *steps);
-            if crate::messages::worked_line(ui, &p, &label, *failed, error.as_deref(), *expanded, turn.as_str()).clicked() {
+            if crate::messages::worked_line(ui, &p, text, *steps, *failed, error.as_deref(), *expanded, turn.as_str()).clicked() {
                 v.ui.worked.toggle(key, turn);
                 // Closing a turn whose "show all" is open closes that too, or it would stay open.
                 if *expanded && v.ui.expansion.turns.contains(&(key.clone(), turn.clone())) {
@@ -1568,7 +1577,7 @@ fn peer_link(
 }
 
 /// One activity line's look.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Row<'a> {
     state_mark: Option<Mark>,
     mark: LineMark,
@@ -1586,6 +1595,8 @@ struct Row<'a> {
     label: Option<&'a str>,
     /// A step under way: the spinner in its slot.
     running: bool,
+    /// The agent named in `text` (a byte range) and its thread: drawn and followed as a link.
+    link: Option<(std::ops::Range<usize>, Option<ThreadKey>, Option<yaac_protocol::ItemId>)>,
 }
 
 /// An activity row's rect in the column `ui` lays out: its fill reaches 8 beyond the column on
@@ -1600,7 +1611,7 @@ fn activity_rect(ui: &mut egui::Ui) -> Rect {
 /// semantic mark only (failure, a running spinner, a mesh direction); a line that opens ends in
 /// what it holds, `Hide` while open. Its text is selectable (a drag selects; a click still
 /// expands it).
-fn line_row(ui: &mut egui::Ui, sc: &mut SelCx<'_>, p: &Palette, row: Row<'_>) -> egui::Response {
+fn line_row(ui: &mut egui::Ui, sc: &mut SelCx<'_>, p: &Palette, row: Row<'_>, actions: &mut Vec<Action>) -> egui::Response {
     let clickable = row.folded || row.open.is_some();
     let rect = activity_rect(ui);
     let id = ui.auto_id_with(("activity-line", row.text));
@@ -1615,11 +1626,26 @@ fn line_row(ui: &mut egui::Ui, sc: &mut SelCx<'_>, p: &Palette, row: Row<'_>) ->
         _ => crate::ux::StepMark::None,
     };
     let counts = row.counts.map(|(a, r)| yaac_core::diff::counts(a, r));
+    let active = st.hovered || st.focused;
     let label = match row.open {
-        Some(open) => row.label.map(|l| yaac_core::activity::step_label(l, open)),
-        None => row.trailer.or(row.label),
+        Some(open) => row.label.map(|l| (yaac_core::activity::step_label(l, open), yaac_core::activity::step_label_at(l, open, active).is_some())),
+        None => row.trailer.or(row.label).map(|l| (l, true)),
     };
-    crate::ux::step_line(ui, p, rect, st, mark, row.text, counts, label, &mut |ui, at, g, c| sc.paint(ui, at, g, c));
+    let (_, link_rect) = crate::ux::step_line(ui, p, rect, st, mark, row.text, row.link.as_ref().map(|l| l.0.clone()), counts, label, &mut |ui, at, g, c| sc.paint(ui, at, g, c));
+    // The agent's name, followed to its thread (at the item that answers this one, when known).
+    #[cfg(test)]
+    if let (Some(r), Some((range, _, _))) = (link_rect, &row.link) {
+        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(("test-link", &row.text[range.clone()])), r));
+    }
+    if let (Some(r), Some((_, Some(k), at))) = (link_rect, &row.link) {
+        let name = ui.interact(r, id.with("link"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        if name.hovered() || name.has_focus() {
+            ui.painter().hline(r.x_range(), r.bottom(), egui::Stroke::new(yaac_core::design::line::HAIRLINE, p.text));
+        }
+        if name.clicked() {
+            actions.push(Action::OpenAt(k.clone(), at.clone()));
+        }
+    }
     if clickable {
         resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, row.open == Some(true), row.text));
         resp.on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -1639,33 +1665,60 @@ fn activity_line(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, t: &Trans
     let unit = Unit::new(l.index, l.diff.map_or(0, |d| d.file));
     let state_mark = if l.failed { Some(Mark::Failed) } else { None };
     let holds = yaac_core::activity::holds(item, l);
-    let resp = match &l.call {
+    // One row grammar for every step (spec-shell §4): an agent call reads as one line like a
+    // mesh row, its agent's name a link.
+    let (text, link) = match &l.call {
         Some(call) => {
-            let lead = if l.failed && let ItemBody::ToolCall(tc) = &item.body {
-                failed_call_label(tc)
-            } else {
-                &call.lead
-            };
-            call_row(ui, &mut v.sel(unit), &p, l, call, lead, holds.as_deref(), actions)
+            let mut call = call.clone();
+            if l.failed && let ItemBody::ToolCall(tc) = &item.body {
+                call.lead = failed_call_label(tc).to_owned();
+            }
+            let at = call.pills.first().and_then(|pl| pl.at.clone());
+            let (text, link) = call.one_line();
+            (text, link.map(|(r, k)| (r, k, at)))
         }
-        None => line_row(
-            ui,
-            &mut v.sel(unit),
-            &p,
-            Row {
-                state_mark,
-                mark: l.mark,
-                text: &l.text,
-                highlighted: l.highlighted,
-                folded: false,
-                counts: l.diff.map(|d| (d.added, d.removed)),
-                trailer: None,
-                open: holds.as_ref().map(|_| l.expanded),
-                label: holds.as_deref(),
-                running: l.in_progress,
-            },
-        ),
+        None if matches!(item.body, ItemBody::MeshSent(_) | ItemBody::MeshReceived(_) | ItemBody::MeshWait(_)) => {
+            let map = AttentionMap::compute(v.state);
+            let m = yaac_core::activity::mesh_line(v.state, &map, item);
+            let at = match &item.body {
+                ItemBody::MeshSent(s) => Some(&s.message.id),
+                ItemBody::MeshReceived(r) => Some(&r.message.id),
+                _ => None,
+            };
+            let at = m.as_ref().and_then(|m| m.link.as_ref()).and_then(|(_, k)| k.as_ref()).and_then(|k| {
+                let mid = at?;
+                v.state.transcripts.get(k)?.items().iter().find_map(|i| match &i.body {
+                    ItemBody::MeshReceived(r) if &r.message.id == mid => Some(i.id.clone()),
+                    ItemBody::MeshSent(s) if &s.message.id == mid => Some(i.id.clone()),
+                    _ => None,
+                })
+            });
+            match m {
+                Some(m) => (m.text, m.link.map(|(r, k)| (r, k, at))),
+                None => (l.text.clone(), None),
+            }
+        }
+        None => (l.text.clone(), None),
     };
+    let resp = line_row(
+        ui,
+        &mut v.sel(unit),
+        &p,
+        Row {
+            state_mark,
+            mark: l.mark,
+            text: &text,
+            highlighted: l.highlighted,
+            folded: false,
+            counts: l.diff.map(|d| (d.added, d.removed)),
+            trailer: None,
+            open: holds.as_ref().map(|_| l.expanded),
+            label: holds.as_deref(),
+            running: l.in_progress,
+            link,
+        },
+        actions,
+    );
     let anchor = match l.diff {
         Some(d) => format!("transcript.row.{}#{}", l.id, d.file),
         None => format!("transcript.row.{}", l.id),
@@ -1848,129 +1901,6 @@ fn activity_line(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, t: &Trans
 
 // ── Agent calls (D150) ──────────────────────────────────────────────────────────────────
 
-const PILL_H: f32 = 18.0;
-
-/// A pill's width at `font`: logo, label, and its machine.
-fn pill_size(ui: &egui::Ui, pill: &Pill, font: &egui::FontId, p: &Palette) -> (f32, std::sync::Arc<egui::Galley>, Option<std::sync::Arc<egui::Galley>>) {
-    let label = ui.fonts_mut(|f| f.layout_no_wrap(pill.label.clone(), font.clone(), p.text));
-    let machine = pill.machine.as_ref().map(|m| ui.fonts_mut(|f| f.layout_no_wrap(format!("· {m}"), font.clone(), p.text2)));
-    let logo = if pill.kind.is_some() { 17.0 } else { 0.0 };
-    let w = 8.0 + logo + label.size().x + machine.as_ref().map_or(0.0, |g| g.size().x + 4.0) + 8.0;
-    (w, label, machine)
-}
-
-/// Draws one pill with its left edge at `x` on the row centred at `cy`: the harness logo, the
-/// title, the machine; a pill that opens a thread is a link (hover fill, pointing hand), one
-/// that does not is drawn the same, muted. Returns its width.
-#[allow(clippy::too_many_arguments)]
-fn draw_pill(ui: &mut egui::Ui, sc: &mut SelCx<'_>, p: &Palette, pill: &Pill, x: f32, cy: f32, font: &egui::FontId, id: egui::Id, actions: &mut Vec<Action>) -> f32 {
-    let (w, label, machine) = pill_size(ui, pill, font, p);
-    let rect = egui::Rect::from_min_size(pos2(x, cy - PILL_H / 2.0), vec2(w, PILL_H));
-    #[cfg(test)]
-    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(("test-pill", pill.label.as_str())), rect));
-    let hovered = pill.key.is_some() && ui.rect_contains_pointer(rect);
-    let fill = if hovered { p.selected } else { p.faint };
-    ui.painter().rect_filled(rect, PILL_H / 2.0, fill);
-    let mut tx = rect.left() + 8.0;
-    if let Some(kind) = &pill.kind {
-        crate::agents_ui::harness_mark(ui.painter(), pos2(tx + 6.0, cy), 13.0, Some(kind), None, false, p);
-        tx += 17.0;
-    }
-    let ty = cy - label.size().y / 2.0;
-    let lw = label.size().x;
-    sc.paint(ui, pos2(tx, ty), label, if pill.key.is_some() { p.text } else { p.text2 });
-    if let Some(m) = machine {
-        sc.paint(ui, pos2(tx + lw + 4.0, ty), m, p.text2);
-    }
-    if let Some(k) = &pill.key {
-        let resp = ui.interact(rect, id, Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-        if resp.clicked() {
-            actions.push(Action::OpenAt(k.clone(), pill.at.clone()));
-        }
-    }
-    w
-}
-
-/// An agent call's line: its mark, what it did, the other agents as pills, the message as a
-/// quoted preview, and a quiet status at the end. A click on the row (outside a pill) expands
-/// it; a pill opens its thread.
-#[allow(clippy::too_many_arguments, reason = "an agent call's line: its parts, pills and label")]
-fn call_row(ui: &mut egui::Ui, sc: &mut SelCx<'_>, p: &Palette, l: &ActivityLine, call: &CallLine, lead: &str, holds: Option<&str>, actions: &mut Vec<Action>) -> egui::Response {
-    use yaac_core::design::{space, text};
-    let rect = activity_rect(ui);
-    let resp = ui.interact(rect, ui.auto_id_with(("call-row", &l.id)), Sense::click());
-    let mut row = ui.new_child(UiBuilder::new().max_rect(rect).id_salt(("call-row", &l.id)));
-    row.set_clip_rect(ui.clip_rect().intersect(rect));
-    let ui = &mut row;
-    let mut st = crate::ux::interaction(&resp);
-    st.selected = l.highlighted;
-    let mark = match l.mark {
-        _ if l.failed => crate::ux::StepMark::Failed,
-        _ if l.in_progress => crate::ux::StepMark::Running,
-        LineMark::Sent => crate::ux::StepMark::Out,
-        LineMark::Received => crate::ux::StepMark::In,
-        _ => crate::ux::StepMark::None,
-    };
-    // The row's fill and slot from the step line, then its own parts over it.
-    crate::ux::step_line(ui, p, rect, st, mark, "", None, None, &mut |_, _, _, _| {});
-    let color = p.text2;
-    let font = theme::ui(text::UI.size);
-    let cy = rect.center().y;
-    let label = holds.map(|h| yaac_core::activity::step_label(h, l.expanded));
-    let label_g = label.map(|t| ui.fonts_mut(|f| f.layout_no_wrap(t.to_owned(), theme::ui(text::CAPTION.size), if st.hovered { p.text } else { p.text2 })));
-    let right = rect.right() - space::S - label_g.as_ref().map_or(0.0, |g| g.size().x + space::M);
-    let mut x = crate::ux::step_text_x(rect);
-    let text_at = |ui: &mut egui::Ui, sc: &mut SelCx<'_>, x: &mut f32, s: &str, col: egui::Color32, limit: f32| {
-        let max = limit - *x;
-        if s.is_empty() || max < 10.0 {
-            return;
-        }
-        let g = crate::widgets::elided(ui, s, &font, col, max);
-        let w = g.size().x;
-        sc.paint(ui, pos2(*x, cy - g.size().y / 2.0), g, col);
-        *x += w + 6.0;
-    };
-    text_at(ui, sc, &mut x, lead, color, right);
-    let tail = if l.failed {
-        "failed".to_owned()
-    } else {
-        call.meta.iter().chain(call.status.iter()).map(String::as_str).collect::<Vec<_>>().join(" · ")
-    };
-    // Cap trailing text when it shares the row with pills or a preview.
-    let tail_max = if call.pills.is_empty() && call.after.is_empty() && call.preview.is_none() {
-        right - x
-    } else {
-        (right - x) / 2.0
-    };
-    let tail_g = (!tail.is_empty() && tail_max >= 10.0).then(|| {
-        crate::widgets::elided(ui, &format!("· {tail}"), &font, color, tail_max)
-    });
-    let content_right = right - tail_g.as_ref().map_or(0.0, |g| g.size().x + 6.0);
-    for (n, pill) in call.pills.iter().enumerate() {
-        let (w, _, _) = pill_size(ui, pill, &font, p);
-        if x + w > content_right {
-            text_at(ui, sc, &mut x, &format!("+{}", call.pills.len() - n), color, content_right);
-            break;
-        }
-        x += draw_pill(ui, sc, p, pill, x, cy, &font, ui.scope_id().with(("pill", &l.id, n)), actions) + 5.0;
-    }
-    text_at(ui, sc, &mut x, &call.after, color, content_right);
-    if let Some(pv) = &call.preview {
-        text_at(ui, sc, &mut x, &format!("\u{201c}{pv}\u{201d}"), p.text2, content_right);
-    }
-    if let Some(g) = tail_g {
-        let gy = cy - g.size().y / 2.0;
-        let w = g.size().x;
-        sc.paint(ui, pos2(x, gy), g, color);
-        x += w + 6.0;
-    }
-    if let Some(g) = label_g {
-        let c = if st.hovered { p.text } else { p.text2 };
-        ui.painter().galley(pos2(x - 6.0 + space::M, cy - g.size().y / 2.0), g, c);
-    }
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-}
-
 fn failed_call_label(tc: &yaac_protocol::ToolCallItem) -> &str {
     tc.input.as_ref().and_then(|input| {
         ["tool", "name"].iter().filter_map(|key| input.get(key)?.as_str()).find(|name| !name.trim().is_empty())
@@ -1999,16 +1929,33 @@ fn call_detail(
     let d = yaac_core::agentcall::detail(Some(t), tc, ac);
     let small = theme::ui(size::SMALL + 0.5);
     ui.spacing_mut().item_spacing.y = 4.0;
+    // The agents (what the pills carried): each a link with its machine, then the model.
     if !call.pills.is_empty() {
-        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), PILL_H + 4.0), Sense::hover());
-        let cy = rect.center().y;
-        let mut sc = v.sel(unit);
-        let g = ui.fonts_mut(|f| f.layout_no_wrap(d.heading.clone(), small.clone(), p.text2));
-        let mut x = rect.left() + g.size().x + 6.0;
-        sc.paint(ui, pos2(rect.left(), cy - g.size().y / 2.0), g, p.text2);
-        for (n, pill) in call.pills.iter().enumerate() {
-            x += draw_pill(ui, &mut sc, &p, pill, x, cy, &small, ui.scope_id().with(("detail-pill", &item.id, n)), actions) + 5.0;
-        }
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            v.sel(unit).text(ui, &d.heading, small.clone(), p.text2);
+            for (n, pill) in call.pills.iter().enumerate() {
+                if n > 0 {
+                    ui.label(widgets::secondary(",", &p));
+                }
+                match &pill.key {
+                    Some(k) => {
+                        if widgets::link(ui, &p, &pill.label, small.clone()).clicked() {
+                            actions.push(Action::OpenAt(k.clone(), pill.at.clone()));
+                        }
+                    }
+                    None => {
+                        ui.label(egui::RichText::new(&pill.label).font(small.clone()).color(p.text));
+                    }
+                }
+                if let Some(m) = &pill.machine {
+                    ui.label(widgets::secondary(format!("· {m}"), &p));
+                }
+            }
+        });
+    }
+    if let Some(meta) = &call.meta {
+        v.sel(unit).text(ui, meta, small.clone(), p.text2);
     }
     let md = |v: &mut View<'_>, ui: &mut egui::Ui, suffix: &str, text: &str, color: egui::Color32| {
         let id = yaac_protocol::ItemId::new(format!("{}#{suffix}", item.id));
@@ -2204,8 +2151,9 @@ mod tests {
                 _ => None,
             }).expect("the title is drawn");
             assert_eq!(text.elided, elided, "caption width {width}");
-            assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,
-                egui::Shape::Text(text) if text.galley.text() == "Running" && text.visual_bounding_rect().right() <= width)));
+            // The state is words on the caption line under the title now (spec-shell §3), not
+            // a tag beside it: the title has the row to itself.
+            assert!(!output.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == "Running")));
         }
     }
 
@@ -2412,9 +2360,14 @@ mod tests {
         };
         for width in [132.0, 360.0] {
             let closed = draw(&line, width, false);
-            let label = closed.iter().find(|(text, _)| text.galley.text() == "list_workers").expect("tool label");
-            assert!(!label.0.galley.elided);
-            assert!(closed.iter().all(|(text, clip)| text.pos.x >= clip.left() + 22.0 && text.pos.x + text.galley.size().x <= clip.right()));
+            // The line's text gives way first; what it holds is never cut (spec-shell §4).
+            let label = closed.iter().find(|(text, _)| text.galley.text().starts_with("list_")).expect("tool label");
+            assert_eq!(label.0.galley.elided, width < 200.0, "width {width}");
+            // The generic "Details" shows on hover or focus only; its width stays reserved.
+            assert!(!closed.iter().any(|(text, _)| text.galley.text() == "Details"));
+            // Words start right of the slot (its mark is a glyph of the icon font).
+            let words = |text: &egui::epaint::TextShape| !text.galley.text().chars().all(|c| ('\u{E000}'..='\u{F8FF}').contains(&c));
+            assert!(closed.iter().filter(|(text, _)| words(text)).all(|(text, clip)| text.pos.x >= clip.left() + 22.0 && text.pos.x + text.galley.size().x <= clip.right()));
             assert!(!closed.iter().any(|(text, _)| text.galley.text().contains(reason.trim())));
         }
         line.expanded = true;
@@ -2584,7 +2537,7 @@ mod tests {
         for _ in 0..3 {
             frame(&mut app, Vec::new());
         }
-        let rect: Rect = ctx.data(|d| d.get_temp(egui::Id::unique(("test-pill", "billing-service")))).expect("the billing-service pill was drawn");
+        let rect: Rect = ctx.data(|d| d.get_temp(egui::Id::unique(("test-link", "billing-service")))).expect("the billing-service link was drawn");
         let at = rect.center();
         let click = |at: egui::Pos2| {
             vec![

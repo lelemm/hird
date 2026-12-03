@@ -320,24 +320,6 @@ pub(crate) fn chevron(p: &Painter, c: Pos2, d: f32, open: bool, col: Color32) {
     p.line(pts, stroke(col, w));
 }
 
-/// ↗: "spawned by an agent", "To".
-pub(crate) fn arrow_out(p: &Painter, c: Pos2, d: f32, col: Color32) {
-    let p = &soft(p);
-    let s = d * 0.32;
-    let w = (d * 0.09).max(1.3);
-    p.line_segment([pos2(c.x - s, c.y + s), pos2(c.x + s, c.y - s)], stroke(col, w));
-    p.line(vec![pos2(c.x - s * 0.1, c.y - s), pos2(c.x + s, c.y - s), pos2(c.x + s, c.y + s * 0.1)], stroke(col, w));
-}
-
-/// ↙: "From".
-pub(crate) fn arrow_in(p: &Painter, c: Pos2, d: f32, col: Color32) {
-    let p = &soft(p);
-    let s = d * 0.32;
-    let w = (d * 0.09).max(1.3);
-    p.line_segment([pos2(c.x + s, c.y - s), pos2(c.x - s, c.y + s)], stroke(col, w));
-    p.line(vec![pos2(c.x - s, c.y - s * 0.1), pos2(c.x - s, c.y + s), pos2(c.x + s * 0.1, c.y + s)], stroke(col, w));
-}
-
 pub(crate) fn lock(p: &Painter, c: Pos2, d: f32, col: Color32) {
     let p = &soft(p);
     let w = (d * 0.09).max(1.2);
@@ -545,17 +527,6 @@ pub(crate) fn fork(p: &Painter, c: Pos2, d: f32, col: Color32) {
     for q in [base, pos2(c.x - s * 0.8, c.y - s), pos2(c.x + s * 0.8, c.y - s)] {
         p.circle_filled(q, w * 1.3, col);
     }
-}
-
-/// Copy: two overlapping sheets.
-pub(crate) fn copy(p: &Painter, c: Pos2, d: f32, col: Color32) {
-    let p = &soft(p);
-    let w = (d * 0.09).max(1.1);
-    let s = d * 0.5;
-    let back = Rect::from_min_size(pos2(c.x - s * 0.75, c.y - s * 0.75), vec2(s, s));
-    let front = Rect::from_min_size(pos2(c.x - s * 0.25, c.y - s * 0.25), vec2(s, s));
-    p.line(vec![pos2(back.left(), back.bottom()), back.left_top(), pos2(back.right(), back.top())], stroke(col, w));
-    p.rect_stroke(front, 1.5, stroke(col, w), egui::StrokeKind::Middle);
 }
 
 /// A check mark (done; "Copied").

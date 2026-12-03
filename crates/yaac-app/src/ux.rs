@@ -1032,7 +1032,19 @@ pub(crate) enum StepMark {
 /// a verb) — the text is cut first, the counts and the label never. The label turns primary
 /// under the pointer. Returns the line and the text's box; the body, when open, starts at
 /// [`step_text_x`].
-pub(crate) fn step_line(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, mark: StepMark, label_text: &str, counts: Option<(String, String)>, label: Option<&str>, paint: &mut dyn FnMut(&Ui, Pos2, Arc<Galley>, Color32)) -> Painted {
+#[allow(clippy::too_many_arguments, reason = "a step's parts: mark, text and its link, counts, label")]
+pub(crate) fn step_line(
+    ui: &Ui,
+    p: &Palette,
+    rect: Rect,
+    st: Interaction,
+    mark: StepMark,
+    label_text: &str,
+    link: Option<std::ops::Range<usize>>,
+    counts: Option<(String, String)>,
+    label: Option<(&str, bool)>,
+    paint: &mut dyn FnMut(&Ui, Pos2, Arc<Galley>, Color32),
+) -> (Painted, Option<Rect>) {
     let painter = ui.painter();
     row_back(painter, p, rect, st);
     let slot = Rect::from_min_size(pos2(activity_text_x(rect), rect.center().y - row::SLOT / 2.0), Vec2::splat(row::SLOT));
@@ -1055,17 +1067,40 @@ pub(crate) fn step_line(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, mark:
     let cap = font(text::CAPTION);
     let count_g = counts.map(|(a, r)| (galley(ui, &a, cap.clone(), p.git_added), galley(ui, &r, cap.clone(), p.git_deleted)));
     let label_c = if st.hovered && !st.disabled { p.text } else { p.text2 };
-    let label_g = label.map(|l| galley(ui, l, cap.clone(), label_c));
+    // A hidden label (the generic `Details` at rest) keeps its width: nothing moves.
+    let label_g = label.map(|(l, shown)| (galley(ui, l, cap.clone(), label_c), shown));
     let mut tail = 0.0;
     if let Some((a, r)) = &count_g {
         tail += space::S + a.size().x + space::XS + r.size().x;
     }
-    if let Some(l) = &label_g {
+    if let Some((l, _)) = &label_g {
         tail += space::M + l.size().x;
     }
     let ink = if mark == StepMark::Failed { p.failed } else { ink2(p, st) };
-    let g = elided(ui, label_text, &font(text::UI), ink, (rect.right() - space::S - tail - x).max(row::SLOT));
+    let room = (rect.right() - space::S - tail - x).max(row::SLOT);
+    // An agent's name in the text is a link: the primary ink, bolder (the link rule).
+    let link = link.filter(|r| r.end <= label_text.len() && label_text.is_char_boundary(r.start) && label_text.is_char_boundary(r.end) && r.start < r.end);
+    let g = match &link {
+        Some(r) => {
+            let fmt = |f: FontId, c: Color32| egui::TextFormat { font_id: f, color: c, ..Default::default() };
+            let mut job = egui::text::LayoutJob::default();
+            job.append(&label_text[..r.start], 0.0, fmt(font(text::UI), ink));
+            // In a secondary line a link is the primary ink at the same weight (underlined on
+            // hover or focus by its owner).
+            job.append(&label_text[r.clone()], 0.0, fmt(font(text::UI), if st.disabled { p.unavailable } else { p.text }));
+            job.append(&label_text[r.end..], 0.0, fmt(font(text::UI), ink));
+            job.wrap = egui::text::TextWrapping { max_width: room, max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
+            ui.fonts_mut(|f| f.layout_job(job))
+        }
+        None => elided(ui, label_text, &font(text::UI), ink, room),
+    };
     let tr = Rect::from_min_size(pos2(x, top + (lh - g.size().y) / 2.0), g.size());
+    let link_rect = link.map(|r| {
+        let before = width(ui, &label_text[..r.start], font(text::UI));
+        let name = width(ui, &label_text[r], font(text::UI));
+        let l = (tr.left() + before).min(tr.right());
+        Rect::from_min_max(pos2(l, tr.top()), pos2((l + name).min(tr.right()), tr.bottom()))
+    });
     paint(ui, tr.min, g, ink);
     let mut cx = tr.right();
     if let Some((a, r)) = count_g {
@@ -1073,13 +1108,13 @@ pub(crate) fn step_line(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, mark:
         let rr = put(painter, r, ar.right() + space::XS, top, lh, p.git_deleted);
         cx = rr.right();
     }
-    if let Some(l) = label_g {
+    if let Some((l, true)) = label_g {
         put(painter, l, cx + space::M, top, lh, label_c);
     }
     if st.focused && !st.disabled {
         focus_ring(painter, rect, p.focus);
     }
-    Painted { visual: rect, hit: rect, text: Some(tr) }
+    (Painted { visual: rect, hit: rect, text: Some(tr) }, link_rect)
 }
 
 /// Where an activity row's text starts: 8 inside, a 16 slot, 8.
@@ -1108,11 +1143,15 @@ pub(crate) fn activity_step(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, s
     let lh = text::UI.line;
     let top = activity_line_top(line_rect);
     let text_x = slot.right() + row::GAP;
+    // The generic `Details` only under the pointer or focus; its width stays reserved.
     let end = if st.open { s.hide } else { s.holds };
+    let shown = yaac_core::activity::step_label_at(s.holds, st.open, st.hovered || st.focused).is_some();
     let eg = galley(ui, end, font(text::CAPTION), p.text2);
     let room = line_rect.right() - space::S - eg.size().x - space::M - text_x;
     let tr = put(painter, elided(ui, s.text, &font(text::UI), ink2(p, st), room), text_x, top, lh, ink2(p, st));
-    put(painter, eg, tr.right() + space::M, top, lh, p.text2);
+    if shown {
+        put(painter, eg, tr.right() + space::M, top, lh, p.text2);
+    }
     if st.open && !s.body.is_empty() {
         let btop = line_rect.bottom() + space::S;
         let bottom = btop + text::UI.line * s.body.len() as f32;

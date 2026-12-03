@@ -461,8 +461,10 @@ pub(crate) fn show(ui: &mut egui::Ui, sc: &mut SelCx<'_>, blocks: &[&Block], p: 
     let width = ui.available_width();
     let font = theme::ui(font_size);
     for (n, b) in blocks.iter().enumerate() {
+        // Paragraphs and blocks 12 apart; the items of one list closer (spec-shell §4).
         if n > 0 {
-            ui.add_space(6.0);
+            let list = matches!(b, Block::Item { .. }) && matches!(blocks[n - 1], Block::Item { .. });
+            ui.add_space(if list { yaac_core::design::space::XS } else { yaac_core::design::space::M });
         }
         match b {
             Block::Para(s) => {
@@ -525,12 +527,13 @@ pub(crate) fn show(ui: &mut egui::Ui, sc: &mut SelCx<'_>, blocks: &[&Block], p: 
 #[allow(clippy::too_many_arguments, reason = "the drawing context of one block")]
 fn table(ui: &mut egui::Ui, sc: &mut SelCx<'_>, head: &[Vec<Span>], rows: &[Vec<Vec<Span>>], p: &Palette, color: Color32, font: &FontId, width: f32, n: usize) {
     let cols = head.len().max(rows.iter().map(Vec::len).max().unwrap_or(0)).max(1);
-    const GAP: f32 = 18.0;
+    // Cells 8 x 12: 24 between columns, 16 between rows; one hairline under the header.
+    const GAP: f32 = yaac_core::design::space::XL;
     #[allow(clippy::cast_precision_loss, reason = "a handful of columns")]
     let col_w = ((width - GAP * (cols - 1) as f32) / cols as f32).max(60.0);
     let bold = theme::bold(font.size);
     let header_rect = std::cell::Cell::new(None::<egui::Rect>);
-    egui::Grid::new(ui.scope_id().with(("md-table", n))).num_columns(cols).spacing(vec2(GAP, 6.0)).max_col_width(col_w).show(ui, |ui| {
+    egui::Grid::new(ui.scope_id().with(("md-table", n))).num_columns(cols).spacing(vec2(GAP, yaac_core::design::space::L)).max_col_width(col_w).show(ui, |ui| {
         if !head.is_empty() {
             for c in 0..cols {
                 let cell = head.get(c).map_or(&[][..], Vec::as_slice);
@@ -554,18 +557,24 @@ fn table(ui: &mut egui::Ui, sc: &mut SelCx<'_>, head: &[Vec<Span>], rows: &[Vec<
         }
     });
     if let Some(h) = header_rect.get() {
-        let y = h.bottom() + 3.0;
-        ui.painter().hline(h.left()..=(h.left() + width).min(ui.max_rect().right()), y, egui::Stroke::new(1.0, p.border));
+        let y = h.bottom() + yaac_core::design::space::S;
+        ui.painter().hline(h.left()..=(h.left() + width).min(ui.max_rect().right()), y, egui::Stroke::new(yaac_core::design::line::HAIRLINE, p.border));
     }
 }
 
-/// A code block: faint fill, no outline, line numbers beside (not part of the selectable or
-/// copied text), and a copy button at the top right.
+/// A code block (spec-shell §4): the code fill, radius 8, padding 12, mono 13/20, line numbers
+/// in caption secondary beside it (not part of the selectable or copied text), and `Copy` — a
+/// small quiet button in a slot reserved at the top right, shown on hover or focus.
 pub(crate) fn code_block(ui: &mut egui::Ui, sc: &mut SelCx<'_>, text: &str, p: &Palette) {
-    let font = theme::mono(size::MONO);
-    let line_h = size::MONO * 1.55;
+    use yaac_core::design::{radius, space, text as tx};
+    let font = theme::mono(tx::MONO.size);
+    let line_h = tx::MONO.line;
     let fmt = |c: Color32| egui::TextFormat { font_id: font.clone(), color: c, line_height: Some(line_h), ..Default::default() };
-    let frame = egui::Frame::NONE.fill(p.code_bg).corner_radius(5).inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
+    let num_fmt = egui::TextFormat { font_id: theme::ui(tx::CAPTION.size), color: p.text2, line_height: Some(line_h), valign: egui::Align::Center, ..Default::default() };
+    let pad = space::M as i8;
+    #[allow(clippy::cast_possible_truncation, reason = "a button's width")]
+    let slot = (copy_width(ui) + space::S) as i8;
+    let frame = egui::Frame::NONE.fill(p.code_bg).corner_radius(radius::CARD).inner_margin(egui::Margin { left: pad, right: pad + slot, top: pad, bottom: pad }).show(ui, |ui| {
         ui.set_width(ui.available_width());
         let lines: Vec<&str> = text.split('\n').collect();
         let digits = lines.len().to_string().len();
@@ -573,7 +582,7 @@ pub(crate) fn code_block(ui: &mut egui::Ui, sc: &mut SelCx<'_>, text: &str, p: &
         let mut code = LayoutJob::default();
         for (i, line) in lines.iter().enumerate() {
             let last = i + 1 == lines.len();
-            numbers.append(&format!("{:>digits$}{}", i + 1, if last { "" } else { "\n" }), 0.0, fmt(p.text2));
+            numbers.append(&format!("{:>digits$}{}", i + 1, if last { "" } else { "\n" }), 0.0, num_fmt.clone());
             let hl = highlight(line, p, &font);
             for mut sec in hl.sections {
                 sec.format.line_height = Some(line_h);
@@ -584,7 +593,7 @@ pub(crate) fn code_block(ui: &mut egui::Ui, sc: &mut SelCx<'_>, text: &str, p: &
             }
         }
         ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = 14.0;
+            ui.spacing_mut().item_spacing.x = space::M;
             let ng = ui.fonts_mut(|f| f.layout_job(numbers));
             let (r, _) = ui.allocate_exact_size(ng.size(), egui::Sense::hover());
             ui.painter().galley(r.min, ng, p.text2);
@@ -598,19 +607,24 @@ pub(crate) fn code_block(ui: &mut egui::Ui, sc: &mut SelCx<'_>, text: &str, p: &
 /// Screenshots: draw every copy button as if the pointer were over its block.
 pub(crate) const FORCE_COPY_BUTTONS: &str = "force-copy-buttons";
 
-/// The copy button at the top right of `block`: shown while the pointer is over the block, or
-/// while it has keyboard focus (it is always in the focus order); reads "Copied" for a moment
-/// after use. Drawn without an outline: a faint fill under it.
+/// The width of the `Copy` button (a small quiet button, caption text).
+pub(crate) fn copy_width(ui: &egui::Ui) -> f32 {
+    let g = ui.fonts_mut(|f| f.layout_no_wrap("Copied".to_owned(), theme::ui(yaac_core::design::text::CAPTION.size), Color32::WHITE));
+    g.size().x + yaac_core::design::control::PAD_X_SMALL * 2.0
+}
+
+/// `Copy` at the top right of `block`, 8 in from its corner: a small quiet button (24 high,
+/// caption text, hover fill), shown while the pointer is over the block or while it has
+/// keyboard focus (it is always in the focus order); reads "Copied" for a moment after use.
 pub(crate) fn copy_button(ui: &mut egui::Ui, p: &Palette, block: egui::Rect, text: &str, id: egui::Id) {
+    use yaac_core::design::{control, space, text as tx};
     const SHOWN_FOR: f64 = 1.5;
     let now = ui.input(|i| i.time);
     let copied_at: Option<f64> = ui.data(|d| d.get_temp(id));
     let copied = copied_at.is_some_and(|t| now - t < SHOWN_FOR);
     let label = if copied { "Copied" } else { "Copy" };
-    let font = theme::ui(size::SMALL);
-    let g = ui.fonts_mut(|f| f.layout_no_wrap(label.to_owned(), font, p.text2));
-    let size = egui::vec2(g.size().x + 30.0, 22.0);
-    let rect = egui::Rect::from_min_size(egui::pos2(block.right() - size.x - 6.0, block.top() + 6.0), size);
+    let size = egui::vec2(copy_width(ui), control::HEIGHT_SMALL);
+    let rect = egui::Rect::from_min_size(egui::pos2(block.right() - size.x - space::S, block.top() + space::S), size);
     let resp = ui.interact(rect, id, egui::Sense::click());
     let force = ui.data(|d| d.get_temp::<bool>(egui::Id::unique(FORCE_COPY_BUTTONS))).unwrap_or(false);
     let show = force || copied || resp.has_focus() || ui.rect_contains_pointer(block);
@@ -621,21 +635,19 @@ pub(crate) fn copy_button(ui: &mut egui::Ui, p: &Palette, block: egui::Rect, tex
         // One repaint when "Copied" should read "Copy" again.
         ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(SHOWN_FOR));
     }
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
     if !show {
         return;
     }
-    let pa = ui.painter();
-    pa.rect_filled(rect, 5.0, if resp.hovered() || resp.has_focus() { p.faint } else { p.code_bg });
-    let c = p.text2;
-    let ic = egui::pos2(rect.left() + 13.0, rect.center().y);
-    if copied {
-        crate::icons::check(pa, ic, 12.0, c);
-    } else {
-        crate::icons::copy(pa, ic, 12.0, c);
+    let st = crate::ux::interaction(&resp);
+    let fill = if st.pressed { Some(p.pressed) } else if st.hovered { Some(p.hover) } else { None };
+    if let Some(f) = fill {
+        ui.painter().rect_filled(rect, yaac_core::design::radius::CONTROL, f);
     }
-    pa.galley(egui::pos2(rect.left() + 23.0, rect.center().y - g.size().y / 2.0), g, c);
-    if resp.has_focus() {
-        crate::widgets::focus_ring(ui, rect, p);
+    let g = ui.fonts_mut(|f| f.layout_no_wrap(label.to_owned(), theme::ui(tx::CAPTION.size), p.text2));
+    ui.painter().galley(egui::pos2(rect.left() + control::PAD_X_SMALL, rect.center().y - g.size().y / 2.0), g, p.text2);
+    if st.focused {
+        crate::ux::focus_ring(ui.painter(), rect, p.focus);
     }
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
