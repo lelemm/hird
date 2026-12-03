@@ -186,6 +186,45 @@ fn unsubscribe_and_detach_ack_committed_events_without_the_periodic_tick() {
 }
 
 #[test]
+fn a_pinned_wal_withholds_the_ack_even_when_the_last_window_releases_the_thread() {
+    let home = Home::new();
+    let fake = FakeDaemon::new("alpha");
+    home.fakes.add(&fake);
+    fake.add_thread("t1");
+    let hub = home.start();
+    let c = hub.client();
+    let target = c.add_target("alpha").id;
+    c.wait_status(&target, ConnectionStatus::Connected);
+    c.subscribe(&target, "t1");
+    fake.turn("t1", "u1", 1);
+    let first = fake.head("t1");
+    wait_until("first checkpoint ack", || fake.acks().iter().any(|ack| ack.seq == first.seq));
+
+    let reader = rusqlite::Connection::open_with_flags(
+        home.paths().cache_file(),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    ).unwrap();
+    reader.execute_batch("BEGIN; SELECT count(*) FROM thread_positions;").unwrap();
+    fake.turn("t1", "u2", 1);
+    let second = fake.head("t1");
+    wait_until("new rows visible", || cached_text(&home, &target, "t1", "u2-msg").is_some_and(|(_, _, seq)| seq == second.seq.0));
+    c.routed(&target, "thread/unsubscribe", json!({ "threadId": "t1" })).unwrap();
+
+    // Wait for an observed barrier failure. A fixed sleep could pass with the checkpoint
+    // still in the queue, without ever exercising the ack gate.
+    let load = home.paths().data_dir.join("hub-load.json");
+    wait_until("the checkpoint withheld the ack", || {
+        c.call(ext::STATUS, json!({})).unwrap();
+        std::fs::read(&load).ok().and_then(|body| serde_json::from_slice::<serde_json::Value>(&body).ok())
+            .and_then(|report| report["ackCheckpointsWithheld"].as_u64()).is_some_and(|n| n > 0)
+    });
+    assert!(fake.acks().iter().all(|ack| ack.seq.0 <= first.seq.0));
+    reader.execute_batch("ROLLBACK").unwrap();
+    c.subscribe(&target, "t1");
+    wait_until("complete checkpoint acks the newer position", || fake.acks().iter().any(|ack| ack.seq == second.seq));
+}
+
+#[test]
 fn hub_status_requests_a_load_dump_without_changing_its_reply() {
     let home = Home::new();
     let fake = FakeDaemon::new("alpha");

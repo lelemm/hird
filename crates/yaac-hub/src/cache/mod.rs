@@ -509,10 +509,14 @@ impl Cache {
     /// synchronous=NORMAL has synced every transaction that preceded it. PASSIVE leaves long
     /// readers alone and tells us when they prevented a complete checkpoint.
     pub(crate) fn sync_ack_positions(&self) -> Result<bool, CacheError> {
+        let mode: String = self.conn.pragma_query_value(Some(rusqlite::DatabaseName::Main), "journal_mode", |row| row.get(0))?;
+        if !mode.eq_ignore_ascii_case("wal") {
+            return Ok(false);
+        }
         let (busy, log, checkpointed): (i64, i64, i64) = self.conn.query_row(
             "PRAGMA main.wal_checkpoint(PASSIVE)", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))
         )?;
-        Ok(busy == 0 && log == checkpointed)
+        Ok(busy == 0 && log >= 0 && log == checkpointed)
     }
 
     pub(crate) fn holds_position(&self, target: &TargetId, thread: &ThreadId, position: JournalPosition) -> Result<bool, CacheError> {

@@ -528,6 +528,7 @@ pub(crate) struct Core {
     roster_entries: u64,
     pending_acks: HashMap<Key, AckCandidate>,
     ack_checkpoint_pending: bool,
+    ack_checkpoints_withheld: u64,
     last_evict: Instant,
     last_notice_sweep: Instant,
     finder: Pager,
@@ -675,6 +676,7 @@ impl Core {
             roster_entries: 0,
             pending_acks: HashMap::new(),
             ack_checkpoint_pending: false,
+            ack_checkpoints_withheld: 0,
             last_evict: Instant::now(),
             last_notice_sweep: Instant::now(),
             finder: Pager::default(),
@@ -3902,6 +3904,7 @@ impl Core {
         let report = json!({
             "atMs": now_ms(),
             "coreQueuePeak": self.core_queue_peak,
+            "ackCheckpointsWithheld": self.ack_checkpoints_withheld,
             "windowIntakeAge": self.window_intake.snapshot(),
             "windowServicePerMessage": self.window_service.snapshot(),
             "store": self.worker.load(),
@@ -3965,6 +3968,7 @@ impl Core {
         let acks = match result {
             Ok(acks) => acks,
             Err(error) => {
+                self.ack_checkpoints_withheld += 1;
                 log(format!("store: withholding journal acknowledgements: {error}"));
                 return;
             }
