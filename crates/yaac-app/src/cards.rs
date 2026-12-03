@@ -145,8 +145,9 @@ fn request(ui: &mut egui::Ui, v: &mut View<'_>, viewing: &ThreadKey, key: &Threa
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = yaac_core::design::space::S;
                 ui.label(widgets::secondary(header.text(), &p));
-                let open = crate::ux::quiet_link(ui, &p, "Open", yaac_core::design::text::CAPTION.size).on_hover_text("Open worker thread");
-                crate::anchors::record_visible(ui.ctx(), ui.clip_rect(), format!("transcript.card.{}.openWorker", r.request_id), crate::anchors::Anchor { visual: open.rect, hit: Some(open.rect), text: Some(open.rect) });
+                // A small button (24 high, caption, 8 each side), like the card's other helper.
+                let open = crate::ux::small_button(ui, &p, "Open").on_hover_text("Open worker thread");
+                crate::anchors::record_visible(ui.ctx(), ui.clip_rect(), format!("transcript.card.{}.openWorker", r.request_id), crate::anchors::Anchor { visual: open.rect, hit: Some(open.rect), text: Some(small_text(ui, open.rect, "Open")) });
                 if open.clicked() {
                     actions.push(Action::OpenAt(key.clone(), Some(item.id.clone())));
                 }
@@ -180,7 +181,8 @@ fn request(ui: &mut egui::Ui, v: &mut View<'_>, viewing: &ThreadKey, key: &Threa
                     };
                     let (slot, _) = ui.allocate_exact_size(egui::Vec2::splat(row::SLOT), egui::Sense::hover());
                     crate::ux::glyph(ui.painter(), slot.center(), row::ICON, glyph, p.text2);
-                    ui.label(egui::RichText::new(&title).font(crate::ux::font(text::ROW_TITLE)).color(p.text));
+                    let t = ui.label(egui::RichText::new(&title).font(crate::ux::font(text::ROW_TITLE)).color(p.text));
+                    crate::anchors::record_visible(ui.ctx(), ui.clip_rect(), format!("transcript.card.{}.title", r.request_id), crate::anchors::Anchor { visual: t.rect, hit: None, text: Some(t.rect) });
                 });
                 if let RequestBody::Dialog(d) = &r.body {
                     crate::dialog_ui::source(ui, &p, d, &target);
@@ -427,6 +429,8 @@ fn approval_buttons(
     let mut responses = Vec::new();
     // Buttons that do not fit move to the next line instead of widening the card.
     ui.horizontal_wrapped(|ui| {
+        // 4 between the decisions (space.xs).
+        ui.spacing_mut().item_spacing.x = yaac_core::design::space::XS;
         for (i, d) in decisions.iter().enumerate() {
             let label = d.label.as_str();
             let variant = if keys[i] == Some("Enter") { yaac_core::design::sheet::ButtonVariant::Primary } else { yaac_core::design::sheet::ButtonVariant::Quiet };
@@ -446,7 +450,7 @@ fn approval_buttons(
         if helper {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let choose = crate::ux::small_button(ui, &p, requests::CHOOSE_EXPLANATION);
-                crate::anchors::record_visible(ui.ctx(), ui.clip_rect(), format!("transcript.card.{}.chooseExplanation", r.request_id), crate::anchors::Anchor { visual: choose.rect, hit: Some(choose.rect), text: Some(choose.rect) });
+                crate::anchors::record_visible(ui.ctx(), ui.clip_rect(), format!("transcript.card.{}.chooseExplanation", r.request_id), crate::anchors::Anchor { visual: choose.rect, hit: Some(choose.rect), text: Some(small_text(ui, choose.rect, requests::CHOOSE_EXPLANATION)) });
                 if choose.clicked() {
                     actions.push(Action::SettingsPage(yaac_core::settings::Page::Approvals));
                 }
@@ -664,4 +668,10 @@ fn dialog_body(
 fn card_button(ui: &mut egui::Ui, p: &crate::theme::Palette, primary: bool, label: &str, hint: Option<&str>) -> egui::Response {
     let variant = if primary { yaac_core::design::sheet::ButtonVariant::Primary } else { yaac_core::design::sheet::ButtonVariant::Quiet };
     crate::ux::button(ui, p, &crate::ux::ButtonText { variant, label, hint }, true)
+}
+
+/// The ink box of a small button's label (caption, 8 inside its left edge, centred).
+fn small_text(ui: &egui::Ui, button: egui::Rect, label: &str) -> egui::Rect {
+    let g = ui.fonts_mut(|f| f.layout_no_wrap(label.to_owned(), crate::ux::font(yaac_core::design::text::CAPTION), egui::Color32::WHITE));
+    egui::Rect::from_min_size(egui::pos2(button.left() + yaac_core::design::control::PAD_X_SMALL, button.center().y - g.size().y / 2.0), g.size())
 }

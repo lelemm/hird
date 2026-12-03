@@ -387,7 +387,10 @@ fn meta_item(ui: &Ui, p: &Palette, x: f32, top: f32, it: &MetaItem, room: Option
         }
         MetaKind::Pr(pr) => {
             let c = if pr.enabled { ink(p, st) } else { p.unavailable };
-            put(painter, galley(ui, &pr.text, font(BOLD_CAPTION), c), x, top, h, c)
+            // Its box is the caption line's (16 high), not the ink: what the link's menus hang
+            // under, 4 below (the rule for a menu opened from a text link).
+            let ink = put(painter, galley(ui, &pr.text, font(BOLD_CAPTION), c), x, top, h, c);
+            Rect::from_min_max(pos2(ink.left(), top), pos2(ink.right(), top + h))
         }
         MetaKind::PrState { text: t } | MetaKind::Model { name: t } | MetaKind::Target { name: t } => put(painter, galley(ui, t, f, c2), x, top, h, c2),
     }

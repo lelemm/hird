@@ -74,7 +74,9 @@ pub(crate) fn composer_column(ui: &mut egui::Ui, preferred: f32, p: &Palette, co
     let margin = column_margin(ui.ctx());
     let width = chat_width(viewport, preferred, margin);
     let spacing = (viewport - width) * 0.5;
-    let row = ui.horizontal(|ui| {
+    // Top-aligned: a centred row would push its contents down by part of the row's minimum
+    // height (13 in scene 02), and the composer must sit 8 under the transcript.
+    let row = ui.with_layout(egui::Layout::left_to_right(egui::Align::Min), |ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
         ui.add_space(spacing);
         ui.allocate_ui_with_layout(vec2(width, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
