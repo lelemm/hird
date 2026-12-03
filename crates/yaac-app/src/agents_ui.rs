@@ -214,7 +214,6 @@ fn more_item(painter: &egui::Painter, r: Rect, m: &Overflow, p: &Palette) {
 
 /// The pill, or the card while hovered. Floats over the thread; takes no layout column.
 pub(crate) fn floating(ctx: &egui::Context, app: &mut YaacApp, thread: Rect, panel: &AgentsPanel, actions: &mut Vec<Action>) {
-    let p = app.p;
     let card = app.ui.panel == PanelMode::Card;
     let now = app.now();
     let all = card_groups(panel);
@@ -252,6 +251,11 @@ pub(crate) fn floating(ctx: &egui::Context, app: &mut YaacApp, thread: Rect, pan
     let mut to_hidden = app.ui.card_to_hidden && card;
     let mut more_rect = None;
     let mut hovered = None;
+    // The card and the pill are a raised surface: what is drawn on them (its rows, Dock) takes
+    // the raised hover and pressed fills.
+    let base_p = app.p;
+    app.p = base_p.on_raised();
+    let p = app.p;
     let resp = egui::Area::new(egui::Id::unique("agents-floating")).order(egui::Order::Foreground).fixed_pos(pos).show(ctx, |ui| {
         // The card is a popup surface (radius 8, the menu's shadow); the pill the same surface,
         // fully round.
@@ -399,6 +403,7 @@ pub(crate) fn floating(ctx: &egui::Context, app: &mut YaacApp, thread: Rect, pan
             }
         });
     });
+    app.p = base_p;
     app.ui.card_to_hidden = to_hidden;
     if card {
         // From the pill by keyboard: the card holds the keys until a control in it has them.

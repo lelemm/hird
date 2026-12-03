@@ -667,7 +667,8 @@ fn status(ui: &mut egui::Ui, app: &mut YaacApp, now: i64, room: Rect, actions: &
 /// tooltip lines with resets and targets), the hub and each target, the outdated components,
 /// and the demo's "Play the story". Returns whether "Play the story" was chosen.
 pub(crate) fn status_popover(ui: &mut egui::Ui, app: &YaacApp, panel: &yaac_core::limits::Panel, trigger: egui::Id, actions: &mut Vec<Action>) -> bool {
-    let p = app.p;
+    // On the popover's raised surface.
+    let p = app.p.on_raised();
     let w = 300.0;
     ui.set_width(w);
     ui.spacing_mut().item_spacing.y = 0.0;

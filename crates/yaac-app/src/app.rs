@@ -57,7 +57,6 @@ pub(crate) enum Menu {
     Speed,
     Mode,
     Agents,
-    ForkDest,
     SettingsTarget,
     /// The WSL distro dropdown of Settings → Targets.
     WslDistro,
@@ -67,10 +66,6 @@ pub(crate) enum Menu {
     Demo,
     /// A row's PR badge menu (D119): Create a new PR, Copy link.
     PrBadge(ThreadKey),
-    /// The Move dialog's Project dropdown (D144).
-    MoveProject,
-    /// The Move dialog's Worktree dropdown (D144).
-    MoveWorktree,
 }
 
 /// Sidebar rows being dragged to another group (D144).
@@ -177,6 +172,8 @@ pub(crate) struct UiState {
     pub needs_cycle: yaac_core::sidebar::NeedsCycle,
     /// The Delete confirmation (D110).
     pub delete: Option<yaac_core::thread_menu::DeleteDialog>,
+    /// The mode confirmation's worker list is shown (30a).
+    pub mode_workers_open: bool,
     /// The Archive confirmation (D111).
     pub archive: Option<yaac_core::thread_menu::ArchiveDialog>,
     /// **Update now**'s confirmation, while turns would be interrupted.
@@ -407,6 +404,7 @@ impl UiState {
             list_rect: None,
             needs_cycle: yaac_core::sidebar::NeedsCycle::default(),
             delete: None,
+            mode_workers_open: false,
             archive: None,
             update_now: None,
             bulk_archive: None,
@@ -2831,7 +2829,8 @@ impl YaacApp {
     /// text is pasted.
     pub(crate) fn paste(&mut self, ctx: &egui::Context) {
         let focused = ctx.memory(|m| m.focused());
-        let into = self.open_composer().filter(|d| focused.is_none() || focused == Some(crate::composer::composer_id(d)));
+        // Under a dialog nothing is attached to the composer: text goes to the focused field.
+        let into = self.open_composer().filter(|d| !crate::ux_dialog::any_open(ctx) && (focused.is_none() || focused == Some(crate::composer::composer_id(d))));
         self.paste_into(into);
     }
 
@@ -3727,16 +3726,40 @@ pub(crate) mod tests {
         app
     }
 
+    /// Granting a never-ask mode is explicit in both scopes (review 2, item 1): the dialog opens
+    /// on Cancel, Enter there cancels; on "Only this thread" and on "Apply to all" no Enter (with
+    /// or without Ctrl) applies anything; Space on "Only this thread" applies it to this thread.
     #[test]
-    fn worker_mode_dialog_enter_applies_only_to_this_thread() {
+    fn worker_mode_dialog_for_bypass_takes_no_enter_in_either_scope() {
+        let set_mode = |app: &YaacApp| app.demo.as_ref().unwrap().requests().iter().filter(|(_, method, _)| method == "thread/setMode").count();
         let ctx = egui::Context::default();
         let mut app = worker_mode_dialog(&ctx);
         keys(&ctx, &mut app, vec![]);
         keys(&ctx, &mut app, vec![]);
         keys(&ctx, &mut app, vec![press(Key::Enter, Modifiers::NONE)]);
+        assert!(app.client.state.mode_confirm.is_none(), "Enter on Cancel cancels");
+        assert_eq!(set_mode(&app), 0);
+
+        let ctx = egui::Context::default();
+        let mut app = worker_mode_dialog(&ctx);
+        keys(&ctx, &mut app, vec![]);
+        keys(&ctx, &mut app, vec![]);
+        // Cancel → Apply to all.
+        keys(&ctx, &mut app, vec![press(Key::Tab, Modifiers::SHIFT)]);
+        for m in [Modifiers::NONE, CTRL, Modifiers::SHIFT] {
+            keys(&ctx, &mut app, vec![press(Key::Enter, m)]);
+        }
+        assert!(app.client.state.mode_confirm.is_some(), "no Enter applies to all");
+        // → Only this thread.
+        keys(&ctx, &mut app, vec![press(Key::Tab, Modifiers::SHIFT)]);
+        for m in [Modifiers::NONE, CTRL, Modifiers::SHIFT] {
+            keys(&ctx, &mut app, vec![press(Key::Enter, m)]);
+        }
+        assert!(app.client.state.mode_confirm.is_some(), "no Enter applies it to this thread");
+        assert_eq!(set_mode(&app), 0);
+        keys(&ctx, &mut app, vec![press(Key::Space, Modifiers::NONE)]);
         assert!(app.client.state.mode_confirm.is_none());
-        let calls = app.demo.as_ref().unwrap().requests();
-        assert_eq!(calls.iter().filter(|(_, method, _)| method == "thread/setMode").count(), 1);
+        assert_eq!(set_mode(&app), 1, "Space applies it, once");
     }
 
     #[test]

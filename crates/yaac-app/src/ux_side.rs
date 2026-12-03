@@ -877,6 +877,8 @@ pub(crate) fn menu_choices(entries: &[Entry]) -> (Vec<bool>, Option<usize>) {
 
 /// A menu's rows, with a cursor managed here unless a caller already marks its own rows.
 fn menu_rows(ui: &mut Ui, p: &Palette, id: egui::Id, entries: &[Entry], inner: Rect, trigger: egui::Id) -> Option<usize> {
+    // A dialog opened from this menu gives the focus back to its trigger.
+    crate::ux_dialog::note_menu_choice(ui.ctx(), trigger);
     let external = entries.iter().any(|e| matches!(e, Entry::Item(r) if r.cursor));
     let (enabled, checked) = menu_choices(entries);
     let mut keys = if external { MenuKeys::default() } else { menu_keys(ui, id, &enabled, checked, trigger) };
@@ -958,6 +960,10 @@ fn paint_menu_rows(
                 }
                 st.disabled = m.disabled;
                 st.hovered = (!query && st.hovered) || m.cursor || (!external && keys.cursor == Some(i));
+                // A scene's forced state on this row.
+                if let Some(a) = &anchor {
+                    st = or(st, forced(a));
+                }
                 st.focused = !external && keys.by_keys && keys.cursor == Some(i);
                 if let Some(anchor) = &anchor {
                     st = or(st, forced(anchor));
@@ -1655,6 +1661,8 @@ pub(crate) struct MenuScope {
 
 impl MenuScope {
     pub(crate) fn begin(ui: &mut Ui, id: egui::Id, trigger: egui::Id) -> Self {
+        // A dialog opened from this menu gives the focus back to its trigger.
+        crate::ux_dialog::note_menu_choice(ui.ctx(), trigger);
         let pass = ui.ctx().cumulative_pass_nr();
         let stored: Option<(Option<usize>, u64)> = ui.data(|d| d.get_temp(id.with("cursor")));
         let opening = stored.is_none_or(|(_, last)| last + 1 < pass);
