@@ -460,6 +460,16 @@ pub(crate) fn guess_height(text: &str, width: f32, char_w: f32, font_size: f32, 
 pub(crate) fn show(ui: &mut egui::Ui, sc: &mut SelCx<'_>, blocks: &[&Block], p: &Palette, color: Color32, font_size: f32) {
     let width = ui.available_width();
     let font = theme::ui(font_size);
+    // The gaps between blocks are explicit (12, 4 in a list): nothing added between widgets.
+    let spacing = ui.spacing().item_spacing.y;
+    ui.spacing_mut().item_spacing.y = 0.0;
+    show_blocks(ui, sc, blocks, p, color, font_size, width, &font);
+    ui.spacing_mut().item_spacing.y = spacing;
+}
+
+#[allow(clippy::too_many_arguments, reason = "the drawing context of the blocks")]
+fn show_blocks(ui: &mut egui::Ui, sc: &mut SelCx<'_>, blocks: &[&Block], p: &Palette, color: Color32, font_size: f32, width: f32, font: &FontId) {
+    let font = font.clone();
     for (n, b) in blocks.iter().enumerate() {
         // Paragraphs and blocks 12 apart; the items of one list closer (spec-shell §4).
         if n > 0 {

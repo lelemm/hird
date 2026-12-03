@@ -142,16 +142,22 @@ fn request(ui: &mut egui::Ui, v: &mut View<'_>, viewing: &ThreadKey, key: &Threa
         let mut view_item;
         let item = if viewing != key {
             let header = yaac_core::copies::header(v.state, key);
+            // A wrapped row takes its height from interact_size when it is created: the small
+            // button's 24.
+            let interact = ui.spacing().interact_size.y;
+            ui.spacing_mut().interact_size.y = yaac_core::design::control::HEIGHT_SMALL;
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = yaac_core::design::space::S;
                 ui.label(widgets::secondary(header.text(), &p));
                 // A small button (24 high, caption, 8 each side), like the card's other helper.
                 let open = crate::ux::small_button(ui, &p, "Open").on_hover_text("Open worker thread");
-                crate::anchors::record_visible(ui.ctx(), ui.clip_rect(), format!("transcript.card.{}.openWorker", r.request_id), crate::anchors::Anchor { visual: open.rect, hit: Some(open.rect), text: Some(small_text(ui, open.rect, "Open")) });
+                let rect = open.rect;
+                crate::anchors::record_visible(ui.ctx(), ui.clip_rect(), format!("transcript.card.{}.openWorker", r.request_id), crate::anchors::Anchor { visual: rect, hit: Some(rect), text: Some(small_text(ui, rect, "Open")) });
                 if open.clicked() {
                     actions.push(Action::OpenAt(key.clone(), Some(item.id.clone())));
                 }
             });
+            ui.spacing_mut().interact_size.y = interact;
             view_item = item.clone();
             view_item.id = yaac_core::copies::copy_id(key, &item.id);
             &view_item
@@ -169,7 +175,10 @@ fn request(ui: &mut egui::Ui, v: &mut View<'_>, viewing: &ThreadKey, key: &Threa
         };
         match &st {
             CardState::Pending { actionable } => {
-                // The title: row title 14 bold, the request's kind as a glyph in a 16 slot.
+                // The title: row title 14 bold, the request's kind as a glyph in a 16 slot. One 20
+                // line: a wrapped row's height comes from interact_size when it is created.
+                let interact = ui.spacing().interact_size.y;
+                ui.spacing_mut().interact_size.y = yaac_core::design::text::ROW_TITLE.line;
                 ui.horizontal_wrapped(|ui| {
                     use yaac_core::design::{icon, row, text};
                     ui.spacing_mut().item_spacing.x = row::GAP;
@@ -181,9 +190,14 @@ fn request(ui: &mut egui::Ui, v: &mut View<'_>, viewing: &ThreadKey, key: &Threa
                     };
                     let (slot, _) = ui.allocate_exact_size(egui::Vec2::splat(row::SLOT), egui::Sense::hover());
                     crate::ux::glyph(ui.painter(), slot.center(), row::ICON, glyph, p.text2);
-                    let t = ui.label(egui::RichText::new(&title).font(crate::ux::font(text::ROW_TITLE)).color(p.text));
-                    crate::anchors::record_visible(ui.ctx(), ui.clip_rect(), format!("transcript.card.{}.title", r.request_id), crate::anchors::Anchor { visual: t.rect, hit: None, text: Some(t.rect) });
+                    // Exactly one 20 line (a label would take the 26 interact height).
+                    let g = widgets::elided(ui, &title, &crate::ux::font(text::ROW_TITLE), p.text, ui.available_width());
+                    let (line, _) = ui.allocate_exact_size(egui::vec2(g.size().x, text::ROW_TITLE.line), egui::Sense::hover());
+                    let ink = egui::Rect::from_min_size(egui::pos2(line.left(), line.center().y - g.size().y / 2.0), g.size());
+                    ui.painter().galley(ink.min, g, p.text);
+                    crate::anchors::record_visible(ui.ctx(), ui.clip_rect(), format!("transcript.card.{}.title", r.request_id), crate::anchors::Anchor { visual: ink, hit: None, text: Some(ink) });
                 });
+                ui.spacing_mut().interact_size.y = interact;
                 if let RequestBody::Dialog(d) = &r.body {
                     crate::dialog_ui::source(ui, &p, d, &target);
                 }
