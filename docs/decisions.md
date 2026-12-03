@@ -244,8 +244,9 @@ unterminated final log record when recovering an interrupted append.
 
 **Proposed.** Use the kernel's local address reservation to hold one writer claim per target
 state directory. Hold it across transport shutdown and keep the numeric PID for older builds.
-Report a busy writer through the connection bridge's standard error. The hub waits for an
-explicit reconnect after a refused startup.
+Report a busy writer through the connection bridge's standard error. Hubs that recognize
+the refused startup wait for an explicit reconnect. Release 1083 retains its existing backoff
+for an ordinary bridge close.
 When the owner reports a first-upgrade seal, wait on its claim with bounded, work-based
 timing and report progress on standard error. The 35-second cap leaves time for initialize
 on release 1083.

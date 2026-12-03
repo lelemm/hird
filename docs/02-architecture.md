@@ -605,8 +605,10 @@ If the previous daemon is sealing inherited journals after an upgrade, the succe
 for its writer claim. It reports `yaacd startup sealing: N/M` on standard error while it waits.
 The wait scales with the remaining work and caps at 35 seconds, leaving room to initialize
 within the release hub's 45-second silence limit. The release window shows Connecting… while
-the bridge waits. An expired wait reports the completed and total journals and asks the user
-to connect again. The hub pauses reconnects on that refusal.
+the bridge waits. An expired wait reports the completed and total journals on standard error.
+A hub that recognizes daemon startup refusals shows the reason and waits for an explicit
+reconnect. Release 1083 treats the failed bridge as an ordinary closed connection and retains
+its backoff behavior. `yaacd load` on the target reports the predecessor's seal progress.
 
 **Umask.** Stage 0 runs under `umask 077`, so what it installs stays private, and passes the
 user's previous umask on in `YAAC_USER_UMASK`. `yaacd serve` restores it before it starts
