@@ -183,10 +183,13 @@ impl ActionView {
 
     /// Show the current reason even when a confirmation opened before the operation started.
     pub fn disabled_reason(&self, ssh_busy: bool) -> Option<&str> {
-        match (self.reason.as_deref(), self.id.starts_revoke(), ssh_busy) {
-            (None, true, true) => Some(SSH_BUSY),
-            (Some(SSH_BUSY), true, false) => None,
-            (reason, _, _) => reason,
+        if self.id == ActionId::RevokeFirst {
+            // The confirmation may outlive the operation that originally blocked this choice.
+            ssh_busy.then_some(SSH_BUSY)
+        } else {
+            self.reason
+                .as_deref()
+                .or_else(|| (ssh_busy && self.id.starts_revoke()).then_some(SSH_BUSY))
         }
     }
 
