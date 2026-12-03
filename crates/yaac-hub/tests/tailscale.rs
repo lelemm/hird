@@ -263,7 +263,7 @@ fn a_disconnected_phone_view_of_a_worker_blocks_archive_until_its_owner_releases
     let held = review();
     assert!(held["digest"].is_null());
     assert_eq!(held["blockers"][0]["address"], child.as_str());
-    assert!(held["blockers"][0]["detail"].as_str().unwrap().contains("lost its connection"));
+    assert!(held["blockers"][0]["detail"].as_str().unwrap().contains("stops blocking in 60 min"));
     let close = |phone: &Client| phone.routed(&id, "thread/unsubscribe", json!({ "threadId": "child" })).unwrap();
     let other = connect("different-phone");
     close(&other);
@@ -583,5 +583,34 @@ fn crash_before_the_phone_and_second_window_disconnect_still_preserves_their_cla
     viewer_blockers(&window, &id, &[]);
     assert!(target.family_mutations().is_empty());
     drop((phone, viewer, window));
+    hub.shutdown();
+}
+
+#[test]
+fn a_refused_phone_open_never_protects_a_worker_after_restart() {
+    use yaac_protocol::attach::ConnectionStatus;
+    let home = Home::new();
+    let (id, target) = seed_viewer_home(&home);
+    target.remove_thread("phone-worker");
+    let mut config = home.config();
+    viewer_config(&mut config);
+    let hub = home.start_with(config.clone());
+    let window = hub.client();
+    window.wait_status(&id, ConnectionStatus::Connected);
+    let phone = phone_link(&window, "refused-phone");
+    assert_eq!(phone.routed(&id, "thread/subscribe", json!({ "threadId": "phone-worker" }))
+        .unwrap_err().code.as_str(), "thread_not_found");
+    drop(phone);
+    target.add_thread("phone-worker");
+    viewer_blockers(&window, &id, &[]);
+    drop(window);
+    hub.shutdown();
+
+    let hub = home.start_with(config);
+    let window = hub.client();
+    window.wait_status(&id, ConnectionStatus::Connected);
+    viewer_blockers(&window, &id, &[]);
+    assert!(target.family_mutations().is_empty());
+    drop(window);
     hub.shutdown();
 }

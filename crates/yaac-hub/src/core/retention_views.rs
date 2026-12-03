@@ -1,34 +1,42 @@
-//! Live viewer admission is independent of the thread cache. The coordinator
-//! records the claim before the hub opens an upstream subscription or replies.
+//! An upstream open is provisional until it produces a usable result. Only
+//! then is a durable viewer grant written, before replying to the window.
 
 use serde_json::{Value, json};
 use yaac_protocol::ThreadSubscribeParams;
-use yaac_protocol::rpc::{ErrorObject, RpcId};
+use yaac_protocol::rpc::{ErrorCode, ErrorObject, RpcId};
 
 use crate::retention_journal::{RetentionJournal, StoredViewer};
 use crate::worker::Stores;
 
-use super::{Client, ClientKey, Core, CoreEvent, Key, hub_err};
+use super::{Client, ClientKey, Core, CoreEvent, Key, hub_err, now_ms};
 
 #[derive(Debug)]
 pub(super) struct PendingView {
-    serial: u64,
-    waiters: Vec<(RpcId, ThreadSubscribeParams)>,
+    first: RpcId,
+    repeats: Vec<(RpcId, ThreadSubscribeParams)>,
+    committing: bool,
 }
 
 #[derive(Debug)]
 pub(crate) enum Event {
+    Prepared {
+        client: ClientKey,
+        key: Key,
+        id: RpcId,
+        result: Value,
+    },
     Held {
         client: ClientKey,
-        serial: u64,
+        reply: RpcId,
         viewer: StoredViewer,
-        outcome: Result<(), String>,
+        result: Value,
+        outcome: Result<(), ErrorObject>,
     },
     Released {
         client: ClientKey,
         reply: RpcId,
         viewer: StoredViewer,
-        outcome: Result<(), String>,
+        outcome: Result<(), ErrorObject>,
     },
 }
 
@@ -40,6 +48,7 @@ impl Client {
             thread: key.1.clone(),
             owner: self.view_lease.clone(),
             remote: self.remote,
+            disconnected_at_ms: None,
         }
     }
 }
@@ -48,16 +57,18 @@ fn journal_view(
     stores: &mut Stores,
     file: &std::path::Path,
     action: impl FnOnce(&RetentionJournal) -> Result<(), crate::retention_journal::Error>,
-) -> Result<(), String> {
-    let result = stores
-        .retention(file)
-        .and_then(|journal| action(journal).map_err(|error| error.to_string()));
-    if let Err(error) = &result {
-        // A family acceptance already queued behind this write must also fail,
-        // even before the core receives the storage error.
-        stores.retention = Some(Err(error.clone()));
-    }
-    result
+) -> Result<(), ErrorObject> {
+    let journal = stores.retention(file).map_err(view_error)?;
+    action(journal).map_err(|failure| {
+        let reason = failure.to_string();
+        // An acceptance on the store worker must fail before the asynchronous
+        // error has had time to reach the coordinator.
+        stores.retention = Some(Err(reason.clone()));
+        hub_err(
+            ErrorCode::OutcomeUnknown.as_str(),
+            format!("Could not confirm the durable view change. {reason}"),
+        )
+    })
 }
 
 impl Core {
@@ -69,52 +80,111 @@ impl Core {
         request: ThreadSubscribeParams,
     ) -> Option<Result<Value, ErrorObject>> {
         let c = self.clients.get_mut(&client)?;
+        if let Some(pending) = c.pending_views.get_mut(&key) {
+            pending.repeats.push((reply, request));
+            return None;
+        }
         if c.subs.contains(&key) {
             return self.subscribe_held_view(client, &reply, &key, request);
         }
-        if let Some(pending) = c.pending_views.get_mut(&key) {
-            pending.waiters.push((reply, request));
-            return None;
-        }
-
-        c.next_view_request += 1;
-        let serial = c.next_view_request;
-        let viewer = c.viewer(&key);
         c.pending_views.insert(
-            key,
+            key.clone(),
             PendingView {
-                serial,
-                waiters: vec![(reply, request)],
+                first: reply.clone(),
+                repeats: Vec::new(),
+                committing: false,
             },
         );
+        if let Some(result) = self.subscribe_held_view(client, &reply, &key, request) {
+            self.view_prepared(client, &key, reply, result);
+        }
+        None
+    }
 
+    pub(super) fn view_prepared(
+        &mut self,
+        client: ClientKey,
+        key: &Key,
+        reply: RpcId,
+        result: Result<Value, ErrorObject>,
+    ) {
+        let moving = self.transfer_quiesced() || self.shutdown_pending;
+        let Some(c) = self.clients.get_mut(&client) else {
+            return;
+        };
+        let Some(pending) = c.pending_views.get_mut(key) else {
+            // Already granted, or a late response to a refused provisional open.
+            if c.subs.contains(key) {
+                self.reply(client, reply, result);
+            }
+            return;
+        };
+        if pending.first != reply || pending.committing {
+            return;
+        }
+        let result = match result {
+            Ok(result) if !moving => result,
+            result => {
+                self.refuse_view(client, key, result.err().unwrap_or_else(moving_error));
+                return;
+            }
+        };
+        pending.committing = true;
+        let viewer = c.viewer(key);
+        self.view_grants_in_flight += 1;
         let file = self.cfg.paths.retention_file();
         self.worker.submit(move |stores| {
             let outcome = journal_view(stores, &file, |journal| journal.hold_view(&viewer));
             Some(CoreEvent::RetentionView(Event::Held {
                 client,
-                serial,
+                reply,
                 viewer,
+                result,
                 outcome,
             }))
         });
-        None
+    }
+
+    fn refuse_view(&mut self, client: ClientKey, key: &Key, error: ErrorObject) {
+        let pending = self
+            .clients
+            .get_mut(&client)
+            .and_then(|c| c.pending_views.remove(key));
+        if let Some(pending) = pending {
+            debug_assert!(!pending.committing);
+            self.release(client, key);
+            self.reply(client, pending.first, Err(error.clone()));
+            for (reply, _) in pending.repeats {
+                self.reply(client, reply, Err(error.clone()));
+            }
+        }
+    }
+
+    pub(super) fn refuse_unprepared_views(&mut self) {
+        let mut refused = Vec::new();
+        for (&client, c) in &self.clients {
+            refused.extend(
+                c.pending_views
+                    .iter()
+                    .filter(|(_, v)| !v.committing)
+                    .map(|(key, _)| (client, key.clone())),
+            );
+        }
+        for (client, key) in refused {
+            self.refuse_view(client, &key, moving_error());
+        }
     }
 
     pub(super) fn close_view(&mut self, client: ClientKey, key: &Key, reply: RpcId) {
-        let Some(c) = self.clients.get_mut(&client) else {
+        let Some(c) = self.clients.get(&client) else {
             return;
         };
         let viewer = c.viewer(key);
-        if let Some(pending) = c.pending_views.remove(key) {
-            for (id, _) in pending.waiters {
-                self.reply(
-                    client,
-                    id,
-                    Err(hub_err("view_closed", "This view was closed.")),
-                );
-            }
+        if c.pending_views.get(key).is_some_and(|p| !p.committing) {
+            self.refuse_view(client, key, hub_err("view_closed", "This view was closed."));
         }
+        // A committed grant always gets a success reply even if its owner
+        // asked to close it meanwhile. The release is ordered behind the grant.
         self.retention.begin_view_release(key.clone());
         self.release(client, key);
         let file = self.cfg.paths.retention_file();
@@ -131,83 +201,97 @@ impl Core {
 
     pub(super) fn detach_views(&mut self, client: ClientKey, c: &Client) {
         let suspended = self.retention.take_suspended_views(client);
-        let keys = c
-            .subs
-            .iter()
-            .chain(c.pending_views.keys())
-            .chain(&suspended);
-        if keys.clone().next().is_none() {
-            return;
-        }
-        for key in keys {
+        let disconnected_at_ms = now_ms();
+        let mut has_claim = false;
+        for key in c.subs.iter().chain(&suspended) {
+            if c.pending_views.get(key).is_some_and(|p| !p.committing) {
+                continue;
+            }
+            has_claim = true;
             let restored = c.view_lease.as_ref().is_some_and(|owner| {
                 self.clients.values().any(|viewer| {
-                    viewer.view_lease.as_ref() == Some(owner) && viewer.subs.contains(key)
+                    viewer.view_lease.as_ref() == Some(owner)
+                        && viewer.subs.contains(key)
+                        && !viewer.pending_views.contains_key(key)
                 })
             });
             if !restored {
-                self.retention.remember_disconnected_view(c.viewer(key));
+                let mut claim = c.viewer(key);
+                claim.disconnected_at_ms = Some(disconnected_at_ms);
+                self.retention.remember_disconnected_view(claim);
             }
         }
-        if self.transfer_quiesced() {
-            // The destination recovers the already-staged active claims. No
-            // write may change the source data after the handover snapshot.
+        if !has_claim || self.transfer.as_ref().is_some_and(|t| t.snapshot_started) {
             return;
         }
         let file = self.cfg.paths.retention_file();
         let connection = c.viewer_connection.clone();
         self.worker.submit(move |stores| {
-            journal_view(stores, &file, |journal| journal.detach_viewer(&connection))
-                .err()
-                .map(CoreEvent::RetentionViewError)
+            journal_view(stores, &file, |journal| {
+                journal.detach_viewer(&connection, disconnected_at_ms)
+            })
+            .err()
+            .map(|error| CoreEvent::RetentionViewError(error.message))
         });
     }
 
     pub(super) fn on_retention_view(&mut self, event: Event) {
         match event {
+            Event::Prepared {
+                client,
+                key,
+                id,
+                result,
+            } => {
+                self.view_prepared(client, &key, id, Ok(result));
+            }
             Event::Held {
                 client,
-                serial,
+                reply,
                 viewer,
+                result,
                 outcome,
             } => {
+                self.view_grants_in_flight -= 1;
                 match &outcome {
                     Ok(()) => self.retention.reconcile_view(&viewer, true),
-                    Err(reason) => self.retention.viewer_store_failed(reason.clone()),
+                    Err(error) => self.retention.viewer_store_failed(error.message.clone()),
                 }
                 let key = (viewer.target, viewer.thread);
-                let Some(c) = self.clients.get_mut(&client) else {
-                    return;
-                };
-                if !c
-                    .pending_views
-                    .get(&key)
-                    .is_some_and(|p| p.serial == serial)
-                {
-                    return;
-                }
-                let pending = c
-                    .pending_views
-                    .remove(&key)
-                    .expect("checked pending viewer");
-                let refused = outcome.err().map(view_error).or_else(|| {
-                    (self.transfer_quiesced() || self.shutdown_pending).then(|| {
-                        hub_err(
-                            "hub_moving",
-                            "The hub is moving or stopping. Open the view after reconnecting.",
-                        )
-                    })
-                });
-                for (id, request) in pending.waiters {
-                    if let Some(error) = &refused {
-                        self.reply(client, id, Err(error.clone()));
-                    } else if let Some(answer) =
-                        self.subscribe_held_view(client, &id, &key, request)
-                    {
-                        self.reply(client, id, answer);
+                let pending = self
+                    .clients
+                    .get_mut(&client)
+                    .and_then(|c| c.pending_views.remove(&key));
+                if let Some(pending) = pending {
+                    let failure = outcome.err();
+                    if failure.is_some() {
+                        self.release(client, &key);
                     }
+                    self.reply(client, reply, failure.clone().map_or(Ok(result), Err));
+                    for (reply, request) in pending.repeats {
+                        if let Some(error) = &failure {
+                            self.reply(client, reply, Err(error.clone()));
+                        } else if self
+                            .clients
+                            .get(&client)
+                            .is_some_and(|c| c.subs.contains(&key))
+                        {
+                            if let Some(result) =
+                                self.subscribe_held_view(client, &reply, &key, request)
+                            {
+                                self.reply(client, reply, result);
+                            }
+                        } else {
+                            self.reply(
+                                client,
+                                reply,
+                                Err(hub_err("view_closed", "This view was closed.")),
+                            );
+                        }
+                    }
+                    self.flush(&key.0);
                 }
-                self.flush(&key.0);
+                self.finish_transfer_quiesce();
             }
             Event::Released {
                 client,
@@ -215,15 +299,16 @@ impl Core {
                 viewer,
                 outcome,
             } => {
-                self.retention.finish_view_release(&(viewer.target.clone(), viewer.thread.clone()));
+                self.retention
+                    .finish_view_release(&(viewer.target.clone(), viewer.thread.clone()));
                 let answer = match outcome {
                     Ok(()) => {
                         self.retention.reconcile_view(&viewer, false);
                         Ok(json!({}))
                     }
-                    Err(reason) => {
-                        self.retention.viewer_store_failed(reason.clone());
-                        Err(view_error(reason))
+                    Err(error) => {
+                        self.retention.viewer_store_failed(error.message.clone());
+                        Err(error)
                     }
                 };
                 self.reply(client, reply, answer);
@@ -236,5 +321,12 @@ fn view_error(reason: String) -> ErrorObject {
     hub_err(
         "retention_journal_unavailable",
         format!("The hub could not verify this view's protection. {reason}"),
+    )
+}
+
+fn moving_error() -> ErrorObject {
+    hub_err(
+        "hub_moving",
+        "The hub is moving or stopping. Open the view after reconnecting.",
     )
 }

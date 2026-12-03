@@ -88,6 +88,8 @@ struct State {
     lookups: Vec<String>,
     hold_mesh_reads: bool,
     held_mesh_reads: Vec<(u64, Message)>,
+    hold_thread_open: Option<ThreadId>,
+    held_thread_open: Option<(u64, Message, Vec<Message>)>,
     caps: Option<yaac_protocol::DiscoveryCaps>,
     keeps: Vec<Vec<ThreadId>>,
     /// `provider/list`'s providers (default: none).
@@ -553,6 +555,27 @@ impl FakeDaemon {
         }
     }
 
+    pub fn hold_thread_open(&self, thread: &str) {
+        self.lock().hold_thread_open = Some(ThreadId::new(thread));
+    }
+
+    pub fn thread_open_waiting(&self) -> bool {
+        self.lock().held_thread_open.is_some()
+    }
+
+    pub fn release_thread_open(&self) {
+        let mut s = self.lock();
+        s.hold_thread_open = None;
+        if let Some((id, reply, notices)) = s.held_thread_open.take()
+            && let Some(conn) = s.conns.get(&id)
+        {
+            let _ = conn.tx.send(frame(&reply));
+            for notice in notices {
+                let _ = conn.tx.send(frame(&notice));
+            }
+        }
+    }
+
     /// Every `thread/keep` received, in order.
     pub fn keeps(&self) -> Vec<Vec<ThreadId>> {
         self.lock().keeps.clone()
@@ -749,6 +772,8 @@ impl FakeDaemon {
                     self.lock().hub_host.connected_at_start = seen;
                     return;
                 }
+                let hold = method == names::THREAD_SUBSCRIBE && self.lock().hold_thread_open
+                    .as_ref().is_some_and(|thread| params["threadId"].as_str() == Some(thread.as_str()));
                 let outcome = self.on_request(conn_id, &method, params, &mut out);
                 let reply = match outcome {
                     Ok(result) => Message::Response { id, result },
@@ -757,6 +782,10 @@ impl FakeDaemon {
                         error,
                     },
                 };
+                if hold {
+                    self.lock().held_thread_open = Some((conn_id, reply, out));
+                    return;
+                }
                 if matches!(method.as_str(), names::THREAD_LOOKUP | names::MESH_QUERY) {
                     let mut s = self.lock();
                     if s.hold_mesh_reads {

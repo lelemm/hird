@@ -43,7 +43,10 @@ const MIGRATIONS: &[&str] = &[
   );
   CREATE INDEX retention_views_owner ON retention_views(target, thread, owner);
 ",
+    "ALTER TABLE retention_views ADD COLUMN disconnected_at_ms INTEGER;",
 ];
+
+pub(crate) const DISCONNECTED_VIEW_MS: i64 = 60 * 60 * 1000;
 
 #[derive(Clone, Debug)]
 pub(crate) struct StoredViewer {
@@ -52,6 +55,7 @@ pub(crate) struct StoredViewer {
     pub thread: ThreadId,
     pub owner: Option<String>,
     pub remote: bool,
+    pub disconnected_at_ms: Option<i64>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -112,15 +116,16 @@ impl RetentionJournal {
 
     /// A live view stays on disk even if neither peer gets to process the
     /// disconnect. Recovered live claims require their owner to reconcile them.
-    pub(crate) fn recover_viewers(&self) -> Result<Vec<StoredViewer>, Error> {
+    pub(crate) fn recover_viewers(&self, now_ms: i64) -> Result<Vec<StoredViewer>, Error> {
         let transaction = self.db.unchecked_transaction()?;
+        Self::mark_disconnected(&transaction, now_ms)?;
         transaction.execute(
-            "UPDATE retention_views SET detached = 1 WHERE detached = 0",
-            [],
+            "DELETE FROM retention_views WHERE disconnected_at_ms <= ?1",
+            [now_ms.saturating_sub(DISCONNECTED_VIEW_MS)],
         )?;
         let views = {
             let mut query = transaction
-                .prepare("SELECT connection, target, thread, owner, remote FROM retention_views")?;
+                .prepare("SELECT connection, target, thread, owner, remote, disconnected_at_ms FROM retention_views")?;
             query
                 .query_map([], |row| {
                     Ok(StoredViewer {
@@ -129,12 +134,33 @@ impl RetentionJournal {
                         thread: ThreadId::new(row.get::<_, String>(2)?),
                         owner: row.get(3)?,
                         remote: row.get(4)?,
+                        disconnected_at_ms: row.get(5)?,
                     })
                 })?
                 .collect::<Result<Vec<_>, _>>()?
         };
         transaction.commit()?;
         Ok(views)
+    }
+
+    fn mark_disconnected(db: &Connection, now_ms: i64) -> Result<(), Error> {
+        db.execute(
+            "UPDATE retention_views SET detached = 1, disconnected_at_ms = ?1 WHERE disconnected_at_ms IS NULL",
+            [now_ms],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn close_view_connections(&self, now_ms: i64) -> Result<(), Error> {
+        Self::mark_disconnected(&self.db, now_ms)
+    }
+
+    pub(crate) fn prune_expired_views(&self, now_ms: i64) -> Result<(), Error> {
+        self.db.execute(
+            "DELETE FROM retention_views WHERE disconnected_at_ms <= ?1",
+            [now_ms.saturating_sub(DISCONNECTED_VIEW_MS)],
+        )?;
+        Ok(())
     }
 
     pub(crate) fn hold_view(&self, viewer: &StoredViewer) -> Result<(), Error> {
@@ -148,7 +174,7 @@ impl RetentionJournal {
         transaction.execute(
             "INSERT INTO retention_views(connection, target, thread, owner, remote, detached)
              VALUES (?1, ?2, ?3, ?4, ?5, 0)
-             ON CONFLICT(connection, target, thread) DO UPDATE SET detached = 0",
+             ON CONFLICT(connection, target, thread) DO UPDATE SET detached = 0, disconnected_at_ms = NULL",
             params![
                 viewer.connection,
                 viewer.target.as_str(),
@@ -175,7 +201,11 @@ impl RetentionJournal {
         Ok(())
     }
 
-    pub(crate) fn detach_viewer(&self, connection: &str) -> Result<(), Error> {
+    pub(crate) fn detach_viewer(
+        &self,
+        connection: &str,
+        disconnected_at_ms: i64,
+    ) -> Result<(), Error> {
         let transaction = self.db.unchecked_transaction()?;
         // A replacement connection may have restored the view while the old
         // socket still looked live. Its durable claim then covers this key.
@@ -187,8 +217,8 @@ impl RetentionJournal {
             [connection],
         )?;
         transaction.execute(
-            "UPDATE retention_views SET detached = 1 WHERE connection = ?1",
-            [connection],
+            "UPDATE retention_views SET detached = 1, disconnected_at_ms = ?2 WHERE connection = ?1 AND detached = 0",
+            params![connection, disconnected_at_ms],
         )?;
         transaction.commit()?;
         Ok(())
@@ -364,5 +394,74 @@ impl RetentionJournal {
             result: serde_json::from_str(&result)?,
             members: plan.branches.into_iter().flat_map(|b| b.members).collect(),
         }))
+    }
+}
+
+#[cfg(test)]
+mod viewer_tests {
+    use super::*;
+
+    #[test]
+    fn a_disconnected_claim_keeps_its_original_deadline_through_restart_and_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("housekeeping.sqlite");
+        let receiver = dir.path().join("transfer.sqlite");
+        let peer = |connection: &str| StoredViewer {
+            connection: connection.into(),
+            target: TargetId::new("pc"),
+            thread: ThreadId::new("root"),
+            owner: Some(connection.into()),
+            remote: true,
+            disconnected_at_ms: None,
+        };
+        let began = 200_000;
+        let store = RetentionJournal::open(&file).unwrap();
+        store.hold_view(&peer("disconnected")).unwrap();
+        store.hold_view(&peer("live-at-cut")).unwrap();
+        store.detach_viewer("disconnected", began).unwrap();
+        drop(store);
+        std::fs::copy(&file, &receiver).unwrap();
+        let halfway = began + DISCONNECTED_VIEW_MS / 2;
+        let store = RetentionJournal::open(&receiver).unwrap();
+        let recovered = store.recover_viewers(halfway).unwrap();
+        assert_eq!(recovered.len(), 2);
+        assert_eq!(
+            recovered
+                .iter()
+                .find(|view| view.connection == "disconnected")
+                .unwrap()
+                .disconnected_at_ms,
+            Some(began)
+        );
+        assert_eq!(
+            recovered
+                .iter()
+                .find(|view| view.connection == "live-at-cut")
+                .unwrap()
+                .disconnected_at_ms,
+            Some(halfway)
+        );
+        drop(store);
+        let store = RetentionJournal::open(&receiver).unwrap();
+        assert_eq!(
+            store
+                .recover_viewers(began + DISCONNECTED_VIEW_MS - 1)
+                .unwrap()
+                .len(),
+            2
+        );
+        let remaining = store.recover_viewers(began + DISCONNECTED_VIEW_MS).unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].connection, "live-at-cut");
+
+        // A same-owner reconnect resets that viewer's deadline.
+        store.hold_view(&peer("live-at-cut")).unwrap();
+        assert_eq!(
+            store
+                .recover_viewers(halfway + DISCONNECTED_VIEW_MS)
+                .unwrap()[0]
+                .disconnected_at_ms,
+            Some(halfway + DISCONNECTED_VIEW_MS)
+        );
     }
 }

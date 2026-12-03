@@ -210,7 +210,7 @@ fn run(config: HubConfig, only_if_wanted: bool) -> Result<HubExit, HubError> {
             Ok((
                 journal.interrupted()?,
                 journal.latest_report()?,
-                journal.recover_viewers()?,
+                journal.recover_viewers(core::now_ms())?,
             ))
         })()
         .map_err(|error: retention_journal::Error| error.to_string()),

@@ -219,7 +219,6 @@ struct Client {
     remote: bool,
     view_lease: Option<String>,
     viewer_connection: String,
-    next_view_request: u64,
     pending_views: HashMap<Key, retention_views::PendingView>,
     subs: HashSet<Key>,
     /// What the window shows (`hub/view/showing`, D114).
@@ -546,6 +545,7 @@ pub(crate) struct Core {
     limits: limits::LimitsState,
     pub(crate) exit: Option<ExitReason>,
     shutdown_pending: bool,
+    view_grants_in_flight: usize,
     retiring: bool,
     /// The hub setting `tailscaleAttach`, followed by the Tailscale listener.
     tailscale_on: tokio::sync::watch::Sender<bool>,
@@ -588,7 +588,7 @@ struct Lookup {
 /// At most this many connection steps are kept per target.
 const STEPS_KEPT: usize = 50;
 
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
 
@@ -685,6 +685,7 @@ impl Core {
             limits: limits::LimitsState::new(loaded.rate_limits),
             exit: None,
             shutdown_pending: false,
+            view_grants_in_flight: 0,
             retiring: false,
             tailscale_on: tokio::sync::watch::channel(false).0,
             tailscale: Default::default(),
@@ -726,6 +727,21 @@ impl Core {
             }
             target.conn = None;
         }
+        if !matches!(self.exit, Some(ExitReason::Moved)) {
+            // A clean stop observes when the sockets close, even if the next
+            // hub does not start for hours.
+            let file = self.cfg.paths.retention_file();
+            let at = now_ms();
+            self.worker.submit(move |stores| {
+                if file.exists()
+                    && let Err(error) = stores.retention(&file).and_then(|journal|
+                        journal.close_view_connections(at).map_err(|error| error.to_string()))
+                {
+                    log(format!("Could not record the viewer disconnects: {error}"));
+                }
+                None
+            });
+        }
         let clients = self.clients.drain().map(|(_, c)| c.tx).collect();
         (self.worker, clients)
     }
@@ -753,7 +769,6 @@ impl Core {
                         remote,
                         view_lease: None,
                         viewer_connection: new_id("view"),
-                        next_view_request: 0,
                         pending_views: HashMap::new(),
                         subs: HashSet::new(),
                         showing: HashSet::new(),
@@ -2190,9 +2205,10 @@ impl Core {
                 _ => {}
             }
         }
-        for (_, sub) in conn.subs {
+        for (thread, sub) in conn.subs {
+            let key = (id.clone(), thread);
             for (client, rid, _) in sub.waiters {
-                self.reply(client, rid, Err(err(ErrorCode::TargetOffline, "the connection to the target dropped")));
+                self.view_prepared(client, &key, rid, Err(err(ErrorCode::TargetOffline, "the connection to the target dropped")));
             }
         }
         self.uploads_on_closed(id);
@@ -3088,14 +3104,7 @@ impl Core {
         let Some(sub) = self.targets.get_mut(id).and_then(|t| t.conn.as_mut()).and_then(|c| c.subs.remove(thread)) else { return };
         let key = (id.clone(), thread.clone());
         for (client, rid, _) in sub.waiters {
-            self.reply(client, rid, Err(error.clone()));
-        }
-        if let Some(clients) = self.open.remove(&key) {
-            for client in clients {
-                if let Some(c) = self.clients.get_mut(&client) {
-                    c.subs.remove(&key);
-                }
-            }
+            self.view_prepared(client, &key, rid, Err(error.clone()));
         }
     }
 
@@ -3111,7 +3120,7 @@ impl Core {
         let epoch = sub.epoch;
         for (client, rid, request) in waiters {
             let result = window_answer(subscribed.as_ref(), position, epoch, &request);
-            self.reply(client, rid, Ok(to_value(&result)));
+            self.view_prepared(client, &key, rid, Ok(to_value(&result)));
         }
     }
 
@@ -3174,7 +3183,9 @@ impl Core {
                     queued: (!live.queued.is_empty()).then_some(live.queued),
                     hold: live.hold,
                 };
-                Some(CoreEvent::Reply { client, id: rid, outcome: Ok(to_value(&result)) })
+                Some(CoreEvent::RetentionView(retention_views::Event::Prepared {
+                    client, key, id: rid, result: to_value(&result),
+                }))
             });
             return None;
         }
@@ -3962,6 +3973,10 @@ impl Core {
         // Bound the cache and expire device draft blobs.
         if now.duration_since(self.last_evict) >= Duration::from_secs(60) {
             self.last_evict = now;
+            let expired_at = now_ms();
+            self.retention.prune_expired_views(expired_at);
+            let expire_views = self.transfer.as_ref().is_none_or(|t| !t.snapshot_started)
+                .then(|| self.cfg.paths.retention_file());
             let protected: Vec<Key> = self.open.keys().cloned().collect();
             let uploading = self.uploads.values().filter_map(|u| u.blob_id.clone()).collect();
             let cap = self.cfg.cache_cap_bytes;
@@ -3969,6 +3984,12 @@ impl Core {
                 let _ = s.relay.purge_finished();
                 let blobs = s.drafts.expire_device_blobs(&uploading);
                 let cache = s.cache.evict(cap, &protected);
+                if let Some(file) = expire_views.filter(|file| file.exists())
+                    && let Err(error) = s.retention(&file).and_then(|journal|
+                        journal.prune_expired_views(expired_at).map_err(|e| e.to_string()))
+                {
+                    return Some(CoreEvent::RetentionViewError(error));
+                }
                 blobs.err().map(|e| e.to_string()).or_else(|| cache.err().map(|e| e.to_string())).map(CoreEvent::StoreError)
             });
         }

@@ -291,15 +291,19 @@ that command's original ID on the target. The target can record that it never
 admitted the action, close the old command and leave the member untouched. The
 window names any disconnected target that must reconnect for read-back.
 
-The hub saves each open view before it acknowledges the subscription. If a
-window or phone loses its connection, its claim continues to protect the thread
-across hub restart and transfer. The original viewer can reclaim or explicitly
-release its view after reconnecting with the same window-run identity. A
-deliberate Quit on a connected client closes its views. An unreconciled claim,
-including one from an older client without a window-run identity, continues to
-block retention. A disconnect or elapsed time does not release it. The other
-members' target reservations close admission until explicit release even if
-their 120-second allowances for starting a native step expire. The hub checks
+The hub saves an accepted view before acknowledging its subscription. A
+refused open creates no claim. Transfer settles any accepted grant already
+being written before copying the journal. Under **P555**, a view protects
+its thread while connected and for one hour after disconnect. It continues
+to protect through a hub restart or transfer for the remainder of that hour.
+If a crash prevents recording the disconnect, the hour starts at recovery.
+The blocker shows how long ago the viewer disconnected and when its
+protection expires. The original window or phone can reconnect with the same
+window-run identity to renew the view or explicitly release it. Deliberate
+Quit on a connected client closes its views.
+
+The other members' target reservations close admission until explicit release
+even if their 120-second allowances for starting a native step expire. The hub checks
 every participant together before moving on and again after the final native
 call.
 

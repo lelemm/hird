@@ -20,7 +20,7 @@ use yaac_protocol::{
 
 use super::{ClientKey, Core, CoreEvent, Key, Pending, err, to_value};
 use crate::retention_journal::{
-    Acceptance, ArchiveOperation, Error as JournalError, RecordedCommand, StoredViewer,
+    Acceptance, ArchiveOperation, DISCONNECTED_VIEW_MS, Error as JournalError, RecordedCommand, StoredViewer,
 };
 use crate::settings::new_id;
 
@@ -243,11 +243,21 @@ impl Retention {
         }
     }
 
-    fn disconnected_view(&self, key: &Key) -> Option<&'static str> {
-        self.disconnected_viewers.get(key)?.first().map(|viewer| {
-            if viewer.remote { "Another device lost its connection while viewing this thread. Its view is still protected." }
-            else { "Another window lost its connection while viewing this thread. Its view is still protected." }
-        })
+    pub(super) fn prune_expired_views(&mut self, at_ms: i64) {
+        self.disconnected_viewers.retain(|_, viewers| {
+            viewers.retain(|view| view.disconnected_at_ms.is_some_and(|at| at_ms.saturating_sub(at) < DISCONNECTED_VIEW_MS));
+            !viewers.is_empty()
+        });
+    }
+
+    fn disconnected_view(&self, key: &Key, at_ms: i64) -> Option<String> {
+        let (viewer, elapsed) = self.disconnected_viewers.get(key)?.iter().filter_map(|view| {
+            let elapsed = at_ms.saturating_sub(view.disconnected_at_ms?).max(0);
+            (elapsed < DISCONNECTED_VIEW_MS).then_some((view, elapsed))
+        }).min_by_key(|(_, elapsed)| *elapsed)?;
+        let place = if viewer.remote { "Open on another device" } else { "Open in another window" };
+        let remaining = (DISCONNECTED_VIEW_MS - elapsed + 59_999) / 60_000;
+        Some(format!("{place} · disconnected {} min ago · stops blocking in {remaining} min", elapsed / 60_000))
     }
 
     pub(super) fn viewer_store_failed(&mut self, reason: String) {
@@ -293,11 +303,11 @@ fn journal_error(error: JournalError) -> ErrorObject {
 }
 
 impl Core {
-    fn viewer_blocker(&self, key: &Key, initiator: ClientKey) -> Option<&'static str> {
+    fn viewer_blocker(&self, key: &Key, initiator: ClientKey) -> Option<String> {
         if self.retention.releasing_views.contains_key(key) {
-            return Some("The hub is still recording a view release.");
+            return Some("The hub is still recording a view release.".into());
         }
-        if let Some(reason) = self.retention.disconnected_view(key) {
+        if let Some(reason) = self.retention.disconnected_view(key, super::now_ms()) {
             return Some(reason);
         }
         if self
@@ -305,7 +315,7 @@ impl Core {
             .values()
             .any(|viewer| viewer.pending_views.contains_key(key))
         {
-            return Some("The hub is still recording an open view for this thread.");
+            return Some("The hub is still recording an open view for this thread.".into());
         }
         let other = self
             .open
@@ -317,7 +327,7 @@ impl Core {
             "This thread is open on another device."
         } else {
             "This thread is open in another window."
-        })
+        }.into())
     }
 
     pub(super) fn check_legacy_retention(
@@ -2002,7 +2012,7 @@ impl Core {
                 Some(ThreadFamilyBlocker {
                     address: address.clone(),
                     code: "open_view".into(),
-                    detail: detail.into(),
+                    detail,
                 })
             })
             .collect();
@@ -2334,5 +2344,27 @@ mod tests {
         let (address, parent) = plan.pending.pop_front().unwrap();
         plan.merge(address, parent.as_ref(), root);
         assert!(plan.finish(vec![], now).view.digest.is_none());
+    }
+}
+
+#[cfg(test)]
+mod disconnected_view_tests {
+    use super::*;
+
+    #[test]
+    fn disconnect_countdown_ends_at_one_hour() {
+        let key = (yaac_protocol::TargetId::new("pc"), yaac_protocol::ThreadId::new("root"));
+        let mut retention = Retention::default();
+        let disconnected_at = 100_000;
+        retention.remember_disconnected_view(StoredViewer {
+            connection: "connection".into(), target: key.0.clone(), thread: key.1.clone(),
+            owner: Some("window".into()), remote: true, disconnected_at_ms: Some(disconnected_at),
+        });
+        assert_eq!(retention.disconnected_view(&key, disconnected_at + 12 * 60_000).as_deref(),
+            Some("Open on another device · disconnected 12 min ago · stops blocking in 48 min"));
+        assert!(retention.disconnected_view(&key, disconnected_at + DISCONNECTED_VIEW_MS - 1).is_some());
+        assert!(retention.disconnected_view(&key, disconnected_at + DISCONNECTED_VIEW_MS).is_none());
+        retention.prune_expired_views(disconnected_at + DISCONNECTED_VIEW_MS);
+        assert!(retention.disconnected_viewers.is_empty());
     }
 }

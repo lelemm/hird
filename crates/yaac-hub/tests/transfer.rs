@@ -251,7 +251,7 @@ fn the_hub_moves_and_lets_go_of_every_target_first() {
 
     let s = setup();
     s.x.set_features(vec![Capability::HubHost, Capability::ThreadFamilyRetention]);
-    for worker in ["phone-worker", "desktop-worker"] {
+    for worker in ["phone-worker", "desktop-worker", "pending-worker"] {
         s.x.add_thread(worker);
     }
     let hub = s.home.start_with(config(&s, HUB));
@@ -286,7 +286,7 @@ fn the_hub_moves_and_lets_go_of_every_target_first() {
     };
     s.x.set_family_forecast(ThreadFamilyForecastResult {
         root: root.clone(), action: ThreadFamilyAction::Archive,
-        members: vec![member("root", None), member("phone-worker", Some(root.clone())), member("desktop-worker", Some(root.clone()))],
+        members: vec![member("root", None), member("phone-worker", Some(root.clone())), member("desktop-worker", Some(root.clone())), member("pending-worker", Some(root.clone()))],
         remote_branches: vec![], blockers: vec![], windows_host_disk_unmeasured: None,
     });
     let review = |c: &Client| c.call(attach::names::THREAD_FAMILY_FORECAST, json!({ "root": root, "action": "archive" })).unwrap();
@@ -313,6 +313,16 @@ fn the_hub_moves_and_lets_go_of_every_target_first() {
     // Bad op ids never reach the target.
     assert!(c.call(attach::names::TRANSFER_START, json!({ "opId": "../x", "targetId": x })).is_err());
     assert_eq!(c.call(attach::names::TRANSFER_START, json!({ "opId": "op-1", "targetId": x })).unwrap(), json!({}));
+    let late_viewer = signed_in(&hub.socket, "opened-during-transfer");
+    late_viewer.subscribe(&x, "phone-worker");
+    drop(late_viewer);
+    let pending_viewer = signed_in(&hub.socket, "refused-at-cut");
+    s.x.hold_thread_open("pending-worker");
+    let pending_target = x.clone();
+    let pending = std::thread::spawn(move || {
+        pending_viewer.routed(&pending_target, names::THREAD_SUBSCRIBE, json!({ "threadId": "pending-worker" }))
+    });
+    wait_until("the provisional upstream open", || s.x.thread_open_waiting());
     // One at a time.
     let e = c.call(attach::names::TRANSFER_START, json!({ "opId": "op-2", "targetId": x })).unwrap_err();
     assert_eq!(e.code.as_str(), hub_transfer::codes::IN_PROGRESS);
@@ -320,6 +330,12 @@ fn the_hub_moves_and_lets_go_of_every_target_first() {
     let mut heard = Heard::default();
     confirm_routes(&c, &mut heard, "op-1", true);
     wait_until("the arming", || calls(&s.x).contains(&names::HUB_HOST_START.to_owned()));
+    assert_eq!(pending.join().unwrap().unwrap_err().code.as_str(), hub_transfer::codes::MOVING);
+    s.x.release_thread_open();
+    for method in [names::THREAD_SUBSCRIBE, names::THREAD_UNSUBSCRIBE] {
+        assert_eq!(remote.routed(&x, method, json!({ "threadId": "phone-worker" })).unwrap_err().code.as_str(),
+            hub_transfer::codes::MOVING);
+    }
     // Handing over: nothing that changes state is taken, reads still are.
     let e = c.call(ext::UI_STATE_SET, json!({ "key": "collapsed", "value": [] })).unwrap_err();
     assert_eq!(e.code.as_str(), hub_transfer::codes::MOVING);
@@ -429,6 +445,8 @@ fn the_hub_moves_and_lets_go_of_every_target_first() {
     close(&review_window, "phone-worker");
     assert_eq!(blocked_rows(review(&review_window)), expected);
     close(&signed_in(&received.socket, "moved-phone"), "phone-worker");
+    assert_eq!(blocked_rows(review(&review_window)), expected);
+    close(&signed_in(&received.socket, "opened-during-transfer"), "phone-worker");
     assert_eq!(blocked_rows(review(&review_window)), [expected[0].clone()]);
     close(&signed_in(&received.socket, "moved-desktop"), "desktop-worker");
     assert!(review(&review_window)["digest"].is_string());

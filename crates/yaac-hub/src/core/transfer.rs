@@ -128,6 +128,7 @@ pub(super) struct Transfer {
     total: Option<u64>,
     /// Refusing state changes; every target but X closed.
     pub(super) quiesced: bool,
+    pub(super) snapshot_started: bool,
     /// `hubHost/start` was sent: the new hub may be armed.
     arming: bool,
     probe: Option<HubHostProbeResult>,
@@ -526,6 +527,7 @@ impl Core {
             done: None,
             total: None,
             quiesced: false,
+            snapshot_started: false,
             arming: false,
             probe: None,
             login: None,
@@ -1079,6 +1081,15 @@ impl Core {
         let t = self.transfer.as_mut().unwrap();
         t.quiesced = true;
         (t.phase, t.done, t.total) = (phases::HANDING_OVER, None, None);
+        self.transfer_announce(true);
+        self.refuse_unprepared_views();
+        self.finish_transfer_quiesce();
+    }
+
+    pub(super) fn finish_transfer_quiesce(&mut self) {
+        let Some(t) = self.transfer.as_mut().filter(|t| t.quiesced && !t.snapshot_started) else { return };
+        if self.view_grants_in_flight != 0 { return }
+        t.snapshot_started = true;
         let (x, label, op, dir) = (t.target.clone(), t.label.clone(), t.op.clone(), t.dir.clone());
         let interop_exe = t.wsl.as_ref().map(|(_, exe)| exe.clone());
         let from_wsl = source_wsl(&self.settings);
@@ -1088,7 +1099,6 @@ impl Core {
             (None, true) => crate::transfer::Destination::ToWindows { from_wsl: from_wsl.as_ref() },
             (None, false) => crate::transfer::Destination::Remote,
         };
-        self.transfer_announce(true);
         let others: Vec<TargetId> = self.targets.iter().filter(|(id, t)| **id != x && t.supervisor.is_some()).map(|(id, _)| id.clone()).collect();
         for id in &others {
             self.stop_target(id, state(yaac_protocol::attach::ConnectionStatus::Offline, Some(format!("The hub is moving to {label}."))));

@@ -135,7 +135,8 @@ old hub has let go of all of them.
    retention journal if present, and a **rewritten `hub.json`** (P410). Agent
    messages in flight move with `relay.sqlite` (invariant 13). With the retention
    journal, the new hub also recovers active and disconnected view claims.
-   Each viewer reconciles its own claims after reconnecting.
+   The one-hour limit for disconnected views still applies. Each viewer can
+   reconcile its own claims after reconnecting.
 5. **Arm** — `hubHost/start {opId, armOnClose: true}`: `yaacd` validates the staging dir and
    replies; it will move staging into `~/.config/yaac` and `~/.local/share/yaac`, enable start at
    login (`yaac autostart sync --start`, XDG autostart; plus a `systemd --user` unit with
