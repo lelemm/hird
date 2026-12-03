@@ -555,6 +555,41 @@ pub fn paste_confirm(lines: usize, dont_ask: bool) -> DialogView {
     v
 }
 
+/// A page's own dialog in the side pane's browser: `alert` (kind 0: OK), `confirm` (1: OK and
+/// Cancel) or `prompt` (2: a field, OK and Cancel), titled by the page's origin. It is not an
+/// agent's request: Esc cancels it.
+pub fn page_dialog(kind: u32, origin: &str, message: &str, text: &str) -> DialogView {
+    let title = if origin.is_empty() { "This page says".to_owned() } else { format!("{origin} says") };
+    let mut v = DialogView::new("page", title, DialogWidth::Confirm);
+    v.body.push(Block::prose(message));
+    if kind == 2 {
+        v.body.push(Block::Group {
+            label: "Answer".into(),
+            value: Value::Controls { controls: vec![Control::Field { name: "answer".into(), value: text.into(), placeholder: String::new(), lines: 1, width: None, error: None }] },
+            caption: None,
+        });
+    }
+    v.actions = if kind == 0 { vec![Action::primary("ok", "OK")] } else { vec![Action::primary("ok", "OK"), Action::cancel()] };
+    v
+}
+
+/// "Open in browser…" from the side pane's `+` menu: an address (a URL or a port on the
+/// thread's machine), Open in browser (Enter) and Cancel. A failure shows inside it and keeps
+/// what was typed.
+pub fn open_address(address: &str, error: Option<&str>) -> DialogView {
+    let mut v = DialogView::new("open-address", "Open in browser", DialogWidth::Confirm);
+    v.body.push(Block::Group {
+        label: "Address".into(),
+        value: Value::Controls {
+            controls: vec![Control::Field { name: "address".into(), value: address.into(), placeholder: "URL or port".into(), lines: 1, width: None, error: error.map(str::to_owned) }],
+        },
+        caption: Some("A port opens on the thread's machine.".into()),
+    });
+    let why = address.trim().is_empty().then_some("Enter a URL or a port");
+    v.actions = vec![Action::primary("open", "Open in browser").disabled(why), Action::cancel()];
+    v
+}
+
 /// Ultrafast's consent for the session: the filled danger "Enable Ultrafast" (no key; it opens
 /// on Cancel) and Cancel.
 pub fn ultrafast_consent() -> DialogView {
@@ -671,6 +706,20 @@ mod tests {
         assert_eq!(v.accessible_name(), "Delete “Fix frame decoder”?");
         assert_eq!(v.accessible_description(), "It leaves the sidebar and its history is removed. Machine: devbox");
         assert_eq!(v.field_label("name"), Some("Name"));
+    }
+
+
+    #[test]
+    fn a_page_dialog_is_alert_confirm_or_prompt_and_esc_cancels_it() {
+        let alert = page_dialog(0, "localhost:5173", "Saved.", "");
+        assert_eq!(alert.title, "localhost:5173 says");
+        assert_eq!((alert.enter_action(), alert.esc_action()), (Some("ok"), Some("ok")));
+        let confirm = page_dialog(1, "", "Leave the page?", "");
+        assert_eq!(confirm.title, "This page says");
+        assert_eq!((confirm.enter_action(), confirm.esc_action()), (Some("ok"), Some("cancel")));
+        let prompt = page_dialog(2, "localhost:5173", "Your name?", "Ana");
+        assert_eq!(prompt.initial_focus().as_deref(), Some("field.answer"));
+        assert_eq!(prompt.field_label("answer"), Some("Answer"));
     }
 
 }
