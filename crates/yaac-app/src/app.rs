@@ -182,6 +182,10 @@ pub(crate) struct UiState {
     /// The part of last frame's input that followed a pointer button: delivered first this
     /// frame, once the click has taken effect ([`YaacApp::order_input`]).
     pub deferred_input: Vec<egui::Event>,
+    /// How many frames running the input has started with a deferred part (the bound on
+    /// [`YaacApp::order_input`]), and whether overrunning it was logged.
+    pub deferred_frames: u32,
+    pub deferral_logged: bool,
     /// The Archive confirmation (D111).
     pub archive: Option<yaac_core::thread_menu::ArchiveDialog>,
     /// **Update now**'s confirmation, while turns would be interrupted.
@@ -416,6 +420,8 @@ impl UiState {
             open_address: None,
             scene_dialog: None,
             deferred_input: Vec::new(),
+            deferred_frames: 0,
+            deferral_logged: false,
             archive: None,
             update_now: None,
             bulk_archive: None,
@@ -1342,23 +1348,69 @@ fn pointer_event(e: &egui::Event) -> bool {
     )
 }
 
+/// Input that neither types nor acts — a modifier change, a key released, the window's focus:
+/// it rides with whatever is around it and never cuts a frame.
+fn neutral_event(e: &egui::Event) -> bool {
+    matches!(e, egui::Event::ModifiersChanged(_) | egui::Event::Key { pressed: false, .. } | egui::Event::WindowFocused(_))
+}
+
+/// Where a frame's input is cut so that a pointer button event never shares a frame with the
+/// other input on either side of it: typing before a click is delivered before the click
+/// moves the focus, typing after it once the click has taken effect. Pointer movement and
+/// [`neutral_event`]s ride along. The cut is never at the start: every frame delivers
+/// something.
+fn input_cut(events: &[egui::Event]) -> Option<usize> {
+    let (mut typed, mut clicked) = (false, false);
+    for (i, e) in events.iter().enumerate() {
+        if neutral_event(e) {
+            continue;
+        }
+        if pointer_event(e) {
+            if matches!(e, egui::Event::PointerButton { .. }) {
+                if typed {
+                    return Some(i);
+                }
+                clicked = true;
+            }
+        } else {
+            if clicked {
+                return Some(i);
+            }
+            typed = true;
+        }
+    }
+    None
+}
+
+/// The most frames the input may run behind (a synthetic burst of clicks and keys can outrun
+/// one segment a frame; a hand cannot): past it the queue is delivered at once, in order.
+const MAX_DEFERRED_FRAMES: u32 = 8;
+
 impl YaacApp {
-    /// **A click takes effect before the input after it.** A pointer press or release can
-    /// change who owns the keyboard (it opens a dialog, or brings one on screen) only as the
-    /// frame is drawn — after the window's shortcuts have run. So when a frame's input has a
-    /// pointer button followed by other input, everything from the first non-pointer event
-    /// after the button waits one frame: it is delivered first next frame, in order, where the
-    /// keyboard gate decides with the click's effect applied. Nothing is dropped or reordered;
-    /// at most one frame of latency on what was typed in the same frame as a click; the part
-    /// before it is never held, so input always moves on.
+    /// **A click takes effect before the input after it, and after the input before it.** A
+    /// pointer press or release can change who owns the keyboard or which field has the focus
+    /// (it opens a dialog, brings one on screen, focuses another field) only as the frame is
+    /// drawn. So a frame's input — what was deferred from the last frame first, then the new —
+    /// is cut ([`input_cut`]) where a pointer button would share a frame with typing on either
+    /// side of it; the rest waits, in order, for the next frame (a FIFO of segments; a repaint
+    /// is asked while it is not empty). Nothing is dropped or reordered; typing with no click
+    /// is never deferred. Bound: past [`MAX_DEFERRED_FRAMES`] frames running behind, the queue
+    /// is delivered in one frame without the cut, logged once.
     pub(crate) fn order_input(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         let mut events = std::mem::take(&mut self.ui.deferred_input);
+        let carried = !events.is_empty();
         events.append(&mut raw.events);
-        let split = events
-            .iter()
-            .position(|e| matches!(e, egui::Event::PointerButton { .. }))
-            .and_then(|b| events[b + 1..].iter().position(|e| !pointer_event(e)).map(|k| b + 1 + k));
-        if let Some(k) = split {
+        self.ui.deferred_frames = if carried { self.ui.deferred_frames + 1 } else { 0 };
+        if self.ui.deferred_frames > MAX_DEFERRED_FRAMES {
+            if !self.ui.deferral_logged {
+                eprintln!("YAAC: input ran {MAX_DEFERRED_FRAMES} frames behind; delivered the queue at once, in order");
+                self.ui.deferral_logged = true;
+            }
+            self.ui.deferred_frames = 0;
+            raw.events = events;
+            return;
+        }
+        if let Some(k) = input_cut(&events) {
             self.ui.deferred_input = events.split_off(k);
             ctx.request_repaint();
         }
@@ -4806,6 +4858,108 @@ pub(crate) mod tests {
         assert!(app.client.draft(&d).is_none_or(|x| x.text.is_empty()), "not yet: the click takes effect first");
         raw(&ctx, &mut app, vec![egui::Event::Text("d".into())]);
         assert_eq!(app.client.draft(&d).map(|x| x.text.clone()).as_deref(), Some("abcd"), "one frame later, in order");
+    }
+
+    /// Fix open with its composer and the sidebar search drawn: their centres.
+    fn composer_and_search(ctx: &egui::Context, app: &mut YaacApp) -> (DraftRef, egui::Pos2, egui::Pos2) {
+        let fix = threads::fix();
+        app.apply(vec![Action::Open(fix.clone())]);
+        keys(ctx, app, vec![]);
+        keys(ctx, app, vec![]);
+        let d = DraftRef::Thread(fix);
+        let composer = ctx.read_response(crate::composer::composer_id(&d)).map(|r| r.rect.center()).expect("the composer");
+        let search = ctx.read_response(crate::sidebar::search_field_id()).map(|r| r.rect.center()).expect("the search");
+        (d, composer, search)
+    }
+
+    /// Review 2, round 9: deferred input is delivered before a later click can move the focus.
+    /// Press the composer; its release with "a"; the next frame a press on Search; its release
+    /// with "b": the composer has "a", Search has "b".
+    #[test]
+    fn deferred_typing_lands_before_the_next_click_moves_the_focus() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        let (d, composer, search) = composer_and_search(&ctx, &mut app);
+        raw(&ctx, &mut app, vec![egui::Event::PointerMoved(composer), button(composer, true)]);
+        raw(&ctx, &mut app, vec![button(composer, false), egui::Event::Text("a".into())]);
+        raw(&ctx, &mut app, vec![egui::Event::PointerMoved(search), button(search, true)]);
+        raw(&ctx, &mut app, vec![button(search, false), egui::Event::Text("b".into())]);
+        for _ in 0..3 {
+            raw(&ctx, &mut app, vec![]);
+        }
+        assert_eq!(app.client.draft(&d).map(|x| x.text.clone()).as_deref(), Some("a"), "the composer has its letter");
+        assert_eq!(app.ui.search, "b", "Search has its letter");
+        assert!(app.ui.deferred_input.is_empty());
+    }
+
+    /// Review 2, round 9: three click-and-type pairs in consecutive frames, alternating fields,
+    /// each pair in one frame: every letter reaches the field clicked before it.
+    #[test]
+    fn alternating_clicks_and_typing_in_consecutive_frames_keep_every_letter() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        let (d, composer, search) = composer_and_search(&ctx, &mut app);
+        let pair = |at: egui::Pos2, t: &str| vec![egui::Event::PointerMoved(at), button(at, true), button(at, false), egui::Event::Text(t.into())];
+        raw(&ctx, &mut app, pair(composer, "a"));
+        raw(&ctx, &mut app, pair(search, "b"));
+        raw(&ctx, &mut app, pair(composer, "c"));
+        for _ in 0..6 {
+            raw(&ctx, &mut app, vec![]);
+        }
+        assert_eq!(app.client.draft(&d).map(|x| x.text.clone()).as_deref(), Some("ac"), "the composer's letters, in order");
+        assert_eq!(app.ui.search, "b");
+        assert!(app.ui.deferred_input.is_empty());
+    }
+
+    /// Review 2, round 9: typing with no click is never deferred — it lands in the frame it
+    /// arrives in (counted in frames, not time), keys with modifiers and releases included.
+    #[test]
+    fn typing_without_a_click_is_never_deferred() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        let (d, composer, _) = composer_and_search(&ctx, &mut app);
+        raw(&ctx, &mut app, vec![egui::Event::PointerMoved(composer), button(composer, true)]);
+        raw(&ctx, &mut app, vec![button(composer, false)]);
+        for (n, t) in ["a", "b", "c"].iter().enumerate() {
+            raw(&ctx, &mut app, vec![
+                egui::Event::ModifiersChanged(Modifiers::SHIFT),
+                egui::Event::Text((*t).into()),
+                egui::Event::Key { key: Key::A, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::SHIFT },
+                egui::Event::ModifiersChanged(Modifiers::NONE),
+            ]);
+            assert!(app.ui.deferred_input.is_empty(), "frame {n}: nothing waits");
+            assert_eq!(app.client.draft(&d).map(|x| x.text.chars().count()), Some(n + 1), "frame {n}: the letter landed in its own frame");
+        }
+    }
+
+    /// Review 2, round 9: the queue's bound. A synthetic burst of 20 click-and-type pairs in
+    /// one frame, alternating composer and Search, is delivered a segment a frame — each
+    /// letter to the field clicked before it — until it is the bound behind; then the rest is
+    /// delivered at once, in order, and that is logged once.
+    #[test]
+    fn a_synthetic_burst_is_bounded_by_frames() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        let (d, composer, search) = composer_and_search(&ctx, &mut app);
+        let mut burst = Vec::new();
+        for n in 0..20 {
+            let (at, t) = if n % 2 == 0 { (composer, "c") } else { (search, "s") };
+            burst.extend([egui::Event::PointerMoved(at), button(at, true), button(at, false), egui::Event::Text(t.into())]);
+        }
+        raw(&ctx, &mut app, burst);
+        let mut frames = 1;
+        while !app.ui.deferred_input.is_empty() {
+            raw(&ctx, &mut app, vec![]);
+            frames += 1;
+        }
+        // The first frame, the bound behind, then the frame that flushes.
+        assert!(frames <= MAX_DEFERRED_FRAMES as usize + 2, "bounded: the queue emptied after {frames} frames");
+        assert!(app.ui.deferral_logged, "the overrun is logged");
+        // The segmented part (two segments a pair): its letters each reached their field.
+        let segmented = (MAX_DEFERRED_FRAMES as usize).div_ceil(2);
+        let composer_text = app.client.draft(&d).map(|x| x.text.clone()).unwrap_or_default();
+        assert!(composer_text.starts_with(&"c".repeat(segmented.div_ceil(2))), "composer: {composer_text:?}");
+        assert!(app.ui.search.starts_with(&"s".repeat(segmented / 2)), "search: {:?}", app.ui.search);
     }
 
     /// Review 2, round 6: the pass a dialog closes in is still its own. One batch with Esc (it
