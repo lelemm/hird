@@ -461,14 +461,15 @@ fn chips(ui: &mut egui::Ui, app: &mut YaacApp, d: &DraftRef, chips: &[ChipView],
         if scrolls {
             let anchor = "composer.attachments.scroll";
             let mut scroll = egui::ScrollArea::vertical().id_salt(("attachment-rows", d))
-                .max_height(view_height).auto_shrink([false, true])
+                .max_height(view_height).min_scrolled_height(view_height).auto_shrink([false, true])
                 .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
             if let Some(y) = crate::ux_side::take_scroll(ui.ctx(), anchor) {
                 scroll = scroll.vertical_scroll_offset(y);
             }
             let out = scroll.show(ui, |ui| {
                 let clip = ui.clip_rect();
-                ui.set_clip_rect(clip.with_max_x(clip.left() + content_width));
+                let content_right = ui.max_rect().left() + content_width;
+                ui.set_clip_rect(clip.with_max_x(clip.right().min(content_right)));
                 draw_rows(ui);
             });
             crate::ux_side::scrollbar(ui, &p, out.inner_rect, &out, anchor);
@@ -1419,13 +1420,14 @@ fn selector(ui: &mut egui::Ui, p: &Palette, name: &str, value: &str, open: bool,
     let mut size = crate::ux::selector_size(ui, name, value);
     if warn { size.x += row::ICON + space::XS; }
     let sense = if enabled { egui::Sense::click() } else { egui::Sense::hover() };
+    size.x = size.x.min(ui.max_rect().width());
     let (rect, resp) = ui.allocate_exact_size(size, sense);
     let mut st = crate::ux::interaction(&resp);
     st.open = open;
     st.disabled = !enabled;
     let painted = crate::ux::paint_selector_with_warning(ui, p, rect, SelectorStyle::S1, st, name, value, warn);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, enabled, format!("{name} {value}")));
-    crate::anchors::record(ui.ctx(), format!("composer.controls.{anchor}"), crate::anchors::Anchor { visual: rect, hit: Some(rect), text: painted.text });
+    crate::anchors::record(ui.ctx(), format!("composer.controls.{anchor}"), crate::anchors::Anchor { visual: rect, hit: enabled.then_some(rect), text: painted.text });
     resp
 }
 
@@ -1612,6 +1614,7 @@ fn control_row(ui: &mut egui::Ui, app: &mut YaacApp, row: &ControlRow, target: &
             format!("Read from {} · {when}", t.entry.name)
         })
     };
+    let right = ui.max_rect().right();
     let wrapped = ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = egui::vec2(space::S, space::XS);
         // The first label on the composer's text edge: the selector's own padding outdents.
@@ -1763,7 +1766,7 @@ fn control_row(ui: &mut egui::Ui, app: &mut YaacApp, row: &ControlRow, target: &
     // The occupied bounds: from the row's start through its last control (both lines when it
     // wraps), not the space it was given.
     let r = wrapped.response.rect;
-    let full = egui::Rect::from_min_max(egui::pos2(ui.max_rect().left(), r.top()), r.max);
+    let full = egui::Rect::from_min_max(egui::pos2(ui.max_rect().left(), r.top()), egui::pos2(r.right().min(right), r.bottom()));
     crate::anchors::record(ui.ctx(), "composer.controls", crate::anchors::Anchor { visual: full, hit: None, text: None });
 }
 
