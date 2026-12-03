@@ -23,6 +23,9 @@ pub enum MenuEntry {
         checked: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         trailing: Option<String>,
+        /// What it does, for its tooltip (and accessible description).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
     },
     /// Space between two groups of choices (never a rule).
     Gap,
@@ -37,7 +40,7 @@ pub struct MenuView {
 }
 
 fn item(id: &str, label: &str, checked: bool, trailing: Option<String>) -> MenuEntry {
-    MenuEntry::Item { id: id.to_owned(), label: label.to_owned(), checked, trailing }
+    MenuEntry::Item { id: id.to_owned(), label: label.to_owned(), checked, trailing, detail: None }
 }
 
 /// An order's action id: `order.last`, `order.az`, `order.za`.
@@ -58,7 +61,15 @@ pub fn order_menu(o: &Ordering, running_key: &str) -> MenuView {
     entries.push(item("order.unseen", "Keep unseen finished threads at the top", o.unseen_first, None));
     entries.push(item("order.needs", "Keep threads that need you at the top", o.needs_first, None));
     entries.push(MenuEntry::Gap);
-    entries.push(item("order.running", "Show only running", o.running_only, (!running_key.is_empty()).then(|| running_key.to_owned())));
+    // The command's own name and explanation (the Commander's), with its binding.
+    let running = crate::commands::def_of(crate::commands::Cmd::RunningOnly);
+    entries.push(MenuEntry::Item {
+        id: "order.running".into(),
+        label: running.name.to_owned(),
+        checked: o.running_only,
+        trailing: (!running_key.is_empty()).then(|| running_key.to_owned()),
+        detail: Some(running.explain.to_owned()),
+    });
     MenuView { scope: "sidebar.order", entries }
 }
 
@@ -120,7 +131,7 @@ mod tests {
             _ => None,
         }).collect();
         assert_eq!(ids, [("order.last", true), ("order.az", false), ("order.za", false), ("order.unseen", true), ("order.needs", true), ("order.running", false)]);
-        assert!(matches!(m.entries.last(), Some(MenuEntry::Item { trailing: Some(k), .. }) if k == "Ctrl+Shift+R"));
+        assert!(matches!(m.entries.last(), Some(MenuEntry::Item { label, trailing: Some(k), detail: Some(d), .. }) if label == "Show only running" && k == "Ctrl+Shift+R" && !d.is_empty()));
         assert!(apply_order(&mut o, "order.az") && o.order == Order::AToZ);
         assert!(apply_order(&mut o, "order.running") && o.running_only);
         assert!(!apply_order(&mut o, "group.machine"));
