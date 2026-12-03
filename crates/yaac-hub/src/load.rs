@@ -6,6 +6,42 @@ use std::{
 
 use serde_json::{Value, json};
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum ControlRequest {
+    Stop,
+    Approval,
+}
+
+impl ControlRequest {
+    pub(crate) fn routed(method: &str, params: &Value) -> Option<Self> {
+        use yaac_protocol::methods::names;
+        match method {
+            names::TURN_INTERRUPT => Some(Self::Stop),
+            names::REQUEST_RESPOND if params.pointer("/response/requestKind").and_then(Value::as_str) == Some("approval") => Some(Self::Approval),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct ControlLoad {
+    stop: Histogram,
+    approval: Histogram,
+}
+
+impl ControlLoad {
+    pub(crate) fn record(&mut self, request: ControlRequest, duration: Duration) {
+        match request {
+            ControlRequest::Stop => self.stop.record(duration),
+            ControlRequest::Approval => self.approval.record(duration),
+        }
+    }
+
+    pub(crate) fn snapshot(&self) -> Value {
+        json!({ "stop": self.stop.snapshot(), "approval": self.approval.snapshot() })
+    }
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct Histogram {
     counts: [u64; 32],
@@ -88,6 +124,8 @@ pub(crate) struct WriterLoad {
     pub(crate) in_flight_bytes: AtomicUsize,
     pub(crate) written_bytes: AtomicUsize,
     pub(crate) duration: Mutex<Histogram>,
+    pub(crate) control_age: Mutex<ControlLoad>,
+    pub(crate) control_write: Mutex<ControlLoad>,
 }
 
 impl WriterLoad {
@@ -98,6 +136,8 @@ impl WriterLoad {
             "inFlightBytes": self.in_flight_bytes.load(Ordering::Relaxed),
             "writtenBytes": self.written_bytes.load(Ordering::Relaxed),
             "writeDuration": self.duration.lock().ok().map(|h| h.snapshot()),
+            "controlQueueAge": self.control_age.lock().ok().map(|h| h.snapshot()),
+            "controlWrite": self.control_write.lock().ok().map(|h| h.snapshot()),
         })
     }
 }

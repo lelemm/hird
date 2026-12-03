@@ -283,6 +283,7 @@ pub(crate) fn serve(launch: crate::Launch, commands: Connection, mut stdout: imp
             .is_some_and(|at| at <= Instant::now())
             || composer::markdown_deadline(&app).is_some_and(|at| at <= Instant::now());
         if once || due {
+            let frame_started = Instant::now();
             once = false;
             refresh_browser = true;
             let mut next = deadline.lock().expect("repaint deadline");
@@ -424,6 +425,7 @@ pub(crate) fn serve(launch: crate::Launch, commands: Connection, mut stdout: imp
             if !changes.is_empty() {
                 write_frame(&mut stdout, &json!({ "views": changes }))?;
                 previous = current;
+                app.client.observe_frame(frame_started.elapsed());
             }
         }
         let browser_woke = browser_dirty.swap(false, Ordering::AcqRel);

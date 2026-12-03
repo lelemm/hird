@@ -11,7 +11,7 @@ use std::thread::JoinHandle;
 
 use tokio::sync::mpsc::UnboundedSender;
 
-use crate::cache::Cache;
+use crate::cache::{Cache, CacheLoad};
 use crate::core::CoreEvent;
 use crate::drafts::DraftStore;
 use crate::relay::RelayQueue;
@@ -42,6 +42,7 @@ pub(crate) struct Worker {
     thread: Option<JoinHandle<Stores>>,
     queue: Arc<QueueLoad>,
     execution: Arc<Mutex<Histogram>>,
+    cache_load: Arc<Mutex<CacheLoad>>,
 }
 
 impl Worker {
@@ -50,6 +51,7 @@ impl Worker {
         let (tx, rx) = mpsc::channel::<Job>();
         let queue = Arc::new(QueueLoad::default());
         let execution = Arc::new(Mutex::new(Histogram::default()));
+        let cache_load = stores.cache.load_metrics();
         let (jobs_load, service) = (queue.clone(), execution.clone());
         let thread = std::thread::Builder::new().name("yaac-hub-store".into()).spawn(move || {
             while let Ok((queued_at, job)) = rx.recv() {
@@ -64,7 +66,7 @@ impl Worker {
             }
             stores
         })?;
-        Ok(Self { jobs: Some(tx), thread: Some(thread), queue, execution })
+        Ok(Self { jobs: Some(tx), thread: Some(thread), queue, execution, cache_load })
     }
 
     /// Queues a job.
@@ -76,7 +78,11 @@ impl Worker {
     }
 
     pub(crate) fn load(&self) -> serde_json::Value {
-        serde_json::json!({ "queue": self.queue.snapshot(), "execution": self.execution.lock().ok().map(|h| h.snapshot()) })
+        serde_json::json!({
+            "queue": self.queue.snapshot(),
+            "execution": self.execution.lock().ok().map(|h| h.snapshot()),
+            "cache": self.cache_load.lock().ok().map(|load| load.snapshot()),
+        })
     }
 
     /// Runs every queued job, checkpoints the stores, and stops the worker.

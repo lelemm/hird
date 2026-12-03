@@ -412,6 +412,8 @@ export class Core {
   mesh: CoreMeshHooks | null = null;
   private threads = new Map<string, ThreadRuntime>();
   private readonly questionWaiters = new Map<RequestRecord, (answer: RequestResponse | null) => void>();
+  private readonly stopTimings = new WeakMap<ThreadRuntime, { turn: TurnId; invoked: number }>();
+  private readonly approvalTimings = new WeakMap<RequestRecord, number>();
   private byNative = new NativeIndex();
   /** Harness sub-agents (D151) of each parent, by `nativeKey(instance, parent native)`: thread ids. */
   private subagentKids = new Map<string, Set<string>>();
@@ -3830,6 +3832,7 @@ export class Core {
     const provider = this.provider(rt);
     recordTime("stop dispatch to provider invocation", received);
     const invoked = performance.now();
+    this.stopTimings.set(rt, { turn: p.turnId, invoked });
     try {
       await provider.interrupt(rt.record.native, p.turnId);
     } finally {
@@ -3902,6 +3905,7 @@ export class Core {
   }
 
   async requestRespond(client: ClientLink, p: RequestRespondParams): Promise<void> {
+    const approvalAt = p.response?.requestKind === "approval" ? performance.now() : undefined;
     await this.ops.run("request/respond", p.opId, async () => {
       if (this.channels.isDialogId(p.requestId)) {
         if (typeof p.threadId !== "string") throw notActed("invalid_params", "threadId is required");
@@ -3957,11 +3961,20 @@ export class Core {
       rec.submittedBy = { key: client.key, host: client.host };
       // Journaled (without the answer) before it is handed over.
       this.setRequestState(rt, rec, "submitted", null);
+      let invoked: number | undefined;
+      if (approvalAt !== undefined) {
+        invoked = performance.now();
+        recordTime("approval dispatch to provider invocation", approvalAt);
+        this.approvalTimings.set(rec, invoked);
+      }
       try {
         await provider.respond(rt.record.native, rec.requestId, p.response);
       } catch (e) {
+        this.approvalTimings.delete(rec);
         if ((rec.state as string) === "submitted") this.setRequestState(rt, rec, "unknown", null);
         throw rpc("provider_unavailable", `the harness did not take the answer: ${(e as Error).message}`);
+      } finally {
+        if (invoked !== undefined) recordTime("approval provider invocation to RPC outcome", invoked);
       }
       return {};
     });
@@ -4532,6 +4545,11 @@ export class Core {
         return;
       }
       case "turnCompleted": {
+        const stop = this.stopTimings.get(rt);
+        if (stop?.turn === ev.turnId) {
+          recordTime("stop provider invocation to completion event", stop.invoked);
+          this.stopTimings.delete(rt);
+        }
         this.flushDeltas(rt);
         for (const r of rt.requests.values()) {
           if (r.turnId !== ev.turnId) continue;
@@ -4636,6 +4654,11 @@ export class Core {
       case "requestResolved": {
         const rec = rt.requests.get(ev.requestId);
         if (!rec || rec.state === "resolved" || rec.state === "expired") return;
+        const invoked = this.approvalTimings.get(rec);
+        if (invoked !== undefined) {
+          this.approvalTimings.delete(rec);
+          if (ev.by === "client") recordTime("approval provider invocation to confirmation event", invoked);
+        }
         const resolution: RequestResolution = { by: "elsewhere", at: nowIso() };
         if (ev.by === "client" && rec.automatic) {
           resolution.by = "yaacd";
@@ -4652,6 +4675,7 @@ export class Core {
       }
       case "requestExpired": {
         const rec = rt.requests.get(ev.requestId);
+        if (rec) this.approvalTimings.delete(rec);
         if (rec && (rec.state === "pending" || rec.state === "submitted")) this.setRequestState(rt, rec, "expired", null);
         return;
       }

@@ -894,8 +894,14 @@ and service time, ping round trips, bytes written, writer queue age, per-window 
 depth, store worker execution and queue age, and roster fan-out. It uses counts, bytes,
 durations, and target identifiers.
 
-The desktop Troubleshoot report includes the window's message pump measurements and egui
-render time measured on the UI thread. These durations use the window's own clock.
+The cache metrics report SQLite event commit and WAL checkpoint timings, plus rewritten item
+rows and bytes after applying deltas. The hub samples Stop and approval intake, routing,
+writer selection, and writes. The target measures provider invocation and confirmation.
+
+The Troubleshoot report includes message pump and frame time. For a matching Stop or approval
+event it records time from sending to receiving the event and to issuing a frame. In egui the
+frame is built on the UI thread. For WPF and Android it is the controller's view update.
+Each process measures its durations on its own clock.
 
 ## Footprint budget
 

@@ -25,6 +25,8 @@
 pub mod apply;
 
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
 use serde_json::Value;
@@ -156,6 +158,33 @@ pub struct Cache {
     conn: Connection,
     path: PathBuf,
     fault: Option<Fault>,
+    load: Arc<Mutex<CacheLoad>>,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct CacheLoad {
+    events_commit: crate::load::Histogram,
+    wal_checkpoint: crate::load::Histogram,
+    delta_writes: DeltaWrites,
+}
+
+#[derive(Debug, Default)]
+struct DeltaWrites {
+    rows: u64,
+    item_bytes: u64,
+    delta_bytes: u64,
+}
+
+impl CacheLoad {
+    pub(crate) fn snapshot(&self) -> Value {
+        serde_json::json!({
+            "eventsCommit": self.events_commit.snapshot(),
+            "walCheckpoint": self.wal_checkpoint.snapshot(),
+            "itemDeltaRowsRewritten": self.delta_writes.rows,
+            "itemDeltaItemBytesRewritten": self.delta_writes.item_bytes,
+            "itemDeltaPayloadBytes": self.delta_writes.delta_bytes,
+        })
+    }
 }
 
 fn now_ms() -> i64 {
@@ -213,7 +242,7 @@ impl Cache {
         } else if version != CACHE_SCHEMA {
             return Ok(None);
         }
-        Ok(Some(Self { conn, path: path.to_owned(), fault: None }))
+        Ok(Some(Self { conn, path: path.to_owned(), fault: None, load: Default::default() }))
     }
 
     /// Opens the cache read-only (the window). Fails if the file is missing or has another
@@ -225,7 +254,7 @@ impl Cache {
         if version != CACHE_SCHEMA {
             return Err(CacheError::Sql(rusqlite::Error::InvalidQuery));
         }
-        Ok(Self { conn, path: path.to_owned(), fault: None })
+        Ok(Self { conn, path: path.to_owned(), fault: None, load: Default::default() })
     }
 
     /// The file.
@@ -259,6 +288,7 @@ impl Cache {
             None => (LiveState::default(), 0),
         };
         let mut at = stored.as_ref().map(|(p, _, _)| *p);
+        let mut delta_writes = DeltaWrites::default();
         for event in events {
             let after = event.position_after();
             if let Some(p) = at {
@@ -272,7 +302,7 @@ impl Cache {
             if event.seq.0 > at.map_or(1, |p| p.seq.0.saturating_add(1)) {
                 return Err(CacheError::JournalGap);
             }
-            apply_one(&tx, target, thread, &event.event, &mut live, &mut bytes)?;
+            apply_one(&tx, target, thread, &event.event, &mut live, &mut bytes, &mut delta_writes)?;
             at = Some(after);
         }
         if fault == Some(Fault::BeforePosition) {
@@ -281,7 +311,14 @@ impl Cache {
         // The furthest position reached: the last fresh event, else what was stored.
         let position = at.unwrap_or(position);
         write_position(&tx, target, thread, position, &live, bytes)?;
+        let started = Instant::now();
         tx.commit()?;
+        if let Ok(mut load) = self.load.lock() {
+            load.events_commit.record(started.elapsed());
+            load.delta_writes.rows += delta_writes.rows;
+            load.delta_writes.item_bytes += delta_writes.item_bytes;
+            load.delta_writes.delta_bytes += delta_writes.delta_bytes;
+        }
         Ok(())
     }
 
@@ -513,10 +550,16 @@ impl Cache {
         if !mode.eq_ignore_ascii_case("wal") {
             return Ok(false);
         }
+        let started = Instant::now();
         let (busy, log, checkpointed): (i64, i64, i64) = self.conn.query_row(
             "PRAGMA main.wal_checkpoint(PASSIVE)", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))
         )?;
+        if let Ok(mut load) = self.load.lock() { load.wal_checkpoint.record(started.elapsed()); }
         Ok(busy == 0 && log >= 0 && log == checkpointed)
+    }
+
+    pub(crate) fn load_metrics(&self) -> Arc<Mutex<CacheLoad>> {
+        self.load.clone()
     }
 
     pub(crate) fn holds_position(&self, target: &TargetId, thread: &ThreadId, position: JournalPosition) -> Result<bool, CacheError> {
@@ -736,8 +779,8 @@ fn load_item(tx: &Transaction<'_>, target: &TargetId, thread: &ThreadId, item: &
     Ok(text.map(|t| serde_json::from_str(&t)).transpose()?)
 }
 
-/// Writes an item, keeping its place if it exists; returns the change in stored bytes.
-fn store_item(tx: &Transaction<'_>, target: &TargetId, thread: &ThreadId, item: &Item) -> Result<i64, CacheError> {
+/// Writes an item in place and returns the storage size change and serialized bytes written.
+fn store_item(tx: &Transaction<'_>, target: &TargetId, thread: &ThreadId, item: &Item) -> Result<(i64, u64), CacheError> {
     let mut item = item.clone();
     apply::redact_secrets(&mut item);
     let json = serde_json::to_string(&item)?;
@@ -763,7 +806,7 @@ fn store_item(tx: &Transaction<'_>, target: &TargetId, thread: &ThreadId, item: 
         "INSERT OR REPLACE INTO items (target_id, thread_id, item_id, ord, turn_id, kind, item) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         params![target.as_str(), thread.as_str(), item.id.as_str(), ord, item.turn_id.as_str(), item.kind(), json],
     )?;
-    Ok(to_i64(json.len() as u64) - old_len)
+    Ok((to_i64(json.len() as u64) - old_len, json.len() as u64))
 }
 
 fn apply_one(
@@ -773,15 +816,20 @@ fn apply_one(
     event: &ThreadEvent,
     live: &mut LiveState,
     bytes: &mut i64,
+    delta_writes: &mut DeltaWrites,
 ) -> Result<(), CacheError> {
     match event {
-        ThreadEvent::ItemStarted(e) | ThreadEvent::ItemCompleted(e) => *bytes += store_item(tx, target, thread, &e.item)?,
-        ThreadEvent::ItemUpdated(e) => *bytes += store_item(tx, target, thread, &e.item)?,
+        ThreadEvent::ItemStarted(e) | ThreadEvent::ItemCompleted(e) => *bytes += store_item(tx, target, thread, &e.item)?.0,
+        ThreadEvent::ItemUpdated(e) => *bytes += store_item(tx, target, thread, &e.item)?.0,
         ThreadEvent::ItemDelta(e) => {
             if let Some(mut item) = load_item(tx, target, thread, e.item_id.as_str())?
                 && apply::apply_delta(&mut item, &e.field, &e.delta)
             {
-                *bytes += store_item(tx, target, thread, &item)?;
+                let (size_change, written) = store_item(tx, target, thread, &item)?;
+                *bytes += size_change;
+                delta_writes.rows += 1;
+                delta_writes.item_bytes += written;
+                delta_writes.delta_bytes += e.delta.len() as u64;
             }
         }
         ThreadEvent::RequestChanged(e) => {
@@ -792,7 +840,7 @@ fn apply_one(
                 if e.resolution.is_some() {
                     request.resolution = e.resolution.clone();
                 }
-                *bytes += store_item(tx, target, thread, &item)?;
+                *bytes += store_item(tx, target, thread, &item)?.0;
             }
         }
         ThreadEvent::TurnStarted(e) => live.active_turn = Some(e.turn_id.clone()),

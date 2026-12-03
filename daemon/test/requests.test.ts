@@ -52,6 +52,10 @@ test("an approval and a question asked while no client is attached are delivered
   const states = () => b.events(threadId).filter((e) => e.event.type === "requestChanged").map((e) => (e.event as any).state);
   await until(() => states().includes("resolved"), "the approval to resolve");
   assert.deepEqual(states().slice(0, 2), ["submitted", "resolved"]);
+  const { sections } = await b.request("diagnostics/get", {});
+  const timings = sections.find((section: { title: string }) => section.title === "load").lines.join("\n");
+  assert.match(timings, /approval dispatch to provider invocation: count=\d+/);
+  assert.match(timings, /approval provider invocation to confirmation event: count=\d+/);
   const resolved = b.events(threadId).find((e) => (e.event as any).state === "resolved")!.event as any;
   assert.equal(resolved.resolution.by, "client");
   assert.equal(resolved.resolution.clientId, "c_host");
@@ -153,7 +157,7 @@ test("unknown: yaacd stopped between handing over an answer and its confirmation
   await c.waitEvent((e) => (e.event as any).state === "submitted", "submitted");
   // The crash: state on disk as it is now.
   const crashed = tmpHome();
-  fs.cpSync(home, crashed, { recursive: true });
+  fs.cpSync(home, crashed, { recursive: true, filter: (src) => src !== path.join(home, "run") });
   await c.close();
   await daemon.stop("test");
   const d2 = await startDaemon(crashed);

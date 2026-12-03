@@ -249,6 +249,10 @@ sizes. See [load diagnostics](02-architecture.md#load-diagnostics).
 `yaac hub --load` collects that report and uses the existing diagnostics method for connected
 targets. This keeps the attach and target messages unchanged.
 
+**Proposed.** Use existing operation and confirmation identifiers to measure Stop and approval
+phases on each process's local clock. Report bounded timing summaries for the window, hub,
+and target along with SQLite commit and rewrite measurements. The diagnostics keep no payloads.
+
 **Proposed.** Include local window pump and frame aggregates in the existing Troubleshoot
 report.
 

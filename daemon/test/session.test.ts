@@ -402,6 +402,10 @@ test("backpressure: a client that falls behind gets one itemUpdated with through
   assert.equal(model.seq, sub.headSeq);
   const turn = daemon.core.thread(threadId)!.activeTurn!;
   await c.request("turn/interrupt", { threadId, turnId: turn });
+  await waitTurnDone(c, threadId, turn);
+  const { sections } = await c.request("diagnostics/get", {});
+  const timings = sections.find((section: { title: string }) => section.title === "load").lines.join("\n");
+  assert.match(timings, /stop provider invocation to completion event: count=\d+/);
   await c.close();
   await daemon.stop("test");
 });
@@ -455,10 +459,7 @@ test("a crash between handing over and recording yields outcome_unknown", async 
   const snapshot = fs.readFileSync(opsFile, "utf8");
   assert.match(snapshot, /"op":"op-crash","method":"turn\/start","phase":"begin"/);
   const crashedHome = tmpHome();
-  fs.cpSync(home, crashedHome, { recursive: true });
-  // The image represents a dead writer. The source daemon stays live while we copy it.
-  fs.rmSync(path.join(crashedHome, "run", "yaacd.pid"), { force: true });
-  fs.rmSync(path.join(crashedHome, "run", "owner.json"), { force: true });
+  fs.cpSync(home, crashedHome, { recursive: true, filter: (src) => src !== path.join(home, "run") });
   fs.writeFileSync(path.join(crashedHome, "ops.jsonl"), snapshot);
   release();
   await pending;

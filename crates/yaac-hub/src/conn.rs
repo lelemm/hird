@@ -13,7 +13,7 @@ use yaac_transport::{ConnectCtx, ConnectError, Connector, Stream};
 
 use crate::config::Backoff;
 use crate::core::CoreEvent;
-use crate::load::WriterLoad;
+use crate::load::{ControlRequest, WriterLoad};
 
 /// One frame for the writer.
 #[derive(Debug)]
@@ -25,6 +25,7 @@ pub(crate) struct Outgoing {
     pub(crate) bulk: bool,
     /// Wake the scheduler after writing a paced frame.
     pub(crate) paced: bool,
+    pub(crate) control: Option<ControlRequest>,
 }
 
 /// How the core nudges a supervisor: retry now (never boots a stopped machine), or start —
@@ -163,6 +164,11 @@ async fn pump(
         while let Some(frame) = frames.recv().await {
             let started = Instant::now();
             load.queue.pop(started.duration_since(frame.queued_at));
+            if let Some(control) = frame.control
+                && let Ok(mut control_age) = load.control_age.lock()
+            {
+                control_age.record(control, started.duration_since(frame.queued_at));
+            }
             load.queued_bytes.fetch_sub(frame.bytes.len(), Ordering::Relaxed);
             load.in_flight_bytes.store(frame.bytes.len(), Ordering::Relaxed);
             if let Err(e) = writer.write_all(&frame.bytes).await {
@@ -174,6 +180,11 @@ async fn pump(
             load.in_flight_bytes.store(0, Ordering::Relaxed);
             load.written_bytes.fetch_add(frame.bytes.len(), Ordering::Relaxed);
             if let Ok(mut duration) = load.duration.lock() { duration.record(started.elapsed()); }
+            if let Some(control) = frame.control
+                && let Ok(mut control_write) = load.control_write.lock()
+            {
+                control_write.record(control, started.elapsed());
+            }
             if frame.paced && !on_event(ConnEvent::Written { bytes: frame.bytes.len(), elapsed: started.elapsed(), bulk: frame.bulk }) {
                 return "the hub is stopping".to_owned();
             }

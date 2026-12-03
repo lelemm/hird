@@ -52,7 +52,7 @@ use yaac_protocol::{
 use crate::cache::LiveState;
 use crate::config::HubConfig;
 use crate::conn::{ConnEvent, Outgoing, supervise};
-use crate::load::{Histogram, WriterLoad};
+use crate::load::{ControlLoad, ControlRequest, Histogram, WriterLoad};
 use crate::protocol::{
     self as ext, BusyReasons, ConnectionStep, Draft, DraftKey, DraftsListResult, LookupHit, LookupParams, LookupResult, OperationRef,
     OperationsListResult, SettingsResult, SettingsUpdateParams, StatusResult, TargetLogResult, TargetRef, ThreadResetParams, UiStateSetParams,
@@ -228,7 +228,7 @@ struct Client {
 enum Pending {
     Ping(Instant),
     Mode { op: OpId, thread: ThreadId },
-    Routed { client: ClientKey, id: RpcId, method: &'static str, op: Option<OpId> },
+    Routed { client: ClientKey, id: RpcId, method: &'static str, op: Option<OpId>, control: Option<ControlTiming> },
     Open { thread: ThreadId, serial: u64, flow: Box<OpenThreadFlow> },
     Page { thread: ThreadId, serial: u64 },
     RequiredRequests { thread: ThreadId, serial: u64 },
@@ -315,6 +315,7 @@ struct Conn {
     kill: Option<oneshot::Sender<()>>,
     ready: bool,
     pending: HashMap<RpcId, Pending>,
+    control_frames_pending: usize,
     /// Newer choices received while the store reads the previous connection's offline choices.
     modes_during_reconnect: Option<HashSet<ThreadId>>,
     terminal_streams: HashMap<StreamId, StreamId>,
@@ -339,7 +340,28 @@ struct TargetLoad {
     decode: Histogram,
     service: Histogram,
     ping: Histogram,
+    control_selection: ControlLoad,
+    control_outcome: ControlLoad,
     bytes_read: u64,
+}
+
+#[derive(Debug)]
+struct ControlTiming {
+    kind: ControlRequest,
+    queued_at: Instant,
+    selected: bool,
+}
+
+fn timed_request_id(bytes: &[u8]) -> Option<RpcId> {
+    use yaac_protocol::frame::{KIND_MESSAGE, LENGTH_PREFIX};
+    #[derive(serde::Deserialize)]
+    struct Head<'a> {
+        id: i64,
+        method: &'a str,
+    }
+    if bytes.get(LENGTH_PREFIX) != Some(&KIND_MESSAGE) { return None; }
+    let head: Head<'_> = serde_json::from_slice(&bytes[LENGTH_PREFIX + 1..]).ok()?;
+    matches!(head.method, names::TURN_INTERRUPT | names::REQUEST_RESPOND).then_some(RpcId::Number(head.id))
 }
 
 #[derive(Debug)]
@@ -523,6 +545,7 @@ pub(crate) struct Core {
     load_dump_pending: bool,
     core_queue_peak: usize,
     window_intake: Histogram,
+    window_control_intake: ControlLoad,
     window_service: Histogram,
     roster_cost: Histogram,
     roster_entries: u64,
@@ -671,6 +694,7 @@ impl Core {
             load_dump_pending: false,
             core_queue_peak: 0,
             window_intake: Histogram::default(),
+            window_control_intake: ControlLoad::default(),
             window_service: Histogram::default(),
             roster_cost: Histogram::default(),
             roster_entries: 0,
@@ -764,6 +788,13 @@ impl Core {
             CoreEvent::FromClient { client, message, queued_at } => {
                 let started = Instant::now();
                 self.window_intake.record(started.duration_since(queued_at));
+                if let Message::Request { method, params, .. } = &message
+                    && method == attach::names::REQUEST
+                    && let (Some(method), Some(params)) = (params.get("method").and_then(Value::as_str), params.get("params"))
+                    && let Some(control) = ControlRequest::routed(method, params)
+                {
+                    self.window_control_intake.record(control, started.duration_since(queued_at));
+                }
                 self.on_client(client, message);
                 self.window_service.record(started.elapsed());
             }
@@ -2034,6 +2065,7 @@ impl Core {
                     ready: false,
                     modes_during_reconnect: Some(HashSet::new()),
                     pending: HashMap::new(),
+                    control_frames_pending: 0,
                     terminal_streams: HashMap::new(),
                     voice_streams: HashMap::new(),
                     transcribers: Vec::new(),
@@ -2121,7 +2153,7 @@ impl Core {
         for (_, pending) in conn.pending {
             match pending {
                 Pending::Transfer(ask) => transfer_asks.push(ask),
-                Pending::Routed { client, id: rid, method, op } => {
+                Pending::Routed { client, id: rid, method, op, .. } => {
                     let error = if let Some(op) = op {
                         self.worker.submit(move |s| s.drafts.op_uncertain(&op).err().map(|e| CoreEvent::StoreError(e.to_string())));
                         err(ErrorCode::OutcomeUnknown, format!("the connection dropped before {method} was answered; it may or may not have taken effect"))
@@ -2182,7 +2214,7 @@ impl Core {
         if self.transfer.is_some() {
             self.transfer_pump(id);
         }
-        let Some(conn) = self.targets.get_mut(id).and_then(|t| t.conn.as_mut()) else { return };
+        let Some(Target { conn: Some(conn), load, .. }) = self.targets.get_mut(id) else { return };
         self.previews.grant_reads(conn);
         loop {
             let scheduler = conn.session.scheduler();
@@ -2192,10 +2224,22 @@ impl Core {
             if paced && conn.writer_busy { break; }
             let bulk = scheduler.pending_control() == 0 && !scheduler.interactive_ready();
             let Some(bytes) = conn.session.poll_transmit() else { break };
+            let queued_at = Instant::now();
+            let mut control = None;
+            if conn.control_frames_pending > 0
+                && let Some(id) = timed_request_id(&bytes)
+                && let Some(Pending::Routed { control: Some(timing), .. }) = conn.pending.get_mut(&id)
+                && !timing.selected
+            {
+                timing.selected = true;
+                conn.control_frames_pending -= 1;
+                load.control_selection.record(timing.kind, queued_at.duration_since(timing.queued_at));
+                control = Some(timing.kind);
+            }
             conn.writer_load.queue.push();
             let len = bytes.len();
             conn.writer_load.queued_bytes.fetch_add(len, Ordering::Relaxed);
-            if conn.writer.send(Outgoing { bytes, bulk, paced, queued_at: Instant::now() }).is_err() {
+            if conn.writer.send(Outgoing { bytes, bulk, paced, queued_at, control }).is_err() {
                 conn.writer_load.queue.cancel();
                 conn.writer_load.queued_bytes.fetch_sub(len, Ordering::Relaxed);
                 break;
@@ -2499,7 +2543,13 @@ impl Core {
             outcome
         };
         match pending {
-            Pending::Routed { client, id: rid, method: m, op } => {
+            Pending::Routed { client, id: rid, method: m, op, control } => {
+                if let Some(timing) = control && let Some(target) = self.targets.get_mut(id) {
+                    target.load.control_outcome.record(timing.kind, timing.queued_at.elapsed());
+                    if !timing.selected && let Some(conn) = target.conn.as_mut() {
+                        conn.control_frames_pending = conn.control_frames_pending.saturating_sub(1);
+                    }
+                }
                 let outcome = outcome.and_then(|wire| self.decode_current(id, m, wire));
                 if let Some(op) = op {
                     self.worker.submit(move |s| s.drafts.op_done(&op).err().map(|e| CoreEvent::StoreError(e.to_string())));
@@ -3238,9 +3288,13 @@ impl Core {
             && let (Some(newer), Some(thread)) = (conn.modes_during_reconnect.as_mut(), thread.as_ref()) {
             newer.insert(thread.clone());
         }
+        let control = ControlRequest::routed(info.name, &request.params).map(|kind| ControlTiming {
+            kind, queued_at: Instant::now(), selected: false,
+        });
         match conn.session.request_value(info.name, request.params) {
             Ok(id) => {
-                conn.pending.insert(id, Pending::Routed { client, id: rid.clone(), method: info.name, op: op.clone() });
+                if control.is_some() { conn.control_frames_pending += 1; }
+                conn.pending.insert(id, Pending::Routed { client, id: rid.clone(), method: info.name, op: op.clone(), control });
                 if let Some(op) = op {
                     let (t, m) = (target.clone(), info.name);
                     self.worker.submit(move |s| s.drafts.op_sent(&op, &t, m, thread.as_ref()).err().map(|e| CoreEvent::StoreError(e.to_string())));
@@ -3898,6 +3952,8 @@ impl Core {
                 "decodePerRead": t.load.decode.snapshot(),
                 "servicePerMessage": t.load.service.snapshot(),
                 "pingRoundTrip": t.load.ping.snapshot(),
+                "controlRoutingToWriter": t.load.control_selection.snapshot(),
+                "controlRoutingToOutcome": t.load.control_outcome.snapshot(),
                 "writer": t.conn.as_ref().map(|c| c.writer_load.snapshot()),
                 "subscriptions": subs,
                 "notificationSubscriptions": watched,
@@ -3909,6 +3965,7 @@ impl Core {
             "coreQueuePeak": self.core_queue_peak,
             "ackCheckpointsWithheld": self.ack_checkpoints_withheld,
             "windowIntakeAge": self.window_intake.snapshot(),
+            "windowControlIntakeAge": self.window_control_intake.snapshot(),
             "windowServicePerMessage": self.window_service.snapshot(),
             "store": self.worker.load(),
             "roster": { "broadcastDuration": self.roster_cost.snapshot(), "entriesSent": self.roster_entries },
@@ -4105,7 +4162,18 @@ fn import_font(s: &mut crate::worker::Stores, root: &std::path::Path, p: &ext::F
 mod build_tests {
     use std::cmp::Ordering as O;
 
-    use super::{compare_builds, daemon_build_older, hands_over_to};
+    use super::{compare_builds, daemon_build_older, hands_over_to, timed_request_id};
+
+    #[test]
+    fn control_writer_timing_matches_a_request_and_ignores_an_equal_reply_id() {
+        use yaac_protocol::frame::Frame;
+        use yaac_protocol::rpc::RpcId;
+
+        let control = Frame::Message(br#"{"id":7,"method":"turn/interrupt","params":{}}"#.to_vec()).encode().unwrap();
+        let reply = Frame::Message(br#"{"id":7,"result":{}}"#.to_vec()).encode().unwrap();
+        assert_eq!(timed_request_id(&control), Some(RpcId::Number(7)));
+        assert_eq!(timed_request_id(&reply), None);
+    }
 
     #[test]
     fn numbered_builds_order_by_their_number() {
