@@ -167,8 +167,21 @@ pub struct SidebarRow {
     pub title: String,
     pub age: String,
     pub meta: Meta,
-    /// The row reserves a trailing slot for More actions (`⋯`), shown on hover and focus.
+    /// The row has More actions: `⋯` takes the age's place on hover and focus.
     pub action: bool,
+    /// How an unread row shows (the state's `unread`): a candidate (OPEN in the plan).
+    pub unread_style: UnreadStyle,
+}
+
+/// The two candidates for an unread row (OPEN).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub enum UnreadStyle {
+    /// A 1 px ring in the unseen colour inside the row, and a bold title.
+    #[default]
+    U1,
+    /// A bold title and a 6 px dot in the unseen colour in its own slot between the title
+    /// and the trailing slot (8 on each side), reserved on every row.
+    U2,
 }
 
 /// A dock row: 68, three lines.
@@ -533,6 +546,7 @@ fn fix_row(action: bool) -> SidebarRow {
         age: s("2m"),
         meta: meta("codex", "feature/protocol", Git { added: 1, modified: 6, ahead: 2, ..Git::default() }, 0),
         action,
+        unread_style: UnreadStyle::U1,
     }
 }
 
@@ -609,23 +623,7 @@ fn rows() -> Page {
     let item = Component::MenuItem(MenuItem { label: s("Pinned"), checked: true, trailing: Some(s("Ctrl+Shift+P")) });
     y = state_lines(&mut b, y, "menu-item", "Menu item", menu::WIDTH, row::ONE, SurfaceRole::Popup, &states, 4, &item, &[]);
     y += GROUP_GAP;
-    let cols = columns(MARGIN, SIZE[0] - MARGIN * 2.0, 6);
-    let lines: Vec<(&str, &str, Component)> = vec![
-        ("tree-folder-open", "Folder, open", Component::TreeRow(TreeRow { name: s("src"), depth: 0, node: TreeNode::FolderOpen, git: None })),
-        ("tree-folder-closed", "Folder, closed", Component::TreeRow(TreeRow { name: s("tests"), depth: 0, node: TreeNode::FolderClosed, git: None })),
-        ("tree-file", "File", Component::TreeRow(TreeRow { name: s("session.rs"), depth: 1, node: TreeNode::File, git: Some(s("M")) })),
-        ("settings-nav", "Settings nav", Component::NavRow(NavRow { label: s("Providers") })),
-    ];
-    for (id, name, component) in lines {
-        y += CAPTION;
-        for ((x, w), (sid, sname, state)) in cols.iter().zip(row_states()) {
-            let rect = [*x, y, *w, row::ONE];
-            b.surface(SurfaceRole::Panel, rect);
-            b.captioned(format!("{id}.{sid}"), format!("{name} · {sname}"), rect, state, component.clone());
-        }
-        y += row::ONE + LINE_GAP;
-    }
-    y += GROUP_GAP - LINE_GAP + CAPTION;
+    y += CAPTION;
     let combined = [
         ("selected-hover", "Selected + hover", Interaction { selected: true, hovered: true, ..Interaction::default() }, false),
         ("selected-focus", "Selected + focus", Interaction { selected: true, focused: true, ..Interaction::default() }, false),
@@ -642,6 +640,38 @@ fn rows() -> Page {
         let rect = [x, y, SIDEBAR_W, row::TWO];
         b.surface(SurfaceRole::Panel, rect);
         b.captioned(format!("combined.{id}"), caption, rect, state, Component::SidebarRow(fix_row(action)));
+        x += SIDEBAR_W + COL_GAP;
+    }
+    y += row::TWO + GROUP_GAP + CAPTION;
+    // The unread candidates: one sidebar excerpt of five rows, two unread, in each style.
+    let excerpt = [
+        (Mark::Running, "Migrate auth module · orchestrator", "now", meta("codex", "main", Git { modified: 4, ..Git::default() }, 3), false),
+        (Mark::Done, "users-service", "12m", meta("claude", "main", Git::default(), 0), true),
+        (Mark::Idle, "billing-service", "9m", meta("claude", "main", Git::default(), 0), false),
+        (Mark::Done, "Release notes", "3h", meta("codex", "main", Git { added: 2, ..Git::default() }, 0), true),
+        (Mark::Waiting, "CI integration", "1m", meta("codex", "main", Git { behind: 2, ..Git::default() }, 0), false),
+    ];
+    let mut x = MARGIN;
+    for (style, tag, caption) in [
+        (UnreadStyle::U1, "u1", "U1 · ring + bold title"),
+        (UnreadStyle::U2, "u2", "U2 · bold title + dot in its own slot"),
+    ] {
+        // The first row sits at the panel's top, so the caption is above both by the one rule.
+        let panel = [x, y, SIDEBAR_W, row::TWO * excerpt.len() as f32 + row::INSET];
+        b.surface(SurfaceRole::Panel, panel);
+        let mut ry = y;
+        for (i, (mark, title, age, m, unread)) in excerpt.iter().enumerate() {
+            let rect = [x + row::INSET, ry, SIDEBAR_W - row::INSET * 2.0, row::TWO];
+            let c = Component::SidebarRow(SidebarRow { mark: *mark, title: s(title), age: s(age), meta: m.clone(), action: true, unread_style: style });
+            let state = Interaction { unread: *unread, ..Interaction::default() };
+            let id = format!("{tag}.row-{}", i + 1);
+            if i == 0 {
+                b.captioned(id, caption, rect, state, c);
+            } else {
+                b.plain(id, rect, state, c);
+            }
+            ry += row::TWO;
+        }
         x += SIDEBAR_W + COL_GAP;
     }
     b.page
@@ -661,7 +691,7 @@ fn dock() -> Page {
         target: s("devbox"),
     };
     let c = Component::DockRow(row_);
-    state_lines(
+    let y = state_lines(
         &mut b,
         MARGIN,
         "dock-row",
@@ -674,6 +704,24 @@ fn dock() -> Page {
         &c,
         &[("narrow", "Dock row · narrow (240)", DOCK_NARROW, Interaction::default(), c.clone())],
     );
+    // File-tree and settings rows: one-line rows of other panels.
+    let mut y = y + GROUP_GAP;
+    let cols = columns(MARGIN, SIZE[0] - MARGIN * 2.0, 6);
+    let lines: Vec<(&str, &str, Component)> = vec![
+        ("tree-folder-open", "Folder, open", Component::TreeRow(TreeRow { name: s("src"), depth: 0, node: TreeNode::FolderOpen, git: None })),
+        ("tree-folder-closed", "Folder, closed", Component::TreeRow(TreeRow { name: s("tests"), depth: 0, node: TreeNode::FolderClosed, git: None })),
+        ("tree-file", "File", Component::TreeRow(TreeRow { name: s("session.rs"), depth: 1, node: TreeNode::File, git: Some(s("M")) })),
+        ("settings-nav", "Settings nav", Component::NavRow(NavRow { label: s("Providers") })),
+    ];
+    for (id, name, component) in lines {
+        y += CAPTION;
+        for ((x, w), (sid, sname, state)) in cols.iter().zip(row_states()) {
+            let rect = [*x, y, *w, row::ONE];
+            b.surface(SurfaceRole::Panel, rect);
+            b.captioned(format!("{id}.{sid}"), format!("{name} · {sname}"), rect, state, component.clone());
+        }
+        y += row::ONE + LINE_GAP;
+    }
     b.page
 }
 
@@ -837,6 +885,7 @@ fn disclosure() -> Page {
                     age: s("1m"),
                     meta: meta("codex", "main", Git { behind: 2, ..Git::default() }, 0),
                     action: false,
+                    unread_style: UnreadStyle::U1,
                 }),
             ),
             (
@@ -849,6 +898,7 @@ fn disclosure() -> Page {
                     age: s("9m"),
                     meta: meta("claude", "main", Git::default(), 0),
                     action: false,
+                    unread_style: UnreadStyle::U1,
                 }),
             ),
             (s("header-folded"), row::ONE, Interaction::default(), header("search", 2, "gpu-box")),
@@ -1061,7 +1111,7 @@ mod tests {
         let p = page("rows").expect("rows");
         let d = page("dock").expect("dock");
         for line in ["sidebar-row", "dock-row", "menu-item", "tree-folder-open", "tree-folder-closed", "tree-file", "settings-nav"] {
-            let p = if line == "dock-row" { &d } else { &p };
+            let p = if line == "dock-row" || line.starts_with("tree") || line == "settings-nav" { &d } else { &p };
             for state in ["rest", "hover", "pressed", "selected", "focus", "disabled"] {
                 assert!(p.cells.iter().any(|c| c.id == format!("{line}.{state}")), "{line}.{state}");
             }

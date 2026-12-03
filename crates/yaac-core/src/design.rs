@@ -117,6 +117,8 @@ pub mod row {
     pub const INSET: f32 = 8.0;
     /// An activity line in the transcript (a worked line, a step).
     pub const ACTIVITY: f32 = 28.0;
+    /// The unread dot (candidate U2), in its own slot of `SLOT`.
+    pub const UNREAD_DOT: f32 = 6.0;
 }
 
 /// Lines: where they are allowed is the border policy (docs/07-ui.md#border-policy).
@@ -189,6 +191,8 @@ pub mod control {
     /// A checkbox's box, and its corner radius.
     pub const CHECK: f32 = 16.0;
     pub const CHECK_RADIUS: f32 = 4.0;
+    /// A disabled toggle is drawn as an enabled one at this opacity.
+    pub const DISABLED_OPACITY: f32 = 0.5;
     /// The composer's static context meter: its bar.
     pub const METER_W: f32 = 64.0;
     pub const METER_H: f32 = 4.0;
@@ -239,7 +243,7 @@ pub fn metrics() -> Value {
         "row": {
             "one": row::ONE, "two": row::TWO, "three": row::THREE, "padY": row::PAD_Y, "padX": row::PAD_X,
             "slot": row::SLOT, "gap": row::GAP, "iconHit": row::ICON_HIT, "icon": row::ICON, "indent": row::INDENT,
-            "inset": row::INSET, "activity": row::ACTIVITY, "menuInset": menu::PAD,
+            "inset": row::INSET, "activity": row::ACTIVITY, "unreadDot": row::UNREAD_DOT, "menuInset": menu::PAD,
         },
         "line": { "hairline": line::HAIRLINE, "focus": line::FOCUS, "accent": line::ACCENT, "multi": line::MULTI },
         "scroll": {
@@ -255,7 +259,7 @@ pub fn metrics() -> Value {
         "control": {
             "height": control::HEIGHT, "padX": control::PAD_X, "heightSmall": control::HEIGHT_SMALL, "padXSmall": control::PAD_X_SMALL, "inputPadX": control::INPUT_PAD_X,
             "inputPadY": control::INPUT_PAD_Y, "toggleW": control::TOGGLE_W, "toggleH": control::TOGGLE_H,
-            "check": control::CHECK, "checkRadius": control::CHECK_RADIUS, "meterW": control::METER_W, "meterH": control::METER_H,
+            "check": control::CHECK, "checkRadius": control::CHECK_RADIUS, "disabledOpacity": control::DISABLED_OPACITY, "meterW": control::METER_W, "meterH": control::METER_H,
         },
         "icons": icon::TABLE.iter().map(|(name, code, _)| ((*name).to_owned(), json!(u32::from(*code)))).collect::<serde_json::Map<String, Value>>(),
         "shell": { "titlebar": shell::TITLEBAR, "columnMax": shell::COLUMN_MAX, "columnMin": shell::COLUMN_MIN },

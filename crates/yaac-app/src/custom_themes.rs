@@ -54,7 +54,7 @@ impl Palette {
         let rgb = |c: Color32| u32::from_be_bytes([0, c.r(), c.g(), c.b()]);
         json!({"dark":self.dark,"YaacCanvas":rgb(self.bg),"YaacPanel":rgb(self.panel),"YaacCard":rgb(self.raised),
         "YaacRaised":rgb(self.raised),"YaacInput":rgb(self.faint),"YaacRule":rgb(self.border),"YaacText":rgb(self.text),
-        "YaacMuted":rgb(self.text2),"YaacAccent":rgb(self.primary),"YaacOnAccent":rgb(self.on_primary),"YaacLink":rgb(self.text),
+        "YaacMuted":rgb(self.text2),"YaacUnavailable":rgb(self.unavailable),"YaacAccent":rgb(self.primary),"YaacOnAccent":rgb(self.on_primary),"YaacLink":rgb(self.text),
         "YaacSelected":rgb(self.selected),"YaacHover":rgb(self.hover),"YaacPressed":rgb(self.pressed),"YaacSelectedHover":rgb(self.selected_hover),"YaacAccentHover":rgb(self.primary_hover),"YaacAccentPressed":rgb(self.primary_pressed),"YaacMulti":rgb(self.multi),"YaacFocus":rgb(self.focus),"YaacUnseen":rgb(self.unseen),"YaacWarning":rgb(self.needs),"YaacFailure":rgb(self.failed),
         "YaacSuccess":rgb(self.done),"YaacUser":rgb(self.user_bg),"YaacFast":rgb(self.fast),"YaacUltrafast":rgb(self.ultrafast),"YaacShell":rgb(self.shell),
         "YaacCodeKeyword":rgb(self.code_keyword),"YaacCodeString":rgb(self.code_string),"YaacCodeComment":rgb(self.code_comment),
