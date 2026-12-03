@@ -1,5 +1,7 @@
 # YAAC — agent guide
 
+@AGENTS.md
+
 YAAC is a Rust/egui desktop app that drives coding-agent harnesses (Codex, Claude Code) on
 local, SSH, and WSL targets through one TypeScript daemon per target (`yaacd`).
 
@@ -68,14 +70,6 @@ harnesses and on different machines messaging, spawning, and waiting for each ot
   recalled — see `docs/research/harness-surfaces.md` for how. Both change often.
 - Rust types in `yaac-protocol` are the source of truth for the wire protocol; TypeScript
   bindings are generated, never hand-edited.
-- **Worktrees live inside the project folder and do not outlive their branch.** Create a
-  worktree under `.claude/worktrees/<name>` (git-ignored), never beside the checkout or
-  elsewhere on the disk. When its branch is merged, delete its build output (`target/`,
-  `node_modules/`, renderer `bin/` / `obj/`) and remove the worktree (`git worktree remove`)
-  in the same piece of work; the branch itself may stay. A worktree that is idle but not yet
-  merged keeps its source and loses its build output. Build directories are tens of
-  gigabytes each: on 2026-12-03 forty of them filled the disk and took the machine down
-  twice.
 - **No CPU- or GPU-bound test runs in CI.** A benchmark or timing budget is `#[ignore]` (run it
   on demand with `--ignored`); a test that mixes a correctness check with a wall-clock budget
   keeps the correctness check and asserts the budget only when `CI` is unset. CI runners are too
