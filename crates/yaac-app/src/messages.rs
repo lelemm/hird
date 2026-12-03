@@ -15,7 +15,7 @@ pub(crate) const BUBBLE_SHARE: f32 = 0.75;
 /// The bubble's inner margins: 8 × 12 (spec-shell §4).
 pub(crate) const BUBBLE_MARGIN: Margin = Margin::symmetric(12, 8);
 /// The line kept free under every message for its time, so showing it moves nothing.
-pub(crate) const STAMP_LINE: f32 = 18.0;
+pub(crate) const STAMP_LINE: f32 = yaac_core::design::text::CAPTION.line;
 
 /// The space a block keeps under itself for its time.
 pub(crate) fn stamp_space(b: &Block) -> f32 {

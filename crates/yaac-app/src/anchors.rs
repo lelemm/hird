@@ -72,7 +72,10 @@ pub(crate) fn record_visible(ctx: &Context, view: Rect, id: impl Into<String>, a
     }
     let a = a.into();
     if a.visual.intersects(view) {
-        record(ctx, id, a);
+        // A row the scroll area cuts: only the painted part.
+        let clip = |r: Rect| Some(r.intersect(view)).filter(|r| r.width() > 0.0 && r.height() > 0.0);
+        let visual = a.visual.intersect(view);
+        record(ctx, id, Anchor { visual, hit: a.hit.and_then(clip), text: a.text.and_then(clip) });
     }
 }
 
