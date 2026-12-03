@@ -5227,6 +5227,7 @@ pub(crate) mod tests {
         for same_batch in [true, false] {
             let ctx = egui::Context::default();
             let mut app = demo_app(&ctx);
+            reveal_dialog_rows(&mut app);
             let (fix, parser) = (threads::fix(), threads::parser());
             let mut tabs = Vec::new();
             for key in [&fix, &parser] {
@@ -5262,6 +5263,7 @@ pub(crate) mod tests {
     fn a_command_after_a_click_resolves_its_thread_when_it_acts() {
         let ctx = egui::Context::default();
         let mut app = demo_app(&ctx);
+        reveal_dialog_rows(&mut app);
         let (fix, parser) = (threads::fix(), threads::parser());
         app.apply(vec![Action::Open(fix)]);
         keys(&ctx, &mut app, vec![]);
@@ -5433,7 +5435,7 @@ pub(crate) mod tests {
         let ctx = egui::Context::default();
         let mut app = demo_app(&ctx);
         let (d, long) = long_paste_prompt(&ctx, &mut app);
-        let at = anchored_at(&ctx, "composer.paste.text");
+        let at = anchored_at(&ctx, "composer.paste.large.text");
         click(&ctx, &mut app, at);
         raw(&ctx, &mut app, vec![]);
         let want = format!("ab{long}cd");
@@ -5455,7 +5457,7 @@ pub(crate) mod tests {
             if by_esc {
                 raw(&ctx, &mut app, vec![press(Key::Escape, Modifiers::NONE)]);
             } else {
-                let at = anchored_at(&ctx, "composer.paste.cancel");
+                let at = anchored_at(&ctx, "composer.paste.large.cancel");
                 click(&ctx, &mut app, at);
             }
             raw(&ctx, &mut app, vec![]);
@@ -5499,6 +5501,7 @@ pub(crate) mod tests {
     fn the_recorder_ends_when_its_page_leaves() {
         let ctx = egui::Context::default();
         let mut app = demo_app(&ctx);
+        reveal_dialog_rows(&mut app);
         let back = recording_commander(&ctx, &mut app);
         let before = app.ui.bindings.label(yaac_core::commands::Cmd::Commander);
         click(&ctx, &mut app, back);
@@ -6092,7 +6095,7 @@ pub(crate) mod tests {
         let long = "x".repeat(65_552);
         answer_paste(&ctx, &mut app, &long);
         raw(&ctx, &mut app, vec![]);
-        let at = anchored_at(&ctx, "composer.paste.text");
+        let at = anchored_at(&ctx, "composer.paste.large.text");
         click(&ctx, &mut app, at);
         raw(&ctx, &mut app, vec![]);
         let want = format!("ab{long}d");
@@ -6141,6 +6144,7 @@ pub(crate) mod tests {
         let ctx = egui::Context::default();
         crate::anchors::enable(true);
         let mut app = demo_app(&ctx);
+        reveal_dialog_rows(&mut app);
         let fix = threads::fix();
         app.apply(vec![Action::Open(fix.clone())]);
         keys(&ctx, &mut app, vec![]);
@@ -6495,7 +6499,7 @@ pub(crate) mod tests {
             for _ in 0..40 {
                 raw(&ctx, &mut app, vec![]);
             }
-            let at = crate::anchors::snapshot(&ctx).get(&format!("strip.tab.{sid}")).map(|a| a.visual.center()).expect("the terminal tab");
+            let at = crate::anchors::snapshot(&ctx).get(&format!("terminal.panel.tab.{sid}")).map(|a| a.visual.center()).expect("the terminal tab");
             raw(&ctx, &mut app, vec![egui::Event::PointerMoved(at)]);
             if one_frame {
                 raw(&ctx, &mut app, vec![button(at, true), button(at, false), button(at, true), button(at, false)]);
@@ -6561,6 +6565,7 @@ pub(crate) mod tests {
             let ctx = egui::Context::default();
             ctx.enable_accesskit();
             let mut app = demo_app(&ctx);
+            reveal_dialog_rows(&mut app);
             app.apply(vec![Action::Open(threads::fix()), Action::OpenDelete(threads::users())]);
             keys(&ctx, &mut app, vec![]);
             keys(&ctx, &mut app, vec![]);

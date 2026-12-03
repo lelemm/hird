@@ -507,8 +507,11 @@ fn muted_and_archived_headings_reveal_only_their_own_threads() {
     app.open(&current, None);
     for _ in 0..6 { app.pump_demo(); }
     app.client.state.threads.retain(|k, _| [ &muted, &archived, &current ].contains(&k));
+    let summary = &mut app.client.state.threads.get_mut(&muted).expect("muted fixture").summary;
+    summary.spawned_by = None;
     app.client.set_muted(&muted, true);
     app.client.archive(&archived);
+    app.pump_demo();
     app.ui.muted_open = false;
     app.ui.archived_open = false;
     settle(&ctx, &mut app);

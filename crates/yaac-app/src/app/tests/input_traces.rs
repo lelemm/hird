@@ -282,6 +282,7 @@ impl Window {
         let ctx = egui::Context::default();
         crate::anchors::enable(true);
         let mut app = demo_app(&ctx);
+        reveal_dialog_rows(&mut app);
         (trace.setup)(&ctx, &mut app);
         if let Some(n) = trace.passes {
             ctx.options_mut(|o| o.max_passes = std::num::NonZeroUsize::new(n).expect("a pass"));
@@ -971,7 +972,7 @@ fn library() -> Vec<Trace> {
             vec![(300.0, answer("first-reply"))],
         ])),
         // Round 13: Paste as text on the painted button.
-        t("r13 long paste, Paste as text", long_paste_up, click_held(0.0, anchor("composer.paste.text"), 60.0)),
+        t("r13 long paste, Paste as text", long_paste_up, click_held(0.0, anchor("composer.paste.large.text"), 60.0)),
         // Round 13: a focusing release with Ctrl+Down, then text and IME, in one batch.
         t("r13 terminal mixed order", terminal_search_focused, cat(vec![
             vec![(0.0, Step::Move(at(|ctx, app| {
@@ -990,7 +991,7 @@ fn library() -> Vec<Trace> {
         t("r14 OS paste reply after a click in Search", outstanding_os_paste, cat(vec![whole(0.0, search()), vec![(6.0, Step::Raw(egui::Event::Paste("old-reply".into())))]])),
         // Round 14: Paste as text over a selection, then one Undo.
         t("r14 Paste as text over a selection, Undo", long_paste_over_selection, cat(vec![
-            click_held(0.0, anchor("composer.paste.text"), 60.0),
+            click_held(0.0, anchor("composer.paste.large.text"), 60.0),
             click_held(200.0, at(|ctx, app| {
                 let d = app.client.state.selected_thread().cloned().map(DraftRef::Thread).expect("a thread");
                 ctx.read_response(crate::composer::composer_id(&d)).map(|r| r.rect.left_top() + egui::vec2(40.0, 10.0)).expect("the composer")
@@ -1031,7 +1032,7 @@ fn library() -> Vec<Trace> {
         t("r16 terminal tab double-click", terminal_search_focused, {
             let tab = at(|ctx, app| {
                 let s = app.browsers.terms.session_ids()[0];
-                crate::anchors::snapshot(ctx).get(&format!("strip.tab.{s}")).map(|a| a.visual.center()).expect("the terminal tab")
+                crate::anchors::snapshot(ctx).get(&format!("terminal.panel.tab.{s}")).map(|a| a.visual.center()).expect("the terminal tab")
             });
             cat(vec![click_held(0.0, tab.clone(), 40.0), vec![(100.0, Step::Down(tab.clone())), (140.0, Step::Up(tab))]])
         }),
