@@ -1313,7 +1313,10 @@ pub(crate) fn header_menu(app: &mut YaacApp, s: &Section, h: &yaac_core::sidebar
                 (Some(sidebar_discovery::NO_OLDER), None)
             } else { (None, None) };
             if let Some(label) = status {
-                let item = MenuRow { disabled: true, reason, ..MenuRow::new(label).id("section.olderStatus") };
+                let item = MenuRow {
+                    disabled: true, detail: reason.clone(), reason,
+                    ..MenuRow::new(label).id("section.olderStatus")
+                };
                 push(Entry::Item(item), None);
             }
         }
@@ -1323,6 +1326,7 @@ pub(crate) fn header_menu(app: &mut YaacApp, s: &Section, h: &yaac_core::sidebar
             let mut item = MenuRow::new(label).id("section.showOlder");
             if let Some(reason) = sidebar_discovery::older_unavailable(&app.client.state, scope) {
                 item.disabled = true;
+                item.detail = Some(reason.into());
                 item.reason = Some(reason.into());
             }
             push(Entry::Item(item), Some(Do::Older));
