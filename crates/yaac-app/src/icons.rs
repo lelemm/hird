@@ -11,6 +11,8 @@ use crate::theme::Palette;
 
 /// Icons are drawn at Material Design's high-emphasis opacity (87%), never fully opaque —
 /// the owner's choice, for every icon, mark and logo.
+use yaac_core::design::drawn::spinner as spin;
+
 pub(crate) const ICON_OPACITY: f32 = 0.87;
 
 /// The painter an icon draws with: [`ICON_OPACITY`] applied once (an icon drawn by another
@@ -47,7 +49,7 @@ fn mark_with_speed(p: &Painter, c: Pos2, d: f32, m: Mark, speed: Speed, pal: &Pa
     let p = &soft(p);
     if m == Mark::Running {
         match speed {
-            Speed::Ultrafast => return spinner_turning(p, c, d, pal.ultrafast, 0.35),
+            Speed::Ultrafast => return spinner_turning(p, c, d, pal.ultrafast, f64::from(spin::PERIOD_ULTRAFAST)),
             Speed::Fast => return spinner_turning(p, c, d, pal.fast, SPINNER_TURN_FAST),
             Speed::Standard => {}
         }
@@ -86,10 +88,10 @@ fn mark_with_speed(p: &Painter, c: Pos2, d: f32, m: Mark, speed: Speed, pal: &Pa
 const SPINNER_FRAME: std::time::Duration = std::time::Duration::from_millis(33);
 
 /// Seconds per turn: slow and calm, but visibly moving.
-const SPINNER_TURN: f64 = 2.5;
+const SPINNER_TURN: f64 = spin::PERIOD as f64;
 
 /// Seconds per turn of a running turn in fast mode (D125): a little quicker.
-pub(crate) const SPINNER_TURN_FAST: f64 = 1.8;
+pub(crate) const SPINNER_TURN_FAST: f64 = spin::PERIOD_FAST as f64;
 
 /// Tray visibility is tracked by YAAC. The viewport reports minimization and occlusion.
 pub(crate) fn set_spinner_window_hidden(ctx: &egui::Context, hidden: bool) {
@@ -113,8 +115,8 @@ pub(crate) fn spinner(p: &Painter, c: Pos2, d: f32, col: Color32) {
 /// The spinner, turning once every `turn` seconds.
 pub(crate) fn spinner_turning(p: &Painter, c: Pos2, d: f32, col: Color32, turn: f64) {
     let p = &soft(p);
-    let r = d * 0.38;
-    let w = (d * 0.12).max(1.5);
+    let r = d * spin::RADIUS;
+    let w = (d * spin::STROKE).max(spin::STROKE_MIN);
     let ctx = p.ctx();
     let tray_hidden = ctx.data(|data| data.get_temp(spinner_visibility_id())).unwrap_or(false);
     let (t, window_visible) = ctx.input(|i| (i.time, spinner_window_visible(i.viewport(), tray_hidden)));
@@ -123,7 +125,7 @@ pub(crate) fn spinner_turning(p: &Painter, c: Pos2, d: f32, col: Color32, turn: 
     let n = 24;
     let pts: Vec<Pos2> = (0..=n)
         .map(|i| {
-            let a = start + (i as f32 / n as f32) * TAU * 0.75;
+            let a = start + (i as f32 / n as f32) * TAU * spin::ARC;
             pos2(c.x + r * a.cos(), c.y + r * a.sin())
         })
         .collect();
@@ -246,10 +248,10 @@ pub(crate) fn warning(p: &Painter, c: Pos2, d: f32, col: Color32, ink: Color32) 
 
 pub(crate) fn dashed_circle(p: &Painter, c: Pos2, r: f32, s: Stroke) {
     let p = &soft(p);
-    let n = 8;
+    let n = yaac_core::design::drawn::dashed_circle::DASHES;
     for i in 0..n {
         let a0 = i as f32 / n as f32 * TAU;
-        let a1 = a0 + TAU / n as f32 * 0.55;
+        let a1 = a0 + TAU / n as f32 * yaac_core::design::drawn::dashed_circle::DASH;
         let pts: Vec<Pos2> = (0..=4).map(|k| {
             let a = a0 + (a1 - a0) * k as f32 / 4.0;
             c + vec2(a.cos(), a.sin()) * r
@@ -288,12 +290,9 @@ pub(crate) fn question(p: &Painter, c: Pos2, d: f32, col: Color32) {
 /// two read apart in greyscale; the colour is the caller's (the fast yellow when on).
 pub(crate) fn bolt(p: &Painter, c: Pos2, d: f32, filled: bool, col: Color32) {
     let p = &soft(p);
-    let h = d / 2.0;
-    let w = h * 0.62;
-    // The six corners, from the top: down to the left corner, in to the lower notch, down to
-    // the bottom tip, up to the right corner, in to the upper notch.
-    let v = [(0.30, -1.0), (-0.50, 0.12), (-0.02, 0.12), (-0.30, 1.0), (0.50, -0.12), (0.02, -0.12)];
-    let pts: Vec<Pos2> = v.iter().map(|&(x, y)| pos2(c.x + x * w * 2.0, c.y + y * h)).collect();
+    use yaac_core::design::drawn::bolt;
+    // The six corners of the shared table, from the top.
+    let pts: Vec<Pos2> = bolt::POINTS.iter().map(|&[x, y]| pos2(c.x + x * d, c.y + y * d)).collect();
     if filled {
         // A concave outline: filled as four triangles.
         let mut mesh = egui::Mesh::default();
@@ -305,7 +304,7 @@ pub(crate) fn bolt(p: &Painter, c: Pos2, d: f32, filled: bool, col: Color32) {
         }
         p.add(Shape::mesh(mesh));
     } else {
-        p.add(Shape::closed_line(pts, Stroke::new((d * 0.08).max(1.2), col)));
+        p.add(Shape::closed_line(pts, Stroke::new((d * bolt::STROKE).max(bolt::STROKE_MIN), col)));
     }
 }
 
