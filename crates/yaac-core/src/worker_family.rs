@@ -1,9 +1,9 @@
 //! Worker relationships as seen by the window. Absence in the hub's index is not proof
 //! that a parent or its native session was deleted.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{HashMap, HashSet};
 
-use yaac_protocol::{ThreadState, ThreadSummary};
+use yaac_protocol::{Address, ThreadState, ThreadSummary};
 
 use crate::{ThreadKey, state::AppState};
 
@@ -22,23 +22,33 @@ pub fn is_worker(summary: &ThreadSummary) -> bool {
 
 /// The cached parent relationship used for display.
 pub fn parent(state: &AppState, summary: &ThreadSummary) -> Option<Parent> {
-    let Some(address) = summary.spawned_by.as_ref() else {
-        return summary.subagent.is_some().then_some(Parent::Unavailable);
+    match &summary.spawned_by {
+        Some(address) => Some(indexed_parent(state, address).0),
+        None => summary.subagent.is_some().then_some(Parent::Unavailable),
+    }
+}
+
+fn indexed_parent<'a>(
+    state: &'a AppState,
+    address: &Address,
+) -> (Parent, Option<&'a ThreadSummary>) {
+    let Some(key) = ThreadKey::from_address(address) else {
+        return (Parent::Unavailable, None);
     };
-    Some(
-        match state.key_of(address).and_then(|key| state.summary(&key)) {
-            Some(parent) if parent.archived => Parent::Archived,
-            Some(_)
-                if address
-                    .target()
-                    .and_then(|id| state.target(&id))
-                    .is_some_and(|target| target.connected() && target.commands_current) =>
-            {
-                Parent::Active
-            }
-            _ => Parent::Unavailable,
-        },
-    )
+    let Some(summary) = state.summary(&key) else {
+        return (Parent::Unavailable, None);
+    };
+    let relation = if summary.archived {
+        Parent::Archived
+    } else if state
+        .target(&key.target)
+        .is_some_and(|t| t.connected() && t.commands_current)
+    {
+        Parent::Active
+    } else {
+        Parent::Unavailable
+    };
+    (relation, Some(summary))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,51 +58,66 @@ pub(crate) enum Ancestry {
     Unavailable,
 }
 
-/// Reuse ancestry walks across an entire sidebar projection.
-#[derive(Default)]
-pub(crate) struct Ancestors(BTreeMap<ThreadKey, Ancestry>);
-
-impl Ancestors {
-    pub(crate) fn of(&mut self, state: &AppState, worker: &ThreadKey) -> Ancestry {
-        let mut current = worker.clone();
-        let mut path = Vec::new();
-        let mut visited = BTreeSet::new();
-        let mut ancestry = loop {
-            if let Some(known) = self.0.get(&current) {
-                break *known;
-            }
-            if !visited.insert(current.clone()) {
-                break Ancestry::Unavailable;
-            }
-            let Some(summary) = state.summary(&current) else {
-                break Ancestry::Unavailable;
-            };
-            let relation = parent(state, summary);
-            if relation == Some(Parent::Archived) {
-                break Ancestry::Archived;
-            }
-            let Some(next) = summary
-                .spawned_by
-                .as_ref()
-                .and_then(|address| state.key_of(address))
-            else {
-                break if relation.is_some() {
-                    Ancestry::Unavailable
-                } else {
-                    Ancestry::Linked
-                };
-            };
-            path.push((current, relation == Some(Parent::Unavailable)));
-            current = next;
-        };
-        self.0.insert(current, ancestry);
-        for (key, unavailable) in path.into_iter().rev() {
-            if unavailable && ancestry == Ancestry::Linked {
-                ancestry = Ancestry::Unavailable;
-            }
-            self.0.insert(key, ancestry);
+impl Ancestry {
+    fn through(self, parent: Parent) -> Self {
+        match (self, parent) {
+            (Self::Archived, _) | (_, Parent::Archived) => Self::Archived,
+            (Self::Unavailable, _) | (_, Parent::Unavailable) => Self::Unavailable,
+            (Self::Linked, Parent::Active) => Self::Linked,
         }
-        ancestry
+    }
+}
+
+/// Resolve each distinct parent address once per sidebar projection. Linked workers
+/// in a large sibling set share a cache hit and never start their own ancestry walk.
+#[derive(Default)]
+pub(crate) struct Ancestors<'a>(HashMap<&'a Address, (Parent, Ancestry)>);
+
+impl<'a> Ancestors<'a> {
+    pub(crate) fn of(
+        &mut self,
+        state: &'a AppState,
+        worker: &'a ThreadSummary,
+    ) -> (Option<Parent>, Ancestry) {
+        let Some(mut address) = worker.spawned_by.as_ref() else {
+            return if worker.subagent.is_some() {
+                (Some(Parent::Unavailable), Ancestry::Unavailable)
+            } else {
+                (None, Ancestry::Linked)
+            };
+        };
+        if let Some(&(parent, ancestry)) = self.0.get(address) {
+            return (Some(parent), ancestry);
+        }
+        let mut path = Vec::new();
+        let mut visited = HashSet::new();
+        let (mut parent, mut ancestry) = loop {
+            if let Some(&cached) = self.0.get(address) {
+                break cached;
+            }
+            let (parent, summary) = indexed_parent(state, address);
+            if parent != Parent::Archived
+                && let Some(next) = summary.and_then(|s| s.spawned_by.as_ref())
+                && visited.insert(address)
+            {
+                path.push((address, parent));
+                address = next;
+                continue;
+            }
+            let tail = match summary {
+                Some(s) if s.spawned_by.is_none() && s.subagent.is_none() => Ancestry::Linked,
+                _ => Ancestry::Unavailable,
+            };
+            let ancestry = tail.through(parent);
+            self.0.insert(address, (parent, ancestry));
+            break (parent, ancestry);
+        };
+        for (edge, immediate) in path.into_iter().rev() {
+            parent = immediate;
+            ancestry = ancestry.through(parent);
+            self.0.insert(edge, (parent, ancestry));
+        }
+        (Some(parent), ancestry)
     }
 }
 
@@ -118,7 +143,7 @@ pub fn protected(
 /// Explain why the normal parent or root controls may be absent when reviewing a worker.
 pub fn notice(state: &AppState, key: &ThreadKey) -> Option<&'static str> {
     let summary = state.summary(key)?;
-    let ancestry = Ancestors::default().of(state, key);
+    let (_, ancestry) = Ancestors::default().of(state, summary);
     if ancestry == Ancestry::Archived {
         return Some(
             "This worker belongs to an archived thread. You can read its history or open its parent in Archived.",
