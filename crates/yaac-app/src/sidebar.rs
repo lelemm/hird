@@ -717,19 +717,7 @@ fn status(ui: &mut egui::Ui, app: &mut YaacApp, now: i64, room: Rect, actions: &
     let painted = ux_side::usage_cluster(ui, &p, rect, st, &usage, hub, &plan);
     crate::anchors::record(ui.ctx(), "sidebar.footer.status", painted);
     let resp = resp.on_hover_text("Usage and hub");
-    let forced = app.ui.limits_tip_force.is_some();
-    let mut popup = ux_side::placed(ux_side::popup(egui::Popup::from_toggle_button_response(&resp)), resp.rect).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
-    if forced {
-        popup = popup.open(true);
-    }
-    let mut demo = false;
-    if let Some(shown) = popup.show(|ui| {
-        ux_side::surface_frame(&p, space::S).show(ui, |ui| {
-            demo = status_popover(ui, app, &panel, resp.id, actions);
-        });
-    }) {
-        crate::anchors::record(ui.ctx(), "menu.surface.sidebar.usage", crate::anchors::Anchor { visual: shown.response.rect, hit: None, text: None });
-    }
+    let demo = show_status_popover(ui, app, &panel, &resp, actions);
     if demo {
         open_demo(ui.ctx(), app);
         egui::Popup::close_id(ui.ctx(), popup_id);
@@ -737,6 +725,24 @@ fn status(ui: &mut egui::Ui, app: &mut YaacApp, now: i64, room: Rect, actions: &
     if app.demo.is_some() {
         demo_menu(ui, app, &resp, actions);
     }
+}
+
+/// The Usage and hub popover belongs to the same button in either sidebar mode.
+pub(crate) fn show_status_popover(ui: &egui::Ui, app: &YaacApp, panel: &yaac_core::limits::Panel, resp: &egui::Response, actions: &mut Vec<Action>) -> bool {
+    let forced = app.ui.limits_tip_force.is_some();
+    let mut popup = ux_side::placed(ux_side::popup(egui::Popup::from_toggle_button_response(resp)), resp.rect).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+    if forced {
+        popup = popup.open(true);
+    }
+    let mut demo = false;
+    if let Some(shown) = popup.show(|ui| {
+        ux_side::surface_frame(&app.p, space::S).show(ui, |ui| {
+            demo = status_popover(ui, app, panel, resp.id, actions);
+        });
+    }) {
+        crate::anchors::record(ui.ctx(), "menu.surface.sidebar.usage", crate::anchors::Anchor { visual: shown.response.rect, hit: None, text: None });
+    }
+    demo
 }
 
 /// The popover's content: each account (glyph, every window's bar and exact value, its

@@ -258,12 +258,7 @@ fn status(ui: &mut egui::Ui, app: &mut YaacApp, panel: &yaac_core::limits::Panel
     }
     crate::anchors::record(ui.ctx(), "sidebar.footer.status", ux::Painted { visual: rect, hit: rect, text: None });
     let resp = resp.on_hover_text(if f.reachable { "Usage and hub: hub running" } else { "Usage and hub: the hub cannot be reached" });
-    let mut demo = false;
-    ux_side::placed(ux_side::popup(egui::Popup::from_toggle_button_response(&resp)), resp.rect).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-        ux_side::surface_frame(&p, space::S).show(ui, |ui| {
-            demo = crate::sidebar::status_popover(ui, app, panel, resp.id, actions);
-        });
-    });
+    let demo = crate::sidebar::show_status_popover(ui, app, panel, &resp, actions);
     if demo {
         crate::sidebar::open_demo(ui.ctx(), app);
         egui::Popup::close_id(ui.ctx(), popup_id);
