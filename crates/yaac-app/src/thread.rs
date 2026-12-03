@@ -324,10 +324,11 @@ fn header_view(ui: &mut egui::Ui, p: &Palette, key: &ThreadKey, h: &HeaderView, 
             } else {
                 egui::Popup::menu(&response)
             };
-            crate::ux_side::placed(crate::ux_side::popup(popup), response.rect)
+            let popup = crate::ux_side::popup(popup).frame(crate::ux_side::surface_frame(p, space::M));
+            crate::ux_side::placed(popup, response.rect)
                 .show_surface("chat", |ui| {
                     let p = p.on_raised();
-                    ui.set_max_width(yaac_core::design::menu::WIDTH.min(width));
+                    ui.set_max_width((yaac_core::design::menu::WIDTH.min(width) - 2.0 * space::M).max(1.0));
                     for (index, value) in h.breadcrumb.iter().map(String::as_str).chain(model).enumerate() {
                         let text = crate::cards::role_label(ui, value, text::UI, p.text2).rect;
                         crate::ux_side::record_visible(ui, format!("thread.details.value.{index}"),
