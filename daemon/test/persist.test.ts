@@ -330,6 +330,41 @@ test("a completed op survives a lost reply and a torn following record", async (
   }
 });
 
+test("operations return the same detached outcome during fsync, on duplicates and after restart", async () => {
+  const { disk, persistence, file, cleanup } = fixture();
+  const name = file("ops.jsonl");
+  const ops = new OpLog(name, persistence);
+  const live = { limits: { depth: 1 } };
+  const initial = ops.run("mesh/policy", "A", async () => live);
+  const repeated = ops.run("mesh/policy", "A", async () => assert.fail("A would run twice"));
+  try {
+    const begin = await disk.waitForSync(0);
+    begin.sync.resolve();
+    const end = await disk.waitForSync(1);
+    live.limits.depth = 2;
+    end.sync.resolve();
+    const result = await initial;
+    assert.deepEqual(result, { limits: { depth: 1 } });
+    result.limits.depth = 3;
+    assert.deepEqual(await repeated, { limits: { depth: 1 } });
+    disk.releaseAll();
+    await ops.run("mesh/policy", "B", async () => { live.limits.depth = 4; return live; });
+    assert.deepEqual(await ops.run("mesh/policy", "A", async () => assert.fail("A would run twice")), { limits: { depth: 1 } });
+    await ops.close();
+    fs.writeFileSync(name, disk.durable.get(end.fd)!);
+    const reopened = new OpLog(name, new Persistence(() => {}));
+    try {
+      assert.deepEqual(await reopened.run("mesh/policy", "A", async () => assert.fail("A would run twice")), { limits: { depth: 1 } });
+    } finally {
+      await reopened.close();
+    }
+  } finally {
+    disk.releaseAll();
+    await persistence.close();
+    cleanup();
+  }
+});
+
 test("a partial operation begin has no effect and does not allow a later begin", async () => {
   const { disk, persistence, file, cleanup } = fixture();
   const log = file("ops.jsonl");

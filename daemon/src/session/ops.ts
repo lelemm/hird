@@ -113,7 +113,14 @@ export class OpLog {
     if (used !== undefined && used !== method) {
       throw new RpcError("invalid_params", `opId ${opId} was used for ${used}`);
     }
-    if (pending) return await pending.result as T;
+    if (pending) {
+      try {
+        return structuredClone(await pending.result) as T;
+      } catch (error) {
+        if (error instanceof RpcError) throw new RpcError(error.code, error.message, structuredClone(error.data));
+        throw error;
+      }
+    }
 
     // Reserve before any async yield (including reconciliation and the begin barrier).
     const result = Promise.resolve().then(() => this.perform(method, opId, rec, act));
@@ -157,15 +164,18 @@ export class OpLog {
         }
       }
       try {
-        await write({ op: opId, phase: "end", outcome, at: Date.now() });
+        // Keep the exact wire value. The action can return live objects that change during fsync.
+        const entry = JSON.stringify({ op: opId, phase: "end", outcome, at: Date.now() } satisfies Line);
+        await writer.append(`${entry}\n`);
+        outcome = (JSON.parse(entry) as Extract<Line, { phase: "end" }>).outcome;
       } catch {
         throw this.unknown(method, opId);
       }
       record.outcome = outcome;
     }
-    if (outcome.ok) return outcome.result as T;
+    if (outcome.ok) return structuredClone(outcome.result) as T;
     const error = outcome.error;
-    throw new RpcError(error.code, error.message, error.data);
+    throw new RpcError(error.code, error.message, structuredClone(error.data));
   }
 
   get ready(): Promise<void> {
