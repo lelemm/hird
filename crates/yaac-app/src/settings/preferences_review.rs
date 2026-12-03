@@ -332,7 +332,19 @@ fn about_remote_pc_update_from_a_mismatched_hello_requires_a_verified_live_ident
     assert!(requests(&screen).is_empty());
 
     demo.set_hello_fixture(older, "lab-hub", "Lab");
-    screen.app.client.rebind(Box::new(demo));
+    screen.app.client.rebind(Box::new(demo.clone()));
+    screen.frame(vec![]);
+    assert_eq!(screen.app.pc_update_identity(), Err("Reconnect to this hub first."));
+    assert!(requests(&screen).is_empty());
+
+    // Release 1083 holds ordinary requests through rebind while the hub is still older.
+    // An explicit reconnect creates a fresh client and completes hello on that route.
+    screen.app.client = yaac_core::client::Client::new(
+        Box::new(demo),
+        own,
+        yaac_protocol::ClientId::new("settings-update-fresh-client"),
+    );
+    screen.app.pump_demo();
     screen.frame(vec![]);
     assert_eq!(screen.app.pc_update_identity(), Ok("lab-hub"));
     screen.tab_to(opener);

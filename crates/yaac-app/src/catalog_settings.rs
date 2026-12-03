@@ -124,6 +124,10 @@ pub(crate) struct Settings {
 }
 
 impl Settings {
+    pub(crate) fn confirming_removal(&self) -> bool {
+        self.confirmation && self.draft.is_some()
+    }
+
     fn busy(&self) -> bool {
         self.imported.is_some() || self.pending.is_some()
     }

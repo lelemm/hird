@@ -888,12 +888,12 @@ pub(crate) fn bottom(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, k
                 };
                 let row = ui.horizontal(|ui| {
                     ui.set_min_height(yaac_core::design::control::HEIGHT);
-                    let r = ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let r = ui.with_layout(egui::Layout::right_to_left(egui::Align::Center).with_main_wrap(true), |ui| {
                         buttons(ui, &mut submit);
                         let actions_rect = ui.min_rect();
                         crate::anchors::record(ui.ctx(), "composer.actions", crate::anchors::Anchor { visual: actions_rect, hit: None, text: None });
                         // The hint takes what the buttons leave, on the left.
-                        if let Some(h) = &hint {
+                        if let Some(h) = &hint && ui.available_width() > 0.0 {
                             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                                 ui.add(egui::Label::new(egui::RichText::new(h).font(theme::ui(tx::CAPTION.size)).color(p.text2)).truncate());
                             });
