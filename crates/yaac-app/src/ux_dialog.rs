@@ -1118,6 +1118,9 @@ pub(crate) fn part_rect(ctx: &egui::Context, dialog: &str, part: &str) -> Option
 #[derive(Clone, Debug)]
 struct OpenDialog {
     id: String,
+    /// This opening's identity: a dialog of the same kind opened again is another instance
+    /// (an asynchronous reply bound to the first is not for it).
+    instance: u64,
     opener: Option<Id>,
     last: u64,
     want: Option<Id>,
@@ -1193,6 +1196,8 @@ pub(crate) fn show_with(ctx: &egui::Context, p: &Palette, v: &DialogView, mut em
     let trigger = ctx.data(|d| d.get_temp::<(Id, u64)>(menu_trigger_key())).filter(|(_, at)| at + 2 >= pass).map(|(t, _)| t);
     let opening = opening_focus(ctx, v, base);
     let mut continued = false;
+    // The identity the next opening gets.
+    let next_instance = ctx.data(|d| d.get_temp::<u64>(Id::unique("ux-dialog-instances"))).unwrap_or(0) + 1;
     // An embedded region tells its controls once it has drawn: until then the opening focus is
     // not settled (it may be one of them).
     let measured = v.body.iter().all(|b| match b {
@@ -1208,7 +1213,7 @@ pub(crate) fn show_with(ctx: &egui::Context, p: &Palette, v: &DialogView, mut em
                     open.remove(i);
                 }
                 let want = opening;
-                open.push(OpenDialog { id: v.id.clone(), opener: trigger.or(focused), last: pass, want, held: None });
+                open.push(OpenDialog { id: v.id.clone(), instance: next_instance, opener: trigger.or(focused), last: pass, want, held: None });
                 fresh = true;
                 open.len() - 1
             }
@@ -1233,6 +1238,9 @@ pub(crate) fn show_with(ctx: &egui::Context, p: &Palette, v: &DialogView, mut em
         }
         o.want
     });
+    if fresh {
+        ctx.data_mut(|d| d.insert_temp(Id::unique("ux-dialog-instances"), next_instance));
+    }
     if continued {
         ctx.data_mut(|d| {
             let c = d.get_temp_mut_or_default::<(u64, Vec<String>)>(continued_key());
@@ -1388,10 +1396,11 @@ pub(crate) fn any_open(ctx: &egui::Context) -> bool {
     ctx.data(|d| d.get_temp::<Open>(open_key())).is_some_and(|o| o.iter().any(|o| o.last + 1 >= pass))
 }
 
-/// The dialog on top of the window (shown last pass or this one), by its host id.
-pub(crate) fn top_open(ctx: &egui::Context) -> Option<String> {
+/// The dialog on top of the window (shown last pass or this one): its host id and the
+/// identity of this opening.
+pub(crate) fn top_open(ctx: &egui::Context) -> Option<(String, u64)> {
     let pass = ctx.cumulative_pass_nr();
-    ctx.data(|d| d.get_temp::<Open>(open_key())).and_then(|o| o.iter().rev().find(|o| o.last + 1 >= pass).map(|o| o.id.clone()))
+    ctx.data(|d| d.get_temp::<Open>(open_key())).and_then(|o| o.iter().rev().find(|o| o.last + 1 >= pass).map(|o| (o.id.clone(), o.instance)))
 }
 
 /// Whether a dialog was painted in this pass.

@@ -60,6 +60,19 @@ pub(crate) struct CommanderUi {
     keys: Keys,
 }
 
+#[cfg(test)]
+impl CommanderUi {
+    /// Tests: the highlighted entry.
+    pub(crate) fn cursor(&self) -> Option<usize> {
+        self.menu.cursor
+    }
+
+    /// Tests: the query field's widget.
+    pub(crate) fn query_widget() -> egui::Id {
+        query_id()
+    }
+}
+
 /// Arrows, Enter, Esc and Backspace-on-empty, taken by the dispatcher.
 #[derive(Clone, Copy, Debug, Default)]
 struct Keys {
@@ -200,7 +213,7 @@ pub(crate) fn dispatch(app: &mut YaacApp, ctx: &egui::Context) {
             app.ui.set.keys.recording = None;
         } else {
             if let Some(c) = crate::keyboard::capture(app, ctx) {
-                app.ui.pending_capture = Some(c);
+                crate::keyboard::commit(app, c);
             }
             return;
         }
@@ -219,11 +232,6 @@ pub(crate) fn dispatch(app: &mut YaacApp, ctx: &egui::Context) {
     }
     let in_text = ctx.text_edit_focused();
     if let Some(c) = &mut app.ui.commander {
-        // With a click in the pass the Commander may close on it: the keys it would take are
-        // given back for the next frame instead — the Commander takes them then if it is still
-        // open, else what holds the keys after the click does.
-        let clicked = ctx.input(|i| i.events.iter().any(|e| matches!(e, Event::PointerButton { .. })));
-        let before = ctx.input(|i| i.events.clone());
         let empty_step = c.query.is_empty() && c.step.is_some();
         let back_focused = c.step.is_some() && (c.back_focused || ctx.memory(|m| m.has_focus(back_id())));
         let (keys, focus) = ctx.input_mut(|i| {
@@ -240,16 +248,10 @@ pub(crate) fn dispatch(app: &mut YaacApp, ctx: &egui::Context) {
                 back,
             }, focus)
         });
-        if clicked {
-            let after = ctx.input(|i| i.events.clone());
-            let mut rest = after.iter().peekable();
-            app.ui.redeliver.extend(before.into_iter().filter(|e| if rest.peek() == Some(&e) { rest.next(); false } else { true }));
-        } else {
-            c.keys = keys;
-            if let Some(id) = focus {
-                c.back_focused = id == back_id();
-                ctx.memory_mut(|m| m.request_focus(id));
-            }
+        c.keys = keys;
+        if let Some(id) = focus {
+            c.back_focused = id == back_id();
+            ctx.memory_mut(|m| m.request_focus(id));
         }
     }
     let commander_open = app.ui.commander.is_some();
@@ -258,7 +260,7 @@ pub(crate) fn dispatch(app: &mut YaacApp, ctx: &egui::Context) {
     // Each command pressed, and whether its chord still works with the caret in a text field
     // (only then may it put the caret in the composer: a plain key pressed again must reach
     // the command, not the draft).
-    let mut hits: Vec<(Cmd, bool, Event)> = Vec::new();
+    let mut hits: Vec<(Cmd, bool)> = Vec::new();
     ctx.input_mut(|i| {
         i.events.retain(|e| {
             // This chord acts on the focused file selection before the global attachment shortcut.
@@ -287,48 +289,25 @@ pub(crate) fn dispatch(app: &mut YaacApp, ctx: &egui::Context) {
             if repeat && !matches!(cmd, Cmd::NextThread | Cmd::PrevThread | Cmd::ZoomIn | Cmd::ZoomOut) {
                 return false;
             }
-            hits.push((cmd, chord.works_in_text(), e.clone()));
+            hits.push((cmd, chord.works_in_text()));
             false
         });
     });
-    // They act at the end of the pass, once its clicks have taken effect (`run_pending`).
-    app.ui.pending_commands.extend(hits.into_iter().map(|(cmd, type_after, event)| (cmd, type_after, card.clone(), event)));
+    // They act right after (`run_pending`), once the paste and the tab switcher have taken theirs.
+    app.ui.pending_commands.extend(hits.into_iter().map(|(cmd, type_after)| (cmd, type_after, card.clone())));
     if app.ui.menu.is_some() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
-        // With a click in the pass, the menu may close on it: Esc then acts at the pass's end
-        // (`YaacApp::run_shortcuts`) — on the menu if it is still open, else on what holds the
-        // keys after the click.
-        if ctx.input(|i| i.events.iter().any(|e| matches!(e, Event::PointerButton { .. }))) {
-            app.ui.menu_esc = true;
-        } else {
-            app.ui.menu = None;
-        }
+        app.ui.menu = None;
     }
 }
 
-/// Runs the commands the dispatcher matched this pass, at its end — or none of them, when a
-/// dialog owns the input by then (`owned`: one this pass's clicks opened or brought on
-/// screen): those keys were the dialog's.
-///
-/// `late`: at the pass's end, after its clicks. Each command then resolves its target as it is
-/// now — the thread (in `run`), the request card focused now rather than at the pass's start —
-/// and stands down when a click gave the key to another receiver (a field or a terminal its
-/// chord does not work in, the recorder): the key is delivered to that receiver next frame.
-pub(crate) fn run_pending(app: &mut YaacApp, ctx: &egui::Context, owned: bool, late: bool, actions: &mut Vec<Action>) {
+/// Runs the commands the dispatcher matched this pass — none when a dialog owns the window
+/// (`owned`): those keys are the dialog's.
+pub(crate) fn run_pending(app: &mut YaacApp, ctx: &egui::Context, owned: bool, actions: &mut Vec<Action>) {
     let pending = std::mem::take(&mut app.ui.pending_commands);
     if owned {
         return;
     }
-    let (in_text, in_terminal) = (ctx.text_edit_focused(), crate::terminal_ui::focused(ctx));
-    let recording = app.ui.set.keys.recording.is_some();
-    for (cmd, type_after, card, event) in pending {
-        let card = if late { app.ui.card_focus.clone() } else { card };
-        // The pass's click gave the key to another receiver — a field or a terminal its chord
-        // does not work in, or the recorder it armed: the key goes to that receiver, next
-        // frame, once (the dispatcher took it against the focus before the click).
-        if late && ((in_text && !type_after) || (in_terminal && !app.ui.bindings.works_in_terminal(cmd)) || recording) {
-            app.ui.redeliver.push(event);
-            continue;
-        }
+    for (cmd, type_after, card) in pending {
         if cmd == Cmd::Commander && let Some(palette) = app.ui.commander.take() {
             palette.return_focus(ctx);
             continue;
@@ -1041,7 +1020,7 @@ mod tests {
             let mut output = ctx.run_ui(egui::RawInput { screen_rect, events, ..egui::RawInput::default() }, |ui| {
                 let mut actions = Vec::new();
                 dispatch(&mut app, ui.ctx());
-                run_pending(&mut app, ui.ctx(), false, false, &mut actions);
+                run_pending(&mut app, ui.ctx(), false, &mut actions);
                 show(ui.ctx(), &mut app, &mut actions);
                 assert!(actions.is_empty());
             });

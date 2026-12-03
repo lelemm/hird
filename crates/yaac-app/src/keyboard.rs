@@ -18,13 +18,15 @@ pub(crate) struct KeysUi {
     pub recording: Option<Cmd>,
     /// A recorded chord another command has: (for, chord, the other).
     pub conflict: Option<(Cmd, Chord, Cmd)>,
+    /// This pass: the armed chip was drawn inside the page's visible area.
+    pub armed_in_view: bool,
 }
 
 /// While recording: takes the next key press (or mouse side button). Esc cancels,
 /// Backspace or Delete alone clears the command's keys.
 pub(crate) fn capture(app: &mut YaacApp, ctx: &egui::Context) -> Option<Captured> {
     let cmd = app.ui.set.keys.recording?;
-    let mut got: Option<(Capture, Event)> = None;
+    let mut got: Option<Capture> = None;
     ctx.input_mut(|i| {
         i.events.retain(|e| {
             if got.is_some() {
@@ -40,15 +42,15 @@ pub(crate) fn capture(app: &mut YaacApp, ctx: &egui::Context) -> Option<Captured
                     } else {
                         Capture::Chord(crate::commander::chord_of(*key, *modifiers))
                     };
-                    got = Some((c, e.clone()));
+                    got = Some(c);
                     false
                 }
                 Event::PointerButton { button: egui::PointerButton::Extra1, pressed: true, .. } => {
-                    got = Some((Capture::Chord(Chord::mouse(MouseButton::Back)), e.clone()));
+                    got = Some(Capture::Chord(Chord::mouse(MouseButton::Back)));
                     false
                 }
                 Event::PointerButton { button: egui::PointerButton::Extra2, pressed: true, .. } => {
-                    got = Some((Capture::Chord(Chord::mouse(MouseButton::Forward)), e.clone()));
+                    got = Some(Capture::Chord(Chord::mouse(MouseButton::Forward)));
                     false
                 }
                 // Typed text is not a chord.
@@ -57,7 +59,7 @@ pub(crate) fn capture(app: &mut YaacApp, ctx: &egui::Context) -> Option<Captured
             }
         });
     });
-    got.map(|(capture, event)| Captured { cmd, capture, event })
+    got.map(|capture| Captured { cmd, capture })
 }
 
 /// What the recorder took: Esc cancels, Backspace / Delete clear, anything else is the chord.
@@ -68,13 +70,11 @@ pub(crate) enum Capture {
     Chord(Chord),
 }
 
-/// A key the recorder took this pass, for `cmd`, with the event it came from: committed when
-/// the shortcuts act, if the recorder still owns the keys then (`commit`).
+/// A key the recorder took, for `cmd` (`commit`).
 #[derive(Clone, Debug)]
 pub(crate) struct Captured {
     pub cmd: Cmd,
     pub capture: Capture,
-    pub event: Event,
 }
 
 /// Commits what the recorder took.
@@ -132,11 +132,17 @@ pub(crate) fn page(ui: &mut egui::Ui, app: &mut YaacApp) {
         "Every command is also in the Commander. Click a key to record a new one: Esc cancels, Backspace clears. Keys without Ctrl or Alt act only when no text field has focus.",
         &p,
     ));
+    app.ui.set.keys.armed_in_view = false;
     for g in Group::ALL {
         widgets::heading(ui, g.label());
         for d in COMMANDS.iter().filter(|d| d.group == g) {
             row(ui, app, d);
         }
+    }
+    // A control you cannot see is not listening: capture ends when the armed chip is not in
+    // the page's visible area (scrolled away, or not drawn).
+    if !app.ui.set.keys.armed_in_view {
+        app.ui.set.keys.recording = None;
     }
 }
 
@@ -180,8 +186,13 @@ fn row(ui: &mut egui::Ui, app: &mut YaacApp, d: &'static cmds::CommandDef) {
                 app.ui.bindings.label(cmd)
             };
             let r = key_chip(ui, &p, &text, true, recording);
+            if recording && ui.clip_rect().intersects(r.rect) {
+                app.ui.set.keys.armed_in_view = true;
+            }
             if r.clicked() {
                 app.ui.set.keys.recording = if recording { None } else { Some(cmd) };
+                // Armed by a click on it: it is in view.
+                app.ui.set.keys.armed_in_view |= !recording;
                 app.ui.set.keys.conflict = None;
             }
             // While a terminal has focus only commands with this on reach YAAC (P338).

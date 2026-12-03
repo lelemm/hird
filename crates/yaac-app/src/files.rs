@@ -78,7 +78,8 @@ pub(crate) enum Clip {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PasteTarget {
     pub focus: Option<egui::Id>,
-    pub dialog: Option<String>,
+    /// The dialog and its opening (a reopened dialog of the same kind is another instance).
+    pub dialog: Option<(String, u64)>,
 }
 
 /// A worker's result.

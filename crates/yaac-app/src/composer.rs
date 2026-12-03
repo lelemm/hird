@@ -364,11 +364,22 @@ fn chips(ui: &mut egui::Ui, app: &mut YaacApp, d: &DraftRef, chips: &[ChipView],
         let len = app.files.large_paste.as_ref().map_or(0, |lp| lp.text.len());
         ui.horizontal_wrapped(|ui| {
             ui.label(widgets::secondary(format!("The pasted text is long ({}).", human_size(len as u64)), &p));
-            if widgets::plain(ui, &p, "Attach as a file", None).clicked() {
+            let anchored = |ui: &egui::Ui, r: egui::Response, part: &str| {
+                crate::anchors::record(ui.ctx(), format!("composer.paste.{part}"), crate::anchors::Anchor { visual: r.rect, hit: Some(r.rect), text: None });
+                r.clicked()
+            };
+            let r = widgets::plain(ui, &p, "Attach as a file", None);
+            if anchored(ui, r, "file") {
                 actions.push(Action::LargePaste(true));
             }
-            if widgets::plain(ui, &p, "Paste as text", None).clicked() {
+            let r = widgets::plain(ui, &p, "Paste as text", None);
+            if anchored(ui, r, "text") {
                 actions.push(Action::LargePaste(false));
+            }
+            // Cancel (or Esc): nothing is pasted, the draft is left alone.
+            let r = widgets::plain(ui, &p, "Cancel", None);
+            if anchored(ui, r, "cancel") || ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+                actions.push(Action::LargePasteCancel);
             }
         });
         ui.add_space(4.0);
