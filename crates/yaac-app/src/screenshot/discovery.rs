@@ -1,8 +1,8 @@
-//! Baselines for the existing sidebar's discovery-heavy states.
+//! Discovery-heavy baseline and review scenes.
 
 use yaac_core::attention::AttentionMap;
 use yaac_core::demo::threads;
-use yaac_core::design::{row, space};
+use yaac_core::design::{Interaction, row, space};
 use yaac_core::state::{AppState, ViewPref};
 use yaac_core::{ThreadKey, time};
 use yaac_protocol::{
@@ -16,6 +16,7 @@ pub(super) fn at_min(id: &str) -> bool {
     matches!(
         id,
         "discovery-baseline@min" | "discovery-baseline@min-no-project"
+            | "discovery@min" | "discovery@min-no-project"
     )
 }
 
@@ -141,6 +142,15 @@ pub(super) fn setup(app: &mut YaacApp, id: &str) {
         }
         state.upsert_summary(&focused.target, thread);
     }
+    if id == "discovery@one-of-forty" {
+        for n in 5..40 {
+            let thread = session(
+                state, &focused.target, format!("scratch-active-{n}"),
+                &format!("Review experiment {n}"), temp_folder, 650 + n * 40,
+            );
+            state.upsert_summary(&focused.target, thread);
+        }
+    }
     for (n, (folder, title)) in [
         ("/scratch/indexer", "Read a search trace"),
         ("/scratch/indexer", "Try indexing a fixture"),
@@ -204,9 +214,35 @@ pub(super) fn setup(app: &mut YaacApp, id: &str) {
     );
     state.upsert_summary(&focused.target, muted);
 
-    app.ui.sidebar.collapsed = id == "discovery-baseline@strip";
+    app.ui.sidebar.collapsed = id.ends_with("@strip");
     app.ui.grouping.project = !id.ends_with("no-project");
     match id {
+        "discovery@projects" | "discovery@strip" | "discovery@min" => {
+            app.ui.sidebar_discovery.projects_open = true;
+        }
+        "discovery@ungrouped" => {
+            app.ui.grouping.project = false;
+            app.ui.grouping.machine = false;
+            app.ui.grouping.worktree = false;
+        }
+        "discovery@sessions" | "discovery@hover" | "discovery@focus" | "discovery@pressed" => {
+            let attention = AttentionMap::compute(&app.client.state);
+            let sections = crate::sidebar::sections_for_query(app, &attention, STORY_NOW, "");
+            let section = sections.iter()
+                .find(|section| section.header.as_ref().is_some_and(|header| header.left == api.name))
+                .expect("the API fixture has a sidebar section");
+            if id.ends_with("@sessions") {
+                app.ui.sidebar_discovery.revealed_sections.insert(section.id.clone());
+            } else {
+                let state = Interaction {
+                    hovered: id.ends_with("@hover"),
+                    focused: id.ends_with("@focus"),
+                    pressed: id.ends_with("@pressed"),
+                    ..Default::default()
+                };
+                crate::ux_side::set_forced(vec![(format!("sidebar.group.{}.discovered", section.id), state)]);
+            }
+        }
         "discovery-baseline@folders" => show_section(app, false, |header| header.temporary),
         "discovery-baseline@temp-actions" => show_section(app, true, |header| header.temporary),
         "discovery-baseline@paused" => show_section(app, true, |header| header.left == paused.name),

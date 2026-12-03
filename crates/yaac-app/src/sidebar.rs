@@ -6,6 +6,7 @@ use yaac_core::attention::{AttentionMap, Mark};
 use yaac_core::commands::Cmd;
 use yaac_core::design::{Interaction, control, icon, radius, row, space, text};
 use yaac_core::sidebar::{NeedsCycle, Section, SectionKind, hub_footer, needs_you, sections};
+use yaac_core::sidebar_discovery;
 use yaac_core::thread_menu::{MenuAction, MenuEntry, thread_menu};
 use yaac_core::state::Selection;
 
@@ -24,6 +25,7 @@ const INSET: f32 = row::INSET;
 
 enum Line<'a> {
     Head(&'a Section),
+    Discovered(&'a Section),
     Row(&'a Section, usize),
 }
 
@@ -36,18 +38,19 @@ pub(crate) fn new_thread_in_section(app: &YaacApp, section: &Section) -> Option<
         return None;
     }
     let header = section.header.as_ref()?;
-    let first = &section.rows.first()?.key;
-    if section.rows.iter().any(|row| row.key.target != first.target) {
+    let keys = section.action_keys();
+    let first = keys.first()?;
+    if keys.iter().any(|key| key.target != first.target) {
         return None;
     }
     let state = &app.client.state;
     let project = state.project_of(first).filter(|p| {
         (app.ui.grouping.project || app.ui.grouping.worktree)
-            && section.rows.iter().all(|row| state.project_of(&row.key) == Some(*p))
+            && keys.iter().all(|key| state.project_of(key) == Some(*p))
     });
     let worktree = if app.ui.grouping.worktree && project.is_some() {
         let checkout = |key| yaac_core::moving::current(state, key).and_then(|d| d.worktree);
-        checkout(first).filter(|root| section.rows.iter().all(|row| checkout(&row.key).as_ref() == Some(root)))
+        checkout(first).filter(|root| keys.iter().all(|key| checkout(key).as_ref() == Some(root)))
     } else {
         None
     };
@@ -61,18 +64,16 @@ pub(crate) fn new_thread_in_section(app: &YaacApp, section: &Section) -> Option<
 
 pub(crate) fn sections_for_query(app: &YaacApp, map: &AttentionMap, now: i64, query: &str) -> Vec<Section> {
     let open = yaac_core::sidebar::Open { muted: app.ui.muted_open, archived: app.ui.archived_open };
-    let mut sections = sections(&app.client.state, map, app.ui.grouping, app.ui.ordering, query, open, now, app.zone);
-    for section in &mut sections {
-        if query.trim().is_empty() && is_collapsible_group(section) && app.ui.collapsed_groups.contains(&section.id) {
-            section.collapsed = true;
-            if section.kind == SectionKind::Group
-                && let Some(header) = &mut section.header
-            {
-                header.left = format!("{} · {}", header.left, section.count);
-            }
-        }
-    }
-    sections
+    let sections = sections(&app.client.state, map, app.ui.grouping, app.ui.ordering, query, open, now, app.zone);
+    sidebar_discovery::project(
+        sections,
+        &app.client.state,
+        map,
+        app.ui.grouping,
+        &app.ui.sidebar_discovery,
+        &app.ui.collapsed_groups,
+        !query.trim().is_empty(),
+    )
 }
 
 fn is_collapsible_group(section: &Section) -> bool {
@@ -81,13 +82,19 @@ fn is_collapsible_group(section: &Section) -> bool {
 
 pub(crate) fn can_toggle_section(app: &YaacApp, section: &Section) -> bool {
     (app.ui.search.trim().is_empty() && is_collapsible_group(section))
-        || matches!(section.kind, SectionKind::Muted | SectionKind::Archived)
+        || matches!(section.kind, SectionKind::Muted | SectionKind::Archived | SectionKind::DiscoveredProjects | SectionKind::DiscoveredSessions)
 }
 
 pub(crate) fn toggle_section(app: &mut YaacApp, section: &Section) {
     match section.kind {
         SectionKind::Muted => app.ui.muted_open = !app.ui.muted_open,
         SectionKind::Archived => app.ui.archived_open = !app.ui.archived_open,
+        SectionKind::DiscoveredProjects => {
+            app.ui.sidebar_discovery.projects_open = !app.ui.sidebar_discovery.projects_open;
+        }
+        SectionKind::DiscoveredSessions => {
+            app.ui.sidebar_discovery.toggle_sessions(sidebar_discovery::SESSIONS);
+        }
         _ if is_collapsible_group(section) => {
             if !app.ui.collapsed_groups.remove(&section.id) {
                 app.ui.collapsed_groups.insert(section.id.clone());
@@ -96,6 +103,14 @@ pub(crate) fn toggle_section(app: &mut YaacApp, section: &Section) {
         _ => return,
     }
     app.persist_prefs();
+}
+
+pub(crate) fn toggle_discovered_sessions(app: &mut YaacApp, section: &str) {
+    if app.ui.sidebar_discovery.toggle_sessions(section) {
+        app.ui.collapsed_groups.remove(section);
+    }
+    app.persist_prefs();
+    app.ctx.request_repaint();
 }
 
 /// The hub badge (several saved hubs, P412) after the wordmark, and its menu: each saved hub
@@ -296,6 +311,11 @@ fn list(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, now: i64, area
         }
         first = false;
         for (r, row) in s.visible_rows().iter().enumerate() {
+            if s.discovery.as_ref().is_some_and(|discovery| discovery.caption_at == Some(r)) {
+                let height = yaac_core::design::menu::HEADER;
+                lines.push((y, height, Line::Discovered(s)));
+                y += height;
+            }
             let h = if row.line2.is_some() { ROW2 } else { ROW };
             lines.push((y, h, Line::Row(s, r)));
             y += h;
@@ -335,9 +355,16 @@ fn list(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, now: i64, area
                 if ly + h < view.top() || *ly > view.bottom() {
                     continue;
                 }
+                if let Line::Head(s) = line
+                    && *ly < view.top()
+                    && (s.discovery.as_ref().is_some_and(|d| d.count > 0)
+                        || matches!(s.kind, SectionKind::DiscoveredProjects | SectionKind::DiscoveredSessions))
+                {
+                    continue;
+                }
                 let rect = Rect::from_min_size(pos2(left, origin + ly), vec2(width, *h));
                 let id = match line {
-                    Line::Head(s) | Line::Row(s, _) => &s.id,
+                    Line::Head(s) | Line::Discovered(s) | Line::Row(s, _) => &s.id,
                 };
                 // Where each section is, for dropping dragged rows on it (D144).
                 match app.ui.drop_zones.last_mut() {
@@ -348,6 +375,14 @@ fn list(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, now: i64, area
                     Line::Head(s) => {
                         app.ui.list_heads.push((s.id.clone(), rect));
                         header(ui, app, s, rect, actions);
+                    }
+                    Line::Discovered(s) => {
+                        let text_rect = ui.painter().text(
+                            pos2(rect.left() + row::PAD_X, rect.center().y),
+                            egui::Align2::LEFT_CENTER, "Discovered", ux::font(text::CAPTION), p.text2,
+                        );
+                        ux_side::record_visible(ui, format!("sidebar.group.{}.discovered.caption", s.id),
+                            ux_side::passive(Painted { visual: rect, hit: rect, text: Some(text_rect) }));
                     }
                     Line::Row(s, r) => row(ui, app, s, *r, rect, selected.as_ref(), now, actions),
                 }
@@ -937,18 +972,12 @@ fn search_field(ui: &mut egui::Ui, app: &mut YaacApp, rect: Rect, enabled: bool)
 fn header(ui: &mut egui::Ui, app: &mut YaacApp, s: &Section, rect: Rect, actions: &mut Vec<Action>) {
     let p = app.p;
     let Some(h) = &s.header else { return };
-    let can_toggle = can_toggle_section(app, s) && s.count > 0;
-    // A group's header (and Pinned's) has a menu (D138). A temporary project's also offers
-    // Create project… (D-29).
+    let has_rows = s.count > 0 || s.discovery.as_ref().is_some_and(|d| d.count > 0);
+    let can_toggle = can_toggle_section(app, s) && has_rows;
     let menu = Menu::Header(s.id.clone());
     let discovery = app.client.state.header_discovery(h);
-    let has_menu = h.temporary || discovery.is_some() || (matches!(s.kind, SectionKind::Group | SectionKind::Pinned) && !s.rows.is_empty());
-    let id = egui::Id::unique(("header", s.id.as_str(), rect.top().to_bits()));
-    let resp = ui.interact(rect, id, if has_menu || can_toggle { Sense::click() } else { Sense::hover() });
-    let open_menu = app.ui.menu == Some(menu.clone());
+    let has_menu = h.temporary || discovery.is_some() || (matches!(s.kind, SectionKind::Group | SectionKind::Pinned) && has_rows);
     let anchor = format!("sidebar.group.{}", s.id);
-    let mut st = ux_side::state(&resp, &anchor);
-    st.open |= open_menu;
     let Some(view) = yaac_core::row_view::header(s, can_toggle) else { return };
     let name = view.name.as_str();
     let g = ux_side::GroupHead {
@@ -963,7 +992,37 @@ fn header(ui: &mut egui::Ui, app: &mut YaacApp, s: &Section, rect: Rect, actions
         retry: view.retry,
         menu: has_menu,
     };
-    let painted = ux_side::group_head(ui, &p, rect, st, &g);
+    let eye = view.sessions.as_ref().map(|sessions| ux_side::discovery_eye_hit(ui, rect, &g, sessions.count));
+    let group_hit = eye.map_or(rect, |eye| rect.with_max_x(eye.left() - space::XS));
+    let id = if eye.is_some() || matches!(s.kind, SectionKind::DiscoveredProjects | SectionKind::DiscoveredSessions) {
+        egui::Id::unique(("header-disclosure", s.id.as_str()))
+    } else {
+        egui::Id::unique(("header", s.id.as_str(), rect.top().to_bits()))
+    };
+    let resp = ui.interact(group_hit, id, if has_menu || can_toggle { Sense::click() } else { Sense::hover() });
+    let mut st = ux_side::state(&resp, &anchor);
+    st.open |= app.ui.menu == Some(menu.clone());
+    let mut painted = if eye.is_some() {
+        ux_side::group_head_with_eye(ui, &p, rect, st, &g, eye)
+    } else {
+        ux_side::group_head(ui, &p, rect, st, &g)
+    };
+    painted.whole.hit = group_hit;
+    if let Some((hit, sessions)) = eye.zip(view.sessions.as_ref()) {
+        let eye_anchor = format!("{anchor}.discovered");
+        let eye_id = egui::Id::unique(&eye_anchor);
+        let response = ui.interact(hit, eye_id, Sense::click()).on_hover_text(&sessions.accessible_name);
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &sessions.accessible_name));
+        #[cfg(feature = "desktop")]
+        ui.ctx().accesskit_node_builder(eye_id, |node| node.set_expanded(sessions.revealed));
+        let mut eye_state = ux_side::state(&response, &eye_anchor);
+        eye_state.open = sessions.revealed;
+        let eye = ux_side::discovery_eye(ui, &p, hit, eye_state, sessions.count);
+        ux_side::record_visible(ui, eye_anchor, eye);
+        if response.clicked() {
+            toggle_discovered_sessions(app, &s.id);
+        }
+    }
     // Its Retry (an offline machine's group): the word's hit, as the state sheet records it.
     if let Some(r) = painted.retry {
         ux_side::record_visible(ui, format!("{anchor}.retry"), Painted { visual: r, hit: r, text: None });
@@ -983,6 +1042,10 @@ fn header(ui: &mut egui::Ui, app: &mut YaacApp, s: &Section, rect: Rect, actions
     if can_toggle {
         let label = format!("{} {name}", if s.collapsed { "Expand" } else { "Collapse" });
         resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, !s.collapsed, &label));
+        #[cfg(feature = "desktop")]
+        if eye.is_some() || matches!(s.kind, SectionKind::DiscoveredProjects | SectionKind::DiscoveredSessions) {
+            ui.ctx().accesskit_node_builder(id, |node| node.set_expanded(!s.collapsed));
+        }
     }
     let mut more_clicked = false;
     if let Some(m) = painted.more {
@@ -1023,7 +1086,7 @@ fn header(ui: &mut egui::Ui, app: &mut YaacApp, s: &Section, rect: Rect, actions
 /// A section header's menu (D138): Archive all (N)…, Mute all… over the rows listed in the
 /// section now (filters and "Show only running" apply), with the same confirmation and
 /// skipping as a selection; a temporary project's starts with Create project… and Dismiss all.
-fn header_menu(app: &mut YaacApp, s: &Section, h: &yaac_core::sidebar::Header, resp: &egui::Response, actions: &mut Vec<Action>) {
+pub(crate) fn header_menu(app: &mut YaacApp, s: &Section, h: &yaac_core::sidebar::Header, resp: &egui::Response, actions: &mut Vec<Action>) {
     let menu = Menu::Header(s.id.clone());
     let mut open = app.ui.menu == Some(menu.clone());
     if !open || app.ui.header_menu_drawn {
@@ -1031,7 +1094,7 @@ fn header_menu(app: &mut YaacApp, s: &Section, h: &yaac_core::sidebar::Header, r
     }
     app.ui.header_menu_drawn = true;
     let p = app.p;
-    let keys: Vec<yaac_core::ThreadKey> = s.rows.iter().map(|r| r.key.clone()).collect();
+    let keys = s.action_keys();
     let new_thread = new_thread_in_section(app, s);
     let discovery = app.client.state.header_discovery(h);
     // (entry, what it does)
@@ -1042,6 +1105,7 @@ fn header_menu(app: &mut YaacApp, s: &Section, h: &yaac_core::sidebar::Header, r
         Archive,
         Mute,
         Discovery,
+        DiscoveredSessions,
     }
     let mut entries = Vec::new();
     let mut does = Vec::new();
@@ -1063,6 +1127,10 @@ fn header_menu(app: &mut YaacApp, s: &Section, h: &yaac_core::sidebar::Header, r
     if !keys.is_empty() {
         push(Entry::Item(MenuRow::new(format!("Archive all ({})…", keys.len())).id("section.archiveAll")), Some(Do::Archive));
         push(Entry::Item(MenuRow::new("Mute all…").id("section.muteAll")), Some(Do::Mute));
+    }
+    if let Some(sessions) = s.discovery.as_ref().filter(|d| d.count > 0) {
+        let label = sidebar_discovery::session_label(sessions.count, sessions.revealed);
+        push(Entry::Item(MenuRow::new(label).id("section.discovered")), Some(Do::DiscoveredSessions));
     }
     // A user project's thread discovery (P428), last.
     if let Some((label, _, _)) = &discovery {
@@ -1087,6 +1155,7 @@ fn header_menu(app: &mut YaacApp, s: &Section, h: &yaac_core::sidebar::Header, r
         Some(Do::Dismiss) => actions.extend(keys.iter().map(|k| Action::Dismiss(k.clone(), true))),
         Some(Do::Archive) => actions.push(Action::OpenBulkArchive(keys.clone())),
         Some(Do::Mute) => actions.push(Action::OpenBulkMute(keys.clone())),
+        Some(Do::DiscoveredSessions) => toggle_discovered_sessions(app, &s.id),
         Some(Do::Discovery) => {
             if let Some((_, on, id)) = &discovery {
                 actions.push(Action::ProjectDiscovery(id.clone(), *on));

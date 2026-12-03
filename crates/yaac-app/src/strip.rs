@@ -80,6 +80,7 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, now
     }
     let list = Rect::from_min_max(pos2(side.left(), y), pos2(side.right(), foot));
     let secs = crate::sidebar::sections_for_query(app, map, now, "");
+    app.ui.header_menu_drawn = false;
     let mut hovered: Option<(yaac_core::ThreadKey, Rect)> = None;
     ui.scope_builder(egui::UiBuilder::new().max_rect(list).id_salt("strip-list"), |ui| {
         ui.set_clip_rect(list);
@@ -161,8 +162,30 @@ fn thread_cell(ui: &egui::Ui, app: &YaacApp, c: Rect, st: Interaction, r: &yaac_
 fn label(ui: &mut egui::Ui, app: &mut YaacApp, s: &Section, width: f32, actions: &mut Vec<Action>) {
     let p = app.p;
     let Some(h) = &s.header else { return };
+    if s.kind == SectionKind::DiscoveredProjects {
+        let (outer, _) = ui.allocate_exact_size(vec2(width, CELL), Sense::hover());
+        let hit = Rect::from_center_size(outer.center(), vec2(CELL, CELL));
+        let anchor = "sidebar.group.discovered-projects";
+        let id = egui::Id::unique(anchor);
+        let label = if s.collapsed { format!("Show {} discovered projects", s.count) }
+            else { format!("Hide discovered projects · {}", s.count) };
+        let response = ui.interact(hit, id, Sense::click()).on_hover_text(&label);
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
+        #[cfg(feature = "desktop")]
+        ui.ctx().accesskit_node_builder(id, |node| node.set_expanded(!s.collapsed));
+        let mut interaction = ux_side::state(&response, anchor);
+        interaction.open = !s.collapsed;
+        ux_side::icon_action(ui.painter(), &p, hit, interaction, icon::EYE);
+        ux_side::record_visible(ui, anchor, ux::Painted { visual: hit, hit, text: None });
+        if response.clicked() {
+            crate::sidebar::toggle_section(app, s);
+            ui.ctx().request_repaint();
+        }
+        return;
+    }
     let name = h.left.split(" · ").next().unwrap_or(&h.left).to_owned();
-    let toggles = crate::sidebar::can_toggle_section(app, s) && s.count > 0;
+    let toggles = crate::sidebar::can_toggle_section(app, s)
+        && (s.count > 0 || s.discovery.as_ref().is_some_and(|d| d.count > 0));
     let sense = Sense::click();
     let (outer, resp) = if s.kind == SectionKind::Pinned {
         ui.allocate_exact_size(vec2(width, CELL), sense)
@@ -198,6 +221,18 @@ fn label(ui: &mut egui::Ui, app: &mut YaacApp, s: &Section, width: f32, actions:
     if toggles && resp.clicked() {
         crate::sidebar::toggle_section(app, s);
         ui.ctx().request_repaint();
+    }
+    if h.temporary || s.discovery.as_ref().is_some_and(|d| d.count > 0)
+        || app.client.state.header_discovery(h).is_some_and(|(_, enable, _)| enable)
+    {
+        let menu = Menu::Header(s.id.clone());
+        let keyboard = resp.has_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::F10));
+        if resp.secondary_clicked() || keyboard {
+            ux_side::set_menu_anchor(ui.ctx(), ux_side::opened_at(&resp));
+            app.ui.menu = Some(menu);
+        }
+        crate::sidebar::header_menu(app, s, h, &resp, actions);
+        return;
     }
     // New thread for the section's checkout (plan §8.6: a strip group offers it).
     let Some(new) = crate::sidebar::new_thread_in_section(app, s) else { return };

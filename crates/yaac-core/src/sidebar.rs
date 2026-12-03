@@ -694,7 +694,13 @@ impl Steady {
                 let Some(before) = self.shown.get(&s.id) else { continue };
                 let rank = |k: &ThreadKey| before.iter().position(|b| b == k).unwrap_or(usize::MAX);
                 // A stable sort: new threads keep their fresh order among themselves, at the end.
-                s.rows.sort_by_key(|r| rank(&r.key));
+                if let Some(caption) = s.discovery.as_ref().and_then(|d| d.caption_at) {
+                    let (ordinary, discovered) = s.rows.split_at_mut(caption);
+                    ordinary.sort_by_key(|r| rank(&r.key));
+                    discovered.sort_by_key(|r| rank(&r.key));
+                } else {
+                    s.rows.sort_by_key(|r| rank(&r.key));
+                }
             }
         }
         self.shown = fresh.iter().map(|s| (s.id.clone(), s.rows.iter().map(|r| r.key.clone()).collect())).collect();

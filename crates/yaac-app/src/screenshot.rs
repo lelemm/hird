@@ -154,6 +154,18 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("discovery-baseline@no-project", "sidebar"),
     ("discovery-baseline@min", "sidebar"),
     ("discovery-baseline@min-no-project", "sidebar"),
+    ("discovery", "sidebar"),
+    ("discovery@projects", "sidebar"),
+    ("discovery@sessions", "sidebar"),
+    ("discovery@hover", "sidebar"),
+    ("discovery@focus", "sidebar"),
+    ("discovery@pressed", "sidebar"),
+    ("discovery@one-of-forty", "sidebar"),
+    ("discovery@no-project", "sidebar"),
+    ("discovery@ungrouped", "sidebar"),
+    ("discovery@strip", "sidebar"),
+    ("discovery@min", "sidebar"),
+    ("discovery@min-no-project", "sidebar"),
     ("37", "attach-uploading"),
     ("37@e-min", "attach-uploading"),
     ("37@e-pane", "attach-uploading"),
@@ -1299,7 +1311,7 @@ git diff --check
             app.ui.menu = Some(Menu::Mode);
             app.client.choose_mode(ModeTarget::Thread(fix), "bypass".into());
         }
-        id if id.starts_with("discovery-baseline") => discovery::setup(app, id),
+        id if id.starts_with("discovery") => discovery::setup(app, id),
         "35" => {
             // The sidebar collapsed to the strip, the card of one thread open as on hover.
             app.open(&threads::orchestrator(), None);
