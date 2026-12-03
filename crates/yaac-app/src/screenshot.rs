@@ -205,6 +205,24 @@ const PANE_ZOOM: f32 = 1.5;
 /// The docked Related agents panel needs a window wider than [`crate::shell::NARROW`].
 const DOCKED_SIZE: [f32; 2] = [1280.0, 800.0];
 
+/// The zoom of the shell scenes (`--zoom`, default 1.25): the window is 1280 × 800 points at
+/// it. At 1 a point is a pixel, as in the state sheets and WPF's captures.
+static ZOOM: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x3FA0_0000); // 1.25
+
+pub(crate) fn set_zoom(z: f32) {
+    ZOOM.store(z.to_bits(), std::sync::atomic::Ordering::Relaxed);
+}
+
+pub(crate) fn zoom() -> f32 {
+    f32::from_bits(ZOOM.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// The offscreen window's size in pixels: 1280 × 800 points at [`zoom`].
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a small positive pixel size")]
+pub(crate) fn window_px() -> [u32; 2] {
+    [(DOCKED_SIZE[0] * zoom()).round() as u32, (DOCKED_SIZE[1] * zoom()).round() as u32]
+}
+
 const SETTLE_FRAMES: u32 = 14;
 
 /// The run.
@@ -259,9 +277,9 @@ impl Shots {
                 let img = if sheet {
                     crop(&img, SHEET_SIZE[0] * SHEET_ZOOM, SHEET_SIZE[1] * SHEET_ZOOM)
                 } else if id == "21" {
-                    crop(&img, NARROW_SIZE[0] * 1.25, NARROW_SIZE[1] * 1.25)
+                    crop(&img, NARROW_SIZE[0] * zoom(), NARROW_SIZE[1] * zoom())
                 } else if id.starts_with("pane-docked") {
-                    crop(&img, DOCKED_SIZE[0] * 1.25, DOCKED_SIZE[1] * 1.25)
+                    crop(&img, DOCKED_SIZE[0] * zoom(), DOCKED_SIZE[1] * zoom())
                 } else if id.starts_with("pane-") || id.starts_with("term-") {
                     crop(&img, PANE_SIZE[0] * PANE_ZOOM, PANE_SIZE[1] * PANE_ZOOM)
                 } else {
@@ -310,7 +328,7 @@ impl Shots {
             } else if (id.starts_with("pane-") && !id.starts_with("pane-docked")) || id.starts_with("term-") {
                 PANE_ZOOM
             } else {
-                1.25
+                zoom()
             });
             // Each screen starts from fresh widget memory (scroll positions from the screen
             // before must not carry over).

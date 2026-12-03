@@ -8,7 +8,7 @@
 //!                            what the Windows installer runs (`install`, docs/install.md)
 //! yaac --demo [fleet|fresh]  the window on a scripted in-memory hub
 //!      [--theme dark|light|system] [--host windows|linux]
-//!      [--screenshots <dir> [--only 01,02] [--offscreen]]
+//!      [--screenshots <dir> [--only 01,02] [--offscreen] [--zoom 1.25]]
 //! yaac ... --renderer <id>   start on this renderer once (auto, dx12, vulkan, wgpu-gl, glow,
 //!                            software); see `display`
 //! ```
@@ -251,12 +251,19 @@ fn run_window(args: &[String]) -> ExitCode {
                 i += 1;
             }
             "--offscreen" => offscreen = true,
+            "--zoom" => {
+                match args.get(i + 1).and_then(|z| z.parse::<f32>().ok()).filter(|z| *z > 0.0) {
+                    Some(z) => screenshot::set_zoom(z),
+                    None => eprintln!("yaac: --zoom needs a positive number"),
+                }
+                i += 1;
+            }
             "--only" => {
                 only = args.get(i + 1).map(|s| s.split(',').map(str::to_owned).collect());
                 i += 1;
             }
             "--help" | "-h" => {
-                println!("yaac [--hub <host[:port]>] | yaac hub [--activate|--retire|--reclaim] | yaac --version | yaac quit [--wait-for <exe>] | yaac autostart on|off|status|sync [--start] | yaac remove-data | yaac --demo [fleet|fresh] [--theme dark|light|system] [--host windows|linux] [--screenshots <dir> [--only 01,02] [--offscreen]] [--capture-ui <png> [--theme-file <json>]] [--renderer auto|dx12|vulkan|wgpu-gl|glow|software|windows-wpf]");
+                println!("yaac [--hub <host[:port]>] | yaac hub [--activate|--retire|--reclaim] | yaac --version | yaac quit [--wait-for <exe>] | yaac autostart on|off|status|sync [--start] | yaac remove-data | yaac --demo [fleet|fresh] [--theme dark|light|system] [--host windows|linux] [--screenshots <dir> [--only 01,02] [--offscreen] [--zoom 1.25]] [--capture-ui <png> [--theme-file <json>]] [--renderer auto|dx12|vulkan|wgpu-gl|glow|software|windows-wpf]");
                 return ExitCode::SUCCESS;
             }
             other => eprintln!("ignoring unknown argument {other}"),
