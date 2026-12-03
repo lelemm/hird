@@ -28,6 +28,10 @@ use crate::state::{AppState, NewThreadDraft, SendAs};
 /// `BLOB_CHUNK_MAX`; repeated here because this crate cannot depend on the hub).
 pub const BLOB_CHUNK_MAX: usize = 512 * 1024;
 
+/// Show up to three rows of attachment plates before the composer adds a scroll area.
+pub const VISIBLE_ROWS: usize = 3;
+pub const RETRY: &str = "Retry";
+
 /// A text paste at least this long is offered as a file attachment instead of being inserted
 /// (the composer styles at most this much markdown in place).
 pub const LARGE_PASTE_BYTES: usize = 64 * 1024;

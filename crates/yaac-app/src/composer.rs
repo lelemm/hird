@@ -405,74 +405,167 @@ fn chips(ui: &mut egui::Ui, app: &mut YaacApp, d: &DraftRef, chips: &[ChipView],
     if chips.is_empty() {
         return;
     }
+    use yaac_core::design::{scroll, space};
+
     let sources: Vec<_> = app.client.draft(d).into_iter().flat_map(|draft| draft.attachments.iter())
         .map(|attachment| (attachment.id, attachment.source.clone())).collect();
+    let thumbnails: Vec<_> = chips.iter().map(|chip| {
+        let key = match sources.iter().find(|(id, _)| *id == chip.id).and_then(|(_, source)| source.clone()) {
+            Some(Source::Path { path }) => ThumbKey::Path(path),
+            _ => ThumbKey::Chip(d.clone(), chip.id),
+        };
+        let thumbnail = app.files.thumb(&key);
+        (key, thumbnail)
+    }).collect();
+    let plan = |room| {
+        let plates: Vec<_> = chips.iter().zip(&thumbnails).map(|(chip, (_, thumb))| {
+            AttachmentPlate::measure(ui, &p, chip, chip.image || thumb.is_some(), room)
+        }).collect();
+        let widths: Vec<_> = plates.iter().map(|plate| plate.width).collect();
+        let rows = yaac_core::shell_layout::wrap_rows(room, &widths, space::S, 0..plates.len());
+        (plates, rows)
+    };
+
     let room = ui.available_width();
-    ui.horizontal_wrapped(|ui| {
-        use yaac_core::design::space;
-        ui.spacing_mut().item_spacing = egui::Vec2::splat(space::S);
-        for chip in chips {
-            let thumb_key = match sources.iter().find(|(id, _)| *id == chip.id).and_then(|(_, source)| source.clone()) {
-                Some(Source::Path { path }) => ThumbKey::Path(path),
-                _ => ThumbKey::Chip(d.clone(), chip.id),
-            };
-            let thumbnail = app.files.thumb(&thumb_key);
-            ui.push_id(chip.id, |ui| attachment_plate(ui, &p, d, chip, &thumb_key, thumbnail.as_ref(), room, actions));
+    let (mut plates, mut rows) = plan(room);
+    let limit = attachments::VISIBLE_ROWS;
+    let scrolls = rows.len() > limit;
+    let content_width = if scrolls { room - scroll::GUTTER } else { room };
+    if scrolls {
+        (plates, rows) = plan(content_width);
+    }
+    let row_height = |row: &[usize]| row.iter().map(|&i| plates[i].height).fold(0.0, f32::max);
+    let view_height = rows.iter().take(limit).map(|row| row_height(row)).sum::<f32>()
+        + space::S * rows.len().min(limit).saturating_sub(1) as f32;
+    let total_height = rows.iter().map(|row| row_height(row)).sum::<f32>()
+        + space::S * rows.len().saturating_sub(1) as f32;
+    let mut draw_rows = |ui: &mut egui::Ui| {
+        let (area, _) = ui.allocate_exact_size(egui::vec2(content_width, total_height), egui::Sense::hover());
+        let mut y = area.top();
+        for row in &rows {
+            let mut x = area.left();
+            for &i in row {
+                let plate = &plates[i];
+                let (key, thumbnail) = &thumbnails[i];
+                let rect = egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(plate.width, plate.height));
+                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).id_salt(chips[i].id));
+                child.set_clip_rect(ui.clip_rect().intersect(rect));
+                attachment_plate(&mut child, &p, d, &chips[i], key, thumbnail.as_ref(), plate, rect, actions);
+                x += plate.width + space::S;
+            }
+            y += row_height(row) + space::S;
+        }
+    };
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        if scrolls {
+            let anchor = "composer.attachments.scroll";
+            let mut scroll = egui::ScrollArea::vertical().id_salt(("attachment-rows", d))
+                .max_height(view_height).auto_shrink([false, true])
+                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
+            if let Some(y) = crate::ux_side::take_scroll(ui.ctx(), anchor) {
+                scroll = scroll.vertical_scroll_offset(y);
+            }
+            let out = scroll.show(ui, |ui| {
+                let clip = ui.clip_rect();
+                ui.set_clip_rect(clip.with_max_x(clip.left() + content_width));
+                draw_rows(ui);
+            });
+            crate::ux_side::scrollbar(ui, &p, out.inner_rect, &out, anchor);
+            crate::ux_side::record_visible(ui, "composer.attachments.viewport", crate::anchors::Anchor { visual: out.inner_rect, hit: None, text: None });
+        } else {
+            draw_rows(ui);
         }
     });
-    ui.add_space(yaac_core::design::space::S);
+    ui.add_space(space::S);
+}
+
+struct AttachmentPlate {
+    width: f32,
+    height: f32,
+    name_room: f32,
+    caption: Option<Arc<egui::Galley>>,
+    progress: Option<f32>,
+    previewable: bool,
+    retry: bool,
+    route: bool,
+}
+
+fn attachment_choices() -> [crate::ux::GroupButton<'static>; 2] {
+    use yaac_core::design::sheet::ButtonVariant::Quiet;
+    [crate::ux::GroupButton::new(Quiet, attachments::SEND_AS_IMAGE, None),
+     crate::ux::GroupButton::new(Quiet, attachments::SEND_AS_FILE, None)]
+}
+
+fn retry_attachment_button() -> crate::ux::ButtonText<'static> {
+    crate::ux::ButtonText { variant: yaac_core::design::sheet::ButtonVariant::Quiet, label: attachments::RETRY, hint: None }
+}
+
+impl AttachmentPlate {
+    fn measure(ui: &egui::Ui, p: &Palette, chip: &ChipView, previewable: bool, room: f32) -> Self {
+        use crate::{ux, ux_side};
+        use yaac_core::design::{control, row, space, text};
+        let retry = matches!(chip.status, ChipStatus::Failed { retry: true, .. });
+        let failed = matches!(chip.status, ChipStatus::Failed { .. });
+        let route = matches!(chip.status, ChipStatus::Ready) && chip.route == ImageRoute::Ask;
+        let end = row::ICON_HIT * if previewable { 2.0 } else { 1.0 }
+            + if retry { ux::button_size(ui, &retry_attachment_button()).x + space::XS } else { 0.0 };
+        let lead = control::HEIGHT_SMALL + space::S;
+        let chrome = space::S * 3.0 + lead + end;
+        let progress = match &chip.status { ChipStatus::Uploading { fraction, .. } => *fraction, _ => None };
+        let caption = chip.status.caption().or_else(|| (chip.route == ImageRoute::AsFileCannotSee).then(|| attachments::CANNOT_SEE_IMAGE.into()));
+        let error_w = if failed { text::CAPTION.size + space::XS } else { 0.0 };
+        let track_w = if progress.is_some() { control::METER_W + space::S } else { 0.0 };
+        let caption_width = caption.as_ref().map_or(0.0, |caption| ux_side::width(ui, caption, ux::font(text::CAPTION)) + track_w + error_w);
+        let name_width = ux_side::width(ui, &chip.name, ux::font(text::UI));
+        let minimum_name = ux_side::width(ui, "mmm", ux::font(text::UI));
+        let choices = attachment_choices().map(|choice| ux::button_size(ui, &choice.text).x);
+        let route_width = if route { choices.iter().sum::<f32>() + space::XS } else { 0.0 };
+        let width = (chrome + name_width.max(minimum_name))
+            .max(space::S * 2.0 + lead + caption_width.max(route_width)).ceil().min(room);
+        let detail_room = (width - lead - space::S * 2.0).max(1.0);
+        let caption = caption.map(|caption| {
+            let mut job = egui::text::LayoutJob::single_section(caption.into_owned(), egui::TextFormat {
+                font_id: ux::font(text::CAPTION), color: p.text2, line_height: Some(text::CAPTION.line), ..Default::default()
+            });
+            job.wrap.max_width = (detail_room - error_w - track_w).max(1.0);
+            job.wrap.max_rows = 2;
+            job.wrap.break_anywhere = true;
+            ui.fonts_mut(|f| f.layout_job(job))
+        });
+        let caption_h = caption.as_ref().map_or(0.0, |g| g.size().y.max(text::CAPTION.line));
+        let route_h = if route {
+            let count = yaac_core::shell_layout::action_rows(detail_room, &choices, None, None).rows.len();
+            count as f32 * control::HEIGHT + count.saturating_sub(1) as f32 * space::S
+        } else { 0.0 };
+        let height = if caption.is_some() || route {
+            (row::ONE + caption_h + route_h + space::XS).max(row::TWO)
+        } else { row::ONE };
+        Self { width, height, name_room: (width - chrome).max(1.0), caption, progress, previewable, retry, route }
+    }
 }
 
 #[allow(clippy::too_many_arguments, reason = "an attachment binds its draft and thumbnail to the action handlers")]
 fn attachment_plate(
     ui: &mut egui::Ui, p: &Palette, draft: &DraftRef, chip: &ChipView, thumb_key: &ThumbKey,
-    thumbnail: Option<&egui::TextureHandle>, room: f32, actions: &mut Vec<Action>,
+    thumbnail: Option<&egui::TextureHandle>, plate: &AttachmentPlate, rect: egui::Rect, actions: &mut Vec<Action>,
 ) {
-    use crate::ux::{self, GroupButton};
-    use crate::ux_side;
+    use crate::{ux, ux_side};
     use yaac_core::design::{control, icon, radius, row, space, text};
-    use yaac_core::design::sheet::ButtonVariant::Quiet;
 
     let p = p.on_raised();
     let status = &chip.status;
-    let previewable = chip.image || thumbnail.is_some();
-    let retry = matches!(status, ChipStatus::Failed { retry: true, .. });
     let failed = matches!(status, ChipStatus::Failed { .. });
-    let route = matches!(status, ChipStatus::Ready) && chip.route == ImageRoute::Ask;
-    let choices = [GroupButton::new(Quiet, attachments::SEND_AS_IMAGE, None), GroupButton::new(Quiet, attachments::SEND_AS_FILE, None)];
-    let retry_button = ux::ButtonText { variant: Quiet, label: "Retry", hint: None };
-    let retry_width = if retry { ux::button_size(ui, &retry_button).x + space::XS } else { 0.0 };
-    let end = row::ICON_HIT * if previewable { 2.0 } else { 1.0 } + retry_width;
-    let lead = control::HEIGHT_SMALL + space::S;
-    let chrome = space::S * 3.0 + lead + end;
-    let progress = match status { ChipStatus::Uploading { fraction, .. } => *fraction, _ => None };
-    let caption = status.caption().or_else(|| (chip.route == ImageRoute::AsFileCannotSee).then(|| attachments::CANNOT_SEE_IMAGE.into()));
-    let label_width = ux_side::width(ui, &chip.name, ux::font(text::UI));
-    let track_w = if progress.is_some() { control::METER_W + space::S } else { 0.0 };
-    let caption_width = caption.as_ref().map_or(0.0, |caption| ux_side::width(ui, caption, ux::font(text::CAPTION)) + track_w + if failed { text::CAPTION.size + space::XS } else { 0.0 });
-    let choice_widths = choices.map(|choice| ux::button_size(ui, &choice.text).x);
-    let choice_width = if route { choice_widths.iter().sum::<f32>() + space::XS } else { 0.0 };
-    let width = (label_width.max(caption_width).max(choice_width) + chrome).ceil().min(room);
-    let body_width = (width - chrome).max(1.0);
-    let caption_ink = p.text2;
     let error_w = if failed { text::CAPTION.size + space::XS } else { 0.0 };
-    let caption = caption.map(|caption| crate::ux_dialog::wrapped(ui, &caption, text::CAPTION, caption_ink, (body_width - track_w - error_w).max(1.0)));
-    let detail_h = caption.as_ref().map_or(0.0, |g| g.size().y);
-    let route_h = if route {
-        let rows = yaac_core::shell_layout::action_rows(body_width, &choice_widths, None, None).rows.len();
-        rows as f32 * control::HEIGHT + rows.saturating_sub(1) as f32 * space::S
-    } else { 0.0 };
-    let height = if detail_h > 0.0 || route {
-        (text::UI.line + detail_h + route_h + space::S * 2.0).max(row::TWO)
-    } else { row::ONE };
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
+    let track_w = if plate.progress.is_some() { control::METER_W + space::S } else { 0.0 };
+    let retry_button = retry_attachment_button();
     ui.painter().rect_filled(rect, radius::CONTROL, p.raised);
     let anchor = format!("composer.attachment.{}", chip.id);
-    let first_line_y = rect.top() + if height == row::ONE { 0.0 } else { space::S };
-    let glyph_center = egui::pos2(rect.left() + space::S + control::HEIGHT_SMALL / 2.0, first_line_y + text::UI.line / 2.0 + if height == row::ONE { control::INPUT_PAD_Y } else { 0.0 });
-    let body_left = rect.left() + space::S + lead;
-    let name = ux_side::elided(ui, &chip.name, &ux::font(text::UI), p.text, body_width);
-    let name_rect = ux_side::put(ui.painter(), name, body_left, first_line_y, if height == row::ONE { row::ONE } else { text::UI.line }, p.text);
+    let center_y = rect.top() + row::ONE / 2.0;
+    let glyph_center = egui::pos2(rect.left() + space::S + control::HEIGHT_SMALL / 2.0, center_y);
+    let body_left = rect.left() + space::S * 2.0 + control::HEIGHT_SMALL;
+    let name = ux_side::elided(ui, &chip.name, &ux::font(text::UI), p.text, plate.name_room);
+    let name_rect = ux_side::put(ui.painter(), name, body_left, rect.top(), row::ONE, p.text);
     let thumb_box = egui::Rect::from_center_size(glyph_center, egui::Vec2::splat(control::HEIGHT_SMALL));
     if let Some(thumbnail) = thumbnail {
         let size = thumbnail.size_vec2();
@@ -484,14 +577,14 @@ fn attachment_plate(
     }
 
     let mut open = false;
-    if previewable {
+    if plate.previewable {
         let value_hit = thumb_box.union(name_rect);
         open = ui.interact(value_hit, ui.scope_id().with(("attachment-value", chip.id)), egui::Sense::CLICK)
             .on_hover_text(&chip.name).clicked();
     }
-    if let Some(caption) = caption {
-        let y = first_line_y + text::UI.line;
-        if let Some(fraction) = progress {
+    if let Some(caption) = &plate.caption {
+        let y = rect.top() + row::ONE;
+        if let Some(fraction) = plate.progress {
             let track = egui::Rect::from_min_size(
                 egui::pos2(body_left, y + (text::CAPTION.line - control::METER_H) / 2.0),
                 egui::vec2(control::METER_W, control::METER_H),
@@ -502,13 +595,14 @@ fn attachment_plate(
         if failed {
             ux::glyph(ui.painter(), egui::pos2(body_left + text::CAPTION.size / 2.0, y + text::CAPTION.line / 2.0), text::CAPTION.size, icon::ERROR, p.failed);
         }
-        ui.painter().galley(egui::pos2(body_left + track_w + error_w, y), caption, caption_ink);
+        ui.painter().galley(egui::pos2(body_left + track_w + error_w, y), caption.clone(), p.text2);
     }
-    if route {
-        let at = egui::pos2(body_left, first_line_y + text::UI.line);
-        let row_rect = egui::Rect::from_min_size(at, egui::vec2(body_width, control::HEIGHT));
+    if plate.route {
+        let at = egui::pos2(body_left, rect.top() + row::ONE + plate.caption.as_ref().map_or(0.0, |g| g.size().y.max(text::CAPTION.line)));
+        let row_rect = egui::Rect::from_min_max(at, rect.right_bottom() - egui::vec2(space::S, space::XS));
         ui.scope_builder(egui::UiBuilder::new().max_rect(row_rect).layout(egui::Layout::top_down(egui::Align::Min)), |ui| {
-            for (i, r) in ux::action_group(ui, &p, &choices, None, None).decisions {
+            for (i, r) in ux::action_group(ui, &p, &attachment_choices(), None, None).decisions {
+                if r.gained_focus() { r.scroll_to_me(None); }
                 crate::ux_side::record_visible(ui, format!("{anchor}.route.{i}"), crate::anchors::Anchor { visual: r.rect, hit: Some(r.rect), text: None });
                 if r.clicked() {
                     actions.push(Action::SendAs(draft.clone(), chip.id, if i == 0 { SendAs::Image } else { SendAs::File }));
@@ -518,11 +612,11 @@ fn attachment_plate(
     }
 
     let mut right = rect.right() - space::S;
-    let center_y = if route { rect.top() + row::ICON_HIT / 2.0 } else { rect.center().y };
     let mut action = |ui: &mut egui::Ui, id: &str, code: char, tip: &str| {
         let r = egui::Rect::from_min_size(egui::pos2(right - row::ICON_HIT, center_y - row::ICON_HIT / 2.0), egui::Vec2::splat(row::ICON_HIT));
         right = r.left();
         let rb = ui.interact(r, ui.scope_id().with((chip.id, id)), egui::Sense::click());
+        if rb.gained_focus() { rb.scroll_to_me(None); }
         let st = ux::interaction(&rb);
         let painted = ux_side::icon_action(ui.painter(), &p, r, st, code);
         ux_side::record_visible(ui, format!("{anchor}.{id}"), painted);
@@ -533,7 +627,7 @@ fn attachment_plate(
     if action(ui, "remove", icon::CLOSE, remove_tip) {
         actions.push(Action::RemoveAttachment(draft.clone(), chip.id));
     }
-    if previewable {
+    if plate.previewable {
         open |= action(ui, "preview", icon::EYE, "Open image");
     }
     if open {
@@ -543,10 +637,11 @@ fn attachment_plate(
         };
         actions.push(Action::OpenImage(source, chip.name.clone()));
     }
-    if retry {
+    if plate.retry {
         let size = ux::button_size(ui, &retry_button);
-        let rect = egui::Rect::from_min_size(egui::pos2(right - retry_width, center_y - size.y / 2.0), size);
+        let rect = egui::Rect::from_min_size(egui::pos2(right - size.x - space::XS, center_y - size.y / 2.0), size);
         let resp = ui.interact(rect, ui.scope_id().with(("attachment-retry", chip.id)), egui::Sense::click());
+        if resp.gained_focus() { resp.scroll_to_me(None); }
         let painted = ux::paint_button(ui, &p, rect, ux::interaction(&resp), &retry_button);
         ux_side::record_visible(ui, format!("{anchor}.retry"), painted);
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, retry_button.label));
