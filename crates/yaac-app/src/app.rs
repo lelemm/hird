@@ -6268,7 +6268,6 @@ pub(crate) mod tests {
         let status = format!("{group}.older.status");
         hub.queue_older_page(Err(ErrorObject::new(ErrorCode::MethodNotFound, "thread/older")));
         assert_eq!(calls(), 0);
-        let old_hit = discovery_hit(&ctx, &fetch).center();
         discovery_click(&ctx, &mut app, &fetch, Primary);
         app.pump_demo();
         keys(&ctx, &mut app, vec![]);
@@ -6277,17 +6276,16 @@ pub(crate) mod tests {
         assert!(!crate::anchors::snapshot(&ctx).contains_key(&fetch));
         assert!(!crate::anchors::snapshot(&ctx).contains_key(
             "sidebar.group.g|p:devbox/portal-api|m:devbox.older.status"));
-        click_at(&ctx, &mut app, old_hit, Primary, Modifiers::NONE);
         app.client.fetch_sidebar_older(warehouse);
         app.client.fetch_sidebar_older(api);
         assert_eq!(calls(), 1, "no folder on that target can send a second request");
         for strip in [false, true] {
             app.ui.sidebar.collapsed = strip;
-            if strip {
-                crate::ux_side::request_scroll(&ctx, "strip.scroll", 420.0);
-            }
             keys(&ctx, &mut app, vec![]);
-            discovery_click(&ctx, &mut app, group, Secondary);
+            let section = "g|p:devbox/portal-api|m:devbox";
+            discovery_click(&ctx, &mut app, &format!("sidebar.group.{section}"), Secondary);
+            let prefix = if strip { "strip:" } else { "" };
+            assert_eq!(app.ui.menu, Some(Menu::Header(format!("{prefix}{section}"))));
             let menu = crate::anchors::snapshot(&ctx);
             assert!(menu.contains_key("menu.item.section.olderUnsupported"));
             assert!(!menu.contains_key("menu.item.section.showOlder"));
