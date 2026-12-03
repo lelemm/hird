@@ -8,10 +8,10 @@ use crate::{
 };
 use egui::{self, Color32, RichText, Ui};
 use std::{collections::BTreeMap, ops::Range};
-use yaac_code::{DiffLineKind as Kind, DiffRow, DiffView, Highlighted, ScopeClass};
+use yaac_code::{DiffRow, DiffView, Highlighted, ScopeClass};
 use yaac_core::{ThreadKey, attachments::DraftRef};
 use yaac_core::design::{icon, radius, row, scroll, space, text};
-use yaac_core::pane_view::{self, Tool, TreeRow};
+use yaac_core::pane_view::{self, DiffKind as Kind, DiffRowView, Tool, TreeRow};
 use crate::preview_ui::pane_tool;
 
 pub(crate) fn draw(ui: &mut Ui, app: &mut YaacApp, key: &ThreadKey, id: u64) {
@@ -45,7 +45,7 @@ pub(crate) fn draw(ui: &mut Ui, app: &mut YaacApp, key: &ThreadKey, id: u64) {
     }
     let (_, rest) = crate::preview_ui::toolbar(ui, &p, |ui| {
         let reload_button = |ui: &mut Ui, enabled: bool| {
-            widgets::tool_button(ui, &p, p.bg, "Reload (F5)", enabled, false, icons::reload).clicked()
+            pane_tool(ui, &p, Tool::ReloadDocument, enabled).clicked()
         };
         match &kind {
             TabKind::Files => {
@@ -63,8 +63,7 @@ pub(crate) fn draw(ui: &mut Ui, app: &mut YaacApp, key: &ThreadKey, id: u64) {
                 reload = false;
             }
             TabKind::File(path) => {
-                ui.add_space(6.);
-                let w = (ui.available_width() - 28. - 10.).max(0.);
+                let w = (ui.available_width() - row::ICON_HIT - space::S).max(0.);
                 path_label(ui, &p, path, w);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     reload |= reload_button(ui, !loading);
@@ -82,29 +81,25 @@ pub(crate) fn draw(ui: &mut Ui, app: &mut YaacApp, key: &ThreadKey, id: u64) {
                 if state.change.is_none() && n > 0 {
                     state.change = Some(0);
                 }
-                let counter = match (state.change, counts.is_some()) {
-                    (_, false) => String::new(),
-                    (Some(i), true) => format!("{} of {n}", i + 1),
-                    (None, true) => format!("0 of {n}"),
-                };
-                let font = theme::ui(size::SMALL);
-                let counter_w = ui.fonts_mut(|f| f.layout_no_wrap(counter.clone(), font.clone(), p.text2)).size().x + 10.;
-                let switch_w = segmented_width(ui, "Unified", "Side by side");
-                let right = switch_w + 6. + 28. * 3. + counter_w + 4. + 2. * 5.;
-                ui.add_space(4.);
-                let path_w = ui.available_width() - right - 6.;
-                if path_w > 12. {
+                let counter = counts.as_ref().map(|_| pane_view::diff_change_count(state.change, n));
+                let font = ux::font(text::CAPTION);
+                let switch_w = segmented_width(ui);
+                let counter_w = counter.as_ref().map_or(0., |label| ux_side::width(ui, label, font.clone()));
+                let controls = switch_w + row::ICON_HIT * 3. + space::XS * 3.;
+                let spare = ui.available_width() - controls;
+                let show_counter = counter.is_some() && spare >= counter_w + space::XS;
+                let path_w = spare - if show_counter { counter_w + space::XS } else { 0. } - space::XS;
+                if path_w > space::L {
                     path_label(ui, &p, path, path_w);
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 2.;
                     reload |= reload_button(ui, !loading);
-                    ui.add_space(4.);
-                    next |= widgets::tool_button(ui, &p, p.bg, "Next change (F7)", n > 0, false, |pa, c, d, col| icons::arrow_vertical(pa, c, d, col, false)).clicked();
-                    ui.add_sized([counter_w, 28.], egui::Label::new(egui::RichText::new(&counter).font(font.clone()).color(p.text2)).selectable(false));
-                    prev |= widgets::tool_button(ui, &p, p.bg, "Previous change (Shift+F7)", n > 0, false, |pa, c, d, col| icons::arrow_vertical(pa, c, d, col, true)).clicked();
-                    ui.add_space(6.);
-                    if let Some(side) = segmented(ui, &p, "Unified", "Side by side", app.browsers.side_by_side) {
+                    next |= pane_tool(ui, &p, Tool::NextChange, n > 0).clicked();
+                    if show_counter && let Some(counter) = counter {
+                        ui.add_sized([counter_w, row::ONE], egui::Label::new(RichText::new(counter).font(font).color(p.text2)).selectable(false));
+                    }
+                    prev |= pane_tool(ui, &p, Tool::PreviousChange, n > 0).clicked();
+                    if let Some(side) = segmented(ui, &p, app.browsers.side_by_side) {
                         app.browsers.side_by_side = side;
                     }
                 });
@@ -144,46 +139,50 @@ pub(crate) fn draw(ui: &mut Ui, app: &mut YaacApp, key: &ThreadKey, id: u64) {
 /// A worktree path in the secondary colour, cut at its start to fit.
 fn path_label(ui: &mut Ui, p: &Palette, path: &str, width: f32) {
     let g = widgets::elided_start(ui, path, &theme::ui(size::SMALL), p.text2, width);
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(g.size().x, 28.), egui::Sense::hover());
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(g.size().x, row::ONE), egui::Sense::hover());
     ui.painter().galley(egui::pos2(rect.left(), rect.center().y - g.size().y / 2.), g, p.text2);
     resp.on_hover_text(path);
 }
 
-fn segmented_width(ui: &Ui, left: &str, right: &str) -> f32 {
-    let font = theme::ui(size::SMALL);
-    let w = |s: &str| ui.fonts_mut(|f| f.layout_no_wrap(s.to_owned(), font.clone(), Color32::WHITE)).size().x + 16.;
-    w(left) + w(right) + 4.
+fn segment_width(ui: &Ui, label: &str) -> f32 {
+    ux_side::width(ui, label, ux::font(text::CAPTION)) + space::S * 2.
 }
 
-/// A two-segment switch on a quiet track; returns the new choice when one is clicked.
-fn segmented(ui: &mut Ui, p: &Palette, left: &str, right: &str, on_right: bool) -> Option<bool> {
-    let font = theme::ui(size::SMALL);
-    let total = segmented_width(ui, left, right);
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(total, 26.), egui::Sense::hover());
-    ui.painter().rect_filled(rect, 6., widgets::blend(p.bg, p.selected, 0.7));
-    let mut x = rect.left() + 2.;
-    let mut pick = None;
-    for (label, right_side) in [(left, false), (right, true)] {
-        let g = ui.fonts_mut(|f| f.layout_no_wrap(label.to_owned(), font.clone(), p.text));
-        let seg = egui::Rect::from_min_size(egui::pos2(x, rect.top() + 2.), egui::vec2(g.size().x + 16., rect.height() - 4.));
-        x = seg.right();
-        let resp = ui.interact(seg, ui.scope_id().with(("segment", label)), egui::Sense::click());
-        let selected = on_right == right_side;
-        if selected {
-            ui.painter().rect_filled(seg, 5., if p.dark { p.multi } else { p.bg });
-        } else if resp.hovered() {
-            ui.painter().rect_filled(seg, 5., widgets::blend(p.bg, p.selected, 0.9));
+fn segmented_width(ui: &Ui) -> f32 {
+    segment_width(ui, pane_view::DIFF_UNIFIED) + space::XS + segment_width(ui, pane_view::DIFF_SIDE_BY_SIDE)
+}
+
+fn segmented(ui: &mut Ui, p: &Palette, side: bool) -> Option<bool> {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(segmented_width(ui), row::ONE), egui::Sense::hover());
+    let mut x = rect.left();
+    let mut change = None;
+    for (label, anchor, right) in [
+        (pane_view::DIFF_UNIFIED, "pane.diff.layout.unified", false),
+        (pane_view::DIFF_SIDE_BY_SIDE, "pane.diff.layout.side-by-side", true),
+    ] {
+        let hit = egui::Rect::from_min_size(egui::pos2(x, rect.top()), egui::vec2(segment_width(ui, label), row::ONE));
+        x = hit.right() + space::XS;
+        let resp = ui.interact(hit, ui.scope_id().with(anchor), egui::Sense::click());
+        let mut st = ux::interaction(&resp);
+        st.focused &= ux_side::last_input_was_key(ui.ctx());
+        st.selected = side == right;
+        let st = ux_side::or(st, ux_side::forced(anchor));
+        if let Some(fill) = if st.selected { Some(p.selected) } else if st.hovered { Some(p.hover) } else { None } {
+            ui.painter().rect_filled(hit, radius::CONTROL, fill);
         }
-        let ink = if selected || resp.hovered() { p.text } else { p.text2 };
-        ui.painter().galley(seg.center() - g.size() / 2., g, ink);
-        if resp.has_focus() {
-            ui.painter().rect_stroke(seg, 5., egui::Stroke::new(2., p.focus), egui::StrokeKind::Inside);
+        if st.focused {
+            ux::focus_ring(ui.painter(), hit, p.focus);
         }
-        if resp.clicked() && !selected {
-            pick = Some(right_side);
+        let ink = if st.selected || st.hovered { p.text } else { p.text2 };
+        let g = ux_side::galley(ui, label, ux::font(text::CAPTION), ink);
+        let label_rect = ux_side::put(ui.painter(), g.clone(), hit.center().x - g.size().x / 2., hit.top(), row::ONE, ink);
+        ux_side::record_visible(ui, anchor, ux::Painted { visual: hit, hit, text: Some(label_rect) });
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, side == right, label));
+        if resp.clicked() && right != side {
+            change = Some(right);
         }
     }
-    pick
+    change
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -201,6 +200,15 @@ fn body(ui: &mut Ui, app: &mut YaacApp, key: &ThreadKey, kind: &TabKind, doc: Op
             app.preview_ui.file_focus = Some(ui.scope_id().with(("selection", path)));
             let side = app.browsers.side_by_side && matches!(doc.as_ref(), Document::Diff(_));
             let view = Layout { doc: &doc, side };
+            if let Some(diff) = view.diff() {
+                for &i in &diff.fold_indices {
+                    if let Some(DiffRowView::Fold(fold)) = view.row(state, state.display_index(i))
+                        && ux_side::forced(&fold.anchor()).open
+                    {
+                        state.expanded.insert(i, fold.count);
+                    }
+                }
+            }
             if let Some(excerpt) = viewer(ui, &view, state, jump, &p, path) {
                 let draft = DraftRef::Thread(key.clone());
                 let edit = crate::composer::composer_id(&draft);
@@ -506,58 +514,78 @@ struct Layout<'a> {
     doc: &'a Document,
     side: bool,
 }
+
 struct Cell<'a> {
     src: &'a Highlighted,
-    index: usize,
-    kind: Kind,
-    words: &'a [Range<usize>],
+    view: pane_view::DiffCell<'a>,
 }
+
 impl<'a> Layout<'a> {
     fn diff(&self) -> Option<&DiffView> {
         match self.doc {
-            Document::Diff(d) => Some(if self.side {
-                &d.side_by_side
-            } else {
-                &d.unified
-            }),
+            Document::Diff(d) => Some(if self.side { &d.side_by_side } else { &d.unified }),
             _ => None,
         }
     }
+
     fn count(&self, state: &Viewer) -> usize {
         match self.doc {
             Document::File(f) => f.lines.len(),
-            Document::Diff(_) => {
-                self.diff().unwrap().rows.len() + state.expanded.values().sum::<usize>()
-            }
-            _ => 0,
+            Document::Diff(_) => self.diff().unwrap().rows.len() + state.expanded.values().sum::<usize>(),
+            Document::Notice(_) => 0,
         }
     }
-    fn row(&self, state: &Viewer, row: usize) -> Option<DiffRow> {
+
+    fn row(&self, state: &Viewer, row: usize) -> Option<DiffRowView> {
         let (base, offset) = state.base(row);
-        match *self.diff()?.rows.get(base)? {
-            DiffRow::Fold {
-                old_start,
-                new_start,
-                ..
-            } if state.expanded.contains_key(&base) => Some(DiffRow::Line {
-                old: Some(old_start + offset),
-                new: Some(new_start + offset),
+        Some(match *self.diff()?.rows.get(base)? {
+            DiffRow::Line { old, new } => DiffRowView::Line { old, new },
+            DiffRow::Fold { old_start, new_start, .. } if offset != 0 => DiffRowView::Line {
+                old: Some(old_start + offset - 1), new: Some(new_start + offset - 1),
+            },
+            DiffRow::Fold { count, old_start, new_start } => DiffRowView::Fold(pane_view::DiffFold {
+                id: pane_view::DiffFoldId { old_start, new_start },
+                count,
+                expanded: state.expanded.contains_key(&base),
             }),
-            other => Some(other),
+        })
+    }
+
+    fn row_top(&self, state: &Viewer, row: usize) -> f32 {
+        let folds = self.diff().map_or(0, |view| {
+            let (base, offset) = state.base(row);
+            view.fold_indices.partition_point(|&fold| fold < base) + usize::from(offset > 0)
+        });
+        row as f32 * text::MONO.line + folds as f32 * (row::ACTIVITY - text::MONO.line)
+    }
+
+    fn row_at(&self, state: &Viewer, point: f32) -> usize {
+        let mut first = 0;
+        let mut end = self.count(state);
+        while first < end {
+            let mid = first + (end - first) / 2;
+            if self.row_top(state, mid + 1) <= point {
+                first = mid + 1;
+            } else {
+                end = mid;
+            }
+        }
+        first
+    }
+
+    fn max_line(&self) -> usize {
+        match self.doc {
+            Document::File(f) => f.lines.len(),
+            Document::Diff(d) => d.old.lines.len().max(d.new.lines.len()),
+            Document::Notice(_) => 0,
         }
     }
+
     fn cell(&self, state: &Viewer, row: usize, right: bool) -> Option<Cell<'a>> {
-        match self.doc {
-            Document::File(src) => Some(Cell {
-                src,
-                index: row,
-                kind: Kind::Context,
-                words: &[],
-            }),
+        let (src, line, kind, words) = match self.doc {
+            Document::File(src) => (src, row, Kind::Context, &[][..]),
             Document::Diff(d) => {
-                let DiffRow::Line { old, new } = self.row(state, row)? else {
-                    return None;
-                };
+                let DiffRowView::Line { old, new } = self.row(state, row)? else { return None };
                 let use_new = if self.side { right } else { new.is_some() };
                 let (src, index, inline, other, change) = if use_new {
                     (&d.new, new?, &d.new_inline, old, Kind::Added)
@@ -566,17 +594,16 @@ impl<'a> Layout<'a> {
                 };
                 let words = inline.get(&index);
                 let changed = other.is_none() || (self.side && words.is_some());
-                Some(Cell {
-                    src,
-                    index,
-                    kind: if changed { change } else { Kind::Context },
-                    words: words.map(Vec::as_slice).unwrap_or_default(),
-                })
+                (src, index, if changed { change } else { Kind::Context }, words.map(Vec::as_slice).unwrap_or_default())
             }
-            _ => None,
-        }
+            Document::Notice(_) => return None,
+        };
+        Some(Cell { src, view: pane_view::DiffCell { line, kind, words: std::borrow::Cow::Borrowed(words) } })
     }
+
+
 }
+
 fn tint(p: &Palette, c: ScopeClass) -> Color32 {
     match c {
         ScopeClass::Comment | ScopeClass::Punctuation => p.text2,
@@ -589,13 +616,13 @@ fn tint(p: &Palette, c: ScopeClass) -> Color32 {
 }
 
 fn styled(cell: &Cell<'_>, selected: Option<Range<usize>>, p: &Palette) -> egui::text::LayoutJob {
-    let s = cell.src.line_text(cell.index);
-    let spans = &cell.src.lines[cell.index].spans;
+    let s = cell.src.line_text(cell.view.line);
+    let spans = &cell.src.lines[cell.view.line].spans;
     let mut edges = vec![0, s.len()];
     for r in spans
         .iter()
         .map(|s| &s.range)
-        .chain(cell.words)
+        .chain(cell.view.words.iter())
         .chain(selected.as_ref())
     {
         edges.extend([r.start.min(s.len()), r.end.min(s.len())]);
@@ -608,20 +635,14 @@ fn styled(cell: &Cell<'_>, selected: Option<Range<usize>>, p: &Palette) -> egui:
         let span = spans
             .get(spans.partition_point(|s| s.range.end <= at))
             .filter(|s| s.range.contains(&at));
-        let word = cell
-            .words
-            .get(cell.words.partition_point(|s| s.end <= at))
+        let word = cell.view.words
+            .get(cell.view.words.partition_point(|s| s.end <= at))
             .is_some_and(|r| r.contains(&at));
         let color = span.map_or(p.text, |s| tint(p, s.class));
         let background = if selected.as_ref().is_some_and(|r| r.contains(&at)) {
-            p.multi
+            p.text_selection()
         } else if word {
-            (if cell.kind == Kind::Added {
-                p.git_added
-            } else {
-                p.git_deleted
-            })
-            .gamma_multiply(0.35)
+            if cell.view.kind == Kind::Added { p.diff_add_word } else { p.diff_del_word }
         } else {
             Color32::TRANSPARENT
         };
@@ -629,7 +650,7 @@ fn styled(cell: &Cell<'_>, selected: Option<Range<usize>>, p: &Palette) -> egui:
             &s[at..pair[1]],
             0.,
             egui::TextFormat {
-                font_id: egui::FontId::monospace(13.),
+                font_id: theme::mono(text::MONO.size),
                 color,
                 background,
                 ..Default::default()
@@ -665,150 +686,165 @@ fn viewer(
     p: &Palette,
     path: &str,
 ) -> Option<yaac_code::Excerpt> {
-    // Compact rows at the mono line height, no gaps between them.
     ui.spacing_mut().item_spacing.y = 0.;
-    let height = (ui.fonts_mut(|f| f.row_height(&theme::mono(size::MONO))) + 3.).round();
-    let stride = height;
-    // Horizontal rows are at least `interact_size.y` tall: make that the line height.
-    ui.spacing_mut().interact_size.y = height;
-    let mut scroll = egui::ScrollArea::vertical().id_salt(("code", path, layout.side));
-    if let Some(row) = jump {
-        scroll = scroll.vertical_scroll_offset(row as f32 * stride);
+    ui.spacing_mut().interact_size.y = text::MONO.line;
+    let outer = ui.available_rect_before_wrap();
+    let content = outer.with_max_x(outer.right() - scroll::GUTTER)
+        .with_max_y(outer.bottom() - scroll::GUTTER);
+    let anchor = "pane.document.scrollbar";
+    let mut scroll = egui::ScrollArea::vertical()
+        .id_salt(("code", path, layout.side))
+        .animated(false)
+        .auto_shrink([false, false])
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
+    if let Some(top) = ux_side::take_scroll(ui.ctx(), anchor).or_else(|| jump.map(|row| layout.row_top(state, row))) {
+        scroll = scroll.vertical_scroll_offset(top);
     }
+
     let mut add = false;
     let mut copy = false;
     let focus = ui.scope_id().with(("selection", path));
-    ui.interact(
-        ui.available_rect_before_wrap(),
-        focus,
-        egui::Sense::focusable_noninteractive(),
-    );
-    let mut expand = None;
-    scroll.show_rows(ui, height, layout.count(state), |ui, rows| {
-        // Share the vertical viewport and give each side its own horizontal scrollbar.
-        let mut column = |ui: &mut Ui, right: bool| {
-            egui::ScrollArea::horizontal()
-                .id_salt(("source-column", right))
-                .show(ui, |ui| {
-                    for row in rows.clone() {
-                        if let Some(DiffRow::Fold { count, .. }) = layout.row(state, row) {
-                            if ui
-                                .add_sized(
-                                    [0., height],
-                                    egui::Button::new(format!("⋯ {count} unchanged lines")),
-                                )
-                                .clicked()
-                            {
-                                expand = Some((state.base(row).0, count - 1));
+    let fold_root = focus.with("fold");
+    ui.interact(outer, focus, egui::Sense::focusable_noninteractive());
+    let mut toggle_fold = None;
+    let mut columns = Vec::new();
+    let result = ui.scope_builder(egui::UiBuilder::new().max_rect(content), |ui| {
+        ui.set_clip_rect(ui.clip_rect().intersect(content));
+        scroll.show_viewport(ui, |ui, viewport| {
+            let end = layout.count(state);
+            ui.set_height(layout.row_top(state, end));
+            let first = layout.row_at(state, viewport.top());
+            let last = (layout.row_at(state, viewport.bottom()) + 1).min(end);
+            let origin = ui.max_rect().top();
+            let visible = egui::Rect::from_x_y_ranges(ui.max_rect().x_range(), (origin + layout.row_top(state, first))..=(origin + layout.row_top(state, last)));
+            ui.scope_builder(egui::UiBuilder::new().max_rect(visible), |ui| {
+                let mut column = |ui: &mut Ui, right: bool| {
+                    let h_anchor = if right { "pane.document.scrollbar.right" } else { "pane.document.scrollbar.left" };
+                    let mut horizontal = egui::ScrollArea::horizontal().id_salt(("source-column", right))
+                        .min_scrolled_width(0.)
+                        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                        .auto_shrink([false, true]);
+                    if let Some(offset) = ux_side::take_scroll(ui.ctx(), h_anchor) {
+                        horizontal = horizontal.horizontal_scroll_offset(offset);
+                    }
+                    let font = ux::font(text::CAPTION);
+                    let line_no_width = layout.max_line().max(1).to_string().len() as f32 * ux_side::width(ui, "0", font.clone()) + space::S;
+                    let mono = theme::mono(text::MONO.size);
+                    let column = horizontal.show(ui, |ui| {
+                        for row in first..last {
+                            let model_row = layout.row(state, row);
+                            if matches!(model_row, Some(DiffRowView::Fold(_))) {
+                                ui.add_space(row::ACTIVITY);
+                                continue;
                             }
-                            continue;
-                        }
-                        let cell = layout.cell(state, row, right);
-                        if let Some(cell) = cell.as_ref().filter(|c| c.kind != Kind::Context) {
-                            // Added and removed lines on their tint, the full row wide.
                             let top = ui.cursor().top();
                             let clip = ui.clip_rect();
-                            let r = egui::Rect::from_min_max(egui::pos2(clip.left(), top), egui::pos2(clip.right(), top + height));
-                            ui.painter().rect_filled(r, 0., p.diff_ground(cell.kind == Kind::Added));
-                        }
-                        ui.horizontal(|ui| {
-                            ui.set_min_height(height);
-                            if let Some(cell) = cell {
-                                let s = cell.src.line_text(cell.index);
-                                let sign = match cell.kind {
-                                    Kind::Added => "+",
-                                    Kind::Removed => "−",
-                                    Kind::Context => " ",
-                                };
-                                let color = match cell.kind {
-                                    Kind::Added => p.git_added,
-                                    Kind::Removed => p.git_deleted,
-                                    Kind::Context => p.text2,
-                                };
-                                // Unified diffs number both sides: old, new, then the sign.
-                                let number = |n: Option<usize>| n.map_or_else(|| " ".repeat(5), |n| format!("{:>5}", n + 1));
-                                let gutter = match (layout.doc, layout.side, layout.row(state, row)) {
-                                    (Document::Diff(_), false, Some(DiffRow::Line { old, new })) => {
-                                        format!("{} {} {sign} ", number(old), number(new))
+                            let cell = layout.cell(state, row, right);
+                            let ground = cell.as_ref().and_then(|c| match c.view.kind {
+                                Kind::Added => Some(p.diff_added),
+                                Kind::Removed => Some(p.diff_removed),
+                                Kind::Context => None,
+                            });
+                            if let Some(ground) = ground {
+                                let line = egui::Rect::from_min_max(egui::pos2(clip.left(), top), egui::pos2(clip.right(), top + text::MONO.line));
+                                ui.painter().rect_filled(line, 0., ground);
+                            }
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 0.;
+                                ui.set_min_height(text::MONO.line);
+                                let mut number = |line: Option<usize>| {
+                                    let (rect, _) = ui.allocate_exact_size(egui::vec2(line_no_width, text::MONO.line), egui::Sense::hover());
+                                    if let Some(line) = line {
+                                        let g = ux_side::galley(ui, &(line + 1).to_string(), font.clone(), p.text2);
+                                        ux_side::put_right(ui.painter(), g, rect.right() - space::XS, rect.top(), text::MONO.line, p.text2);
                                     }
-                                    (Document::Diff(_), ..) => format!("{} {sign} ", number(Some(cell.index))),
-                                    _ => format!("{} ", number(Some(cell.index))),
                                 };
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(gutter)
-                                            .font(theme::mono(size::MONO))
-                                            .color(color),
-                                    )
-                                    .selectable(false)
-                                    .extend(),
-                                );
-                                let range = state
-                                    .selection
-                                    .filter(|sel| sel.right == right)
-                                    .and_then(|sel| sel.range(row, s.len()));
-                                let job = styled(&cell, range, p);
-                                let galley = ui.fonts_mut(|f| f.layout_job(job));
-                                let (rect, r) = ui.allocate_exact_size(
-                                    egui::vec2(galley.size().x.max(8.), height),
-                                    egui::Sense::click_and_drag(),
-                                );
-                                ui.painter().galley(rect.min, galley.clone(), p.text);
-                                if let Some(pos) =
-                                    ui.input(|i| i.pointer.interact_pos()).filter(|pos| {
-                                        ui.rect_contains_pointer(rect)
-                                            && rect
-                                                .expand2(egui::vec2(
-                                                    0.,
-                                                    ui.spacing().item_spacing.y / 2.,
-                                                ))
-                                                .contains(*pos)
-                                    })
-                                {
-                                    let i: usize =
-                                        galley.cursor_from_pos(pos - rect.min).index.into();
+                                match model_row {
+                                    Some(DiffRowView::Line { old, new }) if !layout.side => { number(old); number(new); }
+                                    _ => number(cell.as_ref().map(|c| c.view.line)),
+                                }
+
+                                if layout.diff().is_some() {
+                                    let (r, _) = ui.allocate_exact_size(egui::vec2(space::L, text::MONO.line), egui::Sense::hover());
+                                    let sign = cell.as_ref().and_then(|c| match c.view.kind {
+                                        Kind::Added => Some(("+", p.git_added)),
+                                        Kind::Removed => Some(("−", p.git_deleted)),
+                                        Kind::Context => None,
+                                    });
+                                    if let Some((sign, ink)) = sign {
+                                        ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, sign, mono.clone(), ink);
+                                    }
+                                }
+                                let Some(cell) = cell else { return };
+                                let s = cell.src.line_text(cell.view.line);
+                                let range = state.selection.filter(|sel| sel.right == right).and_then(|sel| sel.range(row, s.len()));
+                                let galley = ui.fonts_mut(|f| f.layout_job(styled(&cell, range, p)));
+                                let (rect, response) = ui.allocate_exact_size(egui::vec2(galley.size().x.max(space::S), text::MONO.line), egui::Sense::click_and_drag());
+                                let pos = egui::pos2(rect.left(), rect.center().y - galley.size().y / 2.);
+                                ui.painter().galley(pos, galley.clone(), p.text);
+                                if let Some(at) = ui.input(|i| i.pointer.interact_pos()).filter(|pt| rect.contains(*pt) && ui.rect_contains_pointer(rect)) {
+                                    let i: usize = galley.cursor_from_pos(at - pos).index.into();
                                     let byte = s.char_indices().nth(i).map_or(s.len(), |(i, _)| i);
                                     if ui.input(|i| i.pointer.primary_pressed()) {
-                                        state.selection = Some(Selection {
-                                            anchor: (row, byte),
-                                            end: (row, byte),
-                                            right,
-                                        });
+                                        state.selection = Some(Selection { anchor: (row, byte), end: (row, byte), right });
                                         ui.memory_mut(|m| m.request_focus(focus));
-                                    } else if ui.input(|i| i.pointer.primary_down())
-                                        && let Some(sel) = &mut state.selection
-                                        && sel.right == right
-                                    {
+                                    } else if ui.input(|i| i.pointer.primary_down()) && let Some(sel) = &mut state.selection && sel.right == right {
                                         sel.end = (row, byte);
                                     }
                                 }
-                                r.context_menu(|ui| {
-                                    if ui.button("Copy").clicked() {
+                                response.context_menu(|ui| {
+                                    if ui.button(pane_view::COPY).clicked() {
                                         copy = true;
                                         ui.close();
                                     }
-                                    if ui.button("Add to composer").clicked() {
+                                    if ui.button(pane_view::ADD_TO_COMPOSER).clicked() {
                                         add = true;
                                         ui.close();
                                     }
                                 });
-                            }
-                        });
+                            });
+                        }
+                    });
+                    let bar = egui::Rect::from_x_y_ranges(column.inner_rect.x_range(), outer.bottom() - scroll::GUTTER..=outer.bottom());
+                    columns.push(ColumnScroll {
+                        anchor: h_anchor, area: bar, id: column.id, visible: column.inner_rect.width(),
+                        content: column.content_size.x, offset: column.state.clamped_offset().x,
+                    });
+                };
+                if layout.side {
+                    ui.spacing_mut().item_spacing.x = space::S;
+                    ui.columns(2, |ui| {
+                        column(&mut ui[0], false);
+                        column(&mut ui[1], true);
+                    });
+                } else {
+                    column(ui, false);
+                }
+                for row in first..last {
+                    if let Some(DiffRowView::Fold(fold)) = layout.row(state, row) {
+                        let top = origin + layout.row_top(state, row);
+                        let rect = egui::Rect::from_x_y_ranges(content.x_range(), top..=top + row::ACTIVITY)
+                            .shrink2(egui::vec2(row::INSET, 0.));
+                        if fold_row(ui, p, rect, fold_root, fold) {
+                            toggle_fold = Some((state.base(row).0, fold));
+                        }
                     }
-                });
-        };
-        if layout.side {
-            ui.columns(2, |columns| {
-                column(&mut columns[0], false);
-                column(&mut columns[1], true);
+                }
             });
+        })
+    }).inner;
+    ux_side::scrollbar(ui, p, outer.with_max_y(content.bottom()), &result, anchor);
+    for column in columns {
+        column.paint(ui, p);
+    }
+    if let Some((base, fold)) = toggle_fold {
+        if fold.expanded {
+            state.expanded.remove(&base);
         } else {
-            column(ui, false);
+            state.expanded.insert(base, fold.count);
         }
-    });
-    if let Some((base, extra)) = expand {
-        state.expanded.insert(base, extra);
         state.selection = None;
+        ui.ctx().request_repaint();
     }
     if ui.memory(|m| m.has_focus(focus)) {
         add |= ui.input_mut(|i| {
@@ -829,10 +865,15 @@ fn viewer(
         let Some(cell) = layout.cell(state, row, sel.right) else {
             continue;
         };
-        let s = cell.src.line_text(cell.index);
-        min = min.min(cell.index + 1);
-        max = max.max(cell.index + 1);
-        parts.push((cell.kind, &s[sel.range(row, s.len())?]));
+        let s = cell.src.line_text(cell.view.line);
+        min = min.min(cell.view.line + 1);
+        max = max.max(cell.view.line + 1);
+        let kind = match cell.view.kind {
+            Kind::Context => yaac_code::DiffLineKind::Context,
+            Kind::Added => yaac_code::DiffLineKind::Added,
+            Kind::Removed => yaac_code::DiffLineKind::Removed,
+        };
+        parts.push((kind, &s[sel.range(row, s.len())?]));
     }
     if parts.is_empty() {
         return None;
@@ -850,6 +891,58 @@ fn viewer(
         ),
         _ => yaac_code::diff_excerpt(path, min..=max, parts),
     })
+}
+
+fn fold_row(ui: &Ui, p: &Palette, rect: egui::Rect, root: egui::Id, fold: pane_view::DiffFold) -> bool {
+    let anchor = fold.anchor();
+    let id = root.with(fold.id);
+    let response = ui.interact(rect, id, egui::Sense::click());
+    let label = fold.label();
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
+    #[cfg(feature = "desktop")]
+    ui.ctx().accesskit_node_builder(id, |node| node.set_expanded(fold.expanded));
+    let mut st = ux::interaction(&response);
+    st.focused &= ux_side::last_input_was_key(ui.ctx());
+    let st = ux_side::or(st, ux_side::forced(&anchor));
+    if st.hovered || st.pressed {
+        ui.painter().rect_filled(rect, radius::CONTROL, if st.pressed { p.pressed } else { p.hover });
+    }
+    if st.focused {
+        ux::focus_ring(ui.painter(), rect, p.focus);
+    }
+    let ink = if st.hovered { p.text } else { p.text2 };
+    let g = ux_side::elided(ui, &label, &ux::font(text::UI), ink, rect.width() - row::PAD_X * 2.);
+    let text = ux_side::put(ui.painter(), g, rect.left() + row::PAD_X, rect.top(), row::ACTIVITY, ink);
+    ux_side::record_visible(ui, anchor, ux::Painted { visual: rect, hit: rect, text: Some(text) });
+    response.clicked()
+}
+
+struct ColumnScroll {
+    area: egui::Rect,
+    id: egui::Id,
+    anchor: &'static str,
+    visible: f32,
+    content: f32,
+    offset: f32,
+}
+
+impl ColumnScroll {
+    fn paint(self, ui: &Ui, p: &Palette) {
+        let Self { area, id, anchor, visible, content, offset } = self;
+        if content <= visible || !area.is_positive() {
+            return;
+        }
+        let resp = ui.interact(area, id.with("thumb"), egui::Sense::click_and_drag());
+        let limit = content - visible;
+        if (resp.dragged() || resp.clicked()) && let Some(at) = resp.interact_pointer_pos() {
+            let size = (area.width() * visible / content).max(scroll::THUMB_MIN).min(area.width());
+            let fraction = (at.x - area.left() - size / 2.) / (area.width() - size).max(1.);
+            ux_side::request_scroll(ui.ctx(), anchor, fraction.clamp(0., 1.) * limit);
+        }
+        let st = ux_side::state(&resp, anchor);
+        let painted = ux::paint_scrollbar(ui.painter(), p, area, ux::Axis::Horizontal, visible, content, offset / limit, st);
+        ux_side::record_visible(ui, anchor, painted);
+    }
 }
 
 #[cfg(test)]
@@ -909,6 +1002,60 @@ mod tests {
             assert_ne!(area.active, selected);
             assert!(area.tabs.iter().any(|tab| tab.id == area.active && tab.kind == kind));
         }
+    }
+
+    #[test]
+    fn pane_diff_keyboard_expands_and_refolds_the_same_control() {
+        let ctx = egui::Context::default();
+        let source = || Highlighted {
+            text: "a\nb\nc\nd".into(),
+            language: None,
+            lines: [0..1, 2..3, 4..5, 6..7].into_iter()
+                .map(|range| yaac_code::Line { range, spans: vec![] }).collect(),
+        };
+        let doc = Document::Diff(Box::new(yaac_code::Diff {
+            old: source(), new: source(), old_inline: BTreeMap::new(), new_inline: BTreeMap::new(),
+            unified: DiffView {
+                rows: vec![
+                    DiffRow::Line { old: Some(0), new: Some(0) },
+                    DiffRow::Fold { old_start: 1, new_start: 1, count: 2 },
+                    DiffRow::Line { old: Some(3), new: Some(3) },
+                ],
+                change_indices: vec![],
+                fold_indices: vec![1],
+            },
+            side_by_side: DiffView::default(),
+        }));
+        let layout = Layout { doc: &doc, side: false };
+        let mut state = Viewer::default();
+        let frame = |state: &mut Viewer, requested: Option<Key>, focus: bool| {
+            let events = requested.map_or_else(Vec::new, |key| [true, false].into_iter().map(|pressed| Event::Key {
+                key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE,
+            }).collect());
+            let mut id = egui::Id::NULL;
+            let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+                ux_side::note_input(ui.ctx());
+                id = ui.scope_id().with(("selection", "src/app.rs")).with("fold")
+                    .with(pane_view::DiffFoldId { old_start: 1, new_start: 1 });
+                if focus {
+                    ui.memory_mut(|m| m.request_focus(id));
+                }
+                viewer(ui, &layout, state, None, &Palette::DARK, "src/app.rs");
+            });
+            out.textures_delta.clear();
+            id
+        };
+        let id = frame(&mut state, None, true);
+        assert!(state.expanded.is_empty());
+        frame(&mut state, Some(Key::Enter), false);
+        assert_eq!(state.expanded.get(&1), Some(&2));
+        assert_eq!(layout.count(&state), 5);
+        assert_eq!(layout.row_top(&state, 2), text::MONO.line + row::ACTIVITY);
+        assert!(ctx.memory(|m| m.has_focus(id)));
+        frame(&mut state, Some(Key::Space), false);
+        assert!(state.expanded.is_empty());
+        assert_eq!(layout.count(&state), 3);
+        assert!(ctx.memory(|m| m.has_focus(id)));
     }
 
     #[test]

@@ -197,6 +197,9 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("pane-wide-files@keyboard", "pane"),
     ("pane-wide-files@git-hover", "pane"),
     ("pane-wide-diff", "pane"),
+    ("pane-wide-diff@fold", "pane"),
+    ("pane-wide-diff@expanded", "pane"),
+    ("pane-wide-diff@side", "pane"),
     ("pane-wide-many-tabs", "pane"),
     ("pane-wide-full-chat", "pane"),
     ("pane-wide-full-browser", "pane"),
@@ -540,6 +543,28 @@ fn setup(app: &mut YaacApp, id: &str) {
             let hovered = variant.ends_with("@hover");
             let state = yaac_core::design::Interaction { hovered, focused: !hovered, ..Default::default() };
             crate::ux_side::set_forced(vec![(anchor, state)]);
+        }
+        "pane-wide-diff@fold" | "pane-wide-diff@expanded" | "pane-wide-diff@side" => {
+            let key = threads::orchestrator();
+            let area = app.browsers.areas.get_mut(&key).unwrap();
+            let tab = area.tabs.iter_mut().find(|t| t.id == area.active).unwrap();
+            let head = "use crate::Session;\n\npub fn expires_in(session: &Session) -> u64 {\n    let timeout = 60;\n";
+            let middle = (0..12).map(|i| format!("    let retry_{i} = timeout + {i};\n")).collect::<String>();
+            let tail = "    let activity = \"waiting for the authentication service to finish startup\";\n    session.created_at + timeout\n}\n";
+            let old = format!("{head}{middle}{tail}");
+            let input = yaac_code::DiffInput {
+                path: "src/app.rs".into(), old_path: None, notice: None,
+                new: Some(old.replace("= 60;", "= 300;").replace("waiting for", "connected to")), old: Some(old),
+            };
+            tab.work = yaac_code::spawn_diff(input, || {}).ok().map(crate::file_pane::Work::Diff);
+            tab.loading = true;
+            app.browsers.side_by_side = variant.ends_with("@side");
+            let fold = yaac_core::pane_view::DiffFold {
+                id: yaac_core::pane_view::DiffFoldId { old_start: 4, new_start: 4 },
+                count: 12, expanded: false,
+            };
+            let state = yaac_core::design::Interaction { open: variant.ends_with("@expanded"), focused: !variant.ends_with("@side"), ..Default::default() };
+            crate::ux_side::set_forced(vec![(fold.anchor(), state)]);
         }
         "pane-wide-files@selected" | "pane-wide-files@keyboard" | "pane-wide-files@git-hover" => {
             let anchor = match variant {

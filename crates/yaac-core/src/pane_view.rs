@@ -1,6 +1,7 @@
 //! Shared labels, actions and display data for the side pane and terminal panel.
 //! The controllers retain tab, worktree, document and terminal state.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
@@ -193,6 +194,8 @@ pub const LOADING: &str = "Loading…";
 pub const LOADING_FILES: &str = "Loading files…";
 pub const NO_FILES: &str = "No files to show.";
 pub const TREE_LIMIT: &str = "Listing limited to 5,000 entries per folder.";
+pub const COPY: &str = "Copy";
+pub const ADD_TO_COMPOSER: &str = "Add to composer";
 pub const DIFF_UNIFIED: &str = "Unified";
 pub const DIFF_SIDE_BY_SIDE: &str = "Side by side";
 pub const SEARCH_TERMINAL: &str = "Search";
@@ -351,12 +354,12 @@ pub enum DiffKind {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct DiffCell {
+pub struct DiffCell<'a> {
     /// Zero-based line in the source document.
     pub line: usize,
     pub kind: DiffKind,
     /// Byte ranges in this line only.
-    pub words: Vec<Range<usize>>,
+    pub words: Cow<'a, [Range<usize>]>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -394,6 +397,10 @@ pub enum DiffRowView {
         new: Option<usize>,
     },
     Fold(DiffFold),
+}
+
+pub fn diff_change_count(current: Option<usize>, total: usize) -> String {
+    format!("{} of {total}", current.map_or(0, |i| i + 1))
 }
 
 pub fn terminal_match_count(count: usize) -> String {
