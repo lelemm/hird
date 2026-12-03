@@ -200,6 +200,34 @@ All dated entries are from 2026-11-20.
 | D67 | The hub stores its cache, drafts, and relay queue in **SQLite, compiled into the binary** (confirmed after the reasons were explained; was P17). | Owner |
 | D59 | **In a chat, what the user and the agent say to each other stands out most.** Tool calls, conversation between workers, and the like are muted and collapsed by default into a short description. | Owner |
 
+## Scaling decisions
+
+**Confirmed (owner, 2026-12-03).**
+
+- Keep one physical connection per bridge. Multiplex logical lanes on that connection.
+- Negotiate new wire behavior as capabilities in `initialize`. Stage 0 changes no wire behavior.
+- Before the acknowledgement of an event, request, operation or message that requires
+  durability, wait for an fsync covering it. Writes to the same file may share an off-loop
+  fsync.
+- Coalesce background worker summaries at a few updates per second per thread. Deliver
+  requests, failures and completions promptly. Show when information is still being fetched.
+- Start the storage and diagnostic work on a separate branch from `main`, alongside the UX work.
+- Build negotiated off-loop, per-frame compression for SSH and Tailscale. Keep user and control
+  traffic uncompressed.
+- A new hub acknowledges verified durable positions. A new daemon continues using legacy
+  acknowledgements for retention when paired with an old hub. Stage 0 preserves mixed-version
+  behavior. Negotiate strict acknowledgement verification in stage 1.
+- Qualify stage 0 at 300 workers on the owner's project and stage 1 at 1,000 workers per
+  target. Run fleets of 3,000 workers across several targets.
+
+**Proposed.** The hub checks for changed transcript cursors every five seconds and when a
+window unsubscribes or detaches. The store worker verifies these cursors after an SQLite WAL
+checkpoint. The daemon checkpoints cursors separately from journal head metadata every
+30 seconds when dirty, and trims acknowledged prefixes by size or during compaction.
+A durable mesh put advances its pair sequence. Relationship state is saved when a peer is
+first added. See [journal and replay](03-protocol.md#journal-and-replay) and
+[mesh ordering](10-agent-mesh.md#exactly-once-in-order).
+
 ## Proposed
 
 How the decisions above are carried out, plus choices nobody has been asked about yet. The docs

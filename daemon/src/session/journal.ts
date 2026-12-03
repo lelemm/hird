@@ -3,8 +3,8 @@
 // An append-only JSON-lines file of events with `(epoch, seq)` positions, kept in memory as
 // well (it is bounded by the ceiling). Events are appended whether or not a client is
 // attached. Completed items' delta runs are compacted into one `itemUpdated` covering the run
-// (`throughSeq`); events at or below the lowest acknowledged position are trimmed; a size
-// ceiling trims the oldest as a last resort. A corrupt journal is started afresh in a new
+// (`throughSeq`); maintenance trims acknowledged prefixes by size, and the ceiling trims the
+// oldest entries. A corrupt journal is started afresh in a new
 // epoch, so clients holding the old epoch get a `reset`.
 //
 // Compaction and trimming rewrite the file (temp file, then rename over it). They are
@@ -15,7 +15,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import type { Item, ThreadEvent } from "../protocol/generated/types.js";
 import { applyDelta, clone, eventItemId } from "./items.js";
-import { ensureDir, fsio, readJson, removeQuietly, renameReplacing, writeJsonAtomic } from "../util/fsx.js";
+import { ensureDir, fsio, randomId, readJson, removeQuietly, renameReplacing, writeJsonAtomic } from "../util/fsx.js";
 
 /** Who the event concerns for per-client rendering (control is relative to the receiver). */
 export interface EntryMeta {
@@ -43,14 +43,23 @@ interface MetaFile {
   trimmedThrough: number;
   /** The journal holds the thread's whole life (nothing trimmed, started at creation). */
   complete: boolean;
-  acks: Record<string, { seq: number; at: number }>;
+  /** Saved here by older versions. */
+  acks?: AckPositions;
+}
+
+type AckPositions = Record<string, { seq: number; at: number }>;
+interface AckCheckpoint {
+  epoch: number;
+  acks: AckPositions;
 }
 
 export interface JournalOptions {
   /** Per-thread size cap in bytes; the oldest events are trimmed beyond it. */
   ceilingBytes: number;
-  /** A client not seen for this long no longer holds the journal back. */
+  /** Drop cursors of clients not seen for this long. */
   ackRetentionMs: number;
+  /** Minimum delay before saving newly received acknowledgement positions. */
+  ackCheckpointMs?: number;
   /** After a rewrite fails, the next one is not tried for this long. */
   rewriteRetryMs?: number;
   /** Where a failed rewrite is reported (once until one succeeds again). */
@@ -74,6 +83,12 @@ export class Journal {
   private usingFallback = false;
   private retryAppend: ReturnType<typeof setTimeout> | undefined;
   private readonly metaFile: string;
+  private readonly ackFile: string;
+  private acks: AckPositions = Object.create(null);
+  private ackTimer?: ReturnType<typeof setTimeout>;
+  private ackWriting = false;
+  private ackDirty = false;
+  private ackFailing = false;
   private listeners = new Set<(entry: JournalEntry) => void>();
   /** No rewrite is tried before this time (one failed recently). */
   private rewriteRetryAt = 0;
@@ -89,6 +104,7 @@ export class Journal {
     this.eventsFile = path.join(dir, "events.jsonl");
     this.fallbackFile = path.join(dir, "events.append.jsonl");
     this.metaFile = path.join(dir, "meta.json");
+    this.ackFile = path.join(dir, "acks.json");
   }
 
   /** Opens (or creates) the journal in `dir`. `fresh`: a newly created thread. */
@@ -121,9 +137,11 @@ export class Journal {
       }
       writeJsonAtomic(metaFile, meta);
     }
-    meta.acks ??= {};
+    const legacyAcks = meta.acks;
+    delete meta.acks;
     const j = new Journal(dir, opts, meta);
     j.load();
+    if (j.epoch === meta.epoch) j.loadAcks(legacyAcks);
     return j;
   }
 
@@ -138,7 +156,7 @@ export class Journal {
       this.list = [];
       this.sizes = [];
       this.bytes = 0;
-      this.meta = { epoch: this.meta.epoch + 1, headSeq: 0, trimmedThrough: 0, complete: false, acks: {} };
+      this.meta = { epoch: this.meta.epoch + 1, headSeq: 0, trimmedThrough: 0, complete: false };
       this.writeMeta();
     }
     const last = this.list.at(-1);
@@ -291,7 +309,9 @@ export class Journal {
     for (const e of this.list) if (e.event.type === "itemCompleted") completed.add(e.event.item.id);
     const out: JournalEntry[] = [];
     let folded = 0;
-    for (let i = 0; i < this.list.length; ) {
+    const drop = this.indexAfter(this.lowestAck(Date.now()));
+    const trimThrough = drop ? lastSeqOf(this.list[drop - 1]!) : this.trimmedThrough;
+    for (let i = drop; i < this.list.length; ) {
       const e = this.list[i]!;
       const id = eventItemId(e.event);
       const foldable = (x: JournalEntry) =>
@@ -314,37 +334,84 @@ export class Journal {
       out.push(e);
       i++;
     }
-    if (folded > 0 && !this.rewrite(out)) return 0;
+    if (folded === 0) return 0;
+    if (!this.rewrite(out)) return 0;
+    this.markTrimmed(trimThrough);
     return folded;
   }
 
-  /** Records a client's durable position and trims what every known client has. */
+  /** Records the already committed client position without doing disk I/O. */
   ack(client: string, epoch: number, seq: number, now = Date.now()): void {
-    if (epoch !== this.meta.epoch) return;
-    const prev = this.meta.acks[client];
-    this.meta.acks[client] = { seq: Math.min(Math.max(seq, prev?.seq ?? 0), this.meta.headSeq), at: now };
-    this.trimToAcks(now);
-    try {
-      this.writeMeta();
-    } catch (e) {
-      this.rewriteFailed(e);
+    if (this.closed || epoch !== this.meta.epoch || !Number.isSafeInteger(seq) || seq < 0) return;
+    const prev = this.acks[client];
+    const next = Math.min(Math.max(seq, prev?.seq ?? 0), this.meta.headSeq);
+    if (prev?.seq === next) {
+      prev.at = now;
+      return;
     }
+    this.acks[client] = { seq: next, at: now };
+    this.ackDirty = true;
+    this.scheduleAckCheckpoint();
   }
 
   /** Marks a client as seen, without moving its position. */
   touch(client: string, now = Date.now()): void {
-    const prev = this.meta.acks[client];
+    const prev = this.acks[client];
     if (prev) prev.at = now;
   }
 
-  private trimToAcks(now: number): void {
-    const known = Object.entries(this.meta.acks).filter(([, a]) => now - a.at <= this.opts.ackRetentionMs);
-    for (const [k, a] of Object.entries(this.meta.acks)) {
-      if (now - a.at > this.opts.ackRetentionMs) delete this.meta.acks[k];
+  private loadAcks(legacy: AckPositions | undefined): void {
+    Object.assign(this.acks, legacy);
+    try {
+      const saved = readJson<AckCheckpoint>(this.ackFile);
+      if (saved?.epoch === this.epoch) Object.assign(this.acks, saved.acks);
+    } catch {
+      // A missing or unreadable checkpoint does not change what can be replayed.
     }
-    if (known.length === 0) return;
-    const low = Math.min(...known.map(([, a]) => a.seq));
-    if (low > this.meta.trimmedThrough) this.trimThrough(low);
+  }
+
+  private lowestAck(now: number): number {
+    let lowest = Infinity;
+    for (const [key, ack] of Object.entries(this.acks)) {
+      if (now - ack.at > this.opts.ackRetentionMs) delete this.acks[key];
+      else lowest = Math.min(lowest, ack.seq);
+    }
+    return Number.isFinite(lowest) ? lowest : this.trimmedThrough;
+  }
+
+  private scheduleAckCheckpoint(): void {
+    if (this.closed || this.ackTimer || this.ackWriting || !this.ackDirty) return;
+    this.ackTimer = setTimeout(() => {
+      this.ackTimer = undefined;
+      void this.checkpointAcks();
+    }, this.opts.ackCheckpointMs ?? 30_000);
+    this.ackTimer.unref();
+  }
+
+  private async checkpointAcks(): Promise<void> {
+    this.ackDirty = false;
+    this.ackWriting = true;
+    const tmp = path.join(this.dir, randomId("acks.json.tmp-"));
+    try {
+      const lowest = this.lowestAck(Date.now());
+      const drop = this.indexAfter(lowest);
+      if (drop > 0 && !this.usingFallback) {
+        let bytes = 0;
+        for (let i = 0; i < drop; i++) bytes += this.sizes[i]!;
+        if (bytes >= 1024 * 1024 || bytes * 2 >= this.bytes) this.trimThrough(lowest);
+      }
+      // A best-effort checkpoint of client state. No event or replay boundary depends on it.
+      await fs.promises.writeFile(tmp, JSON.stringify({ epoch: this.epoch, acks: this.acks }), { mode: 0o600 });
+      if (!this.closed) await fs.promises.rename(tmp, this.ackFile);
+      this.ackFailing = false;
+    } catch (e) {
+      if (!this.closed && !this.ackFailing) this.opts.log?.(`journal ${this.dir}: could not save ack checkpoint: ${(e as Error).message}`);
+      this.ackFailing = true;
+    } finally {
+      await fs.promises.rm(tmp, { force: true }).catch(() => {});
+      this.ackWriting = false;
+      this.scheduleAckCheckpoint();
+    }
   }
 
   /** Drops every event at or below `seq`. */
@@ -357,9 +424,14 @@ export class Journal {
     const trimmed = firstKept ? Math.min(seq, firstKept.seq - 1) : Math.min(seq, this.meta.headSeq);
     if (trimmed <= this.meta.trimmedThrough && idx === 0) return;
     if (this.rewrite(kept)) {
-      this.meta.trimmedThrough = Math.max(this.meta.trimmedThrough, trimmed);
-      this.meta.complete = false;
+      this.markTrimmed(trimmed);
     }
+  }
+
+  private markTrimmed(through: number): void {
+    if (through <= this.trimmedThrough) return;
+    this.meta.trimmedThrough = through;
+    this.meta.complete = false;
   }
 
   private enforceCeiling(): void {
@@ -445,10 +517,7 @@ export class Journal {
       if (!this.usingFallback) return;
       this.rewrite(this.list);
       if (this.usingFallback) this.scheduleAppendRecovery();
-      else {
-        this.trimToAcks(Date.now());
-        if (this.bytes > this.opts.ceilingBytes) this.enforceCeiling();
-      }
+      else if (this.bytes > this.opts.ceilingBytes) this.enforceCeiling();
     }, Math.max(20, this.rewriteRetryAt - Date.now()));
     this.retryAppend.unref();
   }
@@ -478,6 +547,7 @@ export class Journal {
     if (this.closed) return;
     this.closed = true;
     clearTimeout(this.retryAppend);
+    clearTimeout(this.ackTimer);
     try {
       this.writeMeta();
     } catch {
@@ -490,6 +560,7 @@ export class Journal {
   destroy(): void {
     this.closed = true;
     clearTimeout(this.retryAppend);
+    clearTimeout(this.ackTimer);
     this.closeFd();
     fs.rmSync(this.dir, { recursive: true, force: true });
   }

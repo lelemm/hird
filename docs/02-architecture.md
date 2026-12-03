@@ -794,8 +794,8 @@ The start-up step runs in `yaac_app::run` before the window is created.
     always ends the process.
 - Idle SDK-backed threads are evicted: their harness process is closed after an idle timeout and
   transparently resumed on the next message.
-- Journals are compacted and trimmed, so disk use tracks what the host has not yet seen, not the
-  lifetime of the thread.
+- Journals retain unacknowledged and recent events. Batched trimming and a per-thread ceiling
+  bound their disk use.
 
 Detaching correctly is platform-specific — surviving the SSH session's cleanup on Linux, a job
 object on Windows, a distro shutdown on WSL. Each is specified and tested on its own (spike S8).

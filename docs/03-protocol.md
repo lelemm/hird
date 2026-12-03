@@ -642,17 +642,30 @@ yaacd:  { mode: "replay", epoch: 3, fromSeq: 399, headSeq: 431, control: "free" 
   lost nor applied twice.
 - **The client commits atomically.** The host cache stores a thread's items and its position
   in one transaction, so a crash cannot leave "data at 410, position at 398" or the reverse.
-- `thread/ack { threadId, epoch, seq }`, sent periodically while attached, tells `yaacd` how
-  far this client has durably got.
+- `thread/ack { threadId, epoch, seq }` tells `yaacd` how far this client has durably got.
+  The hub checks changed positions every five seconds and when a window releases a thread
+  or detaches. Its store worker verifies the saved positions after a complete SQLite WAL
+  checkpoint, then the hub sends those acknowledgements on the same connection. If the
+  checkpoint fails or a reader prevents it from completing, the hub withholds the affected
+  acknowledgements. The daemon records each position in memory and checkpoints cursors at
+  most every 30 seconds. A crash can lose that checkpoint without losing events. The hub
+  resumes from its own stored position and discards any overlap by epoch and sequence.
+  Older hubs already report ordinary WAL/NORMAL commits. A machine or power failure may
+  roll back an acked cache position when such a hub is paired with either daemon version.
+  Older hubs send this same message after a SQLite transaction without requiring a WAL
+  checkpoint. A daemon still accepts those acknowledgements for compatibility, so an older
+  hub can lose its last cache writes in a power failure after the daemon trimmed them.
 
 ### Keeping the journal bounded
 
 - **Compaction.** Once an item completes, its run of `itemDelta` events is replaced by one
   `itemUpdated` snapshot marked as covering that range of sequence numbers. A client replaying
   across it sees the finished item instead of the deltas — same result, fewer bytes.
-- **Trimming.** Events at or below the lowest position acknowledged by known clients are
-  dropped. A client not seen for a retention period no longer holds the journal back; if it
-  returns, it gets a `reset`.
+- **Trimming.** Arrival of an ack performs no disk I/O. Maintenance can drop a prefix that
+  all retained clients acknowledged once it occupies 1 MiB or half the file. Compaction
+  drops an acknowledged prefix in the same rewrite even below that threshold. A client last
+  seen more than seven days ago no longer holds the journal back. A client returning before
+  the retained boundary gets a `reset`.
 - **Ceiling.** A per-thread size cap trims the oldest events as a last resort. That can turn a
   replay into a `reset`; it cannot lose conversation content where the harness keeps the
   transcript.
@@ -664,8 +677,8 @@ yaacd:  { mode: "replay", epoch: 3, fromSeq: 399, headSeq: 431, control: "free" 
   replayed in sequence across both files. The daemon retries merging them back into the primary
   file, including after restart. Compaction and trimming wait while the fallback is active.
   A failed rewrite leaves the previous events file whole and logs once, with a 10 s backoff.
-  The replay boundary moves only when a trim commits. A later acknowledgement at the same
-  position can retry it. A temporary failure to save ack metadata does not fail the
+  The replay boundary moves only when a trim commits. Maintenance or a later compaction can
+  retry it. A temporary failure to save the advisory cursor does not fail the
   acknowledgement. A turn's completion saves the thread record and the index before
   compaction. Opening the journal removes leftover rewrite temp files. The rename is the
   commit point.

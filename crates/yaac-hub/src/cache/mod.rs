@@ -117,6 +117,9 @@ pub enum CacheError {
     /// A fault injected by a test.
     #[error("cache: injected fault")]
     Injected,
+    /// An earlier batch is missing from the stored journal.
+    #[error("cache: journal batch does not continue the stored position")]
+    JournalGap,
 }
 
 /// A cached transcript: items in order, the position they are valid at, and live state.
@@ -258,12 +261,16 @@ impl Cache {
         let mut at = stored.as_ref().map(|(p, _, _)| *p);
         for event in events {
             let after = event.position_after();
-            let fresh = match at {
-                Some(p) => p.epoch == event.epoch && after.seq > p.seq,
-                None => true,
-            };
-            if !fresh {
-                continue;
+            if let Some(p) = at {
+                if p.epoch != event.epoch {
+                    return Err(CacheError::JournalGap);
+                }
+                if after.seq <= p.seq {
+                    continue;
+                }
+            }
+            if event.seq.0 > at.map_or(1, |p| p.seq.0.saturating_add(1)) {
+                return Err(CacheError::JournalGap);
             }
             apply_one(&tx, target, thread, &event.event, &mut live, &mut bytes)?;
             at = Some(after);
@@ -496,6 +503,25 @@ impl Cache {
     pub fn checkpoint(&mut self) -> Result<(), CacheError> {
         self.conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
         Ok(())
+    }
+
+    /// The store worker owns the only writing connection. A completed WAL checkpoint with
+    /// synchronous=NORMAL has synced every transaction that preceded it. PASSIVE leaves long
+    /// readers alone and tells us when they prevented a complete checkpoint.
+    pub(crate) fn sync_ack_positions(&self) -> Result<bool, CacheError> {
+        let (busy, log, checkpointed): (i64, i64, i64) = self.conn.query_row(
+            "PRAGMA main.wal_checkpoint(PASSIVE)", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        )?;
+        Ok(busy == 0 && log == checkpointed)
+    }
+
+    pub(crate) fn holds_position(&self, target: &TargetId, thread: &ThreadId, position: JournalPosition) -> Result<bool, CacheError> {
+        Ok(self.conn.prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM thread_positions WHERE target_id = ?1 AND thread_id = ?2 AND epoch = ?3 AND seq >= ?4)"
+        )?.query_row(
+            params![target.as_str(), thread.as_str(), to_i64(position.epoch.0), to_i64(position.seq.0)],
+            |row| row.get(0),
+        )?)
     }
 
     /// A consistent copy of the store into `dest`, for moving the hub (docs/15-hub-transfer.md).

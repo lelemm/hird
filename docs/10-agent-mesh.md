@@ -674,6 +674,9 @@ any other. Each provider adapter has a test proving the model can tell an agent'
 - Every message has a unique id, and every sender-to-recipient pair has its own **sequence**.
   Each hop deduplicates by id in the same transaction that stores the message, and the
   recipient's dispatcher hands messages over in sequence order.
+- The durable message log advances the pair's sequence. On restart the store takes the highest
+  sequence from its state snapshot and the message records. A message between already related
+  agents can advance the sequence without rewriting the relationship state.
 - Being *stored in the mailbox* and being *consumed by a turn* are tracked separately. Before
   `yaacd` asks the harness to accept the message, it records the intent on disk. Once the
   harness acknowledges, it records the turn id. A timeout, disconnect, or daemon crash during

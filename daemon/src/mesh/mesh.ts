@@ -1860,6 +1860,7 @@ export class Mesh implements CoreMeshHooks {
   }
 
   private relate(a: Address, b: Address): void {
+    let added = false;
     for (const [x, y] of [
       [a, b],
       [b, a],
@@ -1868,9 +1869,12 @@ export class Mesh implements CoreMeshHooks {
       if (!rt) continue;
       const tm = this.store.thread(rt.id);
       const n = this.normalise(y);
-      if (!tm.peers.includes(n) && !tm.children.includes(n) && tm.spawnedBy !== n) tm.peers.push(n);
+      if (!tm.peers.includes(n) && !tm.children.includes(n) && tm.spawnedBy !== n) {
+        tm.peers.push(n);
+        added = true;
+      }
     }
-    this.store.save();
+    if (added) this.store.save();
   }
 
   private sentItem(rt: ThreadRuntime, rec: MessageRecord, type: "itemStarted" | "itemUpdated"): void {

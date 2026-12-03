@@ -67,6 +67,14 @@ pub(crate) type ClientKey = u64;
 
 type Key = (TargetId, ThreadId);
 
+#[derive(Debug)]
+pub(crate) struct AckCandidate {
+    key: Key,
+    supervisor: u64,
+    generation: u64,
+    position: JournalPosition,
+}
+
 /// Internal holder of a blocked thread subscription. Attach clients are numbered from zero.
 const NOTIFICATION_CLIENT: ClientKey = u64::MAX;
 
@@ -90,6 +98,8 @@ pub(crate) enum CoreEvent {
     Conn { target: TargetId, supervisor: u64, generation: u64, event: ConnEvent },
     /// A batch of a thread's events is committed.
     Committed { target: TargetId, thread: ThreadId, events: Vec<ThreadEventParams>, position: JournalPosition },
+    /// The cache's durability barrier verified these candidate acknowledgements.
+    AckCheckpoint(Result<Vec<AckCandidate>, String>),
     /// A thread's transcript was rebuilt from a snapshot.
     Rebuilt { target: TargetId, thread: ThreadId, position: JournalPosition },
     /// Answer a window's request.
@@ -281,6 +291,14 @@ struct Sub {
     /// The cache holds the thread at a position consistent with this subscription.
     ready: bool,
     acked: Option<JournalPosition>,
+}
+
+impl Sub {
+    fn needs_ack(&self, position: JournalPosition) -> bool {
+        self.phase == Phase::Live
+            && self.epoch == Some(position.epoch)
+            && self.acked.is_none_or(|old| old.epoch != position.epoch || old.seq < position.seq)
+    }
 }
 
 #[derive(Debug)]
@@ -487,6 +505,8 @@ pub(crate) struct Core {
     serials: u64,
     idle_since: Option<Instant>,
     last_ack: Instant,
+    pending_acks: HashMap<Key, AckCandidate>,
+    ack_checkpoint_pending: bool,
     last_evict: Instant,
     last_notice_sweep: Instant,
     finder: Pager,
@@ -625,6 +645,8 @@ impl Core {
             serials: 0,
             idle_since: None,
             last_ack: Instant::now(),
+            pending_acks: HashMap::new(),
+            ack_checkpoint_pending: false,
             last_evict: Instant::now(),
             last_notice_sweep: Instant::now(),
             finder: Pager::default(),
@@ -709,6 +731,7 @@ impl Core {
             CoreEvent::Detached { client } => self.on_detached(client),
             CoreEvent::Conn { target, supervisor, generation, event } => self.on_conn(&target, supervisor, generation, event),
             CoreEvent::Committed { target, thread, events, position } => self.on_committed(&target, thread, events, position),
+            CoreEvent::AckCheckpoint(result) => self.on_ack_checkpoint(result),
             CoreEvent::Rebuilt { target, thread, position } => self.on_rebuilt(&target, &thread, position),
             CoreEvent::Reply { client, id, outcome } => self.reply(client, id, outcome),
             CoreEvent::ReplyAndNotify { client, id, outcome, notify } => {
@@ -835,6 +858,7 @@ impl Core {
             CoreEvent::Ssh(event) => self.on_ssh(event),
         }
         self.flush_batches();
+        self.checkpoint_acks();
     }
 
     // ── Windows ───────────────────────────────────────────────────────────────────────
@@ -3053,22 +3077,21 @@ impl Core {
         }
         let Some(holders) = self.open.get_mut(key) else { return };
         holders.remove(&client);
-        if !holders.is_empty() {
-            return;
-        }
-        self.open.remove(key);
-        self.flush_batch(key);
+        let last = holders.is_empty();
         let (target, thread) = key;
-        let committed = self.committed.get(key).copied();
-        let Some(sub) = self.targets.get_mut(target).and_then(|t| t.conn.as_mut()).and_then(|c| c.subs.remove(thread)) else { return };
-        if let Some(p) = committed
-            && sub.phase == Phase::Live
-            && sub.acked != Some(p)
-            && sub.epoch == Some(p.epoch)
+        if let Some(t) = self.targets.get(target)
+            && let Some(ack) = self.ack_candidate(t, thread)
         {
-            self.send::<ThreadAck>(target, &ThreadAckParams { thread_id: thread.clone(), epoch: p.epoch, seq: p.seq }, Pending::Ignore);
+            self.pending_acks.insert(key.clone(), ack);
         }
-        self.send::<methods::ThreadUnsubscribe>(target, &ThreadUnsubscribeParams { thread_id: thread.clone() }, Pending::Ignore);
+        if last {
+            self.open.remove(key);
+            self.flush_batch(key);
+            let removed = self.targets.get_mut(target).and_then(|t| t.conn.as_mut()).and_then(|c| c.subs.remove(thread));
+            if removed.is_some() {
+                self.send::<methods::ThreadUnsubscribe>(target, &ThreadUnsubscribeParams { thread_id: thread.clone() }, Pending::Ignore);
+            }
+        }
         self.flush(target);
     }
 
@@ -3783,20 +3806,80 @@ impl Core {
         }
     }
 
+    fn ack_candidate(&self, target: &Target, thread: &ThreadId) -> Option<AckCandidate> {
+        let conn = target.conn.as_ref().filter(|c| c.ready)?;
+        let key = (target.def.id.clone(), thread.clone());
+        let position = self.committed.get(&key).copied()?;
+        let supervisor = target.supervisor.as_ref()?.0;
+        conn.subs.get(thread)?.needs_ack(position).then_some(AckCandidate {
+            key, supervisor, generation: conn.generation, position,
+        })
+    }
+
     fn send_acks(&mut self) {
-        let mut acks: Vec<(TargetId, ThreadAckParams)> = Vec::new();
-        for (id, t) in &mut self.targets {
-            let Some(conn) = t.conn.as_mut().filter(|c| c.ready) else { continue };
-            for (thread, sub) in &mut conn.subs {
-                let Some(p) = self.committed.get(&(id.clone(), thread.clone())).copied() else { continue };
-                if sub.phase == Phase::Live && sub.epoch == Some(p.epoch) && sub.acked != Some(p) {
-                    sub.acked = Some(p);
-                    acks.push((id.clone(), ThreadAckParams { thread_id: thread.clone(), epoch: p.epoch, seq: p.seq }));
+        let acks: Vec<_> = self.targets.values().flat_map(|target| {
+            target.conn.iter().flat_map(|conn| conn.subs.keys().filter_map(|thread| self.ack_candidate(target, thread)))
+        }).collect();
+        self.pending_acks.extend(acks.into_iter().map(|ack| (ack.key.clone(), ack)));
+        self.checkpoint_acks();
+    }
+
+    fn checkpoint_acks(&mut self) {
+        if self.ack_checkpoint_pending || self.pending_acks.is_empty() {
+            return;
+        }
+        self.ack_checkpoint_pending = true;
+        let candidates = std::mem::take(&mut self.pending_acks);
+        self.worker.submit(move |stores| {
+            let verified = (|| {
+                if !stores.cache.sync_ack_positions().map_err(|e| e.to_string())? {
+                    return Err("cache WAL checkpoint was incomplete".to_owned());
                 }
+                let mut verified = Vec::with_capacity(candidates.len());
+                for candidate in candidates.into_values() {
+                    let (target, thread) = &candidate.key;
+                    if stores.cache.holds_position(target, thread, candidate.position).map_err(|e| e.to_string())? {
+                        verified.push(candidate);
+                    }
+                }
+                Ok(verified)
+            })();
+            Some(CoreEvent::AckCheckpoint(verified))
+        });
+    }
+
+    fn on_ack_checkpoint(&mut self, result: Result<Vec<AckCandidate>, String>) {
+        self.ack_checkpoint_pending = false;
+        let acks = match result {
+            Ok(acks) => acks,
+            Err(error) => {
+                log(format!("store: withholding journal acknowledgements: {error}"));
+                return;
+            }
+        };
+        let mut flush = BTreeSet::new();
+        for AckCandidate { key, supervisor, generation, position } in acks {
+            if self.committed.get(&key).is_none_or(|p| p.epoch != position.epoch || p.seq < position.seq) {
+                continue;
+            }
+            let (id, thread) = key;
+            let Some(target) = self.targets.get(&id) else { continue };
+            let Some(conn) = target.conn.as_ref() else { continue };
+            if target.supervisor.as_ref().is_none_or(|s| s.0 != supervisor)
+                || conn.generation != generation
+                || conn.subs.get(&thread).is_some_and(|sub| !sub.needs_ack(position))
+            {
+                continue;
+            }
+            let params = ThreadAckParams { thread_id: thread, epoch: position.epoch, seq: position.seq };
+            if self.send::<ThreadAck>(&id, &params, Pending::Ignore) {
+                if let Some(sub) = self.sub_mut(&id, &params.thread_id) {
+                    sub.acked = Some(position);
+                }
+                flush.insert(id);
             }
         }
-        for (id, params) in acks {
-            self.send::<ThreadAck>(&id, &params, Pending::Ignore);
+        for id in flush {
             self.flush(&id);
         }
     }

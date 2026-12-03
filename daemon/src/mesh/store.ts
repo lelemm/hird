@@ -223,7 +223,16 @@ export class MeshStore {
       }
       this.lines++;
       if (line.op === "put") {
-        if (!this.records.has(line.rec.message.id)) this.records.set(line.rec.message.id, line.rec);
+        const { id, from, to, seq } = line.rec.message;
+        if (!this.records.has(id)) {
+          this.records.set(id, line.rec);
+          // The durable put advances the pair even if the relationship already existed and
+          // state.json was never written. Keep older checkpoints that are ahead of the log.
+          if (Number.isSafeInteger(seq)) {
+            const key = this.pairKey(from, to);
+            this.state.seqs[key] = Math.max(this.state.seqs[key] ?? 0, seq);
+          }
+        }
       } else {
         const r = this.records.get(line.id);
         if (r) Object.assign(r, line.patch);
@@ -310,10 +319,14 @@ export class MeshStore {
   }
 
   nextSeq(from: Address, to: Address): number {
-    const key = `${from}\u0000${to}`;
+    const key = this.pairKey(from, to);
     const n = (this.state.seqs[key] ?? 0) + 1;
     this.state.seqs[key] = n;
     return n;
+  }
+
+  private pairKey(from: Address, to: Address): string {
+    return `${from}\u0000${to}`;
   }
 
   close(): void {

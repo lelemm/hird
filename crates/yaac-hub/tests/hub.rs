@@ -124,6 +124,68 @@ fn a_connection_killed_mid_stream_loses_nothing_and_duplicates_nothing() {
 }
 
 #[test]
+fn lost_ack_allows_replay_and_the_hub_discards_overlapping_deltas() {
+    let home = Home::new();
+    let fake = FakeDaemon::new("alpha");
+    home.fakes.add(&fake);
+    fake.add_thread("t1");
+    let hub = home.start();
+    let c = hub.client();
+    let target = c.add_target("alpha").id;
+    c.wait_status(&target, ConnectionStatus::Connected);
+    c.subscribe(&target, "t1");
+    let delta = |text: &str| yaac_protocol::ThreadEvent::ItemDelta(yaac_protocol::ItemDeltaEvent {
+        item_id: yaac_protocol::ItemId::new("long"),
+        field: yaac_protocol::DeltaField::Text,
+        delta: text.into(),
+    });
+    fake.emit("t1", yaac_protocol::ThreadEvent::ItemStarted(yaac_protocol::ItemEvent {
+        item: support::fake_daemon::agent_item("long", "u1", "", yaac_protocol::ItemStatus::InProgress),
+    }));
+    let seq = fake.emit("t1", delta("once"));
+    wait_until("delta committed and acked", || fake.acks().iter().any(|a| a.seq.0 == seq));
+    c.drain();
+
+    fake.set_offline(true);
+    fake.replay_with_overlap(1);
+    let next = fake.emit("t1", delta(" more"));
+    fake.set_offline(false);
+    wait_until("the replay was committed", || cached_text(&home, &target, "t1", "long").is_some_and(|(_, _, seq)| seq == next));
+    assert_eq!(cached_text(&home, &target, "t1", "long").unwrap().0, "once more");
+    wait_until("only new replay data reached the window", || {
+        let seqs = thread_events(&c.drain());
+        assert!(seqs.iter().all(|(_, seq)| *seq == next));
+        !seqs.is_empty()
+    });
+}
+
+#[test]
+fn unsubscribe_and_detach_ack_committed_events_without_the_periodic_tick() {
+    let home = Home::new();
+    let fake = FakeDaemon::new("alpha");
+    home.fakes.add(&fake);
+    fake.add_thread("t1");
+    let mut config = home.config();
+    config.ack_interval = Duration::from_secs(3600);
+    let hub = home.start_with(config);
+    let c = hub.client();
+    let target = c.add_target("alpha").id;
+    c.wait_status(&target, ConnectionStatus::Connected);
+    c.subscribe(&target, "t1");
+    fake.turn("t1", "u1", 1);
+    let first = fake.head("t1");
+    wait_until("first turn committed", || cached_text(&home, &target, "t1", "u1-msg").is_some_and(|(_, _, seq)| seq == first.seq.0));
+    c.routed(&target, "thread/unsubscribe", json!({ "threadId": "t1" })).unwrap();
+    wait_until("unsubscribe ack", || fake.acks().iter().any(|a| a.seq == first.seq));
+    c.subscribe(&target, "t1");
+    fake.turn("t1", "u2", 1);
+    let second = fake.head("t1");
+    wait_until("second turn committed", || cached_text(&home, &target, "t1", "u2-msg").is_some_and(|(_, _, seq)| seq == second.seq.0));
+    drop(c);
+    wait_until("detach ack", || fake.acks().iter().any(|a| a.seq == second.seq));
+}
+
+#[test]
 fn a_reset_rebuilds_the_cached_thread() {
     let home = Home::new();
     let fake = FakeDaemon::new("alpha");

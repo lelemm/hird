@@ -4,6 +4,7 @@
 
 import { test, afterEach } from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { Journal, DEFAULT_JOURNAL_OPTIONS, type JournalOptions } from "../src/session/journal.js";
@@ -82,8 +83,8 @@ test("compaction works under Windows rename semantics (own append handle closed 
   // Appends go on after the swap, into the new file.
   j.append({ type: "turnCompleted", turnId: "t1", status: "completed", at: "2026-01-01T00:00:00Z" } as ThreadEvent);
   assert.equal(onDisk(dir).length, j.entries().length);
-  // A trim by acknowledgement swaps too.
-  j.ack("c1", j.epoch, j.headSeq);
+  // A trim swaps too.
+  j.trimThrough(j.headSeq);
   assert.equal(j.entries().length, 0);
   assert.equal(onDisk(dir).length, 0);
   j.close();
@@ -103,16 +104,13 @@ test("a failed swap keeps the journal whole, does not throw, and is logged once"
   assert.deepEqual(fs.readFileSync(path.join(dir, "events.jsonl")), before, "the events file is untouched");
   assert.equal(j.entries().length, entries);
   assert.equal(fs.existsSync(path.join(dir, "events.jsonl.tmp")), false, "no temp file is left behind");
-  // An acknowledgement that wants to trim does not throw either, and its position is kept.
-  j.ack("c1", j.epoch, 3);
-  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, "meta.json"), "utf8")).acks.c1.seq, 3);
   // Appends still reach the disk.
   j.append({ type: "turnCompleted", turnId: "t1", status: "completed", at: "2026-01-01T00:00:00Z" } as ThreadEvent);
   assert.equal(onDisk(dir).length, entries + 1);
   assert.equal(logs.filter((l) => l.includes("could not rewrite")).length, 1, logs.join("\n"));
   // Once the file can be replaced again, the next rewrite catches up.
   Object.assign(fsio, real);
-  j.ack("c1", j.epoch, 3);
+  j.trimThrough(3);
   assert.equal(j.trimmedThrough, 3);
   assert.equal(j.entries()[0]?.seq, 4);
   assert.deepEqual(onDisk(dir), JSON.parse(JSON.stringify(j.entries())));
@@ -175,7 +173,7 @@ test("a turn completes (thread record and index updated) when the journal cannot
   const { threadId, turnId } = await startThread(c, "/fake say alpha beta gamma delta epsilon zeta eta theta");
   await c.request("thread/subscribe", { threadId, epoch: 1, afterSeq: 0 });
   await waitTurnDone(c, threadId, turnId);
-  // Acknowledgements that would trim succeed as requests.
+  // Acknowledgements do not depend on the events file swap.
   const head = daemon.core.position(threadId);
   await c.request("thread/ack", { threadId, epoch: head.epoch, seq: 1 });
   assert.ok(n.attempts > 0, "compaction was attempted");
@@ -268,39 +266,83 @@ test("events are durable when both the swap and the append reopen are denied", a
   }
 });
 
-test("acks leave replay intact during a failed trim and can retry the same position after backoff", async () => {
+test("acknowledgements checkpoint the latest position without rewriting events", async () => {
   const dir = path.join(tmpHome(), "journal");
-  const j = journalIn(dir, { rewriteRetryMs: 200 });
-  fill(j);
-  const renames = failEventsRenames();
-  j.ack("c", j.epoch, 3);
-  assert.equal(j.trimmedThrough, 0);
-  assert.equal(j.complete, true);
-  assert.equal(j.canReplay(j.epoch, 0), true);
-  const attempts = renames.attempts;
-  j.ack("c", j.epoch, 3);
-  assert.equal(renames.attempts, attempts);
-  Object.assign(fsio, real);
-  await new Promise((resolve) => setTimeout(resolve, 210));
-  j.ack("c", j.epoch, 3);
-  assert.equal(j.trimmedThrough, 3);
-  assert.equal(j.entries()[0]?.seq, 4);
-  j.close();
+  const j = journalIn(dir, { ackCheckpointMs: 0 });
+  try {
+    fill(j);
+    const events = fs.readFileSync(path.join(dir, "events.jsonl"));
+    const file = path.join(dir, "acks.json");
+    j.ack("slow", j.epoch, 1);
+    j.ack("c", j.epoch, 3);
+    j.ack("c", j.epoch, 5);
+    j.ack("c", j.epoch, 4);
+    j.ack("oldEpoch", j.epoch + 1, 6);
+    assert.equal(fs.existsSync(file), false, "nothing is written during ack");
+    await until(() => fs.existsSync(file), "ack checkpoint");
+    const { epoch, acks } = JSON.parse(fs.readFileSync(file, "utf8"));
+    assert.equal(epoch, j.epoch);
+    assert.deepEqual(Object.keys(acks), ["slow", "c"]);
+    assert.equal(acks.c.seq, 5);
+    assert.equal(j.trimmedThrough, 0);
+    assert.deepEqual(fs.readFileSync(path.join(dir, "events.jsonl")), events);
+  } finally {
+    j.close();
+    fs.rmSync(path.dirname(dir), { recursive: true, force: true });
+  }
 });
 
-test("a locked meta file does not fail an acknowledgement", () => {
-  const dir = path.join(tmpHome(), "journal");
+test("ack maintenance trims a large prefix in a single rewrite", async () => {
+  const home = tmpHome();
+  const dir = path.join(home, "journal");
+  const j = journalIn(dir, { ackCheckpointMs: 0 });
+  try {
+    fill(j);
+    let swaps = 0;
+    fsio.renameSync = (from, to) => {
+      if (to.endsWith("/events.jsonl")) swaps++;
+      real.renameSync(from, to);
+    };
+    for (let i = 0; i < 1000; i++) j.ack("c", j.epoch, 5);
+    assert.equal(swaps, 0);
+    await until(() => fs.existsSync(path.join(dir, "acks.json")), "ack maintenance");
+    assert.equal(swaps, 1);
+    assert.equal(j.trimmedThrough, 5);
+    assert.equal(j.canReplay(j.epoch, 4), false);
+    assert.equal(j.canReplay(j.epoch, 5), true);
+    assert.deepEqual(onDisk(dir).map((e) => e.seq), [6]);
+  } finally {
+    j.close();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("a crash before an ack checkpoint preserves the original journal positions and replay", () => {
+  const home = tmpHome();
+  const dir = path.join(home, "journal");
   const j = journalIn(dir);
   fill(j);
-  fsio.renameSync = (from, to) => {
-    if (to.endsWith("/meta.json")) throw eperm(from, to);
-    real.renameSync(from, to);
-  };
-  assert.doesNotThrow(() => j.ack("c", j.epoch, 3));
-  assert.equal(j.trimmedThrough, 0);
-  assert.equal(j.entries().length, 6);
-  Object.assign(fsio, real);
-  j.ack("c", j.epoch, 3);
-  assert.equal(j.trimmedThrough, 3);
   j.close();
+  try {
+    const module = new URL("../src/session/journal.js", import.meta.url).href;
+    const result = spawnSync(process.execPath, ["--input-type=module", "-e", `
+      import { Journal, DEFAULT_JOURNAL_OPTIONS } from ${JSON.stringify(module)};
+      const journal = Journal.open(process.argv[1], DEFAULT_JOURNAL_OPTIONS, false);
+      journal.ack("c", journal.epoch, 4);
+      process.kill(process.pid, "SIGKILL");
+    `, dir], { encoding: "utf8" });
+    assert.equal(result.signal, "SIGKILL", result.stderr);
+    assert.equal(fs.existsSync(path.join(dir, "acks.json")), false);
+    const reopened = journalIn(dir);
+    try {
+      assert.equal(reopened.epoch, j.epoch);
+      assert.equal(reopened.headSeq, j.headSeq);
+      assert.equal(reopened.canReplay(j.epoch, 4), true);
+      assert.deepEqual(reopened.entries().slice(reopened.indexAfter(4)).map((e) => e.seq), [5, 6]);
+    } finally {
+      reopened.close();
+    }
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
 });

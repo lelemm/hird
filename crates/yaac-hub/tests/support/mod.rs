@@ -128,7 +128,7 @@ impl RunningHub {
 
 impl Drop for RunningHub {
     fn drop(&mut self) {
-        if self.thread.is_some() && !std::thread::panicking() {
+        if self.thread.is_some() {
             if let Ok(link) = HubClient::connect(&self.socket) {
                 let c = Client { link };
                 let _ = c.call(attach::names::HELLO, json!({ "build": BUILD }));

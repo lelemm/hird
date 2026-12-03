@@ -673,6 +673,37 @@ test("a budget has no time limit by default, and says when a person last acted (
   }
 });
 
+test("a durable put advances the pair even when state.json was not saved", () => {
+  const home = tmpHome("ym-");
+  try {
+    const from = "local/a";
+    const to = "local/b";
+    const store = new MeshStore(home);
+    store.save();
+    for (const id of ["m_1", "m_2"]) {
+      const message: MeshMessage = {
+        id, from, to, kind: "message", text: id, sentAt: new Date().toISOString(),
+        seq: store.nextSeq(from, to),
+      };
+      assert.equal(store.put({
+        message, inbox: true, outbox: true, inState: "pending", outState: "local",
+        recipient: "b", sender: "a", storedAt: Date.now(),
+      }), true);
+    }
+    store.close();
+    const recovered = new MeshStore(home);
+    try {
+      assert.deepEqual(recovered.inbox("b", ["pending"]).map(({ message }) => message.seq), [1, 2]);
+      assert.equal(recovered.nextSeq(from, to), 3);
+      assert.equal(recovered.nextSeq(to, from), 1);
+    } finally {
+      recovered.close();
+    }
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test("the old 12-hour default becomes no time limit once; a limit chosen later stays (P351)", async () => {
   const home = tmpHome("ym-");
   try {

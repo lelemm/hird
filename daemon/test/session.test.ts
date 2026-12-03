@@ -154,21 +154,19 @@ test("replay across a compacted range yields the finished item", async () => {
   await daemon.stop("test");
 });
 
-test("reset when the position predates the journal (trimmed by acknowledgements)", async () => {
+test("reset when the position predates a size-based journal trim", async () => {
   const home = tmpHome();
-  const daemon = await startDaemon(home);
+  const daemon = await startDaemon(home, { journal: { ceilingBytes: 1 } });
   const c = await client(daemon);
-  const { threadId, turnId } = await startThread(c, SCRIPT);
-  await c.request("thread/subscribe", { threadId, epoch: 1, afterSeq: 0 });
-  await waitTurnDone(c, threadId, turnId);
+  const { threadId } = await startThread(c, SCRIPT);
+  await until(() => daemon.core.thread(threadId)?.activeTurn === null, "turn finished");
   const head = daemon.core.position(threadId);
-  await c.request("thread/ack", { threadId, epoch: head.epoch, seq: head.seq - 2 });
   const journal = daemon.core.thread(threadId)!.journal!;
-  assert.equal(journal.trimmedThrough >= 1, true, "acknowledged events were trimmed");
+  assert.ok(journal.trimmedThrough > 1, "the size limit trimmed events");
   const sub: any = await c.request("thread/subscribe", { threadId, epoch: head.epoch, afterSeq: 1 });
   assert.equal(sub.mode, "reset");
   // A position at or after the trim point still replays.
-  const ok: any = await c.request("thread/subscribe", { threadId, epoch: head.epoch, afterSeq: head.seq - 2 });
+  const ok: any = await c.request("thread/subscribe", { threadId, epoch: head.epoch, afterSeq: journal.trimmedThrough });
   assert.equal(ok.mode, "replay");
   // No position at all: reset.
   const none: any = await c.request("thread/subscribe", { threadId });
