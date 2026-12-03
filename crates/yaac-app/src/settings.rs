@@ -1,18 +1,21 @@
 //! Settings: a full-window page with its own navigation (Targets, Providers, Appearance,
 //! Window, Advanced) and "Back to threads". No thread list, no agents panel, no composer.
 
+use crate::anchors::PopupSurface as _;
 use egui::{self, Margin, RichText, pos2, vec2};
 use yaac_core::attention::Mark;
 use yaac_core::components::ComponentStatus;
-use yaac_core::settings::{CHOOSE_DISTRO, DistroOption, DistroPhase, DistroPicker, LEGEND, Page, SshAction, TargetAction, WINDOWS_HEADING, diagnostics, distro_picker, kind_label, providers_view, targets_view};
-use yaac_core::ssh_setup::{Credential, Phase, Revoke, RevokePhase, Secret, SetupRecord, SignInMethod, SshConn, SshSetup, SshSetupBackend, StepLine, StepMark, form_ready};
-use yaac_protocol::attach::{ConnectionStatus, SshTransport, TargetTransport, WslTransport};
+use yaac_core::design::{control, line, row, scroll, settings as metrics, shell, space, text};
+use yaac_core::settings::{Page, diagnostics, kind_label, providers_view};
+use yaac_core::ssh_setup::{Revoke, RevokePhase, Secret, SetupRecord, SignInMethod, SshConn, SshSetup, SshSetupBackend};
+use yaac_protocol::attach::SshTransport;
 use yaac_protocol::{InstanceId, ModelId, TargetId};
 
 use crate::app::{Action, Menu, YaacApp};
-use crate::icons;
-use crate::theme::{self, Palette, ThemeChoice, size};
-use crate::widgets;
+use crate::theme::{self, ThemeChoice, size};
+use crate::{ux, ux_side, widgets};
+
+mod targets;
 
 /// The "Add SSH server" panel (screens 14, 22, 15, 16). It owns the password: a zeroised
 /// buffer handed to the backend once, on Connect.
@@ -26,12 +29,14 @@ pub(crate) struct SshPanel {
     pub method: SignInMethod,
     pub password: Secret,
     pub show: bool,
+    show_passphrase: bool,
     pub key_path: String,
     pub passphrase: Secret,
     /// Set up again an existing connection (its row's "Set up…").
     pub existing: Option<TargetId>,
     /// The result was recorded (target added, record stored).
     pub recorded: bool,
+    key_picker: Option<std::sync::mpsc::Receiver<Option<std::path::PathBuf>>>,
 }
 
 impl SshPanel {
@@ -57,14 +62,16 @@ impl SshPanel {
             method: SignInMethod::Password,
             password: Secret::new(),
             show: false,
+            show_passphrase: false,
             key_path: String::new(),
             passphrase: Secret::new(),
             existing: id,
             recorded: false,
+            key_picker: None,
         }
     }
 
-    fn conn(&self) -> SshConn {
+    pub(crate) fn conn(&self) -> SshConn {
         let name = if self.name.trim().is_empty() { self.host.trim().to_owned() } else { self.name.trim().to_owned() };
         SshConn { name, host: self.host.trim().to_owned(), port: self.port.trim().parse().unwrap_or(22), user: self.user.trim().to_owned() }
     }
@@ -81,9 +88,13 @@ pub(crate) struct RevokePanel {
 #[derive(Debug, Default)]
 pub(crate) struct SettingsUi {
     pub ssh: Option<SshPanel>,
+    ssh_opener: Option<egui::Id>,
     pub revoke: Option<RevokePanel>,
     /// Remove was pressed on a connection YAAC set up: offer Revoke first.
+    #[allow(dead_code, reason = "used by the WPF controller")]
     pub remove_confirm: Option<TargetId>,
+    target_confirmation: Option<targets::PendingConfirmation>,
+    ssh_import: Option<std::sync::mpsc::Receiver<Vec<String>>>,
     pub providers_target: Option<TargetId>,
     pub add_kind: Option<yaac_protocol::ProviderKind>,
     pub add_name: String,
@@ -95,6 +106,7 @@ pub(crate) struct SettingsUi {
     pub home_edit: Option<(TargetId, InstanceId, String)>,
     pub model_guidance_panel: Option<(TargetId, InstanceId)>,
     pub model_guidance_edit: Option<ModelGuidanceEdit>,
+    pub wsl_add_open: bool,
     pub wsl_distro: String,
     pub wsl_user: String,
     pub diag_target: Option<TargetId>,
@@ -130,6 +142,11 @@ pub(crate) fn valid_model_guidance(text: &str) -> bool {
 }
 
 impl SettingsUi {
+    /// Whether a target confirmation (its dialog) is pending.
+    pub(crate) fn confirming(&self) -> bool {
+        self.target_confirmation.is_some()
+    }
+
     /// Apply what the SSH backend reported. Returns whether anything changed.
     pub(crate) fn pump_ssh(&mut self, backend: &mut dyn SshSetupBackend) -> bool {
         let mut any = false;
@@ -137,68 +154,91 @@ impl SettingsUi {
             any |= s.setup.pump(backend);
         }
         if let Some(r) = &mut self.revoke {
+            let was_working = r.revoke.phase == RevokePhase::Working;
             if let Some(rec) = r.revoke.pump(backend) {
                 self.records.push((r.target.clone(), rec));
                 any = true;
             }
-            any |= r.revoke.phase != RevokePhase::Working;
+            any |= was_working && r.revoke.phase != RevokePhase::Working;
         }
         any
     }
 }
 
-fn mark_for(m: StepMark) -> Mark {
-    match m {
-        StepMark::Done => Mark::Done,
-        StepMark::Current => Mark::Running,
-        StepMark::Hollow => Mark::Idle,
-        StepMark::Failed => Mark::Failed,
-    }
-}
-
-pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
+pub(crate) fn show(ui: &mut egui::Ui, full: egui::Rect, app: &mut YaacApp, actions: &mut Vec<Action>) {
     let p = app.p;
     for (t, r) in std::mem::take(&mut app.ui.set.records) {
         actions.push(Action::SetRecord(t, r));
     }
-    let full = ui.max_rect();
     ui.painter().rect_filled(full, 0.0, p.bg);
-    let nav = egui::Rect::from_min_max(full.min, pos2(full.left() + 220.0, full.bottom()));
+    let nav = egui::Rect::from_min_max(full.min, pos2(full.left() + metrics::NAV_WIDTH, full.bottom()));
     ui.painter().rect_filled(nav, 0.0, p.panel);
-    ui.painter().vline(nav.right(), full.y_range(), egui::Stroke::new(1.0, p.border));
-    // "Back to threads" sits in the window's title row (D104); the page itself starts below
-    // it, clear of the window buttons above its right side.
-    let inset = crate::titlebar::HEIGHT;
-    let nav_content = egui::Rect::from_min_max(nav.min + vec2(12.0, 7.0), nav.max - vec2(12.0, 12.0));
+    ui.painter().vline(nav.right(), full.y_range(), egui::Stroke::new(line::HAIRLINE, p.border));
+
+    let inset = metrics::NAV_CONTENT_EDGE - row::PAD_X;
+    let back = egui::Rect::from_min_size(
+        nav.min + vec2(inset, (shell::TITLEBAR - control::HEIGHT) / 2.0),
+        vec2(nav.width() - 2.0 * inset, control::HEIGHT),
+    );
+    let back_id = "settings.back";
+    let back_response = ui.interact(back, ui.make_persistent_id(back_id), egui::Sense::click());
+    back_response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Back to threads"));
+    let back_state = ux_side::state(&back_response, back_id);
+    ux::row_back(ui.painter(), &p, back, back_state);
+    let anatomy = ux::anatomy(back, true, 0);
+    ux::glyph(ui.painter(), anatomy.lead.center(), row::ICON, yaac_core::design::icon::BACK, p.text);
+    let label = ux_side::put(ui.painter(), ux_side::galley(ui, "Back to threads", ux::font(text::UI), p.text),
+        anatomy.text_x, back.top(), back.height(), p.text);
+    ux_side::put(ui.painter(), ux_side::galley(ui, "Esc", ux::font(text::CAPTION), p.text2),
+        label.right() + space::S, back.top(), back.height(), p.text2);
+    ux::row_front(ui.painter(), &p, back, back_state);
+    crate::anchors::record(ui.ctx(), back_id, ux::Painted { visual: back, hit: back, text: Some(label) });
+    if back_response.clicked() {
+        actions.push(Action::Settings(false));
+    }
+
+    let nav_content = egui::Rect::from_min_max(nav.min + vec2(inset, shell::TITLEBAR + space::S), nav.max - vec2(inset, space::S));
     ui.scope_builder(egui::UiBuilder::new().max_rect(nav_content).id_salt("settings-nav"), |ui| {
-        let back = widgets::plain(ui, &p, "     Back to threads", Some("Esc"));
-        icons::arrow_left(ui.painter(), pos2(back.rect.left() + 18.0, back.rect.center().y), 14.0, p.text);
-        if back.clicked() {
-            actions.push(Action::Settings(false));
-        }
-        ui.add_space(14.0);
-        for page in Page::ALL {
-            let sel = page == app.ui.settings_page;
-            let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), egui::Sense::click());
-            if sel {
-                ui.painter().rect_filled(rect, 5.0, p.selected);
-            } else if resp.hovered() {
-                ui.painter().rect_filled(rect, 5.0, p.faint);
+        ui.spacing_mut().item_spacing.y = 0.0;
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            for page in Page::ALL {
+                let id = format!("settings.nav.{}", page.label().to_ascii_lowercase());
+                let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), row::ONE), egui::Sense::hover());
+                let response = ui.interact(rect, ui.make_persistent_id(&id), egui::Sense::click());
+                let selected = page == app.ui.settings_page;
+                response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, selected, page.label()));
+                let mut state = ux_side::state(&response, &id);
+                state.selected = selected;
+                let painted = ux::line_row(ui, &p, rect, state, &ux::LineRow { lead: ux::Lead::None,
+                    label: page.label(), trailing: None, depth: 0 });
+                ux_side::record_visible(ui, id, painted);
+                if response.has_focus() {
+                    response.scroll_to_me(None);
+                }
+                if response.clicked() {
+                    actions.push(Action::SettingsPage(page));
+                }
             }
-            let g = ui.fonts_mut(|f| f.layout_no_wrap(page.label().to_owned(), theme::ui(size::UI + 0.5), p.text));
-            ui.painter().galley(pos2(rect.left() + 12.0, rect.center().y - g.size().y / 2.0), g, p.text);
-            if resp.clicked() {
-                actions.push(Action::SettingsPage(page));
-            }
-        }
+        });
     });
-    let content = egui::Rect::from_min_max(pos2(nav.right() + 1.0, full.top() + inset), full.max);
-    ui.scope_builder(egui::UiBuilder::new().max_rect(content).id_salt("settings-content"), |ui| {
-        egui::ScrollArea::vertical().id_salt(("settings-scroll", app.ui.settings_page as u8)).auto_shrink([false, false]).show(ui, |ui| {
-            egui::Frame::NONE.inner_margin(Margin { left: 36, right: 36, top: 22, bottom: 30 }).show(ui, |ui| {
-                ui.set_max_width(940.0f32.min(ui.available_width()));
+    let content = egui::Rect::from_min_max(pos2(nav.right(), full.top() + shell::TITLEBAR), full.max);
+    let body = content.with_max_x(content.right() - scroll::GUTTER);
+    let shown = ui.scope_builder(egui::UiBuilder::new().max_rect(body).id_salt("settings-content"), |ui| {
+        let mut area = egui::ScrollArea::vertical()
+            .id_salt(("settings-scroll", app.ui.settings_page as u8))
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+            .auto_shrink([false, false]);
+        if let Some(offset) = ux_side::take_scroll(ui.ctx(), "settings.scroll") {
+            area = area.vertical_scroll_offset(offset);
+        }
+        area.show(ui, |ui| {
+            let padding = Margin { right: (space::XL - scroll::GUTTER) as i8, ..Margin::same(space::XL as i8) };
+            egui::Frame::NONE.inner_margin(padding).show(ui, |ui| {
+                let width = shell::COLUMN_MAX.min(ui.available_width());
+                ui.set_max_width(width);
+                ui.set_min_width(width);
                 match app.ui.settings_page {
-                    Page::Targets => targets(ui, app, actions),
+                    Page::Targets => targets::show(ui, app, actions),
                     Page::Providers => providers(ui, app, actions),
                     Page::Skills => crate::catalog_settings::show(ui, app),
                     Page::Appearance => appearance(ui, app, actions),
@@ -239,717 +279,24 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, actions: &mut Vec<Actio
                     Page::About => about(ui, app, actions),
                 }
             });
-        });
-    });
-    let busy = app.ui.menu.is_some() || app.ui.set.ssh.is_some() || app.ui.set.revoke.is_some() || app.ui.set.keys.conflict.is_some() || app.ui.commander.is_some();
+        })
+    }).inner;
+    ux_side::scrollbar(ui, &p, content, &shown, "settings.scroll");
+    let busy = app.ui.set.target_confirmation.is_some() || app.ui.menu.is_some()
+        || app.ui.set.keys.conflict.is_some() || app.ui.commander.is_some() || crate::ux_dialog::any_open(ui.ctx());
     if !busy && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
         actions.push(Action::Settings(false));
     }
 }
 
-/// A fixed-width cell, left-aligned (names line up in a column).
-fn cell(ui: &mut egui::Ui, width: f32, text: RichText) {
-    ui.allocate_ui_with_layout(vec2(width, 22.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-        ui.set_width(width);
-        ui.add(egui::Label::new(text).truncate());
-    });
-}
-
 fn title_row(ui: &mut egui::Ui, title: &str, right: impl FnOnce(&mut egui::Ui)) {
     ui.horizontal(|ui| {
-        ui.label(RichText::new(title).font(theme::bold(size::TITLE + 3.0)));
+        let response = ui.add_sized(vec2(0.0, text::TITLE.line), egui::Label::new(RichText::new(title).font(ux::font(text::TITLE))));
+        ux_side::record_visible(ui, "settings.title", crate::anchors::Anchor {
+            visual: response.rect, hit: None, text: Some(response.rect),
+        });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), right);
     });
-}
-
-// ── Targets ─────────────────────────────────────────────────────────────────────────────
-
-fn targets(ui: &mut egui::Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
-    let p = app.p;
-    let panel_open = app.ui.set.ssh.is_some() || app.ui.set.revoke.is_some();
-    let mut open_add = false;
-    let mut import = false;
-    title_row(ui, "Targets", |ui| {
-        if widgets::plain(ui, &p, "Import from SSH config", None).clicked() {
-            import = true;
-        }
-        let add = if panel_open { widgets::plain(ui, &p, "Add SSH server", None) } else { widgets::primary(ui, &p, "Add SSH server", None) };
-        if add.clicked() {
-            open_add = true;
-        }
-    });
-    if open_add {
-        app.ui.set.ssh = Some(SshPanel::new(app.now(), None));
-        app.ui.set.revoke = None;
-    }
-    if import {
-        app.ui.set.ssh_config_hosts = Some(read_ssh_config_hosts());
-    }
-    if let Some(hosts) = app.ui.set.ssh_config_hosts.clone() {
-        ui.add_space(8.0);
-        ui.horizontal_wrapped(|ui| {
-            ui.label(widgets::secondary(if hosts.is_empty() { "No hosts were found in ~/.ssh/config." } else { "Hosts in ~/.ssh/config · choose one to fill in the form:" }, &p));
-            for h in &hosts {
-                if widgets::link(ui, &p, h, theme::ui(size::UI)).clicked() {
-                    let mut panel = SshPanel::new(app.now(), None);
-                    panel.name = h.clone();
-                    panel.host = h.clone();
-                    app.ui.set.ssh = Some(panel);
-                    app.ui.set.ssh_config_hosts = None;
-                }
-            }
-        });
-    }
-    if app.ui.set.ssh.is_some() {
-        ssh_panel(ui, app, actions);
-    }
-    if app.ui.set.revoke.is_some() {
-        revoke_panel(ui, app, actions);
-    }
-    let v = targets_view(&app.client.state);
-
-    widgets::heading(ui, yaac_core::settings::HUB_HEADING);
-    if let Some((id, enabled)) = &v.local
-        && let Some(target) = app.client.state.target(id)
-    {
-        ui.horizontal(|ui| {
-            ui.set_min_height(30.0);
-            // Named by its machine (P441); "hub here" is a badge, not part of the name.
-            ui.label(target.entry.name.as_str());
-            ui.label(widgets::secondary(yaac_core::settings::HUB_HERE, &p));
-            let status = match target.entry.state.status {
-                ConnectionStatus::Connected => "Connected",
-                ConnectionStatus::Connecting => "Connecting…",
-                ConnectionStatus::Disabled => "Off",
-                _ => "Offline",
-            };
-            ui.label(widgets::secondary(status, &p));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if widgets::switch(ui, &p, *enabled).on_hover_text(if *enabled { "Disable" } else { "Enable" }).clicked() {
-                    actions.push(Action::TargetEnabled(id.clone(), !enabled));
-                }
-            });
-        });
-        if let Some(detail) = &target.entry.state.detail {
-            ui.label(widgets::secondary(detail, &p));
-        }
-    }
-
-    // This PC's Windows, from a hub in one of its WSL distros (`windowsInterop`, P429).
-    if !v.windows.is_empty() {
-        widgets::heading(ui, WINDOWS_HEADING);
-    }
-    for row in &v.windows {
-        let mut unavailable_reason = None;
-        ui.horizontal(|ui| {
-            ui.set_min_height(34.0);
-            cell(ui, 150.0, RichText::new(&row.name).font(theme::bold(size::UI)));
-            widgets::mark(ui, &p, row.mark, 16.0);
-            ui.label(&row.line);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if widgets::switch(ui, &p, row.enabled).on_hover_text(if row.enabled { "Disable" } else { "Enable" }).clicked() {
-                    actions.push(Action::TargetEnabled(row.id.clone(), !row.enabled));
-                }
-                ui.add_space(12.0);
-                for a in row.actions.iter().rev() {
-                    match a {
-                        TargetAction::Retry => {
-                            if widgets::plain(ui, &p, "Retry", None).clicked() {
-                                actions.push(Action::Retry(row.id.clone()));
-                            }
-                        }
-                        TargetAction::UpdateNow => {
-                            if widgets::plain(ui, &p, "Update now", None).clicked() {
-                                actions.push(Action::UpdateDaemon(row.id.clone()));
-                            }
-                        }
-                        TargetAction::UpdateUnavailable(why) => {
-                            widgets::unavailable(ui, &p, "Update now", "");
-                            unavailable_reason = Some(why.clone());
-                        }
-                    }
-                }
-            });
-        });
-        ui.horizontal(|ui| {
-            ui.add_space(156.0);
-            let facts = row.daemon.iter().cloned().chain(std::iter::once(row.exe.clone())).collect::<Vec<_>>().join(" · ");
-            ui.label(widgets::secondary(facts, &p));
-        });
-        if let Some(r) = unavailable_reason {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                ui.label(widgets::secondary(r, &p));
-            });
-        }
-    }
-
-    widgets::heading(ui, "SSH");
-    if v.ssh.is_empty() {
-        ui.label(widgets::secondary("No SSH servers yet.", &p));
-    }
-    for row in &v.ssh {
-        let mut unavailable_reason = None;
-        ui.horizontal(|ui| {
-            ui.set_min_height(34.0);
-            cell(ui, 110.0, RichText::new(&row.name).font(theme::bold(size::UI)));
-            widgets::mark(ui, &p, row.mark, 16.0);
-            ui.label(&row.line);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                // Actions sit in a fixed column, so the switches line up.
-                ui.allocate_ui_with_layout(vec2(250.0, 30.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.set_width(250.0);
-                for a in row.actions.iter().rev() {
-                    match a {
-                        SshAction::Remove => {
-                            if widgets::plain(ui, &p, "Remove", None).clicked() {
-                                let installed = app.client.state.ssh_records.get(&row.id).and_then(|r| r.installed()).is_some();
-                                if installed {
-                                    app.ui.set.remove_confirm = Some(row.id.clone());
-                                } else {
-                                    actions.push(Action::RemoveTarget(row.id.clone()));
-                                }
-                            }
-                        }
-                        SshAction::Revoke => {
-                            if widgets::plain(ui, &p, "Revoke", None).clicked() {
-                                start_revoke(app, &row.id);
-                            }
-                        }
-                        SshAction::RevokeUnavailable(reason) => {
-                            widgets::unavailable(ui, &p, "Revoke", "");
-                            unavailable_reason = Some(reason.clone());
-                        }
-                        SshAction::Retry => {
-                            if widgets::plain(ui, &p, "Retry", None).clicked() {
-                                actions.push(Action::Retry(row.id.clone()));
-                            }
-                        }
-                        SshAction::SetUp => {
-                            if widgets::plain(ui, &p, "Set up…", None).clicked() {
-                                let t = app.client.state.target(&row.id).map(|t| (t.entry.transport.clone(), t.entry.name.to_string()));
-                                if let Some((TargetTransport::Ssh(s), name)) = t {
-                                    app.ui.set.ssh = Some(SshPanel::new(app.now(), Some((row.id.clone(), &s, &name))));
-                                }
-                            }
-                        }
-                    }
-                }
-                });
-                if let Some(on) = row.switch {
-                    ui.add_space(12.0);
-                    if widgets::switch(ui, &p, on).on_hover_text(if on { "Disable" } else { "Enable" }).clicked() {
-                        actions.push(Action::TargetEnabled(row.id.clone(), !on));
-                    }
-                }
-            });
-        });
-        if let Some(r) = unavailable_reason {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                ui.label(widgets::secondary(r, &p));
-            });
-        }
-        if app.ui.set.remove_confirm.as_ref() == Some(&row.id) {
-            ui.horizontal(|ui| {
-                ui.add_space(116.0);
-                ui.label(widgets::secondary(format!("YAAC installed a key on {}. Revoke it before removing?", row.name), &p));
-                if widgets::plain(ui, &p, "Revoke first", None).clicked() {
-                    start_revoke(app, &row.id);
-                    app.ui.set.remove_confirm = None;
-                }
-                if widgets::plain(ui, &p, "Remove only", None).clicked() {
-                    actions.push(Action::RemoveTarget(row.id.clone()));
-                    app.ui.set.remove_confirm = None;
-                }
-                if widgets::plain(ui, &p, "Cancel", None).clicked() {
-                    app.ui.set.remove_confirm = None;
-                }
-            });
-        }
-    }
-    ui.add_space(8.0);
-    ui.label(widgets::secondary(LEGEND, &p));
-
-    if app.host_windows {
-        let on = app.client.state.wsl_on;
-        ui.add_space(18.0);
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("WSL").font(theme::bold(size::SECTION)));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if widgets::switch(ui, &p, on).on_hover_text("Run agents inside Linux distros on this PC").clicked() {
-                    actions.push(Action::WslOn(!on));
-                }
-            });
-        });
-        ui.add_space(6.0);
-        if !on {
-            ui.label(widgets::secondary("Off. Turn it on to run agents inside a Linux distro on this PC.", &p));
-        } else {
-            for r in &v.wsl {
-                ui.horizontal(|ui| {
-                    ui.set_min_height(32.0);
-                    cell(ui, 110.0, RichText::new(&r.distro).font(theme::bold(size::UI)));
-                    cell(ui, 110.0, widgets::secondary(&r.user, &p));
-                    if !r.enabled {
-                        widgets::mark(ui, &p, Mark::Off, 15.0);
-                        ui.label(widgets::secondary("off", &p));
-                    }
-                    if let Some(n) = &r.note {
-                        ui.label(widgets::secondary(n, &p));
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if widgets::plain(ui, &p, "Remove", None).clicked() {
-                            actions.push(Action::RemoveTarget(r.id.clone()));
-                        }
-                        ui.add_space(12.0);
-                        if widgets::switch(ui, &p, r.enabled).clicked() {
-                            actions.push(Action::TargetEnabled(r.id.clone(), !r.enabled));
-                        }
-                    });
-                });
-            }
-            ui.add_space(6.0);
-            wsl_add_row(ui, app, actions);
-            ui.label(widgets::secondary("Adding a distro again with another user opens a second session to it.", &p));
-        }
-    }
-}
-
-/// The Add row of the WSL section: a dropdown of the installed distros (from the hub), a
-/// refresh button, the optional user, and Add. When the hub cannot list them, the distro is
-/// typed instead, so the user is never stuck.
-fn wsl_add_row(ui: &mut egui::Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
-    let p = app.p;
-    if app.client.state.wsl_distros.phase == DistroPhase::NotAsked {
-        actions.push(Action::LoadDistros);
-    }
-    let picker = distro_picker(&app.client.state);
-    let mut picked: Option<String> = None;
-    ui.horizontal(|ui| {
-        let chosen = match &picker {
-            DistroPicker::Loading => {
-                widgets::selector(ui, &p, "Loading…", false);
-                None
-            }
-            DistroPicker::Choose { options, selected } => {
-                let r = widgets::selector(ui, &p, selected.as_deref().unwrap_or(CHOOSE_DISTRO), true);
-                if r.clicked() {
-                    app.ui.toggle_menu(Menu::WslDistro);
-                }
-                let mut open = app.ui.menu == Some(Menu::WslDistro);
-                widgets::menu_popup(egui::Popup::from_response(&r), &p)
-                    .kind(egui::PopupKind::Menu)
-                    .open_bool(&mut open)
-                    .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
-                    .show(|ui| {
-                        // A fixed width: the rows fill what they are given.
-                        ui.set_width(320.0);
-                        for o in options {
-                            if distro_row(ui, &p, o, selected.as_deref() == Some(o.name.as_str())).clicked() {
-                                picked = Some(o.name.clone());
-                            }
-                        }
-                    });
-                if !open && app.ui.menu == Some(Menu::WslDistro) {
-                    app.ui.menu = None;
-                }
-                selected.clone()
-            }
-            DistroPicker::Typed { .. } => {
-                widgets::field(ui, &p, &mut app.ui.set.wsl_distro, "Distro", 160.0, false);
-                Some(app.ui.set.wsl_distro.trim().to_owned()).filter(|d| !d.is_empty())
-            }
-        };
-        if widgets::icon_button(ui, &p, 14.0, "List the installed distros again", icons::refresh).clicked() {
-            actions.push(Action::LoadDistros);
-        }
-        ui.add_space(6.0);
-        widgets::field(ui, &p, &mut app.ui.set.wsl_user, "User (optional)", 200.0, false);
-        match chosen {
-            Some(distro) => {
-                if widgets::plain(ui, &p, "Add", None).clicked() {
-                    let user = Some(app.ui.set.wsl_user.trim().to_owned()).filter(|u| !u.is_empty());
-                    let name = match &user {
-                        Some(u) => format!("wsl: {distro} ({u})"),
-                        None => format!("wsl: {distro}"),
-                    };
-                    actions.push(Action::AddTarget(name, TargetTransport::Wsl(WslTransport { distro, user })));
-                    app.client.choose_wsl_distro(None);
-                    app.ui.set.wsl_distro.clear();
-                    app.ui.set.wsl_user.clear();
-                }
-            }
-            None => widgets::unavailable(ui, &p, "Add", if matches!(picker, DistroPicker::Typed { .. }) { "Type a distro's name" } else { "Choose a distro first" }),
-        }
-    });
-    if let Some(name) = picked {
-        app.client.choose_wsl_distro(Some(name));
-    }
-    if let DistroPicker::Typed { message } = &picker {
-        ui.label(widgets::secondary(format!("The installed distros could not be listed ({message}). Type the distro's name."), &p));
-    }
-}
-
-/// One distro in the dropdown: its name ("Ubuntu · default") and, on the right, whether it
-/// runs and whether it already has a connection.
-fn distro_row(ui: &mut egui::Ui, p: &Palette, o: &DistroOption, selected: bool) -> egui::Response {
-    let (resp, rect) = widgets::menu_row(ui, p, selected, true);
-    let font = theme::ui(size::UI);
-    let g = ui.fonts_mut(|f| f.layout_no_wrap(o.label.clone(), font.clone(), p.text));
-    ui.painter().galley(pos2(rect.left() + 10.0, rect.center().y - g.size().y / 2.0), g, p.text);
-    let right = if o.added { format!("{} · already added", o.state) } else { o.state.to_owned() };
-    let g = ui.fonts_mut(|f| f.layout_no_wrap(right, theme::ui(size::SMALL), p.text2));
-    ui.painter().galley(pos2(rect.right() - 10.0 - g.size().x, rect.center().y - g.size().y / 2.0), g, p.text2);
-    resp
-}
-
-fn start_revoke(app: &mut YaacApp, id: &TargetId) {
-    let Some(t) = app.client.state.target(id) else { return };
-    let TargetTransport::Ssh(s) = &t.entry.transport else { return };
-    let Some(key) = app.client.state.ssh_records.get(id).and_then(|r| r.installed()).cloned() else { return };
-    let conn = SshConn { name: t.entry.name.to_string(), host: s.host.clone(), port: s.port.unwrap_or(22), user: s.user.clone().unwrap_or_default() };
-    let now = app.now();
-    let revoke = Revoke::start(conn, key, now, app.ssh.as_mut()).in_zone(now, app.zone);
-    app.ui.set.revoke = Some(RevokePanel { target: id.clone(), revoke });
-    app.ui.set.ssh = None;
-}
-
-/// The step list: done, hollow, failed, and the current step.
-fn steps(ui: &mut egui::Ui, p: &Palette, lines: &[StepLine], current: Option<&StepLine>) {
-    for l in lines.iter().chain(current) {
-        ui.horizontal(|ui| {
-            widgets::mark(ui, p, mark_for(l.mark), 15.0);
-            let text = if l.mark == StepMark::Current { RichText::new(&l.text).font(theme::bold(size::UI)) } else { RichText::new(&l.text) };
-            ui.label(text);
-        });
-        if let Some(d) = &l.detail {
-            ui.horizontal(|ui| {
-                ui.add_space(22.0);
-                ui.label(RichText::new(d).font(theme::ui(size::SMALL)).color(if l.mark == StepMark::Failed { p.failed } else { p.text2 }));
-            });
-        }
-    }
-}
-
-fn panel_frame<R>(ui: &mut egui::Ui, p: &Palette, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    ui.add_space(12.0);
-    egui::Frame::NONE
-        .fill(p.panel)
-        .corner_radius(6)
-        .inner_margin(Margin::same(18))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            add(ui)
-        })
-        .inner
-}
-
-fn ssh_panel(ui: &mut egui::Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
-    let p = app.p;
-    let now = app.now();
-    let Some(mut panel) = app.ui.set.ssh.take() else { return };
-    let mut keep = true;
-    // Record the outcome once: add the connection (or keep the existing one) and what YAAC did.
-    if let Phase::Ready(rec) = &panel.setup.phase
-        && !panel.recorded
-    {
-        let conn = panel.setup.conn.clone();
-        let id = panel.existing.clone().unwrap_or_else(|| TargetId::new(conn.name.clone()));
-        if panel.existing.is_some() {
-            // The connection already exists (its row's "Set up…"): start using it.
-            actions.push(Action::TargetEnabled(id.clone(), true));
-        } else {
-            let transport = TargetTransport::Ssh(SshTransport { host: conn.host.clone(), port: (conn.port != 22).then_some(conn.port), user: Some(conn.user.clone()), via: None });
-            actions.push(Action::AddTarget(conn.name, transport));
-        }
-        // SEAM: the record is window-local (keyed by the name, which the demo hub uses as id).
-        actions.push(Action::SetRecord(id, rec.clone()));
-        panel.recorded = true;
-    }
-    let title = match &panel.setup.phase {
-        Phase::Failed { .. } => "Could not finish",
-        _ => "Add SSH server",
-    };
-    panel_frame(ui, &p, |ui| {
-        ui.label(RichText::new(title).font(theme::bold(size::SECTION + 1.0)));
-        ui.add_space(8.0);
-        let editable = matches!(panel.setup.phase, Phase::Form | Phase::Unreached(_));
-        // Name and Host are the widest (a host name is often long), User medium, Port narrow.
-        let SshPanel { name, user, host, port, .. } = &mut panel;
-        widgets::form(
-            ui,
-            &p,
-            vec![
-                vec![
-                    widgets::Field { label: "Name", text: name, hint: "devbox", width: widgets::FieldWidth::Fill, mono: false },
-                    widgets::Field { label: "User", text: user, hint: "user", width: widgets::FieldWidth::Fill, mono: false },
-                ],
-                vec![
-                    widgets::Field { label: "Host", text: host, hint: "host.example.com", width: widgets::FieldWidth::Fill, mono: false },
-                    widgets::Field { label: "Port", text: port, hint: "22", width: widgets::FieldWidth::Chars(6), mono: false },
-                ],
-            ],
-            editable,
-        );
-        ui.add_space(10.0);
-        steps(ui, &p, &panel.setup.steps, panel.setup.current().as_ref());
-        let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
-        let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
-        match panel.setup.phase.clone() {
-            Phase::Form | Phase::Unreached(_) => {
-                if let Phase::Unreached(e) = &panel.setup.phase {
-                    ui.label(RichText::new(e).color(p.failed));
-                }
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    let ready = form_ready(&panel.host, &panel.port);
-                    if ready {
-                        if widgets::primary(ui, &p, "Setup", Some("Enter")).clicked() || enter {
-                            panel.setup = SshSetup::new(panel.conn(), now).in_zone(now, crate::app::host_zone());
-                            panel.setup.start(app.ssh.as_mut());
-                        }
-                    } else {
-                        widgets::unavailable(ui, &p, "Setup", "Fill in the host and port.");
-                    }
-                    if widgets::plain(ui, &p, "Cancel", Some("Esc")).clicked() || esc {
-                        keep = false;
-                    }
-                });
-            }
-            Phase::Working => {}
-            Phase::ConfirmHost(k) => {
-                ui.add_space(8.0);
-                egui::Frame::NONE.fill(p.faint).corner_radius(5).inner_margin(Margin::same(12)).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.label(widgets::secondary("This server's key fingerprint", &p));
-                    ui.label(RichText::new(&k.fingerprint).font(theme::mono(size::MONO + 0.5)));
-                    ui.label(widgets::secondary(&k.algorithm, &p));
-                    ui.add_space(4.0);
-                    ui.label("Check it against what your server administrator gave you.");
-                });
-                ui.add_space(10.0);
-                ui.horizontal(|ui| {
-                    let ok = widgets::primary(ui, &p, "This is the right server", Some("Enter"));
-                    if !ok.has_focus() && ui.memory(|m| m.focused().is_none()) {
-                        ok.request_focus();
-                    }
-                    if ok.clicked() || enter {
-                        panel.setup.confirm_host(app.ssh.as_mut());
-                    }
-                    if widgets::plain(ui, &p, "Cancel", Some("Esc")).clicked() || esc {
-                        keep = false;
-                    }
-                });
-            }
-            Phase::SignIn { error } => {
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if ui.radio(panel.method == SignInMethod::Password, "Password").clicked() {
-                        panel.method = SignInMethod::Password;
-                    }
-                    if ui.radio(panel.method == SignInMethod::KeyFile, "Key file").clicked() {
-                        panel.method = SignInMethod::KeyFile;
-                    }
-                });
-                ui.add_space(4.0);
-                let pid = egui::Id::unique("ssh-password");
-                if panel.method == SignInMethod::Password {
-                    ui.horizontal(|ui| {
-                        widgets::secret_field(ui, &p, &mut panel.password, "Password", panel.show, 280.0, pid);
-                        if widgets::plain(ui, &p, if panel.show { "Hide" } else { "Show" }, None).clicked() {
-                            panel.show = !panel.show;
-                        }
-                    });
-                    ui.label(widgets::secondary("Used once. YAAC does not save it.", &p));
-                    ui.add_space(6.0);
-                    ui.horizontal(|ui| {
-                        widgets::unavailable(ui, &p, "Key file…", "");
-                        widgets::unavailable(ui, &p, "Passphrase, if the key has one", "");
-                    });
-                } else {
-                    ui.horizontal(|ui| {
-                        widgets::field(ui, &p, &mut panel.key_path, "/path/to/key.pem", 280.0, true);
-                        ui.label(widgets::secondary("Key file", &p));
-                    });
-                    ui.horizontal(|ui| {
-                        widgets::secret_field(ui, &p, &mut panel.passphrase, "Password", false, 280.0, egui::Id::unique("ssh-passphrase"));
-                        ui.label(widgets::secondary("Passphrase, if the key has one", &p));
-                    });
-                    ui.label(widgets::secondary("Used once to set up YAAC's own key. YAAC does not keep the file or the passphrase.", &p));
-                    ui.add_space(6.0);
-                    widgets::unavailable(ui, &p, "Password", "");
-                }
-                if let Some(e) = &error {
-                    ui.add_space(4.0);
-                    ui.label(RichText::new(e).color(p.failed));
-                    ui.label(widgets::secondary("Nothing was changed on the server.", &p));
-                }
-                ui.add_space(8.0);
-                ui.label(widgets::secondary(panel.setup.next_preview(), &p));
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if widgets::primary(ui, &p, "Connect", Some("Enter")).clicked() || enter {
-                        let credential = match panel.method {
-                            SignInMethod::Password => Credential::Password(panel.password.take()),
-                            SignInMethod::KeyFile => Credential::KeyFile {
-                                path: panel.key_path.clone(),
-                                passphrase: (!panel.passphrase.is_empty()).then(|| panel.passphrase.take()),
-                            },
-                        };
-                        panel.show = false;
-                        panel.setup.sign_in(app.ssh.as_mut(), credential);
-                    }
-                    if widgets::plain(ui, &p, "Cancel", Some("Esc")).clicked() || esc {
-                        keep = false;
-                    }
-                });
-            }
-            Phase::Ready(rec) => {
-                ui.add_space(10.0);
-                let name = panel.setup.conn.name.clone();
-                ui.horizontal(|ui| {
-                    widgets::mark(ui, &p, Mark::Done, 18.0);
-                    ui.label(RichText::new("Ready.").font(theme::bold(size::UI)));
-                    let text = match rec {
-                        SetupRecord::InstalledByYaac { .. } => format!("YAAC can now connect to {name} without a password. Your password was not saved."),
-                        _ => format!("Password-less access to {name} was already in place. YAAC installed nothing."),
-                    };
-                    ui.label(text);
-                });
-                if let SetupRecord::InstalledByYaac { key, .. } = &rec {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing.x = 0.0;
-                        ui.label(widgets::secondary("YAAC added one line to ", &p));
-                        ui.label(RichText::new("~/.ssh/authorized_keys").font(theme::mono(size::SMALL)).color(p.text2));
-                        ui.label(widgets::secondary(" on the server, marked ", &p));
-                        ui.label(RichText::new(&key.comment).font(theme::mono(size::SMALL)).color(p.text2));
-                        ui.label(widgets::secondary(". Revoke removes exactly that line.", &p));
-                    });
-                }
-                ui.add_space(10.0);
-                ui.horizontal(|ui| {
-                    if widgets::primary(ui, &p, "Done", Some("Enter")).clicked() || enter {
-                        keep = false;
-                    }
-                    if matches!(rec, SetupRecord::InstalledByYaac { .. }) && widgets::plain(ui, &p, "Revoke", None).clicked() {
-                        let id = panel.existing.clone().unwrap_or_else(|| TargetId::new(name.clone()));
-                        if let SetupRecord::InstalledByYaac { key, .. } = &rec {
-                            let revoke = Revoke::start(panel.setup.conn.clone(), key.clone(), now, app.ssh.as_mut()).in_zone(now, crate::app::host_zone());
-                            app.ui.set.revoke = Some(RevokePanel { target: id, revoke });
-                        }
-                        keep = false;
-                    }
-                });
-            }
-            Phase::Failed { cleaned_up } => {
-                if !cleaned_up && let Some(k) = panel.setup.leftover() {
-                    ui.label(RichText::new("YAAC's key may still be on the server. To remove it by hand, delete this line:").color(p.needs));
-                    ui.label(RichText::new(&k.line).font(theme::mono(size::SMALL)));
-                }
-                ui.add_space(10.0);
-                ui.horizontal(|ui| {
-                    if widgets::primary(ui, &p, "Try again", None).clicked() {
-                        panel.setup.try_again();
-                    }
-                    if widgets::plain(ui, &p, "Close", Some("Esc")).clicked() || esc {
-                        keep = false;
-                    }
-                });
-            }
-        }
-    });
-    if keep {
-        app.ui.set.ssh = Some(panel);
-    }
-}
-
-fn revoke_panel(ui: &mut egui::Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
-    let p = app.p;
-    let Some(mut panel) = app.ui.set.revoke.take() else { return };
-    let mut keep = true;
-    let name = panel.revoke.conn.name.clone();
-    panel_frame(ui, &p, |ui| match panel.revoke.phase.clone() {
-        RevokePhase::Working => {
-            ui.horizontal(|ui| {
-                widgets::mark(ui, &p, Mark::Running, 16.0);
-                ui.label(format!("Removing YAAC's key from {name}…"));
-            });
-        }
-        RevokePhase::Revoked => {
-            ui.label(RichText::new("Revoked").font(theme::bold(size::SECTION + 1.0)));
-            ui.add_space(6.0);
-            let line = app
-                .client
-                .state
-                .ssh_records
-                .get(&panel.target)
-                .map(|r| match r {
-                    SetupRecord::RemovedByHand { date } => format!("Not set up · removed by hand on {date}"),
-                    SetupRecord::Revoked { date } => format!("Not set up · YAAC's key was removed on {date}"),
-                    _ => "Not set up".to_owned(),
-                })
-                .unwrap_or_default();
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(&name).font(theme::bold(size::UI)));
-                widgets::mark(ui, &p, Mark::Off, 15.0);
-                ui.label(line);
-            });
-            ui.label(widgets::secondary("Only YAAC's own key was removed. Your other keys were not touched.", &p));
-            ui.add_space(8.0);
-            if widgets::plain(ui, &p, "Close", Some("Esc")).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                keep = false;
-            }
-        }
-        RevokePhase::CouldNotRevoke { .. } => {
-            ui.label(RichText::new("Could not revoke").font(theme::bold(size::SECTION + 1.0)));
-            ui.add_space(6.0);
-            ui.horizontal_wrapped(|ui| {
-                widgets::icon(ui, 16.0, |pa, c, d| icons::warning(pa, c, d, p.needs, p.panel));
-                ui.add_space(4.0);
-                ui.spacing_mut().item_spacing.x = 0.0;
-                ui.label(RichText::new(format!("{name} could not be reached")).font(theme::bold(size::UI)));
-                ui.label(", so YAAC's key is still on that server.");
-            });
-            ui.label("YAAC has kept its copy of the key so it can finish this later.");
-            ui.add_space(8.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 0.0;
-                ui.label(widgets::secondary("To remove it by hand, delete this line from ", &p));
-                ui.label(RichText::new("~/.ssh/authorized_keys").font(theme::mono(size::SMALL)).color(p.text2));
-                ui.label(widgets::secondary(format!(" on {name}:"), &p));
-            });
-            let line = panel.revoke.key.line.clone();
-            egui::Frame::NONE.fill(p.faint).corner_radius(5).inner_margin(Margin::same(10)).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    ui.add(egui::Label::new(RichText::new(&line).font(theme::mono(size::MONO))).wrap_mode(egui::TextWrapMode::Wrap).selectable(true));
-                });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                    if widgets::plain(ui, &p, "Copy", None).clicked() {
-                        ui.ctx().copy_text(line.clone());
-                    }
-                });
-            });
-            ui.add_space(8.0);
-            // One filled button per screen: plain when the setup panel above has its own.
-            let other_primary = app.ui.set.ssh.is_some();
-            ui.horizontal(|ui| {
-                let again = if other_primary { widgets::plain(ui, &p, "Try again", None) } else { widgets::primary(ui, &p, "Try again", None) };
-                if again.clicked() {
-                    panel.revoke.retry(app.ssh.as_mut());
-                }
-                if widgets::plain(ui, &p, "I removed it myself", None).clicked() {
-                    let rec = panel.revoke.removed_by_hand();
-                    actions.push(Action::SetRecord(panel.target.clone(), rec));
-                }
-                if widgets::plain(ui, &p, "Close", None).clicked() {
-                    keep = false;
-                }
-            });
-        }
-    });
-    if keep {
-        app.ui.set.revoke = Some(panel);
-    }
 }
 
 /// Host aliases in `~/.ssh/config` (no wildcards), to pre-fill the form.
@@ -1012,7 +359,7 @@ fn providers(ui: &mut egui::Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
         }
         let mut open = app.ui.menu == Some(Menu::SettingsTarget);
         let names: Vec<(TargetId, String)> = app.client.state.targets.iter().map(|t| (t.entry.id.clone(), t.entry.name.to_string())).collect();
-        crate::widgets::menu_popup(egui::Popup::from_response(&r), &p).kind(egui::PopupKind::Menu).open_bool(&mut open).close_behavior(egui::PopupCloseBehavior::CloseOnClick).show(|ui| {
+        crate::widgets::menu_popup(egui::Popup::from_response(&r), &p).kind(egui::PopupKind::Menu).open_bool(&mut open).close_behavior(egui::PopupCloseBehavior::CloseOnClick).show_surface("settings", |ui| {
             ui.set_min_width(160.0);
             for (id, n) in &names {
                 if ui.selectable_label(id == &target, n).clicked() {
@@ -1062,7 +409,7 @@ fn providers(ui: &mut egui::Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
         }
         let mut open = app.ui.menu == Some(Menu::InstanceKind);
         let kinds: Vec<_> = v.kinds.iter().map(|k| (k.clone(), kind_label(&app.client.state, k))).collect();
-        crate::widgets::menu_popup(egui::Popup::from_response(&r), &p).kind(egui::PopupKind::Menu).open_bool(&mut open).close_behavior(egui::PopupCloseBehavior::CloseOnClick).show(|ui| {
+        crate::widgets::menu_popup(egui::Popup::from_response(&r), &p).kind(egui::PopupKind::Menu).open_bool(&mut open).close_behavior(egui::PopupCloseBehavior::CloseOnClick).show_surface("settings", |ui| {
             for (k, l) in &kinds {
                 if ui.selectable_label(app.ui.set.add_kind.as_ref() == Some(k), l).clicked() {
                     app.ui.set.add_kind = Some(k.clone());
@@ -1481,7 +828,7 @@ fn window(ui: &mut egui::Ui, app: &mut YaacApp) {
         }
         let mut open = app.ui.menu == Some(Menu::Renderer);
         let mut picked: Option<Renderer> = None;
-        crate::widgets::menu_popup(egui::Popup::from_response(&r), &p).kind(egui::PopupKind::Menu).open_bool(&mut open).close_behavior(egui::PopupCloseBehavior::CloseOnClick).show(|ui| {
+        crate::widgets::menu_popup(egui::Popup::from_response(&r), &p).kind(egui::PopupKind::Menu).open_bool(&mut open).close_behavior(egui::PopupCloseBehavior::CloseOnClick).show_surface("settings", |ui| {
             for c in &choices {
                 if ui.selectable_label(*c == current, c.label(host)).clicked() {
                     picked = Some(*c);

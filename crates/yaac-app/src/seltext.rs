@@ -64,6 +64,9 @@ pub(crate) struct TextSel {
     thread: Option<ThreadKey>,
     frame: Vec<Placed>,
     frame_texts: Texts,
+    /// Semantic index of inline links in the currently drawn transcript.
+    link_index: usize,
+    opened_link: Option<String>,
     /// The parts of every unit as last drawn.
     texts: Texts,
     /// Units drawn as one tinted block when they lie inside a selection (cards).
@@ -82,11 +85,17 @@ impl TextSel {
         }
         self.frame.clear();
         self.frame_texts.clear();
+        self.link_index = 0;
+        self.opened_link = None;
         self.whole.clear();
     }
 
     pub(crate) fn selection(&self) -> Option<Selection> {
         self.drag.selection.filter(|s| !s.is_empty())
+    }
+
+    pub(crate) fn take_opened_link(&mut self) -> Option<String> {
+        self.opened_link.take()
     }
 
     /// The text position nearest `p`, and the word or paragraph there when a drag goes by
@@ -267,6 +276,8 @@ impl SelCx<'_> {
             let range = CCursorRange::two(CCursor::new(egui::text::CharIndex(a)), CCursor::new(egui::text::CharIndex(b)));
             egui::text_selection::visuals::paint_text_selection(&mut shown, ui.visuals(), &range, None);
         }
+        // Inline code's rounded ground under the text (and under the selection's tint).
+        crate::markdown::paint_code_grounds(ui.painter(), pos, &galley, ui.visuals().code_bg_color);
         ui.painter().galley(pos, shown, fallback);
         self.ts.frame.push(Placed { unit: self.unit, part, pos, galley, block });
     }
@@ -305,6 +316,65 @@ impl SelCx<'_> {
         let w = ui.available_width();
         let g = ui.fonts_mut(|f| f.layout(text.to_owned(), font, color, w));
         self.label(ui, g, color)
+    }
+
+    /// Give one logical link a focus stop, even when its text wraps across several lines.
+    pub(crate) fn inline_link(&mut self, ui: &Ui, offset: usize, url: &str, label: &str, fragments: &[(Rect, f32)], (color, prose): (Color32, bool)) {
+        use crate::anchors::{self, Anchor};
+        use yaac_core::design::line;
+
+        let index = self.ts.link_index;
+        self.ts.link_index += 1;
+        let part = self.ts.frame_texts.get(&self.unit).map_or(0, Vec::len);
+        let focus = ui.scope_id().with(("transcript-link", self.unit, part, offset));
+        let enabled = crate::browser::openable(url);
+        let anchor = format!("transcript.link.{index}");
+        if enabled && ui.memory(|m| m.has_focus(focus)) {
+            // WPF Hyperlink activates with Enter. Suppress egui's synthetic Space click.
+            ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Space));
+        }
+        let mut hovered = false;
+        let mut activated = false;
+        for (line, (ink, _)) in fragments.iter().filter(|(ink, _)| ink.intersect(ui.clip_rect()).is_positive()).enumerate() {
+            let hit = ink.intersect(ui.clip_rect());
+            let (id, sense) = match (enabled, line) {
+                (true, 0) => (focus, Sense::click()),
+                (true, _) => (focus.with(line), Sense::CLICK),
+                (false, _) => (focus.with(line), Sense::hover()),
+            };
+            let response = ui.interact(hit, id, sense);
+            if enabled && line == 0 {
+                response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, true, label));
+                ui.ctx().accesskit_node_builder(id, |node| node.set_description(url));
+            }
+            // A shift click belongs to the existing text selection, as does a drag.
+            let pointer = response.clicked_by(egui::PointerButton::Primary);
+            let selecting = pointer && (ui.input(|i| i.modifiers.shift) || (self.ts.drag.dragging() && self.ts.selection().is_some()));
+            if enabled && response.clicked() && !selecting {
+                response.ctx.memory_mut(|m| m.request_focus(focus));
+                activated = true;
+            }
+            hovered |= response.hovered();
+            if enabled {
+                response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(url);
+            } else {
+                response.on_hover_text(yaac_core::transcript::LINK_SCHEME_REASON);
+            }
+            let name = if line == 0 { anchor.clone() } else { format!("{anchor}.line.{line}") };
+            anchors::record_visible(ui.ctx(), ui.clip_rect(), name, Anchor {
+                visual: *ink, hit: enabled.then_some(hit), text: Some(*ink),
+            });
+        }
+        let focused = ui.memory(|m| m.has_focus(focus));
+        let state = crate::ux::with_forced(ui.ctx(), &anchor, yaac_core::design::Interaction { hovered, focused, ..Default::default() });
+        if enabled && (prose || state.hovered || state.focused) {
+            for (ink, baseline) in fragments {
+                ui.painter().hline(ink.x_range(), baseline + line::HAIRLINE, egui::Stroke::new(line::HAIRLINE, color));
+            }
+        }
+        if activated {
+            self.ts.opened_link = Some(url.to_owned());
+        }
     }
 
     /// A unit drawn by other widgets (a card): tinted as a whole while it lies inside a

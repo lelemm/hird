@@ -1,13 +1,16 @@
 //! egui presentation of the controller's currently visible tab.
+use crate::anchors::PopupSurface as _;
 use crate::{
     app::YaacApp,
     file_pane::TabKind,
     icons,
     preview_controller::Browsers,
-    theme::{self, Palette, size},
-    widgets,
+    theme::{self, Palette},
+    ux, ux_side, widgets,
 };
-use yaac_core::{ThreadKey, attention::AttentionMap};
+use yaac_core::{ThreadKey, attention::AttentionMap, pane_view::{self, TabGlyph, TabScope, TabStripView, TabView, Tool}};
+use yaac_core::design::{control, icon, line, pane, radius, row, scroll, shell, space, text};
+use egui::Ui;
 use yaac_protocol::GitFileStatus;
 
 #[derive(Default)]
@@ -21,12 +24,24 @@ pub(crate) struct Renderer {
     pub(crate) file_focus: Option<egui::Id>,
     switch_hold: Option<yaac_core::keys::Chord>,
     edits: std::collections::HashMap<u64, String>,
+    invalid_addresses: std::collections::HashSet<u64>,
     pub(crate) external_address: String,
     /// Demo screenshots: a drawn stand-in for pages the build cannot render.
     pub(crate) demo_page: bool,
 }
 
 impl Renderer {
+    /// Whether the page of tab `id` asks one of its own dialogs (alert, confirm, prompt).
+    pub(crate) fn page_dialog(&self, id: u64) -> bool {
+        #[cfg(feature = "preview")]
+        return self.pages.get(&id).is_some_and(|p| p.dialog().is_some());
+        #[cfg(not(feature = "preview"))]
+        {
+            let _ = id;
+            false
+        }
+    }
+
     pub(crate) fn sync(&mut self, browsers: &Browsers, visible: Option<&ThreadKey>) {
         let keep = |id: &u64| {
             browsers
@@ -35,13 +50,14 @@ impl Renderer {
                 .any(|a| a.tabs.iter().any(|t| t.id == *id))
         };
         self.edits.retain(|id, _| keep(id));
+        self.invalid_addresses.retain(|id| keep(id));
         #[cfg(feature = "preview")]
         {
             self.favicons.retain(|id, _| keep(id));
             // The full-screen Chat tab hides the pane's tab.
             let active = visible
                 .and_then(|k| browsers.areas.get(k))
-                .filter(|a| !(a.full_screen && a.chat))
+                .filter(|a| !(a.tabs_full_screen() && a.chat))
                 .map(|a| a.active);
             self.pages.retain(|id, p| {
                 if !keep(id) {
@@ -72,7 +88,7 @@ impl Renderer {
     pub(crate) fn pump(&mut self, browsers: &mut Browsers, client: &mut yaac_core::client::Client, visible: Option<&ThreadKey>, ctx: &egui::Context) {
         let active = visible
             .and_then(|k| browsers.areas.get(k))
-            .filter(|a| !(a.full_screen && a.chat))
+            .filter(|a| !(a.tabs_full_screen() && a.chat))
             .map(|a| a.active);
         let tabs: Vec<(ThreadKey, u64, bool)> = browsers
             .areas
@@ -132,21 +148,17 @@ impl crate::preview_agent::Driver for Renderer {
 }
 
 /// The tab strip's height (docs/12-files.md#tab-strip).
-pub(crate) const STRIP_H: f32 = 36.;
+pub(crate) const STRIP_H: f32 = shell::TITLEBAR;
 /// A toolbar's height under the strip.
-pub(crate) const BAR_H: f32 = 36.;
-const TAB_H: f32 = 32.;
-const TAB_MIN: f32 = 110.;
-const TAB_MAX: f32 = 200.;
+pub(crate) const BAR_H: f32 = shell::TITLEBAR;
 /// The chat column's minimum width beside the pane (P314), and the pane's.
-pub(crate) const CHAT_MIN: f32 = 360.;
-const PANE_MIN: f32 = 280.;
 
 /// Consume the configured switcher chord before the focused pane handles its own keys.
 pub(crate) fn switch_keys(app: &mut YaacApp, ctx: &egui::Context) {
     use yaac_core::commands::Cmd::CycleFullscreenTabs;
+    // A dialog owns the keyboard: no tab switching under it.
     let key = app.client.state.selected_thread().filter(|key| {
-        !app.ui.settings && app.ui.commander.is_none() && app.browsers.can_switch_tabs(key)
+        !app.ui.settings && app.ui.commander.is_none() && !crate::ux_dialog::any_open(ctx) && app.browsers.can_switch_tabs(key)
     }).cloned();
     let focused = ctx.input(|i| i.focused);
     let key = key.filter(|_| focused);
@@ -204,7 +216,7 @@ fn tab_switch_overlay(ctx: &egui::Context, app: &YaacApp, key: &ThreadKey) {
     let Some(selected) = app.browsers.switch_tab_index(key) else { return };
     let area = &app.browsers.areas[key];
     let titles = std::iter::once("Chat".to_owned()).chain(area.tabs.iter().map(|tab| tab_info(app, area, tab).title));
-    egui::Area::new(egui::Id::unique("full-screen-tab-switcher"))
+    let shown = egui::Area::new(egui::Id::unique("full-screen-tab-switcher"))
         .order(egui::Order::Foreground)
         .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
         .show(ctx, |ui| {
@@ -222,23 +234,69 @@ fn tab_switch_overlay(ctx: &egui::Context, app: &YaacApp, key: &ThreadKey) {
                 });
             });
         });
+    crate::anchors::surface(ctx, shown.response.layer_id, "pane.tab-switcher", "pane", shown.response.rect, crate::anchors::OverlayPolicy::Transient);
+}
+
+/// What of the selected thread's panes is drawn this pass — the one rule [`layout`] and
+/// `thread::show` lay them out by, asked again by the painters of the panes' own dialogs and
+/// by the keyboard gate (`crate::app::Modal`), so the gate owns the input exactly when one of
+/// those dialogs paints.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct OnScreen {
+    /// The side pane's active tab (its id and whether it is a page or a terminal), unless a
+    /// full-screen chat covers the pane.
+    pub tab: Option<(u64, Option<u64>)>,
+    /// The terminal panel's active session, when the thread body (and the panel) is drawn.
+    pub panel: Option<u64>,
+}
+
+pub(crate) fn on_screen(app: &YaacApp) -> OnScreen {
+    let yaac_core::state::Selection::Thread(key) = &app.client.state.selection else { return OnScreen::default() };
+    if app.surface() != crate::app::Surface::Shell {
+        return OnScreen::default();
+    }
+    let area = app.browsers.areas.get(key);
+    // The pane: not while the chat is shown full screen over it.
+    let tab = area.filter(|a| !(a.tabs_full_screen() && a.chat)).and_then(|a| a.tabs.iter().find(|t| t.id == a.active)).map(|t| {
+        let terminal = if let TabKind::Terminal(sid) = t.kind { Some(sid) } else { None };
+        (t.id, terminal)
+    });
+    // The thread body (with the panel under the composer): no pane, or a pane beside the chat,
+    // or the chat full screen — not a full-screen pane.
+    let body = area.is_none_or(|a| !a.tabs_full_screen() || a.chat);
+    let panel = body.then(|| app.browsers.terms.panel(key).filter(|p| p.open && !p.tabs.is_empty()).map(|p| p.active)).flatten();
+    OnScreen { tab, panel }
+}
+
+/// Whether terminal `session` is drawn this pass ([`on_screen`]).
+pub(crate) fn terminal_on_screen(app: &YaacApp, session: u64) -> bool {
+    let s = on_screen(app);
+    s.panel == Some(session) || s.tab.is_some_and(|(_, t)| t == Some(session))
+}
+
+/// Whether the page of tab `id` is drawn this pass ([`on_screen`]).
+#[cfg_attr(not(feature = "preview"), allow(dead_code, reason = "the page painter is the preview feature's"))]
+pub(crate) fn page_on_screen(app: &YaacApp, id: u64) -> bool {
+    on_screen(app).tab.is_some_and(|(t, terminal)| t == id && terminal.is_none())
 }
 
 /// Draw the side pane and return the chat rectangle: the left of the split, the area under
 /// the strip when the full-screen **Chat** tab is shown, or None when another tab fills it.
-pub(crate) fn layout(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, key: &ThreadKey) -> Option<egui::Rect> {
+pub(crate) fn layout(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, key: &ThreadKey, split_at: Option<f32>, pane_bottom: Option<f32>) -> Option<egui::Rect> {
     let full = ui.available_rect_before_wrap();
     let Some(area) = app.browsers.areas.get_mut(key) else {
         return Some(full);
     };
-    let full_screen = area.full_screen;
-    let (pane, chat) = if full_screen {
+    let full_screen = area.tabs_full_screen();
+    let (mut pane, chat) = if full_screen {
         (full, None)
     } else {
-        // The chat column never goes below its minimum width (P314); the pane gets the rest.
-        let x = (full.left() + full.width() * area.ratio)
-            .min(full.right() - PANE_MIN.min(full.width() - CHAT_MIN))
-            .max(full.left() + CHAT_MIN.min(full.width()));
+        let x = split_at.unwrap_or_else(|| {
+            match yaac_core::shell_layout::chat_split(full.width(), area.ratio, false) {
+                yaac_core::shell_layout::ChatSplit::Split { chat, .. } => full.left() + chat,
+                yaac_core::shell_layout::ChatSplit::Tabs => full.center().x,
+            }
+        });
         let divider = egui::Rect::from_center_size(
             egui::pos2(x, full.center().y),
             egui::vec2(6., full.height()),
@@ -255,14 +313,16 @@ pub(crate) fn layout(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, k
         {
             area.ratio = ((pos.x - full.left()) / full.width().max(1.)).clamp(0.15, 0.85);
         }
-        ui.painter()
-            .vline(x, full.y_range(), egui::Stroke::new(1., app.p.border));
         let mut page = full;
-        page.min.x = divider.right().min(full.right());
+        page.min = egui::pos2(x, ui.max_rect().top() + text::CAPTION.line);
+        ui.painter().vline(x, page.y_range(), egui::Stroke::new(1., app.p.border));
         let mut chat = full;
-        chat.max.x = divider.left().max(full.left());
+        chat.max.x = x;
         (page, Some(chat))
     };
+    if let Some(bottom) = pane_bottom {
+        pane.max.y = pane.bottom().min(bottom);
+    }
     let strip = egui::Rect::from_min_size(pane.min, egui::vec2(pane.width(), STRIP_H));
     ui.scope_builder(
         egui::UiBuilder::new().id_salt(("preview", key)).max_rect(strip),
@@ -276,12 +336,13 @@ pub(crate) fn layout(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, k
         ui.ctx().request_repaint();
         return Some(full);
     };
-    if area.full_screen != full_screen {
+    if area.tabs_full_screen() != full_screen {
         ui.ctx().request_repaint();
     }
     let below = egui::Rect::from_min_max(egui::pos2(pane.left(), strip.bottom()), pane.max);
+    crate::anchors::region(ui.ctx(), "pane", if area.tabs_full_screen() && area.chat { strip } else { pane });
     tab_switch_overlay(ui.ctx(), app, key);
-    if area.full_screen && area.chat {
+    if area.tabs_full_screen() && area.chat {
         return Some(below);
     }
     ui.scope_builder(
@@ -295,36 +356,7 @@ pub(crate) fn layout(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, k
     chat
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Entry {
-    Chat,
-    Tab(u64),
-}
-
-enum Icon {
-    Harness(Option<String>),
-    #[cfg(feature = "preview")]
-    Favicon(egui::TextureId),
-    Globe,
-    Spinner,
-    Folder,
-    File,
-    Diff(String, egui::Color32),
-    /// A terminal: `>_`.
-    Prompt,
-}
-
-pub(crate) struct TabInfo {
-    entry: Entry,
-    title: String,
-    hover: String,
-    icon: Icon,
-    agent: Option<String>,
-    /// New output while not shown (terminals).
-    dot: bool,
-    /// The bell rang: the tab flashes.
-    flash: bool,
-}
+pub(crate) use pane_view::TabId as Entry;
 
 /// The git mark of a worktree path from the loaded tree, if its folder is loaded.
 fn git_status(tree: &crate::file_pane::FileTree, path: &str) -> Option<GitFileStatus> {
@@ -346,7 +378,7 @@ pub(crate) fn git_color(p: &Palette, g: &GitFileStatus) -> egui::Color32 {
     }
 }
 
-fn tab_info(app: &YaacApp, area: &crate::preview_controller::BrowserArea, tab: &crate::preview_controller::BrowserTab) -> TabInfo {
+fn tab_info(app: &YaacApp, area: &crate::preview_controller::BrowserArea, tab: &crate::preview_controller::BrowserTab) -> TabView {
     if let TabKind::Terminal(sid) = tab.kind {
         return terminal_info(app, Entry::Tab(tab.id), sid);
     }
@@ -355,90 +387,72 @@ fn tab_info(app: &YaacApp, area: &crate::preview_controller::BrowserArea, tab: &
     } else if !tab.display_address().is_empty() {
         tab.display_address().to_owned()
     } else {
-        "New tab".to_owned()
+        pane_view::NEW_TAB.to_owned()
     };
-    let hover = tab
-        .kind
-        .path()
-        .map(str::to_owned)
+    let tooltip = tab.kind.path().map(str::to_owned)
         .or_else(|| (!tab.display_address().is_empty()).then(|| format!("{title}\n{}", tab.display_address())))
         .unwrap_or_else(|| title.clone());
-    let icon = match &tab.kind {
-        _ if tab.loading => Icon::Spinner,
-        TabKind::Browser if tab.artifact_name().is_some() => Icon::File,
-        TabKind::Browser => {
-            #[cfg(feature = "preview")]
-            if let Some(tex) = app.preview_ui.favicons.get(&tab.id) {
-                return TabInfo { entry: Entry::Tab(tab.id), title, hover, icon: Icon::Favicon(tex.id()), agent: tab.agent.clone(), dot: false, flash: false };
-            }
-            Icon::Globe
-        }
-        TabKind::Files => Icon::Folder,
-        TabKind::File(_) => Icon::File,
-        TabKind::Diff(path) => {
-            let g = git_status(&area.tree, path).unwrap_or(GitFileStatus::Modified);
-            Icon::Diff(g.as_str().to_owned(), git_color(&app.p, &g))
-        }
-        TabKind::Terminal(_) => Icon::Prompt,
+    let glyph = match &tab.kind {
+        _ if tab.loading => TabGlyph::Loading,
+        TabKind::Browser if tab.artifact_name().is_some() => TabGlyph::File,
+        TabKind::Browser => TabGlyph::Browser,
+        TabKind::Files => TabGlyph::Folder,
+        TabKind::File(_) => TabGlyph::File,
+        TabKind::Diff(path) => TabGlyph::Diff(git_status(&area.tree, path).unwrap_or(GitFileStatus::Modified)),
+        TabKind::Terminal(_) => TabGlyph::Terminal,
     };
-    let _ = app;
-    TabInfo { entry: Entry::Tab(tab.id), title, hover, icon, agent: tab.agent.clone(), dot: false, flash: false }
+    TabView { id: Entry::Tab(tab.id), title, tooltip, glyph, agent: tab.agent.clone(), unseen: false, bell: false, renamable: false }
 }
 
 /// A terminal session's tab: the program's title or the shell's name; the folder on hover.
-pub(crate) fn terminal_info(app: &YaacApp, entry: Entry, sid: u64) -> TabInfo {
+pub(crate) fn terminal_info(app: &YaacApp, id: Entry, sid: u64) -> TabView {
     let now = std::time::Instant::now();
-    let (title, hover, dot, flash) = match app.browsers.terms.get(sid) {
+    let (title, tooltip, unseen, bell) = match app.browsers.terms.get(sid) {
         Some(s) => {
             let title = s.title();
             let state = match &s.state {
-                crate::terminal::SessionState::Exited(code) => format!("\nExited with code {code}"),
-                crate::terminal::SessionState::Failed(e) => format!("\n{e}"),
-                crate::terminal::SessionState::Reconnecting => "\nReconnecting…".to_owned(),
-                _ => String::new(),
+                crate::terminal::SessionState::Exited(code) => Some(pane_view::TerminalStatus::Exited(*code)),
+                crate::terminal::SessionState::Failed(error) => Some(pane_view::TerminalStatus::Failed(error.clone())),
+                crate::terminal::SessionState::Reconnecting => Some(pane_view::TerminalStatus::Reconnecting),
+                _ => None,
             };
-            (title.clone(), format!("{title}\n{} in {}{state}", s.shell_name(), s.cwd), s.unseen, s.bell(now))
+            let tip = pane_view::terminal_tooltip(&title, &s.shell_name(), &s.cwd, state.as_ref());
+            (title, tip, s.unseen, s.bell(now))
         }
-        None => ("Terminal".to_owned(), "Terminal".to_owned(), false, false),
+        None => (pane_view::TERMINAL.to_owned(), pane_view::TERMINAL.to_owned(), false, false),
     };
-    TabInfo { entry, title, hover, icon: Icon::Prompt, agent: None, dot, flash }
+    TabView { id, title, tooltip, glyph: TabGlyph::Terminal, agent: None, unseen, bell, renamable: true }
 }
 
-/// Points of a rectangle's left, top and right edges with rounded top corners, open at the
-/// bottom (the active tab joins the page under it).
-fn tab_outline(r: egui::Rect, radius: f32) -> Vec<egui::Pos2> {
-    let mut pts = vec![r.left_bottom()];
-    let arc = |c: egui::Pos2, from: f32, pts: &mut Vec<egui::Pos2>| {
-        for i in 0..=6 {
-            let a = from + i as f32 / 6. * std::f32::consts::FRAC_PI_2;
-            pts.push(c + radius * egui::vec2(a.cos(), a.sin()));
+fn draw_tab_glyph(painter: &egui::Painter, c: egui::Pos2, tab: &TabView, ink: egui::Color32, p: &Palette, favicon: Option<egui::TextureId>) {
+    let code = match &tab.glyph {
+        TabGlyph::Provider(kind) => {
+            crate::agents_ui::harness_mark(painter, c, row::ICON, kind.as_deref(), None, false, p);
+            return;
         }
-    };
-    arc(egui::pos2(r.left() + radius, r.top() + radius), std::f32::consts::PI, &mut pts);
-    arc(egui::pos2(r.right() - radius, r.top() + radius), -std::f32::consts::FRAC_PI_2, &mut pts);
-    pts.push(r.right_bottom());
-    pts
-}
-
-fn draw_icon(painter: &egui::Painter, c: egui::Pos2, icon: &Icon, ink: egui::Color32, p: &Palette) {
-    match icon {
-        Icon::Harness(kind) => crate::agents_ui::harness_mark(painter, c, 16., kind.as_deref(), None, false, p),
-        #[cfg(feature = "preview")]
-        Icon::Favicon(tex) => {
+        TabGlyph::Browser if favicon.is_some() => {
             painter.image(
-                *tex,
-                egui::Rect::from_center_size(c, egui::Vec2::splat(16.)),
-                egui::Rect::from_min_max(egui::pos2(0., 0.), egui::pos2(1., 1.)),
+                favicon.unwrap(),
+                egui::Rect::from_center_size(c, egui::Vec2::splat(row::ICON)),
+                egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
                 egui::Color32::WHITE,
             );
+            return;
         }
-        Icon::Globe => icons::globe(painter, c, 16., ink),
-        Icon::Spinner => icons::spinner(painter, c, 16., ink),
-        Icon::Folder => icons::folder(painter, c, 17., ink),
-        Icon::File => icons::file(painter, c, 17., ink, false),
-        Icon::Diff(letter, col) => icons::git_letter(painter, c, 16., *col, letter),
-        Icon::Prompt => icons::prompt(painter, c, 16., ink),
-    }
+        TabGlyph::Browser => icon::GLOBE,
+        TabGlyph::Loading => {
+            icons::spinner(painter, c, row::ICON, ink);
+            return;
+        }
+        TabGlyph::Folder => icon::FOLDER,
+        TabGlyph::File => icon::FILE,
+        TabGlyph::Diff(status) => {
+            painter.text(c, egui::Align2::CENTER_CENTER, status.as_str(), ux::font(text::ROW_TITLE), git_color(p, status));
+            return;
+        }
+        TabGlyph::Terminal => icon::TERMINAL,
+    };
+    ux::glyph(painter, c, row::ICON, code, ink);
 }
 
 /// The Chat tab's corner mark: the sidebar's attention marks (needs you, running, new).
@@ -455,112 +469,49 @@ fn chat_mark(painter: &egui::Painter, c: egui::Pos2, app: &YaacApp, map: &Attent
     }
 }
 
-/// The pane's + menu rows (here and in the title bar): Browser and Files with their icons,
-/// unavailable ones disabled with the reason as hover text. Returns Some(true) for Files.
-/// What the pane's **+** menu chose.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum PaneChoice {
-    Browser,
-    Files,
-    /// A terminal with this shell (`None`: the default).
-    Terminal(Option<yaac_protocol::TerminalShell>),
-}
-
-/// One row of the + menu: icon, label, hover reason when unavailable.
-fn pane_row(ui: &mut egui::Ui, p: &Palette, label: &str, reason: Option<&str>, chevron: bool, icon: impl FnOnce(&egui::Painter, egui::Pos2, egui::Color32)) -> egui::Response {
-    let enabled = reason.is_none();
-    let (r, rect) = widgets::menu_row(ui, p, false, enabled);
-    let ink = if enabled { p.text } else { p.unavailable };
-    icon(ui.painter(), egui::pos2(rect.left() + 18., rect.center().y), ink);
-    let g = ui.fonts_mut(|f| f.layout_no_wrap(label.to_owned(), theme::ui(size::UI), ink));
-    ui.painter().galley(egui::pos2(rect.left() + 34., rect.center().y - g.size().y / 2.), g, ink);
-    if chevron {
-        icons::chevron(ui.painter(), egui::pos2(rect.right() - 14., rect.center().y), 14., false, p.text2);
-    }
-    match reason {
-        Some(reason) => r.on_hover_text(reason),
-        None => r,
-    }
-}
-
-/// The side pane's **+** menu: Browser, Files, Terminal (the default shell; the other shells in
-/// its submenu).
-pub(crate) fn pane_menu(ui: &mut egui::Ui, app: &mut YaacApp, key: Option<&ThreadKey>) -> Option<PaneChoice> {
+/// The shared choices for the caption and tab-strip add buttons.
+pub(crate) fn pane_menu(ui: &mut egui::Ui, app: &mut YaacApp, key: Option<&ThreadKey>, trigger: egui::Id) -> Option<pane_view::PaneChoice> {
     let p = app.p;
     let host = key.and_then(|key| app.client.browser_host(key)).cloned();
     let browser = app.browsers.reason(&app.client, key).or_else(|| {
-        host.as_ref().filter(|host| !host.here).map(|_| "Switch the browser to this PC first".into())
+        host.as_ref().filter(|host| !host.here).map(|_| pane_view::SWITCH_BROWSER_PC.into())
     });
     let files = match key {
         Some(k) if crate::file_pane::supported(&app.client, k) => None,
-        Some(_) => Some("The target is offline or does not offer its files".to_owned()),
-        None => Some("Open a thread first".to_owned()),
+        Some(_) => Some(pane_view::FILES_UNAVAILABLE.to_owned()),
+        None => Some(pane_view::OPEN_THREAD_FIRST.to_owned()),
     };
     let terminal = match key {
         Some(k) => crate::terminal::unavailable(&app.client, k),
-        None => Some("Open a thread first".to_owned()),
+        None => Some(pane_view::OPEN_THREAD_FIRST.to_owned()),
     };
-    // As wide as its rows need, not as wide as the space it opens in.
-    ui.set_min_width(200.);
-    ui.set_max_width(220.);
-    let mut pick = None;
-    if pane_row(ui, &p, "Browser", browser.as_deref(), false, |pa, c, ink| icons::globe(pa, c, 16., ink)).clicked() {
-        pick = Some(PaneChoice::Browser);
-    }
-    if let Some((key, host)) = key.zip(host.as_ref())
-        && let Some(device) = host.device
-    {
-        use yaac_protocol::attach::BrowserDevice;
-        ui.label(if device == BrowserDevice::Phone { "Browser on phone" } else { "Browser on PC" });
-        let switch = if host.here && host.phone_available {
-            Some(("Use phone for browser", BrowserDevice::Phone))
-        } else if !host.here && host.pc_available {
-            Some(("Use this PC for browser", BrowserDevice::Pc))
-        } else {
-            None
-        };
-        if let Some((label, device)) = switch
-            && ui.button(label).clicked()
-        {
-            app.client.select_browser_host(key, device);
-            ui.close();
-        }
-    }
-    if pane_row(ui, &p, "Files", files.as_deref(), false, |pa, c, ink| icons::folder(pa, c, 17., ink)).clicked() {
-        pick = Some(PaneChoice::Files);
-    }
     let shells = match (key, &terminal) {
         (Some(k), None) => match app.browsers.terms.shells(&mut app.client, &k.target) {
-            crate::terminal::Shells::Ready(list) => list.clone(),
-            _ => Vec::new(),
+            crate::terminal::Shells::Ready(list) => list.as_slice(),
+            _ => &[],
         },
-        _ => Vec::new(),
+        _ => &[],
     };
-    let r = pane_row(ui, &p, "Terminal", terminal.as_deref(), shells.len() > 1, |pa, c, ink| icons::prompt(pa, c, 16., ink));
-    if r.clicked() {
-        pick = Some(PaneChoice::Terminal(None));
-    }
-    if terminal.is_none() && shells.len() > 1 {
-        egui::containers::menu::SubMenu::new().show(ui, &r, |ui| {
-            ui.set_min_width(220.);
-            ui.set_max_width(260.);
-            for (i, shell) in shells.iter().enumerate() {
-                let label = if i == 0 { format!("{} (default)", shell.name) } else { shell.name.clone() };
-                if pane_row(ui, &p, &label, None, false, |pa, c, ink| icons::prompt(pa, c, 16., ink)).on_hover_text(&shell.path).clicked() {
-                    pick = Some(PaneChoice::Terminal(Some(shell.clone())));
-                    ui.close();
-                }
-            }
-        });
-    }
-    if pick.is_some() {
-        ui.close();
-    }
-    pick
+    let rows = pane_view::add_pane_rows(browser, files, terminal, host.as_ref(), shells);
+    let mut entries: Vec<_> = rows.iter().map(|row| match row {
+        pane_view::AddPaneRow::Heading { id, label } => ux_side::Entry::Section { id: id.clone(), label: label.clone() },
+        pane_view::AddPaneRow::Item { id, label, reason, .. } => ux_side::Entry::Item(ux_side::MenuRow {
+            disabled: reason.is_some(), reason: reason.clone(), ..ux_side::MenuRow::new(label).id(id)
+        }),
+    }).collect();
+    entries.push(ux_side::Entry::Scope("pane.add".into()));
+    let index = ux_side::menu_list(ui, &p, trigger.with("list"), &entries, pane::MENU_W, trigger)?;
+    let pane_view::AddPaneRow::Item { choice, .. } = rows.get(index)? else { return None };
+    Some(choice.clone())
 }
 
 /// Act on the + menu's choice for a thread.
-pub(crate) fn add_pane_tab(app: &mut YaacApp, key: &ThreadKey, choice: PaneChoice) {
+pub(crate) fn add_pane_tab(app: &mut YaacApp, key: &ThreadKey, choice: pane_view::PaneChoice) {
+    use pane_view::PaneChoice;
+    if let PaneChoice::Host(device) = choice {
+        app.client.select_browser_host(key, device);
+        return;
+    }
     app.client.browser_interaction(Some(key));
     match choice {
         PaneChoice::Files => {
@@ -572,13 +523,14 @@ pub(crate) fn add_pane_tab(app: &mut YaacApp, key: &ThreadKey, choice: PaneChoic
                 app.browsers.notice = Some(e);
             }
         }
+        PaneChoice::Host(_) => unreachable!(),
     }
 }
 
 enum StripAction {
     Select(Entry),
     Close(u64),
-    Add(PaneChoice),
+    Add(pane_view::PaneChoice),
     FullScreen(bool),
 }
 
@@ -589,7 +541,7 @@ fn strip_ui(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, key: &Thre
     let Some(area) = app.browsers.areas.get(key) else {
         return;
     };
-    let full = area.full_screen;
+    let full = area.tabs_full_screen();
     let mut infos = Vec::new();
     if full {
         let title = app
@@ -600,13 +552,23 @@ fn strip_ui(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, key: &Thre
             .filter(|t| !t.is_empty())
             .unwrap_or_else(|| "Chat".to_owned());
         let kind = app.client.state.provider_of(key).map(|d| d.kind.as_str().to_owned());
-        infos.push(TabInfo { entry: Entry::Chat, hover: format!("{title}\nThe chat"), title, icon: Icon::Harness(kind), agent: None, dot: false, flash: false });
+        infos.push(TabView { id: Entry::Chat, tooltip: format!("{title}\nThe chat"), title, glyph: TabGlyph::Provider(kind), agent: None, unseen: false, bell: false, renamable: false });
     }
     infos.extend(area.tabs.iter().map(|t| tab_info(app, area, t)));
     let current = if full && area.chat { Entry::Chat } else { Entry::Tab(area.active) };
     let marked = full && app.browsers.chat_marked(&app.client, map, key);
-    let hover = if full { "Restore" } else { "Full screen" };
-    let right: [StripButton<'_>; 1] = [(hover, &move |pa: &egui::Painter, c, d, col| icons::maximize(pa, c, d, col, full), false)];
+    let right = [(
+        if full { Tool::RestoreSplit } else { Tool::FullScreen },
+        area.fitted_tabs.then_some(yaac_core::pane_view::SPLIT_NEEDS_ROOM),
+        !area.fitted_tabs,
+    )];
+    let view = TabStripView { scope: TabScope::Pane, tabs: infos, active: current };
+    let favicon = |id| {
+        #[cfg(feature = "preview")]
+        { app.preview_ui.favicons.get(&id).map(egui::TextureHandle::id) }
+        #[cfg(not(feature = "preview"))]
+        { let _ = id; None }
+    };
     // A terminal tab being renamed in place (P343): its entry here, and the edit itself.
     let terminal_tabs: Vec<(u64, u64)> = area.tabs.iter().filter_map(|t| if let TabKind::Terminal(s) = t.kind { Some((t.id, s)) } else { None }).collect();
     let mut renaming = app.browsers.terms.renaming.take();
@@ -616,11 +578,11 @@ fn strip_ui(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, key: &Thre
         ui,
         &p,
         strip,
-        &infos,
-        current,
+        &view,
         marked.then_some(&chat_mark_fn as &dyn Fn(&egui::Painter, egui::Pos2, egui::Color32)),
         &right,
-        "New tab",
+        Tool::NewTab,
+        &favicon,
         rename_entry.zip(renaming.as_mut()),
     );
     app.browsers.terms.renaming = renaming;
@@ -636,26 +598,12 @@ fn strip_ui(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, key: &Thre
         Some(false) => app.browsers.terms.cancel_rename(),
         None => {}
     }
-    // A terminal tab's right-click menu: Rename, Close.
     if let Some((entry, resp)) = &out.context
         && let Some(sid) = session_of(*entry)
     {
-        let mut pick = None;
-        widgets::menu_popup(egui::Popup::context_menu(resp), &p).show(|ui| {
-            ui.set_min_width(180.);
-            for (label, n) in [("Rename", 0), ("Close tab", 1)] {
-                let (row, rr) = widgets::menu_row(ui, &p, false, true);
-                let g = ui.fonts_mut(|f| f.layout_no_wrap(label.to_owned(), theme::ui(size::UI), p.text));
-                ui.painter().galley(egui::pos2(rr.left() + 12., rr.center().y - g.size().y / 2.), g, p.text);
-                if row.clicked() {
-                    pick = Some(n);
-                    ui.close();
-                }
-            }
-        });
-        match (pick, entry) {
-            (Some(0), _) => app.browsers.terms.begin_rename(sid),
-            (Some(1), Entry::Tab(t)) => app.browsers.close(key, *t),
+        match (terminal_tab_menu(ui, &p, resp, None), entry) {
+            (Some(pane_view::TerminalTabChoice::Rename), _) => app.browsers.terms.begin_rename(sid),
+            (Some(pane_view::TerminalTabChoice::Close), Entry::Tab(t)) => app.browsers.close(key, *t),
             _ => {}
         }
     }
@@ -668,8 +616,14 @@ fn strip_ui(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, key: &Thre
     } else if let Some(e) = out.select {
         action = Some(StripAction::Select(e));
     }
-    if let Some(Some(choice)) = widgets::menu_popup(egui::Popup::menu(&out.plus), &p)
-        .show(|ui| pane_menu(ui, app, Some(key)))
+    let force_add = ux_side::forced(Tool::NewTab.view().0).open;
+    let add_popup = if force_add {
+        egui::Popup::from_response(&out.plus).open(true).kind(egui::PopupKind::Menu)
+    } else {
+        egui::Popup::menu(&out.plus)
+    };
+    if let Some(Some(choice)) = ux_side::placed(widgets::menu_popup(add_popup, &p), out.plus.rect)
+        .show_surface("pane", |ui| pane_menu(ui, app, Some(key), out.plus.id))
         .map(|r| r.inner)
     {
         action = Some(StripAction::Add(choice));
@@ -686,11 +640,34 @@ fn strip_ui(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, key: &Thre
     ui.ctx().request_repaint();
 }
 
-/// A button at the strip's right end: hover text, icon, selected.
+pub(crate) fn terminal_tab_menu(
+    ui: &Ui,
+    p: &Palette,
+    resp: &egui::Response,
+    shells: Option<&[yaac_protocol::TerminalShell]>,
+) -> Option<pane_view::TerminalTabChoice> {
+    let popup = ux_side::popup(egui::Popup::context_menu(resp));
+    ux_side::placed(popup, ux_side::menu_anchor(ui.ctx(), resp.rect)).show_surface("pane", |ui| {
+        let rows = pane_view::terminal_tab_rows(shells);
+        let mut entries: Vec<_> = rows.iter().map(|row| match row {
+            pane_view::TerminalTabRow::Heading { label } => ux_side::Entry::Header(label.clone()),
+            pane_view::TerminalTabRow::Choice { id, label, detail, .. } => ux_side::Entry::Item(ux_side::MenuRow {
+                trailing: detail.clone(), shortcut: detail.clone(), ..ux_side::MenuRow::new(label).id(id)
+            }),
+        }).collect();
+        entries.push(ux_side::Entry::Scope("terminal.tab".into()));
+        let i = ux_side::menu_body(ui, p, resp.id.with("list"), &entries, pane::MENU_W, resp.id)?;
+        match &rows[i] {
+            pane_view::TerminalTabRow::Choice { choice, .. } => Some(choice.clone()),
+            _ => None,
+        }
+    }).and_then(|shown| shown.inner)
+}
+
 /// The Chat tab's attention mark painter.
 pub(crate) type ChatMark<'a> = &'a dyn Fn(&egui::Painter, egui::Pos2, egui::Color32);
 
-pub(crate) type StripButton<'a> = (&'a str, &'a dyn Fn(&egui::Painter, egui::Pos2, f32, egui::Color32), bool);
+pub(crate) type StripButton<'a> = (Tool, Option<&'a str>, bool);
 
 /// What happened on a tab strip this frame.
 pub(crate) struct StripOut {
@@ -708,26 +685,88 @@ pub(crate) struct StripOut {
     pub(crate) rename_done: Option<bool>,
 }
 
-/// The tab strip shared by the side pane and the terminal panel: equal-width tabs that shrink
-/// together and then scroll, + after the last tab, buttons at the right end
-/// (docs/12-files.md#tab-strip).
+/// One of the pane's icon controls, with the same action metadata on both desktops.
+pub(crate) fn pane_tool(ui: &mut egui::Ui, p: &Palette, tool: Tool, enabled: bool) -> egui::Response {
+    let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(row::ICON_HIT), egui::Sense::hover());
+    tool_at(ui, p, rect, tool, None, enabled)
+}
+
+pub(crate) fn tool_at(ui: &Ui, p: &Palette, rect: egui::Rect, tool: Tool, tip: Option<&str>, enabled: bool) -> egui::Response {
+    let (anchor, label, glyph) = tool.view();
+    let sense = if enabled { egui::Sense::click() } else { egui::Sense::hover() };
+    let resp = ui.interact(rect, ui.scope_id().with(anchor), sense);
+    let mut state = ux::interaction(&resp);
+    state.disabled = !enabled;
+    state.focused &= ux_side::last_input_was_key(ui.ctx());
+    if matches!(tool, Tool::NewTab | Tool::BrowserMore) {
+        state.open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp));
+    }
+    let state = ux_side::or(state, ux_side::forced(anchor));
+    let painted = ux_side::icon_action(ui.painter(), p, rect, state, glyph);
+    ux_side::record_visible(ui, anchor, painted);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
+    match (tip, tool.shortcut()) {
+        (None, Some(shortcut)) => resp.on_hover_text(format!("{label} ({shortcut})")),
+        _ => resp.on_hover_text(tip.unwrap_or(label)),
+    }
+}
+
+fn tab_focus(ui: &Ui, tabs: &[TabView], renaming: bool) -> Option<usize> {
+    if renaming || egui::Popup::is_any_open(ui.ctx()) {
+        return None;
+    }
+    let scope = ui.scope_id();
+    let current = tabs.iter().position(|tab| ui.memory(|m| m.has_focus(scope.with(("tab", tab.id)))))?;
+    let next = ui.input_mut(|input| {
+        let mut take = |key| input.consume_key(egui::Modifiers::NONE, key);
+        Some(if take(egui::Key::ArrowLeft) {
+            current.checked_sub(1).unwrap_or(tabs.len() - 1)
+        } else if take(egui::Key::ArrowRight) {
+            (current + 1) % tabs.len()
+        } else if take(egui::Key::Home) {
+            0
+        } else if take(egui::Key::End) {
+            tabs.len() - 1
+        } else {
+            return None;
+        })
+    });
+    if let Some(next) = next {
+        ui.memory_mut(|m| {
+            m.move_focus(egui::FocusDirection::None);
+            m.request_focus(scope.with(("tab", tabs[next].id)));
+        });
+    }
+    Some(next.unwrap_or(current))
+}
+
+#[derive(Clone, Copy, Default)]
+struct StripScroll {
+    offset: f32,
+    selected: Option<(Entry, f32, f32)>,
+    focused: Option<usize>,
+    viewport: f32,
+}
+
+/// Shared by the side pane and the terminal panel.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn tab_strip(
     ui: &mut egui::Ui,
     p: &Palette,
     strip: egui::Rect,
-    infos: &[TabInfo],
-    current: Entry,
+    view: &TabStripView,
     chat_mark: Option<ChatMark<'_>>,
     right: &[StripButton<'_>],
-    plus_hover: &str,
+    plus_tool: Tool,
+    favicon: &dyn Fn(u64) -> Option<egui::TextureId>,
     mut renaming: Option<(Entry, &mut crate::terminal::Rename)>,
 ) -> StripOut {
-    let p = *p;
+    let tabs = &view.tabs;
+    let current = view.active;
+    let prefix = view.scope.anchor();
+    let scope = ui.scope_id();
     ui.painter().rect_filled(strip, 0., p.panel);
-    let rule_y = ui.painter().round_to_pixel_center(strip.bottom() - 0.5);
-    ui.painter()
-        .hline(strip.x_range(), rule_y, egui::Stroke::new(1., p.border));
+    ux_side::record_visible(ui, format!("{prefix}.strip"), crate::anchors::Anchor { visual: strip, hit: None, text: None });
     let mut out_select = None;
     let mut out_close = None;
     let mut out_right = None;
@@ -735,235 +774,336 @@ pub(crate) fn tab_strip(
     let mut out_rename = None;
     let mut out_rename_done = None;
 
-    // Buttons at the right end, always visible.
-    let mut right_edge = strip.right() - 8.;
-    for (i, (hover, icon, on)) in right.iter().enumerate() {
-        let r = egui::Rect::from_center_size(egui::pos2(right_edge - 14., strip.center().y), egui::Vec2::splat(28.));
-        if ui.put(r, |ui: &mut egui::Ui| widgets::tool_button(ui, &p, p.panel, hover, true, *on, |pa, c, d, col| icon(pa, c, d, col))).clicked() {
+    let mut right_edge = strip.right() - space::S;
+    for (i, (tool, tip, enabled)) in right.iter().enumerate() {
+        let rect = egui::Rect::from_center_size(
+            egui::pos2(right_edge - row::ICON_HIT / 2., strip.center().y),
+            egui::Vec2::splat(row::ICON_HIT),
+        );
+        if tool_at(ui, p, rect, *tool, *tip, *enabled).clicked() {
             out_right = Some(i);
         }
-        right_edge = r.left() - 2.;
+        right_edge = rect.left() - space::XS;
     }
-    let fs = egui::Rect::from_min_max(egui::pos2(right_edge, strip.top()), egui::pos2(right_edge + 1., strip.bottom()));
-    let left = strip.left() + 6.;
-    let room = (fs.left() - 8. - 28. - 4. - left).max(TAB_MIN);
-    let n = infos.len().max(1) as f32;
-    let font = theme::ui(size::UI);
-    // The active tab never loses its title: it widens (up to the preferred width) when the
-    // others shrink.
-    let active_i = infos.iter().position(|t| t.entry == current);
-    let active_need = active_i.map_or(0., |i| {
-        let title = ui.fonts_mut(|f| f.layout_no_wrap(infos[i].title.clone(), font.clone(), p.text)).size().x;
-        (title + 34. + 30. + 2.).min(TAB_MAX)
+
+    let left = strip.left() + space::S;
+    let room = (right_edge - row::ICON_HIT - space::XS - left).max(0.);
+    let active = tabs.iter().position(|tab| tab.id == current);
+    let measured = active.map(|i| {
+        let tab = &tabs[i];
+        let title = ux_side::elided(ui, &tab.title, &ux::font(text::ROW_TITLE), p.text, f32::INFINITY);
+        (i, tab.natural_width(title.size().x.ceil()))
     });
-    let w = (room / n).clamp(TAB_MIN, TAB_MAX).floor();
-    let w = if active_need > w && n > 1. { ((room - active_need) / (n - 1.)).clamp(TAB_MIN, TAB_MAX).floor() } else { w };
-    let widths: Vec<f32> = (0..infos.len()).map(|i| if Some(i) == active_i { active_need.max(w) } else { w }).collect();
-    let starts: Vec<f32> = widths.iter().scan(0., |x, w| { let s = *x; *x += w; Some(s) }).collect();
-    let total: f32 = widths.iter().sum();
+    let widths = pane_view::tab_widths(room, tabs.len(), measured);
+    let mut total = 0.;
+    let starts: Vec<_> = widths.iter().map(|&w| {
+        let x = total;
+        total += w;
+        x
+    }).collect();
     let view_w = total.min(room);
-    let view = egui::Rect::from_min_max(egui::pos2(left, strip.top()), egui::pos2(left + view_w, strip.bottom()));
-    let sid = ui.scope_id().with("tab-scroll");
-    let (mut offset, seen): (f32, Option<Entry>) = ui.data(|d| d.get_temp(sid)).unwrap_or((0., None));
+    let tab_area = egui::Rect::from_min_size(egui::pos2(left, strip.top()), egui::vec2(view_w, STRIP_H));
+    let state_id = scope.with("tab-scroll");
+    let previous: StripScroll = ui.data(|d| d.get_temp(state_id)).unwrap_or_default();
+    let mut offset = previous.offset;
     let max_off = (total - view_w).max(0.);
-    if max_off > 0. && ui.rect_contains_pointer(view) {
-        // The wheel scrolls the strip sideways.
-        let delta = ui.input(|i| i.smooth_scroll_delta);
+    let focused = tab_focus(ui, tabs, renaming.is_some());
+    let now = ui.input(|input| input.time);
+    let scroll_time = state_id.with("motion");
+    let mut scrolling = false;
+    if max_off > 0. && ui.rect_contains_pointer(tab_area) {
+        let delta = ui.input(|input| input.smooth_scroll_delta);
         if delta != egui::Vec2::ZERO {
             offset -= delta.x + delta.y;
-            ui.input_mut(|i| i.smooth_scroll_delta = egui::Vec2::ZERO);
+            scrolling = true;
+            ui.input_mut(|input| input.smooth_scroll_delta = egui::Vec2::ZERO);
         }
     }
-    if seen != Some(current)
-        && let Some(i) = active_i
-    {
-        // The active tab is kept in view.
+    let selected = active.map(|i| (current, starts[i], widths[i]));
+    let reveal = active.filter(|_| selected != previous.selected || view_w != previous.viewport)
+        .or_else(|| focused.filter(|_| focused != previous.focused));
+    if let Some(i) = reveal {
         let (a, b) = (starts[i], starts[i] + widths[i]);
-        if a < offset {
+        if a < offset || widths[i] >= view_w {
             offset = a;
         } else if b > offset + view_w {
             offset = b - view_w;
         }
     }
-    offset = offset.clamp(0., max_off);
-    ui.data_mut(|d| d.insert_temp(sid, (offset, Some(current))));
 
-    // Interactions first, then paint (inactive tabs, then the active one on top).
-    let mut drawn = Vec::new();
-    for (i, info) in infos.iter().enumerate() {
-        let x = view.left() + starts[i] - offset;
-        let w = widths[i];
-        let rect = egui::Rect::from_min_max(egui::pos2(x, strip.bottom() - TAB_H), egui::pos2(x + w, strip.bottom()));
-        if rect.right() < view.left() || rect.left() > view.right() {
-            continue;
-        }
-        let hit = rect.intersect(view);
-        let id = ui.scope_id().with(("tab", info.entry_id()));
-        let resp = ui.interact(hit, id, egui::Sense::click());
-        let active = info.entry == current;
-        let closable = info.entry != Entry::Chat;
-        let close_room = closable;
-        let close_rect = egui::Rect::from_center_size(egui::pos2(rect.right() - 17., rect.center().y), egui::Vec2::splat(20.));
-        let close = close_room.then(|| {
-            ui.interact(close_rect.intersect(view), id.with("close"), egui::Sense::click())
-                .on_hover_text("Close tab (middle-click)")
-        });
-        let hovered = resp.hovered() || close.as_ref().is_some_and(|c| c.hovered());
-        if close.as_ref().is_some_and(|c| c.clicked()) || (closable && resp.middle_clicked()) {
-            if let Entry::Tab(id) = info.entry {
-                out_close = Some(id);
-            }
-        } else if resp.clicked() {
-            out_select = Some(info.entry);
-        }
-        if resp.secondary_clicked() || resp.context_menu_opened() {
-            out_context = Some((info.entry, resp.clone()));
-        }
-        if resp.double_clicked() || (resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::F2))) {
-            out_rename = Some(info.entry);
-        }
-        let focused = resp.has_focus();
-        let resp = resp.on_hover_text(&info.hover);
-        drawn.push((info, rect, active, hovered, focused, close.filter(|_| active || hovered)));
-        let _ = resp;
-    }
-    let painter = ui.painter_at(egui::Rect::from_min_max(view.min, egui::pos2(view.right(), strip.bottom() + 1.)));
-    let hover_fill = widgets::hover_fill(&p, p.panel);
-    for (i, (info, rect, active, hovered, focused, close)) in drawn.iter().enumerate() {
-        let under = if *active {
-            p.bg
-        } else if *hovered {
-            hover_fill
-        } else {
-            p.panel
-        };
-        if *active {
-            let r = egui::Rect::from_min_max(
-                egui::pos2(painter.round_to_pixel_center(rect.left()), painter.round_to_pixel_center(rect.top())),
-                egui::pos2(painter.round_to_pixel_center(rect.right()), strip.bottom() + 1.),
-            );
-            painter.rect_filled(r, egui::CornerRadius { nw: 7, ne: 7, sw: 0, se: 0 }, p.bg);
-            painter.add(egui::Shape::line(tab_outline(r, 7.), egui::Stroke::new(1., p.border)));
-        } else if *hovered {
-            painter.rect_filled(rect.shrink2(egui::vec2(2., 0.)).with_max_y(rect.bottom() - 3.), 6., hover_fill);
-        } else {
-            // A short divider between two resting tabs.
-            let next = drawn.get(i + 1);
-            if next.is_some_and(|n| !n.2 && !n.3) {
-                let x = painter.round_to_pixel_center(rect.right());
-                painter.vline(x, (rect.center().y - 8.)..=(rect.center().y + 7.), egui::Stroke::new(1., p.border));
-            }
-        }
-        if info.flash {
-            painter.rect_filled(rect.shrink2(egui::vec2(2., 0.)).with_max_y(rect.bottom() - 3.), 6., p.wash(p.needs));
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
-        }
-        let c = egui::pos2(rect.left() + 18., rect.center().y - 1.);
-        let ink = if *active || *hovered { p.text } else { p.text2 };
-        draw_icon(&painter, c, &info.icon, ink, &p);
-        if info.dot && !*active {
-            painter.circle_filled(c + egui::vec2(7., -6.), 4., under);
-            painter.circle_filled(c + egui::vec2(7., -6.), 2.8, p.unseen);
-        }
-        if let Some(kind) = &info.agent {
-            // An agent drives this tab: its harness mark on the icon's corner.
-            let corner = c + egui::vec2(6., 6.);
-            painter.circle_filled(corner, 6., under);
-            crate::agents_ui::harness_mark(&painter, corner, 10., Some(kind.as_str()).filter(|k| !k.is_empty()), None, false, &p);
-        }
-        if info.entry == Entry::Chat
-            && let Some(mark) = chat_mark
-        {
-            mark(&painter, c + egui::vec2(6., -6.), under);
-        }
-        let text_left = rect.left() + 34.;
-        // Room for the × only where it shows (the active tab, a hovered one).
-        let text_right = if close.is_some() { rect.right() - 30. } else { rect.right() - 10. };
-        if let Some((_, r)) = renaming.as_mut().filter(|(e, _)| *e == info.entry) {
-            // The title becomes a text field in place, all of it selected at first.
-            let field = egui::Rect::from_min_max(egui::pos2(text_left - 4., rect.top() + 4.), egui::pos2(text_right.max(text_left + 40.), rect.bottom() - 4.));
-            let id = ui.scope_id().with(("tab-rename", info.entry_id()));
-            let (enter, esc) = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
-            let resp = ui.put(field, egui::TextEdit::singleline(&mut r.text).id(id).font(font.clone()).margin(egui::Margin::symmetric(4, 2)));
-            if r.fresh {
-                r.fresh = false;
-                resp.request_focus();
-                if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), id) {
-                    let n = r.text.chars().count();
-                    state.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(n))));
-                    state.store(ui.ctx(), id);
-                }
-            } else if resp.lost_focus() {
-                out_rename_done = Some(enter && !esc);
-            }
-        } else if text_right > text_left + 8. {
-            let g = widgets::elided(ui, &info.title, &font, ink, text_right - text_left);
-            painter.galley(egui::pos2(text_left, rect.center().y - g.size().y / 2. - 1.), g, ink);
-        }
-        if let Some(close) = close {
-            let r = close.rect;
-            if close.hovered() {
-                painter.rect_filled(r, 4., widgets::hover_fill(&p, under));
-            }
-            icons::close(&painter, r.center(), 14., if close.hovered() { p.text } else { p.text2 });
-        }
-        if *focused {
-            painter.rect_stroke(rect.shrink(3.), 5., egui::Stroke::new(2., p.focus), egui::StrokeKind::Inside);
-        }
-    }
-
-    // Soft edges where the strip scrolls: more tabs that way.
-    let fade = |x0: f32, x1: f32, left_solid: bool| {
-        let mut mesh = egui::Mesh::default();
-        let (a, b) = if left_solid { (p.panel, egui::Color32::TRANSPARENT) } else { (egui::Color32::TRANSPARENT, p.panel) };
-        let r = egui::Rect::from_min_max(egui::pos2(x0, strip.top()), egui::pos2(x1, strip.bottom() - 1.));
-        mesh.colored_vertex(r.left_top(), a);
-        mesh.colored_vertex(r.right_top(), b);
-        mesh.colored_vertex(r.right_bottom(), b);
-        mesh.colored_vertex(r.left_bottom(), a);
-        mesh.add_triangle(0, 1, 2);
-        mesh.add_triangle(0, 2, 3);
-        ui.painter().add(egui::Shape::mesh(mesh));
-    };
-    if offset > 0.5 {
-        fade(view.left(), view.left() + 24., true);
-    }
-    if offset < max_off - 0.5 {
-        fade(view.right() - 24., view.right(), false);
-    }
-
-    // + right after the last tab.
-    let plus = egui::Rect::from_center_size(egui::pos2(view.right() + 4. + 14., strip.center().y), egui::Vec2::splat(28.));
-    let plus = ui.put(plus, |ui: &mut egui::Ui| {
-        widgets::tool_button(ui, &p, p.panel, plus_hover, true, false, icons::plus)
+    let scroll_anchor = format!("{prefix}.tabs.scroll");
+    let forced_scroll = ux_side::forced(&scroll_anchor);
+    let scroll_hit = tab_area.with_min_y(tab_area.bottom() - scroll::THUMB_DRAG);
+    let thumb = (max_off > 0. && view_w > 0.).then(|| {
+        ui.interact(scroll_hit, state_id.with("thumb"), egui::Sense::click_and_drag())
     });
+    if let Some(thumb) = &thumb
+        && (thumb.dragged() || thumb.clicked())
+        && let Some(at) = thumb.interact_pointer_pos()
+    {
+        let len = (view_w * view_w / total).clamp(scroll::THUMB_MIN.min(view_w), view_w);
+        offset = (at.x - tab_area.left() - len / 2.) / (view_w - len).max(1.) * max_off;
+        scrolling = true;
+    }
+    if scrolling {
+        ui.data_mut(|d| d.insert_temp(scroll_time, now));
+    }
+    offset = offset.clamp(0., max_off);
+    ui.data_mut(|d| d.insert_temp(state_id, StripScroll { offset, selected, focused, viewport: view_w }));
+
+    ui.scope_builder(egui::UiBuilder::new().max_rect(tab_area), |ui| {
+        ui.set_clip_rect(ui.clip_rect().intersect(tab_area));
+        for (i, tab) in tabs.iter().enumerate() {
+            let x = left + starts[i] - offset;
+            let rect = egui::Rect::from_min_size(egui::pos2(x, strip.center().y - row::ONE / 2.), egui::vec2(widths[i], row::ONE));
+            if !rect.intersect(tab_area).is_positive() {
+                continue;
+            }
+            let anchor = tab.id.anchor(view.scope);
+            let close_anchor = format!("{anchor}.close");
+            let id = scope.with(("tab", tab.id));
+            let close_rect = rect.with_min_x(rect.right() - row::ICON_HIT);
+            let tab_forced = ux_side::forced(&anchor);
+            let close_forced = ux_side::forced(&close_anchor);
+            let has_focus = ui.memory(|m| m.has_focus(id) || m.has_focus(id.with("close")));
+            let selected = tab.id == current || tab_forced.selected;
+            let show_close = tab.closable() && (selected || has_focus || ui.rect_contains_pointer(rect)
+                || tab_forced.hovered || tab_forced.focused || close_forced.hovered || close_forced.focused);
+            let title_hit = if show_close { rect.with_max_x(close_rect.left()) } else { rect };
+            let resp = ui.interact(title_hit.intersect(tab_area), id, egui::Sense::click());
+            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, tab.id == current, &tab.title));
+            let close = show_close.then(|| ui.interact(close_rect.intersect(tab_area), id.with("close"), egui::Sense::click()));
+            let mut st = ux::interaction(&resp);
+            st.selected = selected;
+            st.focused &= ux_side::last_input_was_key(ui.ctx());
+            st.hovered |= close.as_ref().is_some_and(egui::Response::contains_pointer);
+            let st = ux_side::or(st, tab_forced);
+            let editing = renaming.as_ref().is_some_and(|(entry, _)| *entry == tab.id);
+            if close.as_ref().is_some_and(|r| r.clicked() || r.middle_clicked()) || (tab.closable() && resp.middle_clicked()) {
+                if let Entry::Tab(tab_id) = tab.id {
+                    out_close = Some(tab_id);
+                    if resp.has_focus() || close.as_ref().is_some_and(egui::Response::has_focus) {
+                        if let Some(next) = tabs.get(i + 1).or_else(|| i.checked_sub(1).and_then(|i| tabs.get(i))) {
+                            ui.memory_mut(|m| m.request_focus(scope.with(("tab", next.id))));
+                        }
+                    }
+                }
+            } else if resp.clicked() && !editing {
+                out_select = Some(tab.id);
+            }
+            if tab.renamable && !editing {
+                let keyboard_menu = resp.has_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::F10));
+                if keyboard_menu {
+                    ux_side::set_menu_anchor(ui.ctx(), resp.rect);
+                    egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&resp));
+                } else if resp.secondary_clicked() {
+                    ux_side::set_menu_anchor(ui.ctx(), ux_side::opened_at(&resp));
+                }
+                if keyboard_menu || resp.secondary_clicked() || resp.context_menu_opened() {
+                    out_context = Some((tab.id, resp.clone()));
+                }
+                if resp.double_clicked() || (resp.has_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F2))) {
+                    out_rename = Some(tab.id);
+                }
+            }
+            resp.on_hover_text(&tab.tooltip);
+
+            ux::paint_tab_surface(ui.painter(), p, rect, st);
+            let under = if st.selected { p.bg } else if st.hovered { p.hover } else { p.panel };
+            if tab.bell {
+                ui.painter().rect_filled(rect, radius::CONTROL, p.wash(p.needs));
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+            }
+            let c = egui::pos2(rect.left() + row::PAD_X + row::SLOT / 2., rect.center().y);
+            let ink = if st.selected { p.text } else { p.text2 };
+            let image = match tab.id {
+                Entry::Tab(id) => favicon(id),
+                Entry::Chat => None,
+            };
+            draw_tab_glyph(ui.painter(), c, tab, ink, p, image);
+            if tab.unseen && !st.selected {
+                let dot = c + egui::vec2(row::SLOT / 2., -row::SLOT / 2.);
+                ui.painter().circle_filled(dot, row::UNREAD_DOT / 2. + space::HAIR, under);
+                ui.painter().circle_filled(dot, row::UNREAD_DOT / 2., p.unseen);
+            }
+            if let Some(kind) = &tab.agent {
+                let corner = c + egui::Vec2::splat(row::SLOT / 2.);
+                ui.painter().circle_filled(corner, text::CAPTION.size / 2., under);
+                crate::agents_ui::harness_mark(ui.painter(), corner, text::CAPTION.size, Some(kind.as_str()).filter(|k| !k.is_empty()), None, false, p);
+            }
+            if tab.id == Entry::Chat && let Some(mark) = chat_mark {
+                mark(ui.painter(), c + egui::vec2(row::SLOT / 2., -row::SLOT / 2.), under);
+            }
+
+            let title_left = rect.left() + row::PAD_X + row::SLOT + row::GAP;
+            let text_end = if st.selected && tab.closable() { close_rect.left() - space::S } else { rect.right() - row::PAD_X };
+            let title_rect = rect.with_min_x(title_left).with_max_x(text_end);
+            let title_clip = if show_close { title_rect.with_max_x(text_end.min(close_rect.left())) } else { title_rect };
+            let title = if let Some((_, rename)) = renaming.as_mut().filter(|(entry, _)| *entry == tab.id) {
+                let edit_id = id.with("rename");
+                let field = title_clip.expand2(egui::vec2(space::XS, 0.));
+                let (done, text) = rename_tab(ui, p, field, edit_id, id, rename);
+                out_rename_done = done;
+                ux_side::record_visible(ui, format!("{anchor}.rename"), ux::Painted { visual: field, hit: field, text });
+                text
+            } else {
+                let font = if st.selected { ux::font(text::ROW_TITLE) } else { ux::font(text::UI) };
+                let galley = ux_side::elided(ui, &tab.title, &font, ink, title_rect.width().max(0.));
+                let painter = ui.painter().with_clip_rect(title_clip);
+                Some(ux_side::put(&painter, galley, title_left, rect.top(), row::ONE, ink).intersect(title_clip))
+                    .filter(|r| r.is_positive())
+            };
+            ux_side::record_visible(ui, anchor, ux::Painted { visual: rect, hit: title_hit, text: title });
+
+            if let Some(close) = close {
+                let mut close_st = ux::interaction(&close);
+                close_st.focused &= ux_side::last_input_was_key(ui.ctx());
+                let close_st = ux_side::or(close_st, close_forced);
+                if !st.selected {
+                    ui.painter().rect_filled(close_rect, radius::CONTROL, p.hover);
+                }
+                let painted = ux_side::icon_action(ui.painter(), p, close_rect, close_st, icon::CLOSE);
+                ux_side::record_visible(ui, close_anchor, painted);
+                close.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, pane_view::CLOSE_TAB));
+                close.on_hover_text(pane_view::CLOSE_TAB_HELP);
+            }
+            if st.focused && !editing {
+                ux::focus_ring(ui.painter(), rect, p.focus);
+            }
+        }
+    });
+
+    if let Some(thumb) = thumb {
+        let recent = ui.data(|d| d.get_temp::<f64>(scroll_time)).is_some_and(|time| now - time < 0.6);
+        if ui.rect_contains_pointer(tab_area) || thumb.dragged() || recent || forced_scroll.hovered || forced_scroll.selected {
+            let state = yaac_core::design::Interaction {
+                hovered: thumb.contains_pointer() || thumb.dragged() || forced_scroll.hovered,
+                ..Default::default()
+            };
+            let painted = ux::paint_scrollbar(ui.painter(), p, tab_area, ux::Axis::Horizontal, view_w, total, offset / max_off, state);
+            ux_side::record_visible(ui, scroll_anchor, ux::Painted { hit: scroll_hit, ..painted });
+            if recent {
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(600));
+            }
+        }
+    }
+
+    let plus_rect = egui::Rect::from_center_size(
+        egui::pos2(tab_area.right() + space::XS + row::ICON_HIT / 2., strip.center().y), egui::Vec2::splat(row::ICON_HIT),
+    );
+    let plus = tool_at(ui, p, plus_rect, plus_tool, None, true);
     StripOut { select: out_select, close: out_close, right: out_right, context: out_context, plus, rename: out_rename, rename_done: out_rename_done }
 }
 
-impl TabInfo {
-    fn entry_id(&self) -> u64 {
-        match self.entry {
-            Entry::Chat => 0,
-            Entry::Tab(id) => id,
-        }
+fn rename_tab(
+    ui: &mut Ui,
+    p: &Palette,
+    field: egui::Rect,
+    id: egui::Id,
+    tab: egui::Id,
+    rename: &mut crate::terminal::Rename,
+) -> (Option<bool>, Option<egui::Rect>) {
+    let fresh = rename.fresh;
+    if fresh {
+        rename.fresh = false;
+        ui.memory_mut(|m| m.request_focus(id));
     }
+    let owns_keyboard = ui.memory(|m| m.has_focus(id) || (m.focused().is_none() && m.had_focus_last_frame(id)));
+    let (enter, esc) = if owns_keyboard {
+        ui.input_mut(|i| (
+            i.consume_key(egui::Modifiers::NONE, egui::Key::Enter),
+            i.consume_key(egui::Modifiers::NONE, egui::Key::Escape),
+        ))
+    } else {
+        (false, false)
+    };
+    let resp = pane_field(ui, p, field, id, &mut rename.text, PaneField {
+        label: pane_view::RENAME_TAB, hint: "", padding: [space::XS; 2], invalid: false, interactive: true,
+    });
+    if fresh {
+        select_text(ui.ctx(), id, rename.text.chars().count());
+    }
+    if resp.response.has_focus() {
+        ui.memory_mut(|m| m.set_focus_lock_filter(id, egui::EventFilter {
+            horizontal_arrows: true, escape: true, ..Default::default()
+        }));
+    }
+    let done = if enter || esc {
+        ui.memory_mut(|m| m.request_focus(tab));
+        Some(enter)
+    } else if !fresh && resp.response.lost_focus() {
+        Some(false)
+    } else {
+        None
+    };
+    (done, resp.text)
 }
 
-/// A toolbar row under the strip, on the content's background (so the active tab joins it)
-/// with a rule under it; one line, never wrapping. Returns what `add` returned and the rest.
+pub(crate) struct PaneField<'a> {
+    pub(crate) label: &'a str,
+    pub(crate) hint: &'a str,
+    pub(crate) padding: [f32; 2],
+    pub(crate) invalid: bool,
+    pub(crate) interactive: bool,
+}
+
+pub(crate) struct PaneFieldOutput {
+    pub(crate) response: egui::Response,
+    pub(crate) text: Option<egui::Rect>,
+}
+
+pub(crate) fn pane_field(
+    ui: &mut Ui,
+    p: &Palette,
+    rect: egui::Rect,
+    id: egui::Id,
+    value: &mut String,
+    spec: PaneField<'_>,
+) -> PaneFieldOutput {
+    ui.painter().rect_filled(rect, radius::CONTROL, p.faint);
+    if spec.invalid {
+        ui.painter().rect_stroke(rect, radius::CONTROL, egui::Stroke::new(line::HAIRLINE, p.failed), egui::StrokeKind::Inside);
+    }
+    let edit = rect.shrink2(egui::vec2(0., control::INPUT_PAD_Y))
+        .with_min_x(rect.left() + spec.padding[0]).with_max_x(rect.right() - spec.padding[1]);
+    if spec.interactive && ui.rect_contains_pointer(rect) && !ui.rect_contains_pointer(edit)
+        && ui.input(|i| i.pointer.primary_pressed())
+    {
+        ui.memory_mut(|m| m.request_focus(id));
+    }
+    let widget = egui::TextEdit::singleline(value)
+        .id(id).font(ux::font(text::UI)).frame(egui::Frame::NONE).margin(egui::Margin::ZERO)
+        .text_color(p.text).hint_text(egui::RichText::new(spec.hint).color(p.text2))
+        .align(egui::Align2::LEFT_CENTER)
+        .desired_width(edit.width()).min_size(edit.size()).interactive(spec.interactive);
+    let output = ui.scope_builder(egui::UiBuilder::new().max_rect(edit), |ui| widget.show(ui)).inner;
+    let response = output.response.response.on_hover_text(spec.label);
+    #[cfg(feature = "desktop")]
+    ui.ctx().accesskit_node_builder(id, |node| node.set_label(spec.label));
+    if response.has_focus() {
+        ux::focus_ring(ui.painter(), rect, p.focus);
+    }
+    let text = if output.galley.is_empty() {
+        let g = ux_side::galley(ui, spec.hint, ux::font(text::UI), p.text2);
+        egui::Rect::from_min_size(egui::pos2(edit.left(), edit.center().y - g.size().y / 2.), g.size())
+    } else {
+        egui::Rect::from_min_size(output.galley_pos, output.galley.size())
+    }.intersect(output.text_clip_rect);
+    PaneFieldOutput { response, text: text.is_positive().then_some(text) }
+}
+
+/// A toolbar row on the content's background. Returns what `add` returned and the rest.
 pub(crate) fn toolbar<R>(ui: &mut egui::Ui, p: &Palette, add: impl FnOnce(&mut egui::Ui) -> R) -> (R, egui::Rect) {
     let all = ui.max_rect();
     let bar = egui::Rect::from_min_size(all.min, egui::vec2(all.width(), BAR_H));
     ui.painter().rect_filled(bar, 0., p.bg);
-    let y = ui.painter().round_to_pixel_center(bar.bottom() - 0.5);
-    ui.painter().hline(bar.x_range(), y, egui::Stroke::new(1., p.border));
     let inner = ui
         .scope_builder(
             egui::UiBuilder::new()
-                .max_rect(bar.shrink2(egui::vec2(6., 0.)))
+                .max_rect(bar.shrink2(egui::vec2(space::S, 0.)))
                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
             |ui| {
-                ui.spacing_mut().item_spacing.x = 2.;
+                ui.spacing_mut().item_spacing.x = space::XS;
                 add(ui)
             },
         )
@@ -971,71 +1111,110 @@ pub(crate) fn toolbar<R>(ui: &mut egui::Ui, p: &Palette, add: impl FnOnce(&mut e
     (inner, egui::Rect::from_min_max(egui::pos2(all.left(), bar.bottom()), all.max))
 }
 
-/// A rounded address field: a leading globe (the spinner while loading), the URL, a 2 px
-/// progress line along its bottom while loading. Focusing it selects the whole text.
-#[allow(clippy::too_many_arguments)]
-fn address_field(ui: &mut egui::Ui, p: &Palette, edit: &mut String, id: egui::Id, size: egui::Vec2, font: egui::FontId, hint: &str, loading: bool, document: bool) -> egui::Response {
-    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-    let radius = size.y / 2.;
-    let focused = ui.memory(|m| m.has_focus(id));
-    let fill = if focused { p.bg } else if p.dark { p.raised } else { widgets::blend(p.bg, p.selected, 0.55) };
-    ui.painter().rect_filled(rect, radius, fill);
-    if focused {
-        ui.painter().rect_stroke(rect, radius, egui::Stroke::new(2., p.focus), egui::StrokeKind::Inside);
+struct AddressField {
+    loading: bool,
+    read_only: bool,
+    invalid: bool,
+}
+
+fn address_field(
+    ui: &mut Ui,
+    p: &Palette,
+    edit: &mut String,
+    id: egui::Id,
+    rect: egui::Rect,
+    state: AddressField,
+) -> egui::Response {
+    let c = egui::pos2(rect.left() + control::INPUT_PAD_X + row::SLOT / 2., rect.center().y);
+    let inner_left = control::INPUT_PAD_X + row::SLOT + row::GAP;
+    let r = pane_field(ui, p, rect, id, edit, PaneField {
+        label: pane_view::BROWSER_ADDRESS,
+        hint: pane_view::ADDRESS_PROMPT,
+        padding: [inner_left, control::INPUT_PAD_X],
+        invalid: state.invalid,
+        interactive: !state.read_only,
+    });
+    if r.response.gained_focus() {
+        select_text(ui.ctx(), id, edit.chars().count());
     }
-    let ic = egui::pos2(rect.left() + radius.max(14.), rect.center().y);
-    if loading {
-        icons::spinner(ui.painter(), ic, 15., p.text2);
-    } else if document {
-        icons::file(ui.painter(), ic, 15., p.text2, false);
-    } else {
-        icons::globe(ui.painter(), ic, 15., p.text2);
-    }
-    let text_h = font.size + 6.;
-    let inner = egui::Rect::from_min_max(
-        egui::pos2(ic.x + 14., rect.center().y - text_h / 2.),
-        egui::pos2(rect.right() - radius.max(10.), rect.center().y + text_h / 2.),
-    );
-    let r = ui.put(
-        inner,
-        egui::TextEdit::singleline(edit)
-            .id(id)
-            .interactive(!document)
-            .frame(egui::Frame::NONE)
-            .margin(egui::Margin::ZERO)
-            .font(font)
-            .hint_text(widgets::secondary(hint, p))
-            .align(egui::Align2::LEFT_CENTER)
-            .desired_width(inner.width()),
-    );
-    if r.gained_focus()
-        && let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), id)
-    {
-        let end = edit.chars().count();
-        state.cursor.set_char_range(Some(egui::text::CCursorRange::two(
-            egui::text::CCursor::new(0),
-            egui::text::CCursor::new(end),
-        )));
-        state.store(ui.ctx(), id);
-    }
-    if loading {
-        // An indeterminate 2 px progress line in the primary colour.
-        let track = egui::Rect::from_min_max(
-            egui::pos2(rect.left() + radius, rect.bottom() - 2.),
-            egui::pos2(rect.right() - radius, rect.bottom()),
-        );
-        let t = ui.input(|i| i.time);
-        #[allow(clippy::cast_possible_truncation, reason = "a phase in 0..1")]
-        let phase = ((t / 1.4).fract()) as f32;
-        let seg = track.width() * 0.3;
-        let x0 = track.left() - seg + (track.width() + seg) * phase;
-        let bar = egui::Rect::from_min_max(egui::pos2(x0.max(track.left()), track.top()), egui::pos2((x0 + seg).min(track.right()), track.bottom()));
-        if bar.width() > 0. {
-            ui.painter().rect_filled(bar, 1., p.primary);
+    if state.loading {
+        icons::spinner(ui.painter(), c, row::ICON, p.text2);
+        let track = rect.shrink2(egui::vec2(radius::CONTROL, 0.)).with_min_y(rect.bottom() - line::FOCUS);
+        let elapsed = ui.input(|i| i.time);
+        let phase = ((elapsed / 1.4).fract()) as f32;
+        let segment = track.width() * 0.3;
+        let x = track.left() - segment + (track.width() + segment) * phase;
+        let bar = track.with_min_x(x.max(track.left())).with_max_x((x + segment).min(track.right()));
+        if bar.is_positive() {
+            ui.painter().rect_filled(bar, line::HAIRLINE, p.primary);
         }
-        // The leading spinner already asks for the next frame while it is drawn.
+    } else {
+        ux::glyph(ui.painter(), c, row::ICON, if state.read_only { icon::FILE } else { icon::GLOBE }, p.text2);
     }
-    if document { r.on_hover_text(edit.as_str()) } else { r }
+    ux_side::record_visible(ui, "pane.browser.address", crate::anchors::Anchor {
+        visual: rect, hit: (!state.read_only).then_some(rect), text: r.text,
+    });
+    if state.read_only {
+        r.response.on_hover_text(edit.as_str())
+    } else {
+        r.response
+    }
+}
+
+fn select_text(ctx: &egui::Context, id: egui::Id, chars: usize) {
+    if let Some(mut state) = egui::TextEdit::load_state(ctx, id) {
+        state.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+            egui::text::CCursor::new(0), egui::text::CCursor::new(chars),
+        )));
+        state.store(ctx, id);
+    }
+}
+
+fn browser_tools_fit(width: f32) -> bool {
+    width >= 5. * (row::ICON_HIT + space::XS) + pane::ADDRESS_MIN
+}
+
+fn browser_overflow(ui: &mut Ui, p: &Palette, rect: egui::Rect, external: bool, inspect: bool, forced_open: bool) -> Option<Tool> {
+    let more = tool_at(ui, p, rect, Tool::BrowserMore, None, true);
+    let tools = [(Tool::OpenExternal, external), (Tool::Inspect, inspect)];
+    let mut entries: Vec<_> = tools.iter().map(|(tool, enabled)| {
+        let (id, label, _) = tool.view();
+        let shortcut = tool.shortcut();
+        ux_side::Entry::Item(ux_side::MenuRow {
+            disabled: !enabled, trailing: shortcut.clone(), shortcut,
+            ..ux_side::MenuRow::new(label).id(id)
+        })
+    }).collect();
+    entries.push(ux_side::Entry::Scope("pane.browser".into()));
+    let popup = if forced_open {
+        egui::Popup::from_response(&more).open(true).kind(egui::PopupKind::Menu)
+    } else {
+        egui::Popup::menu(&more)
+    };
+    ux_side::placed(ux_side::popup(popup), more.rect)
+        .show_surface("pane", |ui| ux_side::menu_body(ui, p, more.id.with("list"), &entries, pane::MENU_W, more.id))
+        .and_then(|shown| shown.inner).map(|i| tools[i].0)
+}
+
+fn browser_error(ui: &mut Ui, p: &Palette, rest: &mut egui::Rect, message: &str) -> bool {
+    let rect = egui::Rect::from_min_size(rest.min, egui::vec2(rest.width(), row::ONE));
+    rest.min.y = rect.bottom();
+    let mut dismiss = false;
+    ui.scope_builder(
+        egui::UiBuilder::new().max_rect(rect.shrink2(egui::vec2(space::S, 0.))).layout(egui::Layout::left_to_right(egui::Align::Center)),
+        |ui| {
+            let (symbol, _) = ui.allocate_exact_size(egui::Vec2::splat(row::SLOT), egui::Sense::hover());
+            ux::glyph(ui.painter(), symbol.center(), row::ICON, icon::WARNING, p.failed);
+            let width = (ui.available_width() - row::ICON_HIT - space::XS).max(0.);
+            let g = ux_side::elided(ui, message, &ux::font(text::UI), p.text, width);
+            let (text, hover) = ui.allocate_exact_size(egui::vec2(width, row::ONE), egui::Sense::hover());
+            let bounds = ux_side::put(ui.painter(), g, text.left(), text.top(), row::ONE, p.text);
+            ux_side::record_visible(ui, "pane.browser.error", crate::anchors::Anchor { visual: rect, hit: None, text: Some(bounds) });
+            hover.on_hover_text(message);
+            dismiss = pane_tool(ui, p, Tool::DismissBrowserError, true).clicked();
+        },
+    );
+    dismiss
 }
 
 fn draw(ui: &mut egui::Ui, app: &mut YaacApp, key: &ThreadKey) {
@@ -1060,56 +1239,101 @@ fn draw(ui: &mut egui::Ui, app: &mut YaacApp, key: &ThreadKey) {
     let mut navigate = None;
     let mut external = false;
     let address_id = ui.scope_id().with(("address", id));
-    let big_id = ui.scope_id().with(("address-big", id));
+    let server_root = ui.scope_id().with(("servers", id));
     let document = tab.artifact_name().is_some();
     let edit = app.preview_ui.edits.entry(id).or_default();
-    let editing = ui.memory(|m| m.has_focus(address_id) || m.has_focus(big_id));
-    if document || !editing {
+    let editing = ui.memory(|m| m.has_focus(address_id));
+    let invalid = app.preview_ui.invalid_addresses.contains(&id);
+    if document || !editing && !invalid {
         edit.clear();
         edit.push_str(tab.display_address());
     }
     let new_tab = tab.url.is_empty();
-    // Shortcuts while the page or its address field has focus.
-    let ours = editing || app.preview_ui.page_focus.is_some_and(|f| ui.memory(|m| m.has_focus(f)));
+    let server_focused = new_tab && area.ports.iter().any(|port| {
+        let url = pane_view::listener_url(port);
+        ui.memory(|m| m.has_focus(server_root.with(&url)))
+    });
+    // Shortcuts stay local to the browser, so Ctrl+L still focuses the composer elsewhere.
+    let page_focused = app.preview_ui.page_focus.is_some_and(|f| ui.memory(|m| m.has_focus(f)));
+    let ours = editing || server_focused || page_focused;
     let (mut back, mut forward, mut reload, mut inspect) = (false, false, false, false);
+    let (mut submit, mut cancel) = (false, false);
     if ours {
         ui.input_mut(|i| {
             back = i.consume_key(egui::Modifiers::ALT, egui::Key::ArrowLeft);
             forward = i.consume_key(egui::Modifiers::ALT, egui::Key::ArrowRight);
             reload = i.consume_key(egui::Modifiers::NONE, egui::Key::F5) | i.consume_key(egui::Modifiers::COMMAND, egui::Key::R);
+            if page_focused && let Some(key) = egui::Key::from_name(pane_view::INSPECT_BINDING) {
+                inspect = i.consume_key(egui::Modifiers::NONE, key);
+            }
             if !document && i.consume_key(egui::Modifiers::COMMAND, egui::Key::L) {
                 app.preview_ui.focus_address = Some(id);
             }
+            if editing {
+                submit = i.consume_key(egui::Modifiers::NONE, egui::Key::Enter);
+                cancel = i.consume_key(egui::Modifiers::NONE, egui::Key::Escape);
+            }
         });
     }
-    let (address, rest) = toolbar(ui, &p, |ui| {
-        let has_page = page.is_some() || app.preview_ui.demo_page;
-        back |= widgets::tool_button(ui, &p, p.bg, "Back (Alt+Left)", tab.back && has_page, false, |pa, c, d, col| icons::nav(pa, c, d, false, col)).clicked();
-        forward |= widgets::tool_button(ui, &p, p.bg, "Forward (Alt+Right)", tab.forward && has_page, false, |pa, c, d, col| icons::nav(pa, c, d, true, col)).clicked();
-        let stop = tab.loading;
-        reload |= widgets::tool_button(ui, &p, p.bg, if stop { "Stop" } else { "Reload (F5)" }, has_page, false, |pa, c, d, col| {
-            if stop {
-                icons::stop_square(pa, c, d * 0.95, col);
-            } else {
-                icons::reload(pa, c, d, col);
-            }
-        })
-        .clicked();
-        ui.add_space(4.);
-        let w = (ui.available_width() - 2. * 28. - 2. * 2. - 6.).max(40.);
-        // On the New tab page the hint is in the large field only.
-        let hint = if new_tab { "" } else { "Enter a URL or a port" };
-        let r = address_field(ui, &p, edit, address_id, egui::vec2(w, 28.), theme::ui(size::UI), hint, tab.loading, document);
-        ui.add_space(4.);
-        external = widgets::tool_button(ui, &p, p.bg, "Open in browser", !document && !tab.url.is_empty(), false, icons::open_external).clicked();
-        inspect |= widgets::tool_button(ui, &p, p.bg, "Inspect (F12)", has_page, false, icons::code).clicked();
-        r
-    });
-    if app.preview_ui.focus_address == Some(id) && !new_tab && !document {
-        address.request_focus();
-        app.preview_ui.focus_address = None;
+    if cancel {
+        edit.clear();
+        edit.push_str(tab.display_address());
+        if app.preview_ui.invalid_addresses.remove(&id) {
+            tab.error = None;
+        }
+        ui.memory_mut(|m| m.surrender_focus(address_id));
     }
-    if !document && address.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+    let focus_address = app.preview_ui.focus_address == Some(id) && !document;
+    if focus_address {
+        app.preview_ui.focus_address = None;
+        ui.memory_mut(|m| m.request_focus(address_id));
+    }
+    let field = AddressField { loading: tab.loading, read_only: document, invalid: invalid && !cancel };
+    let (address, mut rest) = if new_tab {
+        let mut rest = ui.max_rect();
+        let rect = egui::Rect::from_min_size(rest.min + egui::Vec2::splat(space::L), egui::vec2(rest.width() - space::L * 2., control::HEIGHT));
+        rest.min.y = rect.bottom();
+        let resp = address_field(ui, &p, edit, address_id, rect, field);
+        (resp, rest)
+    } else {
+        toolbar(ui, &p, |ui| {
+            let has_page = page.is_some() || app.preview_ui.demo_page;
+            let force = ux_side::forced(Tool::BrowserMore.view().0).open;
+            let row = ui.max_rect();
+            let fits = browser_tools_fit(row.width()) && !force;
+            let can_open = !document;
+            let hit = |x| egui::Rect::from_min_size(
+                egui::pos2(x, row.center().y - row::ICON_HIT / 2.),
+                egui::Vec2::splat(row::ICON_HIT),
+            );
+            let stride = row::ICON_HIT + space::XS;
+            back |= tool_at(ui, &p, hit(row.left()), Tool::Back, None, tab.back && has_page).clicked();
+            forward |= tool_at(ui, &p, hit(row.left() + stride), Tool::Forward, None, tab.forward && has_page).clicked();
+            reload |= tool_at(ui, &p, hit(row.left() + stride * 2.), if tab.loading { Tool::StopPage } else { Tool::ReloadPage }, None, has_page).clicked();
+            let address_left = row.left() + stride * 3.;
+            let right = hit(row.right() - row::ICON_HIT);
+            let trailing = if fits { 2. } else { 1. };
+            let field_rect = row.shrink2(egui::vec2(0., (BAR_H - control::HEIGHT) / 2.))
+                .with_min_x(address_left).with_max_x(row.right() - trailing * stride);
+            let r = address_field(ui, &p, edit, address_id, field_rect, field);
+            if fits {
+                external = tool_at(ui, &p, right.translate(egui::vec2(-stride, 0.)), Tool::OpenExternal, None, can_open).clicked();
+                inspect |= tool_at(ui, &p, right, Tool::Inspect, None, has_page).clicked();
+            } else {
+                match browser_overflow(ui, &p, right, can_open, has_page, force) {
+                    Some(Tool::OpenExternal) => external = true,
+                    Some(Tool::Inspect) => inspect = true,
+                    _ => {}
+                }
+            }
+            r
+        })
+    };
+    if focus_address {
+        select_text(ui.ctx(), address_id, edit.chars().count());
+    }
+    if submit && !cancel && !document {
+        address.surrender_focus();
         navigate = Some(edit.clone());
     }
     #[cfg(feature = "preview")]
@@ -1129,45 +1353,31 @@ fn draw(ui: &mut egui::Ui, app: &mut YaacApp, key: &ThreadKey) {
     }
     #[cfg(not(feature = "preview"))]
     let _ = (back, forward, reload, inspect);
-    let mut rest = rest;
-    // An error: one line under the toolbar, with a close ×.
-    if tab.error.is_some() {
-        let line = egui::Rect::from_min_size(rest.min, egui::vec2(rest.width(), 30.));
-        rest.min.y = line.bottom();
-        let mut dismiss = false;
-        ui.scope_builder(
-            egui::UiBuilder::new().max_rect(line.shrink2(egui::vec2(10., 0.))).layout(egui::Layout::left_to_right(egui::Align::Center)),
-            |ui| {
-                ui.painter().rect_filled(line, 0., p.wash(p.failed));
-                widgets::icon(ui, 14., |pa, c, d| icons::warning(pa, c, d, p.failed, p.bg));
-                let text = tab.error.as_deref().unwrap_or_default();
-                let g = widgets::elided(ui, text, &theme::ui(size::SMALL), p.failed, ui.available_width() - 34.);
-                ui.add(egui::Label::new(g).selectable(false)).on_hover_text(text);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    dismiss = widgets::icon_button(ui, &p, 12., "Dismiss", icons::close).clicked();
-                });
-            },
-        );
-        if dismiss {
-            tab.error = None;
-        }
+    if let Some(message) = &tab.error
+        && browser_error(ui, &p, &mut rest, message)
+    {
+        tab.error = None;
+        app.preview_ui.invalid_addresses.remove(&id);
     }
-    if new_tab {
-        let big = egui::Rect::from_min_max(rest.min, rest.max);
-        if let Some(input) = new_tab_page(ui, app, key, id, big, big_id) {
-            navigate = Some(input);
-        }
+    if new_tab && let Some(server) = server_list(ui, app, key, rest, server_root) {
+        navigate = Some(server);
     }
     if let Some(input) = navigate {
         match app.browsers.navigate(&mut app.client, key, id, &input) {
-            Ok(()) =>
-            {
+            Ok(()) => {
+                app.preview_ui.invalid_addresses.remove(&id);
                 #[cfg(feature = "preview")]
                 if let Some(p) = app.preview_ui.pages.get(&id) {
                     p.navigate(&app.browsers.tab_mut(key, id).unwrap().url);
                 }
             }
-            Err(e) => app.browsers.tab_mut(key, id).unwrap().error = Some(e),
+            Err(error) => {
+                if crate::preview_controller::address(&input).is_err() {
+                    app.preview_ui.invalid_addresses.insert(id);
+                    app.preview_ui.focus_address = Some(id);
+                }
+                app.browsers.tab_mut(key, id).unwrap().error = Some(error);
+            }
         }
         ui.ctx().request_repaint();
     }
@@ -1198,116 +1408,99 @@ fn demo_page(ui: &egui::Ui, rect: egui::Rect) {
     painter.text(at(22., 208.), egui::Align2::LEFT_CENTER, "Run the project and open the local preview.", egui::FontId::proportional(11.), ink);
 }
 
-/// The New tab page: a large address field, then the servers listening on the target.
-fn new_tab_page(ui: &mut egui::Ui, app: &mut YaacApp, key: &ThreadKey, id: u64, rect: egui::Rect, big_id: egui::Id) -> Option<String> {
-    let p = app.p;
-    let width = 520_f32.min(rect.width() - 32.).max(120.);
-    let left = rect.center().x - width / 2.;
-    let mut y = rect.top() + rect.height() * 0.15;
-    let mut navigate = None;
+/// The browser's one address field is above this list on a new tab.
+fn server_list(ui: &mut Ui, app: &YaacApp, key: &ThreadKey, rect: egui::Rect, root: egui::Id) -> Option<String> {
+    let p = &app.p;
+    let area = &app.browsers.areas[key];
     let machine = app.client.state.target_name(&key.target);
-    let folder = app
-        .client
-        .state
-        .project_of(key)
-        .map(|p| p.folder.as_str().to_owned())
-        .or_else(|| app.client.state.summary(key).map(|s| s.cwd.as_str().to_owned()));
-    let column = |ui: &mut egui::Ui, y: &mut f32, h: f32, add: &mut dyn FnMut(&mut egui::Ui)| {
-        let r = egui::Rect::from_min_size(egui::pos2(left, *y), egui::vec2(width, h));
-        ui.scope_builder(egui::UiBuilder::new().max_rect(r).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| add(ui));
-        *y += h;
-    };
-    let edit = app.preview_ui.edits.entry(id).or_default();
-    let mut field = None;
-    column(ui, &mut y, 36., &mut |ui| {
-        field = Some(address_field(ui, &p, edit, big_id, egui::vec2(width, 36.), theme::ui(size::PROSE), "Enter a URL or a port", false, false));
-    });
-    let field = field.unwrap();
-    if app.preview_ui.focus_address == Some(id) {
-        field.request_focus();
-        app.preview_ui.focus_address = None;
-    }
-    if field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-        navigate = Some(edit.clone());
-    }
-    y += 28.;
-    let area = app.browsers.areas.get(key).unwrap();
-    column(ui, &mut y, 22., &mut |ui| {
-        ui.add(egui::Label::new(egui::RichText::new(format!("Servers on {machine}")).font(theme::bold(size::SMALL)).color(p.text2)).selectable(false));
+    let folder = app.client.state.project_of(key).map(|p| p.folder.as_str())
+        .or_else(|| app.client.state.summary(key).map(|s| s.cwd.as_str()));
+    let heading = pane_view::servers_title(&machine);
+    let mut next = None;
+    let rect = rect.with_min_y(rect.top() + space::M);
+    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+        ui.set_clip_rect(ui.clip_rect().intersect(rect));
+        ui.spacing_mut().item_spacing.y = 0.;
+        let (header, _) = ui.allocate_exact_size(egui::vec2(rect.width(), yaac_core::design::menu::HEADER), egui::Sense::hover());
+        let left = rect.left() + space::L;
+        let g = ux_side::galley(ui, &heading, ux::font(text::CAPTION), p.text2);
+        let label = ux_side::put(ui.painter(), g, left, header.top(), header.height(), p.text2);
         if !area.ports_discovered {
-            ui.add_space(6.);
-            widgets::icon(ui, 12., |pa, c, d| icons::spinner(pa, c, d, p.text2));
+            icons::spinner(ui.painter(), egui::pos2(label.right() + space::M, header.center().y), text::CAPTION.size, p.text2);
+        }
+        ux_side::record_visible(ui, "pane.browser.servers", crate::anchors::Anchor { visual: header, hit: None, text: Some(label) });
+        ui.add_space(space::XS);
+        if let Some(error) = &area.ports_error {
+            server_text(ui, p, "pane.browser.servers.error", error, p.failed);
+        } else if area.ports.is_empty() && area.ports_discovered {
+            server_text(ui, p, "pane.browser.servers.empty", &pane_view::no_servers(&machine), p.text2);
+            server_text(ui, p, "pane.browser.servers.start", pane_view::START_SERVER, p.text2);
+        } else if !area.ports.is_empty() {
+            let area = ui.available_rect_before_wrap();
+            let inside = area.with_max_x(area.right() - scroll::GUTTER);
+            let anchor = "pane.browser.servers.scroll";
+            let mut list = egui::ScrollArea::vertical().auto_shrink([false, false])
+                .animated(false).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
+            if let Some(offset) = ux_side::take_scroll(ui.ctx(), anchor) {
+                list = list.vertical_scroll_offset(offset);
+            }
+            let out = ui.scope_builder(egui::UiBuilder::new().max_rect(inside), |ui| {
+                ui.set_clip_rect(ui.clip_rect().intersect(inside));
+                list.show_rows(ui, row::TWO, app.browsers.areas[key].ports.len(), |ui, rows| {
+                    for i in rows {
+                        let server = pane_view::ServerView::new(&app.browsers.areas[key].ports[i], folder);
+                        if server_row(ui, p, root, &server) {
+                            next = Some(server.url);
+                        }
+                    }
+                })
+            }).inner;
+            ux_side::scrollbar(ui, p, area, &out, anchor);
         }
     });
-    y += 4.;
-    if let Some(e) = &area.ports_error {
-        column(ui, &mut y, 22., &mut |ui| {
-            ui.add(egui::Label::new(egui::RichText::new(e).font(theme::ui(size::SMALL)).color(p.failed)).truncate());
-        });
-    }
-    if area.ports.is_empty() && area.ports_discovered {
-        y += 6.;
-        column(ui, &mut y, 22., &mut |ui| {
-            ui.add(egui::Label::new(format!("No servers are listening on {machine}.")).selectable(false));
-        });
-        column(ui, &mut y, 20., &mut |ui| {
-            ui.add(egui::Label::new(widgets::secondary("Start your dev server — it shows up here.", &p)).selectable(false));
-        });
-    }
-    let rows_rect = egui::Rect::from_min_max(egui::pos2(left - 8., y), egui::pos2(left + width + 8., rect.bottom() - 8.));
-    let ports = area.ports.clone();
-    ui.scope_builder(egui::UiBuilder::new().max_rect(rows_rect), |ui| {
-        egui::ScrollArea::vertical().id_salt(("ports", id)).auto_shrink([false, true]).show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 0.;
-            for port in &ports {
-                let url = crate::preview_controller::listener_url(port);
-                let (r, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 38.), egui::Sense::click());
-                let resp = resp.on_hover_text(format!("Open {url}"));
-                if resp.hovered() || resp.has_focus() {
-                    ui.painter().rect_filled(r, 6., widgets::hover_fill(&p, p.bg));
-                }
-                if resp.has_focus() {
-                    ui.painter().rect_stroke(r, 6., egui::Stroke::new(2., p.focus), egui::StrokeKind::Inside);
-                }
-                let ink = if resp.hovered() { p.text } else { p.text2 };
-                icons::globe(ui.painter(), egui::pos2(r.left() + 18., r.center().y), 16., ink);
-                let host = url.trim_start_matches("http://").trim_end_matches('/').to_owned();
-                let g = ui.fonts_mut(|f| f.layout_no_wrap(host, theme::mono(size::MONO), p.text));
-                let mut x = r.left() + 36.;
-                let gw = g.size().x;
-                ui.painter().galley(egui::pos2(x, r.center().y - g.size().y / 2.), g, p.text);
-                x += gw + 12.;
-                let cwd = port.cwd.as_deref().map(|cwd| relative(folder.as_deref(), cwd));
-                let detail = match (port.command.as_deref(), cwd) {
-                    (Some(c), Some(d)) => format!("{c}  ·  {d}"),
-                    (Some(c), None) => c.to_owned(),
-                    (None, Some(d)) => d,
-                    (None, None) => String::new(),
-                };
-                let room = r.right() - 30. - x;
-                if room > 20. && !detail.is_empty() {
-                    let g = widgets::elided(ui, &detail, &theme::ui(size::SMALL), p.text2, room);
-                    ui.painter().galley(egui::pos2(x, r.center().y - g.size().y / 2.), g, p.text2);
-                }
-                icons::chevron(ui.painter(), egui::pos2(r.right() - 16., r.center().y), 12., false, ink);
-                if resp.clicked() {
-                    navigate = Some(url);
-                }
-            }
-        });
-    });
-    navigate
+    next
 }
 
-/// A server's folder relative to the project when inside it.
-fn relative(root: Option<&str>, cwd: &str) -> String {
-    match root.filter(|root| yaac_core::projects::contains(root, cwd)) {
-        Some(root) => {
-            let rest = cwd[root.len().min(cwd.len())..].trim_start_matches(['/', '\\']);
-            if rest.is_empty() { "project root".to_owned() } else { rest.to_owned() }
-        }
-        None => cwd.to_owned(),
+fn server_text(ui: &mut Ui, p: &Palette, id: &str, text: &str, ink: egui::Color32) {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), text::UI.line), egui::Sense::hover());
+    let g = ux_side::elided(ui, text, &ux::font(text::UI), ink, rect.width() - space::L * 2.);
+    let label = ux_side::put(ui.painter(), g, rect.left() + space::L, rect.top(), text::UI.line, ink);
+    ux_side::record_visible(ui, id, crate::anchors::Anchor { visual: rect, hit: None, text: Some(label) });
+    if ink == p.failed {
+        resp.on_hover_text(text);
     }
+}
+
+fn server_row(ui: &mut Ui, p: &Palette, root: egui::Id, server: &pane_view::ServerView) -> bool {
+    let (body, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), row::TWO), egui::Sense::hover());
+    let rect = body.shrink2(egui::vec2(space::XS, 0.));
+    let id = root.with(&server.url);
+    let anchor = server.anchor();
+    let response = ui.interact(rect, id, egui::Sense::click());
+    let mut st = ux::interaction(&response);
+    st.focused &= ux_side::last_input_was_key(ui.ctx());
+    let st = ux_side::or(st, ux_side::forced(&anchor));
+    if st.pressed || st.hovered {
+        ui.painter().rect_filled(rect, radius::CONTROL, if st.pressed { p.pressed } else { p.hover });
+    }
+    if st.focused {
+        ux::focus_ring(ui.painter(), rect, p.focus);
+    }
+    let left = rect.left() + row::PAD_X;
+    let title_top = if server.detail.is_empty() { rect.center().y - text::UI.line / 2. } else { rect.top() + row::PAD_Y };
+    ux::glyph(ui.painter(), egui::pos2(left + row::SLOT / 2., title_top + text::UI.line / 2.), row::ICON, icon::GLOBE, p.text2);
+    let x = left + row::SLOT + row::GAP;
+    let width = (rect.right() - row::PAD_X - x).max(0.);
+    let title = ux_side::elided(ui, &server.title, &ux::font(text::UI), p.text, width);
+    let title = ux_side::put(ui.painter(), title, x, title_top, text::UI.line, p.text);
+    let bounds = if server.detail.is_empty() { title } else {
+        let detail = ux_side::elided(ui, &server.detail, &ux::font(text::CAPTION), p.text2, width);
+        title.union(ux_side::put(ui.painter(), detail, x, title_top + text::UI.line, text::CAPTION.line, p.text2))
+    };
+    let spoken = server.accessible_label();
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &spoken));
+    ux_side::record_visible(ui, anchor, ux::Painted { visual: rect, hit: rect, text: Some(bounds) });
+    response.on_hover_text(spoken).clicked()
 }
 
 #[cfg(feature = "preview")]
@@ -1319,14 +1512,29 @@ fn page_ui(ui: &mut egui::Ui, app: &mut YaacApp, key: &ThreadKey, id: u64) {
             yaac_preview::Preview::from_tab(handle, &tab.url, ui.ctx()),
         );
     }
+    // The page's dialog paints by the rule the keyboard gate asks (`page_on_screen`).
+    let on = page_on_screen(app, id);
     if let Some(p) = app.preview_ui.pages.get_mut(&id) {
         p.devtools_title = format!(
             "DevTools · {} · {}",
             p.state.title,
             app.client.state.target_name(&key.target)
         );
+        p.external_dialogs = true;
         let frame = p.ui(ui);
         app.preview_ui.page_focus = Some(frame.id);
+        // The page's own dialog (alert, confirm, prompt) on the window's dialog host.
+        if let Some((kind, message, text)) = p.dialog().filter(|_| on) {
+            let origin = p.state.url.split("://").nth(1).and_then(|r| r.split('/').next()).unwrap_or_default().to_owned();
+            let view = yaac_core::dialog_view::page_dialog(kind, &origin, message, text);
+            for e in crate::ux_dialog::show(ui.ctx(), &app.p, &view) {
+                match e {
+                    crate::ux_dialog::Event::Edit(_, t) => p.set_dialog_text(t),
+                    crate::ux_dialog::Event::Action(a) => p.answer_dialog(a == "ok"),
+                    _ => {}
+                }
+            }
+        }
         let png = std::mem::take(&mut p.state.favicon);
         if !png.is_empty()
             && let Some(image) = favicon(&png)
@@ -1377,4 +1585,94 @@ fn favicon(bytes: &[u8]) -> Option<egui::ColorImage> {
         [img.width() as usize, img.height() as usize],
         img.as_raw(),
     ))
+}
+
+#[cfg(all(test, feature = "desktop"))]
+mod pane_tests {
+    use super::*;
+    use egui::{Event, Key, Modifiers};
+
+    fn key(key: Key) -> Vec<Event> {
+        [true, false].into_iter().map(|pressed| Event::Key {
+            key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE,
+        }).collect()
+    }
+
+    #[test]
+    fn pane_browser_keyboard_opens_a_server_and_submits_or_cancels_an_address() {
+        for from_server in [true, false] {
+            let ctx = egui::Context::default();
+            let mut app = crate::app::tests::demo_app(&ctx);
+            crate::screenshot::pane(&mut app, "wide-servers");
+            let thread = yaac_core::demo::threads::orchestrator();
+            let active = app.browsers.areas[&thread].active;
+            let focus = |scope: egui::Id| scope.with(("servers", active)).with("http://localhost:5173/".to_owned());
+            let frame = |app: &mut YaacApp, events, first: bool| {
+                let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+                    if first {
+                        ui.memory_mut(|m| m.request_focus(focus(ui.scope_id())));
+                    }
+                    ux_side::note_input(ui.ctx());
+                    draw(ui, app, &thread);
+                });
+                out.textures_delta.clear();
+            };
+            frame(&mut app, vec![], true);
+            assert!(app.browsers.tab_mut(&thread, active).unwrap().url.is_empty());
+            if from_server {
+                frame(&mut app, key(Key::Enter), false);
+                assert_eq!(app.browsers.tab_mut(&thread, active).unwrap().url, "http://localhost:5173/");
+            } else {
+                let locate = [true, false].into_iter().map(|pressed| Event::Key {
+                    key: Key::L, physical_key: None, pressed, repeat: false, modifiers: Modifiers::COMMAND,
+                }).collect();
+                frame(&mut app, locate, false);
+                frame(&mut app, vec![Event::Text("8000".into())], false);
+                assert_eq!(app.preview_ui.edits[&active], "8000");
+                frame(&mut app, key(Key::Escape), false);
+                assert!(app.browsers.tab_mut(&thread, active).unwrap().url.is_empty());
+                app.preview_ui.focus_address = Some(active);
+                frame(&mut app, vec![], false);
+                frame(&mut app, vec![Event::Text("9000".into())], false);
+                assert!(app.browsers.tab_mut(&thread, active).unwrap().url.is_empty());
+                frame(&mut app, key(Key::Enter), false);
+                assert_eq!(app.browsers.tab_mut(&thread, active).unwrap().url, "http://localhost:9000/");
+            }
+        }
+    }
+
+    #[test]
+    fn pane_tabs_move_keyboard_focus_then_activate_the_focused_tab() {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::demo_app(&ctx);
+        let thread = yaac_core::demo::threads::orchestrator();
+        let first = app.browsers.insert(&thread);
+        let middle = app.browsers.insert(&thread);
+        let last = app.browsers.insert(&thread);
+        app.browsers.select(&thread, first);
+        let frame = |app: &mut YaacApp, events, focus: Option<u64>| {
+            let mut scope = egui::Id::NULL;
+            let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+                scope = ui.scope_id();
+                if let Some(id) = focus {
+                    ui.memory_mut(|m| m.request_focus(scope.with(("tab", Entry::Tab(id)))));
+                }
+                ux_side::note_input(ui.ctx());
+                let rect = egui::Rect::from_min_size(ui.min_rect().min, egui::vec2(320., STRIP_H));
+                let map = AttentionMap::default();
+                strip_ui(ui, app, &map, &thread, rect);
+            });
+            out.textures_delta.clear();
+            scope
+        };
+        let scope = frame(&mut app, vec![], Some(first));
+        for (key, wanted) in [(Key::ArrowRight, middle), (Key::End, last), (Key::Home, first), (Key::ArrowLeft, last)] {
+            frame(&mut app, self::key(key), None);
+            assert!(ctx.memory(|m| m.has_focus(scope.with(("tab", Entry::Tab(wanted))))), "{key:?}");
+            assert_eq!(app.browsers.areas[&thread].active, first, "navigation alone does not activate a tab");
+        }
+        assert_ne!(app.browsers.areas[&thread].active, last);
+        frame(&mut app, key(Key::Enter), None);
+        assert_eq!(app.browsers.areas[&thread].active, last);
+    }
 }

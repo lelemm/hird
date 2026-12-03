@@ -1,7 +1,10 @@
 //! The thread header, its banners, and the composer's state.
 
+pub const START_STOPPED_TARGET: &str = "Start it";
+
+use serde::{Deserialize, Serialize};
 use yaac_protocol::attach::{ConnectionState, ConnectionStatus, DaemonUpdatePhase};
-use yaac_protocol::{Capability, Control, ItemBody, ReceiptReason, Support, TargetId, has_capability};
+use yaac_protocol::{Capability, Control, ItemBody, ReceiptReason, Support, TargetId, ThreadId, has_capability};
 
 use crate::attention::{Attention, AttentionMap, BudgetMark, Mark, ThreadDisplay, budget_mark, display};
 use crate::hints::RequestKindWord;
@@ -91,6 +94,90 @@ pub enum Banner {
     },
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum BannerAction {
+    TakeOver,
+    Fork,
+    OpenParent { target: TargetId, thread: ThreadId },
+    UpdateDaemon(TargetId),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BannerButton {
+    pub id: String,
+    pub label: String,
+    pub action: BannerAction,
+    pub primary: bool,
+    pub enabled: bool,
+    pub tip: Option<String>,
+}
+
+impl BannerButton {
+    fn new(id: &str, label: &str, action: BannerAction, primary: bool) -> Self {
+        Self { id: id.into(), label: label.into(), action, primary, enabled: true, tip: None }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BannerView {
+    pub id: String,
+    pub glyph: char,
+    pub body: String,
+    pub caption: Option<String>,
+    pub caption_failed: bool,
+    pub busy: bool,
+    pub buttons: Vec<BannerButton>,
+}
+
+impl Banner {
+    pub fn view(&self) -> BannerView {
+        use crate::design::icon::{INFO, WARNING};
+        let (id, glyph, text) = match self {
+            Self::InUseElsewhere { text, .. } => ("held", INFO, text),
+            Self::Subagent { text, .. } => ("subagent", INFO, text),
+            Self::OlderDaemon { text, .. } => ("olderDaemon", WARNING, text),
+            Self::StoreAway { text } => ("storeAway", WARNING, text),
+        };
+        let mut view = BannerView {
+            id: id.into(), glyph, body: text.clone(), caption: None, caption_failed: false,
+            busy: false, buttons: Vec::new(),
+        };
+        match self {
+            Self::InUseElsewhere { take_over, .. } => {
+                if let Some(take) = take_over {
+                    view.busy = take.busy;
+                    view.caption = take.failure.as_ref().map(|reason| format!("Not taken over: {reason}"))
+                        .or_else(|| (!take.enabled && !take.busy).then(|| take.tooltip.clone()));
+                    view.caption_failed = take.failure.is_some();
+                    let mut button = BannerButton::new(
+                        "takeOver", if take.busy { "Taking over…" } else { "Take over" }, BannerAction::TakeOver, true,
+                    );
+                    button.enabled = take.enabled && !take.busy;
+                    button.tip = Some(take.tooltip.clone());
+                    view.buttons.push(button);
+                }
+                view.buttons.push(BannerButton::new("fork", "Fork to continue here", BannerAction::Fork, take_over.is_none()));
+            }
+            Self::Subagent { reason, parent, .. } => {
+                view.caption = reason.clone();
+                if let Some(key) = parent.as_ref().and_then(|p| p.key.clone()) {
+                    view.buttons.push(BannerButton::new("parent", "Open parent", BannerAction::OpenParent { target: key.target, thread: key.thread }, false));
+                }
+            }
+            Self::OlderDaemon { update_now, .. } => {
+                if let Some(target) = update_now {
+                    view.buttons.push(BannerButton::new("update", "Update now", BannerAction::UpdateDaemon(target.clone()), false));
+                }
+            }
+            Self::StoreAway { .. } => {}
+        }
+        view
+    }
+}
+
 /// The header.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HeaderView {
@@ -113,6 +200,40 @@ pub struct HeaderView {
     /// The mark's hover detail: for the background mark, how many processes still run and
     /// the command when there is one (P439).
     pub mark_tip: Option<String>,
+}
+
+/// The header's caption line: the state word first when there is one (in its state colour,
+/// the only tinted text), then the breadcrumb — "Running · local · api · main".
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StateLine {
+    /// The state word and its tone ("Running", "Needs you · approval").
+    pub state: Option<(String, Tone)>,
+    /// The rest, with its leading separator when a state word precedes it: " · local · api · main".
+    pub rest: String,
+}
+
+impl StateLine {
+    /// The whole line as one string.
+    pub fn text(&self) -> String {
+        match &self.state {
+            Some((s, _)) => format!("{s}{}", self.rest),
+            None => self.rest.clone(),
+        }
+    }
+}
+
+impl HeaderView {
+    /// The caption line under the title (spec-shell §3): no boxed badge, the state as words.
+    pub fn state_line(&self) -> StateLine {
+        let crumbs = self.breadcrumb.join(" · ");
+        match &self.tag {
+            Some((word, tone)) => StateLine {
+                state: Some((word.clone(), *tone)),
+                rest: if crumbs.is_empty() { String::new() } else { format!(" · {crumbs}") },
+            },
+            None => StateLine { state: None, rest: crumbs },
+        }
+    }
 }
 
 /// The header of a thread.
@@ -483,7 +604,29 @@ mod tests {
     use yaac_protocol::TargetId;
     use yaac_protocol::attach::ConnectionState;
 
-    use super::{Banner, daemon_banner};
+    use super::{Banner, HeaderView, LinkLine, Tone, daemon_banner};
+
+    fn view(tag: Option<(&str, Tone)>) -> HeaderView {
+        HeaderView {
+            display: crate::attention::ThreadDisplay { mark: crate::attention::Mark::Running, attention: None, read_only: false, unseen: false, fast: false, ultrafast: false },
+            title: "Fix frame decoder".into(),
+            tag: tag.map(|(t, tone)| (t.to_owned(), tone)),
+            breadcrumb: vec!["local".into(), "api".into(), "main".into()],
+            links: LinkLine::None,
+            banners: Vec::new(),
+            budget: None,
+            mark_tip: None,
+        }
+    }
+
+    #[test]
+    fn the_state_line_starts_with_the_state_word() {
+        let l = view(Some(("Running", Tone::Running))).state_line();
+        assert_eq!(l.text(), "Running · local · api · main");
+        assert_eq!(l.state, Some(("Running".to_owned(), Tone::Running)));
+        assert_eq!(l.rest, " · local · api · main");
+        assert_eq!(view(None).state_line().text(), "local · api · main");
+    }
 
     fn banner(state: serde_json::Value) -> Option<Banner> {
         let state: ConnectionState = serde_json::from_value(state).unwrap();

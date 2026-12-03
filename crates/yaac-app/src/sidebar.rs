@@ -1,20 +1,27 @@
-//! The sidebar: a flat list under sticky headers (no tree), virtualised.
+//! The sidebar: a flat list under sticky G1 headers (no tree), virtualised; every item a row
+//! whose content starts at x = 20 (the UX refresh's shell spec, §2).
 
-use egui::{self, Margin, Rect, Sense, pos2, vec2};
-use yaac_core::attention::AttentionMap;
-use yaac_core::sidebar::{NeedsCycle, Order, RowRight, Section, SectionKind, hub_footer, needs_you, sections, title_width};
+use crate::anchors::PopupSurface as _;
+use egui::{self, Rect, Sense, pos2, vec2};
+use yaac_core::attention::{AttentionMap, Mark};
+use yaac_core::commands::Cmd;
+use yaac_core::design::{Interaction, control, icon, radius, row, space, text};
+use yaac_core::sidebar::{NeedsCycle, Section, SectionKind, hub_footer, needs_you, sections};
 use yaac_core::thread_menu::{MenuAction, MenuEntry, thread_menu};
 use yaac_core::state::Selection;
 
 use crate::app::{Action, Menu, YaacApp};
-use crate::icons;
-use crate::theme::{self, size};
-use crate::widgets;
+use crate::ux::{self, Painted};
+use crate::ux_side::{self, Entry, MenuRow};
 
-const ROW: f32 = 28.0;
-const ROW2: f32 = 44.0;
-const HEAD: f32 = 26.0;
-const HEAD_GAP: f32 = 12.0;
+/// A thread row without a meta line, and with one.
+const ROW: f32 = row::ONE;
+const ROW2: f32 = row::TWO;
+/// A group header, and the space above every header but the first.
+const HEAD: f32 = row::ONE;
+const HEAD_GAP: f32 = space::S;
+/// A row's inset from the panel's edges.
+const INSET: f32 = row::INSET;
 
 enum Line<'a> {
     Head(&'a Section),
@@ -92,94 +99,177 @@ pub(crate) fn toggle_section(app: &mut YaacApp, section: &Section) {
     app.persist_prefs();
 }
 
-/// The hub badge and its drop-down: each saved hub (name, address, connection, a check on the
-/// selected one) and **Hubs…**. Only with more than one hub saved.
+/// The hub badge (several saved hubs, P412) after the wordmark, and its menu: each saved hub
+/// (name, address and connection, a check on the selected one) and **Hubs…**.
 #[cfg(feature = "hub")]
-pub(crate) fn hub_switcher(ui: &mut egui::Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
-    let Some(initial) = app.hub_badge() else { return };
+fn hub_switcher(ui: &mut egui::Ui, app: &mut YaacApp, rect: Rect, actions: &mut Vec<Action>) -> bool {
+    let Some(initial) = app.hub_badge() else { return false };
     let p = app.p;
     let rows = app.hub_rows();
     let current = rows.iter().find(|h| h.selected).map(|h| h.name.clone()).unwrap_or_default();
-    let r = crate::settings::hub_badge(ui, &p, &initial, true).on_hover_text(format!("Hub: {current}. Switch hub"));
-    ui.add_space(-2.0);
-    if r.clicked() {
+    let resp = ui.interact(rect, egui::Id::unique("hub-switcher"), Sense::click()).on_hover_text(format!("Hub: {current}. Switch hub"));
+    let st = ux_side::or(ux_side::state(&resp, "sidebar.bar.hub"), Interaction { open: app.ui.hubs_menu, ..Interaction::default() });
+    ux_side::icon_action(ui.painter(), &p, rect, st, ' ');
+    // The selected hub's initial on a small primary plate.
+    let plate = Rect::from_center_size(rect.center(), egui::Vec2::splat(row::ICON + space::XS));
+    ui.painter().rect_filled(plate, yaac_core::design::control::CHECK_RADIUS, p.primary);
+    ui.painter().text(plate.center(), egui::Align2::CENTER_CENTER, &initial, ux::font(BOLD_CAPTION), p.on_primary);
+    crate::anchors::record(ui.ctx(), "sidebar.bar.hub", Painted { visual: rect, hit: rect, text: Some(plate) });
+    if resp.clicked() {
         app.ui.hubs_menu = !app.ui.hubs_menu;
     }
     let mut open = app.ui.hubs_menu;
-    crate::widgets::menu_popup(egui::Popup::from_response(&r), &p).kind(egui::PopupKind::Menu).open_bool(&mut open)
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClick).show(|ui| {
-            ui.set_min_width(280.0);
-            for h in &rows {
-                let (resp, rect) = widgets::menu_row(ui, &p, h.selected, true);
-                let row = rect.shrink2(vec2(8.0, 3.0));
-                ui.scope_builder(egui::UiBuilder::new().max_rect(row), |ui| {
-                    ui.horizontal(|ui| {
-                        crate::settings::hub_badge(ui, &p, &h.initial, h.selected);
-                        ui.label(egui::RichText::new(&h.name).font(theme::bold(size::UI)));
-                        ui.label(widgets::secondary(format!("{} · {}", h.detail, h.status), &p));
-                        if h.selected {
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label("✓"));
-                        }
-                    });
-                });
-                if resp.clicked() && !h.selected {
-                    actions.push(Action::SelectHub(h.index));
+    let mut entries: Vec<Entry> = rows
+        .iter()
+        .map(|h| Entry::Item(MenuRow { detail: Some(format!("{} · {}", h.detail, h.status)), ..MenuRow::new(h.name.clone()).checked(h.selected).id(format!("hub.{}", h.index)) }))
+        .collect();
+    entries.push(Entry::Gap);
+    entries.push(Entry::Item(MenuRow::new("Hubs…").id("hub.settings")));
+    entries.push(Entry::Scope("sidebar.hub".into()));
+    ux_side::placed(ux_side::popup(egui::Popup::from_response(&resp)), resp.rect).kind(egui::PopupKind::Menu).open_bool(&mut open).close_behavior(egui::PopupCloseBehavior::CloseOnClick).show_surface("sidebar", |ui| {
+        match ux_side::menu_body(ui, &p, egui::Id::unique("hub-switcher-menu"), &entries, 280.0, resp.id) {
+            Some(i) if i < rows.len() => {
+                if !rows[i].selected {
+                    actions.push(Action::SelectHub(rows[i].index));
                 }
             }
-            ui.separator();
-            if widgets::menu_item(ui, &p, "Hubs…", None, widgets::ItemKind::Normal).clicked() {
-                actions.push(Action::SettingsPage(yaac_core::settings::Page::Hubs));
-            }
-        });
-    app.ui.hubs_menu = open;
-}
-
-pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, now: i64, actions: &mut Vec<Action>) {
-    let p = app.p;
-    // A fresh install: just the name, a disabled search field, and the footer (screen 07).
-    let fresh = yaac_core::first_run::is_first_run(&app.client.state);
-    ui.horizontal(|ui| {
-        ui.set_min_height(28.0);
-        // Several saved hubs (P412): the selected hub's initial, attached left of the mark.
-        #[cfg(feature = "hub")]
-        hub_switcher(ui, app, actions);
-        ui.add(egui::Label::new(egui::RichText::new("YAAC").font(theme::bold(17.0))).selectable(false));
-        if !fresh {
-            ui.add_space(6.0);
-            crate::nav::buttons(ui, app, actions, false);
-            needs_button(ui, app, map, now, actions);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                // Collapse to the strip (Ctrl+B).
-                let (r, resp) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
-                if resp.hovered() || resp.has_focus() {
-                    ui.painter().rect_filled(r, 5.0, p.faint);
-                }
-                icons::sidebar(ui.painter(), r.center(), 16.0, p.text2);
-                if resp.on_hover_text(crate::commander::tip(app, "Collapse the sidebar", yaac_core::commands::Cmd::ToggleSidebar)).clicked() {
-                    app.ui.sidebar.toggle();
-                }
-                if widgets::plain(ui, &p, "New", None).on_hover_text(crate::commander::tip(app, "New thread", yaac_core::commands::Cmd::NewThread)).clicked() {
-                    actions.push(Action::NewThread);
-                }
-            });
+            Some(_) => actions.push(Action::SettingsPage(yaac_core::settings::Page::Hubs)),
+            None => {}
         }
     });
-    ui.add_space(8.0);
-    search_field(ui, app, !fresh);
-    ui.add_space(6.0);
+    app.ui.hubs_menu = open;
+    true
+}
 
+const BOLD_CAPTION: yaac_core::design::Type = yaac_core::design::Type { bold: true, ..text::CAPTION };
+
+/// The sidebar in `side` (the whole column, the title-bar row included): the bar, the search
+/// field, the list, the selection bar and the footer, every item a row whose content starts at
+/// x = 20 (docs: spec-shell §2).
+pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, now: i64, side: Rect, actions: &mut Vec<Action>) {
+    // A fresh install: just the name, a disabled search field, and the footer (screen 07).
+    let fresh = yaac_core::first_run::is_first_run(&app.client.state);
+    crate::anchors::record(ui.ctx(), "shell.sidebar", ux_side::passive(Painted { visual: side, hit: side, text: None }));
+    let bar = Rect::from_min_size(side.min, vec2(side.width(), crate::titlebar::HEIGHT));
+    top_bar(ui, app, map, now, bar, fresh, actions);
+    let search = Rect::from_min_size(pos2(side.left() + INSET, bar.bottom()), vec2(side.width() - INSET * 2.0, control::HEIGHT));
+    search_field(ui, app, search, !fresh);
+    let foot = Rect::from_min_max(pos2(side.left() + INSET, side.bottom() - INSET - row::ONE), pos2(side.right() - INSET, side.bottom() - INSET));
+    let mut bottom = foot.top() - space::S;
+    let sel_bar = bar_height(ui, app, side.width() - INSET * 2.0).map(|h| {
+        let r = Rect::from_min_max(pos2(side.left() + INSET, bottom - h), pos2(side.right() - INSET, bottom));
+        bottom = r.top() - space::S;
+        r
+    });
+    let mut top = search.bottom() + space::S;
     // Attached to a real hub, the search goes to the hub (by id or fuzzy title, across every
     // cached target, paged); the demo filters its own list.
+    let mut found = false;
     if app.uses_hub_search() {
         let q = app.ui.search.clone();
         app.client.find(&q);
         if app.client.state.find.is_some() {
-            find_results(ui, app, map, actions);
-            footer(ui, app, actions);
-            return;
+            find_results(ui, app, map, Rect::from_min_max(pos2(side.left(), top), pos2(side.right(), bottom)), actions);
+            found = true;
         }
     }
-    inbox_rows(ui, app, actions);
+    if !found {
+        top = inbox_rows(ui, app, side, top, actions);
+        list(ui, app, map, now, Rect::from_min_max(pos2(side.left(), top), pos2(side.right(), bottom)), actions);
+        if let Some(r) = sel_bar {
+            selection_bar(ui, app, r, actions);
+        }
+    }
+    footer(ui, app, now, foot, actions);
+}
+
+/// The bar (40, in the title-bar row): wordmark at 20 · back, forward, needs-you · flexible ·
+/// New · collapse (its hit area ending at width − 8). Measured: when back, forward and
+/// needs-you do not fit, they move together into one `⋯` that lists them with their keys.
+#[allow(clippy::too_many_arguments, reason = "the bar needs the window's state")]
+fn top_bar(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, now: i64, bar: Rect, fresh: bool, actions: &mut Vec<Action>) {
+    let p = app.p;
+    let cy = bar.center().y;
+    let wm = ux_side::wordmark(ui, &p, bar.left() + INSET + row::PAD_X, cy);
+    crate::anchors::record(ui.ctx(), "sidebar.bar.wordmark", ux_side::passive(Painted { visual: wm, hit: wm, text: Some(wm) }));
+    if fresh {
+        return;
+    }
+    let mut x = wm.right() + space::S;
+    #[cfg(feature = "hub")]
+    if hub_switcher(ui, app, ux_side::icon_hit(x, cy), actions) {
+        x += row::ICON_HIT;
+    }
+    let collapse = Rect::from_min_size(pos2(bar.right() - INSET - row::ICON_HIT, cy - row::ICON_HIT / 2.0), egui::Vec2::splat(row::ICON_HIT));
+    let resp = ui.interact(collapse, egui::Id::unique("sidebar-collapse"), Sense::click());
+    let painted = ux_side::icon_action(ui.painter(), &p, collapse, ux_side::state(&resp, "sidebar.bar.collapse"), icon::SIDEBAR);
+    crate::anchors::record(ui.ctx(), "sidebar.bar.collapse", painted);
+    if resp.on_hover_text(crate::commander::tip(app, "Collapse the sidebar", Cmd::ToggleSidebar)).clicked() {
+        app.ui.sidebar.toggle();
+    }
+    let size = ux_side::quiet_size(ui, "New");
+    let new = Rect::from_min_size(pos2(collapse.left() - size.x, cy - size.y / 2.0), size);
+    let resp = ui.interact(new, egui::Id::unique("sidebar-new"), Sense::click());
+    let painted = ux_side::quiet(ui, &p, new, ux_side::state(&resp, "sidebar.bar.new"), "New");
+    crate::anchors::record(ui.ctx(), "sidebar.bar.new", painted);
+    if resp.on_hover_text(crate::commander::tip(app, "New thread", Cmd::NewThread)).clicked() {
+        actions.push(Action::NewThread);
+    }
+    let needs = needs_you(&app.client.state, map, now).len();
+    let needs_w = if needs > 0 { ux_side::needs_width(ui, needs) } else { 0.0 };
+    if x + row::ICON_HIT * 2.0 + needs_w + space::S <= new.left() {
+        crate::nav::button(ui, app, ux_side::icon_hit(x, cy), false, actions);
+        crate::nav::button(ui, app, ux_side::icon_hit(x + row::ICON_HIT, cy), true, actions);
+        if needs > 0 {
+            let r = Rect::from_min_size(pos2(x + row::ICON_HIT * 2.0, cy - row::ICON_HIT / 2.0), vec2(needs_w, row::ICON_HIT));
+            needs_button(ui, app, r, needs, actions);
+        }
+    } else {
+        overflow(ui, app, ux_side::icon_hit(x, cy), needs, actions);
+    }
+}
+
+/// The Needs-you count (D117): the `!` mark and the number, shown only while some thread needs
+/// the user. Each press opens the next one.
+pub(crate) fn needs_button(ui: &mut egui::Ui, app: &YaacApp, rect: Rect, n: usize, actions: &mut Vec<Action>) {
+    let resp = ui.interact(rect, egui::Id::unique(("needs-you", rect.top().to_bits())), Sense::click());
+    let painted = ux_side::needs_count(ui, &app.p, rect, ux_side::state(&resp, "sidebar.bar.needs"), n);
+    crate::anchors::record(ui.ctx(), "sidebar.bar.needs", painted);
+    if resp.on_hover_text(crate::commander::tip(app, &NeedsCycle::tooltip(n), Cmd::NeedsNext)).clicked() {
+        actions.push(Action::NeedsNext);
+    }
+}
+
+/// The bar's `⋯` when back, forward and needs-you do not fit: one menu listing them with
+/// their keys.
+fn overflow(ui: &mut egui::Ui, app: &mut YaacApp, rect: Rect, needs: usize, actions: &mut Vec<Action>) {
+    let p = app.p;
+    let resp = ui.interact(rect, egui::Id::unique("sidebar-overflow"), Sense::click()).on_hover_text("Back, forward and threads that need you");
+    let popup_id = egui::Popup::default_response_id(&resp);
+    let open = egui::Popup::is_id_open(ui.ctx(), popup_id);
+    let st = ux_side::or(ux_side::state(&resp, "sidebar.bar.overflow"), Interaction { open, ..Interaction::default() });
+    let painted = ux_side::icon_action(ui.painter(), &p, rect, st, icon::MORE);
+    crate::anchors::record(ui.ctx(), "sidebar.bar.overflow", painted);
+    let exists = |pl: &yaac_core::history::Place| app.place_exists(pl);
+    let (back, fwd) = (app.ui.history.can_back(&exists), app.ui.history.can_forward(&exists));
+    let key = |c: Cmd| app.ui.bindings.label(c);
+    let entries = vec![
+        Entry::Item(MenuRow { disabled: !back, ..MenuRow::new("Back").trailing(key(Cmd::Back)).id("nav.back") }),
+        Entry::Item(MenuRow { disabled: !fwd, ..MenuRow::new("Forward").trailing(key(Cmd::Forward)).id("nav.forward") }),
+        Entry::Item(MenuRow { disabled: needs == 0, ..MenuRow::new(NeedsCycle::tooltip(needs.max(1))).trailing(key(Cmd::NeedsNext)).id("nav.needsNext") }),
+        Entry::Scope("sidebar.overflow".into()),
+    ];
+    ux_side::placed(ux_side::popup(egui::Popup::menu(&resp)), resp.rect).show_surface("sidebar", |ui| match ux_side::menu_body(ui, &p, egui::Id::unique("sidebar-overflow-menu"), &entries, 220.0, resp.id) {
+        Some(0) => actions.push(Action::Nav(-1)),
+        Some(1) => actions.push(Action::Nav(1)),
+        Some(2) => actions.push(Action::NeedsNext),
+        _ => {}
+    });
+}
+
+/// The list's rows and headers, virtualised, with sticky headers and the painted scrollbar.
+fn list(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, now: i64, area: Rect, actions: &mut Vec<Action>) {
+    let p = app.p;
     let fresh = window_sections(app, map, now);
     // Rows do not jump under the pointer (D116): while it is over the list, or a row's menu
     // is open, a reorder waits until it leaves.
@@ -196,14 +286,16 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, now
     app.ui.list_order = order;
     let mut lines: Vec<(f32, f32, Line<'_>)> = Vec::new();
     let mut y = 0.0;
-    for (i, s) in secs.iter().enumerate() {
+    let mut first = true;
+    for s in &secs {
         if s.header.is_some() {
-            if i > 0 {
+            if !first {
                 y += HEAD_GAP;
             }
             lines.push((y, HEAD, Line::Head(s)));
             y += HEAD;
         }
+        first = false;
         for (r, row) in s.visible_rows().iter().enumerate() {
             let h = if row.line2.is_some() { ROW2 } else { ROW };
             lines.push((y, h, Line::Row(s, r)));
@@ -211,13 +303,16 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, now
         }
     }
     let total = y;
-    let footer_h = if app.demo.is_some() { 74.0 } else { 40.0 };
-    let bar = bar_height(ui, app);
-    // The rate-limit panel (D161) docks above the footer.
-    let limits_h = crate::limits_ui::height(ui, app, now, ui.available_width());
-    let list_h = ui.available_height() - footer_h - limits_h - bar.unwrap_or(0.0);
+    let list_h = area.height();
     let selected = app.client.state.selected_thread().cloned();
-    let mut sa = egui::ScrollArea::vertical().id_salt("sidebar-list").max_height(list_h).auto_shrink([false, false]);
+    let mut sa = egui::ScrollArea::vertical()
+        .id_salt("sidebar-list")
+        .max_height(list_h)
+        .auto_shrink([false, false])
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
+    if let Some(v) = ux_side::take_scroll(ui.ctx(), "sidebar.scroll") {
+        sa = sa.vertical_scroll_offset(v);
+    }
     if app.ui.sidebar_to_end {
         // Held for the screenshot's settle frames (the area learns its size on the first).
         app.ui.sidebar_to_end = app.shots.is_some();
@@ -227,71 +322,134 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, now
     app.ui.list_heads.clear();
     app.ui.drop_zones.clear();
     app.ui.header_menu_drawn = false;
-    let shown = sa.show_viewport(ui, |ui, view| {
-        ui.set_height(total);
-        let origin = ui.max_rect().top();
-        let left = ui.max_rect().left();
-        let width = ui.max_rect().width();
-        // Rows, only those in view.
-        for (ly, h, line) in &lines {
-            if ly + h < view.top() || *ly > view.bottom() {
-                continue;
+    let tint = ui.painter_at(area);
+    let drop_fill = tint.add(egui::Shape::Noop);
+    let shown = ui.scope_builder(egui::UiBuilder::new().max_rect(area).id_salt("sidebar-list-scope"), |ui| {
+        ui.set_clip_rect(area);
+        sa.show_viewport(ui, |ui, view| {
+            ui.set_height(total);
+            let origin = ui.max_rect().top();
+            let left = ui.max_rect().left() + INSET;
+            let width = ui.max_rect().width() - INSET * 2.0;
+            // Rows, only those in view.
+            for (ly, h, line) in &lines {
+                if ly + h < view.top() || *ly > view.bottom() {
+                    continue;
+                }
+                let rect = Rect::from_min_size(pos2(left, origin + ly), vec2(width, *h));
+                let id = match line {
+                    Line::Head(s) | Line::Row(s, _) => &s.id,
+                };
+                // Where each section is, for dropping dragged rows on it (D144).
+                match app.ui.drop_zones.last_mut() {
+                    Some((last, zone)) if last == id => *zone = zone.union(rect),
+                    _ => app.ui.drop_zones.push((id.clone(), rect)),
+                }
+                match line {
+                    Line::Head(s) => {
+                        app.ui.list_heads.push((s.id.clone(), rect));
+                        header(ui, app, s, rect, actions);
+                    }
+                    Line::Row(s, r) => row(ui, app, s, *r, rect, selected.as_ref(), now, actions),
+                }
             }
-            let rect = Rect::from_min_size(pos2(left, origin + ly), vec2(width, *h));
-            let id = match line {
-                Line::Head(s) | Line::Row(s, _) => &s.id,
-            };
-            // Where each section is, for dropping dragged rows on it (D144).
-            match app.ui.drop_zones.last_mut() {
-                Some((last, zone)) if last == id => *zone = zone.union(rect),
-                _ => app.ui.drop_zones.push((id.clone(), rect)),
-            }
-            match line {
-                Line::Head(s) => {
-                    app.ui.list_heads.push((s.id.clone(), rect));
+            // Sticky header: the section being read stays pinned until the next pushes it away.
+            let heads: Vec<(f32, &Section)> = lines.iter().filter_map(|(ly, _, l)| match l { Line::Head(s) => Some((*ly, *s)), _ => None }).collect();
+            if let Some(pos) = heads.iter().rposition(|(hy, _)| *hy <= view.top()) {
+                let (hy, s) = heads[pos];
+                if hy < view.top() {
+                    let next = heads.get(pos + 1).map_or(f32::INFINITY, |(n, _)| *n - HEAD_GAP);
+                    let top = view.top().min(next - HEAD);
+                    let rect = Rect::from_min_size(pos2(left, origin + top), vec2(width, HEAD));
+                    ui.painter().rect_filled(Rect::from_min_max(pos2(left - INSET, rect.top()), pos2(left + width + INSET, rect.bottom())), 0.0, p.panel);
                     header(ui, app, s, rect, actions);
                 }
-                Line::Row(s, r) => row(ui, app, s, *r, rect, selected.as_ref(), now, actions),
             }
-        }
-        // Sticky header: the section being read stays pinned until the next pushes it away.
-        let heads: Vec<(f32, &Section)> = lines.iter().filter_map(|(ly, _, l)| match l { Line::Head(s) => Some((*ly, *s)), _ => None }).collect();
-        if let Some(pos) = heads.iter().rposition(|(hy, _)| *hy <= view.top()) {
-            let (hy, s) = heads[pos];
-            if hy < view.top() {
-                let next = heads.get(pos + 1).map_or(f32::INFINITY, |(n, _)| *n - HEAD_GAP);
-                let top = view.top().min(next - HEAD);
-                let rect = Rect::from_min_size(pos2(left, origin + top), vec2(width, HEAD));
-                ui.painter().rect_filled(rect, 0.0, p.panel);
-                header(ui, app, s, rect, actions);
-            }
-        }
-    });
+        })
+    }).inner;
     app.ui.list_rect = Some(shown.inner_rect);
+    ux_side::scrollbar(ui, &p, area, &shown, "sidebar.scroll");
     // Keep the zones inside the list's visible area.
     for (_, z) in &mut app.ui.drop_zones {
         *z = z.intersect(shown.inner_rect);
     }
-    drag_overlay(ui, app, &secs, actions);
-    if let Some(h) = bar {
-        selection_bar(ui, app, h, actions);
-    }
-    crate::limits_ui::show(ui, app, now);
-    footer(ui, app, actions);
+    drag_overlay(ui, app, &secs, &tint, drop_fill, actions);
 }
 
-/// The bottom bar's height with one line.
-const BAR_H: f32 = 34.0;
-
-/// The bulk report's text, wrapped to the bar.
-fn report_galley(ui: &egui::Ui, app: &YaacApp, text: &str, width: f32) -> std::sync::Arc<egui::Galley> {
-    let mut job = egui::text::LayoutJob::simple(text.to_owned(), theme::ui(size::SMALL), app.p.text, (width - 62.0).max(40.0));
-    job.wrap.max_rows = 3;
-    ui.fonts_mut(|f| f.layout_job(job))
+/// A sidebar report stays reachable when the sidebar folds to its strip.
+pub(crate) fn floating_notice(ui: &egui::Ui, app: &mut YaacApp, at: egui::Pos2, actions: &mut Vec<Action>) -> Option<egui::Rect> {
+    use yaac_core::moving::{UNDO, UNDO_HINT};
+    let report = app.client.bulk_report.as_ref().map(|report| (report.text.clone(), report.detail.join("\n")));
+    let moved = report.is_none();
+    let (message, reason) = report.or_else(|| app.client.move_notice.as_ref().map(|notice| (notice.text.clone(), String::new())))?;
+    let p = app.p.on_raised();
+    let undo_width = if moved { ux_side::quiet_size(ui, UNDO).x + space::S } else { 0.0 };
+    let slots = row::ICON_HIT + space::S + undo_width;
+    let width = (ux_side::width(ui, &message, ux::font(text::CAPTION)) + slots + space::M * 2.0)
+        .min(yaac_core::design::moving::PREVIEW_MAX_WIDTH);
+    let slots = slots + if moved { 0.0 } else { row::SLOT + space::S };
+    let g = crate::ux_dialog::wrapped(ui, &message, text::CAPTION, p.text2, (width - slots - space::M * 2.0).max(1.0));
+    let height = g.size().y.max(row::ONE) + space::M * 2.0;
+    let top = pos2(at.x, (at.y - height).max(ui.ctx().content_rect().top() + space::S));
+    let shown = egui::Area::new(egui::Id::unique("sidebar-foot-notice")).order(egui::Order::Foreground).fixed_pos(top).show(ui.ctx(), |ui| {
+        let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+        ui.painter().add(ux::shadow(&p, yaac_core::design::depth::MENU).as_shape(rect, egui::CornerRadius::from(radius::CARD)));
+        ui.painter().rect_filled(rect, radius::CARD, p.raised);
+        let inner = rect.shrink(space::M);
+        let cy = inner.center().y;
+        let r = Rect::from_center_size(pos2(inner.right() - row::ICON_HIT / 2.0, cy), egui::Vec2::splat(row::ICON_HIT));
+        let close_id = egui::Id::unique("selection-bar-close");
+        let undo_id = egui::Id::unique("move-notice-undo");
+        let mut focus = false;
+        if moved {
+            let undo_r = Rect::from_center_size(pos2(r.left() - space::S - (undo_width - space::S) / 2.0, cy), vec2(undo_width - space::S, row::ONE));
+            let undo = ui.interact(undo_r, undo_id, Sense::click()).on_hover_text(UNDO_HINT);
+            undo.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, UNDO));
+            let painted = ux_side::quiet(ui, &p, undo_r, ux_side::state(&undo, "sidebar.move.undo"), UNDO);
+            ux_side::record_visible(ui, "sidebar.move.undo", painted);
+            focus |= undo.has_focus();
+            if undo.clicked() {
+                actions.push(Action::UndoMove);
+            }
+        }
+        let close = ui.interact(r, close_id, Sense::click()).on_hover_text("Dismiss");
+        close.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Dismiss"));
+        let close_anchor = if moved { "sidebar.move.dismiss" } else { "sidebar.report.dismiss" };
+        ux_side::record_visible(ui, close_anchor, ux_side::icon_action(ui.painter(), &p, r, ux_side::state(&close, close_anchor), icon::CLOSE));
+        focus |= close.has_focus();
+        if focus {
+            let id = if close.has_focus() { close_id } else { undo_id };
+            ui.memory_mut(|m| m.set_focus_lock_filter(id, egui::EventFilter { escape: true, ..Default::default() }));
+        }
+        let owns_keyboard = focus || ui.memory(|m| {
+            m.focused().is_none() && (m.had_focus_last_frame(close_id) || moved && m.had_focus_last_frame(undo_id))
+        });
+        let escape = owns_keyboard && !crate::ux_dialog::any_open(ui.ctx())
+            && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        if close.clicked() || escape {
+            if moved {
+                actions.push(Action::DismissMoveNotice);
+            } else {
+                app.client.bulk_report = None;
+            }
+        }
+        let pos = pos2(inner.left() + if moved { 0.0 } else { row::SLOT + space::S }, cy - g.size().y / 2.0);
+        let message_rect = Rect::from_min_size(pos, g.size());
+        if !moved {
+            ux::glyph(ui.painter(), pos2(inner.left() + row::SLOT / 2.0, cy), row::ICON, icon::WARNING, p.needs);
+            ui.interact(message_rect, ui.scope_id().with("details"), Sense::hover()).on_hover_text(reason);
+        }
+        ui.painter().galley(pos, g, p.text2);
+        crate::anchors::region(ui.ctx(), "sidebar-notice", rect);
+        ux_side::record_visible(ui, "sidebar.notice", crate::anchors::Anchor { visual: rect, hit: None, text: Some(message_rect) });
+        rect
+    });
+    crate::anchors::surface(ui.ctx(), shown.response.layer_id, "sidebar.notice", "sidebar", shown.inner, crate::anchors::OverlayPolicy::Clear);
+    Some(shown.inner)
 }
 
 /// The bar under the list, if it shows: one line for a selection, up to three for a report.
-fn bar_height(ui: &egui::Ui, app: &YaacApp) -> Option<f32> {
+fn bar_height(ui: &egui::Ui, app: &YaacApp, width: f32) -> Option<f32> {
     if !app.ui.list_sel.is_empty() {
         return Some(BAR_H);
     }
@@ -299,21 +457,685 @@ fn bar_height(ui: &egui::Ui, app: &YaacApp) -> Option<f32> {
         // After a move that needed no confirmation: "Moved 2 threads to api · Undo" (D144).
         return app.client.move_notice.as_ref().map(|_| BAR_H);
     };
-    let g = report_galley(ui, app, &r.text, ui.available_width());
-    Some(BAR_H.max(g.size().y + 22.0))
+    let g = report_galley(ui, app, &r.text, width);
+    Some(BAR_H.max(g.size().y + row::PAD_Y * 2.0))
 }
+
+/// The bar under the list (D138), on the faint surface, its text at the content edge: "3
+/// selected · Archive · Mute ×" while rows are selected; "Moved 2 threads to api · Undo ×"
+/// after a move (D144); otherwise the report of the last bulk Archive that did not simply
+/// succeed, until closed.
+fn selection_bar(ui: &mut egui::Ui, app: &mut YaacApp, rect: Rect, actions: &mut Vec<Action>) {
+    let p = app.p;
+    ui.painter().rect_filled(rect, radius::CONTROL, p.faint);
+    // The bar itself is a surface; its buttons record their own hits.
+    crate::anchors::record(ui.ctx(), "sidebar.bulk", crate::anchors::Anchor { visual: rect, hit: None, text: None });
+    let cy = rect.top() + BAR_H / 2.0;
+    let x0 = rect.left() + row::PAD_X;
+    let close_r = Rect::from_min_size(pos2(rect.right() - row::ICON_HIT, cy - row::ICON_HIT / 2.0), egui::Vec2::splat(row::ICON_HIT));
+    let close = ui.interact(close_r, egui::Id::unique("selection-bar-close"), Sense::click());
+    ux_side::icon_action(ui.painter(), &p, close_r, ux_side::state(&close, "sidebar.selection.close"), icon::CLOSE);
+    let small = |ui: &mut egui::Ui, x: f32, label: &str, id: &str| -> (egui::Response, f32) {
+        let size = ux_side::small_size(ui, label);
+        let r = Rect::from_min_size(pos2(x - yaac_core::design::control::PAD_X_SMALL, cy - size.y / 2.0), size);
+        let resp = ui.interact(r, egui::Id::unique(id), Sense::click());
+        ux_side::small_button(ui, &p, r, ux_side::state(&resp, &format!("sidebar.selection.{label}")), label);
+        (resp, r.right())
+    };
+    let caption = |ui: &egui::Ui, s: &str, w: f32| ux_side::elided(ui, s, &ux::font(text::CAPTION), p.text2, w);
+    if app.ui.list_sel.is_empty() && app.client.bulk_report.is_none() {
+        let Some(n) = app.client.move_notice.clone() else { return };
+        use yaac_core::moving::{UNDO, UNDO_HINT};
+        let size = ux_side::quiet_size(ui, UNDO);
+        let undo = Rect::from_min_size(pos2(close_r.left() - space::S - size.x, cy - size.y / 2.0), size);
+        let g = caption(ui, &n.text, undo.left() - space::S - x0);
+        ux_side::put(ui.painter(), g, x0, cy - text::CAPTION.line / 2.0, text::CAPTION.line, p.text2);
+        let ub = ui.interact(undo, egui::Id::unique("move-notice-undo"), Sense::click());
+        ub.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, UNDO));
+        let anchor = "sidebar.move.undo";
+        let painted = ux_side::quiet(ui, &p, undo, ux_side::state(&ub, anchor), UNDO);
+        ux_side::record_visible(ui, anchor, painted);
+        ux_side::record_visible(ui, "sidebar.move.dismiss", ux::Painted::same(close_r));
+        close.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Dismiss"));
+        if ub.on_hover_text(UNDO_HINT).clicked() {
+            actions.push(Action::UndoMove);
+        }
+        if close.on_hover_text("Dismiss").clicked() {
+            actions.push(Action::DismissMoveNotice);
+        }
+        return;
+    }
+    if app.ui.list_sel.is_empty() {
+        let Some(r) = app.client.bulk_report.clone() else { return };
+        ux::glyph(ui.painter(), pos2(x0 + row::SLOT / 2.0, cy), row::ICON, icon::WARNING, p.needs);
+        let g = report_galley(ui, app, &r.text, rect.width());
+        ui.painter().galley(pos2(x0 + row::SLOT + row::GAP, rect.top() + row::PAD_Y), g, p.text);
+        ui.interact(Rect::from_min_max(rect.min, pos2(close_r.left(), rect.bottom())), egui::Id::unique("selection-bar-report"), Sense::hover()).on_hover_text(r.detail.join("\n"));
+        if close.on_hover_text("Dismiss").clicked() {
+            app.client.bulk_report = None;
+        }
+        return;
+    }
+    let n = app.ui.list_sel.len();
+    let label = ux_side::galley(ui, &format!("{n} selected"), ux::font(text::CAPTION), p.text2);
+    let mut x = ux_side::put(ui.painter(), label, x0, cy - text::CAPTION.line / 2.0, text::CAPTION.line, p.text2).right() + row::GAP * 2.0;
+    let keys = app.ui.list_sel.in_order(&app.ui.list_order);
+    for (word, id, archive) in [("Archive", "selection-bar-archive", true), ("Mute", "selection-bar-mute", false)] {
+        if x + ux_side::small_size(ui, word).x > close_r.left() {
+            break;
+        }
+        let (resp, right) = small(ui, x, word, id);
+        let tip = if archive {
+            crate::commander::tip(app, "Archive the selected threads", Cmd::ArchiveSelected)
+        } else {
+            crate::commander::tip(app, "Mute the selected threads", Cmd::MuteSelected)
+        };
+        if resp.on_hover_text(tip).clicked() {
+            actions.push(if archive { Action::OpenBulkArchive(keys.clone()) } else { Action::OpenBulkMute(keys.clone()) });
+        }
+        x = right + row::GAP;
+    }
+    if close.on_hover_text("Clear the selection (Esc)").clicked() {
+        actions.push(Action::ClearSelection);
+    }
+}
+
+/// The dialogs of target inboxes (P418), above every thread: no thread holds them. One 48 row
+/// each — the needs-you mark, the title, "deployer · devbox" — that opens the dialog. Returns
+/// where the list starts under them.
+fn inbox_rows(ui: &mut egui::Ui, app: &YaacApp, side: Rect, top: f32, actions: &mut Vec<Action>) -> f32 {
+    let p = app.p;
+    let state = &app.client.state;
+    let entries = state.inbox.needing_you();
+    if entries.is_empty() {
+        return top;
+    }
+    let mut y = top;
+    for e in entries {
+        let rect = Rect::from_min_size(pos2(side.left() + INSET, y), vec2(side.width() - INSET * 2.0, row::TWO));
+        let resp = ui.interact(rect, egui::Id::unique(("inbox-row", e.request.request_id.to_string())), Sense::click());
+        let line = format!("{} · {}", e.dialog.source.name, state.target_name(e.target));
+        ux_side::caption_row(ui, &p, rect, ux::interaction(&resp), Mark::NeedsYou, &e.dialog.title, &line);
+        if resp.on_hover_text(yaac_core::dialogs::source_line(e.dialog, &state.target_name(e.target))).clicked() {
+            actions.push(Action::OpenInboxDialog(e.target.clone(), e.request.request_id.clone()));
+        }
+        y += row::TWO;
+    }
+    y + space::S
+}
+
+/// The thread menu (D109) as flat menu entries: a separator becomes a gap between groups.
+pub(crate) fn thread_menu_entries(entries: &[MenuEntry], scope: &str) -> (Vec<Entry>, Vec<Option<MenuAction>>) {
+    let mut out = Vec::new();
+    let mut acts = Vec::new();
+    for e in entries {
+        match e {
+            MenuEntry::Separator => {
+                out.push(Entry::Gap);
+                acts.push(None);
+            }
+            MenuEntry::Item(i) => {
+                out.push(Entry::Item(MenuRow { disabled: !i.enabled, danger: i.danger, reason: i.reason.map(str::to_owned), ..MenuRow::new(i.label).id(menu_action_id(i.action)) }));
+                acts.push(Some(i.action));
+            }
+        }
+    }
+    out.push(Entry::Scope(scope.to_owned()));
+    acts.push(None);
+    (out, acts)
+}
+
+/// A thread-menu action's stable id: its name in camelCase (`copyId`, `takeOver`, `createPr`).
+pub(crate) fn menu_action_id(a: MenuAction) -> String {
+    let name = format!("{a:?}");
+    let mut c = name.chars();
+    c.next().map_or_else(String::new, |f| f.to_lowercase().chain(c).collect())
+}
+
+/// A row's context menu, attached to `resp`: opened by a right-click, Shift+F10 on the focused
+/// row, or its `⋯` (which sets `app.ui.menu` first); one at a time. Returns whether it is open
+/// (the row then keeps its hover colour, D108).
+/// `scope` names it for the anchors (`sidebar.thread` wherever a thread row opens it: the
+/// sidebar, the strip, the dock, the card).
+/// `salt` names the surface the row is on (`side`, `strip`, `dock`, `card`): only the one that
+/// opened the menu shows it.
+#[allow(clippy::too_many_arguments, reason = "a row's menu needs the row and its surface")]
+pub(crate) fn row_menu(ui: &egui::Ui, app: &mut YaacApp, key: &yaac_core::ThreadKey, resp: &egui::Response, now: i64, scope: &str, salt: &str, actions: &mut Vec<Action>) -> bool {
+    let shift_f10 = resp.has_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::F10));
+    if resp.secondary_clicked() || shift_f10 {
+        ux_side::set_menu_anchor(ui.ctx(), ux_side::opened_at(resp));
+        ux_side::set_menu_owner(Some(salt));
+        app.ui.menu = Some(Menu::Context(key.clone()));
+    }
+    let mut open = app.ui.menu == Some(Menu::Context(key.clone()));
+    if !open || !ux_side::owns_menu(salt) {
+        return false;
+    }
+    let p = app.p;
+    let (entries, acts) = thread_menu_entries(&thread_menu(&app.client.state, key, now), scope);
+    let mut picked = None;
+    ux_side::placed(ux_side::popup(egui::Popup::from_response(resp)), ux_side::menu_anchor(ui.ctx(), resp.rect))
+        .kind(egui::PopupKind::Menu)
+        .open_bool(&mut open)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
+        .show_surface("sidebar", |ui| {
+            picked = ux_side::menu_body(ui, &p, egui::Id::unique(("thread-menu", salt, key.to_string())), &entries, 200.0, resp.id).and_then(|i| acts[i]);
+        });
+    if let Some(a) = picked {
+        run_menu_action(app, ui.ctx(), key, a, actions);
+    }
+    if !open && app.ui.menu == Some(Menu::Context(key.clone())) {
+        app.ui.menu = None;
+        ux_side::set_menu_owner(None);
+    }
+    open
+}
+
+/// The hub's search results: one-line rows, then "More results" while there are pages left.
+fn find_results(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, area: Rect, actions: &mut Vec<Action>) {
+    let p = app.p;
+    let Some(f) = app.client.state.find.clone() else { return };
+    let inner = Rect::from_min_max(pos2(area.left() + INSET, area.top()), pos2(area.right() - INSET, area.bottom()));
+    ui.scope_builder(egui::UiBuilder::new().max_rect(inner).id_salt("find-list-scope"), |ui| {
+        ui.set_clip_rect(area);
+        egui::ScrollArea::vertical().id_salt("find-list").auto_shrink([false, false]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let w = ui.available_width();
+            let caption = |ui: &mut egui::Ui, s: &str, c: egui::Color32| {
+                let (r, _) = ui.allocate_exact_size(vec2(w, row::ONE), Sense::hover());
+                ux_side::caption_label(ui, &app.p, r, s);
+                let _ = c;
+            };
+            if let Some(e) = &f.error {
+                let (r, _) = ui.allocate_exact_size(vec2(w, row::ONE), Sense::hover());
+                ux_side::put(ui.painter(), ux_side::elided(ui, e, &ux::font(text::CAPTION), p.failed, w - row::PAD_X * 2.0), r.left() + row::PAD_X, r.top(), r.height(), p.failed);
+            }
+            caption(ui, &if f.loading && f.results.is_empty() { "Searching…".to_owned() } else { format!("{} found", f.total) }, p.text2);
+            for key in &f.results {
+                let st = &app.client.state;
+                let Some(s) = st.summary(key) else { continue };
+                let (rect, resp) = ui.allocate_exact_size(vec2(w, row::ONE), Sense::click());
+                let mark = yaac_core::attention::display(st, map, key).mark;
+                let machine = st.target_name(&key.target);
+                let mut stt = ux::interaction(&resp);
+                stt.selected = st.selected_thread() == Some(key);
+                ux::line_row(ui, &p, rect, stt, &ux::LineRow { lead: ux::Lead::Mark(mark), label: &s.title, trailing: Some((&machine, None)), depth: 0 });
+                if resp.clicked() {
+                    actions.push(Action::Open(key.clone()));
+                }
+            }
+            if f.results.is_empty() && !f.loading && f.error.is_none() {
+                caption(ui, "No thread matches.", p.text2);
+            }
+            if f.cursor.is_some() && !f.loading {
+                let (rect, resp) = ui.allocate_exact_size(vec2(w, row::ONE), Sense::click());
+                ux::disclosure_line(ui, &p, rect, ux::interaction(&resp), "More results");
+                if resp.clicked() {
+                    app.client.find_more();
+                }
+            }
+        });
+    });
+}
+
+/// The footer (32): Settings (gear in the slot at 20) left; one labelled, focusable **Usage
+/// and hub** button right, which opens a popover with every value — each account's windows
+/// and resets, the hub and its targets, the outdated-components link, and in the demo "Play
+/// the story".
+fn footer(ui: &mut egui::Ui, app: &mut YaacApp, now: i64, rect: Rect, actions: &mut Vec<Action>) {
+    let p = app.p;
+    let label = ux_side::galley(ui, "Settings", ux::font(text::UI), p.text);
+    let settings = Rect::from_min_max(rect.min, pos2(rect.left() + (row::PAD_X + row::SLOT + row::GAP + label.size().x + row::PAD_X).ceil(), rect.bottom()));
+    let resp = ui.interact(settings, egui::Id::unique("settings-button"), Sense::click()).on_hover_text(crate::commander::tip(app, "Settings", Cmd::Settings));
+    let st = ux_side::state(&resp, "sidebar.footer.settings");
+    let painted = ux::line_row(ui, &p, settings, st, &ux::LineRow { lead: ux::Lead::None, label: "", trailing: None, depth: 0 });
+    let a = ux::anatomy(settings, true, 0);
+    ux::glyph(ui.painter(), a.lead.center(), row::ICON, icon::GEAR, p.text2);
+    let t = ux_side::put(ui.painter(), label, a.text_x, a.line_top, text::UI.line, p.text);
+    crate::anchors::record(ui.ctx(), "sidebar.footer.settings", Painted { text: Some(t), ..painted });
+    if resp.clicked() {
+        actions.push(Action::Settings(true));
+    }
+    // The cluster's plate starts where Settings' ends: 12 + 8 (more than 16) between the
+    // label and the cluster's content.
+    // Its content ends at width − 20 like every trailing item; the plate reaches 4 past it.
+    let right = rect.right() - (row::PAD_X - yaac_core::design::usage::PAD);
+    status(ui, app, now, Rect::from_min_max(pos2(settings.right(), rect.top()), pos2(right, rect.bottom())), actions);
+}
+
+/// The footer's right control, ending at `room`'s right edge (its content at width − 20); it
+/// shrinks to the hub mark and the tightest bar when the whole does not fit.
+fn status(ui: &mut egui::Ui, app: &mut YaacApp, now: i64, room: Rect, actions: &mut Vec<Action>) {
+    let p = app.p;
+    let panel = crate::limits_ui::panel(ui, app, now).unwrap_or_default();
+    let usage = crate::limits_ui::usage(&panel);
+    let f = hub_footer(&app.client.state);
+    let hub = ux_side::Hub { reachable: f.reachable, up: f.up, down: f.down };
+    let plan = ux_side::plan(ui, &usage, hub, room.width());
+    let rect = Rect::from_min_max(pos2(room.right() - plan.width, room.top()), room.max);
+    let resp = ui.interact(rect, egui::Id::unique("hub-status"), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Usage and hub"));
+    let popup_id = egui::Popup::default_response_id(&resp);
+    let open = egui::Popup::is_id_open(ui.ctx(), popup_id);
+    let st = ux_side::or(ux_side::state(&resp, "sidebar.footer.status"), Interaction { open, ..Interaction::default() });
+    let painted = ux_side::usage_cluster(ui, &p, rect, st, &usage, hub, &plan);
+    crate::anchors::record(ui.ctx(), "sidebar.footer.status", painted);
+    let resp = resp.on_hover_text("Usage and hub");
+    let demo = show_status_popover(ui, app, &panel, &resp, actions);
+    if demo {
+        open_demo(ui.ctx(), app);
+        egui::Popup::close_id(ui.ctx(), popup_id);
+    }
+    if app.demo.is_some() {
+        demo_menu(ui, app, &resp, actions);
+    }
+}
+
+/// The Usage and hub popover belongs to the same button in either sidebar mode.
+pub(crate) fn show_status_popover(ui: &egui::Ui, app: &YaacApp, panel: &yaac_core::limits::Panel, resp: &egui::Response, actions: &mut Vec<Action>) -> bool {
+    let forced = app.ui.limits_tip_force.is_some();
+    let mut popup = ux_side::placed(ux_side::popup(egui::Popup::from_toggle_button_response(resp)), resp.rect).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+    if forced {
+        popup = popup.open(true);
+    }
+    let mut demo = false;
+    if let Some(shown) = popup.show_surface("sidebar", |ui| {
+        ux_side::surface_frame(&app.p, space::S).show(ui, |ui| {
+            demo = status_popover(ui, app, panel, resp.id, actions);
+        });
+    }) {
+        crate::anchors::record(ui.ctx(), "menu.surface.sidebar.usage", crate::anchors::Anchor { visual: shown.response.rect, hit: None, text: None });
+    }
+    demo
+}
+
+/// The popover's content: each account (glyph, every window's bar and exact value, its
+/// tooltip lines with resets and targets), the hub and each target, the outdated components,
+/// and the demo's "Play the story". Returns whether "Play the story" was chosen.
+pub(crate) fn status_popover(ui: &mut egui::Ui, app: &YaacApp, panel: &yaac_core::limits::Panel, trigger: egui::Id, actions: &mut Vec<Action>) -> bool {
+    // On the popover's raised surface.
+    let p = app.p.on_raised();
+    let w = 300.0;
+    ui.set_width(w);
+    ui.spacing_mut().item_spacing.y = 0.0;
+    let line = |ui: &mut egui::Ui, s: &str, c: egui::Color32| {
+        let g = ux_side::elided(ui, s, &ux::font(text::CAPTION), c, w - row::PAD_X * 2.0);
+        let (r, _) = ui.allocate_exact_size(vec2(w, text::CAPTION.line), Sense::hover());
+        ux_side::put(ui.painter(), g, r.left() + row::PAD_X, r.top(), r.height(), c);
+    };
+    let head = |ui: &mut egui::Ui, s: &str| {
+        let (r, _) = ui.allocate_exact_size(vec2(w, yaac_core::design::menu::HEADER), Sense::hover());
+        let t = ux_side::put(ui.painter(), ux_side::galley(ui, s, ux::font(text::CAPTION), p.text2), r.left() + row::PAD_X, r.top(), r.height(), p.text2);
+        crate::anchors::record(ui.ctx(), format!("menu.header.sidebar.usage.{}", s.to_lowercase()), crate::anchors::Anchor { visual: r, hit: None, text: Some(t) });
+    };
+    if !panel.groups.is_empty() {
+        head(ui, "Usage");
+    }
+    for g in &panel.groups {
+        for b in &g.bars {
+            let (r, _) = ui.allocate_exact_size(vec2(w, row::ONE), Sense::hover());
+            let a = ux::anatomy(r, true, 0);
+            ux::provider_glyph(ui.painter(), a.lead.center(), row::ICON, g.kind.as_str(), g.stale, &p);
+            let lab = ux_side::put(ui.painter(), ux_side::galley(ui, &b.label, ux::font(text::UI), p.text), a.text_x, a.line_top, text::UI.line, p.text);
+            let u = ux_side::Usage { kind: g.kind.as_str(), percent: b.percent, segments: b.segments, text: &b.text, stale: g.stale };
+            ux_side::usage_bar(ui.painter(), &p, lab.right() + row::GAP, r.center().y, &u);
+            let c = if b.near { p.failed } else { p.text2 };
+            ux_side::put_right(ui.painter(), ux_side::galley(ui, &b.text, ux::font(text::CAPTION), c), a.right, a.line_top, text::UI.line, c);
+        }
+        for l in g.tooltip.lines() {
+            line(ui, l, p.text2);
+        }
+        ui.add_space(space::S);
+    }
+    let f = hub_footer(&app.client.state);
+    head(ui, "Hub");
+    let (r, _) = ui.allocate_exact_size(vec2(w, row::ONE), Sense::hover());
+    let a = ux::anatomy(r, true, 0);
+    ux::glyph(ui.painter(), a.lead.center(), row::ICON, if f.reachable { icon::CONNECTED } else { icon::DISCONNECTED }, if f.reachable { p.text2 } else { p.failed });
+    let hub = if f.reachable { "Hub running" } else { "The hub cannot be reached" };
+    ux_side::put(ui.painter(), ux_side::galley(ui, hub, ux::font(text::UI), p.text), a.text_x, a.line_top, text::UI.line, p.text);
+    let sync = format!("↑{} ↓{}", f.up, f.down);
+    let cap = ux::font(text::CAPTION);
+    ux_side::put_symbols(ui, &sync, &cap, p.text2, a.right - ux_side::symbols_width(ui, &sync, &cap), a.line_top, text::UI.line);
+    for t in app.client.state.targets.iter().filter(|t| t.entry.enabled) {
+        let word = if t.connected() { "connected" } else { "not connected" };
+        line(ui, &format!("{} · {word}", t.entry.name), p.text2);
+    }
+    // Its actions, a flat menu's rows with its keyboard: the components older than this build
+    // (D135), "2 to update", which opens the list in Settings → About; the demo's story.
+    let n = yaac_core::components::outdated(&app.client.state, crate::BUILD);
+    let mut entries = Vec::new();
+    let mut what = Vec::new();
+    if n > 0 {
+        entries.push(Entry::Item(MenuRow { reason: Some("Some of YAAC's components are older than this build. Show them".into()), ..MenuRow::new(format!("{n} to update")).id("status.components") }));
+        what.push(true);
+    }
+    if app.demo.is_some() {
+        entries.push(Entry::Item(MenuRow::new("Play the story").id("shell.story")));
+        what.push(false);
+    }
+    let mut demo = false;
+    if !entries.is_empty() {
+        ui.add_space(space::S);
+        match ux_side::menu_list(ui, &p, egui::Id::unique("status-popover-actions"), &entries, w, trigger).map(|i| what[i]) {
+            Some(true) => {
+                actions.push(Action::Settings(true));
+                actions.push(Action::SettingsPage(yaac_core::settings::Page::About));
+            }
+            Some(false) => demo = true,
+            None => {}
+        }
+    }
+    demo
+}
+
+pub(crate) fn search_field_id() -> egui::Id {
+    egui::Id::unique("sidebar-search-field")
+}
+
+/// The search field (32, inset 8): the search glyph in the slot at 20, `Search…`, and inside
+/// its right end Order and Group — or, while there is text, a clear `×` in their place. Esc
+/// in the field clears it.
+fn search_field(ui: &mut egui::Ui, app: &mut YaacApp, rect: Rect, enabled: bool) {
+    let p = app.p;
+    ui.painter().rect_filled(rect, radius::CONTROL, p.faint);
+    let a = ux::anatomy(rect, true, 0);
+    let slot = Rect::from_center_size(pos2(a.lead.center().x, rect.center().y), egui::Vec2::splat(row::SLOT));
+    ux::glyph(ui.painter(), slot.center(), row::ICON, icon::SEARCH, p.text2);
+    let has_text = !app.ui.search.is_empty();
+    let hit = |i: f32| Rect::from_min_size(pos2(rect.right() - row::ICON_HIT * i, rect.top()), egui::Vec2::splat(row::ICON_HIT));
+    let icons_left = if !enabled {
+        rect.right()
+    } else if has_text {
+        hit(1.0).left()
+    } else {
+        hit(2.0).left()
+    };
+    let edit = Rect::from_min_max(pos2(a.text_x, rect.center().y - text::UI.line / 2.0), pos2(icons_left - space::XS, rect.center().y + text::UI.line / 2.0));
+    // Esc clears the query and keeps the caret in the field. egui drops a text field's focus
+    // on Esc before the pass reaches it, so the focus the field had last pass decides.
+    let had_focus = egui::Id::unique("sidebar-search-had-focus");
+    let focused_before = ui.ctx().data(|d| d.get_temp::<bool>(had_focus)).unwrap_or(false);
+    if focused_before && !app.ui.search.is_empty() && !crate::ux_dialog::any_open(ui.ctx()) && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        app.ui.search.clear();
+        app.ui.focus_search = true;
+    }
+    let te = egui::TextEdit::singleline(&mut app.ui.search)
+        .id(search_field_id())
+        .interactive(enabled)
+        .frame(egui::Frame::NONE)
+        .margin(egui::Margin::ZERO)
+        .font(ux::font(text::UI))
+        .text_color(p.text)
+        .hint_text(egui::RichText::new("Search…").font(ux::font(text::UI)).color(p.text2))
+        .align(egui::Align2::LEFT_CENTER)
+        .desired_width(edit.width());
+    let r = ui.put(edit, te);
+    let focused_now = r.has_focus();
+    ui.ctx().data_mut(|d| d.insert_temp(had_focus, focused_now));
+    if app.ui.focus_search {
+        r.request_focus();
+        app.ui.focus_search = false;
+    }
+    let focused = r.has_focus() || ux_side::forced("sidebar.search").focused;
+    if focused {
+        ux::focus_ring(ui.painter(), rect, p.focus);
+    }
+    // Its text box: the ink of what is drawn, the query or the placeholder.
+    let shown = if app.ui.search.is_empty() { "Search…" } else { app.ui.search.as_str() };
+    let g = ux_side::galley(ui, shown, ux::font(text::UI), p.text);
+    let ink = Rect::from_min_size(pos2(edit.left(), rect.center().y - g.size().y / 2.0), vec2(g.size().x.min(edit.width()), g.size().y));
+    crate::anchors::record(ui.ctx(), "sidebar.search", Painted { visual: rect, hit: rect, text: Some(ink) });
+    if !enabled {
+        return;
+    }
+    if has_text {
+        let b = hit(1.0);
+        let resp = ui.interact(b, egui::Id::unique("search-clear"), Sense::click()).on_hover_text("Clear the search (Esc)");
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Clear the search"));
+        let painted = ux_side::icon_action(ui.painter(), &p, b, ux_side::state(&resp, "sidebar.search.clear"), icon::CLOSE);
+        crate::anchors::record(ui.ctx(), "sidebar.search.clear", painted);
+        if resp.clicked() {
+            app.ui.search.clear();
+            app.ui.focus_search = true;
+        }
+        return;
+    }
+    // The grouping button at the right end of the field, the ordering one before it (D116).
+    let b = hit(1.0);
+    let resp = ui.interact(b, egui::Id::unique("grouping-button"), Sense::click()).on_hover_text("Group");
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Group"));
+    let st = ux_side::or(ux_side::state(&resp, "sidebar.search.group"), Interaction { open: app.ui.menu == Some(Menu::Grouping), ..Interaction::default() });
+    let painted = ux_side::icon_action(ui.painter(), &p, b, st, icon::GROUP);
+    crate::anchors::record(ui.ctx(), "sidebar.search.group", painted);
+    if resp.clicked() {
+        app.ui.toggle_menu(Menu::Grouping);
+    }
+    let mut open = app.ui.menu == Some(Menu::Grouping);
+    // The menu's copy, order and ids come from core (yaac_core::sidebar_menus).
+    let entries = ux_side::entries_from(&yaac_core::sidebar_menus::group_menu(&app.ui.grouping));
+    ux_side::placed(ux_side::popup(egui::Popup::from_response(&resp)), resp.rect).kind(egui::PopupKind::Menu).open_bool(&mut open).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show_surface("sidebar", |ui| {
+        if let Some(id) = ux_side::menu_body(ui, &p, egui::Id::unique("grouping-menu"), &entries, 200.0, resp.id).and_then(|i| ux_side::chosen_id(&entries, i)) {
+            yaac_core::sidebar_menus::apply_group(&mut app.ui.grouping, id);
+        }
+    });
+    if !open && app.ui.menu == Some(Menu::Grouping) {
+        app.ui.menu = None;
+    }
+    let b = hit(2.0);
+    let resp = ui.interact(b, egui::Id::unique("ordering-button"), Sense::click()).on_hover_text("Order");
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Order"));
+    let st = ux_side::or(ux_side::state(&resp, "sidebar.search.order"), Interaction { open: app.ui.menu == Some(Menu::Ordering), ..Interaction::default() });
+    let painted = ux_side::icon_action(ui.painter(), &p, b, st, icon::ORDER);
+    crate::anchors::record(ui.ctx(), "sidebar.search.order", painted);
+    if resp.clicked() {
+        app.ui.toggle_menu(Menu::Ordering);
+    }
+    let mut open = app.ui.menu == Some(Menu::Ordering);
+    let entries = ux_side::entries_from(&yaac_core::sidebar_menus::order_menu(&app.ui.ordering, &app.ui.bindings.label(Cmd::RunningOnly)));
+    ux_side::placed(ux_side::popup(egui::Popup::from_response(&resp)), resp.rect).kind(egui::PopupKind::Menu).open_bool(&mut open).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show_surface("sidebar", |ui| {
+        if let Some(id) = ux_side::menu_body(ui, &p, egui::Id::unique("ordering-menu"), &entries, 290.0, resp.id).and_then(|i| ux_side::chosen_id(&entries, i)) {
+            yaac_core::sidebar_menus::apply_order(&mut app.ui.ordering, id);
+        }
+    });
+    if !open && app.ui.menu == Some(Menu::Ordering) {
+        app.ui.menu = None;
+    }
+}
+
+/// A section header (G1, 32): the whole header toggles (an empty group does not); right-click,
+/// Shift+F10 or its `⋯` opens its menu (D138).
+fn header(ui: &mut egui::Ui, app: &mut YaacApp, s: &Section, rect: Rect, actions: &mut Vec<Action>) {
+    let p = app.p;
+    let Some(h) = &s.header else { return };
+    let can_toggle = can_toggle_section(app, s) && s.count > 0;
+    // A group's header (and Pinned's) has a menu (D138). A temporary project's also offers
+    // Create project… (D-29).
+    let menu = Menu::Header(s.id.clone());
+    let discovery = app.client.state.header_discovery(h);
+    let has_menu = h.temporary || discovery.is_some() || (matches!(s.kind, SectionKind::Group | SectionKind::Pinned) && !s.rows.is_empty());
+    let id = egui::Id::unique(("header", s.id.as_str(), rect.top().to_bits()));
+    let resp = ui.interact(rect, id, if has_menu || can_toggle { Sense::click() } else { Sense::hover() });
+    let open_menu = app.ui.menu == Some(menu.clone());
+    let anchor = format!("sidebar.group.{}", s.id);
+    let mut st = ux_side::state(&resp, &anchor);
+    st.open |= open_menu;
+    let Some(view) = yaac_core::row_view::header(s, can_toggle) else { return };
+    let name = view.name.as_str();
+    let g = ux_side::GroupHead {
+        name,
+        count: view.count,
+        toggles: view.toggles,
+        expanded: !view.folded,
+        temporary: view.temporary,
+        target: &view.target,
+        connection: None,
+        older: view.older,
+        retry: view.retry,
+        menu: has_menu,
+    };
+    let painted = ux_side::group_head(ui, &p, rect, st, &g);
+    // Its Retry (an offline machine's group): the word's hit, as the state sheet records it.
+    if let Some(r) = painted.retry {
+        ux_side::record_visible(ui, format!("{anchor}.retry"), Painted { visual: r, hit: r, text: None });
+    }
+    // A header that neither toggles nor has a menu is a label.
+    if can_toggle || has_menu {
+        ux_side::record_visible(ui, anchor, painted.whole);
+    } else {
+        ux_side::record_visible(ui, anchor, ux_side::passive(painted.whole));
+    }
+    if let Some(word) = &view.connection_detail {
+        let _ = resp.clone().on_hover_text(match &h.machine {
+            Some(m) => format!("{m} · {word}"),
+            None => word.clone(),
+        });
+    }
+    if can_toggle {
+        let label = format!("{} {name}", if s.collapsed { "Expand" } else { "Collapse" });
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, !s.collapsed, &label));
+    }
+    let mut more_clicked = false;
+    if let Some(m) = painted.more {
+        let mr = ui.interact(m, id.with("more"), Sense::click()).on_hover_text("More actions");
+        more_clicked = mr.clicked();
+    }
+    if let Some(r) = painted.retry {
+        let rr = ui.interact(r, id.with("retry"), Sense::click()).on_hover_text("Connect again");
+        if rr.has_focus() {
+            ux::focus_ring(ui.painter(), r, p.focus);
+        }
+        if rr.clicked()
+            && let Some(m) = &h.machine
+            && let Some(t) = app.client.state.targets.iter().find(|t| t.entry.name.as_str() == m)
+        {
+            actions.push(Action::Retry(t.entry.id.clone()));
+        }
+    }
+    if more_clicked {
+        if let Some(m) = painted.more {
+            ux_side::set_menu_anchor(ui.ctx(), m);
+        }
+        app.ui.toggle_menu(menu.clone());
+    } else if can_toggle && resp.clicked() {
+        toggle_section(app, s);
+        ui.ctx().request_repaint();
+    }
+    if has_menu {
+        let shift_f10 = resp.has_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::F10));
+        if resp.secondary_clicked() || shift_f10 {
+            ux_side::set_menu_anchor(ui.ctx(), ux_side::opened_at(&resp));
+            app.ui.menu = Some(menu);
+        }
+        header_menu(app, s, h, &resp, actions);
+    }
+}
+
+/// A section header's menu (D138): Archive all (N)…, Mute all… over the rows listed in the
+/// section now (filters and "Show only running" apply), with the same confirmation and
+/// skipping as a selection; a temporary project's starts with Create project… and Dismiss all.
+fn header_menu(app: &mut YaacApp, s: &Section, h: &yaac_core::sidebar::Header, resp: &egui::Response, actions: &mut Vec<Action>) {
+    let menu = Menu::Header(s.id.clone());
+    let mut open = app.ui.menu == Some(menu.clone());
+    if !open || app.ui.header_menu_drawn {
+        return;
+    }
+    app.ui.header_menu_drawn = true;
+    let p = app.p;
+    let keys: Vec<yaac_core::ThreadKey> = s.rows.iter().map(|r| r.key.clone()).collect();
+    let new_thread = new_thread_in_section(app, s);
+    let discovery = app.client.state.header_discovery(h);
+    // (entry, what it does)
+    enum Do {
+        New,
+        Create,
+        Dismiss,
+        Archive,
+        Mute,
+        Discovery,
+    }
+    let mut entries = Vec::new();
+    let mut does = Vec::new();
+    let mut push = |e: Entry, d: Option<Do>| {
+        entries.push(e);
+        does.push(d);
+    };
+    if new_thread.is_some() {
+        push(Entry::Item(MenuRow::new("New Thread").id("section.newThread")), Some(Do::New));
+    }
+    if h.temporary {
+        push(Entry::Item(MenuRow::new("Create project…").id("section.createProject")), Some(Do::Create));
+        // Hide every thread of this folder in the window ("Show dismissed" lists them again).
+        push(Entry::Item(MenuRow::new("Dismiss all").id("section.dismissAll")), Some(Do::Dismiss));
+        if !keys.is_empty() {
+            push(Entry::Gap, None);
+        }
+    }
+    if !keys.is_empty() {
+        push(Entry::Item(MenuRow::new(format!("Archive all ({})…", keys.len())).id("section.archiveAll")), Some(Do::Archive));
+        push(Entry::Item(MenuRow::new("Mute all…").id("section.muteAll")), Some(Do::Mute));
+    }
+    // A user project's thread discovery (P428), last.
+    if let Some((label, _, _)) = &discovery {
+        if !keys.is_empty() || new_thread.is_some() {
+            push(Entry::Gap, None);
+        }
+        push(Entry::Item(MenuRow::new(*label).id("section.discovery")), Some(Do::Discovery));
+    }
+    push(Entry::Scope("sidebar.group-context".into()), None);
+    let mut picked = None;
+    ux_side::placed(ux_side::popup(egui::Popup::from_response(resp)), crate::ux_side::menu_anchor(&resp.ctx, resp.rect))
+        .kind(egui::PopupKind::Menu)
+        .open_bool(&mut open)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
+        .show_surface("sidebar", |ui| {
+            picked = ux_side::menu_body(ui, &p, egui::Id::unique(("header-menu", s.id.as_str())), &entries, 200.0, resp.id);
+        });
+    let mut create = None;
+    match picked.and_then(|i| does[i].as_ref()) {
+        Some(Do::New) => actions.extend(new_thread),
+        Some(Do::Create) => create = h.folder.clone(),
+        Some(Do::Dismiss) => actions.extend(keys.iter().map(|k| Action::Dismiss(k.clone(), true))),
+        Some(Do::Archive) => actions.push(Action::OpenBulkArchive(keys.clone())),
+        Some(Do::Mute) => actions.push(Action::OpenBulkMute(keys.clone())),
+        Some(Do::Discovery) => {
+            if let Some((_, on, id)) = &discovery {
+                actions.push(Action::ProjectDiscovery(id.clone(), *on));
+            }
+        }
+        None => {}
+    }
+    if let Some((target, folder)) = create {
+        app.ui.create_project = Some(create_project_for(app, &target, &folder));
+    }
+    if !open && app.ui.menu == Some(menu) {
+        app.ui.menu = None;
+    }
+}
+
+/// The bottom bar's height with one line: a surface holding controls, a control row with the
+/// menu's padding above and below (32 + 2 × 4).
+const BAR_H: f32 = control::HEIGHT + yaac_core::design::menu::PAD * 2.0;
+
+/// The bulk report's text, wrapped to the bar.
+fn report_galley(ui: &egui::Ui, app: &YaacApp, text: &str, width: f32) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple(text.to_owned(), ux::font(text::CAPTION), app.p.text, (width - row::PAD_X * 2.0 - row::SLOT - row::GAP - row::ICON_HIT).max(40.0));
+    job.wrap.max_rows = 3;
+    ui.fonts_mut(|f| f.layout_job(job))
+}
+
 
 /// Rows being dragged to another group (D144): the group under the pointer is outlined when
 /// the rows can move there, and a small label beside the pointer says what dropping does —
 /// "Move to api" — or why not, with the not-allowed cursor ("A thread cannot move to another
 /// machine"). Releasing moves them: at once with an Undo in the bar, or through the Move
 /// dialog when a working directory would change. Esc cancels.
-fn drag_overlay(ui: &egui::Ui, app: &mut YaacApp, secs: &[Section], actions: &mut Vec<Action>) {
+fn drag_overlay(ui: &egui::Ui, app: &mut YaacApp, secs: &[Section], tint: &egui::Painter, drop_fill: egui::layers::ShapeIdx, actions: &mut Vec<Action>) {
     let Some(drag) = app.ui.drag.clone() else { return };
     let ctx = ui.ctx().clone();
     let p = app.p;
     let forced = drag.force_over.is_some();
-    if !forced && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+    if !forced && !crate::ux_dialog::any_open(&ctx) && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
         app.ui.drag = None;
         return;
     }
@@ -322,44 +1144,49 @@ fn drag_overlay(ui: &egui::Ui, app: &mut YaacApp, secs: &[Section], actions: &mu
     let zone = over.as_ref().and_then(|id| app.ui.drop_zones.iter().find(|(z, _)| z == id).map(|(_, r)| *r));
     let st = &app.client.state;
     let verdict = over.as_ref().and_then(|id| secs.iter().find(|s| &s.id == id)).map_or(yaac_core::moving::Drop::Nothing, |s| yaac_core::moving::drop_on(st, app.ui.grouping, s, &drag.keys));
-    let what = match drag.keys.as_slice() {
-        [one] => st.summary(one).map_or_else(|| "1 thread".to_owned(), |s| s.title.clone()),
-        many => format!("{} threads", many.len()),
-    };
-    let (hint, refused) = match &verdict {
-        yaac_core::moving::Drop::Move { label, confirm, .. } => (Some(if *confirm { format!("Move to {label}…") } else { format!("Move to {label}") }), false),
-        yaac_core::moving::Drop::Refused(why) => (Some(why.clone()), true),
-        yaac_core::moving::Drop::Nothing => (None, false),
-    };
-    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("sidebar-drag")));
+    let ghost = yaac_core::moving::drag_ghost(st, &drag.keys, &verdict);
+    let p = p.on_panel();
     if let (yaac_core::moving::Drop::Move { .. }, Some(z)) = (&verdict, zone) {
-        painter.rect_stroke(z.expand2(vec2(5.0, 3.0)), 7.0, egui::Stroke::new(2.0, p.focus), egui::StrokeKind::Inside);
+        tint.set(drop_fill, egui::Shape::rect_filled(z, radius::CARD, p.selected));
+        crate::anchors::record_visible(&ctx, tint.clip_rect(), "sidebar.move.destination", crate::anchors::Anchor { visual: z, hit: Some(z), text: None });
     }
-    ctx.set_cursor_icon(if refused { egui::CursorIcon::NotAllowed } else { egui::CursorIcon::Grabbing });
-    // The label beside the pointer: what is dragged, and what dropping here does.
+    ctx.set_cursor_icon(if ghost.refused { egui::CursorIcon::NotAllowed } else { egui::CursorIcon::Grabbing });
     let at = match (forced, pointer, zone) {
-        (true, _, Some(z)) => pos2(z.left() + 150.0, z.top() + 40.0),
-        (_, Some(pt), _) => pt + vec2(14.0, 12.0),
+        (true, _, Some(z)) => z.right_top() + vec2(space::S, space::XL),
+        (_, Some(pt), _) => pt + vec2(space::M, space::M),
         _ => return,
     };
-    let title = ui.fonts_mut(|f| f.layout_no_wrap(what, theme::bold(size::SMALL), p.text));
-    let hint_g = hint.map(|h| ui.fonts_mut(|f| f.layout_no_wrap(h, theme::ui(size::SMALL), if refused { p.failed } else { p.text2 })));
-    let w = title.size().x.max(hint_g.as_ref().map_or(0.0, |g| g.size().x + if refused { 18.0 } else { 0.0 })).min(320.0) + 20.0;
-    let h = 10.0 + title.size().y + hint_g.as_ref().map_or(0.0, |g| g.size().y + 3.0) + 8.0;
+    let win = ctx.content_rect().shrink(space::S);
+    let limit = win.width().min(yaac_core::design::moving::PREVIEW_MAX_WIDTH) - space::M * 2.0;
+    let slot = if ghost.refused { text::CAPTION.size + space::S } else { 0.0 };
+    let title = crate::ux_dialog::wrapped(ui, &ghost.title, text::UI, p.text, limit);
+    let hint = ghost.hint.as_ref().map(|hint| crate::ux_dialog::wrapped(ui, hint, text::CAPTION, p.text2, limit - slot));
+    let w = title.size().x.max(hint.as_ref().map_or(0.0, |g| g.size().x + slot)) + space::M * 2.0;
+    let h = space::M * 2.0 + title.size().y + hint.as_ref().map_or(0.0, |g| g.size().y + space::XS);
+    let at = pos2(at.x.clamp(win.left(), (win.right() - w).max(win.left())), at.y.clamp(win.top(), (win.bottom() - h).max(win.top())));
     let card = Rect::from_min_size(at, vec2(w, h));
-    painter.rect_filled(card, 6.0, p.raised);
-    painter.rect_stroke(card, 6.0, egui::Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
-    let ty = card.top() + 8.0;
-    let th = title.size().y;
-    painter.galley(pos2(card.left() + 10.0, ty), title, p.text);
-    if let Some(g) = hint_g {
-        let mut x = card.left() + 10.0;
-        if refused {
-            icons::blocked(&painter, pos2(x + 6.0, ty + th + 3.0 + g.size().y / 2.0), 12.0, p.failed);
-            x += 18.0;
+    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("sidebar-drag")));
+    painter.add(ux::shadow(&p, yaac_core::design::depth::MENU).as_shape(card, egui::CornerRadius::from(radius::CARD)));
+    painter.rect_filled(card, radius::CARD, p.raised);
+    let inner = card.shrink(space::M);
+    let title_rect = Rect::from_min_size(inner.min, title.size());
+    painter.galley(inner.min, title, p.text);
+    let text_rect = if let Some(g) = hint {
+        let top = title_rect.bottom() + space::XS;
+        if ghost.refused {
+            ux::glyph(&painter, pos2(inner.left() + text::CAPTION.size / 2.0, top + text::CAPTION.line / 2.0), text::CAPTION.size, icon::BLOCKED, p.failed);
         }
-        painter.galley(pos2(x, ty + th + 3.0), g, p.text2);
-    }
+        let at = pos2(inner.left() + slot, top);
+        let hint_rect = Rect::from_min_size(at, g.size());
+        painter.galley(at, g, p.text2);
+        title_rect.union(hint_rect)
+    } else { title_rect };
+    crate::anchors::record_visible(&ctx, win, "sidebar.move.ghost", crate::anchors::Anchor {
+        visual: card,
+        hit: (!ghost.hit_test_transparent).then_some(card),
+        text: Some(text_rect),
+    });
+    crate::anchors::surface(&ctx, painter.layer_id(), "sidebar.move.ghost", "sidebar", card, crate::anchors::OverlayPolicy::PaintOnly);
     if forced {
         return;
     }
@@ -401,7 +1228,7 @@ fn list_keys(ctx: &egui::Context, app: &mut YaacApp, order: &[yaac_core::ThreadK
     if ctx.text_edit_focused() || app.ui.focus_card.is_some() {
         app.ui.list_focus = false;
     }
-    if !app.ui.list_focus || modal_open(app) {
+    if !app.ui.list_focus || modal_open(app) || crate::ux_dialog::any_open(&ctx) {
         return;
     }
     let esc_clears = app.ui.menu.is_none() && !app.ui.list_sel.is_empty();
@@ -428,167 +1255,6 @@ fn list_keys(ctx: &egui::Context, app: &mut YaacApp, order: &[yaac_core::ThreadK
     }
 }
 
-/// The bar under the list (D138): "3 selected · Archive · Mute ×" while rows are selected;
-/// otherwise the report of the last bulk Archive that did not simply succeed, until closed.
-fn selection_bar(ui: &mut egui::Ui, app: &mut YaacApp, height: f32, actions: &mut Vec<Action>) {
-    let p = app.p;
-    ui.add_space(2.0);
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
-    let inner = rect.shrink2(vec2(0.0, 3.0));
-    ui.painter().rect_filled(inner, 6.0, p.faint);
-    let cy = inner.top() + (BAR_H - 6.0) / 2.0;
-    let font = theme::ui(size::SMALL);
-    // The close cross at the right end.
-    let x_rect = Rect::from_center_size(pos2(inner.right() - 14.0, cy), vec2(22.0, 22.0));
-    let close = ui.interact(x_rect, egui::Id::unique("selection-bar-close"), Sense::click());
-    if close.hovered() {
-        ui.painter().rect_filled(x_rect, 4.0, p.selected);
-    }
-    icons::close(ui.painter(), x_rect.center(), 14.0, p.text2);
-    if app.ui.list_sel.is_empty() && app.client.bulk_report.is_none() {
-        // "Moved 2 threads to api · Undo" (D144).
-        let Some(n) = app.client.move_notice.clone() else { return };
-        let undo = ui.fonts_mut(|f| f.layout_no_wrap("Undo".to_owned(), theme::bold(size::SMALL), p.text));
-        let ur = Rect::from_min_size(pos2(x_rect.left() - 10.0 - undo.size().x - 12.0, cy - 11.0), vec2(undo.size().x + 12.0, 22.0));
-        let text = widgets::elided(ui, &n.text, &font, p.text, (ur.left() - inner.left() - 18.0).max(10.0));
-        ui.painter().galley(pos2(inner.left() + 10.0, cy - text.size().y / 2.0), text, p.text);
-        let ub = ui.interact(ur, egui::Id::unique("move-notice-undo"), Sense::click());
-        if ub.hovered() {
-            ui.painter().rect_filled(ur, 4.0, p.selected);
-        }
-        let uh = undo.size().y;
-        ui.painter().galley(pos2(ur.left() + 6.0, cy - uh / 2.0), undo, p.text);
-        if ub.on_hover_text("Put them back where they were").clicked() {
-            actions.push(Action::UndoMove);
-        }
-        if close.on_hover_text("Dismiss").clicked() {
-            actions.push(Action::DismissMoveNotice);
-        }
-        return;
-    }
-    if app.ui.list_sel.is_empty() {
-        let Some(r) = app.client.bulk_report.clone() else { return };
-        icons::warning(ui.painter(), pos2(inner.left() + 14.0, cy), 13.0, p.needs, p.faint);
-        let g = report_galley(ui, app, &r.text, rect.width());
-        let row_h = ui.fonts_mut(|f| f.row_height(&font));
-        ui.painter().galley(pos2(inner.left() + 26.0, cy - row_h / 2.0), g, p.text);
-        ui.interact(Rect::from_min_max(inner.min, pos2(x_rect.left(), inner.bottom())), egui::Id::unique("selection-bar-report"), Sense::hover()).on_hover_text(r.detail.join("\n"));
-        if close.on_hover_text("Dismiss").clicked() {
-            app.client.bulk_report = None;
-        }
-        return;
-    }
-    let n = app.ui.list_sel.len();
-    let label = ui.fonts_mut(|f| f.layout_no_wrap(format!("{n} selected"), font.clone(), p.text2));
-    let mut x = inner.left() + 10.0;
-    let lw = label.size().x;
-    ui.painter().galley(pos2(x, cy - label.size().y / 2.0), label, p.text2);
-    x += lw + 12.0;
-    let keys = app.ui.list_sel.in_order(&app.ui.list_order);
-    for (word, id, archive) in [("Archive", "selection-bar-archive", true), ("Mute", "selection-bar-mute", false)] {
-        let g = ui.fonts_mut(|f| f.layout_no_wrap(word.to_owned(), theme::bold(size::SMALL), p.text));
-        let r = Rect::from_min_size(pos2(x - 6.0, cy - 11.0), vec2(g.size().x + 12.0, 22.0));
-        if r.right() > x_rect.left() - 2.0 {
-            break;
-        }
-        let resp = ui.interact(r, egui::Id::unique(id), Sense::click());
-        if resp.hovered() {
-            ui.painter().rect_filled(r, 4.0, p.selected);
-        }
-        let gw = g.size().x;
-        ui.painter().galley(pos2(x, cy - g.size().y / 2.0), g, p.text);
-        let tip = if archive {
-            crate::commander::tip(app, "Archive the selected threads", yaac_core::commands::Cmd::ArchiveSelected)
-        } else {
-            crate::commander::tip(app, "Mute the selected threads", yaac_core::commands::Cmd::MuteSelected)
-        };
-        if resp.on_hover_text(tip).clicked() {
-            actions.push(if archive { Action::OpenBulkArchive(keys.clone()) } else { Action::OpenBulkMute(keys.clone()) });
-        }
-        x += gw + 16.0;
-    }
-    if close.on_hover_text("Clear the selection (Esc)").clicked() {
-        actions.push(Action::ClearSelection);
-    }
-}
-
-/// The dialogs of target inboxes (P418), above every thread: no thread holds them. One row
-/// each — the needs-you mark, the title, "deployer · devbox" — that opens the dialog.
-fn inbox_rows(ui: &mut egui::Ui, app: &YaacApp, actions: &mut Vec<Action>) {
-    let p = app.p;
-    let state = &app.client.state;
-    let entries = state.inbox.needing_you();
-    if entries.is_empty() {
-        return;
-    }
-    for e in entries {
-        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
-        if resp.hovered() || resp.has_focus() {
-            ui.painter().rect_filled(rect, 5.0, p.faint);
-        }
-        icons::exclaim(ui.painter(), pos2(rect.left() + 12.0, rect.top() + 13.0), 14.0, p.failed);
-        let x = rect.left() + 26.0;
-        let w = rect.right() - x - 6.0;
-        let title = widgets::elided(ui, &e.dialog.title, &theme::ui(size::UI), p.text, w);
-        ui.painter().galley(pos2(x, rect.top() + 4.0), title, p.text);
-        let line = format!("{} · {}", e.dialog.source.name, state.target_name(e.target));
-        let sub = widgets::elided(ui, &line, &theme::ui(size::SMALL), p.text2, w);
-        ui.painter().galley(pos2(x, rect.top() + 22.0), sub, p.text2);
-        if resp.on_hover_text(yaac_core::dialogs::source_line(e.dialog, &state.target_name(e.target))).clicked() {
-            actions.push(Action::OpenInboxDialog(e.target.clone(), e.request.request_id.clone()));
-        }
-    }
-    ui.add_space(6.0);
-}
-
-/// The Needs-you button (D117): the red exclamation beside the history buttons, with the
-/// count, shown only while some thread needs the user. Each press opens the next one.
-pub(crate) fn needs_button(ui: &mut egui::Ui, app: &YaacApp, map: &AttentionMap, now: i64, actions: &mut Vec<Action>) {
-    let n = needs_you(&app.client.state, map, now).len();
-    if n == 0 {
-        return;
-    }
-    let p = app.p;
-    let count = ui.fonts_mut(|f| f.layout_no_wrap(n.to_string(), theme::bold(size::SMALL), p.failed));
-    let (r, resp) = ui.allocate_exact_size(vec2(26.0 + count.size().x, 26.0), Sense::click());
-    if resp.hovered() || resp.has_focus() {
-        ui.painter().rect_filled(r, 5.0, p.faint);
-    }
-    icons::exclaim(ui.painter(), pos2(r.left() + 12.0, r.center().y), 16.0, p.failed);
-    ui.painter().galley(pos2(r.left() + 22.0, r.center().y - count.size().y / 2.0), count, p.failed);
-    if resp.on_hover_text(crate::commander::tip(app, &NeedsCycle::tooltip(n), yaac_core::commands::Cmd::NeedsNext)).clicked() {
-        actions.push(Action::NeedsNext);
-    }
-}
-
-/// The thread menu (D109) in the shared menu style; returns what was picked.
-pub(crate) fn menu_entries(ui: &mut egui::Ui, p: &crate::theme::Palette, entries: &[MenuEntry]) -> Option<MenuAction> {
-    let mut picked = None;
-    for e in entries {
-        match e {
-            MenuEntry::Separator => {
-                ui.separator();
-            }
-            MenuEntry::Item(i) => {
-                let kind = if !i.enabled {
-                    widgets::ItemKind::Disabled
-                } else if i.danger {
-                    widgets::ItemKind::Danger
-                } else {
-                    widgets::ItemKind::Normal
-                };
-                let mut r = widgets::menu_item(ui, p, i.label, None, kind);
-                if let Some(why) = i.reason {
-                    r = r.on_disabled_hover_text(why);
-                }
-                if r.clicked() {
-                    picked = Some(i.action);
-                }
-            }
-        }
-    }
-    picked
-}
 
 /// Does what a thread-menu entry says.
 pub(crate) fn run_menu_action(app: &mut YaacApp, ctx: &egui::Context, key: &yaac_core::ThreadKey, action: MenuAction, actions: &mut Vec<Action>) {
@@ -615,414 +1281,6 @@ pub(crate) fn run_menu_action(app: &mut YaacApp, ctx: &egui::Context, key: &yaac
         MenuAction::Unarchive => actions.push(Action::Unarchive(k)),
         MenuAction::Delete => actions.push(Action::OpenDelete(k)),
         MenuAction::CreatePr => actions.push(Action::OpenCreatePr(k)),
-    }
-}
-
-/// A row's context menu, attached to `resp`: opened by a right-click, one at a time. Returns
-/// whether it is open (the row then keeps its hover colour, D108).
-pub(crate) fn row_menu(ui: &egui::Ui, app: &mut YaacApp, key: &yaac_core::ThreadKey, resp: &egui::Response, now: i64, actions: &mut Vec<Action>) -> bool {
-    if resp.secondary_clicked() {
-        app.ui.menu = Some(Menu::Context(key.clone()));
-    }
-    let mut open = app.ui.menu == Some(Menu::Context(key.clone()));
-    if !open {
-        return false;
-    }
-    let p = app.p;
-    let entries = thread_menu(&app.client.state, key, now);
-    let mut picked = None;
-    crate::widgets::menu_popup(egui::Popup::from_response(resp), &p)
-        .kind(egui::PopupKind::Menu)
-        .align(egui::RectAlign::RIGHT_START)
-        .open_bool(&mut open)
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
-        .show(|ui| {
-            ui.set_min_width(170.0);
-            picked = menu_entries(ui, &p, &entries);
-        });
-    if let Some(a) = picked {
-        run_menu_action(app, ui.ctx(), key, a, actions);
-    }
-    if !open && app.ui.menu == Some(Menu::Context(key.clone())) {
-        app.ui.menu = None;
-    }
-    open
-}
-
-/// The unseen outline (D114): a rounded cornflower border around a row.
-pub(crate) fn unseen_outline(ui: &egui::Ui, rect: Rect, p: &crate::theme::Palette) {
-    ui.painter().rect_stroke(rect.shrink(1.0), 6.0, egui::Stroke::new(1.5, p.unseen), egui::StrokeKind::Inside);
-}
-
-/// The hub's search results: one-line rows, then "More results" while there are pages left.
-fn find_results(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, actions: &mut Vec<Action>) {
-    let p = app.p;
-    let Some(f) = app.client.state.find.clone() else { return };
-    let list_h = ui.available_height() - if app.demo.is_some() { 74.0 } else { 40.0 };
-    egui::ScrollArea::vertical().id_salt("find-list").max_height(list_h).auto_shrink([false, false]).show(ui, |ui| {
-        if let Some(e) = &f.error {
-            ui.label(egui::RichText::new(e).font(theme::ui(size::SMALL)).color(p.failed));
-        }
-        ui.label(widgets::secondary(if f.loading && f.results.is_empty() { "Searching…".to_owned() } else { format!("{} found", f.total) }, &p));
-        ui.add_space(4.0);
-        for key in &f.results {
-            let st = &app.client.state;
-            let Some(s) = st.summary(key) else { continue };
-            let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
-            if st.selected_thread() == Some(key) {
-                ui.painter().rect_filled(rect.shrink2(vec2(0.0, 1.0)), 5.0, p.selected);
-            } else if resp.hovered() {
-                ui.painter().rect_filled(rect.shrink2(vec2(0.0, 1.0)), 5.0, p.faint);
-            }
-            let mark = yaac_core::attention::display(st, map, key).mark;
-            icons::mark(ui.painter(), pos2(rect.left() + 13.0, rect.center().y), 15.0, mark, &p);
-            let machine = ui.fonts_mut(|fo| fo.layout_no_wrap(st.target_name(&key.target), theme::ui(size::SMALL), p.text2));
-            let rx = rect.right() - 8.0 - machine.size().x;
-            ui.painter().galley(pos2(rx, rect.center().y - machine.size().y / 2.0), machine, p.text2);
-            let g = widgets::elided(ui, &s.title, &theme::ui(size::UI), p.text, rx - rect.left() - 36.0);
-            ui.painter().galley(pos2(rect.left() + 28.0, rect.center().y - g.size().y / 2.0), g, p.text);
-            if resp.clicked() {
-                actions.push(Action::Open(key.clone()));
-            }
-        }
-        if f.results.is_empty() && !f.loading && f.error.is_none() {
-            ui.label(widgets::secondary("No thread matches.", &p));
-        }
-        if f.cursor.is_some() && !f.loading && widgets::link(ui, &p, "More results", theme::ui(size::SMALL)).clicked() {
-            app.client.find_more();
-        }
-    });
-}
-
-fn footer(ui: &mut egui::Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
-    let p = app.p;
-    // Footer: Settings, and the quiet hub status.
-    ui.add_space(4.0);
-    if app.demo.is_some() {
-        let d = widgets::plain(ui, &p, "Demo: play the story", None);
-        if d.clicked() {
-            app.ui.toggle_menu(Menu::Demo);
-        }
-        demo_menu(ui, app, &d, actions);
-    }
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
-    let settings = Rect::from_min_size(rect.min, vec2(96.0, 30.0));
-    let resp = ui.interact(settings, egui::Id::unique("settings-button"), Sense::click()).on_hover_text(crate::commander::tip(app, "Settings", yaac_core::commands::Cmd::Settings));
-    if resp.hovered() {
-        ui.painter().rect_filled(settings, 5.0, p.faint);
-    }
-    icons::gear(ui.painter(), pos2(settings.left() + 12.0, settings.center().y), 15.0, p.text2);
-    let g = ui.fonts_mut(|f| f.layout_no_wrap("Settings".to_owned(), theme::ui(size::UI), p.text));
-    ui.painter().galley(pos2(settings.left() + 26.0, settings.center().y - g.size().y / 2.0), g, p.text);
-    if resp.clicked() {
-        actions.push(Action::Settings(true));
-    }
-    // The hub as a connection icon, and the targets as counts (D106), right-aligned in what
-    // is left beside Settings.
-    let f = hub_footer(&app.client.state);
-    let mut x = rect.right();
-    let cy = rect.center().y;
-    let font = theme::ui(size::SMALL);
-    let mut tip = Vec::new();
-    for (n, up) in [(f.down, false), (f.up, true)] {
-        if !up && n == 0 {
-            continue;
-        }
-        let g = ui.fonts_mut(|fo| fo.layout_no_wrap(n.to_string(), font.clone(), p.text2));
-        x -= g.size().x;
-        ui.painter().galley(pos2(x, cy - g.size().y / 2.0), g, p.text2);
-        x -= 9.0;
-        icons::arrow_vertical(ui.painter(), pos2(x, cy), 13.0, p.text2, up);
-        x -= 14.0;
-        tip.push(format!("{n} {}", if up { "connected" } else { "not connected" }));
-    }
-    x -= 2.0;
-    icons::connection(ui.painter(), pos2(x - 8.0, cy), 15.0, p.text2, !f.reachable);
-    tip.reverse();
-    let hub = if f.reachable { "Hub running" } else { "The hub cannot be reached" };
-    let area = Rect::from_min_max(pos2((x - 18.0).max(settings.right()), rect.top()), rect.max);
-    ui.interact(area, egui::Id::unique("hub-status"), Sense::hover()).on_hover_text(format!("{hub} · targets: {}", tip.join(", ")));
-    // Components older than this build (D135), found as YAAC started: "2 to update", which
-    // opens the list in Settings → About. Nothing is drawn while everything is current.
-    let n = yaac_core::components::outdated(&app.client.state, crate::BUILD);
-    if n > 0 {
-        let g = ui.fonts_mut(|fo| fo.layout_no_wrap(format!("{n} to update"), font.clone(), p.failed));
-        let right = x - 22.0;
-        let r = Rect::from_min_max(pos2(right - g.size().x, cy - g.size().y / 2.0), pos2(right, cy + g.size().y / 2.0));
-        if r.left() > settings.right() + 4.0 {
-            ui.painter().galley(r.min, g, p.failed);
-            let resp = ui.interact(r, egui::Id::unique("components-outdated"), Sense::click()).on_hover_text("Some of YAAC's components are older than this build. Show them");
-            if resp.clicked() {
-                actions.push(Action::Settings(true));
-                actions.push(Action::SettingsPage(yaac_core::settings::Page::About));
-            }
-        }
-    }
-}
-
-pub(crate) fn search_field_id() -> egui::Id {
-    egui::Id::unique("sidebar-search-field")
-}
-
-fn search_field(ui: &mut egui::Ui, app: &mut YaacApp, enabled: bool) {
-    let p = app.p;
-    let frame = widgets::faint_frame(&p).inner_margin(Margin { left: 30, right: 58, top: 5, bottom: 5 });
-    let inner = frame.show(ui, |ui| {
-        let te = egui::TextEdit::singleline(&mut app.ui.search)
-            .id(search_field_id())
-            .interactive(enabled)
-            .frame(egui::Frame::NONE)
-            .hint_text("Search…")
-            .align(egui::Align2::LEFT_CENTER)
-            .min_size(vec2(0.0, 22.0))
-            .desired_width(ui.available_width());
-        let r = ui.add(te);
-        if app.ui.focus_search {
-            r.request_focus();
-            app.ui.focus_search = false;
-        }
-        r
-    });
-    let rect = inner.response.rect;
-    icons::search(ui.painter(), pos2(rect.left() + 15.0, rect.center().y), 14.0, p.text2);
-    if inner.inner.has_focus() {
-        widgets::focus_ring(ui, rect, &p);
-    }
-    if !enabled {
-        return;
-    }
-    // The grouping button at the right end of the field.
-    let b = Rect::from_center_size(pos2(rect.right() - 16.0, rect.center().y), vec2(24.0, 22.0));
-    let resp = ui.interact(b, egui::Id::unique("grouping-button"), Sense::click()).on_hover_text("Grouping");
-    if resp.hovered() {
-        ui.painter().rect_filled(b, 4.0, p.selected);
-    }
-    for (i, w) in [12.0, 8.0, 4.0].iter().enumerate() {
-        let yy = b.center().y - 4.0 + i as f32 * 4.0;
-        ui.painter().line_segment([pos2(b.center().x - w / 2.0, yy), pos2(b.center().x + w / 2.0, yy)], egui::Stroke::new(1.5, p.text2));
-    }
-    if resp.clicked() {
-        app.ui.toggle_menu(Menu::Grouping);
-    }
-    let mut open = app.ui.menu == Some(Menu::Grouping);
-    crate::widgets::menu_popup(egui::Popup::from_response(&resp), &p)
-        .kind(egui::PopupKind::Menu)
-        .open_bool(&mut open)
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .show(|ui| {
-            ui.set_min_width(180.0);
-            ui.label(widgets::secondary("Group by", &p));
-            let g = &mut app.ui.grouping;
-            ui.checkbox(&mut g.machine, "Machine");
-            ui.checkbox(&mut g.project, "Project");
-            ui.checkbox(&mut g.worktree, "Worktree");
-            ui.add_space(8.0);
-            ui.checkbox(&mut g.show_dismissed, "Show dismissed");
-        });
-    if !open && app.ui.menu == Some(Menu::Grouping) {
-        app.ui.menu = None;
-    }
-    // The ordering button beside it (D116).
-    let b = Rect::from_center_size(pos2(rect.right() - 42.0, rect.center().y), vec2(24.0, 22.0));
-    let resp = ui.interact(b, egui::Id::unique("ordering-button"), Sense::click()).on_hover_text("Order");
-    if resp.hovered() || app.ui.menu == Some(Menu::Ordering) {
-        ui.painter().rect_filled(b, 4.0, p.selected);
-    }
-    icons::order(ui.painter(), b.center(), 14.0, p.text2);
-    if resp.clicked() {
-        app.ui.toggle_menu(Menu::Ordering);
-    }
-    let mut open = app.ui.menu == Some(Menu::Ordering);
-    crate::widgets::menu_popup(egui::Popup::from_response(&resp), &p)
-        .kind(egui::PopupKind::Menu)
-        .open_bool(&mut open)
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .show(|ui| {
-            ui.set_min_width(290.0);
-            ui.label(widgets::secondary("Order", &p));
-            let o = &mut app.ui.ordering;
-            for choice in Order::ALL {
-                if ui.radio(o.order == choice, choice.label()).clicked() {
-                    o.order = choice;
-                }
-            }
-            ui.add_space(8.0);
-            ui.checkbox(&mut o.unseen_first, "Keep unseen finished threads at the top");
-            ui.checkbox(&mut o.needs_first, "Keep threads that need you at the top");
-            ui.add_space(8.0);
-            ui.checkbox(&mut o.running_only, "Show only running");
-        });
-    if !open && app.ui.menu == Some(Menu::Ordering) {
-        app.ui.menu = None;
-    }
-}
-
-fn header(ui: &mut egui::Ui, app: &mut YaacApp, s: &Section, rect: Rect, actions: &mut Vec<Action>) {
-    let p = app.p;
-    let Some(h) = &s.header else { return };
-    let font = theme::ui(size::SMALL);
-    let y = rect.bottom() - 7.0;
-    let mut x = rect.left() + 4.0;
-    let can_toggle = can_toggle_section(app, s);
-    if can_toggle {
-        icons::chevron(ui.painter(), pos2(x + 5.0, y - 6.0), 12.0, !s.collapsed, p.text2);
-        x += 16.0;
-    }
-    if h.temporary {
-        icons::dashed_circle(ui.painter(), pos2(x + 6.0, y - 6.0), 5.0, egui::Stroke::new(1.2, p.text2));
-        x += 16.0;
-    }
-    // A group's header (and Pinned's) has a menu (D138): right-click it, or the dots shown
-    // while the pointer is on it. A temporary project's also offers Create project… (D-29).
-    let menu = Menu::Header(s.id.clone());
-    let discovery = app.client.state.header_discovery(h);
-    let has_menu = h.temporary || discovery.is_some() || (matches!(s.kind, SectionKind::Group | SectionKind::Pinned) && !s.rows.is_empty());
-    let resp = ui.interact(rect, egui::Id::unique(("header", s.id.as_str(), rect.top().to_bits())), if has_menu || can_toggle { Sense::click() } else { Sense::hover() });
-    if can_toggle {
-        let name = format!("{} {}", if s.collapsed { "Expand" } else { "Collapse" }, h.left);
-        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, !s.collapsed, &name));
-        if resp.clicked() {
-            toggle_section(app, s);
-            ui.ctx().request_repaint();
-        }
-    }
-    let mut dots = None;
-    if has_menu {
-        let open = app.ui.menu == Some(menu.clone());
-        if resp.secondary_clicked() {
-            app.ui.menu = Some(menu.clone());
-        }
-        let mut anchor = resp;
-        if ui.rect_contains_pointer(rect) || open {
-            let d = Rect::from_center_size(pos2(rect.right() - 13.0, y - 6.0), vec2(22.0, 18.0));
-            let dr = ui.interact(d, egui::Id::unique(("header-dots", s.id.as_str(), rect.top().to_bits())), Sense::click()).on_hover_text("More actions");
-            if dr.hovered() || open {
-                ui.painter().rect_filled(d, 4.0, p.selected);
-            }
-            icons::dots(ui.painter(), d.center(), 14.0, p.text2);
-            if dr.clicked() {
-                app.ui.toggle_menu(menu);
-            }
-            dots = Some(d);
-            anchor = dr;
-        }
-        header_menu(app, s, h, &anchor, actions);
-    }
-    let mut rx = dots.map_or(rect.right() - 4.0, |d| d.left() - 4.0);
-    if h.retry {
-        let g = ui.fonts_mut(|f| f.layout_no_wrap("Retry".to_owned(), font.clone(), p.text));
-        let r = Rect::from_min_size(pos2(rx - g.size().x, y - g.size().y), g.size());
-        ui.painter().galley(r.min, g, p.text);
-        let retry = ui.interact(r, egui::Id::unique(("retry", s.id.as_str(), rect.top().to_bits())), Sense::click());
-        if retry.hovered() || retry.has_focus() {
-            ui.painter().hline(r.x_range(), r.bottom(), egui::Stroke::new(1.0, p.text));
-        }
-        if retry.clicked()
-            && let Some(m) = &h.machine
-            && let Some(t) = app.client.state.targets.iter().find(|t| t.entry.name.as_str() == m)
-        {
-            actions.push(Action::Retry(t.entry.id.clone()));
-        }
-        rx = r.left() - 8.0;
-    }
-    if let Some((mark, word)) = &h.connection {
-        // Keep room for the group's own name: drop the detail when it would crowd it out.
-        let full = ui.fonts_mut(|f| f.layout_no_wrap(word.clone(), font.clone(), p.text2)).size().x;
-        let machine_w = h.machine.as_ref().map_or(0.0, |m| ui.fonts_mut(|f| f.layout_no_wrap(m.clone(), font.clone(), p.text2)).size().x);
-        let word = if rx - full - machine_w - 30.0 - x < 90.0 { word.split(" · ").next().unwrap_or(word).to_owned() } else { word.clone() };
-        let g = ui.fonts_mut(|f| f.layout_no_wrap(word, font.clone(), p.text2));
-        let w = g.size().x;
-        ui.painter().galley(pos2(rx - w, y - g.size().y), g, p.text2);
-        rx -= w + 6.0;
-        icons::mark(ui.painter(), pos2(rx - 6.0, y - 6.0), 11.0, *mark, &p);
-        rx -= 16.0;
-    }
-    if let Some(m) = &h.machine {
-        let g = ui.fonts_mut(|f| f.layout_no_wrap(m.clone(), font.clone(), p.text2));
-        let gs = g.size();
-        ui.painter().galley(pos2(rx - gs.x, y - gs.y), g, p.text2);
-        rx -= gs.x + 6.0;
-    }
-    if h.older_daemon {
-        icons::warning(ui.painter(), pos2(rx - 6.0, y - 6.0), 11.0, p.needs, p.panel);
-        rx -= 16.0;
-    }
-    let color = p.text2;
-    let mut job = egui::text::LayoutJob::simple_singleline(h.left.clone(), font, color);
-    if let Some(sec) = job.sections.first_mut() {
-        sec.format.italics = h.temporary;
-    }
-    job.wrap = egui::text::TextWrapping { max_width: (rx - x - 8.0).max(10.0), max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
-    let g = ui.fonts_mut(|f| f.layout_job(job));
-    ui.painter().galley(pos2(x, y - g.size().y), g, color);
-}
-
-/// A section header's menu (D138): Archive all (N)…, Mute all… over the rows listed in the
-/// section now (filters and "Show only running" apply), with the same confirmation and
-/// skipping as a selection; a temporary project's starts with Create project… and Dismiss all.
-fn header_menu(app: &mut YaacApp, s: &Section, h: &yaac_core::sidebar::Header, resp: &egui::Response, actions: &mut Vec<Action>) {
-    let menu = Menu::Header(s.id.clone());
-    let mut open = app.ui.menu == Some(menu.clone());
-    if !open || app.ui.header_menu_drawn {
-        return;
-    }
-    app.ui.header_menu_drawn = true;
-    let p = app.p;
-    let keys: Vec<yaac_core::ThreadKey> = s.rows.iter().map(|r| r.key.clone()).collect();
-    let new_thread = new_thread_in_section(app, s);
-    let discovery = app.client.state.header_discovery(h);
-    let mut create = None;
-    crate::widgets::menu_popup(egui::Popup::from_response(resp), &p)
-        .kind(egui::PopupKind::Menu)
-        .align(egui::RectAlign::BOTTOM_END)
-        .open_bool(&mut open)
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
-        .show(|ui| {
-            ui.set_min_width(180.0);
-            let new_thread_shown = new_thread.is_some();
-            if let Some(new_thread) = new_thread
-                && widgets::menu_item(ui, &p, "New Thread", None, widgets::ItemKind::Normal).clicked()
-            {
-                actions.push(new_thread);
-            }
-            if h.temporary {
-                if widgets::menu_item(ui, &p, "Create project…", None, widgets::ItemKind::Normal).clicked() {
-                    create = h.folder.clone();
-                }
-                // Hide every thread of this folder in the window ("Show dismissed" lists them
-                // again).
-                if widgets::menu_item(ui, &p, "Dismiss all", None, widgets::ItemKind::Normal).clicked() {
-                    for k in &keys {
-                        actions.push(Action::Dismiss(k.clone(), true));
-                    }
-                }
-                if !keys.is_empty() {
-                    ui.separator();
-                }
-            }
-            if !keys.is_empty() {
-                if widgets::menu_item(ui, &p, &format!("Archive all ({})…", keys.len()), None, widgets::ItemKind::Normal).clicked() {
-                    actions.push(Action::OpenBulkArchive(keys.clone()));
-                }
-                if widgets::menu_item(ui, &p, "Mute all…", None, widgets::ItemKind::Normal).clicked() {
-                    actions.push(Action::OpenBulkMute(keys.clone()));
-                }
-            }
-            // A user project's thread discovery (P428), last.
-            if let Some((label, on, id)) = &discovery {
-                if !keys.is_empty() || new_thread_shown {
-                    ui.separator();
-                }
-                if widgets::menu_item(ui, &p, label, None, widgets::ItemKind::Normal).clicked() {
-                    actions.push(Action::ProjectDiscovery(id.clone(), *on));
-                }
-            }
-        });
-    if let Some((target, folder)) = create {
-        app.ui.create_project = Some(create_project_for(app, &target, &folder));
-    }
-    if !open && app.ui.menu == Some(menu) {
-        app.ui.menu = None;
     }
 }
 
@@ -1066,74 +1324,34 @@ pub(crate) fn row(ui: &mut egui::Ui, app: &mut YaacApp, s: &Section, r: usize, r
     let is_sel = selected == Some(&row.key) && app.client.state.selection == Selection::Thread(row.key.clone());
     let multi = app.ui.list_sel.contains(&row.key);
     app.ui.list_rows.push((row.key.clone(), rect));
-    let fill_rect = rect.shrink2(vec2(0.0, 1.0));
     // While its menu is open the row keeps its hover colour (D108).
-    let menu_open = app.ui.menu == Some(Menu::Context(row.key.clone())) || app.ui.menu == Some(Menu::Selection(row.key.clone()));
-    if multi {
-        // In the multi-selection (D138): its own tint and a bar at the left edge, so it reads
-        // apart from the open thread and from hover.
-        ui.painter().rect_filled(fill_rect, 5.0, p.multi);
-        let bar = Rect::from_min_size(pos2(fill_rect.left() + 1.0, fill_rect.top() + 5.0), vec2(3.0, fill_rect.height() - 10.0));
-        ui.painter().rect_filled(bar, 1.5, p.text);
-    } else if is_sel {
-        ui.painter().rect_filled(fill_rect, 5.0, p.selected);
-    } else if resp.hovered() || menu_open {
-        ui.painter().rect_filled(fill_rect, 5.0, p.faint);
-    }
-    if row.display.unseen && !is_sel && !multi {
-        unseen_outline(ui, fill_rect, &p);
-    }
-    let cy = rect.top() + 14.0;
-    icons::thread_mark(ui.painter(), pos2(rect.left() + 13.0, cy), 15.0, &row.display, &p);
-    mark_tip(ui, &app.client.state, &row.key, &row.display, Rect::from_center_size(pos2(rect.left() + 13.0, cy), egui::Vec2::splat(18.0)));
-    let mut title_x = rect.left() + 28.0;
-    if row.display.read_only {
-        icons::lock(ui.painter(), pos2(title_x + 5.0, cy), 12.0, p.text2);
-        title_x += 14.0;
-    }
-    // Right side.
-    let font = theme::ui(size::SMALL);
-    let right_text = match &row.right {
-        RowRight::Age(a) => a.clone(),
-        RowRight::Machine { name, muted } => if *muted { format!("{name} · muted") } else { name.clone() },
-        RowRight::Until(u) => u.clone(),
-    };
-    let g = ui.fonts_mut(|f| f.layout_no_wrap(right_text, font.clone(), p.text2));
-    let rx = rect.right() - 8.0 - g.size().x;
-    ui.painter().galley(pos2(rx, cy - g.size().y / 2.0), g, p.text2);
-    // The PR badge (D119, on line 1 before the time): the title gives way, never the badge.
+    let menu_open = (app.ui.menu == Some(Menu::Context(row.key.clone())) || app.ui.menu == Some(Menu::Selection(row.key.clone()))) && ux_side::holds_menu("side");
+    let anchor = format!("sidebar.row.{}", row.key);
+    let mut st = ux_side::state(&resp, &anchor);
+    st.selected = is_sel;
+    st.multi = multi;
+    st.unread = row.display.unseen;
+    st.open |= menu_open;
+    st.hovered |= menu_open;
+    // The pull request (D119) as a bare link in the meta line.
     app.ui.pr_visible.push(row.key.clone());
-    let mut title_end = rx;
-    if let Some(b) = yaac_core::pr::badge_of(&app.client.state, &row.key) {
-        title_end = crate::pr_ui::badge(ui, app, &row.key, &b, rx - 6.0, cy, "side", actions) - 2.0;
+    let badge = yaac_core::pr::badge_of(&app.client.state, &row.key);
+    let view = yaac_core::row_view::sidebar_row(&app.client.state, s, row);
+    let painted = ux_side::view_row(ui, &p, rect, st, &view, 0);
+    ux_side::record_visible(ui, anchor, painted.row);
+    mark_tip(ui, &app.client.state, &row.key, &row.display, painted.lead);
+    let key = row.key.clone();
+    if let (Some(b), Some(pr)) = (&badge, painted.pr) {
+        crate::pr_ui::link(ui, app, &key, b, pr, painted.pr_more, "side", actions);
     }
-    if let Some(l2) = &row.line2 {
-        // Line 2: the harness logo, the branch, then file counts in git colours, then commits
-        // ahead and behind; the workers sit at the right edge, under the time. Every count
-        // only when non-zero. Narrow, the branch is ellipsised and every mark stays (D115).
-        let y2 = rect.top() + 32.0;
-        let mut right = rect.right() - 8.0;
-        if l2.workers > 0 {
-            let g = ui.fonts_mut(|f| f.layout_no_wrap(l2.workers.to_string(), font.clone(), p.text2));
-            right -= g.size().x;
-            ui.painter().galley(pos2(right, y2 - g.size().y / 2.0), g, p.text2);
-            right -= 16.0;
-            icons::people(ui.painter(), pos2(right + 7.0, y2), 13.0, p.text2);
-            right -= 6.0;
-        }
-        let small = theme::ui(size::SMALL - 0.5);
-        git_marks(ui, &p, l2, title_x, y2, right, &small);
-    }
-    let color = if s.kind == SectionKind::Muted { p.text2 } else { p.text };
-    let forked = app.client.state.summary(&row.key).is_some_and(|s| s.forked_from.is_some());
-    let tw_room = title_width(title_end - title_x, &[if forked { 18.0 } else { 0.0 }], 8.0);
-    let tg = widgets::elided(ui, &row.title, &theme::ui(size::UI), color, tw_room.max(1.0));
-    let tw = tg.size().x;
-    ui.painter().galley(pos2(title_x, cy - tg.size().y / 2.0), tg, color);
-    if forked {
-        icons::fork(ui.painter(), pos2(title_x + tw + 10.0, cy), 12.0, p.text2);
-    }
-    if resp.clicked() {
+    // `⋯` in the trailing slot (hover or focus): the row's menu, as a right-click would.
+    let more = ui.interact(painted.more, id.with("more"), Sense::click());
+    if more.clicked() {
+        ux_side::set_menu_anchor(ui.ctx(), painted.more);
+        ux_side::set_menu_owner(Some("side"));
+        let menu = if app.ui.list_sel.len() >= 2 && app.ui.list_sel.contains(&key) { Menu::Selection(key.clone()) } else { Menu::Context(key.clone()) };
+        app.ui.toggle_menu(menu);
+    } else if resp.clicked() {
         // Ctrl+click toggles the row in the selection, Shift+click selects the range from the
         // anchor; a plain click opens the thread and clears the selection (D138).
         let m = ui.input(|i| i.modifiers);
@@ -1153,12 +1371,11 @@ pub(crate) fn row(ui: &mut egui::Ui, app: &mut YaacApp, s: &Section, r: usize, r
             actions.push(if needs { Action::OpenRequest(row.key.clone()) } else { Action::Open(row.key.clone()) });
         }
     }
-    let key = row.key.clone();
     // Right-clicking a row of a selection of two or more opens the selection's menu.
     if app.ui.list_sel.len() >= 2 && app.ui.list_sel.contains(&key) {
-        selection_menu(app, &key, &resp, now, actions);
+        selection_menu(ui, app, &key, &resp, now, actions);
     } else {
-        row_menu(ui, app, &key, &resp, now, actions);
+        row_menu(ui, app, &key, &resp, now, "sidebar.thread", "side", actions);
     }
 }
 
@@ -1173,10 +1390,14 @@ pub(crate) fn mark_tip(ui: &egui::Ui, state: &yaac_core::state::AppState, key: &
     }
 }
 
-/// The selection's menu (D138), opened by right-clicking one of its rows: Archive selected
-/// (N)…, Mute selected (N)…, Unmute selected when any is muted, Clear selection.
-fn selection_menu(app: &mut YaacApp, key: &yaac_core::ThreadKey, resp: &egui::Response, now: i64, actions: &mut Vec<Action>) {
-    if resp.secondary_clicked() {
+/// The selection's menu (D138), opened by right-clicking one of its rows (or its `⋯`, or
+/// Shift+F10): Archive selected (N)…, Mute selected (N)…, Unmute selected when any is muted,
+/// Move selected (N)…, Clear selection.
+fn selection_menu(ui: &egui::Ui, app: &mut YaacApp, key: &yaac_core::ThreadKey, resp: &egui::Response, now: i64, actions: &mut Vec<Action>) {
+    let shift_f10 = resp.has_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::F10));
+    if resp.secondary_clicked() || shift_f10 {
+        ux_side::set_menu_anchor(ui.ctx(), ux_side::opened_at(resp));
+        ux_side::set_menu_owner(Some("side"));
         app.ui.menu = Some(Menu::Selection(key.clone()));
     }
     let mut open = app.ui.menu == Some(Menu::Selection(key.clone()));
@@ -1187,106 +1408,77 @@ fn selection_menu(app: &mut YaacApp, key: &yaac_core::ThreadKey, resp: &egui::Re
     let keys = app.ui.list_sel.in_order(&app.ui.list_order);
     let n = keys.len();
     let any_muted = keys.iter().any(|k| app.client.state.is_muted(k, now));
-    crate::widgets::menu_popup(egui::Popup::from_response(resp), &p)
+    let mut entries = vec![Entry::Item(MenuRow::new(format!("Archive selected ({n})…")).id("bulk.archive")), Entry::Item(MenuRow::new(format!("Mute selected ({n})…")).id("bulk.mute"))];
+    if any_muted {
+        entries.push(Entry::Item(MenuRow::new("Unmute selected").id("bulk.unmute")));
+    }
+    entries.push(Entry::Item(MenuRow::new(format!("Move selected ({n})…")).id("bulk.move")));
+    entries.push(Entry::Gap);
+    entries.push(Entry::Item(MenuRow::new("Clear selection").trailing("Esc").id("clearSelection")));
+    entries.push(Entry::Scope("sidebar.bulk".into()));
+    let mut picked = None;
+    ux_side::placed(ux_side::popup(egui::Popup::from_response(resp)), ux_side::menu_anchor(ui.ctx(), resp.rect))
         .kind(egui::PopupKind::Menu)
-        .align(egui::RectAlign::RIGHT_START)
         .open_bool(&mut open)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
-        .show(|ui| {
-            ui.set_min_width(190.0);
-            if widgets::menu_item(ui, &p, &format!("Archive selected ({n})…"), None, widgets::ItemKind::Normal).clicked() {
-                actions.push(Action::OpenBulkArchive(keys.clone()));
-            }
-            if widgets::menu_item(ui, &p, &format!("Mute selected ({n})…"), None, widgets::ItemKind::Normal).clicked() {
-                actions.push(Action::OpenBulkMute(keys.clone()));
-            }
-            if any_muted && widgets::menu_item(ui, &p, "Unmute selected", None, widgets::ItemKind::Normal).clicked() {
-                actions.push(Action::UnmuteMany(keys.clone()));
-            }
-            if widgets::menu_item(ui, &p, &format!("Move selected ({n})…"), None, widgets::ItemKind::Normal).clicked() {
-                actions.push(Action::OpenMove(keys.clone(), None));
-            }
-            ui.separator();
-            if widgets::menu_item(ui, &p, "Clear selection", Some("Esc"), widgets::ItemKind::Normal).clicked() {
-                actions.push(Action::ClearSelection);
-            }
+        .show_surface("sidebar", |ui| {
+            picked = ux_side::menu_body(ui, &p, egui::Id::unique(("selection-menu", key.to_string())), &entries, 200.0, resp.id);
         });
+    let unmute = usize::from(any_muted);
+    match picked {
+        Some(0) => actions.push(Action::OpenBulkArchive(keys)),
+        Some(1) => actions.push(Action::OpenBulkMute(keys)),
+        Some(2) if any_muted => actions.push(Action::UnmuteMany(keys)),
+        Some(i) if i == 2 + unmute => actions.push(Action::OpenMove(keys, None)),
+        Some(i) if i == 4 + unmute => actions.push(Action::ClearSelection),
+        _ => {}
+    }
     if !open && app.ui.menu == Some(Menu::Selection(key.clone())) {
         app.ui.menu = None;
     }
 }
 
-/// A row's git line from `x` to `right` (D115): the harness logo, the branch (ellipsised to
-/// the room left), then every non-zero count — which always keeps its place.
-pub(crate) fn git_marks(ui: &egui::Ui, p: &crate::theme::Palette, l2: &yaac_core::sidebar::Line2, x0: f32, y2: f32, right: f32, small: &egui::FontId) {
-    let count = |n: u32| ui.fonts_mut(|f| f.layout_no_wrap(n.to_string(), small.clone(), p.text2)).size().x;
-    let parts: [(u32, egui::Color32, u8, f32); 5] = [
-        (l2.added, p.git_added, b'+', 12.0),
-        (l2.modified, p.git_modified, b'.', 12.0),
-        (l2.deleted, p.git_deleted, b'-', 12.0),
-        (l2.ahead, p.text2, b'u', 12.0),
-        (l2.behind, p.text2, b'd', 12.0),
-    ];
-    let widths: Vec<f32> = parts.iter().filter(|q| q.0 > 0).map(|q| q.3 + count(q.0) + 7.0).collect();
-    let tail: f32 = widths.iter().sum();
-    let mut x = x0;
-    crate::agents_ui::harness_mark(ui.painter(), pos2(x + 6.0, y2), 13.0, l2.kind.as_deref(), None, false, p);
-    x += 17.0;
-    if !l2.branch.is_empty() {
-        let room = title_width(right - x, &[13.0, tail], 8.0);
-        if room > 12.0 {
-            icons::branch(ui.painter(), pos2(x + 5.0, y2), 12.0, p.text2);
-            x += 13.0;
-            let g = widgets::elided(ui, &l2.branch, small, p.text2, room);
-            let gw = g.size().x;
-            ui.painter().galley(pos2(x, y2 - g.size().y / 2.0), g, p.text2);
-            x += gw + 8.0;
-        }
-    }
-    // The counts never give way: when the row is too narrow even for them, they keep the
-    // right end and the branch is what disappears.
-    x = x.min(right - tail).max(x0 + 17.0);
-    for (n, col, kind, w) in parts {
-        if n == 0 {
-            continue;
-        }
-        match kind {
-            b'u' => icons::arrow_vertical(ui.painter(), pos2(x + 5.0, y2), 11.0, col, true),
-            b'd' => icons::arrow_vertical(ui.painter(), pos2(x + 5.0, y2), 11.0, col, false),
-            k => icons::git_square(ui.painter(), pos2(x + 5.0, y2), 12.0, col, k as char),
-        }
-        x += w;
-        let g = ui.fonts_mut(|f| f.layout_no_wrap(n.to_string(), small.clone(), col));
-        let gw = g.size().x;
-        ui.painter().galley(pos2(x, y2 - g.size().y / 2.0), g, col);
-        x += gw + 7.0;
-    }
+/// The demo's story (demo only), opened from the Usage and hub popover's "Play the story": the
+/// scenes, then streaming a reply and starting again.
+/// Opens the story's menu from the popover's Play the story. The click that chose it is still
+/// in this pass: the menu must not take it for a click elsewhere and close at once.
+pub(crate) fn open_demo(ctx: &egui::Context, app: &mut YaacApp) {
+    app.ui.toggle_menu(Menu::Demo);
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| d.insert_temp(demo_opened_id(), pass));
 }
 
-fn demo_menu(ui: &mut egui::Ui, app: &mut YaacApp, resp: &egui::Response, actions: &mut Vec<Action>) {
+fn demo_opened_id() -> egui::Id {
+    egui::Id::unique("demo-menu-opened")
+}
+
+pub(crate) fn demo_menu(ui: &mut egui::Ui, app: &mut YaacApp, resp: &egui::Response, actions: &mut Vec<Action>) {
     let mut open = app.ui.menu == Some(Menu::Demo);
-    crate::widgets::menu_popup(egui::Popup::from_response(resp), &app.p)
+    if !open {
+        return;
+    }
+    let pass = ui.ctx().cumulative_pass_nr();
+    let opening = ui.ctx().data(|d| d.get_temp::<u64>(demo_opened_id())) == Some(pass);
+    let close = if opening { egui::PopupCloseBehavior::IgnoreClicks } else { egui::PopupCloseBehavior::CloseOnClick };
+    let p = app.p;
+    let mut entries = vec![Entry::Header("Play the next moment of the story".into())];
+    entries.extend(yaac_core::demo::Scene::ALL.iter().enumerate().map(|(i, s)| Entry::Item(MenuRow::new(s.label()).id(format!("demo.scene.{i}")))));
+    entries.push(Entry::Gap);
+    entries.push(Entry::Item(MenuRow::new("Stream a reply in this thread").id("demo.stream")));
+    entries.push(Entry::Item(MenuRow::new("Start the story again").id("demo.reset")));
+    entries.push(Entry::Scope("sidebar.demo".into()));
+    let n = yaac_core::demo::Scene::ALL.len();
+    ux_side::placed(ux_side::popup(egui::Popup::from_response(resp)), resp.rect)
         .kind(egui::PopupKind::Menu)
-        .align(egui::RectAlign::TOP_START)
         .open_bool(&mut open)
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
-        .show(|ui| {
-            ui.set_min_width(320.0);
-            ui.label(widgets::secondary("Demo: play the next moment of the story", &app.p));
-            for s in yaac_core::demo::Scene::ALL {
-                if ui.button(s.label()).clicked() {
-                    actions.push(Action::Scene(s));
-                }
-            }
-            if ui.button("Stream a reply in this thread").clicked() {
-                actions.push(Action::StreamReply);
-            }
-            if ui.button("Start the story again").clicked() {
-                actions.push(Action::DemoReset);
-            }
+        .close_behavior(close)
+        .show_surface("sidebar", |ui| match ux_side::menu_body(ui, &p, egui::Id::unique("demo-menu"), &entries, 320.0, resp.id) {
+            Some(i) if (1..=n).contains(&i) => actions.push(Action::Scene(yaac_core::demo::Scene::ALL[i - 1])),
+            Some(i) if i == n + 2 => actions.push(Action::StreamReply),
+            Some(i) if i == n + 3 => actions.push(Action::DemoReset),
+            _ => {}
         });
     if !open && app.ui.menu == Some(Menu::Demo) {
         app.ui.menu = None;
     }
-    let _ = ui;
 }

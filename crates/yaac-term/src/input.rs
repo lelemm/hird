@@ -364,11 +364,15 @@ pub struct Paste {
     pub lines: usize,
 }
 
+/// The count used by both the paste guard and its confirmation.
+pub fn paste_line_count(text: &str) -> usize {
+    text.trim_end_matches(['\r', '\n']).split(['\n', '\r']).filter(|line| !line.is_empty()).count().max(1)
+}
+
 /// Paste text (P339): bracketed when the program asked for it (with any ESC removed so the
 /// text cannot end the bracket early); `\r\n` and `\n` become `\r`, what a PTY expects.
 pub fn encode_paste(text: &str, modes: &Modes) -> Paste {
-    let body = text.trim_end_matches(['\r', '\n']);
-    let lines = body.split(['\n', '\r']).filter(|l| !l.is_empty()).count().max(1);
+    let lines = paste_line_count(text);
     let confirm = lines > 1 && !modes.bracketed_paste && !modes.alt_screen;
     let normalized = text.replace("\r\n", "\r").replace('\n', "\r");
     let bytes = if modes.bracketed_paste {

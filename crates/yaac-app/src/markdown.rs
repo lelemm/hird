@@ -6,12 +6,12 @@
 
 use std::collections::HashMap;
 
-use egui::{self, Color32, FontId, text::LayoutJob, vec2};
+use egui::{self, Color32, FontId, Galley, Pos2, Rect, text::LayoutJob};
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 use yaac_protocol::ItemId;
 
 use crate::seltext::SelCx;
-use crate::theme::{self, Palette, size};
+use crate::theme::{self, Palette};
 
 /// A run of inline text with its style.
 #[derive(Clone, Debug, PartialEq)]
@@ -21,6 +21,7 @@ pub(crate) struct Span {
     pub italic: bool,
     pub code: bool,
     pub link: Option<String>,
+    link_start: bool,
 }
 
 /// A block.
@@ -56,6 +57,7 @@ fn parse_with(text: &str, typed: bool) -> Vec<Block> {
     let mut spans: Vec<Span> = Vec::new();
     let (mut bold, mut italic) = (0u32, 0u32);
     let mut link = None;
+    let mut link_start = false;
     let mut code: Option<(String, String)> = None;
     let mut lists: Vec<Option<u64>> = Vec::new();
     let mut item_marker: Option<(u8, String)> = None;
@@ -92,8 +94,9 @@ fn parse_with(text: &str, typed: bool) -> Vec<Block> {
             }
             continue;
         }
-        let push = |spans: &mut Vec<Span>, t: &str, c: bool, b: u32, i: u32, l: Option<&str>| {
-            spans.push(Span { text: t.to_owned(), bold: b > 0, italic: i > 0, code: c, link: l.map(str::to_owned) });
+        let mut push = |spans: &mut Vec<Span>, t: &str, c: bool, b: u32, i: u32, l: Option<&str>| {
+            let link_start = l.is_some() && std::mem::take(&mut link_start);
+            spans.push(Span { text: t.to_owned(), bold: b > 0, italic: i > 0, code: c, link: l.map(str::to_owned), link_start });
         };
         match ev {
             Event::Start(Tag::Paragraph) => {}
@@ -141,7 +144,10 @@ fn parse_with(text: &str, typed: bool) -> Vec<Block> {
             Event::End(TagEnd::Strong) => bold = bold.saturating_sub(1),
             Event::Start(Tag::Emphasis) => italic += 1,
             Event::End(TagEnd::Emphasis) => italic = italic.saturating_sub(1),
-            Event::Start(Tag::Link { dest_url, .. }) => link = Some(dest_url.into_string()),
+            Event::Start(Tag::Link { dest_url, .. }) => {
+                link = Some(dest_url.into_string());
+                link_start = true;
+            }
             Event::End(TagEnd::Link) => link = None,
             Event::Text(t) => push(&mut spans, &t, false, bold, italic, link.as_deref()),
             Event::Code(t) => push(&mut spans, &t, true, bold, italic, link.as_deref()),
@@ -183,8 +189,8 @@ fn parse_with(text: &str, typed: bool) -> Vec<Block> {
                     out.push(Block::Table { head, rows });
                 }
             }
-            Event::SoftBreak => push(&mut spans, if typed { "\n" } else { " " }, false, 0, 0, None),
-            Event::HardBreak => push(&mut spans, "\n", false, 0, 0, None),
+            Event::SoftBreak => push(&mut spans, if typed { "\n" } else { " " }, false, 0, 0, link.as_deref()),
+            Event::HardBreak => push(&mut spans, "\n", false, 0, 0, link.as_deref()),
             Event::Rule => out.push(Block::Rule),
             _ => {}
         }
@@ -251,7 +257,7 @@ impl Parsed {
         }
         let tail = &text[self.stable_end..];
         self.tail = if tail.len() > MAX_TAIL {
-            vec![Block::Para(vec![Span { text: tail.to_owned(), bold: false, italic: false, code: false, link: None }])]
+            vec![Block::Para(vec![Span { text: tail.to_owned(), bold: false, italic: false, code: false, link: None, link_start: false }])]
         } else {
             parse(tail)
         };
@@ -287,13 +293,14 @@ impl Cache {
     }
 }
 
-fn job_for(spans: &[Span], font: &FontId, color: Color32, p: &Palette, wrap: f32) -> LayoutJob {
+fn job_for(spans: &[Span], font: &FontId, color: Color32, wrap: f32) -> LayoutJob {
     let mut job = LayoutJob::default();
     job.wrap.max_width = wrap;
+    let line = role_line(font.size);
     for s in spans {
         let font_id = if s.code {
-            theme::mono(font.size * 0.9)
-        } else if s.bold || s.link.is_some() {
+            theme::mono(code_size(font.size))
+        } else if s.bold {
             theme::bold(font.size)
         } else {
             font.clone()
@@ -302,46 +309,126 @@ fn job_for(spans: &[Span], font: &FontId, color: Color32, p: &Palette, wrap: f32
             font_id,
             color,
             italics: s.italic,
-            line_height: Some(font.size * 1.45),
+            // The surrounding text's line governs, inline code's too.
+            line_height: Some(line),
             ..Default::default()
         };
         if s.code {
-            fmt.background = p.code_bg;
-            fmt.expand_bg = 1.0;
+            // The ground is painted after layout ([`paint_code_grounds`]): rounded, and
+            // adding nothing to the advance or the line. This marks the section for it.
+            fmt.expand_bg = CODE_GROUND;
         }
         job.append(&s.text, 0.0, fmt);
     }
     job
 }
 
-/// Draw a styled prose slice beside an inline agent pill.
-pub(crate) fn chat_span(ui: &mut egui::Ui, sc: &mut SelCx<'_>, span: &Span, text: &str, font: &FontId, p: &Palette) {
-    if text.is_empty() { return; }
-    let slice = Span { text: text.to_owned(), ..span.clone() };
-    sc.job(ui, job_for(&[slice], font, p.text, p, ui.available_width()), p.text);
+/// Marks an inline code section of a layout job (its `expand_bg`, unused while the section has
+/// no background of its own): [`paint_code_grounds`] paints its ground, this far beyond the run
+/// on each side.
+const CODE_GROUND: f32 = 2.0;
+
+/// Inline code's ground (spec: paint only): a rounded rectangle (radius 4) under each line
+/// fragment of each code run, 2 beyond it horizontally, as high as the code's own font box. It
+/// adds nothing to the text's advance or line height, so wrapping is the plain text's.
+pub(crate) fn paint_code_grounds(painter: &egui::Painter, pos: egui::Pos2, galley: &egui::Galley, fill: Color32) {
+    use egui::Rect;
+    use yaac_core::design::control::CHECK_RADIUS;
+    let job = &galley.job;
+    let code: Vec<std::ops::Range<usize>> = job
+        .sections
+        .iter()
+        .filter(|sec| sec.format.background == Color32::TRANSPARENT && (sec.format.expand_bg - CODE_GROUND).abs() < f32::EPSILON)
+        .map(|sec| {
+            // Byte range to char range.
+            let (a, b) = (sec.byte_range.start.0, sec.byte_range.end.0);
+            let start = job.text[..a].chars().count();
+            start..start + job.text[a..b].chars().count()
+        })
+        .collect();
+    if code.is_empty() {
+        return;
+    }
+    let run_of = |c: usize| code.iter().position(|r| r.contains(&c));
+    let mut ch = 0;
+    for placed in &galley.rows {
+        let mut run: Option<(usize, Rect)> = None;
+        let flush = |run: &mut Option<(usize, Rect)>| {
+            if let Some((_, r)) = run.take() {
+                let r = Rect::from_min_max(egui::pos2(r.left() - CODE_GROUND, r.top()), egui::pos2(r.right() + CODE_GROUND, r.bottom())).translate(pos.to_vec2());
+                painter.rect_filled(r, CHECK_RADIUS, fill);
+            }
+        };
+        for g in &placed.row.glyphs {
+            // The code font's own box (its ascent and height), not the paragraph's line.
+            let rect = Rect::from_min_size(g.pos - egui::vec2(0.0, g.font_ascent), egui::vec2(g.advance_width, g.font_height)).translate(placed.pos.to_vec2());
+            match (run_of(ch), &mut run) {
+                (Some(i), Some((j, r))) if i == *j => *r = r.union(rect),
+                (Some(i), _) => {
+                    flush(&mut run);
+                    run = Some((i, rect));
+                }
+                (None, _) => flush(&mut run),
+            }
+            ch += 1;
+        }
+        flush(&mut run);
+        if placed.ends_with_newline {
+            ch += 1;
+        }
+    }
 }
 
-/// Inline markdown in a single string (tool titles, message bodies).
-pub(crate) fn inline_job(text: &str, font: &FontId, color: Color32, p: &Palette, wrap: f32) -> LayoutJob {
-    let spans: Vec<Span> = parse(text)
+/// The line height of the type role at `size` (message 15/22, UI 14/20, caption 12/16, …).
+fn role_line(size: f32) -> f32 {
+    use yaac_core::design::text::{CAPTION, MESSAGE, MONO, SECTION, TITLE, UI};
+    [CAPTION, UI, MESSAGE, SECTION, TITLE, MONO]
+        .into_iter()
+        .find(|t| (t.size - size).abs() < 0.01)
+        .map_or((size * 1.45).round(), |t| t.line)
+}
+
+/// Inline code's size in text of `size`: the mono role (13), never larger than the text
+/// around it and never under 12 (12 in caption text).
+fn code_size(size: f32) -> f32 {
+    use yaac_core::design::text::{CAPTION, MONO};
+    MONO.size.min(size).max(CAPTION.size)
+}
+
+/// Draw a styled run beside an inline agent reference.
+pub(crate) fn chat_span(ui: &mut egui::Ui, sc: &mut SelCx<'_>, span: &Span, text: &str, font: &FontId, p: &Palette) {
+    if text.is_empty() {
+        return;
+    }
+    let spans = [Span { text: text.to_owned(), ..span.clone() }];
+    inline(ui, sc, job_for(&spans, font, p.text, ui.available_width()), &spans, 0, (p.text, true));
+}
+
+fn inline_spans(text: &str) -> Vec<Span> {
+    parse(text)
         .into_iter()
         .flat_map(|b| match b {
             Block::Para(s) | Block::Heading(_, s) | Block::Quote(s) | Block::Item { spans: s, .. } => s,
-            Block::Code { text, .. } => vec![Span { text, bold: false, italic: false, code: true, link: None }],
+            Block::Code { text, .. } => vec![Span { text, bold: false, italic: false, code: true, link: None, link_start: false }],
             Block::Rule => vec![],
             Block::Table { head, rows } => {
                 let mut out = Vec::new();
                 for cell in head.into_iter().chain(rows.into_iter().flatten()) {
                     if !out.is_empty() {
-                        out.push(Span { text: " · ".into(), bold: false, italic: false, code: false, link: None });
+                        out.push(Span { text: " · ".into(), bold: false, italic: false, code: false, link: None, link_start: false });
                     }
                     out.extend(cell);
                 }
                 out
             }
         })
-        .collect();
-    job_for(&spans, font, color, p, wrap)
+        .collect()
+}
+
+/// Selectable inline Markdown in a tool title or a mesh message.
+pub(crate) fn show_inline(ui: &mut egui::Ui, sc: &mut SelCx<'_>, text: &str, font: &FontId, color: Color32, prose: bool) {
+    let spans = inline_spans(text);
+    inline(ui, sc, job_for(&spans, font, color, ui.available_width()), &spans, 0, (color, prose));
 }
 
 const KEYWORDS: &[&str] = &[
@@ -427,7 +514,7 @@ pub(crate) fn plain_parts(blocks: &[&Block]) -> Vec<String> {
 /// are near the truth before it is measured. Cheap: one pass over the text, no parse.
 pub(crate) fn guess_height(text: &str, width: f32, char_w: f32, font_size: f32, gap: f32) -> f32 {
     let line = font_size * 1.45;
-    let code_line = size::MONO * 1.55;
+    let code_line = yaac_core::design::text::MONO.line;
     let per = (width / char_w.max(1.0)).max(8.0);
     let (mut h, mut blocks, mut code, mut para) = (0.0_f32, 0_u16, false, false);
     for l in text.split('\n') {
@@ -464,16 +551,74 @@ pub(crate) fn guess_height(text: &str, width: f32, char_w: f32, font_size: f32, 
 
 /// Draw blocks. `color` is the prose colour (primary, or secondary for inherited history).
 /// Text is drawn through `sc`, so it can be selected across items.
+/// Lay out and register the text as a single selectable part.
+fn inline(ui: &mut egui::Ui, sc: &mut SelCx<'_>, job: LayoutJob, spans: &[Span], leading: usize, ink: (Color32, bool)) {
+    let (color, _) = ink;
+    let galley = ui.fonts_mut(|f| f.layout_job(job));
+    let response = sc.label(ui, galley.clone(), color);
+    inline_links(ui, sc, spans, leading, &galley, response.rect.min, ink);
+}
+
+/// A wrapped link has a separate hit for each line and one keyboard focus stop.
+#[allow(clippy::too_many_arguments, reason = "the text already has a positioned galley")]
+fn inline_links(ui: &egui::Ui, sc: &mut SelCx<'_>, spans: &[Span], leading: usize, galley: &Galley, at: Pos2, ink: (Color32, bool)) {
+    if spans.iter().all(|span| span.link.is_none()) {
+        return;
+    }
+    let mut offset = leading;
+    let mut spans = spans.iter().peekable();
+    while let Some(span) = spans.next() {
+        let start = offset;
+        offset += span.text.chars().count();
+        let Some(url) = span.link.as_deref() else { continue };
+        let mut label = span.text.clone();
+        while let Some(next) = spans.peek().filter(|s| !s.link_start && s.link.as_deref() == Some(url)) {
+            offset += next.text.chars().count();
+            label.push_str(&next.text);
+            spans.next();
+        }
+        let mut row_start = 0;
+        let mut fragments = Vec::new();
+        for row in &galley.rows {
+            let a = start.saturating_sub(row_start);
+            let b = offset.saturating_sub(row_start).min(row.glyphs.len());
+            if a < b {
+                let fragment = row.glyphs[a..b].iter().fold(Rect::NOTHING, |r, g| r.union(g.logical_rect()));
+                let ink = fragment.translate(at.to_vec2() + row.pos.to_vec2());
+                let baseline = at.y + row.pos.y + row.glyphs[a].pos.y;
+                fragments.push((ink, baseline));
+            }
+            row_start += row.char_count_including_newline().0;
+            if row_start >= offset {
+                break;
+            }
+        }
+        sc.inline_link(ui, start, url, &label, &fragments, ink);
+    }
+}
+
 pub(crate) fn show(ui: &mut egui::Ui, sc: &mut SelCx<'_>, blocks: &[&Block], p: &Palette, color: Color32, font_size: f32) {
     let width = ui.available_width();
     let font = theme::ui(font_size);
+    // The gaps between blocks are explicit (12, 4 in a list): nothing added between widgets.
+    let spacing = ui.spacing().item_spacing.y;
+    ui.spacing_mut().item_spacing.y = 0.0;
+    show_blocks(ui, sc, blocks, p, color, font_size, width, &font);
+    ui.spacing_mut().item_spacing.y = spacing;
+}
+
+#[allow(clippy::too_many_arguments, reason = "the drawing context of the blocks")]
+fn show_blocks(ui: &mut egui::Ui, sc: &mut SelCx<'_>, blocks: &[&Block], p: &Palette, color: Color32, font_size: f32, width: f32, font: &FontId) {
+    let font = font.clone();
     for (n, b) in blocks.iter().enumerate() {
+        // Paragraphs and blocks 12 apart; the items of one list closer (spec-shell §4).
         if n > 0 {
-            ui.add_space(6.0);
+            let list = matches!(b, Block::Item { .. }) && matches!(blocks[n - 1], Block::Item { .. });
+            ui.add_space(if list { yaac_core::design::space::XS } else { yaac_core::design::space::M });
         }
         match b {
             Block::Para(s) => {
-                sc.job(ui, job_for(s, &font, color, p, width), color);
+                inline(ui, sc, job_for(s, &font, color, width), s, 0, (color, color == p.text));
             }
             Block::Heading(level, s) => {
                 let size = match level {
@@ -481,13 +626,13 @@ pub(crate) fn show(ui: &mut egui::Ui, sc: &mut SelCx<'_>, blocks: &[&Block], p: 
                     2 => font_size + 3.0,
                     _ => font_size + 1.0,
                 };
-                let mut job = job_for(s, &theme::bold(size), color, p, width);
+                let mut job = job_for(s, &theme::bold(size), color, width);
                 for sec in &mut job.sections {
                     if !sec.format.font_id.family.eq(&egui::FontFamily::Monospace) {
                         sec.format.font_id = theme::bold(size);
                     }
                 }
-                sc.job(ui, job, color);
+                inline(ui, sc, job, s, 0, (color, false));
             }
             Block::Item { depth, marker, spans } => {
                 ui.horizontal_top(|ui| {
@@ -500,17 +645,17 @@ pub(crate) fn show(ui: &mut egui::Ui, sc: &mut SelCx<'_>, blocks: &[&Block], p: 
                         0.0,
                         egui::TextFormat { font_id: font.clone(), color: p.text2, line_height: Some(font.size * 1.45), ..Default::default() },
                     );
-                    let rest = job_for(spans, &font, color, p, f32::INFINITY);
+                    let rest = job_for(spans, &font, color, f32::INFINITY);
                     for sec in rest.sections {
                         job.append(&rest.text[sec.byte_range.start.0..sec.byte_range.end.0], 0.0, sec.format);
                     }
                     job.wrap.max_width = ui.available_width();
-                    sc.job(ui, job, color);
+                    inline(ui, sc, job, spans, marker.chars().count() + 1, (color, color == p.text));
                 });
             }
             Block::Quote(s) => {
                 egui::Frame::NONE.inner_margin(egui::Margin { left: 12, right: 0, top: 0, bottom: 0 }).show(ui, |ui| {
-                    sc.job(ui, job_for(s, &font, p.text2, p, width - 12.0), p.text2);
+                    inline(ui, sc, job_for(s, &font, p.text2, width - 12.0), s, 0, (p.text2, false));
                 });
             }
             Block::Rule => {
@@ -526,53 +671,104 @@ pub(crate) fn show(ui: &mut egui::Ui, sc: &mut SelCx<'_>, blocks: &[&Block], p: 
     }
 }
 
-/// A markdown table: a grid with a bold header row and a hairline under it, no other rules
-/// (the visual direction: no boxes). Columns share the width; a long cell wraps within its
-/// column. Every cell is its own selectable part (see [`plain_parts`]).
+/// A markdown table (the table ruling, both renderers): every column but the last as wide as
+/// its content (header or widest cell), capped at an equal share of the table's width (then
+/// its cells wrap); the last column takes the remaining width and wraps there. Cells 8 x 12:
+/// the first column flush on the column's left edge, 12 between columns and on the right,
+/// 16 between rows. The header bold, one hairline under it across the table, no other lines.
+/// Every cell is its own selectable part, in reading order (see [`plain_parts`]).
 #[allow(clippy::too_many_arguments, reason = "the drawing context of one block")]
-fn table(ui: &mut egui::Ui, sc: &mut SelCx<'_>, head: &[Vec<Span>], rows: &[Vec<Vec<Span>>], p: &Palette, color: Color32, font: &FontId, width: f32, n: usize) {
+fn table(ui: &mut egui::Ui, sc: &mut SelCx<'_>, head: &[Vec<Span>], rows: &[Vec<Vec<Span>>], p: &Palette, color: Color32, font: &FontId, width: f32, _n: usize) {
+    use yaac_core::design::{line, space};
+    const GAP: f32 = space::M;
+    const ROW_PAD: f32 = space::S;
     let cols = head.len().max(rows.iter().map(Vec::len).max().unwrap_or(0)).max(1);
-    const GAP: f32 = 18.0;
-    #[allow(clippy::cast_precision_loss, reason = "a handful of columns")]
-    let col_w = ((width - GAP * (cols - 1) as f32) / cols as f32).max(60.0);
     let bold = theme::bold(font.size);
-    let header_rect = std::cell::Cell::new(None::<egui::Rect>);
-    egui::Grid::new(ui.scope_id().with(("md-table", n))).num_columns(cols).spacing(vec2(GAP, 6.0)).max_col_width(col_w).show(ui, |ui| {
+    fn cell(row: &[Vec<Span>], c: usize) -> &[Span] {
+        row.get(c).map_or(&[][..], Vec::as_slice)
+    }
+    let header_job = |spans: &[Span], w: f32| {
+        let mut job = job_for(spans, &bold, color, w);
+        for sec in &mut job.sections {
+            if !sec.format.font_id.family.eq(&egui::FontFamily::Monospace) {
+                sec.format.font_id = bold.clone();
+            }
+        }
+        job
+    };
+    // Column widths: content-sized, capped at an equal share; the last takes what remains.
+    #[allow(clippy::cast_precision_loss, reason = "a handful of columns")]
+    let share = ((width - GAP * cols as f32) / cols as f32).max(space::XXL);
+    let natural = |c: usize| -> f32 {
+        let mut w = 0.0_f32;
         if !head.is_empty() {
-            for c in 0..cols {
-                let cell = head.get(c).map_or(&[][..], Vec::as_slice);
-                let mut job = job_for(cell, &bold, color, p, col_w);
-                for sec in &mut job.sections {
-                    if !sec.format.font_id.family.eq(&egui::FontFamily::Monospace) {
-                        sec.format.font_id = bold.clone();
-                    }
-                }
-                let r = sc.job(ui, job, color);
-                header_rect.set(Some(header_rect.get().map_or(r.rect, |h| h.union(r.rect))));
-            }
-            ui.end_row();
+            w = w.max(ui.fonts_mut(|f| f.layout_job(header_job(cell(head, c), f32::INFINITY))).size().x);
         }
-        for row in rows {
-            for c in 0..cols {
-                let cell = row.get(c).map_or(&[][..], Vec::as_slice);
-                sc.job(ui, job_for(cell, font, color, p, col_w), color);
-            }
-            ui.end_row();
+        for r in rows {
+            w = w.max(ui.fonts_mut(|f| f.layout_job(job_for(cell(r, c), font, color, f32::INFINITY))).size().x);
         }
-    });
-    if let Some(h) = header_rect.get() {
-        let y = h.bottom() + 3.0;
-        ui.painter().hline(h.left()..=(h.left() + width).min(ui.max_rect().right()), y, egui::Stroke::new(1.0, p.border));
+        w.ceil()
+    };
+    let mut widths: Vec<f32> = (0..cols.saturating_sub(1)).map(|c| natural(c).min(share)).collect();
+    #[allow(clippy::cast_precision_loss, reason = "a handful of columns")]
+    let used: f32 = widths.iter().sum::<f32>() + GAP * cols as f32;
+    widths.push((width - used).max(space::XXL));
+    // Lay every row out, then allocate the table and paint it.
+    let lay_row = |ui: &egui::Ui, row: &[Vec<Span>], header: bool| -> Vec<std::sync::Arc<egui::Galley>> {
+        (0..cols)
+            .map(|c| {
+                let job = if header { header_job(cell(row, c), widths[c]) } else { job_for(cell(row, c), font, color, widths[c]) };
+                ui.fonts_mut(|f| f.layout_job(job))
+            })
+            .collect()
+    };
+    let mut laid: Vec<(Vec<std::sync::Arc<egui::Galley>>, bool)> = Vec::new();
+    if !head.is_empty() {
+        laid.push((lay_row(ui, head, true), true));
+    }
+    for r in rows {
+        laid.push((lay_row(ui, r, false), false));
+    }
+    let heights: Vec<f32> = laid.iter().map(|(gs, _)| gs.iter().map(|g| g.size().y).fold(0.0_f32, f32::max)).collect();
+    #[allow(clippy::cast_precision_loss, reason = "a table's rows")]
+    let total = heights.iter().sum::<f32>() + 2.0 * ROW_PAD * heights.len().saturating_sub(1) as f32;
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, total), egui::Sense::hover());
+    resp.on_hover_cursor(egui::CursorIcon::Text);
+    let mut y = rect.top();
+    for (n, ((gs, header), h)) in laid.into_iter().zip(&heights).enumerate() {
+        let mut x = rect.left();
+        for (c, g) in gs.into_iter().enumerate() {
+            let at = egui::pos2(x, y);
+            sc.paint(ui, at, g.clone(), color);
+            let spans = if header { cell(head, c) } else { cell(&rows[n - usize::from(!head.is_empty())], c) };
+            inline_links(ui, sc, spans, 0, &g, at, (color, !header && color == p.text));
+            x += widths[c] + GAP;
+        }
+        y += h;
+        if header {
+            // The hairline in the middle of the 16 under the header, across the table.
+            ui.painter().hline(rect.x_range(), y + ROW_PAD, egui::Stroke::new(line::HAIRLINE, p.border));
+        }
+        if n + 1 < heights.len() {
+            y += 2.0 * ROW_PAD;
+        }
     }
 }
 
-/// A code block: faint fill, no outline, line numbers beside (not part of the selectable or
-/// copied text), and a copy button at the top right.
+/// A code block (spec-shell §4): the code fill, radius 8, padding 12, mono 13/20, line numbers
+/// in caption secondary beside it (not part of the selectable or copied text), and `Copy` — a
+/// small quiet button in a slot reserved at the top right, shown on hover or focus.
 pub(crate) fn code_block(ui: &mut egui::Ui, sc: &mut SelCx<'_>, text: &str, p: &Palette) {
-    let font = theme::mono(size::MONO);
-    let line_h = size::MONO * 1.55;
+    use yaac_core::design::{radius, space, text as tx};
+    let font = theme::mono(tx::MONO.size);
+    let line_h = tx::MONO.line;
     let fmt = |c: Color32| egui::TextFormat { font_id: font.clone(), color: c, line_height: Some(line_h), ..Default::default() };
-    let frame = egui::Frame::NONE.fill(p.code_bg).corner_radius(5).inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
+    let num_fmt = egui::TextFormat { font_id: theme::ui(tx::CAPTION.size), color: p.text2, line_height: Some(line_h), valign: egui::Align::Center, ..Default::default() };
+    #[allow(clippy::cast_possible_truncation, reason = "a token")]
+    let pad = space::M as i8;
+    #[allow(clippy::cast_possible_truncation, reason = "a button's width")]
+    let slot = (copy_width(ui) + space::S) as i8;
+    let frame = egui::Frame::NONE.fill(p.code_bg).corner_radius(radius::CARD).inner_margin(egui::Margin { left: pad, right: pad + slot, top: pad, bottom: pad }).show(ui, |ui| {
         ui.set_width(ui.available_width());
         let lines: Vec<&str> = text.split('\n').collect();
         let digits = lines.len().to_string().len();
@@ -580,7 +776,7 @@ pub(crate) fn code_block(ui: &mut egui::Ui, sc: &mut SelCx<'_>, text: &str, p: &
         let mut code = LayoutJob::default();
         for (i, line) in lines.iter().enumerate() {
             let last = i + 1 == lines.len();
-            numbers.append(&format!("{:>digits$}{}", i + 1, if last { "" } else { "\n" }), 0.0, fmt(p.text2));
+            numbers.append(&format!("{:>digits$}{}", i + 1, if last { "" } else { "\n" }), 0.0, num_fmt.clone());
             let hl = highlight(line, p, &font);
             for mut sec in hl.sections {
                 sec.format.line_height = Some(line_h);
@@ -591,7 +787,7 @@ pub(crate) fn code_block(ui: &mut egui::Ui, sc: &mut SelCx<'_>, text: &str, p: &
             }
         }
         ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = 14.0;
+            ui.spacing_mut().item_spacing.x = space::M;
             let ng = ui.fonts_mut(|f| f.layout_job(numbers));
             let (r, _) = ui.allocate_exact_size(ng.size(), egui::Sense::hover());
             ui.painter().galley(r.min, ng, p.text2);
@@ -605,19 +801,28 @@ pub(crate) fn code_block(ui: &mut egui::Ui, sc: &mut SelCx<'_>, text: &str, p: &
 /// Screenshots: draw every copy button as if the pointer were over its block.
 pub(crate) const FORCE_COPY_BUTTONS: &str = "force-copy-buttons";
 
-/// The copy button at the top right of `block`: shown while the pointer is over the block, or
-/// while it has keyboard focus (it is always in the focus order); reads "Copied" for a moment
-/// after use. Drawn without an outline: a faint fill under it.
+/// The width of the `Copy` button (a small quiet button, caption text).
+pub(crate) fn copy_width(ui: &egui::Ui) -> f32 {
+    let g = ui.fonts_mut(|f| f.layout_no_wrap("Copied".to_owned(), theme::ui(yaac_core::design::text::CAPTION.size), Color32::WHITE));
+    g.size().x + yaac_core::design::control::PAD_X_SMALL * 2.0
+}
+
+/// `Copy` at the top right of `block`, 8 in from its corner: a small quiet button (24 high,
+/// caption text, hover fill), shown while the pointer is over the block or while it has
+/// keyboard focus (it is always in the focus order); reads "Copied" for a moment after use.
 pub(crate) fn copy_button(ui: &mut egui::Ui, p: &Palette, block: egui::Rect, text: &str, id: egui::Id) {
+    let _ = copy_button_box(ui, p, block, text, id);
+}
+
+pub(crate) fn copy_button_box(ui: &mut egui::Ui, p: &Palette, block: egui::Rect, text: &str, id: egui::Id) -> Option<crate::ux::Painted> {
+    use yaac_core::design::{control, space, text as tx};
     const SHOWN_FOR: f64 = 1.5;
     let now = ui.input(|i| i.time);
     let copied_at: Option<f64> = ui.data(|d| d.get_temp(id));
     let copied = copied_at.is_some_and(|t| now - t < SHOWN_FOR);
     let label = if copied { "Copied" } else { "Copy" };
-    let font = theme::ui(size::SMALL);
-    let g = ui.fonts_mut(|f| f.layout_no_wrap(label.to_owned(), font, p.text2));
-    let size = egui::vec2(g.size().x + 30.0, 22.0);
-    let rect = egui::Rect::from_min_size(egui::pos2(block.right() - size.x - 6.0, block.top() + 6.0), size);
+    let size = egui::vec2(copy_width(ui), control::HEIGHT_SMALL);
+    let rect = egui::Rect::from_min_size(egui::pos2(block.right() - size.x - space::S, block.top() + space::S), size);
     let resp = ui.interact(rect, id, egui::Sense::click());
     let force = ui.data(|d| d.get_temp::<bool>(egui::Id::unique(FORCE_COPY_BUTTONS))).unwrap_or(false);
     let show = force || copied || resp.has_focus() || ui.rect_contains_pointer(block);
@@ -628,25 +833,26 @@ pub(crate) fn copy_button(ui: &mut egui::Ui, p: &Palette, block: egui::Rect, tex
         // One repaint when "Copied" should read "Copy" again.
         ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(SHOWN_FOR));
     }
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
     if !show {
-        return;
+        return None;
     }
-    let pa = ui.painter();
-    pa.rect_filled(rect, 5.0, if resp.hovered() || resp.has_focus() { p.faint } else { p.code_bg });
-    let c = p.text2;
-    let ic = egui::pos2(rect.left() + 13.0, rect.center().y);
-    if copied {
-        crate::icons::check(pa, ic, 12.0, c);
-    } else {
-        crate::icons::copy(pa, ic, 12.0, c);
+    let st = crate::ux::interaction(&resp);
+    let fill = if st.pressed { Some(p.pressed) } else if st.hovered { Some(p.hover) } else { None };
+    if let Some(f) = fill {
+        ui.painter().rect_filled(rect, yaac_core::design::radius::CONTROL, f);
     }
-    pa.galley(egui::pos2(rect.left() + 23.0, rect.center().y - g.size().y / 2.0), g, c);
-    if resp.has_focus() {
-        crate::widgets::focus_ring(ui, rect, p);
+    let g = ui.fonts_mut(|f| f.layout_no_wrap(label.to_owned(), theme::ui(tx::CAPTION.size), p.text2));
+    let at = egui::pos2(rect.left() + control::PAD_X_SMALL, rect.center().y - g.size().y / 2.0);
+    let ink = egui::Rect::from_min_size(at, g.size());
+    ui.painter().galley(at, g, p.text2);
+    if st.focused {
+        crate::ux::focus_ring(ui.painter(), rect, p.focus);
     }
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
+    Some(crate::ux::Painted { visual: rect, hit: rect, text: Some(ink) })
 }
 
 /// The width paragraphs and headings take laid out on one line each, as [`show`] would draw
@@ -657,14 +863,14 @@ pub(crate) fn natural_width(ui: &egui::Ui, blocks: &[&Block], p: &Palette, font_
     let mut w: f32 = 0.0;
     for b in blocks {
         let job = match b {
-            Block::Para(s) => job_for(s, &font, p.text, p, f32::INFINITY),
+            Block::Para(s) => job_for(s, &font, p.text, f32::INFINITY),
             Block::Heading(level, s) => {
                 let size = match level {
                     1 => font_size + 5.0,
                     2 => font_size + 3.0,
                     _ => font_size + 1.0,
                 };
-                job_for(s, &theme::bold(size), p.text, p, f32::INFINITY)
+                job_for(s, &theme::bold(size), p.text, f32::INFINITY)
             }
             Block::Rule => continue,
             _ => return None,

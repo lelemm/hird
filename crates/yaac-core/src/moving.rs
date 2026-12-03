@@ -401,6 +401,63 @@ impl MoveDialog {
         let Some(folder) = self.folder(state) else { return false };
         self.moves(state).iter().any(|(k, _)| changes_folder(state, k, &folder))
     }
+    /// The dialog (screens 78, 79) on the dialog host: the machine as a fact (never chosen),
+    /// `project` and `worktree` selectors (the worktree's off, with why, when the project has
+    /// no other checkout), what happens to the working directory, who is left out, `move`
+    /// (Enter) and Cancel — or only Close when nothing can move.
+    pub fn view(&self, state: &AppState) -> crate::dialog_view::DialogView {
+        use crate::dialog_view::{Action, Block, DialogView, DialogWidth, MenuEntry, Selector};
+        let mut v = DialogView::new("move", self.title.clone(), DialogWidth::Form);
+        v.body.push(Block::fact("Machine", state.target_name(&self.target)).with_caption(Some("A thread stays on its machine")));
+        if let Some(b) = &self.blocked {
+            v.body.push(Block::warning(b.clone()));
+            v.actions = vec![Action::close()];
+            return v;
+        }
+        let menu = self
+            .projects(state)
+            .into_iter()
+            .map(|c| MenuEntry::Item { checked: self.project.as_deref() == Some(c.id.as_str()), id: format!("move.project.{}", c.id), label: c.name, trailing: None, detail: Some(c.folder), disabled: None })
+            .collect();
+        v.body.push(Block::Selector(Selector { name: "project".into(), label: "Project".into(), value: self.project_label(state), reason: None, menu, caption: None }));
+        let trees = self.worktrees(state);
+        let (menu, reason) = if trees.len() > 1 {
+            let menu = trees
+                .iter()
+                .map(|w| MenuEntry::Item {
+                    id: format!("move.worktree.{}", if w.own { "own" } else { w.root.as_str() }),
+                    label: if w.own { format!("{} · the project's own", w.label) } else { w.label.clone() },
+                    checked: if w.own { self.worktree.is_none() } else { self.worktree.as_deref() == Some(w.root.as_str()) },
+                    trailing: None,
+                    detail: Some(w.root.clone()),
+                    disabled: None,
+                })
+                .collect();
+            (menu, None)
+        } else {
+            (Vec::new(), Some(if trees.is_empty() { "This project is not in git." } else { "YAAC knows no other checkout of this project here." }.to_owned()))
+        };
+        v.body.push(Block::Selector(Selector { name: "worktree".into(), label: "Worktree".into(), value: self.worktree_label(state), caption: reason.clone(), reason, menu }));
+        let sentence = self.sentence(state);
+        if !sentence.is_empty() {
+            v.body.push(Block::info(sentence));
+        }
+        if let Some(why) = &self.skipped {
+            v.body.push(Block::info(format!("{why}.")));
+        }
+        // Why Move is off is the sentence above ("It is already there.").
+        v.actions = vec![Action::primary("move", "Move").disabled((!self.can_move(state)).then(String::new)), Action::cancel()];
+        v
+    }
+
+    /// Applies a choice of the `project` or `worktree` selector.
+    pub fn choose(&mut self, state: &AppState, item: &str) {
+        if let Some(id) = item.strip_prefix("move.project.") {
+            self.set_project(id);
+        } else if let Some(root) = item.strip_prefix("move.worktree.") {
+            self.set_worktree(state, (root != "own").then_some(root));
+        }
+    }
 }
 
 // ── Drag and drop ────────────────────────────────────────────────────────────────────────
@@ -409,6 +466,32 @@ impl MoveDialog {
 /// level: grouped by machine alone (or not at all) there is nothing to move to.
 pub fn can_drag(grouping: Grouping) -> bool {
     grouping.project || grouping.worktree
+}
+
+pub const UNDO: &str = "Undo";
+pub const UNDO_HINT: &str = "Put them back where they were";
+
+/// The hit-transparent preview shown when rows are dragged over a destination.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct DragGhost {
+    pub title: String,
+    pub hint: Option<String>,
+    pub refused: bool,
+    pub hit_test_transparent: bool,
+}
+
+pub fn drag_ghost(state: &AppState, keys: &[ThreadKey], drop: &Drop) -> DragGhost {
+    let title = match keys {
+        [one] => state.summary(one).map_or_else(|| "1 thread".to_owned(), |s| s.title.clone()),
+        many => format!("{} threads", many.len()),
+    };
+    let hint = match drop {
+        Drop::Move { label, confirm: true, .. } => Some(format!("Move to {label}…")),
+        Drop::Move { label, .. } => Some(format!("Move to {label}")),
+        Drop::Refused(why) => Some(why.clone()),
+        Drop::Nothing => None,
+    };
+    DragGhost { title, hint, refused: matches!(drop, Drop::Refused(_)), hit_test_transparent: true }
 }
 
 /// What dropping dragged rows on a section does.

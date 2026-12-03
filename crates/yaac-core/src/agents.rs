@@ -482,6 +482,14 @@ pub struct TimeLimitMenu {
     pub unavailable: Option<&'static str>,
 }
 
+pub const CONTINUE_TURNS: &str = "Continue (+100 turns)";
+pub const REVIEW_WORKERS: &str = "Review workers";
+pub const CHANGE_BUDGETS: &str = "Change budgets";
+pub const CONTINUE: &str = "Continue";
+pub const CONTINUE_HINT: &str = "Another allowance, and the clock starts again";
+pub const ADD_HOURS: &str = "Add hours";
+pub const HOURS: &str = "Hours";
+
 /// The hours the duration's menu offers to add (P352).
 pub const TIME_LIMIT_STEPS: [u32; 4] = [1, 4, 12, 24];
 
@@ -586,6 +594,25 @@ impl BudgetLine {
 pub struct Rail {
     /// Relationships.
     pub count: usize,
+}
+
+pub const RELATED_AGENTS: &str = "Related agents";
+
+/// The single header button when the related agents pill would take the text gutter.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CompactTrigger {
+    pub count: usize,
+    pub label: String,
+    pub attention: bool,
+}
+
+pub fn compact_trigger(panel: &AgentsPanel) -> CompactTrigger {
+    let count = panel.rail.count;
+    CompactTrigger {
+        count,
+        label: format!("{RELATED_AGENTS} ({count})"),
+        attention: panel.budget.as_ref().is_some_and(|b| b.exhausted) || panel.all().any(|r| r.display.attention.is_some()),
+    }
 }
 
 /// The panel.

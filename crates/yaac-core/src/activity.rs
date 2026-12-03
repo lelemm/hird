@@ -390,31 +390,9 @@ pub fn line_of(state: &AppState, map: &AttentionMap, key: &ThreadKey, index: usi
             }
             (LineMark::Tool, text, failed)
         }
-        ItemBody::MeshSent(s) => {
-            let failed = s.receipt.status == ReceiptStatus::Failed;
-            let receipt = if in_progress { "sending…".to_owned() } else { short_receipt(s) };
-            (LineMark::Sent, format!("{} · {receipt}", peer_title(&s.to)), failed)
-        }
-        ItemBody::MeshReceived(r) => (LineMark::Received, format!("{} · {}", peer_title(&r.from), clip(&plain(&r.message.text), 60)), false),
-        ItemBody::MeshSpawn(s) => {
-            let n = s.threads.len();
-            let finished = s
-                .threads
-                .iter()
-                .filter(|t| match state.key_of(&t.peer.address) {
-                    Some(k) => matches!(display(state, map, &k).mark, Mark::Done | Mark::Idle),
-                    None => matches!(t.state, ThreadState::Idle),
-                })
-                .count();
-            let failed = s.threads.iter().any(|t| t.error.is_some());
-            let noun = if n == 1 { "worker" } else { "workers" };
-            (LineMark::Workers, format!("Started {n} {noun} · {finished} of {n} finished"), failed)
-        }
-        ItemBody::MeshWait(w) => {
-            let names: Vec<String> = w.targets.iter().map(|t| peer_title(&t.peer)).collect();
-            let what = if names.is_empty() { "a message".to_owned() } else { names.join(", ") };
-            let text = if in_progress { format!("Waiting for {what}…") } else { format!("Waited for {what}") };
-            (LineMark::Waiting, text, false)
+        ItemBody::MeshSent(_) | ItemBody::MeshReceived(_) | ItemBody::MeshSpawn(_) | ItemBody::MeshWait(_) => {
+            let m = mesh_line(state, map, item)?;
+            (m.mark, m.text, m.failed)
         }
         ItemBody::Notice(n) if n.notice_kind == NoticeKind::Interrupted => (LineMark::Interrupted, crate::message::one_line(&n.text), false),
         ItemBody::Notice(n) if n.notice_kind != NoticeKind::BudgetExhausted => {
@@ -428,6 +406,82 @@ pub fn line_of(state: &AppState, map: &AttentionMap, key: &ThreadKey, index: usi
         _ => return None,
     };
     Some(ActivityLine { index, id: item.id.clone(), mark, text, failed, in_progress, expanded: false, highlighted: false, diff: None, call: None })
+}
+
+/// A mesh row as every renderer shows it (spec-shell §4): one quiet line of text — the agent's
+/// name a link — after the slot's mark, ending in what it holds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MeshLine {
+    /// Its mark (the direction for a message; workers; waiting).
+    pub mark: LineMark,
+    /// "CI integration · delivered", "billing-service · Migration merged. 14 tests…",
+    /// "Started 3 workers · 2 of 3 finished", "Waiting for search-service…".
+    pub text: String,
+    /// The agent's name inside `text` (a byte range) and its thread, when the line names one
+    /// agent: the link.
+    pub link: Option<(std::ops::Range<usize>, Option<ThreadKey>)>,
+    /// A sent message's full receipt, for the open body ("Delivered · stored in its mailbox…").
+    pub receipt: Option<String>,
+    /// Something went wrong.
+    pub failed: bool,
+}
+
+/// The line of a mesh item (a message sent or received, workers started, a wait); `None` for
+/// any other item. Agent calls (D150) have their own line: [`crate::agentcall::line`].
+pub fn mesh_line(state: &AppState, map: &AttentionMap, item: &Item) -> Option<MeshLine> {
+    let in_progress = item.status == ItemStatus::InProgress;
+    let named = |peer: &MeshPeer, rest: String| {
+        let title = peer_title(peer);
+        let range = 0..title.len();
+        (format!("{title}{rest}"), Some((range, state.key_of(&peer.address))))
+    };
+    Some(match &item.body {
+        ItemBody::MeshSent(s) => {
+            let receipt = if in_progress { "sending…".to_owned() } else { short_receipt(s) };
+            let (text, link) = named(&s.to, format!(" · {receipt}"));
+            let target = s.to.target_name.clone().unwrap_or_default();
+            let full = crate::header::receipt_text(&s.receipt.status, s.receipt.reason.as_ref(), s.receipt.detail.as_deref(), &target);
+            MeshLine { mark: LineMark::Sent, text, link, receipt: Some(full), failed: s.receipt.status == ReceiptStatus::Failed }
+        }
+        ItemBody::MeshReceived(r) => {
+            let (text, link) = named(&r.from, format!(" · {}", clip(&plain(&r.message.text), 60)));
+            MeshLine { mark: LineMark::Received, text, link, receipt: None, failed: false }
+        }
+        ItemBody::MeshSpawn(s) => {
+            let n = s.threads.len();
+            let finished = s
+                .threads
+                .iter()
+                .filter(|t| match state.key_of(&t.peer.address) {
+                    Some(k) => matches!(display(state, map, &k).mark, Mark::Done | Mark::Idle),
+                    None => matches!(t.state, ThreadState::Idle),
+                })
+                .count();
+            let noun = if n == 1 { "worker" } else { "workers" };
+            MeshLine {
+                mark: LineMark::Workers,
+                text: format!("Started {n} {noun} · {finished} of {n} finished"),
+                link: None,
+                receipt: None,
+                failed: s.threads.iter().any(|t| t.error.is_some()),
+            }
+        }
+        ItemBody::MeshWait(w) => {
+            let lead = if in_progress { "Waiting for " } else { "Waited for " };
+            let end = if in_progress { "…" } else { "" };
+            let (text, link) = match w.targets.as_slice() {
+                [one] => {
+                    let title = peer_title(&one.peer);
+                    let range = lead.len()..lead.len() + title.len();
+                    (format!("{lead}{title}{end}"), Some((range, state.key_of(&one.peer.address))))
+                }
+                [] => (format!("{lead}a message{end}"), None),
+                many => (format!("{lead}{}{end}", many.iter().map(|t| peer_title(&t.peer)).collect::<Vec<_>>().join(", ")), None),
+            };
+            MeshLine { mark: LineMark::Waiting, text, link, receipt: None, failed: false }
+        }
+        _ => return None,
+    })
 }
 
 /// The files of a file-change item whose output is a diff.
@@ -613,12 +667,76 @@ pub fn blocks(state: &AppState, map: &AttentionMap, key: &ThreadKey, expansion: 
     out
 }
 
+/// What an activity step shows when it opens, the label that ends its line (plan §4, A2):
+/// `diff` for a file of a change, `reasoning` for a thought with text, `14 lines` (`1 line`)
+/// for a command's output, `Details` for anything else that opens. `None`: the line does not
+/// open (a silent thought).
+pub fn holds(item: &Item, line: &ActivityLine) -> Option<String> {
+    if line.diff.is_some() {
+        return Some("diff".to_owned());
+    }
+    if line.mark == LineMark::Thought {
+        return thought_text(item).map(|_| "reasoning".to_owned());
+    }
+    if let ItemBody::ToolCall(tc) = &item.body
+        && line.call.is_none()
+        && !tc.output.trim().is_empty()
+    {
+        let n = tc.output.trim_end_matches('\n').lines().count();
+        return Some(if n == 1 { "1 line".to_owned() } else { format!("{n} lines") });
+    }
+    Some("Details".to_owned())
+}
+
+/// What a step holds when nothing more specific can be said.
+pub const GENERIC_HOLDS: &str = "Details";
+
+/// The label at the end of a step: what it holds while closed, `Hide` while open.
+pub fn step_label(holds: &str, open: bool) -> &str {
+    if open { "Hide" } else { holds }
+}
+
+/// The label a step shows now: as [`step_label`], except that the generic `Details` shows
+/// only while the row is under the pointer or has keyboard focus (`active`); its width stays
+/// reserved, so nothing moves. A named label (`14 lines`, `reasoning`, `diff`) and `Hide`
+/// always show.
+pub fn step_label_at(holds: &str, open: bool, active: bool) -> Option<&str> {
+    if !open && holds == GENERIC_HOLDS && !active { None } else { Some(step_label(holds, open)) }
+}
+
 /// The original Markdown of a thought with text.
 pub fn thought_text(item: &Item) -> Option<&str> {
     match &item.body {
         ItemBody::Reasoning(r) if !r.reasoning.trim().is_empty() => Some(&r.reasoning),
         _ => None,
     }
+}
+
+/// Preserve the disclosure above a run that the user explicitly opened.
+pub fn with_open_run_headers(state: &AppState, map: &AttentionMap, key: &ThreadKey, expansion: &Expansion, visible: Vec<Block>) -> Vec<Block> {
+    if !expansion.runs.iter().any(|(thread, _)| thread == key) {
+        return visible;
+    }
+
+    let mut headers = std::collections::BTreeMap::new();
+    for block in blocks(state, map, key, &Expansion::default()) {
+        if let Block::Folded { first, .. } = &block
+            && expansion.runs.contains(&(key.clone(), first.clone()))
+        {
+            headers.insert(first.clone(), block);
+        }
+    }
+
+    let mut result = Vec::with_capacity(visible.len() + headers.len());
+    for block in visible {
+        if let Block::Run { lines } = &block
+            && let Some(header) = lines.first().and_then(|line| headers.remove(&line.id))
+        {
+            result.push(header);
+        }
+        result.push(block);
+    }
+    result
 }
 
 /// "Expand all tool lines": every folded run of the thread opens and every activity line in
@@ -682,6 +800,73 @@ mod tests {
                 _ => Vec::new(),
             })
             .collect()
+    }
+
+    fn line(mark: LineMark, diff: Option<DiffPart>) -> ActivityLine {
+        ActivityLine {
+            index: 0,
+            id: ItemId::new("i"),
+            mark,
+            text: String::new(),
+            failed: false,
+            in_progress: false,
+            expanded: false,
+            highlighted: false,
+            diff,
+            call: None,
+        }
+    }
+
+    fn item(body: ItemBody) -> Item {
+        Item { id: ItemId::new("i"), turn_id: TurnId::new("t1"), status: ItemStatus::Completed, body, started_at: None, completed_at: None }
+    }
+
+    #[test]
+    fn a_mesh_line_names_its_agent_as_a_link() {
+        let peer: MeshPeer = serde_json::from_value(serde_json::json!({ "address": "yaac://devbox/t-ci", "title": "CI integration", "targetName": "devbox" })).expect("peer");
+        let sent: yaac_protocol::MeshSentItem = serde_json::from_value(serde_json::json!({
+            "to": peer, "message": { "id": "m1", "from": "yaac://local/t-orch", "to": "yaac://devbox/t-ci", "kind": "message", "text": "billing is merged", "sentAt": "2026-12-02T10:00:00Z", "seq": 1 },
+            "receipt": { "status": "delivered" }
+        }))
+        .expect("sent");
+        let state = AppState::default();
+        let map = AttentionMap::compute(&state);
+        let m = mesh_line(&state, &map, &item(ItemBody::MeshSent(sent))).expect("line");
+        assert_eq!(m.mark, LineMark::Sent);
+        assert!(m.text.starts_with("CI integration · "), "{}", m.text);
+        assert_eq!(&m.text[m.link.as_ref().expect("link").0.clone()], "CI integration");
+        assert!(m.receipt.is_some());
+        let wait: yaac_protocol::MeshWaitItem = serde_json::from_value(serde_json::json!({ "targets": [{ "peer": peer, "state": "running" }] })).expect("wait");
+        let mut w = item(ItemBody::MeshWait(wait));
+        w.status = ItemStatus::InProgress;
+        let m = mesh_line(&state, &map, &w).expect("line");
+        assert_eq!(m.text, "Waiting for CI integration…");
+        assert_eq!(&m.text[m.link.expect("link").0], "CI integration");
+        assert_eq!(mesh_line(&state, &map, &item(ItemBody::Reasoning(ReasoningItem { reasoning: "x".into(), summary: true }))), None);
+    }
+
+    #[test]
+    fn a_step_says_what_it_holds() {
+        let thought = item(ItemBody::Reasoning(ReasoningItem { reasoning: "Check the prefix.".into(), summary: true }));
+        assert_eq!(holds(&thought, &line(LineMark::Thought, None)).as_deref(), Some("reasoning"));
+        let silent = item(ItemBody::Reasoning(ReasoningItem { reasoning: " ".into(), summary: true }));
+        assert_eq!(holds(&silent, &line(LineMark::Thought, None)), None);
+        let mut tc: yaac_protocol::ToolCallItem = serde_json::from_value(serde_json::json!({ "title": "cargo test", "tool": "command" })).expect("tool call");
+        tc.output = (1..=14).map(|i| format!("line {i}\n")).collect();
+        let run = item(ItemBody::ToolCall(tc.clone()));
+        assert_eq!(holds(&run, &line(LineMark::Tool, None)).as_deref(), Some("14 lines"));
+        tc.output = "ok".into();
+        assert_eq!(holds(&item(ItemBody::ToolCall(tc.clone())), &line(LineMark::Tool, None)).as_deref(), Some("1 line"));
+        let diff = Some(DiffPart { file: 0, added: 1, removed: 1 });
+        assert_eq!(holds(&run, &line(LineMark::Tool, diff)).as_deref(), Some("diff"));
+        tc.output.clear();
+        assert_eq!(holds(&item(ItemBody::ToolCall(tc)), &line(LineMark::Tool, None)).as_deref(), Some("Details"));
+        assert_eq!(step_label("14 lines", false), "14 lines");
+        assert_eq!(step_label("14 lines", true), "Hide");
+        assert_eq!(step_label_at("Details", false, false), None);
+        assert_eq!(step_label_at("Details", false, true), Some("Details"));
+        assert_eq!(step_label_at("Details", true, false), Some("Hide"));
+        assert_eq!(step_label_at("14 lines", false, false), Some("14 lines"));
     }
 
     #[test]

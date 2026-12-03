@@ -4,6 +4,10 @@ use yaac_protocol::{Capability, Item, ItemBody, ItemId, WorkflowCard, WorkflowSt
 
 use crate::{key::ThreadKey, state::AppState};
 
+pub const STOP: &str = "Stop workflow";
+pub const STOP_CONFIRM: &str = "Stop this workflow and its running agents?";
+pub const STOP_CANCEL: &str = "Cancel";
+
 pub fn card<'a>(state: &AppState, key: &ThreadKey, item: &'a Item) -> Option<&'a WorkflowCard> {
     let supports = state.transcripts.get(key).and_then(|t| t.effective.as_ref())
         .map(|effective| effective.capabilities.as_slice())

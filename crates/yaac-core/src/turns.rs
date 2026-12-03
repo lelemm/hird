@@ -123,6 +123,23 @@ pub fn worked_text(f: &Finished) -> String {
     s
 }
 
+/// The worked line as every renderer shows it (D156): the turn's text and what opening it
+/// shows — "Worked for 3m 18s · 3 steps", "· 1 step"; with no step to show, "· Details".
+pub fn worked_label(text: &str, steps: usize) -> String {
+    match steps {
+        0 => format!("{text} · Details"),
+        1 => format!("{text} · 1 step"),
+        n => format!("{text} · {n} steps"),
+    }
+}
+
+/// The worked line as shown now: as [`worked_label`], except that with no step to show the
+/// generic ` · Details` appears only while the line is under the pointer or has keyboard
+/// focus (`active`).
+pub fn worked_label_at(text: &str, steps: usize, active: bool) -> String {
+    if steps == 0 && !active { text.to_owned() } else { worked_label(text, steps) }
+}
+
 /// An item that still waits on the user: a pending or submitted request. A turn holding one
 /// is never finished.
 fn waits_on_user(item: &Item) -> bool {
@@ -231,6 +248,19 @@ fn always_shown(b: &Block, t: &Transcript) -> bool {
 /// message. A turn stays open when the user opened it, when its files' "show all" is open, or
 /// when the item just navigated to (`focus`) is inside its work.
 pub fn collapse(t: &Transcript, key: &ThreadKey, blocks: &[Block], opened: &Opened, expansion: &Expansion, focus: Option<&ItemId>) -> Vec<Block> {
+    collapse_inner(t, key, blocks, opened, expansion, focus, |_, _| {})
+}
+
+/// Collapse the visible blocks and count the activity rows represented by each worked summary.
+pub fn collapse_with_step_counts(t: &Transcript, key: &ThreadKey, blocks: &[Block], opened: &Opened, expansion: &Expansion, focus: Option<&ItemId>) -> (Vec<Block>, BTreeMap<TurnId, usize>) {
+    let mut counts = BTreeMap::new();
+    let blocks = collapse_inner(t, key, blocks, opened, expansion, focus, |turn, steps| {
+        counts.insert(turn.clone(), steps);
+    });
+    (blocks, counts)
+}
+
+fn collapse_inner(t: &Transcript, key: &ThreadKey, blocks: &[Block], opened: &Opened, expansion: &Expansion, focus: Option<&ItemId>, mut count_steps: impl FnMut(&TurnId, usize)) -> Vec<Block> {
     let mut out = Vec::with_capacity(blocks.len());
     let mut cache: BTreeMap<TurnId, Option<Finished>> = BTreeMap::new();
     let mut i = 0;
@@ -265,6 +295,8 @@ pub fn collapse(t: &Transcript, key: &ThreadKey, blocks: &[Block], opened: &Open
             || expansion.turns.contains(&(key.clone(), turn.clone()))
             || focus.is_some_and(|f| work.iter().any(|&n| block_ids(&group[n], t).contains(&f)));
         out.extend(group[..lead].iter().cloned());
+        let steps = work.iter().filter(|&&n| !matches!(group[n], Block::Prose { .. })).count();
+        count_steps(&turn, steps);
         out.push(Block::Worked { text: worked_text(&fin), failed: fin.outcome == Outcome::Failed, error: fin.error.clone(), expanded: open, turn });
         for (n, b) in group.iter().enumerate().skip(lead) {
             if open || !work.contains(&n) {
@@ -273,6 +305,21 @@ pub fn collapse(t: &Transcript, key: &ThreadKey, blocks: &[Block], opened: &Open
         }
     }
     out
+}
+
+#[cfg(test)]
+mod label_tests {
+    use super::worked_label;
+
+    #[test]
+    fn the_worked_line_says_how_many_steps_it_holds() {
+        assert_eq!(worked_label("Worked for 3m 18s", 3), "Worked for 3m 18s · 3 steps");
+        assert_eq!(worked_label("Worked for 26s", 1), "Worked for 26s · 1 step");
+        assert_eq!(worked_label("Worked for 26s · failed", 0), "Worked for 26s · failed · Details");
+        assert_eq!(super::worked_label_at("Worked for 26s", 0, false), "Worked for 26s");
+        assert_eq!(super::worked_label_at("Worked for 26s", 0, true), "Worked for 26s · Details");
+        assert_eq!(super::worked_label_at("Worked for 26s", 2, false), "Worked for 26s · 2 steps");
+    }
 }
 
 #[cfg(test)]
@@ -396,6 +443,19 @@ mod tests {
         assert_eq!(kinds(&shown(&t, &Opened::default())), ["user", "Worked for 26s", "prose"]);
         let Block::Prose { index } = shown(&t, &Opened::default())[2] else { panic!() };
         assert_eq!(t.items()[index].id.as_str(), "m2", "the final message, not an interim one");
+    }
+
+    #[test]
+    fn the_line_counts_the_activity_rows_it_folds() {
+        let t = transcript(worked_turn());
+        // Two runs and an interim message are folded: the message is not a step.
+        let state = state_with(&t);
+        let map = crate::attention::AttentionMap::compute(&state);
+        let expansion = Expansion::default();
+        let blocks = crate::activity::blocks(&state, &map, &key(), &expansion);
+        let (blocks, counts) = collapse_with_step_counts(&t, &key(), &blocks, &Opened::default(), &expansion, None);
+        let Block::Worked { turn, .. } = &blocks[1] else { panic!() };
+        assert_eq!(counts[turn], 2);
     }
 
     #[test]

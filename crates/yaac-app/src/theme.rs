@@ -23,6 +23,30 @@ pub(crate) struct Palette {
     pub primary: Color32,
     /// Text on the primary button (and on the dangerous-action button).
     pub on_primary: Color32,
+    /// A row or a quiet control under the pointer: a neutral tint between `bg` and `selected`.
+    pub hover: Color32,
+    /// A row or a control while pressed: a step past `selected`.
+    pub pressed: Color32,
+    /// A selected (or multi-selected) row under the pointer: half-way from `selected` to
+    /// `pressed`. Derived ([`Palette::derived`]), never set by hand.
+    pub selected_hover: Color32,
+    /// The primary button under the pointer and pressed: `primary` 12 % and 24 % towards
+    /// `bg`. Derived.
+    pub primary_hover: Color32,
+    pub primary_pressed: Color32,
+    /// The filled danger button (a confirmation's destructive primary) under the pointer and
+    /// pressed: `failed` 12 % and 24 % darker (towards `bg` in dark, `text` in light), so it
+    /// reads as a step and its ink keeps 4.5:1. Derived.
+    pub failed_hover: Color32,
+    pub failed_pressed: Color32,
+    /// The ink on the filled danger button: `on_primary` (both are the ink on a filled
+    /// control). Derived.
+    pub on_failed: Color32,
+    /// `hover` and `pressed` on a floating surface (a menu, a dialog, a popover): the same
+    /// step they make over `panel`, taken over `raised` (`raised + (hover − panel)` per
+    /// channel). Derived. Painters get them through [`Palette::on_raised`].
+    pub raised_hover: Color32,
+    pub raised_pressed: Color32,
     /// Selected row fill, and selected text: a neutral tint.
     pub selected: Color32,
     /// A row in the sidebar's multi-selection (D138): a neutral tint at least as strong as
@@ -55,7 +79,45 @@ pub(crate) struct Palette {
     /// muted terminal green, apart from the state, git and speed colours; reads as text on
     /// every surface.
     pub shell: Color32,
+    /// Syntax colours for code, in the transcript and in the file pane: apart from the git
+    /// and state colours, so a constant never reads as a deletion.
+    pub code_keyword: Color32,
+    pub code_string: Color32,
+    pub code_comment: Color32,
+    pub code_number: Color32,
+    pub code_type: Color32,
+    /// Grounds of an added and a removed diff line, and of the changed words inside them.
+    pub diff_added: Color32,
+    pub diff_removed: Color32,
+    pub diff_add_word: Color32,
+    pub diff_del_word: Color32,
 }
+
+/// `a` moved `num / den` of the way towards `b`, per channel, rounded.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a channel stays in 0..=255")]
+const fn mix(a: Color32, b: Color32, num: i32, den: i32) -> Color32 {
+    const fn ch(x: u8, y: u8, num: i32, den: i32) -> u8 {
+        let (x, y) = (x as i32, y as i32);
+        ((x * den + (y - x) * num + den / 2) / den) as u8
+    }
+    Color32::from_rgb(ch(a.r(), b.r(), num, den), ch(a.g(), b.g(), num, den), ch(a.b(), b.b(), num, den))
+}
+
+/// `a` moved by the step from `from` to `to`, per channel, clamped.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "clamped to 0..=255")]
+const fn step(a: Color32, from: Color32, to: Color32) -> Color32 {
+    const fn ch(a: u8, from: u8, to: u8) -> u8 {
+        let v = a as i32 + to as i32 - from as i32;
+        (if v < 0 { 0 } else if v > 255 { 255 } else { v }) as u8
+    }
+    Color32::from_rgb(ch(a.r(), from.r(), to.r()), ch(a.g(), from.g(), to.g()), ch(a.b(), from.b(), to.b()))
+}
+
+/// The scrim behind a dialog or the Commander: `depth::SCRIM` (dark, light) as an alpha.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a token between 0 and 1")]
+const SCRIM_DARK: u8 = (yaac_core::design::depth::SCRIM.0 * 255.0 + 0.5) as u8;
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a token between 0 and 1")]
+const SCRIM_LIGHT: u8 = (yaac_core::design::depth::SCRIM.1 * 255.0 + 0.5) as u8;
 
 const fn hex(rgb: u32) -> Color32 {
     let [_, r, g, b] = rgb.to_be_bytes();
@@ -75,6 +137,16 @@ impl Palette {
         unavailable: hex(0x8891A0),
         primary: hex(0xE6E8EC),
         on_primary: hex(0x16181D),
+        hover: hex(0x242830),
+        pressed: hex(0x303540),
+        selected_hover: Color32::TRANSPARENT,
+        primary_hover: Color32::TRANSPARENT,
+        primary_pressed: Color32::TRANSPARENT,
+        failed_hover: Color32::TRANSPARENT,
+        failed_pressed: Color32::TRANSPARENT,
+        on_failed: Color32::TRANSPARENT,
+        raised_hover: Color32::TRANSPARENT,
+        raised_pressed: Color32::TRANSPARENT,
         selected: hex(0x2A2E37),
         multi: hex(0x30353F),
         focus: hex(0xC9CED6),
@@ -88,11 +160,21 @@ impl Palette {
         unseen: hex(0x6495ED),
         fast: hex(0xF5C518),
         ultrafast: hex(0x5BA8FF),
-        scrim: Color32::from_black_alpha(140),
+        scrim: Color32::from_black_alpha(SCRIM_DARK),
         code_bg: hex(0x1E2128),
         user_bg: hex(0x2D333E),
         shell: hex(0x9DBF7A),
-    };
+        code_keyword: hex(0xC68CFF),
+        code_string: hex(0x9ECE6A),
+        code_comment: hex(0x7E9C6E),
+        code_number: hex(0xF09A5C),
+        code_type: hex(0x6CC4FF),
+        diff_added: hex(0x1B322C),
+        diff_removed: hex(0x39252D),
+        diff_add_word: hex(0x285943),
+        diff_del_word: hex(0x663947),
+    }
+    .derived();
 
     pub(crate) const LIGHT: Palette = Palette {
         dark: false,
@@ -106,6 +188,16 @@ impl Palette {
         unavailable: hex(0x646E7C),
         primary: hex(0x1A1D23),
         on_primary: hex(0xFFFFFF),
+        hover: hex(0xECEEF1),
+        pressed: hex(0xDDE1E7),
+        selected_hover: Color32::TRANSPARENT,
+        primary_hover: Color32::TRANSPARENT,
+        primary_pressed: Color32::TRANSPARENT,
+        failed_hover: Color32::TRANSPARENT,
+        failed_pressed: Color32::TRANSPARENT,
+        on_failed: Color32::TRANSPARENT,
+        raised_hover: Color32::TRANSPARENT,
+        raised_pressed: Color32::TRANSPARENT,
         selected: hex(0xE6E8EC),
         multi: hex(0xE6E8EC),
         focus: hex(0x3A4050),
@@ -119,11 +211,60 @@ impl Palette {
         unseen: hex(0x4A7FE0),
         fast: hex(0x9A7000),
         ultrafast: hex(0x1764BA),
-        scrim: Color32::from_black_alpha(89),
+        scrim: Color32::from_black_alpha(SCRIM_LIGHT),
         code_bg: hex(0xF3F4F7),
         user_bg: hex(0xE3E7EE),
         shell: hex(0x4A6E2C),
-    };
+        code_keyword: hex(0x8A2BC2),
+        code_string: hex(0x2E7D32),
+        code_comment: hex(0x4E7A3A),
+        code_number: hex(0xB35000),
+        code_type: hex(0x1A5FB4),
+        diff_added: hex(0xE7F5EB),
+        diff_removed: hex(0xFBEAEC),
+        diff_add_word: hex(0xB9E7C8),
+        diff_del_word: hex(0xF6BEC5),
+    }
+    .derived();
+
+    /// The palette with its derived state colours computed from the others.
+    pub(crate) const fn derived(mut self) -> Self {
+        self.selected_hover = mix(self.selected, self.pressed, 1, 2);
+        self.primary_hover = mix(self.primary, self.bg, 12, 100);
+        self.primary_pressed = mix(self.primary, self.bg, 24, 100);
+        // Darker, in both themes: towards the darker of the ground and the text.
+        let dark_end = if self.dark { self.bg } else { self.text };
+        self.failed_hover = mix(self.failed, dark_end, 12, 100);
+        self.failed_pressed = mix(self.failed, dark_end, 24, 100);
+        self.on_failed = self.on_primary;
+        self.raised_hover = step(self.raised, self.panel, self.hover);
+        self.raised_pressed = step(self.raised, self.panel, self.pressed);
+        self
+    }
+
+    /// This palette for what is drawn on a floating surface (a menu's rows, a dialog's controls,
+    /// a popover's buttons): `hover` and `pressed` are the raised pair, so a hover fill shows
+    /// on `raised` as it does on `panel`. The host of the surface passes it to every painter
+    /// inside; nothing else changes.
+    pub(crate) const fn on_raised(&self) -> Self {
+        let mut p = *self;
+        p.hover = self.raised_hover;
+        p.pressed = self.raised_pressed;
+        if !self.dark {
+            // In the light palette faint is too close to raised. Use the canvas inset.
+            p.faint = self.bg;
+            p.code_bg = self.bg;
+        }
+        p
+    }
+
+    /// Fields and code on a panel use the canvas step as their inset.
+    pub(crate) const fn on_panel(&self) -> Self {
+        let mut p = *self;
+        p.faint = self.bg;
+        p.code_bg = self.bg;
+        p
+    }
 
     /// A mark's colour.
     pub(crate) fn mark(&self, mark: yaac_core::attention::Mark) -> Color32 {
@@ -157,7 +298,7 @@ impl Palette {
     fn all(&self) -> Vec<Color32> {
         vec![
             self.bg, self.panel, self.raised, self.faint, self.border, self.text, self.text2, self.unavailable, self.primary,
-            self.on_primary, self.selected, self.multi, self.focus, self.running, self.needs, self.failed, self.done, self.git_added,
+            self.on_primary, self.hover, self.pressed, self.selected, self.multi, self.focus, self.running, self.needs, self.failed, self.done, self.git_added,
             self.git_modified, self.git_deleted, self.unseen, self.fast, self.code_bg, self.user_bg, self.shell, self.text_selection(),
         ]
     }
@@ -266,6 +407,9 @@ pub(crate) fn visuals(p: &Palette) -> Visuals {
 }
 
 /// Use the bundled Nerd Font for text, bold labels, and code, with fallback for other scripts.
+/// The font family of the icon glyphs.
+pub(crate) const ICONS: &str = "icons";
+
 pub(crate) fn install_fonts(ctx: &egui::Context) {
     ctx.set_fonts(base_fonts());
 }
@@ -310,6 +454,9 @@ pub(crate) fn base_fonts() -> egui::FontDefinitions {
         fonts.font_data.insert(name.to_owned(), std::sync::Arc::new(egui::FontData::from_static(data)));
         fonts.families.entry(family).or_default().insert(0, name.to_owned());
     }
+    // The icons (yaac_core::design::icon): always the bundled face, whatever text font the
+    // user picks.
+    fonts.families.insert(FontFamily::Name(ICONS.into()), vec!["ubuntu-sans-ui".to_owned()]);
     let picker_family = fonts.families[&FontFamily::Proportional].clone();
     fonts.families.insert(FontFamily::Name("picker-sample".into()), picker_family);
     fonts
@@ -324,6 +471,55 @@ pub(crate) fn contrast(a: Color32, b: Color32) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_hover_fill_shows_on_every_surface() {
+        for p in [Palette::DARK, Palette::LIGHT] {
+            let theme = if p.dark { "dark" } else { "light" };
+            for (name, ground, hover, pressed) in [("bg", p.bg, p.hover, p.pressed), ("panel", p.panel, p.hover, p.pressed), ("raised", p.raised, p.raised_hover, p.raised_pressed)] {
+                let c = contrast(hover, ground);
+                assert!(c >= 1.07, "{theme}: hover on {name} is {c:.3}:1");
+                let c = contrast(pressed, hover);
+                assert!(c >= 1.1, "{theme}: pressed against hover on {name} is {c:.3}:1");
+            }
+            assert_eq!(p.on_raised().hover, p.raised_hover);
+        }
+    }
+
+    #[test]
+    fn input_and_code_fills_read_on_canvas_panel_and_raised_surfaces() {
+        for p in [Palette::DARK, Palette::LIGHT] {
+            for (name, ground, inset) in [("canvas", p.bg, p), ("panel", p.panel, p.on_panel()), ("raised", p.raised, p.on_raised())] {
+                for fill in [inset.faint, inset.code_bg] {
+                    let ratio = contrast(ground, fill);
+                    assert!(ratio >= 1.05, "{name}: inset contrast {ratio:.3}:1 in {:?}", p.dark);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_filled_danger_button_reads_in_every_state() {
+        for p in [Palette::DARK, Palette::LIGHT] {
+            for fill in [p.failed, p.failed_hover, p.failed_pressed] {
+                let c = contrast(p.on_failed, fill);
+                assert!(c >= 4.5, "{} theme: {c:.2}:1 on {fill:?}", if p.dark { "dark" } else { "light" });
+            }
+        }
+    }
+
+    #[test]
+    fn state_blends_are_derived_roles() {
+        for p in [Palette::DARK, Palette::LIGHT] {
+            let mid = |a: u8, b: u8| ((u16::from(a) + u16::from(b) + 1) / 2) as u8;
+            assert_eq!(p.selected_hover.r(), mid(p.selected.r(), p.pressed.r()));
+            assert_ne!(p.primary_hover, p.primary);
+            assert_ne!(p.primary_pressed, p.primary_hover);
+            assert_ne!(p.selected_hover, Color32::TRANSPARENT);
+        }
+        // 12 % of the way from #E6E8EC to #16181D.
+        assert_eq!(Palette::DARK.primary_hover, Color32::from_rgb(0xCD, 0xCF, 0xD3));
+    }
 
     #[test]
     fn the_primary_nerd_fonts_have_the_expected_letter_widths() {

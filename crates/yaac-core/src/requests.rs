@@ -11,6 +11,39 @@ use crate::transcript::Transcript;
 /// The mask shown for a secret answer, everywhere.
 pub const SECRET_MASK: &str = "••••••••";
 
+pub const QUESTION_TITLE: &str = "Question";
+pub const QUESTION_SUBMIT: &str = "Send answers";
+pub const QUESTION_OTHER: &str = "Answer in my own words";
+pub const QUESTION_TEXT_PLACEHOLDER: &str = "Your answer…";
+pub const QUESTION_OTHER_PLACEHOLDER: &str = "Something else…";
+pub const SUBMITTED_TITLE: &str = "Submitted";
+pub const SUBMITTED_DETAIL: &str = "Sent · waiting for the agent to confirm";
+pub const CONFIRMED_TITLE: &str = "Confirmed";
+pub const CONFIRMED_BY_YOU: &str = "Answered by you";
+pub const ELSEWHERE_TITLE: &str = "Resolved elsewhere";
+pub const EXPIRED_TITLE: &str = "Expired";
+pub const EXPIRED_DETAIL: &str = "No longer needed · the turn ended before this was answered.";
+pub const UNKNOWN_TITLE: &str = "Outcome unknown";
+pub const UNKNOWN_DETAIL: &str = "YAAC lost contact while sending your answer. It may or may not have arrived.";
+pub const UNKNOWN_CHECK: &str = "Check latest status";
+pub const UNKNOWN_NO_RETRY: &str = "Your answer will not be sent again.";
+
+/// A question can be answered by selecting a choice or typing in its permitted free-text
+/// field. Returns the first missing answer so both renderers can explain a disabled submit.
+pub fn question_blocked(question: &yaac_protocol::QuestionRequest, answers: &yaac_protocol::QuestionAnswers) -> Option<String> {
+    question.questions.iter().find_map(|q| {
+        let answered = answers.answers.get(&q.id).is_some_and(|a| {
+            (!q.options.is_empty() && !a.selected.is_empty())
+                || ((q.allow_other || q.options.is_empty()) && a.other.as_deref().is_some_and(|s| !s.trim().is_empty()))
+        });
+        (!answered).then(|| {
+            let label = q.header.as_deref().unwrap_or(&q.text);
+            let reason = if q.options.is_empty() { "Enter an answer" } else { "Choose an option" };
+            format!("{label} · {reason}")
+        })
+    })
+}
+
 /// What a request card shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CardState {

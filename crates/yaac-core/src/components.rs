@@ -127,6 +127,18 @@ pub struct UpdateNowDialog {
     pub body: String,
 }
 
+impl UpdateNowDialog {
+    /// The confirmation on the dialog host: it interrupts running turns, so Update now is
+    /// explicit (no key; it opens on Cancel) in the regular primary's look — nothing is lost.
+    pub fn view(&self) -> crate::dialog_view::DialogView {
+        use crate::dialog_view::{Action, Block, DialogView, DialogWidth};
+        let mut v = DialogView::new("update-now", self.title.clone(), DialogWidth::Confirm);
+        v.body.push(Block::warning(self.body.clone()));
+        v.actions = vec![Action::primary("update", "Update now").explicit(true), Action::cancel()];
+        v
+    }
+}
+
 /// The confirmation for **Update now** on `target`, or `None` when nothing is in progress
 /// there and it can go ahead at once (it is the user's explicit action).
 pub fn update_now_dialog(state: &AppState, target: &TargetId) -> Option<UpdateNowDialog> {

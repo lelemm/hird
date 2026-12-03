@@ -46,6 +46,8 @@ pub struct Preview {
     caret: [i32; 4],
     menu: Option<ContextMenu>,
     dialog: Option<Dialog>,
+    /// The owner draws the page's dialogs itself ([`Self::dialog`], [`Self::answer_dialog`]).
+    pub external_dialogs: bool,
     pub responses: std::collections::VecDeque<serde_json::Value>,
     pub external_links: Vec<String>,
     pub host_exit: Option<String>,
@@ -85,6 +87,7 @@ impl Preview {
             caret: [0, 0, 1, 16],
             menu: None,
             dialog: None,
+            external_dialogs: false,
             responses: Default::default(),
             external_links: Vec::new(),
             host_exit: None,
@@ -206,6 +209,26 @@ impl Preview {
             }
         }
     }
+    /// The page's pending dialog: its kind (0 alert, 1 confirm, 2 prompt), message and the
+    /// prompt's text.
+    pub fn dialog(&self) -> Option<(u32, &str, &str)> {
+        self.dialog.as_ref().map(|d| (d.kind, d.message.as_str(), d.text.as_str()))
+    }
+
+    /// The prompt's text as typed.
+    pub fn set_dialog_text(&mut self, text: String) {
+        if let Some(d) = &mut self.dialog {
+            d.text = text;
+        }
+    }
+
+    /// Answers the page's pending dialog.
+    pub fn answer_dialog(&mut self, accept: bool) {
+        if let Some(d) = self.dialog.take() {
+            self.tab.send(Action::Dialog { accept, text: d.text });
+        }
+    }
+
     pub fn ui(&mut self, ui: &mut Ui) -> Response {
         self.set_hidden(false);
         let ctx = ui.ctx().clone();
@@ -330,7 +353,7 @@ impl Preview {
                 }
             }
         }
-        if let Some(d) = &mut self.dialog {
+        if let Some(d) = self.dialog.as_mut().filter(|_| !self.external_dialogs) {
             let mut answer = None;
             egui::Window::new("Page dialog")
                 .id(r.id.with("dialog"))
