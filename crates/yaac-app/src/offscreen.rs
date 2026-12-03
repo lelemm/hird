@@ -139,7 +139,9 @@ async fn run_async(launch: Launch) -> Result<(), String> {
     for frame in 0..MAX_FRAMES {
         // The integration's job: the screen in points at the zoom the scene chose.
         let ppp = native_ppp * ctx.zoom_factor();
-        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(size()[0] as f32 / ppp, size()[1] as f32 / ppp));
+        let viewport = app.shots.as_ref().and_then(crate::screenshot::Shots::viewport_override)
+            .unwrap_or_else(|| egui::vec2(size()[0] as f32 / ppp, size()[1] as f32 / ppp));
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, viewport);
         let mut raw = egui::RawInput { screen_rect: Some(screen), time: Some(frame as f64 * FRAME), focused: true, ..Default::default() };
         let v = raw.viewports.entry(egui::ViewportId::ROOT).or_default();
         v.native_pixels_per_point = Some(native_ppp);

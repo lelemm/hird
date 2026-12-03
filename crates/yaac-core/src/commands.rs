@@ -157,6 +157,21 @@ impl Group {
     /// Every group, in order.
     pub const ALL: [Group; 9] = [Group::GoTo, Group::Threads, Group::Composer, Group::Requests, Group::PullRequests, Group::View, Group::Targets, Group::Terminal, Group::Window];
 
+    /// Stable heading id for the Commander.
+    pub fn id(self) -> &'static str {
+        match self {
+            Group::GoTo => "go-to",
+            Group::Threads => "threads",
+            Group::Composer => "composer-and-turns",
+            Group::Requests => "requests",
+            Group::PullRequests => "pull-requests",
+            Group::View => "view",
+            Group::Targets => "targets-and-providers",
+            Group::Terminal => "terminal",
+            Group::Window => "window",
+        }
+    }
+
     /// The heading.
     pub fn label(self) -> &'static str {
         match self {
@@ -700,10 +715,10 @@ pub fn availability(cmd: Cmd, ctx: &Ctx<'_>) -> Avail {
             Some(b) if !b.enabled => Avail::Disabled(b.reason.unwrap_or_default()),
             Some(b) => when(b.primary.is_some_and(|p| !p.url.is_empty()), "This branch has no pull request yet"),
         },
-        Cmd::CreatePr => match key.as_ref().and_then(|k| crate::pr::badge_of(st, k)) {
+        Cmd::CreatePr => match key.as_ref().and_then(|k| crate::pr::create_entry(st, k)) {
             None => off("Pull requests are not available for this thread"),
-            Some(b) if !b.enabled => Avail::Disabled(b.reason.unwrap_or_default()),
-            Some(b) => when(b.can_create, "Pull requests cannot be created from this target"),
+            Some(Err(reason)) => off(reason),
+            Some(Ok(())) => Avail::Enabled,
         },
         Cmd::Dock => {
             let map = AttentionMap::compute(st);
@@ -871,6 +886,8 @@ pub struct StepItem {
     pub label: String,
     /// A secondary line (machine, range…).
     pub detail: Option<String>,
+    /// A short note beside the primary line.
+    pub trailing: Option<String>,
     /// What it chooses.
     pub value: StepValue,
     /// It is the current choice (ticked).
@@ -880,7 +897,7 @@ pub struct StepItem {
 }
 
 fn item(label: impl Into<String>, detail: Option<String>, value: StepValue, current: bool) -> StepItem {
-    StepItem { label: label.into(), detail, value, current, reason: None }
+    StepItem { label: label.into(), detail, trailing: None, value, current, reason: None }
 }
 
 /// The related agents of the open thread that can be opened: parent, workers, contacts.
@@ -942,23 +959,22 @@ pub fn step_items(kind: StepKind, ctx: &Ctx<'_>, history: &[(isize, String, Opti
                     out.push(StepItem {
                         label: g.name.clone(),
                         detail: None,
+                        trailing: None,
                         value: StepValue::Model(g.instance.clone(), ModelId::new("")),
                         current: false,
-                        reason: g.reason.clone(),
+                        reason: Some(g.reason.clone().unwrap_or_else(|| "Not available".to_owned())),
                     });
                     continue;
                 }
                 for pm in g.models.iter().filter(|model| !model.off) {
                     let mut detail = vec![g.name.clone()];
-                    if pm.is_default {
-                        detail.push("default".into());
-                    }
                     if let Some(r) = &pm.effort_range {
                         detail.push(r.clone());
                     }
                     out.push(StepItem {
                         label: pm.name.clone(),
                         detail: Some(detail.join(" · ")),
+                        trailing: pm.is_default.then(|| "default".to_owned()),
                         value: StepValue::Model(g.instance.clone(), pm.id.clone()),
                         current: pm.selected,
                         reason: (!pm.enabled).then(|| "Not available".to_owned()),
@@ -1045,6 +1061,7 @@ pub fn step_items(kind: StepKind, ctx: &Ctx<'_>, history: &[(isize, String, Opti
             .map(|t| StepItem {
                 label: t.entry.name.to_string(),
                 detail: t.transport_word().map(str::to_owned),
+                trailing: None,
                 value: StepValue::Refresh(t.entry.id.clone()),
                 current: false,
                 reason: (!t.connected()).then(|| t.off_detail().map_or_else(|| "Offline".to_owned(), str::to_owned)),
@@ -1142,6 +1159,9 @@ pub struct ListRow {
     pub checked: Option<bool>,
 }
 
+/// Heading for recently used commands.
+pub const RECENT_HEADING: &str = "Recent";
+
 /// The Commander's list: with no query, recently used commands under "Recent", then every
 /// group; with a query, matches ranked by score, with a bonus for recent use. Hidden commands
 /// are left out.
@@ -1158,7 +1178,7 @@ pub fn list(ctx: &Ctx<'_>, query: &str, recent: &[String]) -> Vec<ListRow> {
             if let Some(d) = by_id(id)
                 && let Some((avail, name)) = shown(d)
             {
-                out.push(ListRow { cmd: d.cmd, name, heading: first.then_some("Recent"), avail, checked: checked(d.cmd, ctx) });
+                out.push(ListRow { cmd: d.cmd, name, heading: first.then_some(RECENT_HEADING), avail, checked: checked(d.cmd, ctx) });
                 first = false;
             }
         }
@@ -1200,7 +1220,8 @@ pub fn filter_step(items: Vec<StepItem>, query: &str) -> Vec<StepItem> {
         .into_iter()
         .enumerate()
         .filter_map(|(i, it)| {
-            let s = fuzzy_score(q, &it.label) * 2 + it.detail.as_deref().map_or(0, |d| fuzzy_score(q, d));
+            let details = [it.detail.as_deref(), it.trailing.as_deref()].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+            let s = fuzzy_score(q, &it.label) * 2 + fuzzy_score(q, &details);
             (s > 0).then_some((s, i, it))
         })
         .collect();

@@ -102,6 +102,8 @@ pub(crate) struct Files {
     /// Text to paste into the focused field on the next frame (the clipboard was read off the
     /// UI thread).
     pub paste_events: Vec<egui::Event>,
+    #[cfg(all(test, feature = "desktop"))]
+    pub(crate) test_clipboard_image: Option<(usize, usize, Vec<u8>)>,
     /// A long text paste, offered as a file.
     pub large_paste: Option<LargePaste>,
     /// The file picker is open.
@@ -119,7 +121,10 @@ impl std::fmt::Debug for Files {
 impl Files {
     pub(crate) fn new(ctx: &egui::Context) -> Self {
         let (tx, rx) = channel();
-        Self { tx, rx, ctx: ctx.clone(), thumbs: HashMap::new(), paste_events: Vec::new(), large_paste: None, picking: false, notice: None }
+        Self { tx, rx, ctx: ctx.clone(), thumbs: HashMap::new(), paste_events: Vec::new(),
+            #[cfg(all(test, feature = "desktop"))]
+            test_clipboard_image: None,
+            large_paste: None, picking: false, notice: None }
     }
 
     /// Run `job` on a worker thread; its outcome wakes the window.
@@ -152,6 +157,12 @@ impl Files {
     /// Ctrl+V: read the clipboard. Into a composer, a file list or a bitmap becomes chips;
     /// anywhere else only text is pasted.
     pub(crate) fn paste(&self, draft: Option<DraftRef>, local_time: (i32, u32, u32, u32, u32)) {
+        #[cfg(all(test, feature = "desktop"))]
+        if let Some((width, height, rgba)) = &self.test_clipboard_image {
+            let clip = draft.as_ref().map_or(Clip::Nothing, |draft| clipboard_bitmap(draft, local_time, *width, *height, rgba));
+            self.tx.send(Outcome::Pasted(draft, clip)).expect("files test worker is alive");
+            return;
+        }
         self.spawn("yaac-paste", move || {
             let clip = read_clipboard(draft.as_ref(), local_time);
             Outcome::Pasted(draft, clip)
@@ -249,22 +260,24 @@ fn read_clipboard(draft: Option<&DraftRef>, local_time: (i32, u32, u32, u32, u32
     }
     let Some(d) = draft else { return Clip::Nothing };
     match cb.get_image() {
-        Ok(img) => {
-            let (y, mo, da, h, mi) = local_time;
-            let name = yaac_core::attachments::screenshot_name(y, mo, da, h, mi);
-            match encode_png(img.width, img.height, &img.bytes) {
-                Ok(png) if png.len() <= CLIPBOARD_IMAGE_MAX => Clip::Image(Encoded {
-                    draft: d.clone(),
-                    name,
-                    media_type: "image/png".into(),
-                    size: png.len() as u64,
-                    chunks: chunks(&png),
-                    thumb: thumb_of_rgba(img.width, img.height, &img.bytes),
-                }),
-                Ok(_) => Clip::Refused("The image on the clipboard is larger than 64 MiB.".into()),
-                Err(_) => Clip::Nothing,
-            }
-        }
+        Ok(img) => clipboard_bitmap(d, local_time, img.width, img.height, &img.bytes),
+        Err(_) => Clip::Nothing,
+    }
+}
+
+#[cfg(feature = "desktop")]
+fn clipboard_bitmap(draft: &DraftRef, local_time: (i32, u32, u32, u32, u32), width: usize, height: usize, rgba: &[u8]) -> Clip {
+    let (y, mo, da, h, mi) = local_time;
+    match encode_png(width, height, rgba) {
+        Ok(png) if png.len() <= CLIPBOARD_IMAGE_MAX => Clip::Image(Encoded {
+            draft: draft.clone(),
+            name: yaac_core::attachments::screenshot_name(y, mo, da, h, mi),
+            media_type: "image/png".into(),
+            size: png.len() as u64,
+            chunks: chunks(&png),
+            thumb: thumb_of_rgba(width, height, rgba),
+        }),
+        Ok(_) => Clip::Refused("The image on the clipboard is larger than 64 MiB.".into()),
         Err(_) => Clip::Nothing,
     }
 }
