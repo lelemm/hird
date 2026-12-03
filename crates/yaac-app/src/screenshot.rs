@@ -38,14 +38,22 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("12", "forked-thread"),
     ("13", "settings-targets"),
     ("13d", "settings-wsl-distros"),
+    ("13h", "settings-navigation-hover"),
+    ("13f", "settings-action-focus"),
+    ("13r", "settings-disabled-reason"),
+    ("13t", "settings-toggle-focus"),
+    ("13i", "settings-distro-invalid"),
+    ("13n", "settings-column-min"),
     ("14", "ssh-confirm"),
     ("15", "ssh-ready"),
     ("16", "ssh-fail-revoke"),
+    ("16f", "ssh-setup-failed"),
     ("17", "settings-providers"),
     ("19", "notices"),
     ("20", "budget"),
     ("21", "narrow"),
     ("22", "ssh-sign-in"),
+    ("22k", "ssh-key-file"),
     ("23", "queued-arrives"),
     ("24", "destination"),
     ("25", "permission"),
@@ -57,8 +65,11 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("30a", "worker-mode-confirm"),
     ("31", "history-list"),
     ("32", "ssh-form"),
+    ("32i", "ssh-form-invalid"),
+    ("32p", "ssh-setup-progress"),
     ("33", "mute-dialog"),
     ("34", "wsl-stopped"),
+    ("34s", "settings-wsl-off"),
     ("35", "sidebar-strip"),
     ("36", "sidebar-wide"),
     ("37", "attach-uploading"),
@@ -218,6 +229,10 @@ fn crop(img: &ColorImage, w: f32, h: f32) -> ColorImage {
 const PANE_SIZE: [f32; 2] = [960.0, 587.0];
 const PANE_ZOOM: f32 = 1.5;
 /// The docked Related agents panel needs a window wider than [`crate::shell::NARROW`].
+const SETTINGS_NARROW_SIZE: [f32; 2] = [{
+    use yaac_core::design::{line, scroll, settings, shell, space};
+    settings::NAV_WIDTH + line::HAIRLINE + scroll::GUTTER + 2.0 * space::XL + shell::COLUMN_MIN
+}, 800.0];
 const DOCKED_SIZE: [f32; 2] = [1280.0, 800.0];
 
 /// The zoom of the shell scenes (`--zoom`, default 1.25): the window is 1280 × 800 points at
@@ -293,6 +308,8 @@ impl Shots {
                     crop(&img, SHEET_SIZE[0] * SHEET_ZOOM, SHEET_SIZE[1] * SHEET_ZOOM)
                 } else if id == "21" {
                     crop(&img, NARROW_SIZE[0] * zoom(), NARROW_SIZE[1] * zoom())
+                } else if id == "13n" {
+                    crop(&img, SETTINGS_NARROW_SIZE[0] * zoom(), SETTINGS_NARROW_SIZE[1] * zoom())
                 } else if id.starts_with("pane-docked") {
                     crop(&img, DOCKED_SIZE[0] * zoom(), DOCKED_SIZE[1] * zoom())
                 } else if id.starts_with("pane-") || id.starts_with("term-") {
@@ -364,6 +381,8 @@ impl Shots {
                 Some(egui::vec2(SHEET_SIZE[0], SHEET_SIZE[1]))
             } else if id == "21" {
                 Some(egui::vec2(NARROW_SIZE[0], NARROW_SIZE[1]))
+            } else if id == "13n" {
+                Some(egui::vec2(SETTINGS_NARROW_SIZE[0], SETTINGS_NARROW_SIZE[1]))
             } else if id.starts_with("pane-docked") {
                 Some(egui::vec2(DOCKED_SIZE[0], DOCKED_SIZE[1]))
             } else if id.starts_with("pane-") || id.starts_with("term-") {
@@ -673,12 +692,13 @@ git diff --check
                 app.open(&k, None);
             }
         }
-        "13" | "13d" => {
+        "13" | "13d" | "13h" | "13f" | "13r" | "13t" | "13i" | "13n" | "34s" => {
             play(app, Scene::WslConnections);
             app.host_windows = true;
-            app.client.state.wsl_on = true;
+            app.client.state.wsl_on = id != "34s";
             app.ui.settings = true;
             app.ui.settings_page = Page::Targets;
+            app.ui.set.wsl_add_open = matches!(id, "13d" | "13i");
             app.client.load_wsl_distros();
             app.pump_demo();
             if id == "13d" {
@@ -686,8 +706,24 @@ git diff --check
                 // nothing is chosen.
                 app.ui.menu = Some(Menu::WslDistro);
             }
+            if id == "13i" {
+                app.client.choose_wsl_distro(Some("Ubuntu".into()));
+                app.ui.set.wsl_user = "deploy\0".into();
+            }
+            use yaac_core::design::Interaction;
+            let hovered = Interaction { hovered: true, ..Default::default() };
+            let focused = Interaction { focused: true, ..Default::default() };
+            let forced = match id {
+                "13h" => vec![("settings.nav.providers", hovered)],
+                "13f" => vec![("settings.row.ssh:devbox.action.revoke", hovered),
+                              ("settings.row.ssh:staging.action.retry", focused)],
+                "13r" => vec![("settings.row.ssh:gpu-box.action.revoke", focused)],
+                "13t" => vec![("settings.row.ssh:devbox.toggle", focused)],
+                _ => vec![],
+            };
+            crate::ux_side::set_forced(forced.into_iter().map(|(anchor, interaction)| (anchor.into(), interaction)).collect());
         }
-        "14" | "22" | "15" => {
+        "14" | "22" | "22k" | "15" => {
             app.ui.settings = true;
             app.ui.settings_page = Page::Targets;
             let mut panel = SshPanel::new(STORY_NOW, None);
@@ -708,6 +744,9 @@ git diff --check
                     panel.password.push(c);
                 }
             }
+            if id == "22k" {
+                panel.method = yaac_core::ssh_setup::SignInMethod::KeyFile;
+            }
             if id == "15" {
                 let mut secret = yaac_core::ssh_setup::Secret::new();
                 for c in "correct horse".chars() {
@@ -719,26 +758,29 @@ git diff --check
             app.ui.set.ssh = Some(panel);
             // Keep the legacy row (it is the server being set up) off the list's "Not set up".
         }
-        "16" => {
+        "16" | "16f" => {
             app.ui.settings = true;
             app.ui.settings_page = Page::Targets;
-            // "Could not finish": the server accepts passwords, not keys.
-            app.ssh = Box::new(ScriptedSsh::new(SshScript::KeysRefused));
-            let mut panel = SshPanel::new(STORY_NOW, None);
-            panel.name = "legacy".into();
-            panel.host = "legacy.example.com".into();
-            panel.user = "deploy".into();
-            panel.setup = SshSetup::new(SshConn { name: "legacy".into(), host: "legacy.example.com".into(), port: 22, user: "deploy".into() }, STORY_NOW);
-            let b = app.ssh.as_mut();
-            panel.setup.start(b);
-            panel.setup.pump(b);
-            panel.setup.confirm_host(b);
-            panel.setup.pump(b);
-            let mut secret = yaac_core::ssh_setup::Secret::new();
-            secret.push('x');
-            panel.setup.sign_in(b, yaac_core::ssh_setup::Credential::Password(secret));
-            panel.setup.pump(b);
-            app.ui.set.ssh = Some(panel);
+            if id == "16f" {
+                // "Could not finish": the server accepts passwords, not keys.
+                app.ssh = Box::new(ScriptedSsh::new(SshScript::KeysRefused));
+                let mut panel = SshPanel::new(STORY_NOW, None);
+                panel.name = "legacy".into();
+                panel.host = "legacy.example.com".into();
+                panel.user = "deploy".into();
+                panel.setup = SshSetup::new(SshConn { name: "legacy".into(), host: "legacy.example.com".into(), port: 22, user: "deploy".into() }, STORY_NOW);
+                let b = app.ssh.as_mut();
+                panel.setup.start(b);
+                panel.setup.pump(b);
+                panel.setup.confirm_host(b);
+                panel.setup.pump(b);
+                let mut secret = yaac_core::ssh_setup::Secret::new();
+                secret.push('x');
+                panel.setup.sign_in(b, yaac_core::ssh_setup::Credential::Password(secret));
+                panel.setup.pump(b);
+                app.ui.set.ssh = Some(panel);
+                return;
+            }
             // "Revoked": devbox's key was removed today.
             app.client.state.ssh_records.insert("devbox".into(), SetupRecord::Revoked { date: "2026-11-20".into() });
             // "Could not revoke": staging cannot be reached.
@@ -1217,7 +1259,7 @@ git diff --check
             app.open(&threads::orchestrator(), None);
             app.ui.agents_width = yaac_core::prefs::AGENTS_MIN_WIDTH;
         }
-        "32" => {
+        "32" | "32i" | "32p" => {
             // The Add SSH server form with realistic long values: every field usable.
             app.ui.settings = true;
             app.ui.settings_page = Page::Targets;
@@ -1226,6 +1268,17 @@ git diff --check
             panel.host = "build-runner-07.eu-west.example.org".into();
             panel.user = "deploy".into();
             panel.port = "2222".into();
+            if id == "32i" {
+                panel.port = "70000".into();
+            } else if id == "32p" {
+                let mut scripted = ScriptedSsh::new(SshScript::Happy);
+                panel.setup = SshSetup::new(panel.conn(), STORY_NOW);
+                panel.setup.start(&mut scripted);
+                panel.setup.pump(&mut scripted);
+                panel.setup.confirm_host(&mut scripted);
+                // The probe is in flight. The demo app's backend has no queued response,
+                // so this frame settles without progressing to the password step.
+            }
             app.ui.set.ssh = Some(panel);
         }
         "31" => {
