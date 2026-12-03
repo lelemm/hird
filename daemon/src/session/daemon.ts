@@ -19,6 +19,7 @@ import { codexProviderFactory } from "../providers/codex/index.js";
 import { claudeProviderFactory } from "../providers/claude/index.js";
 import { ensureDir, syncDirectory, writeAtomic, writeJsonAtomic } from "../util/fsx.js";
 import { natural, recoveryBytes, RecoveryError, recoveryJson, recoveryObject } from "../util/recovery.js";
+import { Persistence } from "../util/persist.js";
 import { Core } from "./core.js";
 import { ClientSession, DEFAULT_CLIENT_OPTIONS, type ClientOptions, type MethodHandler } from "./client.js";
 import { DEFAULT_JOURNAL_OPTIONS, type JournalOptions } from "./journal.js";
@@ -183,6 +184,7 @@ export class Daemon implements FrozenCoreHost {
     readonly config: DaemonConfig & { env: NodeJS.ProcessEnv; idleTimeoutMs: number },
     cleanStart: boolean,
     meshStore: MeshStore,
+    persistence: Persistence,
   ) {
     ensureDir(config.home);
     ensureDir(path.join(config.home, "logs"));
@@ -190,6 +192,7 @@ export class Daemon implements FrozenCoreHost {
     this.socketPath = config.socketPath ?? socketPathFor(config.home, config.env);
     this.clientOptions = { ...DEFAULT_CLIENT_OPTIONS, ...config.client };
     this.core = new Core({
+      persistence,
       home: config.home,
       env: config.env,
       factories: [fakeProviderFactory, codexProviderFactory, claudeProviderFactory, ...(config.factories ?? [])],
@@ -261,6 +264,7 @@ export class Daemon implements FrozenCoreHost {
       });
     });
     const server = listener?.server ?? null;
+    const persistence = new Persistence((line) => daemon?.log(line));
     try {
       const state = readStopState(stateFile);
       if (state && state.stateFormat > STATE_FORMAT) {
@@ -269,7 +273,7 @@ export class Daemon implements FrozenCoreHost {
       writeJsonAtomic(stateFile, { stateFormat: STATE_FORMAT, clean: false } satisfies StateFile);
       syncDirectory(config.home);
       meshStore = new MeshStore(config.home);
-      daemon = new Daemon(config, state?.clean === true, meshStore);
+      daemon = new Daemon(config, state?.clean === true, meshStore, persistence);
       daemon.server = server;
       daemon.releaseWriter = listener?.release;
       if (server && process.platform !== "win32") daemon.socketId = fileId(socket);
@@ -298,7 +302,8 @@ export class Daemon implements FrozenCoreHost {
       }
       daemon?.log(`startup failed: ${message}`);
       daemon?.load.stop();
-      daemon?.core.abandonRecovery();
+      await daemon?.core.abandonRecovery();
+      await persistence.close();
       meshStore?.close();
       daemon?.channelServer?.close();
       for (const link of daemon?.localLinks ?? []) link.destroy();

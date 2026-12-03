@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { test } from "node:test";
+import { OpLog } from "../src/session/ops.js";
 import { Persistence, type AppendIo } from "../src/util/persist.js";
 
 function gate() {
@@ -237,6 +238,119 @@ test("a file has one owner and a later replacement cannot be overwritten by an e
       await append.close();
     }
   } finally {
+    cleanup();
+  }
+});
+
+test("an op id joins the in-flight begin and its result waits for a distinct outcome barrier", async () => {
+  const { disk, persistence, file, cleanup } = fixture();
+  const ops = new OpLog(file("ops.jsonl"), persistence);
+  let calls = 0;
+  let replied = false;
+  const action = async () => ++calls;
+  const first = ops.run("turn/start", "same", action).then((value) => {
+    replied = true;
+    return value;
+  });
+  const duplicate = ops.run("turn/start", "same", action);
+  try {
+    const begin = await disk.waitForSync(0);
+    assert.equal(calls, 0);
+    await assert.rejects(ops.run("thread/update", "same", action), /used for turn\/start/);
+    begin.sync.resolve();
+    const end = await disk.waitForSync(1);
+    assert.equal(calls, 1);
+    assert.equal(replied, false);
+    assert.match(disk.durable.get(begin.fd)!.toString(), /"phase":"begin"/);
+    assert.doesNotMatch(disk.durable.get(begin.fd)!.toString(), /"phase":"end"/);
+    end.sync.resolve();
+    assert.deepEqual(await Promise.all([first, duplicate]), [1, 1]);
+    assert.equal(await ops.run("turn/start", "same", action), 1);
+    assert.equal(calls, 1);
+  } finally {
+    disk.releaseAll();
+    await ops.close();
+    cleanup();
+  }
+});
+
+test("a recovered begin record never repeats its provider action", async () => {
+  const { disk, persistence, file, cleanup } = fixture();
+  const path = file("ops.jsonl");
+  const crashed = new OpLog(path, persistence);
+  let acted = 0;
+  const called = crashed.run("turn/start", "lost-result", async () => ++acted);
+  const failed = assert.rejects(called, { code: "outcome_unknown" });
+  try {
+    const begin = await disk.waitForSync(0);
+    begin.sync.resolve();
+    const { sync } = await disk.waitForSync(1);
+    sync.reject(new Error("the outcome was not synced"));
+    await failed;
+    await crashed.close();
+    fs.writeFileSync(path, disk.durable.get(begin.fd)!);
+
+    const recovered = new OpLog(path, new Persistence(() => {}));
+    try {
+      await assert.rejects(recovered.run("turn/start", "lost-result", async () => ++acted), { code: "outcome_unknown" });
+      assert.equal(acted, 1);
+    } finally {
+      await recovered.close();
+    }
+  } finally {
+    disk.releaseAll();
+    await crashed.close();
+    cleanup();
+  }
+});
+
+test("a completed op survives a lost reply and a torn following record", async () => {
+  const { file, cleanup } = fixture();
+  const path = file("ops.jsonl");
+  try {
+    const first = new OpLog(path, new Persistence(() => {}));
+    assert.deepEqual(await first.run("thread/update", "committed", async () => ({ value: 7 })), { value: 7 });
+    await first.close();
+    fs.appendFileSync(path, '{"op":"torn"');
+
+    const second = new OpLog(path, new Persistence(() => {}));
+    try {
+      const failIfRepeated = async () => assert.fail("the completed action must never repeat");
+      assert.deepEqual(await second.run("thread/update", "committed", failIfRepeated), { value: 7 });
+      assert.equal(await second.run("thread/update", "new-op", async () => 9), 9);
+    } finally {
+      await second.close();
+    }
+    const lines = fs.readFileSync(path, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+    assert.deepEqual(lines.map(({ op, phase }) => [op, phase]), [
+      ["committed", "begin"], ["committed", "end"], ["new-op", "begin"], ["new-op", "end"],
+    ]);
+  } finally {
+    cleanup();
+  }
+});
+
+test("a partial operation begin has no effect and does not allow a later begin", async () => {
+  const { disk, persistence, file, cleanup } = fixture();
+  const log = file("ops.jsonl");
+  const ops = new OpLog(log, persistence);
+  try {
+    disk.maxWrite = 8;
+    disk.failAfterFirst = true;
+    const act = async () => assert.fail("an operation with an incomplete begin cannot act");
+    await assert.rejects(ops.run("test", "torn", act), { code: "ENOSPC" });
+    await assert.rejects(ops.run("test", "later", act), { code: "ENOSPC" });
+    assert.equal(await ops.close(), false);
+    fs.writeFileSync(log, [...disk.written.values()][0]!);
+    const recovered = new OpLog(log, new Persistence(() => {}));
+    try {
+      assert.equal(recovered.has("torn"), false);
+      assert.equal(recovered.has("later"), false);
+    } finally {
+      await recovered.close();
+    }
+  } finally {
+    await persistence.close();
     cleanup();
   }
 });

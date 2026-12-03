@@ -5,7 +5,6 @@ import path from "node:path";
 import { test } from "node:test";
 import { MeshStore, type MessageRecord } from "../src/mesh/store.js";
 import { readLoadReport } from "../src/session/daemon.js";
-import { OpLog } from "../src/session/ops.js";
 import { listenExclusive, socketPathFor, WriterBusy } from "../src/session/server.js";
 import { threadDirName } from "../src/session/thread.js";
 import { writeAtomic } from "../src/util/fsx.js";
@@ -213,7 +212,7 @@ test("mailbox delivery completes known short writes and withholds receipts on a 
   }
 });
 
-test("failed atomic replacements preserve their original and an incomplete operation begin has no effect", async (t) => {
+test("failed atomic replacements preserve their original", async (t) => {
   const home = tmpHome();
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   const snapshot = path.join(home, "snapshot.json");
@@ -223,24 +222,6 @@ test("failed atomic replacements preserve their original and an incomplete opera
     assert.deepEqual(fs.readdirSync(home), ["snapshot.json"]);
     assert.equal(fs.readFileSync(snapshot, "utf8"), '{"previous":true}\n');
   }, true);
-  const file = path.join(home, "ops.jsonl");
-  const ops = new OpLog(file);
-  try {
-    await withWriteFault(file, true, async () => {
-      const effect = async () => assert.fail("operation was not durable");
-      await assert.rejects(ops.run("test", "torn", effect), { code: "ENOSPC" });
-      await assert.rejects(ops.run("test", "later", effect), { code: "ENOSPC" });
-    });
-  } finally {
-    assert.equal(ops.close(), false);
-  }
-  const recovered = new OpLog(file);
-  try {
-    assert.equal(recovered.has("torn"), false);
-    assert.equal(recovered.has("later"), false);
-  } finally {
-    recovered.close();
-  }
 });
 
 test("a mailbox constructor waits for its directory barrier on creation and after rotation", (t) => {

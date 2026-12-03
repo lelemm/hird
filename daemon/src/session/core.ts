@@ -1,5 +1,6 @@
 import { recordTime } from "../util/load.js";
 import { recoveryJson, RecoveryError, recoveryObject } from "../util/recovery.js";
+import type { Persistence } from "../util/persist.js";
 import { Troubleshooter } from "./troubleshoot.js";
 import { chooseWorkerMode, exceeds, neverAsks } from "../mesh/modes.js";
 import { BRIDGE_DISCONNECTED } from "../mesh/link.js";
@@ -129,6 +130,7 @@ const OLDER_MEMO_MAX = 5000;
 const DEFAULT_CAPS: DiscoveryCaps = { autoDiscover: true, enabled: true, maxAgeDays: 30, maxThreads: 50 };
 
 export interface CoreOptions {
+  persistence: Persistence;
   home: string;
   env: NodeJS.ProcessEnv;
   factories: ProviderFactory[];
@@ -385,6 +387,7 @@ function notActed(code: string, message: string, data?: unknown): NotActed {
 }
 
 export class Core {
+  private closing = false;
   readonly troubleshooter: Troubleshooter;
   readonly terminals = new Terminals(() => this.uploads.allocateStream(), () => this.activity.emit());
   /** Voice input streams (docs/plan/voice.md). */
@@ -503,12 +506,13 @@ export class Core {
     } catch {
       this.kept = new Set();
     }
-    this.ops = new OpLog(path.join(opts.home, "ops.jsonl"), undefined, !opts.cleanStart);
+    this.ops = new OpLog(path.join(opts.home, "ops.jsonl"), opts.persistence, undefined, !opts.cleanStart);
   }
 
   // ── Start-up ───────────────────────────────────────────────────────────────────────────
 
   async start(): Promise<void> {
+    await this.ops.ready;
     this.loadThreads();
     for (const rt of this.threads.values()) rt.openJournal(this.opts.journal, false);
     this.registry.load();
@@ -4471,6 +4475,7 @@ export class Core {
   }
 
   private handleProviderEvent(instanceId: string, ev: ProviderEvent): void {
+    if (this.closing) return;
     const instance = this.registry.get(instanceId);
     if (!instance) return;
     // Not about a thread: the registry's listeners (re-probe; rate limits, session/ratelimits.ts) take these.
@@ -4832,9 +4837,9 @@ export class Core {
   }
 
   /** Release files opened before recovery failed, without writing a clean checkpoint. */
-  abandonRecovery(): void {
+  async abandonRecovery(): Promise<void> {
     for (const rt of this.threads.values()) rt.journal?.abandon();
-    this.ops.close();
+    await this.ops.close();
   }
 
   /**
@@ -4855,6 +4860,9 @@ export class Core {
     this.voice.shutdown();
     this.calls.shutdown();
     this.gitStatus.close();
+    // The async drains below can yield after journals are sealed. In-flight provider events
+    // must stop adding deltas before that final flush, while the harness keeps its own log.
+    this.closing = true;
     let journalsSealed = true;
     let legacyReplaySafe = true;
     const ackCheckpoints: Promise<void>[] = [];
@@ -4878,14 +4886,15 @@ export class Core {
       journalsSealed = false;
     }
     this.index.save();
-    if (!this.ops.close()) {
+    if (!await this.ops.close()) {
       this.opts.log("stop: an incomplete operation-log write prevented a clean checkpoint");
       journalsSealed = false;
     }
     if (!(await within(this.registry.dispose().catch(() => {}), CLOSE_DISPOSE_WAIT_MS))) {
       this.opts.log(`stop: a provider had not finished closing after ${CLOSE_DISPOSE_WAIT_MS} ms; not waiting for it`);
     }
-    return { clean: journalsSealed, legacyReplaySafe };
+    const persistenceSealed = await this.opts.persistence.close();
+    return { clean: journalsSealed && persistenceSealed, legacyReplaySafe };
   }
 
   /** Expose for tests: the last journal sequence of a thread. */
