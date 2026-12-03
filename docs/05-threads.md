@@ -266,7 +266,7 @@ A reference in a fork is not an ownership edge. Restoring the parent restores th
 whole reviewed family, including separately archived workers (P514). If a participant
 cannot be coordinated, show it and leave the family unchanged (P515).
 
-P545 and P546 are **Proposed**. For a manual family action the initiating window
+P545 and P546 are **Confirmed** by the owner (2026-12-03). For a manual family action the initiating window
 releases its view before reservation. A view in another window or on a phone still
 protects the family and is named in the confirmation. Housekeeping keeps its full
 open-view guard. If a member cannot make a required archive or restore transition,
@@ -307,13 +307,13 @@ even if their 120-second allowances for starting a native step expire. The hub c
 every participant together before moving on and again after the final native
 call.
 
-For **P549** (Proposed), a loaded Codex session that reports idle is eligible
+For **P549** (Confirmed by the owner, 2026-12-03), a loaded Codex session that reports idle is eligible
 after YAAC releases its own subscription and fences its views and work. An
 active or unknown state blocks. The supported native loaded-session listing
 does not distinguish a cached session with no subscriber from an idle session
 another native client has subscribed to.
 
-For **P550** (Proposed), a family or bulk archive checks the store and journal
+For **P550** (Confirmed by the owner, 2026-12-03), a family or bulk archive checks the store and journal
 volumes before each native step. Only a direct manual action on one verified singleton is exempt. Stores
 outside the harness's measured write envelope and unidentified required volumes
 block the plan. After a call the target checks both the step and cumulative
