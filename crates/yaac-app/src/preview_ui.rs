@@ -1325,8 +1325,21 @@ fn page_ui(ui: &mut egui::Ui, app: &mut YaacApp, key: &ThreadKey, id: u64) {
             p.state.title,
             app.client.state.target_name(&key.target)
         );
+        p.external_dialogs = true;
         let frame = p.ui(ui);
         app.preview_ui.page_focus = Some(frame.id);
+        // The page's own dialog (alert, confirm, prompt) on the window's dialog host.
+        if let Some((kind, message, text)) = p.dialog() {
+            let origin = p.state.url.split("://").nth(1).and_then(|r| r.split('/').next()).unwrap_or_default().to_owned();
+            let view = yaac_core::dialog_view::page_dialog(kind, &origin, message, text);
+            for e in crate::ux_dialog::show(ui.ctx(), &app.p, &view) {
+                match e {
+                    crate::ux_dialog::Event::Edit(_, t) => p.set_dialog_text(t),
+                    crate::ux_dialog::Event::Action(a) => p.answer_dialog(a == "ok"),
+                    _ => {}
+                }
+            }
+        }
         let png = std::mem::take(&mut p.state.favicon);
         if !png.is_empty()
             && let Some(image) = favicon(&png)

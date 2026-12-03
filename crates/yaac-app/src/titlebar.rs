@@ -160,12 +160,10 @@ pub(crate) fn panes(ui: &mut egui::Ui, full: Rect, app: &mut crate::app::YaacApp
             crate::preview_ui::add_pane_tab(app, key, choice);
         }
         if reason.is_some() && let Some(key) = key.filter(|k| crate::preview_controller::supported(&app.client, k)) {
-            ui.add(egui::TextEdit::singleline(&mut app.preview_ui.external_address).hint_text("URL or port"));
-            if ui.button("Open in browser").clicked() {
-                match app.browsers.external_address(&mut app.client, &key, &app.preview_ui.external_address) {
-                    Ok(()) => ui.close(),
-                    Err(e) => app.browsers.notice = Some(e),
-                }
+            // An address to open outside: its own dialog (`dialogs::open_address`).
+            if ui.button("Open in browser…").clicked() {
+                app.ui.open_address = Some((key, app.preview_ui.external_address.clone(), None));
+                ui.close();
             }
         }
         if let Some(e) = &app.browsers.notice { ui.label(e); }

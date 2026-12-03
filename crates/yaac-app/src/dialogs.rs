@@ -404,6 +404,33 @@ pub(crate) fn bulk_archive(ctx: &egui::Context, app: &mut YaacApp, actions: &mut
     }
 }
 
+/// "Open in browser…" (the side pane's `+` menu): an address on the thread's machine, opened
+/// outside YAAC. Open in browser (Enter) or Cancel; a failure stays in the dialog with the
+/// address as typed.
+pub(crate) fn open_address(ctx: &egui::Context, app: &mut YaacApp) {
+    let p = app.p;
+    let Some((key, mut address, error)) = app.ui.open_address.take() else { return };
+    let mut keep = Some(error.clone());
+    for e in ux_dialog::show(ctx, &p, &yaac_core::dialog_view::open_address(&address, error.as_deref())) {
+        match e {
+            Event::Edit(_, t) => {
+                address = t;
+                keep = Some(None);
+            }
+            Event::Action(a) if a == "open" => match app.browsers.external_address(&mut app.client, &key, &address) {
+                Ok(()) => keep = None,
+                Err(why) => keep = Some(Some(why)),
+            },
+            Event::Action(_) => keep = None,
+            _ => {}
+        }
+    }
+    app.preview_ui.external_address.clone_from(&address);
+    if let Some(error) = keep {
+        app.ui.open_address = Some((key, address, error));
+    }
+}
+
 /// D144: Move (screens 78, 79) on the dialog host (`yaac_core::moving::MoveDialog::view`):
 /// the machine shown, never chosen; Project and Worktree selectors; the one sentence saying
 /// what happens to the working directory. Move (Enter) or Cancel (Esc); with nothing movable
@@ -751,6 +778,36 @@ mod tests {
         }
         let acts = pass(&ctx, &mut app, &[(egui::Key::Enter, N)], bulk_archive);
         assert!(matches!(acts.as_slice(), [Action::BulkArchive(keys)] if !keys.is_empty()), "{acts:?}");
+    }
+
+
+    #[test]
+    fn open_in_browser_takes_an_address_and_keeps_it_on_failure() {
+        let (ctx, mut app) = setup();
+        let fix = threads::fix();
+        app.open(&fix, None);
+        app.ui.open_address = Some((fix, String::new(), None));
+        for _ in 0..2 {
+            pass(&ctx, &mut app, &[], |c, a, _| open_address(c, a));
+        }
+        assert!(focused(&ctx, "open-address", "field.address"), "it opens in the address");
+        // Nothing typed: Enter does nothing.
+        pass(&ctx, &mut app, &[(egui::Key::Enter, N)], |c, a, _| open_address(c, a));
+        assert!(app.ui.open_address.is_some());
+        // (Typed: the field's text is the draft's.)
+        if let Some(o) = app.ui.open_address.as_mut() {
+            o.1 = "5173".into();
+        }
+        pass(&ctx, &mut app, &[], |c, a, _| open_address(c, a));
+        assert_eq!(app.ui.open_address.as_ref().map(|o| o.1.as_str()), Some("5173"));
+        pass(&ctx, &mut app, &[(egui::Key::Enter, N)], |c, a, _| open_address(c, a));
+        // Opened, or the reason shown with the address kept.
+        if let Some((_, address, error)) = &app.ui.open_address {
+            assert_eq!(address, "5173");
+            assert!(error.is_some(), "a dialog left open says why");
+        }
+        pass(&ctx, &mut app, &[(egui::Key::Escape, N)], |c, a, _| open_address(c, a));
+        assert!(app.ui.open_address.is_none());
     }
 
 }

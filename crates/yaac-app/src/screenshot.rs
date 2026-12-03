@@ -126,6 +126,7 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("d-update-now", "update-now-confirm"),
     ("d-update-notice", "update-not-installed"),
     ("d-paste", "terminal-paste"),
+    ("d-open-address", "open-in-browser"),
     ("72", "group-header-menu"),
     ("73", "bulk-archive-report"),
     ("74", "take-over-blocked"),
@@ -1230,6 +1231,10 @@ git diff --check
             {
                 s.paste_confirm = Some("cargo build\ncargo test -p auth\nrm -rf target/tmp\n".into());
             }
+        }
+        "d-open-address" => {
+            app.open(&threads::fix(), None);
+            app.ui.open_address = Some((threads::fix(), "5173".into(), None));
         }
         "d-quit" => {
             app.open(&threads::fix(), None);

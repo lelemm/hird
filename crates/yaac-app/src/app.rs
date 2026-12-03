@@ -174,6 +174,8 @@ pub(crate) struct UiState {
     pub delete: Option<yaac_core::thread_menu::DeleteDialog>,
     /// The mode confirmation's worker list is shown (30a).
     pub mode_workers_open: bool,
+    /// "Open in browser…": the thread, the address typed, and why it could not open.
+    pub open_address: Option<(ThreadKey, String, Option<String>)>,
     /// The Archive confirmation (D111).
     pub archive: Option<yaac_core::thread_menu::ArchiveDialog>,
     /// **Update now**'s confirmation, while turns would be interrupted.
@@ -405,6 +407,7 @@ impl UiState {
             needs_cycle: yaac_core::sidebar::NeedsCycle::default(),
             delete: None,
             mode_workers_open: false,
+            open_address: None,
             archive: None,
             update_now: None,
             bulk_archive: None,
@@ -3278,6 +3281,7 @@ impl YaacApp {
         crate::dialogs::mute(ui.ctx(), self, &mut actions);
         crate::pr_ui::create_dialog(ui.ctx(), self, &mut actions);
         crate::dialogs::quit(ui.ctx(), self);
+        crate::dialogs::open_address(ui.ctx(), self);
         // A dialog that closed this pass gives the focus back to what opened it.
         crate::ux_dialog::end_pass(ui.ctx());
         crate::commander::show(ui.ctx(), self, &mut actions);
