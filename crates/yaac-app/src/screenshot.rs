@@ -125,6 +125,7 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("02@dock-menu", "orchestrator-dock-menu"),
     ("28@card-menu", "agents-card-menu"),
     ("36@usage", "sidebar-wide-usage"),
+    ("36@usage-hover", "sidebar-wide-usage-hover"),
     ("103", "message-time"),
     ("104", "worked-failed"),
     ("110", "rate-limits"),
@@ -141,6 +142,7 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("131", "many-agents-card"),
     ("132", "many-agents-docked"),
     // 132 with one dock row hovered (forced).
+    ("131h", "many-agents-card-hover"),
     ("132h", "many-agents-docked-hover"),
     ("133", "many-agents-alive-overflow"),
     // The budget line (P351, P352): both limits, which ran out, the time-limit menu.
@@ -400,7 +402,8 @@ fn setup(app: &mut YaacApp, id: &str) {
         "101@agents" => "101",
         "02@dock-menu" => "02",
         "28@card-menu" => "28",
-        "36@usage" => "36",
+        "36@usage" | "36@usage-hover" => "36",
+        "131h" => "131",
         "41@keyboard" => "41",
         other => other,
     };
@@ -444,6 +447,16 @@ fn setup(app: &mut YaacApp, id: &str) {
         }
         // The Usage and hub popover open.
         "36@usage" => app.ui.limits_tip_force = Some("usage".into()),
+        // The same with a row under the pointer: the raised hover fill on the popover.
+        "36@usage-hover" => {
+            app.ui.limits_tip_force = Some("usage".into());
+            crate::ux_side::set_forced(vec![("menu.item.shell.story".into(), yaac_core::design::Interaction { hovered: true, ..Default::default() })]);
+        }
+        // The card with a row and Dock under the pointer: the raised hover fill on the card.
+        "131h" => {
+            let hover = yaac_core::design::Interaction { hovered: true, ..Default::default() };
+            crate::ux_side::set_forced(vec![(format!("agents.row.{}", threads::billing()), hover), ("agents.dock-button".into(), hover)]);
+        }
         // The same row menu opened with Shift+F10: the cursor on its first row with the focus
         // ring as well as the fill.
         "41@keyboard" => {}

@@ -870,6 +870,9 @@ fn menu_rows(ui: &mut Ui, p: &Palette, id: egui::Id, entries: &[Entry], inner: R
                     cur = Some(i);
                 }
                 let mut st = ux::interaction(&resp);
+                if let Some(a) = &m.anchor {
+                    st = or(st, forced(&format!("menu.item.{a}")));
+                }
                 st.disabled = m.disabled;
                 // The cursor row always has the hover fill; the focus ring only when the
                 // keyboard put the cursor there.
