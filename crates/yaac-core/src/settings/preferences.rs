@@ -4,6 +4,7 @@ use serde::Serialize;
 use yaac_protocol::attach::{NotificationSettings, NotificationSound};
 
 use crate::display::{self, Built, DisplayFile, Host, InUse, Renderer};
+use crate::prefs::TerminalPrefs;
 use crate::voice_language;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -18,6 +19,9 @@ pub enum SettingId {
     Renderer,
     RendererInUse,
     RetryRenderer,
+    CopyOnSelect,
+    CtrlVToShell,
+    ConfirmMultilinePaste,
 }
 
 impl SettingId {
@@ -32,6 +36,9 @@ impl SettingId {
             Self::Renderer => "renderer",
             Self::RendererInUse => "rendererInUse",
             Self::RetryRenderer => "retryRenderer",
+            Self::CopyOnSelect => "copyOnSelect",
+            Self::CtrlVToShell => "ctrlVToShell",
+            Self::ConfirmMultilinePaste => "confirmMultilinePaste",
         }
     }
 }
@@ -305,6 +312,36 @@ pub fn window(input: WindowInput<'_>) -> PreferencesPage {
     }
 }
 
+pub fn terminal(prefs: TerminalPrefs) -> PreferencesPage {
+    PreferencesPage {
+        title: "Terminal",
+        sections: vec![Section {
+            id: "clipboard",
+            title: "Clipboard",
+            rows: vec![
+                Row::toggle(
+                    SettingId::CopyOnSelect,
+                    "Copy on select",
+                    prefs.copy_on_select,
+                )
+                .with_caption("Selecting terminal text copies it immediately."),
+                Row::toggle(
+                    SettingId::CtrlVToShell,
+                    "Ctrl+V goes to the shell",
+                    prefs.ctrl_v_to_shell,
+                )
+                .with_caption("Paste with Ctrl+Shift+V or right-click."),
+                Row::toggle(
+                    SettingId::ConfirmMultilinePaste,
+                    "Ask before pasting several lines",
+                    prefs.confirm_multiline_paste,
+                )
+                .with_caption("Applies when the shell runs each pasted line as it arrives."),
+            ],
+        }],
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -383,6 +420,25 @@ mod tests {
         );
         assert!(rows[1].caption.as_deref().unwrap().contains("software"));
         assert_eq!(rows[2].id, SettingId::RetryRenderer);
+    }
+
+    #[test]
+    fn terminal_uses_the_persisted_preferences_and_has_only_clipboard_controls() {
+        let prefs = TerminalPrefs {
+            copy_on_select: true,
+            ctrl_v_to_shell: true,
+            confirm_multiline_paste: false,
+            panel_share: 0.6,
+        };
+        let page = terminal(prefs);
+        let rows = &page.sections[0].rows;
+        assert_eq!(rows.len(), 3);
+        for (row, expected) in rows.iter().zip([true, true, false]) {
+            assert!(
+                matches!(row.control, Control::Toggle { on, disabled: None } if on == expected)
+            );
+            assert!(row.caption.is_some());
+        }
     }
 
     #[test]
