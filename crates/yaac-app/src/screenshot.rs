@@ -351,6 +351,21 @@ impl Shots {
 }
 
 fn setup(app: &mut YaacApp, id: &str) {
+    setup_scene(app, id);
+    // Every scene shows the pull requests the demo forge has for its threads, fetched here
+    // before the first frame — the same data in every renderer, not what a renderer happens
+    // to ask for while it draws.
+    if app.ui.ux_sheet.is_none() {
+        let keys: Vec<_> = app.client.state.threads.keys().cloned().collect();
+        app.client.forge_visible(&keys, STORY_NOW);
+        if let Some(h) = app.demo.clone() {
+            h.drain();
+        }
+        app.pump_demo();
+    }
+}
+
+fn setup_scene(app: &mut YaacApp, id: &str) {
     let scenario = if matches!(id, "07" | "08" | "09") { Scenario::Fresh } else { Scenario::Fleet };
     app.reset_demo(scenario);
     app.ui.timeline = crate::timeline::TimelineUi::default();
