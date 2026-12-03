@@ -234,6 +234,14 @@ pub mod settings {
 }
 
 pub mod shell {
+    /// Nominal native client minimum in desktop DIPs, independent of application zoom.
+    pub const WINDOW_MIN_WIDTH: f32 = 720.0;
+    pub const WINDOW_MIN_HEIGHT: f32 = 600.0;
+    /// Below this layout width the pane becomes a full content tab.
+    pub const SPLIT_FROM: f32 = 960.0;
+    /// Below this layout width the sidebar becomes a strip with a drawer.
+    pub const SIDEBAR_INLINE_FROM: f32 = 1000.0;
+    pub const SIDEBAR_DRAWER_WIDTH: f32 = 280.0;
     /// The window's own title strip.
     pub const TITLEBAR: f32 = 40.0;
     /// The content column's widest and narrowest.
