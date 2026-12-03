@@ -60,7 +60,6 @@ impl Draft {
         if slug.is_empty() || description.is_empty() || self.markdown.trim().is_empty() {
             return Err("Enter an ID, description, and instructions.".into());
         }
-        yaac_core::settings::skills::validate_catalog_description(description)?;
         let mut files = self.files.clone();
         let body = if self.markdown.starts_with("---\n") || self.markdown.starts_with("---\r\n") {
             self.markdown.clone()

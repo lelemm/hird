@@ -1154,7 +1154,7 @@ mod tests {
             screen.frame(vec![]);
         }
         let languages = yaac_core::voice_language::CHOICES;
-        let (last, _, _) = languages.last().unwrap();
+        let (last, _) = languages.last().unwrap();
         let last_row = trigger.with("options").with(languages.len() + 1);
         assert!(screen.app.ui.voice_language.is_empty());
         screen.click(last_row);

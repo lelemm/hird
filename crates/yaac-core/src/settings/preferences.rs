@@ -241,6 +241,31 @@ pub struct WindowInput<'a> {
     pub started_with: Renderer,
 }
 
+/// English labels for the egui Settings picker. Other callers retain native names.
+fn desktop_language_label(tag: &str) -> &str {
+    match tag {
+        "pt-BR" => "Portuguese (Brazil)",
+        "pt-PT" => "Portuguese (Portugal)",
+        "es-ES" => "Spanish (Spain)",
+        "es-419" => "Spanish (Latin America)",
+        "fr-FR" => "French",
+        "de-DE" => "German",
+        "it-IT" => "Italian",
+        "nl-NL" => "Dutch",
+        "pl-PL" => "Polish",
+        "ru-RU" => "Russian",
+        "uk-UA" => "Ukrainian",
+        "tr-TR" => "Turkish",
+        "ar" => "Arabic",
+        "hi-IN" => "Hindi",
+        "ja-JP" => "Japanese",
+        "ko-KR" => "Korean",
+        "zh-CN" => "Chinese (Simplified)",
+        "zh-TW" => "Chinese (Traditional)",
+        _ => voice_language::label(tag),
+    }
+}
+
 pub fn window(input: WindowInput<'_>) -> PreferencesPage {
     let tray = Row {
         id: SettingId::Tray,
@@ -266,7 +291,7 @@ pub fn window(input: WindowInput<'_>) -> PreferencesPage {
             format!(
                 "{} ({})",
                 voice_language::SAME_AS_DEVICE,
-                voice_language::label(tag)
+                desktop_language_label(tag)
             )
         },
     );
@@ -274,9 +299,9 @@ pub fn window(input: WindowInput<'_>) -> PreferencesPage {
     languages.extend(
         voice_language::CHOICES
             .iter()
-            .map(|&(tag, label, native)| ChoiceOption {
+            .map(|&(tag, native)| ChoiceOption {
                 id: tag.into(),
-                label: label.into(),
+                label: desktop_language_label(tag).into(),
                 native_label: Some(native.to_owned()),
                 disabled: None,
             }),
@@ -285,7 +310,7 @@ pub fn window(input: WindowInput<'_>) -> PreferencesPage {
     let (selected, label) = if language.is_empty() {
         (DEVICE_LANGUAGE, same_as_device.as_str())
     } else {
-        (language, voice_language::label(language))
+        (language, desktop_language_label(language))
     };
     let voice_caption = if languages.iter().any(|option| option.id == selected) {
         "Used in calls and dictation. Code identifiers stay as they are."
