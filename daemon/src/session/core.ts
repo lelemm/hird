@@ -212,8 +212,8 @@ export interface CoreMeshHooks {
   turnFinishing(rt: ThreadRuntime, turnId: TurnId, status: string, error: string | null): Promise<void>;
   /** A turn ended (journaled already), before queued work is dispatched. */
   turnCompleted(rt: ThreadRuntime, turnId: TurnId): void;
-  /** Supplies daemon-authored notices whose transcript entries have been trimmed. */
-  transcriptNotices(rt: ThreadRuntime): Item[];
+  /** Recovers durable mesh items missing from the retained journal. */
+  transcriptItems(rt: ThreadRuntime, includeNotices: boolean): Item[];
   /** An item reached its final state. */
   itemCompleted(rt: ThreadRuntime, item: Item): void;
   /** A request was raised and journaled. */
@@ -2091,12 +2091,15 @@ export class Core {
           }
           p.upsert(copy);
         }
-        if (!journal.complete) {
-          for (const item of this.mesh?.transcriptNotices(rt) ?? []) {
-            if (!inJournal.has(item.id)) p.upsert(item);
-          }
+        const meshItems = this.mesh?.transcriptItems(rt, !journal.complete) ?? [];
+        for (const item of meshItems) {
+          if (!inJournal.has(item.id)) p.upsert(item);
         }
         for (const e of journal.entries()) p.apply(this.restoreJournalEvent(e.event));
+        for (const item of meshItems) {
+          const existing = p.get(item.id);
+          if (existing?.kind === "meshSent" && item.kind === "meshSent") existing.receipt = item.receipt;
+        }
         // Requests: yaacd's own records are the authority on their state.
         for (const r of rt.requests.values()) {
           const item = p.get(r.itemId) as (Item & { state?: string; resolution?: unknown }) | undefined;
@@ -3778,6 +3781,25 @@ export class Core {
     if (this.onProviderEvent(rt.record.instance, { type, thread: rt.record.native, item }) === false) {
       throw new StorageBackpressure("storage is behind on incoming transcript items");
     }
+  }
+
+  reserveMeshSent(rt: ThreadRuntime, item: Item): { publish(): void; cancel(): void } {
+    const start = { type: "itemStarted", thread: rt.record.native, item } as const;
+    const end = { type: "itemCompleted", thread: rt.record.native, item } as const;
+    const bytes = incomingBytes(end);
+    const first = { bytes, retained: false };
+    const last = { bytes, retained: false };
+    const credit = bytes * 2;
+    if (!this.opts.persistence.reserveInput(credit)) {
+      throw rpc("storage_error", "storage is behind on the sender's transcript; the message was not stored");
+    }
+    return {
+      publish: () => {
+        this.onProviderEvent(rt.record.instance, start, first);
+        this.onProviderEvent(rt.record.instance, end, last);
+      },
+      cancel: () => this.opts.persistence.releaseInput(credit),
+    };
   }
 
   async admitMeshInput<T>(body: unknown, work: () => T | Promise<T>): Promise<T> {

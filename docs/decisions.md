@@ -324,6 +324,9 @@ to the journal or stays accounted in the provider lane while waiting for writabl
 Streamed snapshots allocate their fixed-size buffers only on active persistence workers,
 allowing a snapshot and its dependent journal event to make progress when both queues are full.
 A full writer queue keeps coalesced deltas accounted and their timer stays live.
+Reserve both sender transcript events before committing a mesh send. A capacity refusal
+leaves the mailbox unchanged. The durable message id and receipt survive a follow-up
+failure and provide the data for reconstructing the sender's transcript item.
 
 **Proposed.** Include local window pump and frame aggregates in the existing Troubleshoot
 report.

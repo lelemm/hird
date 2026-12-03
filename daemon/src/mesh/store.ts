@@ -162,6 +162,7 @@ export class MeshStore {
   readonly dir: string;
   state: StateFile;
   private readonly records = new Map<string, MessageRecord>();
+  private readonly sent = new Map<string, MessageRecord[]>();
   private readonly logFile: string;
   private readonly stateFile: string;
   private fd: number;
@@ -249,7 +250,7 @@ export class MeshStore {
         const rec = line.rec as unknown as MessageRecord;
         const message = this.recoverMessage(rec.message);
         if (this.records.has(message.id)) throw new Error("duplicate mesh message put");
-        this.records.set(message.id, rec);
+        this.remember(rec);
       } else if (line.op === "upd") {
         if (typeof line.id !== "string" || !recoveryObject(line.patch)) throw new Error("invalid message update");
         const record = this.records.get(line.id);
@@ -257,6 +258,7 @@ export class MeshStore {
         if (line.patch.message !== undefined) {
           const message = this.recoverMessage(line.patch.message);
           if (message.id !== line.id || message.seq !== record.message.seq) throw new Error("message update changes its ID or sequence");
+          this.advancePair(message);
         }
         Object.assign(record, line.patch);
       } else {
@@ -271,10 +273,22 @@ export class MeshStore {
       || typeof value.to !== "string" || !natural(value.seq) || typeof value.text !== "string") {
       throw new Error("invalid mesh message");
     }
-    const message = value as unknown as MeshMessage;
-    const key = this.pairKey(message.from, message.to);
-    this.state.seqs[key] = Math.max(this.state.seqs[key] ?? 0, message.seq);
-    return message;
+    return value as unknown as MeshMessage;
+  }
+
+  private advancePair({ from, to, seq }: MeshMessage): void {
+    const key = this.pairKey(from, to);
+    this.state.seqs[key] = Math.max(this.state.seqs[key] ?? 0, seq);
+  }
+
+  private remember(rec: MessageRecord): void {
+    this.advancePair(rec.message);
+    this.records.set(rec.message.id, rec);
+    if (rec.outbox && rec.sender && rec.sentTurn !== undefined) {
+      const earlier = this.sent.get(rec.sender);
+      if (earlier) earlier.push(rec);
+      else this.sent.set(rec.sender, [rec]);
+    }
   }
 
   private append(line: LogLine): void {
@@ -320,7 +334,7 @@ export class MeshStore {
     this.requireWritable();
     if (this.records.has(rec.message.id)) return false;
     this.append({ op: "put", rec });
-    this.records.set(rec.message.id, rec);
+    this.remember(rec);
     return true;
   }
 
@@ -328,6 +342,7 @@ export class MeshStore {
     const r = this.records.get(id);
     if (!r) return undefined;
     this.append({ op: "upd", id, patch });
+    if (patch.message) this.advancePair(patch.message);
     Object.assign(r, patch);
     return r;
   }
@@ -338,6 +353,10 @@ export class MeshStore {
 
   all(): MessageRecord[] {
     return [...this.records.values()];
+  }
+
+  sentBy(threadId: string): readonly MessageRecord[] {
+    return this.sent.get(threadId) ?? [];
   }
 
   /** A thread's mailbox entries in a given state, in arrival order. */
@@ -381,9 +400,7 @@ export class MeshStore {
 
   nextSeq(from: Address, to: Address): number {
     const key = this.pairKey(from, to);
-    const n = (this.state.seqs[key] ?? 0) + 1;
-    this.state.seqs[key] = n;
-    return n;
+    return (this.state.seqs[key] ?? 0) + 1;
   }
 
   private pairKey(from: Address, to: Address): string {

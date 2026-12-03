@@ -17,7 +17,7 @@ import { readLoadReport, type Daemon } from "../src/session/daemon.js";
 import { MeshStore } from "../src/mesh/store.js";
 import { encodeMessageFrame } from "../src/protocol/frame.js";
 import { encodeMessage } from "../src/protocol/rpc.js";
-import { Persistence } from "../src/util/persist.js";
+import { incomingBytes, Persistence } from "../src/util/persist.js";
 import type { MeshMessage, Receipt } from "../src/protocol/generated/types.js";
 
 const MESH_OPTS = { waitMaxMs: 3000, permissionWaitMs: 4000, remotePollMs: 200, tickMs: 0 };
@@ -283,6 +283,60 @@ test("a message to an idle thread starts a turn with it, marked as from an agent
     assert.equal(d.core.summaryOf(d.core.thread(b)!).peers, 1);
   } finally {
     await done();
+  }
+});
+
+test("a mesh send refuses before storing if its sender projection cannot be admitted", async (t) => {
+  const home = tmpHome("mesh-admission-");
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  let d = await startDaemon(home, { mesh: MESH_OPTS });
+  let c = await client(d);
+  try {
+    const sender = await idleThread(d, c);
+    const recipient = await idleThread(d, c);
+    const args = { to: addressOf(d, recipient), text: "/fake say stored once" };
+    const disk = (d.core as unknown as { opts: { persistence: Persistence } }).opts.persistence;
+    const budget = 256 * 1024;
+    Object.defineProperty(disk, "maxInputBytes", { value: budget });
+    const fill = budget - budget / 8 - disk.inputLoad.queued - incomingBytes(args);
+    assert.ok(disk.reserveInput(fill));
+    const mailbox = path.join(home, "mesh", "messages.jsonl");
+    const before = fs.readFileSync(mailbox, "utf8");
+    try {
+      const result = await call(d, sender, "send_message", args);
+      assert.equal(result.isError, true);
+      assert.match(result.text, /the message was not stored/);
+      assert.equal(fs.readFileSync(mailbox, "utf8"), before);
+      assert.equal((await kinds(c, sender, "meshSent")).length, 0);
+      assert.equal((await kinds(c, recipient, "meshReceived")).length, 0);
+    } finally {
+      disk.releaseInput(fill);
+    }
+
+    const accepted = await call(d, sender, "send_message", args);
+    assert.equal(accepted.isError, false, accepted.text);
+    const message = d.mesh.store.all().find((record) => record.message.text === args.text)!.message;
+    assert.match(accepted.text, new RegExp(`Message id: ${message.id}`));
+    assert.equal(message.seq, 1);
+    await until(async () => (await kinds(c, recipient, "meshReceived")).length === 1, "one recipient item");
+    assert.equal((await kinds(c, sender, "meshSent")).length, 1);
+    const journal = d.core.thread(sender)!.journal!;
+    await c.close();
+    await d.stop("capture mesh effects");
+
+    // A process loss can leave the mailbox put but no ordinary sender projection rows.
+    const events = path.join(journal.dir, "events.jsonl");
+    const remaining = fs.readFileSync(events, "utf8").split("\n").filter((line) => !line.includes(`sent:${message.id}`));
+    fs.writeFileSync(events, remaining.join("\n"));
+    d = await startDaemon(home, { mesh: MESH_OPTS });
+    c = await client(d);
+    const restored = await kinds(c, sender, "meshSent");
+    assert.deepEqual(restored.map((item) => item.message.id), [message.id]);
+    assert.equal(restored[0]!.receipt.status, "delivered");
+    assert.equal((await kinds(c, recipient, "meshReceived")).length, 1);
+  } finally {
+    await c.close();
+    await d.stop("test cleanup");
   }
 });
 

@@ -1862,14 +1862,17 @@ export class Mesh implements CoreMeshHooks {
     if (!this.isReply(rt, r.address)) {
       await this.ensurePermission(rt, { action: "message", summary: `Message ${this.labelOf(r.address)}`, recipients: [this.peerFor(r.address)] });
     }
-    this.checkPairRate(rt, r.address);
     const mode = await this.parentModeOf(rt).catch(() => null);
-    const sent = await this.send({ from: this.addressOf(rt.id), fromRt: rt, senderSkipsApprovals: mode?.info ? neverAsks(mode.info) : undefined, to: r.address, kind: "message", text, inReplyTo: typeof a.inReplyTo === "string" ? a.inReplyTo : null, root: this.rootOf(rt), sentItem: true, sentTurn, now, reportReminder: a.reportReminder === true });
+    const sent = await this.send({ from: this.addressOf(rt.id), fromRt: rt, senderSkipsApprovals: mode?.info ? neverAsks(mode.info) : undefined, to: r.address, kind: "message", text, inReplyTo: typeof a.inReplyTo === "string" ? a.inReplyTo : null, root: this.rootOf(rt), sentItem: true, sentTurn, now, reportReminder: a.reportReminder === true }, () => this.checkPairRate(rt, r.address));
     // A `now` message is acted on at once: report what was done with it.
     if (now) {
       const recipient = this.localOf(r.address);
-      if (recipient) await this.tryNow(recipient);
-      else await this.untilRelayed(sent.id);
+      try {
+        if (recipient) await this.tryNow(recipient);
+        else await this.untilRelayed(sent.id);
+      } catch (error) {
+        this.followUpFailed(sent.id, error);
+      }
       const rec = this.store.get(sent.id);
       if (rec?.receipt) sent.receipt = rec.receipt;
     }
@@ -1900,7 +1903,7 @@ export class Mesh implements CoreMeshHooks {
   }
 
   /** Stores and routes one message from a thread on this target (or about it, for notices). */
-  private async send(p: { id?: string; sentTurn?: TurnId; reportReminder?: boolean; fallbackNotice?: string; from: Address; fromRt: ThreadRuntime | null; to: Address; kind: MeshMessage["kind"]; text: string; inReplyTo?: string | null; root?: Address | null; sentItem: boolean; now?: boolean; senderSkipsApprovals?: boolean }): Promise<{ id: string; receipt: Receipt }> {
+  private async send(p: { id?: string; sentTurn?: TurnId; reportReminder?: boolean; fallbackNotice?: string; from: Address; fromRt: ThreadRuntime | null; to: Address; kind: MeshMessage["kind"]; text: string; inReplyTo?: string | null; root?: Address | null; sentItem: boolean; now?: boolean; senderSkipsApprovals?: boolean }, beforeStore?: () => void): Promise<{ id: string; receipt: Receipt }> {
     const started = performance.now();
     const known = p.id && this.store.get(p.id);
     if (known) {
@@ -1931,16 +1934,33 @@ export class Mesh implements CoreMeshHooks {
     }
     if (p.fromRt && p.sentItem) rec.sentTurn = p.sentTurn ?? p.fromRt.activeTurn ?? "";
     if (p.fallbackNotice) rec.fallbackNotice = p.fallbackNotice;
-    this.store.put(rec);
-    await this.publishReportNotice(rec);
-    if (rec.receipt?.reason === "budgetExhausted") this.budgetChanged(message.root);
-    if (p.kind === "message") this.relate(from, to);
-    if (p.fromRt && p.sentItem) this.sentItem(p.fromRt, rec, "itemStarted");
+    const transcript = p.fromRt && p.sentItem && !p.fromRt.deleted ? this.core.reserveMeshSent(p.fromRt, this.sentItem(rec)) : undefined;
+    try {
+      beforeStore?.();
+      this.store.put(rec);
+    } catch (error) {
+      transcript?.cancel();
+      throw error;
+    }
+    try {
+      await this.publishReportNotice(rec);
+      if (rec.receipt?.reason === "budgetExhausted") this.budgetChanged(message.root);
+      if (p.kind === "message") this.relate(from, to);
+    } catch (error) {
+      if (!transcript) throw error;
+      this.followUpFailed(message.id, error);
+    }
+    transcript?.publish();
     if (recipient) {
       if (!p.now) this.kick(recipient.id);
     } else if (rec.outState === "relayPending") void this.relay(rec);
     recordTime("mesh send admission", started);
     return { id: message.id, receipt: rec.receipt! };
+  }
+
+  private followUpFailed(id: string, error: unknown): void {
+    this.backgroundFailure = true;
+    this.opts.log(`mesh: stored message ${id}, follow-up failed: ${error}`);
   }
 
   /** A passive notice from YAAC: never starts a turn; handed over with the next turn or wait. */
@@ -1966,14 +1986,9 @@ export class Mesh implements CoreMeshHooks {
     if (added) this.store.save();
   }
 
-  private sentItem(rt: ThreadRuntime, rec: MessageRecord, type: "itemStarted" | "itemUpdated"): void {
-    if (rt.deleted) return;
+  private sentItem(rec: MessageRecord): Item {
     const turnId = rec.sentTurn ?? "";
-    const item = { id: `sent:${rec.message.id}`, turnId, status: "completed", kind: "meshSent", message: rec.message, receipt: rec.receipt, to: this.peerFor(rec.message.to) } as unknown as Item;
-    if (type === "itemStarted") {
-      this.core.injectItem(rt.id, "itemStarted", item);
-      this.core.injectItem(rt.id, "itemCompleted", item);
-    } else this.core.injectItem(rt.id, "itemUpdated", item);
+    return { id: `sent:${rec.message.id}`, turnId, status: "completed", kind: "meshSent", message: rec.message, receipt: rec.receipt, to: this.peerFor(rec.message.to) } as unknown as Item;
   }
 
   private updateReceipt(rec: MessageRecord, receipt: Receipt, patch: Partial<MessageRecord> = {}): void {
@@ -1989,7 +2004,13 @@ export class Mesh implements CoreMeshHooks {
     void this.forwardReceipt(rec);
     if (held && rec.inbox) this.budgetChanged(rec.message.root);
     const sender = rec.sender ? this.core.thread(rec.sender) : undefined;
-    if (sender && !sender.deleted && rec.sentTurn !== undefined) this.sentItem(sender, rec, "itemUpdated");
+    if (sender && !sender.deleted && rec.sentTurn !== undefined) {
+      try { this.core.injectItem(sender.id, "itemUpdated", this.sentItem(rec)); }
+      catch (error) {
+        sender.projection = null;
+        this.followUpFailed(rec.message.id, error);
+      }
+    }
   }
 
   /** The first-task answer may be held or refused by a harness after the mailbox accepts it. */
@@ -2110,9 +2131,12 @@ export class Mesh implements CoreMeshHooks {
     return writing;
   }
 
-  transcriptNotices(rt: ThreadRuntime): Item[] {
-    return this.store.all().filter((r) => r.inbox && r.recipient === rt.id && reportNotice(r.message))
-      .map((r) => this.reportNoticeItem(r.message));
+  transcriptItems(rt: ThreadRuntime, includeNotices: boolean): Item[] {
+    const sent = this.store.sentBy(rt.id).map((record) => this.sentItem(record));
+    if (includeNotices) for (const record of this.store.all()) {
+      if (record.inbox && record.recipient === rt.id && reportNotice(record.message)) sent.push(this.reportNoticeItem(record.message));
+    }
+    return sent;
   }
 
   private reportNoticeItem({ id, text, from, sentAt }: MeshMessage): Item {

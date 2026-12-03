@@ -702,6 +702,11 @@ any other. Each provider adapter has a test proving the model can tell an agent'
 - The first receipt after creating or compacting the mesh log waits for the active name to
   be published durably. A failed append or fsync withholds the receipt and fences further
   writes to that log until restart. A partial record is recovered at the end of the file.
+- A local send reserves its sender transcript work before writing the mailbox entry. If there
+  is too little space in the input queue, the daemon refuses the send before advancing the
+  pair sequence. Once a message is stored, the sender gets its message id and stored receipt
+  even if subsequent work is delayed. A transcript read can recover missing sender items
+  and their receipts from the durable mailbox record.
 - A mesh policy or relationship snapshot is published through a data and directory barrier
   before an operation relies on the replacement.
 - Being *stored in the mailbox* and being *consumed by a turn* are tracked separately. Before
