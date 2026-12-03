@@ -4,6 +4,7 @@
 use egui::{self, Margin, RichText, pos2, vec2};
 use yaac_core::attention::Mark;
 use yaac_core::components::ComponentStatus;
+use yaac_core::design::{control, line, row, scroll, settings as metrics, shell, space, text};
 use yaac_core::settings::{CHOOSE_DISTRO, DistroOption, DistroPhase, DistroPicker, LEGEND, Page, SshAction, TargetAction, WINDOWS_HEADING, diagnostics, distro_picker, kind_label, providers_view, targets_view};
 use yaac_core::ssh_setup::{Credential, Phase, Revoke, RevokePhase, Secret, SetupRecord, SignInMethod, SshConn, SshSetup, SshSetupBackend, StepLine, StepMark, form_ready};
 use yaac_protocol::attach::{ConnectionStatus, SshTransport, TargetTransport, WslTransport};
@@ -12,7 +13,7 @@ use yaac_protocol::{InstanceId, ModelId, TargetId};
 use crate::app::{Action, Menu, YaacApp};
 use crate::icons;
 use crate::theme::{self, Palette, ThemeChoice, size};
-use crate::widgets;
+use crate::{ux, ux_side, widgets};
 
 /// The "Add SSH server" panel (screens 14, 22, 15, 16). It owns the password: a zeroised
 /// buffer handed to the backend once, on Connect.
@@ -163,40 +164,71 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, actions: &mut Vec<Actio
     }
     let full = ui.max_rect();
     ui.painter().rect_filled(full, 0.0, p.bg);
-    let nav = egui::Rect::from_min_max(full.min, pos2(full.left() + 220.0, full.bottom()));
+    let nav = egui::Rect::from_min_max(full.min, pos2(full.left() + metrics::NAV_WIDTH, full.bottom()));
     ui.painter().rect_filled(nav, 0.0, p.panel);
-    ui.painter().vline(nav.right(), full.y_range(), egui::Stroke::new(1.0, p.border));
-    // "Back to threads" sits in the window's title row (D104); the page itself starts below
-    // it, clear of the window buttons above its right side.
-    let inset = crate::titlebar::HEIGHT;
-    let nav_content = egui::Rect::from_min_max(nav.min + vec2(12.0, 7.0), nav.max - vec2(12.0, 12.0));
+    ui.painter().vline(nav.right(), full.y_range(), egui::Stroke::new(line::HAIRLINE, p.border));
+
+    let inset = metrics::NAV_CONTENT_EDGE - row::PAD_X;
+    let back = egui::Rect::from_min_size(
+        nav.min + vec2(inset, (shell::TITLEBAR - control::HEIGHT) / 2.0),
+        vec2(nav.width() - 2.0 * inset, control::HEIGHT),
+    );
+    let back_id = "settings.back";
+    let back_response = ui.interact(back, ui.make_persistent_id(back_id), egui::Sense::click());
+    back_response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Back to threads"));
+    let back_state = ux_side::state(&back_response, back_id);
+    ux::row_back(ui.painter(), &p, back, back_state);
+    let anatomy = ux::anatomy(back, true, 0);
+    ux::glyph(ui.painter(), anatomy.lead.center(), row::ICON, yaac_core::design::icon::BACK, p.text);
+    let label = ux_side::put(ui.painter(), ux_side::galley(ui, "Back to threads", ux::font(text::UI), p.text),
+        anatomy.text_x, back.top(), back.height(), p.text);
+    ux_side::put(ui.painter(), ux_side::galley(ui, "Esc", ux::font(text::CAPTION), p.text2),
+        label.right() + space::S, back.top(), back.height(), p.text2);
+    ux::row_front(ui.painter(), &p, back, back_state);
+    crate::anchors::record(ui.ctx(), back_id, ux::Painted { visual: back, hit: back, text: Some(label) });
+    if back_response.clicked() {
+        actions.push(Action::Settings(false));
+    }
+
+    let nav_content = egui::Rect::from_min_max(nav.min + vec2(inset, shell::TITLEBAR + space::S), nav.max - vec2(inset, space::S));
     ui.scope_builder(egui::UiBuilder::new().max_rect(nav_content).id_salt("settings-nav"), |ui| {
-        let back = widgets::plain(ui, &p, "     Back to threads", Some("Esc"));
-        icons::arrow_left(ui.painter(), pos2(back.rect.left() + 18.0, back.rect.center().y), 14.0, p.text);
-        if back.clicked() {
-            actions.push(Action::Settings(false));
-        }
-        ui.add_space(14.0);
-        for page in Page::ALL {
-            let sel = page == app.ui.settings_page;
-            let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), egui::Sense::click());
-            if sel {
-                ui.painter().rect_filled(rect, 5.0, p.selected);
-            } else if resp.hovered() {
-                ui.painter().rect_filled(rect, 5.0, p.faint);
+        ui.spacing_mut().item_spacing.y = 0.0;
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            for page in Page::ALL {
+                let id = format!("settings.nav.{}", page.label().to_ascii_lowercase());
+                let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), row::ONE), egui::Sense::hover());
+                let response = ui.interact(rect, ui.make_persistent_id(&id), egui::Sense::click());
+                let selected = page == app.ui.settings_page;
+                response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, page.label()));
+                let mut state = ux_side::state(&response, &id);
+                state.selected = selected;
+                let painted = ux::line_row(ui, &p, rect, state, &ux::LineRow { lead: ux::Lead::None,
+                    label: page.label(), trailing: None, depth: 0 });
+                ux_side::record_visible(ui, id, painted);
+                if response.has_focus() {
+                    response.scroll_to_me(None);
+                }
+                if response.clicked() {
+                    actions.push(Action::SettingsPage(page));
+                }
             }
-            let g = ui.fonts_mut(|f| f.layout_no_wrap(page.label().to_owned(), theme::ui(size::UI + 0.5), p.text));
-            ui.painter().galley(pos2(rect.left() + 12.0, rect.center().y - g.size().y / 2.0), g, p.text);
-            if resp.clicked() {
-                actions.push(Action::SettingsPage(page));
-            }
-        }
+        });
     });
-    let content = egui::Rect::from_min_max(pos2(nav.right() + 1.0, full.top() + inset), full.max);
-    ui.scope_builder(egui::UiBuilder::new().max_rect(content).id_salt("settings-content"), |ui| {
-        egui::ScrollArea::vertical().id_salt(("settings-scroll", app.ui.settings_page as u8)).auto_shrink([false, false]).show(ui, |ui| {
-            egui::Frame::NONE.inner_margin(Margin { left: 36, right: 36, top: 22, bottom: 30 }).show(ui, |ui| {
-                ui.set_max_width(940.0f32.min(ui.available_width()));
+    let content = egui::Rect::from_min_max(pos2(nav.right() + line::HAIRLINE, full.top() + shell::TITLEBAR), full.max);
+    let body = content.with_max_x(content.right() - scroll::GUTTER);
+    let shown = ui.scope_builder(egui::UiBuilder::new().max_rect(body).id_salt("settings-content"), |ui| {
+        let mut area = egui::ScrollArea::vertical()
+            .id_salt(("settings-scroll", app.ui.settings_page as u8))
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+            .auto_shrink([false, false]);
+        if let Some(offset) = ux_side::take_scroll(ui.ctx(), "settings.scroll") {
+            area = area.vertical_scroll_offset(offset);
+        }
+        area.show(ui, |ui| {
+            egui::Frame::NONE.inner_margin(Margin::same(space::XL as i8)).show(ui, |ui| {
+                let width = shell::COLUMN_MAX.min(ui.available_width());
+                ui.set_max_width(width);
+                ui.set_min_width(width);
                 match app.ui.settings_page {
                     Page::Targets => targets(ui, app, actions),
                     Page::Providers => providers(ui, app, actions),
@@ -239,8 +271,9 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, actions: &mut Vec<Actio
                     Page::About => about(ui, app, actions),
                 }
             });
-        });
-    });
+        })
+    }).inner;
+    ux_side::scrollbar(ui, &p, content, &shown, "settings.scroll");
     let busy = app.ui.menu.is_some() || app.ui.set.ssh.is_some() || app.ui.set.revoke.is_some() || app.ui.set.keys.conflict.is_some() || app.ui.commander.is_some();
     if !busy && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
         actions.push(Action::Settings(false));
@@ -257,7 +290,10 @@ fn cell(ui: &mut egui::Ui, width: f32, text: RichText) {
 
 fn title_row(ui: &mut egui::Ui, title: &str, right: impl FnOnce(&mut egui::Ui)) {
     ui.horizontal(|ui| {
-        ui.label(RichText::new(title).font(theme::bold(size::TITLE + 3.0)));
+        let response = ui.add_sized(vec2(0.0, text::TITLE.line), egui::Label::new(RichText::new(title).font(ux::font(text::TITLE))));
+        ux_side::record_visible(ui, "settings.title", crate::anchors::Anchor {
+            visual: response.rect, hit: None, text: Some(response.rect),
+        });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), right);
     });
 }
