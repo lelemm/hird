@@ -147,10 +147,11 @@ impl Troubleshoot {
             match response {
                 Ok(result) => {
                     self.report = format!(
-                        "YAAC {}\nSource revision {}\n\n{}",
+                        "YAAC {}\nSource revision {}\n\n{}\n\nWindow load\n{}",
                         crate::BUILD,
                         result.revision,
-                        result.report
+                        result.report,
+                        client.load_summary(),
                     );
                     self.report_version += 1;
                 }

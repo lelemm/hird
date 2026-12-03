@@ -237,6 +237,9 @@ sizes. See [load diagnostics](02-architecture.md#load-diagnostics).
 `yaac hub --load` collects that report and uses the existing diagnostics method for connected
 targets. This keeps the attach and target messages unchanged.
 
+**Proposed.** Include local window pump and frame aggregates in the existing Troubleshoot
+report.
+
 ## Proposed
 
 How the decisions above are carried out, plus choices nobody has been asked about yet. The docs

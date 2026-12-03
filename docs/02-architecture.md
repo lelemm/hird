@@ -881,6 +881,9 @@ and service time, ping round trips, bytes written, writer queue age, per-window 
 depth, store worker execution and queue age, and roster fan-out. It uses counts, bytes,
 durations, and target identifiers.
 
+The desktop Troubleshoot report includes the window's message pump measurements and egui
+render time measured on the UI thread. These durations use the window's own clock.
+
 ## Footprint budget
 
 Targets to hold ourselves to, measured from the first milestone onward. These are goals, not

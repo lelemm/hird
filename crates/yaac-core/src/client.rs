@@ -291,8 +291,24 @@ struct ModeChangeResults {
     offline: Vec<String>,
 }
 
+#[derive(Debug, Default)]
+struct WindowLoad {
+    pumps: u64,
+    active_pumps: u64,
+    messages: u64,
+    max_messages: u64,
+    pump_us: u64,
+    max_pump_us: u64,
+    frames: u64,
+    frame_us: u64,
+    max_frame_us: u64,
+    max_pumps_per_frame: u64,
+    pumps_at_frame: u64,
+}
+
 /// The window's attach-protocol client.
 pub struct Client {
+    load: WindowLoad,
     /// The state everything is drawn from.
     pub state: AppState,
     link: Box<dyn HubLink>,
@@ -421,6 +437,7 @@ impl Client {
     /// Attach through `link`: sends `hub/hello` at once.
     pub fn new(link: Box<dyn HubLink>, build: impl Into<String>, client_id: ClientId) -> Self {
         let mut c = Self {
+            load: WindowLoad::default(),
             state: AppState::new(),
             link,
             next_id: 1,
@@ -562,6 +579,9 @@ impl Client {
 
     /// Apply hub messages and local call failures. Returns whether anything was processed.
     pub fn pump(&mut self) -> bool {
+        let started = std::time::Instant::now();
+        self.load.pumps += 1;
+        let mut messages = 0;
         let unavailable = std::mem::take(&mut self.unavailable);
         let mut any = !unavailable.is_empty();
         if any {
@@ -573,14 +593,44 @@ impl Client {
         for _ in 0..100_000 {
             let Some(msg) = self.link.poll() else { break };
             any = true;
+            messages += 1;
             self.handle(msg);
         }
         if any {
             // Targets may have been added or changed: show the hub's SSH records on them.
             self.map_ssh_records();
             if self.state.copies.dirty && !self.state.hub.reconnecting { self.follow_copies(); }
+            let elapsed = started.elapsed().as_micros() as u64;
+            self.load.active_pumps += 1;
+            self.load.messages += messages;
+            self.load.max_messages = self.load.max_messages.max(messages);
+            self.load.pump_us += elapsed;
+            self.load.max_pump_us = self.load.max_pump_us.max(elapsed);
         }
         any
+    }
+
+    /// Records renderer-side work without blocking or scheduling another frame.
+    pub fn observe_frame(&mut self, elapsed: std::time::Duration) {
+        let elapsed = elapsed.as_micros() as u64;
+        let load = &mut self.load;
+        load.frames += 1;
+        load.frame_us += elapsed;
+        load.max_frame_us = load.max_frame_us.max(elapsed);
+        load.max_pumps_per_frame = load.max_pumps_per_frame.max(load.pumps - load.pumps_at_frame);
+        load.pumps_at_frame = load.pumps;
+    }
+
+    /// Aggregate message-pump and rendering costs for the existing diagnostic report.
+    pub fn load_summary(&self) -> String {
+        let load = &self.load;
+        format!(
+            "messages={} active pumps={} max messages/pump={} mean pump={:.1} µs max pump={} µs\nframes={} mean frame={:.1} µs max frame={} µs max pumps/frame={}",
+            load.messages, load.active_pumps, load.max_messages,
+            load.pump_us as f64 / load.active_pumps.max(1) as f64, load.max_pump_us,
+            load.frames, load.frame_us as f64 / load.frames.max(1) as f64, load.max_frame_us,
+            load.max_pumps_per_frame,
+        )
     }
 
     fn request(&mut self, method: &str, params: Value, call: Call) -> RpcId {

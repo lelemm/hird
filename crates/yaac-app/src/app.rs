@@ -3115,7 +3115,9 @@ impl eframe::App for YaacApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let started = std::time::Instant::now();
         self.paint_window(ui);
+        self.client.observe_frame(started.elapsed());
     }
 }
 
