@@ -629,7 +629,7 @@ pub(crate) struct ButtonText<'a> {
 pub(crate) const RETURN: &str = "Enter";
 
 fn button_font(v: ButtonVariant) -> FontId {
-    font(if v == ButtonVariant::Primary { BOLD_UI } else { text::UI })
+    font(if matches!(v, ButtonVariant::Primary | ButtonVariant::Destructive) { BOLD_UI } else { text::UI })
 }
 
 pub(crate) fn button_size(ui: &Ui, b: &ButtonText<'_>) -> Vec2 {
@@ -650,17 +650,23 @@ pub(crate) fn paint_button(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, b:
 /// room the button has wraps inside it rather than widening its card).
 fn paint_button_wrapped(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, b: &ButtonText<'_>, wrap: Option<f32>) -> Painted {
     let painter = ui.painter();
-    let filled = b.variant == ButtonVariant::Primary && !st.disabled;
-    let (fill, fg, hint_c) = if b.variant == ButtonVariant::Primary {
+    let solid = matches!(b.variant, ButtonVariant::Primary | ButtonVariant::Destructive);
+    let filled = solid && !st.disabled;
+    let (fill, fg, hint_c) = if solid {
         // Disabled, the primary keeps its plate (pressed) with a muted label.
+        let (rest, hover, pressed) = if b.variant == ButtonVariant::Destructive {
+            (p.failed, p.failed_hover, p.failed_pressed)
+        } else {
+            (p.primary, p.primary_hover, p.primary_pressed)
+        };
         let fill = if st.disabled {
             Some(p.pressed)
         } else if st.pressed {
-            Some(p.primary_pressed)
+            Some(pressed)
         } else if st.hovered {
-            Some(p.primary_hover)
+            Some(hover)
         } else {
-            Some(p.primary)
+            Some(rest)
         };
         let fg = if st.disabled { p.unavailable } else { p.on_primary };
         (fill, fg, fg)

@@ -34,6 +34,10 @@ pub(crate) struct Palette {
     /// `bg`. Derived.
     pub primary_hover: Color32,
     pub primary_pressed: Color32,
+    /// The filled danger button (a confirmation's destructive primary) under the pointer and
+    /// pressed: `failed` 12 % and 24 % towards `bg`. Derived.
+    pub failed_hover: Color32,
+    pub failed_pressed: Color32,
     /// Selected row fill, and selected text: a neutral tint.
     pub selected: Color32,
     /// A row in the sidebar's multi-selection (D138): a neutral tint at least as strong as
@@ -90,6 +94,12 @@ const fn mix(a: Color32, b: Color32, num: i32, den: i32) -> Color32 {
     Color32::from_rgb(ch(a.r(), b.r(), num, den), ch(a.g(), b.g(), num, den), ch(a.b(), b.b(), num, den))
 }
 
+/// The scrim behind a dialog or the Commander: `depth::SCRIM` (dark, light) as an alpha.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a token between 0 and 1")]
+const SCRIM_DARK: u8 = (yaac_core::design::depth::SCRIM.0 * 255.0 + 0.5) as u8;
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a token between 0 and 1")]
+const SCRIM_LIGHT: u8 = (yaac_core::design::depth::SCRIM.1 * 255.0 + 0.5) as u8;
+
 const fn hex(rgb: u32) -> Color32 {
     let [_, r, g, b] = rgb.to_be_bytes();
     Color32::from_rgb(r, g, b)
@@ -113,6 +123,8 @@ impl Palette {
         selected_hover: Color32::TRANSPARENT,
         primary_hover: Color32::TRANSPARENT,
         primary_pressed: Color32::TRANSPARENT,
+        failed_hover: Color32::TRANSPARENT,
+        failed_pressed: Color32::TRANSPARENT,
         selected: hex(0x2A2E37),
         multi: hex(0x30353F),
         focus: hex(0xC9CED6),
@@ -126,7 +138,7 @@ impl Palette {
         unseen: hex(0x6495ED),
         fast: hex(0xF5C518),
         ultrafast: hex(0x5BA8FF),
-        scrim: Color32::from_black_alpha(140),
+        scrim: Color32::from_black_alpha(SCRIM_DARK),
         code_bg: hex(0x1E2128),
         user_bg: hex(0x2D333E),
         shell: hex(0x9DBF7A),
@@ -159,6 +171,8 @@ impl Palette {
         selected_hover: Color32::TRANSPARENT,
         primary_hover: Color32::TRANSPARENT,
         primary_pressed: Color32::TRANSPARENT,
+        failed_hover: Color32::TRANSPARENT,
+        failed_pressed: Color32::TRANSPARENT,
         selected: hex(0xE6E8EC),
         multi: hex(0xE6E8EC),
         focus: hex(0x3A4050),
@@ -172,7 +186,7 @@ impl Palette {
         unseen: hex(0x4A7FE0),
         fast: hex(0x9A7000),
         ultrafast: hex(0x1764BA),
-        scrim: Color32::from_black_alpha(89),
+        scrim: Color32::from_black_alpha(SCRIM_LIGHT),
         code_bg: hex(0xF3F4F7),
         user_bg: hex(0xE3E7EE),
         shell: hex(0x4A6E2C),
@@ -193,6 +207,8 @@ impl Palette {
         self.selected_hover = mix(self.selected, self.pressed, 1, 2);
         self.primary_hover = mix(self.primary, self.bg, 12, 100);
         self.primary_pressed = mix(self.primary, self.bg, 24, 100);
+        self.failed_hover = mix(self.failed, self.bg, 12, 100);
+        self.failed_pressed = mix(self.failed, self.bg, 24, 100);
         self
     }
 
