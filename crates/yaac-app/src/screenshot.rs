@@ -1679,12 +1679,24 @@ The target is offline. The hub retains its last provider list until the target r
             app.ui.settings = true;
             app.ui.settings_page = Page::Appearance;
             let base = if app.ui.theme == ThemeChoice::Light { "light" } else { "dark" };
-            let theme = serde_json::to_vec(&serde_json::json!({
-                "name": "Harbour Blue", "base": base,
-                "colors": { "primary": "#5387C4" }
-            })).unwrap();
-            let theme = yaac_core::themes::Theme::parse(&theme).unwrap();
-            std::sync::Arc::make_mut(&mut app.ui.themes).import(theme, false).unwrap();
+            let samples: &[(&str, &str, &str)] = if id == "settings-appearance@custom" {
+                &[
+                    ("Harbour Blue", "dark", "#5387C4"),
+                    ("Harbour Mist", "light", "#3969A4"),
+                ]
+            } else {
+                &[("Harbour Blue", base, "#5387C4")]
+            };
+            let catalog = std::sync::Arc::make_mut(&mut app.ui.themes);
+            for &(name, theme_base, primary) in samples {
+                let theme = serde_json::to_vec(&serde_json::json!({
+                    "name": name, "base": theme_base, "colors": { "primary": primary }
+                })).unwrap();
+                catalog.import(yaac_core::themes::Theme::parse(&theme).unwrap(), false).unwrap();
+                if theme_base == base {
+                    catalog.selected = name.into();
+                }
+            }
             match id {
                 "settings-appearance@theme-menu" => app.ui.menu = Some(Menu::Preference(SettingId::ThemeMode)),
                 "settings-appearance@font-menu" => app.ui.menu = Some(Menu::Preference(SettingId::NormalFont)),

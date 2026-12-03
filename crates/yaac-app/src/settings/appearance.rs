@@ -1,8 +1,8 @@
 //! The desktop Appearance page, backed by core's palette and preference projections.
 
-use egui::{Id, Rect, Sense, Ui, pos2, vec2};
+use egui::{Id, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use yaac_core::design::sheet::ButtonVariant;
-use yaac_core::design::{control, icon, radius, row, settings, shell, space, text};
+use yaac_core::design::{control, icon, line, radius, row, settings, shell, space, text};
 use yaac_core::prefs::ThemePref;
 use yaac_core::settings::appearance::{self as model, FontRow, SizeAction, SizeStepper, ThemeRow};
 use yaac_core::settings::preferences::SettingId;
@@ -460,7 +460,13 @@ fn theme_row(ui: &mut Ui, p: &Palette, theme: &ThemeRow) -> bool {
             strip.min + vec2(i as f32 * (swatch + space::XS), 0.0),
             vec2(swatch, swatch),
         );
-        ui.painter().rect_filled(square, space::XS, color);
+        ui.painter().rect(
+            square,
+            settings::THEME_SWATCH_RADIUS,
+            color,
+            Stroke::new(line::HAIRLINE, p.border),
+            StrokeKind::Inside,
+        );
     }
     let text = Rect::from_min_max(
         pos2(rect.left() + row::SLOT + row::GAP, rect.top() + row::PAD_Y),

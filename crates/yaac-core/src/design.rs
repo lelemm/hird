@@ -221,6 +221,7 @@ pub mod settings {
     pub const NAME_COLUMN_MIN: f32 = 200.0;
     pub const CHOICE_MAX: f32 = 240.0;
     pub const THEME_SWATCH: f32 = 12.0;
+    pub const THEME_SWATCH_RADIUS: f32 = 4.0;
 }
 
 pub mod shell {
