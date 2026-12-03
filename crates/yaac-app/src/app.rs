@@ -179,6 +179,9 @@ pub(crate) struct UiState {
     /// Screenshots only: a production dialog view shown on the host as it is (one whose real
     /// trigger needs what the demo has not: a browser engine, an Ultrafast offer).
     pub scene_dialog: Option<yaac_core::dialog_view::DialogView>,
+    /// The part of last frame's input that followed a pointer button: delivered first this
+    /// frame, once the click has taken effect ([`YaacApp::order_input`]).
+    pub deferred_input: Vec<egui::Event>,
     /// The Archive confirmation (D111).
     pub archive: Option<yaac_core::thread_menu::ArchiveDialog>,
     /// **Update now**'s confirmation, while turns would be interrupted.
@@ -412,6 +415,7 @@ impl UiState {
             mode_workers_open: false,
             open_address: None,
             scene_dialog: None,
+            deferred_input: Vec::new(),
             archive: None,
             update_now: None,
             bulk_archive: None,
@@ -1321,6 +1325,45 @@ pub(crate) enum Modal {
     TerminalPaste,
     PageDialog,
     Scene,
+}
+
+/// Whether `e` is the pointer's (it never waits for a click to take effect).
+fn pointer_event(e: &egui::Event) -> bool {
+    matches!(
+        e,
+        egui::Event::PointerMoved(_)
+            | egui::Event::MouseMoved(_)
+            | egui::Event::PointerButton { .. }
+            | egui::Event::PointerGone
+            | egui::Event::Zoom(_)
+            | egui::Event::Rotate(_)
+            | egui::Event::Touch { .. }
+            | egui::Event::MouseWheel { .. }
+    )
+}
+
+impl YaacApp {
+    /// **A click takes effect before the input after it.** A pointer press or release can
+    /// change who owns the keyboard (it opens a dialog, or brings one on screen) only as the
+    /// frame is drawn — after the window's shortcuts have run. So when a frame's input has a
+    /// pointer button followed by other input, everything from the first non-pointer event
+    /// after the button waits one frame: it is delivered first next frame, in order, where the
+    /// keyboard gate decides with the click's effect applied. Nothing is dropped or reordered;
+    /// at most one frame of latency on what was typed in the same frame as a click; the part
+    /// before it is never held, so input always moves on.
+    pub(crate) fn order_input(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        let mut events = std::mem::take(&mut self.ui.deferred_input);
+        events.append(&mut raw.events);
+        let split = events
+            .iter()
+            .position(|e| matches!(e, egui::Event::PointerButton { .. }))
+            .and_then(|b| events[b + 1..].iter().position(|e| !pointer_event(e)).map(|k| b + 1 + k));
+        if let Some(k) = split {
+            self.ui.deferred_input = events.split_off(k);
+            ctx.request_repaint();
+        }
+        raw.events = events;
+    }
 }
 
 impl Modal {
@@ -3271,6 +3314,7 @@ impl eframe::App for YaacApp {
         if let Some(at) = self.ui.shot_pointer.filter(|_| self.shots.is_some()) {
             raw.events.push(egui::Event::PointerMoved(at));
         }
+        self.order_input(_ctx, raw);
     }
 
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
@@ -4607,20 +4651,7 @@ pub(crate) mod tests {
         let mut app = demo_app(&ctx);
         let fix = threads::fix();
         let sid = pending_paste(&mut app, &fix);
-        // The machine offers terminals (the toggle's own condition).
-        for t in app.client.state.targets.iter_mut().filter(|t| t.entry.id == fix.target) {
-            t.entry.state.daemon = Some(yaac_protocol::attach::DaemonSummary {
-                build: "test".into(),
-                older: false,
-                schema_hash_matches: true,
-                can_update: false,
-                port_forward: false,
-                file_view: false,
-                terminal: true,
-                budget_time_limit: false,
-                terminal_unavailable_reason: None,
-            });
-        }
+        with_terminals(&mut app, &fix);
         app.browsers.terms.panels.insert(fix.clone(), crate::terminal::Panel { tabs: vec![sid], active: sid, open: false, maximised: false });
         app.apply(vec![Action::Open(fix.clone())]);
         keys(&ctx, &mut app, vec![]);
@@ -4640,6 +4671,141 @@ pub(crate) mod tests {
         assert!(app.browsers.terms.asks_paste(sid), "the paste still waits on its question");
         assert!(crate::ux_dialog::part_rect(&ctx, "paste", "title").is_some(), "the question is shown");
         assert!(ctx.memory(|m| m.focused()).is_some_and(|f| f == egui::Id::unique(("ux-dialog", "paste")).with("action.cancel")), "and has the focus");
+    }
+
+    /// The machine of `key` offers terminals (the terminal toggle's own condition).
+    fn with_terminals(app: &mut YaacApp, key: &ThreadKey) {
+        for t in app.client.state.targets.iter_mut().filter(|t| t.entry.id == key.target) {
+            t.entry.state.daemon = Some(yaac_protocol::attach::DaemonSummary {
+                build: "test".into(),
+                older: false,
+                schema_hash_matches: true,
+                can_update: false,
+                port_forward: false,
+                file_view: false,
+                terminal: true,
+                budget_time_limit: false,
+                terminal_unavailable_reason: None,
+            });
+        }
+    }
+
+    /// One frame of raw `events` through the window (and its input hook).
+    fn raw(ctx: &egui::Context, app: &mut YaacApp, events: Vec<egui::Event>) {
+        window_frame(ctx, app, egui::RawInput { screen_rect: screen(), events, ..Default::default() });
+    }
+
+    fn button(at: egui::Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE }
+    }
+
+    /// Fix selected with its terminal panel closed and a paste waiting on its question; the
+    /// composer holds "ok". Returns the session and where the composer's terminal button is.
+    fn hidden_paste_on_fix(ctx: &egui::Context, app: &mut YaacApp) -> (u64, egui::Pos2) {
+        crate::anchors::enable(true);
+        let fix = threads::fix();
+        with_terminals(app, &fix);
+        let sid = pending_paste(app, &fix);
+        app.browsers.terms.panels.insert(fix.clone(), crate::terminal::Panel { tabs: vec![sid], active: sid, open: false, maximised: false });
+        app.apply(vec![Action::Open(fix.clone())]);
+        keys(ctx, app, vec![]);
+        let d = DraftRef::Thread(fix);
+        ctx.memory_mut(|m| m.request_focus(crate::composer::composer_id(&d)));
+        keys(ctx, app, vec![]);
+        keys(ctx, app, vec![egui::Event::Text("ok".into())]);
+        keys(ctx, app, vec![]);
+        let at = crate::anchors::snapshot(ctx).get("composer.controls.terminal").map(|a| a.visual.center()).expect("the terminal button is drawn");
+        (sid, at)
+    }
+
+    fn paste_cancel_focused(ctx: &egui::Context) -> bool {
+        ctx.memory(|m| m.focused()) == Some(egui::Id::unique(("ux-dialog", "paste")).with("action.cancel"))
+    }
+
+    /// Review 2, round 8: a click takes effect before the input after it in the same batch.
+    /// With a paste pending on fix's closed panel, the composer's terminal button is pressed;
+    /// its release comes with Ctrl+Down (then, separately, with Ctrl+Space) in one batch. The
+    /// panel opens on fix, the thread stays, no Commander opens, and the question has Cancel.
+    #[test]
+    fn a_shortcut_after_a_revealing_click_is_the_dialogs() {
+        for chord in [press(Key::ArrowDown, CTRL), press(Key::Space, CTRL)] {
+            let ctx = egui::Context::default();
+            let mut app = demo_app(&ctx);
+            let (sid, at) = hidden_paste_on_fix(&ctx, &mut app);
+            let fix = threads::fix();
+            raw(&ctx, &mut app, vec![egui::Event::PointerMoved(at), button(at, true)]);
+            raw(&ctx, &mut app, vec![button(at, false), chord.clone()]);
+            raw(&ctx, &mut app, vec![]);
+            assert!(app.browsers.terms.panel_open(&fix), "the panel opened on fix");
+            assert_eq!(app.client.state.selected_thread(), Some(&fix), "the thread stays ({chord:?})");
+            assert!(app.ui.commander.is_none(), "no Commander ({chord:?})");
+            assert!(app.browsers.terms.asks_paste(sid) && paste_cancel_focused(&ctx), "the question has Cancel ({chord:?})");
+        }
+    }
+
+    /// Review 2, round 8: the release with a plain "x" in one batch: neither the composer nor
+    /// the shell gets it, and the question's first paint already has Cancel focused.
+    #[test]
+    fn a_key_after_a_revealing_click_reaches_neither_composer_nor_shell() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        let (sid, at) = hidden_paste_on_fix(&ctx, &mut app);
+        let fix = threads::fix();
+        let d = DraftRef::Thread(fix.clone());
+        let typed_before = app.browsers.terms.get(sid).unwrap().last_key;
+        raw(&ctx, &mut app, vec![egui::Event::PointerMoved(at), button(at, true)]);
+        raw(&ctx, &mut app, vec![button(at, false), egui::Event::Text("x".into())]);
+        assert!(app.browsers.terms.panel_open(&fix), "the click opened the panel");
+        // The next frame: the question's first paint.
+        assert!(crate::ux_dialog::part_rect(&ctx, "paste", "title").is_none(), "not painted yet");
+        raw(&ctx, &mut app, vec![]);
+        assert!(crate::ux_dialog::part_rect(&ctx, "paste", "title").is_some(), "painted");
+        assert!(paste_cancel_focused(&ctx), "with Cancel focused on its first paint");
+        assert_eq!(app.client.draft(&d).map(|x| x.text.clone()).as_deref(), Some("ok"), "the composer got nothing");
+        assert_eq!(app.browsers.terms.get(sid).unwrap().last_key, typed_before, "nor the shell");
+    }
+
+    /// Review 2, round 8: a dialog opened by a pointer (the row menu's Delete…, clicked) owns
+    /// the key that came with the click's release: Ctrl+Down does not switch the thread.
+    #[test]
+    fn a_key_after_a_click_that_opens_a_dialog_is_the_dialogs() {
+        let ctx = egui::Context::default();
+        crate::anchors::enable(true);
+        let mut app = demo_app(&ctx);
+        let fix = threads::fix();
+        app.apply(vec![Action::Open(fix.clone())]);
+        keys(&ctx, &mut app, vec![]);
+        let parser = threads::parser();
+        click_row(&ctx, &mut app, &parser, egui::PointerButton::Secondary, Modifiers::NONE);
+        raw(&ctx, &mut app, vec![]);
+        let at = crate::anchors::snapshot(&ctx).get("menu.item.delete").map(|a| a.visual.center()).expect("the row menu's Delete…");
+        raw(&ctx, &mut app, vec![egui::Event::PointerMoved(at), button(at, true)]);
+        raw(&ctx, &mut app, vec![button(at, false), press(Key::ArrowDown, CTRL), press(Key::F2, Modifiers::NONE)]);
+        raw(&ctx, &mut app, vec![]);
+        assert!(app.ui.delete.is_some(), "Delete… opened its confirmation");
+        assert_eq!(app.client.state.selected_thread(), Some(&fix), "the thread stays");
+        assert!(app.ui.rename.is_none(), "F2 did nothing under it");
+        assert!(dialog_focus(&ctx, "delete", "action.cancel"), "Delete has Cancel");
+    }
+
+    /// Review 2, round 8: ordinary typing after a click in the same batch still reaches its
+    /// field — one frame later, in order.
+    #[test]
+    fn typing_after_a_click_in_one_batch_reaches_its_field_in_order() {
+        let ctx = egui::Context::default();
+        crate::anchors::enable(true);
+        let mut app = demo_app(&ctx);
+        let fix = threads::fix();
+        app.apply(vec![Action::Open(fix.clone())]);
+        keys(&ctx, &mut app, vec![]);
+        keys(&ctx, &mut app, vec![]);
+        let d = DraftRef::Thread(fix);
+        let at = ctx.read_response(crate::composer::composer_id(&d)).map(|r| r.rect.center()).expect("the composer");
+        raw(&ctx, &mut app, vec![egui::Event::PointerMoved(at), button(at, true)]);
+        raw(&ctx, &mut app, vec![button(at, false), egui::Event::Text("a".into()), egui::Event::Text("b".into()), egui::Event::Text("c".into())]);
+        assert!(app.client.draft(&d).is_none_or(|x| x.text.is_empty()), "not yet: the click takes effect first");
+        raw(&ctx, &mut app, vec![egui::Event::Text("d".into())]);
+        assert_eq!(app.client.draft(&d).map(|x| x.text.clone()).as_deref(), Some("abcd"), "one frame later, in order");
     }
 
     /// Review 2, round 6: the pass a dialog closes in is still its own. One batch with Esc (it
@@ -4961,7 +5127,9 @@ pub(crate) mod tests {
     }
 
     /// One frame of the whole window (`App::ui`), headless.
-    pub(crate) fn window_frame(ctx: &egui::Context, app: &mut YaacApp, input: egui::RawInput) {
+    pub(crate) fn window_frame(ctx: &egui::Context, app: &mut YaacApp, mut input: egui::RawInput) {
+        // As the window does: the input passes the app's hook first (`order_input`).
+        eframe::App::raw_input_hook(app, ctx, &mut input);
         let mut frame = eframe::Frame::_new_kittest();
         let mut out = ctx.run_ui(input, |ui| eframe::App::ui(app, ui, &mut frame));
         out.textures_delta.clear();

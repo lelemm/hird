@@ -1248,6 +1248,9 @@ pub(crate) fn show_with(ctx: &egui::Context, p: &Palette, v: &DialogView, mut em
     if fresh {
         // A menu left open behind it closes (it would draw over the scrim).
         egui::Popup::close_all(ctx);
+        // egui sizes a new area invisibly: draw the frame again at once, so the dialog's
+        // first paint already has its opening focus.
+        ctx.request_discard("a dialog opened: its first paint has its focus");
     }
     // Tab and Shift+Tab move through the dialog's parts in the descriptor's order (the same in
     // every renderer), wrapping at both ends; nothing behind the dialog takes the focus.
