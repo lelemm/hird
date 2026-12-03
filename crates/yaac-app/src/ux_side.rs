@@ -765,7 +765,7 @@ pub(crate) fn menu_size(ui: &Ui, entries: &[Entry], min_w: f32) -> Vec2 {
             Entry::Gap | Entry::Scope(_) | Entry::Width(_) => 0.0,
             Entry::Item(r) => {
                 let lead = if checks { row::SLOT + row::GAP } else { 0.0 };
-                let t = r.trailing.as_ref().map_or(0.0, |t| row::GAP + menu_caption(ui, t, Color32::WHITE).size().x);
+                let t = r.trailing.as_ref().map_or(0.0, |t| row::GAP * 2.0 + symbols_width(ui, t, &font(text::CAPTION)));
                 let d = r.detail.as_ref().map_or(0.0, |d| width(ui, d, font(text::CAPTION)));
                 row::PAD_X * 2.0 + lead + symbols_width(ui, &r.label, &font(text::UI)).max(d) + t
             }
@@ -871,6 +871,8 @@ pub(crate) fn menu_choices(entries: &[Entry]) -> (Vec<bool>, Option<usize>) {
 
 /// A menu's rows, with a cursor managed here unless a caller already marks its own rows.
 fn menu_rows(ui: &mut Ui, p: &Palette, id: egui::Id, entries: &[Entry], inner: Rect, trigger: egui::Id) -> Option<usize> {
+    // A dialog opened from this menu gives the focus back to its trigger.
+    crate::ux_dialog::note_menu_choice(ui.ctx(), trigger);
     let external = entries.iter().any(|e| matches!(e, Entry::Item(r) if r.cursor));
     let (enabled, checked) = menu_choices(entries);
     let mut keys = if external { MenuKeys::default() } else { menu_keys(ui, id, &enabled, checked, trigger) };
@@ -955,6 +957,10 @@ fn paint_menu_rows(
                 }
                 st.disabled = m.disabled;
                 st.hovered = (!query && st.hovered) || m.cursor || (!external && keys.cursor == Some(i));
+                // A scene's forced state on this row.
+                if let Some(a) = &anchor {
+                    st = or(st, forced(a));
+                }
                 st.focused = !external && keys.by_keys && keys.cursor == Some(i);
                 if let Some(anchor) = &anchor {
                     st = or(st, forced(anchor));
@@ -1109,7 +1115,11 @@ pub(crate) fn menu_keys(ui: &mut Ui, id: egui::Id, enabled: &[bool], checked: Op
     let stored: Option<(Option<usize>, u64)> = ui.data(|d| d.get_temp(key));
     let (mut cur, last) = stored.unwrap_or((None, 0));
     let mut by_keys = ui.data(|d| d.get_temp::<bool>(id.with("by-keys"))).unwrap_or(false);
-    if stored.is_none() || last + 1 < pass {
+    let opening = stored.is_none() || last + 1 < pass;
+    let opened_by_activation = opening && ui.ctx().read_response(trigger).is_some_and(|response| {
+        response.clicked() && !response.clicked_by(egui::PointerButton::Primary)
+    });
+    if opening {
         // Let go of the trigger so Enter presses only the row. Esc gives it back.
         cur = checked.or_else(|| enabled.iter().position(|e| *e));
         by_keys = last_input_was_key(ui.ctx());
@@ -1117,7 +1127,11 @@ pub(crate) fn menu_keys(ui: &mut Ui, id: egui::Id, enabled: &[bool], checked: Op
     }
     let mut keys = MenuKeys { cursor: cur, by_keys, chosen: None };
     if enabled.iter().any(|e| *e) && !ui.ctx().text_edit_focused() {
-        let (nav, esc) = ui.input_mut(|i| (MenuNav::take(i, true), i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)));
+        let (mut nav, esc) = ui.input_mut(|i| (MenuNav::take(i, true), i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)));
+        // Activation opens the menu. Only a subsequent key press chooses its cursor row.
+        if opened_by_activation {
+            nav.choose = false;
+        }
         nav.apply(&mut keys, enabled);
         if esc {
             ui.close();
@@ -1481,12 +1495,7 @@ pub(crate) fn take_scroll(ctx: &egui::Context, anchor: &str) -> Option<f32> {
 /// Records the part of `id`'s anchor inside `ui`'s clip rect: what a scroll area has scrolled
 /// out of view is not on screen (no anchor), and a row cut by its edge records what is painted.
 pub(crate) fn record_visible(ui: &Ui, id: impl Into<String>, a: impl Into<crate::anchors::Anchor>) {
-    let a = a.into();
-    let clip = ui.clip_rect();
-    if clip.intersects(a.visual) {
-        let text = a.text.map(|t| t.intersect(clip)).filter(|t| t.is_positive());
-        crate::anchors::record(ui.ctx(), id, crate::anchors::Anchor { visual: a.visual.intersect(clip), hit: a.hit.map(|h| h.intersect(clip)), text });
-    }
+    crate::anchors::record_visible(ui.ctx(), ui.clip_rect(), id, a);
 }
 
 /// A passive label's or panel's anchor: no `hit` (only interactive regions record one).
@@ -1582,6 +1591,39 @@ mod tests {
     /// there: a pointer-opened menu has none, a navigation key turns it on, moving the pointer
     /// over the rows turns it off again.
     #[test]
+    fn activating_the_trigger_does_not_also_choose_a_menu_row() {
+        for activation in [egui::Key::Enter, egui::Key::Space] {
+            let ctx = egui::Context::default();
+            let trigger = egui::Id::unique("menu-activation-trigger");
+            let menu = egui::Id::unique("menu-activation-menu");
+            let entries = vec![Entry::Item(MenuRow::new("First")), Entry::Item(MenuRow::new("Second"))];
+            let mut open = false;
+            let mut frame = |events, focus| {
+                let mut picked = None;
+                let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+                    let (rect, _) = ui.allocate_exact_size(vec2(200.0, row::ONE), egui::Sense::hover());
+                    let opener = ui.interact(rect, trigger, egui::Sense::click());
+                    if focus {
+                        opener.request_focus();
+                    }
+                    open |= opener.clicked();
+                    if open {
+                        picked = menu_body(ui, &Palette::DARK, menu, &entries, 200.0, trigger);
+                    }
+                });
+                out.textures_delta.clear();
+                picked
+            };
+            assert_eq!(frame(vec![], true), None);
+            assert_eq!(frame(vec![key(activation)], false), None);
+            assert_eq!(frame(vec![key(egui::Key::ArrowDown)], false), None);
+            let release = egui::Event::Key { key: activation, physical_key: None, pressed: false, repeat: false, modifiers: egui::Modifiers::NONE };
+            assert_eq!(frame(vec![release], false), None);
+            assert_eq!(frame(vec![key(activation)], false), Some(1));
+        }
+    }
+
+    #[test]
     fn the_focus_ring_follows_the_keyboard_and_leaves_with_the_pointer() {
         let entries = vec![Entry::Header("Order".into()), Entry::Item(MenuRow::new("Last message")), Entry::Item(MenuRow::new("A → Z"))];
         let ctx = egui::Context::default();
@@ -1618,6 +1660,8 @@ pub(crate) struct MenuScope {
 
 impl MenuScope {
     pub(crate) fn begin(ui: &mut Ui, id: egui::Id, trigger: egui::Id) -> Self {
+        // A dialog opened from this menu gives the focus back to its trigger.
+        crate::ux_dialog::note_menu_choice(ui.ctx(), trigger);
         let pass = ui.ctx().cumulative_pass_nr();
         let stored: Option<(Option<usize>, u64)> = ui.data(|d| d.get_temp(id.with("cursor")));
         let opening = stored.is_none_or(|(_, last)| last + 1 < pass);

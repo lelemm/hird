@@ -250,6 +250,19 @@ impl Palette {
         let mut p = *self;
         p.hover = self.raised_hover;
         p.pressed = self.raised_pressed;
+        if !self.dark {
+            // In the light palette faint is too close to raised. Use the canvas inset.
+            p.faint = self.bg;
+            p.code_bg = self.bg;
+        }
+        p
+    }
+
+    /// Fields and code on a panel use the canvas step as their inset.
+    pub(crate) const fn on_panel(&self) -> Self {
+        let mut p = *self;
+        p.faint = self.bg;
+        p.code_bg = self.bg;
         p
     }
 
@@ -470,6 +483,18 @@ mod tests {
                 assert!(c >= 1.1, "{theme}: pressed against hover on {name} is {c:.3}:1");
             }
             assert_eq!(p.on_raised().hover, p.raised_hover);
+        }
+    }
+
+    #[test]
+    fn input_and_code_fills_read_on_canvas_panel_and_raised_surfaces() {
+        for p in [Palette::DARK, Palette::LIGHT] {
+            for (name, ground, inset) in [("canvas", p.bg, p), ("panel", p.panel, p.on_panel()), ("raised", p.raised, p.on_raised())] {
+                for fill in [inset.faint, inset.code_bg] {
+                    let ratio = contrast(ground, fill);
+                    assert!(ratio >= 1.05, "{name}: inset contrast {ratio:.3}:1 in {:?}", p.dark);
+                }
+            }
         }
     }
 

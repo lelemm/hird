@@ -51,6 +51,8 @@ impl Palette {
         p.derived()
     }
     pub(crate) fn wpf_colors(self) -> Value {
+        let panel = self.on_panel();
+        let raised = self.on_raised();
         let rgb = |c: Color32| u32::from_be_bytes([0, c.r(), c.g(), c.b()]);
         let mut v = json!({"dark":self.dark,"YaacCanvas":rgb(self.bg),"YaacPanel":rgb(self.panel),"YaacCard":rgb(self.raised),
         "YaacRaised":rgb(self.raised),"YaacInput":rgb(self.faint),"YaacRule":rgb(self.border),"YaacText":rgb(self.text),
@@ -64,6 +66,13 @@ impl Palette {
         // The filled danger button's fill states and ink.
         for (k, c) in [("YaacFailureHover", self.failed_hover), ("YaacFailurePressed", self.failed_pressed), ("YaacOnFailure", self.on_failed), ("YaacRaisedHover", self.raised_hover), ("YaacRaisedPressed", self.raised_pressed)] {
             v[k] = json!(rgb(c));
+        }
+        for (name, fill) in [
+            ("YaacCode", self.code_bg),
+            ("YaacPanelInput", panel.faint), ("YaacPanelCode", panel.code_bg),
+            ("YaacRaisedInput", raised.faint), ("YaacRaisedCode", raised.code_bg),
+        ] {
+            v[name] = json!(rgb(fill));
         }
         v
     }

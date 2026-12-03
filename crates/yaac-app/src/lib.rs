@@ -54,9 +54,6 @@ mod preview_ui;
 mod file_pane;
 mod file_pane_ui;
 mod cards;
-/// Smallest supported desktop window at 100% scale.
-pub(crate) const DESKTOP_MIN_INNER_SIZE: [f32; 2] = [960.0, 600.0];
-
 mod commander;
 mod composer;
 mod dialog_ui;
@@ -110,6 +107,9 @@ mod ux;
 mod ux_sheet;
 mod ux_dialog;
 mod ux_side;
+/// Minimum inner size of the native window, in logical points.
+pub(crate) const DESKTOP_MIN_INNER_SIZE: [f32; 2] = [960.0, 600.0];
+
 mod anchors;
 #[cfg(feature = "wgpu")]
 mod offscreen;
