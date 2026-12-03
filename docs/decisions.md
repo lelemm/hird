@@ -265,6 +265,10 @@ unrelated work.
 disconnects. At shutdown, drain it and keep receiving provider events through detachment.
 Leave new approvals pending while stopping. Seal the stores after their sources quiesce.
 
+**Proposed.** A journal can allocate a durable entry before its per-file barrier completes.
+Its committed position and listeners advance in sequence after the barrier. Replay maintenance
+must leave the active inode in place while the barrier is pending.
+
 **Proposed.** Include local window pump and frame aggregates in the existing Troubleshoot
 report.
 

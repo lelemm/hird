@@ -9,11 +9,86 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { Journal, DEFAULT_JOURNAL_OPTIONS, type JournalOptions } from "../src/session/journal.js";
 import { fsio } from "../src/util/fsx.js";
+import { Persistence } from "../src/util/persist.js";
 import { client, opId, startDaemon, text, startThread, tmpHome, until, waitTurnDone } from "./helpers.js";
 import { threadDirName } from "../src/session/thread.js";
 import type { Item, ThreadEvent } from "../src/protocol/generated/types.js";
 
 const real = { ...fsio };
+
+test("journal subscribers see a single ordered prefix after each group crosses its barrier", async (t) => {
+  const dir = tmpHome();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const barriers: Array<{ release: () => void; count: number }> = [];
+  const file = path.join(dir, "events.jsonl");
+  const persistence = new Persistence(() => {}, {
+    append: async () => assert.fail("journal event writes use the open replay inode"),
+    sync: () => new Promise((release) => {
+      barriers.push({ release, count: fs.readFileSync(file, "utf8").trim().split("\n").length });
+    }),
+  });
+  const journal = Journal.open(dir, { ...DEFAULT_JOURNAL_OPTIONS, persistence }, true);
+  const event = (value: string): ThreadEvent => ({ type: "itemDelta", itemId: "item", field: "text", delta: value });
+  const seen: number[] = [];
+  journal.onAppend((entry) => {
+    seen.push(entry.seq);
+    if (entry.seq === 1) journal.append(event("from a listener"));
+  });
+  try {
+    const first = journal.appendDurable(event("one"));
+    journal.append(event("two"));
+    const third = journal.appendDurable(event("three"));
+    const started = await until(() => barriers[0]);
+    assert.equal(started.count, 3);
+    const fourth = journal.appendDurable(event("four"));
+    assert.deepEqual(journal.entries(), []);
+    assert.equal(journal.canReplay(journal.epoch, 1), false);
+    started.release();
+    assert.deepEqual((await Promise.all([first, third])).map(({ seq }) => seq), [1, 3]);
+    assert.deepEqual(seen, [1, 2, 3]);
+    const next = await until(() => barriers[1]);
+    assert.equal(next.count, 5);
+    next.release();
+    assert.equal((await fourth).seq, 4);
+    assert.deepEqual(seen, [1, 2, 3, 4, 5]);
+  } finally {
+    for (const barrier of barriers) barrier.release();
+    // A failure before the second sync was scheduled still lets it finish during cleanup.
+    const draining = setInterval(() => { for (const barrier of barriers) barrier.release(); }, 1);
+    try {
+      await journal.drain();
+      assert.equal(journal.close(), true);
+      assert.equal(await persistence.close(), true);
+    } finally {
+      clearInterval(draining);
+    }
+  }
+});
+
+test("an unsuccessful journal barrier fences its uncommitted suffix", async (t) => {
+  const dir = tmpHome();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const error = Object.assign(new Error("could not sync the journal"), { code: "ENOSPC" });
+  const persistence = new Persistence(() => {}, {
+    append: async () => assert.fail("journal event writes use the open replay inode"),
+    sync: async () => { throw error; },
+  });
+  const journal = Journal.open(dir, { ...DEFAULT_JOURNAL_OPTIONS, persistence }, true);
+  const event: ThreadEvent = { type: "itemDelta", itemId: "item", field: "text", delta: "withheld" };
+  try {
+    const first = assert.rejects(journal.appendDurable(event), { code: "ENOSPC" });
+    journal.append(event);
+    const third = assert.rejects(journal.appendDurable(event), { code: "ENOSPC" });
+    await Promise.all([first, third]);
+    assert.equal(journal.headSeq, 0);
+    assert.deepEqual(journal.entries(), []);
+    assert.throws(() => journal.append(event), { code: "ENOSPC" });
+  } finally {
+    await journal.drain();
+    assert.equal(journal.close(), false);
+    assert.equal(await persistence.close(), false);
+  }
+});
 
 afterEach(() => {
   Object.assign(fsio, real);

@@ -55,6 +55,7 @@ export class Persistence {
   private replacements = new Map<string, Promise<void>>();
   private failures = new Map<string, unknown>();
   private recoveredTails = new Set<string>();
+  private readonly descriptorBarriers = new Set<Promise<void>>();
   private logs = new Map<string, DurableLog>();
   private stopping = false;
   private generation = 0;
@@ -113,6 +114,19 @@ export class Persistence {
       } });
       this.pump();
     });
+  }
+
+  /** The journal keeps its descriptor stable while this generation is queued. */
+  syncOpenFile(fd: number, kind: string, publishDirectory?: string): Promise<void> {
+    if (this.stopping) return Promise.reject(new Error(`${kind}: persistence is stopping`));
+    const synced = this.perform(async () => {
+      await measuredSync(kind, () => this.io.sync(fd));
+      if (publishDirectory) await syncDir(publishDirectory);
+    });
+    this.descriptorBarriers.add(synced);
+    const remove = () => this.descriptorBarriers.delete(synced);
+    void synced.then(remove, remove);
+    return synced;
   }
 
   private pump(): void {
@@ -188,7 +202,8 @@ export class Persistence {
     return this.closed ??= (async () => {
       const logs = Promise.all([...this.logs.values()].map((log) => log.close()));
       const replacements = Promise.allSettled(this.replacements.values());
-      const [sealed] = await Promise.all([logs, replacements]);
+      const barriers = Promise.allSettled(this.descriptorBarriers);
+      const [sealed] = await Promise.all([logs, replacements, barriers]);
       this.generation++;
       return sealed.every(Boolean) && this.failures.size === 0;
     })();

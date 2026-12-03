@@ -19,6 +19,7 @@ import { applyDelta, clone, eventItemId } from "./items.js";
 import { recordBytes, recordTime } from "../util/load.js";
 import { ensureDir, fsio, randomId, removeQuietly, renameReplacing, syncDirectory, writeCompleteSync, writeJsonAtomic } from "../util/fsx.js";
 import { natural, recoverLines, recoveryBytes, recoveryJson, RecoveryError, recoveryObject } from "../util/recovery.js";
+import type { Persistence } from "../util/persist.js";
 
 /** Who the event concerns for per-client rendering (control is relative to the receiver). */
 export interface EntryMeta {
@@ -71,6 +72,7 @@ function validateAcks(file: string, acks: unknown): void {
 }
 
 export interface JournalOptions {
+  persistence?: Persistence;
   /** Per-thread size cap in bytes; the oldest events are trimmed beyond it. */
   ceilingBytes: number;
   /** Drop cursors of clients not seen for this long. */
@@ -85,6 +87,13 @@ export interface JournalOptions {
   rewriteRetryMs?: number;
   /** Where a failed rewrite is reported (once until one succeeds again). */
   log?: (line: string) => void;
+}
+
+interface PendingEntry {
+  entry: JournalEntry;
+  bytes: number;
+  resolve?: (entry: JournalEntry) => void;
+  reject?: (error: unknown) => void;
 }
 
 export const DEFAULT_JOURNAL_OPTIONS: JournalOptions = {
@@ -121,6 +130,11 @@ export class Journal {
   private readonly unsyncedFiles = new Set<string>();
   private unpublishedName = false;
   private appendFailure: { error: unknown } | undefined;
+  private pending: PendingEntry[] = [];
+  private syncTask?: Promise<void>;
+  private writes = 0;
+  private readonly notifications: JournalEntry[] = [];
+  private notifying = false;
 
   private constructor(
     readonly dir: string,
@@ -338,31 +352,128 @@ export class Journal {
    * client sees them, and must survive a crash).
    */
   append(event: ThreadEvent, meta?: EntryMeta, durable = false): JournalEntry {
-    const entry: JournalEntry = { seq: this.meta.headSeq + 1, event };
+    if (durable && this.pending.length) throw new Error("the journal has a pending asynchronous barrier");
+    return this.writeEntry(event, meta, durable).entry;
+  }
+
+  /** Allocates and writes now, returning the entry only after its file's barrier publishes it. */
+  appendDurable(event: ThreadEvent, meta?: EntryMeta): Promise<JournalEntry> {
+    return new Promise((resolve, reject) => {
+      if (!this.opts.persistence) {
+        resolve(this.append(event, meta, true));
+        return;
+      }
+      this.writeEntry(event, meta, false, { resolve, reject });
+    });
+  }
+
+  private writeEntry(event: ThreadEvent, meta: EntryMeta | undefined, durable: boolean,
+    deferred?: Required<Pick<PendingEntry, "resolve" | "reject">>,
+  ): PendingEntry {
+    const entry: JournalEntry = { seq: (this.pending.at(-1)?.entry.seq ?? this.meta.headSeq) + 1, event };
     if (meta) entry.meta = meta;
     const line = `${JSON.stringify(entry)}\n`;
     if (this.appendFailure) throw this.appendFailure.error;
     const writer = this.writer;
     if (!writer || this.closed) throw new Error("journal is closed");
+    const bytes = Buffer.byteLength(line, "utf8");
+    const queued = deferred !== undefined || this.pending.length > 0;
+    if (queued && !this.opts.persistence!.reserve(bytes)) throw new Error("journal persistence queue is full or stopping");
     // Even a failed write may have left data in this inode.
     this.unsyncedFiles.add(writer.file);
     try {
       if (this.usingFallback && this.unsyncedFiles.has(this.eventsFile)) this.syncClosedFile(this.eventsFile);
       writeCompleteSync(writer.fd, line, writer.file);
-      if (durable || this.usingFallback) this.syncData(writer.file, writer.fd);
+      this.writes++;
+      if (!queued && (durable || this.usingFallback)) this.syncData(writer.file, writer.fd);
     } catch (error) {
-      this.appendFailure = { error };
+      if (queued) this.opts.persistence!.release(bytes);
+      this.fence(error);
       throw error;
     }
-    this.meta.headSeq = entry.seq;
-    this.list.push(entry);
-    const size = Buffer.byteLength(line, "utf8");
-    recordBytes(`journal ${"item" in event ? event.item.kind : event.type}`, size);
-    this.bytes += size;
-    this.byteOffsets.push(this.bytes);
-    if (!this.usingFallback && this.bytes > this.opts.ceilingBytes) this.enforceCeiling();
-    for (const l of [...this.listeners]) l(entry);
-    return entry;
+    const written = { entry, bytes, ...deferred };
+    if (queued) {
+      this.pending.push(written);
+      this.scheduleSync();
+    } else {
+      this.publish([written]);
+      this.checkCeiling();
+    }
+    return written;
+  }
+
+  private publish(records: readonly PendingEntry[]): void {
+    for (const { entry, bytes } of records) {
+      this.meta.headSeq = entry.seq;
+      this.list.push(entry);
+      const { event } = entry;
+      recordBytes(`journal ${"item" in event ? event.item.kind : event.type}`, bytes);
+      this.bytes += bytes;
+      this.byteOffsets.push(this.bytes);
+      this.notifications.push(entry);
+    }
+    if (this.notifying) return;
+    this.notifying = true;
+    try {
+      for (const entry of this.notifications) {
+        for (const listener of this.listeners) {
+          try {
+            listener(entry);
+          } catch (error) {
+            this.opts.log?.(`journal ${this.dir}: event listener failed: ${error}`);
+          }
+        }
+      }
+    } finally {
+      this.notifications.length = 0;
+      this.notifying = false;
+    }
+  }
+
+  private checkCeiling(): void {
+    if (!this.syncTask && !this.usingFallback && this.bytes > this.opts.ceilingBytes) this.enforceCeiling();
+  }
+
+  private scheduleSync(): void {
+    if (this.syncTask) return;
+    this.syncTask = new Promise<void>((resume) => setImmediate(resume)).then(async () => {
+      const writer = this.writer;
+      if (!writer || this.appendFailure || !this.pending.length) return;
+      const count = this.pending.length;
+      const writes = this.writes;
+      const persistence = this.opts.persistence!;
+      try {
+        await persistence.syncOpenFile(writer.fd, "journal/events.jsonl", this.unpublishedName ? this.dir : undefined);
+        if (this.appendFailure) return;
+        if (this.writes === writes) this.unsyncedFiles.delete(writer.file);
+        this.unpublishedName = false;
+        const batch = this.pending.splice(0, count);
+        for (const record of batch) persistence.release(record.bytes);
+        this.publish(batch);
+        for (const record of batch) record.resolve?.(record.entry);
+      } catch (error) {
+        this.fence(error);
+      }
+    }).finally(() => {
+      this.syncTask = undefined;
+      if (this.pending.length) this.scheduleSync();
+      else this.checkCeiling();
+    });
+  }
+
+  private fence(error: unknown): void {
+    if (this.appendFailure) return;
+    this.appendFailure = { error };
+    const persistence = this.opts.persistence;
+    persistence?.failed("journal/events.jsonl", error, this.writer?.file);
+    for (const record of this.pending.splice(0)) {
+      persistence!.release(record.bytes);
+      record.reject?.(error);
+    }
+  }
+
+  async drain(): Promise<void> {
+    while (this.syncTask) await this.syncTask;
   }
 
   /** Index of the first entry covering a sequence number above `seq`. */
@@ -576,7 +687,7 @@ export class Journal {
    * next event can be persisted even if Windows denies reopening the primary file.
    */
   private rewrite(entries: JournalEntry[]): boolean {
-    if (this.appendFailure || Date.now() < this.rewriteRetryAt) return false;
+    if (this.syncTask || this.appendFailure || Date.now() < this.rewriteRetryAt) return false;
     const lines = entries.map((e) => `${JSON.stringify(e)}\n`);
     const tmp = `${this.eventsFile}.tmp`;
     try {
@@ -702,6 +813,7 @@ export class Journal {
 
   /** Returns whether this journal can be reopened under its current epoch after clean exit. */
   close(): boolean {
+    if (this.syncTask) throw new Error("drain journal barriers before closing");
     if (this.closed) return false;
     this.closed = true;
     clearTimeout(this.retryAppend);
@@ -722,6 +834,7 @@ export class Journal {
 
   /** Recovery failed elsewhere. Release handles without writing a clean checkpoint. */
   abandon(): void {
+    if (this.syncTask) throw new Error("drain journal barriers before closing");
     this.closed = true;
     clearTimeout(this.retryAppend);
     clearTimeout(this.ackTimer);
