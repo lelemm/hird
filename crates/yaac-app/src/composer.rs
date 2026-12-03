@@ -567,7 +567,11 @@ pub(crate) fn human_size(bytes: u64) -> String {
 fn attach_button(ui: &mut egui::Ui, app: &YaacApp, d: &DraftRef, actions: &mut Vec<Action>) {
     let p = app.p;
     let tip = if app.files.picking { "The file picker is open" } else { "Attach files (or drop them here, or paste)" };
-    if crate::ux::icon_action(ui, &p, yaac_core::design::icon::ATTACH, tip, true).clicked() && !app.files.picking {
+    let attach = crate::ux::icon_action(ui, &p, yaac_core::design::icon::ATTACH, tip, !app.files.picking);
+    crate::ux_side::record_visible(ui, "composer.attach.pick", crate::anchors::Anchor {
+        visual: attach.rect, hit: (!app.files.picking).then_some(attach.rect), text: None,
+    });
+    if attach.clicked() {
         actions.push(Action::AttachPick(d.clone()));
     }
 }

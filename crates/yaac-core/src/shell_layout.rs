@@ -4,6 +4,8 @@ use crate::design::space;
 
 use crate::design::shell;
 
+pub const DISMISS_NOTICE: &str = "Dismiss notice";
+
 /// The chat's share of the split and where the Related agents trigger fits.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ChatSplit {

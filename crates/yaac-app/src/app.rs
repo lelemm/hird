@@ -4711,6 +4711,308 @@ pub(crate) mod tests {
         }
     }
 
+    fn shell_draw_fixture(app: &mut YaacApp, ctx: &egui::Context) {
+        for _ in 0..3 {
+            window_frame(ctx, app, egui::RawInput { screen_rect: screen(), ..Default::default() });
+        }
+    }
+
+    fn shell_press_anchor(app: &mut YaacApp, ctx: &egui::Context, id: &str) {
+        let anchors = crate::anchors::snapshot(ctx);
+        let at = anchors.get(id).and_then(|a| a.hit).unwrap_or_else(|| panic!("missing hit for {id}")).center();
+        click_at(ctx, app, at, egui::PointerButton::Primary, Modifiers::NONE);
+        shell_draw_fixture(app, ctx);
+    }
+
+    #[test]
+    fn shell_create_pr_applies_the_selected_base_and_draft_to_the_request() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        let key = threads::fix();
+        app.open(&key, None);
+        app.client.open_create_pr(&key);
+        for _ in 0..6 { app.pump_demo(); }
+        let dialog = app.client.state.create_pr.as_mut().unwrap();
+        let yaac_core::pr::Prepare::Ready(ready) = &mut dialog.prepare else { panic!("demo forge was not ready") };
+        ready.branches = vec!["main".into(), "release-fixture".into()];
+        dialog.base = "main".into();
+        dialog.edited = true;
+        assert!(!dialog.draft);
+        crate::anchors::enable(true);
+        shell_draw_fixture(&mut app, &ctx);
+        shell_press_anchor(&mut app, &ctx, "dialog.create-pr.field.base");
+        shell_press_anchor(&mut app, &ctx, "menu.item.pr.base.release-fixture");
+        assert_eq!(app.client.state.create_pr.as_ref().unwrap().base, "release-fixture");
+        assert!(!app.client.state.create_pr.as_ref().unwrap().draft);
+        shell_press_anchor(&mut app, &ctx, "dialog.create-pr.field.draft");
+        assert!(app.client.state.create_pr.as_ref().unwrap().draft);
+        let created = |app: &YaacApp| app.demo.as_ref().unwrap().requests().into_iter().filter(|(_, method, _)| method == "forge/pr/create").collect::<Vec<_>>();
+        assert!(created(&app).is_empty());
+        shell_press_anchor(&mut app, &ctx, "dialog.create-pr.action.create");
+        let requests = created(&app);
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].2["threadId"], key.thread.as_str());
+        assert_eq!(requests[0].2["base"], "release-fixture");
+        assert_eq!(requests[0].2["draft"], true);
+    }
+
+    #[test]
+    fn shell_checkout_selectors_apply_the_chosen_project_and_worktree() {
+        use yaac_core::moving::Destination;
+        use yaac_core::projects::{Project, RepoLocation};
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        let key = threads::fix();
+        let other = threads::billing();
+        let initial = "/home/dev/move-fixture";
+        let alternate = "/home/dev/move-fixture-checkout";
+        let target_folder = "/home/dev/move-fixture/services";
+        let expected_folder = "/home/dev/move-fixture-checkout/services";
+        let repo = format!("{initial}/.git");
+        let name = "move-fixture";
+        app.new_thread();
+        for _ in 0..6 { app.pump_demo(); }
+        let draft = app.client.state.new_threads[0].id;
+        let project = Project {
+            id: format!("{}/{name}", key.target), wire_id: name.into(), name: "Move fixture".into(),
+            target: key.target.clone(), folder: target_folder.into(), discovery: None,
+            repo: Some(RepoLocation { repo: repo.clone(), relative: "services".into(), checkout: Some("main".into()), root: initial.into() }),
+        };
+        app.client.state.projects.push(project.clone());
+        app.client.state.threads.get_mut(&other).unwrap().summary.repo = Some(yaac_protocol::RepoLocation {
+            repo: repo.into(), relative: ".".into(), root: alternate.into(), worktree_name: Some("feature-fixture".into()),
+        });
+        app.client.set_draft_project(draft, &project.id);
+        assert_eq!(app.client.state.new_threads[0].cwd.as_ref().unwrap().as_str(), target_folder);
+        crate::anchors::enable(true);
+        shell_draw_fixture(&mut app, &ctx);
+        shell_press_anchor(&mut app, &ctx, "thread.subtitle.worktree");
+        shell_press_anchor(&mut app, &ctx, &format!("menu.item.worktree:{alternate}"));
+        assert_eq!(app.client.state.new_threads[0].cwd.as_ref().unwrap().as_str(), expected_folder);
+
+        app.apply(vec![Action::OpenMove(vec![key], None)]);
+        let d = app.ui.move_dialog.as_mut().unwrap();
+        d.project = None;
+        assert!(d.destination().is_none());
+        shell_draw_fixture(&mut app, &ctx);
+        shell_press_anchor(&mut app, &ctx, "dialog.move.field.project");
+        shell_press_anchor(&mut app, &ctx, "menu.item.move.project.move-fixture");
+        let d = app.ui.move_dialog.as_ref().unwrap();
+        assert_eq!(d.destination(), Some(Destination { project: name.into(), worktree: None }));
+        assert_eq!(d.folder(&app.client.state).as_deref(), Some(target_folder));
+        shell_press_anchor(&mut app, &ctx, "dialog.move.field.worktree");
+        shell_press_anchor(&mut app, &ctx, &format!("menu.item.move.worktree.{alternate}"));
+        let d = app.ui.move_dialog.as_ref().unwrap();
+        assert_eq!(d.destination(), Some(Destination { project: name.into(), worktree: Some(alternate.into()) }));
+        assert_eq!(d.folder(&app.client.state).as_deref(), Some(expected_folder));
+    }
+
+    #[test]
+    fn shell_plan_and_command_groups_open_and_close_their_activity_details() {
+        use serde_json::json;
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        let key = threads::fix();
+        app.open(&key, None);
+        for _ in 0..6 { app.pump_demo(); }
+        let mut items = vec![serde_json::from_value(json!({
+            "id":"plan-fixture", "turnId":"f-t1", "status":"completed", "kind":"plan",
+            "steps":[{"text":"Read results", "state":"completed"}]
+        })).unwrap(),serde_json::from_value(json!({
+            "id":"prompt-fixture", "turnId":"f-t1", "status":"completed", "kind":"userMessage", "parts":[{"type":"text", "text":"Check the changes"}]
+        })).unwrap()];
+        for i in 0..7 {
+            items.push(serde_json::from_value(json!({
+                "id":format!("command-{i}"), "turnId":"f-t1", "status":"completed", "kind":"toolCall",
+                "tool":"command", "title":format!("Check {i}"), "output":"Successful"
+            })).unwrap());
+        }
+        app.client.state.transcripts.get_mut(&key).unwrap().replace_all(items, 10_000_000);
+        crate::anchors::enable(true);
+        shell_draw_fixture(&mut app, &ctx);
+        let plan = (key.clone(), "plan-fixture".into());
+        assert!(!app.ui.expansion.lines.contains(&plan));
+        shell_press_anchor(&mut app, &ctx, "transcript.row.plan-fixture");
+        assert!(app.ui.expansion.lines.contains(&plan));
+        shell_press_anchor(&mut app, &ctx, "transcript.row.plan-fixture");
+        assert!(!app.ui.expansion.lines.contains(&plan));
+
+        let group = (key, "command-0".into());
+        assert!(!app.ui.expansion.runs.contains(&group));
+        assert!(!crate::anchors::snapshot(&ctx).contains_key("transcript.row.command-6"));
+        shell_press_anchor(&mut app, &ctx, "transcript.row.~folded:command-0");
+        assert!(app.ui.expansion.runs.contains(&group));
+        assert!(crate::anchors::snapshot(&ctx).contains_key("transcript.row.command-6"));
+        shell_press_anchor(&mut app, &ctx, "transcript.row.~folded:command-0");
+        assert!(!app.ui.expansion.runs.contains(&group));
+        assert!(!crate::anchors::snapshot(&ctx).contains_key("transcript.row.command-6"));
+    }
+
+    #[test]
+    fn shell_long_diff_reveals_the_rest_for_only_that_file() {
+        use serde_json::json;
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        let key = threads::fix();
+        app.open(&key, None);
+        for _ in 0..6 { app.pump_demo(); }
+        let diff = format!("diff --git a/fixture.rs b/fixture.rs\n--- a/fixture.rs\n+++ b/fixture.rs\n@@ -1,22 +1,22 @@\n{}@@ -40,22 +40,22 @@\n{}", " unchanged\n".repeat(22), " trailing\n".repeat(22));
+        let item = serde_json::from_value(json!({
+            "id":"diff-fixture", "turnId":"f-t1", "status":"completed", "kind":"toolCall",
+            "tool":"fileChange", "title":"Edit fixture.rs", "output":diff
+        })).unwrap();
+        app.client.state.transcripts.get_mut(&key).unwrap().replace_all(vec![item], 10_000_000);
+        crate::anchors::enable(true);
+        shell_draw_fixture(&mut app, &ctx);
+        let file = (key, "diff-fixture".into(), 0);
+        assert!(app.ui.expansion.rest.is_empty());
+        shell_press_anchor(&mut app, &ctx, "transcript.row.diff-fixture#0");
+        assert!(app.ui.expansion.files.contains(&file));
+        assert!(app.ui.expansion.rest.is_empty());
+        shell_press_anchor(&mut app, &ctx, "transcript.row.diff-fixture#0.more");
+        assert_eq!(app.ui.expansion.rest.iter().collect::<Vec<_>>(), [&file]);
+        assert!(!crate::anchors::snapshot(&ctx).contains_key("transcript.row.diff-fixture#0.more"));
+    }
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn shell_attachment_picker_routes_the_native_reply_to_the_open_draft() {
+        use egui::PointerButton;
+        use yaac_core::attachments::Source;
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        let key = threads::fix();
+        app.open(&key, None);
+        let path = "/home/dev/yaac/notes.txt";
+        app.files.test_pick_paths = Some(vec![path.into()]);
+        crate::anchors::enable(true);
+        for _ in 0..6 {
+            app.pump_demo();
+            window_frame(&ctx, &mut app, egui::RawInput { screen_rect: screen(), ..Default::default() });
+        }
+        assert!(app.client.state.drafts.get(&key).is_none_or(|d| d.attachments.is_empty()));
+        let at = crate::anchors::snapshot(&ctx)["composer.attach.pick"].hit.unwrap().center();
+        click_at(&ctx, &mut app, at, PointerButton::Primary, Modifiers::NONE);
+        assert!(app.files.test_pick_paths.is_none());
+        assert!(app.hub_reads_paths());
+        app.pump_files();
+        let attachments = &app.client.state.drafts[&key].attachments;
+        assert_eq!(attachments.len(), 1);
+        assert_eq!(attachments[0].name, "notes.txt");
+        assert!(matches!(&attachments[0].source, Some(Source::Path { path: source }) if source == path));
+    }
+
+    #[test]
+    fn shell_notices_dismiss_only_the_window_or_thread_error_clicked() {
+        use egui::PointerButton;
+        use yaac_core::client::ClientError;
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        let key = threads::fix();
+        app.open(&key, None);
+        app.client.errors.extend([
+            ClientError { id: 71, key: None, text: "Could not refresh components.".into() },
+            ClientError { id: 72, key: Some(key.clone()), text: "Could not upload the document.".into() },
+        ]);
+        crate::anchors::enable(true);
+        let draw = |app: &mut YaacApp| window_frame(&ctx, app, egui::RawInput { screen_rect: screen(), ..Default::default() });
+        for _ in 0..6 { app.pump_demo(); draw(&mut app); }
+        let ids = |app: &YaacApp| app.client.errors.iter().map(|e| e.id).collect::<Vec<_>>();
+        assert_eq!(ids(&app), [71, 72]);
+        let at = crate::anchors::snapshot(&ctx)["window.notice.71.dismiss"].hit.unwrap().center();
+        click_at(&ctx, &mut app, at, PointerButton::Primary, Modifiers::NONE);
+        assert_eq!(ids(&app), [72]);
+        draw(&mut app);
+        let at = crate::anchors::snapshot(&ctx)["thread.notice.72.dismiss"].hit.unwrap().center();
+        click_at(&ctx, &mut app, at, PointerButton::Primary, Modifiers::NONE);
+        assert!(ids(&app).is_empty());
+    }
+
+    #[test]
+    fn shell_fork_source_link_opens_the_original_thread() {
+        use egui::PointerButton;
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        let source = threads::fix();
+        let fork = threads::billing();
+        assert_eq!(source.target, fork.target);
+        app.open(&fork, None);
+        crate::anchors::enable(true);
+        for _ in 0..5 { app.pump_demo(); }
+        let summary = &mut app.client.state.threads.get_mut(&fork).unwrap().summary;
+        summary.spawned_by = None;
+        summary.forked_from = Some(source.thread.clone());
+        for _ in 0..3 {
+            window_frame(&ctx, &mut app, egui::RawInput { screen_rect: screen(), ..Default::default() });
+        }
+        assert_eq!(app.client.state.selected_thread(), Some(&fork));
+        let at = crate::anchors::snapshot(&ctx)["thread.fork.source"].hit.unwrap().center();
+        click_at(&ctx, &mut app, at, PointerButton::Primary, Modifiers::NONE);
+        assert_eq!(app.client.state.selected_thread(), Some(&source));
+    }
+
+    #[test]
+    fn shell_connection_actions_request_the_named_stopped_or_outdated_target() {
+        use egui::PointerButton;
+        use serde_json::json;
+        use yaac_protocol::attach::{ConnectionStatus, TargetTransport};
+        for start in [false, true] {
+            let ctx = egui::Context::default();
+            let mut app = demo_app(&ctx);
+            let key = threads::fix();
+            app.open(&key, None);
+            for _ in 0..6 { app.pump_demo(); }
+            for (k, thread) in &mut app.client.state.threads {
+                if k.target == key.target { thread.summary.state = yaac_protocol::ThreadState::Idle; }
+            }
+            let target = app.client.state.targets.iter_mut().find(|t| t.entry.id == key.target).unwrap();
+            let (anchor, name) = if start {
+                target.entry.state.status = ConnectionStatus::Stopped;
+                target.entry.transport = serde_json::from_value::<TargetTransport>(json!({"kind":"wsl","distro":"Ubuntu"})).unwrap();
+                ("thread.connection.start", "hub/targets/start")
+            } else {
+                target.entry.state.daemon = Some(serde_json::from_value(json!({
+                    "build":"older-test-fixture", "older":true, "schemaHashMatches":true, "canUpdate":true
+                })).unwrap());
+                ("thread.banner.olderDaemon.update", "hub/targets/updateDaemon")
+            };
+            crate::anchors::enable(true);
+            for _ in 0..3 {
+                window_frame(&ctx, &mut app, egui::RawInput { screen_rect: screen(), ..Default::default() });
+            }
+            let calls = |app: &YaacApp| app.demo.as_ref().unwrap().requests().into_iter().filter(|(_, method, _)| method == name).collect::<Vec<_>>();
+            assert!(calls(&app).is_empty());
+            assert!(app.ui.update_now.is_none());
+            let at = crate::anchors::snapshot(&ctx)[anchor].hit.unwrap().center();
+            click_at(&ctx, &mut app, at, PointerButton::Primary, Modifiers::NONE);
+            let requests = calls(&app);
+            assert_eq!(requests.len(), 1);
+            assert_eq!(requests[0].2, json!({"id":"devbox"}));
+        }
+    }
+
+    #[test]
+    fn shell_dock_divider_drag_changes_the_saved_agents_width() {
+        use egui::{Event, PointerButton};
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        crate::screenshot::setup(&mut app, "02");
+        app.ui.agents_width = 320.0;
+        crate::anchors::enable(true);
+        let frame = |app: &mut YaacApp, events| window_frame(&ctx, app, egui::RawInput { screen_rect: screen(), events, ..Default::default() });
+        for _ in 0..6 { app.pump_demo(); frame(&mut app, vec![]); }
+        let start = crate::anchors::snapshot(&ctx)["agents.dock.resize"].hit.unwrap().center();
+        let end = start - egui::vec2(40.0, 0.0);
+        frame(&mut app, vec![Event::PointerMoved(start)]);
+        assert_eq!(app.ui.agents_width, 320.0);
+        let button = |pos, pressed| Event::PointerButton { pos, pressed, modifiers: Modifiers::NONE, button: PointerButton::Primary };
+        frame(&mut app, vec![button(start, true)]);
+        frame(&mut app, vec![Event::PointerMoved(end)]);
+        frame(&mut app, vec![button(end, false)]);
+        assert_eq!(app.ui.agents_width, 360.0);
+        assert!(app.ui.agents_drag.is_none());
+    }
+
     #[test]
     fn shell_running_command_controls_target_the_owning_process() {
         use egui::PointerButton;

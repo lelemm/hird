@@ -698,6 +698,33 @@ pub fn thought_text(item: &Item) -> Option<&str> {
     }
 }
 
+/// Preserve the disclosure above a run that the user explicitly opened.
+pub fn with_open_run_headers(state: &AppState, map: &AttentionMap, key: &ThreadKey, expansion: &Expansion, visible: Vec<Block>) -> Vec<Block> {
+    if !expansion.runs.iter().any(|(thread, _)| thread == key) {
+        return visible;
+    }
+
+    let mut headers = std::collections::BTreeMap::new();
+    for block in blocks(state, map, key, &Expansion::default()) {
+        if let Block::Folded { first, .. } = &block
+            && expansion.runs.contains(&(key.clone(), first.clone()))
+        {
+            headers.insert(first.clone(), block);
+        }
+    }
+
+    let mut result = Vec::with_capacity(visible.len() + headers.len());
+    for block in visible {
+        if let Block::Run { lines } = &block
+            && let Some(header) = lines.first().and_then(|line| headers.remove(&line.id))
+        {
+            result.push(header);
+        }
+        result.push(block);
+    }
+    result
+}
+
 /// "Expand all tool lines": every folded run of the thread opens and every activity line in
 /// it is expanded (file diffs keep their own state: a turn's "show all" opens those).
 pub fn expand_all(state: &AppState, map: &AttentionMap, key: &ThreadKey, expansion: &mut Expansion) {

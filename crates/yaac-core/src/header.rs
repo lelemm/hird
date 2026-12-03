@@ -554,6 +554,8 @@ pub fn composer_connection_notice(state: &AppState, id: &yaac_protocol::TargetId
     })
 }
 
+pub const START_STOPPED_DISTRO: &str = "Start it";
+
 /// A receipt in words (docs/07-ui.md: "A receipt says what it means").
 pub fn receipt_text(
     status: &yaac_protocol::ReceiptStatus,

@@ -225,7 +225,9 @@ pub(crate) fn update_needed(
     ui: &mut egui::Ui, app: &mut YaacApp, message: &str,
     update: Option<&crate::updater::Caption>, actions: &mut Vec<Action>,
 ) -> Option<crate::updater::CaptionAction> {
-    use crate::updater::CaptionAction;
+    use crate::{updater::CaptionAction, ux, ux_side};
+    use yaac_core::design::sheet::ButtonVariant::{Primary, Quiet};
+    use yaac_core::first_run::{INCOMPATIBLE_HUBS, INCOMPATIBLE_RESTART, INCOMPATIBLE_TITLE};
     let palette = app.p;
     let p = &palette;
     let mut action = None;
@@ -233,7 +235,7 @@ pub(crate) fn update_needed(
     ui.painter().rect_filled(r, 0.0, p.bg);
     ui.add_space(r.height() * 0.3);
     ui.vertical_centered(|ui| {
-        ui.label(RichText::new("Update YAAC").font(theme::bold(size::TITLE + 4.0)));
+        ui.label(RichText::new(INCOMPATIBLE_TITLE).font(theme::bold(size::TITLE + 4.0)));
         ui.add_space(8.0);
         ui.label(message);
         ui.add_space(4.0);
@@ -242,9 +244,12 @@ pub(crate) fn update_needed(
                 Some(button) => {
                     let label = match button {
                         CaptionAction::Download => update.tooltip.as_str(),
-                        CaptionAction::Install => "Restart to update",
+                        CaptionAction::Install => INCOMPATIBLE_RESTART,
                     };
-                    if widgets::plain(ui, p, label, None).on_hover_text(&update.tooltip).clicked() {
+                    let b = ux::ButtonText { variant: Primary, label, hint: None };
+                    let update = ux::button(ui, p, &b, true).on_hover_text(&update.tooltip);
+                    ux_side::record_visible(ui, "first.incompatible.update", ux::Painted::same(update.rect));
+                    if update.clicked() {
                         action = Some(button);
                     }
                 }
@@ -253,10 +258,59 @@ pub(crate) fn update_needed(
         }
         #[cfg(feature = "hub")]
         crate::settings::pc_update_section(ui, app, actions);
-        if widgets::plain(ui, p, "Hubs…", None).clicked() {
+        let b = ux::ButtonText { variant: Quiet, label: INCOMPATIBLE_HUBS, hint: None };
+        let hubs = ux::button(ui, p, &b, true);
+        ux_side::record_visible(ui, "first.incompatible.hubs", ux::Painted::same(hubs.rect));
+        if hubs.clicked() {
             actions.push(Action::SettingsPage(Page::Hubs));
         }
         ui.add_space(4.0);
     });
     action
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::updater::{Caption, CaptionAction};
+    use egui::{Event, PointerButton, RawInput};
+
+    #[test]
+    fn shell_incompatible_window_requests_update_or_opens_hubs() {
+        for control in ["update", "hubs"] {
+            let ctx = egui::Context::default();
+            let mut app = crate::app::tests::demo_app(&ctx);
+            let caption = Caption { tooltip: "Download this build".into(), action: Some(CaptionAction::Download), progress: 0.0 };
+            crate::anchors::enable(true);
+            let draw = |app: &mut YaacApp, events| {
+                let mut actions = Vec::new();
+                let mut update = None;
+                let input = RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(960.0, 600.0))), events, ..Default::default() };
+                let mut out = ctx.run_ui(input, |ui| {
+                    update = update_needed(ui, app, "This window is older than the hub.", Some(&caption), &mut actions);
+                });
+                out.textures_delta.clear();
+                (actions, update)
+            };
+            for _ in 0..2 {
+                let (actions, update) = draw(&mut app, vec![]);
+                assert!(actions.is_empty() && update.is_none());
+            }
+            let at = crate::anchors::snapshot(&ctx)[&format!("first.incompatible.{control}")].hit.unwrap().center();
+            let button = |pressed| Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+            draw(&mut app, vec![Event::PointerMoved(at), button(true)]);
+            let (actions, update) = draw(&mut app, vec![button(false)]);
+            assert!(!app.ui.settings);
+            if control == "update" {
+                assert!(matches!(update, Some(CaptionAction::Download)));
+                assert!(actions.is_empty());
+            } else {
+                assert!(update.is_none());
+                assert!(matches!(actions.as_slice(), [Action::SettingsPage(Page::Hubs)]));
+                app.apply(actions);
+                assert!(app.ui.settings);
+                assert_eq!(app.ui.settings_page, Page::Hubs);
+            }
+        }
+    }
 }

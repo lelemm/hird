@@ -5,6 +5,9 @@ use yaac_protocol::{ProviderStatus, TargetId};
 
 use crate::state::AppState;
 
+pub const INCOMPATIBLE_TITLE: &str = "Update YAAC";
+pub const INCOMPATIBLE_RESTART: &str = "Restart to update";
+pub const INCOMPATIBLE_HUBS: &str = "Hubs…";
 pub const TITLE: &str = "YAAC";
 pub const INTRO: &str = "Run your coding agents on any machine, and let them work together.";
 pub const THIS_COMPUTER: &str = "This computer";

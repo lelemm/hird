@@ -282,7 +282,7 @@ pub(crate) fn window_error_notice(ctx: &egui::Context, app: &YaacApp, width: f32
     let Some(error) = app.client.errors.iter().rfind(|e| e.key.is_none()) else { return };
     egui::Area::new(egui::Id::unique("window-error")).order(egui::Order::Foreground)
         .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -5.0)).show(ctx, |ui| {
-            egui::Frame::popup(ui.style()).fill(app.p.bg).show(ui, |ui| {
+            crate::ux_side::surface_frame(&app.p, yaac_core::design::space::M).show(ui, |ui| {
                 ui.set_max_width(600.0_f32.min(width));
                 error_notice(ui, app, error, actions);
             });
@@ -290,14 +290,17 @@ pub(crate) fn window_error_notice(ctx: &egui::Context, app: &YaacApp, width: f32
 }
 
 pub(crate) fn error_notice(ui: &mut egui::Ui, app: &YaacApp, error: &yaac_core::client::ClientError, actions: &mut Vec<Action>) {
-    let p = app.p;
+    let p = if error.key.is_some() { app.p } else { app.p.on_raised() };
     ui.push_id(error.id, |ui| {
         use yaac_core::design::{icon, row, space, text};
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = space::S;
             crate::ux::status_glyph(ui, icon::ERROR, p.failed, row::ONE);
             ui.label(egui::RichText::new(&error.text).font(crate::ux::font(text::UI)).color(p.text2));
-            if crate::ux::icon_action(ui, &p, icon::CLOSE, "Dismiss notice", true).clicked() {
+            let dismiss = crate::ux::icon_action(ui, &p, icon::CLOSE, yaac_core::shell_layout::DISMISS_NOTICE, true);
+            let scope = if error.key.is_some() { "thread" } else { "window" };
+            crate::ux_side::record_visible(ui, format!("{scope}.notice.{}.dismiss", error.id), crate::ux::Painted::same(dismiss.rect));
+            if dismiss.clicked() {
                 actions.push(Action::DismissError(error.id, error.key.clone()));
             }
         });
@@ -500,6 +503,7 @@ fn drop_target(ui: &mut egui::Ui, app: &mut YaacApp, area: egui::Rect, actions: 
 fn agents_edge(ui: &mut egui::Ui, app: &mut YaacApp, right: egui::Rect) {
     let edge = egui::Rect::from_min_max(egui::pos2(right.left() - 3.0, right.top()), egui::pos2(right.left() + 3.0, right.bottom()));
     let resp = ui.interact(edge, egui::Id::unique("agents-edge"), egui::Sense::drag()).on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
+    crate::ux_side::record_visible(ui, "agents.dock.resize", crate::ux::Painted::same(edge));
     if resp.drag_started() {
         app.ui.agents_drag = Some(right.width());
     }

@@ -188,13 +188,17 @@ fn transcript_and_composer(ui: &mut egui::Ui, app: &mut YaacApp, map: &Attention
                     // A stopped WSL distro: the composer and control row give way to one line (D96).
                     Some(_) => {
                         ui.add_space(8.0);
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 4.0;
-                            widgets::icon(ui, 16.0, |pa, c, d| icons::warning(pa, c, d, p.needs, p.bg));
+                        ui.horizontal_wrapped(|ui| {
+                            use yaac_core::design::{icon, row, sheet::ButtonVariant::Quiet, space, text};
+                            ui.spacing_mut().item_spacing.x = space::S;
+                            crate::ux::status_glyph(ui, icon::WARNING, p.needs, row::ONE);
                             if let Some(notice) = yaac_core::header::composer_connection_notice(&app.client.state, &key.target) {
-                                ui.label(notice);
+                                crate::cards::role_label(ui, &notice, text::UI, p.text2);
                             }
-                            if widgets::link(ui, &p, "Start it", theme::ui(size::UI)).clicked() {
+                            let b = crate::ux::ButtonText { variant: Quiet, label: yaac_core::header::START_STOPPED_DISTRO, hint: None };
+                            let start = crate::ux::button(ui, &p, &b, true);
+                            crate::ux_side::record_visible(ui, "thread.connection.start", crate::ux::Painted::same(start.rect));
+                            if start.clicked() {
                                 actions.push(Action::StartTarget(key.target.clone()));
                             }
                         });
@@ -325,7 +329,13 @@ fn header_view(ui: &mut egui::Ui, p: &Palette, key: &ThreadKey, h: &HeaderView, 
                 ui.set_max_height(yaac_core::design::text::CAPTION.line);
                 ui.spacing_mut().item_spacing.x = 4.0;
                 ui.label(widgets::secondary("Forked from", p));
-                link_part(ui, p, &source.title, source.key.as_ref(), actions);
+                if let Some(source_key) = &source.key {
+                    let link = crate::ux::quiet_link(ui, p, &source.title, yaac_core::design::text::CAPTION.size);
+                    crate::ux_side::record_visible(ui, "thread.fork.source", crate::ux::Painted::same(link.rect));
+                    if link.clicked() { actions.push(Action::Open(source_key.clone())); }
+                } else {
+                    link_part(ui, p, &source.title, None, actions);
+                }
                 ui.label(widgets::secondary(format!("· {detail}"), p));
             });
         }
@@ -671,6 +681,7 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
     let focus = state.focus_item.as_ref().filter(|(k, _)| k == key).map(|(_, id)| id);
     let bl = yaac_core::turns::collapse(t, key, &bl, &app.ui.worked, &app.ui.expansion, focus);
     let bl = yaac_core::copies::with_copies(state, key, bl);
+    let bl = yaac_core::activity::with_open_run_headers(state, map, key, &app.ui.expansion, bl);
     let avail = ui.available_width();
     if std::env::var_os("YAAC_DEBUG_LAYOUT").is_some() {
         eprintln!("transcript rect {:?} avail {avail}", ui.max_rect());
@@ -1401,7 +1412,8 @@ fn render_block(ui: &mut egui::Ui, mut v: View<'_>, key: &ThreadKey, t: &Transcr
             }
         }
         Block::Folded { first, text, failed, .. } => {
-            let resp = line_row(ui, &mut v.sel(unit), &p, Row { state_mark: if *failed { Some(Mark::Failed) } else { None }, mark: LineMark::Other, text, highlighted: false, folded: true, counts: None, trailer: None, open: None, label: None, running: false, anchor: None, link: None }, actions);
+            let open = v.ui.expansion.runs.contains(&(key.clone(), first.clone()));
+            let resp = line_row(ui, &mut v.sel(unit), &p, Row { state_mark: if *failed { Some(Mark::Failed) } else { None }, mark: LineMark::Other, text, highlighted: false, folded: true, counts: None, trailer: None, open: Some(open), label: open.then_some(yaac_core::activity::GENERIC_HOLDS), running: false, anchor: None, link: None }, actions);
             crate::anchors::record_visible(ui.ctx(), ui.clip_rect(), format!("transcript.row.~folded:{first}"), crate::anchors::Anchor { visual: resp.rect, hit: Some(resp.rect), text: None });
             if resp.clicked() {
                 v.ui.expansion.toggle_run(key, first);
@@ -1904,7 +1916,8 @@ fn activity_line(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, t: &Trans
         let files = v.ui.diffs.get(&l.id, &tc.output);
         if let Some(f) = files.get(d.file) {
             ui.add_space(yaac_core::design::space::XS);
-            if diff_view(ui, &mut v.sel(unit), &p, f, rest, ui.scope_id().with(("diff", &l.id, d.file))) {
+            let more = format!("transcript.row.{}#{}.more", l.id, d.file);
+            if diff_view(ui, &mut v.sel(unit), &p, f, rest, ui.scope_id().with(("diff", &l.id, d.file)), &more) {
                 v.ui.expansion.open_rest(key, &l.id, d.file);
             }
             ui.add_space(yaac_core::design::space::S);
@@ -2242,7 +2255,7 @@ fn l_failed(item: &yaac_protocol::Item, ac: &yaac_protocol::AgentCall) -> bool {
 /// One file's unified diff, expanded in place: removed lines on a faint red ground, added on a
 /// faint green one, context between, old and new line numbers in secondary text, its own copy
 /// button, and "show the rest" for a long diff. Returns true when "show the rest" was chosen.
-fn diff_view(ui: &mut egui::Ui, sc: &mut SelCx<'_>, p: &Palette, f: &FileDiff, rest_open: bool, id: egui::Id) -> bool {
+fn diff_view(ui: &mut egui::Ui, sc: &mut SelCx<'_>, p: &Palette, f: &FileDiff, rest_open: bool, id: egui::Id, more: &str) -> bool {
     let font = theme::mono(size::MONO - 1.0);
     let row_h = (size::MONO - 1.0) * 1.6;
     let (shown, hidden) = yaac_core::diff::fold(f, rest_open);
@@ -2291,10 +2304,11 @@ fn diff_view(ui: &mut egui::Ui, sc: &mut SelCx<'_>, p: &Palette, f: &FileDiff, r
             ui.add_space(2.0);
             ui.horizontal(|ui| {
                 ui.add_space(12.0 + 2.0 * (num_w + 10.0));
-                let text = format!("Show the rest ({hidden} more lines)");
-                if widgets::link(ui, p, &text, theme::ui(size::SMALL)).clicked() {
-                    open_rest = true;
-                }
+                let text = yaac_core::diff::show_rest(hidden);
+                let b = crate::ux::ButtonText { variant: yaac_core::design::sheet::ButtonVariant::Quiet, label: &text, hint: None };
+                let button = crate::ux::button(ui, p, &b, true);
+                crate::ux_side::record_visible(ui, more, crate::ux::Painted::same(button.rect));
+                open_rest = button.clicked();
             });
         }
     });

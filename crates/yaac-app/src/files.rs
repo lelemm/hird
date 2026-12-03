@@ -104,6 +104,8 @@ pub(crate) struct Files {
     pub paste_events: Vec<egui::Event>,
     #[cfg(all(test, feature = "desktop"))]
     pub(crate) test_clipboard_image: Option<(usize, usize, Vec<u8>)>,
+    #[cfg(test)]
+    pub(crate) test_pick_paths: Option<Vec<std::path::PathBuf>>,
     /// A long text paste, offered as a file.
     pub large_paste: Option<LargePaste>,
     /// The file picker is open.
@@ -124,6 +126,8 @@ impl Files {
         Self { tx, rx, ctx: ctx.clone(), thumbs: HashMap::new(), paste_events: Vec::new(),
             #[cfg(all(test, feature = "desktop"))]
             test_clipboard_image: None,
+            #[cfg(test)]
+            test_pick_paths: None,
             large_paste: None, picking: false, notice: None }
     }
 
@@ -151,6 +155,11 @@ impl Files {
             return;
         }
         self.picking = true;
+        #[cfg(test)]
+        if let Some(paths) = self.test_pick_paths.take() {
+            self.tx.send(Outcome::Picked(draft, Some(paths))).expect("files test worker is alive");
+            return;
+        }
         self.spawn("yaac-picker", move || Outcome::Picked(draft, crate::platform::pick_files("Attach files")));
     }
 
