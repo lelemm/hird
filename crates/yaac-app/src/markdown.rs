@@ -395,11 +395,6 @@ fn code_size(size: f32) -> f32 {
     MONO.size.min(size).max(CAPTION.size)
 }
 
-/// Inline markdown in a single string (tool titles, message bodies).
-pub(crate) fn inline_job(text: &str, font: &FontId, color: Color32, wrap: f32) -> LayoutJob {
-    job_for(&inline_spans(text), font, color, wrap)
-}
-
 fn inline_spans(text: &str) -> Vec<Span> {
     parse(text)
         .into_iter()
@@ -421,6 +416,7 @@ fn inline_spans(text: &str) -> Vec<Span> {
         .collect()
 }
 
+/// Selectable inline Markdown in a tool title or a mesh message.
 pub(crate) fn show_inline(ui: &mut egui::Ui, sc: &mut SelCx<'_>, text: &str, font: &FontId, color: Color32) {
     let spans = inline_spans(text);
     inline(ui, sc, job_for(&spans, font, color, ui.available_width()), &spans, 0, color);
