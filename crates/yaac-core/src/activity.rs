@@ -599,6 +599,32 @@ pub fn blocks(state: &AppState, map: &AttentionMap, key: &ThreadKey, expansion: 
     out
 }
 
+/// What an activity step shows when it opens, the label that ends its line (plan §4, A2):
+/// `diff` for a file of a change, `reasoning` for a thought with text, `14 lines` (`1 line`)
+/// for a command's output, `Details` for anything else that opens. `None`: the line does not
+/// open (a silent thought).
+pub fn holds(item: &Item, line: &ActivityLine) -> Option<String> {
+    if line.diff.is_some() {
+        return Some("diff".to_owned());
+    }
+    if line.mark == LineMark::Thought {
+        return thought_text(item).map(|_| "reasoning".to_owned());
+    }
+    if let ItemBody::ToolCall(tc) = &item.body
+        && line.call.is_none()
+        && !tc.output.trim().is_empty()
+    {
+        let n = tc.output.trim_end_matches('\n').lines().count();
+        return Some(if n == 1 { "1 line".to_owned() } else { format!("{n} lines") });
+    }
+    Some("Details".to_owned())
+}
+
+/// The label at the end of a step: what it holds while closed, `Hide` while open.
+pub fn step_label(holds: &str, open: bool) -> &str {
+    if open { "Hide" } else { holds }
+}
+
 /// The original Markdown of a thought with text.
 pub fn thought_text(item: &Item) -> Option<&str> {
     match &item.body {
@@ -668,6 +694,45 @@ mod tests {
                 _ => Vec::new(),
             })
             .collect()
+    }
+
+    fn line(mark: LineMark, diff: Option<DiffPart>) -> ActivityLine {
+        ActivityLine {
+            index: 0,
+            id: ItemId::new("i"),
+            mark,
+            text: String::new(),
+            failed: false,
+            in_progress: false,
+            expanded: false,
+            highlighted: false,
+            diff,
+            call: None,
+        }
+    }
+
+    fn item(body: ItemBody) -> Item {
+        Item { id: ItemId::new("i"), turn_id: TurnId::new("t1"), status: ItemStatus::Completed, body, started_at: None, completed_at: None }
+    }
+
+    #[test]
+    fn a_step_says_what_it_holds() {
+        let thought = item(ItemBody::Reasoning(ReasoningItem { reasoning: "Check the prefix.".into(), summary: true }));
+        assert_eq!(holds(&thought, &line(LineMark::Thought, None)).as_deref(), Some("reasoning"));
+        let silent = item(ItemBody::Reasoning(ReasoningItem { reasoning: " ".into(), summary: true }));
+        assert_eq!(holds(&silent, &line(LineMark::Thought, None)), None);
+        let mut tc: yaac_protocol::ToolCallItem = serde_json::from_value(serde_json::json!({ "title": "cargo test", "tool": "command" })).expect("tool call");
+        tc.output = (1..=14).map(|i| format!("line {i}\n")).collect();
+        let run = item(ItemBody::ToolCall(tc.clone()));
+        assert_eq!(holds(&run, &line(LineMark::Tool, None)).as_deref(), Some("14 lines"));
+        tc.output = "ok".into();
+        assert_eq!(holds(&item(ItemBody::ToolCall(tc.clone())), &line(LineMark::Tool, None)).as_deref(), Some("1 line"));
+        let diff = Some(DiffPart { file: 0, added: 1, removed: 1 });
+        assert_eq!(holds(&run, &line(LineMark::Tool, diff)).as_deref(), Some("diff"));
+        tc.output.clear();
+        assert_eq!(holds(&item(ItemBody::ToolCall(tc)), &line(LineMark::Tool, None)).as_deref(), Some("Details"));
+        assert_eq!(step_label("14 lines", false), "14 lines");
+        assert_eq!(step_label("14 lines", true), "Hide");
     }
 
     #[test]
