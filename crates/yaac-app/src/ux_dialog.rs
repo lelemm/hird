@@ -1286,55 +1286,94 @@ fn held_key() -> Id {
     Id::unique("ux-dialog-held-keys")
 }
 
-/// Whether `e` is keyboard input: a key, text, a paste, a copy or cut, IME composition.
-fn is_keyboard(e: &egui::Event) -> bool {
-    matches!(e, egui::Event::Key { .. } | egui::Event::Text(_) | egui::Event::Paste(_) | egui::Event::Copy | egui::Event::Cut | egui::Event::Ime(_))
+/// Whether the gate holds `e` while a dialog is open: every input that is not the pointer's —
+/// a key (pressed or released), text, IME composition, a modifier change, a copy or cut, and
+/// every paste (text, an image, the middle-click PRIMARY paste, whatever its source). The
+/// pointer, the window's focus and assistive-technology requests pass: the modal layer already
+/// keeps the pointer from what is under the dialog.
+fn gated(e: &egui::Event) -> bool {
+    use egui::Event as E;
+    match e {
+        E::Key { .. } | E::Text(_) | E::Ime(_) | E::ModifiersChanged(_) | E::Copy | E::Cut | E::Paste(_) | E::PasteImage(_) | E::MiddleClickPaste { .. } => true,
+        E::PointerMoved(_)
+        | E::MouseMoved(_)
+        | E::PointerButton { .. }
+        | E::PointerGone
+        | E::Zoom(_)
+        | E::Rotate(_)
+        | E::Touch { .. }
+        | E::MouseWheel { .. }
+        | E::WindowFocused(_)
+        | E::AccessKitActionRequest(_) => false,
+    }
 }
 
-/// The paste chord: it still reaches the window's dispatcher, which reads the clipboard; the
-/// text then arrives as a paste event — held, and handed to the dialog's field.
+/// The gate's allow-list: the paste chord still reaches the window's paste dispatcher, which
+/// reads the clipboard for a dialog's field only (it attaches nothing to a composer while a
+/// dialog is open); the text comes back as a paste event — held, and given to the dialog.
 fn is_paste_chord(e: &egui::Event) -> bool {
     matches!(e, egui::Event::Key { key: egui::Key::V, modifiers, .. } if modifiers.command && !modifiers.alt)
         || matches!(e, egui::Event::Key { key: egui::Key::Paste, .. })
         || matches!(e, egui::Event::Key { key: egui::Key::Insert, modifiers, .. } if modifiers.shift)
 }
 
+/// What the gate held, for the pass that held it: each event with its place in the input.
+#[derive(Clone, Default)]
+struct Held {
+    pass: u64,
+    events: Vec<(usize, egui::Event)>,
+}
+
 /// **The one gate for the keyboard while a dialog is open.** Called once, first thing in the
-/// window's frame: if a dialog is open, every keyboard event leaves the input, held for the
-/// dialog. Nothing drawn before or around the dialog can read or consume a key it never sees —
-/// no shortcut, no selection, no shell handler, whether or not it checks for a dialog. The
-/// host gives them back ([`claim_keys`]) when it draws the open dialog.
+/// window's frame: if a dialog is open, every input event that is not the pointer's leaves the
+/// input ([`gated`]), held for the dialog. Nothing drawn before or around the dialog can read
+/// or consume one it never sees — no shortcut, no selection, no shell handler, whether or not
+/// it checks for a dialog. The dialog drawn in this pass takes them back ([`claim_keys`]).
+/// Held events belong to this pass: what no dialog claims is dropped at its end
+/// ([`end_pass`]) — never replayed into a later pass or a later dialog.
 pub(crate) fn hold_keys(ctx: &egui::Context) {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| d.remove::<Held>(held_key()));
     if !any_open(ctx) {
         return;
     }
-    let held: Vec<egui::Event> = ctx.input_mut(|i| {
-        let (held, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut i.events).into_iter().partition(|e| is_keyboard(e) && !is_paste_chord(e));
+    let events: Vec<(usize, egui::Event)> = ctx.input_mut(|i| {
+        let mut held = Vec::new();
+        let mut rest = Vec::new();
+        for (n, e) in std::mem::take(&mut i.events).into_iter().enumerate() {
+            if gated(&e) && !is_paste_chord(&e) {
+                held.push((n, e));
+            } else {
+                rest.push(e);
+            }
+        }
         i.events = rest;
         held
     });
-    if !held.is_empty() {
-        ctx.data_mut(|d| d.insert_temp(held_key(), held));
+    if !events.is_empty() {
+        ctx.data_mut(|d| d.insert_temp(held_key(), Held { pass, events }));
     }
 }
 
-/// Gives the held keyboard events back (to the open dialog, about to read them). The host
-/// calls it as it draws a dialog; a dialog that reads keys before it is drawn (the calendar)
-/// calls it first.
+/// Gives the held events back, in their places among the rest, to the open dialog about to
+/// read them — only in the pass that held them. The host calls it as it draws a dialog; a
+/// dialog that reads keys before it is drawn (the calendar) calls it first.
 pub(crate) fn claim_keys(ctx: &egui::Context) {
+    let pass = ctx.cumulative_pass_nr();
     let held = ctx.data_mut(|d| {
-        let h = d.get_temp::<Vec<egui::Event>>(held_key());
-        d.remove::<Vec<egui::Event>>(held_key());
+        let h = d.get_temp::<Held>(held_key());
+        d.remove::<Held>(held_key());
         h
     });
-    if let Some(mut held) = held {
-        ctx.input_mut(|i| {
-            held.append(&mut i.events);
-            i.events = held;
-        });
-        // The menus learn whether the last input was a key from what they can see.
-        ux_side::note_input(ctx);
-    }
+    let Some(held) = held.filter(|h| h.pass == pass) else { return };
+    ctx.input_mut(|i| {
+        for (n, e) in held.events {
+            let at = n.min(i.events.len());
+            i.events.insert(at, e);
+        }
+    });
+    // The menus learn whether the last input was a key from what they can see.
+    ux_side::note_input(ctx);
 }
 
 
@@ -1350,9 +1389,12 @@ fn menu_trigger_key() -> Id {
 }
 
 /// Once per pass, after every dialog has been shown: a dialog that was open and was not shown
-/// this pass has closed, and what had the focus before it opened gets it back.
+/// this pass has closed, and what had the focus before it opened gets it back; what the
+/// keyboard gate held and no dialog claimed is dropped.
 pub(crate) fn end_pass(ctx: &egui::Context) {
     let pass = ctx.cumulative_pass_nr();
+    // What the gate held and no dialog claimed is dropped: it belonged to this pass.
+    ctx.data_mut(|d| d.remove::<Held>(held_key()));
     let closed: Vec<Option<Id>> = ctx.data_mut(|d| {
         let open = d.get_temp_mut_or_default::<Open>(open_key());
         let (gone, kept): (Vec<_>, Vec<_>) = std::mem::take(open).into_iter().partition(|o| o.last < pass);
@@ -1375,6 +1417,57 @@ mod tests {
 
     fn input(events: Vec<egui::Event>) -> egui::RawInput {
         egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0))), events, ..Default::default() }
+    }
+
+    /// Review 2, round 4, item 1: with a dialog open the gate takes every input that is not
+    /// the pointer's — keys, text, IME, modifier changes, copy, and each kind of paste — and
+    /// lets the pointer and the paste chord through; the dialog drawn in the same pass gets
+    /// them back in their places; one not claimed in its pass is gone in the next.
+    #[test]
+    fn the_gate_holds_all_but_the_pointer_for_its_pass_only() {
+        let ctx = egui::Context::default();
+        let v = DialogView::new("gate", "Gate", DialogWidth::Confirm);
+        ctx.run_ui(input(vec![]), |ui| {
+            let _ = show(ui.ctx(), &Palette::DARK, &v);
+        }).textures_delta.clear();
+        let image = std::sync::Arc::new(egui::ColorImage::filled([2, 2], egui::Color32::RED));
+        let chord = egui::Event::Key { key: egui::Key::V, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::COMMAND };
+        let events = vec![
+            egui::Event::ModifiersChanged(egui::Modifiers::SHIFT),
+            key(egui::Key::Escape),
+            egui::Event::PointerMoved(pos2(10.0, 10.0)),
+            egui::Event::Text("a".into()),
+            egui::Event::Ime(egui::ImeEvent::Preedit("k".into())),
+            egui::Event::Copy,
+            egui::Event::Paste("p".into()),
+            egui::Event::PasteImage(image),
+            egui::Event::MiddleClickPaste { pos: pos2(10.0, 10.0), text: "m".into() },
+            chord.clone(),
+        ];
+        let kind = |e: &egui::Event| format!("{e:?}").chars().take_while(|c| c.is_alphanumeric()).collect::<String>();
+        let (mut seen, mut back) = (Vec::new(), Vec::new());
+        ctx.run_ui(input(events.clone()), |ui| {
+            hold_keys(ui.ctx());
+            seen = ui.input(|i| i.events.iter().map(kind).collect::<Vec<_>>());
+            claim_keys(ui.ctx());
+            back = ui.input(|i| i.events.iter().map(kind).collect::<Vec<_>>());
+            let _ = show(ui.ctx(), &Palette::DARK, &v);
+            end_pass(ui.ctx());
+        }).textures_delta.clear();
+        assert_eq!(seen, vec!["PointerMoved".to_owned(), "Key".to_owned()], "only the pointer and the paste chord pass the gate");
+        assert_eq!(back, events.iter().map(kind).collect::<Vec<_>>(), "given back in their places");
+        // Held and not claimed in its pass: dropped, not given to the next pass's dialog.
+        let mut later = Vec::new();
+        ctx.run_ui(input(vec![key(egui::Key::Enter)]), |ui| {
+            hold_keys(ui.ctx());
+            end_pass(ui.ctx());
+        }).textures_delta.clear();
+        ctx.run_ui(input(vec![]), |ui| {
+            hold_keys(ui.ctx());
+            claim_keys(ui.ctx());
+            later = ui.input(|i| i.events.iter().map(kind).collect::<Vec<_>>());
+        }).textures_delta.clear();
+        assert!(later.is_empty(), "nothing replayed: {later:?}");
     }
 
     fn delete() -> DialogView {
