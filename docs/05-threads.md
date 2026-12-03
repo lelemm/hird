@@ -265,6 +265,14 @@ A reference in a fork is not an ownership edge. Restoring the parent restores th
 whole reviewed family, including separately archived workers (P514). If a participant
 cannot be coordinated, show it and leave the family unchanged (P515).
 
+P545 and P546 are **Proposed**. For a manual family action the initiating window
+releases its view before reservation. A view in another window or on a phone still
+protects the family and is named in the confirmation. Housekeeping keeps its full
+open-view guard. If a member cannot make a required archive or restore transition,
+show which member and why, and leave the family unchanged. A bulk archive can
+continue with independent, eligible families. Members already in the requested
+state are recorded as such after identity, state and reservation are verified.
+
 ### Workers whose parent is unavailable
 
 Workers remain under their parent. The recorded archive state of an ancestor applies to

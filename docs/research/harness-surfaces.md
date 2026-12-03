@@ -1117,3 +1117,39 @@ was `stopped`. The workflow left `background_tasks_changed` in both runs.
   and agent progress with IDs, timestamps and durations when available. The persisted
   `workflows/<runId>.json` contains the name, summary, status, result or error,
   phase definitions and `workflowProgress` from the completed or stopped run.
+
+## Family retention probes (2026-12-03)
+
+These probes used disposable stores, generated bindings and local fixtures. No
+managed Codex daemon was stopped, restarted or updated. Neither harness database
+was opened directly.
+
+- **Codex 0.173.0 app-server executable** (the installed CLI is 0.172.0).
+  A private stdio server with an isolated `CODEX_HOME` and a loopback Responses
+  fixture produced a persisted parent and a native spawned child. Paginated
+  `thread/list` with `parentThreadId` or `ancestorThreadId` found the child and
+  agreed with its reported parent. The ordinary listing omitted that child even
+  with explicit source kinds. Check active and archived partitions using the
+  ancestry filter. `thread/archive` on the parent moved both to the archived
+  listing and `thread/unarchive` moved both back. In a separate run both were
+  still loaded before archive. The archive succeeded there too. `thread/delete`
+  on the parent in these fixtures removed both known rollouts and both native
+  records became unreadable. Those are two observed rollouts, not an exhaustive
+  contract for attached threads or generated and companion artifacts.
+- **Claude Code 2.1.332 and Agent SDK 0.3.329.** The local SDK found one isolated
+  parent fixture and its child via `getSessionInfo` and `listSubagents`.
+  `archiveSession` and `unarchiveSession` changed the parent's `archived` state;
+  the native child remained readable under the parent in both states. The SDK
+  exposes no separate archive action for that child. `deleteSession` removed the
+  fixture transcript and subagent directory. The same APIs found no parent or
+  child afterward. The SDK declares custom session stores unsupported by its
+  archive/unarchive calls. The probe used the native local store only.
+- The generated Codex mutation parameters identify a thread but carry no
+  expected revision or writer exclusion. Claude's `SessionMutationOptions`
+  specifies a project directory and an optional store, with no writer exclusion.
+  `thread/loaded/list` and `claude agents --json` give observations. Neither is a
+  reservation against an external client opening or resuming the native session
+  between the check and the mutation. YAAC's family reservation can close its
+  own admission paths. A native archive policy that relies on preflight and
+  read-back still has this external race. No native Delete eligibility follows
+  from these probes.
