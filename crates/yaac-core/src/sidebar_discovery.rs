@@ -8,6 +8,8 @@ use yaac_protocol::{
     Address, OriginKind, PageCursor, TargetId, ThreadOlderResult, ThreadState, ThreadSummary,
 };
 
+use yaac_protocol::rpc::{ErrorCode, ErrorObject};
+
 use crate::attention::{AttentionMap, Mark, display};
 use crate::key::ThreadKey;
 use crate::sidebar::{Grouping, Header, Ordering, Section, SectionKind, ThreadRow};
@@ -32,6 +34,33 @@ impl Prefs {
             self.revealed_sections.insert(section.to_owned());
             true
         }
+    }
+}
+
+/// The registered project ID already includes its target. Other sections retain their
+/// group identity because they may collect sessions from several projects.
+pub fn session_key(section: &Section) -> String {
+    section
+        .header
+        .as_ref()
+        .and_then(|header| header.project.as_ref())
+        .map_or_else(|| section.id.clone(), |project| format!("g|p:{project}"))
+}
+
+impl Prefs {
+    pub(crate) fn migrate_project_keys(&mut self) {
+        self.revealed_sections = std::mem::take(&mut self.revealed_sections)
+            .into_iter()
+            .map(|key| {
+                if key.starts_with("g|p:") {
+                    let end = key.find("|m:").into_iter().chain(key.find("|b:")).min();
+                    if let Some(end) = end {
+                        return key[..end].to_owned();
+                    }
+                }
+                key
+            })
+            .collect();
     }
 }
 
@@ -92,14 +121,49 @@ pub struct Older {
     pub rows: Vec<ThreadSummary>,
     pub cursor: Option<PageCursor>,
     pub loading: bool,
-    pub error: Option<String>,
+    pub loaded: bool,
+    pub error: Option<OlderError>,
+}
+
+#[derive(Clone, Debug)]
+pub struct OlderError {
+    pub reason: String,
+    pub retryable: bool,
+}
+
+impl From<&ErrorObject> for OlderError {
+    fn from(error: &ErrorObject) -> Self {
+        Self {
+            reason: error.message.clone(),
+            retryable: matches!(
+                error.code,
+                ErrorCode::ProviderUnavailable
+                    | ErrorCode::TargetOffline
+                    | ErrorCode::NotInitialized
+                    | ErrorCode::ConnectionRefused
+                    | ErrorCode::OutcomeUnknown
+                    | ErrorCode::InternalError
+            ),
+        }
+    }
 }
 
 impl Older {
-    pub(crate) fn finish(&mut self, result: Result<ThreadOlderResult, String>) {
+    pub fn can_fetch(&self) -> bool {
+        !self.loading
+            && self
+                .error
+                .as_ref()
+                .map_or(!self.loaded || self.cursor.is_some(), |error| {
+                    error.retryable
+                })
+    }
+
+    pub(crate) fn finish(&mut self, result: Result<ThreadOlderResult, OlderError>) {
         self.loading = false;
         match result {
             Ok(page) => {
+                self.loaded = true;
                 let mut known: BTreeSet<_> = self.rows.iter().map(|row| row.id.clone()).collect();
                 self.rows.extend(
                     page.threads
@@ -121,7 +185,16 @@ pub const NO_OLDER: &str = "No older sessions";
 pub const OLDER_FAILED: &str = "Could not load older sessions";
 pub const OLDER_UNSUPPORTED: &str = "This daemon cannot list older sessions.";
 
+pub fn older_unsupported(state: &AppState, scope: &OlderScope) -> bool {
+    state
+        .target(&scope.target)
+        .is_some_and(|target| target.older_sessions_unsupported)
+}
+
 pub fn older_unavailable(state: &AppState, scope: &OlderScope) -> Option<&'static str> {
+    if older_unsupported(state, scope) {
+        return Some(OLDER_UNSUPPORTED);
+    }
     if !state
         .target(&scope.target)
         .is_some_and(|target| target.connected())
@@ -254,7 +327,7 @@ fn split_group(
     }
     section.count = ordinary.len();
     apply_fold(&mut section, folded);
-    let reveal = prefs.revealed_sections.contains(&section.id);
+    let reveal = prefs.revealed_sections.contains(&session_key(&section));
     section.rows = ordinary
         .into_iter()
         .filter(|(_, keep)| !section.collapsed || !keep_while_folded || *keep)

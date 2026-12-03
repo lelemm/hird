@@ -20,7 +20,7 @@ use crate::attachments::DraftRef;
 use crate::key::ThreadKey;
 use crate::link::HubLink;
 use crate::mode_confirm::{ModePick, ModeTarget};
-use crate::sidebar_discovery::{OlderScope, older_unavailable};
+use crate::sidebar_discovery::{OlderError, OlderScope, older_unavailable};
 use crate::state::{AppState, Draft, ForkPreviewState, FsListingState, HelloOutcome, HostUpdate, HostUpdatePhase, HubTransferPhase, NewThreadDraft, Selection};
 
 /// Hub-side attach methods this client uses beyond `yaac_protocol::attach` (the hub's own
@@ -513,6 +513,9 @@ impl Client {
 
     /// Fail the old link's unanswered calls as uncertain while keeping the window's state.
     pub fn connection_lost(&mut self) {
+        for target in &mut self.state.targets {
+            target.older_sessions_unsupported = false;
+        }
         self.link = Box::new(crate::link::DetachedLink);
         self.state.hub.attached = false;
         self.browser_input = None;
@@ -1358,7 +1361,7 @@ impl Client {
             Call::SidebarOlder(scope) => {
                 if let Some(page) = self.state.sidebar_older.get_mut(&scope) {
                     page.finish(serde_json::from_value(result)
-                        .map_err(|_| "The machine's older sessions could not be read.".into()));
+                        .map_err(|_| OlderError { reason: "The machine's older sessions could not be read.".into(), retryable: false }));
                 }
             }
             Call::Shutdown => self.state.hub.shutdown_answered = true,
@@ -2090,13 +2093,16 @@ impl Client {
             Call::InboxRespond { target, request_id } => self.on_inbox_respond_error(&target, &request_id, &error),
             c @ (Call::ForgePrs(_) | Call::ForgePrepare(_) | Call::ForgeCreate(_) | Call::ForgeAsk(_)) => self.on_forge_error(c, error),
             Call::SidebarOlder(scope) => {
-                if let Some(page) = self.state.sidebar_older.get_mut(&scope) {
-                    let reason = if error.code == ErrorCode::MethodNotFound {
-                        crate::sidebar_discovery::OLDER_UNSUPPORTED.into()
-                    } else {
-                        error.message.clone()
-                    };
-                    page.finish(Err(reason));
+                if error.code == ErrorCode::MethodNotFound {
+                    if let Some(target) = self.state.target_mut(&scope.target) {
+                        target.older_sessions_unsupported = target.connected();
+                    }
+                    if let Some(page) = self.state.sidebar_older.get_mut(&scope) {
+                        page.loading = false;
+                        page.error = None;
+                    }
+                } else if let Some(page) = self.state.sidebar_older.get_mut(&scope) {
+                    page.finish(Err(OlderError::from(error)));
                 }
             }
             Call::Find { query } => {
@@ -3304,13 +3310,16 @@ impl Client {
     /// Fetch a first or next older page. This is an idempotent read, without an operation id.
     /// Any retry is explicit and uses the last cursor that was successfully applied.
     pub fn fetch_sidebar_older(&mut self, scope: OlderScope) {
+        if crate::sidebar_discovery::older_unsupported(&self.state, &scope) {
+            return;
+        }
         let unavailable = older_unavailable(&self.state, &scope);
         let page = self.state.sidebar_older.entry(scope.clone()).or_default();
-        if page.loading {
+        if !page.can_fetch() {
             return;
         }
         if let Some(reason) = unavailable {
-            page.error = Some(reason.into());
+            page.error = Some(OlderError { reason: reason.into(), retryable: true });
             return;
         }
         page.error = None;

@@ -666,10 +666,13 @@ pub(crate) fn run_step(app: &mut YaacApp, cmd: Cmd, value: StepValue, actions: &
         }
         StepValue::Order(o) => app.ui.ordering.order = o,
         StepValue::DiscoveredSessions(section) => {
-            let eligible = with_ctx(app, None, |ctx| cmds::step_items(StepKind::DiscoveredSessions, ctx, &[])
-                .iter().any(|item| item.value == StepValue::DiscoveredSessions(section.clone())));
-            if eligible {
-                crate::sidebar::toggle_discovered_sessions(app, &section);
+            let map = yaac_core::attention::AttentionMap::compute(st);
+            let selected = crate::sidebar::sections_for_query(app, &map, app.now(), "")
+                .into_iter().find(|s| s.id == section
+                    && (s.kind == yaac_core::sidebar::SectionKind::DiscoveredSessions
+                        || s.discovery.as_ref().is_some_and(|d| d.count > 0)));
+            if let Some(selected) = selected {
+                crate::sidebar::toggle_discovered_sessions(app, &selected);
             }
         }
         StepValue::Grouping(f) => {

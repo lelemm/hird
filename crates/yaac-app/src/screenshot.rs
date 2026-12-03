@@ -173,6 +173,7 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("discovery@ungrouped", "sidebar"),
     ("discovery@strip", "sidebar"),
     ("discovery@min", "sidebar"),
+    ("discovery@min-aggregate-focus", "sidebar"),
     ("discovery@min-no-project", "sidebar"),
     ("37", "attach-uploading"),
     ("37@e-min", "attach-uploading"),

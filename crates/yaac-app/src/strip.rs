@@ -167,31 +167,12 @@ fn thread_cell(ui: &egui::Ui, app: &YaacApp, c: Rect, st: Interaction, r: &yaac_
 fn label(ui: &mut egui::Ui, app: &mut YaacApp, s: &Section, width: f32, actions: &mut Vec<Action>) {
     let p = app.p;
     let Some(h) = &s.header else { return };
-    if s.kind == SectionKind::DiscoveredProjects {
-        let (outer, _) = ui.allocate_exact_size(vec2(width, CELL), Sense::hover());
-        let hit = Rect::from_center_size(outer.center(), vec2(CELL, CELL));
-        let anchor = "sidebar.group.discovered-projects";
-        let id = egui::Id::unique(anchor);
-        let label = if s.collapsed { format!("Show {} discovered projects", s.count) }
-            else { format!("Hide discovered projects · {}", s.count) };
-        let response = ui.interact(hit, id, Sense::click()).on_hover_text(&label);
-        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
-        #[cfg(feature = "desktop")]
-        ui.ctx().accesskit_node_builder(id, |node| node.set_expanded(!s.collapsed));
-        let mut interaction = ux_side::state(&response, anchor);
-        interaction.open = !s.collapsed;
-        ux_side::icon_action(ui.painter(), &p, hit, interaction, icon::EYE);
-        ux_side::record_visible(ui, anchor, ux::Painted { visual: hit, hit, text: None });
-        if response.clicked() {
-            crate::sidebar::toggle_section(app, s);
-            ui.ctx().request_repaint();
-        }
-        return;
-    }
-    let name = h.left.split(" · ").next().unwrap_or(&h.left).to_owned();
+    let aggregate = s.kind == SectionKind::DiscoveredProjects;
+    let name = if aggregate { "Discovered".to_owned() }
+        else { h.left.split(" · ").next().unwrap_or(&h.left).to_owned() };
     let toggles = crate::sidebar::can_toggle_section(app, s)
         && (s.count > 0 || !s.visible_rows().is_empty());
-    let sense = Sense::click();
+    let sense = if aggregate { Sense::hover() } else { Sense::click() };
     let (outer, resp) = if s.kind == SectionKind::Pinned {
         ui.allocate_exact_size(vec2(width, CELL), sense)
     } else {
@@ -204,6 +185,7 @@ fn label(ui: &mut egui::Ui, app: &mut YaacApp, s: &Section, width: f32, actions:
     };
     let hit = Rect::from_center_size(outer.center(), vec2(CELL, outer.height()));
     let anchor = format!("sidebar.group.{}", s.id);
+    let resp = if aggregate { ui.interact(hit, egui::Id::unique(&anchor), Sense::click()) } else { resp };
     let mut st = ux_side::state(&resp, &anchor);
     if !toggles {
         st.hovered = false;
@@ -220,13 +202,28 @@ fn label(ui: &mut egui::Ui, app: &mut YaacApp, s: &Section, width: f32, actions:
         ux::focus_ring(ui.painter(), hit, p.focus);
     }
     ux_side::record_visible(ui, anchor, ux::Painted { visual: hit, hit, text: None });
-    let state = if s.collapsed { format!("{name} · {} (folded)", s.count) } else { name.clone() };
-    let resp = resp.on_hover_text(state);
-    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, toggles, !s.collapsed, &name));
+    let full_name = if aggregate {
+        if s.collapsed { format!("Show {} discovered projects", s.count) }
+        else { "Hide discovered projects".into() }
+    } else {
+        name.clone()
+    };
+    let tip = if !aggregate && s.collapsed { format!("{name} · {} (folded)", s.count) } else { full_name.clone() };
+    let resp = resp.on_hover_text(tip);
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, toggles, !s.collapsed, &full_name));
+    if aggregate {
+        #[cfg(feature = "desktop")]
+        ui.ctx().accesskit_node_builder(resp.id, |node| node.set_expanded(!s.collapsed));
+        if st.focused && ui.clip_rect().intersects(hit) {
+            egui::Tooltip::always_open(ui.ctx().clone(), ui.layer_id(), resp.id.with("label"), hit)
+                .show(|ui| { ui.label(&full_name); });
+        }
+    }
     if toggles && resp.clicked() {
         crate::sidebar::toggle_section(app, s);
         ui.ctx().request_repaint();
     }
+    if aggregate { return; }
     let discovery = crate::sidebar::strip_has_discovery_actions(app, s, h);
     if !discovery && h.project.is_none() && crate::sidebar::new_thread_in_section(app, s).is_none() {
         return;

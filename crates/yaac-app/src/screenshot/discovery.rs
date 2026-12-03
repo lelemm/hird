@@ -15,9 +15,11 @@ use crate::app::{Menu, STORY_NOW, YaacApp};
 pub(super) fn at_min(id: &str) -> bool {
     matches!(
         id,
-        "discovery-baseline@control-min" | "discovery-baseline@min"
+        "discovery-baseline@control-min"
+            | "discovery-baseline@min"
             | "discovery-baseline@min-no-project"
             | "discovery@min"
+            | "discovery@min-aggregate-focus"
             | "discovery@min-no-project"
     )
 }
@@ -229,10 +231,13 @@ pub(super) fn setup(app: &mut YaacApp, id: &str) {
     if matches!(id, "discovery@older" | "discovery@older-error") {
         use yaac_core::sidebar_discovery::{Older, OlderScope};
         let older = if id.ends_with("-error") {
-            Older {
-                error: Some(yaac_core::sidebar_discovery::OLDER_UNSUPPORTED.into()),
-                ..Default::default()
-            }
+            state
+                .targets
+                .iter_mut()
+                .find(|target| target.entry.id == focused.target)
+                .unwrap()
+                .older_sessions_unsupported = true;
+            Older::default()
         } else {
             Older {
                 rows: vec![session(
@@ -244,6 +249,7 @@ pub(super) fn setup(app: &mut YaacApp, id: &str) {
                     9_000,
                 )],
                 cursor: Some("next-older-page".into()),
+                loaded: true,
                 ..Default::default()
             }
         };
@@ -269,11 +275,20 @@ pub(super) fn setup(app: &mut YaacApp, id: &str) {
     }
     app.ui.grouping.project = !id.ends_with("no-project");
     match id {
-        "discovery@projects" => app.ui.sidebar_discovery.projects_open = true,
-        "discovery@strip" => crate::ux_side::request_scroll(&app.ctx, "strip.scroll", 420.0),
-        "discovery@min" => {
+        "discovery@projects" => {
             app.ui.sidebar_discovery.projects_open = true;
+            app.ui.sidebar_to_end = true;
+        }
+        "discovery@strip" => crate::ux_side::request_scroll(&app.ctx, "strip.scroll", 420.0),
+        "discovery@min-aggregate-focus" => {
             crate::ux_side::request_scroll(&app.ctx, "strip.scroll", 560.0);
+            crate::ux_side::set_forced(vec![(
+                "sidebar.group.discovered-projects".into(),
+                Interaction {
+                    focused: true,
+                    ..Default::default()
+                },
+            )]);
         }
         "discovery@ungrouped" => {
             app.ui.grouping.project = false;
@@ -296,7 +311,7 @@ pub(super) fn setup(app: &mut YaacApp, id: &str) {
                 app.ui
                     .sidebar_discovery
                     .revealed_sections
-                    .insert(section.id.clone());
+                    .insert(yaac_core::sidebar_discovery::session_key(section));
             } else {
                 let state = Interaction {
                     hovered: id.ends_with("@hover"),

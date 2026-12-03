@@ -339,7 +339,8 @@ impl UiPrefs {
                 }
             }
             keys::SIDEBAR_DISCOVERY => {
-                if let Ok(discovery) = serde_json::from_value(v.clone()) {
+                if let Ok(mut discovery) = serde_json::from_value::<crate::sidebar_discovery::Prefs>(v.clone()) {
+                    discovery.migrate_project_keys();
                     self.sidebar_discovery = discovery;
                 }
             }

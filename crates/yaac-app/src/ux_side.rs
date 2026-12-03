@@ -622,16 +622,30 @@ pub(crate) struct HeadPainted {
     pub more: Option<Rect>,
 }
 
-pub(crate) fn group_head(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, h: &GroupHead<'_>) -> HeadPainted {
-    group_head_with_eye(ui, p, rect, st, h, None)
-}
-
 fn group_target(h: &GroupHead<'_>) -> String {
     match h.connection {
         Some(word) if !h.target.is_empty() => format!("{} · {word}", h.target),
         Some(word) => word.to_owned(),
         None => h.target.to_owned(),
     }
+}
+
+fn group_retry_hit(ui: &Ui, rect: Rect, h: &GroupHead<'_>) -> Option<Rect> {
+    let right = ux::anatomy(rect, false, 0).right;
+    h.retry.then(|| {
+        let size = small_size(ui, "Retry");
+        Rect::from_min_size(pos2(right + control::PAD_X_SMALL - size.x, rect.center().y - size.y / 2.0), size)
+    })
+}
+
+pub(crate) fn group_more_hit(ui: &Ui, rect: Rect, h: &GroupHead<'_>) -> Option<Rect> {
+    h.menu.then(|| {
+        let a = ux::anatomy(rect, false, 0);
+        let right = group_retry_hit(ui, rect, h)
+            .map_or(a.right, |hit| hit.left() + control::PAD_X_SMALL - row::GAP);
+        let center = pos2(right - row::ICON / 2.0, a.line_top + text::UI.line / 2.0);
+        Rect::from_center_size(center, Vec2::splat(row::ICON_HIT - space::S)).intersect(rect)
+    })
 }
 
 pub(crate) fn discovery_eye_hit(ui: &Ui, rect: Rect, h: &GroupHead<'_>, count: usize) -> Rect {
@@ -667,7 +681,7 @@ pub(crate) fn discovery_eye(ui: &Ui, p: &Palette, hit: Rect, state: Interaction,
     painted(face, hit, Some(glyph.union(count)))
 }
 
-pub(crate) fn group_head_with_eye(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, h: &GroupHead<'_>, eye: Option<Rect>) -> HeadPainted {
+pub(crate) fn group_head_with_eye(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, h: &GroupHead<'_>, eye: Option<Rect>, more_hot: bool) -> HeadPainted {
     let painter = ui.painter();
     let live = h.toggles || h.menu;
     let st = if live { st } else { Interaction { hovered: false, pressed: false, focused: false, ..st } };
@@ -675,21 +689,12 @@ pub(crate) fn group_head_with_eye(ui: &Ui, p: &Palette, rect: Rect, st: Interact
     let a = ux::anatomy(rect, false, 0);
     let lh = text::UI.line;
     let cap = font(text::CAPTION);
-    let mut right = a.right;
-    let mut retry = None;
-    if h.retry {
-        let size = small_size(ui, "Retry");
-        // The text ends at the content edge; the plate reaches 8 beyond it.
-        let b = Rect::from_min_size(pos2(right + control::PAD_X_SMALL - size.x, rect.center().y - size.y / 2.0), size);
-        retry = Some(b);
-        right = b.left() + control::PAD_X_SMALL - row::GAP;
-    }
-    let show_more = h.menu && (st.hovered || st.focused || st.open);
-    let mut more = None;
-    if show_more {
-        let c = pos2(right - row::ICON / 2.0, a.line_top + lh / 2.0);
-        ux::glyph(painter, c, row::ICON, icon::MORE, if st.open { p.text } else { p.text2 });
-        more = Some(Rect::from_center_size(c, Vec2::splat(row::ICON_HIT - space::S)).intersect(rect));
+    let retry = group_retry_hit(ui, rect, h);
+    let mut right = retry.map_or(a.right, |hit| hit.left() + control::PAD_X_SMALL - row::GAP);
+    let more = (more_hot || st.hovered || st.focused || st.open)
+        .then(|| group_more_hit(ui, rect, h)).flatten();
+    if let Some(hit) = more {
+        ux::glyph(painter, hit.center(), row::ICON, icon::MORE, if st.open { p.text } else { p.text2 });
         right -= row::ICON + row::GAP;
     } else {
         let target = group_target(h);

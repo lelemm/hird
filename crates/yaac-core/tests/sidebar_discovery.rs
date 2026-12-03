@@ -119,13 +119,15 @@ fn a_discovered_thread_needing_the_user_is_visible_under_every_fold_and_grouping
                         .keys()
                         .filter_map(|key| sidebar::section_of(&s, grouping, key)),
                 );
+                let mut reveal_keys = ids.clone();
+                reveal_keys.extend(s.projects.iter().map(|project| format!("g|p:{}", project.id)));
                 for close_sections in [false, true] {
                     for projects_open in [false, true] {
                         for reveal in [false, true] {
                             let prefs = Prefs {
                                 projects_open,
                                 revealed_sections: if reveal {
-                                    ids.clone()
+                                    reveal_keys.clone()
                                 } else {
                                     BTreeSet::new()
                                 },
@@ -202,7 +204,7 @@ fn counts_and_actions_use_independent_partitions_and_opening_is_temporary() {
     assert!(prefs.revealed_sections.is_empty());
 
     prefs.projects_open = true;
-    assert!(prefs.toggle_sessions(api_id));
+    assert!(prefs.toggle_sessions("g|p:lab/api"));
     let sections = draw(&s, grouping, &prefs, &folded);
     let api = sections
         .iter()
@@ -264,7 +266,7 @@ fn a_project_with_only_discovery_rows_has_no_regular_count_or_caption() {
     assert_eq!(header.sessions.unwrap().count, 1);
     assert!(section.visible_rows().is_empty());
 
-    prefs.toggle_sessions(id);
+    prefs.toggle_sessions("g|p:lab/legacy");
     let open = draw(&s, grouping, &prefs, &BTreeSet::new());
     let section = open.iter().find(|section| section.id == id).unwrap();
     assert_eq!(section.visible_rows()[0].key.thread.as_str(), "legacy-idle");
@@ -289,7 +291,7 @@ fn sidebar_discovery_preferences_round_trip_through_ui_state() {
         prefs
             .sidebar_discovery
             .revealed_sections
-            .contains("g|p:lab/api|m:lab")
+            .contains("g|p:lab/api")
     );
     assert_eq!(
         prefs.changed(&UiPrefs::default()),
@@ -298,7 +300,7 @@ fn sidebar_discovery_preferences_round_trip_through_ui_state() {
     assert_eq!(
         prefs.value(keys::SIDEBAR_DISCOVERY),
         json!({
-            "projectsOpen":true, "revealedSections":["g|p:lab/api|m:lab"]
+            "projectsOpen":true, "revealedSections":["g|p:lab/api"]
         })
     );
 }

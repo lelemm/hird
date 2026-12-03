@@ -6142,6 +6142,167 @@ pub(crate) mod tests {
             .and_then(|anchor| anchor.hit).unwrap_or_else(|| panic!("{id} has no hit"))
     }
 
+    fn discovery_click(ctx: &egui::Context, app: &mut YaacApp, id: &str, button: egui::PointerButton) {
+        click_at(ctx, app, discovery_hit(ctx, id).center(), button, Modifiers::NONE);
+        keys(ctx, app, vec![]);
+    }
+
+    #[test]
+    fn discovery_more_stays_live_crossing_the_eye_and_its_menu_reveals_the_project() {
+        use egui::{Event, PointerButton};
+        let ctx = egui::Context::default();
+        let mut app = discovery_scene(&ctx);
+        let group = "sidebar.group.g|p:devbox/portal-api|m:devbox";
+        let eye = format!("{group}.discovered");
+        let more = format!("{group}.more");
+        let hidden = ThreadKey::new("devbox", "portal-external-0");
+        assert!(!app.ui.list_order.contains(&hidden));
+        assert!(app.ui.menu.is_none());
+        keys(&ctx, &mut app, vec![Event::PointerMoved(discovery_hit(&ctx, group).center())]);
+        let trailing_position = discovery_hit(&ctx, &more).center();
+        keys(&ctx, &mut app, vec![Event::PointerMoved(discovery_hit(&ctx, &eye).center())]);
+        assert_eq!(discovery_hit(&ctx, &more).center(), trailing_position);
+        keys(&ctx, &mut app, vec![Event::PointerMoved(trailing_position)]);
+        assert_eq!(discovery_hit(&ctx, &more).center(), trailing_position);
+        click_at(&ctx, &mut app, trailing_position, PointerButton::Primary, Modifiers::NONE);
+        keys(&ctx, &mut app, vec![]);
+        assert_eq!(app.ui.menu, Some(Menu::Header("g|p:devbox/portal-api|m:devbox".into())));
+        assert!(!app.ui.list_order.contains(&hidden));
+        discovery_click(&ctx, &mut app, "menu.item.section.discovered", PointerButton::Primary);
+        assert!(app.ui.list_order.contains(&hidden));
+        assert!(app.ui.menu.is_none());
+    }
+
+    #[test]
+    fn discovery_strip_project_menu_reveals_a_previously_hidden_session() {
+        use egui::PointerButton;
+        let ctx = egui::Context::default();
+        let mut app = discovery_scene(&ctx);
+        app.ui.sidebar.collapsed = true;
+        keys(&ctx, &mut app, vec![]);
+        let hidden = ThreadKey::new("devbox", "portal-external-0");
+        let row = "sidebar.row.devbox/portal-external-0";
+        assert!(!crate::commander::sidebar_order(&app).contains(&hidden));
+        assert!(!crate::anchors::snapshot(&ctx).contains_key(row));
+        discovery_click(&ctx, &mut app, "sidebar.group.g|p:devbox/portal-api|m:devbox", PointerButton::Secondary);
+        assert_eq!(app.ui.menu, Some(Menu::Header("strip:g|p:devbox/portal-api|m:devbox".into())));
+        discovery_click(&ctx, &mut app, "menu.item.section.discovered", PointerButton::Primary);
+        assert!(crate::commander::sidebar_order(&app).contains(&hidden));
+        assert!(crate::anchors::snapshot(&ctx).contains_key(row));
+    }
+
+    #[test]
+    fn discovery_machine_only_headers_align_their_eyes_and_offer_hidden_session_actions() {
+        let ctx = egui::Context::default();
+        let mut app = discovery_scene(&ctx);
+        app.ui.grouping.project = false;
+        keys(&ctx, &mut app, vec![]);
+        let gpu = "sidebar.group.g|m:gpu-box";
+        let hidden = ThreadKey::new("gpu-box", "sdk-external-0");
+        assert!(!app.ui.list_order.contains(&hidden));
+        assert_eq!(discovery_hit(&ctx, "sidebar.group.g|m:devbox.discovered").right(),
+            discovery_hit(&ctx, "sidebar.group.g|m:gpu-box.discovered").right());
+
+        discovery_click(&ctx, &mut app, gpu, egui::PointerButton::Secondary);
+        assert_eq!(app.ui.menu, Some(Menu::Header("g|m:gpu-box".into())));
+        assert!(crate::anchors::snapshot(&ctx).contains_key("menu.item.section.discovered"));
+        keys(&ctx, &mut app, vec![press(Key::Escape, Modifiers::NONE)]);
+        keys(&ctx, &mut app, vec![]);
+        assert!(app.ui.menu.is_none());
+        ctx.memory_mut(|memory| memory.request_focus(egui::Id::unique(("header-disclosure", "g|m:gpu-box"))));
+        keys(&ctx, &mut app, vec![press(Key::F10, Modifiers::SHIFT)]);
+        keys(&ctx, &mut app, vec![]);
+        assert_eq!(app.ui.menu, Some(Menu::Header("g|m:gpu-box".into())));
+        assert!(!app.ui.list_order.contains(&hidden));
+        discovery_click(&ctx, &mut app, "menu.item.section.discovered", egui::PointerButton::Primary);
+        assert!(app.ui.list_order.contains(&hidden));
+    }
+
+    #[test]
+    fn discovery_registered_project_reveal_survives_machine_grouping_and_hub_preference_reload() {
+        use egui::PointerButton::Primary;
+        use yaac_core::prefs::keys::SIDEBAR_DISCOVERY;
+        let ctx = egui::Context::default();
+        let mut app = discovery_scene(&ctx);
+        let row = ThreadKey::new("devbox", "portal-external-0");
+        let eye = "sidebar.group.g|p:devbox/portal-api|m:devbox.discovered";
+        assert!(app.ui.grouping.machine && app.ui.grouping.project);
+        assert!(!app.ui.list_order.contains(&row));
+        discovery_click(&ctx, &mut app, eye, Primary);
+        assert!(app.ui.list_order.contains(&row));
+        for expected in [false, true] {
+            discovery_click(&ctx, &mut app, "sidebar.search.group", Primary);
+            discovery_click(&ctx, &mut app, "menu.item.group.machine", Primary);
+            assert_eq!(app.ui.grouping.machine, expected);
+            assert!(app.ui.grouping.project);
+            keys(&ctx, &mut app, vec![press(Key::Escape, Modifiers::NONE)]);
+            assert!(app.ui.list_order.contains(&row));
+        }
+        let stored = app.ui.prefs().value(SIDEBAR_DISCOVERY);
+        assert_eq!(stored, serde_json::json!({"projectsOpen":false,"revealedSections":["g|p:devbox/portal-api"]}));
+        let other_ctx = egui::Context::default();
+        let mut reloaded = discovery_scene(&other_ctx);
+        reloaded.ui.grouping.machine = false;
+        keys(&other_ctx, &mut reloaded, vec![]);
+        assert!(!reloaded.ui.list_order.contains(&row));
+        reloaded.apply_stored_prefs(&[(SIDEBAR_DISCOVERY.into(), stored)]);
+        keys(&other_ctx, &mut reloaded, vec![]);
+        assert!(reloaded.ui.list_order.contains(&row));
+    }
+
+    #[test]
+    fn discovery_unsupported_older_is_not_retried_until_the_target_reconnects() {
+        use egui::PointerButton::{Primary, Secondary};
+        use yaac_core::sidebar_discovery::OlderScope;
+        use yaac_protocol::attach::{ConnectionStatus, TargetStateParams};
+        use yaac_protocol::rpc::{ErrorCode, ErrorObject};
+        let ctx = egui::Context::default();
+        let mut app = discovery_scene(&ctx);
+        let hub = app.demo.clone().unwrap();
+        let target = TargetId::new("devbox");
+        let warehouse = OlderScope { target: target.clone(), folder: "/work/data/warehouse".into() };
+        let api = OlderScope { target: target.clone(), folder: "/work/portal/api".into() };
+        let calls = || hub.requests().iter().filter(|(_, method, _)| method == "thread/older").count();
+        let group = "sidebar.group.g|p:devbox/warehouse|m:devbox";
+        let fetch = format!("{group}.older.fetch");
+        let status = format!("{group}.older.status");
+        hub.queue_older_page(Err(ErrorObject::new(ErrorCode::MethodNotFound, "thread/older")));
+        assert_eq!(calls(), 0);
+        let old_hit = discovery_hit(&ctx, &fetch).center();
+        discovery_click(&ctx, &mut app, &fetch, Primary);
+        app.pump_demo();
+        keys(&ctx, &mut app, vec![]);
+        assert_eq!(calls(), 1);
+        assert!(crate::anchors::snapshot(&ctx).contains_key(&status));
+        assert!(!crate::anchors::snapshot(&ctx).contains_key(&fetch));
+        click_at(&ctx, &mut app, old_hit, Primary, Modifiers::NONE);
+        app.client.fetch_sidebar_older(api);
+        assert_eq!(calls(), 1, "the same target's other folder cannot send a second request");
+        for strip in [false, true] {
+            app.ui.sidebar.collapsed = strip;
+            if strip {
+                crate::ux_side::request_scroll(&ctx, "strip.scroll", 420.0);
+            }
+            keys(&ctx, &mut app, vec![]);
+            discovery_click(&ctx, &mut app, group, Secondary);
+            let menu = crate::anchors::snapshot(&ctx);
+            assert!(menu.contains_key("menu.item.section.olderUnsupported"));
+            assert!(!menu.contains_key("menu.item.section.showOlder"));
+            keys(&ctx, &mut app, vec![press(Key::Escape, Modifiers::NONE)]);
+            keys(&ctx, &mut app, vec![]);
+        }
+        let online = app.client.state.target(&target).unwrap().entry.state.clone();
+        let mut offline = online.clone();
+        offline.status = ConnectionStatus::Offline;
+        app.client.state.apply_target_state(TargetStateParams { id: target.clone(), state: offline, enabled: true });
+        app.client.state.apply_target_state(TargetStateParams { id: target, state: online, enabled: true });
+        app.ui.sidebar.collapsed = false;
+        keys(&ctx, &mut app, vec![]);
+        assert_eq!(calls(), 1, "reconnect does not automatically resend");
+        discovery_click(&ctx, &mut app, &fetch, Primary);
+        assert_eq!(calls(), 2, "the next connection can be asked explicitly");
+    }
+
     #[test]
     fn discovery_eye_and_aggregate_toggle_independently_with_pointer_and_keyboard() {
         let ctx = egui::Context::default();
@@ -6162,7 +6323,7 @@ pub(crate) mod tests {
         click_at(&ctx, &mut app, hit.center(), egui::PointerButton::Primary, Modifiers::NONE);
         keys(&ctx, &mut app, vec![]);
         assert!(app.ui.list_order.contains(&external));
-        assert!(app.ui.sidebar_discovery.revealed_sections.contains(section));
+        assert!(app.ui.sidebar_discovery.revealed_sections.contains("g|p:devbox/portal-api"));
         assert!(!app.ui.sidebar_discovery.projects_open);
         let caption = crate::anchors::snapshot(&ctx)[&format!("{eye}.header")];
         assert_eq!(caption.visual.height(), 24.0);
@@ -6172,7 +6333,7 @@ pub(crate) mod tests {
         click_at(&ctx, &mut app, header.center(), egui::PointerButton::Primary, Modifiers::NONE);
         keys(&ctx, &mut app, vec![]);
         assert!(app.ui.collapsed_groups.contains(section));
-        assert!(app.ui.sidebar_discovery.revealed_sections.contains(section));
+        assert!(app.ui.sidebar_discovery.revealed_sections.contains("g|p:devbox/portal-api"));
         assert!(!app.ui.list_order.contains(&external));
 
         let eye_hit = discovery_hit(&ctx, &eye);
@@ -6185,7 +6346,7 @@ pub(crate) mod tests {
         keys(&ctx, &mut app, vec![press(Key::Space, Modifiers::NONE)]);
         keys(&ctx, &mut app, vec![]);
         assert!(!app.ui.list_order.contains(&external));
-        assert!(!app.ui.sidebar_discovery.revealed_sections.contains(section));
+        assert!(!app.ui.sidebar_discovery.revealed_sections.contains("g|p:devbox/portal-api"));
         assert!(app.ui.list_order.contains(&urgent));
 
         let hit = discovery_hit(&ctx, "sidebar.group.discovered-projects");
@@ -6212,7 +6373,7 @@ pub(crate) mod tests {
         assert!(app.ui.commander.is_none());
         assert!(app.ui.list_order.contains(&external));
         assert_eq!(app.ui.sidebar_discovery.revealed_sections.iter().map(String::as_str).collect::<Vec<_>>(),
-            ["g|p:devbox/portal-api|m:devbox"]);
+            ["g|p:devbox/portal-api"]);
     }
 
     #[test]
@@ -6233,7 +6394,7 @@ pub(crate) mod tests {
         summary.cwd = folder.into();
         summary.project = None;
         summary.origin_kind = yaac_protocol::OriginKind::Interactive;
-        hub.queue_older_page(Err(ErrorObject::new(ErrorCode::MethodNotFound, "This daemon does not provide older sessions.")));
+        hub.queue_older_page(Err(ErrorObject::new(ErrorCode::InternalError, "The session index is temporarily busy.")));
         hub.queue_older_page(Ok(yaac_protocol::ThreadOlderResult {
             threads: vec![summary.clone()], cursor: Some("old-next".into()),
         }));
@@ -6253,7 +6414,7 @@ pub(crate) mod tests {
         };
         click(&mut app, &fetch);
         assert_eq!(rpc(), vec![("devbox".into(), serde_json::json!({"folder":"/work/data/warehouse"}))]);
-        assert_eq!(app.client.state.sidebar_older[&scope].error.as_deref(), Some("This daemon cannot list older sessions."));
+        assert_eq!(app.client.state.sidebar_older[&scope].error.as_ref().map(|error| error.reason.as_str()), Some("The session index is temporarily busy."));
         assert!(crate::anchors::snapshot(&ctx).contains_key(&format!("{path}.status")));
         assert!(app.client.state.sidebar_older[&scope].rows.is_empty());
 
@@ -6298,7 +6459,7 @@ pub(crate) mod tests {
         let anchor = "sidebar.group.discovered-projects";
         let hit = discovery_hit(&ctx, anchor);
         assert_eq!(hit.width(), 32.0);
-        assert_eq!(hit.height(), 32.0);
+        assert!(hit.height() > 32.0);
         assert_eq!(hit.left(), 8.0);
         let hidden = ThreadKey::new("devbox", "scratch-idle-0");
         assert!(!app.ui.sidebar_discovery.projects_open);

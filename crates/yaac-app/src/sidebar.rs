@@ -45,6 +45,7 @@ fn older_lines(app: &YaacApp, section: &Section) -> Option<(OlderScope, Vec<Olde
     let header = section.header.as_ref()?;
     let scope = OlderScope::from_header(state, header)?;
     let page = state.sidebar_older.get(&scope);
+    let unsupported = sidebar_discovery::older_unsupported(state, &scope);
     let paused = header.project.as_deref().and_then(|id| state.project(id))
         .is_some_and(|project| project.discovery == Some(false));
     let discovered_folder = header.temporary && section.visible_rows().iter().any(|row| {
@@ -65,16 +66,22 @@ fn older_lines(app: &YaacApp, section: &Section) -> Option<(OlderScope, Vec<Olde
                 OlderLine::Result(key, title)
             })
         }));
-        if page.loading {
+        if unsupported {
+            lines.push(OlderLine::Status(sidebar_discovery::OLDER_UNSUPPORTED.into(), true));
+        } else if page.loading {
             lines.push(OlderLine::Status(sidebar_discovery::LOADING_OLDER.into(), false));
         } else if let Some(error) = &page.error {
-            lines.push(OlderLine::Status(error.clone(), true));
-            lines.push(OlderLine::Fetch);
-        } else if page.cursor.is_some() {
+            lines.push(OlderLine::Status(error.reason.clone(), true));
+            if error.retryable {
+                lines.push(OlderLine::Fetch);
+            }
+        } else if page.cursor.is_some() || !page.loaded {
             lines.push(OlderLine::Fetch);
         } else if page.rows.is_empty() {
             lines.push(OlderLine::Status(sidebar_discovery::NO_OLDER.into(), false));
         }
+    } else if unsupported {
+        lines.push(OlderLine::Status(sidebar_discovery::OLDER_UNSUPPORTED.into(), true));
     } else {
         lines.push(OlderLine::Fetch);
     }
@@ -237,11 +244,12 @@ pub(crate) fn toggle_section(app: &mut YaacApp, section: &Section) {
     app.persist_prefs();
 }
 
-pub(crate) fn toggle_discovered_sessions(app: &mut YaacApp, section: &str) {
-    if app.ui.collapsed_groups.remove(section) {
-        app.ui.sidebar_discovery.revealed_sections.insert(section.to_owned());
+pub(crate) fn toggle_discovered_sessions(app: &mut YaacApp, section: &Section) {
+    let key = sidebar_discovery::session_key(section);
+    if app.ui.collapsed_groups.remove(&section.id) {
+        app.ui.sidebar_discovery.revealed_sections.insert(key);
     } else {
-        app.ui.sidebar_discovery.toggle_sessions(section);
+        app.ui.sidebar_discovery.toggle_sessions(&key);
     }
     app.persist_prefs();
     app.ctx.request_repaint();
@@ -1130,7 +1138,10 @@ fn header(ui: &mut egui::Ui, app: &mut YaacApp, s: &Section, rect: Rect, actions
     let can_toggle = can_toggle_section(app, s) && has_rows;
     let menu = Menu::Header(s.id.clone());
     let discovery = app.client.state.header_discovery(h);
-    let has_menu = h.temporary || h.project.is_some() || discovery.is_some() || (matches!(s.kind, SectionKind::Group | SectionKind::Pinned) && has_rows);
+    let has_disclosure = s.discovery.as_ref().is_some_and(|d| d.count > 0);
+    let has_menu = h.temporary || h.project.is_some() || discovery.is_some()
+        || (matches!(s.kind, SectionKind::Group | SectionKind::Pinned)
+            && (has_rows || has_disclosure || !s.action_keys().is_empty()));
     let anchor = format!("sidebar.group.{}", s.id);
     let Some(view) = yaac_core::row_view::header(s, can_toggle) else { return };
     let name = view.name.as_str();
@@ -1156,15 +1167,16 @@ fn header(ui: &mut egui::Ui, app: &mut YaacApp, s: &Section, rect: Rect, actions
     let resp = ui.interact(group_hit, id, if has_menu || can_toggle { Sense::click() } else { Sense::hover() });
     let mut st = ux_side::state(&resp, &anchor);
     st.open |= app.ui.menu == Some(menu.clone());
-    let mut painted = if eye.is_some() {
-        ux_side::group_head_with_eye(ui, &p, rect, st, &g, eye)
-    } else {
-        ux_side::group_head(ui, &p, rect, st, &g)
-    };
+    let eye_anchor = format!("{anchor}.discovered");
+    let eye_id = egui::Id::unique(&eye_anchor);
+    let more_id = id.with("more");
+    let more_hit = ux_side::group_more_hit(ui, rect, &g);
+    let more_hot = ui.rect_contains_pointer(rect)
+        || ux_side::forced(&eye_anchor).focused
+        || ui.memory(|m| m.has_focus(eye_id) || m.has_focus(more_id));
+    let mut painted = ux_side::group_head_with_eye(ui, &p, rect, st, &g, eye, more_hot);
     painted.whole.hit = group_hit;
     if let Some((hit, sessions)) = eye.zip(view.sessions.as_ref()) {
-        let eye_anchor = format!("{anchor}.discovered");
-        let eye_id = egui::Id::unique(&eye_anchor);
         let response = ui.interact(hit, eye_id, Sense::click()).on_hover_text(&sessions.accessible_name);
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &sessions.accessible_name));
         #[cfg(feature = "desktop")]
@@ -1174,7 +1186,7 @@ fn header(ui: &mut egui::Ui, app: &mut YaacApp, s: &Section, rect: Rect, actions
         let eye = ux_side::discovery_eye(ui, &p, hit, eye_state, sessions.count);
         ux_side::record_visible(ui, eye_anchor, eye);
         if response.clicked() {
-            toggle_discovered_sessions(app, &s.id);
+            toggle_discovered_sessions(app, s);
         }
     }
     // Its Retry (an offline machine's group): the word's hit, as the state sheet records it.
@@ -1183,9 +1195,9 @@ fn header(ui: &mut egui::Ui, app: &mut YaacApp, s: &Section, rect: Rect, actions
     }
     // A header that neither toggles nor has a menu is a label.
     if can_toggle || has_menu {
-        ux_side::record_visible(ui, anchor, painted.whole);
+        ux_side::record_visible(ui, &anchor, painted.whole);
     } else {
-        ux_side::record_visible(ui, anchor, ux_side::passive(painted.whole));
+        ux_side::record_visible(ui, &anchor, ux_side::passive(painted.whole));
     }
     if let Some(word) = &view.connection_detail {
         let _ = resp.clone().on_hover_text(match &h.machine {
@@ -1201,10 +1213,17 @@ fn header(ui: &mut egui::Ui, app: &mut YaacApp, s: &Section, rect: Rect, actions
             ui.ctx().accesskit_node_builder(id, |node| node.set_expanded(!s.collapsed));
         }
     }
-    let mut more_clicked = false;
-    if let Some(m) = painted.more {
-        let mr = ui.interact(m, id.with("more"), Sense::click()).on_hover_text("More actions");
-        more_clicked = mr.clicked();
+    let more = more_hit.map(|hit| {
+        ui.interact(hit, more_id, Sense::click()).on_hover_text("More actions")
+    });
+    if let Some(response) = &more {
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "More actions"));
+        if let Some(hit) = painted.more {
+            ux_side::record_visible(ui, format!("{anchor}.more"), Painted { visual: hit, hit, text: None });
+        }
+        if response.has_focus() && ux_side::last_input_was_key(ui.ctx()) {
+            ux::focus_ring(ui.painter(), response.rect, p.focus);
+        }
     }
     if let Some(r) = painted.retry {
         let rr = ui.interact(r, id.with("retry"), Sense::click()).on_hover_text("Connect again");
@@ -1218,17 +1237,16 @@ fn header(ui: &mut egui::Ui, app: &mut YaacApp, s: &Section, rect: Rect, actions
             actions.push(Action::Retry(t.entry.id.clone()));
         }
     }
-    if more_clicked {
-        if let Some(m) = painted.more {
-            ux_side::set_menu_anchor(ui.ctx(), m);
-        }
+    if let Some(more) = more.as_ref().filter(|response| response.clicked()) {
+        ux_side::set_menu_anchor(ui.ctx(), more.rect);
         app.ui.toggle_menu(menu.clone());
     } else if can_toggle && resp.clicked() {
         toggle_section(app, s);
         ui.ctx().request_repaint();
     }
     if has_menu {
-        let shift_f10 = resp.has_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::F10));
+        let focused = resp.has_focus() || ui.memory(|m| m.has_focus(eye_id) || m.has_focus(more_id));
+        let shift_f10 = focused && ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::F10));
         if resp.secondary_clicked() || shift_f10 {
             ux_side::set_menu_anchor(ui.ctx(), ux_side::opened_at(&resp));
             app.ui.menu = Some(menu);
@@ -1299,17 +1317,20 @@ pub(crate) fn header_menu(app: &mut YaacApp, s: &Section, h: &yaac_core::sidebar
     let older = OlderScope::from_header(&app.client.state, h);
     if let Some(scope) = &older {
         let page = app.client.state.sidebar_older.get(scope);
+        let unsupported = sidebar_discovery::older_unsupported(&app.client.state, scope);
         if strip && let Some(page) = page {
             for summary in &page.rows {
                 let key = ThreadKey::new(scope.target.clone(), summary.id.clone());
                 let label = if summary.title.trim().is_empty() { summary.id.to_string() } else { summary.title.clone() };
                 push(Entry::Item(MenuRow::new(label).id(format!("section.older.{key}"))), Some(Do::OlderResult(key)));
             }
-            let (status, reason) = if page.loading {
+            let (status, reason) = if unsupported {
+                (None, None)
+            } else if page.loading {
                 (Some(sidebar_discovery::LOADING_OLDER), None)
             } else if let Some(error) = &page.error {
-                (Some(sidebar_discovery::OLDER_FAILED), Some(error.clone()))
-            } else if page.rows.is_empty() {
+                (Some(sidebar_discovery::OLDER_FAILED), Some(error.reason.clone()))
+            } else if page.loaded && page.rows.is_empty() {
                 (Some(sidebar_discovery::NO_OLDER), None)
             } else { (None, None) };
             if let Some(label) = status {
@@ -1320,9 +1341,14 @@ pub(crate) fn header_menu(app: &mut YaacApp, s: &Section, h: &yaac_core::sidebar
                 push(Entry::Item(item), None);
             }
         }
-        if page.is_none_or(|page| !page.loading && (page.cursor.is_some() || page.error.is_some())) {
+        if unsupported {
+            push(Entry::Item(MenuRow {
+                disabled: true,
+                ..MenuRow::new(sidebar_discovery::OLDER_UNSUPPORTED).id("section.olderUnsupported")
+            }), None);
+        } else if page.is_none_or(|page| page.can_fetch()) {
             let label = if page.is_some_and(|page| page.error.is_some()) { "Retry older sessions" }
-                else if page.is_some() { sidebar_discovery::MORE_OLDER } else { sidebar_discovery::SHOW_OLDER };
+                else if page.is_some_and(|page| page.cursor.is_some()) { sidebar_discovery::MORE_OLDER } else { sidebar_discovery::SHOW_OLDER };
             let mut item = MenuRow::new(label).id("section.showOlder");
             if let Some(reason) = sidebar_discovery::older_unavailable(&app.client.state, scope) {
                 item.disabled = true;
@@ -1333,9 +1359,12 @@ pub(crate) fn header_menu(app: &mut YaacApp, s: &Section, h: &yaac_core::sidebar
         }
     }
     // A user project's thread discovery (P428), last.
-    if !compact && let Some((label, _, _)) = &discovery {
+    if !compact && let Some((label, resumes, _)) = &discovery {
         if !keys.is_empty() || new_thread.is_some() {
             push(Entry::Gap, None);
+        }
+        if *resumes {
+            push(Entry::Item(MenuRow { disabled: true, ..MenuRow::new("Discovery paused").id("section.discoveryStatus") }), None);
         }
         push(Entry::Item(MenuRow::new(*label).id("section.discovery")), Some(Do::Discovery));
     }
@@ -1357,7 +1386,7 @@ pub(crate) fn header_menu(app: &mut YaacApp, s: &Section, h: &yaac_core::sidebar
         Some(Do::Dismiss) => actions.extend(keys.iter().map(|k| Action::Dismiss(k.clone(), true))),
         Some(Do::Archive) => actions.push(Action::OpenBulkArchive(keys.clone())),
         Some(Do::Mute) => actions.push(Action::OpenBulkMute(keys.clone())),
-        Some(Do::DiscoveredSessions) => toggle_discovered_sessions(app, &s.id),
+        Some(Do::DiscoveredSessions) => toggle_discovered_sessions(app, s),
         Some(Do::Older) => {
             if let Some(scope) = older {
                 app.ui.collapsed_groups.remove(&s.id);
