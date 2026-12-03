@@ -940,7 +940,7 @@ fn paint_menu_rows(
                         ui.ctx().accesskit_node_builder(resp.id, |node| node.set_description(detail.clone()));
                     }
                 }
-                let (painted, trailing) = menu_row_text(ui, p, r, st, m, checks);
+                let (painted, trailing) = menu_row(ui, p, r, st, m, checks);
                 if let Some(anchor) = anchor {
                     let bounds = crate::anchors::Anchor { visual: r, hit: Some(r), text: painted.text };
                     if query {
@@ -1097,12 +1097,6 @@ pub(crate) fn menu_cursor_store(ui: &Ui, id: egui::Id, cur: Option<usize>) {
     ui.data_mut(|d| d.insert_temp(id.with("cursor"), (cur, pass)));
 }
 
-/// A menu row: a check in the leading slot when chosen (the slot only when some row of the
-/// menu can be checked), the label (danger in the failed colour), a caption at the end.
-pub(crate) fn menu_row(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, m: &MenuRow, checks: bool) -> Painted {
-    menu_row_text(ui, p, rect, st, m, checks).0
-}
-
 /// The menu's trailing caption as one line, with full arrow glyphs in the icon face.
 fn menu_caption(ui: &Ui, label: &str, color: Color32) -> Arc<Galley> {
     let caption = font(text::CAPTION);
@@ -1134,7 +1128,8 @@ fn menu_caption(ui: &Ui, label: &str, color: Color32) -> Arc<Galley> {
     ui.fonts_mut(|fonts| fonts.layout_job(job))
 }
 
-fn menu_row_text(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, m: &MenuRow, checks: bool) -> (Painted, Option<Rect>) {
+/// The painted row and its trailing caption's bounds, when it has one.
+fn menu_row(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, m: &MenuRow, checks: bool) -> (Painted, Option<Rect>) {
     let painter = ui.painter();
     ux::row_back(painter, p, rect, st);
     let a = ux::anatomy(rect, checks, 0);
