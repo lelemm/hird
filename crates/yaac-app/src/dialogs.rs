@@ -189,6 +189,12 @@ pub(crate) fn mute(ctx: &egui::Context, app: &mut YaacApp, actions: &mut Vec<Act
             d.calendar_open = false;
         }
     }
+    // While the calendar is open it holds the focus (also when it was open as the dialog
+    // opened).
+    if keep && d.calendar_open && ctx.memory(|m| m.focused()) != Some(calendar_focus()) {
+        ux_dialog::yield_focus(ctx, "mute");
+        ctx.memory_mut(|m| m.request_focus(calendar_focus()));
+    }
     if keep && d.calendar_open != was_open {
         let icon = egui::Id::unique(("ux-dialog", "mute")).with("field.calendar");
         if d.calendar_open {
@@ -217,6 +223,8 @@ const CALENDAR: egui::Vec2 = egui::Vec2::new(
 fn calendar_keys(ctx: &egui::Context, d: &mut yaac_core::mute::MuteDialog, now: i64, zone: yaac_core::time::Zone) {
     use egui::Key;
     let n = egui::Modifiers::NONE;
+    // egui's own focus move for this pass's Tab or arrows: the calendar has the keys.
+    ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
     let (left, right, up, down, pgup, pgdn, enter, esc) = ctx.input_mut(|i| {
         // Tab stays in the calendar while it is open.
         i.consume_key(egui::Modifiers::SHIFT, Key::Tab);
@@ -770,6 +778,35 @@ mod tests {
         let acts = pass(&ctx, &mut app, &[(egui::Key::Escape, N)], mute);
         assert!(acts.is_empty());
         assert!(app.ui.mute.as_ref().is_some_and(|d| !d.calendar_open));
+    }
+
+
+    #[test]
+    fn the_calendar_keeps_tab_and_enter_on_its_icon_opens_it() {
+        let (ctx, mut app) = setup();
+        app.apply(vec![Action::OpenMute(threads::billing(), false)]);
+        if let Some(d) = app.ui.mute.as_mut() {
+            d.choose("kind", yaac_core::mute::KIND_UNTIL);
+        }
+        for _ in 0..2 {
+            pass(&ctx, &mut app, &[], mute);
+        }
+        // date → calendar icon; Enter there opens the calendar, it does not mute.
+        pass(&ctx, &mut app, &[(egui::Key::Tab, N)], mute);
+        assert!(focused(&ctx, "mute", "field.calendar"));
+        let acts = pass(&ctx, &mut app, &[(egui::Key::Enter, N)], mute);
+        pass(&ctx, &mut app, &[], mute);
+        assert!(acts.is_empty() && app.ui.mute.as_ref().is_some_and(|d| d.calendar_open), "{acts:?}");
+        assert!(ctx.memory(|m| m.focused()) == Some(egui::Id::unique("mute-calendar-grid")), "the calendar has the focus");
+        // Tab stays in the calendar.
+        pass(&ctx, &mut app, &[(egui::Key::Tab, N)], mute);
+        assert!(app.ui.mute.as_ref().is_some_and(|d| d.calendar_open));
+        assert!(ctx.memory(|m| m.focused()) == Some(egui::Id::unique("mute-calendar-grid")));
+        // Esc closes it; the focus is back on its icon.
+        pass(&ctx, &mut app, &[(egui::Key::Escape, N)], mute);
+        pass(&ctx, &mut app, &[], mute);
+        assert!(app.ui.mute.as_ref().is_some_and(|d| !d.calendar_open));
+        assert!(focused(&ctx, "mute", "field.calendar"));
     }
 
 }

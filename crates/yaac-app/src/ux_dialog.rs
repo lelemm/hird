@@ -285,6 +285,7 @@ pub(crate) fn card(ui: &mut Ui, p: &Palette, rect: Rect, v: &DialogView, sz: &Si
     let tr = Rect::from_min_size(pos2(left, rect.top() + PAD), g.size());
     ui.painter().galley(tr.min, g, p.text);
     crate::anchors::record(ui.ctx(), cx.anchor("title"), crate::anchors::Anchor { visual: tr, hit: None, text: Some(tr) });
+    ui.data_mut(|d| d.insert_temp(base.with("title").with("rect"), tr));
     // Body.
     let body_top = rect.top() + PAD + sz.title + if v.body.is_empty() { 0.0 } else { GAP };
     let body = Rect::from_min_size(pos2(left, body_top), vec2(inner_w, sz.body_view));
@@ -299,6 +300,17 @@ pub(crate) fn card(ui: &mut Ui, p: &Palette, rect: Rect, v: &DialogView, sz: &Si
             sa = sa.vertical_scroll_offset(y);
         }
         let out = ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| sa.show(ui, |ui| blocks(ui, &mut cx, v, inner_w))).inner;
+        // A control that took the focus out of view: the body scrolls to it next pass.
+        if let Some(want) = ui.data_mut(|d| {
+            let w = d.get_temp::<Rect>(reveal_key());
+            d.remove::<Rect>(reveal_key());
+            w
+        }) {
+            let to = reveal_offset(out.inner_rect, out.state.clamped_offset().y, want).clamp(0.0, (sz.body - sz.body_view).max(0.0));
+            if (to - out.state.clamped_offset().y).abs() > 0.5 {
+                ux_side::request_scroll(ui.ctx(), &anchor, to);
+            }
+        }
         // The thumb in the card's right padding, beside the body.
         let area = Rect::from_min_max(body.min, pos2(rect.right(), body.bottom()));
         ux_side::scrollbar(ui, p, area, &out, &anchor);
@@ -311,11 +323,29 @@ pub(crate) fn card(ui: &mut Ui, p: &Palette, rect: Rect, v: &DialogView, sz: &Si
     cx.events
 }
 
+fn reveal_key() -> Id {
+    Id::unique("ux-dialog-reveal")
+}
+
+/// The offset that brings `want` into a view `view` scrolled to `offset`: the least move, none
+/// when it shows already.
+fn reveal_offset(view: Rect, offset: f32, want: Rect) -> f32 {
+    if want.top() < view.top() {
+        offset - (view.top() - want.top())
+    } else if want.bottom() > view.bottom() {
+        offset + (want.bottom() - view.bottom()).min(want.top() - view.top())
+    } else {
+        offset
+    }
+}
+
 /// A control that has just taken the focus (as the dialog opens, or by Tab) is scrolled into
 /// the body's view with 24 around it.
 fn keep_in_view(ui: &Ui, resp: &egui::Response, rect: Rect) {
     if resp.gained_focus() {
-        ui.scroll_to_rect(rect.expand(space::XL), None);
+        // The card scrolls its body to it after drawing it (`card`), the same way in every
+        // renderer: egui's own scroll target does not reach the body past a nested area.
+        ui.data_mut(|d| d.insert_temp(reveal_key(), rect.expand(space::XL)));
     }
 }
 
@@ -745,6 +775,16 @@ fn actions(ui: &mut Ui, cx: &mut Ctx<'_>, v: &DialogView, at: Pos2, w: f32) {
 
 // ── The host ─────────────────────────────────────────────────────────────────────────────────
 
+/// A floating surface of the dialog `dialog` (its calendar) holds the focus: the dialog stops
+/// giving the focus it opens with.
+pub(crate) fn yield_focus(ctx: &egui::Context, dialog: &str) {
+    ctx.data_mut(|d| {
+        if let Some(o) = d.get_temp_mut_or_default::<Open>(open_key()).iter_mut().find(|o| o.id == dialog) {
+            o.want = None;
+        }
+    });
+}
+
 /// Where the part (`field.calendar`) of the live dialog `dialog` was drawn last pass.
 pub(crate) fn part_rect(ctx: &egui::Context, dialog: &str, part: &str) -> Option<Rect> {
     ctx.data(|d| d.get_temp::<Rect>(Id::unique(("ux-dialog", dialog)).with(part).with("rect")))
@@ -864,6 +904,11 @@ pub(crate) fn show(ctx: &egui::Context, p: &Palette, v: &DialogView) -> Vec<Even
     if explicit_focused {
         ctx.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Key { key: egui::Key::Enter, pressed: true, .. })));
     }
+    // Space with Ctrl, Alt or Cmd is a chord, not a press: it presses no button of the dialog
+    // (and, the dialog owning the keyboard, does nothing else either).
+    ctx.input_mut(|i| {
+        i.events.retain(|e| !matches!(e, egui::Event::Key { key: egui::Key::Space, pressed: true, modifiers, .. } if modifiers.ctrl || modifiers.alt || modifiers.command || modifiers.mac_cmd));
+    });
     // Enter: the non-destructive primary — unless a menu has it, a multi-line field takes it as
     // a new line, or another control has the focus (Enter presses that one).
     if !menu_open && ctx.input(|i| i.key_pressed(egui::Key::Enter) && i.modifiers.is_none()) {
@@ -1123,6 +1168,7 @@ mod tests {
         let mut v = DialogView::new("t-scroll", "Fork this thread", DialogWidth::Form);
         let preview: String = (1..=30).map(|i| format!("line {i}\n")).collect();
         v.body.push(Block::Disclosure { name: "preview".into(), closed: "Show".into(), open: "Hide".into(), is_open: true, body: Some(preview), waiting: String::new() });
+        v.body.push(Block::field("Next", "next", "", ""));
         for i in 0..30 {
             v.body.push(Block::prose(format!("Paragraph {i} of a body long enough to scroll inside the card.")));
         }
@@ -1142,6 +1188,7 @@ mod tests {
         }
         let verb = || part_rect(&ctx, "t-scroll", "field.preview").expect("drawn").top();
         let start = verb();
+        let (title, ok) = (part_rect(&ctx, "t-scroll", "title"), part_rect(&ctx, "t-scroll", "action.ok"));
         // The pointer over the preview's block, under its verb.
         let at = pos2(640.0, start + control::HEIGHT_SMALL + space::S + 40.0);
         let wheel = || egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, -40.0), phase: egui::TouchPhase::Move, modifiers: egui::Modifiers::NONE, source: egui::MouseWheelSource::Wheel };
@@ -1160,6 +1207,22 @@ mod tests {
             frame(vec![egui::Event::PointerMoved(at)]);
         }
         assert!(verb() < start - 1.0, "the body scrolled once the preview was at its end: {} -> {}", start, verb());
+        // The title and the actions held still; the field under the preview (it had the focus
+        // as the dialog opened, now scrolled out of view) comes back into view when the focus
+        // returns to it: Tab to OK, Shift+Tab back.
+        assert_eq!(part_rect(&ctx, "t-scroll", "title"), title);
+        assert_eq!(part_rect(&ctx, "t-scroll", "action.ok"), ok);
+        let tab = |modifiers| egui::Event::Key { key: egui::Key::Tab, physical_key: None, pressed: true, repeat: false, modifiers };
+        frame(vec![tab(egui::Modifiers::NONE)]);
+        frame(vec![]);
+        frame(vec![tab(egui::Modifiers::SHIFT)]);
+        for _ in 0..10 {
+            frame(vec![]);
+        }
+        let field = part_rect(&ctx, "t-scroll", "field.next").expect("drawn");
+        let body_bottom = ok.expect("drawn").top() - yaac_core::design::depth::DIALOG_ACTIONS_GAP;
+        assert!(field.bottom() <= body_bottom + 0.5 && field.top() >= title.expect("drawn").bottom(), "the focused field is in view: {field:?}");
+        assert_eq!(part_rect(&ctx, "t-scroll", "title"), title);
     }
 
 }

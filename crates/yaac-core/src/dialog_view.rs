@@ -581,7 +581,7 @@ mod tests {
         assert_eq!(v.enter_action(), None);
         assert_eq!(v.initial_focus().as_deref(), Some("action.cancel"));
         assert!(v.actions.iter().filter(|a| a.kind != ActionKind::Cancel).all(|a| v.hint(a).is_none()));
-        let mut calm = v.clone();
+        let mut calm = v;
         calm.actions = vec![Action::primary("confirm", "Only this thread").explicit(false), Action::quiet("all", "Apply to all"), Action::cancel()];
         assert_eq!(calm.enter_action(), Some("confirm"));
     }
