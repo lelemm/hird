@@ -486,6 +486,7 @@ fn setup(app: &mut YaacApp, id: &str) {
             row.summary.title = "Migration coordinator".into();
             row.summary.state = yaac_protocol::ThreadState::Idle;
             row.summary.archived = matches!(scene, "restore" | "result");
+            row.summary.children = 2;
         }
         if let Some(view) = app.client.state.transcripts.get_mut(&root) {
             view.active_turn = None;
