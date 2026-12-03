@@ -812,6 +812,29 @@ fn narrow_browser_and_files_preserve_the_last_focused_view_and_draft_on_resize()
 }
 
 #[test]
+fn narrow_pane_keeps_the_related_agents_card_reachable() {
+    let ctx = egui::Context::default();
+    let mut app = app(&ctx);
+    crate::screenshot::setup(&mut app, "narrow-720x600-browser-update");
+    let thread = threads::orchestrator();
+    for _ in 0..8 {
+        app.pump_demo();
+        narrow_frame(&ctx, &mut app, vec![]);
+    }
+    let trigger = hit(&ctx, "agents.compact");
+    assert!(!trigger.intersect(hit(&ctx, "titlebar.update")).is_positive());
+    assert!(app.ui.compact_agents_open.is_none());
+    assert!(!app.browsers.areas[&thread].chat);
+    narrow_click(&ctx, &mut app, trigger.center());
+    assert_eq!(app.ui.compact_agents_open.as_ref(), Some(&thread));
+    assert!(!ids(&ctx, "agents.row.").is_empty());
+    narrow_key(&ctx, &mut app, Key::Escape, Modifiers::NONE);
+    assert!(app.ui.compact_agents_open.is_none());
+    assert_eq!(focused_control(&ctx).rect, trigger);
+    assert!(!app.browsers.areas[&thread].chat);
+}
+
+#[test]
 fn narrow_conversation_remains_clickable_while_other_tabs_scroll() {
     let ctx = egui::Context::default();
     let mut app = app(&ctx);

@@ -51,8 +51,10 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, full: egui::Rect, capti
         }
     }
     let full_browser = selected.as_ref().is_some_and(|k| !app.browsers.chat_visible(k));
+    let one_view_pane = full_browser && selected.as_ref().and_then(|k| app.browsers.areas.get(k))
+        .is_some_and(|area| area.one_view);
     let pane_divider = (pane && !full_browser && split.right() < center.right()).then_some(split.right());
-    let panel = panel.filter(|_| !full_browser);
+    let panel = panel.filter(|_| !full_browser || one_view_pane);
     let mut text_region = split;
     let dock_room = split.width() - regular_min;
     if docked && pane && panel.is_some() && dock_room >= yaac_core::prefs::AGENTS_MIN_WIDTH {
@@ -60,7 +62,7 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, full: egui::Rect, capti
     }
     let chat_dock = (text_region.right() < split.right()).then(|| split.with_min_x(text_region.right()));
     let owns_float = panel.is_some() && chat_dock.is_none() && (!docked || pane);
-    compact = owns_float && (compact || split.width() < floating_min);
+    compact = owns_float && (compact || one_view_pane || split.width() < floating_min);
     let had_pill = app.ui.chat_gutter;
     app.ui.chat_column = pane.then_some(split);
     app.ui.chat_dock = chat_dock;
@@ -297,7 +299,7 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, full: egui::Rect, capti
         && dock.is_none()
     {
         // Inside the chat column when a side pane is open (never over the pane).
-        let column = if pane { app.ui.chat_column } else { Some(below(center)) };
+        let column = if pane && !one_view_pane { app.ui.chat_column } else { Some(below(center)) };
         // Above the terminal panel under the composer, never over it.
         let column = column.map(|mut c| {
             c.max.y = c.max.y.min(text_region.bottom());
