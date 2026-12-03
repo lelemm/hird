@@ -5,7 +5,7 @@
 
 use egui::{Pos2, Rect, Ui, pos2, vec2};
 use yaac_core::design::sheet::{self, Cell, Component, SurfaceRole};
-use yaac_core::design::{row, text};
+use yaac_core::design::{Interaction, row, text};
 
 use crate::anchors;
 use crate::theme::Palette;
@@ -20,8 +20,8 @@ fn meta(m: &sheet::Meta) -> MetaLine<'_> {
 }
 
 /// Draws `page` with its top-left corner at `origin`, recording every cell's anchors.
-pub(crate) fn show(ui: &Ui, p: &Palette, origin: Pos2, page: &sheet::Page) {
-    let painter = ui.painter();
+pub(crate) fn show(ui: &mut Ui, p: &Palette, origin: Pos2, page: &sheet::Page) {
+    let painter = ui.painter().clone();
     painter.rect_filled(Rect::from_min_size(origin, vec2(page.size[0], page.size[1])), 0.0, p.bg);
     for s in &page.surfaces {
         let fill = match s.role {
@@ -36,7 +36,7 @@ pub(crate) fn show(ui: &Ui, p: &Palette, origin: Pos2, page: &sheet::Page) {
             let g = ui.fonts_mut(|f| f.layout_no_wrap(caption.clone(), ux::font(text::CAPTION), p.text2));
             painter.galley(pos2(cr.left(), cr.top() + (cr.height() - g.size().y) / 2.0), g, p.text2);
         }
-        let parts = cell(ui, p, origin, c);
+        let parts = cell(ui, p, origin, &page.id, c);
         let base = format!("sheet.{}.{}", page.id, c.id);
         for (part, painted) in parts {
             let id = if part.is_empty() { base.clone() } else { format!("{base}.{part}") };
@@ -46,7 +46,7 @@ pub(crate) fn show(ui: &Ui, p: &Palette, origin: Pos2, page: &sheet::Page) {
 }
 
 /// One cell; returns its anchors: the cell's own (part "") and its parts'.
-fn cell(ui: &Ui, p: &Palette, origin: Pos2, c: &Cell) -> Vec<(String, Painted)> {
+fn cell(ui: &mut Ui, p: &Palette, origin: Pos2, page: &str, c: &Cell) -> Vec<(String, Painted)> {
     let r = rect(origin, c.rect);
     let st = c.state;
     let one = |painted: Painted| vec![(String::new(), painted)];
@@ -165,6 +165,16 @@ fn cell(ui: &Ui, p: &Palette, origin: Pos2, c: &Cell) -> Vec<(String, Painted)> 
             let tr = Rect::from_min_size(pos2(small.right() + row::GAP, r.center().y - g.size().y / 2.0), g.size());
             painter.galley(tr.min, g, p.text2);
             vec![(String::new(), Painted { visual: ink, hit: r, text: Some(tr) })]
+        }
+        Component::Dialog(d) => {
+            // The card from the cell's top-left, never taller than the cell; its parts anchor
+            // themselves (`sheet.<page>.<cell>.title`, `.field.<name>`, `.action.<name>`).
+            let sz = crate::ux_dialog::size(ui, &d.view, r.height() + yaac_core::design::depth::DIALOG_MARGIN * 2.0);
+            let card = Rect::from_min_size(r.min, sz.card);
+            let forced: Vec<(String, Interaction)> = d.parts.iter().map(|ps| (ps.part.clone(), ps.state)).collect();
+            let prefix = format!("sheet.{page}.{}", c.id);
+            crate::ux_dialog::card(ui, p, card, &d.view, &sz, egui::Id::unique(("sheet-dialog", prefix.as_str())), &prefix, &forced);
+            Vec::new()
         }
         Component::ShowMore(v) | Component::SectionToggle(v) => one(ux::disclosure_line(ui, p, r, st, if st.open { &v.open } else { &v.closed })),
     }

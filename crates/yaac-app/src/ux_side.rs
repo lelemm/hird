@@ -871,6 +871,8 @@ enum MenuCursor {
 fn paint_menu_rows(
     ui: &mut Ui, p: &Palette, id: egui::Id, entries: &[Entry], inner: Rect, keys: &mut MenuKeys, mode: MenuCursor,
 ) -> Option<usize> {
+    // Flat menus and the Commander both paint their rows on a raised surface.
+    let p = &p.on_raised();
     let checks = reserves_check(entries);
     let scope = scope_of(entries);
     let headers = entries.iter().filter(|e| matches!(e, Entry::Header(_))).count();

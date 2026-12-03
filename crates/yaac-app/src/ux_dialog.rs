@@ -1,0 +1,931 @@
+//! Dialogs (the UX refresh, spec-stage3 §B): one host and one layout for every dialog, drawn
+//! from the shared descriptor [`yaac_core::dialog_view::DialogView`].
+//!
+//! The host dims the window with the scrim and centres a card on it: `confirm` 440 or `form`
+//! 560 wide, radius 12, the popup surface with the dialog shadow, padding 24; title (view
+//! title 20/28 bold) · 16 · body · 24 · actions. The card is never taller than the window less
+//! 24 at each end: beyond that the body scrolls (the painted scrollbar, in the card's right
+//! padding) and the title and the actions stay put. The body is blocks 16 apart (paragraphs
+//! 12): groups (a caption label · 4 · a value or controls · 4 · a caption line), S1 selectors,
+//! status rows, checkboxes, disclosures.
+//!
+//! Keys, the same in every renderer (the rules are the descriptor's): Enter presses the
+//! non-destructive primary ([`DialogView::enter_action`]) — never a destructive action, also
+//! when it has the focus; Esc presses Cancel, except while an agent's request is pending; Tab
+//! cycles inside the dialog (it is the modal layer: nothing behind it takes the pointer or the
+//! focus); the dialog opens with the focus on its first field, or on Cancel when it is
+//! destructive, and gives the focus back to what had it when it closes ([`end_pass`]).
+//!
+//! Every size and gap is a token; every colour a [`Palette`] role. Parts are anchored
+//! `dialog.<id>.title`, `.field.<name>`, `.action.<name>`.
+
+use std::sync::Arc;
+
+use egui::text::{LayoutJob, TextFormat};
+use egui::{Color32, Galley, Id, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
+use yaac_core::design::sheet::{ButtonVariant, SelectorStyle};
+use yaac_core::design::{Interaction, Type, control, depth, icon, line, radius, row, space, text};
+use yaac_core::dialog_view::{ActionKind, Block, Control, DialogView, MenuEntry, Selector, Span, Tone, Value};
+
+use crate::theme::Palette;
+use crate::ux::{self, Painted, font};
+use crate::ux_side::{self, Entry, MenuRow};
+
+const PAD: f32 = depth::DIALOG_PAD;
+const GAP: f32 = depth::DIALOG_GROUP_GAP;
+/// A checkbox's line: its hit area (one UI line and the focus ring's band).
+const CHECK_H: f32 = text::UI.line + line::FOCUS * 2.0;
+
+/// What the user did in a dialog this frame.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Event {
+    /// An action was pressed (by the pointer, Space, Enter where allowed, or Esc).
+    Action(String),
+    /// A field's text changed: its name and the new text.
+    Edit(String, String),
+    /// A checkbox was toggled.
+    Toggle(String),
+    /// A selector's menu chose an item: the selector's name and the item's id.
+    Choose(String, String),
+    /// A disclosure was opened or closed.
+    Disclose(String),
+    /// An icon action was pressed, with its box (a calendar opens under it).
+    Icon(String, Rect),
+}
+
+/// Which states a sheet forces on the parts of a dialog (by part: `action.cancel`), beyond
+/// what the scene forces by full anchor id ([`ux_side::forced`]).
+pub(crate) type Forced = [(String, Interaction)];
+
+// ── Measuring ────────────────────────────────────────────────────────────────────────────────
+
+/// Text laid out at `w`, its lines exactly `t.line` apart.
+fn wrapped(ui: &Ui, s: &str, t: Type, c: Color32, w: f32) -> Arc<Galley> {
+    let mut job = LayoutJob::single_section(s.to_owned(), TextFormat { font_id: font(t), color: c, line_height: Some(t.line), ..TextFormat::default() });
+    job.wrap.max_width = w;
+    ui.fonts_mut(|f| f.layout_job(job))
+}
+
+fn prose(ui: &Ui, spans: &[Span], c: Color32, w: f32) -> Arc<Galley> {
+    let mut job = LayoutJob::default();
+    for s in spans {
+        let t = Type { bold: s.bold, ..text::UI };
+        job.append(&s.text, 0.0, TextFormat { font_id: font(t), color: c, line_height: Some(text::UI.line), ..TextFormat::default() });
+    }
+    job.wrap.max_width = w;
+    ui.fonts_mut(|f| f.layout_job(job))
+}
+
+/// A text's height in whole lines of its role.
+fn lines_h(g: &Galley, t: Type) -> f32 {
+    (g.rows.len().max(1) as f32) * t.line
+}
+
+fn field_h(lines: u32) -> f32 {
+    if lines <= 1 { control::HEIGHT } else { lines as f32 * text::UI.line + space::M * 2.0 }
+}
+
+/// The height of a group's controls line, and whether a field under it shows an error.
+fn controls_h(controls: &[Control]) -> (f32, bool) {
+    let mut h: f32 = 0.0;
+    let mut error = false;
+    for c in controls {
+        h = h.max(match c {
+            Control::Field { lines, error: e, .. } => {
+                error |= e.is_some();
+                field_h(*lines)
+            }
+            Control::Selector(_) | Control::Icon { .. } => control::HEIGHT,
+        });
+    }
+    (h, error)
+}
+
+/// The height of the open block of a disclosure.
+fn reveal_h(body: Option<&str>) -> f32 {
+    let lines = body.map_or(1, |b| b.lines().count().max(1));
+    (lines as f32 * text::MONO.line + space::M * 2.0).min(depth::DIALOG_REVEAL)
+}
+
+/// One block's height at width `w`.
+fn block_h(ui: &Ui, b: &Block, w: f32) -> f32 {
+    match b {
+        Block::Prose { spans } => lines_h(&prose(ui, spans, Color32::WHITE, w), text::UI),
+        Block::Group { label, value, caption } => {
+            let mut h = lines_h(&wrapped(ui, label, text::CAPTION, Color32::WHITE, w), text::CAPTION) + space::LABEL_GAP;
+            h += match value {
+                Value::Text { text: t } => lines_h(&wrapped(ui, t, text::UI, Color32::WHITE, w), text::UI),
+                Value::Controls { controls } => {
+                    let (ch, error) = controls_h(controls);
+                    ch + if error { space::XS + text::CAPTION.line } else { 0.0 }
+                }
+            };
+            if let Some(c) = caption {
+                h += space::XS + lines_h(&wrapped(ui, c, text::CAPTION, Color32::WHITE, w), text::CAPTION);
+            }
+            h
+        }
+        Block::Selector(s) => control::HEIGHT + s.caption.as_ref().map_or(0.0, |c| space::XS + lines_h(&wrapped(ui, c, text::CAPTION, Color32::WHITE, w), text::CAPTION)),
+        Block::Status { text: t, .. } => lines_h(&wrapped(ui, t, text::UI, Color32::WHITE, w - row::SLOT - row::GAP), text::UI),
+        Block::Check { .. } => CHECK_H,
+        Block::Disclosure { is_open, body, .. } => {
+            control::HEIGHT_SMALL + if *is_open { space::S + reveal_h(body.as_deref()) } else { 0.0 }
+        }
+    }
+}
+
+/// The gap above block `i` (none above the first): 12 between two paragraphs, else 16.
+fn gap_above(body: &[Block], i: usize) -> f32 {
+    if i == 0 {
+        0.0
+    } else if matches!((&body[i - 1], &body[i]), (Block::Prose { .. }, Block::Prose { .. })) {
+        depth::DIALOG_PROSE_GAP
+    } else {
+        GAP
+    }
+}
+
+fn body_h(ui: &Ui, v: &DialogView, w: f32) -> f32 {
+    v.body.iter().enumerate().map(|(i, b)| gap_above(&v.body, i) + block_h(ui, b, w)).sum()
+}
+
+/// The action row: each button's size, and the reason a disabled one gives, after the row or
+/// on a caption line under it.
+struct ActionsLayout {
+    sizes: Vec<Vec2>,
+    reason: Option<(String, bool)>,
+    height: f32,
+}
+
+const REASON_MIN: f32 = 96.0;
+
+fn button_text(a: &yaac_core::dialog_view::Action) -> ux::ButtonText<'_> {
+    let variant = match a.kind {
+        ActionKind::Primary => ButtonVariant::Primary,
+        ActionKind::Destructive => ButtonVariant::Destructive,
+        ActionKind::Quiet | ActionKind::Cancel => ButtonVariant::Quiet,
+    };
+    ux::ButtonText { variant, label: &a.label, hint: a.hint.as_deref() }
+}
+
+fn actions_layout(ui: &Ui, v: &DialogView, w: f32) -> ActionsLayout {
+    let sizes: Vec<Vec2> = v.actions.iter().map(|a| ux::button_size(ui, &button_text(a))).collect();
+    let used = sizes.iter().map(|s| s.x).sum::<f32>() + space::S * sizes.len().saturating_sub(1) as f32;
+    let reason = v.actions.iter().find_map(|a| a.disabled.clone()).filter(|r| !r.is_empty());
+    let (reason, height) = match reason {
+        Some(r) => {
+            let fits = ux_side::width(ui, &r, font(text::CAPTION)) <= (w - used - space::M).max(0.0) && w - used - space::M >= REASON_MIN;
+            let h = if fits { control::HEIGHT } else { control::HEIGHT + space::XS + text::CAPTION.line };
+            (Some((r, fits)), h)
+        }
+        None => (None, control::HEIGHT),
+    };
+    ActionsLayout { sizes, reason, height }
+}
+
+/// The card's size for `v` in a window `win_h` high, and its body's view and content heights.
+pub(crate) struct Size {
+    pub card: Vec2,
+    pub title: f32,
+    pub body_view: f32,
+    pub body: f32,
+}
+
+pub(crate) fn size(ui: &Ui, v: &DialogView, win_h: f32) -> Size {
+    let w = v.width.units();
+    let inner = w - PAD * 2.0;
+    let title = lines_h(&wrapped(ui, &v.title, text::TITLE, Color32::WHITE, inner), text::TITLE);
+    let body = body_h(ui, v, inner);
+    let actions = actions_layout(ui, v, inner).height;
+    let fixed = PAD + title + if v.body.is_empty() { 0.0 } else { GAP } + depth::DIALOG_ACTIONS_GAP + actions + PAD;
+    let max = (win_h - depth::DIALOG_MARGIN * 2.0).max(fixed + text::UI.line * 2.0);
+    let body_view = body.min(max - fixed);
+    Size { card: vec2(w, fixed + body_view), title, body_view, body }
+}
+
+// ── States and anchors ───────────────────────────────────────────────────────────────────────
+
+struct Ctx<'a> {
+    p: &'a Palette,
+    base: Id,
+    /// The anchors' prefix: `dialog.<id>` (or a sheet cell's).
+    prefix: String,
+    forced: &'a Forced,
+    events: Vec<Event>,
+}
+
+impl Ctx<'_> {
+    fn id(&self, part: &str) -> Id {
+        self.base.with(part)
+    }
+
+    fn anchor(&self, part: &str) -> String {
+        format!("{}.{part}", self.prefix)
+    }
+
+    /// The state of `part` from its response, with what the scene or the sheet forces on it.
+    fn state(&self, resp: &egui::Response, part: &str) -> Interaction {
+        let forced = self.forced.iter().find(|(k, _)| k == part).map(|(_, s)| *s).unwrap_or_default();
+        ux_side::or(ux_side::state(resp, &self.anchor(part)), forced)
+    }
+
+    fn record(&self, ui: &Ui, part: &str, p: Painted) {
+        ux_side::record_visible(ui, self.anchor(part), p);
+    }
+}
+
+// ── The card ─────────────────────────────────────────────────────────────────────────────────
+
+/// The dialog's surface: the dialog shadow, the popup fill, a hairline edge, radius 12.
+pub(crate) fn surface(painter: &egui::Painter, p: &Palette, rect: Rect) {
+    let d = depth::DIALOG;
+    let alpha = if p.dark { d.dark } else { d.light };
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "small positive token values")]
+    let shadow = egui::epaint::Shadow { offset: [0, d.y as i8], blur: d.blur as u8, spread: 0, color: Color32::from_black_alpha((alpha * 255.0 + 0.5) as u8) };
+    painter.add(shadow.as_shape(rect, egui::CornerRadius::from(radius::MODAL)));
+    painter.rect_filled(rect, radius::MODAL, p.raised);
+    painter.rect_stroke(rect, radius::MODAL, Stroke::new(line::HAIRLINE, p.border), StrokeKind::Inside);
+}
+
+/// Draws `v` in the card `rect` (its size from [`size`]): its surface, title, body (scrolling
+/// when `sz.body` is taller than its view) and actions. `base` keys its widgets; `prefix` its
+/// anchors. Returns what the user did.
+#[allow(clippy::too_many_arguments, reason = "a card, its view and how it is keyed and anchored")]
+pub(crate) fn card(ui: &mut Ui, p: &Palette, rect: Rect, v: &DialogView, sz: &Size, base: Id, prefix: &str, forced: &Forced) -> Vec<Event> {
+    surface(ui.painter(), p, rect);
+    // Everything in the card is on its raised surface: the raised hover and pressed fills.
+    let p = &p.on_raised();
+    let mut cx = Ctx { p, base, prefix: prefix.to_owned(), forced, events: Vec::new() };
+    crate::anchors::record(ui.ctx(), prefix.to_owned(), crate::anchors::Anchor { visual: rect, hit: None, text: None });
+    let inner_w = rect.width() - PAD * 2.0;
+    let left = rect.left() + PAD;
+    // Title.
+    let g = wrapped(ui, &v.title, text::TITLE, p.text, inner_w);
+    let tr = Rect::from_min_size(pos2(left, rect.top() + PAD), g.size());
+    ui.painter().galley(tr.min, g, p.text);
+    crate::anchors::record(ui.ctx(), cx.anchor("title"), crate::anchors::Anchor { visual: tr, hit: None, text: Some(tr) });
+    // Body.
+    let body_top = rect.top() + PAD + sz.title + if v.body.is_empty() { 0.0 } else { GAP };
+    let body = Rect::from_min_size(pos2(left, body_top), vec2(inner_w, sz.body_view));
+    if sz.body > sz.body_view + 0.5 {
+        let anchor = cx.anchor("body.scroll");
+        let mut sa = egui::ScrollArea::vertical()
+            .id_salt(base.with("body"))
+            .max_height(sz.body_view)
+            .auto_shrink([false, false])
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
+        if let Some(y) = ux_side::take_scroll(ui.ctx(), &anchor) {
+            sa = sa.vertical_scroll_offset(y);
+        }
+        let out = ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| sa.show(ui, |ui| blocks(ui, &mut cx, v, inner_w))).inner;
+        // The thumb in the card's right padding, beside the body.
+        let area = Rect::from_min_max(body.min, pos2(rect.right(), body.bottom()));
+        ux_side::scrollbar(ui, p, area, &out, &anchor);
+    } else {
+        ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| blocks(ui, &mut cx, v, inner_w));
+    }
+    // Actions.
+    let top = body.bottom() + depth::DIALOG_ACTIONS_GAP;
+    actions(ui, &mut cx, v, pos2(left, top), inner_w);
+    cx.events
+}
+
+fn blocks(ui: &mut Ui, cx: &mut Ctx<'_>, v: &DialogView, w: f32) {
+    ui.spacing_mut().item_spacing = Vec2::ZERO;
+    for (i, b) in v.body.iter().enumerate() {
+        let gap = gap_above(&v.body, i);
+        if gap > 0.0 {
+            ui.add_space(gap);
+        }
+        let h = block_h(ui, b, w);
+        let (rect, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
+        // Its own child: what a block lays out inside (a field's text) never moves the cursor
+        // of the blocks under it.
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).id_salt(("block", i)));
+        block(&mut child, cx, b, rect);
+    }
+}
+
+fn block(ui: &mut Ui, cx: &mut Ctx<'_>, b: &Block, rect: Rect) {
+    let p = cx.p;
+    match b {
+        Block::Prose { spans } => {
+            let g = prose(ui, spans, p.text, rect.width());
+            ui.painter().galley(rect.min, g, p.text);
+        }
+        Block::Group { label, value, caption } => {
+            let g = wrapped(ui, label, text::CAPTION, p.text2, rect.width());
+            let mut y = rect.top() + lines_h(&g, text::CAPTION);
+            ui.painter().galley(rect.min, g, p.text2);
+            y += space::LABEL_GAP;
+            match value {
+                Value::Text { text: t } => {
+                    let g = wrapped(ui, t, text::UI, p.text, rect.width());
+                    let h = lines_h(&g, text::UI);
+                    ui.painter().galley(pos2(rect.left(), y), g, p.text);
+                    y += h;
+                }
+                Value::Controls { controls } => {
+                    let (h, error) = controls_h(controls);
+                    controls_line(ui, cx, controls, Rect::from_min_size(pos2(rect.left(), y), vec2(rect.width(), h)));
+                    y += h + if error { space::XS + text::CAPTION.line } else { 0.0 };
+                }
+            }
+            if let Some(c) = caption {
+                let g = wrapped(ui, c, text::CAPTION, p.text2, rect.width());
+                ui.painter().galley(pos2(rect.left(), y + space::XS), g, p.text2);
+            }
+        }
+        Block::Selector(s) => {
+            // Its text on the body's edge: the plate reaches into the padding.
+            let size = ux::selector_size(ui, &s.label, &s.value);
+            let r = Rect::from_min_size(pos2(rect.left() - space::S, rect.top()), vec2(size.x.min(rect.width() + space::S), size.y));
+            selector(ui, cx, s, r);
+            if let Some(c) = &s.caption {
+                let g = wrapped(ui, c, text::CAPTION, p.text2, rect.width());
+                ui.painter().galley(pos2(rect.left(), r.bottom() + space::XS), g, p.text2);
+            }
+        }
+        Block::Status { tone, text: t } => {
+            let (code, c) = match tone {
+                Tone::Info => (icon::INFO, p.text2),
+                Tone::Warning => (icon::WARNING, p.needs),
+                Tone::Error => (icon::ERROR, p.failed),
+            };
+            let slot = Rect::from_min_size(pos2(rect.left(), rect.top() + (text::UI.line - row::SLOT) / 2.0), Vec2::splat(row::SLOT));
+            ux::glyph(ui.painter(), slot.center(), row::ICON, code, c);
+            let g = wrapped(ui, t, text::UI, p.text, rect.width() - row::SLOT - row::GAP);
+            ui.painter().galley(pos2(slot.right() + row::GAP, rect.top()), g, p.text);
+        }
+        Block::Check { name, label, checked, tip } => {
+            // The box on the body's edge: the hit area's inset reaches into the padding.
+            let hit = ux::checkbox_hit(ui, rect.left() - space::XS, rect.center().y, label);
+            let part = format!("field.{name}");
+            let mut resp = ui.interact(hit, cx.id(&part), Sense::click());
+            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, *checked, label));
+            let st = cx.state(&resp, &part);
+            let painted = ux::paint_checkbox(ui, p, hit, st, *checked, label);
+            cx.record(ui, &part, painted);
+            if let Some(t) = tip {
+                resp = resp.on_hover_text(t);
+            }
+            if resp.clicked() {
+                cx.events.push(Event::Toggle(name.clone()));
+            }
+        }
+        Block::Disclosure { name, closed, open, is_open, body, waiting } => {
+            let label = if *is_open { open } else { closed };
+            let size = ux_side::small_size(ui, label);
+            // The verb on the body's edge, like a selector's.
+            let r = Rect::from_min_size(pos2(rect.left() - control::PAD_X_SMALL, rect.top()), size);
+            let part = format!("field.{name}");
+            let resp = ui.interact(r, cx.id(&part), Sense::click());
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+            let st = cx.state(&resp, &part);
+            let painted = ux_side::small_button(ui, p, r, st, label);
+            cx.record(ui, &part, painted);
+            if resp.clicked() {
+                cx.events.push(Event::Disclose(name.clone()));
+            }
+            if *is_open {
+                let top = r.bottom() + space::S;
+                let block = Rect::from_min_max(pos2(rect.left(), top), pos2(rect.right(), rect.bottom()));
+                reveal(ui, cx, block, body.as_deref(), waiting, name);
+            }
+        }
+    }
+}
+
+/// The revealed block: a code surface (radius 8, padding 12, mono 13/20) that scrolls past
+/// its max height.
+fn reveal(ui: &mut Ui, cx: &mut Ctx<'_>, rect: Rect, body: Option<&str>, waiting: &str, name: &str) {
+    let p = cx.p;
+    ui.painter().rect_filled(rect, radius::CARD, p.code_bg);
+    let inner = rect.shrink(space::M);
+    let anchor = cx.anchor(&format!("field.{name}.reveal"));
+    let (t, c, f) = match body {
+        Some(b) => (b, p.text, ux::mono()),
+        None => (waiting, p.text2, font(text::UI)),
+    };
+    let job = {
+        let mut job = LayoutJob::single_section(t.to_owned(), TextFormat { font_id: f, color: c, line_height: Some(text::MONO.line), ..TextFormat::default() });
+        job.wrap.max_width = f32::INFINITY;
+        job
+    };
+    let g = ui.fonts_mut(|fo| fo.layout_job(job));
+    let content = g.size().y;
+    let mut sa = egui::ScrollArea::both()
+        .id_salt(cx.id(&anchor))
+        .max_height(inner.height())
+        .max_width(inner.width())
+        .auto_shrink([false, false])
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
+    if let Some(y) = ux_side::take_scroll(ui.ctx(), &anchor) {
+        sa = sa.vertical_scroll_offset(y);
+    }
+    let out = ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
+        sa.show(ui, |ui| {
+            let (r, _) = ui.allocate_exact_size(g.size(), Sense::hover());
+            ui.painter().galley(r.min, g, c);
+        })
+    });
+    if content > inner.height() + 0.5 {
+        // The thumb in the block's own right padding.
+        let area = Rect::from_min_max(pos2(inner.left(), inner.top()), pos2(rect.right(), inner.bottom()));
+        ux_side::scrollbar(ui, p, area, &out.inner, &anchor);
+    }
+    crate::anchors::record(ui.ctx(), anchor, crate::anchors::Anchor { visual: rect, hit: None, text: None });
+}
+
+/// A group's controls in one line: fields with a width keep it, the others share the rest.
+fn controls_line(ui: &mut Ui, cx: &mut Ctx<'_>, controls: &[Control], rect: Rect) {
+    let fixed: f32 = controls
+        .iter()
+        .map(|c| match c {
+            Control::Field { width: Some(w), .. } => *w,
+            Control::Field { width: None, .. } => 0.0,
+            Control::Selector(s) => ux::selector_size(ui, &s.label, &s.value).x,
+            Control::Icon { .. } => row::ICON_HIT,
+        })
+        .sum();
+    let flexible = controls.iter().filter(|c| matches!(c, Control::Field { width: None, .. })).count().max(1);
+    let gaps = space::S * controls.len().saturating_sub(1) as f32;
+    let share = ((rect.width() - fixed - gaps) / flexible as f32).max(row::SLOT * 2.0);
+    let mut x = rect.left();
+    for c in controls {
+        match c {
+            Control::Field { name, value, placeholder, lines, width, error } => {
+                let w = width.unwrap_or(share);
+                let r = Rect::from_min_size(pos2(x, rect.top()), vec2(w, field_h(*lines)));
+                field(ui, cx, r, name, value, placeholder, *lines, error.as_deref());
+                x += w;
+            }
+            Control::Selector(s) => {
+                let size = ux::selector_size(ui, &s.label, &s.value);
+                let r = Rect::from_min_size(pos2(x, rect.top()), size);
+                selector(ui, cx, s, r);
+                x += size.x;
+            }
+            Control::Icon { name, icon: code, tip } => {
+                let r = Rect::from_min_size(pos2(x, rect.top()), Vec2::splat(row::ICON_HIT));
+                let part = format!("field.{name}");
+                let resp = ui.interact(r, cx.id(&part), Sense::click());
+                resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip));
+                let st = cx.state(&resp, &part);
+                let painted = ux_side::icon_action(ui.painter(), cx.p, r, st, *code);
+                cx.record(ui, &part, painted);
+                if resp.on_hover_text(tip).clicked() {
+                    cx.events.push(Event::Icon(name.clone(), r));
+                }
+                x += row::ICON_HIT;
+            }
+        }
+        x += space::S;
+    }
+}
+
+/// The text layouter of a dialog's field: UI 14, lines 20 apart.
+fn field_layout(ui: &Ui, s: &str, wrap: f32, c: Color32) -> Arc<Galley> {
+    wrapped(ui, s, text::UI, c, wrap)
+}
+
+#[allow(clippy::too_many_arguments, reason = "a field's name, text and state")]
+fn field(ui: &mut Ui, cx: &mut Ctx<'_>, rect: Rect, name: &str, value: &str, placeholder: &str, lines: u32, error: Option<&str>) {
+    let p = cx.p;
+    let part = format!("field.{name}");
+    let id = cx.id(&part);
+    let hover = ui.interact(rect, id.with("plate"), Sense::hover());
+    let focused = ui.memory(|m| m.has_focus(id));
+    let mut st = cx.state(&hover, &part);
+    st.focused |= focused;
+    st.invalid |= error.is_some();
+    let fill = if st.hovered && !st.focused { p.hover } else { p.faint };
+    ui.painter().rect_filled(rect, radius::CONTROL, fill);
+    let pad_y = if lines <= 1 { control::INPUT_PAD_Y } else { space::M };
+    let inner = Rect::from_min_max(pos2(rect.left() + control::INPUT_PAD_X, rect.top() + pad_y), pos2(rect.right() - control::INPUT_PAD_X, rect.bottom() - pad_y));
+    let mut s = value.to_owned();
+    let color = p.text;
+    let mut layouter = move |ui: &Ui, buf: &dyn egui::TextBuffer, wrap: f32| field_layout(ui, buf.as_str(), wrap, color);
+    let hint = egui::RichText::new(placeholder).font(font(text::UI)).color(p.text2);
+    let te = if lines <= 1 { egui::TextEdit::singleline(&mut s) } else { egui::TextEdit::multiline(&mut s).desired_rows(lines as usize) };
+    let out = ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
+        te.id(id).frame(egui::Frame::NONE).margin(egui::Margin::ZERO).desired_width(inner.width()).hint_text(hint).layouter(&mut layouter).show(ui)
+    });
+    let resp = out.inner.response;
+    if resp.changed() {
+        cx.events.push(Event::Edit(name.to_owned(), s));
+    }
+    if st.focused {
+        ux::focus_ring(ui.painter(), rect, if st.invalid { p.failed } else { p.focus });
+    } else if st.invalid {
+        ui.painter().rect_stroke(rect, radius::CONTROL, Stroke::new(line::HAIRLINE, p.failed), StrokeKind::Inside);
+    }
+    if let Some(m) = error {
+        let g = wrapped(ui, m, text::CAPTION, p.failed, rect.width());
+        ui.painter().galley(pos2(rect.left(), rect.bottom() + space::XS), g, p.failed);
+    }
+    let text = if value.is_empty() { None } else { Some(Rect::from_min_size(inner.min, vec2(ux_side::width(ui, value, font(text::UI)).min(inner.width()), text::UI.line))) };
+    cx.record(ui, &part, Painted { visual: rect, hit: rect, text });
+}
+
+/// A selector (S1) and the flat menu it opens.
+fn selector(ui: &mut Ui, cx: &mut Ctx<'_>, s: &Selector, rect: Rect) {
+    let p = cx.p;
+    let part = format!("field.{}", s.name);
+    let enabled = !s.menu.is_empty();
+    let resp = ui.interact(rect, cx.id(&part), if enabled { Sense::click() } else { Sense::hover() });
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, enabled, format!("{} {}", s.label, s.value)));
+    let popup_id = egui::Popup::default_response_id(&resp);
+    let mut st = cx.state(&resp, &part);
+    // A scene opens it from the keyboard.
+    if st.open && enabled && !egui::Popup::is_id_open(ui.ctx(), popup_id) && crate::anchors::enabled() {
+        ux_side::set_last_input_keys(ui.ctx(), true);
+        egui::Popup::open_id(ui.ctx(), popup_id);
+    }
+    st.open = egui::Popup::is_id_open(ui.ctx(), popup_id);
+    st.disabled = !enabled;
+    let painted = ux::paint_selector(ui, p, rect, SelectorStyle::S1, st, &s.label, &s.value);
+    cx.record(ui, &part, painted);
+    let resp = match &s.reason {
+        Some(r) if !enabled => resp.on_disabled_hover_text(r),
+        _ => resp,
+    };
+    if !enabled {
+        return;
+    }
+    let entries = entries(cx, s);
+    let mut chosen = None;
+    let min_w = rect.width().max(yaac_core::design::menu::WIDTH);
+    ux_side::placed(ux_side::popup(egui::Popup::menu(&resp)), rect).show(|ui| {
+        chosen = ux_side::menu_body(ui, p, cx.id(&format!("{part}.menu")), &entries, min_w, resp.id);
+    });
+    if let Some(i) = chosen
+        && let Some(Entry::Item(m)) = entries.get(i)
+        && let Some(id) = &m.anchor
+    {
+        cx.events.push(Event::Choose(s.name.clone(), id.clone()));
+        egui::Popup::close_id(ui.ctx(), popup_id);
+        ui.memory_mut(|m| m.request_focus(resp.id));
+    }
+}
+
+fn entries(cx: &Ctx<'_>, s: &Selector) -> Vec<Entry> {
+    let mut out = vec![Entry::Scope(format!("{}.{}", cx.prefix, s.name))];
+    out.extend(s.menu.iter().map(|e| match e {
+        MenuEntry::Header { label } => Entry::Header(label.clone()),
+        MenuEntry::Item { id, label, checked, trailing, detail, disabled } => Entry::Item(MenuRow {
+            trailing: trailing.clone(),
+            detail: detail.clone(),
+            disabled: disabled.is_some(),
+            reason: disabled.clone(),
+            ..MenuRow::new(label.clone()).checked(*checked).id(id.clone())
+        }),
+    }));
+    out
+}
+
+/// The action row from `at`: primary first, 8 between buttons; a disabled action's reason
+/// after the row (12 after it), or on a caption line under it when it does not fit.
+fn actions(ui: &mut Ui, cx: &mut Ctx<'_>, v: &DialogView, at: Pos2, w: f32) {
+    let p = cx.p;
+    let lay = actions_layout(ui, v, w);
+    let mut x = at.x;
+    for (a, size) in v.actions.iter().zip(&lay.sizes) {
+        let r = Rect::from_min_size(pos2(x, at.y), *size);
+        x = r.right() + space::S;
+        let part = format!("action.{}", a.name);
+        let bt = button_text(a);
+        // A disabled action keeps the focus (its reason is read from it), never the click.
+        let sense = if a.enabled() { Sense::click() } else { Sense::focusable_noninteractive() };
+        let mut resp = ui.interact(r, cx.id(&part), sense);
+        resp.widget_info(|| {
+            let mut info = egui::WidgetInfo::labeled(egui::Role::Button, a.enabled(), &a.label);
+            if let Some(why) = &a.disabled {
+                info.hint_text = Some(why.clone());
+            }
+            info
+        });
+        let mut st = cx.state(&resp, &part);
+        st.disabled |= !a.enabled();
+        let mut painted = ux::paint_button(ui, p, r, st, &bt);
+        if st.focused && st.disabled {
+            ux::focus_ring(ui.painter(), r, p.focus);
+        }
+        painted.hit = r;
+        cx.record(ui, &part, painted);
+        if let Some(why) = &a.disabled {
+            resp = resp.on_hover_text(why);
+        }
+        if a.enabled() && resp.clicked() {
+            cx.events.push(Event::Action(a.name.clone()));
+        }
+    }
+    if let Some((reason, inline)) = &lay.reason {
+        let c = p.text2;
+        if *inline {
+            let left = x - space::S + space::M;
+            let g = ux_side::elided(ui, reason, &font(text::CAPTION), c, at.x + w - left);
+            let r = ux_side::put(ui.painter(), g, left, at.y, control::HEIGHT, c);
+            crate::anchors::record(ui.ctx(), cx.anchor("reason"), crate::anchors::Anchor { visual: r, hit: None, text: Some(r) });
+        } else {
+            let g = ux_side::elided(ui, reason, &font(text::CAPTION), c, w);
+            let r = ux_side::put(ui.painter(), g, at.x, at.y + control::HEIGHT + space::XS, text::CAPTION.line, c);
+            crate::anchors::record(ui.ctx(), cx.anchor("reason"), crate::anchors::Anchor { visual: r, hit: None, text: Some(r) });
+        }
+    }
+}
+
+// ── The host ─────────────────────────────────────────────────────────────────────────────────
+
+/// An open dialog: its id, what had the focus when it opened, the pass it was last shown in,
+/// and the part still waiting for the focus it opens with (egui draws a new area invisibly
+/// on its first pass, where nothing can take the focus).
+#[derive(Clone, Debug)]
+#[allow(dead_code, reason = "read by `show`, which the dialogs move onto next")]
+struct OpenDialog {
+    id: String,
+    opener: Option<Id>,
+    last: u64,
+    want: Option<Id>,
+}
+
+type Open = Vec<OpenDialog>;
+
+fn open_key() -> Id {
+    Id::unique("ux-dialog-open")
+}
+
+#[allow(dead_code, reason = "used by `show`")]
+/// The dialog's focusable parts in Tab order: its body's controls, then its actions.
+fn tab_order(v: &DialogView, base: Id) -> Vec<Id> {
+    let mut out: Vec<Id> = v
+        .body
+        .iter()
+        .filter(|b| !matches!(b, Block::Selector(s) if s.menu.is_empty()))
+        .flat_map(|b| b.controls())
+        .map(|n| base.with(format!("field.{n}").as_str()))
+        .collect();
+    out.extend(v.actions.iter().map(|a| base.with(format!("action.{}", a.name).as_str())));
+    out
+}
+
+#[allow(dead_code, reason = "the dialogs move onto it one by one, next")]
+/// Shows the dialog `v` over the window: the scrim, the card, the keys. Returns what the user
+/// did; the caller applies it (and stops calling this when the dialog closes).
+pub(crate) fn show(ctx: &egui::Context, p: &Palette, v: &DialogView) -> Vec<Event> {
+    let base = Id::unique(("ux-dialog", v.id.as_str()));
+    let pass = ctx.cumulative_pass_nr();
+    let win = ctx.content_rect();
+    let mut events = Vec::new();
+    let focused = ctx.memory(|m| m.focused());
+    let tabbed = ctx.input(|i| i.key_pressed(egui::Key::Tab));
+    // Opening: note what has the focus, and give it to the first field (or Cancel) until it
+    // holds (or the user moves it).
+    let want = ctx.data_mut(|d| {
+        let open = d.get_temp_mut_or_default::<Open>(open_key());
+        let i = match open.iter().position(|o| o.id == v.id) {
+            Some(i) if open[i].last + 1 >= pass => i,
+            found => {
+                if let Some(i) = found {
+                    open.remove(i);
+                }
+                let want = v.initial_focus().map(|part| base.with(part.as_str()));
+                open.push(OpenDialog { id: v.id.clone(), opener: focused, last: pass, want });
+                open.len() - 1
+            }
+        };
+        let o = &mut open[i];
+        o.last = pass;
+        if o.want.is_some() && (o.want == focused || tabbed) {
+            o.want = None;
+        }
+        o.want
+    });
+    if let Some(w) = want {
+        ctx.memory_mut(|m| m.request_focus(w));
+    }
+    // Tab cycles inside: past the last part to the first, before the first to the last.
+    let order = tab_order(v, base);
+    if let (Some(first), Some(last)) = (order.first().copied(), order.last().copied()) {
+        let focused = ctx.memory(|m| m.focused());
+        let (tab, back) = ctx.input(|i| (i.key_pressed(egui::Key::Tab) && i.modifiers.is_none(), i.key_pressed(egui::Key::Tab) && i.modifiers.matches_exact(egui::Modifiers::SHIFT)));
+        let to = if tab && (focused == Some(last) || focused.is_none_or(|f| !order.contains(&f))) {
+            ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab));
+            Some(first)
+        } else if back && (focused == Some(first) || focused.is_none_or(|f| !order.contains(&f))) {
+            ctx.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::Tab));
+            Some(last)
+        } else {
+            None
+        };
+        if let Some(to) = to {
+            // The pass's Tab already set egui's own move: cancel it, or it moves on from here.
+            ctx.memory_mut(|m| {
+                m.request_focus(to);
+                m.move_focus(egui::FocusDirection::None);
+            });
+        }
+    }
+    let menu_open = egui::Popup::is_any_open(ctx);
+    let focused = ctx.memory(|m| m.focused());
+    let is = |part: String| focused == Some(base.with(part.as_str()));
+    // Esc: Cancel — unless a menu inside has it, or the dialog waits on an agent's request.
+    if !menu_open
+        && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        && let Some(a) = v.esc_action()
+    {
+        events.push(Event::Action(a.to_owned()));
+    }
+    // Enter: the non-destructive primary — unless a menu has it, a multi-line field takes it as
+    // a new line, or another button has the focus (Enter presses that one). Never a destructive
+    // action, focused or not.
+    if !menu_open && ctx.input(|i| i.key_pressed(egui::Key::Enter) && i.modifiers.is_none()) {
+        let destructive_focused = v.actions.iter().any(|a| a.kind == ActionKind::Destructive && is(format!("action.{}", a.name)));
+        let multiline = v.body.iter().any(|b| match b {
+            Block::Group { value: Value::Controls { controls }, .. } => controls.iter().any(|c| matches!(c, Control::Field { name, lines, .. } if *lines > 1 && is(format!("field.{name}")))),
+            _ => false,
+        });
+        let other_button = v.actions.iter().any(|a| Some(a.name.as_str()) != v.enter_action() && is(format!("action.{}", a.name)))
+            || v.body.iter().any(|b| matches!(b, Block::Check { .. } | Block::Disclosure { .. } | Block::Selector(_)) && b.controls().iter().any(|n| is(format!("field.{n}"))));
+        if destructive_focused {
+            ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+        } else if !multiline && !other_button {
+            if let Some(a) = v.enter_action() {
+                ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+                events.push(Event::Action(a.to_owned()));
+            } else if v.destructive() {
+                ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+            }
+        }
+    }
+    let area = egui::Area::new(base).order(egui::Order::Foreground).fixed_pos(win.min).interactable(true).kind(egui::UiKind::Modal);
+    ctx.memory_mut(|m| m.set_modal_layer(area.layer()));
+    area.show(ctx, |ui| {
+        ui.painter().rect_filled(win, 0.0, p.scrim);
+        // The scrim takes the pointer (never the focus).
+        let _ = ui.interact(win, base.with("scrim"), Sense::CLICK | Sense::DRAG);
+        let sz = size(ui, v, win.height());
+        let ppp = ui.ctx().pixels_per_point();
+        let min = win.center() - sz.card / 2.0;
+        let rect = Rect::from_min_size(pos2((min.x * ppp).round() / ppp, (min.y * ppp).round() / ppp), sz.card);
+        events.extend(card(ui, p, rect, v, &sz, base, &format!("dialog.{}", v.id), &[]));
+    });
+    events
+}
+
+/// Once per pass, after every dialog has been shown: a dialog that was open and was not shown
+/// this pass has closed, and what had the focus before it opened gets it back.
+pub(crate) fn end_pass(ctx: &egui::Context) {
+    let pass = ctx.cumulative_pass_nr();
+    let closed: Vec<Option<Id>> = ctx.data_mut(|d| {
+        let open = d.get_temp_mut_or_default::<Open>(open_key());
+        let (gone, kept): (Vec<_>, Vec<_>) = std::mem::take(open).into_iter().partition(|o| o.last < pass);
+        *open = kept;
+        gone.into_iter().map(|o| o.opener).collect()
+    });
+    for opener in closed.into_iter().flatten() {
+        ctx.memory_mut(|m| m.request_focus(opener));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use yaac_core::dialog_view::{Action, DialogWidth};
+
+    fn key(k: egui::Key) -> egui::Event {
+        egui::Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }
+    }
+
+    fn input(events: Vec<egui::Event>) -> egui::RawInput {
+        egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0))), events, ..Default::default() }
+    }
+
+    fn delete() -> DialogView {
+        let mut v = DialogView::new("t-delete", "Delete “Fix frame decoder”?", DialogWidth::Confirm);
+        v.body = vec![Block::prose("Its transcript is removed."), Block::Check { name: "harness".into(), label: "Also delete the session".into(), checked: true, tip: None }];
+        v.actions = vec![Action::destructive("delete", "Delete"), Action::cancel()];
+        v
+    }
+
+    fn create() -> DialogView {
+        let mut v = DialogView::new("t-create", "New project", DialogWidth::Form);
+        v.body = vec![Block::field("Name", "name", "api", "billing-service")];
+        v.actions = vec![Action::primary("create", "Create"), Action::cancel()];
+        v
+    }
+
+    /// One pass: an opener button behind, and the dialog when `open`. Returns its events.
+    fn pass(ctx: &egui::Context, v: Option<&DialogView>, events: Vec<egui::Event>) -> Vec<Event> {
+        let p = crate::theme::Palette::DARK;
+        let mut out = Vec::new();
+        ctx.run_ui(input(events), |ui| {
+            let _ = ui.add(egui::Button::new("Open").sense(Sense::click()));
+            if let Some(v) = v {
+                out = show(ui.ctx(), &p, v);
+            }
+            end_pass(ui.ctx());
+        })
+        .textures_delta
+        .clear();
+        out
+    }
+
+    fn focused_part(ctx: &egui::Context, v: &DialogView) -> Option<String> {
+        let f = ctx.memory(|m| m.focused())?;
+        let base = Id::unique(("ux-dialog", v.id.as_str()));
+        let mut parts: Vec<String> = v.body.iter().flat_map(|b| b.controls()).map(|n| format!("field.{n}")).collect();
+        parts.extend(v.actions.iter().map(|a| format!("action.{}", a.name)));
+        parts.into_iter().find(|part| base.with(part.as_str()) == f)
+    }
+
+    #[test]
+    fn a_destructive_confirmation_opens_on_cancel_and_enter_never_confirms_it() {
+        let ctx = egui::Context::default();
+        let v = delete();
+        pass(&ctx, None, vec![]);
+        for _ in 0..2 {
+            pass(&ctx, Some(&v), vec![]);
+        }
+        assert_eq!(focused_part(&ctx, &v).as_deref(), Some("action.cancel"));
+        // Tab to Delete, then Enter: nothing.
+        let mut at = Vec::new();
+        for _ in 0..4 {
+            pass(&ctx, Some(&v), vec![key(egui::Key::Tab)]);
+            at.push(focused_part(&ctx, &v));
+            if at.last().is_some_and(|f| f.as_deref() == Some("action.delete")) {
+                break;
+            }
+        }
+        assert_eq!(focused_part(&ctx, &v).as_deref(), Some("action.delete"), "Tab reaches Delete: {at:?}");
+        let ev = pass(&ctx, Some(&v), vec![key(egui::Key::Enter)]);
+        assert!(ev.is_empty(), "Enter on Delete does nothing: {ev:?}");
+        // Space on it presses it.
+        let ev = pass(&ctx, Some(&v), vec![key(egui::Key::Space)]);
+        assert_eq!(ev, vec![Event::Action("delete".into())]);
+    }
+
+    #[test]
+    fn tab_stays_inside_the_dialog() {
+        let ctx = egui::Context::default();
+        let v = delete();
+        pass(&ctx, None, vec![]);
+        pass(&ctx, Some(&v), vec![]);
+        let mut seen = Vec::new();
+        for _ in 0..8 {
+            pass(&ctx, Some(&v), vec![key(egui::Key::Tab)]);
+            seen.push(focused_part(&ctx, &v));
+        }
+        assert!(seen.iter().all(Option::is_some), "the focus never leaves the dialog: {seen:?}");
+        for part in ["field.harness", "action.delete", "action.cancel"] {
+            assert!(seen.iter().any(|s| s.as_deref() == Some(part)), "{part} is reached: {seen:?}");
+        }
+    }
+
+    #[test]
+    fn esc_cancels_and_the_focus_returns_to_the_opener() {
+        let ctx = egui::Context::default();
+        let v = create();
+        // The opener has the focus when the dialog opens.
+        let mut opener = None;
+        ctx.run_ui(input(vec![]), |ui| {
+            let r = ui.add(egui::Button::new("Open").sense(Sense::click()));
+            r.request_focus();
+            opener = Some(r.id);
+        })
+        .textures_delta
+        .clear();
+        assert_eq!(ctx.memory(|m| m.focused()), opener);
+        pass(&ctx, Some(&v), vec![]);
+        pass(&ctx, Some(&v), vec![]);
+        assert_eq!(focused_part(&ctx, &v).as_deref(), Some("field.name"), "a form opens on its first field");
+        let ev = pass(&ctx, Some(&v), vec![key(egui::Key::Escape)]);
+        assert_eq!(ev, vec![Event::Action("cancel".into())]);
+        pass(&ctx, None, vec![]);
+        pass(&ctx, None, vec![]);
+        assert_eq!(ctx.memory(|m| m.focused()), opener, "the focus is back on the opener");
+    }
+
+    #[test]
+    fn enter_confirms_a_form_but_not_from_cancel_and_not_while_disabled() {
+        let ctx = egui::Context::default();
+        let mut v = create();
+        pass(&ctx, Some(&v), vec![]);
+        pass(&ctx, Some(&v), vec![]);
+        let ev = pass(&ctx, Some(&v), vec![key(egui::Key::Enter)]);
+        assert_eq!(ev, vec![Event::Action("create".into())], "Enter in the field confirms");
+        v.actions[0] = Action::primary("create", "Create").disabled(Some("Name it first"));
+        let ev = pass(&ctx, Some(&v), vec![key(egui::Key::Enter)]);
+        assert!(ev.is_empty(), "a disabled primary is not pressed: {ev:?}");
+    }
+
+    #[test]
+    fn esc_never_dismisses_a_pending_request() {
+        let ctx = egui::Context::default();
+        let mut v = create();
+        v.keeps_on_esc = true;
+        pass(&ctx, Some(&v), vec![]);
+        let ev = pass(&ctx, Some(&v), vec![key(egui::Key::Escape)]);
+        assert!(ev.is_empty(), "{ev:?}");
+    }
+}

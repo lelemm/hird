@@ -3271,6 +3271,8 @@ impl YaacApp {
         crate::dialogs::mute(ui.ctx(), self, &mut actions);
         crate::pr_ui::create_dialog(ui.ctx(), self, &mut actions);
         crate::dialogs::quit(ui.ctx(), self);
+        // A dialog that closed this pass gives the focus back to what opened it.
+        crate::ux_dialog::end_pass(ui.ctx());
         crate::commander::show(ui.ctx(), self, &mut actions);
         self.images.show(ui.ctx());
         if previewing {

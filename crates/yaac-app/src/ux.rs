@@ -629,7 +629,7 @@ pub(crate) struct ButtonText<'a> {
 pub(crate) const RETURN: &str = "Enter";
 
 fn button_font(v: ButtonVariant) -> FontId {
-    font(if v == ButtonVariant::Primary { BOLD_UI } else { text::UI })
+    font(if matches!(v, ButtonVariant::Primary | ButtonVariant::Destructive) { BOLD_UI } else { text::UI })
 }
 
 pub(crate) fn button_size(ui: &Ui, b: &ButtonText<'_>) -> Vec2 {
@@ -650,19 +650,26 @@ pub(crate) fn paint_button(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, b:
 /// room the button has wraps inside it rather than widening its card).
 fn paint_button_wrapped(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, b: &ButtonText<'_>, wrap: Option<f32>) -> Painted {
     let painter = ui.painter();
-    let filled = b.variant == ButtonVariant::Primary && !st.disabled;
-    let (fill, fg, hint_c) = if b.variant == ButtonVariant::Primary {
+    let solid = matches!(b.variant, ButtonVariant::Primary | ButtonVariant::Destructive);
+    let filled = solid && !st.disabled;
+    let (fill, fg, hint_c) = if solid {
         // Disabled, the primary keeps its plate (pressed) with a muted label.
+        let (rest, hover, pressed) = if b.variant == ButtonVariant::Destructive {
+            (p.failed, p.failed_hover, p.failed_pressed)
+        } else {
+            (p.primary, p.primary_hover, p.primary_pressed)
+        };
         let fill = if st.disabled {
             Some(p.pressed)
         } else if st.pressed {
-            Some(p.primary_pressed)
+            Some(pressed)
         } else if st.hovered {
-            Some(p.primary_hover)
+            Some(hover)
         } else {
-            Some(p.primary)
+            Some(rest)
         };
-        let fg = if st.disabled { p.unavailable } else { p.on_primary };
+        let ink = if b.variant == ButtonVariant::Destructive { p.on_failed } else { p.on_primary };
+        let fg = if st.disabled { p.unavailable } else { ink };
         (fill, fg, fg)
     } else {
         let fill = if st.disabled {
@@ -708,7 +715,7 @@ fn paint_button_wrapped(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, b: &B
         // On a filled button the ring takes the button's ink, one step inside its edge, so it
         // shows against the fill.
         if filled {
-            painter.rect_stroke(rect.shrink(line::FOCUS), radius::CONTROL - line::FOCUS, Stroke::new(line::FOCUS, p.on_primary), StrokeKind::Inside);
+            painter.rect_stroke(rect.shrink(line::FOCUS), radius::CONTROL - line::FOCUS, Stroke::new(line::FOCUS, fg), StrokeKind::Inside);
         } else {
             focus_ring(painter, rect, p.focus);
         }
@@ -1396,6 +1403,8 @@ pub(crate) fn popup_surface(painter: &Painter, p: &Palette, rect: Rect) {
 pub(crate) fn paint_menu(ui: &Ui, p: &Palette, rect: Rect, m: &sheet::Menu, state: impl Fn(usize) -> Interaction) -> Vec<Painted> {
     let painter = ui.painter();
     popup_surface(painter, p, rect);
+    // Its rows are on the raised surface.
+    let p = &p.on_raised();
     let inner = rect.shrink(menu::PAD);
     let mut y = inner.top();
     let mut out = Vec::new();
