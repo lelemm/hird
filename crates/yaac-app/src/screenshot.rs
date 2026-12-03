@@ -1816,7 +1816,7 @@ pub(crate) fn pane(app: &mut YaacApp, scene: &str) {
 
 /// A terminal scene: a session fed one of yaac-term's recorded fixtures (the same bytes the WPF
 /// renderer replays), pinned to the fixture's 69 × 28 grid.
-fn terminal(app: &mut YaacApp, scene: &str) {
+pub(crate) fn terminal(app: &mut YaacApp, scene: &str) {
     use crate::terminal::SessionState;
     let key = threads::orchestrator();
     app.open(&key, None);
