@@ -354,3 +354,32 @@ test("a partial operation begin has no effect and does not allow a later begin",
     cleanup();
   }
 });
+
+test("an operation-log rotation blocks new effects until its name can be synced", async (t) => {
+  if (process.platform === "win32") return t.skip("Node cannot fsync directories on Windows");
+  const { file, cleanup } = fixture();
+  const log = file("ops.jsonl");
+  fs.writeFileSync(log, '{"op":"expired","method":"test","phase":"begin","at":1}\n');
+  const open = fs.promises.open;
+  const directory = path.dirname(log);
+  fs.promises.open = async (...args) => {
+    if (args[0] === directory && args[1] === "r") throw Object.assign(new Error("operation directory sync failed"), { code: "EIO" });
+    return open(...args);
+  };
+  const persistence = new Persistence(() => {});
+  try {
+    const ops = new OpLog(log, persistence);
+    await assert.rejects(ops.ready, /operation directory sync failed/);
+    await assert.rejects(ops.run("test", "new", async () => assert.fail("the replacement was not published")), { code: "EIO" });
+    assert.equal(await ops.close(), false);
+  } finally {
+    fs.promises.open = open;
+    assert.equal(await persistence.close(), false);
+    cleanup();
+  }
+});
+
+test("the operation log uses the persistence service for filesystem mutations", () => {
+  const implementation = fs.readFileSync(new URL("../src/session/ops.js", import.meta.url), "utf8");
+  assert.doesNotMatch(implementation, /from ["'](?:node:fs(?:\/promises)?|\.\.\/util\/fsx\.js)["']/);
+});

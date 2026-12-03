@@ -5,9 +5,12 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { randomBytes } from "node:crypto";
 import { recordCount, recordTime } from "./load.js";
+import { recoverFileLines } from "./recovery.js";
 
 const MAX_PENDING_BYTES = 64 * 1024 * 1024;
 const MAX_RUNNING = 2;
+const MAX_BATCH_BYTES = 256 * 1024;
+const MAX_BATCH_RECORDS = 512;
 const WRITE_OVERHEAD = 128;
 
 function append(fd: number, bytes: Buffer): Promise<number> {
@@ -51,8 +54,10 @@ export class Persistence {
   private pending: Task[] = [];
   private replacements = new Map<string, Promise<void>>();
   private failures = new Map<string, unknown>();
+  private recoveredTails = new Set<string>();
   private logs = new Map<string, DurableLog>();
   private stopping = false;
+  private generation = 0;
   private closed?: Promise<boolean>;
 
   constructor(
@@ -60,6 +65,15 @@ export class Persistence {
     private readonly io: AppendIo = fileIo,
     private readonly maxPendingBytes = MAX_PENDING_BYTES,
   ) {}
+
+  /** Validates a recovered append log and removes only an interrupted final record. */
+  recoverLog(file: string, visit: (record: unknown) => void): boolean {
+    const name = path.resolve(file);
+    if (this.stopping || this.logs.has(name) || this.replacements.has(name)) {
+      throw new Error(`cannot recover ${name} while it has an active writer`);
+    }
+    return recoverFileLines(name, visit, () => this.recoveredTails.add(name));
+  }
 
   openAppend(file: string, kind: string, options: AppendOptions = {}): DurableLog {
     file = path.resolve(file);
@@ -71,14 +85,15 @@ export class Persistence {
     const append = fs.constants.O_WRONLY | fs.constants.O_APPEND;
     const fd = fs.openSync(file, found ? append : append | fs.constants.O_CREAT | fs.constants.O_EXCL, 0o600);
     const directories = [path.dirname(file), ...(options.ancestorDirectories ?? [])];
-    const log = new DurableLog(fd, file, kind, this, this.io, found === undefined || options.recoverExisting ? directories : [],
-      found !== undefined && options.recoverExisting === true, () => this.logs.delete(file));
+    const recoverExisting = found !== undefined && (options.recoverExisting === true || this.recoveredTails.has(file));
+    const log = new DurableLog(fd, file, kind, this, this.io, !found || recoverExisting ? directories : [],
+      recoverExisting, this.generation, () => this.logs.delete(file));
     this.logs.set(file, log);
     return log;
   }
 
-  reserve(bytes: number): boolean {
-    if (this.stopping || this.bytes + bytes + WRITE_OVERHEAD > this.maxPendingBytes) return false;
+  reserve(bytes: number, generation = this.generation): boolean {
+    if (generation !== this.generation || this.stopping || this.bytes + bytes + WRITE_OVERHEAD > this.maxPendingBytes) return false;
     this.bytes += bytes + WRITE_OVERHEAD;
     return true;
   }
@@ -144,7 +159,10 @@ export class Persistence {
           await handle.close();
         }
         await renameReplacing(temp, file);
-        if (durable) await syncDir(dir);
+        if (durable) {
+          await syncDir(dir);
+          this.recoveredTails.delete(file);
+        }
       } catch (error) {
         this.failed(kind, error, durable ? file : undefined);
         throw error;
@@ -171,6 +189,7 @@ export class Persistence {
       const logs = Promise.all([...this.logs.values()].map((log) => log.close()));
       const replacements = Promise.allSettled(this.replacements.values());
       const [sealed] = await Promise.all([logs, replacements]);
+      this.generation++;
       return sealed.every(Boolean) && this.failures.size === 0;
     })();
   }
@@ -201,6 +220,7 @@ export class DurableLog {
     private readonly io: AppendIo,
     private directories: readonly string[],
     recoverExisting: boolean,
+    private readonly generation: number,
     private readonly onClose: () => void,
   ) {
     this.ready = recoverExisting ? owner.perform(() => this.barrier()).catch((error: unknown) => {
@@ -213,8 +233,15 @@ export class DurableLog {
   append(data: string): Promise<void> {
     if (this.failure) return Promise.reject(this.failure.error);
     if (this.closing) return Promise.reject(new Error(`${this.kind}: log is closed`));
-    const bytes = Buffer.from(data);
-    if (!this.owner.reserve(bytes.length)) return this.owner.queueFull(this.kind);
+    const size = Buffer.byteLength(data);
+    if (!this.owner.reserve(size, this.generation)) return this.owner.queueFull(this.kind);
+    let bytes: Buffer;
+    try {
+      bytes = Buffer.from(data);
+    } catch (error) {
+      this.owner.release(size);
+      return Promise.reject(error);
+    }
     return new Promise((resolve, reject) => {
       this.pending.push({ bytes, resolve, reject, queuedAt: performance.now() });
       this.schedule();
@@ -232,8 +259,7 @@ export class DurableLog {
 
   private async flush(): Promise<void> {
     this.busy = true;
-    const batch = this.pending;
-    this.pending = [];
+    const batch = this.takeBatch();
     try {
       await this.ready;
       await this.owner.perform(async () => {
@@ -258,6 +284,18 @@ export class DurableLog {
       if (this.pending.length) this.schedule();
       else this.drained?.();
     }
+  }
+
+  private takeBatch(): Write[] {
+    let count = 1;
+    let bytes = this.pending[0]!.bytes.length;
+    while (count < this.pending.length && count < MAX_BATCH_RECORDS) {
+      const next = this.pending[count]!.bytes.length;
+      if (bytes + next > MAX_BATCH_BYTES) break;
+      bytes += next;
+      count++;
+    }
+    return this.pending.splice(0, count);
   }
 
   private async barrier(): Promise<void> {

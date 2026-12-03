@@ -74,7 +74,7 @@ export function recoverLines(file: string, bytes: Buffer, visit: (value: unknown
 }
 
 /** Loads an unbounded JSONL log in chunks. Each decoded string contains only one record. */
-export function recoverFileLines(file: string, visit: (value: unknown, bytes: number) => void): boolean {
+export function recoverFileLines(file: string, visit: (value: unknown, bytes: number) => void, onTruncate?: () => void): boolean {
   const before = existingFile(file);
   if (!before) return false;
   let offset = 0;
@@ -86,7 +86,10 @@ export function recoverFileLines(file: string, visit: (value: unknown, bytes: nu
     } finally {
       fs.closeSync(fd);
     }
-    if (BigInt(offset) < before.size) fs.truncateSync(file, offset);
+    if (BigInt(offset) < before.size) {
+      fs.truncateSync(file, offset);
+      onTruncate?.();
+    }
   } catch (error) {
     if (error instanceof RecoveryError) throw error;
     throw readError(file, error);

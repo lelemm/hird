@@ -6,12 +6,9 @@
 // with a beginning and no end was cut off by a crash: unless the outcome can be reconciled,
 // it is `outcome_unknown` — shown to the user, never retried automatically.
 
-import * as fs from "node:fs";
-import * as path from "node:path";
 import { RpcError } from "../protocol/rpc.js";
 import type { ErrorObject } from "../protocol/generated/types.js";
-import { writeAtomic } from "../util/fsx.js";
-import { natural, recoverFileLines, recoveryObject } from "../util/recovery.js";
+import { natural, recoveryObject } from "../util/recovery.js";
 import { type DurableLog, type Persistence } from "../util/persist.js";
 
 type Outcome = { ok: true; result: unknown } | { ok: false; error: ErrorObject };
@@ -36,8 +33,7 @@ export const OP_RETENTION_MS = 14 * 24 * 3600 * 1000;
 export class OpLog {
   private records = new Map<string, OpRecord>();
   private inflight = new Map<string, { method: string; result: Promise<unknown> }>();
-  private readonly writer: DurableLog;
-  private closing = false;
+  private readonly writer: Promise<DurableLog>;
 
   constructor(
     private readonly file: string,
@@ -45,13 +41,25 @@ export class OpLog {
     private readonly reconcile: Reconciler = async () => null,
     dirtyStart = false,
   ) {
-    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-    this.load();
-    this.writer = persistence.openAppend(file, "ops.jsonl", { recoverExisting: dirtyStart });
+    const compacted = this.load(persistence);
+    this.writer = this.open(persistence, dirtyStart, compacted);
+    void this.writer.catch(() => {});
   }
 
-  private load(): void {
-    const present = recoverFileLines(this.file, (value) => {
+  private async open(persistence: Persistence, dirtyStart: boolean, compacted?: string): Promise<DurableLog> {
+    if (compacted !== undefined) await persistence.replace(this.file, "ops.jsonl", compacted);
+    const writer = persistence.openAppend(this.file, "ops.jsonl", { recoverExisting: dirtyStart && compacted === undefined });
+    try {
+      await writer.ready;
+      return writer;
+    } catch (error) {
+      await writer.close();
+      throw error;
+    }
+  }
+
+  private load(persistence: Persistence): string | undefined {
+    const present = persistence.recoverLog(this.file, (value) => {
       if (!recoveryObject(value) || typeof value.op !== "string" || !natural(value.at)) throw new Error("invalid operation record");
       const line = value as unknown as Line;
       if (line.phase === "begin") {
@@ -82,12 +90,8 @@ export class OpLog {
           if (r.outcome) yield `${JSON.stringify({ op: r.opId, phase: "end", outcome: r.outcome, at: r.at })}\n`;
         }
       }
-      writeAtomic(this.file, lines(this.records.values()));
+      return [...lines(this.records.values())].join("");
     }
-  }
-
-  private write(line: Line): Promise<void> {
-    return this.writer.append(`${JSON.stringify(line)}\n`);
   }
 
   /** Whether an operation id has been seen. */
@@ -100,7 +104,6 @@ export class OpLog {
    * harness may be marked `retryable` (via `forget`), so a corrected request is not stuck.
    */
   async run<T>(method: string, opId: unknown, act: () => Promise<T>): Promise<T> {
-    if (this.closing) throw new RpcError("internal_error", "the operation log is stopping");
     if (typeof opId !== "string" || opId.length === 0) throw new RpcError("invalid_params", "opId is required");
     const pending = this.inflight.get(opId);
     const rec = this.records.get(opId);
@@ -130,19 +133,20 @@ export class OpLog {
 
   private async perform<T>(method: string, opId: string, previous: OpRecord | undefined, act: () => Promise<T>): Promise<T> {
     const record = previous ?? { opId, method, at: Date.now() };
-    await this.writer.ready;
+    const writer = await this.writer;
+    const write = (line: Line): Promise<void> => writer.append(`${JSON.stringify(line)}\n`);
     let outcome = record.outcome;
     if (!outcome) {
       if (previous) {
         outcome = await this.reconcile(method, opId) ?? { ok: false, error: this.unknown(method, opId).toObject() };
       } else {
-        await this.write({ op: opId, method, phase: "begin", at: record.at });
+        await write({ op: opId, method, phase: "begin", at: record.at });
         this.records.set(opId, record);
         try {
           outcome = { ok: true, result: await act() };
         } catch (error) {
           if (error instanceof NotActed) {
-            await this.write({ op: opId, phase: "forget", at: Date.now() });
+            await write({ op: opId, phase: "forget", at: Date.now() });
             this.records.delete(opId);
             throw error.error;
           }
@@ -151,7 +155,7 @@ export class OpLog {
         }
       }
       try {
-        await this.write({ op: opId, phase: "end", outcome, at: Date.now() });
+        await write({ op: opId, phase: "end", outcome, at: Date.now() });
       } catch {
         throw this.unknown(method, opId);
       }
@@ -163,12 +167,11 @@ export class OpLog {
   }
 
   get ready(): Promise<void> {
-    return this.writer.ready;
+    return this.writer.then(() => {});
   }
 
-  close(): Promise<boolean> {
-    this.closing = true;
-    return this.writer.close();
+  async close(): Promise<boolean> {
+    return this.writer.then((writer) => writer.close(), () => false);
   }
 }
 
