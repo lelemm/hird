@@ -20,35 +20,35 @@ pub(crate) struct KeysUi {
     pub conflict: Option<(Cmd, Chord, Cmd)>,
 }
 
-/// While recording: the next key press (or mouse side button) is the chord. Esc cancels,
+/// While recording: takes the next key press (or mouse side button). Esc cancels,
 /// Backspace or Delete alone clears the command's keys.
-pub(crate) fn capture(app: &mut YaacApp, ctx: &egui::Context) {
-    let Some(cmd) = app.ui.set.keys.recording else { return };
-    let mut got: Option<Option<Chord>> = None;
-    let mut cancel = false;
+pub(crate) fn capture(app: &mut YaacApp, ctx: &egui::Context) -> Option<Captured> {
+    let cmd = app.ui.set.keys.recording?;
+    let mut got: Option<(Capture, Event)> = None;
     ctx.input_mut(|i| {
         i.events.retain(|e| {
-            if got.is_some() || cancel {
+            if got.is_some() {
                 return true;
             }
             match e {
                 Event::Key { key, pressed: true, modifiers, .. } => {
                     let plain = !modifiers.ctrl && !modifiers.command && !modifiers.alt && !modifiers.shift;
-                    if *key == Key::Escape && plain {
-                        cancel = true;
+                    let c = if *key == Key::Escape && plain {
+                        Capture::Cancel
                     } else if matches!(key, Key::Backspace | Key::Delete) && plain {
-                        got = Some(None);
+                        Capture::Clear
                     } else {
-                        got = Some(Some(crate::commander::chord_of(*key, *modifiers)));
-                    }
+                        Capture::Chord(crate::commander::chord_of(*key, *modifiers))
+                    };
+                    got = Some((c, e.clone()));
                     false
                 }
                 Event::PointerButton { button: egui::PointerButton::Extra1, pressed: true, .. } => {
-                    got = Some(Some(Chord::mouse(MouseButton::Back)));
+                    got = Some((Capture::Chord(Chord::mouse(MouseButton::Back)), e.clone()));
                     false
                 }
                 Event::PointerButton { button: egui::PointerButton::Extra2, pressed: true, .. } => {
-                    got = Some(Some(Chord::mouse(MouseButton::Forward)));
+                    got = Some((Capture::Chord(Chord::mouse(MouseButton::Forward)), e.clone()));
                     false
                 }
                 // Typed text is not a chord.
@@ -57,21 +57,43 @@ pub(crate) fn capture(app: &mut YaacApp, ctx: &egui::Context) {
             }
         });
     });
-    if cancel {
-        app.ui.set.keys.recording = None;
-        return;
+    got.map(|(capture, event)| Captured { cmd, capture, event })
+}
+
+/// What the recorder took: Esc cancels, Backspace / Delete clear, anything else is the chord.
+#[derive(Clone, Debug)]
+pub(crate) enum Capture {
+    Cancel,
+    Clear,
+    Chord(Chord),
+}
+
+/// A key the recorder took this pass, for `cmd`, with the event it came from: committed when
+/// the shortcuts act, if the recorder still owns the keys then (`commit`).
+#[derive(Clone, Debug)]
+pub(crate) struct Captured {
+    pub cmd: Cmd,
+    pub capture: Capture,
+    pub event: Event,
+}
+
+/// Commits what the recorder took.
+pub(crate) fn commit(app: &mut YaacApp, c: Captured) {
+    app.ui.set.keys.recording = None;
+    match c.capture {
+        Capture::Cancel => {}
+        Capture::Clear => app.ui.bindings.clear(c.cmd),
+        Capture::Chord(chord) => record(app, c.cmd, chord),
     }
-    match got {
-        None => {}
-        Some(None) => {
-            app.ui.bindings.clear(cmd);
-            app.ui.set.keys.recording = None;
-        }
-        Some(Some(chord)) => {
-            app.ui.set.keys.recording = None;
-            record(app, cmd, chord);
-        }
-    }
+}
+
+/// Whether the recorder is on screen and owns the keys: Settings → Keyboard is the window's
+/// surface, the window has the focus and no dialog is requested. Capture ends otherwise.
+pub(crate) fn recorder_on_screen(app: &YaacApp, ctx: &egui::Context) -> bool {
+    app.surface() == crate::app::Surface::Settings
+        && app.ui.settings_page == yaac_core::settings::Page::Keyboard
+        && ctx.input(|i| i.focused)
+        && app.requested_dialogs().is_empty()
 }
 
 /// Give a recorded chord to a command, or flag the command that already has it.

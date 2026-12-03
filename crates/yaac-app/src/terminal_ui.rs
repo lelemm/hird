@@ -697,6 +697,14 @@ fn clip_slot(ctx: &egui::Context) -> Clip {
     ctx.data_mut(|d| d.get_temp_mut_or_default::<Clip>(egui::Id::unique("yaac-term-clip")).clone())
 }
 
+/// Tests: the clipboard answers terminal `session`'s read with `text`.
+#[cfg(test)]
+pub(crate) fn complete_paste(ctx: &egui::Context, session: u64, text: &str) {
+    if let Ok(mut g) = clip_slot(ctx).lock() {
+        *g = Some((session, text.to_owned()));
+    }
+}
+
 /// Read the clipboard on a worker thread (a clipboard read can block), then paste.
 fn request_paste(ctx: &egui::Context, session: u64) {
     let slot = clip_slot(ctx);
@@ -1102,8 +1110,13 @@ pub(crate) fn grid(ui: &mut egui::Ui, app: &mut YaacApp, session: u64, area: Rec
     if paste_now {
         request_paste(&ctx, session);
     }
+    // Its clipboard reply: pasted only while this terminal still holds the keyboard (focused,
+    // no dialog over it); otherwise dropped — never to another destination.
     let pending = clip_slot(&ctx).lock().ok().and_then(|mut g| g.take_if(|(id, _)| *id == session));
-    if let Some((_, text)) = pending {
+    if let Some((_, text)) = pending
+        && resp.has_focus()
+        && !crate::ux_dialog::any_open(&ctx)
+    {
         app_paste(app, session, &text);
     }
     if let (Some(fwd), Some(key)) = (cycle, panel) {

@@ -53,6 +53,9 @@ pub(crate) struct Session {
     pub(crate) bell_until: Option<Instant>,
     /// A multi-line paste waiting for the user's confirmation.
     pub(crate) paste_confirm: Option<String>,
+    /// Tests: every byte the user typed or pasted into it.
+    #[cfg(test)]
+    pub(crate) typed_log: Vec<u8>,
     /// The search field is open, with this text.
     pub(crate) search: Option<String>,
     /// Last key typed, for the cursor blink's 30 s limit.
@@ -324,6 +327,8 @@ impl Terminals {
                 unseen: false,
                 bell_until: None,
                 paste_confirm: None,
+                #[cfg(test)]
+                typed_log: Vec::new(),
                 search: None,
                 last_key: now.checked_sub(Duration::from_secs(60)).unwrap_or(now),
                 remote: None,
@@ -416,6 +421,8 @@ impl Terminals {
     pub(crate) fn typed(&mut self, client: &mut Client, id: u64, bytes: &[u8]) {
         if let Some(s) = self.sessions.get_mut(&id) {
             s.last_key = Instant::now();
+            #[cfg(test)]
+            s.typed_log.extend_from_slice(bytes);
         }
         self.input(client, id, bytes);
     }

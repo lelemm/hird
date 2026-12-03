@@ -185,7 +185,17 @@ pub(crate) struct UiState {
     /// The commands the window's shortcuts matched this pass, run at its end
     /// ([`YaacApp::run_shortcuts`]): each with whether it may put the caret in a composer, and
     /// the request card that had the focus.
-    pub pending_commands: Vec<(yaac_core::commands::Cmd, bool, Option<ItemId>)>,
+    pub pending_commands: Vec<(yaac_core::commands::Cmd, bool, Option<ItemId>, egui::Event)>,
+    /// What the chord recorder took this pass, committed when the shortcuts act.
+    pub pending_capture: Option<crate::keyboard::Captured>,
+    /// The destinations of the clipboard reads handed to the OS (egui's RequestPaste), in order.
+    pub os_pastes: std::collections::VecDeque<Option<crate::files::PasteTarget>>,
+    /// Esc pressed with a menu open in a pass with a click: it closes the menu at the pass's
+    /// end if the click did not, else it goes to what holds the keys then.
+    pub menu_esc: bool,
+    /// Keys taken this pass for a receiver a click then replaced: given back at the start of
+    /// the next frame, where the routing gives them to the receiver that holds the keys then.
+    pub redeliver: Vec<egui::Event>,
     /// The paste chord was pressed this pass: the clipboard is read when the shortcuts act.
     pub paste_pending: bool,
     /// The Archive confirmation (D111).
@@ -423,6 +433,10 @@ impl UiState {
             scene_dialog: None,
             carried_modifiers: None,
             pending_commands: Vec::new(),
+            pending_capture: None,
+            redeliver: Vec::new(),
+            os_pastes: std::collections::VecDeque::new(),
+            menu_esc: false,
             paste_pending: false,
             archive: None,
             update_now: None,
@@ -1344,6 +1358,11 @@ impl YaacApp {
     /// kept: one value, never a queue); the keys themselves carry their own modifiers, and
     /// nothing typed moves.
     pub(crate) fn pin_click_modifiers(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        if !self.ui.redeliver.is_empty() {
+            let mut first = std::mem::take(&mut self.ui.redeliver);
+            first.append(&mut raw.events);
+            raw.events = first;
+        }
         if let Some(m) = self.ui.carried_modifiers.take() {
             raw.events.insert(0, egui::Event::ModifiersChanged(m));
         }
@@ -1370,12 +1389,39 @@ impl YaacApp {
     /// field or composer it goes to.
     pub(crate) fn run_shortcuts(&mut self, ctx: &egui::Context, late: bool, actions: &mut Vec<Action>) {
         let owned = !self.requested_dialogs().is_empty() || crate::ux_dialog::shown_this_pass(ctx);
+        // The recorder's key: committed while the recorder still owns the keys; otherwise it
+        // goes to whoever holds them next frame — unless a dialog owns the window (consumed).
+        // Off screen, capture ends.
+        let recorder = crate::keyboard::recorder_on_screen(self, ctx);
+        if let Some(c) = self.ui.pending_capture.take() {
+            if recorder {
+                crate::keyboard::commit(self, c);
+            } else {
+                self.ui.set.keys.recording = None;
+                if !owned {
+                    self.ui.redeliver.push(c.event);
+                }
+            }
+        }
+        if !recorder {
+            self.ui.set.keys.recording = None;
+        }
         // A paste reads the clipboard for whatever takes it now — a dialog's field included.
         if std::mem::take(&mut self.ui.paste_pending) {
             self.paste(ctx);
         }
         crate::preview_ui::switch_apply(self, ctx, owned);
         crate::commander::run_pending(self, ctx, owned, late, actions);
+        if std::mem::take(&mut self.ui.menu_esc) {
+            if self.ui.menu.is_some() {
+                self.ui.menu = None;
+            } else if !owned {
+                self.ui.redeliver.push(egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE });
+            }
+        }
+        if !self.ui.redeliver.is_empty() {
+            ctx.request_repaint();
+        }
     }
 }
 
@@ -2508,7 +2554,7 @@ impl YaacApp {
                         if as_file {
                             self.files.text_as_file(lp.draft, lp.text);
                         } else {
-                            self.files.paste_events.push(egui::Event::Paste(lp.text));
+                            self.files.paste_events.push((lp.target, egui::Event::Paste(lp.text)));
                             self.ctx.request_repaint();
                         }
                     }
@@ -3041,14 +3087,21 @@ impl YaacApp {
         let focused = ctx.memory(|m| m.focused());
         // Under a dialog nothing is attached to the composer: text goes to the focused field.
         let into = self.open_composer().filter(|d| !crate::ux_dialog::any_open(ctx) && self.requested_dialogs().is_empty() && (focused.is_none() || focused == Some(crate::composer::composer_id(d))));
-        self.paste_into(into);
+        let target = self.paste_owner(ctx);
+        self.paste_into(into, Some(target));
+    }
+
+    /// Who holds the keyboard now, as a paste destination: the focused widget and the dialog
+    /// that owns the window.
+    pub(crate) fn paste_owner(&self, ctx: &egui::Context) -> crate::files::PasteTarget {
+        crate::files::PasteTarget { focus: ctx.memory(|m| m.focused()), dialog: crate::ux_dialog::top_open(ctx) }
     }
 
     /// Request a clipboard read for a known draft, independent of widget focus.
-    pub(crate) fn paste_into(&mut self, into: Option<DraftRef>) {
+    pub(crate) fn paste_into(&mut self, into: Option<DraftRef>, target: Option<crate::files::PasteTarget>) {
         use chrono::{Datelike as _, Timelike as _};
         let now = chrono::Local::now();
-        self.files.paste(into, (now.year(), now.month(), now.day(), now.hour(), now.minute()));
+        self.files.paste(into, target, (now.year(), now.month(), now.day(), now.hour(), now.minute()));
     }
 
     /// Apply what the file workers finished. Returns whether anything arrived.
@@ -3065,18 +3118,21 @@ impl YaacApp {
                         self.attach_paths(&d, paths);
                     }
                 }
-                Outcome::Pasted(into, clip) => match (into, clip) {
+                Outcome::Pasted(into, target, clip) => match (into, clip) {
                     (Some(d), Clip::Files(paths)) => self.attach_paths(&d, paths),
                     (Some(_), Clip::Image(enc)) => self.attach_encoded(enc),
                     (Some(d), Clip::Text(text)) if yaac_core::attachments::is_large_paste(&text) => {
-                        self.files.large_paste = Some(crate::files::LargePaste { draft: d, text });
+                        self.files.large_paste = Some(crate::files::LargePaste { draft: d, text, target });
                     }
-                    (_, Clip::Text(text)) => self.files.paste_events.push(egui::Event::Paste(text)),
+                    (_, Clip::Text(text)) => self.files.paste_events.push((target, egui::Event::Paste(text))),
                     (_, Clip::Refused(why)) => self.files.notice = Some(why),
                     // The worker could not read the clipboard (a Wayland compositor without
                     // the data-control protocol and no XWayland): egui's own paste, which
                     // reads text through the window's connection, still works.
-                    (_, Clip::Nothing) => self.ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste),
+                    (_, Clip::Nothing) => {
+                        self.ui.os_pastes.push_back(target);
+                        self.ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+                    }
                     // Files and bitmaps are read only for a composer.
                     (None, Clip::Files(_) | Clip::Image(_)) => {}
                 },
@@ -3324,7 +3380,22 @@ impl eframe::App for YaacApp {
                 }
             }
         }
-        raw.events.append(&mut self.files.paste_events);
+        // A clipboard reply goes only to the destination that asked, if it still holds the
+        // keyboard (the same widget, under the same dialog or none); otherwise it is dropped.
+        let owner = self.paste_owner(_ctx);
+        let os = &mut self.ui.os_pastes;
+        raw.events.retain(|e| {
+            if !matches!(e, egui::Event::Paste(_)) {
+                return true;
+            }
+            // The OS's answer to a RequestPaste the window sent, for the destination queued then.
+            os.pop_front().is_none_or(|t| t.is_none_or(|t| t == owner))
+        });
+        for (target, event) in std::mem::take(&mut self.files.paste_events) {
+            if target.as_ref().is_none_or(|t| *t == owner) {
+                raw.events.push(event);
+            }
+        }
         if let Some(at) = self.ui.shot_pointer.filter(|_| self.shots.is_some()) {
             raw.events.push(egui::Event::PointerMoved(at));
         }
@@ -5041,6 +5112,475 @@ pub(crate) mod tests {
         raw(&ctx, &mut app, vec![]);
         assert_eq!(app.client.state.selected_thread(), Some(&parser));
         assert_eq!(app.ui.rename.as_ref().map(|(k, _)| k), Some(&parser), "Rename is for parser");
+    }
+
+    /// Fix open, its composer and Search drawn, clipboard reads held until the test answers.
+    fn held_paste_fixture(ctx: &egui::Context, app: &mut YaacApp) -> (DraftRef, egui::Pos2, egui::Pos2) {
+        app.files.held_pastes = Some(std::collections::VecDeque::new());
+        composer_and_search(ctx, app)
+    }
+
+    fn click(ctx: &egui::Context, app: &mut YaacApp, at: egui::Pos2) {
+        raw(ctx, app, vec![egui::Event::PointerMoved(at), button(at, true)]);
+        raw(ctx, app, vec![button(at, false)]);
+    }
+
+    fn answer_paste(ctx: &egui::Context, app: &mut YaacApp, text: &str) {
+        app.files.complete_held_paste(crate::files::Clip::Text(text.into()));
+        // What `logic` does before a frame: the worker's answer arrives.
+        app.pump_files();
+        for _ in 0..3 {
+            raw(ctx, app, vec![]);
+        }
+    }
+
+    /// Rename open on fix with its field focused.
+    fn rename_open(ctx: &egui::Context, app: &mut YaacApp) {
+        app.ui.rename = Some((threads::fix(), "Fix frame decoder".into()));
+        for _ in 0..2 {
+            raw(ctx, app, vec![]);
+        }
+        assert!(dialog_focus(ctx, "rename", "field.title"), "Rename opens on its field");
+    }
+
+    /// Review 2, round 12: a clipboard reply goes only to the destination that asked. Ctrl+V in
+    /// Rename's field, Esc, a click in the composer (then, separately, in Search) before the
+    /// reply: the reply is dropped — the draft and Search stay empty.
+    #[test]
+    fn a_paste_reply_after_its_dialog_closed_is_dropped() {
+        for into_search in [false, true] {
+            let ctx = egui::Context::default();
+            let mut app = demo_app(&ctx);
+            let (d, composer, search) = held_paste_fixture(&ctx, &mut app);
+            rename_open(&ctx, &mut app);
+            raw(&ctx, &mut app, vec![press(Key::V, CTRL)]);
+            raw(&ctx, &mut app, vec![press(Key::Escape, Modifiers::NONE)]);
+            raw(&ctx, &mut app, vec![]);
+            assert!(app.ui.rename.is_none(), "Esc closed Rename");
+            click(&ctx, &mut app, if into_search { search } else { composer });
+            answer_paste(&ctx, &mut app, "clipboard-probe");
+            assert!(app.client.draft(&d).is_none_or(|x| x.text.is_empty()), "the draft stays empty (search: {into_search})");
+            assert!(app.ui.search.is_empty(), "Search stays empty (search: {into_search})");
+        }
+    }
+
+    /// Review 2, round 12: with Rename still open, the reply lands in its field, once.
+    #[test]
+    fn a_paste_reply_lands_once_in_the_dialog_that_asked() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        let (d, _, _) = held_paste_fixture(&ctx, &mut app);
+        rename_open(&ctx, &mut app);
+        raw(&ctx, &mut app, vec![press(Key::V, CTRL)]);
+        answer_paste(&ctx, &mut app, "-probe");
+        let title = app.ui.rename.as_ref().map(|(_, t)| t.clone()).expect("Rename still open");
+        assert_eq!(title.matches("-probe").count(), 1, "once: {title:?}");
+        assert!(app.client.draft(&d).is_none_or(|x| x.text.is_empty()), "nothing in the draft");
+    }
+
+    /// Review 2, round 12: a reply for the composer of a thread no longer shown is dropped.
+    #[test]
+    fn a_paste_reply_after_the_thread_switched_is_dropped() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        let (d, composer, _) = held_paste_fixture(&ctx, &mut app);
+        click(&ctx, &mut app, composer);
+        raw(&ctx, &mut app, vec![press(Key::V, CTRL)]);
+        app.apply(vec![Action::Open(threads::parser())]);
+        for _ in 0..2 {
+            raw(&ctx, &mut app, vec![]);
+        }
+        let other = DraftRef::Thread(threads::parser());
+        ctx.memory_mut(|m| m.request_focus(crate::composer::composer_id(&other)));
+        raw(&ctx, &mut app, vec![]);
+        answer_paste(&ctx, &mut app, "clipboard-probe");
+        assert!(app.client.draft(&d).is_none_or(|x| x.text.is_empty()), "not into fix's draft");
+        assert!(app.client.draft(&other).is_none_or(|x| x.text.is_empty()), "nor parser's");
+    }
+
+    /// Review 2, round 12: a file reply goes to the thread and composer that asked — after a
+    /// switch to parser, the file still becomes a chip in fix's draft, none in parser's.
+    #[test]
+    fn a_file_paste_reply_goes_to_the_draft_that_asked() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        let (d, composer, _) = held_paste_fixture(&ctx, &mut app);
+        click(&ctx, &mut app, composer);
+        raw(&ctx, &mut app, vec![press(Key::V, CTRL)]);
+        app.apply(vec![Action::Open(threads::parser())]);
+        raw(&ctx, &mut app, vec![]);
+        let trace = std::env::temp_dir().join("yaac-paste-trace.log");
+        app.files.complete_held_paste(crate::files::Clip::Files(vec![trace.to_string_lossy().into_owned()]));
+        app.pump_files();
+        raw(&ctx, &mut app, vec![]);
+        assert_eq!(app.client.draft(&d).map(|x| x.attachments.len()), Some(1), "one chip in fix's draft");
+        assert!(app.client.draft(&DraftRef::Thread(threads::parser())).is_none_or(|x| x.attachments.is_empty()), "none in parser's");
+    }
+
+    /// Review 2, round 12: two Ctrl+V before the first reply: each reply lands once, in order.
+    #[test]
+    fn two_pastes_before_the_first_reply_each_land_once() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        let (d, composer, _) = held_paste_fixture(&ctx, &mut app);
+        click(&ctx, &mut app, composer);
+        raw(&ctx, &mut app, vec![press(Key::V, CTRL)]);
+        raw(&ctx, &mut app, vec![press(Key::V, CTRL)]);
+        answer_paste(&ctx, &mut app, "one");
+        answer_paste(&ctx, &mut app, "two");
+        assert_eq!(app.client.draft(&d).map(|x| x.text.clone()).as_deref(), Some("onetwo"));
+    }
+
+    /// Settings → Keyboard recording the Commander's key, fix behind it. Returns the Back to
+    /// threads button's centre.
+    fn recording_commander(ctx: &egui::Context, app: &mut YaacApp) -> egui::Pos2 {
+        crate::anchors::enable(true);
+        app.apply(vec![Action::Open(threads::fix())]);
+        app.ui.settings = true;
+        app.ui.settings_page = yaac_core::settings::Page::Keyboard;
+        app.ui.set.keys.recording = Some(yaac_core::commands::Cmd::Commander);
+        for _ in 0..2 {
+            raw(ctx, app, vec![]);
+        }
+        crate::anchors::snapshot(ctx).get("settings.back").map(|a| a.visual.center()).expect("Back to threads")
+    }
+
+    /// Review 2, round 12: the recorder never takes a key unseen. Recording the Commander's
+    /// key, Back to threads closes Settings — capture ends; then parser's row menu → Delete…
+    /// clicked with Backspace on the release: Delete opens and the Commander keeps its key.
+    #[test]
+    fn the_recorder_ends_when_its_page_leaves() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        let back = recording_commander(&ctx, &mut app);
+        let before = app.ui.bindings.label(yaac_core::commands::Cmd::Commander);
+        click(&ctx, &mut app, back);
+        raw(&ctx, &mut app, vec![]);
+        assert!(!app.ui.settings, "Back to threads closed Settings");
+        assert!(app.ui.set.keys.recording.is_none(), "capture ended with its page");
+        let parser = threads::parser();
+        click_row(&ctx, &mut app, &parser, egui::PointerButton::Secondary, Modifiers::NONE);
+        raw(&ctx, &mut app, vec![]);
+        let at = crate::anchors::snapshot(&ctx).get("menu.item.delete").map(|a| a.visual.center()).expect("the row menu's Delete…");
+        raw(&ctx, &mut app, vec![egui::Event::PointerMoved(at), button(at, true)]);
+        raw(&ctx, &mut app, vec![button(at, false), press(Key::Backspace, Modifiers::NONE)]);
+        raw(&ctx, &mut app, vec![]);
+        assert!(app.ui.delete.is_some(), "Delete opened");
+        assert_eq!(app.ui.bindings.label(yaac_core::commands::Cmd::Commander), before, "the Commander keeps its key");
+    }
+
+    /// Review 2, round 12: a chord in the batch of the click that leaves the recorder is not
+    /// recorded; it goes, once, to what holds the keys after the click. Recording the
+    /// Commander's key, Back to threads released with Ctrl+K: Settings closes, nothing is
+    /// recorded (no conflict), and Ctrl+K ends exactly as when it comes a frame after the click.
+    #[test]
+    fn a_chord_with_the_click_that_leaves_the_recorder_is_not_recorded() {
+        let mut outcome = Vec::new();
+        for same_batch in [true, false] {
+            let ctx = egui::Context::default();
+            let mut app = demo_app(&ctx);
+            let back = recording_commander(&ctx, &mut app);
+            let before = app.ui.bindings.label(yaac_core::commands::Cmd::Commander);
+            raw(&ctx, &mut app, vec![egui::Event::PointerMoved(back), button(back, true)]);
+            if same_batch {
+                raw(&ctx, &mut app, vec![button(back, false), press(Key::K, CTRL)]);
+            } else {
+                raw(&ctx, &mut app, vec![button(back, false)]);
+                raw(&ctx, &mut app, vec![press(Key::K, CTRL)]);
+            }
+            for _ in 0..3 {
+                raw(&ctx, &mut app, vec![]);
+            }
+            assert!(!app.ui.settings && app.ui.set.keys.recording.is_none());
+            assert_eq!(app.ui.bindings.label(yaac_core::commands::Cmd::Commander), before, "nothing recorded (same batch: {same_batch})");
+            assert!(app.ui.set.keys.conflict.is_none(), "no hidden conflict (same batch: {same_batch})");
+            outcome.push((ctx.memory(|m| m.focused()), app.ui.focus_search, app.client.state.selected_thread().cloned()));
+        }
+        assert_eq!(outcome[0], outcome[1], "Ctrl+K in the click's batch ends as when it comes a frame later");
+    }
+
+    /// Fix with its terminal panel open on a session; Search focused. Returns the session and
+    /// the grid's centre.
+    fn terminal_open_on_fix(ctx: &egui::Context, app: &mut YaacApp) -> (u64, egui::Pos2) {
+        let fix = threads::fix();
+        with_terminals(app, &fix);
+        let sid = app.browsers.terms.insert(&fix, None, "/work".into());
+        app.browsers.terms.detach_demo(sid);
+        app.browsers.terms.panels.insert(fix.clone(), crate::terminal::Panel { tabs: vec![sid], active: sid, open: true, maximised: false });
+        app.apply(vec![Action::Open(fix)]);
+        for _ in 0..3 {
+            raw(ctx, app, vec![]);
+        }
+        let search = ctx.read_response(crate::sidebar::search_field_id()).map(|r| r.rect.center()).expect("Search");
+        click(ctx, app, search);
+        assert_eq!(ctx.memory(|m| m.focused()), Some(crate::sidebar::search_field_id()));
+        let grid = ctx.read_response(crate::terminal_ui::widget_id(sid)).map(|r| r.rect.center()).expect("the grid");
+        (sid, grid)
+    }
+
+    /// Review 2, round 12: a key taken against the old focus reaches the new one, once.
+    /// Search focused; a press in the terminal grid, released with Ctrl+Down: the grid has the
+    /// focus and the shell gets `ESC [ 1 ; 5 B` exactly once (as when Ctrl+Down follows a frame
+    /// later); the thread stays fix.
+    #[test]
+    fn a_key_with_the_click_that_focuses_the_terminal_reaches_the_terminal_once() {
+        for same_batch in [true, false] {
+            let ctx = egui::Context::default();
+            let mut app = demo_app(&ctx);
+            let (sid, grid) = terminal_open_on_fix(&ctx, &mut app);
+            raw(&ctx, &mut app, vec![egui::Event::PointerMoved(grid), button(grid, true)]);
+            if same_batch {
+                raw(&ctx, &mut app, vec![button(grid, false), press(Key::ArrowDown, CTRL)]);
+            } else {
+                raw(&ctx, &mut app, vec![button(grid, false)]);
+                raw(&ctx, &mut app, vec![press(Key::ArrowDown, CTRL)]);
+            }
+            for _ in 0..2 {
+                raw(&ctx, &mut app, vec![]);
+            }
+            assert!(crate::terminal_ui::focused(&ctx), "the grid has the focus");
+            assert_eq!(app.browsers.terms.get(sid).unwrap().typed_log, b"\x1b[1;5B".to_vec(), "exactly once (same batch: {same_batch})");
+            assert_eq!(app.client.state.selected_thread(), Some(&threads::fix()), "the thread stays (same batch: {same_batch})");
+        }
+    }
+
+    /// Review 2, round 12: the same with a text field as the winner: Search focused, a click
+    /// in the composer released with F2 and a letter: the letter lands once, F2 renames
+    /// nothing (a plain key is the field's), as when they follow a frame later.
+    #[test]
+    fn a_key_with_the_click_that_focuses_a_field_reaches_the_field_once() {
+        for same_batch in [true, false] {
+            let ctx = egui::Context::default();
+            let mut app = demo_app(&ctx);
+            let (d, composer, search) = composer_and_search(&ctx, &mut app);
+            click(&ctx, &mut app, search);
+            raw(&ctx, &mut app, vec![egui::Event::PointerMoved(composer), button(composer, true)]);
+            let keys_ = vec![press(Key::F2, Modifiers::NONE), egui::Event::Text("q".into())];
+            if same_batch {
+                let mut e = vec![button(composer, false)];
+                e.extend(keys_);
+                raw(&ctx, &mut app, e);
+            } else {
+                raw(&ctx, &mut app, vec![button(composer, false)]);
+                raw(&ctx, &mut app, keys_);
+            }
+            for _ in 0..2 {
+                raw(&ctx, &mut app, vec![]);
+            }
+            assert_eq!(app.client.draft(&d).map(|x| x.text.clone()).as_deref(), Some("q"), "once (same batch: {same_batch})");
+            assert!(app.ui.rename.is_none(), "F2 renamed nothing (same batch: {same_batch})");
+        }
+    }
+
+    /// Review 2, round 12: modal ownership keeps priority over the new focus. A paste waiting
+    /// on fix's closed panel; the composer's terminal button released with Ctrl+Down: the
+    /// question owns the batch — the shell gets nothing, the thread stays.
+    #[test]
+    fn a_key_with_a_click_that_reveals_a_dialog_is_the_dialogs_not_the_terminals() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        let (sid, at) = hidden_paste_on_fix(&ctx, &mut app);
+        raw(&ctx, &mut app, vec![egui::Event::PointerMoved(at), button(at, true)]);
+        raw(&ctx, &mut app, vec![button(at, false), press(Key::ArrowDown, CTRL)]);
+        for _ in 0..2 {
+            raw(&ctx, &mut app, vec![]);
+        }
+        assert!(paste_cancel_focused(&ctx), "the question has the keys");
+        assert!(app.browsers.terms.get(sid).unwrap().typed_log.is_empty(), "the shell got nothing");
+        assert_eq!(app.client.state.selected_thread(), Some(&threads::fix()));
+    }
+
+    /// Review 2, round 12 — the general statement: **a key event has exactly one receiver,
+    /// decided after the batch's pointer effects — the dialog that owns the window, else the
+    /// widget that holds the focus then (for the keys it takes), else the shortcut dispatcher —
+    /// and an asynchronous reply is delivered only to the destination that requested it.**
+    /// Every source (a key in the release batch of the click that settles the receiver, a key
+    /// the next frame, a clipboard reply) against every receiver (a dialog, a text field, the
+    /// terminal, the chord recorder, nothing focused): who received it, exactly once.
+    #[test]
+    fn every_key_and_reply_has_exactly_one_receiver() {
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum Source { ReleaseBatch, NextFrame, Reply }
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum Winner { Dialog, Field, Terminal, Recorder, Nothing }
+        use yaac_core::commands::Cmd;
+        for winner in [Winner::Dialog, Winner::Field, Winner::Terminal, Winner::Recorder, Winner::Nothing] {
+            for source in [Source::ReleaseBatch, Source::NextFrame, Source::Reply] {
+                let cell = format!("{winner:?} × {source:?}");
+                let ctx = egui::Context::default();
+                let mut app = demo_app(&ctx);
+                app.files.held_pastes = Some(std::collections::VecDeque::new());
+                let fix = threads::fix();
+                // Settle the receiver with a click (its release carries the key in the
+                // release-batch source), then send the key or ask for the paste.
+                let send = |ctx: &egui::Context, app: &mut YaacApp, at: egui::Pos2, key: Vec<egui::Event>| {
+                    raw(ctx, app, vec![egui::Event::PointerMoved(at), button(at, true)]);
+                    match source {
+                        Source::ReleaseBatch => {
+                            let mut e = vec![button(at, false)];
+                            e.extend(key);
+                            raw(ctx, app, e);
+                        }
+                        Source::NextFrame | Source::Reply => {
+                            raw(ctx, app, vec![button(at, false)]);
+                            raw(ctx, app, key);
+                        }
+                    }
+                    for _ in 0..2 {
+                        raw(ctx, app, vec![]);
+                    }
+                };
+                let ctrl_down = || vec![press(Key::ArrowDown, CTRL)];
+                let ctrl_v = || vec![press(Key::V, CTRL)];
+                match winner {
+                    Winner::Dialog => {
+                        let (d, _, _) = composer_and_search(&ctx, &mut app);
+                        rename_open(&ctx, &mut app);
+                        let field = crate::ux_dialog::part_rect(&ctx, "rename", "field.title").expect("Rename's field").center();
+                        let title = || app.ui.rename.as_ref().map(|(_, t)| t.clone());
+                        let before = title();
+                        send(&ctx, &mut app, field, if source == Source::Reply { ctrl_v() } else { ctrl_down() });
+                        if source == Source::Reply {
+                            answer_paste(&ctx, &mut app, "-P");
+                            let t = app.ui.rename.as_ref().map(|(_, t)| t.clone()).unwrap_or_default();
+                            assert_eq!(t.matches("-P").count(), 1, "{cell}: the reply lands once in the dialog: {t:?}");
+                            assert!(app.client.draft(&d).is_none_or(|x| x.text.is_empty()), "{cell}: and nowhere else");
+                        } else {
+                            assert_eq!(app.ui.rename.as_ref().map(|(_, t)| t.clone()), before, "{cell}: the dialog consumes the key");
+                        }
+                        assert_eq!(app.client.state.selected_thread(), Some(&fix), "{cell}: the window did not act");
+                    }
+                    Winner::Field => {
+                        let (d, composer, search) = composer_and_search(&ctx, &mut app);
+                        click(&ctx, &mut app, search);
+                        if source == Source::Reply {
+                            send(&ctx, &mut app, composer, ctrl_v());
+                            answer_paste(&ctx, &mut app, "P");
+                            assert_eq!(app.client.draft(&d).map(|x| x.text.clone()).as_deref(), Some("P"), "{cell}: once, in the composer");
+                            assert!(app.ui.search.is_empty(), "{cell}: not in Search");
+                        } else {
+                            send(&ctx, &mut app, composer, vec![press(Key::F2, Modifiers::NONE), egui::Event::Text("q".into())]);
+                            assert_eq!(app.client.draft(&d).map(|x| x.text.clone()).as_deref(), Some("q"), "{cell}: the field's letter, once");
+                            assert!(app.ui.rename.is_none(), "{cell}: the plain key was the field's, not Rename");
+                        }
+                        assert_eq!(app.client.state.selected_thread(), Some(&fix));
+                    }
+                    Winner::Terminal => {
+                        let (sid, grid) = terminal_open_on_fix(&ctx, &mut app);
+                        if source == Source::Reply {
+                            send(&ctx, &mut app, grid, vec![]);
+                            crate::terminal_ui::complete_paste(&ctx, sid, "P");
+                            for _ in 0..2 {
+                                raw(&ctx, &mut app, vec![]);
+                            }
+                            assert_eq!(app.browsers.terms.get(sid).unwrap().typed_log, b"P".to_vec(), "{cell}: the reply, once, in the terminal that asked");
+                        } else {
+                            send(&ctx, &mut app, grid, ctrl_down());
+                            assert_eq!(app.browsers.terms.get(sid).unwrap().typed_log, b"\x1b[1;5B".to_vec(), "{cell}: the shell gets the key once");
+                        }
+                        assert_eq!(app.client.state.selected_thread(), Some(&fix), "{cell}: the window did not act");
+                    }
+                    Winner::Recorder => {
+                        recording_commander(&ctx, &mut app);
+                        let blank = egui::pos2(1380.0, 880.0);
+                        let chord = if source == Source::Reply { ctrl_v() } else { vec![press(Key::J, Modifiers { alt: true, ..CTRL })] };
+                        send(&ctx, &mut app, blank, chord);
+                        if source == Source::Reply {
+                            // Ctrl+V is Paste's: the recorder takes it and flags the conflict.
+                            let flagged = app.ui.set.keys.conflict.as_ref().map(|(cmd, chord, _)| (*cmd, crate::commander::chord_of(Key::V, CTRL) == *chord));
+                            assert_eq!(flagged, Some((Cmd::Commander, true)), "{cell}: the recorder took Ctrl+V, once");
+                        } else {
+                            assert_eq!(app.ui.bindings.label(Cmd::Commander), "Ctrl+Alt+J", "{cell}: recorded once");
+                        }
+                        assert!(app.ui.set.keys.recording.is_none(), "{cell}: the recorder took one key");
+                        assert!(app.files.held_pastes.as_ref().is_some_and(std::collections::VecDeque::is_empty), "{cell}: no clipboard read");
+                    }
+                    Winner::Nothing => {
+                        let (d, _, _) = composer_and_search(&ctx, &mut app);
+                        let row = app.ui.list_rows.iter().find(|(k, _)| *k == fix).map(|(_, r)| r.center()).expect("fix's row");
+                        let order = crate::commander::sidebar_order(&app);
+                        let next = order.iter().position(|k| *k == fix).and_then(|i| order.get(i + 1)).cloned();
+                        if source == Source::Reply {
+                            send(&ctx, &mut app, row, ctrl_v());
+                            answer_paste(&ctx, &mut app, "P");
+                            assert!(app.client.draft(&d).is_none_or(|x| x.text.is_empty()) && app.ui.search.is_empty(), "{cell}: no field asked; nothing receives it");
+                            assert_eq!(app.client.state.selected_thread(), Some(&fix));
+                        } else {
+                            send(&ctx, &mut app, row, ctrl_down());
+                            assert_eq!(app.client.state.selected_thread(), next.as_ref(), "{cell}: the dispatcher moved one thread, once");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Review 2, round 12: in a batch with a click, the keys the open Commander would take go to
+    /// the receiver after the click. Opened from the composer holding "ab"; a backdrop click
+    /// released with Down and Enter: the Commander closes and runs nothing, and the batch ends
+    /// exactly as when those keys come a frame after the click.
+    #[test]
+    fn keys_with_the_click_that_closes_the_commander_reach_the_next_receiver() {
+        let mut outcome = Vec::new();
+        for same_batch in [true, false] {
+            let ctx = egui::Context::default();
+            let mut app = demo_app(&ctx);
+            let (d, composer, _) = composer_and_search(&ctx, &mut app);
+            click(&ctx, &mut app, composer);
+            raw(&ctx, &mut app, vec![egui::Event::Text("ab".into())]);
+            let running = app.ui.ordering.running_only;
+            raw(&ctx, &mut app, vec![press(Key::Space, CTRL)]);
+            raw(&ctx, &mut app, vec![]);
+            assert!(app.ui.commander.is_some(), "the Commander is open");
+            let backdrop = egui::pos2(1390.0, 890.0);
+            let keys_ = vec![press(Key::ArrowDown, Modifiers::NONE), press(Key::Enter, Modifiers::NONE)];
+            raw(&ctx, &mut app, vec![egui::Event::PointerMoved(backdrop), button(backdrop, true)]);
+            if same_batch {
+                let mut e = vec![button(backdrop, false)];
+                e.extend(keys_);
+                raw(&ctx, &mut app, e);
+            } else {
+                raw(&ctx, &mut app, vec![button(backdrop, false)]);
+                raw(&ctx, &mut app, keys_);
+            }
+            for _ in 0..2 {
+                raw(&ctx, &mut app, vec![]);
+            }
+            assert!(app.ui.commander.is_none(), "the backdrop click closed it (same batch: {same_batch})");
+            assert_eq!(app.ui.ordering.running_only, running, "no Commander item ran (same batch: {same_batch})");
+            outcome.push((ctx.memory(|m| m.focused()), app.client.draft(&d).map(|x| x.text.clone()), app.client.state.selected_thread().cloned(), app.ui.rename.is_some()));
+        }
+        assert_eq!(outcome[0], outcome[1], "the same batch ends as when the keys come a frame later");
+    }
+
+    /// Review 2, round 12: Esc with a click that closes a row menu goes to what holds the keys
+    /// after the click. Search holds "in" (CI stays listed); CI's menu open; a click in Search released with
+    /// Esc: the menu closes and Esc clears Search — exactly as when Esc comes a frame later.
+    #[test]
+    fn esc_with_the_click_that_closes_a_menu_reaches_the_next_receiver() {
+        for same_batch in [true, false] {
+            let ctx = egui::Context::default();
+            let mut app = demo_app(&ctx);
+            let (_, _, search) = composer_and_search(&ctx, &mut app);
+            click(&ctx, &mut app, search);
+            raw(&ctx, &mut app, vec![egui::Event::Text("in".into())]);
+            assert_eq!(app.ui.search, "in");
+            click_row(&ctx, &mut app, &threads::ci(), egui::PointerButton::Secondary, Modifiers::NONE);
+            raw(&ctx, &mut app, vec![]);
+            assert!(app.ui.menu.is_some(), "CI's menu is open");
+            raw(&ctx, &mut app, vec![egui::Event::PointerMoved(search), button(search, true)]);
+            if same_batch {
+                raw(&ctx, &mut app, vec![button(search, false), press(Key::Escape, Modifiers::NONE)]);
+            } else {
+                raw(&ctx, &mut app, vec![button(search, false)]);
+                raw(&ctx, &mut app, vec![press(Key::Escape, Modifiers::NONE)]);
+            }
+            for _ in 0..2 {
+                raw(&ctx, &mut app, vec![]);
+            }
+            assert!(app.ui.menu.is_none(), "the menu closed (same batch: {same_batch})");
+            assert_eq!(app.ui.search, "", "Esc reached Search and cleared it (same batch: {same_batch})");
+        }
     }
 
     /// Review 2, round 6: the pass a dialog closes in is still its own. One batch with Esc (it
