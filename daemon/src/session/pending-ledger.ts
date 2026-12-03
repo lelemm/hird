@@ -12,6 +12,8 @@ export class PendingLedger<Entry> {
   private readonly prefix: string;
   private sequence = 0;
   private primarySeen = false;
+  private primaryWasEmpty = false;
+  private spilled = false;
   private unknown = false;
   private blocked: string | undefined;
 
@@ -21,12 +23,14 @@ export class PendingLedger<Entry> {
     private readonly key: (entry: Entry) => string,
     private readonly identity: (entry: Entry) => string = key,
     private readonly overlay: (previous: Entry, current: Entry) => Entry = (_previous, current) => current,
+    private readonly spillDirectory?: string,
   ) {
     this.witness = `${file}.pending-recovery`;
     this.prefix = basename(this.witness) + ".";
   }
 
   get isUnknown(): boolean { return this.unknown; }
+  get hasSpill(): boolean { return this.spilled; }
 
   private read(file: string): Entry[] | undefined {
     const entries = readJson<unknown>(file);
@@ -49,9 +53,9 @@ export class PendingLedger<Entry> {
     return consistent;
   }
 
-  private syncDirectory(): void {
+  private syncDirectory(file: string): void {
     if (process.platform === "win32") return;
-    const directory = fsio.openSync(dirname(this.file), "r");
+    const directory = fsio.openSync(dirname(file), "r");
     try { fsyncSync(directory); } finally { closeSync(directory); }
   }
 
@@ -65,13 +69,13 @@ export class PendingLedger<Entry> {
       if (JSON.stringify(observed) !== JSON.stringify(entries)) throw error;
       // A reported rename failure can still have published the intended bytes.
     }
-    try { this.syncDirectory(); }
+    try { this.syncDirectory(file); }
     catch { throw new PendingWriteUncertain(`Could not confirm that the write to ${file} reached storage.`); }
   }
 
-  private segments(): string[] {
+  private segments(directory: string): string[] {
     let names: string[];
-    try { names = readdirSync(dirname(this.file)); }
+    try { names = readdirSync(directory); }
     catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
       throw error;
@@ -82,21 +86,23 @@ export class PendingLedger<Entry> {
       const suffix = name.slice(this.prefix.length);
       if (!/^\d{16}-[a-zA-Z0-9_-]+(?:\.initial)?\.json$/.test(suffix)) continue;
       this.sequence = Math.max(this.sequence, Number(suffix.slice(0, 16)));
-      segments.push(join(dirname(this.file), name));
+      segments.push(join(directory, name));
     }
     return segments;
   }
 
-  private stage(changes: Entry[], initializesPrimary = false): void {
+  private stage(changes: Entry[], initializesPrimary = false, directory = dirname(this.file)): void {
     const sequence = String(++this.sequence).padStart(16, "0");
     // This segment can reconstruct a primary whose absence was verified before
     // its first request. Other segments still depend on the older primary.
     const suffix = initializesPrimary ? ".initial.json" : ".json";
-    const file = join(dirname(this.file), this.prefix + sequence + "-" + randomId("") + suffix);
+    const file = join(directory, this.prefix + sequence + "-" + randomId("") + suffix);
     this.write(file, changes);
   }
 
-  private recover(allowWitness: boolean, onStaged = (entry: Entry) => entry): Entry[] {
+  private recover(
+    allowWitness: boolean, onStaged = (entry: Entry) => entry, admit?: Entry,
+  ): { entries: Entry[]; installed: boolean } {
     const confirming = this.unknown;
     this.unknown = true;
     this.blocked = undefined;
@@ -110,11 +116,20 @@ export class PendingLedger<Entry> {
     const files: string[] = [];
     const entries = new Map<string, Entry>();
     let consistent = true;
+    let installed = false;
     try {
       // Discover names before reading old content so new segments follow all
       // existing generations, including one with unreadable bytes.
-      const segments = this.segments();
+      const spill = this.spillDirectory ? this.segments(this.spillDirectory) : [];
+      this.spilled = spill.length > 0;
+      const segments = [...this.segments(dirname(this.file)), ...spill]
+        .sort((a, b) => {
+          const left = basename(a);
+          const right = basename(b);
+          return left === right ? 0 : left < right ? -1 : 1;
+        });
       const base = read(this.file);
+      if (base === undefined && this.primarySeen) this.blocked ??= this.file;
       this.primarySeen ||= base !== undefined;
       const old = read(this.witness);
       if (old !== undefined) files.push(this.witness);
@@ -126,53 +141,76 @@ export class PendingLedger<Entry> {
         if (more === undefined) this.blocked ??= segment;
         else consistent = this.merge(entries, more.map(onStaged)) && consistent;
       }
+      if (admit !== undefined) consistent = this.merge(entries, [admit]) && consistent;
       const recovered = [...entries.values()];
       if (this.blocked || !consistent) {
         if (allowWitness && this.blocked === this.file && !files.length) this.stage([]);
-        return recovered;
+        return { entries: recovered, installed };
       }
-      if (files.length) {
-        const initializesPrimary = !this.primarySeen && old === undefined && segments[0]?.endsWith(".initial.json");
+      if (files.length || admit !== undefined) {
+        const initializesPrimary = !this.primarySeen && old === undefined &&
+          (segments[0]?.endsWith(".initial.json") || (!files.length && this.primaryWasEmpty));
         if (base === undefined && !initializesPrimary) {
           // Without recorded evidence of an empty origin, the older primary
           // must be recovered before we can authorize writes or retention.
           this.blocked = this.file;
-          return recovered;
+          return { entries: recovered, installed };
         }
         this.write(this.file, recovered);
+        installed = true;
         this.primarySeen = true;
         // Retire an ordered prefix so the tail still replays idempotently if
         // recovery stops between removing two files.
         for (const file of files) {
           unlinkSync(file);
-          this.syncDirectory();
+          this.syncDirectory(file);
         }
+        this.spilled = false;
       } else if (confirming && base !== undefined) {
         // A previous rename without a directory acknowledgement can only be
         // reconciled after the current contents have reached stable storage.
-        this.syncDirectory();
+        this.syncDirectory(this.file);
       }
       this.unknown = false;
     } catch { /* The original and any surviving segments still own recovery. */ }
-    return [...entries.values()];
+    return { entries: [...entries.values()], installed };
   }
 
-  load(onStaged?: (entry: Entry) => Entry): Entry[] { return this.recover(true, onStaged); }
+  load(onStaged?: (entry: Entry) => Entry): Entry[] { return this.recover(true, onStaged).entries; }
+
+  retryRecovery(): Entry[] {
+    return this.recover(false).entries;
+  }
 
   /** A native request has already arrived. Commit the full change before any
    * primary replacement, so a held file cannot prevent acknowledgement. */
-  record(change: Entry): Entry[] | undefined {
-    let initializesPrimary = false;
+  record(change: Entry, onPrimaryFallback = (entry: Entry) => entry): Entry[] | undefined {
     if (!this.unknown && !this.primarySeen) {
       try {
         this.primarySeen = this.read(this.file) !== undefined;
-        initializesPrimary = !this.primarySeen;
+        this.primaryWasEmpty = !this.primarySeen;
       } catch {
         this.blocked = this.file;
       }
     }
     this.unknown = true;
-    return this.saveStaged([change], initializesPrimary);
+    try {
+      return this.saveStaged([change], !this.primarySeen && this.primaryWasEmpty);
+    } catch (error) {
+      // If a segment may have landed, reconcile it by identity alongside the
+      // incoming record. The primary is writable only after all evidence reads.
+      const recovered = this.recover(false, undefined, onPrimaryFallback(change));
+      if (recovered.installed) return recovered.entries;
+      throw error;
+    }
+  }
+
+  /** Retain an unavoidable provider event independently of the ledger paths. */
+  spill(change: Entry): void {
+    if (!this.spillDirectory) throw new Error("No fallback directory for this ledger");
+    this.unknown = true;
+    this.stage([change], !this.primarySeen && this.primaryWasEmpty, this.spillDirectory);
+    this.spilled = true;
   }
 
   save(current: Entry[], changes: Entry[]): Entry[] | undefined {
@@ -198,6 +236,6 @@ export class PendingLedger<Entry> {
       catch { return undefined; }
     }
     const combined = this.recover(false);
-    return this.unknown ? undefined : combined;
+    return this.unknown ? undefined : combined.entries;
   }
 }

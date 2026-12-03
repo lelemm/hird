@@ -346,12 +346,16 @@ answerable if the native session is still present. Otherwise its history remains
 available and YAAC explains why the harness cannot accept an answer.
 
 An unreadable queue or request ledger, or a request ledger that cannot be
-replaced, blocks retention. YAAC stages each native request durably before
-replacing the primary. If replacement fails, the staged request remains
-visible and recoverable. A request recovered from staging remains pending
-until YAAC can confirm its settlement with the harness. During an outage,
-new queued work also uses a separate recovery segment. YAAC resumes using the
-complete ledger after reconciling the primary and all outstanding segments. A queued message becomes eligible
+replaced, blocks retention. YAAC normally stages each native request before
+replacing the primary. If staging fails, it tries the verified primary
+directly. If both paths fail, YAAC reports a storage stall, preserves the
+request in the thread's separate recovery directory when writable, and
+retries storage. While all destinations are unavailable, the running daemon
+retains the request in memory and waits for a durable write before publishing
+it. A request recovered this way remains pending until the harness confirms
+its settlement. During an outage, new queued work also uses a separate
+recovery segment. YAAC resumes using the complete ledger after reconciling
+the primary and all outstanding segments. A queued message becomes eligible
 for delivery only after durable admission. If its admission is uncertain,
 checking the original operation ID can reconcile it. Recovery never
 re-sends a message whose delivery is uncertain.

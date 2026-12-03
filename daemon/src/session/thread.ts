@@ -208,6 +208,13 @@ export interface RequestRecord {
   resolution?: RequestResolution | null;
 }
 
+function retainPendingRequest(record: RequestRecord): RequestRecord {
+  if (record.state === "pending" && !record.meshQuestion && record.requestKind !== "meshPermission") {
+    record.recoveredPending = true;
+  }
+  return record;
+}
+
 /** Something that can start work in a thread: the dispatcher's unit. */
 export interface Work {
   origin: TurnOrigin;
@@ -297,7 +304,8 @@ export class ThreadRuntime {
       const request = entry as RequestRecord | null;
       return !!request && typeof request.requestId === "string" && typeof request.state === "string" &&
         typeof request.itemId === "string" && typeof request.turnId === "string" && Array.isArray(request.secretQuestions);
-    }, (entry) => entry.requestId, (entry) => JSON.stringify([entry.requestId, entry.turnId, entry.itemId]));
+    }, (entry) => entry.requestId, (entry) => JSON.stringify([entry.requestId, entry.turnId, entry.itemId]),
+    undefined, path.join(dir, "journal"));
     this.queueLedger = new PendingLedger(path.join(dir, "queue.json"), (entry): entry is QueuedEntry => {
       const queued = entry as QueuedEntry | null;
       return !!queued && typeof queued.queueId === "string" && Array.isArray(queued.input);
@@ -333,17 +341,28 @@ export class ThreadRuntime {
 
   saveRequests(changed: RequestRecord): void {
     if (this.deleted) return;
-    const merged = this.requestLedger.record(changed);
-    for (const record of merged ?? []) {
+    this.mergeRequests(this.requestLedger.record(changed, retainPendingRequest) ?? []);
+  }
+
+  get hasSpilledRequests(): boolean { return this.requestLedger.hasSpill; }
+
+  spillRequest(changed: RequestRecord): void {
+    this.requestLedger.spill(retainPendingRequest(changed));
+  }
+
+  retryRequestLedger(): void {
+    this.mergeRequests(this.requestLedger.retryRecovery());
+  }
+
+  private mergeRequests(records: RequestRecord[]): void {
+    for (const record of records) {
       // Keep live objects used by the original request's waiter.
       if (!this.requests.has(record.requestId)) this.requests.set(record.requestId, record);
     }
   }
 
   loadRequests(): void {
-    const records = this.requestLedger.load((record) =>
-      record.state === "pending" && !record.meshQuestion && record.requestKind !== "meshPermission"
-        ? { ...record, recoveredPending: true } : record);
+    const records = this.requestLedger.load(retainPendingRequest);
     for (const record of records) this.requests.set(record.requestId, record);
   }
 

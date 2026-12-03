@@ -127,6 +127,7 @@ async function within(p: Promise<unknown>, ms: number): Promise<boolean> {
   }
 }
 const SNAPSHOT_MAX = 64;
+const REQUEST_STORAGE_RETRY_MS = 500;
 /** How long a `now` delivery waits for an interrupted turn to end before giving up. */
 const NOW_INTERRUPT_WAIT_MS = 5000;
 /** A running turn whose harness has no such turn (its process is gone), as it is ended. */
@@ -429,6 +430,11 @@ export class Core {
   private readonly retentionAdmissions = new Map<string, number>();
   private readonly legacyRetention = new Set<string>();
   private readonly questionWaiters = new Map<RequestRecord, (answer: RequestResponse | null) => void>();
+  /** Only observed changes with no durable copy are retained in memory here. */
+  private readonly requestStorage = new Map<ThreadRuntime, Map<string, RequestRecord>>();
+  private requestStorageTimer: NodeJS.Timeout | undefined;
+  private closingRequestStorage = false;
+
   private byNative = new NativeIndex();
   /** Harness sub-agents (D151) of each parent, by `nativeKey(instance, parent native)`: thread ids. */
   private subagentKids = new Map<string, Set<string>>();
@@ -738,6 +744,7 @@ export class Core {
       }
       for (const r of rt.requests.values()) this.enqueueQuestionFollowup(rt, r);
       this.updateIndex(rt);
+      if (rt.hasSpilledRequests) this.watchRequestStorage(rt);
     }
   }
 
@@ -889,6 +896,7 @@ export class Core {
       rt.runningCommands.length > 0 ||
       rt.dispatching ||
       rt.pendingRequestCount() > 0 ||
+      this.requestStorage.has(rt) ||
       this.channels.threadHasPending(rt.id) ||
       rt.waiting.size > 0 ||
       rt.queue.length > 0 ||
@@ -1540,7 +1548,7 @@ export class Core {
    */
   private stateOf(rt: ThreadRuntime, depth = 0): ThreadSummary["state"] {
     const r = rt.record;
-    if (rt.pendingRequestCount() > 0 || this.channels.threadHasPending(rt.id)) return "needsAttention";
+    if (rt.pendingRequestCount() > 0 || this.requestStorage.has(rt) || this.channels.threadHasPending(rt.id)) return "needsAttention";
     if (r.hold) return "stopped";
     if (rt.waiting.size > 0) return "waiting";
     if (rt.activeTurn) return "running";
@@ -1743,7 +1751,7 @@ export class Core {
     for (const rt of this.threads.values()) {
       if (rt.deleted) continue;
       if (rt.activeTurn || rt.compactDriver) runningTurns++;
-      pendingRequests += rt.pendingRequestCount();
+      pendingRequests += Math.max(rt.pendingRequestCount(), Number(this.requestStorage.has(rt)));
       runningCommands += rt.runningCommands.length;
     }
     return { runningTurns, pendingRequests, runningCommands };
@@ -3396,7 +3404,7 @@ export class Core {
   }
 
   private pump(rt: ThreadRuntime): void {
-    if (!rt.canDispatch() || this.retentionFencesThread(rt.id) || rt.queueLedgerUnknown || rt.requestLedgerUnknown) return;
+    if (!rt.canDispatch() || this.retentionFencesThread(rt.id) || rt.queueLedgerUnknown || rt.requestLedgerUnknown || this.requestStorage.has(rt)) return;
     // A queue recovered after startup can contain an older, unacknowledged
     // delivery. It has the same no-replay path as recovery during startup.
     for (const entry of rt.userQueue.filter((q) => q.dispatching)) {
@@ -3960,16 +3968,117 @@ export class Core {
     return out;
   }
 
-  private setRequestState(rt: ThreadRuntime, rec: RequestRecord, state: RequestRecord["state"], resolution: RequestResolution | null): void {
-    rec.state = state;
-    if (resolution) rec.resolution = resolution;
-    rt.saveRequests(rec);
-    const ev: ThreadEvent = { type: "requestChanged", itemId: rec.itemId, requestId: rec.requestId, state };
+  private watchRequestStorage(rt: ThreadRuntime): Map<string, RequestRecord> {
+    const existing = this.requestStorage.get(rt);
+    if (existing) return existing;
+    const waiting = new Map<string, RequestRecord>();
+    this.requestStorage.set(rt, waiting);
+    this.requestStorageNotice(rt, "Request storage is stalled. YAAC will keep the request and retry saving it.");
+    this.scheduleRequestStorageRetry();
+    return waiting;
+  }
+
+  private requestStorageNotice(rt: ThreadRuntime, message: string, kind: "warning" | "info" = "warning"): void {
+    try { this.noticeItem(rt, kind, message); }
+    catch (error) { this.opts.log(`thread ${rt.id}: ${message} ${(error as Error).message}`); }
+    this.updateIndex(rt);
+    this.activity.emit();
+  }
+
+  private scheduleRequestStorageRetry(): void {
+    if (this.requestStorageTimer || this.closingRequestStorage || !this.requestStorage.size) return;
+    this.requestStorageTimer = setTimeout(() => {
+      this.requestStorageTimer = undefined;
+      this.retryRequestStorage();
+    }, REQUEST_STORAGE_RETRY_MS);
+    this.requestStorageTimer.unref();
+  }
+
+  /** The provider event already happened. If the ledger is blocked, try the
+   * separate recovery directory, then retain the full change for local retry. */
+  private saveObservedRequest(rt: ThreadRuntime, rec: RequestRecord): boolean {
+    try {
+      rt.saveRequests(rec);
+      this.requestStorage.get(rt)?.delete(rec.requestId);
+      return true;
+    } catch {
+      const waiting = this.watchRequestStorage(rt);
+      try {
+        rt.spillRequest(rec);
+        waiting.delete(rec.requestId);
+        return true;
+      } catch {
+        waiting.set(rec.requestId, rec);
+        return false;
+      }
+    }
+  }
+
+  private retryRequestStorage(): void {
+    for (const [rt, waiting] of this.requestStorage) {
+      if (rt.deleted) {
+        this.requestStorage.delete(rt);
+        continue;
+      }
+      if (rt.hasSpilledRequests || !waiting.size) rt.retryRequestLedger();
+      for (const rec of [...waiting.values()]) {
+        if (!this.saveObservedRequest(rt, rec)) continue;
+        try {
+          if (rec.openingItem) this.publishNativeRequest(rt, rec);
+          else this.publishRequestState(rt, rec, rec.resolution);
+        } catch (error) {
+          waiting.set(rec.requestId, rec);
+          this.opts.log(`thread ${rt.id}: could not publish the saved request: ${(error as Error).message}`);
+        }
+      }
+      if (!waiting.size && !rt.requestLedgerUnknown && !rt.hasSpilledRequests) {
+        this.requestStorage.delete(rt);
+        this.requestStorageNotice(rt, "Request storage recovered.", "info");
+        if (!this.closingRequestStorage && rt.pendingRequestCount() === 0 && rt.canDispatch()) {
+          try { this.afterIdle(rt); }
+          catch (error) { this.opts.log(`thread ${rt.id}: could not resume queued work: ${(error as Error).message}`); }
+        }
+      }
+    }
+    this.scheduleRequestStorageRetry();
+  }
+
+  private publishNativeRequest(rt: ThreadRuntime, rec: RequestRecord): void {
+    const opening = rec.openingItem!;
+    const item = { ...opening, state: rec.state, ...(rec.resolution ? { resolution: rec.resolution } : {}) };
+    this.append(rt, { type: "itemStarted", item }, undefined, true);
+    delete rec.openingItem;
+    this.updateIndex(rt);
+    this.activity.emit();
+    if (rec.state === "pending") this.mesh?.requestRaised(rt, rec);
+  }
+
+  private publishRequestState(rt: ThreadRuntime, rec: RequestRecord, resolution?: RequestResolution | null): void {
+    const ev: ThreadEvent = { type: "requestChanged", itemId: rec.itemId, requestId: rec.requestId, state: rec.state };
     if (resolution) ev.resolution = resolution;
     this.append(rt, ev, undefined, true);
     this.updateIndex(rt);
     this.activity.emit();
     if (rt.pendingRequestCount() === 0) this.mesh?.holdReleased?.(rt);
+  }
+
+  private setRequestState(
+    rt: ThreadRuntime, rec: RequestRecord, state: RequestRecord["state"], resolution: RequestResolution | null,
+    observed = false,
+  ): void {
+    const next = { ...rec, state, ...(resolution ? { resolution } : {}) };
+    if (observed) {
+      Object.assign(rec, next);
+      if (!this.saveObservedRequest(rt, rec)) return;
+      if (rec.openingItem) {
+        this.publishNativeRequest(rt, rec);
+        return;
+      }
+    } else {
+      rt.saveRequests(next);
+      Object.assign(rec, next);
+    }
+    this.publishRequestState(rt, rec, resolution);
   }
 
   async requestRespond(client: ClientLink, p: RequestRespondParams): Promise<void> {
@@ -4029,6 +4138,9 @@ export class Core {
         provider = this.provider(rt);
       } catch (e) {
         throw new NotActed(e as RpcError);
+      }
+      if (this.requestStorage.has(rt)) {
+        throw notActed("pending_work_unknown", "YAAC is recovering request storage. Answer after storage recovers.");
       }
       rec.submittedBy = { key: client.key, host: client.host };
       // Journaled (without the answer) before it is handed over.
@@ -4386,7 +4498,7 @@ export class Core {
 
   private retentionWorkBlockers(rt: ThreadRuntime, unsettledSenders: ReadonlySet<string>): Array<{ code: string; detail: string }> {
     const blockers: Array<{ code: string; detail: string }> = [];
-    if (rt.requestLedgerUnknown || rt.queueLedgerUnknown) {
+    if (rt.requestLedgerUnknown || rt.queueLedgerUnknown || this.requestStorage.has(rt)) {
       blockers.push({ code: "pending_work_unknown", detail: "YAAC could not reconcile this thread's pending-work ledger." });
     }
     if ([...rt.requests.values()].some((request) => request.state !== "resolved" && request.state !== "expired")
@@ -4916,8 +5028,8 @@ export class Core {
           }
           // A mesh permission prompt is yaacd's own, not the harness's: it outlives the turn.
           if (r.requestKind === "meshPermission") continue;
-          if (r.state === "pending") this.setRequestState(rt, r, "expired", null);
-          else if (r.state === "submitted") this.setRequestState(rt, r, "unknown", null);
+          if (r.state === "pending") this.setRequestState(rt, r, "expired", null, true);
+          else if (r.state === "submitted") this.setRequestState(rt, r, "unknown", null, true);
         }
         const status = rt.interruptReason === "update" && ev.status === "interrupted" ? "interruptedByUpdate" : ev.status;
         if (status === "interruptedByUpdate") {
@@ -4993,27 +5105,25 @@ export class Core {
         rec.openingItem = opening;
         rt.requests.set(ev.requestId, rec);
         // Preserve the entire question before publishing it or handing it an answer.
-        rt.saveRequests(rec);
-        const auto = this.automaticApproval(rt, req, ev.mode ?? null, ev.userRule ?? null);
+        if (!this.saveObservedRequest(rt, rec)) return;
+        const auto = this.requestStorage.has(rt) ? null : this.automaticApproval(rt, req, ev.mode ?? null, ev.userRule ?? null);
         if (auto) {
           // A tool approval in a never-ask thread (P342): yaacd answers it. The hand-over is
           // journaled (`submitted`, by yaacd) before it is made, and the item enters the
           // transcript in that state — no window shows it as waiting for the user.
-          rec.automatic = auto.automatic;
-          rec.state = "submitted";
-          rec.resolution = { by: "yaacd", automatic: auto.automatic, answer: auto.answer, at: nowIso() };
-          rt.saveRequests(rec);
+          const submitted: RequestRecord = { ...rec, automatic: auto.automatic, state: "submitted",
+            resolution: { by: "yaacd", automatic: auto.automatic, answer: auto.answer, at: nowIso() } };
+          try { rt.saveRequests(submitted); }
+          catch {
+            // The automatic answer has not been sent. Preserve the still-open
+            // request without scheduling an automatic answer on recovery.
+            if (this.saveObservedRequest(rt, rec)) this.publishNativeRequest(rt, rec);
+            return;
+          }
+          Object.assign(rec, submitted);
         }
-        const item = { ...opening, state: rec.state, ...(rec.resolution ? { resolution: rec.resolution } : {}) };
-        this.append(rt, { type: "itemStarted", item }, undefined, true);
-        delete rec.openingItem;
-        if (auto) {
-          this.approveAutomatically(rt, rec, auto.answer);
-          return;
-        }
-        this.updateIndex(rt);
-        this.activity.emit();
-        this.mesh?.requestRaised(rt, rec);
+        this.publishNativeRequest(rt, rec);
+        if (auto) this.approveAutomatically(rt, rec, auto.answer);
         return;
       }
       case "requestResolved": {
@@ -5030,12 +5140,12 @@ export class Core {
         }
         const answer = this.redact(rec, ev.answer);
         if (answer) resolution.answer = answer;
-        this.setRequestState(rt, rec, "resolved", resolution);
+        this.setRequestState(rt, rec, "resolved", resolution, true);
         return;
       }
       case "requestExpired": {
         const rec = rt.requests.get(ev.requestId);
-        if (rec && (rec.state === "pending" || rec.state === "submitted")) this.setRequestState(rt, rec, "expired", null);
+        if (rec && (rec.state === "pending" || rec.state === "submitted")) this.setRequestState(rt, rec, "expired", null, true);
         return;
       }
       case "controlChanged":
@@ -5197,6 +5307,9 @@ export class Core {
    * that does not finish disposing has nothing yaacd still needs.
    */
   async close(): Promise<void> {
+    this.closingRequestStorage = true;
+    if (this.requestStorageTimer) clearTimeout(this.requestStorageTimer);
+    this.retryRequestStorage();
     this.titleJobs.abort();
     if (this.gitTimer) clearInterval(this.gitTimer);
     this.gitTimer = null;
