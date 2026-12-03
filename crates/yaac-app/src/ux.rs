@@ -646,6 +646,30 @@ pub(crate) fn button_size(ui: &Ui, b: &ButtonText<'_>) -> Vec2 {
     vec2(w.ceil(), control::HEIGHT)
 }
 
+/// A button's size in `room` wide, and the width its label wraps at when it is wider than the
+/// room: the label wraps inside the button (20 lines, 12 at each side, at least 32 high) — the
+/// button never grows past the room.
+pub(crate) fn button_in(ui: &Ui, b: &ButtonText<'_>, room: f32) -> (Vec2, Option<f32>) {
+    let size = button_size(ui, b);
+    if size.x <= room {
+        return (size, None);
+    }
+    let hint = size.x - control::PAD_X * 2.0 - width(ui, b.label, button_font(b.variant));
+    let w = (room - control::PAD_X * 2.0 - hint).max(row::SLOT * 2.0);
+    let g = wrapped_label(ui, b, Color32::WHITE, w);
+    #[allow(clippy::cast_precision_loss, reason = "a handful of lines")]
+    let lines = g.rows.len().max(1) as f32;
+    let size = vec2((g.size().x + control::PAD_X * 2.0 + hint).ceil().min(room), (lines * text::UI.line + control::INPUT_PAD_Y * 2.0).max(control::HEIGHT));
+    (size, Some(w))
+}
+
+/// A button's label wrapped at `w`, on the 20 line of the UI type.
+fn wrapped_label(ui: &Ui, b: &ButtonText<'_>, c: Color32, w: f32) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::single_section(b.label.to_owned(), egui::TextFormat { font_id: button_font(b.variant), color: c, line_height: Some(text::UI.line), ..Default::default() });
+    job.wrap.max_width = w;
+    ui.fonts_mut(|f| f.layout_job(job))
+}
+
 /// Paints a button in `rect` (its size from [`button_size`]).
 pub(crate) fn paint_button(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, b: &ButtonText<'_>) -> Painted {
     paint_button_wrapped(ui, p, rect, st, b, None)
@@ -653,7 +677,7 @@ pub(crate) fn paint_button(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, b:
 
 /// As [`paint_button`], its label laid out to `wrap` wide when given (a label wider than the
 /// room the button has wraps inside it rather than widening its card).
-fn paint_button_wrapped(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, b: &ButtonText<'_>, wrap: Option<f32>) -> Painted {
+pub(crate) fn paint_button_wrapped(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, b: &ButtonText<'_>, wrap: Option<f32>) -> Painted {
     let painter = ui.painter();
     let solid = matches!(b.variant, ButtonVariant::Primary | ButtonVariant::Destructive);
     let filled = solid && !st.disabled;
@@ -702,7 +726,7 @@ fn paint_button_wrapped(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, b: &B
     let top = rect.center().y - lh / 2.0;
     let tr = match wrap {
         Some(w) => {
-            let g = ui.fonts_mut(|f| f.layout(b.label.to_owned(), button_font(b.variant), fg, w));
+            let g = wrapped_label(ui, b, fg, w);
             let r = Rect::from_min_size(pos2(rect.left() + control::PAD_X, rect.center().y - g.size().y / 2.0), g.size());
             painter.galley(r.min, g, fg);
             r
@@ -736,16 +760,11 @@ pub(crate) fn button(ui: &mut Ui, p: &Palette, b: &ButtonText<'_>, enabled: bool
 }
 
 pub(crate) fn button_with_id(ui: &mut Ui, p: &Palette, b: &ButtonText<'_>, enabled: bool, id: Option<egui::Id>) -> Response {
-    let mut size = button_size(ui, b);
-    let room = ui.max_rect().width();
-    let mut wrap = None;
-    if size.x > room {
-        let hint = size.x - control::PAD_X * 2.0 - width(ui, b.label, button_font(b.variant));
-        let w = (room - control::PAD_X * 2.0 - hint).max(row::SLOT * 2.0);
-        let g = ui.fonts_mut(|f| f.layout(b.label.to_owned(), button_font(b.variant), Color32::WHITE, w));
-        size = vec2(g.size().x + control::PAD_X * 2.0 + hint, (g.size().y + control::INPUT_PAD_Y * 2.0).max(control::HEIGHT));
-        wrap = Some(w);
-    }
+    let measured = button_in(ui, b, ui.max_rect().width());
+    measured_button(ui, p, b, enabled, id, measured)
+}
+
+fn measured_button(ui: &mut Ui, p: &Palette, b: &ButtonText<'_>, enabled: bool, id: Option<egui::Id>, (size, wrap): (Vec2, Option<f32>)) -> Response {
     let sense = if enabled { egui::Sense::click() } else { egui::Sense::hover() };
     let (rect, resp) = if let Some(id) = id {
         let (_, rect) = ui.allocate_space(size);

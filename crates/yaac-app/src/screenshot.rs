@@ -213,6 +213,10 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("d-inbox-nested", "integrator-nested"),
     ("d-inbox-many", "integrator-many-actions"),
     ("d-inbox-many@min", "integrator-many-actions-min"),
+    ("d-inbox-many28", "integrator-28-actions"),
+    ("d-inbox-many28@min", "integrator-28-actions-min"),
+    ("d-inbox-long", "integrator-long-label"),
+    ("d-inbox-long@min", "integrator-long-label-min"),
     ("72", "group-header-menu"),
     ("73", "bulk-archive-report"),
     ("74", "take-over-blocked"),
@@ -432,7 +436,7 @@ fn shell_e_min(id: &str) -> bool {
 fn scene_size(id: &str) -> Option<[f32; 2]> {
     if id.starts_with("ux-states-") {
         Some(SHEET_SIZE)
-    } else if shell_e_min(id) || matches!(id, "64@min" | "d-inbox-many@min" | "13n" | "13l@min") {
+    } else if shell_e_min(id) || matches!(id, "64@min" | "d-inbox-many@min" | "d-inbox-many28@min" | "d-inbox-long@min" | "13n" | "13l@min") {
         Some(crate::DESKTOP_MIN_INNER_SIZE)
     } else if id == "13c" {
         Some(SETTINGS_NARROW_SIZE)
@@ -500,7 +504,7 @@ impl Shots {
     #[cfg(feature = "wgpu")]
     pub(crate) fn viewport_override(&self) -> Option<egui::Vec2> {
         let (id, ..) = self.jobs.get(self.cur)?;
-        (id.starts_with("pane-") || id.starts_with("term-") || matches!(*id, "64@min" | "d-inbox-many@min") || shell_e_min(id))
+        (id.starts_with("pane-") || id.starts_with("term-") || matches!(*id, "64@min" | "d-inbox-many@min" | "d-inbox-many28@min" | "d-inbox-long@min") || shell_e_min(id))
             .then(|| scene_size(id).map(egui::Vec2::from)).flatten()
     }
 
@@ -579,7 +583,7 @@ impl Shots {
             if matches!(id, "01e" | "01e@e-min" | "01e@e-pane") { ctx.data_mut(|d| d.insert_temp(egui::Id::unique(("approval-command", "f5")), true)); }
             // This display cannot resize the window reliably, so screen 21 lays the shell out in
             // 960 × 720 points and the picture is cropped to it.
-            app.ui.layout_size = scene_size(id).filter(|_| !matches!(id, "64@min" | "d-inbox-many@min") && !shell_e_min(id)).map(egui::Vec2::from);
+            app.ui.layout_size = scene_size(id).filter(|_| !matches!(id, "64@min" | "d-inbox-many@min" | "d-inbox-many28@min" | "d-inbox-long@min") && !shell_e_min(id)).map(egui::Vec2::from);
             app.ui.theme = if dark { ThemeChoice::Dark } else { ThemeChoice::Light };
             app.applied = None;
             self.started = ctx.input(|i| i.time);
@@ -1526,7 +1530,7 @@ git diff --check
             app.open(&threads::fix(), None);
             app.ui.open_address = Some((threads::fix(), "5173".into(), None));
         }
-        "d-inbox-table" | "d-inbox-inputs" | "d-inbox-image" | "d-inbox-nested" | "d-inbox-many" | "d-inbox-many@min" => {
+        "d-inbox-table" | "d-inbox-inputs" | "d-inbox-image" | "d-inbox-nested" | "d-inbox-many" | "d-inbox-many@min" | "d-inbox-many28" | "d-inbox-many28@min" | "d-inbox-long" | "d-inbox-long@min" => {
             app.open(&threads::fix(), None);
             let layout = match id {
                 "d-inbox-table" => serde_json::json!({ "type": "column", "children": [
@@ -1554,6 +1558,18 @@ git diff --check
                         { "value": "no", "label": "No, fail the build", "detail": "The pull request is marked failing." } ] },
                     { "type": "button", "id": "send", "label": "Send", "kind": "primary" },
                     { "type": "button", "id": "reject", "label": "Fail the build", "kind": "danger" } ] }),
+                "d-inbox-many28" | "d-inbox-many28@min" => {
+                    let mut children = vec![serde_json::json!({ "type": "text", "text": "The release candidate passed staging. Choose how to roll it out." })];
+                    for n in 1..=28 {
+                        children.push(serde_json::json!({ "type": "button", "id": format!("a{n}"), "label": format!("Rollout plan {n}"), "kind": if n == 1 { "primary" } else { "normal" } }));
+                    }
+                    serde_json::json!({ "type": "column", "children": children })
+                }
+                "d-inbox-long" | "d-inbox-long@min" => serde_json::json!({ "type": "column", "children": [
+                    { "type": "text", "text": "The release candidate passed staging. What next?" },
+                    { "type": "button", "id": "ship", "kind": "primary",
+                      "label": "Ship to production now, then announce it in every release channel and page the on-call owner for each affected service" },
+                    { "type": "button", "id": "hold", "label": "Hold" } ] }),
                 "d-inbox-many" | "d-inbox-many@min" => serde_json::json!({ "type": "column", "children": [
                     { "type": "text", "text": "The release candidate passed staging. What next?" },
                     { "type": "button", "id": "ship", "label": "Ship to production now", "kind": "primary" },
@@ -1575,7 +1591,7 @@ git diff --check
                     { "type": "button", "id": "mirror", "label": "Set up the mirror", "kind": "primary" } ] }),
             };
             let target = app.client.state.targets[0].entry.id.clone();
-            let title = match id { "d-inbox-table" => "Run the staging migrations?", "d-inbox-inputs" => "Deploy billing-service", "d-inbox-image" => "Review a visual change", "d-inbox-many" | "d-inbox-many@min" => "Release 2.14", _ => "Mirror a repository" };
+            let title = match id { "d-inbox-table" => "Run the staging migrations?", "d-inbox-inputs" => "Deploy billing-service", "d-inbox-image" => "Review a visual change", "d-inbox-many" | "d-inbox-many@min" | "d-inbox-many28" | "d-inbox-many28@min" | "d-inbox-long" | "d-inbox-long@min" => "Release 2.14", _ => "Mirror a repository" };
             let request = serde_json::json!({ "requestId": "d1", "state": "pending", "requestKind": "dialog", "title": title,
                 "source": { "channelId": "c1", "name": "deployer" }, "channelOpen": true, "layout": layout });
             if let Ok(inbox) = serde_json::from_value(serde_json::json!({ "target": target, "requests": [request], "channels": [{ "channelId": "c1", "name": "deployer", "connected": true }] })) {

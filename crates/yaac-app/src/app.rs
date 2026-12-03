@@ -4128,6 +4128,157 @@ pub(crate) mod tests {
         assert!(sent.contains("Note: on call until Friday"), "{sent}");
     }
 
+    /// Review 2, round 4, item 1: what the keyboard gate held belongs to its pass. Esc closes
+    /// Delete; an Esc and an Enter in the next frames (no dialog drawn) and empty frames after
+    /// them; then Rename opens on empty input — it stays open, its title unsent: nothing held
+    /// earlier is replayed into it.
+    #[test]
+    fn a_key_held_for_a_closed_dialog_never_reaches_a_later_one() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        let parser = threads::parser();
+        app.apply(vec![Action::Open(threads::fix()), Action::OpenDelete(parser.clone())]);
+        keys(&ctx, &mut app, vec![]);
+        keys(&ctx, &mut app, vec![]);
+        keys(&ctx, &mut app, vec![press(Key::Escape, Modifiers::NONE)]);
+        assert!(app.ui.delete.is_none(), "Esc closed Delete");
+        keys(&ctx, &mut app, vec![press(Key::Escape, Modifiers::NONE)]);
+        keys(&ctx, &mut app, vec![press(Key::Enter, Modifiers::NONE)]);
+        keys(&ctx, &mut app, vec![]);
+        keys(&ctx, &mut app, vec![]);
+        let renames = requests(&app, "thread/rename");
+        app.ui.rename = Some((parser, "Parser, renamed".into()));
+        for _ in 0..4 {
+            keys(&ctx, &mut app, vec![]);
+        }
+        assert!(app.ui.rename.is_some(), "Rename stays open");
+        assert_eq!(requests(&app, "thread/rename"), renames, "and sends nothing");
+    }
+
+    /// Review 2, round 4, item 1: every paste is gated — an image paste, a middle-click
+    /// (PRIMARY) paste over the composer and a text paste under a dialog attach nothing to the
+    /// composer and put nothing in it; the dialog stays open; modifier changes are held too.
+    #[test]
+    fn pastes_under_a_dialog_reach_nothing_under_it() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        let billing = threads::billing();
+        app.apply(vec![Action::Open(billing.clone())]);
+        for _ in 0..2 {
+            keys(&ctx, &mut app, vec![]);
+        }
+        let d = DraftRef::Thread(billing);
+        let composer = crate::composer::composer_id(&d);
+        ctx.memory_mut(|m| m.request_focus(composer));
+        keys(&ctx, &mut app, vec![]);
+        let at = ctx.read_response(composer).map(|r| r.rect.center()).expect("the composer is drawn");
+        let before = app.client.draft(&d).cloned();
+        app.apply(vec![Action::OpenDelete(threads::parser())]);
+        keys(&ctx, &mut app, vec![]);
+        keys(&ctx, &mut app, vec![]);
+        let image = std::sync::Arc::new(egui::ColorImage::filled([4, 4], egui::Color32::RED));
+        keys(&ctx, &mut app, vec![
+            egui::Event::ModifiersChanged(Modifiers::SHIFT),
+            egui::Event::PointerMoved(at),
+            egui::Event::PasteImage(image),
+            egui::Event::MiddleClickPaste { pos: at, text: "from the primary selection".into() },
+            egui::Event::Paste("pasted text".into()),
+        ]);
+        keys(&ctx, &mut app, vec![]);
+        assert!(app.ui.delete.is_some(), "the dialog is still open");
+        let after = app.client.draft(&d).cloned();
+        assert_eq!(after.as_ref().map(|x| (&x.text, x.attachments.len())), before.as_ref().map(|x| (&x.text, x.attachments.len())), "the composer is untouched");
+        assert!(after.is_none_or(|x| !x.text.contains("primary") && !x.text.contains("pasted")));
+    }
+
+    /// The many-actions fixtures: 28 integrator buttons, or one whose label is wider than any
+    /// card (about 800 at the UI size).
+    fn many_actions(long: bool) -> serde_json::Value {
+        let mut children = vec![serde_json::json!({ "type": "text", "text": "The release candidate passed staging. What next?" })];
+        if long {
+            children.push(serde_json::json!({ "type": "button", "id": "ship", "kind": "primary",
+                "label": "Ship to production now, then announce it in every release channel and page the on-call owner for each affected service" }));
+            children.push(serde_json::json!({ "type": "button", "id": "hold", "label": "Hold" }));
+        } else {
+            for n in 0..28 {
+                children.push(serde_json::json!({ "type": "button", "id": format!("a{n}"), "label": format!("Option {n} for this release"), "kind": if n == 0 { "primary" } else { "normal" } }));
+            }
+        }
+        serde_json::json!({ "type": "column", "children": children })
+    }
+
+    /// Review 2, round 4, item 2: the footer is bounded in both axes. 28 integrator actions at
+    /// 1400×900 and 960×600: the card stays in the window, the action area at most three rows
+    /// (the rest scrolls), Dismiss and Later on its last row in sight; Tab reaches every action
+    /// and each comes into view inside the card as it takes the focus.
+    #[test]
+    fn twenty_eight_actions_scroll_in_a_bounded_footer() {
+        for size in [egui::vec2(1400.0, 900.0), egui::Vec2::from(crate::DESKTOP_MIN_INNER_SIZE)] {
+            let ctx = egui::Context::default();
+            let mut app = demo_app(&ctx);
+            open_inbox(&mut app, "Release 2.14", &many_actions(false));
+            let window = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+            let frame = |app: &mut YaacApp, events: Vec<egui::Event>| window_frame(&ctx, app, egui::RawInput { screen_rect: Some(window), events, ..Default::default() });
+            for _ in 0..3 {
+                frame(&mut app, vec![]);
+            }
+            let part = |p: &str| crate::ux_dialog::part_rect(&ctx, "inbox", p);
+            let card = part("card").expect("the card");
+            assert!(window.contains_rect(card), "the card in the window at {size:?}: {card:?}");
+            let (dismiss, later) = (part("action.dismiss").unwrap(), part("action.later").unwrap());
+            assert!(card.contains_rect(dismiss) && card.contains_rect(later), "Dismiss and Later in sight at {size:?}");
+            assert!((dismiss.top() - later.top()).abs() < 0.5, "on one row");
+            let first = part("action.b:a0").unwrap();
+            assert!(later.bottom() - first.top() <= 32.0 * 3.0 + 16.0 + 0.5, "the action area at most three rows at {size:?}: {first:?} … {later:?}");
+            // Tab reaches every action in order, each brought into view in the card.
+            let tab = egui::Event::Key { key: Key::Tab, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+            assert!(dialog_focus(&ctx, "inbox", "action.b:a0"), "it opens on its primary, the first action");
+            let mut reached = vec![0];
+            for _ in 0..40 {
+                frame(&mut app, vec![tab.clone()]);
+                frame(&mut app, vec![]);
+                frame(&mut app, vec![]);
+                let focused = ctx.memory(|m| m.focused());
+                if let Some(n) = (0..28).find(|n| focused == Some(egui::Id::unique(("ux-dialog", "inbox")).with(format!("action.b:a{n}").as_str()))) {
+                    let r = part(&format!("action.b:a{n}")).unwrap();
+                    assert!(card.contains_rect(r) && r.bottom() <= dismiss.top() - 7.5, "a{n} in view above the pinned row at {size:?}: {r:?}");
+                    if reached.last() != Some(&n) {
+                        reached.push(n);
+                    }
+                }
+                if focused == Some(egui::Id::unique(("ux-dialog", "inbox")).with("action.later")) {
+                    break;
+                }
+            }
+            assert_eq!(reached, (0..28).collect::<Vec<_>>(), "every action, in order, at {size:?}");
+            assert_eq!(part("action.later"), Some(later), "Later never moved");
+        }
+    }
+
+    /// Review 2, round 4, item 2: a label wider than the row wraps inside its button — at
+    /// least 32 high, as wide as the row at most — and never leaves the card.
+    #[test]
+    fn a_label_wider_than_the_row_wraps_inside_its_button() {
+        for size in [egui::vec2(1400.0, 900.0), egui::Vec2::from(crate::DESKTOP_MIN_INNER_SIZE)] {
+            let ctx = egui::Context::default();
+            let mut app = demo_app(&ctx);
+            open_inbox(&mut app, "Release 2.14", &many_actions(true));
+            let window = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+            for _ in 0..3 {
+                window_frame(&ctx, &mut app, egui::RawInput { screen_rect: Some(window), ..Default::default() });
+            }
+            let part = |p: &str| crate::ux_dialog::part_rect(&ctx, "inbox", p);
+            let card = part("card").expect("the card");
+            let ship = part("action.b:ship").expect("the long button");
+            assert!(window.contains_rect(card), "the card in the window at {size:?}");
+            assert!(card.contains_rect(ship), "inside the card at {size:?}: {ship:?} in {card:?}");
+            assert!(ship.height() >= 52.0 - 0.5 && ship.width() <= card.width() - 48.0 + 0.5, "wrapped inside its button at {size:?}: {ship:?}");
+            for p in ["action.b:hold", "action.dismiss", "action.later"] {
+                assert!(card.contains_rect(part(p).unwrap()), "{p} in the card");
+            }
+        }
+    }
+
     /// Review 2, round 3, item 2: an integrator dialog with five buttons of its own wraps its
     /// footer — rows 8 apart, in order (primary first, Dismiss and Later last), every button
     /// whole inside the card and as wide as its text — in the usual window and at the smallest.

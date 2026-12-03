@@ -172,14 +172,24 @@ fn body_h(ui: &Ui, v: &DialogView, w: f32) -> f32 {
     v.body.iter().enumerate().map(|(i, b)| gap_above(&v.body, i) + block_h(ui, b, w)).sum()
 }
 
-/// The action row: each button's size, and the reason a disabled one gives, after the row or
-/// on a caption line under it.
+/// The action area's most: three rows of buttons, 8 apart. Past it the actions that are not
+/// pinned scroll inside it, the pinned ones (Cancel; Dismiss and Later) on a last row that
+/// never scrolls away.
+const ACTIONS_MAX: f32 = control::HEIGHT * 3.0 + space::S * 2.0;
+
+/// The action row: each button's size (a label wider than the row wraps inside its button),
+/// where it goes, whether part of the row scrolls, and the reason a disabled one gives.
 struct ActionsLayout {
     sizes: Vec<Vec2>,
-    /// Each button's place from the row's top-left: the actions wrap to further rows, 8 apart,
-    /// in order (primary first; Cancel, or Dismiss and Later, last) — never clipped, never
-    /// narrower than their text.
+    /// The width each label wraps at, when it does.
+    wraps: Vec<Option<f32>>,
+    /// Each button's place: from the area's top-left — or, for one in the scrolled part, from
+    /// the scrolled content's top-left. The buttons flow into rows 8 apart, in order (primary
+    /// first; Cancel, or Dismiss and Later, last), never clipped, never wider than the row.
     places: Vec<Vec2>,
+    /// When the row is taller than [`ACTIONS_MAX`]: the scrolled part's view and content
+    /// heights (every action that is not pinned is in it).
+    scroll: Option<(f32, f32)>,
     /// The reason a disabled action gives: inline after the last button when it fits, else on
     /// a caption line under the rows; its place.
     reason: Option<(String, Pos2, bool)>,
@@ -197,33 +207,67 @@ fn button_text<'a>(a: &'a yaac_core::dialog_view::Action, hint: Option<&'a str>)
     ux::ButtonText { variant, label: &a.label, hint }
 }
 
-fn actions_layout(ui: &Ui, v: &DialogView, w: f32) -> ActionsLayout {
-    let sizes: Vec<Vec2> = v.actions.iter().map(|a| ux::button_size(ui, &button_text(a, v.hint(a).as_deref()))).collect();
+/// Buttons of `sizes` flowed into rows `w` wide, 8 apart: their places, the height, and where
+/// the last row is (its top, its height, the x after its last button).
+struct Flow {
+    places: Vec<Vec2>,
+    height: f32,
+    last_y: f32,
+    last_h: f32,
+    end_x: f32,
+}
+
+fn flow(sizes: &[Vec2], w: f32) -> Flow {
     let mut places = Vec::with_capacity(sizes.len());
-    let (mut x, mut y) = (0.0_f32, 0.0_f32);
-    for s in &sizes {
+    let (mut x, mut y, mut row_h) = (0.0_f32, 0.0_f32, 0.0_f32);
+    for s in sizes {
         if x > 0.0 && x + s.x > w {
             x = 0.0;
-            y += control::HEIGHT + space::S;
+            y += row_h + space::S;
+            row_h = 0.0;
         }
         places.push(vec2(x, y));
         x += s.x + space::S;
+        row_h = row_h.max(s.y);
     }
-    let rows_h = y + control::HEIGHT;
+    Flow { places, height: if sizes.is_empty() { 0.0 } else { y + row_h }, last_y: y, last_h: row_h, end_x: x }
+}
+
+fn actions_layout(ui: &Ui, v: &DialogView, w: f32) -> ActionsLayout {
+    let (sizes, wraps): (Vec<Vec2>, Vec<Option<f32>>) = v.actions.iter().map(|a| ux::button_in(ui, &button_text(a, v.hint(a).as_deref()), w)).unzip();
+    let all = flow(&sizes, w);
+    let (pinned, free): (Vec<usize>, Vec<usize>) = (0..sizes.len()).partition(|&i| v.actions[i].pinned);
+    let (places, scroll, last_y, last_h, end_x, rows_h) = if all.height <= ACTIONS_MAX || free.is_empty() {
+        (all.places, None, all.last_y, all.last_h, all.end_x, all.height)
+    } else {
+        let f = flow(&free.iter().map(|&i| sizes[i]).collect::<Vec<_>>(), w);
+        let pin = flow(&pinned.iter().map(|&i| sizes[i]).collect::<Vec<_>>(), w);
+        let view = if pinned.is_empty() { ACTIONS_MAX } else { (ACTIONS_MAX - space::S - pin.height).max(control::HEIGHT) };
+        let top = if pinned.is_empty() { view } else { view + space::S };
+        let mut places = vec![Vec2::ZERO; sizes.len()];
+        for (k, &i) in free.iter().enumerate() {
+            places[i] = f.places[k];
+        }
+        for (k, &i) in pinned.iter().enumerate() {
+            places[i] = pin.places[k] + vec2(0.0, top);
+        }
+        let (last_y, last_h, end_x) = if pinned.is_empty() { (0.0, control::HEIGHT, w + space::S) } else { (top + pin.last_y, pin.last_h, pin.end_x) };
+        (places, Some((view, f.height)), last_y, last_h, end_x, top + pin.height)
+    };
     let reason = v.actions.iter().find_map(|a| a.disabled.clone()).filter(|r| !r.is_empty());
     let (reason, height) = match reason {
         Some(r) => {
-            let left = x - space::S + space::M;
+            let left = end_x - space::S + space::M;
             let fits = ux_side::width(ui, &r, font(text::CAPTION)) <= (w - left).max(0.0) && w - left >= REASON_MIN;
             if fits {
-                (Some((r, pos2(left, y), true)), rows_h)
+                (Some((r, pos2(left, last_y + (last_h - control::HEIGHT) / 2.0), true)), rows_h)
             } else {
                 (Some((r, pos2(0.0, rows_h + space::XS), false)), rows_h + space::XS + text::CAPTION.line)
             }
         }
         None => (None, rows_h),
     };
-    ActionsLayout { sizes, places, reason, height }
+    ActionsLayout { sizes, wraps, places, scroll, reason, height }
 }
 
 /// The card's size for `v` in a window `win_h` high, and its body's view and content heights.
@@ -958,38 +1002,88 @@ fn entries(cx: &Ctx<'_, '_>, s: &Selector) -> Vec<Entry> {
 
 /// The action row from `at`: primary first, 8 between buttons; a disabled action's reason
 /// after the row (12 after it), or on a caption line under it when it does not fit.
+fn actions_reveal_key() -> Id {
+    Id::unique("ux-dialog-actions-reveal")
+}
+
+/// One action's button in `r`: its state, look, anchor, reason and press. `scrolled`: it is
+/// in the scrolled part of the row, which brings it into view when it takes the focus.
+fn action_button(ui: &mut Ui, cx: &mut Ctx<'_, '_>, v: &DialogView, a: &yaac_core::dialog_view::Action, r: Rect, wrap: Option<f32>, scrolled: bool) {
+    let p = cx.p;
+    let part = format!("action.{}", a.name);
+    let hint = v.hint(a);
+    let bt = button_text(a, hint.as_deref());
+    // A disabled action keeps the focus (its reason is read from it), never the click.
+    let sense = if a.enabled() { Sense::click() } else { Sense::focusable_noninteractive() };
+    let mut resp = ui.interact(r, cx.id(&part), sense);
+    resp.widget_info(|| {
+        let mut info = egui::WidgetInfo::labeled(egui::Role::Button, a.enabled(), &a.label);
+        if let Some(why) = &a.disabled {
+            info.hint_text = Some(why.clone());
+        }
+        info
+    });
+    if scrolled && resp.gained_focus() {
+        ui.data_mut(|d| d.insert_temp(actions_reveal_key(), r));
+    }
+    let mut st = cx.state(&resp, &part);
+    st.disabled |= !a.enabled();
+    let mut painted = ux::paint_button_wrapped(ui, p, r, st, &bt, wrap);
+    if st.focused && st.disabled {
+        ux::focus_ring(ui.painter(), r, p.focus);
+    }
+    painted.hit = r;
+    cx.record(ui, &part, painted);
+    if let Some(why) = &a.disabled {
+        resp = resp.on_hover_text(why);
+    }
+    if a.enabled() && resp.clicked() {
+        cx.events.push(Event::Action(a.name.clone()));
+    }
+}
+
 fn actions(ui: &mut Ui, cx: &mut Ctx<'_, '_>, v: &DialogView, at: Pos2, w: f32) {
     let p = cx.p;
     let lay = actions_layout(ui, v, w);
-    for ((a, size), place) in v.actions.iter().zip(&lay.sizes).zip(&lay.places) {
-        let r = Rect::from_min_size(at + *place, *size);
-        let part = format!("action.{}", a.name);
-        let hint = v.hint(a);
-        let bt = button_text(a, hint.as_deref());
-        // A disabled action keeps the focus (its reason is read from it), never the click.
-        let sense = if a.enabled() { Sense::click() } else { Sense::focusable_noninteractive() };
-        let mut resp = ui.interact(r, cx.id(&part), sense);
-        resp.widget_info(|| {
-            let mut info = egui::WidgetInfo::labeled(egui::Role::Button, a.enabled(), &a.label);
-            if let Some(why) = &a.disabled {
-                info.hint_text = Some(why.clone());
+    let scrolled = |a: &yaac_core::dialog_view::Action| lay.scroll.is_some() && !a.pinned;
+    for (i, a) in v.actions.iter().enumerate().filter(|(_, a)| !scrolled(a)) {
+        action_button(ui, cx, v, a, Rect::from_min_size(at + lay.places[i], lay.sizes[i]), lay.wraps[i], false);
+    }
+    if let Some((view_h, content_h)) = lay.scroll {
+        // Past three rows: the actions that are not pinned scroll in their own view, with the
+        // standard thumb in the card's right padding; a button Tab reaches comes into view.
+        let area = Rect::from_min_size(at, vec2(w, view_h));
+        let anchor = cx.anchor("actions.scroll");
+        let mut sa = egui::ScrollArea::vertical()
+            .id_salt(cx.base.with("actions"))
+            .max_height(view_h)
+            .auto_shrink([false, false])
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
+        if let Some(y) = ux_side::take_scroll(ui.ctx(), &anchor) {
+            sa = sa.vertical_scroll_offset(y);
+        }
+        let out = ui
+            .scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
+                sa.show(ui, |ui| {
+                    let (content, _) = ui.allocate_exact_size(vec2(w, content_h), Sense::hover());
+                    for (i, a) in v.actions.iter().enumerate().filter(|(_, a)| scrolled(a)) {
+                        action_button(ui, cx, v, a, Rect::from_min_size(content.min + lay.places[i], lay.sizes[i]), lay.wraps[i], true);
+                    }
+                })
+            })
+            .inner;
+        if let Some(want) = ui.data_mut(|d| {
+            let w = d.get_temp::<Rect>(actions_reveal_key());
+            d.remove::<Rect>(actions_reveal_key());
+            w
+        }) {
+            let to = reveal_offset(out.inner_rect, out.state.clamped_offset().y, want).clamp(0.0, (content_h - view_h).max(0.0));
+            if (to - out.state.clamped_offset().y).abs() > 0.5 {
+                ux_side::request_scroll(ui.ctx(), &anchor, to);
             }
-            info
-        });
-        let mut st = cx.state(&resp, &part);
-        st.disabled |= !a.enabled();
-        let mut painted = ux::paint_button(ui, p, r, st, &bt);
-        if st.focused && st.disabled {
-            ux::focus_ring(ui.painter(), r, p.focus);
         }
-        painted.hit = r;
-        cx.record(ui, &part, painted);
-        if let Some(why) = &a.disabled {
-            resp = resp.on_hover_text(why);
-        }
-        if a.enabled() && resp.clicked() {
-            cx.events.push(Event::Action(a.name.clone()));
-        }
+        let bar = Rect::from_min_max(area.min, pos2(at.x + w + PAD, area.bottom()));
+        ux_side::scrollbar(ui, p, bar, &out, &anchor);
     }
     if let Some((reason, place, inline)) = &lay.reason {
         let c = p.text2;
@@ -1286,55 +1380,94 @@ fn held_key() -> Id {
     Id::unique("ux-dialog-held-keys")
 }
 
-/// Whether `e` is keyboard input: a key, text, a paste, a copy or cut, IME composition.
-fn is_keyboard(e: &egui::Event) -> bool {
-    matches!(e, egui::Event::Key { .. } | egui::Event::Text(_) | egui::Event::Paste(_) | egui::Event::Copy | egui::Event::Cut | egui::Event::Ime(_))
+/// Whether the gate holds `e` while a dialog is open: every input that is not the pointer's —
+/// a key (pressed or released), text, IME composition, a modifier change, a copy or cut, and
+/// every paste (text, an image, the middle-click PRIMARY paste, whatever its source). The
+/// pointer, the window's focus and assistive-technology requests pass: the modal layer already
+/// keeps the pointer from what is under the dialog.
+fn gated(e: &egui::Event) -> bool {
+    use egui::Event as E;
+    match e {
+        E::Key { .. } | E::Text(_) | E::Ime(_) | E::ModifiersChanged(_) | E::Copy | E::Cut | E::Paste(_) | E::PasteImage(_) | E::MiddleClickPaste { .. } => true,
+        E::PointerMoved(_)
+        | E::MouseMoved(_)
+        | E::PointerButton { .. }
+        | E::PointerGone
+        | E::Zoom(_)
+        | E::Rotate(_)
+        | E::Touch { .. }
+        | E::MouseWheel { .. }
+        | E::WindowFocused(_)
+        | E::AccessKitActionRequest(_) => false,
+    }
 }
 
-/// The paste chord: it still reaches the window's dispatcher, which reads the clipboard; the
-/// text then arrives as a paste event — held, and handed to the dialog's field.
+/// The gate's allow-list: the paste chord still reaches the window's paste dispatcher, which
+/// reads the clipboard for a dialog's field only (it attaches nothing to a composer while a
+/// dialog is open); the text comes back as a paste event — held, and given to the dialog.
 fn is_paste_chord(e: &egui::Event) -> bool {
     matches!(e, egui::Event::Key { key: egui::Key::V, modifiers, .. } if modifiers.command && !modifiers.alt)
         || matches!(e, egui::Event::Key { key: egui::Key::Paste, .. })
         || matches!(e, egui::Event::Key { key: egui::Key::Insert, modifiers, .. } if modifiers.shift)
 }
 
+/// What the gate held, for the pass that held it: each event with its place in the input.
+#[derive(Clone, Default)]
+struct Held {
+    pass: u64,
+    events: Vec<(usize, egui::Event)>,
+}
+
 /// **The one gate for the keyboard while a dialog is open.** Called once, first thing in the
-/// window's frame: if a dialog is open, every keyboard event leaves the input, held for the
-/// dialog. Nothing drawn before or around the dialog can read or consume a key it never sees —
-/// no shortcut, no selection, no shell handler, whether or not it checks for a dialog. The
-/// host gives them back ([`claim_keys`]) when it draws the open dialog.
+/// window's frame: if a dialog is open, every input event that is not the pointer's leaves the
+/// input ([`gated`]), held for the dialog. Nothing drawn before or around the dialog can read
+/// or consume one it never sees — no shortcut, no selection, no shell handler, whether or not
+/// it checks for a dialog. The dialog drawn in this pass takes them back ([`claim_keys`]).
+/// Held events belong to this pass: what no dialog claims is dropped at its end
+/// ([`end_pass`]) — never replayed into a later pass or a later dialog.
 pub(crate) fn hold_keys(ctx: &egui::Context) {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| d.remove::<Held>(held_key()));
     if !any_open(ctx) {
         return;
     }
-    let held: Vec<egui::Event> = ctx.input_mut(|i| {
-        let (held, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut i.events).into_iter().partition(|e| is_keyboard(e) && !is_paste_chord(e));
+    let events: Vec<(usize, egui::Event)> = ctx.input_mut(|i| {
+        let mut held = Vec::new();
+        let mut rest = Vec::new();
+        for (n, e) in std::mem::take(&mut i.events).into_iter().enumerate() {
+            if gated(&e) && !is_paste_chord(&e) {
+                held.push((n, e));
+            } else {
+                rest.push(e);
+            }
+        }
         i.events = rest;
         held
     });
-    if !held.is_empty() {
-        ctx.data_mut(|d| d.insert_temp(held_key(), held));
+    if !events.is_empty() {
+        ctx.data_mut(|d| d.insert_temp(held_key(), Held { pass, events }));
     }
 }
 
-/// Gives the held keyboard events back (to the open dialog, about to read them). The host
-/// calls it as it draws a dialog; a dialog that reads keys before it is drawn (the calendar)
-/// calls it first.
+/// Gives the held events back, in their places among the rest, to the open dialog about to
+/// read them — only in the pass that held them. The host calls it as it draws a dialog; a
+/// dialog that reads keys before it is drawn (the calendar) calls it first.
 pub(crate) fn claim_keys(ctx: &egui::Context) {
+    let pass = ctx.cumulative_pass_nr();
     let held = ctx.data_mut(|d| {
-        let h = d.get_temp::<Vec<egui::Event>>(held_key());
-        d.remove::<Vec<egui::Event>>(held_key());
+        let h = d.get_temp::<Held>(held_key());
+        d.remove::<Held>(held_key());
         h
     });
-    if let Some(mut held) = held {
-        ctx.input_mut(|i| {
-            held.append(&mut i.events);
-            i.events = held;
-        });
-        // The menus learn whether the last input was a key from what they can see.
-        ux_side::note_input(ctx);
-    }
+    let Some(held) = held.filter(|h| h.pass == pass) else { return };
+    ctx.input_mut(|i| {
+        for (n, e) in held.events {
+            let at = n.min(i.events.len());
+            i.events.insert(at, e);
+        }
+    });
+    // The menus learn whether the last input was a key from what they can see.
+    ux_side::note_input(ctx);
 }
 
 
@@ -1350,9 +1483,12 @@ fn menu_trigger_key() -> Id {
 }
 
 /// Once per pass, after every dialog has been shown: a dialog that was open and was not shown
-/// this pass has closed, and what had the focus before it opened gets it back.
+/// this pass has closed, and what had the focus before it opened gets it back; what the
+/// keyboard gate held and no dialog claimed is dropped.
 pub(crate) fn end_pass(ctx: &egui::Context) {
     let pass = ctx.cumulative_pass_nr();
+    // What the gate held and no dialog claimed is dropped: it belonged to this pass.
+    ctx.data_mut(|d| d.remove::<Held>(held_key()));
     let closed: Vec<Option<Id>> = ctx.data_mut(|d| {
         let open = d.get_temp_mut_or_default::<Open>(open_key());
         let (gone, kept): (Vec<_>, Vec<_>) = std::mem::take(open).into_iter().partition(|o| o.last < pass);
@@ -1375,6 +1511,57 @@ mod tests {
 
     fn input(events: Vec<egui::Event>) -> egui::RawInput {
         egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0))), events, ..Default::default() }
+    }
+
+    /// Review 2, round 4, item 1: with a dialog open the gate takes every input that is not
+    /// the pointer's — keys, text, IME, modifier changes, copy, and each kind of paste — and
+    /// lets the pointer and the paste chord through; the dialog drawn in the same pass gets
+    /// them back in their places; one not claimed in its pass is gone in the next.
+    #[test]
+    fn the_gate_holds_all_but_the_pointer_for_its_pass_only() {
+        let ctx = egui::Context::default();
+        let v = DialogView::new("gate", "Gate", DialogWidth::Confirm);
+        ctx.run_ui(input(vec![]), |ui| {
+            let _ = show(ui.ctx(), &Palette::DARK, &v);
+        }).textures_delta.clear();
+        let image = std::sync::Arc::new(egui::ColorImage::filled([2, 2], egui::Color32::RED));
+        let chord = egui::Event::Key { key: egui::Key::V, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::COMMAND };
+        let events = vec![
+            egui::Event::ModifiersChanged(egui::Modifiers::SHIFT),
+            key(egui::Key::Escape),
+            egui::Event::PointerMoved(pos2(10.0, 10.0)),
+            egui::Event::Text("a".into()),
+            egui::Event::Ime(egui::ImeEvent::Commit("k".into())),
+            egui::Event::Copy,
+            egui::Event::Paste("p".into()),
+            egui::Event::PasteImage(image),
+            egui::Event::MiddleClickPaste { pos: pos2(10.0, 10.0), text: "m".into() },
+            chord.clone(),
+        ];
+        let kind = |e: &egui::Event| format!("{e:?}").chars().take_while(|c| c.is_alphanumeric()).collect::<String>();
+        let (mut seen, mut back) = (Vec::new(), Vec::new());
+        ctx.run_ui(input(events.clone()), |ui| {
+            hold_keys(ui.ctx());
+            seen = ui.input(|i| i.events.iter().map(kind).collect::<Vec<_>>());
+            claim_keys(ui.ctx());
+            back = ui.input(|i| i.events.iter().map(kind).collect::<Vec<_>>());
+            let _ = show(ui.ctx(), &Palette::DARK, &v);
+            end_pass(ui.ctx());
+        }).textures_delta.clear();
+        assert_eq!(seen, vec!["PointerMoved".to_owned(), "Key".to_owned()], "only the pointer and the paste chord pass the gate");
+        assert_eq!(back, events.iter().map(kind).collect::<Vec<_>>(), "given back in their places");
+        // Held and not claimed in its pass: dropped, not given to the next pass's dialog.
+        let mut later = Vec::new();
+        ctx.run_ui(input(vec![key(egui::Key::Enter)]), |ui| {
+            hold_keys(ui.ctx());
+            end_pass(ui.ctx());
+        }).textures_delta.clear();
+        ctx.run_ui(input(vec![]), |ui| {
+            hold_keys(ui.ctx());
+            claim_keys(ui.ctx());
+            later = ui.input(|i| i.events.iter().map(kind).collect::<Vec<_>>());
+        }).textures_delta.clear();
+        assert!(later.is_empty(), "nothing replayed: {later:?}");
     }
 
     fn delete() -> DialogView {
