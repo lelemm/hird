@@ -1,7 +1,8 @@
 //! The thread header, its banners, and the composer's state.
 
+use serde::{Deserialize, Serialize};
 use yaac_protocol::attach::{ConnectionState, ConnectionStatus, DaemonUpdatePhase};
-use yaac_protocol::{Capability, Control, ItemBody, ReceiptReason, Support, TargetId, has_capability};
+use yaac_protocol::{Capability, Control, ItemBody, ReceiptReason, Support, TargetId, ThreadId, has_capability};
 
 use crate::attention::{Attention, AttentionMap, BudgetMark, Mark, ThreadDisplay, budget_mark, display};
 use crate::hints::RequestKindWord;
@@ -89,6 +90,90 @@ pub enum Banner {
         /// The target's reason.
         text: String,
     },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum BannerAction {
+    TakeOver,
+    Fork,
+    OpenParent { target: TargetId, thread: ThreadId },
+    UpdateDaemon(TargetId),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BannerButton {
+    pub id: String,
+    pub label: String,
+    pub action: BannerAction,
+    pub primary: bool,
+    pub enabled: bool,
+    pub tip: Option<String>,
+}
+
+impl BannerButton {
+    fn new(id: &str, label: &str, action: BannerAction, primary: bool) -> Self {
+        Self { id: id.into(), label: label.into(), action, primary, enabled: true, tip: None }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BannerView {
+    pub id: String,
+    pub glyph: char,
+    pub body: String,
+    pub caption: Option<String>,
+    pub caption_failed: bool,
+    pub busy: bool,
+    pub buttons: Vec<BannerButton>,
+}
+
+impl Banner {
+    pub fn view(&self) -> BannerView {
+        use crate::design::icon::{INFO, WARNING};
+        let (id, glyph, text) = match self {
+            Self::InUseElsewhere { text, .. } => ("held", INFO, text),
+            Self::Subagent { text, .. } => ("subagent", INFO, text),
+            Self::OlderDaemon { text, .. } => ("olderDaemon", WARNING, text),
+            Self::StoreAway { text } => ("storeAway", WARNING, text),
+        };
+        let mut view = BannerView {
+            id: id.into(), glyph, body: text.clone(), caption: None, caption_failed: false,
+            busy: false, buttons: Vec::new(),
+        };
+        match self {
+            Self::InUseElsewhere { take_over, .. } => {
+                if let Some(take) = take_over {
+                    view.busy = take.busy;
+                    view.caption = take.failure.as_ref().map(|reason| format!("Not taken over: {reason}"))
+                        .or_else(|| (!take.enabled && !take.busy).then(|| take.tooltip.clone()));
+                    view.caption_failed = take.failure.is_some();
+                    let mut button = BannerButton::new(
+                        "takeOver", if take.busy { "Taking over…" } else { "Take over" }, BannerAction::TakeOver, true,
+                    );
+                    button.enabled = take.enabled && !take.busy;
+                    button.tip = Some(take.tooltip.clone());
+                    view.buttons.push(button);
+                }
+                view.buttons.push(BannerButton::new("fork", "Fork to continue here", BannerAction::Fork, take_over.is_none()));
+            }
+            Self::Subagent { reason, parent, .. } => {
+                view.caption = reason.clone();
+                if let Some(key) = parent.as_ref().and_then(|p| p.key.clone()) {
+                    view.buttons.push(BannerButton::new("parent", "Open parent", BannerAction::OpenParent { target: key.target, thread: key.thread }, false));
+                }
+            }
+            Self::OlderDaemon { update_now, .. } => {
+                if let Some(target) = update_now {
+                    view.buttons.push(BannerButton::new("update", "Update now", BannerAction::UpdateDaemon(target.clone()), false));
+                }
+            }
+            Self::StoreAway { .. } => {}
+        }
+        view
+    }
 }
 
 /// The header.

@@ -8,7 +8,7 @@ use yaac_core::activity::{ActivityLine, Block, LineMark, blocks, thought_text};
 use yaac_core::diff::{FileDiff, LineKind};
 use yaac_core::selection::Unit;
 use yaac_core::attention::{AttentionMap, Mark};
-use yaac_core::header::{Banner, HeaderView, LinkLine, Tone};
+use yaac_core::header::{BannerAction, BannerView, HeaderView, LinkLine, Tone};
 use yaac_core::transcript::Transcript;
 use yaac_core::ThreadKey;
 use yaac_protocol::{InputPart, ItemBody, ReceiptReason, ReceiptStatus};
@@ -359,88 +359,78 @@ fn header_view(ui: &mut egui::Ui, p: &Palette, key: &ThreadKey, h: &HeaderView, 
             });
         }
     }
-    for b in &h.banners {
-        ui.add_space(8.0);
-        egui::Frame::NONE.fill(p.faint).corner_radius(6).inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| match b {
-                Banner::InUseElsewhere { text, take_over } => {
-                    widgets::icon(ui, 16.0, |pa, c, d| icons::info(pa, c, d, p.text2));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        // Take over is the primary action when offered (D140); Fork stays.
-                        match take_over {
-                            Some(t) => {
-                                if t.busy {
-                                    // In flight: progress, and nothing to click twice.
-                                    let _ = widgets::primary(ui, p, "Taking over…", None).on_hover_text(&t.tooltip);
-                                    ui.add(egui::Spinner::new().size(14.0).color(p.text2));
-                                } else if t.enabled {
-                                    if widgets::primary_with_id(ui, p, "Take over", egui::Id::unique(TAKE_OVER_BUTTON)).on_hover_text(&t.tooltip).clicked() {
-                                        actions.push(Action::TakeOver(key.clone()));
-                                    }
-                                } else {
-                                    // The reason is the line under the sentence.
-                                    widgets::unavailable(ui, p, "Take over", "");
-                                }
-                                if widgets::plain(ui, p, "Fork to continue here", None).clicked() {
-                                    actions.push(Action::OpenFork(key.clone()));
-                                }
-                            }
-                            None => {
-                                if widgets::primary(ui, p, "Fork to continue here", None).clicked() {
-                                    actions.push(Action::OpenFork(key.clone()));
-                                }
-                            }
-                        }
-                        // The sentence takes what the buttons leave, wrapped.
-                        ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
-                            ui.add(egui::Label::new(text.as_str()).wrap());
-                            // Why Take over cannot be used, or why the last attempt failed.
-                            if let Some(t) = take_over {
-                                if let Some(why) = &t.failure {
-                                    ui.add(egui::Label::new(egui::RichText::new(format!("Not taken over: {why}")).font(theme::ui(size::SMALL)).color(p.failed)).wrap());
-                                } else if !t.enabled && !t.busy {
-                                    ui.add(egui::Label::new(widgets::secondary(t.tooltip.clone(), p)).wrap());
-                                }
-                            }
-                        });
-                    });
+    for banner in &h.banners {
+        paint_banner(ui, p, key, &banner.view(), actions);
+    }
+}
+
+fn paint_banner(ui: &mut egui::Ui, p: &Palette, key: &ThreadKey, banner: &BannerView, actions: &mut Vec<Action>) {
+    use crate::ux::{self, GroupButton};
+    use yaac_core::design::{icon, radius, row, space, text};
+    use yaac_core::design::sheet::ButtonVariant::{Primary, Quiet};
+
+    #[allow(clippy::cast_possible_truncation, reason = "design tokens")]
+    let inset = Margin::symmetric(space::M as i8, space::S as i8);
+    ui.add_space(space::S);
+    let plate = egui::Frame::NONE.fill(p.faint).corner_radius(radius::CARD).inner_margin(inset).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = space::S;
+            if banner.busy {
+                widgets::mark(ui, p, Mark::Running, row::SLOT);
+            } else {
+                let ink = if banner.glyph == icon::WARNING { p.needs } else { p.text2 };
+                let (slot, _) = ui.allocate_exact_size(vec2(row::SLOT, text::UI.line), Sense::hover());
+                ux::glyph(ui.painter(), slot.center(), row::ICON, banner.glyph, ink);
+            }
+            ui.vertical(|ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = space::XS;
+                let prefix = format!("thread.banner.{}", banner.id);
+                let body = crate::cards::role_label(ui, &banner.body, text::UI, p.text);
+                crate::ux_side::record_visible(ui, format!("{prefix}.body"), crate::anchors::Anchor { visual: body.rect, hit: None, text: Some(body.rect) });
+                if let Some(caption) = &banner.caption {
+                    let ink = if banner.caption_failed { p.failed } else { p.text2 };
+                    let line = crate::cards::role_label(ui, caption, text::CAPTION, ink);
+                    crate::ux_side::record_visible(ui, format!("{prefix}.caption"), crate::anchors::Anchor { visual: line.rect, hit: None, text: Some(line.rect) });
                 }
-                Banner::Subagent { text, reason, parent } => {
-                    widgets::icon(ui, 16.0, |pa, c, d| icons::info(pa, c, d, p.text2));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        // The one to message instead (D151).
-                        if let Some(k) = parent.as_ref().and_then(|p| p.key.clone())
-                            && widgets::plain(ui, p, "Open parent", None).clicked()
-                        {
-                            actions.push(Action::Open(k));
-                        }
-                        ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
-                            ui.add(egui::Label::new(text.as_str()).wrap());
-                            if let Some(why) = reason {
-                                ui.add(egui::Label::new(widgets::secondary(why.clone(), p)).wrap());
-                            }
-                        });
-                    });
+                if banner.buttons.is_empty() {
+                    return;
                 }
-                Banner::OlderDaemon { text, update_now } => {
-                    widgets::icon(ui, 16.0, |pa, c, d| icons::warning(pa, c, d, p.needs, p.faint));
-                    ui.label(text);
-                    if let Some(target) = update_now {
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if widgets::plain(ui, p, "Update now", None).clicked() {
-                                actions.push(Action::UpdateDaemon(target.clone()));
-                            }
+                ui.add_space(space::XS);
+                let buttons: Vec<_> = banner.buttons.iter().map(|button| {
+                    let mut b = GroupButton::new(if button.primary { Primary } else { Quiet }, &button.label, None);
+                    b.enabled = button.enabled;
+                    if button.action == BannerAction::TakeOver {
+                        b.id = Some(egui::Id::unique(TAKE_OVER_BUTTON));
+                    }
+                    b
+                }).collect();
+                for (i, resp) in ux::action_group(ui, p, &buttons, None, None).decisions {
+                    let b = &banner.buttons[i];
+                    crate::ux_side::record_visible(ui, format!("{prefix}.{}", b.id), crate::anchors::Anchor {
+                        visual: resp.rect, hit: b.enabled.then_some(resp.rect), text: None,
+                    });
+                    if let Some(tip) = &b.tip {
+                        let description = banner.caption.as_deref().unwrap_or(tip);
+                        ui.ctx().accesskit_node_builder(resp.id, |node| node.set_description(description));
+                    }
+                    if resp.clicked() {
+                        actions.push(match &b.action {
+                            BannerAction::TakeOver => Action::TakeOver(key.clone()),
+                            BannerAction::Fork => Action::OpenFork(key.clone()),
+                            BannerAction::OpenParent { target, thread } => Action::Open(ThreadKey::new(target.clone(), thread.clone())),
+                            BannerAction::UpdateDaemon(target) => Action::UpdateDaemon(target.clone()),
                         });
                     }
-                }
-                Banner::StoreAway { text } => {
-                    widgets::icon(ui, 16.0, |pa, c, d| icons::warning(pa, c, d, p.needs, p.faint));
-                    ui.add(egui::Label::new(text.as_str()).wrap());
+                    if let Some(tip) = &b.tip {
+                        resp.on_hover_text(tip);
+                    }
                 }
             });
         });
-    }
+    });
+    crate::ux_side::record_visible(ui, format!("thread.banner.{}", banner.id), crate::anchors::Anchor { visual: plate.response.rect, hit: None, text: None });
 }
 
 /// The banner's **Take over** button (D140), by a stable id.
@@ -718,9 +708,9 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
     let idents: Vec<u64> = bl.iter().map(|b| block_ident(b, t)).collect();
     let mut heights = Vec::with_capacity(bl.len());
     let mut tops = Vec::with_capacity(bl.len());
-    // 16 from the header to the first item, inside the scroll extent (the room a prompt gone
-    // to keeps above it, timeline::MARGIN).
-    let mut y = yaac_core::timeline::MARGIN;
+    // Keep the space under the header outside the scroll extent and its hit/paint clip.
+    ui.add_space(yaac_core::timeline::MARGIN);
+    let mut y = 0.0;
     let metrics = Metrics::of(ui, width);
     for (i, b) in bl.iter().enumerate() {
         tops.push(y);

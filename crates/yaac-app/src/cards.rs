@@ -18,6 +18,8 @@ use crate::app::Action;
 use crate::icons;
 use crate::theme::{self, size};
 use crate::thread::View;
+use crate::ux::{self, GroupButton};
+use yaac_core::design::sheet::ButtonVariant::{Primary, Quiet};
 use crate::widgets;
 
 pub(crate) fn show(ui: &mut egui::Ui, v: &mut View<'_>, viewing: &ThreadKey, key: &ThreadKey, t: &Transcript, index: usize, now: i64, actions: &mut Vec<Action>) {
@@ -63,14 +65,16 @@ fn workflow(ui: &mut egui::Ui, v: &View<'_>, key: &ThreadKey, item: &yaac_protoc
         if yaac_core::workflow::can_stop(v.state, key, &item.id) {
             if v.ui.workflow_stop_confirm.as_ref().is_some_and(|(thread, id)| thread == key && id == &item.id) {
                 ui.label("Stop this workflow and its running agents?");
-                ui.horizontal_wrapped(|ui| {
-                    if card_button(ui, &p, true, "Stop workflow", None).clicked() {
-                        actions.push(Action::WorkflowStop(key.clone(), item.id.clone()));
+                let buttons = [GroupButton::new(Primary, "Stop workflow", None), GroupButton::new(Quiet, "Cancel", None)];
+                for (index, button) in ux::action_group(ui, &p, &buttons, None, None).decisions {
+                    if button.clicked() {
+                        actions.push(if index == 0 {
+                            Action::WorkflowStop(key.clone(), item.id.clone())
+                        } else {
+                            Action::WorkflowStopCancel(key.clone(), item.id.clone())
+                        });
                     }
-                    if card_button(ui, &p, false, "Cancel", None).clicked() {
-                        actions.push(Action::WorkflowStopCancel(key.clone(), item.id.clone()));
-                    }
-                });
+                }
             } else if card_button(ui, &p, false, "Stop workflow", None).clicked() {
                 actions.push(Action::WorkflowStopAsk(key.clone(), item.id.clone()));
             }
@@ -99,22 +103,31 @@ fn budget(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, text: &str, item
                     return;
                 }
                 ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    let c = card_button(ui, &p, true, "Continue (+100 turns)", Some("Enter"));
-                    if focus {
-                        c.request_focus();
+                let buttons = [
+                    GroupButton::new(Primary, "Continue (+100 turns)", Some("Enter")),
+                    GroupButton::new(Quiet, "Review workers", None),
+                    GroupButton::new(Quiet, "Change budgets", None),
+                ];
+                for (index, button) in ux::action_group(ui, &p, &buttons, None, None).decisions {
+                    if index == 0 && focus {
+                        button.request_focus();
                         v.ui.focus_card = None;
                     }
-                    if c.clicked()
-                        && let Some(r) = &root
-                    {
-                        actions.push(Action::ContinueBudget(r.clone()));
+                    if button.clicked() {
+                        match index {
+                            0 => {
+                                if let Some(r) = &root {
+                                    actions.push(Action::ContinueBudget(r.clone()));
+                                }
+                            }
+                            1 => actions.push(Action::Panel(yaac_core::agents::PanelInput::Dock)),
+                            _ => {
+                                v.ui.open_budget_menu = true;
+                                actions.push(Action::Panel(yaac_core::agents::PanelInput::Dock));
+                            }
+                        }
                     }
-                    if card_button(ui, &p, false, "Review workers", None).clicked() {
-                        actions.push(Action::Panel(yaac_core::agents::PanelInput::Dock));
-                    }
-                    widgets::link(ui, &p, "Change budgets", theme::ui(size::UI));
-                });
+                }
             });
         });
     });
@@ -453,7 +466,7 @@ fn command_details(ui: &mut egui::Ui, v: &View<'_>, approval: &yaac_protocol::Ap
 }
 
 /// Text in a type role on that role's lines, wrapped to the width.
-fn role_label(ui: &mut egui::Ui, text: &str, role: yaac_core::design::Type, color: egui::Color32) -> egui::Response {
+pub(crate) fn role_label(ui: &mut egui::Ui, text: &str, role: yaac_core::design::Type, color: egui::Color32) -> egui::Response {
     let mut job = egui::text::LayoutJob::single_section(text.to_owned(), egui::TextFormat { font_id: crate::ux::font(role), color, line_height: Some(role.line), ..Default::default() });
     job.wrap.max_width = ui.available_width();
     ui.add(egui::Label::new(job).wrap())
@@ -495,42 +508,36 @@ fn approval_buttons(
     let p = v.p;
     let keys = decision_keys(decisions);
     let mut card_focused = false;
-    let mut responses = Vec::new();
-    // Buttons that do not fit move to the next line instead of widening the card.
-    ui.horizontal_wrapped(|ui| {
-        // 4 between the decisions (space.xs).
-        ui.spacing_mut().item_spacing.x = yaac_core::design::space::XS;
-        for (i, d) in decisions.iter().enumerate() {
-            let label = d.label.as_str();
-            let variant = if keys[i] == Some("Enter") { yaac_core::design::sheet::ButtonVariant::Primary } else { yaac_core::design::sheet::ButtonVariant::Quiet };
-            let resp = crate::ux::button(ui, &p, &crate::ux::ButtonText { variant, label, hint: keys[i] }, true);
-            crate::anchors::record_visible(ui.ctx(), ui.clip_rect(), format!("transcript.card.{}.approval:{}", r.request_id, d.id), crate::anchors::Anchor { visual: resp.rect, hit: Some(resp.rect), text: None });
-            if i == 0 && v.ui.focus_card.as_ref() == Some(&item.id) {
-                resp.request_focus();
-                v.ui.focus_card = None;
-            }
-            card_focused |= resp.has_focus();
-            responses.push((resp.clicked(), d.clone()));
-            if resp.has_focus() {
-                // The Commander's Allow and Deny act on this card only (D130).
-                v.ui.card_focus = Some(item.id.clone());
-            }
+    let buttons: Vec<_> = decisions.iter().zip(&keys).map(|(decision, hint)| {
+        GroupButton::new(if *hint == Some("Enter") { Primary } else { Quiet }, &decision.label, *hint)
+    }).collect();
+    let pair = keys.iter().position(|key| *key == Some("Enter"))
+        .zip(keys.iter().position(|key| *key == Some("Esc")));
+    let group = ux::action_group(ui, &p, &buttons, pair, helper.then_some(requests::CHOOSE_EXPLANATION));
+    for (i, resp) in &group.decisions {
+        let d = &decisions[*i];
+        crate::anchors::record_visible(ui.ctx(), ui.clip_rect(), format!("transcript.card.{}.approval:{}", r.request_id, d.id), crate::anchors::Anchor { visual: resp.rect, hit: Some(resp.rect), text: None });
+        if *i == 0 && v.ui.focus_card.as_ref() == Some(&item.id) {
+            resp.request_focus();
+            v.ui.focus_card = None;
         }
-        if helper {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let choose = crate::ux::small_button(ui, &p, requests::CHOOSE_EXPLANATION);
-                crate::anchors::record_visible(ui.ctx(), ui.clip_rect(), format!("transcript.card.{}.chooseExplanation", r.request_id), crate::anchors::Anchor { visual: choose.rect, hit: Some(choose.rect), text: Some(small_text(ui, choose.rect, requests::CHOOSE_EXPLANATION)) });
-                if choose.clicked() {
-                    actions.push(Action::SettingsPage(yaac_core::settings::Page::Approvals));
-                }
-            });
+        card_focused |= resp.has_focus();
+        if resp.has_focus() {
+            v.ui.card_focus = Some(item.id.clone());
         }
-    });
+    }
+    if let Some(choose) = group.helper {
+        crate::anchors::record_visible(ui.ctx(), ui.clip_rect(), format!("transcript.card.{}.chooseExplanation", r.request_id), crate::anchors::Anchor { visual: choose.rect, hit: Some(choose.rect), text: Some(small_text(ui, choose.rect, requests::CHOOSE_EXPLANATION)) });
+        if choose.clicked() {
+            actions.push(Action::SettingsPage(yaac_core::settings::Page::Approvals));
+        }
+    }
     // Esc denies only while this card has focus; Enter acts on the focused button (the first
     // allow, by default). Neither ever reaches the composer.
     let esc = card_focused && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
-    for (i, (clicked, d)) in responses.into_iter().enumerate() {
-        let pressed = clicked || (esc && keys[i] == Some("Esc"));
+    for (i, resp) in group.decisions {
+        let d = &decisions[i];
+        let pressed = resp.clicked() || (esc && keys[i] == Some("Esc"));
         if pressed {
             let verb = match d.kind {
                 DecisionKind::Deny | DecisionKind::Abort => "Denied",
@@ -605,13 +612,13 @@ fn question_body(
         }
         ui.add_space(6.0);
     }
-    ui.horizontal(|ui| {
-        let send = card_button(ui, &p, true, "Send answers", Some("Enter"));
+    let buttons = [GroupButton::new(Primary, "Send answers", Some("Enter")), GroupButton::new(Quiet, "Answer in my own words", None)];
+    let group = ux::action_group(ui, &p, &buttons, None, None);
+    if let Some((_, send)) = group.decisions.first() {
         if v.ui.focus_card.as_ref() == Some(&item.id) {
             send.request_focus();
             v.ui.focus_card = None;
         }
-        widgets::link(ui, &p, "Answer in my own words", theme::ui(size::UI));
         if send.clicked() {
             let draft = v.ui.questions.get(&(key.clone(), r.request_id.clone())).cloned().unwrap_or_default();
             let mut answers = std::collections::BTreeMap::new();
@@ -636,7 +643,7 @@ fn question_body(
                 summary: parts.join(" · "),
             });
         }
-    });
+    }
 }
 
 fn permission_body(
@@ -670,27 +677,25 @@ fn permission_body(
     let budget = *b;
     let mut decision = None;
     let mut focused = false;
-    ui.horizontal(|ui| {
-        let allow = card_button(ui, &p, true, "Allow", Some("Enter"));
-        if v.ui.focus_card.as_ref() == Some(&item.id) {
-            allow.request_focus();
+    let decisions = [PermissionDecision::Allow, PermissionDecision::Deny, PermissionDecision::AlwaysAllow];
+    let buttons = [
+        GroupButton::new(Primary, "Allow", Some("Enter")),
+        GroupButton::new(Quiet, "Deny", Some("Esc")),
+        GroupButton::new(Quiet, "Always allow in this chat", None),
+    ];
+    for (index, button) in ux::action_group(ui, &p, &buttons, Some((0, 1)), None).decisions {
+        let id = ["allow", "deny", "always"][index];
+        crate::anchors::record_visible(ui.ctx(), ui.clip_rect(), format!("transcript.card.{}.permission:{id}", r.request_id),
+            crate::anchors::Anchor { visual: button.rect, hit: Some(button.rect), text: None });
+        if index == 0 && v.ui.focus_card.as_ref() == Some(&item.id) {
+            button.request_focus();
             v.ui.focus_card = None;
         }
-        focused |= allow.has_focus();
-        if allow.clicked() {
-            decision = Some(PermissionDecision::Allow);
+        focused |= button.has_focus();
+        if button.clicked() {
+            decision = Some(decisions[index]);
         }
-        let deny = card_button(ui, &p, false, "Deny", Some("Esc"));
-        focused |= deny.has_focus();
-        if deny.clicked() {
-            decision = Some(PermissionDecision::Deny);
-        }
-        let always = widgets::link(ui, &p, "Always allow in this chat", theme::ui(size::UI));
-        focused |= always.has_focus();
-        if always.clicked() {
-            decision = Some(PermissionDecision::AlwaysAllow);
-        }
-    });
+    }
     if focused && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
         decision = Some(PermissionDecision::Deny);
     }

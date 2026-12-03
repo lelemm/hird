@@ -45,22 +45,12 @@ pub(crate) fn primary(ui: &mut Ui, p: &Palette, label: &str, key: Option<&str>) 
     button(ui, p, label, key, true, None)
 }
 
-/// A filled button with a stable id (one a test or a screenshot can find).
-pub(crate) fn primary_with_id(ui: &mut Ui, p: &Palette, label: &str, id: egui::Id) -> Response {
-    button_with(ui, p, label, None, true, None, Some(id))
-}
-
 /// A plain-text button: no outline, a faint fill on hover.
 pub(crate) fn plain(ui: &mut Ui, p: &Palette, label: &str, key: Option<&str>) -> Response {
     button(ui, p, label, key, false, None)
 }
 
 fn button(ui: &mut Ui, p: &Palette, label: &str, key: Option<&str>, filled: bool, color: Option<Color32>) -> Response {
-    button_with(ui, p, label, key, filled, color, None)
-}
-
-#[allow(clippy::too_many_arguments, reason = "the one painter behind every button kind")]
-fn button_with(ui: &mut Ui, p: &Palette, label: &str, key: Option<&str>, filled: bool, color: Option<Color32>, id: Option<egui::Id>) -> Response {
     let font = if filled { theme::bold(size::UI) } else { theme::ui(size::UI) };
     let key_font = theme::ui(size::SMALL);
     let fg = if filled { p.on_primary } else { color.unwrap_or(p.text) };
@@ -75,13 +65,7 @@ fn button_with(ui: &mut Ui, p: &Palette, label: &str, key: Option<&str>, filled:
     });
     let tw = galley.size();
     let size = vec2(tw.x + kw + pad.x * 2.0, (tw.y + pad.y * 2.0).max(28.0));
-    let (rect, resp) = match id {
-        Some(id) => {
-            let (_, rect) = ui.allocate_space(size);
-            (rect, ui.interact(rect, id, Sense::click()))
-        }
-        None => ui.allocate_exact_size(size, Sense::click()),
-    };
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     if filled {
         let fill = if resp.hovered() { p.primary.gamma_multiply(0.88) } else { p.primary };

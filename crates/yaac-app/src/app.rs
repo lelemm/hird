@@ -4131,6 +4131,60 @@ pub(crate) mod tests {
         out.textures_delta.clear();
     }
 
+    #[test]
+    fn shell_approval_helper_wraps_and_opens_explanation_settings_without_answering() {
+        use egui::{Event, PointerButton};
+        use yaac_core::design::{control, space};
+
+        for (size, scene) in [([1280., 800.], "02"), (crate::DESKTOP_MIN_INNER_SIZE, "02@e-pane")] {
+            let ctx = egui::Context::default();
+            let mut app = demo_app(&ctx);
+            crate::screenshot::setup(&mut app, scene);
+            crate::anchors::enable(true);
+            let frame = |app: &mut YaacApp, events| {
+                full_pass(&ctx, app, egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size.into())),
+                    events, ..Default::default()
+                });
+            };
+            for _ in 0..8 {
+                app.pump_demo();
+                frame(&mut app, vec![]);
+            }
+            let anchors = crate::anchors::snapshot(&ctx);
+            let allow = anchors.get("transcript.card.r-index.approval:allow")
+                .unwrap_or_else(|| panic!("{scene}: missing approval; anchors {:?}", anchors.keys())).hit.unwrap();
+            let deny = anchors["transcript.card.r-index.approval:deny"].hit.unwrap();
+            let helper = anchors["transcript.card.r-index.chooseExplanation"].hit.unwrap();
+            assert_eq!(allow.height(), control::HEIGHT);
+            assert_eq!(deny.left() - allow.right(), space::XS);
+            assert_eq!(allow.top(), deny.top());
+            assert!(!helper.intersects(allow) && !helper.intersects(deny));
+            if scene.ends_with("@e-pane") {
+                assert_eq!(helper.left(), allow.left());
+                assert_eq!(helper.top() - allow.bottom(), space::S);
+            } else {
+                assert_eq!(helper.center().y, allow.center().y);
+            }
+            let header = anchors["thread.subtitle"].visual;
+            assert_eq!(anchors["thread.transcript"].visual.top() - header.bottom(), space::L);
+            let pending = |app: &YaacApp| app.client.state.transcripts[&threads::index()].items().iter().any(|item| {
+                matches!(&item.body, yaac_protocol::ItemBody::Request(r)
+                    if r.request_id.as_str() == "r-index" && r.state == yaac_protocol::RequestState::Pending)
+            });
+            assert!(pending(&app));
+            assert!(!app.ui.settings);
+            let pos = helper.center();
+            frame(&mut app, vec![Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                frame(&mut app, vec![Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }]);
+            }
+            assert!(app.ui.settings);
+            assert_eq!(app.ui.settings_page, yaac_core::settings::Page::Approvals);
+            assert!(pending(&app), "opening explanation settings does not submit a decision");
+        }
+    }
+
     /// D140: the banner's **Take over** sends `thread/takeOver` with an operation id, once;
     /// when it is answered the banner goes and the composer unlocks.
     #[test]

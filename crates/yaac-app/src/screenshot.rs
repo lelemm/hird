@@ -20,6 +20,57 @@ use crate::theme::ThemeChoice;
 
 /// The screens, by brief number and file name.
 pub(crate) const SCREENS: &[(&str, &str)] = &[
+    ("05@elsewhere", "answered-elsewhere"),
+    ("05@pending", "question-pending"),
+    ("05@submitted", "question-submitted"),
+    ("05@answered", "question-answered"),
+    ("05@expired", "approval-expired"),
+    ("05@unknown", "question-unknown"),
+    ("07@e-min", "first-run"),
+    ("10@e-min", "in-use"),
+    ("10@e-pane", "in-use"),
+    ("19@e-min", "notices"),
+    ("19@e-pane", "notices"),
+    ("20@e-min", "budget"),
+    ("20@e-pane", "budget"),
+    ("74@e-min", "take-over-blocked"),
+    ("74@e-pane", "take-over-blocked"),
+    ("75@e-min", "taken-over"),
+    ("75@e-pane", "taken-over"),
+    ("01@e-min", "approval"),
+    ("01@e-pane", "approval"),
+    ("01e@e-min", "approval-expanded"),
+    ("01e@e-pane", "approval-expanded"),
+    ("02@e-min", "orchestrator"),
+    ("02@e-pane", "orchestrator"),
+    ("02f@e-min", "orchestrator-card-focus"),
+    ("02f@e-pane", "orchestrator-card-focus"),
+    ("03@e-min", "worker-side"),
+    ("03@e-pane", "worker-side"),
+    ("04@e-min", "blocked-worker"),
+    ("04@e-pane", "blocked-worker"),
+    ("05@e-min", "request-states"),
+    ("05@e-pane", "request-states"),
+    ("23@e-min", "queued-arrives"),
+    ("23@e-pane", "queued-arrives"),
+    ("24@e-min", "destination"),
+    ("24@e-pane", "destination"),
+    ("25@e-min", "permission"),
+    ("25@e-pane", "permission"),
+    ("44@e-min", "unseen"),
+    ("44@e-pane", "unseen"),
+    ("05@elsewhere@e-min", "answered-elsewhere"),
+    ("05@elsewhere@e-pane", "answered-elsewhere"),
+    ("05@pending@e-min", "question-pending"),
+    ("05@pending@e-pane", "question-pending"),
+    ("05@submitted@e-min", "question-submitted"),
+    ("05@submitted@e-pane", "question-submitted"),
+    ("05@answered@e-min", "question-answered"),
+    ("05@answered@e-pane", "question-answered"),
+    ("05@expired@e-min", "approval-expired"),
+    ("05@expired@e-pane", "approval-expired"),
+    ("05@unknown@e-min", "question-unknown"),
+    ("05@unknown@e-pane", "question-unknown"),
     ("01", "approval"),
     ("01e", "approval-expanded"),
     ("02", "orchestrator"),
@@ -323,10 +374,14 @@ fn scene_zoom(id: &str) -> f32 {
     }
 }
 
+fn shell_e_min(id: &str) -> bool {
+    id.ends_with("@e-min") || id.ends_with("@e-pane")
+}
+
 fn scene_size(id: &str) -> Option<[f32; 2]> {
     if id.starts_with("ux-states-") {
         Some(SHEET_SIZE)
-    } else if matches!(id, "64@min" | "13n" | "13l@min") {
+    } else if shell_e_min(id) || matches!(id, "64@min" | "13n" | "13l@min") {
         Some(crate::DESKTOP_MIN_INNER_SIZE)
     } else if id == "13c" {
         Some(SETTINGS_NARROW_SIZE)
@@ -394,7 +449,7 @@ impl Shots {
     #[cfg(feature = "wgpu")]
     pub(crate) fn viewport_override(&self) -> Option<egui::Vec2> {
         let (id, ..) = self.jobs.get(self.cur)?;
-        (id.starts_with("pane-") || id.starts_with("term-") || *id == "64@min")
+        (id.starts_with("pane-") || id.starts_with("term-") || *id == "64@min" || shell_e_min(id))
             .then(|| scene_size(id).map(egui::Vec2::from)).flatten()
     }
 
@@ -470,10 +525,10 @@ impl Shots {
             // Forced hover and focus (scene variants) reach the painters through the context.
             let forced = app.ui.forced.clone();
             ctx.data_mut(|d| d.insert_temp(egui::Id::unique(crate::ux::FORCED), forced));
-            if id == "01e" { ctx.data_mut(|d| d.insert_temp(egui::Id::unique(("approval-command", "f5")), true)); }
+            if matches!(id, "01e" | "01e@e-min" | "01e@e-pane") { ctx.data_mut(|d| d.insert_temp(egui::Id::unique(("approval-command", "f5")), true)); }
             // This display cannot resize the window reliably, so screen 21 lays the shell out in
             // 960 × 720 points and the picture is cropped to it.
-            app.ui.layout_size = scene_size(id).filter(|_| id != "64@min").map(egui::Vec2::from);
+            app.ui.layout_size = scene_size(id).filter(|_| id != "64@min" && !shell_e_min(id)).map(egui::Vec2::from);
             app.ui.theme = if dark { ThemeChoice::Dark } else { ThemeChoice::Light };
             app.applied = None;
             self.started = ctx.input(|i| i.time);
@@ -494,8 +549,40 @@ impl Shots {
     }
 }
 
-fn setup(app: &mut YaacApp, id: &str) {
-    let variant = id;
+pub(crate) fn setup(app: &mut YaacApp, id: &str) {
+    let pane = id.ends_with("@e-pane");
+    let variant = id.strip_suffix("@e-min").or_else(|| id.strip_suffix("@e-pane")).unwrap_or(id);
+    let item = match variant {
+        "05@elsewhere" => Some("f5"),
+        "05@pending" => Some("q1"),
+        "05@submitted" => Some("q2"),
+        "05@answered" => Some("q3"),
+        "05@expired" => Some("q4"),
+        "05@unknown" => Some("q5"),
+        _ => None,
+    };
+    if pane || item.is_some() || shell_e_min(id) {
+        setup(app, if item.is_some() { "05" } else { variant });
+        if let Some(item) = item {
+            if item == "f5" {
+                app.ui.worked.toggle(&threads::fix(), &"f-t1".into());
+            }
+            app.ui.scroll_to = Some(item.into());
+            app.ui.scroll_end = false;
+        }
+        if pane && let Some(key) = app.client.state.selected_thread().cloned() {
+            let b = &mut app.browsers;
+            let id = b.insert(&key);
+            if let Some(tab) = b.tab_mut(&key, id) {
+                tab.url = "http://localhost:5173/".into();
+                tab.title = "Project documentation".into();
+            }
+            b.areas.get_mut(&key).expect("pane just inserted").ratio = 0.32;
+            b.hold_requests(&app.client, &key);
+            app.preview_ui.demo_page = true;
+        }
+        return;
+    }
     let id = match id {
         "102h" => "102",
         "02f" => "02",

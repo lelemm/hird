@@ -732,6 +732,10 @@ fn paint_button_wrapped(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, b: &B
 /// A button laid out in `ui`, with its state from the response.
 #[allow(dead_code, reason = "production screens move to it scene by scene")]
 pub(crate) fn button(ui: &mut Ui, p: &Palette, b: &ButtonText<'_>, enabled: bool) -> Response {
+    button_with_id(ui, p, b, enabled, None)
+}
+
+fn button_with_id(ui: &mut Ui, p: &Palette, b: &ButtonText<'_>, enabled: bool, id: Option<egui::Id>) -> Response {
     let mut size = button_size(ui, b);
     let room = ui.max_rect().width();
     let mut wrap = None;
@@ -743,11 +747,70 @@ pub(crate) fn button(ui: &mut Ui, p: &Palette, b: &ButtonText<'_>, enabled: bool
         wrap = Some(w);
     }
     let sense = if enabled { egui::Sense::click() } else { egui::Sense::hover() };
-    let (rect, resp) = ui.allocate_exact_size(size, sense);
+    let (rect, resp) = if let Some(id) = id {
+        let (_, rect) = ui.allocate_space(size);
+        (rect, ui.interact(rect, id, sense))
+    } else {
+        ui.allocate_exact_size(size, sense)
+    };
     let mut st = interaction(&resp);
     st.disabled = !enabled;
     paint_button_wrapped(ui, p, rect, st, b, wrap);
     resp
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct GroupButton<'a> {
+    pub text: ButtonText<'a>,
+    pub enabled: bool,
+    pub id: Option<egui::Id>,
+}
+
+impl<'a> GroupButton<'a> {
+    pub(crate) fn new(variant: ButtonVariant, label: &'a str, hint: Option<&'a str>) -> Self {
+        Self { text: ButtonText { variant, label, hint }, enabled: true, id: None }
+    }
+}
+
+pub(crate) struct ActionGroup {
+    pub decisions: Vec<(usize, Response)>,
+    pub helper: Option<Response>,
+}
+
+/// Wraps the buttons as one action group and moves the small auxiliary action below it
+/// when it cannot keep its own trailing slot.
+pub(crate) fn action_group(ui: &mut Ui, p: &Palette, buttons: &[GroupButton<'_>], pair: Option<(usize, usize)>, helper: Option<&str>) -> ActionGroup {
+    let widths: Vec<_> = buttons.iter().map(|b| button_size(ui, &b.text).x).collect();
+    let small = helper.map(|label| (width(ui, label, font(text::CAPTION)) + control::PAD_X_SMALL * 2.0).ceil());
+    let plan = yaac_core::shell_layout::action_rows(ui.available_width(), &widths, pair, small);
+    let mut out = ActionGroup { decisions: Vec::with_capacity(buttons.len()), helper: None };
+    let row_gap = (space::S - ui.spacing().item_spacing.y).max(0.0);
+    for (n, row) in plan.rows.into_iter().enumerate() {
+        if n > 0 {
+            ui.add_space(row_gap);
+        }
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = space::XS;
+            for i in row {
+                let b = buttons[i];
+                let resp = button_with_id(ui, p, &b.text, b.enabled, b.id);
+                resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, b.enabled, b.text.label));
+                out.decisions.push((i, resp));
+            }
+            if plan.helper_trailing && let Some(label) = helper {
+                out.helper = Some(ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    small_button(ui, p, label)
+                }).inner);
+            }
+        });
+    }
+    if !plan.helper_trailing && let Some(label) = helper {
+        if !buttons.is_empty() {
+            ui.add_space(row_gap);
+        }
+        out.helper = Some(small_button(ui, p, label));
+    }
+    out
 }
 
 /// An icon action (spec-shell §2): a 32 × 32 hit area, the glyph at 16 in secondary ink
