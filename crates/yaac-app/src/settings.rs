@@ -277,7 +277,7 @@ pub(crate) fn show(ui: &mut egui::Ui, full: egui::Rect, app: &mut YaacApp, actio
     }).inner;
     ux_side::scrollbar(ui, &p, content, &shown, "settings.scroll");
     let busy = app.ui.set.target_confirmation.is_some() || app.ui.menu.is_some()
-        || app.ui.set.keys.conflict.is_some() || app.ui.commander.is_some();
+        || app.ui.set.keys.conflict.is_some() || app.ui.commander.is_some() || crate::ux_dialog::any_open(ui.ctx());
     if !busy && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
         actions.push(Action::Settings(false));
     }

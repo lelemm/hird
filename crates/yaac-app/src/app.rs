@@ -3200,16 +3200,8 @@ impl YaacApp {
         }
         crate::ux_side::note_input(&ctx);
         let mut actions = Vec::new();
-        if self.ui.ultrafast_confirm.is_some() {
-            let escape = ctx.input_mut(|i| {
-                i.consume_key(egui::Modifiers::NONE, Key::Enter);
-                i.consume_key(egui::Modifiers::CTRL, Key::Enter);
-                i.consume_key(egui::Modifiers::NONE, Key::Escape)
-            });
-            if escape {
-                self.ui.ultrafast_confirm = None;
-            }
-        } else if !self.images.is_open() {
+        // The Ultrafast consent is on the dialog host, which owns its keys.
+        if !self.images.is_open() {
             self.keyboard(&ctx, &mut actions);
         }
         let map = AttentionMap::compute(&self.client.state);
@@ -3891,6 +3883,83 @@ pub(crate) mod tests {
         keys(&ctx, &mut app, vec![]);
         assert!(app.ui.delete.is_none());
         assert_eq!(ctx.memory(|m| m.focused()), Some(row), "the focus is back on the row");
+    }
+
+    /// Review 2, round 2, item 1, the reviewer's batch through the full window: with Mute's
+    /// amount focused at "2", End, Backspace and Enter in one frame mute nothing (the amount is
+    /// empty) and leave the form open; Backspace, "5", Enter mute once, for five hours.
+    #[test]
+    fn a_submit_sees_the_edits_of_its_own_batch() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        app.apply(vec![Action::Open(threads::fix()), Action::OpenMute(threads::billing(), false)]);
+        if let Some(d) = app.ui.mute.as_mut() {
+            d.choose("kind", yaac_core::mute::KIND_FOR);
+        }
+        keys(&ctx, &mut app, vec![]);
+        keys(&ctx, &mut app, vec![]);
+        assert!(dialog_focus(&ctx, "mute", "field.amount"));
+        keys(&ctx, &mut app, vec![press(Key::End, Modifiers::NONE), press(Key::Backspace, Modifiers::NONE), press(Key::Enter, Modifiers::NONE)]);
+        assert_eq!(app.ui.mute.as_ref().map(|d| d.amount.as_str()), Some(""), "open, with the edit");
+        assert_eq!(requests(&app, "thread/setView"), 0);
+        let before = app.client.state.view.get(&threads::billing()).and_then(|v| v.muted_until);
+        keys(&ctx, &mut app, vec![egui::Event::Text("5".into()), press(Key::Enter, Modifiers::NONE)]);
+        assert!(app.ui.mute.is_none(), "muted");
+        let until = app.client.state.view.get(&threads::billing()).and_then(|v| v.muted_until);
+        assert_ne!(until, before);
+        let now = app.now();
+        assert!(until.is_some_and(|u| (u - now - 5 * 3600).abs() < 120), "for five hours: {until:?}");
+    }
+
+    /// Review 2, round 2, item 2: the full-screen tab switcher stands down under a dialog
+    /// (Ctrl+Tab switches without one).
+    #[test]
+    fn the_tab_switcher_stands_down_under_a_dialog() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        let fix = threads::fix();
+        app.apply(vec![Action::Open(fix.clone())]);
+        let first = app.browsers.insert(&fix);
+        app.browsers.insert(&fix);
+        app.browsers.select(&fix, first);
+        app.browsers.set_full_screen(&fix, true);
+        let shown = |app: &YaacApp| (app.browsers.areas[&fix].active, app.browsers.areas[&fix].chat);
+        keys(&ctx, &mut app, vec![]);
+        let before = shown(&app);
+        // (Pressed and released in one frame: the switch completes at once.)
+        keys(&ctx, &mut app, vec![press(Key::Tab, CTRL)]);
+        assert_ne!(shown(&app), before, "without a dialog Ctrl+Tab switches");
+        app.apply(vec![Action::OpenDelete(threads::parser())]);
+        keys(&ctx, &mut app, vec![]);
+        keys(&ctx, &mut app, vec![]);
+        let before = shown(&app);
+        keys(&ctx, &mut app, vec![press(Key::Tab, CTRL)]);
+        assert_eq!(shown(&app), before, "under a dialog it does nothing");
+        assert!(app.browsers.switch_tab_index(&fix).is_none());
+        assert!(app.ui.delete.is_some());
+    }
+
+    /// Review 2, round 2, item 2: Esc and Enter in one batch with the calendar open choose
+    /// nothing; the calendar closes, the dialog stays.
+    #[test]
+    fn esc_with_enter_in_the_calendar_chooses_nothing() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        app.apply(vec![Action::Open(threads::fix()), Action::OpenMute(threads::billing(), false)]);
+        if let Some(d) = app.ui.mute.as_mut() {
+            d.choose("kind", yaac_core::mute::KIND_UNTIL);
+            d.toggle_calendar();
+        }
+        keys(&ctx, &mut app, vec![]);
+        keys(&ctx, &mut app, vec![]);
+        let date = app.ui.mute.as_ref().map(|d| d.date);
+        for _ in 0..8 {
+            keys(&ctx, &mut app, vec![press(Key::ArrowRight, Modifiers::NONE)]);
+        }
+        keys(&ctx, &mut app, vec![press(Key::Escape, Modifiers::NONE), press(Key::Enter, Modifiers::NONE)]);
+        let d = app.ui.mute.as_ref().expect("the dialog stays");
+        assert!(!d.calendar_open);
+        assert_eq!(Some(d.date), date, "the date is unchanged");
     }
 
     /// Granting a never-ask mode is explicit in both scopes (review 2, item 1): the dialog opens

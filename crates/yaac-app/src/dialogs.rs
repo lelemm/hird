@@ -76,9 +76,12 @@ pub(crate) fn fork(ctx: &egui::Context, app: &mut YaacApp, actions: &mut Vec<Act
             Event::Disclose(_) => d.preview_open = !d.preview_open,
             Event::Edit(_, text) => d.message = text,
             Event::Action(a) if a == "fork" => {
-                let message = v.handoff.then(|| d.message.clone());
-                actions.push(Action::Fork(d.key.clone(), d.choice.clone(), message, d.keep_children));
-                keep = false;
+                let now = fork::dialog(&v, &d.choice, DialogDraft { preview_open: d.preview_open, keep_children, message: &d.message });
+                if ux_dialog::allowed(&now, "fork") {
+                    let message = v.handoff.then(|| d.message.clone());
+                    actions.push(Action::Fork(d.key.clone(), d.choice.clone(), message, d.keep_children));
+                    keep = false;
+                }
             }
             Event::Action(_) => keep = false,
             Event::Press(..) => {}
@@ -117,10 +120,11 @@ pub(crate) fn mute(ctx: &egui::Context, app: &mut YaacApp, actions: &mut Vec<Act
             },
             Event::Press(..) => d.toggle_calendar(),
             Event::Action(a) if a == "mute" => {
+                // After this pass's edits: an emptied or past moment mutes nothing, and stays.
                 if let yaac_core::mute::MuteOutcome::Mute(until) = d.outcome_in(now, zone) {
                     actions.push(if d.many.is_empty() { Action::MuteUntil(d.key.clone(), until) } else { Action::MuteMany(d.many.clone(), until) });
+                    keep = false;
                 }
-                keep = false;
             }
             Event::Action(_) => keep = false,
             _ => {}
@@ -200,7 +204,8 @@ fn calendar_keys(ctx: &egui::Context, d: &mut yaac_core::mute::MuteDialog, now: 
         d.shift_cursor_month(if pgdn { 1 } else { -1 });
         ctx.data_mut(|m| m.insert_temp(egui::Id::unique("mute-calendar-keys"), true));
     }
-    if enter {
+    // Esc in the same batch wins: nothing is chosen.
+    if enter && !esc {
         d.choose_cursor(now, zone);
     }
     if esc {
@@ -382,7 +387,7 @@ pub(crate) fn bulk_archive(ctx: &egui::Context, app: &mut YaacApp, actions: &mut
     let mut keep = true;
     for e in ux_dialog::show(ctx, &p, &d.view()) {
         match e {
-            Event::Action(a) if a == "archive" => {
+            Event::Action(a) if a == "archive" && d.can_archive() => {
                 actions.push(Action::BulkArchive(d.plan.eligible.clone()));
                 keep = false;
             }
@@ -408,10 +413,14 @@ pub(crate) fn open_address(ctx: &egui::Context, app: &mut YaacApp) {
                 address = t;
                 keep = Some(None);
             }
-            Event::Action(a) if a == "open" => match app.browsers.external_address(&mut app.client, &key, &address) {
-                Ok(()) => keep = None,
-                Err(why) => keep = Some(Some(why)),
-            },
+            Event::Action(a) if a == "open" => {
+                if ux_dialog::allowed(&yaac_core::dialog_view::open_address(&address, None), "open") {
+                    match app.browsers.external_address(&mut app.client, &key, &address) {
+                        Ok(()) => keep = None,
+                        Err(why) => keep = Some(Some(why)),
+                    }
+                }
+            }
             Event::Action(_) => keep = None,
             _ => {}
         }
@@ -434,7 +443,7 @@ pub(crate) fn move_dialog(ctx: &egui::Context, app: &mut YaacApp, actions: &mut 
     for e in ux_dialog::show(ctx, &p, &view) {
         match e {
             Event::Choose(_, item) => d.choose(&app.client.state, &item),
-            Event::Action(a) if a == "move" => {
+            Event::Action(a) if a == "move" && d.can_move(&app.client.state) => {
                 let st = &app.client.state;
                 let moves = d.moves(st);
                 let label = d.destination().map(|to| yaac_core::moving::label(st, &d.target, &to)).unwrap_or_default();

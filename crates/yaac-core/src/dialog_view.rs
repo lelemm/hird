@@ -479,6 +479,13 @@ impl DialogView {
         self.actions.iter().find(|a| a.kind == ActionKind::Primary && !a.keyless && !a.destructive && a.enabled()).map(|a| a.name.as_str())
     }
 
+    /// What Enter presses before this pass's edits are known: the primary Enter may reach
+    /// ([`Self::enter_action`]) whether or not it can be pressed now — an edit in the same input
+    /// batch may make it valid (or not); the caller decides on the updated draft.
+    pub fn enter_candidate(&self) -> Option<&str> {
+        self.actions.iter().find(|a| a.kind == ActionKind::Primary && !a.keyless && !a.destructive).map(|a| a.name.as_str())
+    }
+
     /// The key hint inside `a`'s button: the confirming chord on what it confirms, `Esc` on
     /// what Esc presses, nothing else. From the same rules the keys follow.
     pub fn hint(&self, a: &Action) -> Option<String> {

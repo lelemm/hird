@@ -29,7 +29,7 @@ pub(crate) fn draw(ui: &mut Ui, app: &mut YaacApp, key: &ThreadKey, id: u64) {
         .unwrap_or_default();
     let mut jump = None;
     // Shortcuts while nothing else holds the keyboard, or the viewer does.
-    let free = ui.memory(|m| m.focused().is_none_or(|f| Some(f) == app.preview_ui.file_focus));
+    let free = !crate::ux_dialog::any_open(ui.ctx()) && ui.memory(|m| m.focused().is_none_or(|f| Some(f) == app.preview_ui.file_focus));
     let (mut reload, mut next, mut prev) = (false, false, false);
     if free {
         ui.input_mut(|i| {

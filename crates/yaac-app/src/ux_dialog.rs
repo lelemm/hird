@@ -1117,14 +1117,15 @@ pub(crate) fn show_with(ctx: &egui::Context, p: &Palette, v: &DialogView, mut em
             Block::Group { value: Value::Controls { controls }, .. } => controls.iter().any(|c| matches!(c, Control::Field { name, lines, .. } if *lines <= 1 && is(format!("field.{name}")))),
             _ => false,
         });
-        let other = !in_field && tab_order(ctx, v, base).into_iter().any(|id| Some(id) == focused) && !v.enter_action().is_some_and(|a| is(format!("action.{a}")));
+        let other = !in_field && tab_order(ctx, v, base).into_iter().any(|id| Some(id) == focused) && !v.enter_candidate().is_some_and(|a| is(format!("action.{a}")));
         let multiline = v.body.iter().any(|b| match b {
             Block::Group { value: Value::Controls { controls }, .. } => controls.iter().any(|c| matches!(c, Control::Field { name, lines, .. } if *lines > 1 && is(format!("field.{name}")))),
             _ => false,
         });
         let bare = !v.enter_chord().ctrl;
         if !multiline && !other {
-            if let Some(a) = v.enter_action().filter(|_| bare) {
+            // The candidate, enabled or not: the caller checks it after this batch's edits.
+            if let Some(a) = v.enter_candidate().filter(|_| bare) {
                 ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
                 events.push(Event::Action(a.to_owned()));
             } else if v.destructive() {
@@ -1136,7 +1137,7 @@ pub(crate) fn show_with(ctx: &egui::Context, p: &Palette, v: &DialogView, mut em
     // breaks the line), from anywhere in it.
     if !menu_open
         && v.enter_chord().ctrl
-        && let Some(a) = v.enter_action()
+        && let Some(a) = v.enter_candidate()
         && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter))
     {
         events.push(Event::Action(a.to_owned()));
@@ -1168,23 +1169,21 @@ pub(crate) fn show_with(ctx: &egui::Context, p: &Palette, v: &DialogView, mut em
 }
 
 /// At most one terminal action per pass ([`DialogView::settle`]: cancelling wins an ambiguous
-/// batch); every other event stays, in order.
+/// batch), and it comes **last**: every edit of the same input batch is delivered before it, so
+/// the caller applies them, then checks the action against the updated draft ([`allowed`]).
 fn settle(v: &DialogView, events: Vec<Event>) -> Vec<Event> {
     let pressed: Vec<String> = events.iter().filter_map(|e| if let Event::Action(a) = e { Some(a.clone()) } else { None }).collect();
     let names: Vec<&str> = pressed.iter().map(String::as_str).collect();
-    let Some(one) = v.settle(&names).map(str::to_owned) else { return events };
-    let mut kept = false;
-    events
-        .into_iter()
-        .filter(|e| match e {
-            Event::Action(a) if *a == one && !kept => {
-                kept = true;
-                true
-            }
-            Event::Action(_) => false,
-            _ => true,
-        })
-        .collect()
+    let one = v.settle(&names).map(str::to_owned);
+    let mut out: Vec<Event> = events.into_iter().filter(|e| !matches!(e, Event::Action(_))).collect();
+    out.extend(one.map(Event::Action));
+    out
+}
+
+/// Whether `action` can be pressed in `v` — the view built again from the draft after this
+/// pass's edits: a press that an edit of the same batch made invalid does nothing.
+pub(crate) fn allowed(v: &DialogView, action: &str) -> bool {
+    v.actions.iter().any(|a| a.name == action && a.enabled())
 }
 
 /// Whether a dialog is open (shown last pass or this one): while one is, the window's own
@@ -1348,7 +1347,10 @@ mod tests {
         assert_eq!(ev, vec![Event::Action("create".into())], "Enter in the field confirms");
         v.actions[0] = Action::primary("create", "Create").disabled(Some("Name it first"));
         let ev = pass(&ctx, Some(&v), vec![key(egui::Key::Enter)]);
-        assert!(ev.is_empty(), "a disabled primary is not pressed: {ev:?}");
+        // Enter asks for the primary whatever its state (an edit of the same batch may change
+        // it); the caller's check on the updated draft is what refuses it.
+        assert_eq!(ev, vec![Event::Action("create".into())]);
+        assert!(!allowed(&v, "create"), "a disabled primary is not pressed");
     }
 
     #[test]
