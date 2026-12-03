@@ -111,7 +111,8 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, key
                 ui.spacing_mut().item_spacing.y = 0.0;
                 ui.scope_builder(UiBuilder::new().max_rect(col), |ui| header_view(ui, &p, key, header, actions));
             });
-
+        // No item spacing between the header and the scroll region under it.
+        ui.add_space(-ui.spacing().item_spacing.y);
     }
     if app.browsers.areas.contains_key(key) {
         if let Some(chat) = crate::preview_ui::layout(ui, app, map, key) {
@@ -818,6 +819,9 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
     #[cfg(test)]
     let mut geom = Geom::default();
     crate::anchors::forget(ui.ctx(), "transcript.");
+    // The viewport's top as the scroll area takes it, before egui rounds the content's
+    // translation to the pixel grid (see `origin` below).
+    let viewport_top = ui.available_rect_before_wrap().top();
     let out = sa.show_viewport(ui, |ui, view| {
         #[cfg(test)]
         {
@@ -825,7 +829,11 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
         }
         ui.set_height(total);
         area = ui.clip_rect();
-        let origin = ui.max_rect().top();
+        // Blocks are placed in the same unrounded space as the offset the anchor (D163) sets:
+        // the content ui's own top is `viewport_top - offset` rounded to a pixel, and a
+        // fractional correction of the offset could round it a whole pixel the other way,
+        // stepping the content against the wheel.
+        let origin = viewport_top - view.top();
         for (i, b) in bl.iter().enumerate() {
             let top = tops[i];
             let est = heights[i];

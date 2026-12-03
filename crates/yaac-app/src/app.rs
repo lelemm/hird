@@ -3993,14 +3993,15 @@ pub(crate) mod tests {
 
     /// Wheel notches up the long conversation from its bottom, then down from its top: what
     /// went wrong, and each block's guessed height against the one drawn.
-    fn wheel_notches(flat_guesses: bool) -> (Vec<String>, Vec<(f32, f32)>) {
+    fn wheel_notches(flat_guesses: bool, height: f32, zoom: f32) -> (Vec<String>, Vec<(f32, f32)>) {
         let ctx = egui::Context::default();
+        ctx.set_zoom_factor(zoom);
         let (mut app, _key) = long_varied_app(&ctx);
         app.ui.flat_guesses = flat_guesses;
         let clock = std::cell::Cell::new(0.0_f64);
         let screen = || {
             clock.set(clock.get() + 1.0 / 60.0);
-            egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 1000.0))), time: Some(clock.get()), ..Default::default() }
+            egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, height))), time: Some(clock.get()), ..Default::default() }
         };
         let frame = |app: &mut YaacApp, input: egui::RawInput| {
             app.ui.geom.clear();
@@ -4082,10 +4083,16 @@ pub(crate) mod tests {
     /// other way. Guesses from the content are near the drawn heights.
     #[test]
     fn identical_wheel_notches_move_the_transcript_by_the_same_amount() {
-        let (problems, _) = wheel_notches(true);
+        let (problems, _) = wheel_notches(true, 1000.0, 1.0);
         assert!(problems.is_empty(), "flat guesses: {} problems:\n{}", problems.len(), problems.join("\n"));
-        let (problems, guessed) = wheel_notches(false);
+        let (problems, guessed) = wheel_notches(false, 1000.0, 1.0);
         assert!(problems.is_empty(), "guesses from the content: {} problems:\n{}", problems.len(), problems.join("\n"));
+        // The same at other heights and at 125 %: a measured height replacing a guess never
+        // steps the content against the wheel, whatever the content's phase on the pixel grid.
+        for (height, zoom) in [(1004.0, 1.0), (873.0, 1.0), (1000.0, 1.25), (950.0, 1.25)] {
+            let (problems, _) = wheel_notches(false, height, zoom);
+            assert!(problems.is_empty(), "{height} high at {zoom}: {} problems:\n{}", problems.len(), problems.join("\n"));
+        }
         let off: f32 = guessed.iter().map(|(g, d)| (g - d).abs()).sum();
         let drawn: f32 = guessed.iter().map(|(_, d)| d).sum();
         assert!(guessed.len() > 30 && off < drawn * 0.1, "guesses {off} off over {drawn} drawn");
