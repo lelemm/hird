@@ -23,7 +23,7 @@ import * as path from "node:path";
 export interface FamilyArchiveHooks {
   home: string;
   forecast(params: ThreadFamilyForecastParams): Promise<ThreadFamilyForecastResult>;
-  provider(instance: string): HarnessProvider | null | undefined;
+  provider(instance: string, storeKey: string): HarnessProvider | null | undefined;
   isOpen(address: string): boolean;
   publish(member: ThreadFamilyMember): void;
 }
@@ -63,6 +63,19 @@ function assertReviewed(prior: ThreadFamilyMember, current: ThreadFamilyMember, 
   }
 }
 
+async function releaseNativeViews(hooks: FamilyArchiveHooks, members: Iterable<ThreadFamilyMember>): Promise<void> {
+  const nativeViews = new Map<HarnessProvider, string[]>();
+  for (const member of members) {
+    assertIdle(hooks, member);
+    const provider = hooks.provider(member.instance, member.storeKey);
+    if (!provider?.releaseArchiveViews) continue;
+    const natives = nativeViews.get(provider) ?? [];
+    natives.push(member.nativeId);
+    nativeViews.set(provider, natives);
+  }
+  for (const [provider, natives] of nativeViews) await provider.releaseArchiveViews!(natives);
+}
+
 async function archiveStorage(hooks: FamilyArchiveHooks, plan: HousekeepingReserveParams): Promise<ArchiveSpaceSample[]> {
   if (!plan.guardHeadroom) return [];
   const members = plan.branches.flatMap((branch) => branch.members);
@@ -86,7 +99,7 @@ async function archiveStorage(hooks: FamilyArchiveHooks, plan: HousekeepingReser
   }
   const samples = [journal];
   for (const [key, storeMembers] of perInstance) {
-    const provider = hooks.provider(key);
+    const provider = hooks.provider(key, storeMembers[0]!.storeKey);
     if (!provider?.archiveSpace) throw new RpcError("volume_unavailable", "The harness cannot verify its archive volume.");
     const addresses = storeMembers.map((member) => member.address);
     for (const sample of await provider.archiveSpace(storeMembers.map((member) => member.nativeId))) {
@@ -161,6 +174,7 @@ export async function reserveFamilyArchive(journal: RetentionJournal, hooks: Fam
 export function renewFamilyArchive(journal: RetentionJournal, hooks: FamilyArchiveHooks, command: HousekeepingCommandRef): Promise<void> {
   return journal.renew(command, async (plan, completed) => {
     const expected = new Map(plan.branches.flatMap((branch) => branch.members).map((member) => [member.address, member]));
+    await releaseNativeViews(hooks, expected.values());
     for (const member of await readScopes(hooks, plan)) {
       assertIdle(hooks, member);
       assertReviewed(expected.get(member.address)!, member, completed.get(member.address));
@@ -175,6 +189,9 @@ export function applyFamilyArchive(journal: RetentionJournal, hooks: FamilyArchi
     const selected = [...expected.values()].filter((member) => member.nativeScope === scope);
     const before = await archiveStorage(hooks, plan);
     checkArchiveStorage(baseline, before, new Set(completed.keys()));
+    // The window and the provider hold distinct subscriptions. Release only
+    // our native views of the bound store, under the local reservation.
+    await releaseNativeViews(hooks, expected.values());
     const current = await readScopes(hooks, plan);
     for (const member of current) {
       assertIdle(hooks, member);
@@ -182,7 +199,7 @@ export function applyFamilyArchive(journal: RetentionJournal, hooks: FamilyArchi
     }
     const root = current.find((member) => member.address === scope);
     if (!root || !selected.length) throw new RpcError("family_changed", "The native archive scope changed.");
-    const provider = hooks.provider(root.instance);
+    const provider = hooks.provider(root.instance, root.storeKey);
     const archive = plan.action === "archive";
     const perform = archive ? provider?.archive : provider?.unarchive;
     const invoke = selected.some((member) => member.archived !== archive);
@@ -193,17 +210,15 @@ export function applyFamilyArchive(journal: RetentionJournal, hooks: FamilyArchi
         try { await perform!.call(provider, root.nativeId); } catch (error) { nativeError = (error as Error).message; }
       }
       const result: ThreadFamilyApplyResult = { members: [] };
-      let readBack: ThreadFamilyMember[];
+      let readBack: ThreadFamilyMember[] = [];
       try {
         readBack = await readScopes(hooks, plan);
       } catch (error) {
         const reason = (error as Error).message;
-        return {
-          members: selected.map((member) => ({
-            address: member.address, wasArchived: member.archived, disposition: "unresolved", reason,
-          })),
-          stopReason: reason,
-        };
+        result.members = selected.map((member) => ({
+          address: member.address, wasArchived: member.archived, disposition: "unresolved", reason,
+        }));
+        result.stopReason = reason;
       }
       const selectedAddresses = new Set(selected.map((member) => member.address));
       for (const current of readBack) {

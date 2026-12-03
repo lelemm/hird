@@ -4329,7 +4329,10 @@ export class Core {
     return {
       home: this.opts.home,
       forecast: (params) => this.familyForecast(params),
-      provider: (id) => this.registry.get(id)?.provider,
+      provider: (id, storeKey) => {
+        const instance = this.registry.get(id);
+        return instance?.descriptor.store.key === storeKey ? instance.provider : null;
+      },
       isOpen: (address) => {
         const id = address.slice(address.indexOf("/") + 1);
         return this.retentionAdmissions.has(id) || [...this.clients].some((client) => client.isSubscribed?.(id));

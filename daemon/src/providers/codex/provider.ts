@@ -1737,10 +1737,29 @@ export class CodexProvider implements HarnessProvider {
       scopeRoot: scopeRoots.get(thread.id)!,
       openReason: thread.status?.type === "active"
         ? "Codex reports an active turn or pending request."
+        : loaded.has(thread.id) && this.threads.get(thread.id)?.foreignSeen
+          ? "YAAC observed another Codex client using this conversation."
         : !["notLoaded", "idle"].includes(thread.status?.type ?? "") || (loaded.has(thread.id) && thread.status?.type === "notLoaded")
           ? "Codex could not verify that this conversation is idle."
           : null,
     }));
+  }
+
+  async releaseArchiveViews(members: readonly NativeId[]): Promise<void> {
+    const connection = await this.ensure();
+    const requests = new Set([...this.requests.values()].map((request) => request.mapped.threadId));
+    for (const native of members) {
+      const state = this.threads.get(native);
+      if (!state?.subscribed) continue;
+      if (this.isActive(state.status) || state.ownTurn || state.foreignTurn || state.starting || state.compact || requests.has(native)) {
+        throw new Error("Codex still has an active turn or pending request for a member of this family.");
+      }
+      const reply = await connection.request("thread/unsubscribe", { threadId: native }) as { status?: string };
+      if (!["unsubscribed", "notSubscribed", "notLoaded"].includes(reply.status ?? "")) {
+        throw new Error("Codex did not confirm releasing YAAC's native subscription.");
+      }
+      state.subscribed = false;
+    }
   }
 
   async archiveSpace() {
