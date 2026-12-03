@@ -716,6 +716,64 @@ mod tests {
         assert_eq!(params["params"]["offset"], 0);
     }
 
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn image_viewer_zoom_pan_fit_and_close_change_the_open_image() {
+        use egui::{Event, Modifiers, PointerButton, Pos2};
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut images = Images::new(&ctx);
+        assert!(!images.is_open());
+        images.open(ImageSource::Target(TargetId::new("target"), UploadId::new("fixture")), "fixture.png".into());
+        let pix = ColorImage::filled([1200, 800], egui::Color32::GRAY);
+        let viewer = images.viewer.as_mut().unwrap();
+        viewer.result = Some(Ok(Decoded { pixels: pix, png: None }));
+        let frame = |images: &mut Images, events| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 800.0))),
+                events, ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| images.show(ui.ctx()));
+            output.textures_delta.clear();
+            output.platform_output.accesskit_update
+        };
+        frame(&mut images, vec![]);
+        let nodes = frame(&mut images, vec![]).unwrap().nodes;
+        let hit = |label: &str| {
+            let bounds = nodes.iter().find(|(_, node)| node.label() == Some(label)).unwrap().1.bounds().unwrap();
+            egui::pos2((bounds.x0 + bounds.x1) as f32 / 2.0, (bounds.y0 + bounds.y1) as f32 / 2.0)
+        };
+        let mouse = |pos, pressed| Event::PointerButton { pos, pressed, button: PointerButton::Primary, modifiers: Modifiers::NONE };
+        let click = |images: &mut Images, label| {
+            let pos = hit(label);
+            frame(images, vec![Event::PointerMoved(pos)]);
+            frame(images, vec![mouse(pos, true)]);
+            frame(images, vec![mouse(pos, false)]);
+        };
+        let state = |images: &Images| {
+            let viewer = images.viewer.as_ref().unwrap();
+            (viewer.zoom, viewer.pan)
+        };
+        assert_eq!(state(&images), (1.0, Vec2::ZERO));
+        click(&mut images, "−");
+        assert_eq!(state(&images).0, 0.8);
+        click(&mut images, "+");
+        click(&mut images, "+");
+        click(&mut images, "+");
+        assert_eq!(state(&images).0, 1.5625);
+        let start = egui::pos2(500.0, 410.0);
+        let end = start + vec2(38.0, 25.0);
+        frame(&mut images, vec![Event::PointerMoved(start)]);
+        frame(&mut images, vec![mouse(start, true)]);
+        frame(&mut images, vec![Event::PointerMoved(end)]);
+        frame(&mut images, vec![mouse(end, false)]);
+        assert_eq!(state(&images).1, vec2(38.0, 25.0));
+        click(&mut images, "Reset");
+        assert_eq!(state(&images), (1.0, Vec2::ZERO));
+        click(&mut images, "Close");
+        assert!(!images.is_open());
+    }
+
     #[test]
     fn target_preview_job_never_reads_original_chunks() {
         use image::ImageEncoder as _;

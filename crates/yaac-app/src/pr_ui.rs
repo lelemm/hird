@@ -31,6 +31,10 @@ pub(crate) fn link(ui: &mut egui::Ui, app: &mut YaacApp, key: &ThreadKey, b: &Pr
         crate::ux::focus_ring(ui.painter(), rect.expand(yaac_core::design::space::HAIR * 2.0), p.focus);
     }
     let resp = resp.on_hover_text(b.tooltip());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, b.enabled, b.number_text()));
+    if !b.others.is_empty() && resp.has_focus() {
+        ui.memory_mut(|m| m.set_focus_lock_filter(id, egui::EventFilter { vertical_arrows: true, ..Default::default() }));
+    }
     if resp.clicked() && b.enabled {
         match click(b) {
             BadgeClick::Open(url) => actions.push(Action::OpenUrl(url)),
@@ -88,6 +92,10 @@ pub(crate) fn link(ui: &mut egui::Ui, app: &mut YaacApp, key: &ThreadKey, b: &Pr
         let trigger = id.with("others");
         let keyboard_open = id.with("others-open");
         let mut pinned = ui.data(|d| d.get_temp::<bool>(keyboard_open)).unwrap_or(false);
+        let from_primary = resp.has_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown));
+        if from_primary {
+            pinned = true;
+        }
         let mut on_more = false;
         if let Some(more) = more {
             let extra = ui.interact(more, trigger, Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -108,11 +116,17 @@ pub(crate) fn link(ui: &mut egui::Ui, app: &mut YaacApp, key: &ThreadKey, b: &Pr
         let suppressed = id.with("others-suppressed");
         let dismissed = ui.data(|d| d.get_temp::<bool>(suppressed)).unwrap_or(false);
         if opened && (!dismissed || pinned) {
-            let return_to = more.map_or(id, |_| trigger);
+            let opener = id.with("others-opener");
+            if from_primary {
+                ui.data_mut(|d| d.insert_temp(opener, id));
+            } else if ui.ctx().read_response(trigger).is_some_and(|r| r.clicked()) {
+                ui.data_mut(|d| d.insert_temp(opener, trigger));
+            }
+            let return_to = ui.data(|d| d.get_temp::<egui::Id>(opener)).or(more.map(|_| trigger)).unwrap_or(id);
             let (r, closed) = more_list(ui.ctx(), &p, &b.others, rect, id.with("more"), return_to, actions);
             if closed {
                 app.ui.pr_more = None;
-                ui.data_mut(|d| d.insert_temp(suppressed, true));
+                ui.data_mut(|d| { d.insert_temp(suppressed, true); d.remove::<egui::Id>(opener); });
                 pinned = false;
             } else {
                 app.ui.pr_more = Some((slot, r));
@@ -227,8 +241,9 @@ mod tests {
         app.ui.pr_more_force = None;
         let key = threads::billing();
         let badge = yaac_core::pr::badge_of(&app.client.state, &key).unwrap();
-        let trigger = egui::Id::unique(("pr-link", "test", key.to_string())).with("others");
-        let frame = |app: &mut YaacApp, keypress: Option<egui::Key>| {
+        let primary_id = egui::Id::unique(("pr-link", "test", key.to_string()));
+        let trigger = primary_id.with("others");
+        let frame = |app: &mut YaacApp, keypress: Option<egui::Key>, show_count: bool| {
             let events = keypress.into_iter().flat_map(|key| [true, false].map(|pressed| egui::Event::Key {
                 key, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE,
             })).collect();
@@ -240,22 +255,31 @@ mod tests {
                 crate::ux_side::note_input(ui.ctx());
                 let primary = Rect::from_min_size(egui::pos2(100.0, 100.0), egui::vec2(40.0, 16.0));
                 let more = Rect::from_min_size(egui::pos2(176.0, 100.0), egui::vec2(20.0, 16.0));
-                link(ui, app, &key, &badge, primary, Some(more), "test", &mut actions);
+                link(ui, app, &key, &badge, primary, show_count.then_some(more), "test", &mut actions);
             }).textures_delta.clear();
             actions
         };
-        frame(&mut app, None::<egui::Key>);
+        frame(&mut app, None::<egui::Key>, true);
         assert!(app.ui.pr_more.is_none());
         ctx.memory_mut(|m| m.request_focus(trigger));
-        assert!(frame(&mut app, Some(egui::Key::Enter)).is_empty());
+        assert!(frame(&mut app, Some(egui::Key::Enter), true).is_empty());
         assert!(app.ui.pr_more.is_some());
-        assert!(frame(&mut app, Some(egui::Key::Escape)).is_empty());
+        assert!(frame(&mut app, Some(egui::Key::Escape), true).is_empty());
         assert!(app.ui.pr_more.is_none());
         assert!(ctx.memory(|m| m.has_focus(trigger)));
-        frame(&mut app, Some(egui::Key::Enter));
-        let actions = frame(&mut app, Some(egui::Key::Enter));
+        frame(&mut app, Some(egui::Key::Enter), true);
+        let actions = frame(&mut app, Some(egui::Key::Enter), true);
         assert!(matches!(actions.as_slice(), [Action::OpenUrl(url)] if url == "https://github.com/acme/platform/pull/33301"), "{actions:?}");
         assert!(app.ui.pr_more.is_none());
+
+        // When there is no room for the count, the primary link still exposes the alternatives.
+        ctx.memory_mut(|m| m.request_focus(primary_id));
+        frame(&mut app, None, false);
+        assert!(frame(&mut app, Some(egui::Key::ArrowDown), false).is_empty());
+        assert!(app.ui.pr_more.is_some());
+        frame(&mut app, Some(egui::Key::Escape), false);
+        assert!(app.ui.pr_more.is_none());
+        assert!(ctx.memory(|m| m.has_focus(primary_id)));
     }
 
     #[test]

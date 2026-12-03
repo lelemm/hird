@@ -6,6 +6,16 @@ use yaac_protocol::{CommandLogsResult, RunningCommand};
 
 use crate::{key::ThreadKey, state::AppState, time};
 
+pub const STOP: &str = "Stop";
+pub const STOPPING: &str = "Stopping…";
+pub const LOGS: &str = "Logs";
+pub const CLOSE_LOGS: &str = "Close logs";
+
+pub fn heading(count: usize, expanded: bool) -> String {
+    let verb = if expanded { "Hide" } else { "Show" };
+    format!("{verb} running commands · {count}")
+}
+
 /// A command is identified by its owning thread and its run id.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CommandKey {

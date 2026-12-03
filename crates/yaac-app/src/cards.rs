@@ -64,9 +64,11 @@ fn workflow(ui: &mut egui::Ui, v: &View<'_>, key: &ThreadKey, item: &yaac_protoc
         }
         if yaac_core::workflow::can_stop(v.state, key, &item.id) {
             if v.ui.workflow_stop_confirm.as_ref().is_some_and(|(thread, id)| thread == key && id == &item.id) {
-                ui.label("Stop this workflow and its running agents?");
-                let buttons = [GroupButton::new(Primary, "Stop workflow", None), GroupButton::new(Quiet, "Cancel", None)];
+                ui.label(yaac_core::workflow::STOP_CONFIRM);
+                let buttons = [GroupButton::new(Primary, yaac_core::workflow::STOP, None), GroupButton::new(Quiet, yaac_core::workflow::STOP_CANCEL, None)];
                 for (index, button) in ux::action_group(ui, &p, &buttons, None, None).decisions {
+                    let action = if index == 0 { "confirm" } else { "cancel" };
+                    ux_side::record_visible(ui, format!("transcript.workflow.{}.{}", item.id, action), ux::Painted::same(button.rect));
                     if button.clicked() {
                         actions.push(if index == 0 {
                             Action::WorkflowStop(key.clone(), item.id.clone())
@@ -75,8 +77,12 @@ fn workflow(ui: &mut egui::Ui, v: &View<'_>, key: &ThreadKey, item: &yaac_protoc
                         });
                     }
                 }
-            } else if card_button(ui, &p, false, "Stop workflow", None).clicked() {
-                actions.push(Action::WorkflowStopAsk(key.clone(), item.id.clone()));
+            } else {
+                let button = card_button(ui, &p, false, yaac_core::workflow::STOP, None);
+                ux_side::record_visible(ui, format!("transcript.workflow.{}.stop", item.id), ux::Painted::same(button.rect));
+                if button.clicked() {
+                    actions.push(Action::WorkflowStopAsk(key.clone(), item.id.clone()));
+                }
             }
         }
     });
@@ -104,11 +110,13 @@ fn budget(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, text: &str, item
                 }
                 ui.add_space(8.0);
                 let buttons = [
-                    GroupButton::new(Primary, "Continue (+100 turns)", Some("Enter")),
-                    GroupButton::new(Quiet, "Review workers", None),
-                    GroupButton::new(Quiet, "Change budgets", None),
+                    GroupButton::new(Primary, yaac_core::agents::CONTINUE_TURNS, Some("Enter")),
+                    GroupButton::new(Quiet, yaac_core::agents::REVIEW_WORKERS, None),
+                    GroupButton::new(Quiet, yaac_core::agents::CHANGE_BUDGETS, None),
                 ];
                 for (index, button) in ux::action_group(ui, &p, &buttons, None, None).decisions {
+                    let action = ["continue", "review", "change"][index];
+                    ux_side::record_visible(ui, format!("transcript.budget.{}.{}", item.id, action), ux::Painted::same(button.rect));
                     if index == 0 && focus {
                         button.request_focus();
                         v.ui.focus_card = None;
@@ -449,6 +457,9 @@ fn command_details(ui: &mut egui::Ui, v: &View<'_>, approval: &yaac_protocol::Ap
                     if st.focused {
                         crate::ux::focus_ring(ui.painter(), r, p.focus);
                     }
+                    let anchor = format!("transcript.card.{id}.command.fold");
+                    ux_side::record_visible(ui, anchor, ux::Painted::same(r));
+                    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
                     if resp.clicked() {
                         ui.data_mut(|d| d.insert_temp(toggle, !open));
                     }

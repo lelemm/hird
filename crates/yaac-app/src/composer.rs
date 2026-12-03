@@ -600,7 +600,7 @@ pub(crate) fn bottom(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, k
     }
     let controls = thread_row(&app.client.state, key);
     if matches!(&controls, ControlRowView::Row(row) if row.fast.is_some_and(|speed| speed.ultrafast_on)) {
-        ui.label(egui::RichText::new(ULTRAFAST_WARNING).font(theme::ui(size::SMALL)).color(p.needs));
+        composer_status(ui, &p, ULTRAFAST_WARNING, yaac_core::design::icon::WARNING, p.needs);
     }
     match composer(&app.client.state, map, key) {
         ComposerView::Absent { holder_line } => {
@@ -669,9 +669,15 @@ pub(crate) fn bottom(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, k
                     let mut remove = None;
                     if let Some(draft) = app.client.state.drafts.get(key) && !draft.excerpts.is_empty() {
                         ui.horizontal_wrapped(|ui| {
-                            for e in &draft.excerpts {
-                                if ui.add_enabled(!dimmed, egui::Button::new(format!("{} ×", e.label))).on_hover_text("Remove selection").clicked() {
-                                    remove = Some(e.token.clone());
+                            for (index, excerpt) in draft.excerpts.iter().enumerate() {
+                                let label = format!("{} ×", excerpt.label);
+                                let b = crate::ux::ButtonText { variant: yaac_core::design::sheet::ButtonVariant::Quiet, label: &label, hint: None };
+                                let button = crate::ux::button(ui, &p, &b, !dimmed).on_hover_text(yaac_core::compose::REMOVE_EXCERPT);
+                                crate::ux_side::record_visible(ui, format!("composer.excerpt.{index}.remove"), crate::anchors::Anchor {
+                                    visual: button.rect, hit: (!dimmed).then_some(button.rect), text: None,
+                                });
+                                if button.clicked() {
+                                    remove = Some(excerpt.token.clone());
                                 }
                             }
                         });
@@ -929,12 +935,21 @@ fn dictated_words(ui: &egui::Ui, app: &mut YaacApp, key: &DraftRef, id: egui::Id
     ui.ctx().request_repaint();
 }
 
+fn composer_status(ui: &mut egui::Ui, p: &Palette, note: &str, glyph: char, ink: egui::Color32) {
+    use yaac_core::design::{space, text};
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = space::S;
+        crate::ux::status_glyph(ui, glyph, ink, text::CAPTION.line);
+        ui.label(widgets::secondary(note, p));
+    });
+}
+
 /// Under the text while dictating: the words heard so far, or why it failed.
 fn voice_line(ui: &mut egui::Ui, app: &YaacApp, key: &DraftRef) {
     let p = app.p;
     let view = crate::voice::view(app, key);
     if let Some(why) = view["error"].as_str() {
-        ui.label(egui::RichText::new(why).font(theme::ui(size::SMALL)).color(p.failed));
+        composer_status(ui, &p, why, yaac_core::design::icon::ERROR, p.failed);
     } else if let Some(status) = view["status"].as_str().filter(|s| !s.is_empty()) {
         ui.label(widgets::secondary(status, &p).italics());
     }
@@ -1137,6 +1152,10 @@ fn strip_button(ui: &mut egui::Ui, p: &Palette, label: &str, id: egui::Id, enabl
 }
 
 pub(crate) fn running_commands(ui: &mut egui::Ui, app: &mut YaacApp, key: &ThreadKey, actions: &mut Vec<Action>) {
+    use crate::{ux, ux_side};
+    use yaac_core::design::{sheet::ButtonVariant::Quiet, space, text};
+    use yaac_core::running_commands::{CLOSE_LOGS, LOGS, STOP, STOPPING};
+
     app.tick_running_commands(ui.ctx(), key);
     let rows = yaac_core::running_commands::rows(&app.client.state, key);
     let log = app.client.command_log.as_ref().filter(|log| &log.view == key);
@@ -1145,9 +1164,13 @@ pub(crate) fn running_commands(ui: &mut egui::Ui, app: &mut YaacApp, key: &Threa
     }
     let p = app.p;
     let expanded = !app.ui.commands_collapsed.contains(key);
-    let label = format!("Running commands · {}", rows.len());
-    let id = ui.scope_id().with(("running-commands-toggle", key));
-    if widgets::disclosure_row(ui, &p, &label, expanded, id) {
+    let label = yaac_core::running_commands::heading(rows.len(), expanded);
+    let b = ux::ButtonText { variant: Quiet, label: &label, hint: None };
+    let id = egui::Id::unique(("running-commands-toggle", key));
+    let toggle = ux::button_with_id(ui, &p, &b, true, Some(id));
+    toggle.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, expanded, &label));
+    ux_side::record_visible(ui, "composer.commands.toggle", ux::Painted::same(toggle.rect));
+    if toggle.clicked() {
         actions.push(Action::ToggleCommands(key.clone()));
     }
     if !expanded {
@@ -1158,18 +1181,25 @@ pub(crate) fn running_commands(ui: &mut egui::Ui, app: &mut YaacApp, key: &Threa
             ui.push_id(&row.command.id, |ui| {
                 ui.horizontal(|ui| {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let anchor = format!("composer.commands.{}", row.command.id);
                         if row.can_stop {
                             let waiting = app.client.stopping_command(&row.key());
-                            if ui.add_enabled(!waiting, egui::Button::new(if waiting { "Stopping…" } else { "Stop" })).clicked() {
+                            let b = ux::ButtonText { variant: Quiet, label: if waiting { STOPPING } else { STOP }, hint: None };
+                            let stop = ux::button(ui, &p, &b, !waiting);
+                            ux_side::record_visible(ui, format!("{anchor}.stop"), crate::anchors::Anchor { visual: stop.rect, hit: (!waiting).then_some(stop.rect), text: None });
+                            if stop.clicked() {
                                 actions.push(Action::CommandStop(key.clone(), row.command.id.clone()));
                             }
                         }
-                        if widgets::plain(ui, &p, "Logs", None).clicked() {
+                        let b = ux::ButtonText { variant: Quiet, label: LOGS, hint: None };
+                        let logs = ux::button(ui, &p, &b, true);
+                        ux_side::record_visible(ui, format!("{anchor}.logs"), ux::Painted::same(logs.rect));
+                        if logs.clicked() {
                             actions.push(Action::CommandLogs(key.clone(), row.command.id.clone()));
                         }
                         ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
                             let command = row.command.command.lines().next().unwrap_or("");
-                            ui.add(egui::Label::new(egui::RichText::new(command).monospace().size(11.0).color(p.text2)).truncate()).on_hover_text(&row.command.command);
+                            ui.add(egui::Label::new(egui::RichText::new(command).font(ux::font(text::MONO)).color(p.text2)).truncate()).on_hover_text(&row.command.command);
                             ui.add(egui::Label::new(widgets::secondary(row.detail(app.now()), &p)).truncate());
                         });
                     });
@@ -1178,9 +1208,12 @@ pub(crate) fn running_commands(ui: &mut egui::Ui, app: &mut YaacApp, key: &Threa
         }
     });
     if let Some(log) = log {
-        ui.separator();
+        ui.add_space(space::S);
         ui.horizontal(|ui| {
-            if widgets::plain(ui, &p, "Close logs", None).clicked() {
+            let b = ux::ButtonText { variant: Quiet, label: CLOSE_LOGS, hint: None };
+            let close = ux::button(ui, &p, &b, true);
+            ux_side::record_visible(ui, "composer.commands.logs.close", ux::Painted::same(close.rect));
+            if close.clicked() {
                 actions.push(Action::CommandLogs(key.clone(), log.command.id.clone()));
             }
             ui.add(egui::Label::new(widgets::secondary(log.title.lines().next().unwrap_or(""), &p)).truncate());
@@ -1191,11 +1224,11 @@ pub(crate) fn running_commands(ui: &mut egui::Ui, app: &mut YaacApp, key: &Threa
         }
         if let Some(mut output) = log.result.as_ref().and_then(|r| r.output.as_deref()).filter(|o| !o.is_empty()) {
             egui::ScrollArea::vertical().id_salt(("command-logs", &log.command.id)).max_height(145.0).stick_to_bottom(true).show(ui, |ui| {
-                ui.add(egui::TextEdit::multiline(&mut output).font(egui::FontId::monospace(11.0)).text_color(p.text2).desired_width(f32::INFINITY));
+                ui.add(egui::TextEdit::multiline(&mut output).font(ux::font(text::MONO)).text_color(p.text2).desired_width(f32::INFINITY));
             });
         }
     }
-    ui.add_space(4.0);
+    ui.add_space(space::XS);
 }
 
 /// The queued messages above the composer (D166), in delivery order: a one-line preview,
@@ -1280,25 +1313,18 @@ enum Target {
 }
 
 /// A selector of the control row (S1): its name secondary, its value primary, a plate on
-/// hover, focus and while its menu is open; no chevron. `warn`: the value is in the failed
-/// colour after the warning glyph (a mode that bypasses approvals).
+/// hover, focus and while its menu is open. A glyph marks a mode that bypasses approvals.
 #[allow(clippy::too_many_arguments, reason = "a selector's two tones, its states and its anchor")]
 fn selector(ui: &mut egui::Ui, p: &Palette, name: &str, value: &str, open: bool, warn: bool, enabled: bool, anchor: &str) -> egui::Response {
-    use yaac_core::design::sheet::SelectorStyle;
-    let size = crate::ux::selector_size(ui, name, value);
+    use yaac_core::design::{row, sheet::SelectorStyle, space};
+    let mut size = crate::ux::selector_size(ui, name, value);
+    if warn { size.x += row::ICON + space::XS; }
     let sense = if enabled { egui::Sense::click() } else { egui::Sense::hover() };
     let (rect, resp) = ui.allocate_exact_size(size, sense);
     let mut st = crate::ux::interaction(&resp);
     st.open = open;
     st.disabled = !enabled;
-    let painted = crate::ux::paint_selector(ui, p, rect, SelectorStyle::S1, st, name, value);
-    if warn {
-        // The value again in the failed colour, over the primary one, after its glyph.
-        let vx = painted.text.map_or(rect.left(), |t| t.right() - widgets::text_size(ui, value, &theme::ui(yaac_core::design::text::UI.size)).x);
-        ui.painter().rect_filled(egui::Rect::from_min_max(egui::pos2(vx, rect.top() + 4.0), egui::pos2(rect.right() - 2.0, rect.bottom() - 4.0)), 0.0, if st.open { p.selected } else if st.hovered { p.hover } else { p.bg });
-        let g = ui.fonts_mut(|f| f.layout_no_wrap(value.to_owned(), theme::ui(yaac_core::design::text::UI.size), p.failed));
-        ui.painter().galley(egui::pos2(vx, rect.center().y - g.size().y / 2.0), g, p.failed);
-    }
+    let painted = crate::ux::paint_selector_with_warning(ui, p, rect, SelectorStyle::S1, st, name, value, warn);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, enabled, format!("{name} {value}")));
     crate::anchors::record(ui.ctx(), format!("composer.controls.{anchor}"), crate::anchors::Anchor { visual: rect, hit: Some(rect), text: painted.text });
     resp
@@ -1791,7 +1817,7 @@ pub(crate) fn draft_view(ui: &mut egui::Ui, app: &mut YaacApp, id: u64, actions:
     }
     let contents = |ui: &mut egui::Ui| {
         if d.ultrafast && app.composer_speed(&DraftRef::New(id)).is_some_and(|speed| speed.ultrafast_on) {
-            ui.label(egui::RichText::new(ULTRAFAST_WARNING).font(theme::ui(size::SMALL)).color(p.needs));
+            composer_status(ui, &p, ULTRAFAST_WARNING, yaac_core::design::icon::WARNING, p.needs);
         }
         let providers = d.target.as_ref().and_then(|target| app.client.state.target(target)).map(|t| t.providers.clone()).unwrap_or_default();
         let name = d

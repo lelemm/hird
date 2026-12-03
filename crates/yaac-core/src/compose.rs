@@ -6,6 +6,8 @@
 
 use crate::prefs::SendKey;
 
+pub const REMOVE_EXCERPT: &str = "Remove selection";
+
 /// The fewest lines the composer shows.
 pub const MIN_ROWS: usize = 3;
 /// The most lines it grows to.

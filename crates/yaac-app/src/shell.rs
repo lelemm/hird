@@ -65,12 +65,29 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, now
     let chat_dock = (text_region.right() < split.right()).then(|| split.with_min_x(text_region.right()));
     let owns_float = panel.is_some() && chat_dock.is_none() && (!docked || pane);
     compact = owns_float && (compact || split.width() < floating_min);
+    let had_pill = app.ui.chat_gutter;
     app.ui.chat_column = pane.then_some(split);
     app.ui.chat_dock = chat_dock;
     app.ui.chat_gutter = owns_float && !compact;
     app.ui.terminal_top = None;
-    if !compact || app.ui.compact_agents_open.as_ref() != selected.as_ref() {
+    if compact && had_pill && (app.ui.panel == PanelMode::Card || app.ui.floating_agents_open) {
+        app.ui.compact_agents_open = selected.clone();
+        app.ui.floating_agents_open = false;
+        app.ui.card_focus_dock = true;
+    } else if !compact && let Some(open) = app.ui.compact_agents_open.take() {
+        if Some(&open) == selected.as_ref() {
+            if owns_float {
+                app.ui.floating_agents_open = true;
+                app.ui.card_focus_dock = true;
+            } else if docked {
+                ui.memory_mut(|m| m.request_focus(egui::Id::unique("agents-undock")));
+            }
+        }
+    } else if app.ui.compact_agents_open.as_ref() != selected.as_ref() {
         app.ui.compact_agents_open = None;
+    }
+    if !owns_float {
+        app.ui.floating_agents_open = false;
     }
     // Use raw input, since a click in blank transcript space also counts. This runs before
     // the thread widgets consume keys, and never reports hover, focus, or streamed content.
@@ -580,6 +597,57 @@ mod tests {
         assert!(at(&ctx, "field.name"));
         let acts = pass(&ctx, &mut app, &[(egui::Key::Enter, N)]);
         assert!(matches!(acts.as_slice(), [Action::CreateProject(_)]), "{acts:?}");
+    }
+
+    #[test]
+    fn shell_project_folder_browser_goes_to_parent_and_applies_the_browsed_path_or_root() {
+        use egui::Key;
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::demo_app(&ctx);
+        let target = yaac_protocol::TargetId::new("devbox");
+        let mut project = crate::sidebar::create_project_for(&app, &target, "/home/dev/scratch/");
+        project.repo_root = Some("/home/dev/yaac/".into());
+        app.ui.create_project = Some(project);
+        for _ in 0..2 { pass(&ctx, &mut app, &[]); }
+        assert!(app.ui.create_project.as_ref().unwrap().browse.is_none());
+        pass(&ctx, &mut app, &[(Key::Tab, N)]);
+        assert!(at(&ctx, "field.browse"));
+        let actions = pass(&ctx, &mut app, &[(Key::Space, N)]);
+        assert!(matches!(actions.as_slice(), [Action::FsList(t, path)] if *t == target && path == "/home/dev/scratch"), "{actions:?}");
+        app.apply(actions);
+        app.pump_demo();
+        pass(&ctx, &mut app, &[]);
+        assert_eq!(app.ui.create_project.as_ref().unwrap().browse.as_deref(), Some("/home/dev/scratch"));
+
+        pass(&ctx, &mut app, &[(Key::Tab, N)]);
+        pass(&ctx, &mut app, &[(Key::Tab, N)]);
+        assert!(at(&ctx, "field.folders"));
+        pass(&ctx, &mut app, &[(Key::ArrowDown, N)]);
+        let actions = pass(&ctx, &mut app, &[(Key::Enter, N)]);
+        assert!(matches!(actions.as_slice(), [Action::FsList(t, path)] if *t == target && path == "/home/dev"));
+        app.apply(actions);
+        app.pump_demo();
+        pass(&ctx, &mut app, &[]);
+        let current = app.ui.create_project.as_ref().unwrap();
+        assert_eq!(current.browse.as_deref(), Some("/home/dev"));
+        assert_eq!(current.folder, "/home/dev/scratch/");
+
+        pass(&ctx, &mut app, &[(Key::Tab, egui::Modifiers::SHIFT)]);
+        assert!(at(&ctx, "field.use"));
+        pass(&ctx, &mut app, &[(Key::Space, N)]);
+        let current = app.ui.create_project.as_ref().unwrap();
+        assert!(current.browse.is_none());
+        assert_eq!(current.folder, "/home/dev/");
+        assert_eq!(current.name, "dev");
+
+        let root = egui::Id::unique(("ux-dialog", "create-project")).with("field.root");
+        for _ in 0..8 {
+            if at(&ctx, "field.root") { break; }
+            pass(&ctx, &mut app, &[(Key::Tab, N)]);
+        }
+        assert_eq!(ctx.memory(|m| m.focused()), Some(root));
+        pass(&ctx, &mut app, &[(Key::Space, N)]);
+        assert_eq!(app.ui.create_project.as_ref().unwrap().folder, "/home/dev/yaac/");
     }
 
     #[test]

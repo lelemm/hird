@@ -1422,6 +1422,11 @@ pub(crate) fn selector_size(ui: &Ui, label: &str, value: &str) -> Vec2 {
 /// A selector: label (secondary) and value (primary). S1: a plate only on hover, focus or
 /// open; S2: a neutral plate always. No chevron.
 pub(crate) fn paint_selector(ui: &Ui, p: &Palette, rect: Rect, style: SelectorStyle, st: Interaction, label: &str, value: &str) -> Painted {
+    paint_selector_with_warning(ui, p, rect, style, st, label, value, false)
+}
+
+#[allow(clippy::too_many_arguments, reason = "the warning is bound to the selector's displayed value")]
+pub(crate) fn paint_selector_with_warning(ui: &Ui, p: &Palette, rect: Rect, style: SelectorStyle, st: Interaction, label: &str, value: &str, warning: bool) -> Painted {
     let painter = ui.painter();
     let plate = if st.disabled {
         (style == SelectorStyle::S2).then_some(p.faint)
@@ -1441,7 +1446,12 @@ pub(crate) fn paint_selector(ui: &Ui, p: &Palette, rect: Rect, style: SelectorSt
     let top = rect.center().y - lh / 2.0;
     let f = font(text::UI);
     let lr = put(painter, galley(ui, label, f.clone(), ink2(p, st)), rect.left() + space::S, top, lh, ink2(p, st));
-    let vr = put(painter, galley(ui, value, f, ink(p, st)), lr.right() + if label.is_empty() { 0.0 } else { space::XS }, top, lh, ink(p, st));
+    let mut value_x = lr.right() + if label.is_empty() { 0.0 } else { space::XS };
+    if warning {
+        glyph(painter, pos2(value_x + row::ICON / 2.0, rect.center().y), row::ICON, icon::WARNING, if st.disabled { p.unavailable } else { p.needs });
+        value_x += row::ICON + space::XS;
+    }
+    let vr = put(painter, galley(ui, value, f, ink(p, st)), value_x, top, lh, ink(p, st));
     if st.focused && !st.disabled {
         focus_ring(painter, rect, p.focus);
     }

@@ -241,6 +241,10 @@ pub(crate) fn compact_button(ui: &egui::Ui, app: &mut YaacApp, key: &yaac_core::
     if response.clicked() || down {
         app.ui.compact_agents_open = if open && !down { None } else { Some(key.clone()) };
         app.ui.card_focus_dock = app.ui.compact_agents_open.is_some();
+        if app.ui.compact_agents_open.is_none() {
+            app.ui.panel = app.ui.panel.next(PanelInput::Leave);
+            app.ui.hover.close();
+        }
         ui.ctx().request_repaint();
     }
     if app.ui.open_budget_menu {
@@ -262,9 +266,9 @@ pub(crate) fn floating_compact(ctx: &egui::Context, app: &mut YaacApp, thread: R
 
 fn floating_at(ctx: &egui::Context, app: &mut YaacApp, thread: Rect, panel: &AgentsPanel, compact: Option<&egui::Response>, actions: &mut Vec<Action>) {
     if compact.is_none() && app.ui.open_budget_menu && panel.budget.is_some() {
-        app.ui.floating_budget_open = true;
+        app.ui.floating_agents_open = true;
     }
-    let card = app.ui.panel == PanelMode::Card || compact.is_some() || app.ui.floating_budget_open;
+    let card = app.ui.panel == PanelMode::Card || compact.is_some() || app.ui.floating_agents_open;
     let now = app.now();
     let all = card_groups(panel);
     if card {
@@ -356,7 +360,7 @@ fn floating_at(ctx: &egui::Context, app: &mut YaacApp, thread: Rect, panel: &Age
                         any_focus |= d.has_focus();
                         if d.clicked() {
                             app.ui.compact_agents_open = None;
-                            app.ui.floating_budget_open = false;
+                            app.ui.floating_agents_open = false;
                             actions.push(Action::Panel(PanelInput::Dock));
                         }
                         any_focus |= mark_all_as_read(ui, &p, all.iter().flat_map(|(_, rows)| rows.iter().copied()), actions);
@@ -475,6 +479,9 @@ fn floating_at(ctx: &egui::Context, app: &mut YaacApp, thread: Rect, panel: &Age
         });
         if escape || away {
             app.ui.compact_agents_open = None;
+            if app.ui.panel == PanelMode::Card {
+                actions.push(Action::Panel(PanelInput::Leave));
+            }
             if escape {
                 trigger.request_focus();
             }
@@ -482,13 +489,20 @@ fn floating_at(ctx: &egui::Context, app: &mut YaacApp, thread: Rect, panel: &Age
         }
         return;
     }
-    if app.ui.floating_budget_open {
+    if app.ui.floating_agents_open {
         let escape = !crate::ux_dialog::any_open(ctx) && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
         let away = !egui::Popup::is_any_open(ctx) && ctx.input(|i| {
             i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|pt| !resp.response.rect.contains(pt))
         });
         if escape || away {
-            app.ui.floating_budget_open = false;
+            app.ui.floating_agents_open = false;
+            if app.ui.panel == PanelMode::Card {
+                actions.push(Action::Panel(PanelInput::Leave));
+            }
+            if escape {
+                app.ui.pill_focus = Some(0);
+                app.ui.pill_quiet = Some(0);
+            }
             ctx.request_repaint();
         }
         return;
@@ -787,16 +801,18 @@ fn time_limit_menu(ui: &egui::Ui, trigger: &egui::Response, p: &Palette, b: &Bud
     let id = egui::Popup::default_response_id(trigger);
     let keyboard = trigger.has_focus()
         && ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::F10));
+    let anchor_id = id.with("pointer");
     if open || trigger.clicked() || trigger.secondary_clicked() || keyboard {
-        let anchor = if trigger.secondary_clicked() { ux_side::opened_at(trigger) } else { trigger.rect };
-        ux_side::set_menu_anchor(ui.ctx(), anchor);
+        let pointer = trigger.secondary_clicked().then(|| ux_side::opened_at(trigger));
+        ui.data_mut(|d| d.insert_temp(anchor_id, pointer));
         egui::Popup::open_id(ui.ctx(), id);
     }
+    let anchor = ui.data(|d| d.get_temp::<Option<Rect>>(anchor_id)).flatten().unwrap_or(trigger.rect);
     let popup = ux_side::popup(egui::Popup::from_response(trigger))
         .kind(egui::PopupKind::Menu)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .open_memory(None);
-    ux_side::placed(popup, ux_side::menu_anchor(ui.ctx(), trigger.rect)).show(|ui| {
+    ux_side::placed(popup, anchor).show(|ui| {
         let mut entries = vec![
             Entry::Scope("agents.budget.time".into()),
             Entry::Section { id: "limit".into(), label: menu.title.into() },
@@ -841,21 +857,23 @@ fn time_limit_menu(ui: &egui::Ui, trigger: &egui::Response, p: &Palette, b: &Bud
             let mut hours = ui.data(|d| d.get_temp::<String>(field)).unwrap_or_else(|| "2".into());
             let value = hours.trim().parse::<u32>().ok().filter(|h| (1..=10_000).contains(h));
             let spec = ButtonText { variant: Quiet, label: yaac_core::agents::ADD_HOURS, hint: None };
-            let w = ux::button_size(ui, &spec).x;
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = space::S;
-                let (field_rect, _) = ui.allocate_exact_size(vec2((inner.width() - space::S - w).max(0.0), control::HEIGHT), Sense::hover());
-                let st = yaac_core::design::Interaction { invalid: value.is_none(), ..Default::default() };
-                let edit = crate::ux_dialog::edit_text(ui, &p, field_rect, field, &mut hours, yaac_core::agents::HOURS, 1, st);
-                edit.widget_info(|| egui::WidgetInfo::text_edit(true, &hours, &hours, yaac_core::agents::HOURS));
-                ux_side::record_visible(ui, "agents.budget.hours", crate::anchors::Anchor { visual: field_rect, hit: Some(edit.rect), text: None });
-                let submit = ux::button_with_id(ui, &p, &spec, value.is_some(), Some(add));
-                ux_side::record_visible(ui, "agents.budget.add", crate::anchors::Anchor { visual: submit.rect, hit: value.map(|_| submit.rect), text: None });
-                if (submit.clicked() || add_key) && let Some(hours) = value {
-                    actions.push(Action::SetTimeLimit(b.root.clone(), Some(b.added(now, hours))));
-                    dismiss(ui);
-                }
-            });
+            let size = ux::button_size(ui, &spec);
+            let (bounds, _) = ui.allocate_exact_size(vec2(inner.width(), control::HEIGHT), Sense::hover());
+            let button = Rect::from_min_size(pos2(bounds.right() - size.x, bounds.top()), size);
+            let field_rect = bounds.with_max_x(button.left() - space::S);
+            let st = Interaction { invalid: value.is_none(), ..Default::default() };
+            let edit = crate::ux_dialog::edit_text(ui, &p, field_rect, field, &mut hours, yaac_core::agents::HOURS, 1, st);
+            edit.widget_info(|| egui::WidgetInfo::text_edit(true, &hours, &hours, yaac_core::agents::HOURS));
+            ux_side::record_visible(ui, "agents.budget.hours", crate::anchors::Anchor { visual: field_rect, hit: Some(edit.rect), text: None });
+            let enabled = value.is_some();
+            let submit = ui.interact(button, add, if enabled { Sense::click() } else { Sense::hover() });
+            submit.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, spec.label));
+            let painted = ux::paint_button(ui, &p, button, Interaction { disabled: !enabled, ..ux::interaction(&submit) }, &spec);
+            ux_side::record_visible(ui, "agents.budget.add", crate::anchors::Anchor { visual: button, hit: value.map(|_| button), text: painted.text });
+            if (submit.clicked() || add_key) && let Some(hours) = value {
+                actions.push(Action::SetTimeLimit(b.root.clone(), Some(b.added(now, hours))));
+                dismiss(ui);
+            }
             ui.data_mut(|d| d.insert_temp(field, hours));
         });
     }).is_some()

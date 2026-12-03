@@ -482,6 +482,9 @@ pub struct TimeLimitMenu {
     pub unavailable: Option<&'static str>,
 }
 
+pub const CONTINUE_TURNS: &str = "Continue (+100 turns)";
+pub const REVIEW_WORKERS: &str = "Review workers";
+pub const CHANGE_BUDGETS: &str = "Change budgets";
 pub const CONTINUE: &str = "Continue";
 pub const CONTINUE_HINT: &str = "Another allowance, and the clock starts again";
 pub const ADD_HOURS: &str = "Add hours";

@@ -296,6 +296,7 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("143", "bang-block-running"),
     ("143@e-min", "bang-block-running"),
     ("143@e-pane", "bang-block-running"),
+    ("143@process", "running-process"),
     ("144", "bang-block-done"),
     ("144@e-min", "bang-block-done"),
     ("144@e-pane", "bang-block-done"),
@@ -657,6 +658,24 @@ pub(crate) fn setup(app: &mut YaacApp, id: &str) {
         app.files.large_paste = Some(crate::files::LargePaste { draft, text: "Log from the failing run.\n".repeat(500) });
         return;
     }
+    if id == "143@process" {
+        setup(app, "143");
+        if let Some(key) = app.client.state.selected_thread().cloned() {
+            if let Some(target) = app.client.state.targets.iter_mut().find(|t| t.entry.id == key.target) {
+                target.commands_current = true;
+            }
+            if let Some(record) = app.client.state.threads.get_mut(&key) {
+                record.summary.running_commands = Some(vec![yaac_protocol::RunningCommand {
+                    id: "build-check".into(),
+                    command: "cargo test -p users -- --nocapture".into(),
+                    observed_at: yaac_core::time::timestamp(app.demo.as_ref().unwrap().now() - 18),
+                    can_stop: true,
+                    controller: None,
+                }]);
+            }
+        }
+        return;
+    }
     if matches!(id, "02@compact" | "02@compact-open" | "02@fit-tabs") {
         setup(app, "02@e-pane");
         app.ui.sidebar.width = if id == "02@fit-tabs" { 380.0 } else { 280.0 };
@@ -679,7 +698,10 @@ pub(crate) fn setup(app: &mut YaacApp, id: &str) {
                 app.ui.worked.toggle(&threads::fix(), &"f-t1".into());
             }
             if variant == "25@budget" {
-                app.ui.timeline.go_to = Some(item.into());
+                app.ui.timeline.force_inset = Some(yaac_core::history::Anchor {
+                    item: item.into(),
+                    offset: -yaac_core::timeline::MARGIN,
+                });
             } else if variant == "25@actions" {
                 app.ui.timeline.force_inset = Some(yaac_core::history::Anchor {
                     item: item.into(),
