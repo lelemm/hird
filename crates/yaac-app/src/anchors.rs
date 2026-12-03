@@ -65,6 +65,27 @@ pub(crate) fn record(ctx: &Context, id: impl Into<String>, a: impl Into<Anchor>)
     });
 }
 
+/// Records `id` only when it shows inside `view` (a row of a scrolled list).
+pub(crate) fn record_visible(ctx: &Context, view: Rect, id: impl Into<String>, a: impl Into<Anchor>) {
+    if !enabled() {
+        return;
+    }
+    let a = a.into();
+    if a.visual.intersects(view) {
+        record(ctx, id, a);
+    }
+}
+
+/// Forgets every anchor whose id starts with `prefix` (a list redrawn this frame).
+pub(crate) fn forget(ctx: &Context, prefix: &str) {
+    if !enabled() {
+        return;
+    }
+    ctx.data_mut(|d| {
+        d.get_temp_mut_or_default::<Map>(key()).retain(|id, _| !id.starts_with(prefix));
+    });
+}
+
 /// What was recorded since the last [`clear`].
 pub(crate) fn snapshot(ctx: &Context) -> BTreeMap<String, Anchor> {
     ctx.data(|d| d.get_temp::<Map>(key())).unwrap_or_default()

@@ -278,6 +278,8 @@ pub(crate) struct UiState {
     pub layout_size: Option<egui::Vec2>,
     /// Screenshots only: draw this state sheet (`yaac_core::design::sheet`) instead of the shell.
     pub ux_sheet: Option<String>,
+    /// Screenshots only: interaction states forced on painters, by anchor id.
+    pub forced: std::collections::HashMap<String, yaac_core::design::Interaction>,
     /// With a side pane open, the docked Related agents panel sits inside the chat column
     /// (docs/12-files.md#where-the-pane-sits): its width, set by the shell before the thread
     /// is drawn, and the rectangles the thread view left for it and for the floating pill.
@@ -446,6 +448,7 @@ impl UiState {
             shot_pointer: None,
             layout_size: None,
             ux_sheet: None,
+            forced: std::collections::HashMap::new(),
             chat_dock_width: None,
             chat_dock: None,
             chat_gutter: false,
@@ -3923,7 +3926,7 @@ pub(crate) mod tests {
         let clock = std::cell::Cell::new(0.0_f64);
         let screen = || {
             clock.set(clock.get() + 0.1);
-            egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 300.0))), time: Some(clock.get()), ..Default::default() }
+            egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 500.0))), time: Some(clock.get()), ..Default::default() }
         };
         // Settle the layout at the bottom.
         for _ in 0..4 {
@@ -3997,7 +4000,7 @@ pub(crate) mod tests {
         let clock = std::cell::Cell::new(0.0_f64);
         let screen = || {
             clock.set(clock.get() + 1.0 / 60.0);
-            egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 800.0))), time: Some(clock.get()), ..Default::default() }
+            egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 1000.0))), time: Some(clock.get()), ..Default::default() }
         };
         let frame = |app: &mut YaacApp, input: egui::RawInput| {
             app.ui.geom.clear();

@@ -29,14 +29,15 @@ fn layout(ui: &egui::Ui, text: &str, wrap: f32, p: &Palette) -> Arc<egui::Galley
     job.wrap.max_width = wrap;
     for span in markstyle::style(text, 64 * 1024) {
         let (font, color) = match span.style {
-            Style::Plain => (theme::ui(size::PROSE - 0.5), p.text),
-            Style::Marker => (theme::ui(size::PROSE - 0.5), p.text2),
-            Style::Heading(_) => (theme::bold(size::PROSE + 2.0), p.text),
-            Style::Bold => (theme::bold(size::PROSE - 0.5), p.text),
-            Style::Italic => (theme::ui(size::PROSE - 0.5), p.text),
-            Style::Code | Style::CodeBlock => (theme::mono(size::MONO + 0.5), p.text),
+            Style::Plain => (theme::ui(MESSAGE.size), p.text),
+            Style::Marker => (theme::ui(MESSAGE.size), p.text2),
+            Style::Heading(_) => (theme::bold(MESSAGE.size), p.text),
+            Style::Bold => (theme::bold(MESSAGE.size), p.text),
+            Style::Italic => (theme::ui(MESSAGE.size), p.text),
+            Style::Code | Style::CodeBlock => (theme::mono(yaac_core::design::text::MONO.size), p.text),
         };
-        let mut fmt = egui::TextFormat { font_id: font, color, ..Default::default() };
+        // The message role, 15/22 (spec-shell §5).
+        let mut fmt = egui::TextFormat { font_id: font, color, line_height: Some(MESSAGE.line), ..Default::default() };
         if span.style == Style::Italic {
             fmt.italics = true;
         }
@@ -47,6 +48,9 @@ fn layout(ui: &egui::Ui, text: &str, wrap: f32, p: &Palette) -> Arc<egui::Galley
     }
     ui.fonts_mut(|f| f.layout_job(job))
 }
+
+/// The composer's text role.
+const MESSAGE: yaac_core::design::Type = yaac_core::design::text::MESSAGE;
 
 /// The size of a `!`-mode command in the composer.
 const SHELL_MONO: f32 = size::MONO + 1.0;
@@ -133,19 +137,21 @@ fn text_box(ui: &mut egui::Ui, text: &mut String, id: egui::Id, placeholder: &st
     let mono = shell_field_mono(ui, id);
     let lay = move |ui: &egui::Ui, text: &str, wrap: f32, p: &Palette| if mono { layout_mono(ui, text, wrap, p) } else { layout(ui, text, wrap, p) };
     let mut layouter = move |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap: f32| lay(ui, buf.as_str(), wrap, &pp);
-    let font = if mono { theme::mono(SHELL_MONO) } else { theme::ui(size::PROSE - 0.5) };
+    let font = if mono { theme::mono(SHELL_MONO) } else { theme::ui(MESSAGE.size) };
     // Two lines empty; one more per line of text (wrapped lines counted) up to five; then the
     // text scrolls inside.
     let width = ui.available_width();
     let lines = if text.is_empty() { 1 } else { lay(ui, text, width - 8.0, p).rows.len() };
     let (rows, _) = compose::rows(lines);
-    let row_h = ui.fonts_mut(|f| f.row_height(&font));
+    // Lines are the message role's 22 (the layouter sets it); `!` mode's mono keeps its own.
+    let row_h = if mono { ui.fonts_mut(|f| f.row_height(&font)) } else { MESSAGE.line };
     let te = egui::TextEdit::multiline(text)
         .id(id)
         .frame(egui::Frame::NONE)
         .hint_text(placeholder)
         .font(font)
         .desired_rows(rows)
+        .min_size(egui::vec2(0.0, row_h * rows as f32))
         .desired_width(width)
         .return_key(newline)
         .interactive(enabled)
@@ -155,7 +161,7 @@ fn text_box(ui: &mut egui::Ui, text: &mut String, id: egui::Id, placeholder: &st
     // the caret in view" reaches it on that very frame (D102).
     let out = egui::ScrollArea::vertical()
         .id_salt(("composer-scroll", id))
-        .max_height(row_h * compose::MAX_ROWS as f32 + 2.0)
+        .max_height(row_h * compose::MAX_ROWS as f32)
         .auto_shrink([false, true])
         .show(ui, |ui| ui.add(te));
     ui.data_mut(|d| {
@@ -500,26 +506,8 @@ pub(crate) fn human_size(bytes: u64) -> String {
 fn attach_button(ui: &mut egui::Ui, app: &YaacApp, d: &DraftRef, actions: &mut Vec<Action>) {
     let p = app.p;
     let tip = if app.files.picking { "The file picker is open" } else { "Attach files (or drop them here, or paste)" };
-    if widgets::icon_button(ui, &p, 16.0, tip, icons::paperclip).clicked() && !app.files.picking {
+    if crate::ux::icon_action(ui, &p, yaac_core::design::icon::ATTACH, tip, true).clicked() && !app.files.picking {
         actions.push(Action::AttachPick(d.clone()));
-    }
-}
-
-/// The send button: filled when the message can go; otherwise plain, saying why.
-/// Send while its request is on its way ("Starting…", "Sending…"): shown, never clickable.
-fn busy_button(ui: &mut egui::Ui, p: &Palette, label: &str) {
-    ui.add_enabled_ui(false, |ui| widgets::plain(ui, p, label, None));
-}
-
-fn send_button(ui: &mut egui::Ui, p: &Palette, has_content: bool, blocked: Option<&str>) -> bool {
-    match blocked {
-        Some(why) if has_content => {
-            let r = widgets::plain(ui, p, "Send", Some("Enter")).on_hover_text(why);
-            let _ = r.clicked();
-            false
-        }
-        _ if has_content => widgets::primary(ui, p, "Send", Some("Enter")).clicked(),
-        _ => widgets::plain(ui, p, "Send", Some("Enter")).clicked(),
     }
 }
 
@@ -583,12 +571,20 @@ pub(crate) fn bottom(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, k
                 SendKey::Enter => ("Enter", "Ctrl+Enter"),
                 SendKey::CtrlEnter => ("Ctrl+Enter", "Ctrl+Shift+Enter"),
             };
-            let mut frame = widgets::faint_frame(&p).inner_margin(Margin::symmetric(14, 10));
+            // One surface (spec-shell §5): the input fill, radius 8, padding 12; the text on
+            // top, the column wide; under it one row — the hint on the left, then attach,
+            // voice, the primary and the quiet actions — so the text never runs under them.
+            use yaac_core::design::{line as dline, radius, space, text as tx};
+            #[allow(clippy::cast_possible_truncation, reason = "a token")]
+            let pad = space::M as i8;
+            let mut frame = egui::Frame::NONE.fill(p.faint).corner_radius(radius::CARD).inner_margin(Margin::same(pad));
             if shell.is_some() {
-                frame = frame.fill(widgets::blend(p.faint, p.shell, f32::from(p.shell_tint().a()) / 255.0)).stroke(egui::Stroke::new(1.0, p.shell));
+                frame = frame.fill(widgets::blend(p.faint, p.shell, f32::from(p.shell_tint().a()) / 255.0));
             }
             let inner = frame.show(ui, |ui| {
                 ui.set_width(ui.available_width());
+                // 12 + the text + 8 + the action row + 12: nothing else between them.
+                ui.spacing_mut().item_spacing.y = 0.0;
                 if dimmed {
                     ui.multiply_opacity(0.6);
                 }
@@ -617,138 +613,130 @@ pub(crate) fn bottom(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, k
                         actions.push(Action::DraftEdited(d.clone()));
                     }
                 }
-                // One row whatever runs: the text, and the buttons beside it, so the composer
-                // keeps its height when a turn starts or ends (the transcript keeps its place).
-                // Send now and Stop name their keys in their tooltips, to leave the text room.
-                let label_w = |ui: &egui::Ui, s: &str, bold: bool| {
-                    let font = if bold { theme::bold(size::UI) } else { theme::ui(size::UI) };
-                    ui.fonts_mut(|f| f.layout_no_wrap(s.to_owned(), font, p.text).size().x) + 24.0
-                };
-                let btn_w = if let Some(sh) = &shell {
-                    label_w(ui, sh.run_label, true) + 24.0 + 22.0 + if stop && running { label_w(ui, "Stop", false) } else { 0.0 } + 16.0
-                } else if editing {
-                    label_w(ui, "Save", true) + 24.0 + label_w(ui, "Cancel edit", false) + 12.0
-                } else if running {
-                    32.0 + label_w(ui, "Queue", true) + 24.0 + send_now.map_or(0.0, |_| label_w(ui, yaac_core::queue::SEND_NOW, false)) + if stop { label_w(ui, "Stop", false) } else { 0.0 } + 16.0
-                } else {
-                    130.0
-                };
                 let mic = shell.is_none() && !editing && crate::voice_capture::AVAILABLE;
-                let btn_w = btn_w + if mic { 32.0 } else { 0.0 };
                 let mut voice_click = None;
                 #[cfg(feature = "desktop")]
                 let call = shell.is_none() && !editing && crate::desktop_call::phone_offered(app, key);
                 #[cfg(feature = "desktop")]
-                let btn_w = btn_w + if call { 32.0 } else { 0.0 };
-                #[cfg(feature = "desktop")]
                 let mut call_click = false;
-                // A narrow column (under 500 points, e.g. beside the side pane) puts the
-                // buttons on their own row under the text instead of squeezing it.
-                let stacked = ui.available_width() < STACK_BELOW;
-                let layout = if stacked { egui::Layout::top_down(egui::Align::Min) } else { egui::Layout::left_to_right(egui::Align::Center) };
-                ui.with_layout(layout, |ui| {
-                    ui.vertical(|ui| {
-                        ui.set_width(if stacked { ui.available_width() } else { (ui.available_width() - btn_w).max(0.0) });
-                        submit = text_column(ui, app, key, &d, id, &placeholder, dimmed, editing, actions);
-                        if editing {
-                            ui.label(widgets::secondary("Editing a queued message", &p));
-                        } else if let Some(h) = &dimmed_hint {
-                            ui.label(widgets::secondary(h, &p));
-                        } else if let Some(sh) = &shell {
-                            ui.label(widgets::secondary(&sh.hint, &p));
-                        } else if let Some(why) = blocked.as_ref().filter(|_| !chip_views.is_empty()) {
-                            ui.label(widgets::secondary(why, &p));
+                submit = text_column(ui, app, key, &d, id, &placeholder, dimmed, editing, actions);
+                if mic {
+                    voice_line(ui, app, &d);
+                }
+                ui.add_space(space::S);
+                // The hint: the queue's, an edit's, `!` mode's, or why sending waits.
+                let hint = if editing {
+                    Some("Editing a queued message".to_owned())
+                } else if let Some(h) = &dimmed_hint {
+                    Some(h.clone())
+                } else if let Some(sh) = &shell {
+                    Some(sh.hint.clone())
+                } else if let Some(why) = blocked.clone().filter(|_| !chip_views.is_empty()) {
+                    Some(why)
+                } else {
+                    // While a turn runs, what Queue does.
+                    running.then(|| "Delivered when the running turn ends".to_owned())
+                };
+                let mut buttons = |ui: &mut egui::Ui, submit: &mut Submit| {
+                    ui.spacing_mut().item_spacing.x = space::XS;
+                    if dimmed {
+                        return;
+                    }
+                    if editing {
+                        let can = app.client.state.queue_edits.get(key).is_some_and(|e| e.input().is_some());
+                        if composer_button(ui, &p, can, "Save", Some(queue_key), true).clicked() && can {
+                            actions.push(Action::Send(key.clone()));
                         }
-                        if mic {
-                            voice_line(ui, app, &d);
+                        if composer_button(ui, &p, false, "Cancel edit", None, true).on_hover_text("Leave it as it was (Esc)").clicked() {
+                            actions.push(Action::QueueEditEnd(key.clone()));
                         }
-                    });
-                    let buttons = |ui: &mut egui::Ui| {
-                        if dimmed {
-                            return;
+                        return;
+                    }
+                    if let Some(sh) = &shell {
+                        // Run (Queue run while a turn runs); no Send now, no attachments.
+                        let tip = if running { "Runs when the running turn ends, then the agent answers" } else { "Run it here, then the agent answers" };
+                        if running && stop && composer_button(ui, &p, false, "Stop", None, true).on_hover_text("Stop the running turn; nothing is sent (Esc)").clicked() {
+                            actions.push(Action::Stop(key.clone()));
                         }
-                        if editing {
-                            let can = app.client.state.queue_edits.get(key).is_some_and(|e| e.input().is_some());
-                            let save = if can { widgets::primary(ui, &p, "Save", Some(queue_key)) } else { widgets::plain(ui, &p, "Save", Some(queue_key)) };
-                            if save.clicked() && can {
-                                actions.push(Action::Send(key.clone()));
+                        if composer_button(ui, &p, sh.ready, sh.run_label, Some(queue_key), true).on_hover_text(tip).clicked() && sh.ready {
+                            *submit = Submit::Send;
+                        }
+                        return;
+                    }
+                    let has = app.client.state.drafts.get(key).is_some_and(|x| !x.text.trim().is_empty() || !x.attachments.is_empty());
+                    if !running {
+                        if sending {
+                            composer_button(ui, &p, false, "Sending…", None, false);
+                        } else {
+                            let r = composer_button(ui, &p, has && blocked.is_none(), "Send", Some("Enter"), true);
+                            let r = match blocked.as_deref() {
+                                Some(why) if has => r.on_hover_text(why),
+                                _ => r,
+                            };
+                            if r.clicked() && has && blocked.is_none() {
+                                *submit = Submit::Send;
                             }
-                            if widgets::plain(ui, &p, "Cancel edit", None).on_hover_text("Leave it as it was (Esc)").clicked() {
-                                actions.push(Action::QueueEditEnd(key.clone()));
-                            }
-                            return;
                         }
-                        if let Some(sh) = &shell {
-                            // Run (Queue run while a turn runs), with the terminal icon; no
-                            // Send now, no attachments.
-                            let tip = if running { "Runs when the running turn ends, then the agent answers" } else { "Run it here, then the agent answers" };
-                            let r = if sh.ready { widgets::primary(ui, &p, sh.run_label, Some(queue_key)) } else { widgets::plain(ui, &p, sh.run_label, Some(queue_key)) };
-                            if r.on_hover_text(tip).clicked() && sh.ready {
-                                submit = Submit::Send;
-                            }
-                            let shell_c = p.shell;
-                            widgets::icon(ui, 16.0, |pa, c, d| icons::prompt(pa, c, d, shell_c));
-                            if running && stop && widgets::plain(ui, &p, "Stop", None).on_hover_text("Stop the running turn; nothing is sent (Esc)").clicked() {
-                                actions.push(Action::Stop(key.clone()));
-                            }
-                            return;
-                        }
-                        let has = app.client.state.drafts.get(key).is_some_and(|x| !x.text.trim().is_empty() || !x.attachments.is_empty());
-                        if !running {
-                            if sending {
-                                busy_button(ui, &p, "Sending…");
-                            } else if send_button(ui, &p, has, blocked.as_deref()) {
-                                submit = Submit::Send;
-                            }
-                            attach_button(ui, app, &d, actions);
-                            voice_button(ui, app, &d, &mut voice_click);
-                            #[cfg(feature = "desktop")]
-                            if call { call_click = crate::desktop_call::phone(ui, app, key, !dimmed); }
-                            return;
-                        }
-                        if stop && widgets::plain(ui, &p, "Stop", None).on_hover_text("Stop the running turn; nothing is sent (Esc)").clicked() {
+                    } else {
+                        if stop && composer_button(ui, &p, false, "Stop", None, true).on_hover_text("Stop the running turn; nothing is sent (Esc)").clicked() {
                             actions.push(Action::Stop(key.clone()));
                         }
                         if let Some(what) = send_now {
-                            let r = widgets::plain(ui, &p, yaac_core::queue::SEND_NOW, None).on_hover_text(format!("{what} ({now_key})"));
+                            let r = composer_button(ui, &p, false, yaac_core::queue::SEND_NOW, None, true).on_hover_text(format!("{what} ({now_key})"));
                             if r.clicked() && has && blocked.is_none() {
-                                submit = Submit::SendNow;
+                                *submit = Submit::SendNow;
                             }
                         }
                         let tip = "Delivered when the running turn ends";
+                        let r = composer_button(ui, &p, has && blocked.is_none(), "Queue", Some(queue_key), true);
                         let r = match blocked.as_deref() {
-                            Some(why) if has => widgets::plain(ui, &p, "Queue", Some(queue_key)).on_hover_text(why),
-                            _ if has => widgets::primary(ui, &p, "Queue", Some(queue_key)).on_hover_text(tip),
-                            _ => widgets::plain(ui, &p, "Queue", Some(queue_key)).on_hover_text(tip),
+                            Some(why) if has => r.on_hover_text(why),
+                            _ => r.on_hover_text(tip),
                         };
                         if r.clicked() && has && blocked.is_none() {
-                            submit = Submit::Send;
+                            *submit = Submit::Send;
                         }
-                        // Attachments can be prepared while a turn runs.
-                        attach_button(ui, app, &d, actions);
-                        voice_button(ui, app, &d, &mut voice_click);
-                        #[cfg(feature = "desktop")]
-                        if call { call_click = crate::desktop_call::phone(ui, app, key, !dimmed); }
-                    };
-                    let row = egui::Layout::right_to_left(egui::Align::Center);
-                    if stacked {
-                        ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 30.0), row, buttons);
-                    } else {
-                        ui.with_layout(row, buttons);
                     }
+                    ui.add_space(space::XS);
+                    // Attachments can be prepared while a turn runs.
+                    #[cfg(feature = "desktop")]
+                    if call {
+                        call_click = crate::desktop_call::phone(ui, app, key, !dimmed);
+                    }
+                    voice_button(ui, app, &d, &mut voice_click);
+                    attach_button(ui, app, &d, actions);
+                };
+                let row = ui.horizontal(|ui| {
+                    ui.set_min_height(yaac_core::design::control::HEIGHT);
+                    let r = ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        buttons(ui, &mut submit);
+                        let actions_rect = ui.min_rect();
+                        crate::anchors::record(ui.ctx(), "composer.actions", crate::anchors::Anchor { visual: actions_rect, hit: None, text: None });
+                        // The hint takes what the buttons leave, on the left.
+                        if let Some(h) = &hint {
+                            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                ui.add(egui::Label::new(egui::RichText::new(h).font(theme::ui(tx::CAPTION.size)).color(p.text2)).truncate());
+                            });
+                        }
+                    });
+                    r.response.rect
                 });
+                let _ = row;
                 voice_clicked(app, &d, voice_click);
                 #[cfg(feature = "desktop")]
                 if call_click { crate::desktop_call::ask(app, key); }
             });
             if shell.is_some() {
-                // The 3 px shell bar on the left edge.
+                // The shell-mode bar on the left edge (P346, the border policy).
                 let r = inner.response.rect;
-                let bar = egui::Rect::from_min_max(r.left_top(), egui::pos2(r.left() + 3.0, r.bottom()));
-                ui.painter().rect_filled(bar, egui::CornerRadius { nw: 6, sw: 6, ne: 0, se: 0 }, p.shell);
+                let bar = egui::Rect::from_min_max(r.left_top(), egui::pos2(r.left() + dline::MULTI, r.bottom()));
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a token")]
+                let rr = radius::CARD as u8;
+                ui.painter().rect_filled(bar, egui::CornerRadius { nw: rr, sw: rr, ne: 0, se: 0 }, p.shell);
             }
+            crate::anchors::record(ui.ctx(), "composer", crate::anchors::Anchor { visual: inner.response.rect, hit: Some(inner.response.rect), text: None });
             if ui.memory(|m| m.has_focus(id)) {
-                widgets::focus_ring(ui, inner.response.rect, &p);
+                ui.painter().rect_stroke(inner.response.rect, yaac_core::design::radius::CARD, egui::Stroke::new(yaac_core::design::line::FOCUS, p.focus), egui::StrokeKind::Inside);
             }
             let ready_shell = shell.as_ref().is_none_or(|sh| sh.ready);
             if !ready_shell {
@@ -774,14 +762,18 @@ pub(crate) fn bottom(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, k
             }
         }
     }
-    ui.add_space(6.0);
+    // The control row 4 under the composer (the column's item spacing).
     if let ControlRowView::Row(row) = controls {
         control_row(ui, app, &row, &Target::Thread(key.clone()), actions);
     }
 }
 
-/// Below this width the composer's buttons wrap to a row under the text.
-const STACK_BELOW: f32 = 500.0;
+/// A composer button: the primary (filled) when it can act now, otherwise quiet; `enabled`
+/// false draws it disabled (muted, no hover).
+fn composer_button(ui: &mut egui::Ui, p: &Palette, primary: bool, label: &str, hint: Option<&str>, enabled: bool) -> egui::Response {
+    let variant = if primary { yaac_core::design::sheet::ButtonVariant::Primary } else { yaac_core::design::sheet::ButtonVariant::Quiet };
+    crate::ux::button(ui, p, &crate::ux::ButtonText { variant, label, hint }, enabled)
+}
 
 /// The text box of a started thread's composer, on its draft — or, while a queued message is
 /// being edited, on that edit (D166).
@@ -895,7 +887,7 @@ fn voice_button(ui: &mut egui::Ui, app: &YaacApp, key: &DraftRef, click: &mut Op
     }
     if let crate::voice::Offer::Unavailable(why) = crate::voice::offer(app, key) {
         let p = app.p;
-        ui.add_enabled_ui(false, |ui| widgets::icon_button(ui, &p, 16.0, &why, icons::mic)).inner.on_disabled_hover_text(&why);
+        crate::ux::icon_action(ui, &p, yaac_core::design::icon::MIC, &why, false);
         return;
     }
     let p = app.p;
@@ -921,7 +913,13 @@ fn voice_button(ui: &mut egui::Ui, app: &YaacApp, key: &DraftRef, click: &mut Op
     } else {
         let view = crate::voice::view(app, key);
         let tip = if busy { "The microphone is already in use" } else { view["button"]["detail"].as_str().unwrap_or("Dictate") };
-        let r = ui.add_enabled_ui(!busy, |ui| widgets::icon_button(ui, &p, 16.0, tip, icons::mic)).inner;
+        // Why a desktop call cannot start here is the voice control's reason.
+        #[cfg(feature = "desktop")]
+        let tip = match key {
+            DraftRef::Thread(k) => crate::desktop_call::reason(app, k).map_or_else(|| tip.to_owned(), |r| format!("{tip}\n{r}")),
+            DraftRef::New(_) => tip.to_owned(),
+        };
+        let r = crate::ux::icon_action(ui, &p, yaac_core::design::icon::MIC, &tip, !busy);
         if r.clicked() && !busy {
             *click = Some(VoiceClick::Start);
         }
@@ -1201,16 +1199,72 @@ enum Target {
     Draft(u64),
 }
 
+/// A selector of the control row (S1): its name secondary, its value primary, a plate on
+/// hover, focus and while its menu is open; no chevron. `warn`: the value is in the failed
+/// colour after the warning glyph (a mode that bypasses approvals).
+fn selector(ui: &mut egui::Ui, p: &Palette, name: &str, value: &str, open: bool, warn: bool, enabled: bool, anchor: &str) -> egui::Response {
+    use yaac_core::design::sheet::SelectorStyle;
+    let size = crate::ux::selector_size(ui, name, value);
+    let sense = if enabled { egui::Sense::click() } else { egui::Sense::hover() };
+    let (rect, resp) = ui.allocate_exact_size(size, sense);
+    let mut st = crate::ux::interaction(&resp);
+    st.open = open;
+    st.disabled = !enabled;
+    let painted = crate::ux::paint_selector(ui, p, rect, SelectorStyle::S1, st, name, value);
+    if warn {
+        // The value again in the failed colour, over the primary one, after its glyph.
+        let vx = painted.text.map_or(rect.left(), |t| t.right() - widgets::text_size(ui, value, &theme::ui(yaac_core::design::text::UI.size)).x);
+        ui.painter().rect_filled(egui::Rect::from_min_max(egui::pos2(vx, rect.top() + 4.0), egui::pos2(rect.right() - 2.0, rect.bottom() - 4.0)), 0.0, if st.open { p.selected } else if st.hovered { p.hover } else { p.bg });
+        let g = ui.fonts_mut(|f| f.layout_no_wrap(value.to_owned(), theme::ui(yaac_core::design::text::UI.size), p.failed));
+        ui.painter().galley(egui::pos2(vx, rect.center().y - g.size().y / 2.0), g, p.failed);
+    }
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, enabled, format!("{name} {value}")));
+    crate::anchors::record(ui.ctx(), format!("composer.controls.{anchor}"), crate::anchors::Anchor { visual: rect, hit: Some(rect), text: painted.text });
+    resp
+}
+
+/// A menu's rows: flat, a check in the leading slot on the current one, a caption at the end
+/// (`default`). The keyboard cursor shows as the hover fill; with neither the cursor nor the
+/// pointer on a row, it sits on the current one (opening a menu puts it there). Returns the
+/// row picked.
+fn menu_rows(ui: &mut egui::Ui, p: &Palette, rows: &[(String, bool, Option<String>, bool, String)]) -> Option<usize> {
+    let placed: Vec<(egui::Rect, egui::Response)> = rows
+        .iter()
+        .map(|(_, _, _, enabled, _)| ui.allocate_exact_size(egui::vec2(ui.available_width(), yaac_core::design::row::ONE), if *enabled { egui::Sense::click() } else { egui::Sense::hover() }))
+        .collect();
+    let active = placed.iter().position(|(_, r)| r.has_focus()).or_else(|| placed.iter().position(|(_, r)| r.hovered()));
+    let cursor = active.or_else(|| rows.iter().position(|r| r.1));
+    let mut picked = None;
+    for (i, ((label, checked, trailing, enabled, anchor), (rect, resp))) in rows.iter().zip(&placed).enumerate() {
+        let mut st = crate::ux::interaction(resp);
+        st.hovered = cursor == Some(i);
+        st.focused = false;
+        st.disabled = !enabled;
+        let item = yaac_core::design::sheet::MenuItem { label: label.clone(), checked: *checked, trailing: trailing.clone() };
+        let painted = crate::ux::menu_item(ui, p, *rect, st, &item);
+        crate::anchors::record(ui.ctx(), format!("menu.item.{anchor}"), crate::anchors::Anchor { visual: *rect, hit: Some(*rect), text: painted.text });
+        if resp.clicked() && *enabled {
+            picked = Some(i);
+        }
+    }
+    picked
+}
+
+#[allow(clippy::too_many_arguments, reason = "a selector, its menu and what picking does")]
 fn choice_menu<T: Clone + PartialEq>(
     ui: &mut egui::Ui,
     app: &mut YaacApp,
     menu: &Menu,
     choice: &Choice<T>,
+    anchor: &str,
+    id_of: impl Fn(&T) -> String,
     on_pick: impl Fn(T) -> Action,
     actions: &mut Vec<Action>,
 ) {
     let p = app.p;
-    let r = if choice.warn { widgets::selector_warn(ui, &p, &choice.label) } else { widgets::selector(ui, &p, &choice.label, true) };
+    let open_now = app.ui.menu.as_ref() == Some(menu);
+    let (name, value) = choice.parts();
+    let r = selector(ui, &p, name, value, open_now, choice.warn, true, anchor);
     if r.clicked() {
         app.ui.toggle_menu(menu.clone());
     }
@@ -1221,13 +1275,14 @@ fn choice_menu<T: Clone + PartialEq>(
         .open_bool(&mut open)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
         .show(|ui| {
-            ui.set_min_width(180.0);
-            for (id, label, is_default) in &choice.options {
-                let ticked = choice.current.as_ref() == Some(id);
-                let text = if *is_default { format!("{label}   (default)") } else { label.clone() };
-                if ui.selectable_label(ticked, text).clicked() {
-                    actions.push(on_pick(id.clone()));
-                }
+            ui.set_min_width(yaac_core::design::menu::WIDTH * 0.7);
+            let rows: Vec<_> = choice
+                .options
+                .iter()
+                .map(|(id, label, is_default)| (label.clone(), choice.current.as_ref() == Some(id), is_default.then(|| "default".to_owned()), true, format!("{anchor}:{}", id_of(id))))
+                .collect();
+            if let Some(i) = menu_rows(ui, &p, &rows) {
+                actions.push(on_pick(choice.options[i].0.clone()));
             }
         });
     if !open && app.ui.menu.as_ref() == Some(menu) {
@@ -1235,7 +1290,36 @@ fn choice_menu<T: Clone + PartialEq>(
     }
 }
 
+/// The speed control (D125, the round-2 ruling): a 32 × 32 icon action with the bolt — off,
+/// its outline in secondary; fast, filled in the fast colour; ultrafast, filled in the
+/// ultrafast colour. A toggle when only fast is offered; with ultrafast too, the same button
+/// opens the flat menu Standard / Fast / Ultrafast.
+fn speed_action(ui: &mut egui::Ui, p: &Palette, speed: yaac_core::controls::FastToggle) -> egui::Response {
+    use yaac_core::design::{radius, row};
+    let (rect, resp) = ui.allocate_exact_size(egui::Vec2::splat(row::ICON_HIT), egui::Sense::click());
+    let label = format!("Speed · {}", speed.current().label());
+    let on = speed.on || speed.ultrafast_on;
+    resp.widget_info(|| egui::WidgetInfo::selected(if speed.offers_ultrafast { egui::Role::Button } else { egui::Role::CheckBox }, true, on, &label));
+    let st = crate::ux::interaction(&resp);
+    let fill = if st.pressed { Some(p.pressed) } else if st.hovered { Some(p.hover) } else { None };
+    if let Some(f) = fill {
+        ui.painter().rect_filled(rect, radius::CONTROL, f);
+    }
+    let col = if speed.ultrafast_on { p.ultrafast } else if on { p.fast } else if st.hovered { p.text } else { p.text2 };
+    icons::bolt(ui.painter(), rect.center(), row::ICON, on, col);
+    if st.focused {
+        crate::ux::focus_ring(ui.painter(), rect, p.focus);
+    }
+    crate::anchors::record(ui.ctx(), "composer.controls.speed", crate::anchors::Anchor { visual: rect, hit: Some(rect), text: None });
+    resp.on_hover_text(label)
+}
+
+/// The control row (spec-shell §5): under the composer, its first label on the composer's
+/// text edge; model · effort · speed · mode · agents (S1 selectors, 8 apart; speed an icon
+/// action) · 16 · the context meter · 16 · Fork · the terminal. It wraps to a second row
+/// when it does not fit.
 fn control_row(ui: &mut egui::Ui, app: &mut YaacApp, row: &ControlRow, target: &Target, actions: &mut Vec<Action>) {
+    use yaac_core::design::{space, text as tx};
     let p = app.p;
     // Where the picker's list came from: the target now, or the cache.
     let footer = {
@@ -1249,10 +1333,13 @@ fn control_row(ui: &mut egui::Ui, app: &mut YaacApp, row: &ControlRow, target: &
             format!("Read from {} · {when}", t.entry.name)
         })
     };
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = 2.0;
+    let wrapped = ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(space::S, space::XS);
+        // The first label on the composer's text edge: the selector's own padding outdents.
+        ui.add_space((space::M - space::S).max(0.0));
         if let Some(m) = &row.model {
-            let r = widgets::selector_pair(ui, &p, &m.instance_label, &m.model_label, m.changeable || !m.groups.is_empty());
+            let enabled = m.changeable || !m.groups.is_empty();
+            let r = selector(ui, &p, &m.instance_label, &m.model_label, app.ui.menu == Some(Menu::Model), false, enabled, "model");
             if r.clicked() {
                 app.ui.toggle_menu(Menu::Model);
             }
@@ -1263,51 +1350,50 @@ fn control_row(ui: &mut egui::Ui, app: &mut YaacApp, row: &ControlRow, target: &
                 .open_bool(&mut open)
                 .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
                 .show(|ui| {
-                    ui.set_min_width(300.0);
-                    ui.set_max_width(360.0);
+                    ui.set_min_width(yaac_core::design::menu::WIDTH);
+                    ui.set_max_width(yaac_core::design::menu::WIDTH + 80.0);
                     for g in &m.groups {
-                        if let Some(reason) = &g.reason {
-                            // The whole group is unavailable: its name in the unavailable
-                            // style, and the reason beside it.
-                            widgets::unavailable(ui, &p, &g.name, reason);
-                            ui.add_space(4.0);
+                        // A group's header: caption secondary; an unavailable group says why.
+                        let header = match &g.reason {
+                            Some(reason) => format!("{} · {reason}", g.name),
+                            None => g.name.clone(),
+                        };
+                        let (hr, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), yaac_core::design::menu::HEADER), egui::Sense::hover());
+                        let hg = ui.fonts_mut(|f| f.layout_no_wrap(header, theme::ui(tx::CAPTION.size), p.text2));
+                        ui.painter().galley(egui::pos2(hr.left() + yaac_core::design::row::PAD_X, hr.center().y - hg.size().y / 2.0), hg, p.text2);
+                        if g.reason.is_some() {
                             continue;
                         }
-                        ui.label(egui::RichText::new(&g.name).font(theme::bold(size::UI)));
-                        for model in &g.models {
-                            // One full-width menu row: the name (and "default"), the image mark,
-                            // and the effort range right-aligned.
-                            let (r, rect) = widgets::menu_row(ui, &p, model.selected, model.enabled);
-                            let ink = if model.enabled { p.text } else { p.unavailable };
-                            let font = theme::ui(size::UI);
-                            let mut x = rect.left() + 10.0;
-                            let g1 = ui.fonts_mut(|f| f.layout_no_wrap(model.name.clone(), font.clone(), ink));
-                            ui.painter().galley(egui::pos2(x, rect.center().y - g1.size().y / 2.0), g1.clone(), ink);
-                            x += g1.size().x + 8.0;
-                            if model.is_default {
-                                let gd = ui.fonts_mut(|f| f.layout_no_wrap("default".to_owned(), theme::ui(size::SMALL), p.text2));
-                                ui.painter().galley(egui::pos2(x, rect.center().y - gd.size().y / 2.0), gd.clone(), p.text2);
-                                x += gd.size().x + 8.0;
-                            }
-                            if model.image.is_supported() {
-                                icons::image(ui.painter(), egui::pos2(x + 7.0, rect.center().y), 14.0, p.text2);
-                            }
-                            if let Some(e) = &model.effort_range {
-                                let ge = ui.fonts_mut(|f| f.layout_no_wrap(e.clone(), theme::ui(size::SMALL), p.text2));
-                                ui.painter().galley(egui::pos2(rect.right() - 10.0 - ge.size().x, rect.center().y - ge.size().y / 2.0), ge, p.text2);
-                            }
-                            if r.clicked() {
-                                actions.push(match target {
-                                    Target::Thread(k) => Action::SetModel(k.clone(), model.id.clone()),
-                                    Target::Draft(id) => Action::DraftModel(*id, g.instance.clone(), model.id.clone()),
-                                });
-                            }
+                        let rows: Vec<_> = g
+                            .models
+                            .iter()
+                            .map(|model| {
+                                let mut trailing: Vec<String> = Vec::new();
+                                if model.is_default {
+                                    trailing.push("default".to_owned());
+                                }
+                                if let Some(e) = &model.effort_range {
+                                    trailing.push(e.clone());
+                                }
+                                let trailing = (!trailing.is_empty()).then(|| trailing.join(" · "));
+                                (model.name.clone(), model.selected, trailing, model.enabled, format!("model:[{},{}]", g.instance, model.id))
+                            })
+                            .collect();
+                        if let Some(i) = menu_rows(ui, &p, &rows) {
+                            let model = &g.models[i];
+                            actions.push(match target {
+                                Target::Thread(k) => Action::SetModel(k.clone(), model.id.clone()),
+                                Target::Draft(id) => Action::DraftModel(*id, g.instance.clone(), model.id.clone()),
+                            });
                         }
-                        ui.add_space(4.0);
                     }
                     if let Some(f) = &footer {
-                        ui.add_space(2.0);
-                        ui.label(widgets::secondary(f, &p));
+                        ui.add_space(space::XS);
+                        ui.horizontal(|ui| {
+                            ui.add_space(yaac_core::design::row::PAD_X);
+                            ui.label(widgets::secondary(f, &p));
+                        });
+                        ui.add_space(space::XS);
                     }
                 });
             if !open && app.ui.menu == Some(Menu::Model) {
@@ -1316,7 +1402,7 @@ fn control_row(ui: &mut egui::Ui, app: &mut YaacApp, row: &ControlRow, target: &
         }
         if let Some(e) = &row.effort {
             let t = target.clone();
-            choice_menu(ui, app, &Menu::Effort, e, move |id| match &t {
+            choice_menu(ui, app, &Menu::Effort, e, "effort", |id| id.to_string(), move |id| match &t {
                 Target::Thread(k) => Action::SetEffort(k.clone(), id),
                 Target::Draft(d) => Action::DraftEffort(*d, id),
             }, actions);
@@ -1326,19 +1412,20 @@ fn control_row(ui: &mut egui::Ui, app: &mut YaacApp, row: &ControlRow, target: &
                 Target::Thread(k) => DraftRef::Thread(k.clone()),
                 Target::Draft(id) => DraftRef::New(*id),
             };
-            let trigger = widgets::speed_control(ui, &p, speed);
+            let trigger = speed_action(ui, &p, speed);
             if speed.offers_ultrafast {
                 if trigger.clicked() {
                     app.ui.toggle_menu(Menu::Speed);
                 }
                 let mut open = app.ui.menu == Some(Menu::Speed);
                 widgets::menu_popup(egui::Popup::from_response(&trigger), &p)
-                    .kind(egui::PopupKind::Menu).open_bool(&mut open).close_behavior(egui::PopupCloseBehavior::CloseOnClick)
+                    .kind(egui::PopupKind::Menu).align(egui::RectAlign::TOP_START).open_bool(&mut open).close_behavior(egui::PopupCloseBehavior::CloseOnClick)
                     .show(|ui| {
-                        for option in speed.options() {
-                            if ui.selectable_label(speed.current() == option, option.label()).clicked() {
-                                actions.push(Action::ChooseSpeed(draft.clone(), option));
-                            }
+                        ui.set_min_width(yaac_core::design::menu::WIDTH * 0.6);
+                        let options: Vec<_> = speed.options().collect();
+                        let rows: Vec<_> = options.iter().map(|o| (o.label().to_owned(), speed.current() == *o, None, true, format!("speed:{}", o.id()))).collect();
+                        if let Some(i) = menu_rows(ui, &p, &rows) {
+                            actions.push(Action::ChooseSpeed(draft.clone(), options[i]));
                         }
                     });
                 if !open && app.ui.menu == Some(Menu::Speed) {
@@ -1350,32 +1437,32 @@ fn control_row(ui: &mut egui::Ui, app: &mut YaacApp, row: &ControlRow, target: &
         }
         if let Some(m) = &row.mode {
             let t = target.clone();
-            choice_menu(ui, app, &Menu::Mode, m, move |id| match &t {
+            choice_menu(ui, app, &Menu::Mode, m, "mode", |id| id.to_string(), move |id| match &t {
                 Target::Thread(k) => Action::ChooseMode(ModeTarget::Thread(k.clone()), id),
                 Target::Draft(d) => Action::ChooseMode(ModeTarget::Draft(*d), id),
             }, actions);
         }
         if let (Some(a), Target::Thread(k)) = (&row.agents, target) {
             let k = k.clone();
-            choice_menu(ui, app, &Menu::Agents, a, move |pol| Action::SetAgents(k.clone(), pol), actions);
+            choice_menu(ui, app, &Menu::Agents, a, "agents", |pol| format!("{pol:?}").to_lowercase(), move |pol| Action::SetAgents(k.clone(), pol), actions);
         }
         if let Some(pct) = row.context_percent {
-            ui.add_space(12.0);
-            let (r, _) = ui.allocate_exact_size(egui::vec2(64.0, 26.0), egui::Sense::hover());
-            let bar = egui::Rect::from_center_size(r.center(), egui::vec2(64.0, 4.0));
-            ui.painter().rect_filled(bar, 2.0, p.faint);
-            ui.painter().rect_filled(egui::Rect::from_min_size(bar.min, egui::vec2(64.0 * f32::from(pct) / 100.0, 4.0)), 2.0, p.text2);
-            ui.label(widgets::secondary(format!("{pct}%"), &p)).on_hover_text("How full the context window is");
+            ui.add_space(space::L - space::S);
+            let (r, resp) = ui.allocate_exact_size(egui::vec2(yaac_core::design::control::METER_W + space::S + widgets::text_size(ui, "100%", &theme::ui(tx::CAPTION.size)).x, yaac_core::design::control::HEIGHT), egui::Sense::hover());
+            let m = crate::ux::paint_meter(ui, &p, r.left(), r.center().y, pct);
+            resp.on_hover_text("How full the context window is");
+            crate::anchors::record(ui.ctx(), "composer.controls.context", crate::anchors::Anchor { visual: m.visual, hit: None, text: m.text });
         }
         if let Some(n) = &row.note {
-            ui.add_space(8.0);
             ui.label(widgets::secondary(n, &p));
         }
         if row.fork
             && let Target::Thread(k) = target
         {
-            ui.add_space(8.0);
-            if widgets::plain(ui, &p, "Fork", None).clicked() {
+            ui.add_space(space::L - space::S);
+            let r = crate::ux::button(ui, &p, &crate::ux::ButtonText { variant: yaac_core::design::sheet::ButtonVariant::Quiet, label: "Fork", hint: None }, true);
+            crate::anchors::record(ui.ctx(), "composer.controls.fork", crate::anchors::Anchor { visual: r.rect, hit: Some(r.rect), text: None });
+            if r.clicked() {
                 actions.push(Action::OpenFork(k.clone()));
             }
         }
@@ -1384,115 +1471,161 @@ fn control_row(ui: &mut egui::Ui, app: &mut YaacApp, row: &ControlRow, target: &
         if let Target::Thread(k) = target
             && crate::terminal::unavailable(&app.client, k).is_none()
         {
-            ui.add_space(2.0);
             let on = app.browsers.terms.panel_open(k);
             let keys = app.ui.bindings.label(yaac_core::commands::Cmd::ToggleTerminalPanel);
             let hover = if keys.is_empty() { "Terminal".to_owned() } else { format!("Terminal ({keys})") };
-            if widgets::tool_button(ui, &p, p.bg, &hover, true, on, crate::icons::prompt).clicked()
+            let r = crate::ux::icon_action(ui, &p, yaac_core::design::icon::TERMINAL, &hover, true);
+            if on {
+                ui.painter().rect_filled(r.rect, yaac_core::design::radius::CONTROL, p.selected.gamma_multiply(0.6));
+                crate::ux::glyph(ui.painter(), r.rect.center(), yaac_core::design::row::ICON, yaac_core::design::icon::TERMINAL, p.text);
+            }
+            crate::anchors::record(ui.ctx(), "composer.controls.terminal", crate::anchors::Anchor { visual: r.rect, hit: Some(r.rect), text: None });
+            if r.clicked()
                 && let Err(e) = app.browsers.toggle_terminal_panel(&app.client, k)
             {
                 app.browsers.notice = Some(e);
             }
         }
     });
+    let r = wrapped.response.rect;
+    let full = egui::Rect::from_min_max(egui::pos2(ui.max_rect().left(), r.top()), egui::pos2(ui.max_rect().right(), r.bottom()));
+    crate::anchors::record(ui.ctx(), "composer.controls", crate::anchors::Anchor { visual: full, hit: None, text: None });
 }
 
 /// A new thread before its first message.
+/// A caption-size selector (the draft's project and worktree in the header's caption line):
+/// its value in the primary ink, no plate at rest, a plate on hover, the focus ring, the
+/// selected plate while its menu is open.
+fn caption_selector(ui: &mut egui::Ui, p: &Palette, value: &str, open: bool, enabled: bool, anchor: &str) -> egui::Response {
+    use yaac_core::design::{control, radius, text as tx};
+    let font = theme::ui(tx::CAPTION.size);
+    let g = ui.fonts_mut(|f| f.layout_no_wrap(value.to_owned(), font, if enabled { p.text } else { p.text2 }));
+    let size = egui::vec2(g.size().x + control::PAD_X_SMALL * 2.0, control::HEIGHT_SMALL);
+    let (rect, resp) = ui.allocate_exact_size(size, if enabled { egui::Sense::click() } else { egui::Sense::hover() });
+    let mut st = crate::ux::interaction(&resp);
+    st.open = open;
+    let fill = if st.open || st.pressed { Some(p.selected) } else if st.hovered && enabled { Some(p.hover) } else { None };
+    if let Some(f) = fill {
+        ui.painter().rect_filled(rect, radius::CONTROL, f);
+    }
+    let tr = egui::Rect::from_min_size(egui::pos2(rect.left() + control::PAD_X_SMALL, rect.center().y - g.size().y / 2.0), g.size());
+    ui.painter().galley(tr.min, g, p.text);
+    if st.focused {
+        crate::ux::focus_ring(ui.painter(), rect, p.focus);
+    }
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, enabled, value));
+    crate::anchors::record(ui.ctx(), format!("thread.subtitle.{anchor}"), crate::anchors::Anchor { visual: rect, hit: Some(rect), text: Some(tr) });
+    resp
+}
+
 pub(crate) fn draft_view(ui: &mut egui::Ui, app: &mut YaacApp, id: u64, actions: &mut Vec<Action>) {
+    use yaac_core::design::{radius, shell as dshell, space, text as tx};
     let p = app.p;
     let Some(d) = app.client.state.new_threads.iter().find(|d| d.id == id).cloned() else { return };
     let target_name = d.target.as_ref().map(|target| app.client.state.target_name(target));
-    egui::Panel::top("draft-header").show_separator_line(false).frame(egui::Frame::NONE.inner_margin(Margin { left: 28, right: 127, top: 9, bottom: 6 })).show(ui, |ui| {
-        ui.label(egui::RichText::new("New thread").font(theme::bold(size::TITLE)));
-        let project = d.project.as_ref().and_then(|pid| app.client.state.projects.iter().find(|x| &x.id == pid)).map(|x| x.name.clone());
-        if let Some(target) = &target_name {
-            let location = project.or_else(|| d.cwd.as_ref().map(ToString::to_string));
-            let crumb = location.map_or_else(|| target.clone(), |location| format!("{target} · {location}"));
-            ui.label(widgets::secondary(crumb, &p));
-        }
-    });
     let preferred = app.ui.chat_width;
+    // The header (spec-shell §3, the 08 ruling): "New thread" on the column's edge, then one
+    // caption line — the target, then the project and the worktree as caption selectors with
+    // their menus. Nothing above the editor.
+    let mut new_project = None;
+    egui::Panel::top("draft-header").show_separator_line(false).frame(egui::Frame::NONE.inner_margin(Margin { left: 0, right: 0, top: 0, bottom: space::XS as i8 })).show(ui, |ui| {
+        let col = crate::thread::column(ui.max_rect(), preferred);
+        let right = (ui.max_rect().right() - crate::titlebar::THREAD_CONTROLS_WIDTH).min(col.right());
+        let region = egui::Rect::from_min_max(egui::pos2(col.left(), ui.max_rect().top()), egui::pos2(col.right(), ui.max_rect().bottom()));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(region), |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let (bar, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), dshell::TITLEBAR), egui::Sense::hover());
+            let g = widgets::elided(ui, "New thread", &crate::ux::font(tx::TITLE), p.text, (right - bar.left()).max(1.0));
+            let tr = egui::Rect::from_min_size(egui::pos2(bar.left(), bar.center().y - g.size().y / 2.0), g.size());
+            ui.painter().galley(tr.min, g, p.text);
+            crate::anchors::record(ui.ctx(), "thread.title", crate::anchors::Anchor { visual: tr, hit: None, text: Some(tr) });
+            let line = ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                ui.set_min_height(yaac_core::design::control::HEIGHT_SMALL);
+                let sep = |ui: &mut egui::Ui| {
+                    ui.label(egui::RichText::new(" · ").font(theme::ui(tx::CAPTION.size)).color(p.text2));
+                };
+                if let Some(target) = &target_name {
+                    ui.label(egui::RichText::new(target).font(theme::ui(tx::CAPTION.size)).color(p.text2));
+                    sep(ui);
+                }
+                // The project selects the target and default checkout.
+                let project_label = d
+                    .project
+                    .as_ref()
+                    .and_then(|pid| app.client.state.projects.iter().find(|x| &x.id == pid))
+                    .map_or_else(|| "Choose a project".to_owned(), |x| x.name.clone());
+                let r = caption_selector(ui, &p, &project_label, app.ui.menu == Some(Menu::Project), true, "project");
+                if r.clicked() {
+                    app.ui.toggle_menu(Menu::Project);
+                }
+                let mut open = app.ui.menu == Some(Menu::Project);
+                let groups = yaac_core::first_run::project_picker(&app.client.state, d.project.as_deref());
+                crate::widgets::menu_popup(egui::Popup::from_response(&r), &p).kind(egui::PopupKind::Menu).align(egui::RectAlign::BOTTOM_START).open_bool(&mut open).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+                    ui.set_min_width(yaac_core::design::menu::WIDTH);
+                    for g in &groups {
+                        let header = match &g.note {
+                            Some(n) => format!("{} · {n}", g.name),
+                            None => g.name.clone(),
+                        };
+                        let (hr, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), yaac_core::design::menu::HEADER), egui::Sense::hover());
+                        let hg = ui.fonts_mut(|f| f.layout_no_wrap(header, theme::ui(tx::CAPTION.size), p.text2));
+                        ui.painter().galley(egui::pos2(hr.left() + yaac_core::design::row::PAD_X, hr.center().y - hg.size().y / 2.0), hg, p.text2);
+                        let rows: Vec<_> = g.projects.iter().map(|x| (x.name.clone(), x.selected, None, true, format!("project:{}", x.id))).collect();
+                        if let Some(i) = menu_rows(ui, &p, &rows) {
+                            actions.push(Action::DraftProject(id, g.projects[i].id.clone()));
+                            ui.close();
+                        }
+                    }
+                    // New project…: on the draft's target, or one row per target (no submenus).
+                    let targets: Vec<(yaac_protocol::TargetId, String)> = match &d.target {
+                        Some(t) => vec![(t.clone(), "New project…".to_owned())],
+                        None => app.client.state.targets.iter().map(|t| (t.entry.id.clone(), format!("New project on {}…", t.entry.name))).collect(),
+                    };
+                    let rows: Vec<_> = targets.iter().map(|(t, label)| (label.clone(), false, None, true, format!("new-project:{t}"))).collect();
+                    if let Some(i) = menu_rows(ui, &p, &rows) {
+                        new_project = Some(targets[i].0.clone());
+                        ui.close();
+                    }
+                });
+                if !open && app.ui.menu == Some(Menu::Project) {
+                    app.ui.menu = None;
+                }
+                let worktrees = yaac_core::moving::draft_worktrees(&app.client.state, &d);
+                if !worktrees.is_empty() {
+                    sep(ui);
+                    let selected = worktrees.iter().find(|(_, selected)| *selected);
+                    let label = selected.map_or("Choose a worktree".to_owned(), |(w, _)| w.label.clone());
+                    let r = caption_selector(ui, &p, &label, app.ui.menu == Some(Menu::DraftWorktree), worktrees.len() > 1 || selected.is_none(), "worktree");
+                    if r.clicked() {
+                        app.ui.toggle_menu(Menu::DraftWorktree);
+                    }
+                    let mut open = app.ui.menu == Some(Menu::DraftWorktree);
+                    crate::widgets::menu_popup(egui::Popup::from_response(&r), &p)
+                        .kind(egui::PopupKind::Menu).align(egui::RectAlign::BOTTOM_START).open_bool(&mut open)
+                        .close_behavior(egui::PopupCloseBehavior::CloseOnClick).show(|ui| {
+                            ui.set_min_width(yaac_core::design::menu::WIDTH * 0.7);
+                            let rows: Vec<_> = worktrees.iter().map(|(w, sel)| (w.label.clone(), *sel, None, true, format!("worktree:{}", w.root))).collect();
+                            if let Some(i) = menu_rows(ui, &p, &rows) {
+                                actions.push(Action::DraftWorktree(id, worktrees[i].0.root.clone()));
+                            }
+                        });
+                    if !open && app.ui.menu == Some(Menu::DraftWorktree) {
+                        app.ui.menu = None;
+                    }
+                }
+            });
+            crate::anchors::record(ui.ctx(), "thread.subtitle", crate::anchors::Anchor { visual: line.response.rect, hit: None, text: None });
+        });
+    });
+    if let Some(target) = new_project {
+        app.ui.menu = None;
+        app.create_project_for_draft(id, &target);
+    }
     let contents = |ui: &mut egui::Ui| {
         if d.ultrafast && app.composer_speed(&DraftRef::New(id)).is_some_and(|speed| speed.ultrafast_on) {
             ui.label(egui::RichText::new(ULTRAFAST_WARNING).font(theme::ui(size::SMALL)).color(p.needs));
         }
-        // The project selects the target and default checkout.
-        let project_label = d
-            .project
-            .as_ref()
-            .and_then(|pid| app.client.state.projects.iter().find(|x| &x.id == pid))
-            .map_or_else(|| "Choose a project".to_owned(), |x| format!("Project: {} · {}", x.name, app.client.state.target_name(&x.target)));
-        let r = widgets::selector(ui, &p, &project_label, true);
-        if r.clicked() {
-            app.ui.toggle_menu(Menu::Project);
-        }
-        let mut open = app.ui.menu == Some(Menu::Project);
-        let groups = yaac_core::first_run::project_picker(&app.client.state, d.project.as_deref());
-        let mut new_project = None;
-        crate::widgets::menu_popup(egui::Popup::from_response(&r), &p).kind(egui::PopupKind::Menu).align(egui::RectAlign::TOP_START).open_bool(&mut open).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-            ui.set_min_width(280.0);
-            for g in &groups {
-                ui.horizontal(|ui| {
-                    ui.label(widgets::secondary(&g.name, &p));
-                    if let Some(n) = &g.note {
-                        ui.label(widgets::secondary(format!("· {n}"), &p));
-                    }
-                });
-                for x in &g.projects {
-                    let r = ui.selectable_label(x.selected, &x.name).on_hover_text(&x.folder);
-                    if r.clicked() {
-                        actions.push(Action::DraftProject(id, x.id.clone()));
-                        ui.close();
-                    }
-                }
-                ui.add_space(4.0);
-            }
-            if let Some(target) = &d.target {
-                if ui.selectable_label(false, "New project…").clicked() {
-                    new_project = Some(target.clone());
-                    ui.close();
-                }
-            } else {
-                ui.menu_button("New project…", |ui| {
-                    for t in &app.client.state.targets {
-                        if ui.button(t.entry.name.as_str()).clicked() {
-                            new_project = Some(t.entry.id.clone());
-                            ui.close();
-                        }
-                    }
-                });
-            }
-        });
-        if !open && app.ui.menu == Some(Menu::Project) {
-            app.ui.menu = None;
-        }
-        if let Some(target) = new_project {
-            app.ui.menu = None;
-            app.create_project_for_draft(id, &target);
-        }
-        let worktrees = yaac_core::moving::draft_worktrees(&app.client.state, &d);
-        if !worktrees.is_empty() {
-            let selected = worktrees.iter().find(|(_, selected)| *selected);
-            let label = selected.map_or("Worktree: choose".to_owned(), |(w, _)| format!("Worktree: {}", w.label));
-            let r = widgets::selector(ui, &p, &label, worktrees.len() > 1 || selected.is_none());
-            if r.clicked() {
-                app.ui.toggle_menu(Menu::DraftWorktree);
-            }
-            let mut open = app.ui.menu == Some(Menu::DraftWorktree);
-            crate::widgets::menu_popup(egui::Popup::from_response(&r), &p)
-                .kind(egui::PopupKind::Menu).align(egui::RectAlign::TOP_START).open_bool(&mut open)
-                .close_behavior(egui::PopupCloseBehavior::CloseOnClick).show(|ui| {
-                    for (w, selected) in &worktrees {
-                        if ui.selectable_label(*selected, &w.label).on_hover_text(&w.root).clicked() {
-                            actions.push(Action::DraftWorktree(id, w.root.clone()));
-                        }
-                    }
-                });
-            if !open && app.ui.menu == Some(Menu::DraftWorktree) {
-                app.ui.menu = None;
-            }
-        }
-        ui.add_space(6.0);
         let providers = d.target.as_ref().and_then(|target| app.client.state.target(target)).map(|t| t.providers.clone()).unwrap_or_default();
         let name = d
             .instance
@@ -1515,62 +1648,82 @@ pub(crate) fn draft_view(ui: &mut egui::Ui, app: &mut YaacApp, id: u64, actions:
         for k in crate::voice::settle_elsewhere(app, Some(&dref)) {
             actions.push(Action::DraftEdited(k));
         }
-        let inner = widgets::faint_frame(&p).inner_margin(Margin::symmetric(14, 10)).show(ui, |ui| {
+        // The same one surface as a thread's composer (spec-shell §5).
+        #[allow(clippy::cast_possible_truncation, reason = "a token")]
+        let pad = space::M as i8;
+        let inner = egui::Frame::NONE.fill(p.faint).corner_radius(radius::CARD).inner_margin(Margin::same(pad)).show(ui, |ui| {
             ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 0.0;
             chips(ui, app, &dref, &chip_views, actions);
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.set_width(ui.available_width() - if crate::voice_capture::AVAILABLE { 162.0 } else { 130.0 });
-                    let mut text = d.draft.text.clone();
-                    message_history_keys(ui, app, &dref, eid, &mut text);
-                    if let Some(c) = &comp {
-                        skills_ui::keys(ui, &mut app.ui.skills, eid, c, &mut text, &mut app.ui.focus_composer);
-                    }
-                    dictated_words(ui, app, &dref, eid, &mut text);
-                    send = file_text_box(ui, app, &dref, &mut text, eid, &format!("Message {name}…"), !starting);
-                    voice_line(ui, app, &dref);
-                    if let Some(c) = &comp {
-                        skills_ui::show(ui, &mut app.ui.skills, eid, c, &app.client.state, &mut text, &mut app.ui.focus_composer, &p, actions);
-                    }
-                    if starting {
-                        ui.label(widgets::secondary("Starting the thread…", &p));
-                    } else if start == Some(yaac_core::client::DraftStart::Unknown) {
-                        ui.label(widgets::secondary(yaac_core::client::START_UNKNOWN, &p));
-                    } else if compose::is_compact_command(&text) {
-                        ui.label(widgets::secondary("Start the conversation before compacting context.", &p));
-                    }
-                    if !starting && text != d.draft.text && let Some(dd) = app.client.state.new_threads.iter_mut().find(|x| x.id == id) {
-                        dd.draft.text = text;
-                        actions.push(Action::DraftEdited(dref.clone()));
-                    }
-                    if let Some(why) = blocked.as_ref().filter(|_| !chip_views.is_empty()) {
-                        ui.label(widgets::secondary(why, &p));
-                    }
-                });
+            let mut text = d.draft.text.clone();
+            message_history_keys(ui, app, &dref, eid, &mut text);
+            if let Some(c) = &comp {
+                skills_ui::keys(ui, &mut app.ui.skills, eid, c, &mut text, &mut app.ui.focus_composer);
+            }
+            dictated_words(ui, app, &dref, eid, &mut text);
+            send = file_text_box(ui, app, &dref, &mut text, eid, &format!("Message {name}…"), !starting);
+            voice_line(ui, app, &dref);
+            if let Some(c) = &comp {
+                skills_ui::show(ui, &mut app.ui.skills, eid, c, &app.client.state, &mut text, &mut app.ui.focus_composer, &p, actions);
+            }
+            let hint = if starting {
+                Some("Starting the thread…".to_owned())
+            } else if start == Some(yaac_core::client::DraftStart::Unknown) {
+                Some(yaac_core::client::START_UNKNOWN.to_owned())
+            } else if compose::is_compact_command(&text) {
+                Some("Start the conversation before compacting context.".to_owned())
+            } else {
+                blocked.clone().filter(|_| !chip_views.is_empty())
+            };
+            if !starting && text != d.draft.text && let Some(dd) = app.client.state.new_threads.iter_mut().find(|x| x.id == id) {
+                dd.draft.text = text;
+                actions.push(Action::DraftEdited(dref.clone()));
+            }
+            ui.add_space(space::S);
+            let row = ui.horizontal(|ui| {
+                ui.set_min_height(yaac_core::design::control::HEIGHT);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = space::XS;
+                    let start = ui.min_rect();
+                    let _ = start;
                     let why = if d.target.is_none() { Some("Choose a project to start the thread.") } else { blocked.as_deref() };
                     if starting {
-                        busy_button(ui, &p, "Starting…");
-                    } else if send_button(ui, &p, has, why) {
-                        send = Submit::Send;
+                        composer_button(ui, &p, false, "Starting…", None, false);
+                    } else {
+                        let r = composer_button(ui, &p, has && why.is_none(), "Send", Some("Enter"), true);
+                        let r = match why {
+                            Some(w) if has => r.on_hover_text(w),
+                            _ => r,
+                        };
+                        if r.clicked() && has && why.is_none() {
+                            send = Submit::Send;
+                        }
                     }
-                    attach_button(ui, app, &dref, actions);
+                    ui.add_space(space::XS);
                     voice_button(ui, app, &dref, &mut voice_click);
+                    attach_button(ui, app, &dref, actions);
+                    crate::anchors::record(ui.ctx(), "composer.actions", crate::anchors::Anchor { visual: ui.min_rect(), hit: None, text: None });
+                    if let Some(h) = &hint {
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ui.add(egui::Label::new(egui::RichText::new(h).font(theme::ui(tx::CAPTION.size)).color(p.text2)).truncate());
+                        });
+                    }
                 });
             });
+            let _ = row;
         });
+        crate::anchors::record(ui.ctx(), "composer", crate::anchors::Anchor { visual: inner.response.rect, hit: Some(inner.response.rect), text: None });
         voice_clicked(app, &dref, voice_click);
         if crate::voice::state(app, &dref).0.active() && ui.memory(|m| m.has_focus(eid)) && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
             crate::voice::cancel(app, &dref);
         }
         if ui.memory(|m| m.has_focus(eid)) {
-            widgets::focus_ring(ui, inner.response.rect, &p);
+            ui.painter().rect_stroke(inner.response.rect, radius::CARD, egui::Stroke::new(yaac_core::design::line::FOCUS, p.focus), egui::StrokeKind::Inside);
         }
         // A new thread runs nothing yet: Send now is an ordinary send.
         if send != Submit::None && d.target.is_some() && !starting {
             actions.push(Action::StartDraft(id));
         }
-        ui.add_space(6.0);
         if let Some(target) = &target_name {
             let row = draft_row(&providers, target, &d);
             control_row(ui, app, &row, &Target::Draft(id), actions);
@@ -1578,7 +1731,7 @@ pub(crate) fn draft_view(ui: &mut egui::Ui, app: &mut YaacApp, id: u64, actions:
     };
     let panel = egui::Panel::bottom("draft-composer")
         .show_separator_line(false)
-        .frame(egui::Frame::NONE.inner_margin(Margin { left: 0, right: 0, top: 6, bottom: 10 }));
+        .frame(egui::Frame::NONE.inner_margin(Margin { left: 0, right: 0, top: 0, bottom: 10 }));
     if let Some(width) = panel.show(ui, |ui| crate::thread::composer_column(ui, preferred, &p, contents)).inner {
         app.ui.chat_width = width;
     }
@@ -1832,15 +1985,16 @@ mod tests {
             let (_, h) = frame(&ctx, &mut text, vec![], false);
             heights.push(h);
         }
-        // 1 and 2 lines: the same two-line box; then one step per line to five; then flat.
-        assert!((heights[0] - heights[1]).abs() < 1.0, "{heights:?}");
-        for w in heights[1..5].windows(2) {
+        // 1 to 3 lines: the same three-line box (spec-shell §5); then one step per line to
+        // five; then flat.
+        assert!((heights[0] - heights[1]).abs() < 1.0 && (heights[1] - heights[2]).abs() < 1.0, "{heights:?}");
+        for w in heights[2..5].windows(2) {
             assert!(w[1] > w[0] + 5.0, "{heights:?}");
         }
         for w in heights[4..].windows(2) {
             assert!((w[1] - w[0]).abs() < 1.0, "{heights:?}");
         }
-        // Back to empty: two lines again.
+        // Back to empty: three lines again.
         text.clear();
         frame(&ctx, &mut text, vec![], false);
         let (_, h) = frame(&ctx, &mut text, vec![], false);

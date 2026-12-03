@@ -272,22 +272,6 @@ pub(crate) fn info(p: &Painter, c: Pos2, d: f32, col: Color32) {
     p.circle_filled(pos2(c.x, c.y - r * 0.42), w * 0.7, col);
 }
 
-pub(crate) fn question(p: &Painter, c: Pos2, d: f32, col: Color32) {
-    let p = &soft(p);
-    let r = d * 0.45;
-    let w = (d * 0.1).max(1.2);
-    p.circle_stroke(c, r, stroke(col, w));
-    let pts: Vec<Pos2> = (0..=8)
-        .map(|k| {
-            let a = -std::f32::consts::PI + k as f32 / 8.0 * (std::f32::consts::PI * 1.4);
-            pos2(c.x + a.cos() * r * 0.35, c.y - r * 0.2 + a.sin() * r * 0.3)
-        })
-        .collect();
-    p.line(pts, stroke(col, w));
-    p.line_segment([pos2(c.x, c.y + r * 0.05), pos2(c.x, c.y + r * 0.25)], stroke(col, w));
-    p.circle_filled(pos2(c.x, c.y + r * 0.55), w * 0.6, col);
-}
-
 /// Fast mode's lightning bolt (D125), `d` tall: filled when on, an outline when off — the
 /// two read apart in greyscale; the colour is the caller's (the fast yellow when on).
 pub(crate) fn bolt(p: &Painter, c: Pos2, d: f32, filled: bool, col: Color32) {
@@ -320,24 +304,6 @@ pub(crate) fn chevron(p: &Painter, c: Pos2, d: f32, open: bool, col: Color32) {
         vec![pos2(c.x - s * 0.6, c.y - s * 1.4), pos2(c.x + s * 0.8, c.y), pos2(c.x - s * 0.6, c.y + s * 1.4)]
     };
     p.line(pts, stroke(col, w));
-}
-
-/// ↗: "spawned by an agent", "To".
-pub(crate) fn arrow_out(p: &Painter, c: Pos2, d: f32, col: Color32) {
-    let p = &soft(p);
-    let s = d * 0.32;
-    let w = (d * 0.09).max(1.3);
-    p.line_segment([pos2(c.x - s, c.y + s), pos2(c.x + s, c.y - s)], stroke(col, w));
-    p.line(vec![pos2(c.x - s * 0.1, c.y - s), pos2(c.x + s, c.y - s), pos2(c.x + s, c.y + s * 0.1)], stroke(col, w));
-}
-
-/// ↙: "From".
-pub(crate) fn arrow_in(p: &Painter, c: Pos2, d: f32, col: Color32) {
-    let p = &soft(p);
-    let s = d * 0.32;
-    let w = (d * 0.09).max(1.3);
-    p.line_segment([pos2(c.x + s, c.y - s), pos2(c.x - s, c.y + s)], stroke(col, w));
-    p.line(vec![pos2(c.x - s, c.y - s * 0.1), pos2(c.x - s, c.y + s), pos2(c.x + s * 0.1, c.y + s)], stroke(col, w));
 }
 
 pub(crate) fn lock(p: &Painter, c: Pos2, d: f32, col: Color32) {
@@ -390,17 +356,6 @@ pub(crate) fn people(p: &Painter, c: Pos2, d: f32, col: Color32) {
     p.circle_stroke(pos2(c.x + d * 0.22, c.y - d * 0.18), d * 0.12, stroke(col, w));
 }
 
-
-pub(crate) fn terminal(p: &Painter, c: Pos2, d: f32, col: Color32) {
-    let p = &soft(p);
-    let w = (d * 0.08).max(1.1);
-    let r = Rect::from_center_size(c, vec2(d * 0.8, d * 0.62));
-    p.rect_stroke(r, 2.0, stroke(col, w), egui::StrokeKind::Middle);
-    let s = d * 0.12;
-    let a = pos2(r.left() + d * 0.14, r.center().y - s);
-    p.line(vec![a, pos2(a.x + s, a.y + s), pos2(a.x, a.y + 2.0 * s)], stroke(col, w));
-    p.line_segment([pos2(c.x, r.center().y + s), pos2(c.x + d * 0.2, r.center().y + s)], stroke(col, w));
-}
 
 /// A shell prompt, `>_` (terminal tabs and the composer row's Terminal button). The same path
 /// as WPF's: M2 4 L6 8 L2 12 M8 12 H14 in a 16 × 16 box.
@@ -550,17 +505,6 @@ pub(crate) fn fork(p: &Painter, c: Pos2, d: f32, col: Color32) {
     for q in [base, pos2(c.x - s * 0.8, c.y - s), pos2(c.x + s * 0.8, c.y - s)] {
         p.circle_filled(q, w * 1.3, col);
     }
-}
-
-/// Copy: two overlapping sheets.
-pub(crate) fn copy(p: &Painter, c: Pos2, d: f32, col: Color32) {
-    let p = &soft(p);
-    let w = (d * 0.09).max(1.1);
-    let s = d * 0.5;
-    let back = Rect::from_min_size(pos2(c.x - s * 0.75, c.y - s * 0.75), vec2(s, s));
-    let front = Rect::from_min_size(pos2(c.x - s * 0.25, c.y - s * 0.25), vec2(s, s));
-    p.line(vec![pos2(back.left(), back.bottom()), back.left_top(), pos2(back.right(), back.top())], stroke(col, w));
-    p.rect_stroke(front, 1.5, stroke(col, w), egui::StrokeKind::Middle);
 }
 
 /// A check mark (done; "Copied").
@@ -891,21 +835,5 @@ pub(crate) fn phone(p: &Painter, c: Pos2, d: f32, col: Color32) {
         (-0.32, 0.04), (-0.42, -0.26), (-0.38, -0.41),
     ];
     soft(p).line(handset.into_iter().map(|(x, y)| c + vec2(x * d, y * d)).collect(), stroke(col, 1.4));
-}
-
-/// The microphone (voice input): a capsule on a cradle and a stand.
-pub(crate) fn mic(p: &Painter, c: Pos2, d: f32, col: Color32) {
-    let p = &soft(p);
-    let w = (d * 0.09).max(1.2);
-    let capsule = Rect::from_center_size(pos2(c.x, c.y - d * 0.12), vec2(d * 0.3, d * 0.5));
-    p.rect_stroke(capsule, d * 0.15, stroke(col, w), egui::StrokeKind::Middle);
-    let r = d * 0.27;
-    let mid = pos2(c.x, c.y - d * 0.06);
-    let cradle: Vec<Pos2> = (0..=12).map(|k| {
-        let a = k as f32 / 12.0 * std::f32::consts::PI;
-        pos2(mid.x + a.cos() * r, mid.y + a.sin() * r)
-    }).collect();
-    p.line(cradle, stroke(col, w));
-    p.line_segment([pos2(c.x, mid.y + r), pos2(c.x, c.y + d * 0.42)], stroke(col, w));
 }
 

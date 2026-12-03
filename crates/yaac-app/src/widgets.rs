@@ -137,40 +137,6 @@ pub(crate) fn selector(ui: &mut Ui, p: &Palette, label: &str, enabled: bool) -> 
     resp
 }
 
-/// The lightning toggle or speed menu under the composer.
-pub(crate) fn speed_control(ui: &mut Ui, p: &Palette, speed: yaac_core::controls::FastToggle) -> Response {
-    let (rect, resp) = ui.allocate_exact_size(vec2(if speed.offers_ultrafast { 40.0 } else { 28.0 }, 26.0), Sense::click());
-    let label = if speed.offers_ultrafast { format!("Speed · {}", speed.current().label()) } else { yaac_core::controls::FAST_TOOLTIP.to_owned() };
-    let resp = resp.on_hover_text(&label);
-    let on = speed.on || speed.ultrafast_on;
-    resp.widget_info(|| egui::WidgetInfo::selected(if speed.offers_ultrafast { egui::Role::Button } else { egui::Role::CheckBox }, true, on, &label));
-    if on {
-        ui.painter().rect_filled(rect, 5.0, p.selected);
-    } else if resp.hovered() || resp.has_focus() {
-        ui.painter().rect_filled(rect, 5.0, p.faint);
-    }
-    let col = if speed.ultrafast_on {
-        p.ultrafast
-    } else if on {
-        p.fast
-    } else if resp.hovered() {
-        p.text
-    } else {
-        p.text2
-    };
-    let center = rect.center() - vec2(if speed.offers_ultrafast { 5.0 } else { 0.0 }, 0.0);
-    icons::bolt(ui.painter(), center, 16.0, on, col);
-    if speed.offers_ultrafast {
-        let arrow = center + vec2(14.0, 0.0);
-        ui.painter().line_segment([arrow + vec2(-3.0, -2.0), arrow + vec2(0.0, 1.0)], Stroke::new(1.0, p.text2));
-        ui.painter().line_segment([arrow + vec2(0.0, 1.0), arrow + vec2(3.0, -2.0)], Stroke::new(1.0, p.text2));
-    }
-    if resp.has_focus() {
-        focus_ring(ui, rect, p);
-    }
-    resp
-}
-
 /// A state mark in a square of `d` points, allocated in the layout.
 pub(crate) fn mark(ui: &mut Ui, p: &Palette, m: Mark, d: f32) -> Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(d), Sense::hover());
@@ -195,20 +161,27 @@ pub(crate) fn faint_frame(p: &Palette) -> egui::Frame {
     egui::Frame::NONE.fill(p.faint).corner_radius(6).inner_margin(egui::Margin::symmetric(10, 6))
 }
 
-/// A card that needs the user: a faint fill and a 3 px coloured left edge. No outline.
+/// A card that needs the user (spec-shell §4): the popup fill, radius 8, a 2 px left accent in
+/// the attention colour, padding 16. No outline.
 pub(crate) fn card<R>(ui: &mut Ui, p: &Palette, edge: Color32, add: impl FnOnce(&mut Ui) -> R) -> R {
+    use yaac_core::design::{line, radius, space};
+    #[allow(clippy::cast_possible_truncation, reason = "a token")]
+    let pad = space::L as i8;
     let inner = egui::Frame::NONE
         .fill(p.raised)
-        .corner_radius(6)
-        .inner_margin(egui::Margin { left: 16, right: 14, top: 12, bottom: 12 })
+        .corner_radius(radius::CARD)
+        .inner_margin(egui::Margin::same(pad))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = space::XS;
             add(ui)
         });
     let r = inner.response.rect;
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a token")]
+    let rr = radius::CARD as u8;
     ui.painter().rect_filled(
-        Rect::from_min_max(r.left_top(), pos2(r.left() + 3.0, r.bottom())),
-        CornerRadius { nw: 6, sw: 6, ne: 0, se: 0 },
+        Rect::from_min_max(r.left_top(), pos2(r.left() + line::ACCENT, r.bottom())),
+        CornerRadius { nw: rr, sw: rr, ne: 0, se: 0 },
         edge,
     );
     inner.inner
@@ -383,25 +356,6 @@ pub(crate) fn rich_inline(ui: &mut Ui, p: &Palette, text: &str, color: Color32, 
     });
 }
 
-/// A selector whose value removes a safety net (a mode that bypasses approvals): drawn in the
-/// failed colour with a warning icon.
-pub(crate) fn selector_warn(ui: &mut Ui, p: &Palette, label: &str) -> Response {
-    let font = theme::ui(size::UI);
-    let tw = text_size(ui, label, &font);
-    let (rect, resp) = ui.allocate_exact_size(vec2(tw.x + 18.0 + 14.0 + 10.0, 26.0), Sense::click());
-    if resp.hovered() || resp.has_focus() {
-        ui.painter().rect_filled(rect, 5.0, p.faint);
-    }
-    icons::warning(ui.painter(), pos2(rect.left() + 12.0, rect.center().y), 14.0, p.failed, p.bg);
-    let g = ui.fonts_mut(|f| f.layout_no_wrap(label.to_owned(), font, p.failed));
-    ui.painter().galley(pos2(rect.left() + 23.0, rect.center().y - g.size().y / 2.0), g, p.failed);
-    icons::chevron(ui.painter(), pos2(rect.right() - 11.0, rect.center().y + 1.0), 12.0, true, p.failed);
-    if resp.has_focus() {
-        focus_ring(ui, rect, p);
-    }
-    resp
-}
-
 /// How wide a form field is.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum FieldWidth {
@@ -498,25 +452,39 @@ pub(crate) fn icon_button(ui: &mut Ui, p: &Palette, d: f32, hover: &str, f: impl
 /// show the row tint of a hovered sidebar row, a press a little stronger; no gaps between
 /// rows; separators are hairlines; a small inner padding and corner radius.
 pub(crate) fn menu_popup<'a>(popup: egui::Popup<'a>, p: &Palette) -> egui::Popup<'a> {
+    use yaac_core::design::{depth, line, menu, radius, row};
     let p = *p;
     popup
         .style(move |s: &mut egui::Style| {
-            s.spacing.button_padding = egui::vec2(10.0, 5.0);
-            s.spacing.item_spacing = egui::vec2(8.0, 0.0);
-            s.spacing.menu_margin = egui::Margin::same(4);
-            s.spacing.interact_size.y = 26.0;
+            // The menu surface (plan §3, spec-shell §2): the popup fill, radius 8, a hairline
+            // edge, the menu shadow, rows of 32 inset 4.
+            s.spacing.button_padding = egui::vec2(row::PAD_X, row::PAD_Y);
+            s.spacing.item_spacing = egui::vec2(row::GAP, 0.0);
+            #[allow(clippy::cast_possible_truncation, reason = "a token")]
+            let pad = menu::PAD as i8;
+            s.spacing.menu_margin = egui::Margin::same(pad);
+            s.spacing.interact_size.y = row::ONE;
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "tokens")]
+            let (rr, cr) = (radius::CARD as u8, radius::CONTROL as u8);
             let w = &mut s.visuals.widgets;
             for v in [&mut w.inactive, &mut w.hovered, &mut w.active, &mut w.open] {
                 v.bg_stroke = Stroke::NONE;
-                v.corner_radius = CornerRadius::same(4);
+                v.corner_radius = CornerRadius::same(cr);
                 v.expansion = 0.0;
             }
             w.inactive.weak_bg_fill = Color32::TRANSPARENT;
-            w.hovered.weak_bg_fill = p.faint;
-            w.open.weak_bg_fill = p.faint;
-            w.active.weak_bg_fill = p.selected;
-            w.noninteractive.bg_stroke = Stroke::new(1.0, p.border);
+            w.hovered.weak_bg_fill = p.hover;
+            w.open.weak_bg_fill = p.hover;
+            w.active.weak_bg_fill = p.pressed;
+            w.noninteractive.bg_stroke = Stroke::new(line::HAIRLINE, p.border);
             s.visuals.window_fill = p.raised;
+            s.visuals.menu_corner_radius = CornerRadius::same(rr);
+            s.visuals.window_stroke = Stroke::new(line::HAIRLINE, p.border);
+            let d = depth::MENU;
+            let alpha = if p.dark { d.dark } else { d.light };
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "small positive token values")]
+            let shadow = egui::epaint::Shadow { offset: [0, d.y as i8], blur: d.blur as u8, spread: 0, color: Color32::from_black_alpha((alpha * 255.0) as u8) };
+            s.visuals.popup_shadow = shadow;
         })
         .layout(egui::Layout::top_down_justified(egui::Align::Min))
 }

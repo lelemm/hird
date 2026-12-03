@@ -123,6 +123,23 @@ pub fn worked_text(f: &Finished) -> String {
     s
 }
 
+/// The worked line as every renderer shows it (D156): the turn's text and what opening it
+/// shows — "Worked for 3m 18s · 3 steps", "· 1 step"; with no step to show, "· Details".
+pub fn worked_label(text: &str, steps: usize) -> String {
+    match steps {
+        0 => format!("{text} · Details"),
+        1 => format!("{text} · 1 step"),
+        n => format!("{text} · {n} steps"),
+    }
+}
+
+/// The worked line as shown now: as [`worked_label`], except that with no step to show the
+/// generic ` · Details` appears only while the line is under the pointer or has keyboard
+/// focus (`active`).
+pub fn worked_label_at(text: &str, steps: usize, active: bool) -> String {
+    if steps == 0 && !active { text.to_owned() } else { worked_label(text, steps) }
+}
+
 /// An item that still waits on the user: a pending or submitted request. A turn holding one
 /// is never finished.
 fn waits_on_user(item: &Item) -> bool {
@@ -271,6 +288,21 @@ pub fn collapse(t: &Transcript, key: &ThreadKey, blocks: &[Block], opened: &Open
         }
     }
     out
+}
+
+#[cfg(test)]
+mod label_tests {
+    use super::worked_label;
+
+    #[test]
+    fn the_worked_line_says_how_many_steps_it_holds() {
+        assert_eq!(worked_label("Worked for 3m 18s", 3), "Worked for 3m 18s · 3 steps");
+        assert_eq!(worked_label("Worked for 26s", 1), "Worked for 26s · 1 step");
+        assert_eq!(worked_label("Worked for 26s · failed", 0), "Worked for 26s · failed · Details");
+        assert_eq!(super::worked_label_at("Worked for 26s", 0, false), "Worked for 26s");
+        assert_eq!(super::worked_label_at("Worked for 26s", 0, true), "Worked for 26s · Details");
+        assert_eq!(super::worked_label_at("Worked for 26s", 2, false), "Worked for 26s · 2 steps");
+    }
 }
 
 #[cfg(test)]

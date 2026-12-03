@@ -111,6 +111,12 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("100", "timeline"),
     ("101", "worked-collapsed"),
     ("102", "worked-expanded"),
+    // Hover and keyboard focus in a real scene, forced through the sheets' Interaction:
+    // 102 with one step hovered and one focused; 02 with the card's primary focused; 08 with
+    // the project menu open (the draft's caption selectors).
+    ("102h", "worked-expanded-hover-focus"),
+    ("02f", "orchestrator-card-focus"),
+    ("08p", "new-thread-project-menu"),
     ("103", "message-time"),
     ("104", "worked-failed"),
     ("110", "rate-limits"),
@@ -339,6 +345,9 @@ impl Shots {
             // Scenes may depend on the theme (a terminal replays vim's light or dark colours).
             app.ui.theme = if dark { ThemeChoice::Dark } else { ThemeChoice::Light };
             setup(app, id);
+            // Forced hover and focus (scene variants) reach the painters through the context.
+            let forced = app.ui.forced.clone();
+            ctx.data_mut(|d| d.insert_temp(egui::Id::unique(crate::ux::FORCED), forced));
             if id == "01e" { ctx.data_mut(|d| d.insert_temp(egui::Id::unique(("approval-command", "f5")), true)); }
             // This display cannot resize the window reliably, so screen 21 lays the shell out in
             // 960 × 720 points and the picture is cropped to it.
@@ -374,6 +383,14 @@ impl Shots {
 }
 
 fn setup(app: &mut YaacApp, id: &str) {
+    let variant = id;
+    let id = match id {
+        "102h" => "102",
+        "02f" => "02",
+        "08p" => "08",
+        other => other,
+    };
+    app.ui.forced.clear();
     setup_scene(app, id);
     // Every scene shows the pull requests the demo forge has for its threads, fetched here
     // before the first frame — the same data in every renderer, not what a renderer happens
@@ -385,6 +402,23 @@ fn setup(app: &mut YaacApp, id: &str) {
             h.drain();
         }
         app.pump_demo();
+    }
+    match variant {
+        "102h" => {
+            use yaac_core::design::Interaction;
+            app.ui.forced.insert("transcript.row.pl30-t1".into(), Interaction { hovered: true, ..Interaction::default() });
+            app.ui.forced.insert("transcript.row.pl30-t2".into(), Interaction { focused: true, ..Interaction::default() });
+        }
+        "02f" => {
+            // The worker's approval mirrored here: its first decision has the keyboard focus.
+            let worker = threads::index();
+            let item = app.client.state.transcripts.get(&worker).and_then(|t| {
+                t.items().iter().find(|i| matches!(i.body, yaac_protocol::ItemBody::Request(_))).map(|i| i.id.clone())
+            });
+            app.ui.focus_card = item.map(|i| yaac_core::copies::copy_id(&worker, &i));
+        }
+        "08p" => app.ui.menu = Some(Menu::Project),
+        _ => {}
     }
 }
 

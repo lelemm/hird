@@ -61,6 +61,28 @@ pub(crate) fn interaction(r: &Response) -> Interaction {
     }
 }
 
+/// Where screenshot scenes put the states they force on painters (by anchor id).
+pub(crate) const FORCED: &str = "ux-forced-states";
+
+/// The state forced on the painter of `anchor` (screenshot variants), merged into `st`.
+pub(crate) fn with_forced(ctx: &egui::Context, anchor: &str, st: Interaction) -> Interaction {
+    let forced = ctx.data(|d| d.get_temp::<std::collections::HashMap<String, Interaction>>(egui::Id::unique(FORCED))).and_then(|m| m.get(anchor).copied());
+    match forced {
+        Some(f) => Interaction {
+            hovered: st.hovered || f.hovered,
+            pressed: st.pressed || f.pressed,
+            selected: st.selected || f.selected,
+            focused: st.focused || f.focused,
+            disabled: st.disabled || f.disabled,
+            multi: st.multi || f.multi,
+            unread: st.unread || f.unread,
+            open: st.open || f.open,
+            invalid: st.invalid || f.invalid,
+        },
+        None => st,
+    }
+}
+
 /// The font of a text role.
 pub(crate) fn font(t: Type) -> FontId {
     if t.bold { FontId::new(t.size, FontFamily::Name("bold".into())) } else { FontId::proportional(t.size) }
@@ -203,7 +225,7 @@ pub(crate) fn mark_glyph(m: yaac_core::attention::Mark) -> Option<char> {
 }
 
 /// A state mark centred at `c`: a glyph of the icon table at 16, or the spinner.
-fn paint_mark(painter: &Painter, p: &Palette, c: Pos2, m: yaac_core::attention::Mark, thread: Option<&yaac_core::attention::ThreadDisplay>) {
+pub(crate) fn paint_mark(painter: &Painter, p: &Palette, c: Pos2, m: yaac_core::attention::Mark, thread: Option<&yaac_core::attention::ThreadDisplay>) {
     match (mark_glyph(m), thread) {
         (Some(g), _) => {
             glyph(painter, c, row::ICON, g, p.mark(m));
@@ -335,7 +357,7 @@ fn paint_meta(ui: &Ui, p: &Palette, x0: f32, right: f32, top: f32, items: &[Item
         match it {
             Item::Glyph(_) => glyph_w,
             Item::Branch(b) => glyph_w + space::XS + width(ui, b, f.clone()),
-            Item::Git(parts) => parts.iter().map(|(_, s)| width(ui, s, f.clone())).sum::<f32>() + space::XS * parts.len().saturating_sub(1) as f32,
+            Item::Git(parts) => parts.iter().map(|(part, s)| git_part_width(ui, *part, s, &f)).sum::<f32>() + space::XS * parts.len().saturating_sub(1) as f32,
             Item::Workers(n) => glyph_w + space::XS + width(ui, &n.to_string(), f.clone()),
             Item::Link(s) => width(ui, s, font(BOLD_CAPTION)),
             Item::Text(s) => width(ui, s, f.clone()),
@@ -383,6 +405,17 @@ fn paint_meta(ui: &Ui, p: &Palette, x0: f32, right: f32, top: f32, items: &[Item
                         x += space::XS;
                     }
                     let c = if st.disabled { p.unavailable } else { git_color(p, *part) };
+                    // Ahead and behind: the arrow glyph of the icon table (12 wide), 2, the count;
+                    // the bundled text face has no arrows.
+                    if let Some(g) = git_arrow(*part) {
+                        self::glyph(painter, pos2(x + glyph_w / 2.0, mid), glyph_w, g, c);
+                        x += glyph_w + space::HAIR;
+                        let digits = s.trim_start_matches(['↑', '↓']);
+                        let r = put(painter, galley(ui, digits, f.clone(), c), x, top, h, c);
+                        ink_box = ink_box.union(r);
+                        x = r.right();
+                        continue;
+                    }
                     let r = put(painter, galley(ui, s, f.clone(), c), x, top, h, c);
                     ink_box = ink_box.union(r);
                     x = r.right();
@@ -410,6 +443,23 @@ fn paint_meta(ui: &Ui, p: &Palette, x0: f32, right: f32, top: f32, items: &[Item
         x += space::S;
     }
     ink_box
+}
+
+/// The glyph of a git part drawn as an arrow (ahead, behind).
+fn git_arrow(part: GitPart) -> Option<char> {
+    match part {
+        GitPart::Ahead => Some(icon::AHEAD),
+        GitPart::Behind => Some(icon::BEHIND),
+        _ => None,
+    }
+}
+
+/// A git part's width: an arrow part is its 12 glyph, 2, and its count.
+fn git_part_width(ui: &Ui, part: GitPart, s: &str, f: &FontId) -> f32 {
+    match git_arrow(part) {
+        Some(_) => text::CAPTION.size + space::HAIR + width(ui, s.trim_start_matches(['↑', '↓']), f.clone()),
+        None => width(ui, s, f.clone()),
+    }
 }
 
 /// A row title: UI 14, regular; bold only while the thread is unseen (the title's weight
@@ -581,11 +631,18 @@ pub(crate) fn button_size(ui: &Ui, b: &ButtonText<'_>) -> Vec2 {
     if let Some(h) = b.hint {
         w += row::GAP + if h == RETURN { text::CAPTION.size } else { width(ui, h, font(text::CAPTION)) };
     }
-    vec2(w, control::HEIGHT)
+    // Whole units, as in every renderer.
+    vec2(w.ceil(), control::HEIGHT)
 }
 
 /// Paints a button in `rect` (its size from [`button_size`]).
 pub(crate) fn paint_button(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, b: &ButtonText<'_>) -> Painted {
+    paint_button_wrapped(ui, p, rect, st, b, None)
+}
+
+/// As [`paint_button`], its label laid out to `wrap` wide when given (a label wider than the
+/// room the button has wraps inside it rather than widening its card).
+fn paint_button_wrapped(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, b: &ButtonText<'_>, wrap: Option<f32>) -> Painted {
     let painter = ui.painter();
     let filled = b.variant == ButtonVariant::Primary && !st.disabled;
     let (fill, fg, hint_c) = if b.variant == ButtonVariant::Primary {
@@ -625,7 +682,15 @@ pub(crate) fn paint_button(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, b:
     }
     let lh = text::UI.line;
     let top = rect.center().y - lh / 2.0;
-    let tr = put(painter, galley(ui, b.label, button_font(b.variant), fg), rect.left() + control::PAD_X, top, lh, fg);
+    let tr = match wrap {
+        Some(w) => {
+            let g = ui.fonts_mut(|f| f.layout(b.label.to_owned(), button_font(b.variant), fg, w));
+            let r = Rect::from_min_size(pos2(rect.left() + control::PAD_X, rect.center().y - g.size().y / 2.0), g.size());
+            painter.galley(r.min, g, fg);
+            r
+        }
+        None => put(painter, galley(ui, b.label, button_font(b.variant), fg), rect.left() + control::PAD_X, top, lh, fg),
+    };
     if let Some(h) = b.hint {
         if h == RETURN {
             glyph(painter, pos2(tr.right() + row::GAP + text::CAPTION.size / 2.0, rect.center().y), text::CAPTION.size, icon::RETURN, hint_c);
@@ -648,13 +713,53 @@ pub(crate) fn paint_button(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, b:
 /// A button laid out in `ui`, with its state from the response.
 #[allow(dead_code, reason = "production screens move to it scene by scene")]
 pub(crate) fn button(ui: &mut Ui, p: &Palette, b: &ButtonText<'_>, enabled: bool) -> Response {
-    let size = button_size(ui, b);
+    let mut size = button_size(ui, b);
+    let room = ui.max_rect().width();
+    let mut wrap = None;
+    if size.x > room {
+        let hint = size.x - control::PAD_X * 2.0 - width(ui, b.label, button_font(b.variant));
+        let w = (room - control::PAD_X * 2.0 - hint).max(row::SLOT * 2.0);
+        let g = ui.fonts_mut(|f| f.layout(b.label.to_owned(), button_font(b.variant), Color32::WHITE, w));
+        size = vec2(g.size().x + control::PAD_X * 2.0 + hint, (g.size().y + control::INPUT_PAD_Y * 2.0).max(control::HEIGHT));
+        wrap = Some(w);
+    }
     let sense = if enabled { egui::Sense::click() } else { egui::Sense::hover() };
     let (rect, resp) = ui.allocate_exact_size(size, sense);
     let mut st = interaction(&resp);
     st.disabled = !enabled;
-    paint_button(ui, p, rect, st, b);
+    paint_button_wrapped(ui, p, rect, st, b, wrap);
     resp
+}
+
+/// An icon action (spec-shell §2): a 32 × 32 hit area, the glyph at 16 in secondary ink
+/// (primary under the pointer), a hover plate, the focus ring; the tooltip names it.
+pub(crate) fn icon_action(ui: &mut Ui, p: &Palette, code: char, tip: &str, enabled: bool) -> Response {
+    let sense = if enabled { egui::Sense::click() } else { egui::Sense::hover() };
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(row::ICON_HIT), sense);
+    let mut st = interaction(&resp);
+    st.disabled = !enabled;
+    let fill = if st.disabled { None } else if st.pressed { Some(p.pressed) } else if st.hovered { Some(p.hover) } else { None };
+    if let Some(f) = fill {
+        ui.painter().rect_filled(rect, radius::CONTROL, f);
+    }
+    let ink = if st.disabled { p.unavailable } else if st.hovered { p.text } else { p.text2 };
+    glyph(ui.painter(), rect.center(), row::ICON, code, ink);
+    if st.focused && !st.disabled {
+        focus_ring(ui.painter(), rect, p.focus);
+    }
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, tip));
+    if enabled { resp.on_hover_text(tip) } else { resp.on_disabled_hover_text(tip) }
+}
+
+/// A link inside a secondary line (a caption line, an open step's body): the primary ink at
+/// the line's own weight, underlined under the pointer or with keyboard focus.
+pub(crate) fn quiet_link(ui: &mut Ui, p: &Palette, label: &str, size: f32) -> Response {
+    let resp = ui.add(egui::Label::new(egui::RichText::new(label).font(FontId::proportional(size)).color(p.text)).selectable(false).sense(egui::Sense::click()));
+    if resp.hovered() || resp.has_focus() {
+        let r = resp.rect;
+        ui.painter().hline(r.x_range(), r.bottom() - line::HAIRLINE, Stroke::new(line::HAIRLINE, p.text));
+    }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 // ── Fields ───────────────────────────────────────────────────────────────────────────────────
@@ -984,10 +1089,15 @@ fn activity_line_top(line: Rect) -> f32 {
 /// The worked line, `Worked for 3m 18s · 3 steps`: one string, one style, 8 inside its rect
 /// (`row::ACTIVITY` high). The whole line is the toggle; open, no fill — only under the pointer.
 pub(crate) fn worked_line(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, label: &str) -> Painted {
+    worked_line_in(ui, p, rect, st, label, ink2(p, st))
+}
+
+/// As [`worked_line`], in `color` (a failed turn's line keeps the failed colour).
+pub(crate) fn worked_line_in(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, label: &str, color: Color32) -> Painted {
     let painter = ui.painter();
     row_back(painter, p, rect, Interaction { selected: false, ..st });
     let x = activity_text_x(rect);
-    let tr = put(painter, elided(ui, label, &font(text::UI), ink2(p, st), rect.right() - space::S - x), x, activity_line_top(rect), text::UI.line, ink2(p, st));
+    let tr = put(painter, elided(ui, label, &font(text::UI), color, rect.right() - space::S - x), x, activity_line_top(rect), text::UI.line, color);
     if st.focused {
         focus_ring(painter, rect, p.focus);
     }
@@ -1011,6 +1121,117 @@ pub(crate) struct Step<'a> {
     pub mono: bool,
 }
 
+/// What leads a step: only semantic marks (failure, a running spinner, a mesh direction).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StepMark {
+    None,
+    Failed,
+    Running,
+    Out,
+    In,
+}
+
+/// One activity row's line (`row::ACTIVITY` high), for production: its fill under the pointer
+/// (or `selected` for a highlighted line), the slot with its semantic mark, the text, then
+/// inline diff counts (8 after it) and the label (12 after: what it holds, `Hide` while open,
+/// a verb) — the text is cut first, the counts and the label never. The label turns primary
+/// under the pointer. Returns the line and the text's box; the body, when open, starts at
+/// [`step_text_x`].
+#[allow(clippy::too_many_arguments, reason = "a step's parts: mark, text and its link, counts, label")]
+pub(crate) fn step_line(
+    ui: &Ui,
+    p: &Palette,
+    rect: Rect,
+    st: Interaction,
+    mark: StepMark,
+    label_text: &str,
+    link: Option<std::ops::Range<usize>>,
+    counts: Option<(String, String)>,
+    label: Option<(&str, bool)>,
+    paint: &mut dyn FnMut(&Ui, Pos2, Arc<Galley>, Color32),
+) -> (Painted, Option<Rect>) {
+    let painter = ui.painter();
+    row_back(painter, p, rect, st);
+    let slot = Rect::from_min_size(pos2(activity_text_x(rect), rect.center().y - row::SLOT / 2.0), Vec2::splat(row::SLOT));
+    match mark {
+        StepMark::None => {}
+        StepMark::Failed => {
+            glyph(painter, slot.center(), row::ICON, icon::FAILED, p.failed);
+        }
+        StepMark::Running => icons::spinner(painter, slot.center(), SPINNER, p.running),
+        StepMark::Out => {
+            glyph(painter, slot.center(), row::ICON, icon::MESH_OUT, p.text2);
+        }
+        StepMark::In => {
+            glyph(painter, slot.center(), row::ICON, icon::MESH_IN, p.text2);
+        }
+    }
+    let top = activity_line_top(rect);
+    let lh = text::UI.line;
+    let x = slot.right() + row::GAP;
+    let cap = font(text::CAPTION);
+    let count_g = counts.map(|(a, r)| (galley(ui, &a, cap.clone(), p.git_added), galley(ui, &r, cap.clone(), p.git_deleted)));
+    let label_c = if st.hovered && !st.disabled { p.text } else { p.text2 };
+    // A hidden label (the generic `Details` at rest) keeps its width: nothing moves.
+    let label_g = label.map(|(l, shown)| (galley(ui, l, cap.clone(), label_c), shown));
+    let mut tail = 0.0;
+    if let Some((a, r)) = &count_g {
+        tail += space::S + a.size().x + space::XS + r.size().x;
+    }
+    if let Some((l, _)) = &label_g {
+        tail += space::M + l.size().x;
+    }
+    let ink = if mark == StepMark::Failed { p.failed } else { ink2(p, st) };
+    let room = (rect.right() - space::S - tail - x).max(row::SLOT);
+    // An agent's name in the text is a link: the primary ink, bolder (the link rule).
+    let link = link.filter(|r| r.end <= label_text.len() && label_text.is_char_boundary(r.start) && label_text.is_char_boundary(r.end) && r.start < r.end);
+    let g = match &link {
+        Some(r) => {
+            let fmt = |f: FontId, c: Color32| egui::TextFormat { font_id: f, color: c, ..Default::default() };
+            let mut job = egui::text::LayoutJob::default();
+            job.append(&label_text[..r.start], 0.0, fmt(font(text::UI), ink));
+            // In a secondary line a link is the primary ink at the same weight (underlined on
+            // hover or focus by its owner).
+            job.append(&label_text[r.clone()], 0.0, fmt(font(text::UI), if st.disabled { p.unavailable } else { p.text }));
+            job.append(&label_text[r.end..], 0.0, fmt(font(text::UI), ink));
+            job.wrap = egui::text::TextWrapping { max_width: room, max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
+            ui.fonts_mut(|f| f.layout_job(job))
+        }
+        None => elided(ui, label_text, &font(text::UI), ink, room),
+    };
+    let tr = Rect::from_min_size(pos2(x, top + (lh - g.size().y) / 2.0), g.size());
+    let link_rect = link.map(|r| {
+        let before = width(ui, &label_text[..r.start], font(text::UI));
+        let name = width(ui, &label_text[r], font(text::UI));
+        let l = (tr.left() + before).min(tr.right());
+        Rect::from_min_max(pos2(l, tr.top()), pos2((l + name).min(tr.right()), tr.bottom()))
+    });
+    paint(ui, tr.min, g, ink);
+    let mut cx = tr.right();
+    if let Some((a, r)) = count_g {
+        let ar = put(painter, a, cx + space::S, top, lh, p.git_added);
+        let rr = put(painter, r, ar.right() + space::XS, top, lh, p.git_deleted);
+        cx = rr.right();
+    }
+    if let Some((l, true)) = label_g {
+        put(painter, l, cx + space::M, top, lh, label_c);
+    }
+    if st.focused && !st.disabled {
+        focus_ring(painter, rect, p.focus);
+    }
+    (Painted { visual: rect, hit: rect, text: Some(tr) }, link_rect)
+}
+
+/// Where an activity row's text starts: 8 inside, a 16 slot, 8.
+pub(crate) fn step_text_x(rect: Rect) -> f32 {
+    activity_text_x(rect) + row::SLOT + row::GAP
+}
+
+/// The guide beside an open step's body (D158): 12 left of the text.
+pub(crate) fn step_guide_x(rect: Rect) -> f32 {
+    step_text_x(rect) - space::M
+}
+
 pub(crate) fn activity_step(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, s: &Step<'_>) -> Painted {
     let painter = ui.painter();
     let line_rect = Rect::from_min_size(rect.min, vec2(rect.width(), row::ACTIVITY));
@@ -1027,15 +1248,19 @@ pub(crate) fn activity_step(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, s
     let lh = text::UI.line;
     let top = activity_line_top(line_rect);
     let text_x = slot.right() + row::GAP;
+    // The generic `Details` only under the pointer or focus; its width stays reserved.
     let end = if st.open { s.hide } else { s.holds };
+    let shown = yaac_core::activity::step_label_at(s.holds, st.open, st.hovered || st.focused).is_some();
     let eg = galley(ui, end, font(text::CAPTION), p.text2);
     let room = line_rect.right() - space::S - eg.size().x - space::M - text_x;
     let tr = put(painter, elided(ui, s.text, &font(text::UI), ink2(p, st), room), text_x, top, lh, ink2(p, st));
-    put(painter, eg, tr.right() + space::M, top, lh, p.text2);
+    if shown {
+        put(painter, eg, tr.right() + space::M, top, lh, p.text2);
+    }
     if st.open && !s.body.is_empty() {
         let btop = line_rect.bottom() + space::S;
         let bottom = btop + text::UI.line * s.body.len() as f32;
-        let gx = slot.center().x;
+        let gx = step_guide_x(rect);
         painter.line_segment([pos2(gx, btop), pos2(gx, bottom)], Stroke::new(line::HAIRLINE, p.border));
         let f = if s.mono { mono() } else { font(text::UI) };
         for (i, l) in s.body.iter().enumerate() {

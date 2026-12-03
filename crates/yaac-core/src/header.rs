@@ -115,6 +115,40 @@ pub struct HeaderView {
     pub mark_tip: Option<String>,
 }
 
+/// The header's caption line: the state word first when there is one (in its state colour,
+/// the only tinted text), then the breadcrumb — "Running · local · api · main".
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StateLine {
+    /// The state word and its tone ("Running", "Needs you · approval").
+    pub state: Option<(String, Tone)>,
+    /// The rest, with its leading separator when a state word precedes it: " · local · api · main".
+    pub rest: String,
+}
+
+impl StateLine {
+    /// The whole line as one string.
+    pub fn text(&self) -> String {
+        match &self.state {
+            Some((s, _)) => format!("{s}{}", self.rest),
+            None => self.rest.clone(),
+        }
+    }
+}
+
+impl HeaderView {
+    /// The caption line under the title (spec-shell §3): no boxed badge, the state as words.
+    pub fn state_line(&self) -> StateLine {
+        let crumbs = self.breadcrumb.join(" · ");
+        match &self.tag {
+            Some((word, tone)) => StateLine {
+                state: Some((word.clone(), *tone)),
+                rest: if crumbs.is_empty() { String::new() } else { format!(" · {crumbs}") },
+            },
+            None => StateLine { state: None, rest: crumbs },
+        }
+    }
+}
+
 /// The header of a thread.
 pub fn header(state: &AppState, map: &AttentionMap, key: &ThreadKey) -> Option<HeaderView> {
     let s = state.summary(key)?;
@@ -483,7 +517,29 @@ mod tests {
     use yaac_protocol::TargetId;
     use yaac_protocol::attach::ConnectionState;
 
-    use super::{Banner, daemon_banner};
+    use super::{Banner, HeaderView, LinkLine, Tone, daemon_banner};
+
+    fn view(tag: Option<(&str, Tone)>) -> HeaderView {
+        HeaderView {
+            display: crate::attention::ThreadDisplay { mark: crate::attention::Mark::Running, attention: None, read_only: false, unseen: false, fast: false, ultrafast: false },
+            title: "Fix frame decoder".into(),
+            tag: tag.map(|(t, tone)| (t.to_owned(), tone)),
+            breadcrumb: vec!["local".into(), "api".into(), "main".into()],
+            links: LinkLine::None,
+            banners: Vec::new(),
+            budget: None,
+            mark_tip: None,
+        }
+    }
+
+    #[test]
+    fn the_state_line_starts_with_the_state_word() {
+        let l = view(Some(("Running", Tone::Running))).state_line();
+        assert_eq!(l.text(), "Running · local · api · main");
+        assert_eq!(l.state, Some(("Running".to_owned(), Tone::Running)));
+        assert_eq!(l.rest, " · local · api · main");
+        assert_eq!(view(None).state_line().text(), "local · api · main");
+    }
 
     fn banner(state: serde_json::Value) -> Option<Banner> {
         let state: ConnectionState = serde_json::from_value(state).unwrap();
