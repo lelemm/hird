@@ -668,6 +668,7 @@ pub fn sections(state: &AppState, map: &AttentionMap, grouping: Grouping, orderi
             header: Some(simple_header(format!("{name} · {count}"))),
             count,
             rows,
+            discovery: None,
         }
     };
     if !protected_workers.is_empty() {
