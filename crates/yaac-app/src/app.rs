@@ -105,6 +105,7 @@ pub(crate) struct UiState {
     pub visible_requests: Vec<yaac_protocol::attach::RequestLocation>,
     pub grouping: Grouping,
     pub collapsed_groups: BTreeSet<String>,
+    pub sidebar_discovery: yaac_core::sidebar_discovery::Prefs,
     pub search: String,
     pub muted_open: bool,
     pub commands_collapsed: BTreeSet<ThreadKey>,
@@ -120,6 +121,8 @@ pub(crate) struct UiState {
     pub mute: Option<yaac_core::mute::MuteDialog>,
     /// Scroll the thread list to its end on the next frame (screenshots).
     pub sidebar_to_end: bool,
+    /// Reveal the older results after asking for them from a project header.
+    pub sidebar_older_reveal: Option<yaac_core::sidebar_discovery::OlderScope>,
     /// The sidebar's width, or the strip (D94).
     pub sidebar: yaac_core::strip::SidebarSize,
     /// The docked agents panel's width (D105), and its width when a drag of its edge began.
@@ -371,6 +374,7 @@ impl UiState {
             visible_requests: Vec::new(),
             grouping: Grouping::default(),
             collapsed_groups: BTreeSet::new(),
+            sidebar_discovery: Default::default(),
             search: String::new(),
             muted_open: false,
             commands_collapsed: BTreeSet::new(),
@@ -383,6 +387,7 @@ impl UiState {
             archived_open: false,
             mute: None,
             sidebar_to_end: false,
+            sidebar_older_reveal: None,
             sidebar: yaac_core::strip::SidebarSize::default(),
             agents_width: yaac_core::prefs::AGENTS_DEFAULT_WIDTH,
             agents_drag: None,
@@ -529,6 +534,7 @@ impl UiState {
             diff_side_by_side: false, // Side pane preferences are collected in persist_prefs.
             grouping: self.grouping,
             collapsed_groups: self.collapsed_groups.clone(),
+            sidebar_discovery: self.sidebar_discovery.clone(),
             ordering: self.ordering,
             docked: self.panel == PanelMode::Docked,
             theme: self.theme,
@@ -556,6 +562,7 @@ impl UiState {
     fn load_prefs(&mut self, p: &UiPrefs) {
         self.grouping = p.grouping;
         self.collapsed_groups = p.collapsed_groups.clone();
+        self.sidebar_discovery = p.sidebar_discovery.clone();
         self.ordering = p.ordering;
         self.panel = if p.docked { PanelMode::Docked } else { PanelMode::Pill };
         self.theme = p.theme;
@@ -2620,6 +2627,8 @@ impl YaacApp {
         self.keep_device_drafts(true);
         let (conn, client, backend) = connect_hub(config, &self.ctx);
         self.client = client;
+        self.ui.sidebar_discovery = Default::default();
+        self.saved_prefs.sidebar_discovery = Default::default();
         self.hub = Some(conn);
         self.ssh = Box::new(backend);
         self.browsers = Default::default();
@@ -4161,8 +4170,11 @@ pub(crate) mod tests {
         let ctx = egui::Context::default();
         let mut app = demo_app(&ctx);
         app.apply(vec![Action::Open(threads::fix())]);
-        keys(&ctx, &mut app, vec![]);
         let parser = threads::parser();
+        let section = yaac_core::sidebar::section_of(&app.client.state, app.ui.grouping, &parser).unwrap();
+        app.ui.sidebar_discovery.projects_open = true;
+        app.ui.sidebar_discovery.revealed_sections.insert(section);
+        keys(&ctx, &mut app, vec![]);
         let section = crate::commander::sidebar_sections(&app).into_iter().find(|s| s.rows.iter().any(|r| r.key == parser)).expect("listed").id;
         let row = egui::Id::unique(("row", section.as_str(), parser.to_string()));
         ctx.memory_mut(|m| m.request_focus(row));
@@ -7100,6 +7112,506 @@ pub(crate) mod tests {
 
     fn row_of(app: &YaacApp, key: &ThreadKey) -> egui::Pos2 {
         app.ui.list_rows.iter().find(|(k, _)| k == key).map(|(_, r)| r.center()).unwrap_or_else(|| panic!("{key:?} is drawn"))
+    }
+
+    fn discovery_scene(ctx: &egui::Context) -> YaacApp {
+        let mut app = demo_app(ctx);
+        crate::screenshot::setup(&mut app, "discovery");
+        crate::anchors::enable(true);
+        keys(ctx, &mut app, vec![]);
+        app
+    }
+
+    fn discovery_hit(ctx: &egui::Context, id: &str) -> egui::Rect {
+        crate::anchors::snapshot(ctx).get(id)
+            .and_then(|anchor| anchor.hit).unwrap_or_else(|| panic!("{id} has no hit"))
+    }
+
+    fn discovery_click(ctx: &egui::Context, app: &mut YaacApp, id: &str, button: egui::PointerButton) {
+        click_at(ctx, app, discovery_hit(ctx, id).center(), button, Modifiers::NONE);
+        keys(ctx, app, vec![]);
+    }
+
+    #[test]
+    fn discovery_more_stays_live_crossing_the_eye_and_its_menu_reveals_the_project() {
+        use egui::{Event, PointerButton};
+        let ctx = egui::Context::default();
+        let mut app = discovery_scene(&ctx);
+        let group = "sidebar.group.g|p:devbox/portal-api|m:devbox";
+        let eye = format!("{group}.discovered");
+        let more = format!("{group}.more");
+        let hidden = ThreadKey::new("devbox", "portal-external-0");
+        assert!(!app.ui.list_order.contains(&hidden));
+        assert!(app.ui.menu.is_none());
+        keys(&ctx, &mut app, vec![Event::PointerMoved(discovery_hit(&ctx, group).center())]);
+        let trailing_position = discovery_hit(&ctx, &more).center();
+        keys(&ctx, &mut app, vec![Event::PointerMoved(discovery_hit(&ctx, &eye).center())]);
+        assert_eq!(discovery_hit(&ctx, &more).center(), trailing_position);
+        keys(&ctx, &mut app, vec![Event::PointerMoved(trailing_position)]);
+        assert_eq!(discovery_hit(&ctx, &more).center(), trailing_position);
+        click_at(&ctx, &mut app, trailing_position, PointerButton::Primary, Modifiers::NONE);
+        keys(&ctx, &mut app, vec![]);
+        assert_eq!(app.ui.menu, Some(Menu::Header("g|p:devbox/portal-api|m:devbox".into())));
+        assert!(!app.ui.list_order.contains(&hidden));
+        discovery_click(&ctx, &mut app, "menu.item.section.discovered", PointerButton::Primary);
+        assert!(app.ui.list_order.contains(&hidden));
+        assert!(app.ui.menu.is_none());
+    }
+
+    #[test]
+    fn discovery_strip_project_menu_reveals_a_previously_hidden_session() {
+        use egui::PointerButton;
+        let ctx = egui::Context::default();
+        let mut app = discovery_scene(&ctx);
+        app.ui.sidebar.collapsed = true;
+        keys(&ctx, &mut app, vec![]);
+        let hidden = ThreadKey::new("devbox", "portal-external-0");
+        let row = "sidebar.row.devbox/portal-external-0";
+        assert!(!crate::commander::sidebar_order(&app).contains(&hidden));
+        assert!(!crate::anchors::snapshot(&ctx).contains_key(row));
+        discovery_click(&ctx, &mut app, "sidebar.group.g|p:devbox/portal-api|m:devbox", PointerButton::Secondary);
+        assert_eq!(app.ui.menu, Some(Menu::Header("strip:g|p:devbox/portal-api|m:devbox".into())));
+        discovery_click(&ctx, &mut app, "menu.item.section.discovered", PointerButton::Primary);
+        assert!(crate::commander::sidebar_order(&app).contains(&hidden));
+        assert!(crate::anchors::snapshot(&ctx).contains_key(row));
+    }
+
+    #[test]
+    fn discovery_machine_only_headers_align_their_eyes_and_offer_hidden_session_actions() {
+        let ctx = egui::Context::default();
+        let mut app = discovery_scene(&ctx);
+        app.ui.grouping.project = false;
+        keys(&ctx, &mut app, vec![]);
+        let gpu = "sidebar.group.g|m:gpu-box";
+        let hidden = ThreadKey::new("gpu-box", "sdk-external-0");
+        assert!(!app.ui.list_order.contains(&hidden));
+        assert_eq!(discovery_hit(&ctx, "sidebar.group.g|m:devbox.discovered").right(),
+            discovery_hit(&ctx, "sidebar.group.g|m:gpu-box.discovered").right());
+
+        discovery_click(&ctx, &mut app, gpu, egui::PointerButton::Secondary);
+        assert_eq!(app.ui.menu, Some(Menu::Header("g|m:gpu-box".into())));
+        assert!(crate::anchors::snapshot(&ctx).contains_key("menu.item.section.discovered"));
+        keys(&ctx, &mut app, vec![press(Key::Escape, Modifiers::NONE)]);
+        keys(&ctx, &mut app, vec![]);
+        assert!(app.ui.menu.is_none());
+        ctx.memory_mut(|memory| memory.request_focus(egui::Id::unique(("header-disclosure", "g|m:gpu-box"))));
+        keys(&ctx, &mut app, vec![press(Key::F10, Modifiers::SHIFT)]);
+        keys(&ctx, &mut app, vec![]);
+        assert_eq!(app.ui.menu, Some(Menu::Header("g|m:gpu-box".into())));
+        assert!(!app.ui.list_order.contains(&hidden));
+        discovery_click(&ctx, &mut app, "menu.item.section.discovered", egui::PointerButton::Primary);
+        assert!(app.ui.list_order.contains(&hidden));
+    }
+
+    #[test]
+    fn discovery_registered_project_reveal_survives_machine_grouping_and_hub_preference_reload() {
+        use egui::PointerButton::Primary;
+        use yaac_core::prefs::keys::SIDEBAR_DISCOVERY;
+        let ctx = egui::Context::default();
+        let mut app = discovery_scene(&ctx);
+        let row = ThreadKey::new("devbox", "portal-external-0");
+        let eye = "sidebar.group.g|p:devbox/portal-api|m:devbox.discovered";
+        assert!(app.ui.grouping.machine && app.ui.grouping.project);
+        assert!(!app.ui.list_order.contains(&row));
+        discovery_click(&ctx, &mut app, eye, Primary);
+        assert!(app.ui.list_order.contains(&row));
+        for expected in [false, true] {
+            discovery_click(&ctx, &mut app, "sidebar.search.group", Primary);
+            discovery_click(&ctx, &mut app, "menu.item.group.machine", Primary);
+            assert_eq!(app.ui.grouping.machine, expected);
+            assert!(app.ui.grouping.project);
+            keys(&ctx, &mut app, vec![press(Key::Escape, Modifiers::NONE)]);
+            assert!(app.ui.list_order.contains(&row));
+        }
+        let stored = app.ui.prefs().value(SIDEBAR_DISCOVERY);
+        assert_eq!(stored, serde_json::json!({"projectsOpen":false,"revealedSections":["g|p:devbox/portal-api"]}));
+        let other_ctx = egui::Context::default();
+        let mut reloaded = discovery_scene(&other_ctx);
+        reloaded.ui.grouping.machine = false;
+        keys(&other_ctx, &mut reloaded, vec![]);
+        assert!(!reloaded.ui.list_order.contains(&row));
+        reloaded.apply_stored_prefs(&[(SIDEBAR_DISCOVERY.into(), stored)]);
+        keys(&other_ctx, &mut reloaded, vec![]);
+        assert!(reloaded.ui.list_order.contains(&row));
+    }
+
+    #[test]
+    fn discovery_unsupported_older_is_not_retried_until_the_target_reconnects() {
+        use egui::PointerButton::{Primary, Secondary};
+        use yaac_core::sidebar_discovery::OlderScope;
+        use yaac_protocol::attach::{ConnectionStatus, TargetStateParams};
+        use yaac_protocol::rpc::{ErrorCode, ErrorObject};
+        let ctx = egui::Context::default();
+        let mut app = discovery_scene(&ctx);
+        let hub = app.demo.clone().unwrap();
+        let target = TargetId::new("devbox");
+        let warehouse = OlderScope { target: target.clone(), folder: "/work/data/warehouse".into() };
+        let api = OlderScope { target: target.clone(), folder: "/work/portal/api".into() };
+        let calls = || hub.requests().iter().filter(|(_, method, _)| method == "thread/older").count();
+        let group = "sidebar.group.g|p:devbox/warehouse|m:devbox";
+        let fetch = format!("{group}.older.fetch");
+        let status = format!("{group}.older.status");
+        hub.queue_older_page(Err(ErrorObject::new(ErrorCode::MethodNotFound, "thread/older")));
+        assert_eq!(calls(), 0);
+        discovery_click(&ctx, &mut app, &fetch, Primary);
+        app.pump_demo();
+        keys(&ctx, &mut app, vec![]);
+        assert_eq!(calls(), 1);
+        assert!(crate::anchors::snapshot(&ctx).contains_key(&status));
+        assert!(!crate::anchors::snapshot(&ctx).contains_key(&fetch));
+        assert!(!crate::anchors::snapshot(&ctx).contains_key(
+            "sidebar.group.g|p:devbox/portal-api|m:devbox.older.status"));
+        app.client.fetch_sidebar_older(warehouse);
+        app.client.fetch_sidebar_older(api);
+        assert_eq!(calls(), 1, "no folder on that target can send a second request");
+        for strip in [false, true] {
+            app.ui.sidebar.collapsed = strip;
+            keys(&ctx, &mut app, vec![]);
+            let section = "g|p:devbox/portal-api|m:devbox";
+            discovery_click(&ctx, &mut app, &format!("sidebar.group.{section}"), Secondary);
+            let prefix = if strip { "strip:" } else { "" };
+            assert_eq!(app.ui.menu, Some(Menu::Header(format!("{prefix}{section}"))));
+            let menu = crate::anchors::snapshot(&ctx);
+            assert!(menu.contains_key("menu.item.section.olderUnsupported"));
+            assert!(!menu.contains_key("menu.item.section.showOlder"));
+            keys(&ctx, &mut app, vec![press(Key::Escape, Modifiers::NONE)]);
+            keys(&ctx, &mut app, vec![]);
+        }
+        let online = app.client.state.target(&target).unwrap().entry.state.clone();
+        let mut offline = online.clone();
+        offline.status = ConnectionStatus::Offline;
+        app.client.state.apply_target_state(TargetStateParams { id: target.clone(), state: offline, enabled: true });
+        app.client.state.apply_target_state(TargetStateParams { id: target, state: online, enabled: true });
+        app.ui.sidebar.collapsed = false;
+        keys(&ctx, &mut app, vec![]);
+        assert_eq!(calls(), 1, "reconnect does not automatically resend");
+        discovery_click(&ctx, &mut app, &fetch, Primary);
+        assert_eq!(calls(), 2, "the next connection can be asked explicitly");
+    }
+
+    #[test]
+    fn discovery_eye_and_aggregate_toggle_independently_with_pointer_and_keyboard() {
+        let ctx = egui::Context::default();
+        let mut app = discovery_scene(&ctx);
+        let section = "g|p:devbox/portal-api|m:devbox";
+        let eye = format!("sidebar.group.{section}.discovered");
+        let external = ThreadKey::new("devbox", "portal-external-0");
+        let urgent = ThreadKey::new("devbox", "scratch-active-0");
+        let dormant = ThreadKey::new("devbox", "scratch-idle-0");
+
+        assert!(!app.ui.list_order.contains(&external));
+        assert!(!app.ui.list_order.contains(&dormant));
+        assert!(app.ui.list_order.contains(&urgent));
+        assert!(!app.ui.sidebar_discovery.projects_open);
+        let hit = discovery_hit(&ctx, &eye);
+        let header = discovery_hit(&ctx, &format!("sidebar.group.{section}"));
+        assert!(header.right() < hit.left());
+        click_at(&ctx, &mut app, hit.center(), egui::PointerButton::Primary, Modifiers::NONE);
+        keys(&ctx, &mut app, vec![]);
+        assert!(app.ui.list_order.contains(&external));
+        assert!(app.ui.sidebar_discovery.revealed_sections.contains("g|p:devbox/portal-api"));
+        assert!(!app.ui.sidebar_discovery.projects_open);
+        let caption = crate::anchors::snapshot(&ctx)[&format!("{eye}.header")];
+        assert_eq!(caption.visual.height(), 24.0);
+        assert_eq!(caption.text.unwrap().left(), 44.0);
+
+        let header = discovery_hit(&ctx, &format!("sidebar.group.{section}"));
+        click_at(&ctx, &mut app, header.center(), egui::PointerButton::Primary, Modifiers::NONE);
+        keys(&ctx, &mut app, vec![]);
+        assert!(app.ui.collapsed_groups.contains(section));
+        assert!(app.ui.sidebar_discovery.revealed_sections.contains("g|p:devbox/portal-api"));
+        assert!(!app.ui.list_order.contains(&external));
+
+        let eye_hit = discovery_hit(&ctx, &eye);
+        click_at(&ctx, &mut app, eye_hit.center(), egui::PointerButton::Primary, Modifiers::NONE);
+        keys(&ctx, &mut app, vec![]);
+        assert!(!app.ui.collapsed_groups.contains(section));
+        assert!(app.ui.list_order.contains(&external));
+
+        ctx.memory_mut(|memory| memory.request_focus(egui::Id::unique(&eye)));
+        keys(&ctx, &mut app, vec![press(Key::Space, Modifiers::NONE)]);
+        keys(&ctx, &mut app, vec![]);
+        assert!(!app.ui.list_order.contains(&external));
+        assert!(!app.ui.sidebar_discovery.revealed_sections.contains("g|p:devbox/portal-api"));
+        assert!(app.ui.list_order.contains(&urgent));
+
+        let hit = discovery_hit(&ctx, "sidebar.group.discovered-projects");
+        click_at(&ctx, &mut app, hit.center(), egui::PointerButton::Primary, Modifiers::NONE);
+        keys(&ctx, &mut app, vec![]);
+        assert!(app.ui.sidebar_discovery.projects_open);
+        assert!(app.ui.list_order.contains(&dormant));
+        assert!(app.ui.list_order.contains(&urgent));
+        assert!(!app.ui.list_order.contains(&external));
+    }
+
+    #[test]
+    fn discovery_commander_defaults_to_the_open_project_and_changes_its_eye_only() {
+        let ctx = egui::Context::default();
+        let mut app = discovery_scene(&ctx);
+        let external = ThreadKey::new("devbox", "portal-external-0");
+        assert!(!app.ui.list_order.contains(&external));
+        keys(&ctx, &mut app, vec![press(Key::Space, CTRL)]);
+        keys(&ctx, &mut app, vec![egui::Event::Text("show or hide discovered sessions".into())]);
+        keys(&ctx, &mut app, vec![press(Key::Enter, Modifiers::NONE)]);
+        assert_eq!(app.ui.commander.as_ref().and_then(|c| c.step), Some((yaac_core::commands::Cmd::DiscoveredSessions, yaac_core::commands::StepKind::DiscoveredSessions)));
+        keys(&ctx, &mut app, vec![press(Key::Enter, Modifiers::NONE)]);
+        keys(&ctx, &mut app, vec![]);
+        assert!(app.ui.commander.is_none());
+        assert!(app.ui.list_order.contains(&external));
+        assert_eq!(app.ui.sidebar_discovery.revealed_sections.iter().map(String::as_str).collect::<Vec<_>>(),
+            ["g|p:devbox/portal-api"]);
+    }
+
+    #[test]
+    fn discovery_show_older_requests_the_paused_folder_pages_and_pins_through_the_hub() {
+        use yaac_core::sidebar_discovery::OlderScope;
+        use yaac_protocol::methods::names::THREAD_OLDER;
+        use yaac_protocol::rpc::{ErrorCode, ErrorObject};
+
+        let ctx = egui::Context::default();
+        let mut app = discovery_scene(&ctx);
+        let hub = app.demo.clone().unwrap();
+        let key = ThreadKey::new("devbox", "warehouse-older-fixture");
+        let folder = "/work/data/warehouse";
+        let scope = OlderScope { target: TargetId::new("devbox"), folder: folder.into() };
+        let mut summary = app.client.state.summary(&threads::fix()).unwrap().clone();
+        summary.id = key.thread.clone();
+        summary.title = "Validate quarterly import".into();
+        summary.cwd = folder.into();
+        summary.project = None;
+        summary.origin_kind = yaac_protocol::OriginKind::Interactive;
+        hub.queue_older_page(Err(ErrorObject::new(ErrorCode::InternalError, "The session index is temporarily busy.")));
+        hub.queue_older_page(Ok(yaac_protocol::ThreadOlderResult {
+            threads: vec![summary.clone()], cursor: Some("old-next".into()),
+        }));
+        hub.queue_older_page(Ok(yaac_protocol::ThreadOlderResult { threads: vec![summary], cursor: None }));
+        let path = "sidebar.group.g|p:devbox/warehouse|m:devbox.older";
+        let fetch = format!("{path}.fetch");
+        let rpc = || hub.requests().into_iter().filter(|(_, method, _)| method == THREAD_OLDER)
+            .map(|(target, _, params)| (target.unwrap().to_string(), params)).collect::<Vec<_>>();
+
+        assert!(rpc().is_empty());
+        assert!(!app.client.state.sidebar_older.contains_key(&scope));
+        assert!(app.client.state.summary(&key).is_none());
+        let click = |app: &mut YaacApp, id: &str| {
+            click_at(&ctx, app, discovery_hit(&ctx, id).center(), egui::PointerButton::Primary, Modifiers::NONE);
+            app.pump_demo();
+            keys(&ctx, app, vec![]);
+        };
+        click(&mut app, &fetch);
+        assert_eq!(rpc(), vec![("devbox".into(), serde_json::json!({"folder":"/work/data/warehouse"}))]);
+        assert_eq!(app.client.state.sidebar_older[&scope].error.as_ref().map(|error| error.reason.as_str()), Some("The session index is temporarily busy."));
+        assert!(crate::anchors::snapshot(&ctx).contains_key(&format!("{path}.status")));
+        assert!(app.client.state.sidebar_older[&scope].rows.is_empty());
+
+        click(&mut app, &fetch);
+        assert_eq!(app.client.state.sidebar_older[&scope].rows[0].id.as_str(), "warehouse-older-fixture");
+        assert!(app.client.state.sidebar_older[&scope].error.is_none());
+        assert!(app.client.state.summary(&key).is_none(), "results do not enter the index");
+        assert!(app.client.state.find.is_none());
+        click(&mut app, &fetch);
+        assert_eq!(rpc(), vec![
+            ("devbox".into(), serde_json::json!({"folder":"/work/data/warehouse"})),
+            ("devbox".into(), serde_json::json!({"folder":"/work/data/warehouse"})),
+            ("devbox".into(), serde_json::json!({"folder":"/work/data/warehouse","cursor":"old-next"})),
+        ]);
+        assert_eq!(app.client.state.sidebar_older[&scope].rows.len(), 1, "a repeated cursor result is deduplicated");
+        assert!(app.client.state.sidebar_older[&scope].cursor.is_none());
+
+        assert!(!app.client.state.is_pinned(&key));
+        click(&mut app, &format!("{path}.result.{key}.pin"));
+        assert!(app.client.state.is_pinned(&key));
+        assert!(app.ui.list_order.contains(&key));
+        let pins = hub.requests().into_iter().filter(|(_, method, p)| {
+            method == "hub/view/set" && p.get("pinned").is_some()
+        }).map(|(_, _, p)| p).collect::<Vec<_>>();
+        assert_eq!(pins, [serde_json::json!({"target":"devbox","threadId":"warehouse-older-fixture","pinned":true})]);
+    }
+
+    #[test]
+    fn discovery_aggregate_is_keyboard_operable_in_the_minimum_strip() {
+        let ctx = egui::Context::default();
+        let mut app = discovery_scene(&ctx);
+        let frame = |app: &mut YaacApp, events| {
+            full_pass(&ctx, app, egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, crate::DESKTOP_MIN_INNER_SIZE.into())),
+                events, ..Default::default()
+            });
+        };
+        frame(&mut app, vec![]);
+        crate::ux_side::request_scroll(&ctx, "strip.scroll", 560.0);
+        frame(&mut app, vec![]);
+        frame(&mut app, vec![]);
+        let anchor = "sidebar.group.discovered-projects";
+        let hit = discovery_hit(&ctx, anchor);
+        assert_eq!(hit.width(), 32.0);
+        assert!(hit.height() > 32.0);
+        assert_eq!(hit.left(), 8.0);
+        let hidden = ThreadKey::new("devbox", "scratch-idle-0");
+        assert!(!app.ui.sidebar_discovery.projects_open);
+        assert!(!crate::commander::sidebar_order(&app).contains(&hidden));
+        ctx.memory_mut(|memory| memory.request_focus(egui::Id::unique(anchor)));
+        frame(&mut app, vec![press(Key::Space, Modifiers::NONE)]);
+        frame(&mut app, vec![]);
+        assert!(app.ui.sidebar_discovery.projects_open);
+        assert!(crate::commander::sidebar_order(&app).contains(&hidden));
+    }
+
+    #[test]
+    fn discovery_strip_project_menu_opens_an_older_result_at_the_window_minimum() {
+        use egui::{Event, PointerButton};
+        let ctx = egui::Context::default();
+        let mut app = discovery_scene(&ctx);
+        let hub = app.demo.clone().unwrap();
+        let key = ThreadKey::new("devbox", "older-strip-result");
+        let mut summary = app.client.state.summary(&threads::fix()).unwrap().clone();
+        summary.id = key.thread.clone();
+        summary.title = "Older import checklist".into();
+        summary.cwd = "/work/portal/api".into();
+        summary.origin_kind = yaac_protocol::OriginKind::Interactive;
+        hub.queue_older_page(Ok(yaac_protocol::ThreadOlderResult { threads: vec![summary], cursor: None }));
+
+        let frame = |app: &mut YaacApp, events| {
+            full_pass(&ctx, app, egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, crate::DESKTOP_MIN_INNER_SIZE.into())),
+                events, ..Default::default()
+            });
+        };
+        let click = |app: &mut YaacApp, id: &str, button| {
+            let pos = discovery_hit(&ctx, id).center();
+            frame(app, vec![Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                frame(app, vec![Event::PointerButton { pos, button, pressed, modifiers: Modifiers::NONE }]);
+            }
+            frame(app, vec![]);
+        };
+        frame(&mut app, vec![]);
+        let section = "sidebar.group.g|p:devbox/portal-api|m:devbox";
+        assert_eq!(discovery_hit(&ctx, section).width(), 32.0);
+        assert_ne!(app.client.state.selected_thread(), Some(&key));
+        assert!(!hub.requests().iter().any(|(_, method, _)| method == "thread/older"));
+        click(&mut app, section, PointerButton::Secondary);
+        click(&mut app, "menu.item.section.showOlder", PointerButton::Primary);
+        assert!(app.client.state.summary(&key).is_none());
+        let requests = hub.requests();
+        let older: Vec<_> = requests.iter().filter(|(_, m, _)| m == "thread/older").collect();
+        assert_eq!(older.len(), 1);
+        assert_eq!(older[0].0.as_ref().unwrap().as_str(), "devbox");
+        assert_eq!(older[0].2, serde_json::json!({"folder":"/work/portal/api"}));
+
+        click(&mut app, "menu.item.section.older.devbox/older-strip-result", PointerButton::Primary);
+        assert_eq!(app.client.state.selected_thread(), Some(&key));
+        assert!(hub.requests().iter().any(|(target, method, params)| {
+            target.as_ref().is_some_and(|target| target.as_str() == "devbox")
+                && method == "thread/subscribe" && params["threadId"] == "older-strip-result"
+        }));
+    }
+
+    #[test]
+    fn discovery_dismiss_all_uses_the_hidden_siblings_of_the_displayed_folder() {
+        let ctx = egui::Context::default();
+        let mut app = discovery_scene(&ctx);
+        let hub = app.demo.clone().unwrap();
+        let urgent = ThreadKey::new("devbox", "scratch-active-0");
+        let sibling = ThreadKey::new("devbox", "scratch-active-1");
+        assert!(app.ui.list_order.contains(&urgent));
+        assert!(!app.ui.list_order.contains(&sibling));
+        assert!(!app.client.state.is_dismissed(&sibling));
+        assert!(!hub.requests().iter().any(|(_, method, p)| method == "hub/view/set" && p["dismissed"] == true));
+
+        let header = discovery_hit(&ctx, "sidebar.group.g|t:devbox:/work/integration/experiments|m:devbox");
+        click_at(&ctx, &mut app, header.center(), egui::PointerButton::Secondary, Modifiers::NONE);
+        keys(&ctx, &mut app, vec![]);
+        let dismiss = discovery_hit(&ctx, "menu.item.section.dismissAll");
+        click_at(&ctx, &mut app, dismiss.center(), egui::PointerButton::Primary, Modifiers::NONE);
+        keys(&ctx, &mut app, vec![]);
+
+        let requests = hub.requests();
+        let mut dismissed: Vec<_> = requests.iter()
+            .filter(|(_, method, p)| method == "hub/view/set" && p["dismissed"] == true)
+            .map(|(_, _, p)| (p["target"].as_str().unwrap(), p["threadId"].as_str().unwrap())).collect();
+        dismissed.sort_unstable();
+        assert_eq!(dismissed, [
+            ("devbox", "scratch-active-0"), ("devbox", "scratch-active-1"),
+            ("devbox", "scratch-active-2"), ("devbox", "scratch-active-3"),
+            ("devbox", "scratch-active-4"),
+        ]);
+        assert!(app.client.state.is_dismissed(&sibling));
+        assert!(app.ui.list_order.contains(&urgent), "dismissal does not conceal a thread that still needs the user");
+    }
+
+    #[test]
+    fn discovery_create_project_adopts_one_displayed_folder_after_cancel_sends_nothing() {
+        let ctx = egui::Context::default();
+        let mut app = discovery_scene(&ctx);
+        let hub = app.demo.clone().unwrap();
+        let folder = "/work/integration/experiments";
+        let header = "sidebar.group.g|t:devbox:/work/integration/experiments|m:devbox";
+        let requests = || hub.requests().into_iter().filter(|(_, method, _)| method == "project/create").collect::<Vec<_>>();
+        let open = |app: &mut YaacApp| {
+            click_at(&ctx, app, discovery_hit(&ctx, header).center(), egui::PointerButton::Secondary, Modifiers::NONE);
+            keys(&ctx, app, vec![]);
+            let create = discovery_hit(&ctx, "menu.item.section.createProject");
+            click_at(&ctx, app, create.center(), egui::PointerButton::Primary, Modifiers::NONE);
+            keys(&ctx, app, vec![]);
+            let draft = app.ui.create_project.as_ref().unwrap();
+            assert_eq!(draft.target.as_str(), "devbox");
+            assert_eq!(draft.folder.trim_end_matches('/'), "/work/integration/experiments");
+        };
+        assert!(requests().is_empty());
+        assert!(!app.client.state.projects.iter().any(|project| project.folder == folder));
+        open(&mut app);
+        keys(&ctx, &mut app, vec![press(Key::Escape, Modifiers::NONE)]);
+        keys(&ctx, &mut app, vec![]);
+        assert!(app.ui.create_project.is_none());
+        assert!(requests().is_empty());
+        assert!(!app.client.state.projects.iter().any(|project| project.folder == folder));
+
+        open(&mut app);
+        let submit = discovery_hit(&ctx, "dialog.create-project.action.create");
+        click_at(&ctx, &mut app, submit.center(), egui::PointerButton::Primary, Modifiers::NONE);
+        app.pump_demo();
+        keys(&ctx, &mut app, vec![]);
+        let created = requests();
+        assert_eq!(created.len(), 1);
+        assert_eq!(created[0].0.as_ref().unwrap().as_str(), "devbox");
+        assert_eq!(created[0].2["folder"].as_str().unwrap().trim_end_matches('/'), "/work/integration/experiments");
+        assert_eq!(created[0].2["name"], "experiments");
+        assert!(created[0].2["opId"].as_str().is_some_and(|id| !id.is_empty()));
+        assert_eq!(app.client.state.projects.iter().filter(|project| project.folder == folder).count(), 1);
+        assert!(app.ui.create_project.is_none());
+    }
+
+    #[test]
+    fn discovery_project_menu_toggles_p428_for_the_displayed_registration() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        app.open(&threads::fix(), None);
+        crate::anchors::enable(true);
+        keys(&ctx, &mut app, vec![]);
+        let hub = app.demo.clone().unwrap();
+        let requests = || hub.requests().into_iter()
+            .filter(|(_, method, _)| method == "project/setDiscovery").collect::<Vec<_>>();
+        let project = "devbox/p1";
+        let group = "sidebar.group.g|p:devbox/p1|m:devbox";
+        assert_eq!(app.client.state.project(project).unwrap().discovery, Some(true));
+        assert!(requests().is_empty());
+        for (index, enabled) in [false, true].into_iter().enumerate() {
+            assert_eq!(app.client.state.project(project).unwrap().discovery, Some(!enabled));
+            click_at(&ctx, &mut app, discovery_hit(&ctx, group).center(), egui::PointerButton::Secondary, Modifiers::NONE);
+            keys(&ctx, &mut app, vec![]);
+            let action = discovery_hit(&ctx, "menu.item.section.discovery");
+            click_at(&ctx, &mut app, action.center(), egui::PointerButton::Primary, Modifiers::NONE);
+            app.pump_demo();
+            keys(&ctx, &mut app, vec![]);
+            assert_eq!(app.client.state.project(project).unwrap().discovery, Some(enabled));
+            let sent = requests();
+            assert_eq!(sent.len(), index + 1);
+            assert_eq!(sent[index].0.as_ref().unwrap().as_str(), "devbox");
+            assert_eq!(sent[index].2["projectId"], "p1");
+            assert_eq!(sent[index].2["enabled"], enabled);
+            assert!(sent[index].2["opId"].as_str().is_some_and(|id| !id.is_empty()));
+        }
     }
 
     #[test]

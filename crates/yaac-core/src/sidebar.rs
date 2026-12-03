@@ -208,6 +208,10 @@ pub enum SectionKind {
     Pinned,
     /// A group of the chosen grouping.
     Group,
+    /// Folded group of temporary projects.
+    DiscoveredProjects,
+    /// A single session disclosure when all grouping levels are off.
+    DiscoveredSessions,
     /// "Muted · N", collapsed unless opened.
     Muted,
     /// "Archived · N", the last, collapsed unless opened.
@@ -248,15 +252,28 @@ pub struct Section {
     pub header: Option<Header>,
     /// Collapsed to its header.
     pub collapsed: bool,
-    /// Rows available to the section's header actions.
+    /// Rows in display order. Discovery may hold some of the eligible keys separately.
     pub rows: Vec<ThreadRow>,
     /// Rows it holds, collapsed or not.
     pub count: usize,
+    /// The split between ordinary and discovered sessions, when this group uses it.
+    pub discovery: Option<crate::sidebar_discovery::Sessions>,
 }
 
 impl Section {
     pub fn visible_rows(&self) -> &[ThreadRow] {
-        if self.collapsed { &[] } else { &self.rows }
+        if self.collapsed && !self.discovery.as_ref().is_some_and(|d| d.keeps_rows_when_folded) {
+            &[]
+        } else {
+            &self.rows
+        }
+    }
+
+    pub fn action_keys(&self) -> Vec<ThreadKey> {
+        self.discovery.as_ref().map_or_else(
+            || self.rows.iter().map(|row| row.key.clone()).collect(),
+            |discovery| discovery.action_keys.clone(),
+        )
     }
 }
 
@@ -446,6 +463,26 @@ pub(crate) fn worker_has_parent(state: &AppState, summary: &ThreadSummary) -> bo
     summary.spawned_by.as_ref().is_some_and(|parent| state.key_of(parent).is_some())
 }
 
+/// The chosen order, with the floated threads on top: needs you, then unseen (D116).
+pub(crate) fn row_order(state: &AppState, map: &AttentionMap, ordering: Ordering, a: &ThreadKey, b: &ThreadKey) -> std::cmp::Ordering {
+    let title = |k: &ThreadKey| state.summary(k).map(|s| s.title.as_str()).unwrap_or("");
+    let float = |k: &ThreadKey| {
+        let d = display(state, map, k);
+        if ordering.needs_first && d.attention.is_some() {
+            0
+        } else if ordering.unseen_first && d.unseen {
+            1
+        } else {
+            2
+        }
+    };
+    float(a).cmp(&float(b)).then_with(|| match ordering.order {
+        Order::LastMessage => updated(state, b).cmp(&updated(state, a)),
+        Order::AToZ => natural_cmp(title(a), title(b)),
+        Order::ZToA => natural_cmp(title(b), title(a)),
+    }).then_with(|| a.cmp(b))
+}
+
 /// The whole list. `filter` matches title and preview, case-insensitively; `open` expands
 /// the Muted and Archived sections. Times are in the host's `zone`.
 #[allow(clippy::too_many_arguments, reason = "the sidebar is a function of all of these")]
@@ -509,7 +546,11 @@ pub fn sections(state: &AppState, map: &AttentionMap, grouping: Grouping, orderi
         if !matches(key, s) && !(map.of(key).is_some() && text_matches(s)) {
             continue;
         }
-        if ordering.running_only && selected != Some(key) && !shown_when_running_only(state, map, key, ordering) {
+        if ordering.running_only
+            && selected != Some(key)
+            && !shown_when_running_only(state, map, key, ordering)
+            && !(s.origin_kind != yaac_protocol::OriginKind::Yaac && map.of(key).is_some())
+        {
             continue;
         }
         // A blocked thread is never hidden: a muted (or dismissed) one that needs the user is
@@ -526,30 +567,8 @@ pub fn sections(state: &AppState, map: &AttentionMap, grouping: Grouping, orderi
         groups.entry(id).or_insert_with(|| (header, Vec::new())).1.push(key.clone());
     }
     let newest_first = |v: &mut Vec<ThreadKey>| v.sort_by(|a, b| updated(state, b).cmp(&updated(state, a)).then_with(|| a.cmp(b)));
-    // The chosen order, with the floated threads on top: needs you, then unseen (D116).
-    let ordered = |v: &mut Vec<ThreadKey>| {
-        let title = |k: &ThreadKey| state.summary(k).map(|s| s.title.as_str()).unwrap_or("");
-        let float = |k: &ThreadKey| {
-            let d = display(state, map, k);
-            if ordering.needs_first && d.attention.is_some() {
-                0
-            } else if ordering.unseen_first && d.unseen {
-                1
-            } else {
-                2
-            }
-        };
-        v.sort_by(|a, b| {
-            float(a).cmp(&float(b)).then_with(|| match ordering.order {
-                Order::LastMessage => updated(state, b).cmp(&updated(state, a)),
-                Order::AToZ => natural_cmp(title(a), title(b)),
-                Order::ZToA => natural_cmp(title(b), title(a)),
-            })
-            .then_with(|| a.cmp(b))
-        });
-    };
     if !pinned.is_empty() {
-        ordered(&mut pinned);
+        pinned.sort_by(|a, b| row_order(state, map, ordering, a, b));
         let rows: Vec<ThreadRow> = pinned.iter().map(|k| row(k, age(k), true)).collect();
         out.push(Section {
             id: "pinned".into(),
@@ -557,6 +576,7 @@ pub fn sections(state: &AppState, map: &AttentionMap, grouping: Grouping, orderi
             header: Some(simple_header(format!("Pinned · {}", rows.len()))),
             collapsed: false,
             count: rows.len(),
+            discovery: None,
             rows,
         });
     }
@@ -590,9 +610,9 @@ pub fn sections(state: &AppState, map: &AttentionMap, grouping: Grouping, orderi
     let latest = |keys: &[ThreadKey]| keys.iter().map(|k| updated(state, k)).max().unwrap_or(0);
     groups.sort_by(|a, b| latest(&b.1.1).cmp(&latest(&a.1.1)).then_with(|| a.0.cmp(&b.0)));
     for (id, (header, mut keys)) in groups {
-        ordered(&mut keys);
+        keys.sort_by(|a, b| row_order(state, map, ordering, a, b));
         let rows: Vec<ThreadRow> = keys.iter().map(|k| row(k, age(k), true)).collect();
-        out.push(Section { id, kind: SectionKind::Group, header, collapsed: false, count: rows.len(), rows });
+        out.push(Section { id, kind: SectionKind::Group, header, collapsed: false, count: rows.len(), discovery: None, rows });
     }
     if !muted.is_empty() {
         newest_first(&mut muted);
@@ -617,6 +637,7 @@ pub fn sections(state: &AppState, map: &AttentionMap, grouping: Grouping, orderi
                 Vec::new()
             },
             count,
+            discovery: None,
         });
     }
     if !archived.is_empty() {
@@ -629,6 +650,7 @@ pub fn sections(state: &AppState, map: &AttentionMap, grouping: Grouping, orderi
             collapsed: !open.archived,
             rows: if open.archived { archived.iter().map(|k| row(k, age(k), false)).collect() } else { Vec::new() },
             count,
+            discovery: None,
         });
     }
     out
@@ -670,7 +692,13 @@ impl Steady {
                 let Some(before) = self.shown.get(&s.id) else { continue };
                 let rank = |k: &ThreadKey| before.iter().position(|b| b == k).unwrap_or(usize::MAX);
                 // A stable sort: new threads keep their fresh order among themselves, at the end.
-                s.rows.sort_by_key(|r| rank(&r.key));
+                if let Some(caption) = s.discovery.as_ref().and_then(|d| d.caption_at) {
+                    let (ordinary, discovered) = s.rows.split_at_mut(caption);
+                    ordinary.sort_by_key(|r| rank(&r.key));
+                    discovered.sort_by_key(|r| rank(&r.key));
+                } else {
+                    s.rows.sort_by_key(|r| rank(&r.key));
+                }
             }
         }
         self.shown = fresh.iter().map(|s| (s.id.clone(), s.rows.iter().map(|r| r.key.clone()).collect())).collect();

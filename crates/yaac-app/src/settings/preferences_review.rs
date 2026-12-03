@@ -516,14 +516,14 @@ fn local_retirement_opens_on_cancel_and_rejects_a_destination_removed_after_open
             .ctx
             .memory(|m| m.has_focus(modal.with("action.cancel")))
     );
-    let selected = super::remove_local_settings_view(&screen.app).unwrap().switch_to.unwrap();
+    let selected = super::super::remove_local_settings_view(&screen.app).unwrap().switch_to.unwrap();
     assert_eq!(selected, "127.0.0.1:9");
     screen.tab_to(modal.with("field.destination"));
     screen.key(Key::Enter);
     screen.key(Key::End);
     screen.key(Key::Enter);
     assert_eq!(
-        super::remove_local_settings_view(&screen.app).unwrap().switch_to.as_deref(),
+        super::super::remove_local_settings_view(&screen.app).unwrap().switch_to.as_deref(),
         Some("127.0.0.1:10")
     );
     assert_eq!(*worker.retired.lock().unwrap(), 0);
@@ -531,10 +531,10 @@ fn local_retirement_opens_on_cancel_and_rejects_a_destination_removed_after_open
     screen.frame(vec![]);
     screen.tab_to(modal.with("action.confirm"));
     screen.key(Key::Space);
-    assert!(super::remove_local_settings_view(&screen.app).unwrap().blocked.is_some());
+    assert!(super::super::remove_local_settings_view(&screen.app).unwrap().blocked.is_some());
     assert_eq!(*worker.retired.lock().unwrap(), 0);
     screen.key(Key::Escape);
-    assert!(super::remove_local_settings_view(&screen.app).is_none());
+    assert!(super::super::remove_local_settings_view(&screen.app).is_none());
     assert!(screen.ctx.memory(|m| m.has_focus(opener)));
 
     assert!(screen.app.desk_hubs.as_mut().unwrap().saved.remove(1));
@@ -551,7 +551,7 @@ fn local_retirement_opens_on_cancel_and_rejects_a_destination_removed_after_open
         std::thread::yield_now();
     }
     assert_eq!(*worker.retired.lock().unwrap(), 1);
-    assert!(super::remove_local_settings_view(&screen.app).is_none());
+    assert!(super::super::remove_local_settings_view(&screen.app).is_none());
 }
 
 #[test]

@@ -36,6 +36,8 @@ pub struct TargetRecord {
     pub instance_configs: Option<Vec<ProviderInstanceConfig>>,
     /// Automatic session discovery advertised by the target, when supported.
     pub session_discovery: Option<bool>,
+    /// This connection answered thread/older with MethodNotFound.
+    pub older_sessions_unsupported: bool,
     /// Previously visible threads that a full listing has yet to confirm.
     pending_full: Option<BTreeSet<ThreadId>>,
 }
@@ -53,6 +55,7 @@ impl TargetRecord {
             providers_fresh: false,
             instance_configs: None,
             session_discovery: None,
+            older_sessions_unsupported: false,
             pending_full: None,
         }
     }
@@ -548,6 +551,8 @@ pub struct AppState {
     pub projects: Vec<crate::projects::Project>,
     /// `hub/threads/find` results for the sidebar search, when attached to a real hub.
     pub find: Option<FindState>,
+    /// Ephemeral, per-folder pages from the target's `thread/older`.
+    pub sidebar_older: BTreeMap<crate::sidebar_discovery::OlderScope, crate::sidebar_discovery::Older>,
     /// What YAAC did on each SSH target during setup (when, the line it installed): from the
     /// hub's `hub/ssh/records`, per server, shown on every target of that server (window-local
     /// only with the demo hub).
@@ -795,6 +800,7 @@ impl AppState {
                     let mut rec = old.swap_remove(i);
                     rec.entry = entry;
                     if !rec.connected() {
+                        rec.older_sessions_unsupported = false;
                         rec.commands_current = false;
                     }
                     self.targets.push(rec);
@@ -810,6 +816,7 @@ impl AppState {
             t.entry.state = params.state;
             t.entry.enabled = params.enabled;
             if !t.connected() {
+                t.older_sessions_unsupported = false;
                 t.commands_current = false;
             }
         }

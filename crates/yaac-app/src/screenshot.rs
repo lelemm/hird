@@ -19,6 +19,8 @@ use crate::app::{ForkDialog, Menu, STORY_NOW, YaacApp};
 use crate::settings::{RevokePanel, SshPanel};
 use crate::theme::ThemeChoice;
 
+mod discovery;
+
 /// The screens, by brief number and file name.
 pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("05@elsewhere", "answered-elsewhere"),
@@ -148,6 +150,38 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("34s", "settings-wsl-off"),
     ("35", "sidebar-strip"),
     ("36", "sidebar-wide"),
+    ("discovery-baseline", "sidebar"),
+    ("discovery-baseline@folders", "sidebar"),
+    ("discovery-baseline@temp-actions", "sidebar"),
+    ("discovery-baseline@paused", "sidebar"),
+    ("discovery-baseline@legacy", "sidebar"),
+    ("discovery-baseline@strip", "sidebar"),
+    ("discovery-baseline@no-project", "sidebar"),
+    ("discovery-baseline@min", "sidebar"),
+    ("discovery-baseline@min-no-project", "sidebar"),
+    ("discovery-baseline@control", "sidebar"),
+    ("discovery-baseline@control-strip", "sidebar"),
+    ("discovery-baseline@control-min", "sidebar"),
+    ("discovery-baseline@control-no-project", "sidebar"),
+    ("discovery", "sidebar"),
+    ("discovery@projects", "sidebar"),
+    ("discovery@sessions", "sidebar"),
+    ("discovery@hover", "sidebar"),
+    ("discovery@focus", "sidebar"),
+    ("discovery@pressed", "sidebar"),
+    ("discovery@more", "sidebar"),
+    ("discovery@paused-menu", "sidebar"),
+    ("discovery@one-of-forty", "sidebar"),
+    ("discovery@long", "sidebar"),
+    ("discovery@long-min-sidebar", "sidebar"),
+    ("discovery@older", "sidebar"),
+    ("discovery@older-error", "sidebar"),
+    ("discovery@no-project", "sidebar"),
+    ("discovery@ungrouped", "sidebar"),
+    ("discovery@strip", "sidebar"),
+    ("discovery@min", "sidebar"),
+    ("discovery@min-aggregate-focus", "sidebar"),
+    ("discovery@min-no-project", "sidebar"),
     ("37", "attach-uploading"),
     ("37@e-min", "attach-uploading"),
     ("37@e-pane", "attach-uploading"),
@@ -528,7 +562,7 @@ fn shell_e_min(id: &str) -> bool {
 fn scene_size(id: &str) -> Option<[f32; 2]> {
     if id.starts_with("ux-states-") {
         Some(SHEET_SIZE)
-    } else if shell_e_min(id) || id.ends_with("@min") || matches!(id, "49@min-language" | "13n" | "settings-skills@long") {
+    } else if shell_e_min(id) || discovery::at_min(id) || id.ends_with("@min") || matches!(id, "49@min-language" | "13n" | "settings-skills@long") {
         Some(crate::DESKTOP_MIN_INNER_SIZE)
     } else if matches!(id, "02@compact" | "02@compact-open" | "02@fit-tabs") {
         Some([crate::shell::NARROW, crate::DESKTOP_MIN_INNER_SIZE[1]])
@@ -609,7 +643,7 @@ impl Shots {
     #[cfg(feature = "wgpu")]
     pub(crate) fn viewport_override(&self) -> Option<egui::Vec2> {
         let id = self.jobs.get(self.cur)?.0.as_ref();
-        (id.starts_with("pane-") || id.starts_with("term-") || matches!(id, "64@min" | "49@min-language" | "d-inbox-many@min" | "d-inbox-many28@min" | "d-inbox-long@min") || shell_e_min(id))
+        (id.starts_with("pane-") || id.starts_with("term-") || matches!(id, "64@min" | "49@min-language" | "d-inbox-many@min" | "d-inbox-many28@min" | "d-inbox-long@min") || shell_e_min(id) || discovery::at_min(id))
             .then(|| scene_size(id).map(egui::Vec2::from)).flatten()
     }
 
@@ -695,7 +729,7 @@ impl Shots {
             if matches!(id, "01e" | "01e@e-min" | "01e@e-pane") { ctx.data_mut(|d| d.insert_temp(egui::Id::unique(("approval-command", "f5")), true)); }
             // This display cannot resize the window reliably, so screen 21 lays the shell out in
             // 960 × 720 points and the picture is cropped to it.
-            app.ui.layout_size = scene_size(id).filter(|_| !matches!(id, "64@min" | "49@min-language" | "d-inbox-many@min" | "d-inbox-many28@min" | "d-inbox-long@min") && !shell_e_min(id)).map(egui::Vec2::from);
+            app.ui.layout_size = scene_size(id).filter(|_| !matches!(id, "64@min" | "49@min-language" | "d-inbox-many@min" | "d-inbox-many28@min" | "d-inbox-long@min") && !shell_e_min(id) && !discovery::at_min(id)).map(egui::Vec2::from);
             app.ui.theme = if dark { ThemeChoice::Dark } else { ThemeChoice::Light };
             if id == "settings-appearance@custom" {
                 app.ui.theme = ThemeChoice::Custom;
@@ -1436,6 +1470,7 @@ git diff --check
             app.ui.menu = Some(Menu::Mode);
             app.client.choose_mode(ModeTarget::Thread(fix), "bypass".into());
         }
+        id if id.starts_with("discovery") => discovery::setup(app, id),
         "35" => {
             // The sidebar collapsed to the strip, the card of one thread open as on hover.
             app.open(&threads::orchestrator(), None);

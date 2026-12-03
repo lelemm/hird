@@ -68,6 +68,7 @@ pub mod shell_layout;
 pub mod selection;
 pub mod sending;
 pub mod sidebar;
+pub mod sidebar_discovery;
 pub mod sidebar_menus;
 pub mod skills;
 pub mod permission;

@@ -156,6 +156,9 @@ pub(crate) fn with_ctx<R>(app: &YaacApp, card: Option<&ItemId>, f: impl FnOnce(&
         has_tray: app.shell.has_tray(),
         grouping: app.ui.grouping,
         ordering: app.ui.ordering,
+        discovery: Some(cmds::DiscoveryCtx {
+            prefs: &app.ui.sidebar_discovery, folded: &app.ui.collapsed_groups,
+        }),
         archived_open: app.ui.archived_open,
         docked: app.ui.panel == yaac_core::agents::PanelMode::Docked,
         theme: app.ui.theme,
@@ -174,17 +177,15 @@ pub(crate) fn with_ctx<R>(app: &YaacApp, card: Option<&ItemId>, f: impl FnOnce(&
 #[cfg(test)]
 pub(crate) fn sidebar_sections(app: &YaacApp) -> Vec<yaac_core::sidebar::Section> {
     let map = yaac_core::attention::AttentionMap::compute(&app.client.state);
-    let open = yaac_core::sidebar::Open { muted: app.ui.muted_open, archived: app.ui.archived_open };
-    yaac_core::sidebar::sections(&app.client.state, &map, app.ui.grouping, app.ui.ordering, &app.ui.search, open, app.now(), app.zone)
+    crate::sidebar::window_sections(app, &map, app.now())
 }
 
 /// The threads in the sidebar's order, as listed now.
 pub(crate) fn sidebar_order(app: &YaacApp) -> Vec<yaac_core::ThreadKey> {
     let map = yaac_core::attention::AttentionMap::compute(&app.client.state);
-    let open = yaac_core::sidebar::Open { muted: app.ui.muted_open, archived: app.ui.archived_open };
-    yaac_core::sidebar::sections(&app.client.state, &map, app.ui.grouping, app.ui.ordering, &app.ui.search, open, app.now(), app.zone)
+    crate::sidebar::window_sections(app, &map, app.now())
         .into_iter()
-        .flat_map(|s| s.rows.into_iter().map(|r| r.key))
+        .flat_map(|s| s.visible_rows().iter().map(|r| r.key.clone()).collect::<Vec<_>>())
         .collect()
 }
 
@@ -602,6 +603,7 @@ pub(crate) fn run(app: &mut YaacApp, ctx: &egui::Context, cmd: Cmd, card: Option
         | Cmd::Mode
         | Cmd::Agents
         | Cmd::Grouping
+        | Cmd::DiscoveredSessions
         | Cmd::Order
         | Cmd::Theme
         | Cmd::Retry
@@ -667,6 +669,16 @@ pub(crate) fn run_step(app: &mut YaacApp, cmd: Cmd, value: StepValue, actions: &
             }
         }
         StepValue::Order(o) => app.ui.ordering.order = o,
+        StepValue::DiscoveredSessions(section) => {
+            let map = yaac_core::attention::AttentionMap::compute(st);
+            let selected = crate::sidebar::sections_for_query(app, &map, app.now(), "")
+                .into_iter().find(|s| s.id == section
+                    && (s.kind == yaac_core::sidebar::SectionKind::DiscoveredSessions
+                        || s.discovery.as_ref().is_some_and(|d| d.count > 0)));
+            if let Some(selected) = selected {
+                crate::sidebar::toggle_discovered_sessions(app, &selected);
+            }
+        }
         StepValue::Grouping(f) => {
             let g = &mut app.ui.grouping;
             match f {
