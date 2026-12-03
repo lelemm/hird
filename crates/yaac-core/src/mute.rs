@@ -302,7 +302,7 @@ impl MuteDialog {
     /// with its reason for a moment in the past) and Cancel.
     pub fn view(&self, now: i64, zone: Zone) -> crate::dialog_view::DialogView {
         use crate::dialog_view::{Action, Block, Control, DialogView, DialogWidth, MenuEntry, Selector, Value};
-        let mut v = DialogView::new("mute", self.title.clone(), DialogWidth::Confirm);
+        let mut v = DialogView::new("mute", self.title.clone(), DialogWidth::Form);
         let kinds = [
             (KIND_FOREVER, "Until I unmute it", MuteChoice::Forever),
             (KIND_FOR, "For a while", MuteChoice::For),

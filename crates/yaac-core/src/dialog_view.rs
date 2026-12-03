@@ -9,6 +9,30 @@
 //! agent's request is pending: Later is not Cancel), [`DialogView::initial_focus`] (the first
 //! field, or Cancel for a destructive confirmation).
 //!
+//! The common design every renderer follows, so a native mapping of the descriptor inherits it:
+//!
+//! - **One keyboard owner.** While a dialog is open it owns the keyboard: no key reaches the
+//!   window under it (no shell shortcut, no Commander). A floating surface opened inside it (a
+//!   selector's menu, the date's calendar) owns the keys while it is open — its arrows, Enter,
+//!   Tab and Esc — and gives the focus back to its trigger when it closes; then the dialog has
+//!   them again.
+//! - **One terminal action.** A dialog instance ends with at most one action. When one input
+//!   batch would press several (Esc with Space on a focused button, Enter with a click),
+//!   [`DialogView::settle`] picks one: the cancelling one wins an ambiguous batch, else the
+//!   first.
+//! - **Explicit activation.** An action marked [`Action::destructive`] (the filled danger
+//!   button, or any choice that grants what cannot be taken back, like a never-ask mode for
+//!   one thread or for all its workers) is never pressed by a key but Space on its own focused
+//!   button: not Enter, with or without modifiers; the dialog opens on Cancel. A
+//!   [`Action::keyless`] action (a handoff fork, P33) is pressed only by its button too, but the
+//!   dialog opens where the user writes.
+//! - **Where the focus returns.** Closing gives the focus back to the control that opened the
+//!   dialog; when that was a menu's row (gone with the menu), to the menu's trigger — the row
+//!   or button that owned the menu — and when that is gone too, to nothing in particular.
+//! - **What is being confirmed is readable.** [`DialogView::accessible_name`] is the title,
+//!   [`DialogView::accessible_description`] the body's prose, facts and status rows; a field's
+//!   accessible label is its group's label.
+//!
 //! Anchor ids: `dialog.<id>`, `dialog.<id>.title`, `dialog.<id>.field.<name>` (every control
 //! in the body: fields, selectors, checkboxes, disclosures), `dialog.<id>.action.<name>`.
 
@@ -210,6 +234,10 @@ pub struct Action {
     /// Only the button confirms it, never a key (a handoff fork, P33).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub keyless: bool,
+    /// Activation must be explicit, whatever the button looks like: never a key but Space on
+    /// the focused button, and the dialog opens on Cancel (see the module's rules).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub destructive: bool,
     /// Why it cannot be pressed now; None when it can. Shown after the row (caption,
     /// secondary), and the button's tooltip and accessible description.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -241,32 +269,40 @@ pub const ESC: &str = "Esc";
 impl Action {
     /// The filled primary: what Enter confirms.
     pub fn primary(name: &str, label: impl Into<String>) -> Self {
-        Self { name: name.into(), label: label.into(), kind: ActionKind::Primary, keyless: false, disabled: None }
+        Self { name: name.into(), label: label.into(), kind: ActionKind::Primary, keyless: false, destructive: false, disabled: None }
     }
 
     /// The filled danger primary: never a key.
     pub fn destructive(name: &str, label: impl Into<String>) -> Self {
-        Self { name: name.into(), label: label.into(), kind: ActionKind::Destructive, keyless: true, disabled: None }
+        Self { name: name.into(), label: label.into(), kind: ActionKind::Destructive, keyless: true, destructive: true, disabled: None }
     }
 
     pub fn quiet(name: &str, label: impl Into<String>) -> Self {
-        Self { name: name.into(), label: label.into(), kind: ActionKind::Quiet, keyless: true, disabled: None }
+        Self { name: name.into(), label: label.into(), kind: ActionKind::Quiet, keyless: true, destructive: false, disabled: None }
     }
 
     /// `Cancel` with `Esc`.
     pub fn cancel() -> Self {
-        Self { name: "cancel".into(), label: "Cancel".into(), kind: ActionKind::Cancel, keyless: false, disabled: None }
+        Self { name: "cancel".into(), label: "Cancel".into(), kind: ActionKind::Cancel, keyless: false, destructive: false, disabled: None }
     }
 
     /// The only action of a dialog with nothing to do: `Close`, which Esc presses too.
     pub fn close() -> Self {
-        Self { name: "close".into(), label: "Close".into(), kind: ActionKind::Cancel, keyless: false, disabled: None }
+        Self { name: "close".into(), label: "Close".into(), kind: ActionKind::Cancel, keyless: false, destructive: false, disabled: None }
     }
 
     /// Unavailable now, for `why`.
     #[must_use]
     pub fn disabled(mut self, why: Option<impl Into<String>>) -> Self {
         self.disabled = why.map(Into::into);
+        self
+    }
+
+    /// Requires explicit activation (keeping its look) when `destructive`.
+    #[must_use]
+    pub fn explicit(mut self, destructive: bool) -> Self {
+        self.destructive |= destructive;
+        self.keyless |= destructive;
         self
     }
 
@@ -341,9 +377,44 @@ impl DialogView {
         Self { id: id.into(), title: title.into(), width, body: Vec::new(), actions: Vec::new(), keeps_on_esc: false }
     }
 
-    /// Whether its primary is the filled danger button.
+    /// Whether one of its actions needs explicit activation (it then opens on Cancel).
     pub fn destructive(&self) -> bool {
-        self.actions.iter().any(|a| a.kind == ActionKind::Destructive)
+        self.actions.iter().any(|a| a.destructive)
+    }
+
+    /// The one action a batch of presses ends the dialog with: the cancelling one (Cancel,
+    /// Close, what Esc presses) wins an ambiguous batch; else the first.
+    pub fn settle<'a>(&self, pressed: &[&'a str]) -> Option<&'a str> {
+        let cancels = |n: &str| self.actions.iter().any(|a| a.name == n && a.kind == ActionKind::Cancel);
+        pressed.iter().copied().find(|n| cancels(n)).or_else(|| pressed.first().copied())
+    }
+
+    /// Its accessible name: the title.
+    pub fn accessible_name(&self) -> &str {
+        &self.title
+    }
+
+    /// Its accessible description: what it asks the user to confirm — the prose, the facts
+    /// ("Machine: devbox") and the status rows, in order.
+    pub fn accessible_description(&self) -> String {
+        let mut out: Vec<String> = Vec::new();
+        for b in &self.body {
+            match b {
+                Block::Prose { spans } => out.push(spans.iter().map(|s| s.text.as_str()).collect()),
+                Block::Group { label, value: Value::Text { text }, .. } => out.push(format!("{label}: {text}")),
+                Block::Status { text, .. } => out.push(text.clone()),
+                _ => {}
+            }
+        }
+        out.join(" ")
+    }
+
+    /// The accessible label of a field: its group's label.
+    pub fn field_label(&self, name: &str) -> Option<&str> {
+        self.body.iter().find_map(|b| match b {
+            Block::Group { label, value: Value::Controls { controls }, .. } => controls.iter().any(|c| matches!(c, Control::Field { name: n, .. } if n == name)).then_some(label.as_str()),
+            _ => None,
+        })
     }
 
     /// Whether the dialog opens with the focus in a field of several lines (where Enter
@@ -368,7 +439,7 @@ impl DialogView {
     /// confirmed by its button only, and can be pressed now. A destructive action is never
     /// bound to a key.
     pub fn enter_action(&self) -> Option<&str> {
-        self.actions.iter().find(|a| a.kind == ActionKind::Primary && !a.keyless && a.enabled()).map(|a| a.name.as_str())
+        self.actions.iter().find(|a| a.kind == ActionKind::Primary && !a.keyless && !a.destructive && a.enabled()).map(|a| a.name.as_str())
     }
 
     /// The key hint inside `a`'s button: the confirming chord on what it confirms, `Esc` on
@@ -494,4 +565,35 @@ mod tests {
         assert_eq!(j["actions"][0]["kind"], "destructive");
         assert!(j.get("keepsOnEsc").is_none());
     }
+
+    #[test]
+    fn cancellation_wins_an_ambiguous_batch() {
+        let v = delete();
+        assert_eq!(v.settle(&["delete", "cancel"]), Some("cancel"));
+        assert_eq!(v.settle(&["delete", "delete"]), Some("delete"));
+        assert_eq!(v.settle(&[]), None);
+    }
+
+    #[test]
+    fn an_explicit_choice_takes_no_key_and_the_dialog_opens_on_cancel() {
+        let mut v = DialogView::new("mode", "Change mode for “x”?", DialogWidth::Confirm);
+        v.actions = vec![Action::primary("confirm", "Only this thread").explicit(true), Action::quiet("all", "Apply to all").explicit(true), Action::cancel()];
+        assert_eq!(v.enter_action(), None);
+        assert_eq!(v.initial_focus().as_deref(), Some("action.cancel"));
+        assert!(v.actions.iter().filter(|a| a.kind != ActionKind::Cancel).all(|a| v.hint(a).is_none()));
+        let mut calm = v.clone();
+        calm.actions = vec![Action::primary("confirm", "Only this thread").explicit(false), Action::quiet("all", "Apply to all"), Action::cancel()];
+        assert_eq!(calm.enter_action(), Some("confirm"));
+    }
+
+    #[test]
+    fn what_is_confirmed_is_readable() {
+        let mut v = delete();
+        v.body.push(Block::fact("Machine", "devbox"));
+        v.body.push(Block::field("Name", "name", "", ""));
+        assert_eq!(v.accessible_name(), "Delete “Fix frame decoder”?");
+        assert_eq!(v.accessible_description(), "It leaves the sidebar and its history is removed. Machine: devbox");
+        assert_eq!(v.field_label("name"), Some("Name"));
+    }
+
 }

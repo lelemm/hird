@@ -102,9 +102,20 @@ fn controls_h(controls: &[Control]) -> (f32, bool) {
 }
 
 /// The height of the open block of a disclosure.
-fn reveal_h(body: Option<&str>) -> f32 {
-    let lines = body.map_or(1, |b| b.lines().count().max(1));
-    (lines as f32 * text::MONO.line + space::M * 2.0).min(depth::DIALOG_REVEAL)
+fn reveal_h(ui: &Ui, body: Option<&str>, waiting: &str, w: f32) -> f32 {
+    (reveal_galley(ui, body, waiting, w - space::M * 2.0, Color32::WHITE).size().y + space::M * 2.0).min(depth::DIALOG_REVEAL)
+}
+
+/// The revealed text laid out: mono 13/20, wrapped at `w` (code surfaces wrap; no sideways
+/// scrolling), or the waiting line.
+fn reveal_galley(ui: &Ui, body: Option<&str>, waiting: &str, w: f32, c: Color32) -> Arc<Galley> {
+    let (t, f) = match body {
+        Some(b) => (b, ux::mono()),
+        None => (waiting, font(text::UI)),
+    };
+    let mut job = LayoutJob::single_section(t.to_owned(), TextFormat { font_id: f, color: c, line_height: Some(text::MONO.line), ..TextFormat::default() });
+    job.wrap.max_width = w;
+    ui.fonts_mut(|fo| fo.layout_job(job))
 }
 
 /// One block's height at width `w`.
@@ -128,8 +139,8 @@ fn block_h(ui: &Ui, b: &Block, w: f32) -> f32 {
         Block::Selector(s) => control::HEIGHT + s.caption.as_ref().map_or(0.0, |c| space::XS + lines_h(&wrapped(ui, c, text::CAPTION, Color32::WHITE, w), text::CAPTION)),
         Block::Status { text: t, .. } => lines_h(&wrapped(ui, t, text::UI, Color32::WHITE, w - row::SLOT - row::GAP), text::UI),
         Block::Check { .. } => CHECK_H,
-        Block::Disclosure { is_open, body, .. } => {
-            control::HEIGHT_SMALL + if *is_open { space::S + reveal_h(body.as_deref()) } else { 0.0 }
+        Block::Disclosure { is_open, body, waiting, .. } => {
+            control::HEIGHT_SMALL + if *is_open { space::S + reveal_h(ui, body.as_deref(), waiting, w) } else { 0.0 }
         }
     }
 }
@@ -212,6 +223,8 @@ struct Ctx<'a> {
     prefix: String,
     forced: &'a Forced,
     events: Vec<Event>,
+    /// Each field's accessible label (its group's label).
+    labels: std::collections::HashMap<String, String>,
 }
 
 impl Ctx<'_> {
@@ -257,7 +270,13 @@ pub(crate) fn card(ui: &mut Ui, p: &Palette, rect: Rect, v: &DialogView, sz: &Si
     surface(ui.painter(), p, rect);
     // Everything in the card is on its raised surface: the raised hover and pressed fills.
     let p = &p.on_raised();
-    let mut cx = Ctx { p, base, prefix: prefix.to_owned(), forced, events: Vec::new() };
+    let labels = v
+        .body
+        .iter()
+        .flat_map(|b| b.controls())
+        .filter_map(|n| v.field_label(n).map(|l| (n.to_owned(), l.to_owned())))
+        .collect();
+    let mut cx = Ctx { p, base, prefix: prefix.to_owned(), forced, events: Vec::new(), labels };
     crate::anchors::record(ui.ctx(), prefix.to_owned(), crate::anchors::Anchor { visual: rect, hit: None, text: None });
     let inner_w = rect.width() - PAD * 2.0;
     let left = rect.left() + PAD;
@@ -415,21 +434,12 @@ fn reveal(ui: &mut Ui, cx: &mut Ctx<'_>, rect: Rect, body: Option<&str>, waiting
     ui.painter().rect_filled(rect, radius::CARD, p.code_bg);
     let inner = rect.shrink(space::M);
     let anchor = cx.anchor(&format!("field.{name}.reveal"));
-    let (t, c, f) = match body {
-        Some(b) => (b, p.text, ux::mono()),
-        None => (waiting, p.text2, font(text::UI)),
-    };
-    let job = {
-        let mut job = LayoutJob::single_section(t.to_owned(), TextFormat { font_id: f, color: c, line_height: Some(text::MONO.line), ..TextFormat::default() });
-        job.wrap.max_width = f32::INFINITY;
-        job
-    };
-    let g = ui.fonts_mut(|fo| fo.layout_job(job));
+    let c = if body.is_some() { p.text } else { p.text2 };
+    let g = reveal_galley(ui, body, waiting, inner.width(), c);
     let content = g.size().y;
-    let mut sa = egui::ScrollArea::both()
+    let mut sa = egui::ScrollArea::vertical()
         .id_salt(cx.id(&anchor))
         .max_height(inner.height())
-        .max_width(inner.width())
         .auto_shrink([false, false])
         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
     if let Some(y) = ux_side::take_scroll(ui.ctx(), &anchor) {
@@ -446,7 +456,8 @@ fn reveal(ui: &mut Ui, cx: &mut Ctx<'_>, rect: Rect, body: Option<&str>, waiting
         let area = Rect::from_min_max(pos2(inner.left(), inner.top()), pos2(rect.right(), inner.bottom()));
         ux_side::scrollbar(ui, p, area, &out.inner, &anchor);
     }
-    crate::anchors::record(ui.ctx(), anchor, crate::anchors::Anchor { visual: rect, hit: None, text: None });
+    // Only what shows: the body's view cuts it when it scrolls.
+    ux_side::record_visible(ui, anchor, crate::anchors::Anchor { visual: rect, hit: None, text: None });
 }
 
 /// A group's controls in one line: fields with a width keep it, the others share the rest.
@@ -525,6 +536,10 @@ fn field(ui: &mut Ui, cx: &mut Ctx<'_>, rect: Rect, name: &str, value: &str, pla
         te.id(id).frame(egui::Frame::NONE).margin(egui::Margin::ZERO).desired_width(inner.width()).hint_text(hint).layouter(&mut layouter).show(ui)
     });
     let resp = out.inner.response;
+    // Its accessible label is its group's.
+    if let Some(label) = cx.labels.get(name).cloned() {
+        ui.ctx().accesskit_node_builder(resp.id, |b| b.set_label(label));
+    }
     keep_in_view(ui, &resp, rect);
     if resp.changed() {
         cx.events.push(Event::Edit(name.to_owned(), s));
@@ -708,6 +723,8 @@ pub(crate) fn show(ctx: &egui::Context, p: &Palette, v: &DialogView) -> Vec<Even
     // Opening: note what has the focus, and give it to the first field (or Cancel) until it
     // holds (or the user moves it).
     let mut fresh = false;
+    // Opened from a menu's row (gone with the menu): the menu's trigger is the opener.
+    let trigger = ctx.data(|d| d.get_temp::<(Id, u64)>(menu_trigger_key())).filter(|(_, at)| at + 2 >= pass).map(|(t, _)| t);
     let want = ctx.data_mut(|d| {
         let open = d.get_temp_mut_or_default::<Open>(open_key());
         let i = match open.iter().position(|o| o.id == v.id) {
@@ -717,7 +734,7 @@ pub(crate) fn show(ctx: &egui::Context, p: &Palette, v: &DialogView) -> Vec<Even
                     open.remove(i);
                 }
                 let want = v.initial_focus().map(|part| base.with(part.as_str()));
-                open.push(OpenDialog { id: v.id.clone(), opener: focused, last: pass, want });
+                open.push(OpenDialog { id: v.id.clone(), opener: trigger.or(focused), last: pass, want });
                 fresh = true;
                 open.len() - 1
             }
@@ -771,21 +788,28 @@ pub(crate) fn show(ctx: &egui::Context, p: &Palette, v: &DialogView) -> Vec<Even
     {
         events.push(Event::Action(a.to_owned()));
     }
+    // An action that needs explicit activation (or only its button) is never pressed by Enter,
+    // with or without modifiers, even with the focus on it (egui would click a focused button):
+    // Space presses it.
+    let explicit_focused = v.actions.iter().any(|a| (a.destructive || a.keyless) && is(format!("action.{}", a.name)));
+    if explicit_focused {
+        ctx.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Key { key: egui::Key::Enter, pressed: true, .. })));
+    }
     // Enter: the non-destructive primary — unless a menu has it, a multi-line field takes it as
-    // a new line, or another button has the focus (Enter presses that one). Never a destructive
-    // action, focused or not.
+    // a new line, or another control has the focus (Enter presses that one).
     if !menu_open && ctx.input(|i| i.key_pressed(egui::Key::Enter) && i.modifiers.is_none()) {
-        let destructive_focused = v.actions.iter().any(|a| a.kind == ActionKind::Destructive && is(format!("action.{}", a.name)));
+        // Single-line fields take Enter as the dialog's; every other part presses itself.
+        let in_field = v.body.iter().any(|b| match b {
+            Block::Group { value: Value::Controls { controls }, .. } => controls.iter().any(|c| matches!(c, Control::Field { name, lines, .. } if *lines <= 1 && is(format!("field.{name}")))),
+            _ => false,
+        });
+        let other = !in_field && tab_order(v, base).into_iter().any(|id| Some(id) == focused) && !v.enter_action().is_some_and(|a| is(format!("action.{a}")));
         let multiline = v.body.iter().any(|b| match b {
             Block::Group { value: Value::Controls { controls }, .. } => controls.iter().any(|c| matches!(c, Control::Field { name, lines, .. } if *lines > 1 && is(format!("field.{name}")))),
             _ => false,
         });
-        let other_button = v.actions.iter().any(|a| Some(a.name.as_str()) != v.enter_action() && is(format!("action.{}", a.name)))
-            || v.body.iter().any(|b| matches!(b, Block::Check { .. } | Block::Disclosure { .. } | Block::Selector(_)) && b.controls().iter().any(|n| is(format!("field.{n}"))));
         let bare = !v.enter_chord().ctrl;
-        if destructive_focused {
-            ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
-        } else if !multiline && !other_button {
+        if !multiline && !other {
             if let Some(a) = v.enter_action().filter(|_| bare) {
                 ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
                 events.push(Event::Action(a.to_owned()));
@@ -814,8 +838,57 @@ pub(crate) fn show(ctx: &egui::Context, p: &Palette, v: &DialogView) -> Vec<Even
         let min = win.center() - sz.card / 2.0;
         let rect = Rect::from_min_size(pos2((min.x * ppp).round() / ppp, (min.y * ppp).round() / ppp), sz.card);
         events.extend(card(ui, p, rect, v, &sz, base, &format!("dialog.{}", v.id), &[]));
+        // What is being confirmed, for assistive technology: the dialog's name and description.
+        let node = ui.interact(rect, base.with("dialog"), Sense::hover());
+        let (name, description) = (v.accessible_name().to_owned(), v.accessible_description());
+        ui.ctx().accesskit_node_builder(node.id, |b| {
+            b.set_role(egui::accesskit::Role::Dialog);
+            b.set_modal();
+            b.set_label(name);
+            if !description.is_empty() {
+                b.set_description(description);
+            }
+        });
     });
+    settle(v, events)
+}
+
+/// At most one terminal action per pass ([`DialogView::settle`]: cancelling wins an ambiguous
+/// batch); every other event stays, in order.
+fn settle(v: &DialogView, events: Vec<Event>) -> Vec<Event> {
+    let pressed: Vec<String> = events.iter().filter_map(|e| if let Event::Action(a) = e { Some(a.clone()) } else { None }).collect();
+    let names: Vec<&str> = pressed.iter().map(String::as_str).collect();
+    let Some(one) = v.settle(&names).map(str::to_owned) else { return events };
+    let mut kept = false;
     events
+        .into_iter()
+        .filter(|e| match e {
+            Event::Action(a) if *a == one && !kept => {
+                kept = true;
+                true
+            }
+            Event::Action(_) => false,
+            _ => true,
+        })
+        .collect()
+}
+
+/// Whether a dialog is open (shown last pass or this one): while one is, the window's own
+/// keys stand down (the dialog owns the keyboard).
+pub(crate) fn any_open(ctx: &egui::Context) -> bool {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data(|d| d.get_temp::<Open>(open_key())).is_some_and(|o| o.iter().any(|o| o.last + 1 >= pass))
+}
+
+/// Notes that the menu of `trigger` (a row, a button) is open this pass: a dialog one of its
+/// rows opens gives the focus back to the trigger, the menu's row being gone.
+pub(crate) fn note_menu_choice(ctx: &egui::Context, trigger: Id) {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| d.insert_temp(menu_trigger_key(), (trigger, pass)));
+}
+
+fn menu_trigger_key() -> Id {
+    Id::unique("ux-dialog-menu-trigger")
 }
 
 /// Once per pass, after every dialog has been shown: a dialog that was open and was not shown

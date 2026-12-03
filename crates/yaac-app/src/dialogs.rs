@@ -148,6 +148,7 @@ pub(crate) fn mute(ctx: &egui::Context, app: &mut YaacApp, actions: &mut Vec<Act
     let zone = app.zone;
     let Some(mut d) = app.ui.mute.take() else { return };
     let cal_id = egui::Id::unique("mute-calendar");
+    let was_open = d.calendar_open;
     if d.calendar_open {
         calendar_keys(ctx, &mut d, now, zone);
     }
@@ -188,6 +189,16 @@ pub(crate) fn mute(ctx: &egui::Context, app: &mut YaacApp, actions: &mut Vec<Act
             d.calendar_open = false;
         }
     }
+    if keep && d.calendar_open != was_open {
+        let icon = egui::Id::unique(("ux-dialog", "mute")).with("field.calendar");
+        if d.calendar_open {
+            ctx.memory_mut(|m| m.request_focus(calendar_focus()));
+        } else {
+            // Closed (Esc, a day chosen, a click outside): back to the icon that opened it.
+            ctx.memory_mut(|m| m.request_focus(icon));
+            ctx.data_mut(|m| m.remove::<bool>(egui::Id::unique("mute-calendar-keys")));
+        }
+    }
     if keep {
         app.ui.mute = Some(d);
     }
@@ -207,6 +218,9 @@ fn calendar_keys(ctx: &egui::Context, d: &mut yaac_core::mute::MuteDialog, now: 
     use egui::Key;
     let n = egui::Modifiers::NONE;
     let (left, right, up, down, pgup, pgdn, enter, esc) = ctx.input_mut(|i| {
+        // Tab stays in the calendar while it is open.
+        i.consume_key(egui::Modifiers::SHIFT, Key::Tab);
+        i.consume_key(n, Key::Tab);
         (
             i.consume_key(n, Key::ArrowLeft),
             i.consume_key(n, Key::ArrowRight),
@@ -233,11 +247,11 @@ fn calendar_keys(ctx: &egui::Context, d: &mut yaac_core::mute::MuteDialog, now: 
     if esc {
         d.calendar_open = false;
     }
-    if !d.calendar_open {
-        // Back to the icon that opened it.
-        ctx.memory_mut(|m| m.request_focus(egui::Id::unique(("ux-dialog", "mute")).with("field.calendar")));
-        ctx.data_mut(|m| m.remove::<bool>(egui::Id::unique("mute-calendar-keys")));
-    }
+}
+
+/// The calendar's own focus target (its grid): while it is open the keys are its.
+fn calendar_focus() -> egui::Id {
+    egui::Id::unique("mute-calendar-grid")
 }
 
 /// The calendar (D112) on its raised surface in `rect`: the month between the previous and
@@ -249,6 +263,9 @@ fn month_grid(ui: &mut egui::Ui, p: &Palette, rect: egui::Rect, d: &mut yaac_cor
     use yaac_core::time;
     crate::ux::popup_surface(ui.painter(), p, rect);
     crate::anchors::record(ui.ctx(), "dialog.mute.calendar", crate::anchors::Anchor { visual: rect, hit: None, text: None });
+    // The grid holds the focus while the calendar is open (its keys: `calendar_keys`).
+    let grid = ui.interact(rect, calendar_focus(), egui::Sense::focusable_noninteractive());
+    grid.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Grid, true, time::month_title(d.month.0, d.month.1)));
     let inner = rect.shrink(menu::PAD);
     let cell = row::ICON_HIT;
     let keys = ui.ctx().data(|m| m.get_temp::<bool>(egui::Id::unique("mute-calendar-keys"))).unwrap_or(false);

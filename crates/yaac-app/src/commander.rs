@@ -159,6 +159,10 @@ pub(crate) fn dispatch(app: &mut YaacApp, ctx: &egui::Context, actions: &mut Vec
     if paste {
         app.paste(ctx);
     }
+    // A dialog owns the keyboard: no window key reaches what is under it.
+    if crate::ux_dialog::any_open(ctx) {
+        return;
+    }
     let in_text = ctx.text_edit_focused();
     if let Some(c) = &mut app.ui.commander {
         let empty_step = c.query.is_empty() && c.step.is_some();

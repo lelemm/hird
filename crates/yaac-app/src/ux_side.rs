@@ -833,6 +833,8 @@ pub(crate) fn menu_list(ui: &mut Ui, p: &Palette, id: egui::Id, entries: &[Entry
 fn menu_rows(ui: &mut Ui, p: &Palette, id: egui::Id, entries: &[Entry], inner: Rect, trigger: egui::Id) -> Option<usize> {
     // On the menu's raised surface: the raised hover and pressed fills.
     let p = &p.on_raised();
+    // A dialog opened from this menu gives the focus back to its trigger.
+    crate::ux_dialog::note_menu_choice(ui.ctx(), trigger);
     let checks = reserves_check(entries);
     let scope = scope_of(entries).map(str::to_owned);
     let headers = entries.iter().filter(|e| matches!(e, Entry::Header(_))).count();
@@ -1442,6 +1444,8 @@ pub(crate) struct MenuScope {
 
 impl MenuScope {
     pub(crate) fn begin(ui: &mut Ui, id: egui::Id, trigger: egui::Id) -> Self {
+        // A dialog opened from this menu gives the focus back to its trigger.
+        crate::ux_dialog::note_menu_choice(ui.ctx(), trigger);
         let pass = ui.ctx().cumulative_pass_nr();
         let stored: Option<(Option<usize>, u64)> = ui.data(|d| d.get_temp(id.with("cursor")));
         let opening = stored.is_none_or(|(_, last)| last + 1 < pass);
