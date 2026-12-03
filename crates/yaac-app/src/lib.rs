@@ -8,7 +8,7 @@
 //!                            what the Windows installer runs (`install`, docs/install.md)
 //! yaac --demo [fleet|fresh]  the window on a scripted in-memory hub
 //!      [--theme dark|light|system] [--host windows|linux]
-//!      [--screenshots <dir> [--only 01,02]]
+//!      [--screenshots <dir> [--only 01,02] [--offscreen]]
 //! yaac ... --renderer <id>   start on this renderer once (auto, dx12, vulkan, wgpu-gl, glow,
 //!                            software); see `display`
 //! ```
@@ -101,6 +101,11 @@ mod voice_capture;
 #[cfg(feature = "desktop")]
 mod desktop_call;
 mod widgets;
+mod ux;
+mod ux_sheet;
+mod anchors;
+#[cfg(feature = "wgpu")]
+mod offscreen;
 mod wpf;
 mod external_host;
 mod tunnel_proxy;
@@ -190,6 +195,7 @@ fn run_window(args: &[String]) -> ExitCode {
     let mut theme_file = None;
     let mut capture_file = None;
     let mut only: Option<Vec<String>> = None;
+    let mut offscreen = false;
     let mut renderer_arg: Option<String> = None;
     let mut hub_arg = None;
     let mut host_windows = cfg!(windows) || std::env::var("YAAC_DEBUG_HOST").is_ok_and(|v| v == "windows");
@@ -243,12 +249,13 @@ fn run_window(args: &[String]) -> ExitCode {
                 renderer_arg = args.get(i + 1).cloned();
                 i += 1;
             }
+            "--offscreen" => offscreen = true,
             "--only" => {
                 only = args.get(i + 1).map(|s| s.split(',').map(str::to_owned).collect());
                 i += 1;
             }
             "--help" | "-h" => {
-                println!("yaac [--hub <host[:port]>] | yaac hub [--activate|--retire|--reclaim] | yaac --version | yaac quit [--wait-for <exe>] | yaac autostart on|off|status|sync [--start] | yaac remove-data | yaac --demo [fleet|fresh] [--theme dark|light|system] [--host windows|linux] [--screenshots <dir> [--only 01,02]] [--capture-ui <png> [--theme-file <json>]] [--renderer auto|dx12|vulkan|wgpu-gl|glow|software|windows-wpf]");
+                println!("yaac [--hub <host[:port]>] | yaac hub [--activate|--retire|--reclaim] | yaac --version | yaac quit [--wait-for <exe>] | yaac autostart on|off|status|sync [--start] | yaac remove-data | yaac --demo [fleet|fresh] [--theme dark|light|system] [--host windows|linux] [--screenshots <dir> [--only 01,02] [--offscreen]] [--capture-ui <png> [--theme-file <json>]] [--renderer auto|dx12|vulkan|wgpu-gl|glow|software|windows-wpf]");
                 return ExitCode::SUCCESS;
             }
             other => eprintln!("ignoring unknown argument {other}"),
@@ -279,6 +286,31 @@ fn run_window(args: &[String]) -> ExitCode {
     });
     if shots.is_some() && demo.is_none() {
         demo = Some(Scenario::Fleet);
+    }
+    // Without a window: the pictures do not depend on the display's size.
+    if offscreen && shots.is_some() {
+        #[cfg(feature = "wgpu")]
+        {
+            return offscreen::run(Launch {
+                demo,
+                theme,
+                shots,
+                host_windows,
+                #[cfg(feature = "hub")]
+                attach: None,
+                #[cfg(feature = "hub")]
+                desk_hubs: None,
+                display: display::DisplayState::default(),
+                shell: tray::Shell::new(),
+                tray: false,
+                updater: updater::Updater::off("Offline demo"),
+            });
+        }
+        #[cfg(not(feature = "wgpu"))]
+        {
+            eprintln!("yaac: --offscreen needs the wgpu renderer");
+            return ExitCode::FAILURE;
+        }
     }
     #[cfg(not(feature = "hub"))]
     if demo.is_none() {

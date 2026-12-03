@@ -276,6 +276,8 @@ pub(crate) struct UiState {
     pub shot_pointer: Option<egui::Pos2>,
     /// Screenshots only: lay the shell out in this size instead of the window's.
     pub layout_size: Option<egui::Vec2>,
+    /// Screenshots only: draw this state sheet (`yaac_core::design::sheet`) instead of the shell.
+    pub ux_sheet: Option<String>,
     /// With a side pane open, the docked Related agents panel sits inside the chat column
     /// (docs/12-files.md#where-the-pane-sits): its width, set by the shell before the thread
     /// is drawn, and the rectangles the thread view left for it and for the floating pill.
@@ -443,6 +445,7 @@ impl UiState {
             drop_preview: false,
             shot_pointer: None,
             layout_size: None,
+            ux_sheet: None,
             chat_dock_width: None,
             chat_dock: None,
             chat_gutter: false,
@@ -3152,6 +3155,10 @@ impl YaacApp {
             } else {
                 self.shots = Some(shots);
             }
+        }
+        if let Some(page) = self.ui.ux_sheet.as_deref().and_then(yaac_core::design::sheet::page) {
+            crate::ux_sheet::show(ui, &p, ui.max_rect().min, &page);
+            return;
         }
         let mut actions = Vec::new();
         if self.ui.ultrafast_confirm.is_some() {

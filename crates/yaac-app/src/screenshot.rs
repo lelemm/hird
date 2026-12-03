@@ -168,7 +168,17 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("term-panel-maximised", "term"),
     ("term-panel-fullchat", "term"),
     ("term-panel-rename", "term"),
+    // The state sheets (the UX plan's `ux-states`): the fixture of yaac_core::design::sheet
+    // at 1280 × 800 points and 100 %, with anchors; written as ux-states-<page>-<theme>.png.
+    ("ux-states-rows", "ux-states"),
+    ("ux-states-dock", "ux-states"),
+    ("ux-states-controls", "ux-states"),
+    ("ux-states-disclosure", "ux-states"),
 ];
+
+/// The state sheets' size and zoom.
+const SHEET_SIZE: [f32; 2] = yaac_core::design::sheet::SIZE;
+const SHEET_ZOOM: f32 = 1.0;
 
 /// Screen 21 is drawn at the smallest supported window: 960 × 720 points.
 const NARROW_SIZE: [f32; 2] = [960.0, 720.0];
@@ -220,6 +230,7 @@ impl Shots {
             jobs.push((*id, *name, true));
             jobs.push((*id, *name, false));
         }
+        crate::anchors::enable(true);
         Self { dir, jobs, cur: 0, frame: 0, started: 0.0, waiting: false, image: Arc::default(), written: Vec::new() }
     }
 
@@ -233,11 +244,15 @@ impl Shots {
             let img = self.image.lock().ok().and_then(|mut g| g.take());
             if let Some(img) = img {
                 let theme = if dark { "dark" } else { "light" };
+                let sheet = id.starts_with("ux-states-");
                 let file = match id.strip_prefix("pane-").or_else(|| id.strip_prefix("term-")) {
                     Some(scene) => self.dir.join(format!("{theme}-{scene}.png")),
+                    None if sheet => self.dir.join(format!("{id}-{theme}.png")),
                     None => self.dir.join(format!("{id}-{name}-{theme}.png")),
                 };
-                let img = if id == "21" {
+                let img = if sheet {
+                    crop(&img, SHEET_SIZE[0] * SHEET_ZOOM, SHEET_SIZE[1] * SHEET_ZOOM)
+                } else if id == "21" {
                     crop(&img, NARROW_SIZE[0] * 1.25, NARROW_SIZE[1] * 1.25)
                 } else if id.starts_with("pane-docked") {
                     crop(&img, DOCKED_SIZE[0] * 1.25, DOCKED_SIZE[1] * 1.25)
@@ -249,9 +264,24 @@ impl Shots {
                 match write_png(&file, &img) {
                     Ok(()) => {
                         eprintln!("wrote {} ({}x{})", file.display(), img.size[0], img.size[1]);
-                        self.written.push(file);
+                        self.written.push(file.clone());
                     }
                     Err(e) => eprintln!("could not write {}: {e}", file.display()),
+                }
+                // The anchors painted in the captured frame, beside the picture.
+                let found = crate::anchors::snapshot(ctx);
+                if !found.is_empty() {
+                    let viewport = match app.ui.layout_size {
+                        Some(sz) => [sz.x, sz.y],
+                        None => [ctx.content_rect().width(), ctx.content_rect().height()],
+                    };
+                    let scene = file.file_stem().and_then(|s| s.to_str()).unwrap_or(id).trim_end_matches(&format!("-{theme}")).to_owned();
+                    let json = crate::anchors::to_json(&scene, theme, viewport, egui::Pos2::ZERO, &found);
+                    let path = file.with_extension("anchors.json");
+                    match serde_json::to_string_pretty(&json).map_err(|e| e.to_string()).and_then(|t| std::fs::write(&path, t).map_err(|e| e.to_string())) {
+                        Ok(()) => eprintln!("wrote {} ({} anchors)", path.display(), found.len()),
+                        Err(e) => eprintln!("could not write {}: {e}", path.display()),
+                    }
                 }
                 self.cur += 1;
                 self.frame = 0;
@@ -269,10 +299,17 @@ impl Shots {
                     ctx.input(|i| i.viewport().monitor_size)
                 );
             }
-            ctx.set_zoom_factor(if (id.starts_with("pane-") && !id.starts_with("pane-docked")) || id.starts_with("term-") { PANE_ZOOM } else { 1.25 });
+            ctx.set_zoom_factor(if id.starts_with("ux-states-") {
+                SHEET_ZOOM
+            } else if (id.starts_with("pane-") && !id.starts_with("pane-docked")) || id.starts_with("term-") {
+                PANE_ZOOM
+            } else {
+                1.25
+            });
             // Each screen starts from fresh widget memory (scroll positions from the screen
             // before must not carry over).
             ctx.data_mut(egui::util::IdTypeMap::clear);
+            crate::anchors::clear(ctx);
             // Code blocks show their copy button as on hover.
             ctx.data_mut(|d| d.insert_temp(egui::Id::unique(crate::markdown::FORCE_COPY_BUTTONS), true));
             // Scenes may depend on the theme (a terminal replays vim's light or dark colours).
@@ -281,7 +318,9 @@ impl Shots {
             if id == "01e" { ctx.data_mut(|d| d.insert_temp(egui::Id::unique(("approval-command", "f5")), true)); }
             // This display cannot resize the window reliably, so screen 21 lays the shell out in
             // 960 × 720 points and the picture is cropped to it.
-            app.ui.layout_size = if id == "21" {
+            app.ui.layout_size = if id.starts_with("ux-states-") {
+                Some(egui::vec2(SHEET_SIZE[0], SHEET_SIZE[1]))
+            } else if id == "21" {
                 Some(egui::vec2(NARROW_SIZE[0], NARROW_SIZE[1]))
             } else if id.starts_with("pane-docked") {
                 Some(egui::vec2(DOCKED_SIZE[0], DOCKED_SIZE[1]))
@@ -324,6 +363,10 @@ fn setup(app: &mut YaacApp, id: &str) {
         }
         app.pump_demo();
     };
+    app.ui.ux_sheet = id.strip_prefix("ux-states-").map(str::to_owned);
+    if app.ui.ux_sheet.is_some() {
+        return;
+    }
     let docked = matches!(id, "02" | "03" | "04" | "20" | "21" | "23" | "24" | "44" | "48" | "50" | "60" | "95");
     app.ui.panel = if docked { PanelMode::Docked } else { PanelMode::Pill };
     if let Some(scene) = id.strip_prefix("pane-") {
