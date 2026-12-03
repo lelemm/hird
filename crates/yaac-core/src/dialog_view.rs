@@ -132,6 +132,11 @@ pub enum Block {
     /// and an action on it), rows of 32 on a code surface that scrolls past its own max height,
     /// or a note while it reads or when it fails.
     List(ListView),
+    /// A region the renderer draws itself from what the dialog belongs to — an integrator's
+    /// layout (docs/16-external-dialogs.md), walked by the renderer's generic layout code on the
+    /// dialog tokens. Its height is measured; its controls join the dialog's Tab order where
+    /// it stands.
+    Embedded { name: String },
 }
 
 /// A list inside a dialog.
@@ -399,7 +404,7 @@ impl Block {
             Self::Selector(s) => vec![s.name.as_str()],
             Self::Check { name, .. } | Self::Disclosure { name, .. } | Self::Button { name, .. } => vec![name.as_str()],
             Self::List(l) => l.action.iter().map(|(n, _)| n.as_str()).chain(std::iter::once(l.name.as_str())).collect(),
-            Self::Prose { .. } | Self::Group { .. } | Self::Status { .. } => Vec::new(),
+            Self::Prose { .. } | Self::Group { .. } | Self::Status { .. } | Self::Embedded { .. } => Vec::new(),
         }
     }
 }
@@ -505,7 +510,9 @@ impl DialogView {
     /// field; else the primary (or the first action).
     pub fn initial_focus(&self) -> Option<String> {
         if self.destructive() {
-            return self.actions.iter().find(|a| a.kind == ActionKind::Cancel).map(|a| format!("action.{}", a.name));
+            // Cancel; without one (a pending request has Later), the last quiet action.
+            let calm = self.actions.iter().find(|a| a.kind == ActionKind::Cancel).or_else(|| self.actions.iter().rev().find(|a| a.kind == ActionKind::Quiet && !a.destructive));
+            return calm.map(|a| format!("action.{}", a.name));
         }
         let field = self.body.iter().find_map(|b| match b {
             Block::Group { value: Value::Controls { controls }, .. } => controls.iter().find_map(|c| match c {
