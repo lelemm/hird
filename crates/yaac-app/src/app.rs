@@ -3702,6 +3702,8 @@ pub(crate) fn refused_client(message: String, hub_build: Option<String>, remote:
 
 #[cfg(test)]
 pub(crate) mod tests {
+    mod input_traces;
+
     use yaac_core::demo::threads;
     use yaac_core::history::{Anchor, Place};
 

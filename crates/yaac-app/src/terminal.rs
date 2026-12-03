@@ -258,6 +258,14 @@ impl Terminals {
     }
 
     /// Whether terminal `id` asks to confirm a paste (its dialog).
+    /// Every session, in id order (the input-trace harness observes their bytes).
+    #[cfg(test)]
+    pub(crate) fn session_ids(&self) -> Vec<u64> {
+        let mut ids: Vec<u64> = self.sessions.keys().copied().collect();
+        ids.sort_unstable();
+        ids
+    }
+
     pub(crate) fn asks_paste(&self, id: u64) -> bool {
         self.sessions.get(&id).is_some_and(|s| s.paste_confirm.is_some())
     }
