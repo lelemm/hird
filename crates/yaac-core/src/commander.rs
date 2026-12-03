@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::commands::{self, Avail, Bindings, Cmd, ListRow, StepItem, StepValue};
 
 /// One result from the command table.
+#[derive(Debug)]
 pub enum Row {
     /// A command in the root catalogue.
     Cmd(ListRow),

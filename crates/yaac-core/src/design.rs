@@ -259,7 +259,7 @@ pub mod commander {
     /// Space left below the palette when its list scrolls.
     pub const BOTTOM: f32 = super::space::XL;
     /// Search row horizontal inset.
-    pub const QUERY_PAD: f32 = super::space::M;
+    pub const QUERY_PAD: f32 = super::menu::PAD + super::row::PAD_X;
 }
 
 fn type_json(t: Type) -> Value {
