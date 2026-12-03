@@ -630,7 +630,7 @@ fn a_wrapped_transcript_link_has_multiple_hits_and_one_focus_stop() {
 }
 
 fn narrow_frame(ctx: &egui::Context, app: &mut YaacApp, events: Vec<Event>) {
-    let size = Vec2::from(crate::DESKTOP_SPLIT_FIXTURE_SIZE);
+    let size = app.ui.layout_size.unwrap_or_else(|| Vec2::from(crate::DESKTOP_SPLIT_FIXTURE_SIZE));
     window_frame(ctx, app, RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)), events, ..Default::default() });
 }
 
@@ -699,7 +699,15 @@ fn narrow_tab_to_anchor(ctx: &egui::Context, app: &mut YaacApp, anchor: &str, re
 fn shell_keyboard_sweep_keeps_tab_stops_inside_their_clips() {
     // The review runner supplies the full capture index's minimum-size scene IDs. The
     // default matrix also runs in an ordinary checkout without the screenshot archive.
-    let default = "01@e-pane,05@choices@e-pane,05@unknown@e-pane,10@e-pane,19@e-pane,19@e-min,20@e-pane,25@budget@e-pane,38@attachment-scroll@e-pane,74@e-pane,86@e-pane,96@e-pane,141@e-min,143@e-min";
+    let default = concat!(
+        "01@e-pane,05@choices@e-pane,05@unknown@e-pane,10@e-pane,19@e-pane,19@e-min,20@e-pane,25@budget@e-pane,",
+        "38@attachment-scroll@e-pane,74@e-pane,86@e-pane,96@e-pane,141@e-min,143@e-min,",
+        "narrow-720x1280-chat,narrow-720x600-chat,narrow-864x600-files,narrow-959x600-browser,",
+        "narrow-960x600-browser,narrow-720x600-terminal,narrow-720x600-settings-pages,narrow-720x480-settings-keys,",
+        "narrow-720x480-notices,narrow-540x480-attachments,narrow-360x480-attachments,",
+        "narrow-360x480-settings-targets,narrow-540x600-question,narrow-720x480-dialog,",
+        "narrow-720x600-providers,narrow-540x600-large-paste,narrow-360x600-budget,narrow-540x600-command",
+    );
     let scenes = std::env::var("YAAC_KEYBOARD_SWEEP").unwrap_or_else(|_| default.to_owned());
     let mut clipped = Vec::new();
     let mut checked = 0;
@@ -751,6 +759,209 @@ fn shell_keyboard_sweep_keeps_tab_stops_inside_their_clips() {
     assert!(checked > 50, "{checked} actionable stops visited");
     assert!(clipped.is_empty(), "{checked} stops visited\n{}", clipped.join("\n"));
     eprintln!("Keyboard sweep: {checked} actionable stops in {scene_count} scenes");
+}
+
+#[test]
+fn narrow_browser_and_files_preserve_the_last_focused_view_and_draft_on_resize() {
+    for (scene, pane_control) in [("pane-wide-browser", "pane.browser.address"), ("pane-wide-files", "pane.files.row.src")] {
+        let ctx = egui::Context::default();
+        let mut app = app(&ctx);
+        crate::screenshot::setup(&mut app, scene);
+        let thread = threads::orchestrator();
+        let draft = "Continue after reviewing the project.";
+        app.client.state.drafts.entry(thread.clone()).or_default().text = draft.into();
+        app.ui.layout_size = Some(vec2(960.0, 600.0));
+        for _ in 0..8 {
+            app.pump_demo();
+            narrow_frame(&ctx, &mut app, vec![]);
+        }
+        let area = &app.browsers.areas[&thread];
+        let active = area.active;
+        let tab = format!("pane.tab.{active}");
+        let ratio = area.ratio;
+        assert!(!drawn(&ctx, "pane.tab.chat"));
+        assert!(drawn(&ctx, "shell.divider.pane"));
+        let focused = if scene == "pane-wide-browser" {
+            narrow_click(&ctx, &mut app, hit(&ctx, pane_control).center());
+            focused_control(&ctx).id
+        } else {
+            narrow_tab_to_anchor(&ctx, &mut app, pane_control, false).id
+        };
+        app.ui.layout_size = Some(vec2(959.0, 600.0));
+        for _ in 0..5 { narrow_frame(&ctx, &mut app, vec![]); }
+        assert!(!app.browsers.areas[&thread].chat);
+        assert_eq!(focused_control(&ctx).id, focused);
+        assert_eq!(app.browsers.areas[&thread].active, active);
+        assert!(!drawn(&ctx, "composer.editor"));
+        assert!(!drawn(&ctx, "shell.divider.pane"));
+        narrow_click(&ctx, &mut app, hit(&ctx, "pane.tab.chat").center());
+        assert!(app.browsers.areas[&thread].chat);
+        assert!(drawn(&ctx, "composer.editor"));
+        assert_eq!(app.client.state.drafts[&thread].text, draft);
+        narrow_click(&ctx, &mut app, hit(&ctx, &tab).center());
+        assert!(!app.browsers.areas[&thread].chat);
+        assert_eq!(app.browsers.areas[&thread].active, active);
+        app.ui.layout_size = Some(vec2(960.0, 600.0));
+        for _ in 0..5 { narrow_frame(&ctx, &mut app, vec![]); }
+        assert!(drawn(&ctx, "shell.divider.pane"));
+        assert!(drawn(&ctx, "composer.editor"));
+        assert_eq!(app.browsers.areas[&thread].ratio, ratio);
+        assert_eq!(app.client.state.drafts[&thread].text, draft);
+    }
+}
+
+#[test]
+fn narrow_conversation_remains_clickable_while_other_tabs_scroll() {
+    let ctx = egui::Context::default();
+    let mut app = app(&ctx);
+    crate::screenshot::setup(&mut app, "narrow-720x600-many-tabs");
+    let thread = threads::orchestrator();
+    for _ in 0..8 {
+        app.pump_demo();
+        narrow_frame(&ctx, &mut app, vec![]);
+    }
+    let conversation = hit(&ctx, "pane.tab.chat");
+    let pos = conversation.right_center() + vec2(36.0, 0.0);
+    let active = format!("pane.tab.{}", app.browsers.areas[&thread].active);
+    let before = hit(&ctx, &active);
+    assert!(!app.browsers.areas[&thread].chat);
+    narrow_frame(&ctx, &mut app, vec![Event::PointerMoved(pos)]);
+    for _ in 0..4 {
+        narrow_frame(&ctx, &mut app, vec![Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point, delta: vec2(400.0, 0.0), modifiers: Modifiers::NONE,
+            phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Wheel,
+        }]);
+    }
+    let after = anchors::snapshot(&ctx).get(&active).and_then(|anchor| anchor.hit);
+    assert_ne!(Some(before), after, "the file and browser tabs scroll");
+    assert_eq!(hit(&ctx, "pane.tab.chat"), conversation);
+    narrow_click(&ctx, &mut app, conversation.center());
+    assert!(app.browsers.areas[&thread].chat);
+    assert!(drawn(&ctx, "composer.editor"));
+}
+
+#[test]
+fn narrow_panel_terminal_switches_views_without_replacing_the_session() {
+    let ctx = egui::Context::default();
+    let mut app = app(&ctx);
+    crate::screenshot::terminal(&mut app, "panel-open");
+    let thread = threads::orchestrator();
+    let session = app.browsers.terms.panel(&thread).unwrap().active;
+    app.browsers.terms.focus = Some(session);
+    app.ui.layout_size = Some(vec2(1000.0, 720.0));
+    for _ in 0..7 {
+        app.pump_demo();
+        narrow_frame(&ctx, &mut app, vec![]);
+    }
+    assert_eq!(crate::preview_ui::on_screen(&app).panel, Some(session));
+    assert_eq!(focused_control(&ctx).id, crate::terminal_ui::widget_id(session));
+    let cwd = app.browsers.terms.get(session).unwrap().cwd.clone();
+    let before = app.demo.as_ref().unwrap().requests().len();
+
+    app.ui.layout_size = Some(vec2(720.0, 600.0));
+    for _ in 0..5 { narrow_frame(&ctx, &mut app, vec![]); }
+    let on_screen = crate::preview_ui::on_screen(&app);
+    assert_eq!(on_screen.panel, None);
+    assert_eq!(on_screen.tab.and_then(|(_, session)| session), Some(session));
+    assert_eq!(focused_control(&ctx).id, crate::terminal_ui::widget_id(session));
+    let tab = app.browsers.areas[&thread].active;
+    narrow_click(&ctx, &mut app, hit(&ctx, "pane.tab.chat").center());
+    assert!(drawn(&ctx, "composer.editor"));
+    assert_eq!(crate::preview_ui::on_screen(&app).tab, None);
+    narrow_click(&ctx, &mut app, hit(&ctx, &format!("pane.tab.{tab}")).center());
+    assert_eq!(crate::preview_ui::on_screen(&app).tab, Some((tab, Some(session))));
+
+    app.ui.layout_size = Some(vec2(1000.0, 720.0));
+    for _ in 0..5 { narrow_frame(&ctx, &mut app, vec![]); }
+    assert_eq!(crate::preview_ui::on_screen(&app).panel, Some(session));
+    assert!(!app.browsers.areas.contains_key(&thread));
+    assert_eq!(app.browsers.terms.panel(&thread).unwrap().tabs, [session]);
+    assert_eq!(app.browsers.terms.get(session).unwrap().cwd, cwd);
+    assert!(!app.browsers.terms.closing.contains(&session));
+    assert!(!app.demo.as_ref().unwrap().requests().into_iter().skip(before)
+        .any(|(_, method, _)| matches!(method.as_str(), "terminal/start" | "terminal/create" | "terminal/close")));
+}
+
+#[cfg(feature = "desktop")]
+#[test]
+fn narrow_request_announces_conversation_without_stealing_pane_focus() {
+    use egui::accesskit::{Live, Role};
+    use yaac_core::attention::AttentionMap;
+
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let mut app = app(&ctx);
+    crate::screenshot::setup(&mut app, "narrow-959x600-browser");
+    let thread = threads::orchestrator();
+    assert_eq!(app.client.state.selected_thread(), Some(&thread));
+    for _ in 0..7 {
+        app.pump_demo();
+        narrow_frame(&ctx, &mut app, vec![]);
+    }
+    narrow_click(&ctx, &mut app, hit(&ctx, "pane.browser.address").center());
+    let before_focus = focused_control(&ctx).id;
+    let hub = app.demo.clone().unwrap();
+    let before = hub.requests().len();
+    assert!(AttentionMap::compute(&app.client.state).of(&thread).is_none());
+    assert!(!app.browsers.areas[&thread].chat);
+
+    hub.play(Scene::Permission);
+    for _ in 0..6 { app.pump_demo(); }
+    let mut announced = false;
+    for _ in 0..4 {
+        let size = app.ui.layout_size.unwrap();
+        let mut input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)), ..Default::default() };
+        eframe::App::raw_input_hook(&mut app, &ctx, &mut input);
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut output = ctx.run_ui(input, |ui| eframe::App::ui(&mut app, ui, &mut frame));
+        output.textures_delta.clear();
+        announced |= output.platform_output.accesskit_update.is_some_and(|tree| {
+            tree.nodes.iter().any(|(_, node)| node.role() == Role::Tab
+                && node.label() == Some("Conversation")
+                && node.description() == Some("Conversation · Needs you")
+                && node.live() == Some(Live::Polite))
+        });
+    }
+    assert!(announced, "the Conversation tab reports the new request");
+    assert_eq!(focused_control(&ctx).id, before_focus);
+    assert!(!app.browsers.areas[&thread].chat);
+    assert!(AttentionMap::compute(&app.client.state).of(&thread).is_some());
+    assert!(hub.requests().into_iter().skip(before).all(|(_, method, _)| method != "request/respond"));
+
+    app.apply(vec![Action::OpenRequest(thread.clone())]);
+    assert_eq!(app.ui.focus_card.as_ref().map(|id| id.as_str()), Some("p2"));
+    for _ in 0..5 { narrow_frame(&ctx, &mut app, vec![]); }
+    assert!(app.browsers.areas[&thread].chat);
+    assert!(ids(&ctx, "transcript.card.r-perm").iter().any(|id| id.ends_with("deny")));
+    assert_ne!(focused_control(&ctx).id, before_focus);
+}
+
+#[test]
+fn narrow_settings_selects_a_different_page_and_escape_restores_the_selector() {
+    use yaac_core::settings::Page;
+    let ctx = egui::Context::default();
+    let mut app = app(&ctx);
+    crate::screenshot::setup(&mut app, "narrow-720x600-settings-pages");
+    app.ui.menu = None;
+    for _ in 0..6 {
+        app.pump_demo();
+        narrow_frame(&ctx, &mut app, vec![]);
+    }
+    let selector = hit(&ctx, "settings.page-selector");
+    assert_eq!(selector.height(), 32.0);
+    assert_ne!(app.ui.settings_page, Page::Targets);
+    narrow_click(&ctx, &mut app, selector.center());
+    assert_eq!(app.ui.menu, Some(Menu::SettingsPages));
+    narrow_key(&ctx, &mut app, Key::Home, Modifiers::NONE);
+    narrow_key(&ctx, &mut app, Key::Enter, Modifiers::NONE);
+    assert_eq!(app.ui.settings_page, Page::Targets);
+    assert_eq!(app.ui.menu, None);
+    narrow_click(&ctx, &mut app, selector.center());
+    assert_eq!(app.ui.menu, Some(Menu::SettingsPages));
+    narrow_key(&ctx, &mut app, Key::Escape, Modifiers::NONE);
+    assert!(app.ui.settings);
+    assert_eq!(app.ui.menu, None);
+    assert_eq!(focused_control(&ctx).rect, selector);
 }
 
 #[test]
@@ -937,44 +1148,181 @@ fn narrow_pane_cards_notices_and_attachments_stay_in_their_own_regions() {
             for _ in 0..4 { narrow_frame(&ctx, &mut app, Vec::new()); }
             let regions = anchors::regions(&ctx);
             assert!(regions.contains_key("pane"), "{scene} does not paint a pane");
-            let snapshot = anchors::snapshot(&ctx);
-            let foreground = anchors::foreground(&ctx);
-            violations.extend(foreground.unregistered.iter().map(|(layer, rect)| {
-                format!("{scene} has an unregistered foreground layer {layer} over chat at {rect:?}")
-            }));
-            for (id, anchor) in &snapshot {
-                if foreground.surfaces.get(id).is_some_and(|surface| {
-                    surface.policy == anchors::OverlayPolicy::PaintOnly && anchor.hit.is_some()
-                }) {
-                    violations.push(format!("{scene} {id} registers a hit"));
+            audit_regions_and_overlays(&ctx, scene, &mut violations);
+        }
+    }
+    assert!(violations.is_empty(), "{}", violations.join("\n"));
+}
+
+fn audit_regions_and_overlays(ctx: &egui::Context, scene: &str, violations: &mut Vec<String>) {
+    let regions = anchors::regions(ctx);
+    let snapshot = anchors::snapshot(ctx);
+    let foreground = anchors::foreground(ctx);
+    violations.extend(foreground.unregistered.iter().map(|(layer, rect)| {
+        format!("{scene} has an unregistered foreground layer {layer} over chat at {rect:?}")
+    }));
+    for (id, anchor) in &snapshot {
+        if foreground.surfaces.get(id).is_some_and(|surface| {
+            surface.policy == anchors::OverlayPolicy::PaintOnly && anchor.hit.is_some()
+        }) {
+            violations.push(format!("{scene} {id} registers a hit"));
+        }
+        if anchors::chat_control(id) && anchor.hit.is_some() && !foreground.surfaces.contains_key(id) {
+            for (overlay, surface) in &foreground.surfaces {
+                if surface.policy == anchors::OverlayPolicy::Clear
+                    && [anchor.hit, anchor.text].into_iter().flatten().any(|rect| surface.rect.shrink(0.05).intersect(rect).is_positive())
+                {
+                    violations.push(format!("{scene} {id} is covered by {overlay}"));
                 }
-                if anchors::chat_control(id) && anchor.hit.is_some() && !foreground.surfaces.contains_key(id) {
-                    for (overlay, surface) in &foreground.surfaces {
-                        if surface.policy == anchors::OverlayPolicy::Clear
-                            && [anchor.hit, anchor.text].into_iter().flatten().any(|rect| surface.rect.shrink(0.05).intersect(rect).is_positive())
-                        {
-                            violations.push(format!("{scene} {id} is covered by {overlay}"));
-                        }
-                    }
-                }
-                let Some(owner) = anchors::owner(id, &regions) else { continue };
-                for (part, rect) in [("visual", Some(anchor.visual)), ("hit", anchor.hit), ("text", anchor.text)] {
-                    let Some(rect) = rect else { continue };
-                    if !regions[owner].expand(0.05).contains_rect(rect) {
-                        violations.push(format!("{scene} {id}.{part} {rect:?} exceeds {owner} {:?}", regions[owner]));
-                    }
-                    if part == "hit" && matches!(owner, "composer" | "chat") {
-                        for other in ["pane", "sidebar"] {
-                            if regions.get(other).is_some_and(|r| r.shrink(0.05).intersect(rect).is_positive()) {
-                                violations.push(format!("{scene} {id}.{part} {rect:?} is under {other}"));
-                            }
-                        }
+            }
+        }
+        let Some(owner) = anchors::owner(id, &regions) else { continue };
+        for (part, rect) in [("visual", Some(anchor.visual)), ("hit", anchor.hit), ("text", anchor.text)] {
+            let Some(rect) = rect else { continue };
+            if !regions[owner].expand(0.05).contains_rect(rect) {
+                violations.push(format!("{scene} {id}.{part} {rect:?} exceeds {owner} {:?}", regions[owner]));
+            }
+            if part == "hit" && matches!(owner, "composer" | "chat") {
+                for other in ["pane", "sidebar"] {
+                    if regions.get(other).is_some_and(|r| r.shrink(0.05).intersect(rect).is_positive()) {
+                        violations.push(format!("{scene} {id}.{part} {rect:?} is under {other}"));
                     }
                 }
             }
         }
     }
+}
+
+#[test]
+fn narrow_short_attachment_retry_and_last_remove_are_reachable_after_scrolling() {
+    for scene in ["narrow-360x480-attachments", "narrow-540x480-attachments"] {
+        let ctx = egui::Context::default();
+        let mut app = app(&ctx);
+        crate::screenshot::setup(&mut app, scene);
+        for _ in 0..8 {
+            app.pump_demo();
+            narrow_frame(&ctx, &mut app, vec![]);
+        }
+        let thread = threads::billing();
+        let draft = yaac_core::attachments::DraftRef::Thread(thread.clone());
+        let editor = hit(&ctx, "composer.editor");
+        let retry = "composer.attachment.3.retry";
+        assert!(!drawn(&ctx, retry));
+        assert!(matches!(app.client.state.drafts[&thread].attachments[2].upload,
+            yaac_core::attachments::Upload::Failed { .. }));
+        let before = app.ui.applied.len();
+        narrow_tab_to_anchor(&ctx, &mut app, retry, false);
+        narrow_key(&ctx, &mut app, Key::Enter, Modifiers::NONE);
+        assert_eq!(since(&app, before).iter().filter(|action| {
+            matches!(action, Action::RetryAttachment(target, 3) if target == &draft)
+        }).count(), 1);
+        narrow_tab_to_anchor(&ctx, &mut app, "composer.attachment.6.remove", false);
+        narrow_key(&ctx, &mut app, Key::Enter, Modifiers::NONE);
+        assert_eq!(app.client.state.drafts[&thread].attachments.iter().map(|attachment| attachment.id).collect::<Vec<_>>(),
+            [1, 2, 3, 4, 5]);
+        assert_eq!(hit(&ctx, "composer.editor"), editor);
+    }
+}
+
+#[test]
+fn narrow_native_scale_and_user_zoom_keep_the_caption_inside_the_client() {
+    for native_scale in [1.0, 1.25, 1.5, 2.0] {
+        for zoom in [1.0, 1.25, 2.0] {
+            let ctx = egui::Context::default();
+            let mut app = app(&ctx);
+            crate::screenshot::setup(&mut app, "narrow-720-update");
+            app.ui.layout_size = None;
+            app.ui.font_size = crate::theme::size::UI * zoom;
+            let physical = vec2(720.0, 600.0) * native_scale;
+            let client = Rect::from_min_size(Pos2::ZERO, physical / (native_scale * zoom));
+            for _ in 0..6 {
+                app.pump_demo();
+                let mut raw = RawInput { screen_rect: Some(client), ..Default::default() };
+                raw.viewports.get_mut(&egui::ViewportId::ROOT).unwrap().native_pixels_per_point = Some(native_scale);
+                window_frame(&ctx, &mut app, raw);
+            }
+            assert_eq!(ctx.zoom_factor(), zoom);
+            let mut prior: Vec<Rect> = Vec::new();
+            for id in ["titlebar.close", "titlebar.maximize", "titlebar.minimize", "titlebar.update"] {
+                let hit = hit(&ctx, id);
+                assert!(client.contains_rect(hit), "{native_scale} × {zoom}: {id} at {hit:?}");
+                assert_eq!(hit.size(), Vec2::splat(32.0));
+                assert!(!prior.iter().any(|rect| rect.intersect(hit).is_positive()));
+                prior.push(hit);
+            }
+        }
+    }
+}
+
+#[test]
+fn narrow_workspace_matrix_keeps_required_hits_in_their_visible_regions() {
+    const CASES: &[(&str, &[&str])] = &[
+        ("narrow-720x1280-chat", &["pane.tab.chat", "composer.editor", "sidebar.bar.search"]),
+        ("narrow-720x600-chat", &["pane.tab.chat", "composer.editor", "sidebar.bar.search"]),
+        ("narrow-864x600-files", &["pane.tab.chat", "pane.files.row.src"]),
+        ("narrow-959x600-browser", &["pane.tab.chat", "pane.browser.address"]),
+        ("narrow-720x600-browser-update", &["pane.tab.chat", "pane.browser.address", "titlebar.update"]),
+        ("narrow-720x600-many-tabs", &["pane.tab.chat", "pane.browser.address"]),
+        ("narrow-720x600-settings-update", &["settings.page-selector", "settings.needs", "titlebar.update"]),
+        ("narrow-360x600-budget", &["composer.editor", "transcript.jump"]),
+        ("narrow-960x600-browser", &["pane.browser.address", "composer.editor", "shell.divider.pane"]),
+        ("narrow-720x600-terminal", &["pane.tab.chat", "terminal.search.open"]),
+        ("narrow-720x600-settings-pages", &["settings.page-selector", "settings.back", "menu.surface.settings.pages"]),
+        ("narrow-720x480-settings-keys", &["settings.page-selector", "settings.back"]),
+        ("narrow-720x480-notices", &["thread.transcript", "composer.action.stop", "composer.controls.fork", "wsl.notice.wsl-ubuntu.start"]),
+        ("narrow-540x480-attachments", &["composer.attachments.viewport", "composer.attachment.1.retry", "composer.editor"]),
+        ("narrow-360x480-attachments", &["composer.attachments.viewport", "composer.attachment.1.remove", "composer.editor"]),
+        ("narrow-360x480-settings-targets", &["settings.page-selector", "settings.back"]),
+        ("narrow-540x600-question", &["transcript.card.r-q1.question.submit", "composer.editor"]),
+    ];
+    let mut violations = Vec::new();
+    for theme in [crate::theme::ThemeChoice::Dark, crate::theme::ThemeChoice::Light] {
+        for (scene, required) in CASES {
+            let ctx = egui::Context::default();
+            let mut app = app(&ctx);
+            crate::screenshot::setup(&mut app, scene);
+            app.ui.theme = theme;
+            for _ in 0..8 {
+                app.pump_demo();
+                narrow_frame(&ctx, &mut app, vec![]);
+            }
+            let found = anchors::snapshot(&ctx);
+            for anchor in *required {
+                if !found.contains_key(*anchor) {
+                    violations.push(format!("{scene} lost {anchor}"));
+                }
+            }
+            audit_regions_and_overlays(&ctx, scene, &mut violations);
+        }
+    }
     assert!(violations.is_empty(), "{}", violations.join("\n"));
+}
+
+#[test]
+fn narrow_header_details_keep_budget_continue_reachable() {
+    let ctx = egui::Context::default();
+    let mut app = app(&ctx);
+    crate::screenshot::setup(&mut app, "narrow-360x600-budget");
+    for _ in 0..8 {
+        app.pump_demo();
+        narrow_frame(&ctx, &mut app, vec![]);
+    }
+    let thread = threads::orchestrator();
+    let root = thread.address();
+    assert!(app.client.state.budgets[&root].exhausted);
+    app.client.state.budgets.get_mut(&root).unwrap().held = Some(0);
+    narrow_frame(&ctx, &mut app, vec![]);
+    assert!(!drawn(&ctx, "thread.details.value.0"));
+    let details = hit(&ctx, "thread.details");
+    narrow_click(&ctx, &mut app, details.center());
+    assert!(drawn(&ctx, "thread.details.value.2"));
+    narrow_key(&ctx, &mut app, Key::Escape, Modifiers::NONE);
+    assert!(!drawn(&ctx, "thread.details.value.0"));
+    let before = app.ui.applied.len();
+    narrow_click(&ctx, &mut app, hit(&ctx, "thread.header.budget.continue").center());
+    assert_eq!(since(&app, before).iter().filter(|action| {
+        matches!(action, Action::ContinueBudget(address) if address == &root)
+    }).count(), 1);
 }
 
 #[test]
@@ -1108,7 +1456,10 @@ fn shell_stopped_wsl_notice_leaves_stop_picker_and_fork_reachable() {
     let target = TargetId::new("wsl-ubuntu");
     let thread = threads::fix();
     let path = "/home/dev/yaac/stopped-wsl-regression.txt";
-    for (scene, minimum) in [("19", false), ("19@e-min", true), ("19@e-pane", true), ("19@e-wide-pane", false)] {
+    for (scene, minimum) in [
+        ("19", false), ("19@e-min", true), ("19@e-pane", true), ("19@e-wide-pane", false),
+        ("narrow-720x480-notices", true),
+    ] {
         for id in ["composer.action.stop", "composer.attach.pick", "composer.controls.fork", "wsl.notice.wsl-ubuntu.start"] {
             let ctx = egui::Context::default();
             let mut app = app(&ctx);
