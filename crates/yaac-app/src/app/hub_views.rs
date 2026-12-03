@@ -86,7 +86,7 @@ impl YaacApp {
         }
         let older = matches!(&hub.outcome, yaac_core::state::HelloOutcome::HubOutdated { hub_build }
             if !hub_build.is_empty() && hub.build.as_ref() == Some(hub_build));
-        if !hub.attached && !older {
+        if hub.reconnecting || !hub.attached && !older {
             return Err("Reconnect to this hub first.");
         }
         if self.hub.as_ref().is_some_and(|hub| {

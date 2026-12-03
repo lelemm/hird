@@ -156,6 +156,50 @@ pub(crate) fn valid_model_guidance(text: &str) -> bool {
     !text.trim().is_empty()
 }
 
+/// The Settings dialogs present on the current surface, before it handles keyboard input.
+pub(crate) fn requested_dialogs(app: &YaacApp) -> impl Iterator<Item = String> {
+    use crate::app::Surface;
+    let ui = &app.ui;
+    let surface = app.surface();
+    let page = (surface == Surface::Settings).then_some(ui.settings_page);
+    let mut dialogs = Vec::new();
+    if page == Some(Page::Keyboard) && ui.set.keys.conflict.is_some() {
+        dialogs.push("keyboardConflict");
+    }
+    if page == Some(Page::Providers) && app.client.state.home_confirm.is_some() {
+        dialogs.push("providerHome");
+    }
+    if page == Some(Page::Skills) && app.catalog_settings.confirming_removal() {
+        dialogs.push("removeSkill");
+    }
+    if page == Some(Page::Advanced) && ui.set.clear_cache_confirm {
+        dialogs.push("clearCache");
+    }
+    #[cfg(feature = "hub")]
+    {
+        if page == Some(Page::Hubs) {
+            if ui.hub_remove_confirm.is_some() {
+                dialogs.push("hubRemoveSaved");
+            }
+            if app.remove_local_view().is_some() {
+                dialogs.push("retireHub");
+            }
+        }
+        if page == Some(Page::Advanced) && ui.transfer_confirm.is_some() {
+            dialogs.push("hubTransfer");
+        }
+        if (matches!(page, Some(Page::About | Page::Advanced)) || surface == Surface::Outdated)
+            && ui.pc_update_confirm.is_some() {
+            dialogs.push("hubUpdatePc");
+        }
+        if (matches!(page, Some(Page::Hubs | Page::Advanced)) || surface == Surface::Shell)
+            && ui.reclaim_confirm.is_some() {
+            dialogs.push("hubReclaim");
+        }
+    }
+    dialogs.into_iter().map(str::to_owned)
+}
+
 impl SettingsUi {
     /// Whether a target confirmation (its dialog) is pending.
     pub(crate) fn confirming(&self) -> bool {

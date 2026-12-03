@@ -189,10 +189,10 @@ fn label(ui: &mut egui::Ui, app: &mut YaacApp, s: &Section, width: f32, actions:
         ui.painter().add(egui::epaint::TextShape::new(pos, g, p.text2).with_angle(-std::f32::consts::FRAC_PI_2));
         (outer, resp)
     };
-    let resp = ux::scroll_control(ui, resp);
     let hit = Rect::from_center_size(outer.center(), vec2(CELL, outer.height()));
     let anchor = format!("sidebar.group.{}", s.id);
     let resp = if aggregate { ui.interact(hit, egui::Id::unique(&anchor), Sense::click()) } else { resp };
+    let resp = ux::scroll_control(ui, resp);
     let mut st = ux_side::state(&resp, &anchor);
     if !toggles {
         st.hovered = false;

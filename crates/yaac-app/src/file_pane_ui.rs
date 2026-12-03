@@ -924,6 +924,7 @@ fn document_menu(
     if let Some(point) = pointer.or(keyboard.then_some(start)) {
         ux_side::set_menu_anchor(ui.ctx(), egui::Rect::from_min_size(point, egui::Vec2::ZERO));
         egui::Popup::open_id(ui.ctx(), id);
+        ui.memory_mut(|memory| memory.surrender_focus(document.id));
     }
     let popup = ux_side::popup(egui::Popup::from_response(document))
         .kind(egui::PopupKind::Menu)
