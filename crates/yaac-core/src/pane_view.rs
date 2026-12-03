@@ -188,6 +188,10 @@ impl Tool {
     }
 }
 
+pub const SWITCH_BROWSER_PC: &str = "Switch the browser to this PC first";
+pub const FILES_UNAVAILABLE: &str = "The target is offline or does not offer its files";
+pub const OPEN_THREAD_FIRST: &str = "Open a thread first";
+pub const BROWSER_ADDRESS: &str = "Address";
 pub const ADDRESS_PROMPT: &str = "Enter a URL or a port";
 pub const START_SERVER: &str = "Start your dev server — it shows up here.";
 pub const LOADING: &str = "Loading…";
@@ -228,6 +232,14 @@ pub struct ServerView {
 }
 
 impl ServerView {
+    pub fn anchor(&self) -> String {
+        format!("pane.browser.server.{}", self.title)
+    }
+
+    pub fn accessible_label(&self) -> String {
+        if self.detail.is_empty() { self.title.clone() } else { format!("{} · {}", self.title, self.detail) }
+    }
+
     pub fn new(port: &PreviewPort, root: Option<&str>) -> Self {
         let url = listener_url(port);
         let title = url
@@ -417,3 +429,76 @@ pub fn paste_title(lines: usize) -> String {
 }
 
 pub const PASTE_MESSAGE: &str = "These lines will run in the terminal.";
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PaneChoice {
+    Browser,
+    Files,
+    Terminal(Option<yaac_protocol::TerminalShell>),
+    Host(yaac_protocol::attach::BrowserDevice),
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum AddPaneRow {
+    Heading { id: String, label: String },
+    Item { id: String, label: String, choice: PaneChoice, reason: Option<String> },
+}
+
+impl AddPaneRow {
+    fn item(id: &str, label: &str, choice: PaneChoice, reason: Option<String>) -> Self {
+        Self::Item { id: id.to_owned(), label: label.to_owned(), choice, reason }
+    }
+
+    fn heading(id: &str, label: &str) -> Self {
+        Self::Heading { id: id.to_owned(), label: label.to_owned() }
+    }
+}
+
+pub fn add_pane_rows(
+    browser: Option<String>,
+    files: Option<String>,
+    terminal: Option<String>,
+    host: Option<&yaac_protocol::attach::BrowserHostState>,
+    shells: &[yaac_protocol::TerminalShell],
+) -> Vec<AddPaneRow> {
+    use yaac_protocol::attach::BrowserDevice;
+    let mut rows = vec![AddPaneRow::item("pane.tab.browser", "Browser", PaneChoice::Browser, browser)];
+    if let Some(host) = host && let Some(device) = host.device {
+        let label = match device {
+            BrowserDevice::Pc => "Browser on PC",
+            BrowserDevice::Phone => "Browser on phone",
+        };
+        rows.push(AddPaneRow::heading("host", label));
+        let switch = if host.here && host.phone_available {
+            Some(("Use phone for browser", BrowserDevice::Phone))
+        } else if !host.here && host.pc_available {
+            Some(("Use this PC for browser", BrowserDevice::Pc))
+        } else {
+            None
+        };
+        if let Some((label, device)) = switch {
+            rows.push(AddPaneRow::item("pane.browser.host", label, PaneChoice::Host(device), None));
+        }
+    }
+    rows.push(AddPaneRow::item("pane.tab.files", "Files", PaneChoice::Files, files));
+    let available = terminal.is_none();
+    rows.push(AddPaneRow::item("pane.tab.terminal", TERMINAL, PaneChoice::Terminal(None), terminal));
+    if available && shells.len() > 1 {
+        rows.push(AddPaneRow::heading("shells", NEW_TERMINAL_WITH_SHELL));
+        for (i, shell) in shells.iter().enumerate() {
+            rows.push(AddPaneRow::item(
+                &format!("pane.tab.terminal.shell.{i}"),
+                &shell_label(shell, i == 0),
+                PaneChoice::Terminal(Some(shell.clone())),
+                None,
+            ));
+        }
+    }
+    rows
+}
+
+pub fn shell_label(shell: &yaac_protocol::TerminalShell, default: bool) -> String {
+    if default { format!("{} (default)", shell.name) } else { shell.name.clone() }
+}

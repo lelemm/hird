@@ -156,7 +156,7 @@ pub(crate) fn panes(ui: &mut egui::Ui, full: Rect, app: &mut crate::app::YaacApp
     ux_side::placed(crate::widgets::menu_popup(egui::Popup::menu(&plus), &app.p), plus.rect).show(|ui| {
         let key = app.client.state.selected_thread().filter(|_| !app.ui.settings).cloned();
         let reason = app.browsers.reason(&app.client, key.as_ref());
-        if let (Some(choice), Some(key)) = (crate::preview_ui::pane_menu(ui, app, key.as_ref()), &key) {
+        if let (Some(choice), Some(key)) = (crate::preview_ui::pane_menu(ui, app, key.as_ref(), plus.id), &key) {
             crate::preview_ui::add_pane_tab(app, key, choice);
         }
         if reason.is_some() && let Some(key) = key.filter(|k| crate::preview_controller::supported(&app.client, k)) {

@@ -191,6 +191,9 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("pane-wide-browser@hover", "pane"),
     ("pane-wide-browser@keyboard", "pane"),
     ("pane-wide-servers", "pane"),
+    ("pane-wide-servers@hover", "pane"),
+    ("pane-wide-servers@add", "pane"),
+    ("pane-narrow-browser@overflow", "pane"),
     ("pane-wide-empty", "pane"),
     ("pane-wide-files", "pane"),
     ("pane-wide-files@selected", "pane"),
@@ -369,7 +372,9 @@ impl Shots {
 
     #[cfg(feature = "wgpu")]
     pub(crate) fn viewport_override(&self) -> Option<egui::Vec2> {
-        self.jobs.get(self.cur).filter(|(id, ..)| *id == "64@min").map(|_| egui::Vec2::from(crate::DESKTOP_MIN_INNER_SIZE))
+        let (id, ..) = self.jobs.get(self.cur)?;
+        (id.starts_with("pane-") || id.starts_with("term-") || *id == "64@min")
+            .then(|| scene_size(id).map(egui::Vec2::from)).flatten()
     }
 
     /// Advance; returns true when every screen is written.
@@ -542,6 +547,15 @@ fn setup(app: &mut YaacApp, id: &str) {
             let anchor = yaac_core::pane_view::TabId::Tab(tab.id).anchor(yaac_core::pane_view::TabScope::Pane);
             let hovered = variant.ends_with("@hover");
             let state = yaac_core::design::Interaction { hovered, focused: !hovered, ..Default::default() };
+            crate::ux_side::set_forced(vec![(anchor, state)]);
+        }
+        "pane-wide-servers@hover" | "pane-wide-servers@add" | "pane-narrow-browser@overflow" => {
+            let open = !variant.ends_with("@hover");
+            let anchor = if variant.ends_with("@add") { "pane.add".to_owned() } else if open { "pane.browser.more".to_owned() } else {
+                let ports = &app.browsers.areas[&threads::orchestrator()].ports;
+                yaac_core::pane_view::ServerView::new(&ports[0], None).anchor()
+            };
+            let state = yaac_core::design::Interaction { hovered: !open, open, ..Default::default() };
             crate::ux_side::set_forced(vec![(anchor, state)]);
         }
         "pane-wide-diff@fold" | "pane-wide-diff@expanded" | "pane-wide-diff@side" => {

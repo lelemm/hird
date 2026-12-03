@@ -146,6 +146,14 @@ pub mod scroll {
     pub const REST_ALPHA: f32 = 0.55;
 }
 
+/// Side-pane component dimensions.
+pub mod pane {
+    pub const MENU_W: f32 = 240.0;
+    pub const TAB_MIN: f32 = 110.0;
+    pub const TAB_MAX: f32 = 200.0;
+    pub const ADDRESS_MIN: f32 = 80.0;
+}
+
 /// A shadow: offset down, blur, and black's opacity in dark and in light.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Shadow {

@@ -186,15 +186,7 @@ fn target_local(url: &Url) -> bool {
     }
 }
 
-/// URL of the listener as reached from the target.
-pub(crate) fn listener_url(port: &PreviewPort) -> String {
-    let host = match port.host.as_str() {
-        "::" | "::1" => "[::1]",
-        "0.0.0.0" | "127.0.0.1" => "localhost",
-        host => host,
-    };
-    format!("http://{host}:{}/", port.port)
-}
+pub(crate) use yaac_core::pane_view::listener_url;
 
 fn chat_fingerprint(t: &yaac_core::transcript::Transcript) -> (usize, u64) {
     let n = t.items().len();
