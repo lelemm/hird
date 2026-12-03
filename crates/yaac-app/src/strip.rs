@@ -30,7 +30,7 @@ const USAGE_H: f32 = 24.0;
 pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, now: i64, side: Rect, actions: &mut Vec<Action>) {
     let p = app.p;
     let cx = side.center().x;
-    crate::anchors::record(ui.ctx(), "shell.sidebar", ux::Painted { visual: side, hit: side, text: None });
+    crate::anchors::record(ui.ctx(), "shell.sidebar", ux_side::passive(ux::Painted { visual: side, hit: side, text: None }));
     let cell = |y: f32| Rect::from_min_size(pos2(cx - CELL / 2.0, y), vec2(CELL, CELL));
     let button = |ui: &mut egui::Ui, r: Rect, id: &str, tip: &str, glyph: char| -> egui::Response {
         let resp = ui.interact(r, egui::Id::unique(("strip", id)), Sense::click()).on_hover_text(tip);
@@ -46,7 +46,7 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, now
     // The same anchor ids as the full sidebar's (one id per control, whatever its form).
     let g = ux_side::galley(ui, "Y", ux::font(text::SECTION), p.text);
     let wm = ux_side::put(ui.painter(), g.clone(), cx - g.size().x / 2.0, side.top() + (crate::titlebar::HEIGHT - text::SECTION.line) / 2.0, text::SECTION.line, p.text);
-    crate::anchors::record(ui.ctx(), "sidebar.bar.wordmark", ux::Painted { visual: wm, hit: wm, text: Some(wm) });
+    crate::anchors::record(ui.ctx(), "sidebar.bar.wordmark", ux_side::passive(ux::Painted { visual: wm, hit: wm, text: Some(wm) }));
     let mut y = side.top() + crate::titlebar::HEIGHT;
     if button(ui, cell(y), "expand", &crate::commander::tip(app, "Expand the sidebar", Cmd::ToggleSidebar), icon::SIDEBAR_OFF).clicked() {
         app.ui.sidebar.toggle();
@@ -211,7 +211,7 @@ fn label(ui: &mut egui::Ui, app: &mut YaacApp, s: &Section, width: f32, actions:
         .align(egui::RectAlign::RIGHT_START)
         .open_bool(&mut open)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
-        .show(|ui| picked = ux_side::menu_body(ui, &p, egui::Id::unique(("strip-group-menu", s.id.as_str())), &entries, 180.0).is_some());
+        .show(|ui| picked = ux_side::menu_body(ui, &p, egui::Id::unique(("strip-group-menu", s.id.as_str())), &entries, 180.0, resp.id).is_some());
     if picked {
         actions.push(new);
     }
@@ -257,7 +257,7 @@ fn status(ui: &mut egui::Ui, app: &mut YaacApp, now: i64, cx: f32, bottom: f32, 
     let mut demo = false;
     ux_side::popup(egui::Popup::from_toggle_button_response(&resp)).align(egui::RectAlign::RIGHT_END).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
         ux_side::surface_frame(&p, space::S).show(ui, |ui| {
-            demo = crate::sidebar::status_popover(ui, app, &panel, actions);
+            demo = crate::sidebar::status_popover(ui, app, &panel, resp.id, actions);
         });
     });
     if demo {

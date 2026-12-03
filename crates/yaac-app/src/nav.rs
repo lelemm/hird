@@ -98,26 +98,40 @@ fn menu(ui: &mut egui::Ui, app: &mut YaacApp, button: egui::Rect, forward: bool,
         return;
     }
     let ctx = ui.ctx().clone();
-    let (down, up, enter, esc) = ctx.input_mut(|i| {
+    // The menus' keyboard (ruling D7): Up and Down wrap, Home and End, Enter or Space opens
+    // the place under the cursor, Esc closes and gives the button the focus back.
+    let (down, up, home, end, enter, esc) = ctx.input_mut(|i| {
+        let n = egui::Modifiers::NONE;
         (
-            i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
-            i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
-            i.consume_key(egui::Modifiers::NONE, egui::Key::Enter),
-            i.consume_key(egui::Modifiers::NONE, egui::Key::Escape),
+            i.consume_key(n, egui::Key::ArrowDown),
+            i.consume_key(n, egui::Key::ArrowUp),
+            i.consume_key(n, egui::Key::Home),
+            i.consume_key(n, egui::Key::End),
+            i.consume_key(n, egui::Key::Enter) | i.consume_key(n, egui::Key::Space),
+            i.consume_key(n, egui::Key::Escape),
         )
     });
+    let last = rows.len() - 1;
+    let at = app.ui.nav_sel.min(last);
     if down {
-        app.ui.nav_sel = (app.ui.nav_sel + 1).min(rows.len() - 1);
+        app.ui.nav_sel = if at == last { 0 } else { at + 1 };
     }
     if up {
-        app.ui.nav_sel = app.ui.nav_sel.saturating_sub(1);
+        app.ui.nav_sel = if at == 0 { last } else { at - 1 };
+    }
+    if home {
+        app.ui.nav_sel = 0;
+    }
+    if end {
+        app.ui.nav_sel = last;
     }
     if esc {
         app.ui.nav_menu = None;
+        ctx.memory_mut(|m| m.request_focus(egui::Id::unique(("nav", if forward { "forward" } else { "back" }))));
         return;
     }
     if enter {
-        actions.push(Action::Nav(rows[app.ui.nav_sel.min(rows.len() - 1)].0));
+        actions.push(Action::Nav(rows[app.ui.nav_sel.min(last)].0));
         app.ui.nav_menu = None;
         return;
     }
@@ -130,7 +144,7 @@ fn menu(ui: &mut egui::Ui, app: &mut YaacApp, button: egui::Rect, forward: bool,
         .order(egui::Order::Foreground)
         .fixed_pos(pos2(button.left(), button.bottom() + space::XS))
         .show(&ctx, |ui| {
-            if let Some(i) = crate::ux_side::menu_body(ui, &p, egui::Id::unique(("nav-menu-rows", forward)), &entries, MENU_W) {
+            if let Some(i) = crate::ux_side::menu_body(ui, &p, egui::Id::unique(("nav-menu-rows", forward)), &entries, MENU_W, egui::Id::unique(("nav", if forward { "forward" } else { "back" }))) {
                 actions.push(Action::Nav(rows[i].0));
             }
         });

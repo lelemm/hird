@@ -127,7 +127,7 @@ fn hub_switcher(ui: &mut egui::Ui, app: &mut YaacApp, rect: Rect, actions: &mut 
     entries.push(Entry::Gap);
     entries.push(Entry::Item(MenuRow::new("Hubs…")));
     ux_side::popup(egui::Popup::from_response(&resp)).kind(egui::PopupKind::Menu).open_bool(&mut open).close_behavior(egui::PopupCloseBehavior::CloseOnClick).show(|ui| {
-        match ux_side::menu_body(ui, &p, egui::Id::unique("hub-switcher-menu"), &entries, 280.0) {
+        match ux_side::menu_body(ui, &p, egui::Id::unique("hub-switcher-menu"), &entries, 280.0, resp.id) {
             Some(i) if i < rows.len() => {
                 if !rows[i].selected {
                     actions.push(Action::SelectHub(rows[i].index));
@@ -149,7 +149,7 @@ const BOLD_CAPTION: yaac_core::design::Type = yaac_core::design::Type { bold: tr
 pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, now: i64, side: Rect, actions: &mut Vec<Action>) {
     // A fresh install: just the name, a disabled search field, and the footer (screen 07).
     let fresh = yaac_core::first_run::is_first_run(&app.client.state);
-    crate::anchors::record(ui.ctx(), "shell.sidebar", Painted { visual: side, hit: side, text: None });
+    crate::anchors::record(ui.ctx(), "shell.sidebar", ux_side::passive(Painted { visual: side, hit: side, text: None }));
     let bar = Rect::from_min_size(side.min, vec2(side.width(), crate::titlebar::HEIGHT));
     top_bar(ui, app, map, now, bar, fresh, actions);
     let search = Rect::from_min_size(pos2(side.left() + INSET, bar.bottom()), vec2(side.width() - INSET * 2.0, control::HEIGHT));
@@ -191,7 +191,7 @@ fn top_bar(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, now: i64, b
     let p = app.p;
     let cy = bar.center().y;
     let wm = ux_side::wordmark(ui, &p, bar.left() + INSET + row::PAD_X, cy);
-    crate::anchors::record(ui.ctx(), "sidebar.bar.wordmark", Painted { visual: wm, hit: wm, text: Some(wm) });
+    crate::anchors::record(ui.ctx(), "sidebar.bar.wordmark", ux_side::passive(Painted { visual: wm, hit: wm, text: Some(wm) }));
     if fresh {
         return;
     }
@@ -258,7 +258,7 @@ fn overflow(ui: &mut egui::Ui, app: &mut YaacApp, rect: Rect, needs: usize, acti
         Entry::Item(MenuRow { disabled: !fwd, ..MenuRow::new("Forward").trailing(key(Cmd::Forward)) }),
         Entry::Item(MenuRow { disabled: needs == 0, ..MenuRow::new(NeedsCycle::tooltip(needs.max(1))).trailing(key(Cmd::NeedsNext)) }),
     ];
-    ux_side::popup(egui::Popup::menu(&resp)).show(|ui| match ux_side::menu_body(ui, &p, egui::Id::unique("sidebar-overflow-menu"), &entries, 220.0) {
+    ux_side::popup(egui::Popup::menu(&resp)).show(|ui| match ux_side::menu_body(ui, &p, egui::Id::unique("sidebar-overflow-menu"), &entries, 220.0, resp.id) {
         Some(0) => actions.push(Action::Nav(-1)),
         Some(1) => actions.push(Action::Nav(1)),
         Some(2) => actions.push(Action::NeedsNext),
@@ -520,7 +520,7 @@ pub(crate) fn row_menu(ui: &egui::Ui, app: &mut YaacApp, key: &yaac_core::Thread
         .open_bool(&mut open)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
         .show(|ui| {
-            picked = ux_side::menu_body(ui, &p, egui::Id::unique(("thread-menu", key.to_string())), &entries, 200.0).and_then(|i| acts[i]);
+            picked = ux_side::menu_body(ui, &p, egui::Id::unique(("thread-menu", key.to_string())), &entries, 200.0, resp.id).and_then(|i| acts[i]);
         });
     if let Some(a) = picked {
         run_menu_action(app, ui.ctx(), key, a, actions);
@@ -598,7 +598,9 @@ fn footer(ui: &mut egui::Ui, app: &mut YaacApp, now: i64, rect: Rect, actions: &
     }
     // The cluster's plate starts where Settings' ends: 12 + 8 (more than 16) between the
     // label and the cluster's content.
-    status(ui, app, now, Rect::from_min_max(pos2(settings.right(), rect.top()), rect.max), actions);
+    // Its content ends at width − 20 like every trailing item; the plate reaches 4 past it.
+    let right = rect.right() - (row::PAD_X - yaac_core::design::usage::PAD);
+    status(ui, app, now, Rect::from_min_max(pos2(settings.right(), rect.top()), pos2(right, rect.bottom())), actions);
 }
 
 /// The footer's right control, ending at `room`'s right edge (its content at width − 20); it
@@ -627,7 +629,7 @@ fn status(ui: &mut egui::Ui, app: &mut YaacApp, now: i64, room: Rect, actions: &
     let mut demo = false;
     popup.show(|ui| {
         ux_side::surface_frame(&p, space::S).show(ui, |ui| {
-            demo = status_popover(ui, app, &panel, actions);
+            demo = status_popover(ui, app, &panel, resp.id, actions);
         });
     });
     if demo {
@@ -642,7 +644,7 @@ fn status(ui: &mut egui::Ui, app: &mut YaacApp, now: i64, room: Rect, actions: &
 /// The popover's content: each account (glyph, every window's bar and exact value, its
 /// tooltip lines with resets and targets), the hub and each target, the outdated components,
 /// and the demo's "Play the story". Returns whether "Play the story" was chosen.
-pub(crate) fn status_popover(ui: &mut egui::Ui, app: &YaacApp, panel: &yaac_core::limits::Panel, actions: &mut Vec<Action>) -> bool {
+pub(crate) fn status_popover(ui: &mut egui::Ui, app: &YaacApp, panel: &yaac_core::limits::Panel, trigger: egui::Id, actions: &mut Vec<Action>) -> bool {
     let p = app.p;
     let w = 300.0;
     ui.set_width(w);
@@ -687,24 +689,30 @@ pub(crate) fn status_popover(ui: &mut egui::Ui, app: &YaacApp, panel: &yaac_core
         let word = if t.connected() { "connected" } else { "not connected" };
         line(ui, &format!("{} · {word}", t.entry.name), p.text2);
     }
-    // Components older than this build (D135): "2 to update", which opens the list in
-    // Settings → About.
+    // Its actions, a flat menu's rows with its keyboard: the components older than this build
+    // (D135), "2 to update", which opens the list in Settings → About; the demo's story.
     let n = yaac_core::components::outdated(&app.client.state, crate::BUILD);
+    let mut entries = Vec::new();
+    let mut what = Vec::new();
     if n > 0 {
-        ui.add_space(space::S);
-        let (r, resp) = ui.allocate_exact_size(vec2(w, row::ONE), Sense::click());
-        ux::line_row(ui, &p, r, ux::interaction(&resp), &ux::LineRow { lead: ux::Lead::Mark(Mark::Failed), label: &format!("{n} to update"), trailing: None, depth: 0 });
-        if resp.on_hover_text("Some of YAAC's components are older than this build. Show them").clicked() {
-            actions.push(Action::Settings(true));
-            actions.push(Action::SettingsPage(yaac_core::settings::Page::About));
-        }
+        entries.push(Entry::Item(MenuRow { reason: Some("Some of YAAC's components are older than this build. Show them".into()), ..MenuRow::new(format!("{n} to update")) }));
+        what.push(true);
+    }
+    if app.demo.is_some() {
+        entries.push(Entry::Item(MenuRow::new("Play the story")));
+        what.push(false);
     }
     let mut demo = false;
-    if app.demo.is_some() {
+    if !entries.is_empty() {
         ui.add_space(space::S);
-        let (r, resp) = ui.allocate_exact_size(vec2(w, row::ONE), Sense::click());
-        ux::line_row(ui, &p, r, ux::interaction(&resp), &ux::LineRow { lead: ux::Lead::None, label: "Play the story", trailing: None, depth: 0 });
-        demo = resp.clicked();
+        match ux_side::menu_list(ui, &p, egui::Id::unique("status-popover-actions"), &entries, w, trigger).map(|i| what[i]) {
+            Some(true) => {
+                actions.push(Action::Settings(true));
+                actions.push(Action::SettingsPage(yaac_core::settings::Page::About));
+            }
+            Some(false) => demo = true,
+            None => {}
+        }
     }
     demo
 }
@@ -755,7 +763,11 @@ fn search_field(ui: &mut egui::Ui, app: &mut YaacApp, rect: Rect, enabled: bool)
     if focused {
         ux::focus_ring(ui.painter(), rect, p.focus);
     }
-    crate::anchors::record(ui.ctx(), "sidebar.search", Painted { visual: rect, hit: rect, text: Some(r.rect) });
+    // Its text box: the ink of what is drawn, the query or the placeholder.
+    let shown = if app.ui.search.is_empty() { "Search…" } else { app.ui.search.as_str() };
+    let g = ux_side::galley(ui, shown, ux::font(text::UI), p.text);
+    let ink = Rect::from_min_size(pos2(edit.left(), rect.center().y - g.size().y / 2.0), vec2(g.size().x.min(edit.width()), g.size().y));
+    crate::anchors::record(ui.ctx(), "sidebar.search", Painted { visual: rect, hit: rect, text: Some(ink) });
     if !enabled {
         return;
     }
@@ -793,7 +805,7 @@ fn search_field(ui: &mut egui::Ui, app: &mut YaacApp, rect: Rect, enabled: bool)
     ];
     ux_side::popup(egui::Popup::from_response(&resp)).kind(egui::PopupKind::Menu).open_bool(&mut open).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
         let g = &mut app.ui.grouping;
-        match ux_side::menu_body(ui, &p, egui::Id::unique("grouping-menu"), &entries, 200.0) {
+        match ux_side::menu_body(ui, &p, egui::Id::unique("grouping-menu"), &entries, 200.0, resp.id) {
             Some(1) => g.machine = !g.machine,
             Some(2) => g.project = !g.project,
             Some(3) => g.worktree = !g.worktree,
@@ -825,7 +837,7 @@ fn search_field(ui: &mut egui::Ui, app: &mut YaacApp, rect: Rect, enabled: bool)
     let n = Order::ALL.len();
     ux_side::popup(egui::Popup::from_response(&resp)).kind(egui::PopupKind::Menu).open_bool(&mut open).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
         let o = &mut app.ui.ordering;
-        match ux_side::menu_body(ui, &p, egui::Id::unique("ordering-menu"), &entries, 290.0) {
+        match ux_side::menu_body(ui, &p, egui::Id::unique("ordering-menu"), &entries, 290.0, resp.id) {
             Some(i) if (1..=n).contains(&i) => o.order = Order::ALL[i - 1],
             Some(i) if i == n + 2 => o.unseen_first = !o.unseen_first,
             Some(i) if i == n + 3 => o.needs_first = !o.needs_first,
@@ -870,7 +882,12 @@ fn header(ui: &mut egui::Ui, app: &mut YaacApp, s: &Section, rect: Rect, actions
         menu: has_menu,
     };
     let painted = ux_side::group_head(ui, &p, rect, st, &g);
-    ux_side::record_visible(ui, anchor, painted.whole);
+    // A header that neither toggles nor has a menu is a label.
+    if can_toggle || has_menu {
+        ux_side::record_visible(ui, anchor, painted.whole);
+    } else {
+        ux_side::record_visible(ui, anchor, ux_side::passive(painted.whole));
+    }
     if let Some(word) = &view.connection_detail {
         let _ = resp.clone().on_hover_text(match &h.machine {
             Some(m) => format!("{m} · {word}"),
@@ -971,7 +988,7 @@ fn header_menu(app: &mut YaacApp, s: &Section, h: &yaac_core::sidebar::Header, r
         .open_bool(&mut open)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
         .show(|ui| {
-            picked = ux_side::menu_body(ui, &p, egui::Id::unique(("header-menu", s.id.as_str())), &entries, 200.0);
+            picked = ux_side::menu_body(ui, &p, egui::Id::unique(("header-menu", s.id.as_str())), &entries, 200.0, resp.id);
         });
     let mut create = None;
     match picked.and_then(|i| does[i].as_ref()) {
@@ -1294,7 +1311,7 @@ fn selection_menu(ui: &egui::Ui, app: &mut YaacApp, key: &yaac_core::ThreadKey, 
         .open_bool(&mut open)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
         .show(|ui| {
-            picked = ux_side::menu_body(ui, &p, egui::Id::unique(("selection-menu", key.to_string())), &entries, 200.0);
+            picked = ux_side::menu_body(ui, &p, egui::Id::unique(("selection-menu", key.to_string())), &entries, 200.0, resp.id);
         });
     let unmute = usize::from(any_muted);
     match picked {
@@ -1329,7 +1346,7 @@ pub(crate) fn demo_menu(_ui: &mut egui::Ui, app: &mut YaacApp, resp: &egui::Resp
         .align(egui::RectAlign::TOP_END)
         .open_bool(&mut open)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
-        .show(|ui| match ux_side::menu_body(ui, &p, egui::Id::unique("demo-menu"), &entries, 320.0) {
+        .show(|ui| match ux_side::menu_body(ui, &p, egui::Id::unique("demo-menu"), &entries, 320.0, resp.id) {
             Some(i) if (1..=n).contains(&i) => actions.push(Action::Scene(yaac_core::demo::Scene::ALL[i - 1])),
             Some(i) if i == n + 2 => actions.push(Action::StreamReply),
             Some(i) if i == n + 3 => actions.push(Action::DemoReset),

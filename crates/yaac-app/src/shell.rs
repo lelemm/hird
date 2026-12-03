@@ -93,7 +93,7 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, now
     }
     let draw_dock = |ui: &mut egui::Ui, app: &mut YaacApp, panel: &yaac_core::agents::AgentsPanel, rect: egui::Rect, content: egui::Rect, actions: &mut Vec<Action>| {
         ui.painter().rect_filled(rect, 0.0, p.panel);
-        crate::anchors::record(ui.ctx(), "agents.dock", crate::ux::Painted { visual: rect, hit: rect, text: None });
+        crate::anchors::record(ui.ctx(), "agents.dock", crate::ux_side::passive(crate::ux::Painted { visual: rect, hit: rect, text: None }));
         // The dock lays out its own rows: content at its left edge + 20, like the sidebar.
         let hovered = ui.scope_builder(egui::UiBuilder::new().max_rect(content).id_salt("agents-docked"), |ui| {
             ui.set_clip_rect(rect);

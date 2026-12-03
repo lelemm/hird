@@ -59,7 +59,7 @@ pub(crate) fn link(ui: &mut egui::Ui, app: &mut YaacApp, key: &ThreadKey, b: &Pr
             .open_bool(&mut open)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
             .show(|ui| {
-                picked = crate::ux_side::menu_body(ui, &p, id.with("menu"), &entries, 160.0).map(|i| items[i].action);
+                picked = crate::ux_side::menu_body(ui, &p, id.with("menu"), &entries, 160.0, resp.id).map(|i| items[i].action);
             });
         match picked {
             Some(BadgeAction::Create) => actions.push(Action::OpenCreatePr(key.clone())),

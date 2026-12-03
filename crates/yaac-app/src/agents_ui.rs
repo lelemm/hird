@@ -312,7 +312,7 @@ pub(crate) fn floating(ctx: &egui::Context, app: &mut YaacApp, thread: Rect, pan
                     for (heading, rows) in &all {
                         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), CARD_HEAD), Sense::hover());
                         let painted = ux_side::caption_label(ui, &p, r.shrink2(vec2(CARD_ROW_INSET, 0.0)), heading);
-                        ux_side::record_visible(ui, format!("agents.section.{}", section_id(heading)), painted);
+                        ux_side::record_visible(ui, format!("agents.section.{}", section_id(heading)), ux_side::passive(painted));
                         for &row in rows {
                             let (outer, _) = ui.allocate_exact_size(vec2(ui.available_width(), CARD_ROW), Sense::hover());
                             let r = outer.shrink2(vec2(CARD_ROW_INSET, 0.0));
@@ -677,7 +677,7 @@ pub(crate) fn docked(ui: &mut egui::Ui, app: &mut YaacApp, panel: &AgentsPanel, 
     let head = Rect::from_min_size(area.min, vec2(area.width(), yaac_core::design::shell::TITLEBAR));
     let tg = ux_side::galley(ui, "Related agents", ux::font(text::SECTION), p.text);
     let tr = ux_side::put(ui.painter(), tg, content_x, head.center().y - text::SECTION.line / 2.0, text::SECTION.line, p.text);
-    crate::anchors::record(ui.ctx(), "agents.title", Painted { visual: tr, hit: tr, text: Some(tr) });
+    crate::anchors::record(ui.ctx(), "agents.title", ux_side::passive(Painted { visual: tr, hit: tr, text: Some(tr) }));
     let size = ux_side::quiet_size(ui, "Undock");
     let ur = Rect::from_min_size(pos2(head.right() - inset - size.x, head.center().y - size.y / 2.0), size);
     let resp = ui.interact(ur, egui::Id::unique("agents-undock"), Sense::click()).on_hover_text("Back to the pill");
@@ -738,7 +738,7 @@ pub(crate) fn docked(ui: &mut egui::Ui, app: &mut YaacApp, panel: &AgentsPanel, 
                 *first = false;
                 let (r, _) = ui.allocate_exact_size(vec2(w, rowm::ONE), Sense::hover());
                 let painted = ux_side::caption_label(ui, &p, r.shrink2(vec2(inset, 0.0)), label);
-                ux_side::record_visible(ui, format!("agents.section.{id}"), painted);
+                ux_side::record_visible(ui, format!("agents.section.{id}"), ux_side::passive(painted));
             };
             let mut rows = |ui: &mut egui::Ui, app: &mut YaacApp, list: &[&AgentRow], hovered: &mut Option<yaac_core::ThreadKey>| {
                 for row in list {
@@ -758,7 +758,7 @@ pub(crate) fn docked(ui: &mut egui::Ui, app: &mut YaacApp, panel: &AgentsPanel, 
             let sb = yaac_core::row_view::spawned_by(panel);
             let (r, _) = ui.allocate_exact_size(vec2(w, rowm::ONE), Sense::hover());
             let painted = ux_side::caption_label(ui, &p, r.shrink2(vec2(inset, 0.0)), &sb.text);
-            crate::anchors::record(ui.ctx(), "agents.section.spawned-by", painted);
+            ux_side::record_visible(ui, "agents.section.spawned-by", ux_side::passive(painted));
             if let (Some(title), Some(t)) = (&sb.link, painted.text) {
                 let room = r.right() - inset - rowm::PAD_X - t.right() - space::XS;
                 let g = ux_side::elided(ui, title, &ux::font(yaac_core::design::Type { bold: true, ..text::CAPTION }), p.text, room);
