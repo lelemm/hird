@@ -75,12 +75,24 @@ pub(crate) enum Clip {
 /// window when Ctrl+V was pressed. A reply is delivered only while the same widget has the
 /// keyboard under the same dialog (or none) — never to whatever has the focus when the
 /// clipboard answers.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub(crate) struct PasteTarget {
     pub focus: Option<egui::Id>,
     /// The dialog and its opening (a reopened dialog of the same kind is another instance).
     pub dialog: Option<(String, u64)>,
+    /// The composer's selection (char range) when the paste was asked for: what an explicit
+    /// "Paste as text" replaces. Not part of the destination.
+    pub selection: Option<(usize, usize)>,
 }
+
+/// The destination: the widget and the dialog opening (the selection is not part of it).
+impl PartialEq for PasteTarget {
+    fn eq(&self, other: &Self) -> bool {
+        self.focus == other.focus && self.dialog == other.dialog
+    }
+}
+
+impl Eq for PasteTarget {}
 
 /// A worker's result.
 #[derive(Debug)]

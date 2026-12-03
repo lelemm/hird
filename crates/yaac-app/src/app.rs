@@ -183,7 +183,7 @@ pub(crate) struct UiState {
     /// the modifier changes after its last pointer event): set aside by the input hook and
     /// delivered at the start of the frame's next pass, once the click has taken effect
     /// ([`YaacApp::split_after_click`]). It never outlives the frame.
-    pub after_click: Vec<egui::Event>,
+    pub after_click: Vec<(egui::Event, Option<crate::files::PasteTarget>)>,
     /// The commands the window's shortcuts matched this pass, run at its end
     /// ([`YaacApp::run_shortcuts`]): each with whether it may put the caret in a composer, and
     /// the request card that had the focus.
@@ -1354,25 +1354,27 @@ impl YaacApp {
     /// window, else the focused widget, else the shortcut dispatcher — as if typed after the
     /// click. Nothing crosses a frame, nothing is reordered; a click is handled with the
     /// modifiers it was made with (a Shift released after it is applied after it).
-    pub(crate) fn split_after_click(&mut self, raw: &mut egui::RawInput) {
+    pub(crate) fn split_after_click(&mut self, ctx: &egui::Context, events: Vec<(egui::Event, Option<crate::files::PasteTarget>)>, raw: &mut egui::RawInput) {
         debug_assert!(self.ui.after_click.is_empty(), "the input set aside after a click never outlives its frame");
-        let left = std::mem::take(&mut self.ui.after_click);
-        if !left.is_empty() {
-            let mut first = left;
-            first.append(&mut raw.events);
-            raw.events = first;
-        }
-        let Some(first) = raw.events.iter().position(|e| matches!(e, egui::Event::PointerButton { .. } | egui::Event::MouseWheel { .. })) else { return };
-        let last_pointer = raw.events.iter().rposition(pointer_event).unwrap_or(first);
+        self.ui.after_click.clear();
+        let owner = self.paste_owner(ctx);
+        let first = events.iter().position(|(e, _)| matches!(e, egui::Event::PointerButton { .. } | egui::Event::MouseWheel { .. }));
+        let last_pointer = events.iter().rposition(|(e, _)| pointer_event(e)).unwrap_or(0);
         let (mut now, mut after) = (Vec::new(), Vec::new());
-        for (i, e) in std::mem::take(&mut raw.events).into_iter().enumerate() {
+        for (i, (e, target)) in events.into_iter().enumerate() {
             let modifier_for_a_click = matches!(e, egui::Event::ModifiersChanged(_)) && i < last_pointer;
-            if i > first && !pointer_event(&e) && !modifier_for_a_click {
-                after.push(e);
-            } else {
+            if first.is_some_and(|f| i > f) && !pointer_event(&e) && !modifier_for_a_click {
+                after.push((e, target));
+            } else if target.as_ref().is_none_or(|t| *t == owner) {
+                // Before the click: a clipboard reply is checked against who holds the keyboard
+                // as the frame starts, and dropped if that is not its destination.
                 now.push(e);
             }
         }
+        // A cancel in the set-aside part: the frame's dialog outcome counts it (`settle`).
+        let esc = after.iter().any(|(e, _)| matches!(e, egui::Event::Key { key: egui::Key::Escape, pressed: true, modifiers, .. } if modifiers.is_none()));
+        let clicked_cancel = crate::ux_dialog::pointer_cancel(ctx, &now);
+        crate::ux_dialog::note_frame_cancel(ctx, esc || clicked_cancel);
         raw.events = now;
         self.ui.after_click = after;
     }
@@ -1387,11 +1389,23 @@ impl YaacApp {
         }
         if ctx.current_pass_index() == 0 {
             ctx.request_discard("the input after a click is routed once the click has taken effect");
-            if ctx.will_discard() {
-                return;
+            if !ctx.will_discard() {
+                // No further pass: the input cannot follow the click's effects, so it is dropped
+                // (and the window drawn again) — never routed from the state before the click.
+                self.ui.after_click.clear();
+                ctx.request_repaint();
             }
+            return;
         }
         let events = std::mem::take(&mut self.ui.after_click);
+        // The closing batch is its dialog's: a dialog shown in the frame's first pass that the
+        // click closed takes the rest of the frame's input with it — nothing is typed behind.
+        if crate::ux_dialog::any_open(ctx) && self.requested_dialogs().is_empty() {
+            return;
+        }
+        // A clipboard reply among it goes only to its destination, checked now — after the click.
+        let owner = self.paste_owner(ctx);
+        let events: Vec<egui::Event> = events.into_iter().filter(|(_, t)| t.as_ref().is_none_or(|t| *t == owner)).map(|(e, _)| e).collect();
         ctx.input_mut(|i| {
             for e in &events {
                 match e {
@@ -1583,6 +1597,9 @@ impl YaacApp {
     /// The window on an egui context (the real one, or a headless one in tests).
     pub(crate) fn from_ctx(egui_ctx: &egui::Context, launch: crate::Launch) -> Self {
         let cc = Cc { egui_ctx: egui_ctx.clone() };
+        // The settle bound, before the first frame (egui reads it as a frame starts): a click's
+        // pass, the keys after it, a new dialog's sizing and its opening focus.
+        cc.egui_ctx.options_mut(|o| o.max_passes = std::num::NonZeroUsize::new(4).expect("four"));
         theme::install_fonts(&cc.egui_ctx);
         theme::apply(&cc.egui_ctx, &Palette::DARK);
         theme::apply(&cc.egui_ctx, &Palette::LIGHT);
@@ -2575,7 +2592,8 @@ impl YaacApp {
                         } else if lp.target.is_some() {
                             // An explicit choice: the text goes once into the draft that asked,
                             // over the selection its composer holds — not through the focus.
-                            self.insert_into_draft(&lp.draft, &lp.text);
+                            let selection = lp.target.as_ref().and_then(|t| t.selection);
+                            self.insert_into_draft(&lp.draft, &lp.text, selection);
                         } else {
                             // The WPF shell inserts it into the box that asked itself.
                             self.files.paste_events.push((None, egui::Event::Paste(lp.text)));
@@ -3118,15 +3136,28 @@ impl YaacApp {
 
     /// Inserts `text` into draft `d` over the selection its composer holds (the caret if
     /// none; the end if the composer was never drawn), and puts the caret after it.
-    pub(crate) fn insert_into_draft(&mut self, d: &DraftRef, text: &str) {
+    pub(crate) fn insert_into_draft(&mut self, d: &DraftRef, text: &str, selection: Option<(usize, usize)>) {
         let id = crate::composer::composer_id(d);
         let mut state = egui::TextEdit::load_state(&self.ctx, id).unwrap_or_default();
-        let len = self.client.draft(d).map_or(0, |x| x.text.chars().count());
-        let (start, end) = state.cursor.char_range().map_or((len, len), |r| {
+        let before = self.client.draft(d).map(|x| x.text.clone()).unwrap_or_default();
+        let len = before.chars().count();
+        // The selection when the paste was asked for (a later click may have collapsed the
+        // composer's), else the composer's own, else the end.
+        let current = state.cursor.char_range().map(|r| {
             let (a, b): (usize, usize) = (r.primary.index.into(), r.secondary.index.into());
             (a.min(b), a.max(b))
         });
+        let (start, end) = selection.or(current).map_or((len, len), |(a, b)| (a.min(len), b.min(len)));
         if let Some(caret) = self.client.replace_in_draft(d, start, end, text) {
+            // One undoable edit: Undo returns exactly the draft and selection before it.
+            let was = if start == end {
+                egui::text::CCursorRange::one(egui::text::CCursor::new(start))
+            } else {
+                egui::text::CCursorRange::two(egui::text::CCursor::new(start), egui::text::CCursor::new(end))
+            };
+            let mut undoer = state.undoer();
+            undoer.add_undo(&(was, before));
+            state.set_undoer(undoer);
             state.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(caret))));
             state.store(&self.ctx, id);
             self.client.draft_changed(d);
@@ -3137,7 +3168,15 @@ impl YaacApp {
     /// Who holds the keyboard now, as a paste destination: the focused widget and the dialog
     /// that owns the window.
     pub(crate) fn paste_owner(&self, ctx: &egui::Context) -> crate::files::PasteTarget {
-        crate::files::PasteTarget { focus: ctx.memory(|m| m.focused()), dialog: crate::ux_dialog::top_open(ctx) }
+        let focus = ctx.memory(|m| m.focused());
+        // The composer's selection, if the composer holds the keyboard.
+        let selection = self.open_composer().filter(|d| focus == Some(crate::composer::composer_id(d))).and_then(|d| {
+            egui::TextEdit::load_state(ctx, crate::composer::composer_id(&d)).and_then(|s| s.cursor.char_range()).map(|r| {
+                let (a, b): (usize, usize) = (r.primary.index.into(), r.secondary.index.into());
+                (a.min(b), a.max(b))
+            })
+        });
+        crate::files::PasteTarget { focus, dialog: crate::ux_dialog::top_open(ctx), selection }
     }
 
     /// Request a clipboard read for a known draft, independent of widget focus.
@@ -3423,28 +3462,22 @@ impl eframe::App for YaacApp {
                 }
             }
         }
-        // A clipboard reply goes only to the destination that asked, if it still holds the
-        // keyboard (the same widget, under the same dialog or none); otherwise it is dropped.
-        let owner = self.paste_owner(_ctx);
+        // The OS's answers to the RequestPastes the window sent, each paired with the destination
+        // queued then (validated where it is delivered: `split_after_click`).
         let os = &mut self.ui.os_pastes;
-        raw.events.retain(|e| {
-            if !matches!(e, egui::Event::Paste(_)) {
-                return true;
-            }
-            // The OS's answer to a RequestPaste the window sent, for the destination queued then.
-            os.pop_front().is_none_or(|t| t.is_none_or(|t| t == owner))
-        });
-        // Validated against who holds the keyboard as the frame starts, they go first — before
-        // any click of this frame moves the focus.
-        let mut replies: Vec<egui::Event> = std::mem::take(&mut self.files.paste_events).into_iter().filter(|(t, _)| t.as_ref().is_none_or(|t| *t == owner)).map(|(_, e)| e).collect();
-        if !replies.is_empty() {
-            replies.append(&mut raw.events);
-            raw.events = replies;
-        }
+        let mut tagged: Vec<(egui::Event, Option<crate::files::PasteTarget>)> =
+            std::mem::take(&mut raw.events).into_iter().map(|e| {
+                let target = if matches!(e, egui::Event::Paste(_)) { os.pop_front().flatten() } else { None };
+                (e, target)
+            }).collect();
+        // The workers' replies go first — before any click of this frame moves the focus —
+        // each with the destination that asked.
+        let mut replies: Vec<(egui::Event, Option<crate::files::PasteTarget>)> = std::mem::take(&mut self.files.paste_events).into_iter().map(|(t, e)| (e, t)).collect();
+        replies.append(&mut tagged);
         if let Some(at) = self.ui.shot_pointer.filter(|_| self.shots.is_some()) {
-            raw.events.push(egui::Event::PointerMoved(at));
+            replies.push((egui::Event::PointerMoved(at), None));
         }
-        self.split_after_click(raw);
+        self.split_after_click(_ctx, replies, raw);
     }
 
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
@@ -3485,10 +3518,6 @@ impl eframe::App for YaacApp {
 impl YaacApp {
     pub(crate) fn paint_window(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
-        // Three passes at most: a click's, the keys after it, a new dialog's first paint.
-        if ctx.options(|o| o.max_passes.get()) == 2 {
-            ctx.options_mut(|o| o.max_passes = std::num::NonZeroUsize::new(3).expect("three"));
-        }
         // The input after this frame's click, once the click has taken effect.
         self.deliver_after_click(&ctx);
         crate::icons::set_spinner_window_hidden(&ctx, self.shell.hidden);
@@ -4414,7 +4443,10 @@ pub(crate) mod tests {
         for _ in 0..3 {
             keys(&ctx, &mut app, vec![]);
         }
-        assert!(dialog_focus(&ctx, "inbox", "action.b:pick"), "no input it can use: it opens on its primary");
+        // Its primary is disabled: a disabled control never takes the opening focus (round 14).
+        assert!(dialog_focus(&ctx, "inbox", "action.dismiss"), "it opens on its first enabled action");
+        keys(&ctx, &mut app, vec![press(Key::Tab, Modifiers::SHIFT)]);
+        assert!(dialog_focus(&ctx, "inbox", "action.b:pick"), "the disabled primary is still a Tab stop");
         keys(&ctx, &mut app, vec![press(Key::Enter, Modifiers::NONE)]);
         keys(&ctx, &mut app, vec![press(Key::Space, Modifiers::NONE)]);
         assert_eq!(requests(&app, "inbox/respond"), 0, "nothing the daemon would refuse leaves the app");
@@ -5835,6 +5867,307 @@ pub(crate) mod tests {
             }
             assert!(app.ui.menu.is_none(), "the menu closed (same batch: {same_batch})");
             assert_eq!(app.ui.search, "", "Esc reached Search and cleared it (same batch: {same_batch})");
+        }
+    }
+
+    /// One window frame of `events`, returning its accessibility tree.
+    fn frame_tree(ctx: &egui::Context, app: &mut YaacApp, events: Vec<egui::Event>) -> egui::accesskit::TreeUpdate {
+        let mut input = egui::RawInput { screen_rect: screen(), events, ..Default::default() };
+        eframe::App::raw_input_hook(app, ctx, &mut input);
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut out = ctx.run_ui(input, |ui| eframe::App::ui(app, ui, &mut frame));
+        out.textures_delta.clear();
+        out.platform_output.accesskit_update.expect("a tree")
+    }
+
+    /// Review 2, round 14, finding 1: a dialog's outcome is decided once per raw frame —
+    /// cancelling wins whatever the order inside the frame. Delete's own button pressed, then
+    /// its release and Esc in one frame (and, separately, Esc then the release): no
+    /// `thread/delete` leaves the app, Delete closes. The same for Rename (not a danger
+    /// action): its button released with Esc sends no `thread/rename`.
+    #[test]
+    fn cancel_wins_a_frame_whatever_the_order() {
+        for esc_first in [false, true] {
+            let ctx = egui::Context::default();
+            let mut app = demo_app(&ctx);
+            app.apply(vec![Action::Open(threads::fix()), Action::OpenDelete(threads::parser())]);
+            for _ in 0..2 {
+                raw(&ctx, &mut app, vec![]);
+            }
+            let at = crate::ux_dialog::part_rect(&ctx, "delete", "action.delete").expect("Delete's button").center();
+            raw(&ctx, &mut app, vec![egui::Event::PointerMoved(at), button(at, true)]);
+            let esc = press(Key::Escape, Modifiers::NONE);
+            raw(&ctx, &mut app, if esc_first { vec![esc, button(at, false)] } else { vec![button(at, false), esc] });
+            raw(&ctx, &mut app, vec![]);
+            assert_eq!(requests(&app, "thread/delete"), 0, "Delete sent nothing (Esc first: {esc_first})");
+            assert!(app.ui.delete.is_none(), "Delete closed (Esc first: {esc_first})");
+            assert!(app.client.state.threads.contains_key(&threads::parser()), "parser still exists");
+        }
+        for esc_first in [false, true] {
+            let ctx = egui::Context::default();
+            let mut app = demo_app(&ctx);
+            app.apply(vec![Action::Open(threads::fix())]);
+            raw(&ctx, &mut app, vec![]);
+            app.ui.rename = Some((threads::fix(), "A new title".into()));
+            for _ in 0..2 {
+                raw(&ctx, &mut app, vec![]);
+            }
+            let at = crate::ux_dialog::part_rect(&ctx, "rename", "action.rename").expect("Rename's button").center();
+            raw(&ctx, &mut app, vec![egui::Event::PointerMoved(at), button(at, true)]);
+            let esc = press(Key::Escape, Modifiers::NONE);
+            raw(&ctx, &mut app, if esc_first { vec![esc, button(at, false)] } else { vec![button(at, false), esc] });
+            raw(&ctx, &mut app, vec![]);
+            assert_eq!(requests(&app, "thread/rename"), 0, "Rename sent nothing (Esc first: {esc_first})");
+            assert!(app.ui.rename.is_none(), "Rename closed (Esc first: {esc_first})");
+        }
+    }
+
+    /// Review 2, round 14, finding 2: the OS clipboard's answer is checked where it is
+    /// delivered. A composer paste fell back to the OS; the next frame holds a whole click in
+    /// Search and then the OS's reply: Search stays empty (and the composer: its owner is gone).
+    #[test]
+    fn an_os_paste_reply_after_a_click_is_checked_after_the_click() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        let (d, composer, search) = held_paste_fixture(&ctx, &mut app);
+        click(&ctx, &mut app, composer);
+        raw(&ctx, &mut app, vec![press(Key::V, CTRL)]);
+        app.files.complete_held_paste(crate::files::Clip::Nothing);
+        app.pump_files();
+        assert_eq!(app.ui.os_pastes.len(), 1, "the OS read is outstanding");
+        raw(&ctx, &mut app, vec![egui::Event::PointerMoved(search), button(search, true), button(search, false), egui::Event::Paste("old-reply".into())]);
+        raw(&ctx, &mut app, vec![]);
+        assert!(app.ui.search.is_empty(), "not into Search");
+        assert!(app.client.draft(&d).is_none_or(|x| x.text.is_empty()), "nor the composer it left");
+        assert!(app.ui.os_pastes.is_empty(), "the reply was consumed");
+    }
+
+    /// Review 2, round 14, finding 3: Paste as text replaces the selection the paste was asked
+    /// over, as one undoable edit: one Ctrl+Z restores exactly "abcd".
+    #[test]
+    fn paste_as_text_replaces_the_selection_as_one_undoable_edit() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        crate::anchors::enable(true);
+        let (d, composer, _) = held_paste_fixture(&ctx, &mut app);
+        click(&ctx, &mut app, composer);
+        raw(&ctx, &mut app, vec![egui::Event::Text("abcd".into())]);
+        let id = crate::composer::composer_id(&d);
+        let mut state = egui::TextEdit::load_state(&ctx, id).unwrap_or_default();
+        state.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(2), egui::text::CCursor::new(3))));
+        state.store(&ctx, id);
+        raw(&ctx, &mut app, vec![press(Key::V, CTRL)]);
+        let long = "x".repeat(65_552);
+        answer_paste(&ctx, &mut app, &long);
+        raw(&ctx, &mut app, vec![]);
+        let at = anchored_at(&ctx, "composer.paste.text");
+        click(&ctx, &mut app, at);
+        raw(&ctx, &mut app, vec![]);
+        let want = format!("ab{long}d");
+        assert_eq!(app.client.draft(&d).map(|x| x.text.len()), Some(want.len()), "the selected c was replaced");
+        assert_eq!(app.client.draft(&d).map(|x| x.text == want), Some(true));
+        click(&ctx, &mut app, composer);
+        raw(&ctx, &mut app, vec![press(Key::Z, CTRL)]);
+        raw(&ctx, &mut app, vec![]);
+        assert_eq!(app.client.draft(&d).map(|x| x.text.clone()).as_deref(), Some("abcd"), "one Undo restores the draft");
+    }
+
+    /// Review 2, round 14, finding 4: the frame a dialog first appears in has its opening
+    /// focus — never a disabled control. The integrator form (Environment required, so Deploy
+    /// is disabled) opened in a cold window, its first frame carrying a pointer event and a
+    /// key-up: that very frame's tree has the focus on Environment.
+    #[test]
+    fn the_first_frame_of_a_dialog_has_its_focus_on_an_enabled_control() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = demo_app(&ctx);
+        open_deploy(&mut app);
+        let p = egui::pos2(700.0, 200.0);
+        let tree = frame_tree(&ctx, &mut app, vec![
+            egui::Event::PointerMoved(p),
+            button(p, true),
+            egui::Event::Key { key: Key::A, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE },
+        ]);
+        let focus = tree.nodes.iter().find(|(id, _)| *id == tree.focus).map(|(_, n)| n.clone()).expect("a focused node");
+        assert_eq!(focus.label(), Some("Environment"), "the first frame focuses Environment: {focus:?}");
+        assert!(!focus.is_disabled());
+    }
+
+    /// Review 2, round 14, finding 5: when egui grants no further pass, the input after a
+    /// click fails closed. One pass a frame; parser's menu → Delete… released with Ctrl+Down
+    /// and F2: Delete opens; the keys are dropped — fix stays selected, Rename stays closed.
+    #[test]
+    fn without_a_second_pass_the_input_after_a_click_is_dropped() {
+        let ctx = egui::Context::default();
+        crate::anchors::enable(true);
+        let mut app = demo_app(&ctx);
+        let fix = threads::fix();
+        app.apply(vec![Action::Open(fix.clone())]);
+        keys(&ctx, &mut app, vec![]);
+        click_row(&ctx, &mut app, &threads::parser(), egui::PointerButton::Secondary, Modifiers::NONE);
+        raw(&ctx, &mut app, vec![]);
+        let at = crate::anchors::snapshot(&ctx).get("menu.item.delete").map(|a| a.visual.center()).expect("the row menu's Delete…");
+        raw(&ctx, &mut app, vec![egui::Event::PointerMoved(at), button(at, true)]);
+        ctx.options_mut(|o| o.max_passes = std::num::NonZeroUsize::new(1).expect("one"));
+        raw(&ctx, &mut app, vec![button(at, false), press(Key::ArrowDown, CTRL), press(Key::F2, Modifiers::NONE)]);
+        assert!(app.ui.after_click.is_empty(), "nothing waits for the next frame");
+        raw(&ctx, &mut app, vec![]);
+        assert!(app.ui.delete.is_some(), "Delete opened");
+        assert_eq!(app.client.state.selected_thread(), Some(&fix), "Ctrl+Down did not act");
+        assert!(app.ui.rename.is_none(), "F2 did not act");
+    }
+
+    /// Review 2, round 14 — the generator. Seeded, deterministic single-frame batches over
+    /// {press, release on real targets (Delete's Delete and Cancel, the composer, Search,
+    /// parser's row, the scrim), Esc, Enter, a letter, Ctrl+Down, F2, a worker paste reply, an
+    /// OS paste reply} × {Delete open, Delete opening, no dialog}, checking the invariants:
+    /// one receiver per key, cancel wins, no outgoing request from a dialog that cancelled,
+    /// nothing typed behind a dialog, nothing carried to the next frame.
+    #[test]
+    fn generated_frames_keep_the_input_invariants() {
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum Target { Delete, Cancel, Composer, Search, Row, Scrim }
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum Op { Click(Target), Press(Target), Release(Target), Esc, Enter, Letter, CtrlDown, F2, Reply, OsPaste }
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum Dialog { Open, Opening, None }
+        const TARGETS: [Target; 6] = [Target::Delete, Target::Cancel, Target::Composer, Target::Search, Target::Row, Target::Scrim];
+        let mut seed: u64 = 0x9E37_79B9_7F4A_7C15;
+        let mut next = move |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            usize::try_from(seed % n as u64).expect("small")
+        };
+        // Where the targets are: measured once, with Delete open.
+        let places = {
+            let ctx = egui::Context::default();
+            let mut app = demo_app(&ctx);
+            let (_, composer, search) = composer_and_search(&ctx, &mut app);
+            let row = app.ui.list_rows.iter().find(|(k, _)| *k == threads::parser()).map(|(_, r)| r.center()).expect("parser's row");
+            app.apply(vec![Action::OpenDelete(threads::parser())]);
+            for _ in 0..2 {
+                raw(&ctx, &mut app, vec![]);
+            }
+            let part = |p: &str| crate::ux_dialog::part_rect(&ctx, "delete", p).expect("Delete's buttons").center();
+            [(Target::Delete, part("action.delete")), (Target::Cancel, part("action.cancel")), (Target::Composer, composer), (Target::Search, search), (Target::Row, row), (Target::Scrim, egui::pos2(1390.0, 890.0))]
+        };
+        let at = |t: Target| places.iter().find(|(x, _)| *x == t).map(|(_, p)| *p).expect("placed");
+        for case in 0..300 {
+            let dialog = [Dialog::Open, Dialog::Opening, Dialog::None][next(3)];
+            // With a dialog, half the pointer goes to its own buttons.
+            let n_ops = 1 + next(6);
+            let mut ops: Vec<Op> = Vec::with_capacity(n_ops);
+            for _ in 0..n_ops {
+                let kind = next(14);
+                let t = if dialog != Dialog::None && next(2) == 0 { [Target::Delete, Target::Cancel][next(2)] } else { TARGETS[next(6)] };
+                let reply = next(2) == 0;
+                ops.push(match kind {
+                    0..=3 => Op::Click(t),
+                    4 => Op::Press(t),
+                    5 => Op::Release(t),
+                    6 | 7 => Op::Esc,
+                    8 => Op::Enter,
+                    9 | 10 => Op::Letter,
+                    11 => Op::CtrlDown,
+                    12 => Op::F2,
+                    _ if reply => Op::Reply,
+                    _ => Op::OsPaste,
+                });
+            }
+            let cell = format!("case {case}: {dialog:?} {ops:?}");
+            let ctx = egui::Context::default();
+            let mut app = demo_app(&ctx);
+            app.files.held_pastes = Some(std::collections::VecDeque::new());
+            let (d, composer, _) = composer_and_search(&ctx, &mut app);
+            click(&ctx, &mut app, composer);
+            let fix = threads::fix();
+            // A worker reply and an OS reply asked for by the composer, answered into this frame.
+            for op in &ops {
+                match op {
+                    Op::Reply | Op::OsPaste => {
+                        raw(&ctx, &mut app, vec![press(Key::V, CTRL)]);
+                        let clip = if *op == Op::Reply { crate::files::Clip::Text("R".into()) } else { crate::files::Clip::Nothing };
+                        app.files.complete_held_paste(clip);
+                        app.pump_files();
+                    }
+                    _ => {}
+                }
+            }
+            match dialog {
+                Dialog::Open => {
+                    app.apply(vec![Action::OpenDelete(threads::parser())]);
+                    for _ in 0..2 {
+                        raw(&ctx, &mut app, vec![]);
+                    }
+                }
+                Dialog::Opening => app.apply(vec![Action::OpenDelete(threads::parser())]),
+                Dialog::None => {}
+            }
+            let deletes = requests(&app, "thread/delete");
+            let mut events = Vec::new();
+            for op in &ops {
+                match *op {
+                    Op::Click(t) => events.extend([egui::Event::PointerMoved(at(t)), button(at(t), true), button(at(t), false)]),
+                    Op::Press(t) => events.extend([egui::Event::PointerMoved(at(t)), button(at(t), true)]),
+                    Op::Release(t) => events.extend([egui::Event::PointerMoved(at(t)), button(at(t), false)]),
+                    Op::Esc => events.push(press(Key::Escape, Modifiers::NONE)),
+                    Op::Enter => events.push(press(Key::Enter, Modifiers::NONE)),
+                    Op::Letter => events.push(egui::Event::Text("q".into())),
+                    Op::CtrlDown => events.push(press(Key::ArrowDown, CTRL)),
+                    Op::F2 => events.push(press(Key::F2, Modifiers::NONE)),
+                    Op::OsPaste => events.push(egui::Event::Paste("O".into())),
+                    Op::Reply => {}
+                }
+            }
+            raw(&ctx, &mut app, events);
+            // Nothing is carried to the next frame.
+            assert!(app.ui.after_click.is_empty(), "{cell}: input carried over");
+            let observe = |app: &YaacApp| {
+                (
+                    app.client.draft(&d).map(|x| x.text.clone()).unwrap_or_default(),
+                    app.ui.search.clone(),
+                    app.ui.rename.as_ref().map(|(_, t)| t.clone()),
+                    app.client.state.selected_thread().cloned(),
+                    requests(app, "thread/delete"),
+                    app.ui.delete.is_some(),
+                )
+            };
+            let after = observe(&app);
+            let (draft, search, rename, selected, sent, _) = after.clone();
+            let letters = ops.iter().filter(|o| **o == Op::Letter).count();
+            // One receiver per key: never more letters than typed; a reply lands at most once,
+            // only where it was asked for.
+            let typed = draft.matches('q').count() + search.matches('q').count() + rename.as_deref().map_or(0, |t| t.matches('q').count());
+            assert!(typed <= letters, "{cell}: {typed} letters landed for {letters} typed");
+            let (replies, os) = (ops.iter().filter(|o| **o == Op::Reply).count(), ops.iter().filter(|o| **o == Op::OsPaste).count());
+            assert!(draft.matches('R').count() <= replies && draft.matches('O').count() <= os, "{cell}: a reply landed more often than asked: {draft:?}");
+            assert!(!search.contains('R') && !search.contains('O'), "{cell}: a composer reply reached Search");
+            let whole_click = |t: Target| {
+                let p = ops.iter().position(|o| *o == Op::Press(t));
+                ops.contains(&Op::Click(t)) || p.is_some_and(|p| ops[p..].contains(&Op::Release(t)))
+            };
+            if dialog != Dialog::None {
+                // Cancel wins; no outgoing request from a dialog that cancelled.
+                if ops.contains(&Op::Esc) || whole_click(Target::Cancel) {
+                    assert_eq!(sent, deletes, "{cell}: a cancelled Delete sent a request");
+                }
+                // A delete leaves only with a whole click on Delete.
+                if !whole_click(Target::Delete) {
+                    assert_eq!(sent, deletes, "{cell}: Delete sent without its button");
+                }
+                // Nothing typed behind it: the keys are the dialog's.
+                assert_eq!(draft.matches('q').count() + search.matches('q').count(), 0, "{cell}: typed behind the dialog");
+                assert!(rename.is_none(), "{cell}: F2 acted behind the dialog");
+                if dialog == Dialog::Open || !ops.iter().any(|o| matches!(o, Op::Click(Target::Row) | Op::Press(Target::Row) | Op::Release(Target::Row))) {
+                    assert_eq!(selected.as_ref(), Some(&fix), "{cell}: the selection moved behind the dialog");
+                }
+            } else {
+                assert_eq!(sent, deletes, "{cell}: a delete without a dialog");
+            }
+            // No second effect a frame later.
+            raw(&ctx, &mut app, vec![]);
+            assert_eq!(observe(&app), after, "{cell}: something happened a frame later");
         }
     }
 

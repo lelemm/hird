@@ -1123,6 +1123,10 @@ struct OpenDialog {
     instance: u64,
     opener: Option<Id>,
     last: u64,
+    /// The opening focus is not in place yet (until it is, or the user moves the focus).
+    opening: bool,
+    /// The action that cancels it (Esc's), if any.
+    cancel: Option<String>,
     want: Option<Id>,
     /// What had the focus inside it last pass (egui drops the focus on any Esc; one the
     /// dialog does not act on leaves it where it was).
@@ -1196,6 +1200,7 @@ pub(crate) fn show_with(ctx: &egui::Context, p: &Palette, v: &DialogView, mut em
     let trigger = ctx.data(|d| d.get_temp::<(Id, u64)>(menu_trigger_key())).filter(|(_, at)| at + 2 >= pass).map(|(t, _)| t);
     let opening = opening_focus(ctx, v, base);
     let mut continued = false;
+    let mut still_opening = false;
     // The identity the next opening gets.
     let next_instance = ctx.data(|d| d.get_temp::<u64>(Id::unique("ux-dialog-instances"))).unwrap_or(0) + 1;
     // An embedded region tells its controls once it has drawn: until then the opening focus is
@@ -1212,8 +1217,7 @@ pub(crate) fn show_with(ctx: &egui::Context, p: &Palette, v: &DialogView, mut em
                 if let Some(i) = found {
                     open.remove(i);
                 }
-                let want = opening;
-                open.push(OpenDialog { id: v.id.clone(), instance: next_instance, opener: trigger.or(focused), last: pass, want, held: None });
+                open.push(OpenDialog { id: v.id.clone(), instance: next_instance, opener: trigger.or(focused), last: pass, opening: true, cancel: None, want: None, held: None });
                 fresh = true;
                 open.len() - 1
             }
@@ -1221,16 +1225,26 @@ pub(crate) fn show_with(ctx: &egui::Context, p: &Palette, v: &DialogView, mut em
         let o = &mut open[i];
         continued = !fresh && o.last + 1 == pass;
         o.last = pass;
-        // Still opening: the target may have moved (an embedded region told its controls).
-        if o.want.is_some() && !tabbed {
-            o.want = opening;
+        o.cancel = v.esc_action().map(str::to_owned);
+        // Opening: the focus goes to its target once the layout is measured (an embedded
+        // region has told its controls), never to a disabled control; it is in place when it
+        // holds at a pass's start — or the user moved it.
+        if tabbed {
+            o.opening = false;
         }
-        if o.want.is_some() && ((o.want == focused && measured) || tabbed) {
-            o.want = None;
+        o.want = None;
+        if o.opening && measured {
+            match opening {
+                // In place, or nothing to focus: opened.
+                Some(t) if focused == Some(t) => o.opening = false,
+                None => o.opening = false,
+                target => o.want = target,
+            }
         }
+        still_opening = o.opening;
         // An Esc this pass dropped the focus (egui does on any Esc): back where it was, unless
         // the dialog closes on it.
-        if focused.is_none() && escaped && v.esc_action().is_none() && o.want.is_none() {
+        if focused.is_none() && escaped && v.esc_action().is_none() && !o.opening {
             return o.held;
         }
         if focused.is_some() {
@@ -1256,9 +1270,11 @@ pub(crate) fn show_with(ctx: &egui::Context, p: &Palette, v: &DialogView, mut em
     if fresh {
         // A menu left open behind it closes (it would draw over the scrim).
         egui::Popup::close_all(ctx);
-        // egui sizes a new area invisibly: draw the frame again at once, so the dialog's
-        // first paint already has its opening focus.
-        ctx.request_discard("a dialog opened: its first paint has its focus");
+    }
+    // The settle loop: until the opening focus holds, the frame is drawn again (to egui's
+    // pass bound) — the frame returned has the dialog with its focus in place.
+    if still_opening {
+        ctx.request_discard("a dialog's opening focus is not in place yet");
     }
     // Tab and Shift+Tab move through the dialog's parts in the descriptor's order (the same in
     // every renderer), wrapping at both ends; nothing behind the dialog takes the focus.
@@ -1368,19 +1384,60 @@ pub(crate) fn show_with(ctx: &egui::Context, p: &Palette, v: &DialogView, mut em
             events.extend(card(ui, p, rect, v, &sz, base, &format!("dialog.{}", v.id), &[], embed.take()));
         });
     });
-    settle(v, events)
+    settle(ctx, v, events)
 }
 
 /// At most one terminal action per pass ([`DialogView::settle`]: cancelling wins an ambiguous
 /// batch), and it comes **last**: every edit of the same input batch is delivered before it, so
 /// the caller applies them, then checks the action against the updated draft ([`allowed`]).
-fn settle(v: &DialogView, events: Vec<Event>) -> Vec<Event> {
-    let pressed: Vec<String> = events.iter().filter_map(|e| if let Event::Action(a) = e { Some(a.clone()) } else { None }).collect();
+fn settle(ctx: &egui::Context, v: &DialogView, events: Vec<Event>) -> Vec<Event> {
+    let mut pressed: Vec<String> = events.iter().filter_map(|e| if let Event::Action(a) = e { Some(a.clone()) } else { None }).collect();
+    // The frame's cancel counts wherever it is in the frame's input: an Esc set aside after a
+    // click (delivered in a later pass) still makes cancelling win this pass's press.
+    if frame_cancel(ctx)
+        && let Some(esc) = v.esc_action()
+    {
+        pressed.push(esc.to_owned());
+    }
     let names: Vec<&str> = pressed.iter().map(String::as_str).collect();
     let one = v.settle(&names).map(str::to_owned);
     let mut out: Vec<Event> = events.into_iter().filter(|e| !matches!(e, Event::Action(_))).collect();
     out.extend(one.map(Event::Action));
     out
+}
+
+fn frame_cancel_key() -> Id {
+    Id::unique("ux-dialog-frame-cancel")
+}
+
+/// Whether a frame's raw input holds a cancel for the dialog on top: a release on its cancel
+/// button (egui reports one click a pass: a second click in the same frame would hide it).
+pub(crate) fn pointer_cancel(ctx: &egui::Context, events: &[egui::Event]) -> bool {
+    let pass = ctx.cumulative_pass_nr();
+    let Some((id, cancel)) = ctx.data(|d| d.get_temp::<Open>(open_key())).and_then(|o| o.iter().rev().find(|o| o.last + 1 >= pass).and_then(|o| o.cancel.clone().map(|c| (o.id.clone(), c)))) else {
+        return false;
+    };
+    let Some(rect) = part_rect(ctx, &id, &format!("action.{cancel}")) else { return false };
+    events.iter().any(|e| matches!(e, egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, .. } if rect.contains(*pos)))
+}
+
+/// Notes, as a frame starts, whether its input holds a cancel for the dialog on top — an Esc
+/// set aside after a click, or a release on its cancel button: the frame's outcome counts it
+/// wherever it is (`settle`).
+pub(crate) fn note_frame_cancel(ctx: &egui::Context, esc: bool) {
+    let frame = ctx.cumulative_frame_nr();
+    ctx.data_mut(|d| {
+        if esc {
+            d.insert_temp(frame_cancel_key(), frame);
+        } else {
+            d.remove::<u64>(frame_cancel_key());
+        }
+    });
+}
+
+/// Whether this frame's input holds a cancel set aside after its click.
+fn frame_cancel(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<u64>(frame_cancel_key())) == Some(ctx.cumulative_frame_nr())
 }
 
 /// Whether `action` can be pressed in `v` — the view built again from the draft after this
