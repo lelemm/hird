@@ -168,7 +168,7 @@ fn label(ui: &mut egui::Ui, app: &mut YaacApp, s: &Section, width: f32, actions:
     let p = app.p;
     let Some(h) = &s.header else { return };
     let aggregate = s.kind == SectionKind::DiscoveredProjects;
-    let name = if aggregate { "Discovered".to_owned() }
+    let name = if aggregate { yaac_core::sidebar_discovery::STRIP_PROJECTS_LABEL.to_owned() }
         else { h.left.split(" · ").next().unwrap_or(&h.left).to_owned() };
     let toggles = crate::sidebar::can_toggle_section(app, s)
         && (s.count > 0 || !s.visible_rows().is_empty());
@@ -203,8 +203,7 @@ fn label(ui: &mut egui::Ui, app: &mut YaacApp, s: &Section, width: f32, actions:
     }
     ux_side::record_visible(ui, anchor, ux::Painted { visual: hit, hit, text: None });
     let full_name = if aggregate {
-        if s.collapsed { format!("Show {} discovered projects", s.count) }
-        else { "Hide discovered projects".into() }
+        yaac_core::sidebar_discovery::projects_label(s.count, !s.collapsed)
     } else {
         name.clone()
     };

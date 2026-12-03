@@ -45,6 +45,7 @@ pub struct Project {
 pub const DISABLE_DISCOVERY: &str = "Disable thread discovery for this project";
 /// The project header's item that turns it back on.
 pub const RESUME_DISCOVERY: &str = "Resume thread discovery for this project";
+pub const DISCOVERY_PAUSED: &str = "Discovery paused";
 
 impl Project {
     /// The project header's discovery item (P428): its label and the value it sets, or `None`

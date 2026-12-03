@@ -16,6 +16,8 @@ use crate::sidebar::{Grouping, Header, Ordering, Section, SectionKind, ThreadRow
 use crate::state::AppState;
 
 pub const PROJECTS: &str = "discovered-projects";
+pub const PROJECTS_TITLE: &str = "Discovered projects";
+pub const STRIP_PROJECTS_LABEL: &str = "Discovered";
 pub const SESSIONS: &str = "discovered-sessions";
 
 /// One preference value in the attached hub's existing UI state store.
@@ -76,6 +78,17 @@ pub struct Sessions {
     pub keeps_rows_when_folded: bool,
     /// The pre-disclosure action scope, in the existing order.
     pub action_keys: Vec<ThreadKey>,
+}
+
+pub fn projects_label(count: usize, expanded: bool) -> String {
+    if expanded {
+        "Hide discovered projects".into()
+    } else {
+        format!(
+            "Show {count} discovered {}",
+            if count == 1 { "project" } else { "projects" }
+        )
+    }
 }
 
 /// The session eye's copy, also used by the strip menu and Commander.
@@ -479,7 +492,7 @@ pub fn project(
             .collect();
         normal.push(heading(
             PROJECTS,
-            "Discovered projects",
+            PROJECTS_TITLE,
             SectionKind::DiscoveredProjects,
             folders.len(),
             prefs.projects_open,

@@ -1364,7 +1364,7 @@ pub(crate) fn header_menu(app: &mut YaacApp, s: &Section, h: &yaac_core::sidebar
             push(Entry::Gap, None);
         }
         if *resumes {
-            push(Entry::Item(MenuRow { disabled: true, ..MenuRow::new("Discovery paused").id("section.discoveryStatus") }), None);
+            push(Entry::Item(MenuRow { disabled: true, ..MenuRow::new(yaac_core::projects::DISCOVERY_PAUSED).id("section.discoveryStatus") }), None);
         }
         push(Entry::Item(MenuRow::new(*label).id("section.discovery")), Some(Do::Discovery));
     }

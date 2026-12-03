@@ -164,6 +164,8 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("discovery@hover", "sidebar"),
     ("discovery@focus", "sidebar"),
     ("discovery@pressed", "sidebar"),
+    ("discovery@more", "sidebar"),
+    ("discovery@paused-menu", "sidebar"),
     ("discovery@one-of-forty", "sidebar"),
     ("discovery@long", "sidebar"),
     ("discovery@long-min-sidebar", "sidebar"),

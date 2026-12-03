@@ -295,7 +295,9 @@ pub(super) fn setup(app: &mut YaacApp, id: &str) {
             app.ui.grouping.machine = false;
             app.ui.grouping.worktree = false;
         }
-        "discovery@sessions" | "discovery@hover" | "discovery@focus" | "discovery@pressed" => {
+        "discovery@paused-menu" => show_section(app, true, |header| header.left == paused.name),
+        "discovery@sessions" | "discovery@hover" | "discovery@focus" | "discovery@pressed"
+        | "discovery@more" => {
             let attention = AttentionMap::compute(&app.client.state);
             let sections = crate::sidebar::sections_for_query(app, &attention, STORY_NOW, "");
             let section = sections
@@ -314,15 +316,17 @@ pub(super) fn setup(app: &mut YaacApp, id: &str) {
                     .insert(yaac_core::sidebar_discovery::session_key(section));
             } else {
                 let state = Interaction {
-                    hovered: id.ends_with("@hover"),
+                    hovered: id.ends_with("@hover") || id.ends_with("@more"),
                     focused: id.ends_with("@focus"),
                     pressed: id.ends_with("@pressed"),
                     ..Default::default()
                 };
-                crate::ux_side::set_forced(vec![(
-                    format!("sidebar.group.{}.discovered", section.id),
-                    state,
-                )]);
+                let anchor = if id.ends_with("@more") {
+                    format!("sidebar.group.{}", section.id)
+                } else {
+                    format!("sidebar.group.{}.discovered", section.id)
+                };
+                crate::ux_side::set_forced(vec![(anchor, state)]);
             }
         }
         "discovery-baseline@folders" => show_section(app, false, |header| header.temporary),

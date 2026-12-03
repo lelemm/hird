@@ -6276,8 +6276,9 @@ pub(crate) mod tests {
         assert!(crate::anchors::snapshot(&ctx).contains_key(&status));
         assert!(!crate::anchors::snapshot(&ctx).contains_key(&fetch));
         click_at(&ctx, &mut app, old_hit, Primary, Modifiers::NONE);
+        app.client.fetch_sidebar_older(warehouse);
         app.client.fetch_sidebar_older(api);
-        assert_eq!(calls(), 1, "the same target's other folder cannot send a second request");
+        assert_eq!(calls(), 1, "no folder on that target can send a second request");
         for strip in [false, true] {
             app.ui.sidebar.collapsed = strip;
             if strip {
