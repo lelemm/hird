@@ -122,6 +122,10 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("settings-android", "settings-android"),
     ("settings-keyboard", "settings-keyboard-default"),
     ("settings-terminal", "settings-terminal"),
+    ("settings-terminal@min", "settings-terminal"),
+    ("settings-terminal@hover", "settings-terminal"),
+    ("settings-terminal@focus", "settings-terminal"),
+    ("settings-terminal@changed", "settings-terminal"),
     ("settings-notifications", "settings-notifications"),
     ("settings-notifications@min", "settings-notifications"),
     ("settings-notifications@hover", "settings-notifications"),
@@ -351,7 +355,7 @@ impl Shots {
                     crop(&img, w * zoom(), h * zoom())
                 } else if id == "21" {
                     crop(&img, NARROW_SIZE[0] * zoom(), NARROW_SIZE[1] * zoom())
-                } else if matches!(id, "13n" | "13l@min" | "settings-notifications@min" | "49@min" | "49@min-language") {
+                } else if matches!(id, "13n" | "13l@min" | "settings-notifications@min" | "49@min" | "49@min-language" | "settings-terminal@min") {
                     let [w, h] = crate::DESKTOP_MIN_INNER_SIZE;
                     crop(&img, w * zoom(), h * zoom())
                 } else if id == "13c" {
@@ -433,7 +437,7 @@ impl Shots {
                 Some(egui::vec2(SHEET_SIZE[0], SHEET_SIZE[1]))
             } else if id == "21" {
                 Some(egui::vec2(NARROW_SIZE[0], NARROW_SIZE[1]))
-            } else if matches!(id, "13n" | "13l@min" | "settings-notifications@min" | "49@min" | "49@min-language") {
+            } else if matches!(id, "13n" | "13l@min" | "settings-notifications@min" | "49@min" | "49@min-language" | "settings-terminal@min") {
                 Some(egui::Vec2::from(crate::DESKTOP_MIN_INNER_SIZE))
             } else if id == "13c" {
                 Some(egui::Vec2::from(SETTINGS_NARROW_SIZE))
@@ -1313,7 +1317,7 @@ git diff --check
             }
         }
         "settings-skills" | "settings-approvals" | "settings-appearance" | "settings-android"
-        | "settings-keyboard" | "settings-terminal" | "settings-hubs"
+        | "settings-keyboard" | "settings-hubs"
         | "settings-advanced" => {
             app.ui.settings = true;
             app.ui.settings_page = match id {
@@ -1322,7 +1326,6 @@ git diff --check
                 "settings-appearance" => Page::Appearance,
                 "settings-android" => Page::Android,
                 "settings-keyboard" => Page::Keyboard,
-                "settings-terminal" => Page::Terminal,
                 "settings-hubs" => Page::Hubs,
                 _ => Page::Advanced,
             };
@@ -1344,6 +1347,28 @@ git diff --check
                 )]),
                 "settings-notifications@menu" => app.ui.menu = Some(Menu::Preference(SettingId::NotificationSound)),
                 "settings-notifications@off" => app.client.state.hub.notifications.enabled = false,
+                _ => {}
+            }
+        }
+        "settings-terminal" | "settings-terminal@min" | "settings-terminal@hover"
+        | "settings-terminal@focus" | "settings-terminal@changed" => {
+            use yaac_core::design::Interaction;
+            app.ui.settings = true;
+            app.ui.settings_page = Page::Terminal;
+            match id {
+                "settings-terminal@hover" => crate::ux_side::set_forced(vec![(
+                    "settings.row.copyOnSelect.toggle".into(),
+                    Interaction { hovered: true, ..Default::default() },
+                )]),
+                "settings-terminal@focus" => crate::ux_side::set_forced(vec![(
+                    "settings.row.confirmMultilinePaste.toggle".into(),
+                    Interaction { focused: true, ..Default::default() },
+                )]),
+                "settings-terminal@changed" => {
+                    app.ui.terminal.copy_on_select = true;
+                    app.ui.terminal.ctrl_v_to_shell = true;
+                    app.ui.terminal.confirm_multiline_paste = false;
+                }
                 _ => {}
             }
         }

@@ -242,7 +242,7 @@ pub(crate) fn show(ui: &mut egui::Ui, full: egui::Rect, app: &mut YaacApp, actio
                     Page::Window => preferences::window(ui, app),
                     Page::Android => android(ui, app),
                     Page::Keyboard => crate::keyboard::page(ui, app),
-                    Page::Terminal => terminal(ui, app),
+                    Page::Terminal => preferences::terminal(ui, app),
                     Page::Approvals => {
                         ui.heading("Explain commands with");
                         let options = yaac_core::settings::explanation_choices(&app.client.state);
@@ -1072,28 +1072,6 @@ fn troubleshoot(ui: &mut egui::Ui, app: &mut YaacApp) {
         if ui.button("Copy report").clicked() {
             ui.ctx().copy_text(panel.report.clone());
         }
-    }
-}
-
-/// Settings → Terminal (P339, docs/13-terminal.md#clipboard-and-selection).
-fn terminal(ui: &mut egui::Ui, app: &mut YaacApp) {
-    let p = app.p;
-    widgets::heading(ui, "Clipboard");
-    let rows: [(&str, &str, fn(&mut yaac_core::prefs::TerminalPrefs) -> &mut bool); 3] = [
-        ("Copy on select", "Selecting text in a terminal copies it at once.", |t| &mut t.copy_on_select),
-        ("Ctrl+V goes to the shell", "Ctrl+V reaches the shell (bash's literal next); paste with Ctrl+Shift+V or right-click.", |t| &mut t.ctrl_v_to_shell),
-        ("Ask before pasting several lines", "Without bracketed paste each pasted line runs as it arrives; ask first.", |t| &mut t.confirm_multiline_paste),
-    ];
-    for (label, note, field) in rows {
-        ui.horizontal(|ui| {
-            let on = *field(&mut app.ui.terminal);
-            if widgets::switch(ui, &p, on).clicked() {
-                *field(&mut app.ui.terminal) = !on;
-            }
-            ui.label(label);
-        });
-        ui.label(widgets::secondary(note, &p));
-        ui.add_space(10.0);
     }
 }
 

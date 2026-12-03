@@ -79,6 +79,20 @@ fn window_for_host(ui: &mut Ui, app: &mut YaacApp, tray_supported: bool) {
     }
 }
 
+pub(super) fn terminal(ui: &mut Ui, app: &mut YaacApp) {
+    let view = model::terminal(app.ui.terminal);
+    for (id, value) in paint(ui, app, &view) {
+        match (id, value) {
+            (SettingId::CopyOnSelect, Value::Toggle(on)) => app.ui.terminal.copy_on_select = on,
+            (SettingId::CtrlVToShell, Value::Toggle(on)) => app.ui.terminal.ctrl_v_to_shell = on,
+            (SettingId::ConfirmMultilinePaste, Value::Toggle(on)) => {
+                app.ui.terminal.confirm_multiline_paste = on;
+            }
+            _ => {}
+        }
+    }
+}
+
 enum Value {
     Toggle(bool),
     Choice(String),
@@ -593,7 +607,10 @@ mod tests {
         assert!(screen.ctx.memory(|memory| memory.has_focus(trigger)));
 
         screen.key(Key::Enter);
-        assert_eq!(screen.app.ui.menu, Some(Menu::Preference(SettingId::VoiceLanguage)));
+        assert_eq!(
+            screen.app.ui.menu,
+            Some(Menu::Preference(SettingId::VoiceLanguage))
+        );
         assert_eq!(screen.app.ui.prefs().voice_language, *last);
         screen.key(Key::Home);
         screen.key(Key::Enter);
@@ -629,5 +646,38 @@ mod tests {
             screen.key(Key::Space);
             assert_eq!(screen.app.ui.prefs().tray_on_close, supported);
         }
+    }
+    #[test]
+    fn terminal_clipboard_controls_update_the_persisted_flags_at_the_minimum_window() {
+        let mut screen = Screen::open(Page::Terminal);
+        let mut expected = yaac_core::prefs::TerminalPrefs {
+            panel_share: 0.6,
+            ..Default::default()
+        };
+        screen.app.ui.terminal = expected;
+        screen.frame(vec![]);
+        assert_eq!(screen.app.ui.prefs().terminal, expected);
+
+        expected.copy_on_select = true;
+        assert_ne!(screen.app.ui.prefs().terminal, expected);
+        screen.click(Id::unique("settings.row.copyOnSelect.toggle"));
+        assert_eq!(screen.app.ui.prefs().terminal, expected);
+
+        expected.ctrl_v_to_shell = true;
+        assert_ne!(screen.app.ui.prefs().terminal, expected);
+        screen.click(Id::unique("settings.row.ctrlVToShell.toggle"));
+        assert_eq!(screen.app.ui.prefs().terminal, expected);
+
+        expected.confirm_multiline_paste = false;
+        assert_ne!(screen.app.ui.prefs().terminal, expected);
+        let confirmation = Id::unique("settings.row.confirmMultilinePaste.toggle");
+        screen.click(confirmation);
+        assert_eq!(screen.app.ui.prefs().terminal, expected);
+
+        expected.confirm_multiline_paste = true;
+        assert_ne!(screen.app.ui.prefs().terminal, expected);
+        assert!(screen.ctx.memory(|memory| memory.has_focus(confirmation)));
+        screen.key(Key::Space);
+        assert_eq!(screen.app.ui.prefs().terminal, expected);
     }
 }
