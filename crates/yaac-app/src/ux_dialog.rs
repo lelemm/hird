@@ -1039,6 +1039,19 @@ fn action_button(ui: &mut Ui, cx: &mut Ctx<'_, '_>, v: &DialogView, a: &yaac_cor
     }
     if a.enabled() && resp.clicked() {
         cx.events.push(Event::Action(a.name.clone()));
+        // A pointer's click (not a keyboard or assistive activation): in a frame whose pointer
+        // input is ambiguous, egui may have given it to this button by the pointer's last place.
+        if resp.clicked_by(egui::PointerButton::Primary) {
+            let frame = ui.ctx().cumulative_frame_nr();
+            ui.ctx().data_mut(|d| {
+                let marks = d.get_temp_mut_or_default::<std::collections::HashMap<Id, (u64, Vec<String>)>>(pointer_marks_key());
+                let m = marks.entry(cx.base).or_insert((frame, Vec::new()));
+                if m.0 != frame {
+                    *m = (frame, Vec::new());
+                }
+                m.1.push(a.name.clone());
+            });
+        }
     }
 }
 
@@ -1414,10 +1427,59 @@ fn settle(ctx: &egui::Context, v: &DialogView, instance: u64, events: Vec<Event>
     });
     let mut out: Vec<Event> = events.into_iter().filter(|e| !matches!(e, Event::Action(_))).collect();
     if let Some(names) = collected {
-        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        // A frame whose pointer input cannot be resolved to one of its controls produces no
+        // outcome but a cancel — and not one from the pointer either: egui gives such a frame's
+        // click to whatever is under the pointer's last place. Esc, an assistive Cancel, or a
+        // keyboard activation of a focused Cancel still cancel; with none, the dialog stays open
+        // and nothing is sent.
+        let ambiguous = pointer_ambiguous(ctx);
+        let base = Id::unique(("ux-dialog", v.id.as_str()));
+        let mut by_pointer = ctx.data(|d| d.get_temp::<std::collections::HashMap<Id, (u64, Vec<String>)>>(pointer_marks_key()))
+            .and_then(|m| m.get(&base).filter(|(f, _)| *f == frame).map(|(_, n)| n.clone()))
+            .unwrap_or_default();
+        let names: Vec<&str> = names
+            .iter()
+            .filter(|a| {
+                if !ambiguous {
+                    return true;
+                }
+                // Each pointer click withholds one activation of its control.
+                if let Some(i) = by_pointer.iter().position(|p| p == *a) {
+                    by_pointer.remove(i);
+                    return false;
+                }
+                is_cancel(v, a)
+            })
+            .map(String::as_str)
+            .collect();
         out.extend(v.settle(&names).map(|a| Event::Action(a.to_owned())));
     }
     out
+}
+
+/// Whether `action` cancels `v`: its Esc action, or an action of the Cancel kind.
+fn is_cancel(v: &DialogView, action: &str) -> bool {
+    v.esc_action() == Some(action) || v.actions.iter().any(|a| a.name == action && a.kind == yaac_core::dialog_view::ActionKind::Cancel)
+}
+
+fn pointer_marks_key() -> Id {
+    Id::unique("ux-dialog-pointer-marks")
+}
+
+fn pointer_ambiguous_key() -> Id {
+    Id::unique("ux-dialog-pointer-ambiguous")
+}
+
+/// Notes, as a frame starts, whether its pointer input is ambiguous for a dialog's outcome
+/// (more than one gesture, or a drag): every non-cancel outcome of a dialog settling in this
+/// frame is withheld (`settle`).
+pub(crate) fn note_pointer_ambiguous(ctx: &egui::Context, ambiguous: bool) {
+    let frame = ctx.cumulative_frame_nr();
+    ctx.data_mut(|d| d.insert_temp(pointer_ambiguous_key(), (frame, ambiguous)));
+}
+
+fn pointer_ambiguous(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<(u64, bool)>(pointer_ambiguous_key())).is_some_and(|(f, a)| f == ctx.cumulative_frame_nr() && a)
 }
 
 fn collected_key() -> Id {

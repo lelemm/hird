@@ -908,6 +908,9 @@ pub(crate) fn tab_strip(
             out_rename = Some(info.entry);
         }
         let focused = resp.has_focus();
+        if let Entry::Tab(id) = info.entry {
+            crate::anchors::record(ui.ctx(), format!("strip.tab.{id}"), crate::anchors::Anchor { visual: rect, hit: Some(rect), text: None });
+        }
         let resp = resp.on_hover_text(&info.hover);
         drawn.push((info, rect, active, hovered, focused, close.filter(|_| active || hovered)));
         let _ = resp;

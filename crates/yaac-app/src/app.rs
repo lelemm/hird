@@ -184,6 +184,8 @@ pub(crate) struct UiState {
     /// delivered at the start of the frame's next pass, once the click has taken effect
     /// ([`YaacApp::split_after_click`]). It never outlives the frame.
     pub after_click: Vec<(egui::Event, Option<crate::files::PasteTarget>)>,
+    /// Where the primary button was last pressed (a release far from it is a drag).
+    pub press_origin: Option<egui::Pos2>,
     /// The commands the window's shortcuts matched this pass, run at its end
     /// ([`YaacApp::run_shortcuts`]): each with whether it may put the caret in a composer, and
     /// the request card that had the focus.
@@ -426,6 +428,7 @@ impl UiState {
             open_address: None,
             scene_dialog: None,
             after_click: Vec::new(),
+            press_origin: None,
             pending_commands: Vec::new(),
             os_pastes: std::collections::VecDeque::new(),
             paste_pending: false,
@@ -1343,6 +1346,33 @@ pub(crate) enum Modal {
 }
 
 impl YaacApp {
+    /// Whether a frame's pointer input is ambiguous for a dialog's outcome: anything other
+    /// than at most one gesture — one press and its release, the press possibly in an earlier
+    /// frame — that stays where it was pressed. Two presses (a double-click, a second click
+    /// anywhere, a press on the scrim after a release), or a release away from its press (a
+    /// drag), cannot be resolved to one control of the dialog. Keeps where the last press was.
+    fn pointer_ambiguity(&mut self, events: &[(egui::Event, Option<crate::files::PasteTarget>)]) -> bool {
+        const NEAR: f32 = 6.0; // egui's click distance
+        let mut gestures = 0;
+        let mut far = false;
+        let mut first_button = true;
+        for (e, _) in events {
+            let egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, .. } = e else { continue };
+            if *pressed {
+                gestures += 1;
+                self.ui.press_origin = Some(*pos);
+            } else {
+                if first_button {
+                    // It ends a gesture pressed in an earlier frame.
+                    gestures += 1;
+                }
+                far |= self.ui.press_origin.is_some_and(|o| o.distance(*pos) > NEAR);
+            }
+            first_button = false;
+        }
+        gestures > 1 || far
+    }
+
     /// **A click takes effect before the input that follows it, within the frame.** A frame's
     /// input is split at its first pointer button (or wheel): what follows it and is not the
     /// pointer's — keys and key-ups, text, IME, clipboard and assistive events, and the
@@ -1358,23 +1388,11 @@ impl YaacApp {
         debug_assert!(self.ui.after_click.is_empty(), "the input set aside after a click never outlives its frame");
         self.ui.after_click.clear();
         let owner = self.paste_owner(ctx);
-        // One pointer activation a frame. egui builds its pointer state only from a frame's raw
-        // input (its first pass), reports one click a pass, and gives that click to the widget
-        // under the pointer's last position: a second click, or a move after the release, would
-        // move the click elsewhere. So after the frame's first button release the pointer stays
-        // where it was released (later pointer events are dropped), and from a second press on
-        // everything is dropped (fail closed) — never guessed at.
-        let mut events = events;
-        if let Some(released) = events.iter().position(|(e, _)| matches!(e, egui::Event::PointerButton { pressed: false, .. })) {
-            if let Some(again) = events.iter().skip(released + 1).position(|(e, _)| matches!(e, egui::Event::PointerButton { pressed: true, .. })) {
-                events.truncate(released + 1 + again);
-            }
-            let mut i = 0;
-            events.retain(|(e, _)| {
-                i += 1;
-                i <= released + 1 || !pointer_event(e)
-            });
-        }
+        // Pointer input reaches egui untouched (double- and triple-clicks, drags: as on main).
+        // Whether it is ambiguous for a dialog — more than one gesture in the frame, or a
+        // release away from its own press — is noted for the dialogs' outcome (`ux_dialog`).
+        let ambiguous = self.pointer_ambiguity(&events);
+        crate::ux_dialog::note_pointer_ambiguous(ctx, ambiguous);
         let first = events.iter().position(|(e, _)| matches!(e, egui::Event::PointerButton { .. } | egui::Event::MouseWheel { .. }));
         let last_pointer = events.iter().rposition(|(e, _)| pointer_event(e)).unwrap_or(0);
         let (mut now, mut after) = (Vec::new(), Vec::new());
@@ -6135,7 +6153,7 @@ pub(crate) mod tests {
     #[test]
     fn generated_frames_keep_the_input_invariants() {
         #[derive(Clone, Copy, Debug, PartialEq)]
-        enum Op { Click(Part), Drag(Part, Part), Assist(Part), Wheel, Esc, Enter, Space, Letter, CtrlDown, F2, Reply, OsPaste }
+        enum Op { Click(Part), DoubleClick(Part), Drag(Part, Part), Assist(Part), Wheel, Esc, Enter, Space, Letter, CtrlDown, F2, Reply, OsPaste }
         const PARTS: [Part; 7] = [Part::Primary, Part::Cancel, Part::Field, Part::Composer, Part::Search, Part::Row, Part::Scrim];
         const SURFACES: [Surface; 7] = [Surface::Delete, Surface::DeleteOpening, Surface::Rename, Surface::QuitOverRename, Surface::MuteCalendar, Surface::PasteQuestion, Surface::None];
         let mut seed: u64 = 0x9E37_79B9_7F4A_7C15;
@@ -6158,7 +6176,7 @@ pub(crate) mod tests {
             let n_ops = 1 + next(5);
             let mut ops: Vec<Op> = Vec::with_capacity(n_ops);
             for _ in 0..n_ops {
-                let kind = next(16);
+                let kind = next(17);
                 let near = |r: usize| if surface != Surface::None && r < 4 { [Part::Primary, Part::Cancel, Part::Cancel, Part::Field][r] } else { PARTS[r % PARTS.len()] };
                 let (a, b) = (near(next(8)), near(next(8)));
                 let reply = next(2) == 0;
@@ -6172,6 +6190,7 @@ pub(crate) mod tests {
                     12 => Op::Space,
                     13 => Op::Letter,
                     14 => if next(2) == 0 { Op::CtrlDown } else { Op::F2 },
+                    15 => Op::DoubleClick(a),
                     _ if reply => Op::Reply,
                     _ => Op::OsPaste,
                 });
@@ -6210,6 +6229,7 @@ pub(crate) mod tests {
             for op in &ops {
                 match *op {
                     Op::Click(p) => events.extend([egui::Event::PointerMoved(at(p)), button(at(p), true), button(at(p), false)]),
+                    Op::DoubleClick(p) => events.extend([egui::Event::PointerMoved(at(p)), button(at(p), true), button(at(p), false), button(at(p), true), button(at(p), false)]),
                     Op::Drag(a, b) => events.extend([egui::Event::PointerMoved(at(a)), button(at(a), true), egui::Event::PointerMoved(at(b)), button(at(b), false)]),
                     Op::Assist(p) => events.push(assistive(part_node(if id.is_empty() { "delete" } else { id }, p), egui::accesskit::Action::Click, None)),
                     Op::Wheel => events.push(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, -40.0), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Wheel, modifiers: Modifiers::NONE }),
@@ -6225,21 +6245,13 @@ pub(crate) mod tests {
             }
             raw(&ctx, &mut app, events);
             assert!(app.ui.after_click.is_empty(), "{cell}: input carried over");
-            // What of the batch was delivered: one pointer activation a frame.
-            let mut delivered = Vec::new();
-            let mut released = false;
-            for op in &ops {
-                match op {
-                    Op::Click(_) | Op::Drag(..) if released => break,
-                    Op::Click(_) | Op::Drag(..) => {
-                        released = true;
-                        delivered.push(*op);
-                    }
-                    Op::Wheel if released => {}
-                    op => delivered.push(*op),
-                }
-            }
-            let has = |f: &dyn Fn(&Op) -> bool| delivered.iter().any(f);
+            // The specification, on the batch as typed (nothing of it is dropped): the pointer
+            // input is ambiguous for a dialog with more than one gesture, or a drag between
+            // two places; an ambiguous frame produces no outcome but a cancel.
+            let has = |f: &dyn Fn(&Op) -> bool| ops.iter().any(f);
+            let gestures = ops.iter().map(|o| match o { Op::Click(_) | Op::Drag(..) => 1, Op::DoubleClick(_) => 2, _ => 0 }).sum::<usize>();
+            let dragged = ops.iter().any(|o| matches!(o, Op::Drag(a, b) if at(*a).distance(at(*b)) > 6.0));
+            let ambiguous = gestures > 1 || dragged;
             // A dialog not painted before the frame has no buttons to click (those clicks land
             // under it); its published nodes, in a later pass, can still be activated.
             let painted = !matches!(surface, Surface::None | Surface::DeleteOpening);
@@ -6247,12 +6259,13 @@ pub(crate) mod tests {
             let assisted = |p: Part| has(&|o| *o == Op::Assist(p));
             let keys = has(&|o| matches!(o, Op::Esc | Op::Enter | Op::Space));
             let genuine_cancel = clicked(Part::Cancel) || assisted(Part::Cancel);
-            let genuine_primary = clicked(Part::Primary) || assisted(Part::Primary);
+            let genuine_primary = !ambiguous && (clicked(Part::Primary) || assisted(Part::Primary) || has(&|o| matches!(o, Op::Enter | Op::Space)));
+            let delivered = ops.clone();
             let (deletes, renames, rename_title, quitting, mute_open, typed) = (requests(&app, "thread/delete"), requests(&app, "thread/rename"), app.ui.rename.clone(), app.shell.quitting(), app.ui.mute.is_some(), sid.and_then(|s| app.browsers.terms.get(s).map(|t| t.typed_log.clone())));
             match surface {
                 Surface::Delete | Surface::DeleteOpening => {
                     if deletes > before.0 {
-                        assert!(genuine_primary || keys, "{cell}: a delete without an activation of Delete");
+                        assert!(genuine_primary, "{cell}: a delete without an unambiguous activation of Delete");
                         assert!(!genuine_cancel && !has(&|o| *o == Op::Esc), "{cell}: a cancelled Delete sent a request");
                     }
                     if surface == Surface::Delete && app.ui.delete.is_none() {
@@ -6261,14 +6274,19 @@ pub(crate) mod tests {
                     if delivered == [Op::Click(Part::Primary)] && surface == Surface::Delete {
                         assert_eq!(deletes, before.0 + 1, "{cell}: a click on Delete deletes, once");
                     }
+                    if (delivered == [Op::Click(Part::Primary), Op::Click(Part::Primary)] || delivered == [Op::DoubleClick(Part::Primary)]) && surface == Surface::Delete {
+                        assert!(deletes == before.0 && app.ui.delete.is_some(), "{cell}: a double-click on Delete is ambiguous: nothing sent, Delete stays");
+                    }
                 }
                 Surface::Rename => {
                     if renames > before.1 {
-                        assert!(genuine_primary || keys, "{cell}: a rename without an activation");
+                        assert!(genuine_primary, "{cell}: a rename without an unambiguous activation");
                         assert!(!genuine_cancel && !has(&|o| *o == Op::Esc), "{cell}: a cancelled Rename sent a request");
                     }
                     match &rename_title {
-                        Some((_, t)) => assert_eq!(t.replace(['q', ' '], ""), "Anewtitle", "{cell}: the edit is kept while Rename is open"),
+                        // Native editing: typed letters go in, a double-click's word may be
+                        // replaced — nothing else changes it.
+                        Some((_, t)) => assert!(t.chars().all(|c| "A new title".contains(c) || c == 'q') && renames == before.1, "{cell}: the edit changed by more than typing: {t:?}"),
                         None => assert!(genuine_cancel || genuine_primary || keys, "{cell}: Rename closed without an activation"),
                     }
                     if delivered.iter().all(|o| matches!(o, Op::Drag(a, b) if a != b) || *o == Op::Wheel) {
@@ -6283,21 +6301,27 @@ pub(crate) mod tests {
                         assert!(genuine_cancel || genuine_primary || keys, "{cell}: Quit closed without an activation");
                     }
                     if quitting {
-                        assert!(!genuine_cancel && !has(&|o| *o == Op::Esc), "{cell}: a cancelled Quit quit");
+                        assert!(genuine_primary && !genuine_cancel && !has(&|o| *o == Op::Esc), "{cell}: Quit without an unambiguous activation, or cancelled");
                     }
                 }
                 Surface::MuteCalendar => {
                     // The calendar takes Esc first: Mute closes only on a second Esc or a genuine
                     // activation of its own buttons.
                     let escs = delivered.iter().filter(|o| **o == Op::Esc).count();
+                    let pointer_or_assist = has(&|o| matches!(o, Op::Click(_) | Op::DoubleClick(_) | Op::Drag(..) | Op::Assist(_)));
+                    // One Esc and nothing that could close the calendar before it: only the
+                    // calendar closes.
+                    if escs == 1 && !pointer_or_assist && !has(&|o| matches!(o, Op::Enter | Op::Space)) {
+                        assert!(mute_open, "{cell}: Mute closed on the Esc meant for its calendar");
+                    }
                     if !mute_open {
-                        assert!(genuine_cancel || genuine_primary || escs >= 2 || has(&|o| matches!(o, Op::Enter | Op::Space)), "{cell}: Mute closed on input meant for its calendar");
+                        assert!(genuine_cancel || genuine_primary || escs >= 1 || has(&|o| matches!(o, Op::Enter | Op::Space)), "{cell}: Mute closed without an activation");
                     }
                 }
                 Surface::PasteQuestion => {
                     let pending = sid.and_then(|s| app.browsers.terms.get(s)).is_some_and(|t| t.paste_confirm.is_some());
                     if typed != before.5 {
-                        assert!(genuine_primary || keys, "{cell}: pasted without an activation of Paste");
+                        assert!(genuine_primary, "{cell}: pasted without an unambiguous activation of Paste");
                         assert!(!genuine_cancel && !has(&|o| *o == Op::Esc), "{cell}: a cancelled paste was typed");
                     }
                     if !pending {
@@ -6306,6 +6330,22 @@ pub(crate) mod tests {
                 }
                 Surface::None => {
                     assert_eq!((deletes, renames), (before.0, before.1), "{cell}: a request without a dialog");
+                    // Native input preserved: while the composer keeps the keyboard (any clicks
+                    // are on it; nothing moves the focus away), every letter and every reply
+                    // lands in it — exactly as many as typed or asked.
+                    let stays = ops.iter().all(|o| match o {
+                        Op::Click(p) | Op::DoubleClick(p) => *p == Part::Composer,
+                        Op::Drag(a, b) => *a == Part::Composer && *b == Part::Composer,
+                        Op::Assist(_) | Op::Esc | Op::F2 | Op::CtrlDown | Op::Enter | Op::Space | Op::Wheel => false,
+                        _ => true,
+                    });
+                    if stays {
+                        let draft = app.client.draft(&d).map(|x| x.text.clone()).unwrap_or_default();
+                        let letters = ops.iter().filter(|o| **o == Op::Letter).count();
+                        let replies = ops.iter().filter(|o| **o == Op::Reply).count();
+                        let os = ops.iter().filter(|o| **o == Op::OsPaste).count();
+                        assert_eq!((draft.matches('q').count(), draft.matches('R').count(), draft.matches('O').count()), (letters, replies, os), "{cell}: native input was lost: {draft:?}");
+                    }
                 }
             }
             // Nothing typed behind a dialog; one receiver per key.
@@ -6405,19 +6445,139 @@ pub(crate) mod tests {
         assert_eq!(app.ui.rename.as_ref().map(|(_, t)| t.as_str()), Some("A new title"), "and only Quit");
     }
 
-    /// Review 2, round 15 (the generator's case 30): a click on Cancel, then a click on Delete
-    /// in the same frame — the second click is dropped (one pointer activation a frame; egui
-    /// would give the first click to wherever the pointer ends): Delete cancels, nothing sent.
+    /// Review 2, rounds 15 and 16: two whole clicks on Delete's buttons in one frame cannot be
+    /// resolved to one control — the frame is ambiguous for Delete: nothing is sent and Delete
+    /// stays open, in either order (egui gives such a frame one click, at the pointer's last
+    /// position, whichever button that is: no pointer outcome of that frame is trusted).
     #[test]
-    fn a_cancel_click_then_a_click_on_delete_in_one_frame_cancels() {
+    fn two_clicks_on_deletes_buttons_in_one_frame_send_nothing() {
+        for delete_first in [true, false] {
+            let ctx = egui::Context::default();
+            let mut app = demo_app(&ctx);
+            let (id, _) = open_surface(&ctx, &mut app, Surface::Delete);
+            let (cancel, del) = (part_at(&ctx, id, Part::Cancel), part_at(&ctx, id, Part::Primary));
+            let (a, b) = if delete_first { (del, cancel) } else { (cancel, del) };
+            raw(&ctx, &mut app, vec![egui::Event::PointerMoved(a), button(a, true), button(a, false), egui::Event::PointerMoved(b), button(b, true), button(b, false)]);
+            raw(&ctx, &mut app, vec![]);
+            assert_eq!(requests(&app, "thread/delete"), 0, "nothing sent (Delete first: {delete_first})");
+            assert!(app.ui.delete.is_some(), "neither click is resolved: Delete stays open (Delete first: {delete_first})");
+        }
+    }
+
+    /// Review 2, round 16, finding 1: Delete's release, a press on the scrim and Esc in one
+    /// frame: the Esc reaches Delete and cancels it — nothing is sent.
+    #[test]
+    fn a_delete_release_with_a_scrim_press_and_esc_cancels() {
         let ctx = egui::Context::default();
         let mut app = demo_app(&ctx);
         let (id, _) = open_surface(&ctx, &mut app, Surface::Delete);
-        let (cancel, del) = (part_at(&ctx, id, Part::Cancel), part_at(&ctx, id, Part::Primary));
-        raw(&ctx, &mut app, vec![egui::Event::PointerMoved(cancel), button(cancel, true), button(cancel, false), egui::Event::PointerMoved(del), button(del, true), button(del, false)]);
+        let (del, scrim) = (part_at(&ctx, id, Part::Primary), part_at(&ctx, id, Part::Scrim));
+        raw(&ctx, &mut app, vec![egui::Event::PointerMoved(del), button(del, true)]);
+        raw(&ctx, &mut app, vec![button(del, false), egui::Event::PointerMoved(scrim), button(scrim, true), press(Key::Escape, Modifiers::NONE)]);
         raw(&ctx, &mut app, vec![]);
-        assert_eq!(requests(&app, "thread/delete"), 0);
-        assert!(app.ui.delete.is_none(), "cancelled");
+        assert_eq!(requests(&app, "thread/delete"), 0, "cancelled");
+        assert!(app.ui.delete.is_none(), "Esc closed Delete");
+    }
+
+    /// Review 2, round 16: a double-click on a dialog's primary is ambiguous — nothing is sent,
+    /// the dialog stays (Delete, and Rename which is not a danger action); a single click on
+    /// Delete still deletes, once.
+    #[test]
+    fn a_double_click_on_a_primary_sends_nothing_and_a_single_click_acts_once() {
+        for surface in [Surface::Delete, Surface::Rename] {
+            let ctx = egui::Context::default();
+            let mut app = demo_app(&ctx);
+            let (id, _) = open_surface(&ctx, &mut app, surface);
+            let at = part_at(&ctx, id, Part::Primary);
+            raw(&ctx, &mut app, vec![egui::Event::PointerMoved(at), button(at, true), button(at, false), button(at, true), button(at, false)]);
+            raw(&ctx, &mut app, vec![]);
+            assert_eq!(requests(&app, "thread/delete") + requests(&app, "thread/rename"), 0, "{surface:?}: nothing sent");
+            assert!(app.ui.delete.is_some() || app.ui.rename.is_some(), "{surface:?}: the dialog stays");
+        }
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        let (id, _) = open_surface(&ctx, &mut app, Surface::Delete);
+        click(&ctx, &mut app, part_at(&ctx, id, Part::Primary));
+        raw(&ctx, &mut app, vec![]);
+        assert_eq!(requests(&app, "thread/delete"), 1, "a single click deletes, once");
+    }
+
+    /// Review 2, round 16, finding 2 — main's behaviour, frozen (run on a598cae): "alpha beta"
+    /// in Search, a double-click inside "alpha" grouped in one, two or three frames, then X:
+    /// "X beta" every time; a triple-click in one frame, then X: "X beta".
+    #[test]
+    fn double_and_triple_clicks_in_a_field_behave_as_on_main() {
+        for (name, groups) in [
+            ("double/1", vec![vec![0usize, 1, 2, 3]]),
+            ("double/2", vec![vec![0, 1], vec![2, 3]]),
+            ("double/3", vec![vec![0], vec![1, 2], vec![3]]),
+            ("triple/1", vec![vec![0, 1, 2, 3, 4, 5]]),
+        ] {
+            let ctx = egui::Context::default();
+            let mut app = demo_app(&ctx);
+            let (_, _, search) = composer_and_search(&ctx, &mut app);
+            let r = ctx.read_response(crate::sidebar::search_field_id()).expect("Search").rect;
+            let at = egui::pos2(r.left() + 12.0, search.y);
+            click(&ctx, &mut app, at);
+            raw(&ctx, &mut app, vec![egui::Event::Text("alpha beta".into())]);
+            for _ in 0..40 {
+                raw(&ctx, &mut app, vec![]);
+            }
+            let seq = [button(at, true), button(at, false), button(at, true), button(at, false), button(at, true), button(at, false)];
+            for g in groups {
+                raw(&ctx, &mut app, g.iter().map(|i| seq[*i].clone()).collect());
+            }
+            raw(&ctx, &mut app, vec![egui::Event::Text("X".into())]);
+            assert_eq!(app.ui.search, "X beta", "{name}: as on main");
+        }
+    }
+
+    /// Review 2, round 16, finding 2: the terminal panel's tab enters inline rename on a
+    /// double-click, its two clicks in one frame or in separate frames.
+    #[test]
+    fn a_terminal_tab_double_click_renames_in_one_frame_or_two() {
+        for one_frame in [true, false] {
+            let ctx = egui::Context::default();
+            crate::anchors::enable(true);
+            let mut app = demo_app(&ctx);
+            let (sid, _) = terminal_open_on_fix(&ctx, &mut app);
+            // Simulated time passes 1/60 s a frame: the setup's own clicks must be more than
+            // egui's double-click delay (0.3 s) behind, or this pair counts as a triple-click.
+            for _ in 0..40 {
+                raw(&ctx, &mut app, vec![]);
+            }
+            let at = crate::anchors::snapshot(&ctx).get(&format!("strip.tab.{sid}")).map(|a| a.visual.center()).expect("the terminal tab");
+            raw(&ctx, &mut app, vec![egui::Event::PointerMoved(at)]);
+            if one_frame {
+                raw(&ctx, &mut app, vec![button(at, true), button(at, false), button(at, true), button(at, false)]);
+            } else {
+                raw(&ctx, &mut app, vec![button(at, true), button(at, false)]);
+                raw(&ctx, &mut app, vec![button(at, true), button(at, false)]);
+            }
+            raw(&ctx, &mut app, vec![]);
+            assert!(app.browsers.terms.renaming.as_ref().is_some_and(|r| r.session == sid), "rename is open (one frame: {one_frame})");
+        }
+    }
+
+    /// Review 2, round 16, finding 3 — as on main (a598cae: "signed-reply"): an outstanding OS
+    /// paste for the composer, then two clicks in that same composer and the reply in one
+    /// frame: the reply lands once.
+    #[test]
+    fn a_paste_reply_after_two_clicks_in_its_own_composer_lands_once() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        let (d, composer, _) = held_paste_fixture(&ctx, &mut app);
+        click(&ctx, &mut app, composer);
+        raw(&ctx, &mut app, vec![press(Key::V, CTRL)]);
+        app.files.complete_held_paste(crate::files::Clip::Nothing);
+        app.pump_files();
+        for _ in 0..40 {
+            raw(&ctx, &mut app, vec![]);
+        }
+        raw(&ctx, &mut app, vec![button(composer, true), button(composer, false), button(composer, true), button(composer, false), egui::Event::Paste("signed-reply".into())]);
+        raw(&ctx, &mut app, vec![]);
+        assert_eq!(app.client.draft(&d).map(|x| x.text.clone()).as_deref(), Some("signed-reply"));
+        assert!(app.ui.os_pastes.is_empty());
     }
 
     /// Review 2, round 15: a dialog whose Esc is not a cancel is unaffected. A pending
