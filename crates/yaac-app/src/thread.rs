@@ -8,6 +8,7 @@ use yaac_core::agentcall::CallLine;
 use yaac_core::activity::{ActivityLine, Block, LineMark, blocks, thought_text};
 use yaac_core::diff::{FileDiff, LineKind};
 use yaac_core::selection::Unit;
+use yaac_core::shell_layout::ChatWidth;
 use yaac_core::attention::{AttentionMap, Mark};
 use yaac_core::header::{BannerAction, BannerView, HeaderView, LinkLine, Tone};
 use yaac_core::transcript::Transcript;
@@ -21,24 +22,14 @@ use crate::seltext::SelCx;
 use crate::theme::{self, Palette, size};
 use crate::widgets;
 
-/// The content column's width in a region `viewport` wide (spec-shell §1): the user's width
-/// (the grip beside the composer) up to `shell.columnMax`, leaving `space.chatGutter` on each
-/// side, never under `shell.columnMin` while the region has it.
-fn chat_width(viewport: f32, preferred: f32, margin: f32) -> f32 {
-    use yaac_core::design::shell;
-    let room = (viewport - 2.0 * margin).max(0.0);
-    preferred.min(shell::COLUMN_MAX).min(room).max(shell::COLUMN_MIN.min(viewport.max(0.0)))
-}
-
-/// The content column in `region`: centred, [`chat_width`] wide. Title, subtitle, transcript,
-/// cards, composer and control row share its left and right edges.
-pub(crate) fn column(region: Rect, preferred: f32) -> Rect {
+/// Title, subtitle, transcript, cards, composer and control row share this column.
+pub(crate) fn column(region: Rect, preferred: ChatWidth) -> Rect {
     column_with(region, preferred, yaac_core::design::space::CHAT_GUTTER)
 }
 
 /// As [`column`], with side margins of `margin` (the pill gutter while the agents pill floats).
-pub(crate) fn column_with(region: Rect, preferred: f32, margin: f32) -> Rect {
-    let width = chat_width(region.width(), preferred, margin);
+pub(crate) fn column_with(region: Rect, preferred: ChatWidth, margin: f32) -> Rect {
+    let width = preferred.resolve(region.width(), margin);
     let free = (region.width() - width).max(0.0);
     let x0 = region.left() + (free / 2.0).max(yaac_core::timeline::COLUMN).min(free);
     Rect::from_min_max(pos2(x0, region.top()), pos2(x0 + width, region.bottom()))
@@ -57,7 +48,7 @@ fn set_column_margin(ctx: &egui::Context, pill: bool) {
 }
 
 
-pub(crate) fn composer_column(ui: &mut egui::Ui, preferred: f32, contents: impl FnOnce(&mut egui::Ui) -> Option<Rect>) -> Option<f32> {
+pub(crate) fn composer_column(ui: &mut egui::Ui, preferred: ChatWidth, contents: impl FnOnce(&mut egui::Ui) -> Option<Rect>) -> Option<ChatWidth> {
     let viewport = ui.available_width();
     let margin = column_margin(ui.ctx());
     let bounds = ui.available_rect_before_wrap();
@@ -76,23 +67,31 @@ pub(crate) fn composer_column(ui: &mut egui::Ui, preferred: f32, contents: impl 
         }).inner
     }).inner?;
     let mut delta = 0.0;
+    let mut toggle = false;
     for (x, direction, side) in [(editor.left(), -1.0, "left"), (editor.right(), 1.0, "right")] {
         let edge = pos2(x, editor.center().y);
         let grip = ui.interact(
             Rect::from_center_size(edge, vec2(10.0, editor.height())),
             ui.scope_id().with(("chat-width-grip", side)),
-            Sense::drag(),
+            Sense::click_and_drag(),
         ).on_hover_and_drag_cursor(egui::CursorIcon::ResizeHorizontal)
-            .on_hover_text("Resize chat and composer");
+            .on_hover_text("Resize chat and composer · Double-click to toggle full width");
+        toggle |= grip.double_clicked_by(egui::PointerButton::Primary)
+            || (grip.clicked() && !grip.clicked_by(egui::PointerButton::Primary));
         delta += grip.drag_delta().x * direction;
     }
-    let resized = chat_width(viewport, width + delta * 2.0, margin);
-    if resized != width {
-        ui.ctx().request_repaint();
-        Some(resized)
+    let resized = if toggle {
+        preferred.toggle()
+    } else if delta != 0.0 {
+        ChatWidth::drag_to(width + delta * 2.0, viewport, margin)
     } else {
-        None
+        return None;
+    };
+    if resized == preferred {
+        return None;
     }
+    ui.ctx().request_repaint();
+    Some(resized)
 }
 
 pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, key: &ThreadKey, header: Option<&HeaderView>, column: Rect, pane_bottom: Option<f32>, now: i64, actions: &mut Vec<Action>) -> bool {
@@ -2862,12 +2861,14 @@ mod tests {
         let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 600.0))), ..Default::default() };
         let mut output = ctx.run_ui(input, |ui| {
             let viewport = ui.available_rect_before_wrap();
-            for preferred in [100.0, 620.0, 2000.0] {
-                let width = chat_width(viewport.width(), preferred, yaac_core::design::space::CHAT_GUTTER);
+            for (preferred, width, left) in [
+                (ChatWidth::Points(100.0), 320.0, 340.0),
+                (ChatWidth::Points(620.0), 620.0, 190.0),
+                (ChatWidth::Full, 944.0, 32.0),
+            ] {
                 composer_column(ui, preferred, |ui| {
                     assert!((ui.available_width() - width).abs() < 1.0);
-                    let left = viewport.left() + (viewport.width() - width) * 0.5;
-                    assert!((ui.max_rect().left() - left).abs() < 1.0);
+                    assert!((ui.max_rect().left() - viewport.left() - left).abs() < 1.0);
                     Some(ui.label("Composer").rect)
                 });
             }
@@ -2879,7 +2880,7 @@ mod tests {
     fn either_composer_edge_resizes_the_centered_column() {
         for (right, direction) in [(false, -1.0), (true, 1.0)] {
             let ctx = egui::Context::default();
-            let mut width = 620.0;
+            let mut width = ChatWidth::Points(620.0);
             let mut editor = Rect::NOTHING;
             let mut frame = |events| {
                 let input = egui::RawInput {
@@ -2905,10 +2906,68 @@ mod tests {
                 pos: edge, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE,
             }]);
             let (_, widened) = frame(vec![egui::Event::PointerMoved(edge + vec2(direction * 24.0, 0.0))]);
-            assert!((widened - 668.0).abs() < 0.1);
+            assert_eq!(widened, ChatWidth::Points(668.0));
             let (wide, narrowed) = frame(vec![egui::Event::PointerMoved(edge + vec2(direction * 12.0, 0.0))]);
-            assert!((narrowed - 644.0).abs() < 0.1);
+            assert_eq!(narrowed, ChatWidth::Points(644.0));
             assert!((wide.center().x - rect.center().x).abs() < 0.1);
+        }
+    }
+
+    #[test]
+    fn chat_width_grip_reaches_full_width_toggles_and_survives_resize() {
+        let ctx = egui::Context::default();
+        let mut preferred = ChatWidth::default();
+        let mut editor = Rect::NOTHING;
+        let mut time = 0.0;
+        let mut frame = |width, events| {
+            time += 0.04;
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(width, 600.0))),
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                if let Some(next) = composer_column(ui, preferred, |ui| {
+                    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 60.0), Sense::hover());
+                    editor = rect;
+                    Some(rect)
+                }) {
+                    preferred = next;
+                }
+            });
+            output.textures_delta.clear();
+            (editor, preferred)
+        };
+        let click = |pos, pressed| egui::Event::PointerButton {
+            pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE,
+        };
+        let (start, _) = frame(1920.0, vec![]);
+        assert_eq!(start.width(), 800.0);
+        let grip = pos2(start.right(), start.center().y);
+        frame(1920.0, vec![egui::Event::PointerMoved(grip)]);
+        frame(1920.0, vec![click(grip, true)]);
+        let edge = pos2(1910.0, grip.y);
+        assert_eq!(frame(1920.0, vec![egui::Event::PointerMoved(edge)]).1, ChatWidth::Full);
+        frame(1920.0, vec![click(edge, false)]);
+
+        assert_eq!(frame(960.0, vec![]).0.width(), 904.0);
+        let (full, mode) = frame(2560.0, vec![]);
+        assert_eq!(mode, ChatWidth::Full);
+        assert_eq!((full.left(), full.right()), (32.0, 2536.0));
+        for (old, new) in [(ChatWidth::Full, ChatWidth::default()), (ChatWidth::default(), ChatWidth::Full)] {
+            for _ in 0..16 {
+                frame(2560.0, vec![]);
+            }
+            let (rect, mode) = frame(2560.0, vec![]);
+            assert_eq!(mode, old);
+            let at = pos2(rect.right(), rect.center().y);
+            frame(2560.0, vec![egui::Event::PointerMoved(at)]);
+            for _ in 0..2 {
+                frame(2560.0, vec![click(at, true)]);
+                frame(2560.0, vec![click(at, false)]);
+            }
+            assert_eq!(frame(2560.0, vec![]).1, new);
         }
     }
 

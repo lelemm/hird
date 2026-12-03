@@ -23,6 +23,17 @@ mod discovery;
 
 /// The screens, by brief number and file name.
 pub(crate) const SCREENS: &[(&str, &str)] = &[
+    ("feedback-1920-request", "chat-width"),
+    ("feedback-2560-request", "chat-width"),
+    ("feedback-1920-markup", "chat-width"),
+    ("feedback-2560-markup", "chat-width"),
+    ("feedback-1920-jump", "chat-width"),
+    ("feedback-2560-jump", "chat-width"),
+    ("feedback-960-request", "chat-width"),
+    ("feedback-960-dock", "dock-divider"),
+    ("feedback-1920-dock", "dock-divider"),
+    ("feedback-960-pane", "pane-divider"),
+    ("feedback-1920-pane", "pane-divider"),
     ("05@elsewhere", "answered-elsewhere"),
     ("05@pending", "question-pending"),
     ("05@submitted", "question-submitted"),
@@ -560,6 +571,10 @@ fn shell_e_min(id: &str) -> bool {
 }
 
 fn scene_size(id: &str) -> Option<[f32; 2]> {
+    if let Some((width, _)) = id.strip_prefix("feedback-").and_then(|id| id.split_once('-')) {
+        let width: f32 = width.parse().ok()?;
+        return Some([width, if width <= 960.0 { 600.0 } else { 900.0 }]);
+    }
     if id.starts_with("ux-states-") {
         Some(SHEET_SIZE)
     } else if shell_e_min(id) || discovery::at_min(id) || id.ends_with("@min") || matches!(id, "49@min-language" | "13n" | "settings-skills@long") {
@@ -641,9 +656,20 @@ impl Shots {
     }
 
     #[cfg(feature = "wgpu")]
+    pub(crate) fn offscreen_pixels(&self) -> [u32; 2] {
+        let base = window_px();
+        self.jobs.iter().filter(|(id, _, _)| id.starts_with("feedback-"))
+            .filter_map(|(id, _, _)| scene_size(id).map(|size| (id, size)))
+            .fold(base, |target, (id, size)| {
+                let scale = scene_zoom(id);
+                [target[0].max((size[0] * scale).ceil() as u32), target[1].max((size[1] * scale).ceil() as u32)]
+            })
+    }
+
+    #[cfg(feature = "wgpu")]
     pub(crate) fn viewport_override(&self) -> Option<egui::Vec2> {
         let id = self.jobs.get(self.cur)?.0.as_ref();
-        (id.starts_with("pane-") || id.starts_with("term-") || matches!(id, "64@min" | "49@min-language" | "d-inbox-many@min" | "d-inbox-many28@min" | "d-inbox-long@min") || shell_e_min(id) || discovery::at_min(id))
+        (id.starts_with("pane-") || id.starts_with("term-") || id.starts_with("feedback-") || matches!(id, "64@min" | "49@min-language" | "d-inbox-many@min" | "d-inbox-many28@min" | "d-inbox-long@min") || shell_e_min(id) || discovery::at_min(id))
             .then(|| scene_size(id).map(egui::Vec2::from)).flatten()
     }
 
@@ -754,6 +780,25 @@ impl Shots {
 }
 
 pub(crate) fn setup(app: &mut YaacApp, id: &str) {
+    if let Some((_, case)) = id.strip_prefix("feedback-").and_then(|scene| scene.split_once('-')) {
+        let base = match case {
+            "request" => "25@budget",
+            "markup" => "76",
+            "jump" => "90",
+            "dock" => "02",
+            "pane" => "02@e-pane",
+            _ => unreachable!("feedback fixture {case}"),
+        };
+        setup(app, base);
+        app.ui.layout_size = scene_size(id).map(Into::into);
+        if case == "dock" {
+            app.ui.panel = PanelMode::Docked;
+        } else if case != "pane" {
+            app.ui.panel = PanelMode::Pill;
+            app.ui.chat_width = yaac_core::shell_layout::ChatWidth::Full;
+        }
+        return;
+    }
     let pane = id.ends_with("@e-pane") || id.ends_with("@e-wide-pane");
     let variant = id.strip_suffix("@e-min").or_else(|| id.strip_suffix("@e-pane")).or_else(|| id.strip_suffix("@e-wide-pane")).unwrap_or(id);
     let item = match variant {

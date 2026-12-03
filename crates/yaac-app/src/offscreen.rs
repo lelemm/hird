@@ -12,16 +12,13 @@ use eframe::{egui, egui_wgpu, wgpu};
 use crate::Launch;
 use crate::app::YaacApp;
 
-/// The window's size in a screenshot run, in pixels: 1280 × 800 points at the run's zoom.
-fn size() -> [u32; 2] {
-    crate::screenshot::window_px()
-}
 /// Seconds between frames: Shots waits for both frames and time to let scenes settle.
 const FRAME: f64 = 1.0 / 30.0;
 /// A run that never ends is stopped.
 const MAX_FRAMES: u64 = 200_000;
 
 struct Gpu {
+    size: [u32; 2],
     device: wgpu::Device,
     queue: wgpu::Queue,
     renderer: egui_wgpu::Renderer,
@@ -35,7 +32,7 @@ fn err(e: impl std::fmt::Display) -> String {
 }
 
 impl Gpu {
-    async fn new() -> Result<Self, String> {
+    async fn new(size: [u32; 2]) -> Result<Self, String> {
         let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
         descriptor.backends = if cfg!(windows) { wgpu::Backends::DX12 } else { wgpu::Backends::VULKAN | wgpu::Backends::GL };
         let instance = wgpu::Instance::new(descriptor);
@@ -50,7 +47,7 @@ impl Gpu {
         let (device, queue) = adapter.request_device(&wgpu::DeviceDescriptor::default()).await.map_err(err)?;
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("YAAC offscreen screenshot"),
-            size: wgpu::Extent3d { width: size()[0], height: size()[1], depth_or_array_layers: 1 },
+            size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -59,7 +56,7 @@ impl Gpu {
             view_formats: &[],
         });
         let renderer = egui_wgpu::Renderer::new(&device, FORMAT, Default::default());
-        Ok(Self { device, queue, renderer, texture })
+        Ok(Self { size, device, queue, renderer, texture })
     }
 
     /// Takes the frame's texture changes (every frame, so the font atlas stays whole).
@@ -80,7 +77,7 @@ impl Gpu {
     /// Paints the frame and reads it back.
     fn picture(&mut self, ctx: &egui::Context, shapes: Vec<egui::epaint::ClippedShape>, ppp: f32) -> Result<egui::ColorImage, String> {
         let paint = ctx.tessellate(shapes, ppp);
-        let screen = egui_wgpu::ScreenDescriptor { size_in_pixels: size(), pixels_per_point: ppp };
+        let screen = egui_wgpu::ScreenDescriptor { size_in_pixels: self.size, pixels_per_point: ppp };
         let mut encoder = self.device.create_command_encoder(&Default::default());
         let jobs = self.renderer.update_buffers(&self.device, &self.queue, &mut encoder, &paint, &screen);
         let view = self.texture.create_view(&Default::default());
@@ -94,17 +91,18 @@ impl Gpu {
             let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor { color_attachments: &attachments, ..Default::default() });
             self.renderer.render(&mut pass.forget_lifetime(), &paint, &screen);
         }
-        let row = size()[0] * 4;
+        let row = self.size[0] * 4;
+        let stride = row.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
         let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("YAAC offscreen readback"),
-            size: u64::from(row * size()[1]),
+            size: u64::from(stride) * u64::from(self.size[1]),
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
         encoder.copy_texture_to_buffer(
             self.texture.as_image_copy(),
-            wgpu::TexelCopyBufferInfo { buffer: &buffer, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: Some(size()[1]) } },
-            wgpu::Extent3d { width: size()[0], height: size()[1], depth_or_array_layers: 1 },
+            wgpu::TexelCopyBufferInfo { buffer: &buffer, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(stride), rows_per_image: Some(self.size[1]) } },
+            wgpu::Extent3d { width: self.size[0], height: self.size[1], depth_or_array_layers: 1 },
         );
         let submission = self.queue.submit(jobs.into_iter().chain(std::iter::once(encoder.finish())));
         let (tx, rx) = std::sync::mpsc::channel();
@@ -116,7 +114,15 @@ impl Gpu {
             .map_err(err)?;
         rx.recv_timeout(std::time::Duration::from_secs(2)).map_err(err)?.map_err(err)?;
         let pixels = buffer.slice(..).get_mapped_range().map_err(err)?;
-        Ok(egui::ColorImage::from_rgba_unmultiplied([size()[0] as usize, size()[1] as usize], &pixels))
+        let size = self.size.map(|axis| axis as usize);
+        if stride == row {
+            return Ok(egui::ColorImage::from_rgba_unmultiplied(size, &pixels));
+        }
+        let mut packed = Vec::with_capacity(size[0] * size[1] * 4);
+        for scanline in pixels.chunks_exact(stride as usize) {
+            packed.extend_from_slice(&scanline[..row as usize]);
+        }
+        Ok(egui::ColorImage::from_rgba_unmultiplied(size, &packed))
     }
 }
 
@@ -132,7 +138,8 @@ pub(crate) fn run(launch: Launch) -> ExitCode {
 }
 
 async fn run_async(launch: Launch) -> Result<(), String> {
-    let mut gpu = Gpu::new().await?;
+    let size = launch.shots.as_ref().map_or_else(crate::screenshot::window_px, crate::screenshot::Shots::offscreen_pixels);
+    let mut gpu = Gpu::new(size).await?;
     let ctx = egui::Context::default();
     let mut app = YaacApp::from_ctx(&ctx, launch);
     let native_ppp = 1.0_f32;
@@ -140,7 +147,7 @@ async fn run_async(launch: Launch) -> Result<(), String> {
         // The integration's job: the screen in points at the zoom the scene chose.
         let ppp = native_ppp * ctx.zoom_factor();
         let viewport = app.shots.as_ref().and_then(crate::screenshot::Shots::viewport_override)
-            .unwrap_or_else(|| egui::vec2(size()[0] as f32 / ppp, size()[1] as f32 / ppp));
+            .unwrap_or_else(|| egui::vec2(size[0] as f32 / ppp, size[1] as f32 / ppp));
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, viewport);
         let mut raw = egui::RawInput { screen_rect: Some(screen), time: Some(frame as f64 * FRAME), focused: true, ..Default::default() };
         let v = raw.viewports.entry(egui::ViewportId::ROOT).or_default();

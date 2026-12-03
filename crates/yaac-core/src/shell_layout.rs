@@ -6,6 +6,45 @@ use crate::design::shell;
 
 pub const DISMISS_NOTICE: &str = "Dismiss notice";
 
+/// The window's preferred conversation width, retained across threads and viewport sizes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ChatWidth {
+    Points(f32),
+    Full,
+}
+
+impl Default for ChatWidth {
+    fn default() -> Self {
+        Self::Points(shell::CHAT_DEFAULT_WIDTH)
+    }
+}
+
+impl ChatWidth {
+    pub fn resolve(self, viewport: f32, margin: f32) -> f32 {
+        let viewport = viewport.max(0.0);
+        let room = (viewport - margin.max(crate::timeline::COLUMN) - margin).max(shell::COLUMN_MIN.min(viewport));
+        match self {
+            Self::Points(width) => width.clamp(shell::COLUMN_MIN.min(viewport), room),
+            Self::Full => room,
+        }
+    }
+
+    pub fn toggle(self) -> Self {
+        match self {
+            Self::Full => Self::default(),
+            Self::Points(_) => Self::Full,
+        }
+    }
+
+    pub fn drag_to(width: f32, viewport: f32, margin: f32) -> Self {
+        if width >= Self::Full.resolve(viewport, margin) {
+            Self::Full
+        } else {
+            Self::Points(Self::Points(width).resolve(viewport, margin))
+        }
+    }
+}
+
 /// The chat's share of the split and where the Related agents trigger fits.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ChatSplit {
