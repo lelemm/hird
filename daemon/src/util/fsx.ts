@@ -3,7 +3,7 @@ import * as path from "node:path";
 import { createHash, randomBytes } from "node:crypto";
 
 /**
- * The file operations the journal's swap goes through, so tests can stand in for a
+ * The file operations durable stores use, so tests can stand in for a
  * filesystem with other semantics (Windows refusing to replace an open file). Not for other use.
  */
 export const fsio = {

@@ -92,7 +92,8 @@ import { OUTPUT_HEAD_BYTES, Projection, applyDelta, clone, utf8Head } from "./it
 import { generateThreadTitle } from "./thread-title.js";
 import { CommandExplanations } from "./command-explanations.js";
 import { lastSeqOf, type JournalEntry, type JournalOptions } from "./journal.js";
-import { NotActed, OpLog } from "./ops.js";
+import { NotActed, OpLog, type Reconciler } from "./ops.js";
+import { PendingWriteUncertain } from "./pending-ledger.js";
 import { ThreadIndex, type Holder } from "./thread-index.js";
 import { ThreadRuntime, threadDirName, type Driver, type PlacementRecord, type QueuedEntry, type RequestRecord, type ThreadRecord, type Work } from "./thread.js";
 import { UploadStore } from "./uploads.js";
@@ -461,7 +462,7 @@ export class Core {
       (bytes, name) => this.uploads.storeToolImage(bytes, name));
     for (const f of opts.factories) this.registry.registerKind(f);
     this.index = new ThreadIndex(opts.home, opts.cleanStart);
-    this.ops = new OpLog(path.join(opts.home, "ops.jsonl"));
+    this.ops = new OpLog(path.join(opts.home, "ops.jsonl"), (method, opId, previous) => this.reconcileQueueOperation(method, opId, previous));
     this.retention = new RetentionJournal(opts.home, opts.log);
     this.channels = new Channels(opts.home, {
       thread: (id, nativeThreadId) => {
@@ -700,6 +701,11 @@ export class Core {
           else if (r.turnId !== rt.activeTurn) this.endMeshQuestion(rt, r, false);
           continue;
         }
+        if (r.openingItem && !journal.entries().some(({ event }) => event.type === "itemStarted" && event.item.id === r.itemId)) {
+          const item = { ...r.openingItem, state: r.state, ...(r.resolution ? { resolution: r.resolution } : {}) };
+          this.append(rt, { type: "itemStarted", item }, undefined, true);
+        }
+        delete r.openingItem;
         // An answer handed over but not confirmed: yaacd cannot tell whether it arrived.
         if (r.state === "submitted") this.setRequestState(rt, r, "unknown", null);
         else if (r.state === "pending" && ended && r.turnId === turn && r.requestKind !== "meshPermission"
@@ -2904,6 +2910,28 @@ export class Core {
     this.append(rt, ev, undefined, true);
   }
 
+  private async reconcileQueueOperation(...[method, opId, previous]: Parameters<Reconciler>): ReturnType<Reconciler> {
+    if (method !== "turn/start" && method !== "turn/shellCommand") return null;
+    const data = previous?.data as { queueAdmission?: boolean; threadId?: string } | undefined;
+    const knownThread = data?.queueAdmission && data.threadId ? this.threads.get(data.threadId) : undefined;
+    if (knownThread?.queueLedgerUnknown) knownThread.loadQueue();
+    const threads = knownThread ? [knownThread] : this.threads.values();
+    for (const rt of threads) {
+      const queued = rt.userQueue.find((entry) => entry.opId === opId);
+      if (queued && !rt.queueLedgerUnknown && !queued.dispatching) {
+        return { ok: true, result: { turnId: "", outcome: "queued", queueId: queued.queueId } };
+      }
+    }
+    // An echo proves delivery for a known queue admission. An ordinary
+    // turn/start can instead have steered an existing turn.
+    for (const { event } of knownThread?.journal?.entries() ?? []) {
+      if ((event.type === "itemStarted" || event.type === "itemCompleted") && event.item.kind === "userMessage" && event.item.opId === opId) {
+        return { ok: true, result: { turnId: event.item.turnId, outcome: "started" } };
+      }
+    }
+    return null;
+  }
+
   /** Queues a user message durably, ahead of queued agent input. */
   private enqueueUser(rt: ThreadRuntime, parts: InputPart[], overrides: TurnOverrides, driver: Driver | null, opId?: string, shellCommand?: string, firstId?: string): QueuedEntry {
     const entry: QueuedEntry = {
@@ -2920,11 +2948,20 @@ export class Core {
       driver,
       ...(opId ? { opId } : {}),
     };
-    if (firstId) rt.userQueue.unshift(entry);
-    else rt.userQueue.push(entry);
-    rt.saveQueue();
-    this.queueEvent(rt, "added", entry);
-    if (!firstId) this.pump(rt);
+    const prospective = firstId ? [entry, ...rt.userQueue] : [...rt.userQueue, entry];
+    try { rt.saveQueue(prospective, [entry]); }
+    catch (error) {
+      if (error instanceof PendingWriteUncertain) {
+        throw rpc("outcome_unknown", "YAAC could not confirm whether this message was queued. Check the original operation before sending again.", { opId, threadId: rt.id, queueAdmission: true });
+      }
+      throw rpc("queue_not_saved", `Could not save this queued message: ${(error as Error).message}`);
+    }
+    try {
+      this.queueEvent(rt, "added", entry);
+      if (!firstId) this.pump(rt);
+    } catch {
+      throw rpc("outcome_unknown", "The message was saved, but YAAC could not confirm its delivery. Check the original operation before sending again.", { opId, threadId: rt.id, queueAdmission: true });
+    }
     return entry;
   }
 
@@ -3602,7 +3639,7 @@ export class Core {
         meshQuestion: { body, openedAt: nowIso() },
       };
       rt.requests.set(requestId, rec);
-      rt.saveRequests();
+      rt.saveRequests(rec);
       this.journalQuestion(rt, rec);
       this.updateIndex(rt);
       this.activity.emit();
@@ -3650,7 +3687,7 @@ export class Core {
     if (interrupted) this.setRequestState(rt, rec, "expired", null);
     else if (!rec.meshQuestion.detached) {
       rec.meshQuestion.detached = true;
-      rt.saveRequests();
+      rt.saveRequests(rec);
     }
     this.questionWaiters.get(rec)?.(null);
   }
@@ -3669,7 +3706,7 @@ export class Core {
     }
     // The queue owns delivery only after this recovery marker is cleared.
     delete question.followupOp;
-    rt.saveRequests();
+    rt.saveRequests(rec);
   }
 
   /**
@@ -3925,7 +3962,7 @@ export class Core {
   private setRequestState(rt: ThreadRuntime, rec: RequestRecord, state: RequestRecord["state"], resolution: RequestResolution | null): void {
     rec.state = state;
     if (resolution) rec.resolution = resolution;
-    rt.saveRequests();
+    rt.saveRequests(rec);
     const ev: ThreadEvent = { type: "requestChanged", itemId: rec.itemId, requestId: rec.requestId, state };
     if (resolution) ev.resolution = resolution;
     this.append(rt, ev, undefined, true);
@@ -4950,9 +4987,12 @@ export class Core {
         const secret = req.requestKind === "question" ? (req.questions ?? []).filter((q) => q.secret).map((q) => q.id) : [];
         const rec: RequestRecord = { requestId: ev.requestId, itemId, turnId: ev.turnId, requestKind: req.requestKind, state: "pending", secretQuestions: secret };
         if (req.requestKind === "approval" && !ev.userRule) rec.approval = req;
+        const opening = { id: itemId, turnId: ev.turnId, status: "inProgress", startedAt: nowIso(),
+          kind: "request", requestId: ev.requestId, state: "pending", blocking: ev.blocking ?? true, ...req } as Extract<Item, { kind: "request" }>;
+        rec.openingItem = opening;
         rt.requests.set(ev.requestId, rec);
-        // Journaled — durably — before anything else happens to it.
-        rt.saveRequests();
+        // Preserve the entire question before publishing it or handing it an answer.
+        rt.saveRequests(rec);
         const auto = this.automaticApproval(rt, req, ev.mode ?? null, ev.userRule ?? null);
         if (auto) {
           // A tool approval in a never-ask thread (P342): yaacd answers it. The hand-over is
@@ -4961,10 +5001,11 @@ export class Core {
           rec.automatic = auto.automatic;
           rec.state = "submitted";
           rec.resolution = { by: "yaacd", automatic: auto.automatic, answer: auto.answer, at: nowIso() };
-          rt.saveRequests();
+          rt.saveRequests(rec);
         }
-        const item = { id: itemId, turnId: ev.turnId, status: "inProgress", startedAt: nowIso(), kind: "request", requestId: ev.requestId, state: rec.state, ...(rec.resolution ? { resolution: rec.resolution } : {}), blocking: ev.blocking ?? true, ...req } as Item;
+        const item = { ...opening, state: rec.state, ...(rec.resolution ? { resolution: rec.resolution } : {}) };
         this.append(rt, { type: "itemStarted", item }, undefined, true);
+        delete rec.openingItem;
         if (auto) {
           this.approveAutomatically(rt, rec, auto.answer);
           return;

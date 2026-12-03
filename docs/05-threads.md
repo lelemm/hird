@@ -346,10 +346,12 @@ answerable if the native session is still present. Otherwise its history remains
 available and YAAC explains why the harness cannot accept an answer.
 
 An unreadable queue or request ledger blocks retention. YAAC preserves the
-original ledger and saves newly arriving work in a separate recovery file. It
-can use the complete ledger again only after successfully reading and merging
-both copies. Queued messages with an uncertain delivery are never sent again
-by recovery.
+original ledger and saves each new arrival in its own recovery segment.
+It resumes using the complete ledger only after reading and merging the
+original and every outstanding segment. A queued message becomes eligible
+for delivery only after durable admission. If its admission is uncertain,
+checking the original operation ID can reconcile it. Recovery never
+re-sends a message whose delivery is uncertain.
 
 P548 applies the same observable protections before each native Delete, with
 durable admission closure and one member at a time where the harness allows it.

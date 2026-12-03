@@ -197,6 +197,8 @@ export interface RequestRecord {
     /** The user answered after the tool could no longer receive a result. */
     followupOp?: string;
   };
+  /** Repairs a crash between durable provider admission and transcript publication. */
+  openingItem?: Extract<Item, { kind: "request" }>;
   submittedBy?: Driver | null;
   /** Set while yaacd answers it itself (P342): the never-ask mode that made it automatic. */
   automatic?: AutomaticResolution | null;
@@ -326,9 +328,9 @@ export class ThreadRuntime {
     }
   }
 
-  saveRequests(): void {
+  saveRequests(changed: RequestRecord): void {
     if (this.deleted) return;
-    const merged = this.requestLedger.save([...this.requests.values()]);
+    const merged = this.requestLedger.save([...this.requests.values()], [changed]);
     for (const record of merged ?? []) {
       // Keep live objects used by the original request's waiter.
       if (!this.requests.has(record.requestId)) this.requests.set(record.requestId, record);
@@ -339,10 +341,10 @@ export class ThreadRuntime {
     for (const record of this.requestLedger.load()) this.requests.set(record.requestId, record);
   }
 
-  saveQueue(): void {
+  saveQueue(prospective = this.userQueue, changes = prospective): void {
     if (this.deleted) return;
-    const combined = this.queueLedger.save(this.userQueue);
-    if (combined) this.userQueue = combined;
+    const combined = this.queueLedger.save(prospective, changes);
+    this.userQueue = combined ?? prospective;
   }
 
   loadQueue(): void {

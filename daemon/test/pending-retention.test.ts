@@ -2,12 +2,20 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { test } from "node:test";
+import { fsio } from "../src/util/fsx.js";
 import { PendingLedger } from "../src/session/pending-ledger.js";
 import type { RequestResponse, ThreadSyncResult, TurnStartResult } from "../src/protocol/generated/types.js";
 import { client, fakeOf, opId, readAll, startDaemon, startThread, tmpHome, until, waitTurnDone } from "./helpers.js";
 
 const text = (value: string) => [{ type: "text", text: value }];
 const eaccesSupported = process.platform !== "win32" && process.getuid?.() !== 0;
+
+const read = (file: string) => JSON.parse(fs.readFileSync(file, "utf8")) as Array<Record<string, unknown>>;
+function segments(file: string): string[] {
+  const prefix = path.basename(file) + ".pending-recovery.";
+  return fs.readdirSync(path.dirname(file)).filter((name) => name.startsWith(prefix)).sort()
+    .map((name) => path.join(path.dirname(file), name));
+}
 
 test("a startup EACCES preserves both primary ledgers across new work, permission recovery and another restart", { skip: !eaccesSupported }, async (t) => {
   const home = tmpHome("yaac-pending-ledger-");
@@ -18,7 +26,6 @@ test("a startup EACCES preserves both primary ledgers across new work, permissio
     await daemon.stop("test");
     fs.rmSync(home, { recursive: true, force: true });
   });
-  const read = (file: string) => JSON.parse(fs.readFileSync(file, "utf8")) as Array<Record<string, unknown>>;
   const queued = await startThread(host, "/fake stall");
   const asking = await startThread(host, "/fake ask The original question? | Yes | No");
   const queue = () => daemon.core.thread(queued.threadId)!;
@@ -55,8 +62,8 @@ test("a startup EACCES preserves both primary ledgers across new work, permissio
   const secondId = await until(() => [...questions().requests.keys()].find((id) => id !== questionId),
     "a distinct question while the primary is unreadable");
   assert.equal(questions().requestLedgerUnknown, true);
-  assert.deepEqual(read(qFile + ".pending-recovery").map((entry) => entry.queueId), [buffered.queueId]);
-  assert.deepEqual(read(rFile + ".pending-recovery").map((entry) => entry.requestId), [secondId]);
+  assert.deepEqual(segments(qFile).flatMap(read).map((entry) => entry.queueId), [buffered.queueId]);
+  assert.deepEqual(segments(rFile).flatMap(read).map((entry) => entry.requestId), [secondId]);
 
   for (const file of [qFile, rFile]) fs.chmodSync(file, 0o600);
   assert.deepEqual(fs.readFileSync(qFile), oldQueue);
@@ -69,7 +76,7 @@ test("a startup EACCES preserves both primary ledgers across new work, permissio
     response: { requestKind: "question", answers: { q1: { selected: ["Now"] } } } });
   assert.deepEqual(new Set(read(rFile).map((entry) => entry.requestId)), new Set([questionId, secondId]));
   assert.equal(questions().requestLedgerUnknown, false);
-  assert.ok(!fs.existsSync(qFile + ".pending-recovery") && !fs.existsSync(rFile + ".pending-recovery"));
+  assert.deepEqual([...segments(qFile), ...segments(rFile)], []);
 
   // Keep the verified old queue around for the second startup inspection.
   await host.request("turn/interrupt", { threadId: queued.threadId, turnId: queue().activeTurn, hold: true });
@@ -93,9 +100,10 @@ test("a recovery witness keeps an absent primary unknown and a completed merge i
   const recovering = open();
   assert.deepEqual(recovering.load(), ["buffered"]);
   assert.equal(recovering.isUnknown, true);
-  assert.equal(recovering.save(["buffered", "new"]), undefined);
+  assert.equal(recovering.save(["buffered", "new"], ["new"]), undefined);
   assert.equal(fs.existsSync(file), false);
-  assert.deepEqual(JSON.parse(fs.readFileSync(buffer, "utf8")), ["buffered", "new"]);
+  assert.deepEqual(JSON.parse(fs.readFileSync(buffer, "utf8")), ["buffered"]);
+  assert.deepEqual(segments(file).flatMap(read), ["new"]);
 
   // The primary has returned. Simulate a stop after publishing a complete
   // merge but before the recovery buffer could be retired.
@@ -105,6 +113,142 @@ test("a recovery witness keeps an absent primary unknown and a completed merge i
   assert.equal(restarted.isUnknown, false);
   assert.equal(fs.existsSync(buffer), false);
 });
+
+for (const primaryReadable of [false, true]) {
+  test(`a third native question survives an unreadable recovery segment with the primary ${primaryReadable ? "readable" : "unreadable"}`, { skip: !eaccesSupported }, async (t) => {
+    const home = tmpHome("yaac-request-segments-");
+    let daemon = await startDaemon(home);
+    let host = await client(daemon);
+    t.after(async () => {
+      await host.close();
+      await daemon.stop("test");
+      fs.rmSync(home, { recursive: true, force: true });
+    });
+    const { threadId } = await startThread(host, "/fake ask First question? | Yes | No");
+    const runtime = () => daemon.core.thread(threadId)!;
+    await until(() => runtime().pendingRequestCount() === 1);
+    const file = path.join(runtime().dir, "requests.json");
+    const first = read(file)[0]!.requestId as string;
+    await host.close();
+    await daemon.stop("test");
+    const original = fs.readFileSync(file);
+    fs.chmodSync(file, 0);
+    daemon = await startDaemon(home);
+    host = await client(daemon);
+    await host.request("turn/start", { threadId, opId: opId(), input: text("/fake ask Second question? | Yes | No") });
+    const second = await until(() => [...runtime().requests.keys()].find((id) => id !== first));
+    const recovery = segments(file).find((segment) => read(segment)[0]?.requestId === second)!;
+    const recoveryBytes = fs.readFileSync(recovery);
+    fs.chmodSync(recovery, 0);
+    if (primaryReadable) fs.chmodSync(file, 0o600);
+    await host.request("request/respond", { threadId, opId: opId(), requestId: second,
+      response: { requestKind: "question", answers: { q1: { selected: ["Yes"] } } } });
+    await until(() => runtime().activeTurn === null);
+    await host.request("turn/start", { threadId, opId: opId(), input: text("/fake ask Third question? | Yes | No") });
+    const third = await until(() => [...runtime().requests.keys()].find((id) => id !== first && id !== second));
+    const includesQuestion = async () => (await readAll(host, threadId)).flatMap((page) => page.items)
+      .some((item) => item.kind === "request" && item.requestId === third);
+    assert.equal(await includesQuestion(), true);
+    assert.equal(runtime().requestLedgerUnknown, true);
+    assert.ok(segments(file).filter((segment) => segment !== recovery).flatMap(read)
+      .some((entry) => entry.requestId === third));
+    for (const unreadable of [file, recovery]) fs.chmodSync(unreadable, 0o600);
+    assert.deepEqual(fs.readFileSync(file), original);
+    assert.deepEqual(fs.readFileSync(recovery), recoveryBytes);
+    await host.close();
+    await daemon.stop("test");
+    for (let restart = 0; restart < 2; restart++) {
+      daemon = await startDaemon(home);
+      host = await client(daemon);
+      assert.deepEqual(new Set(runtime().requests.keys()), new Set([first, second, third]));
+      assert.equal(await includesQuestion(), true);
+      assert.equal(runtime().requestLedgerUnknown, false);
+      assert.deepEqual(segments(file), []);
+      await host.close();
+      await daemon.stop("test");
+    }
+  });
+}
+
+test("recovery segments write only each arrival during a prolonged outage", { skip: !eaccesSupported }, (t) => {
+  const home = tmpHome("yaac-linear-recovery-");
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const file = path.join(home, "queue.json");
+  fs.writeFileSync(file, JSON.stringify(["original"]));
+  fs.chmodSync(file, 0);
+  const ledger = new PendingLedger(file, (entry): entry is string => typeof entry === "string", (entry) => entry);
+  ledger.load();
+  const work: string[] = [];
+  for (let i = 0; i < 128; i++) {
+    const entry = `${i}: ${"x".repeat(256)}`;
+    work.push(entry);
+    assert.equal(ledger.save(work, [entry]), undefined);
+  }
+  const bytes = segments(file).map((file) => fs.statSync(file).size).reduce((a, b) => a + b, 0);
+  assert.ok(bytes < 36_000, `segment bytes: ${bytes}`);
+  fs.chmodSync(file, 0o600);
+  assert.deepEqual(ledger.load(), ["original", ...work]);
+  assert.deepEqual(segments(file), []);
+});
+
+for (const uncertain of [false, true]) {
+  test(`queue admission ${uncertain ? "reconciles a committed write by operation ID" : "never dispatches a refused write"}`, async (t) => {
+    const home = tmpHome("yaac-queue-admission-");
+    const daemon = await startDaemon(home);
+    const host = await client(daemon);
+    t.after(async () => {
+      await host.close();
+      await daemon.stop("test");
+      fs.rmSync(home, { recursive: true, force: true });
+    });
+    const { threadId, turnId } = await startThread(host, "/fake stall");
+    const runtime = daemon.core.thread(threadId)!;
+    const file = path.join(runtime.dir, "queue.json");
+    const attempt = { threadId, opId: opId(), input: text("/fake say banked message"), delivery: "queue" };
+    assert.equal(runtime.userQueue.length, 0);
+    let injected = false;
+    const originalRename = fsio.renameSync;
+    const originalOpen = fsio.openSync;
+    fsio.renameSync = (from, to) => {
+      if (!injected && !uncertain && to === file) {
+        injected = true;
+        throw Object.assign(new Error("fixture: prior bytes still intact"), { code: "EIO" });
+      }
+      originalRename(from, to);
+    };
+    fsio.openSync = (place, flags, mode) => {
+      if (!injected && uncertain && place === runtime.dir && fs.existsSync(file)) {
+        injected = true;
+        throw Object.assign(new Error("fixture: candidate renamed before directory acknowledgement"), { code: "EIO" });
+      }
+      return originalOpen(place, flags, mode);
+    };
+    try {
+      await assert.rejects(host.request("turn/start", attempt), { code: uncertain ? "outcome_unknown" : "queue_not_saved" });
+    } finally {
+      fsio.renameSync = originalRename;
+      fsio.openSync = originalOpen;
+    }
+    assert.equal(injected, true);
+    assert.equal(runtime.userQueue.length, 0);
+    if (uncertain) {
+      assert.equal(read(file)[0]?.opId, attempt.opId);
+      const recovered = await host.request<TurnStartResult>("turn/start", attempt);
+      assert.equal(recovered.outcome, "queued");
+      assert.equal(recovered.queueId, read(file)[0]?.queueId);
+      assert.deepEqual(runtime.userQueue.map((entry) => entry.queueId), [recovered.queueId]);
+    } else {
+      assert.equal(fs.existsSync(file), false);
+      await assert.rejects(host.request("turn/start", attempt), { code: "queue_not_saved" });
+    }
+    await host.request("turn/start", { ...attempt, opId: opId(), input: text("/fake say later message") });
+    await host.request("turn/interrupt", { threadId, turnId });
+    const output = async () => (await readAll(host, threadId)).flatMap((page) => page.items)
+      .flatMap((item) => item.kind === "agentMessage" ? [item.text] : []);
+    await until(async () => (await output()).includes("later message"));
+    assert.equal((await output()).filter((body) => body === "banked message").length, uncertain ? 1 : 0);
+  });
+}
 
 for (const result of ["present", "removed", "removed before the native error", "removed after a late request settles"] as const) {
   const nativeGone = result !== "present";
