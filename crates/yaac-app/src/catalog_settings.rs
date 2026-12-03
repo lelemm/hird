@@ -155,9 +155,9 @@ impl Settings {
         let ctx = ctx.clone();
         self.imported = Some(rx);
         self.notice = None;
+        let pick = crate::platform::folder_picker("Choose a folder containing SKILL.md");
         std::thread::spawn(move || {
-            let result = crate::platform::pick_folder("Choose a folder containing SKILL.md")
-                .map(|folder| import_folder(&folder))
+            let result = pick().map(|folder| import_folder(&folder))
                 .transpose();
             let _ = tx.send(result);
             ctx.request_repaint();

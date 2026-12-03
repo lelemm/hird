@@ -164,6 +164,55 @@ pub(crate) fn pick_folder(title: &str) -> Option<PathBuf> {
     hooks()?.pick_folder(title)
 }
 
+/// Capture the folder chooser on the UI thread, then invoke it on a worker.
+pub(crate) fn folder_picker(title: &'static str) -> impl FnOnce() -> Option<PathBuf> + Send + 'static {
+    #[cfg(test)]
+    let probe = test_hooks();
+    move || {
+        #[cfg(test)]
+        if let Some(hooks) = probe {
+            return hooks.pick_folder(title);
+        }
+        pick_folder(title)
+    }
+}
+
+/// Capture the file chooser on the UI thread, then invoke it on a worker.
+pub(crate) fn file_picker(title: Option<&'static str>, filter: Option<Filter<'static>>) -> impl FnOnce() -> Option<PathBuf> + Send + 'static {
+    #[cfg(test)]
+    let probe = test_hooks();
+    move || {
+        #[cfg(test)]
+        if let Some(hooks) = probe {
+            return hooks.pick_file(title.unwrap_or_default(), filter);
+        }
+        pick_file(title, filter)
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_HOOKS: std::cell::RefCell<Option<std::sync::Arc<dyn PlatformHooks>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn test_hooks() -> Option<std::sync::Arc<dyn PlatformHooks>> {
+    TEST_HOOKS.with(|hooks| hooks.borrow().clone())
+}
+
+#[cfg(test)]
+pub(crate) fn with_test_hooks<R>(hooks: std::sync::Arc<dyn PlatformHooks>, run: impl FnOnce() -> R) -> R {
+    struct Restore(Option<std::sync::Arc<dyn PlatformHooks>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            TEST_HOOKS.with(|hooks| hooks.replace(self.0.take()));
+        }
+    }
+    let _restore = Restore(TEST_HOOKS.with(|slot| slot.replace(Some(hooks))));
+    run()
+}
+
 /// Asks where to save `name` and has `write` put the content there. `Ok(false)` when
 /// cancelled. On the desktop `write` writes the chosen file; without it, `write` writes a
 /// staged copy in the temporary folder that the embedder then saves where the user chose.

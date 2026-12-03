@@ -129,6 +129,33 @@ fn listed_choices(fonts: &[HubFont]) -> Vec<Choice> {
         .collect()
 }
 
+#[cfg(test)]
+pub(crate) struct SettingsFontWorker {
+    commands: mpsc::Receiver<Request>,
+    replies: mpsc::Sender<Reply>,
+}
+
+#[cfg(test)]
+impl SettingsFontWorker {
+    pub(crate) fn take_import(&self) -> Option<Role> {
+        self.commands.try_iter().find_map(|request| match request {
+            Request::Import(role, _) => Some(role),
+            _ => None,
+        })
+    }
+
+    pub(crate) fn take_preview(&self) -> Option<(Role, String)> {
+        self.commands.try_iter().find_map(|request| match request {
+            Request::Apply(_, preview) => preview,
+            _ => None,
+        })
+    }
+
+    pub(crate) fn reply_imported(&self, role: Role, key: &str) {
+        self.replies.send(Reply::Imported(role, key.to_owned())).unwrap();
+    }
+}
+
 impl Fonts {
     /// Whether the embedder draws text with the chosen fonts (`shell.customFonts`, P445).
     /// Without, the hub's fonts are listed and never copied here.
@@ -163,13 +190,11 @@ impl Fonts {
     }
 
     #[cfg(test)]
-    pub(crate) fn settings_test_imports(&mut self) -> impl Fn() -> Option<Role> + use<> {
+    pub(crate) fn settings_test_worker(&mut self) -> SettingsFontWorker {
         let (send, commands) = mpsc::channel();
-        let (_, recv) = mpsc::channel();
+        let (replies, recv) = mpsc::channel();
         self.worker = Some((send, recv));
-        move || commands.try_iter().find_map(|request| {
-            if let Request::Import(role, _) = request { Some(role) } else { None }
-        })
+        SettingsFontWorker { commands, replies }
     }
 
     /// **Import font…**: through the hub when attached to one (`hub`), so every client gets

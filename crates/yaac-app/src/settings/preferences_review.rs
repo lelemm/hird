@@ -12,7 +12,7 @@ fn font_import_and_choice_edges_each_activate_the_intended_control() {
         (SettingId::CodeFont, Role::Code),
     ] {
         let mut screen = Screen::open(Page::Appearance);
-        let import = screen.app.fonts.settings_test_imports();
+        let worker = screen.app.fonts.settings_test_worker();
         let prefix = format!("settings.row.{}", setting.as_str());
         let button = Id::unique(format!("{prefix}.action.import"));
         let selector = Id::unique(format!("{prefix}.choice"));
@@ -21,22 +21,57 @@ fn font_import_and_choice_edges_each_activate_the_intended_control() {
         let import_hit = screen.ctx.read_response(button).unwrap().rect;
         let selector_hit = screen.ctx.read_response(selector).unwrap().rect;
         assert!(import_hit.right() <= selector_hit.left());
-        assert!(import().is_none());
+        assert!(worker.take_import().is_none());
         assert!(screen.app.ui.menu.is_none());
         screen.click_at(
             button,
             pos2(import_hit.right() - 1.0, import_hit.center().y),
         );
-        assert!(import() == Some(role));
-        assert!(import().is_none());
+        assert!(worker.take_import() == Some(role));
+        assert!(worker.take_import().is_none());
         screen.click_at(
             selector,
             pos2(selector_hit.left() + 1.0, selector_hit.center().y),
         );
         assert_eq!(screen.app.ui.menu, Some(Menu::Preference(setting)));
-        assert!(import().is_none());
+        assert!(worker.take_import().is_none());
         screen.key(Key::Escape);
+        assert!(role.get(&screen.app.ui.fonts).is_empty());
+        worker.reply_imported(role, "import:fixture:Imported Family");
+        screen.app.fonts.pump(&mut screen.app.ui.fonts, &screen.ctx);
+        assert_eq!(
+            role.get(&screen.app.ui.fonts),
+            "import:fixture:Imported Family"
+        );
     }
+}
+
+#[test]
+fn font_chooser_requests_a_preview_without_changing_the_current_family() {
+    use crate::fonts::{Choice, Role};
+    let mut screen = Screen::open(Page::Appearance);
+    let worker = screen.app.fonts.settings_test_worker();
+    let font = "system:Preview Fixture";
+    screen.app.fonts.catalog_ready = true;
+    screen.app.fonts.choices = vec![Choice {
+        id: font.into(),
+        label: "Preview Fixture".into(),
+        native: Default::default(),
+    }];
+    screen.frame(vec![]);
+    let chooser = Id::unique("settings.row.normalFont.choice");
+    screen.tab_to(chooser);
+    assert!(worker.take_preview().is_none());
+    screen.key(Key::Enter);
+    screen.key(Key::End);
+    screen.app.fonts.pump(&mut screen.app.ui.fonts, &screen.ctx);
+    let (role, pending) = worker.take_preview().expect("the preview worker was asked");
+    assert!(role == Role::Normal);
+    assert_eq!(pending, font);
+    assert!(Role::Normal.get(&screen.app.ui.fonts).is_empty());
+    screen.key(Key::Escape);
+    screen.frame(vec![]);
+    assert!(Role::Normal.get(&screen.app.ui.fonts).is_empty());
 }
 
 #[test]
@@ -259,6 +294,19 @@ fn about_remote_pc_update_confirms_the_current_identity_and_sends_once() {
     screen.tab_to(opener);
     screen.key(Key::Enter);
     screen.frame(vec![]);
+    assert!(screen.app.ui.pc_update_confirm.is_some());
+    assert!(
+        screen
+            .ctx
+            .memory(|m| m.has_focus(modal.with("action.cancel")))
+    );
+    screen.key(Key::Space);
+    screen.frame(vec![]);
+    assert!(screen.app.ui.pc_update_confirm.is_none());
+    assert!(requests(&screen).is_empty());
+    screen.tab_to(opener);
+    screen.key(Key::Enter);
+    screen.frame(vec![]);
     assert!(
         screen
             .ctx
@@ -280,6 +328,122 @@ fn about_remote_pc_update_confirms_the_current_identity_and_sends_once() {
     let sent = requests(&screen);
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].2["build"], own);
+}
+
+#[cfg(feature = "hub")]
+#[test]
+fn daemon_update_with_an_active_turn_sends_once_after_explicit_confirmation() {
+    use yaac_protocol::{TargetId, ThreadSummary, attach::names};
+
+    let mut screen = Screen::open(Page::Advanced);
+    let target = TargetId::new("devbox");
+    let connected = screen
+        .app
+        .client
+        .state
+        .targets
+        .iter_mut()
+        .find(|record| record.entry.id == target)
+        .unwrap();
+    connected.entry.state.daemon = Some(
+        serde_json::from_value(serde_json::json!({
+            "build": "0.1.0+40", "older": true, "canUpdate": true, "schemaHashMatches": true,
+        }))
+        .unwrap(),
+    );
+    let turn: ThreadSummary = serde_json::from_value(serde_json::json!({
+        "id": "update-confirm-fixture", "instance": "fake", "title": "In progress",
+        "cwd": "/tmp", "state": "running", "control": "mine", "originKind": "yaac",
+        "createdAt": "2026-01-01T00:00:00Z", "updatedAt": "2026-01-01T00:00:00Z"
+    }))
+    .unwrap();
+    screen.app.client.state.upsert_summary(&target, turn);
+    screen.frame(vec![]);
+    let requests = |screen: &Screen| {
+        screen
+            .app
+            .demo
+            .as_ref()
+            .unwrap()
+            .requests()
+            .into_iter()
+            .filter(|(_, method, _)| method == names::TARGETS_UPDATE_DAEMON)
+            .collect::<Vec<_>>()
+    };
+    let opener = Id::unique("settings.row.daemonUpdate.devbox.action.activate");
+    let modal = Id::unique(("ux-dialog", "update-now"));
+    screen.tab_to(opener);
+    assert!(screen.app.ui.update_now.is_none());
+    assert!(requests(&screen).is_empty());
+    screen.key(Key::Enter);
+    assert!(screen.app.ui.update_now.is_none());
+    assert!(requests(&screen).is_empty());
+    screen.key(Key::Space);
+    screen.frame(vec![]);
+    assert!(
+        screen
+            .ctx
+            .memory(|m| m.has_focus(modal.with("action.cancel")))
+    );
+    assert!(requests(&screen).is_empty());
+    screen.key(Key::Escape);
+    assert!(screen.app.ui.update_now.is_none());
+    assert!(requests(&screen).is_empty());
+    screen.tab_to(opener);
+    screen.key(Key::Space);
+    screen.frame(vec![]);
+    screen.tab_to(modal.with("action.update"));
+    screen.key(Key::Enter);
+    assert!(requests(&screen).is_empty());
+    screen.key(Key::Space);
+    screen.frame(vec![]);
+    let sent = requests(&screen);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].2["id"], target.as_str());
+}
+
+#[cfg(feature = "hub")]
+#[test]
+fn hub_switch_and_retry_attach_only_to_the_intended_saved_hub() {
+    use crate::app::{
+        DeskHubs,
+        hubs::{SavedHub, SavedHubs},
+    };
+    use std::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    for (selected_before, action) in [(0, "switch"), (1, "retry")] {
+        let mut screen = Screen::open(Page::Hubs);
+        let remote = SavedHub {
+            address: Some(address.clone()),
+            label: Some("Lab".into()),
+            ..Default::default()
+        };
+        let key = remote.key();
+        screen.app.desk_hubs = Some(DeskHubs::for_test(SavedHubs::in_memory(
+            vec![SavedHub::default(), remote],
+            selected_before,
+        )));
+        screen.app.client.state.hub.attached = false;
+        screen.frame(vec![]);
+        screen.tab_to(Id::unique(format!(
+            "settings.row.hub.{key}.action.{action}"
+        )));
+        assert!(screen.app.hub.is_none());
+        screen.key(Key::Enter);
+        assert!(screen.app.hub.is_none());
+        assert_eq!(
+            screen.app.desk_hubs.as_ref().unwrap().saved.selected,
+            selected_before
+        );
+        screen.key(Key::Space);
+        assert_eq!(screen.app.hub_address(), Some(address.as_str()));
+        assert_eq!(
+            screen.app.desk_hubs.as_ref().unwrap().saved.current().key(),
+            key
+        );
+    }
 }
 
 #[cfg(feature = "hub")]
@@ -818,4 +982,517 @@ Second line"
         .decode(data)
         .unwrap();
     assert!(bytes.ends_with(b"END TEST"));
+}
+
+#[test]
+fn provider_discovery_changes_only_the_displayed_target() {
+    use yaac_protocol::{TargetId, methods::names};
+
+    let mut screen = Screen::open(Page::Providers);
+    let target = TargetId::new("devbox");
+    let other = TargetId::new("local");
+    screen.app.ui.set.providers_target = Some(target.clone());
+    screen.frame(vec![]);
+    let writes = |screen: &Screen| {
+        screen
+            .app
+            .demo
+            .as_ref()
+            .unwrap()
+            .requests()
+            .into_iter()
+            .filter(|(_, method, params)| {
+                method == names::DISCOVERY_CAPS && params["update"].is_object()
+            })
+            .collect::<Vec<_>>()
+    };
+    let discovery = |screen: &Screen, id: &TargetId| {
+        screen
+            .app
+            .client
+            .state
+            .target(id)
+            .unwrap()
+            .session_discovery
+    };
+    assert_eq!(discovery(&screen, &target), Some(true));
+    assert_eq!(discovery(&screen, &other), Some(true));
+    screen.tab_to(Id::unique("settings.row.providerDiscovery.toggle"));
+    assert!(writes(&screen).is_empty());
+    screen.key(Key::Space);
+    screen.frame(vec![]);
+    let sent = writes(&screen);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].0.as_ref(), Some(&target));
+    assert_eq!(sent[0].2["update"]["autoDiscover"], false);
+    assert_eq!(discovery(&screen, &target), Some(false));
+    assert_eq!(discovery(&screen, &other), Some(true));
+}
+
+#[test]
+fn provider_tools_trust_and_guidance_controls_apply_to_the_displayed_instance() {
+    use yaac_protocol::{Capability, ModelBestUse, TargetId, methods::names};
+    let mut screen = Screen::open(Page::Providers);
+    let target = TargetId::new("devbox");
+    screen.app.ui.set.providers_target = Some(target.clone());
+    screen.app.client.list_instances(&target);
+    screen.frame(vec![]);
+    let iid = screen
+        .app
+        .client
+        .state
+        .target(&target)
+        .unwrap()
+        .providers
+        .iter()
+        .find(|p| !p.models.is_empty() && p.capabilities.contains(&Capability::FolderTrust))
+        .unwrap()
+        .instance
+        .clone();
+    let prefix = format!("settings.row.provider.{target}.{iid}");
+    let requests = |screen: &Screen, method: &str| {
+        screen
+            .app
+            .demo
+            .as_ref()
+            .unwrap()
+            .requests()
+            .into_iter()
+            .filter(|(_, name, _)| name == method)
+            .collect::<Vec<_>>()
+    };
+    let instance = (target.clone(), iid.clone());
+    screen.frame(vec![]);
+    screen.tab_to(Id::unique(format!("{prefix}.tools.toggle")));
+    assert!(!screen.app.client.state.outside_tools.contains(&instance));
+    screen.key(Key::Space);
+    assert!(screen.app.client.state.outside_tools.contains(&instance));
+
+    screen.tab_to(Id::unique(format!("{prefix}.trust.toggle")));
+    assert!(requests(&screen, names::PROVIDER_INSTANCE_UPDATE).is_empty());
+    screen.key(Key::Space);
+    screen.frame(vec![]);
+    let trust = requests(&screen, names::PROVIDER_INSTANCE_UPDATE);
+    assert_eq!(trust.len(), 1);
+    assert_eq!(trust[0].0.as_ref(), Some(&target));
+    assert_eq!(trust[0].2["id"], iid.as_str());
+    assert_eq!(trust[0].2["trustFolders"], false);
+
+    for _ in 0..4 {
+        screen.frame(vec![]);
+    }
+    let provider = screen
+        .app
+        .client
+        .state
+        .targets
+        .iter_mut()
+        .find(|record| record.entry.id == target)
+        .unwrap()
+        .providers
+        .iter_mut()
+        .find(|provider| provider.instance == iid)
+        .unwrap();
+    provider
+        .capabilities
+        .extend([Capability::ModelBestUse, Capability::ModelAvailability]);
+    let model = &mut provider.models[0];
+    model.best_use = Some(ModelBestUse {
+        summary: "Original guidance".into(),
+        custom: true,
+    });
+    let model_id = model.id.clone();
+    let specific = model
+        .resolved_model
+        .clone()
+        .unwrap_or_else(|| model_id.clone());
+    let model_row = format!("{prefix}.model.{model_id}");
+    screen.frame(vec![]);
+    screen.tab_to(Id::unique(format!("{prefix}.modelGuidance")));
+    assert!(screen.app.ui.set.model_guidance_panel.is_none());
+    screen.key(Key::Enter);
+    assert_eq!(
+        screen.app.ui.set.model_guidance_panel.as_ref(),
+        Some(&instance)
+    );
+    let edit = Id::unique(format!("{model_row}.action.edit"));
+    for commit in [false, true] {
+        screen.tab_to(edit);
+        assert!(screen.app.ui.set.model_guidance_edit.is_none());
+        screen.key(Key::Enter);
+        assert_eq!(
+            screen.app.ui.set.model_guidance_edit.as_ref().unwrap().text,
+            "Original guidance"
+        );
+        screen.key_with(Key::A, Modifiers::COMMAND);
+        screen.frame(vec![Event::Text("Updated guidance".into())]);
+        let button = if commit { "submit" } else { "cancel" };
+        screen.tab_to(Id::unique(format!(
+            "settings.flow.modelGuidance.action.{button}"
+        )));
+        assert!(requests(&screen, names::PROVIDER_MODEL_BEST_USE_SET).is_empty());
+        screen.key(Key::Space);
+        screen.frame(vec![]);
+        assert!(screen.app.ui.set.model_guidance_edit.is_none());
+        let sent = requests(&screen, names::PROVIDER_MODEL_BEST_USE_SET);
+        assert_eq!(sent.len(), usize::from(commit));
+        if commit {
+            assert_eq!(sent[0].0.as_ref(), Some(&target));
+            assert_eq!(sent[0].2["instance"], iid.as_str());
+            assert_eq!(sent[0].2["model"], model_id.as_str());
+            assert_eq!(sent[0].2["expectedModel"], specific.as_str());
+            assert_eq!(sent[0].2["summary"], "Updated guidance");
+        }
+    }
+
+    screen.tab_to(Id::unique(format!("{model_row}.action.reset")));
+    screen.key(Key::Enter);
+    assert_eq!(
+        requests(&screen, names::PROVIDER_MODEL_BEST_USE_SET).len(),
+        1
+    );
+    screen.key(Key::Space);
+    screen.frame(vec![]);
+    let reset = requests(&screen, names::PROVIDER_MODEL_BEST_USE_SET);
+    assert_eq!(reset.len(), 2);
+    assert_eq!(reset[1].0.as_ref(), Some(&target));
+    assert_eq!(reset[1].2["instance"], iid.as_str());
+    assert_eq!(reset[1].2["model"], model_id.as_str());
+    assert!(reset[1].2["summary"].is_null());
+
+    screen.tab_to(Id::unique(format!("{model_row}.toggle")));
+    assert!(requests(&screen, names::PROVIDER_INSTANCE_SET_MODEL_ENABLED).is_empty());
+    screen.key(Key::Space);
+    screen.frame(vec![]);
+    let enabled = requests(&screen, names::PROVIDER_INSTANCE_SET_MODEL_ENABLED);
+    assert_eq!(enabled.len(), 1);
+    assert_eq!(enabled[0].0.as_ref(), Some(&target));
+    assert_eq!(enabled[0].2["instance"], iid.as_str());
+    assert_eq!(enabled[0].2["model"], model_id.as_str());
+    assert_eq!(enabled[0].2["enabled"], false);
+}
+
+#[cfg(feature = "hub")]
+#[test]
+fn transfer_refresh_queries_candidates_and_cancelling_the_confirmation_sends_no_start() {
+    use yaac_protocol::attach::{HubTransferCandidate, names};
+    let mut screen = Screen::open(Page::Advanced);
+    let requests = |screen: &Screen, method: &str| {
+        screen
+            .app
+            .demo
+            .as_ref()
+            .unwrap()
+            .requests()
+            .into_iter()
+            .filter(|(_, name, _)| name == method)
+            .count()
+    };
+    screen.tab_to(Id::unique("settings.section.transfer.action.refresh"));
+    assert_eq!(requests(&screen, names::TRANSFER_CANDIDATES), 0);
+    screen.key(Key::Space);
+    screen.frame(vec![]);
+    assert_eq!(requests(&screen, names::TRANSFER_CANDIDATES), 1);
+    let id = yaac_protocol::TargetId::new("devbox");
+    screen.app.client.state.hub.transfer_candidates = Some(Ok(vec![HubTransferCandidate {
+        target_id: id.clone(),
+        label: "devbox".into(),
+        eligible: true,
+        reason: None,
+        warning: None,
+    }]));
+    screen.app.ui.transfer_target = Some(id.clone());
+    screen.frame(vec![]);
+    let start = Id::unique("settings.row.transferStart.action.activate");
+    screen.tab_to(start);
+    assert!(screen.app.ui.transfer_confirm.is_none());
+    screen.key(Key::Enter);
+    screen.frame(vec![]);
+    assert_eq!(screen.app.ui.transfer_confirm.as_ref(), Some(&id));
+    screen.key(Key::Escape);
+    for _ in 0..3 {
+        screen.frame(vec![]);
+    }
+    assert!(screen.app.ui.transfer_confirm.is_none());
+    assert_eq!(requests(&screen, names::TRANSFER_START), 0);
+    assert_eq!(requests(&screen, names::TRANSFER_CANDIDATES), 1);
+}
+
+#[derive(Default)]
+struct PlatformProbe {
+    requests: std::sync::Mutex<Vec<String>>,
+    reply: Option<std::path::PathBuf>,
+}
+
+impl crate::platform::PlatformHooks for PlatformProbe {
+    fn pick_folder(&self, title: &str) -> Option<std::path::PathBuf> {
+        self.requests.lock().unwrap().push(title.into());
+        self.reply.clone()
+    }
+
+    fn pick_file(
+        &self,
+        title: &str,
+        filter: Option<crate::platform::Filter<'_>>,
+    ) -> Option<std::path::PathBuf> {
+        let filter = filter.unwrap();
+        self.requests.lock().unwrap().push(format!(
+            "{title}{}: {}",
+            filter.name,
+            filter.extensions.join(",")
+        ));
+        self.reply.clone()
+    }
+
+    fn open_url(&self, url: &str) -> std::io::Result<()> {
+        self.requests.lock().unwrap().push(url.into());
+        Ok(())
+    }
+}
+
+#[test]
+fn skills_new_refresh_save_and_close_apply_the_form_values() {
+    use yaac_protocol::attach::names;
+    let mut screen = Screen::open(Page::Skills);
+    crate::anchors::enable(true);
+    crate::catalog_settings::seed_demo_catalog(&mut screen.app);
+    screen.frame(vec![]);
+    let method_count = |screen: &Screen, method: &str| {
+        screen
+            .app
+            .demo
+            .as_ref()
+            .unwrap()
+            .requests()
+            .iter()
+            .filter(|(_, name, _)| name == method)
+            .count()
+    };
+    let initial_lists = method_count(&screen, names::CATALOG_SKILLS);
+    screen.tab_to(Id::unique("settings.section.catalog.action.refresh"));
+    screen.key(Key::Space);
+    screen.frame(vec![]);
+    assert_eq!(
+        method_count(&screen, names::CATALOG_SKILLS),
+        initial_lists + 1
+    );
+
+    let new = Id::unique("settings.section.catalog.action.new");
+    screen.tab_to(new);
+    assert!(!crate::anchors::snapshot(&screen.ctx).contains_key("settings.flow.skillEditor.title"));
+    screen.key(Key::Enter);
+    screen.frame(vec![]);
+    assert!(crate::anchors::snapshot(&screen.ctx).contains_key("settings.flow.skillEditor.title"));
+    for (field, value) in [
+        ("skillId", "yaac.reviewed-skill"),
+        ("description", "Wrap the description"),
+        ("markdown", "Instructions from the editor."),
+    ] {
+        screen.tab_to(Id::unique(format!(
+            "settings.flow.skillEditor.field.{field}"
+        )));
+        screen.frame(vec![Event::Text(value.into())]);
+    }
+    screen.tab_to(Id::unique("settings.row.skillActivation.choice"));
+    screen.key(Key::Enter);
+    screen.key(Key::End);
+    screen.key(Key::Enter);
+    screen.tab_to(Id::unique("settings.flow.skillEditor.action.save"));
+    assert_eq!(method_count(&screen, names::CATALOG_SKILL_SAVE), 0);
+    screen.key(Key::Space);
+    for _ in 0..4 {
+        screen.frame(vec![]);
+    }
+    let requests = screen.app.demo.as_ref().unwrap().requests();
+    let saves: Vec<_> = requests
+        .iter()
+        .filter(|(_, name, _)| name == names::CATALOG_SKILL_SAVE)
+        .collect();
+    assert_eq!(saves.len(), 1);
+    let info = &saves[0].2["skill"]["info"];
+    assert_eq!(info["id"], "yaac.reviewed-skill");
+    assert_eq!(info["description"], "Wrap the description");
+    assert_eq!(info["automatic"], true);
+    screen.tab_to(Id::unique("settings.flow.skillEditor.action.close"));
+    assert!(crate::anchors::snapshot(&screen.ctx).contains_key("settings.flow.skillEditor.title"));
+    screen.key(Key::Space);
+    screen.frame(vec![]);
+    assert!(!crate::anchors::snapshot(&screen.ctx).contains_key("settings.flow.skillEditor.title"));
+    assert_eq!(method_count(&screen, names::CATALOG_SKILL_SAVE), 1);
+}
+
+#[test]
+fn native_settings_imports_request_the_expected_chooser_and_apply_its_reply() {
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+    crate::anchors::enable(true);
+    let temp = tempfile::tempdir().unwrap();
+    std::fs::write(temp.path().join("SKILL.md"), "---\nname: yaac.imported-review\ndescription: Import from the picker.\n---\n\nFixture instructions.").unwrap();
+    let skill_probe = Arc::new(PlatformProbe {
+        reply: Some(temp.path().to_owned()),
+        ..Default::default()
+    });
+    let mut screen = Screen::open(Page::Skills);
+    crate::catalog_settings::seed_demo_catalog(&mut screen.app);
+    screen.frame(vec![]);
+    screen.tab_to(Id::unique("settings.section.catalog.action.import"));
+    assert!(skill_probe.requests.lock().unwrap().is_empty());
+    crate::platform::with_test_hooks(skill_probe.clone(), || screen.key(Key::Space));
+    let editor = "settings.flow.skillEditor.field.skillId";
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !crate::anchors::snapshot(&screen.ctx).contains_key(editor) {
+        assert!(
+            Instant::now() < deadline,
+            "the imported skill editor did not open"
+        );
+        std::thread::yield_now();
+        screen.frame(vec![]);
+    }
+    assert_eq!(
+        *skill_probe.requests.lock().unwrap(),
+        ["Choose a folder containing SKILL.md"]
+    );
+    screen.tab_to(Id::unique("settings.flow.skillEditor.action.save"));
+    let method = yaac_protocol::attach::names::CATALOG_SKILL_SAVE;
+    assert!(
+        screen
+            .app
+            .demo
+            .as_ref()
+            .unwrap()
+            .requests()
+            .iter()
+            .all(|(_, name, _)| name != method)
+    );
+    screen.key(Key::Space);
+    screen.frame(vec![]);
+    let calls = screen.app.demo.as_ref().unwrap().requests();
+    let saves: Vec<_> = calls.iter().filter(|(_, name, _)| name == method).collect();
+    assert_eq!(saves.len(), 1);
+    assert_eq!(saves[0].2["skill"]["info"]["id"], "yaac.imported-review");
+
+    let theme = temp.path().join("review-theme.json");
+    std::fs::write(
+        &theme,
+        r##"{"name":"Review chooser theme","base":"dark","colors":{"primary":"#398BED"}}"##,
+    )
+    .unwrap();
+    let theme_probe = Arc::new(PlatformProbe {
+        reply: Some(theme),
+        ..Default::default()
+    });
+    let mut screen = Screen::open(Page::Appearance);
+    screen.app.client.state.hub.attached = false;
+    screen.frame(vec![]);
+    screen.tab_to(Id::unique("settings.action.importTheme"));
+    assert!(screen.app.ui.themes.current().is_none());
+    assert!(theme_probe.requests.lock().unwrap().is_empty());
+    crate::platform::with_test_hooks(theme_probe.clone(), || screen.key(Key::Space));
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while screen.app.ui.themes.current().is_none() {
+        assert!(
+            Instant::now() < deadline,
+            "the file chooser reply did not apply the theme"
+        );
+        std::thread::yield_now();
+        screen.app.theme_upkeep();
+        screen.frame(vec![]);
+    }
+    assert_eq!(
+        screen.app.ui.themes.current().unwrap().name,
+        "Review chooser theme"
+    );
+    assert_eq!(*theme_probe.requests.lock().unwrap(), ["YAAC theme: json"]);
+}
+
+#[test]
+fn about_troubleshoot_submits_the_typed_symptom_to_the_ready_target() {
+    use yaac_protocol::{
+        Capability, EffortId, EffortInfo, ModelId, ProviderStatus, TargetId,
+        attach::ConnectionStatus, methods::names,
+    };
+
+    let mut screen = Screen::open(Page::About);
+    let id = TargetId::new("devbox");
+    let model = "diagnosis-fixture";
+    let effort = "diagnosis-fixture-medium";
+    for target in &mut screen.app.client.state.targets {
+        target.entry.state.status = ConnectionStatus::Offline;
+    }
+    let target = screen
+        .app
+        .client
+        .state
+        .targets
+        .iter_mut()
+        .find(|target| target.entry.id == id)
+        .unwrap();
+    target.entry.state.status = ConnectionStatus::Connected;
+    let provider = target.providers.first_mut().unwrap();
+    provider.status = ProviderStatus::Ready;
+    provider.capabilities.push(Capability::Troubleshoot);
+    let instance = provider.instance.clone();
+    let advertised = provider.models.first_mut().unwrap();
+    advertised.id = ModelId::new(model);
+    advertised.display_name = "Opus 5.5".into();
+    advertised.hidden = false;
+    advertised.efforts = vec![EffortInfo {
+        id: EffortId::new(effort),
+        display_name: Some("Medium".into()),
+        description: None,
+    }];
+    screen.frame(vec![]);
+    assert!(!screen.app.troubleshoot.open);
+    let disclosure = Id::unique("settings.section.troubleshoot.action.show");
+    screen.tab_to(disclosure);
+    screen.key(Key::Space);
+    assert!(screen.app.troubleshoot.open);
+    let symptom = "The window is blank.";
+    assert!(screen.app.troubleshoot.symptom.is_empty());
+    screen.tab_to(Id::unique("settings.flow.troubleshoot.field.symptom"));
+    screen.frame(vec![Event::Text(symptom.into())]);
+    let diagnose = Id::unique("settings.row.diagnose.action.activate");
+    let requests = |screen: &Screen| {
+        screen
+            .app
+            .demo
+            .as_ref()
+            .unwrap()
+            .requests()
+            .into_iter()
+            .filter(|(_, method, _)| method == names::DIAGNOSTICS_TROUBLESHOOT)
+            .collect::<Vec<_>>()
+    };
+    screen.tab_to(diagnose);
+    assert!(requests(&screen).is_empty());
+    screen.key(Key::Space);
+    let sent = requests(&screen);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].0.as_ref(), Some(&id));
+    assert_eq!(sent[0].2["instance"], instance.as_str());
+    assert_eq!(sent[0].2["model"], model);
+    assert_eq!(sent[0].2["effort"], effort);
+    assert_eq!(sent[0].2["symptom"], symptom);
+}
+
+#[test]
+fn about_source_and_release_controls_each_request_the_displayed_url_once() {
+    let mut screen = Screen::open(Page::About);
+    let probe = std::sync::Arc::new(PlatformProbe::default());
+    crate::platform::with_test_hooks(probe.clone(), || {
+        for (i, (id, expected)) in [
+            ("projectReleases", "https://github.com/lelemm/yaac/releases"),
+            ("projectSource", "https://github.com/lelemm/yaac"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            screen.tab_to(Id::unique(format!("settings.row.{id}.action.activate")));
+            assert_eq!(probe.requests.lock().unwrap().len(), i);
+            screen.key(Key::Space);
+            let calls = probe.requests.lock().unwrap();
+            assert_eq!(calls.len(), i + 1);
+            assert_eq!(calls[i], expected);
+        }
+    });
 }

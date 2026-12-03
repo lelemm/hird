@@ -205,12 +205,12 @@ impl YaacApp {
         let (tx, rx) = mpsc::channel();
         self.theme_import.file = Some(rx);
         let ctx = self.ctx.clone();
+        let pick = crate::platform::file_picker(
+            None, Some(crate::platform::Filter { name: "YAAC theme", extensions: &["json"] }),
+        );
         std::thread::spawn(move || {
             let result = (|| {
-                let Some(path) = crate::platform::pick_file(
-                    None,
-                    Some(crate::platform::Filter { name: "YAAC theme", extensions: &["json"] }),
-                ) else {
+                let Some(path) = pick() else {
                     return Ok(None);
                 };
                 let file = std::fs::File::open(path).map_err(|e| e.to_string())?;

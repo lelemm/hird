@@ -934,16 +934,18 @@ mod tests {
         screen.frame(vec![]);
         assert_eq!(count(&screen), before + 1);
         screen.app.troubleshoot.open = true;
-        screen.app.troubleshoot.report = "The edited developer handoff.\nSecond line.".into();
+        screen.app.troubleshoot.report = "Original report".into();
         screen.copied = None;
         screen.frame(vec![]);
+        screen.tab_to(Id::unique("settings.flow.troubleshoot.field.report"));
+        screen.key_with(Key::A, Modifiers::COMMAND);
+        let edited = "The edited developer handoff.\nSecond line.";
+        screen.frame(vec![Event::Paste(edited.into())]);
+        assert_eq!(screen.app.troubleshoot.report, edited);
         screen.tab_to(Id::unique("settings.flow.troubleshoot.action.copy"));
         assert_eq!(screen.copied, None);
         screen.key(Key::Space);
-        assert_eq!(
-            screen.copied.as_deref(),
-            Some(screen.app.troubleshoot.report.as_str())
-        );
+        assert_eq!(screen.copied.as_deref(), Some(edited));
     }
 
     #[test]
@@ -1468,6 +1470,20 @@ mod tests {
                 .ctx
                 .memory(|m| m.has_focus(dialog.with("action.cancel")))
         );
+        screen.key(Key::Escape);
+        assert!(requests(&screen, names::CATALOG_SKILL_REMOVE).is_empty());
+        assert!(
+            screen
+                .app
+                .client
+                .state
+                .catalog_skills
+                .iter()
+                .any(|entry| entry.id == skill)
+        );
+        screen.tab_to(ask);
+        screen.key(Key::Enter);
+        screen.frame(vec![]);
         screen.tab_to(dialog.with("action.remove"));
         screen.key(Key::Enter);
         assert!(requests(&screen, names::CATALOG_SKILL_REMOVE).is_empty());
