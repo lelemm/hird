@@ -590,6 +590,16 @@ pub fn open_address(address: &str, error: Option<&str>) -> DialogView {
     v
 }
 
+/// Rename (a row's menu, under `threadRename`): the title (`title`), Rename (Enter;
+/// unavailable while empty) and Cancel.
+pub fn rename(title: &str) -> DialogView {
+    let mut v = DialogView::new("rename", "Rename thread", DialogWidth::Confirm);
+    v.body.push(Block::field("Title", "title", title, "A name for the thread"));
+    let why = title.trim().is_empty().then_some("Give it a name");
+    v.actions = vec![Action::primary("rename", "Rename").disabled(why), Action::cancel()];
+    v
+}
+
 /// Ultrafast's consent for the session: the filled danger "Enable Ultrafast" (no key; it opens
 /// on Cancel) and Cancel.
 pub fn ultrafast_consent() -> DialogView {
