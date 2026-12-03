@@ -523,9 +523,11 @@ Code keeps some checks in `bypassPermissions`. `yaacd` answers those itself; not
   `allowSession`; never `allowAlways`.
 - **Journaled first:** the request record is written to disk pending, then as `submitted` by
   `yaacd`, before the answer is handed over; the item enters the transcript already in that
-  state (no window shows it waiting) and becomes `resolved` on the harness's confirmation. If the
-  harness refuses the answer, the request goes back to `pending` for the user; a crash between
-  hand-over and confirmation leaves it `unknown`, never re-sent.
+  state (no window shows it waiting) and becomes `resolved` on the harness's confirmation.
+  If yaacd establishes before hand-over that no answer was sent, the request can return to
+  `pending` for the user. A lost reply or a crash after hand-over leaves the answer `unknown`
+  until the harness confirms it. A confirmation wins over a late transport error. The same
+  request never sends a second answer after an uncertain hand-over.
 - **On the wire:** `resolution.by` is `"yaacd"` and `resolution.automatic` names the mode:
 
 ```jsonc

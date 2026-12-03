@@ -113,6 +113,89 @@ test("a snapshot-only automatic approval recovers pending without sending an ans
   }
 });
 
+for (const automatic of [false, true]) {
+  for (const order of ["confirm first", "reject first", "client disconnects"] as const) {
+    test(`${automatic ? "automatic" : "manual"} answer reconciles ${order} without sending a second answer`, async () => {
+      const { d, c, done } = await setup();
+      const observer = await client(d, "c_observer");
+      const fake = fakeOf(d);
+      const respond = fake.respond;
+      const sync = Persistence.prototype.syncOpenFile;
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => { release = resolve; });
+      let arrive!: () => void;
+      const arrived = new Promise<void>((resolve) => { arrive = resolve; });
+      let returned!: () => void;
+      const reply = new Promise<void>((resolve) => { returned = resolve; });
+      let answers = 0;
+      try {
+        const { threadId, turnId } = await startThread(c, "/fake say ready", { mode: automatic ? "f-bypass" : "f-ask" });
+        const rt = d.core.thread(threadId)!;
+        await until(() => !rt.activeTurn);
+        const journal = rt.journal!;
+        const log = path.join(journal.dir, "events.jsonl");
+        const inode = fs.statSync(log);
+        const requestId = "approval-race";
+        const response = { requestKind: "approval", decision: "allow" } as const;
+        fake.respond = async () => {
+          answers++;
+          await reply;
+          throw new Error("provider reply was lost");
+        };
+        fake.events.emit({ type: "requestRaised", thread: rt.record.native, turnId, requestId,
+          mode: automatic ? "f-bypass" : "f-ask", request: { requestKind: "approval", approvalKind: "command", title: "Run fixture command",
+            decisions: [{ id: "allow", kind: "allow", label: "Allow" }] } });
+        const answer = { opId: opId(), threadId, requestId, response };
+        await until(() => rt.requests.has(requestId), "request to be registered");
+        const first = automatic ? undefined : c.request("request/respond", answer).then(() => null, (error: Error) => error);
+        await until(() => answers === 1, "one invocation of the provider");
+
+        const heldState = order === "reject first" ? "unknown" : "resolved";
+        let intercepted = false;
+        Persistence.prototype.syncOpenFile = async function(fd, kind, dir) {
+          const opened = fs.fstatSync(fd);
+          if (!intercepted && opened.ino === inode.ino && opened.dev === inode.dev &&
+              fs.readFileSync(log, "utf8").includes(`"requestId":"${requestId}","state":"${heldState}"`)) {
+            intercepted = true;
+            arrive();
+            await held;
+          }
+          return sync.call(this, fd, kind, dir);
+        };
+        const confirm = () => fake.events.emit({ type: "requestResolved", thread: rt.record.native, requestId, by: "client", answer: response });
+        if (order === "reject first") returned();
+        else confirm();
+        await arrived;
+        if (order === "client disconnects") await c.close();
+        if (order !== "reject first") returned();
+        // The competing answer arrives while the previous one is still locked on its barrier.
+        await assert.rejects(observer.request("request/respond", { ...answer, opId: opId() }), { code: "request_not_pending" });
+        if (order === "reject first") confirm();
+        confirm();
+        release();
+        await until(() => rt.requests.get(requestId)?.state === "resolved", "durable confirmation");
+        if (order !== "client disconnects") assert.equal(await first ?? null, null);
+        else if (!automatic) await observer.request("request/respond", answer);
+
+        const [item] = await requestsOf(observer, threadId);
+        assert.equal(item.state, "resolved");
+        assert.equal(item.resolution.by, automatic ? "yaacd" : "client");
+        const states = journal.entries().flatMap(({ event }) => event.type === "requestChanged" && event.requestId === requestId ? [event.state] : []);
+        assert.deepEqual(states, [...(automatic ? [] : ["submitted"]), ...(order === "reject first" ? ["unknown"] : []), "resolved"]);
+        await assert.rejects(observer.request("request/respond", { ...answer, opId: opId() }), { code: "request_not_pending" });
+        assert.equal(answers, 1);
+      } finally {
+        returned();
+        release();
+        Persistence.prototype.syncOpenFile = sync;
+        fake.respond = respond;
+        await observer.close();
+        await done();
+      }
+    });
+  }
+}
+
 test("P342: a tool approval in a never-ask mode is journaled, then approved by yaacd with the mode and the reason", async () => {
   const { d, c, done } = await setup();
   try {

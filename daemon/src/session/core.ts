@@ -393,6 +393,7 @@ export class Core {
   private readonly attachedJournals = new WeakSet<ThreadRuntime>();
   private readonly turnBegins = new WeakMap<ThreadRuntime, { turnId: TurnId; committed: Promise<void>; settled: boolean; published: boolean }>();
   private readonly requestWrites = new WeakMap<ThreadRuntime, Promise<unknown>>();
+  private readonly requestConfirmations = new WeakMap<RequestRecord, Promise<void>>();
   private quiescing?: Promise<boolean>;
   private providerInputFailed = false;
   readonly troubleshooter: Troubleshooter;
@@ -1936,6 +1937,7 @@ export class Core {
           if (item && item.kind === "request") {
             item.state = r.state;
             if (r.resolution) item.resolution = r.resolution;
+            else delete item.resolution;
           }
         }
         for (const item of this.channels.threadItems(rt.id)) p.upsert(item);
@@ -2766,7 +2768,7 @@ export class Core {
           if (!auto) continue;
           await this.setRequestState(rt, r, "submitted", { by: "yaacd", answer: auto.answer, automatic: auto.automatic, at: nowIso() }, { automatic: auto.automatic }, true);
           try { await provider.respond(rt.record.native, r.requestId, auto.answer); }
-          catch (e) { await this.automaticFailed(rt, r, (e as Error).message); throw e; }
+          catch (e) { if (!await this.automaticFailed(rt, r, (e as Error).message)) throw e; }
         }
         let resume = false;
         if (interrupt && rt.activeTurn === turn) {
@@ -3785,7 +3787,7 @@ export class Core {
   /**
    * Hands yaacd's own answer to a tool approval to the harness (P342); the request is already
    * journaled `submitted` by yaacd. The harness's confirmation records it resolved `by: yaacd`.
-   * If the harness does not take it, the request goes back to the user — nothing is re-sent.
+   * An answer that may have reached the harness remains uncertain until it confirms.
    */
   private approveAutomatically(rt: ThreadRuntime, rec: RequestRecord, answer: RequestResponse): void {
     this.updateIndex(rt);
@@ -3794,18 +3796,29 @@ export class Core {
     try {
       provider = this.provider(rt);
     } catch (e) {
-      this.trackProviderEvent(`automatic approval of ${rec.requestId}`, this.automaticFailed(rt, rec, (e as Error).message));
+      this.trackProviderEvent(`automatic approval of ${rec.requestId}`, this.automaticFailed(rt, rec, (e as Error).message, true).then(() => {}));
       return;
     }
     this.trackProviderEvent(`automatic approval of ${rec.requestId}`, provider.respond(rt.record.native, rec.requestId, answer)
-      .catch((e: Error) => this.automaticFailed(rt, rec, e.message)));
+      .catch(async (e: Error) => { await this.automaticFailed(rt, rec, e.message); }));
   }
 
-  private async automaticFailed(rt: ThreadRuntime, rec: RequestRecord, why: string): Promise<void> {
-    this.opts.log(`automatic approval of ${rec.requestId} in ${rt.id} was not taken (${why}); asking the user`);
-    if (rec.state !== "submitted") return;
-    await this.setRequestState(rt, rec, "pending", null, { automatic: undefined, resolution: undefined });
-    this.mesh?.requestRaised(rt, rec);
+  private async automaticFailed(rt: ThreadRuntime, rec: RequestRecord, why: string, neverSent = false): Promise<boolean> {
+    if (await this.confirmedAnswer(rec)) return true;
+    if (neverSent) {
+      await this.setRequestState(rt, rec, "pending", null, { automatic: undefined });
+      if (rec.state === "pending") this.mesh?.requestRaised(rt, rec);
+    } else {
+      await this.setRequestState(rt, rec, "unknown", null);
+    }
+    if (await this.confirmedAnswer(rec)) return true;
+    this.opts.log(`automatic approval of ${rec.requestId} in ${rt.id}: ${why} (${rec.state})`);
+    return false;
+  }
+
+  private async confirmedAnswer(rec: RequestRecord): Promise<boolean> {
+    await this.requestConfirmations.get(rec);
+    return rec.state === "resolved";
   }
 
   /** Records the answer to a request yaacd raised itself. */
@@ -4024,7 +4037,12 @@ export class Core {
     changes?: Partial<RequestRecord>, mustBePending = false): Promise<void> {
     return this.editRequests(rt, async () => {
       if (mustBePending && rec.state !== "pending") throw notActed("request_not_pending", `the request is ${rec.state}`, { state: rec.state });
-      const next = { ...rec, ...changes, state, ...(resolution ? { resolution } : {}) };
+      // Decide using the state after all earlier request writes finished. In particular, a
+      // transport error parked behind a confirmed answer cannot undo that answer.
+      if (rec.state === "resolved" || rec.state === state) return;
+      if ((state === "pending" || state === "unknown") && (rec.state !== "submitted" || this.requestConfirmations.has(rec))) return;
+      if (state === "expired" && rec.state !== "pending" && rec.state !== "submitted") return;
+      const next = { ...rec, ...changes, state, resolution: resolution ?? undefined };
       const event: ThreadEvent = { type: "requestChanged", itemId: rec.itemId, requestId: rec.requestId, state,
         ...(resolution ? { resolution } : {}) };
       await this.appendDurable(rt, event, rt.saveRequests(next));
@@ -4101,11 +4119,14 @@ export class Core {
         await provider.respond(rt.record.native, rec.requestId, p.response);
       } catch (e) {
         this.approvalTimings.delete(rec);
-        if ((rec.state as string) === "submitted") await this.setRequestState(rt, rec, "unknown", null);
-        throw rpc("provider_unavailable", `the harness did not take the answer: ${(e as Error).message}`);
+        if (await this.confirmedAnswer(rec)) return {};
+        await this.setRequestState(rt, rec, "unknown", null);
+        if (await this.confirmedAnswer(rec)) return {};
+        throw rpc("outcome_unknown", `the harness did not confirm the answer: ${(e as Error).message}`);
       } finally {
         if (invoked !== undefined) recordTime("approval provider invocation to RPC outcome", invoked);
       }
+      await this.requestConfirmations.get(rec);
       return {};
     });
   }
@@ -4609,6 +4630,10 @@ export class Core {
     try {
       const work = previous ? previous.then(() => this.handleProviderEvent(instanceId, ev)) : this.handleProviderEvent(instanceId, ev);
       if (!work) return;
+      if (ev.type === "requestResolved") {
+        const rec = rt?.requests.get(ev.requestId);
+        if (rec && !this.requestConfirmations.has(rec)) this.requestConfirmations.set(rec, work);
+      }
       const pending = this.trackProviderEvent(`provider event ${ev.type} from ${instanceId} failed`, work);
       if (key !== undefined) {
         this.providerTails.set(key, pending);
@@ -4749,7 +4774,7 @@ export class Core {
         return this.recordProviderRequest(rt, ev);
       case "requestResolved": {
         const rec = rt.requests.get(ev.requestId);
-        if (!rec || rec.state === "resolved" || rec.state === "expired") return;
+        if (!rec || rec.state === "resolved") return;
         const invoked = this.approvalTimings.get(rec);
         if (invoked !== undefined) {
           this.approvalTimings.delete(rec);

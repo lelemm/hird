@@ -70,6 +70,7 @@ export class Projection {
         if (item) {
           item.state = e.state;
           if (e.resolution !== undefined) item.resolution = e.resolution;
+          else delete item.resolution;
           // A request that can no longer be answered is finished; its `state` says how.
           if (e.state === "resolved" || e.state === "expired" || e.state === "unknown") item.status = "completed";
         }

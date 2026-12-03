@@ -618,6 +618,7 @@ export class Journal {
         const s = state as unknown as Record<string, unknown>;
         s.state = ev.state;
         if (ev.resolution !== undefined) s.resolution = ev.resolution;
+        else delete s.resolution;
       }
     }
     return state;
