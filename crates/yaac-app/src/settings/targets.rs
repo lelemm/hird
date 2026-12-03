@@ -673,14 +673,28 @@ fn distro_form(
                     .font(ux::font(text::CAPTION))
                     .color(p.text2),
             );
-            ui.add_sized(vec2(0.0, control::HEIGHT), caption);
+            let response = ui.add_sized(vec2(0.0, control::HEIGHT), caption);
+            record_distro_reason(ui, prefix, response.rect);
         }
     });
     if !inline_reason && let Some(reason) = reason {
         ui.add_space(space::S);
-        paragraph(ui, p, reason, text::CAPTION);
+        let response = paragraph(ui, p, reason, text::CAPTION);
+        record_distro_reason(ui, prefix, response.rect);
     }
     submitted
+}
+
+fn record_distro_reason(ui: &Ui, prefix: &str, rect: Rect) {
+    ux_side::record_visible(
+        ui,
+        format!("{prefix}.reason"),
+        Anchor {
+            visual: rect,
+            hit: None,
+            text: Some(rect),
+        },
+    );
 }
 
 fn distro_choice(
@@ -736,7 +750,7 @@ fn distro_choice(
                 ux_side::MenuRow::new(&option.label)
                     .trailing(&option.detail)
                     .checked(selected.as_ref() == Some(&option.value))
-                    .id(format!("menu.item.settings.wsl.{}", option.value)),
+                    .id(format!("settings.wsl.{}", option.value)),
             )
         })
         .collect();
