@@ -7,15 +7,6 @@ use crate::app::{Action, Menu, YaacApp};
 use crate::theme::Palette;
 use crate::ux_dialog::{self, Event};
 
-/// The scrim behind a dialog: dims the shell and swallows clicks.
-pub(crate) fn scrim(ctx: &egui::Context, p: &Palette, id: &str) {
-    egui::Area::new(egui::Id::unique(("scrim", id))).order(egui::Order::Middle).fixed_pos(egui::pos2(0.0, 0.0)).interactable(true).show(ctx, |ui| {
-        let r = ctx.content_rect();
-        ui.painter().rect_filled(r, 0.0, p.scrim);
-        ui.allocate_rect(r, egui::Sense::click());
-    });
-}
-
 pub(crate) fn ultrafast_confirm(ctx: &egui::Context, app: &mut YaacApp, actions: &mut Vec<Action>) {
     let Some(draft) = &app.ui.ultrafast_confirm else { return };
     if !app.composer_speed(draft).is_some_and(|control| control.offers_ultrafast) {
