@@ -179,13 +179,13 @@ pub(crate) struct UiState {
     /// Screenshots only: a production dialog view shown on the host as it is (one whose real
     /// trigger needs what the demo has not: a browser engine, an Ultrafast offer).
     pub scene_dialog: Option<yaac_core::dialog_view::DialogView>,
-    /// The part of last frame's input that followed a pointer button: delivered first this
-    /// frame, once the click has taken effect ([`YaacApp::order_input`]).
-    pub deferred_input: Vec<egui::Event>,
-    /// How many frames running the input has started with a deferred part (the bound on
-    /// [`YaacApp::order_input`]), and whether overrunning it was logged.
-    pub deferred_frames: u32,
-    pub deferral_logged: bool,
+    /// The modifier state that changed after last frame's last click, applied at the start of
+    /// this one ([`YaacApp::pin_click_modifiers`]).
+    pub carried_modifiers: Option<egui::Modifiers>,
+    /// The commands the window's shortcuts matched this pass, run at its end
+    /// ([`YaacApp::run_shortcuts`]): each with whether it may put the caret in a composer, and
+    /// the request card that had the focus.
+    pub pending_commands: Vec<(yaac_core::commands::Cmd, bool, Option<ItemId>)>,
     /// The Archive confirmation (D111).
     pub archive: Option<yaac_core::thread_menu::ArchiveDialog>,
     /// **Update now**'s confirmation, while turns would be interrupted.
@@ -419,9 +419,8 @@ impl UiState {
             mode_workers_open: false,
             open_address: None,
             scene_dialog: None,
-            deferred_input: Vec::new(),
-            deferred_frames: 0,
-            deferral_logged: false,
+            carried_modifiers: None,
+            pending_commands: Vec::new(),
             archive: None,
             update_now: None,
             bulk_archive: None,
@@ -1333,88 +1332,38 @@ pub(crate) enum Modal {
     Scene,
 }
 
-/// Whether `e` is the pointer's (it never waits for a click to take effect).
-fn pointer_event(e: &egui::Event) -> bool {
-    matches!(
-        e,
-        egui::Event::PointerMoved(_)
-            | egui::Event::MouseMoved(_)
-            | egui::Event::PointerButton { .. }
-            | egui::Event::PointerGone
-            | egui::Event::Zoom(_)
-            | egui::Event::Rotate(_)
-            | egui::Event::Touch { .. }
-            | egui::Event::MouseWheel { .. }
-    )
-}
-
-/// Input that neither types nor acts — a modifier change, a key released, the window's focus:
-/// it rides with whatever is around it and never cuts a frame.
-fn neutral_event(e: &egui::Event) -> bool {
-    matches!(e, egui::Event::ModifiersChanged(_) | egui::Event::Key { pressed: false, .. } | egui::Event::WindowFocused(_))
-}
-
-/// Where a frame's input is cut so that a pointer button event never shares a frame with the
-/// other input on either side of it: typing before a click is delivered before the click
-/// moves the focus, typing after it once the click has taken effect. Pointer movement and
-/// [`neutral_event`]s ride along. The cut is never at the start: every frame delivers
-/// something.
-fn input_cut(events: &[egui::Event]) -> Option<usize> {
-    let (mut typed, mut clicked) = (false, false);
-    for (i, e) in events.iter().enumerate() {
-        if neutral_event(e) {
-            continue;
-        }
-        if pointer_event(e) {
-            if matches!(e, egui::Event::PointerButton { .. }) {
-                if typed {
-                    return Some(i);
-                }
-                clicked = true;
-            }
-        } else {
-            if clicked {
-                return Some(i);
-            }
-            typed = true;
-        }
-    }
-    None
-}
-
-/// The most frames the input may run behind (a synthetic burst of clicks and keys can outrun
-/// one segment a frame; a hand cannot): past it the queue is delivered at once, in order.
-const MAX_DEFERRED_FRAMES: u32 = 8;
-
 impl YaacApp {
-    /// **A click takes effect before the input after it, and after the input before it.** A
-    /// pointer press or release can change who owns the keyboard or which field has the focus
-    /// (it opens a dialog, brings one on screen, focuses another field) only as the frame is
-    /// drawn. So a frame's input — what was deferred from the last frame first, then the new —
-    /// is cut ([`input_cut`]) where a pointer button would share a frame with typing on either
-    /// side of it; the rest waits, in order, for the next frame (a FIFO of segments; a repaint
-    /// is asked while it is not empty). Nothing is dropped or reordered; typing with no click
-    /// is never deferred. Bound: past [`MAX_DEFERRED_FRAMES`] frames running behind, the queue
-    /// is delivered in one frame without the cut, logged once.
-    pub(crate) fn order_input(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
-        let mut events = std::mem::take(&mut self.ui.deferred_input);
-        let carried = !events.is_empty();
-        events.append(&mut raw.events);
-        self.ui.deferred_frames = if carried { self.ui.deferred_frames + 1 } else { 0 };
-        if self.ui.deferred_frames > MAX_DEFERRED_FRAMES {
-            if !self.ui.deferral_logged {
-                eprintln!("YAAC: input ran {MAX_DEFERRED_FRAMES} frames behind; delivered the queue at once, in order");
-                self.ui.deferral_logged = true;
-            }
-            self.ui.deferred_frames = 0;
-            raw.events = events;
-            return;
+    /// **A click is handled with the modifiers it was made with.** egui gives a frame the
+    /// modifier state after the frame's last modifier change, and the widgets read that state
+    /// when they handle a click; so a Shift released after a click's release in the same input
+    /// would make a Shift-click a plain click. Modifier changes that follow the frame's last
+    /// pointer button are carried to the start of the next frame (only the latest state is
+    /// kept: one value, never a queue); the keys themselves carry their own modifiers, and
+    /// nothing typed moves.
+    pub(crate) fn pin_click_modifiers(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        if let Some(m) = self.ui.carried_modifiers.take() {
+            raw.events.insert(0, egui::Event::ModifiersChanged(m));
         }
-        if let Some(k) = input_cut(&events) {
-            self.ui.deferred_input = events.split_off(k);
+        let Some(last_button) = raw.events.iter().rposition(|e| matches!(e, egui::Event::PointerButton { .. })) else { return };
+        let mut tail = raw.events.split_off(last_button + 1);
+        let carried = tail.iter().rev().find_map(|e| if let egui::Event::ModifiersChanged(m) = e { Some(*m) } else { None });
+        tail.retain(|e| !matches!(e, egui::Event::ModifiersChanged(_)));
+        raw.events.extend(tail);
+        if carried.is_some() {
+            self.ui.carried_modifiers = carried;
             ctx.request_repaint();
         }
-        raw.events = events;
+    }
+
+    /// The window's shortcuts (the Commander's dispatcher, the tab switcher) take their keys
+    /// at the start of a pass — so no focused field sees them. With no pointer button in the
+    /// pass's input they act at once; with one they **act at the pass's end**, once its clicks
+    /// have taken effect: if a dialog is requested or painted by then (one a click opened, or
+    /// brought on screen), the keys were the dialog's and do nothing.
+    pub(crate) fn run_shortcuts(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
+        let owned = !self.requested_dialogs().is_empty() || crate::ux_dialog::shown_this_pass(ctx);
+        crate::preview_ui::switch_apply(self, owned);
+        crate::commander::run_pending(self, ctx, owned, actions);
     }
 }
 
@@ -3164,10 +3113,11 @@ impl YaacApp {
     }
 
     /// The keyboard: one dispatcher, through the command table (D131).
-    pub(crate) fn keyboard(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
+    /// The window's shortcuts take their keys (they act at the pass's end: `run_shortcuts`).
+    pub(crate) fn keyboard(&mut self, ctx: &egui::Context) {
         crate::preview_ui::switch_keys(self, ctx);
         if !self.preview_ui.page_focus.is_some_and(|id| ctx.memory(|m| m.has_focus(id))) {
-            crate::commander::dispatch(self, ctx, actions);
+            crate::commander::dispatch(self, ctx);
         }
     }
 }
@@ -3366,7 +3316,7 @@ impl eframe::App for YaacApp {
         if let Some(at) = self.ui.shot_pointer.filter(|_| self.shots.is_some()) {
             raw.events.push(egui::Event::PointerMoved(at));
         }
-        self.order_input(_ctx, raw);
+        self.pin_click_modifiers(_ctx, raw);
     }
 
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
@@ -3451,7 +3401,12 @@ impl YaacApp {
         let mut actions = Vec::new();
         // The Ultrafast consent is on the dialog host, which owns its keys.
         if !self.images.is_open() {
-            self.keyboard(&ctx, &mut actions);
+            self.keyboard(&ctx);
+            // Without a click in this pass's input nothing drawn can change who owns the keys:
+            // the shortcuts act now (with a click they act at the pass's end).
+            if !ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::PointerButton { .. }))) {
+                self.run_shortcuts(&ctx, &mut actions);
+            }
             // A shortcut may have brought a dialog on screen (a terminal panel whose paste is
             // pending): from here the rest of the input is that dialog's.
             crate::ux_dialog::hold_keys(&ctx, &self.requested_dialogs());
@@ -3542,6 +3497,10 @@ impl YaacApp {
             ctx.request_repaint();
         }
         self.apply(actions);
+        // The shortcuts of this pass act now that its clicks have taken effect.
+        let mut later = Vec::new();
+        self.run_shortcuts(&ctx, &mut later);
+        self.apply(later);
         self.persist_prefs();
     }
 }
@@ -4840,8 +4799,8 @@ pub(crate) mod tests {
         assert!(dialog_focus(&ctx, "delete", "action.cancel"), "Delete has Cancel");
     }
 
-    /// Review 2, round 8: ordinary typing after a click in the same batch still reaches its
-    /// field — one frame later, in order.
+    /// Review 2, rounds 8 and 10: ordinary typing after a click in the same batch reaches its
+    /// field in that frame, in order (input is never reordered).
     #[test]
     fn typing_after_a_click_in_one_batch_reaches_its_field_in_order() {
         let ctx = egui::Context::default();
@@ -4855,9 +4814,9 @@ pub(crate) mod tests {
         let at = ctx.read_response(crate::composer::composer_id(&d)).map(|r| r.rect.center()).expect("the composer");
         raw(&ctx, &mut app, vec![egui::Event::PointerMoved(at), button(at, true)]);
         raw(&ctx, &mut app, vec![button(at, false), egui::Event::Text("a".into()), egui::Event::Text("b".into()), egui::Event::Text("c".into())]);
-        assert!(app.client.draft(&d).is_none_or(|x| x.text.is_empty()), "not yet: the click takes effect first");
+        assert_eq!(app.client.draft(&d).map(|x| x.text.clone()).as_deref(), Some("abc"), "in the same frame, in order");
         raw(&ctx, &mut app, vec![egui::Event::Text("d".into())]);
-        assert_eq!(app.client.draft(&d).map(|x| x.text.clone()).as_deref(), Some("abcd"), "one frame later, in order");
+        assert_eq!(app.client.draft(&d).map(|x| x.text.clone()).as_deref(), Some("abcd"));
     }
 
     /// Fix open with its composer and the sidebar search drawn: their centres.
@@ -4889,26 +4848,26 @@ pub(crate) mod tests {
         }
         assert_eq!(app.client.draft(&d).map(|x| x.text.clone()).as_deref(), Some("a"), "the composer has its letter");
         assert_eq!(app.ui.search, "b", "Search has its letter");
-        assert!(app.ui.deferred_input.is_empty());
     }
 
-    /// Review 2, round 9: three click-and-type pairs in consecutive frames, alternating fields,
-    /// each pair in one frame: every letter reaches the field clicked before it.
+    /// Review 2, round 9: three click-and-type pairs in consecutive frames, alternating fields
+    /// (a press, then its release with a letter): every letter reaches the field clicked
+    /// before it.
     #[test]
     fn alternating_clicks_and_typing_in_consecutive_frames_keep_every_letter() {
         let ctx = egui::Context::default();
         let mut app = demo_app(&ctx);
         let (d, composer, search) = composer_and_search(&ctx, &mut app);
-        let pair = |at: egui::Pos2, t: &str| vec![egui::Event::PointerMoved(at), button(at, true), button(at, false), egui::Event::Text(t.into())];
-        raw(&ctx, &mut app, pair(composer, "a"));
-        raw(&ctx, &mut app, pair(search, "b"));
-        raw(&ctx, &mut app, pair(composer, "c"));
+        // Each pair is a press, then its release with the letter, in the next frame.
+        for (at, t) in [(composer, "a"), (search, "b"), (composer, "c")] {
+            raw(&ctx, &mut app, vec![egui::Event::PointerMoved(at), button(at, true)]);
+            raw(&ctx, &mut app, vec![button(at, false), egui::Event::Text(t.into())]);
+        }
         for _ in 0..6 {
             raw(&ctx, &mut app, vec![]);
         }
         assert_eq!(app.client.draft(&d).map(|x| x.text.clone()).as_deref(), Some("ac"), "the composer's letters, in order");
         assert_eq!(app.ui.search, "b");
-        assert!(app.ui.deferred_input.is_empty());
     }
 
     /// Review 2, round 9: typing with no click is never deferred — it lands in the frame it
@@ -4927,39 +4886,70 @@ pub(crate) mod tests {
                 egui::Event::Key { key: Key::A, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::SHIFT },
                 egui::Event::ModifiersChanged(Modifiers::NONE),
             ]);
-            assert!(app.ui.deferred_input.is_empty(), "frame {n}: nothing waits");
             assert_eq!(app.client.draft(&d).map(|x| x.text.chars().count()), Some(n + 1), "frame {n}: the letter landed in its own frame");
         }
     }
 
-    /// Review 2, round 9: the queue's bound. A synthetic burst of 20 click-and-type pairs in
-    /// one frame, alternating composer and Search, is delivered a segment a frame — each
-    /// letter to the field clicked before it — until it is the bound behind; then the rest is
-    /// delivered at once, in order, and that is logged once.
+
+    /// Review 2, round 10: the reviewer's ten frames at 20 fps. Right repeats in frames 0, 2,
+    /// 4, 6, 8; composer clicks pressed/released in 0/1 and 3/5; the terminal button pressed in
+    /// 7 and released in 9, with Right's release and Ctrl+Down after it. The panel opens on
+    /// fix, fix stays selected, and the question is on screen with Cancel.
     #[test]
-    fn a_synthetic_burst_is_bounded_by_frames() {
+    fn a_shortcut_after_a_revealing_click_at_a_human_pace_is_the_dialogs() {
         let ctx = egui::Context::default();
         let mut app = demo_app(&ctx);
-        let (d, composer, search) = composer_and_search(&ctx, &mut app);
-        let mut burst = Vec::new();
-        for n in 0..20 {
-            let (at, t) = if n % 2 == 0 { (composer, "c") } else { (search, "s") };
-            burst.extend([egui::Event::PointerMoved(at), button(at, true), button(at, false), egui::Event::Text(t.into())]);
+        let (sid, terminal) = hidden_paste_on_fix(&ctx, &mut app);
+        let fix = threads::fix();
+        let composer = ctx.read_response(crate::composer::composer_id(&DraftRef::Thread(fix.clone()))).map(|r| r.rect.center()).expect("the composer");
+        let right = |repeat: bool| egui::Event::Key { key: Key::ArrowRight, physical_key: None, pressed: true, repeat, modifiers: Modifiers::NONE };
+        let frames: Vec<Vec<egui::Event>> = vec![
+            vec![egui::Event::PointerMoved(composer), button(composer, true), right(false)],
+            vec![button(composer, false)],
+            vec![right(true)],
+            vec![button(composer, true)],
+            vec![right(true)],
+            vec![button(composer, false)],
+            vec![right(true)],
+            vec![egui::Event::PointerMoved(terminal), button(terminal, true)],
+            vec![right(true)],
+            vec![
+                egui::Event::Key { key: Key::ArrowRight, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE },
+                button(terminal, false),
+                press(Key::ArrowDown, CTRL),
+            ],
+        ];
+        for events in frames {
+            raw(&ctx, &mut app, events);
         }
-        raw(&ctx, &mut app, burst);
-        let mut frames = 1;
-        while !app.ui.deferred_input.is_empty() {
-            raw(&ctx, &mut app, vec![]);
-            frames += 1;
-        }
-        // The first frame, the bound behind, then the frame that flushes.
-        assert!(frames <= MAX_DEFERRED_FRAMES as usize + 2, "bounded: the queue emptied after {frames} frames");
-        assert!(app.ui.deferral_logged, "the overrun is logged");
-        // The segmented part (two segments a pair): its letters each reached their field.
-        let segmented = (MAX_DEFERRED_FRAMES as usize).div_ceil(2);
-        let composer_text = app.client.draft(&d).map(|x| x.text.clone()).unwrap_or_default();
-        assert!(composer_text.starts_with(&"c".repeat(segmented.div_ceil(2))), "composer: {composer_text:?}");
-        assert!(app.ui.search.starts_with(&"s".repeat(segmented / 2)), "search: {:?}", app.ui.search);
+        raw(&ctx, &mut app, vec![]);
+        raw(&ctx, &mut app, vec![]);
+        assert!(app.browsers.terms.panel_open(&fix), "the panel opened on fix");
+        assert_eq!(app.client.state.selected_thread(), Some(&fix), "fix stays selected");
+        assert!(crate::ux_dialog::part_rect(&ctx, "paste", "title").is_some() && paste_cancel_focused(&ctx), "the question is on screen, with Cancel");
+        assert!(app.browsers.terms.asks_paste(sid));
+    }
+
+    /// Review 2, round 10: a click is handled with its own modifiers. Shift held through the
+    /// parser row's press and release, then Shift-up and a letter in the release's batch: the
+    /// range from fix to parser is selected (four rows) and fix stays open.
+    #[test]
+    fn a_shift_click_keeps_its_shift_when_shift_is_released_in_the_same_batch() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        let fix = threads::fix();
+        app.apply(vec![Action::Open(fix.clone())]);
+        keys(&ctx, &mut app, vec![]);
+        keys(&ctx, &mut app, vec![]);
+        let parser = threads::parser();
+        let at = app.ui.list_rows.iter().find(|(k, _)| *k == parser).map(|(_, r)| r.center()).expect("the parser row");
+        let shift_button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::SHIFT };
+        raw(&ctx, &mut app, vec![egui::Event::ModifiersChanged(Modifiers::SHIFT), egui::Event::PointerMoved(at)]);
+        raw(&ctx, &mut app, vec![shift_button(true)]);
+        raw(&ctx, &mut app, vec![shift_button(false), egui::Event::ModifiersChanged(Modifiers::NONE), egui::Event::Text("x".into())]);
+        raw(&ctx, &mut app, vec![]);
+        assert_eq!(app.client.state.selected_thread(), Some(&fix), "fix stays open");
+        assert_eq!(app.ui.list_sel.len(), 4, "the range fix…parser is selected");
     }
 
     /// Review 2, round 6: the pass a dialog closes in is still its own. One batch with Esc (it
@@ -5261,7 +5251,10 @@ pub(crate) mod tests {
         ] {
             let input = egui::RawInput { events, ..Default::default() };
             let mut actions = Vec::new();
-            let mut out = ctx.run_ui(input, |ui| app.keyboard(ui.ctx(), &mut actions));
+            let mut out = ctx.run_ui(input, |ui| {
+                app.keyboard(ui.ctx());
+                app.run_shortcuts(ui.ctx(), &mut actions);
+            });
             out.textures_delta.clear();
             app.apply(actions);
             assert_eq!(app.client.state.selected_thread(), Some(want));
@@ -5282,7 +5275,7 @@ pub(crate) mod tests {
 
     /// One frame of the whole window (`App::ui`), headless.
     pub(crate) fn window_frame(ctx: &egui::Context, app: &mut YaacApp, mut input: egui::RawInput) {
-        // As the window does: the input passes the app's hook first (`order_input`).
+        // As the window does: the input passes the app's hook first (`pin_click_modifiers`).
         eframe::App::raw_input_hook(app, ctx, &mut input);
         let mut frame = eframe::Frame::_new_kittest();
         let mut out = ctx.run_ui(input, |ui| eframe::App::ui(app, ui, &mut frame));

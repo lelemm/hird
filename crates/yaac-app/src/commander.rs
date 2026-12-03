@@ -188,8 +188,9 @@ pub(crate) fn sidebar_order(app: &YaacApp) -> Vec<yaac_core::ThreadKey> {
         .collect()
 }
 
-/// The keyboard, once per frame, before anything is drawn.
-pub(crate) fn dispatch(app: &mut YaacApp, ctx: &egui::Context, actions: &mut Vec<Action>) {
+/// The keyboard, once per frame, before anything is drawn: takes the shortcuts' keys (no
+/// focused field sees them); their commands run from `run_pending`.
+pub(crate) fn dispatch(app: &mut YaacApp, ctx: &egui::Context) {
     // The request card that has focus (last frame's), for the Commander's Allow and Deny.
     let card = app.ui.card_focus.take();
     // Settings → Keyboard is recording a chord: the next press is that chord.
@@ -271,19 +272,30 @@ pub(crate) fn dispatch(app: &mut YaacApp, ctx: &egui::Context, actions: &mut Vec
             false
         });
     });
-    for (cmd, type_after) in hits {
+    // They act at the end of the pass, once its clicks have taken effect (`run_pending`).
+    app.ui.pending_commands.extend(hits.into_iter().map(|(cmd, type_after)| (cmd, type_after, card.clone())));
+    if app.ui.menu.is_some() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+        app.ui.menu = None;
+    }
+}
+
+/// Runs the commands the dispatcher matched this pass, at its end — or none of them, when a
+/// dialog owns the input by then (`owned`: one this pass's clicks opened or brought on
+/// screen): those keys were the dialog's.
+pub(crate) fn run_pending(app: &mut YaacApp, ctx: &egui::Context, owned: bool, actions: &mut Vec<Action>) {
+    let pending = std::mem::take(&mut app.ui.pending_commands);
+    if owned {
+        return;
+    }
+    for (cmd, type_after, card) in pending {
         if cmd == Cmd::Commander && let Some(palette) = app.ui.commander.take() {
             palette.return_focus(ctx);
             continue;
         }
-        let card = card.clone();
         let avail = with_ctx(app, card.as_ref(), |c| cmds::availability(cmd, c));
         if avail.enabled() {
             run(app, ctx, cmd, card, type_after, actions);
         }
-    }
-    if app.ui.menu.is_some() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
-        app.ui.menu = None;
     }
 }
 
@@ -986,7 +998,8 @@ mod tests {
             let screen_rect = Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 800.0)));
             let mut output = ctx.run_ui(egui::RawInput { screen_rect, events, ..egui::RawInput::default() }, |ui| {
                 let mut actions = Vec::new();
-                dispatch(&mut app, ui.ctx(), &mut actions);
+                dispatch(&mut app, ui.ctx());
+                run_pending(&mut app, ui.ctx(), false, &mut actions);
                 show(ui.ctx(), &mut app, &mut actions);
                 assert!(actions.is_empty());
             });

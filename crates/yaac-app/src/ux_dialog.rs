@@ -1388,6 +1388,12 @@ pub(crate) fn any_open(ctx: &egui::Context) -> bool {
     ctx.data(|d| d.get_temp::<Open>(open_key())).is_some_and(|o| o.iter().any(|o| o.last + 1 >= pass))
 }
 
+/// Whether a dialog was painted in this pass.
+pub(crate) fn shown_this_pass(ctx: &egui::Context) -> bool {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data(|d| d.get_temp::<Open>(open_key())).is_some_and(|o| o.iter().any(|o| o.last == pass))
+}
+
 // ── The keyboard gate ────────────────────────────────────────────────────────────────────────
 
 fn held_key() -> Id {

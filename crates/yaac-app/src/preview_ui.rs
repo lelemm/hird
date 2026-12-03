@@ -20,6 +20,8 @@ pub(crate) struct Renderer {
     pub(crate) page_focus: Option<egui::Id>,
     pub(crate) file_focus: Option<egui::Id>,
     switch_hold: Option<yaac_core::keys::Chord>,
+    /// What the tab switcher took this pass, applied at its end (`switch_apply`).
+    switch_input: Option<SwitchInput>,
     edits: std::collections::HashMap<u64, String>,
     pub(crate) external_address: String,
     /// Demo screenshots: a drawn stand-in for pages the build cannot render.
@@ -191,6 +193,27 @@ pub(crate) fn switch_keys(app: &mut YaacApp, ctx: &egui::Context) {
         });
         input.modifiers
     });
+    // It acts at the end of the pass, once its clicks have taken effect (`switch_apply`).
+    app.preview_ui.switch_input = Some(SwitchInput { key, hits, cancelled, modifiers });
+}
+
+/// The tab switcher's keys of one pass.
+struct SwitchInput {
+    key: ThreadKey,
+    hits: Vec<yaac_core::keys::Chord>,
+    cancelled: bool,
+    modifiers: egui::Modifiers,
+}
+
+/// The tab switcher acts on what it took this pass — or stands down, when a dialog owns the
+/// input by its end (`owned`: one a click opened or brought on screen).
+pub(crate) fn switch_apply(app: &mut YaacApp, owned: bool) {
+    let Some(SwitchInput { key, hits, cancelled, modifiers }) = app.preview_ui.switch_input.take() else { return };
+    if owned {
+        app.browsers.retain_tab_switch(None);
+        app.preview_ui.switch_hold = None;
+        return;
+    }
     if cancelled {
         app.browsers.finish_tab_switch(&key, false);
         app.preview_ui.switch_hold = None;
