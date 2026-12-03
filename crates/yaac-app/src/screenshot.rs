@@ -118,6 +118,11 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("68", "settings-about"),
     ("settings-skills", "settings-skills"),
     ("settings-approvals", "settings-approvals"),
+    ("settings-approvals@min", "settings-approvals"),
+    ("settings-approvals@menu", "settings-approvals"),
+    ("settings-approvals@focus", "settings-approvals"),
+    ("settings-approvals@selected", "settings-approvals"),
+    ("settings-approvals@stale", "settings-approvals"),
     ("settings-appearance", "settings-appearance"),
     ("settings-android", "settings-android"),
     ("settings-keyboard", "settings-keyboard-default"),
@@ -357,7 +362,7 @@ impl Shots {
                     crop(&img, w * zoom(), h * zoom())
                 } else if id == "21" {
                     crop(&img, NARROW_SIZE[0] * zoom(), NARROW_SIZE[1] * zoom())
-                } else if matches!(id, "13n" | "13l@min" | "settings-notifications@min" | "49@min" | "49@min-language" | "settings-terminal@min") {
+                } else if matches!(id, "13n" | "13l@min" | "settings-notifications@min" | "49@min" | "49@min-language" | "settings-terminal@min" | "settings-approvals@min") {
                     let [w, h] = crate::DESKTOP_MIN_INNER_SIZE;
                     crop(&img, w * zoom(), h * zoom())
                 } else if id == "13c" {
@@ -439,7 +444,7 @@ impl Shots {
                 Some(egui::vec2(SHEET_SIZE[0], SHEET_SIZE[1]))
             } else if id == "21" {
                 Some(egui::vec2(NARROW_SIZE[0], NARROW_SIZE[1]))
-            } else if matches!(id, "13n" | "13l@min" | "settings-notifications@min" | "49@min" | "49@min-language" | "settings-terminal@min") {
+            } else if matches!(id, "13n" | "13l@min" | "settings-notifications@min" | "49@min" | "49@min-language" | "settings-terminal@min" | "settings-approvals@min") {
                 Some(egui::Vec2::from(crate::DESKTOP_MIN_INNER_SIZE))
             } else if id == "13c" {
                 Some(egui::Vec2::from(SETTINGS_NARROW_SIZE))
@@ -1329,19 +1334,53 @@ git diff --check
                 _ => {}
             }
         }
-        "settings-skills" | "settings-approvals" | "settings-appearance" | "settings-android"
+        "settings-skills" | "settings-appearance" | "settings-android"
         | "settings-keyboard" | "settings-hubs"
         | "settings-advanced" => {
             app.ui.settings = true;
             app.ui.settings_page = match id {
                 "settings-skills" => Page::Skills,
-                "settings-approvals" => Page::Approvals,
                 "settings-appearance" => Page::Appearance,
                 "settings-android" => Page::Android,
                 "settings-keyboard" => Page::Keyboard,
                 "settings-hubs" => Page::Hubs,
                 _ => Page::Advanced,
             };
+        }
+        "settings-approvals" | "settings-approvals@min" | "settings-approvals@menu"
+        | "settings-approvals@focus" | "settings-approvals@selected" | "settings-approvals@stale" => {
+            use yaac_core::design::Interaction;
+            use yaac_core::settings::{explanation_choices, preferences::SettingId};
+            app.ui.settings = true;
+            app.ui.settings_page = Page::Approvals;
+            let connected: Vec<_> = app.client.state.targets.iter().filter(|target| target.connected())
+                .map(|target| target.entry.id.clone()).collect();
+            for target in &connected {
+                app.client.list_instances(target);
+            }
+            app.pump_demo();
+            let choices = explanation_choices(&app.client.state);
+            match id {
+                "settings-approvals@menu" => app.ui.menu = Some(Menu::Preference(SettingId::ApprovalMain)),
+                "settings-approvals@focus" => crate::ux_side::set_forced(vec![(
+                    "settings.row.approvalFallback.choice".into(),
+                    Interaction { focused: true, ..Default::default() },
+                )]),
+                "settings-approvals@selected" | "settings-approvals@stale" => {
+                    app.client.state.hub.explanations.main = choices.first().map(|(model, _)| model.clone());
+                    app.client.state.hub.explanations.fallback = choices.get(1).map(|(model, _)| model.clone());
+                    if id.ends_with("@stale") && let Some((chosen, _)) = choices.first() {
+                        for provider in app.client.state.targets.iter_mut().flat_map(|target| &mut target.providers) {
+                            if provider.instance == chosen.instance {
+                                for model in &mut provider.models {
+                                    if model.id == chosen.model { model.hidden = true; }
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
         }
         "settings-notifications" | "settings-notifications@min" | "settings-notifications@hover"
         | "settings-notifications@focus" | "settings-notifications@menu" | "settings-notifications@off" => {

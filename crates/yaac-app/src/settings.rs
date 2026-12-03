@@ -243,20 +243,7 @@ pub(crate) fn show(ui: &mut egui::Ui, full: egui::Rect, app: &mut YaacApp, actio
                     Page::Android => android(ui, app),
                     Page::Keyboard => crate::keyboard::page(ui, app),
                     Page::Terminal => preferences::terminal(ui, app),
-                    Page::Approvals => {
-                        ui.heading("Explain commands with");
-                        let options = yaac_core::settings::explanation_choices(&app.client.state);
-                        let mut models = app.client.state.hub.explanations.clone();
-                        for (label, slot) in [("Main model", &mut models.main), ("Fallback model", &mut models.fallback)] {
-                            let selected = options.iter().find(|(v, _)| Some(v) == slot.as_ref()).map(|(_, name)| name.clone())
-                                .or_else(|| slot.as_ref().map(|v| format!("{} · {}", v.instance, v.model)));
-                            egui::ComboBox::from_label(label).selected_text(selected.as_deref().unwrap_or("None")).show_ui(ui, |ui| {
-                                ui.selectable_value(slot, None, "None");
-                                for (v, name) in &options { ui.selectable_value(slot, Some(v.clone()), name); }
-                            });
-                        }
-                        if models != app.client.state.hub.explanations { app.client.set_explanations(models); }
-                    }
+                    Page::Approvals => preferences::approvals(ui, app),
                     Page::Notifications => preferences::notifications(ui, app),
                     Page::Hubs => hubs_page(ui, app, actions),
                     Page::Advanced => advanced(ui, app, actions),

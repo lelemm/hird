@@ -93,6 +93,28 @@ pub(super) fn terminal(ui: &mut Ui, app: &mut YaacApp) {
     }
 }
 
+pub(super) fn approvals(ui: &mut Ui, app: &mut YaacApp) {
+    let original = app.client.state.hub.explanations.clone();
+    let mut chosen = original.clone();
+    let view = model::approvals(&app.client.state);
+    for (id, value) in paint(ui, app, &view) {
+        let Value::Choice(value) = value else {
+            continue;
+        };
+        let Ok(model) = serde_json::from_str(&value) else {
+            continue;
+        };
+        match id {
+            SettingId::ApprovalMain => chosen.main = model,
+            SettingId::ApprovalFallback => chosen.fallback = model,
+            _ => {}
+        }
+    }
+    if chosen != original {
+        app.client.set_explanations(chosen);
+    }
+}
+
 enum Value {
     Toggle(bool),
     Choice(String),
@@ -610,6 +632,77 @@ mod tests {
         assert!(screen.app.ui.settings);
         assert!(screen.ctx.memory(|memory| memory.has_focus(sound)));
         assert_eq!(screen.notification_requests(), updates);
+    }
+
+    #[test]
+    fn approvals_updates_then_clears_both_slots_from_runtime_choices() {
+        let mut screen = Screen::open(Page::Approvals);
+        let targets: Vec<_> = screen
+            .app
+            .client
+            .state
+            .targets
+            .iter()
+            .filter(|target| target.connected())
+            .map(|target| target.entry.id.clone())
+            .collect();
+        for target in &targets {
+            screen.app.client.list_instances(target);
+        }
+        for _ in 0..3 {
+            screen.frame(vec![]);
+        }
+        let (first, _) = yaac_core::settings::explanation_choices(&screen.app.client.state)
+            .into_iter()
+            .next()
+            .expect("demo exposes an explanation-capable instance");
+
+        let requests = |screen: &Screen| -> Vec<yaac_protocol::ExplanationModels> {
+            screen
+                .app
+                .demo
+                .as_ref()
+                .unwrap()
+                .requests()
+                .iter()
+                .filter_map(|(_, method, params)| {
+                    if method != yaac_core::client::hub_names::SETTINGS_UPDATE {
+                        return None;
+                    }
+                    serde_json::from_value(params.get("explanations")?.clone()).ok()
+                })
+                .collect()
+        };
+        assert!(requests(&screen).is_empty());
+        let main = Id::unique("settings.row.approvalMain.choice");
+        let fallback = Id::unique("settings.row.approvalFallback.choice");
+        let mut wanted = yaac_protocol::ExplanationModels::default();
+        let mut sent = Vec::new();
+        for (row, slot, select) in [
+            (main, SettingId::ApprovalMain, true),
+            (fallback, SettingId::ApprovalFallback, true),
+            (main, SettingId::ApprovalMain, false),
+            (fallback, SettingId::ApprovalFallback, false),
+        ] {
+            match slot {
+                SettingId::ApprovalMain => wanted.main = select.then(|| first.clone()),
+                SettingId::ApprovalFallback => wanted.fallback = select.then(|| first.clone()),
+                _ => unreachable!(),
+            }
+            assert_ne!(screen.app.client.state.hub.explanations, wanted);
+            screen.tab_to(row);
+            screen.key(Key::Enter);
+            assert_eq!(screen.app.ui.menu, Some(Menu::Preference(slot)));
+            assert_eq!(requests(&screen), sent);
+            screen.key(Key::Home);
+            if select {
+                screen.key(Key::ArrowDown);
+            }
+            screen.key(Key::Enter);
+            sent.push(wanted.clone());
+            assert_eq!(screen.app.client.state.hub.explanations, wanted);
+            assert_eq!(requests(&screen), sent);
+        }
     }
 
     #[test]
