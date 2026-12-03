@@ -148,6 +148,7 @@ async fn run_async(launch: Launch) -> Result<(), String> {
         v.focused = Some(true);
         let out = ctx.run_ui(raw, |ui| {
             app.upkeep(ui.ctx());
+            app.browsers.finish_file_jobs();
             app.paint_window(ui);
         });
         let egui::FullOutput { shapes, mut textures_delta, viewport_output, pixels_per_point, .. } = out;

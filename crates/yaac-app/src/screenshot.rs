@@ -227,22 +227,65 @@ const PANE_ZOOM: f32 = 1.5;
 /// The docked Related agents panel needs a window wider than [`crate::shell::NARROW`].
 const DOCKED_SIZE: [f32; 2] = [1280.0, 800.0];
 
-/// The zoom of the shell scenes (`--zoom`, default 1.25): the window is 1280 × 800 points at
-/// it. At 1 a point is a pixel, as in the state sheets and WPF's captures.
-static ZOOM: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x3FA0_0000); // 1.25
+const DEFAULT_ZOOM: f32 = 1.25;
+
+/// Zero denotes an omitted `--zoom` so each fixture can retain its default scale.
+static ZOOM: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 pub(crate) fn set_zoom(z: f32) {
     ZOOM.store(z.to_bits(), std::sync::atomic::Ordering::Relaxed);
 }
 
-pub(crate) fn zoom() -> f32 {
-    f32::from_bits(ZOOM.load(std::sync::atomic::Ordering::Relaxed))
+fn zoom_or(default: f32) -> f32 {
+    match ZOOM.load(std::sync::atomic::Ordering::Relaxed) {
+        0 => default,
+        bits => f32::from_bits(bits),
+    }
 }
 
-/// The offscreen window's size in pixels: 1280 × 800 points at [`zoom`].
+fn pane_fixture(id: &str) -> bool {
+    (id.starts_with("pane-") && !id.starts_with("pane-docked")) || id.starts_with("term-")
+}
+
+fn scene_zoom(id: &str) -> f32 {
+    if id.starts_with("ux-states-") {
+        SHEET_ZOOM
+    } else if pane_fixture(id) {
+        zoom_or(PANE_ZOOM)
+    } else {
+        zoom_or(DEFAULT_ZOOM)
+    }
+}
+
+fn scene_size(id: &str) -> Option<[f32; 2]> {
+    if id.starts_with("ux-states-") {
+        Some(SHEET_SIZE)
+    } else if id == "64@min" {
+        Some(crate::DESKTOP_MIN_INNER_SIZE)
+    } else if id == "21" {
+        Some(NARROW_SIZE)
+    } else if id.starts_with("pane-docked") {
+        Some(DOCKED_SIZE)
+    } else if pane_fixture(id) {
+        Some(PANE_SIZE)
+    } else {
+        None
+    }
+}
+
+fn waiting_for_diff(app: &YaacApp, id: &str) -> bool {
+    id.starts_with("pane-")
+        && app.client.state.selected_thread()
+            .and_then(|key| app.browsers.areas.get(key))
+            .and_then(|area| area.tabs.iter().find(|tab| tab.id == area.active))
+            .is_some_and(|tab| matches!(tab.work, Some(crate::file_pane::Work::Diff(_))))
+}
+
+/// The offscreen window's size in pixels: 1280 × 800 points at the shell's scale.
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a small positive pixel size")]
 pub(crate) fn window_px() -> [u32; 2] {
-    [(DOCKED_SIZE[0] * zoom()).round() as u32, (DOCKED_SIZE[1] * zoom()).round() as u32]
+    let zoom = zoom_or(DEFAULT_ZOOM);
+    [(DOCKED_SIZE[0] * zoom).round() as u32, (DOCKED_SIZE[1] * zoom).round() as u32]
 }
 
 const SETTLE_FRAMES: u32 = 14;
@@ -301,17 +344,9 @@ impl Shots {
                     None if sheet => self.dir.join(format!("{id}-{theme}.png")),
                     None => self.dir.join(format!("{id}-{name}-{theme}.png")),
                 };
-                let img = if sheet {
-                    crop(&img, SHEET_SIZE[0] * SHEET_ZOOM, SHEET_SIZE[1] * SHEET_ZOOM)
-                } else if id == "64@min" {
-                    let [w, h] = crate::DESKTOP_MIN_INNER_SIZE;
-                    crop(&img, w * zoom(), h * zoom())
-                } else if id == "21" {
-                    crop(&img, NARROW_SIZE[0] * zoom(), NARROW_SIZE[1] * zoom())
-                } else if id.starts_with("pane-docked") {
-                    crop(&img, DOCKED_SIZE[0] * zoom(), DOCKED_SIZE[1] * zoom())
-                } else if id.starts_with("pane-") || id.starts_with("term-") {
-                    crop(&img, PANE_SIZE[0] * PANE_ZOOM, PANE_SIZE[1] * PANE_ZOOM)
+                let img = if let Some([w, h]) = scene_size(id) {
+                    let zoom = scene_zoom(id);
+                    crop(&img, w * zoom, h * zoom)
                 } else {
                     (*img).clone()
                 };
@@ -329,8 +364,7 @@ impl Shots {
                         Some(sz) => [sz.x, sz.y],
                         None => [ctx.content_rect().width(), ctx.content_rect().height()],
                     };
-                    let scene = file.file_stem().and_then(|s| s.to_str()).unwrap_or(id).trim_end_matches(&format!("-{theme}")).to_owned();
-                    let json = crate::anchors::to_json(&scene, theme, viewport, egui::Pos2::ZERO, &found);
+                    let json = crate::anchors::to_json(id, theme, viewport, egui::Pos2::ZERO, &found);
                     let path = file.with_extension("anchors.json");
                     match serde_json::to_string_pretty(&json).map_err(|e| e.to_string()).and_then(|t| std::fs::write(&path, t).map_err(|e| e.to_string())) {
                         Ok(()) => eprintln!("wrote {} ({} anchors)", path.display(), found.len()),
@@ -353,13 +387,7 @@ impl Shots {
                     ctx.input(|i| i.viewport().monitor_size)
                 );
             }
-            ctx.set_zoom_factor(if id.starts_with("ux-states-") {
-                SHEET_ZOOM
-            } else if (id.starts_with("pane-") && !id.starts_with("pane-docked")) || id.starts_with("term-") {
-                PANE_ZOOM
-            } else {
-                zoom()
-            });
+            ctx.set_zoom_factor(scene_zoom(id));
             // Each screen starts from fresh widget memory (scroll positions from the screen
             // before must not carry over).
             ctx.data_mut(egui::util::IdTypeMap::clear);
@@ -375,24 +403,14 @@ impl Shots {
             if id == "01e" { ctx.data_mut(|d| d.insert_temp(egui::Id::unique(("approval-command", "f5")), true)); }
             // This display cannot resize the window reliably, so screen 21 lays the shell out in
             // 960 × 720 points and the picture is cropped to it.
-            app.ui.layout_size = if id.starts_with("ux-states-") {
-                Some(egui::vec2(SHEET_SIZE[0], SHEET_SIZE[1]))
-            } else if id == "21" {
-                Some(egui::vec2(NARROW_SIZE[0], NARROW_SIZE[1]))
-            } else if id.starts_with("pane-docked") {
-                Some(egui::vec2(DOCKED_SIZE[0], DOCKED_SIZE[1]))
-            } else if id.starts_with("pane-") || id.starts_with("term-") {
-                Some(egui::vec2(PANE_SIZE[0], PANE_SIZE[1]))
-            } else {
-                None
-            };
+            app.ui.layout_size = scene_size(id).filter(|_| id != "64@min").map(egui::Vec2::from);
             app.ui.theme = if dark { ThemeChoice::Dark } else { ThemeChoice::Light };
             app.applied = None;
             self.started = ctx.input(|i| i.time);
         }
         self.frame += 1;
         // Wait for layout to settle and for popups and dialogs to finish fading in.
-        if self.frame >= SETTLE_FRAMES && ctx.input(|i| i.time) - self.started > 0.6 {
+        if self.frame >= SETTLE_FRAMES && ctx.input(|i| i.time) - self.started > 0.6 && !waiting_for_diff(app, id) {
             let slot = self.image.clone();
             ctx.request_screenshot(move |img| {
                 if let Ok(mut g) = slot.lock() {
