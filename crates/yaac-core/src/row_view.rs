@@ -196,9 +196,11 @@ pub struct RowView {
     /// Unread (U2): the title bold, the dot in its own slot.
     pub unread: bool,
     pub lead: LeadMark,
-    /// Read-only (D140): the lock before the title.
+    /// Read-only (D140): the lock, a 12 glyph 4 after the title, secondary. The leading slot
+    /// holds state marks only and the title's edge never moves; the title is cut before the
+    /// lock, which never leaves.
     pub locked: bool,
-    /// Forked from another thread: the fork glyph after the title.
+    /// Forked from another thread: the fork glyph after the title (and after the lock).
     pub forked: bool,
     /// A message on its way to or from the open thread: the mesh arrow before the state word
     /// (`out` while sending, `in` while receiving).
