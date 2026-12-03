@@ -27,6 +27,14 @@ pub(crate) struct Renderer {
 }
 
 impl Renderer {
+    /// Whether a page shows one of its own dialogs (alert, confirm, prompt) on the host.
+    pub(crate) fn page_dialog(&self) -> bool {
+        #[cfg(feature = "preview")]
+        return self.pages.values().any(|p| p.dialog().is_some());
+        #[cfg(not(feature = "preview"))]
+        false
+    }
+
     pub(crate) fn sync(&mut self, browsers: &Browsers, visible: Option<&ThreadKey>) {
         let keep = |id: &u64| {
             browsers

@@ -1296,6 +1296,93 @@ pub(crate) fn window_run() -> String {
     String::from_utf8(s).unwrap_or_default()
 }
 
+/// Every dialog the window paints on the dialog host, named by the state that opens it. The
+/// keyboard gate asks [`YaacApp::dialog_requested`] — over all of them — so a dialog owns the
+/// input from the pass its opening takes effect, before it is first painted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Modal {
+    UltrafastConsent,
+    ModeConfirm,
+    Fork,
+    Delete,
+    Archive,
+    BulkArchive,
+    Move,
+    Mute,
+    Rename,
+    CreateProject,
+    CreatePr,
+    UpdateNow,
+    UpdateNotice,
+    Quit,
+    OpenAddress,
+    Inbox,
+    TargetConfirmation,
+    TerminalPaste,
+    PageDialog,
+    Scene,
+}
+
+impl Modal {
+    pub(crate) const ALL: [Self; 20] = [
+        Self::UltrafastConsent,
+        Self::ModeConfirm,
+        Self::Fork,
+        Self::Delete,
+        Self::Archive,
+        Self::BulkArchive,
+        Self::Move,
+        Self::Mute,
+        Self::Rename,
+        Self::CreateProject,
+        Self::CreatePr,
+        Self::UpdateNow,
+        Self::UpdateNotice,
+        Self::Quit,
+        Self::OpenAddress,
+        Self::Inbox,
+        Self::TargetConfirmation,
+        Self::TerminalPaste,
+        Self::PageDialog,
+        Self::Scene,
+    ];
+}
+
+impl YaacApp {
+    /// Whether the state that opens `m` is set: it is painted this pass (where it can be).
+    pub(crate) fn modal_requested(&self, m: Modal) -> bool {
+        let ui = &self.ui;
+        let state = &self.client.state;
+        match m {
+            Modal::UltrafastConsent => ui.ultrafast_confirm.is_some(),
+            Modal::ModeConfirm => state.mode_confirm.as_ref().is_some_and(|p| yaac_core::mode_confirm::still_relevant(state, p)),
+            Modal::Fork => ui.fork.as_ref().is_some_and(|d| yaac_core::fork::view(state, &d.key, &d.choice).is_some()),
+            Modal::Delete => ui.delete.is_some(),
+            Modal::Archive => ui.archive.is_some(),
+            Modal::BulkArchive => ui.bulk_archive.is_some(),
+            Modal::Move => ui.move_dialog.is_some(),
+            Modal::Mute => ui.mute.is_some(),
+            Modal::Rename => ui.rename.is_some(),
+            Modal::CreateProject => ui.create_project.is_some(),
+            Modal::CreatePr => state.create_pr.is_some(),
+            Modal::UpdateNow => ui.update_now.is_some(),
+            Modal::UpdateNotice => self.updater.notice.is_some(),
+            Modal::Quit => ui.quit_confirm,
+            Modal::OpenAddress => ui.open_address.is_some(),
+            Modal::Inbox => ui.inbox_dialog.is_some(),
+            Modal::TargetConfirmation => ui.settings && ui.set.confirming(),
+            Modal::TerminalPaste => self.browsers.terms.asks_paste(),
+            Modal::PageDialog => self.preview_ui.page_dialog(),
+            Modal::Scene => ui.scene_dialog.is_some(),
+        }
+    }
+
+    /// Whether any dialog is requested ([`Modal`]): the keyboard gate's question.
+    pub(crate) fn dialog_requested(&self) -> bool {
+        Modal::ALL.iter().any(|m| self.modal_requested(*m))
+    }
+}
+
 impl YaacApp {
     /// The computer of a hub this client reaches over Tailscale (the phone's PC), for people.
     pub(crate) fn remote_pc(&self) -> Option<String> {
@@ -3203,7 +3290,7 @@ impl YaacApp {
             return;
         }
         // The keyboard gate: while a dialog is open, nothing but the dialog gets the keyboard.
-        crate::ux_dialog::hold_keys(&ctx);
+        crate::ux_dialog::hold_keys(&ctx, self.dialog_requested());
         crate::ux_side::note_input(&ctx);
         let mut actions = Vec::new();
         // The Ultrafast consent is on the dialog host, which owns its keys.
@@ -4309,10 +4396,9 @@ pub(crate) mod tests {
         assert_eq!(app.ui.search, "bill", "SetValue reaches the search without a dialog");
         app.ui.search.clear();
         keys(&ctx, &mut app, vec![]);
-        app.apply(vec![Action::OpenDelete(threads::users())]);
-        keys(&ctx, &mut app, vec![]);
-        keys(&ctx, &mut app, vec![]);
+        // No warm-up: the first input after the opening already belongs to the dialog.
         let selected = app.client.state.selected_thread().cloned();
+        app.apply(vec![Action::OpenDelete(threads::users())]);
         keys(&ctx, &mut app, vec![assistive(row, egui::accesskit::Action::Click, None)]);
         keys(&ctx, &mut app, vec![assistive(search, egui::accesskit::Action::SetValue, Some("parser"))]);
         keys(&ctx, &mut app, vec![]);
@@ -4327,6 +4413,74 @@ pub(crate) mod tests {
         keys(&ctx, &mut app, vec![assistive(cancel, egui::accesskit::Action::Click, None)]);
         keys(&ctx, &mut app, vec![]);
         assert!(app.ui.delete.is_none(), "Click on Cancel closes it");
+    }
+
+    /// Review 2, round 6: a dialog owns the input from the pass its opening takes effect, not
+    /// from its first paint. Delete opened from its row menu (Shift+F10, End, Enter); the very
+    /// next input carries a Click on another row, a SetValue on the composer and F2: the
+    /// thread, the draft and the dialog are unchanged.
+    #[test]
+    fn the_input_after_the_opening_is_the_dialogs() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = demo_app(&ctx);
+        let fix = threads::fix();
+        app.apply(vec![Action::Open(fix.clone())]);
+        keys(&ctx, &mut app, vec![]);
+        let d = DraftRef::Thread(fix.clone());
+        let composer = crate::composer::composer_id(&d);
+        ctx.memory_mut(|m| m.request_focus(composer));
+        keys(&ctx, &mut app, vec![]);
+        keys(&ctx, &mut app, vec![egui::Event::Text("Original unsent draft".into())]);
+        let draft = app.client.draft(&d).map(|x| x.text.clone());
+        assert_eq!(draft.as_deref(), Some("Original unsent draft"));
+        let parser = threads::parser();
+        let section = crate::commander::sidebar_sections(&app).into_iter().find(|s| s.rows.iter().any(|r| r.key == parser)).expect("listed").id;
+        let row = egui::Id::unique(("row", section.as_str(), parser.to_string()));
+        ctx.memory_mut(|m| m.request_focus(row));
+        keys(&ctx, &mut app, vec![]);
+        keys(&ctx, &mut app, vec![press(Key::F10, Modifiers::SHIFT)]);
+        keys(&ctx, &mut app, vec![press(Key::End, Modifiers::NONE)]);
+        keys(&ctx, &mut app, vec![press(Key::Enter, Modifiers::NONE)]);
+        assert!(app.ui.delete.is_some(), "Delete is open (not yet painted)");
+        let handshake = threads::handshake();
+        let other = crate::commander::sidebar_sections(&app).into_iter().find(|s| s.rows.iter().any(|r| r.key == handshake)).expect("listed").id;
+        let other_row = egui::Id::unique(("row", other.as_str(), handshake.to_string()));
+        keys(&ctx, &mut app, vec![
+            assistive(other_row, egui::accesskit::Action::Click, None),
+            assistive(composer, egui::accesskit::Action::SetValue, Some("Late value")),
+            press(Key::F2, Modifiers::NONE),
+        ]);
+        keys(&ctx, &mut app, vec![]);
+        assert_eq!(app.client.state.selected_thread(), Some(&fix), "the thread is unchanged");
+        assert_eq!(app.client.draft(&d).map(|x| x.text.clone()), draft, "the draft is unchanged");
+        assert!(app.ui.delete.is_some() && app.ui.rename.is_none(), "Delete open, nothing else");
+    }
+
+    /// Review 2, round 6: the pass a dialog closes in is still its own. One batch with Esc (it
+    /// closes Delete), a Click on a row under it, Ctrl+Space and F2: only Esc acts.
+    #[test]
+    fn the_batch_that_closes_a_dialog_reaches_nothing_under_it() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = demo_app(&ctx);
+        let fix = threads::fix();
+        app.apply(vec![Action::Open(fix.clone()), Action::OpenDelete(threads::users())]);
+        keys(&ctx, &mut app, vec![]);
+        keys(&ctx, &mut app, vec![]);
+        let parser = threads::parser();
+        let section = crate::commander::sidebar_sections(&app).into_iter().find(|s| s.rows.iter().any(|r| r.key == parser)).expect("listed").id;
+        let row = egui::Id::unique(("row", section.as_str(), parser.to_string()));
+        keys(&ctx, &mut app, vec![
+            press(Key::Escape, Modifiers::NONE),
+            assistive(row, egui::accesskit::Action::Click, None),
+            press(Key::Space, CTRL),
+            press(Key::F2, Modifiers::NONE),
+        ]);
+        keys(&ctx, &mut app, vec![]);
+        assert!(app.ui.delete.is_none(), "Esc closed Delete");
+        assert_eq!(app.client.state.selected_thread(), Some(&fix), "the row was not clicked");
+        assert!(app.ui.commander.is_none() && app.ui.rename.is_none(), "no shortcut acted");
     }
 
     /// Review 2, round 5: with Mute's calendar open, an assistive action under the dialog is
