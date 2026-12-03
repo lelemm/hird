@@ -231,6 +231,8 @@ impl Ctx<'_> {
 
     fn record(&self, ui: &Ui, part: &str, p: Painted) {
         ux_side::record_visible(ui, self.anchor(part), p);
+        // Where it is, for what opens from it (a calendar under its icon): [`part_rect`].
+        ui.data_mut(|d| d.insert_temp(self.id(part).with("rect"), p.hit));
     }
 }
 
@@ -566,6 +568,14 @@ fn selector(ui: &mut Ui, cx: &mut Ctx<'_>, s: &Selector, rect: Rect) {
     if !enabled {
         return;
     }
+    if resp.clicked() {
+        // The key that opened the menu is not also the menu's: it would choose its checked row
+        // and close it in the same pass.
+        ui.input_mut(|i| {
+            i.consume_key(egui::Modifiers::NONE, egui::Key::Enter);
+            i.consume_key(egui::Modifiers::NONE, egui::Key::Space);
+        });
+    }
     let entries = entries(cx, s);
     let mut chosen = None;
     let min_w = rect.width().max(yaac_core::design::menu::WIDTH);
@@ -651,6 +661,11 @@ fn actions(ui: &mut Ui, cx: &mut Ctx<'_>, v: &DialogView, at: Pos2, w: f32) {
 
 // ── The host ─────────────────────────────────────────────────────────────────────────────────
 
+/// Where the part (`field.calendar`) of the live dialog `dialog` was drawn last pass.
+pub(crate) fn part_rect(ctx: &egui::Context, dialog: &str, part: &str) -> Option<Rect> {
+    ctx.data(|d| d.get_temp::<Rect>(Id::unique(("ux-dialog", dialog)).with(part).with("rect")))
+}
+
 /// An open dialog: its id, what had the focus when it opened, the pass it was last shown in,
 /// and the part still waiting for the focus it opens with (egui draws a new area invisibly
 /// on its first pass, where nothing can take the focus).
@@ -692,6 +707,7 @@ pub(crate) fn show(ctx: &egui::Context, p: &Palette, v: &DialogView) -> Vec<Even
     let tabbed = ctx.input(|i| i.key_pressed(egui::Key::Tab));
     // Opening: note what has the focus, and give it to the first field (or Cancel) until it
     // holds (or the user moves it).
+    let mut fresh = false;
     let want = ctx.data_mut(|d| {
         let open = d.get_temp_mut_or_default::<Open>(open_key());
         let i = match open.iter().position(|o| o.id == v.id) {
@@ -702,6 +718,7 @@ pub(crate) fn show(ctx: &egui::Context, p: &Palette, v: &DialogView) -> Vec<Even
                 }
                 let want = v.initial_focus().map(|part| base.with(part.as_str()));
                 open.push(OpenDialog { id: v.id.clone(), opener: focused, last: pass, want });
+                fresh = true;
                 open.len() - 1
             }
         };
@@ -714,6 +731,10 @@ pub(crate) fn show(ctx: &egui::Context, p: &Palette, v: &DialogView) -> Vec<Even
     });
     if let Some(w) = want {
         ctx.memory_mut(|m| m.request_focus(w));
+    }
+    if fresh {
+        // A menu left open behind it closes (it would draw over the scrim).
+        egui::Popup::close_all(ctx);
     }
     // Tab and Shift+Tab move through the dialog's parts in the descriptor's order (the same in
     // every renderer), wrapping at both ends; nothing behind the dialog takes the focus.

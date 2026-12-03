@@ -183,19 +183,6 @@ pub(crate) fn order(p: &Painter, c: Pos2, d: f32, col: Color32) {
     p.line(vec![pos2(ax - d * 0.14, c.y + d * 0.15), pos2(ax, c.y + d * 0.3), pos2(ax + d * 0.14, c.y + d * 0.15)], s);
 }
 
-/// A calendar page: a rounded box, two rings at the top, a rule under the header.
-pub(crate) fn calendar(p: &Painter, c: Pos2, d: f32, col: Color32) {
-    let p = &soft(p);
-    let s = Stroke::new((d * 0.09).max(1.2), col);
-    let r = Rect::from_center_size(c + vec2(0.0, d * 0.04), vec2(d * 0.84, d * 0.74));
-    p.rect_stroke(r, d * 0.12, s, egui::StrokeKind::Middle);
-    p.hline(r.x_range(), r.top() + d * 0.22, s);
-    for dx in [-0.2, 0.2] {
-        let x = c.x + d * dx;
-        p.line_segment([pos2(x, r.top() - d * 0.1), pos2(x, r.top() + d * 0.08)], s);
-    }
-}
-
 /// Two opposed arrows (⇄): "in contact with" (D118).
 #[allow(dead_code, reason = "retired from the sidebar, strip, dock and title bar by the icon table; the other screens migrate scene by scene")]
 pub(crate) fn swap(p: &Painter, c: Pos2, d: f32, col: Color32) {

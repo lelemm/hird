@@ -176,6 +176,8 @@ pub(crate) struct UiState {
     pub needs_cycle: yaac_core::sidebar::NeedsCycle,
     /// The Delete confirmation (D110).
     pub delete: Option<yaac_core::thread_menu::DeleteDialog>,
+    /// The mode confirmation's worker list is shown (30a).
+    pub mode_workers_open: bool,
     /// The Archive confirmation (D111).
     pub archive: Option<yaac_core::thread_menu::ArchiveDialog>,
     /// **Update now**'s confirmation, while turns would be interrupted.
@@ -406,6 +408,7 @@ impl UiState {
             list_rect: None,
             needs_cycle: yaac_core::sidebar::NeedsCycle::default(),
             delete: None,
+            mode_workers_open: false,
             archive: None,
             update_now: None,
             bulk_archive: None,

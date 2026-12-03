@@ -59,77 +59,36 @@ pub(crate) fn ultrafast_confirm(ctx: &egui::Context, app: &mut YaacApp, actions:
     });
 }
 
-/// Screen 30: "Let this agent act without asking?" Cancel is the focused default (Esc
-/// cancels); Enter does not confirm; the confirming action is the one filled button, in the
-/// failed colour.
+/// Screens 30 and 30a on the dialog host (`yaac_core::mode_confirm::dialog`): for one thread
+/// the filled danger button named for the mode, opening on Cancel, Enter never confirming;
+/// with workers, "Only this thread" (Enter), "Apply to all" and the list behind a disclosure.
 pub(crate) fn mode_confirm(ctx: &egui::Context, app: &mut YaacApp, actions: &mut Vec<Action>) {
     let p = app.p;
-    let Some(pending) = app.client.state.mode_confirm.clone() else { return };
+    let Some(pending) = app.client.state.mode_confirm.clone() else {
+        app.ui.mode_workers_open = false;
+        return;
+    };
     if !yaac_core::mode_confirm::still_relevant(&app.client.state, &pending) {
         actions.push(Action::CancelMode);
         return;
     }
-    let v = yaac_core::mode_confirm::view(&app.client.state, &pending);
-    scrim(ctx, &p, "mode");
-    // Esc cancels; Enter is swallowed so it can never confirm.
-    let esc = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
-    if pending.workers.is_empty() { ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)); }
-    if esc {
-        actions.push(Action::CancelMode);
-        return;
+    // The menu the mode was chosen from closes.
+    if app.ui.menu == Some(Menu::Mode) {
+        app.ui.menu = None;
     }
-    window("mode-confirm", &p, ctx).show(ctx, |ui| {
-        ui.set_width(440.0);
-        ui.horizontal(|ui| {
-            widgets::icon(ui, 20.0, |pa, c, d| icons::warning(pa, c, d, p.needs, p.raised));
-            ui.label(RichText::new(&v.title).font(theme::bold(size::SECTION + 1.5)));
-        });
-        ui.add_space(10.0);
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 0.0;
-            ui.label(&v.body.0);
-            ui.label(RichText::new(&v.mode_name).font(theme::bold(size::UI)));
-            ui.label(&v.body.1);
-        });
-        ui.add_space(8.0);
-        for l in &v.lines {
-            ui.label(widgets::secondary(l, &p));
+    let v = yaac_core::mode_confirm::view(&app.client.state, &pending);
+    let view = yaac_core::mode_confirm::dialog(&v, &pending, app.ui.mode_workers_open);
+    for e in ux_dialog::show(ctx, &p, &view) {
+        match e {
+            Event::Disclose(_) => app.ui.mode_workers_open = !app.ui.mode_workers_open,
+            Event::Action(a) => actions.push(match a.as_str() {
+                "confirm" => Action::ConfirmMode,
+                "all" => Action::ConfirmModeTree,
+                _ => Action::CancelMode,
+            }),
+            _ => {}
         }
-        ui.add_space(8.0);
-        if !pending.workers.is_empty() {
-            ui.collapsing("Show workers", |ui| {
-                egui::ScrollArea::vertical().max_height(160.0).show(ui, |ui| {
-                    for worker in &pending.workers { ui.label(&worker.label); }
-                });
-            });
-        }
-        ui.label(widgets::secondary(&v.footer, &p));
-        ui.add_space(14.0);
-        ui.horizontal(|ui| {
-            let cancel = widgets::plain(ui, &p, "Cancel", Some("Esc"));
-            if cancel.clicked() {
-                actions.push(Action::CancelMode);
-            }
-            ui.add_space(8.0);
-            let confirm = danger(ui, &p, &v.confirm_label);
-            if confirm.clicked() {
-                actions.push(Action::ConfirmMode);
-            }
-            if !pending.workers.is_empty() {
-                let all = widgets::plain(ui, &p, "Apply to all", None);
-                if all.clicked() { actions.push(Action::ConfirmModeTree); }
-                if !cancel.has_focus() && !all.has_focus() && !confirm.has_focus() { confirm.request_focus(); }
-                return;
-            }
-            // Cancel is the default: it holds the focus unless the user tabbed to the other.
-            if !confirm.has_focus() {
-                if !cancel.has_focus() {
-                    cancel.request_focus();
-                }
-                widgets::focus_ring(ui, cancel.rect, &p);
-            }
-        });
-    });
+    }
 }
 
 /// The filled button in the failed colour.
@@ -180,114 +139,60 @@ pub(crate) fn fork(ctx: &egui::Context, app: &mut YaacApp, actions: &mut Vec<Act
     }
 }
 
-/// The Mute dialog (D90): until I unmute it (default), for a duration, or until a date and
-/// time — all in the host's local time. One filled button, Mute (Enter); Cancel (Esc). A
-/// moment in the past cannot be chosen: Mute is unavailable with the reason beside it.
+/// The Mute dialog (D90, screen 33) on the dialog host, as one form
+/// (`yaac_core::mute::MuteDialog::view`): the `Mute` selector reveals its fields; the date's
+/// calendar is a popup under its icon (Esc closes it first). Mute (Enter) — unavailable with
+/// its reason for a moment in the past — or Cancel (Esc). Times are the host's (D91).
 pub(crate) fn mute(ctx: &egui::Context, app: &mut YaacApp, actions: &mut Vec<Action>) {
-    use yaac_core::mute::{DurationUnit, MuteChoice, MuteOutcome};
     let p = app.p;
     let now = app.now();
     let zone = app.zone;
     let Some(mut d) = app.ui.mute.take() else { return };
-    scrim(ctx, &p, "mute");
-    let esc = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
-    if esc {
-        return;
+    let cal_id = egui::Id::unique("mute-calendar");
+    if d.calendar_open && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        d.calendar_open = false;
     }
-    let outcome = d.outcome_in(now, zone);
-    let enter = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
-    let mut done = false;
-    window("mute", &p, ctx).show(ctx, |ui| {
-        ui.set_width(420.0);
-        ui.label(RichText::new(&d.title).font(theme::bold(size::SECTION + 1.5)));
-        ui.add_space(12.0);
-        ui.spacing_mut().item_spacing.y = 8.0;
-        let radio = |ui: &mut egui::Ui, d: &mut yaac_core::mute::MuteDialog, c: MuteChoice, label: &str| {
-            let r = ui.radio(d.choice == c, label);
-            if r.clicked() {
-                d.choice = c;
-            }
-        };
-        radio(ui, &mut d, MuteChoice::Forever, "Until I unmute it");
-        ui.horizontal(|ui| {
-            radio(ui, &mut d, MuteChoice::For, "For");
-            let r = widgets::field(ui, &p, &mut d.amount, "2", 44.0, false);
-            if r.gained_focus() || r.changed() {
-                d.choice = MuteChoice::For;
-            }
-            // A selector (a word and a chevron), not a boxed combo.
-            let sel = widgets::selector(ui, &p, d.unit.label(), true);
-            crate::widgets::menu_popup(egui::Popup::menu(&sel), &p).show(|ui| {
-                for u in DurationUnit::ALL {
-                    if ui.selectable_label(u == d.unit, u.label()).clicked() {
-                        d.unit = u;
-                        d.choice = MuteChoice::For;
-                    }
+    let mut keep = true;
+    for e in ux_dialog::show(ctx, &p, &d.view(now, zone)) {
+        match e {
+            Event::Choose(sel, item) => d.choose(&sel, &item),
+            Event::Edit(name, text) => match name.as_str() {
+                "amount" => d.amount = text,
+                "date" => {
+                    d.date_text = text;
+                    d.date_typed();
                 }
-            });
-        });
-        if let Some(prev) = d.for_preview(now, zone) {
-            ui.horizontal(|ui| {
-                ui.add_space(26.0);
-                ui.label(widgets::secondary(prev, &p));
-            });
-        }
-        ui.horizontal(|ui| {
-            radio(ui, &mut d, MuteChoice::Until, "Until");
-            // The date is a field with a calendar button (D112); the calendar is a dropdown,
-            // never part of the dialog's own layout.
-            let r = widgets::field(ui, &p, &mut d.date_text, "2026-11-21", 92.0, true);
-            if r.changed() {
-                d.date_typed();
-            } else if r.gained_focus() {
-                d.choice = MuteChoice::Until;
-            }
-            let cal = widgets::icon_button(ui, &p, 16.0, "Choose a date", icons::calendar);
-            if cal.clicked() {
+                _ => d.time = text,
+            },
+            Event::Icon(..) => {
                 d.calendar_open = !d.calendar_open;
-                d.choice = MuteChoice::Until;
                 d.month = (d.date.0, d.date.1);
             }
-            ui.add_space(6.0);
-            let r = widgets::field(ui, &p, &mut d.time, "14:30", 64.0, true);
-            if r.gained_focus() || r.changed() {
-                d.choice = MuteChoice::Until;
-            }
-            if d.calendar_open {
-                let mut open = true;
-                widgets::menu_popup(egui::Popup::from_response(&cal), &p)
-                    .kind(egui::PopupKind::Popup)
-                    .id(egui::Id::unique("mute-calendar"))
-                    .open_bool(&mut open)
-                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-                    .show(|ui| month_grid(ui, &p, &mut d, now, zone));
-                if !open {
-                    d.calendar_open = false;
+            Event::Action(a) if a == "mute" => {
+                if let yaac_core::mute::MuteOutcome::Mute(until) = d.outcome_in(now, zone) {
+                    actions.push(if d.many.is_empty() { Action::MuteUntil(d.key.clone(), until) } else { Action::MuteMany(d.many.clone(), until) });
                 }
+                keep = false;
             }
+            Event::Action(_) => keep = false,
+            _ => {}
+        }
+    }
+    if keep && d.calendar_open {
+        // Above the dialog (its modal layer), under the calendar icon by the menu rule.
+        let at = ux_dialog::part_rect(ctx, "mute", "field.calendar").unwrap_or(egui::Rect::NOTHING);
+        let size = vec2(30.0 * 7.0, 24.0 * 8.0 + 4.0) + egui::Vec2::splat(yaac_core::design::space::S * 2.0);
+        let pos = crate::ux_side::place(ctx.content_rect(), at, size);
+        let rp = p.on_raised();
+        let shown = egui::Area::new(cal_id).order(egui::Order::Tooltip).fixed_pos(pos).show(ctx, |ui| {
+            crate::ux_side::surface_frame(&p, yaac_core::design::space::S).show(ui, |ui| month_grid(ui, &rp, &mut d, now, zone));
         });
-        ui.add_space(4.0);
-        ui.label(widgets::secondary("The agent keeps working. If it gets blocked it still comes to the top of its group.", &p));
-        ui.add_space(10.0);
-        ui.horizontal(|ui| match &outcome {
-            MuteOutcome::Mute(until) => {
-                if widgets::primary(ui, &p, "Mute", Some("Enter")).clicked() || enter {
-                    actions.push(if d.many.is_empty() { Action::MuteUntil(d.key.clone(), *until) } else { Action::MuteMany(d.many.clone(), *until) });
-                    done = true;
-                }
-                if widgets::plain(ui, &p, "Cancel", Some("Esc")).clicked() {
-                    done = true;
-                }
-            }
-            MuteOutcome::Unavailable(why) => {
-                widgets::unavailable(ui, &p, "Mute", why);
-                if widgets::plain(ui, &p, "Cancel", Some("Esc")).clicked() {
-                    done = true;
-                }
-            }
-        });
-    });
-    if !done {
+        let clicked_out = ctx.input(|i| i.pointer.any_click()) && ctx.pointer_interact_pos().is_some_and(|pt| !shown.response.rect.contains(pt) && !at.contains(pt));
+        if clicked_out {
+            d.calendar_open = false;
+        }
+    }
+    if keep {
         app.ui.mute = Some(d);
     }
 }
@@ -304,7 +209,7 @@ fn month_grid(ui: &mut egui::Ui, p: &Palette, d: &mut yaac_core::mute::MuteDialo
             let arrow = |ui: &mut egui::Ui, forward: bool| {
                 let (r, resp) = ui.allocate_exact_size(cell, egui::Sense::click());
                 if resp.hovered() || resp.has_focus() {
-                    ui.painter().rect_filled(r.shrink(1.0), 5.0, p.faint);
+                    ui.painter().rect_filled(r.shrink(1.0), 5.0, p.hover);
                 }
                 icons::nav(ui.painter(), r.center(), 14.0, forward, p.text);
                 resp
@@ -335,7 +240,7 @@ fn month_grid(ui: &mut egui::Ui, p: &Palette, d: &mut yaac_core::mute::MuteDialo
                     if chosen {
                         ui.painter().rect_filled(r.shrink(1.0), 5.0, p.selected);
                     } else if resp.hovered() && !past {
-                        ui.painter().rect_filled(r.shrink(1.0), 5.0, p.faint);
+                        ui.painter().rect_filled(r.shrink(1.0), 5.0, p.hover);
                     }
                     let c = if past { p.unavailable } else { p.text };
                     ui.painter().text(r.center(), Align2::CENTER_CENTER, day.to_string(), theme::ui(size::SMALL + 0.5), c);
@@ -827,4 +732,68 @@ mod tests {
         // (The Enter above was a new line in the message.)
         assert!(matches!(sent.as_slice(), [Action::Fork(_, _, Some(m), _)] if m.starts_with("Add the regression test.")), "{sent:?}");
     }
+
+    #[test]
+    fn a_bypass_confirmation_opens_on_cancel_and_only_its_button_applies_it() {
+        let (ctx, mut app) = setup();
+        let fix = threads::fix();
+        app.open(&fix, None);
+        app.client.choose_mode(yaac_core::mode_confirm::ModeTarget::Thread(fix), "bypass".into());
+        assert!(app.client.state.mode_confirm.is_some());
+        for _ in 0..2 {
+            pass(&ctx, &mut app, &[], mode_confirm);
+        }
+        assert!(focused(&ctx, "mode", "action.cancel"));
+        let acts = pass(&ctx, &mut app, &[(egui::Key::Enter, N)], mode_confirm);
+        assert!(acts.iter().all(|a| matches!(a, Action::CancelMode)), "Enter on Cancel cancels, never confirms: {acts:?}");
+        let mut app2 = setup().1;
+        let ctx2 = egui::Context::default();
+        app2.open(&threads::fix(), None);
+        app2.client.choose_mode(yaac_core::mode_confirm::ModeTarget::Thread(threads::fix()), "bypass".into());
+        for _ in 0..2 {
+            pass(&ctx2, &mut app2, &[], mode_confirm);
+        }
+        let acts = pass(&ctx2, &mut app2, &[(egui::Key::Escape, N)], mode_confirm);
+        assert!(matches!(acts.as_slice(), [Action::CancelMode]), "{acts:?}");
+        // Shift+Tab to the mode's button, Space applies it.
+        let mut app3 = setup().1;
+        let ctx3 = egui::Context::default();
+        app3.open(&threads::fix(), None);
+        app3.client.choose_mode(yaac_core::mode_confirm::ModeTarget::Thread(threads::fix()), "bypass".into());
+        for _ in 0..2 {
+            pass(&ctx3, &mut app3, &[], mode_confirm);
+        }
+        pass(&ctx3, &mut app3, &[(egui::Key::Tab, egui::Modifiers::SHIFT)], mode_confirm);
+        let acts = pass(&ctx3, &mut app3, &[(egui::Key::Enter, N)], mode_confirm);
+        assert!(acts.is_empty(), "Enter on the mode's button does nothing: {acts:?}");
+        let acts = pass(&ctx3, &mut app3, &[(egui::Key::Space, N)], mode_confirm);
+        assert!(matches!(acts.as_slice(), [Action::ConfirmMode]), "{acts:?}");
+    }
+
+    #[test]
+    fn mute_by_keyboard_until_unmuted_or_for_a_while() {
+        let (ctx, mut app) = setup();
+        let billing = threads::billing();
+        app.apply(vec![Action::OpenMute(billing.clone(), false)]);
+        assert!(app.ui.mute.is_some());
+        for _ in 0..2 {
+            pass(&ctx, &mut app, &[], mute);
+        }
+        assert!(focused(&ctx, "mute", "action.mute"), "with no field it opens on Mute");
+        // Shift+Tab to the Mute selector; Space opens it, Down and Enter choose For a while.
+        pass(&ctx, &mut app, &[(egui::Key::Tab, egui::Modifiers::SHIFT)], mute);
+        assert!(focused(&ctx, "mute", "field.kind"));
+        pass(&ctx, &mut app, &[(egui::Key::Space, N)], mute);
+        pass(&ctx, &mut app, &[], mute);
+        pass(&ctx, &mut app, &[(egui::Key::ArrowDown, N)], mute);
+        pass(&ctx, &mut app, &[(egui::Key::Enter, N)], mute);
+        pass(&ctx, &mut app, &[], mute);
+        assert_eq!(app.ui.mute.as_ref().map(|d| d.choice), Some(yaac_core::mute::MuteChoice::For));
+        // Tab into the amount; Enter mutes for two hours.
+        pass(&ctx, &mut app, &[(egui::Key::Tab, N)], mute);
+        assert!(focused(&ctx, "mute", "field.amount"));
+        let acts = pass(&ctx, &mut app, &[(egui::Key::Enter, N)], mute);
+        assert!(matches!(acts.as_slice(), [Action::MuteUntil(k, Some(_))] if *k == billing), "{acts:?}");
+    }
+
 }
