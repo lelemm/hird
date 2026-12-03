@@ -8,7 +8,7 @@ import { syncBuiltinESMExports } from "node:module";
 import * as path from "node:path";
 import { client, fakeOf, opId, readAll, sleep, startDaemon, startThread, tmpHome, until, waitTurnDone, RpcFailure, text } from "./helpers.js";
 import type { Item, ThreadLookupResult, ThreadSubscribeResult, ThreadSyncResult } from "../src/protocol/generated/types.js";
-import { Persistence } from "../src/util/persist.js";
+import { incomingBytes, Persistence } from "../src/util/persist.js";
 
 function requests(items: Item[]): any[] {
   return items.filter((i) => i.kind === "request");
@@ -192,6 +192,7 @@ test("a held journal accounts for provider backpressure and survives a full writ
   const inputLimit = 256 * 1024;
   Object.defineProperty(disk, "maxInputBytes", { value: inputLimit });
   let filled = 0;
+  let inputFill = 0;
   let release!: () => void;
   const held = new Promise<void>((resolve) => { release = resolve; });
   let enter!: () => void;
@@ -199,8 +200,10 @@ test("a held journal accounts for provider backpressure and survives a full writ
   let producer: Promise<void> | undefined;
   try {
     const { threadId, turnId } = await startThread(c, "/fake say ready");
+    const second = await startThread(c, "/fake say second");
     const rt = d.core.thread(threadId)!;
-    await until(() => !rt.activeTurn);
+    const other = d.core.thread(second.threadId)!;
+    await until(() => !rt.activeTurn && !other.activeTurn);
     const native = rt.record.native;
     const provider = fakeOf(d);
     provider.respond = async () => {};
@@ -230,10 +233,26 @@ test("a held journal accounts for provider backpressure and survives a full writ
     const writer = disk as unknown as { maxPendingBytes: number; bytes: number };
     filled = writer.maxPendingBytes - writer.bytes - 128;
     assert.ok(disk.reserve(filled));
+
     assert.equal(provider.events.emit({ type: "itemDelta", thread: native, itemId: "timer-delta", field: "text", delta: "small timer input" }), true);
     await until(() => fs.readFileSync(log, "utf8").includes("small timer input"), "coalescing timer to admit its delta");
     assert.equal(journal.headSeq, head);
     await c.request("ping");
+
+    const exactText = { type: "itemCompleted" as const, thread: native, item: {
+      id: "exact-limit-text", turnId, kind: "agentMessage" as const, status: "completed" as const, text: "accepted at the input limit",
+    } };
+    const exactQuestion = { ...questionEvent("exact-limit-question"), thread: other.record.native, turnId: second.turnId };
+    inputFill = inputLimit - inputLimit / 8 - disk.inputLoad.queued - incomingBytes(exactText) - incomingBytes(exactQuestion);
+    assert.ok(inputFill > 0 && disk.reserveInput(inputFill));
+    assert.equal(provider.events.emit(exactText), true);
+    assert.equal(provider.events.emit(exactQuestion), true);
+    await until(() => other.requests.has("exact-limit-question"), "the second thread's request to commit while queues are full");
+    assert.match(fs.readFileSync(path.join(other.dir, "requests.json"), "utf8"), /exact-limit-question/);
+    assert.ok(fs.readFileSync(log, "utf8").includes("exact-limit-text"));
+    assert.equal(journal.headSeq, head);
+    disk.releaseInput(inputFill);
+    inputFill = 0;
 
     assert.equal(provider.events.emit(questionEvent("next-question")), true);
     assert.equal(provider.events.emit({ type: "itemCompleted", thread: native, item: { id: "pressure-tool", turnId, kind: "toolCall", status: "completed", tool: "command", title: "fixture", output: "T".repeat(40000) } }), true);
@@ -268,9 +287,12 @@ test("a held journal accounts for provider backpressure and survives a full writ
     const consumed = journal.entries().flatMap(({ event }) => event.type === "itemDelta" && event.itemId === "firehose" ? [event.delta] : []);
     assert.equal(consumed.join(""), chunks.join(""));
     assert.ok(journal.entries().some(({ event }) => event.type === "itemDelta" && event.itemId === "timer-delta"));
+    assert.ok(journal.entries().some(({ event }) => event.type === "itemCompleted" && event.item.id === "exact-limit-text"));
+    assert.equal(other.requests.get("exact-limit-question")?.state, "pending");
     assert.ok(d.mesh.store.get("queued-under-pressure"));
     assert.ok(disk.inputLoad.peak <= inputLimit);
   } finally {
+    if (inputFill) disk.releaseInput(inputFill);
     if (filled) disk.release(filled);
     release();
     await producer?.catch(() => {});

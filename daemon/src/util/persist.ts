@@ -26,6 +26,11 @@ export class UnknownPublication extends Error {
 /** Refused before any file write. A producer that still owns the record may wait. */
 export class StorageBackpressure extends Error {}
 
+export interface InputAdmission {
+  bytes: number;
+  retained: boolean;
+}
+
 export function incomingBytes(value: unknown): number {
   // Include the envelope and per-record bookkeeping in the admission charge.
   return Buffer.byteLength(JSON.stringify(value) ?? "") + 256;
@@ -278,7 +283,7 @@ export class Persistence {
     return this.submitReplacement(file, kind, data, durable, false).then(() => {});
   }
 
-  /** Serializes an authoritative snapshot through a fixed-size buffer. */
+  /** The caller owns its deferred input. Only active workers allocate an encoding buffer. */
   replaceStream(file: string, kind: string, parts: Iterable<string>): Promise<void> {
     return this.submitReplacement(file, kind, parts, true, false).then(() => {});
   }
@@ -310,11 +315,12 @@ export class Persistence {
 
   private submitReplacement(file: string, kind: string, data: string | Iterable<string>, durable: boolean, maintenance: boolean): Promise<boolean> {
     file = path.resolve(file);
+    if (this.stopping) return this.queueFull(kind);
     if (this.logs.has(file)) return Promise.reject(new Error(`${kind}: file already has an append writer`));
     if (this.failures.has(file)) return Promise.reject(this.failures.get(file));
-    const bytes = typeof data === "string" ? Buffer.byteLength(data) : Math.min(MAX_SNAPSHOT_CHUNK_BYTES, this.maxPendingBytes - WRITE_OVERHEAD);
-    if (typeof data !== "string" && bytes < 6) return this.queueFull(kind);
-    if (!this.fits(bytes)) {
+    const materialized = typeof data === "string";
+    const bytes = materialized ? Buffer.byteLength(data) : Math.max(6, Math.min(MAX_SNAPSHOT_CHUNK_BYTES, this.maxPendingBytes - WRITE_OVERHEAD));
+    if (materialized && !this.fits(bytes)) {
       const error = new Error(`${kind}: replacement exceeds the persistence byte limit`);
       if (!maintenance) return Promise.reject(error);
       this.failed(kind, error);
@@ -324,7 +330,7 @@ export class Persistence {
       this.failed(kind, new Error("startup prune deferred while the persistence queue is full or stopping"));
       return Promise.resolve(false);
     }
-    const inputCharge = !maintenance && !this.reserve(bytes) ? bytes + WRITE_OVERHEAD : 0;
+    const inputCharge = materialized && !maintenance && !this.reserve(bytes) ? bytes + WRITE_OVERHEAD : 0;
     if (inputCharge && !this.reserveInput(inputCharge)) return this.queueFull(kind);
     const previous = this.replacements.get(file) ?? Promise.resolve();
     const generation = this.generation;
@@ -366,7 +372,7 @@ export class Persistence {
       }
     })).finally(() => {
       if (inputCharge) this.releaseInput(inputCharge);
-      else this.release(bytes);
+      else if (materialized) this.release(bytes);
       if (this.replacements.get(file) === done) this.replacements.delete(file);
     });
     this.replacements.set(file, done);

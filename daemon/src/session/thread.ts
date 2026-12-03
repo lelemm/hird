@@ -324,9 +324,8 @@ export class ThreadRuntime {
 
   saveRequests(next: RequestRecord): Promise<void> {
     if (this.deleted) return Promise.reject(new Error("thread was removed"));
-    const records = [...this.requests.values()].filter((record) => record.requestId !== next.requestId);
-    records.push(next);
-    return this.persistence.replaceStream(path.join(this.dir, "requests.json"), "thread/requests.json", requestSnapshot(records));
+    // The thread's request edit lane owns this map until the replacement settles.
+    return this.persistence.replaceStream(path.join(this.dir, "requests.json"), "thread/requests.json", requestSnapshot(this.requests, next));
   }
 
   loadRequests(): void {
@@ -383,12 +382,13 @@ export class ThreadRuntime {
   }
 }
 
-function* requestSnapshot(records: readonly RequestRecord[]): Generator<string> {
+function* requestSnapshot(records: ReadonlyMap<string, RequestRecord>, next: RequestRecord): Generator<string> {
   yield "[";
   let separator = "";
-  for (const record of records) {
+  for (const record of records.values()) {
+    if (record.requestId === next.requestId) continue;
     yield separator + JSON.stringify(record);
     separator = ",";
   }
-  yield "]\n";
+  yield separator + JSON.stringify(next) + "]\n";
 }

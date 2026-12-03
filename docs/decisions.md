@@ -317,8 +317,11 @@ Keep complete tool-output revisions until the published journal and its trim che
 longer reference them and no publication or reader can still use them.
 Use separate allowances under one persistence owner for incoming work and scheduled writes.
 Pause pull-based providers before the input allowance fills. Detach and resubscribe Codex if
-the daemon cannot admit a received frame. A full writer queue keeps coalesced deltas accounted
-and does not let their timer discard them or terminate the daemon.
+the daemon cannot admit a received frame. An admitted provider event transfers its reservation
+to the journal or stays accounted in the provider lane while waiting for writable capacity.
+Streamed snapshots allocate their fixed-size buffers only on active persistence workers,
+allowing a snapshot and its dependent journal event to make progress when both queues are full.
+A full writer queue keeps coalesced deltas accounted and their timer stays live.
 
 **Proposed.** Include local window pump and frame aggregates in the existing Troubleshoot
 report.

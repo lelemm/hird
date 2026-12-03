@@ -19,7 +19,7 @@ import { applyDelta, clone, eventItemId } from "./items.js";
 import { recordBytes, recordTime } from "../util/load.js";
 import { ensureDir, fsio, randomId, removeQuietly, renameReplacing, syncDirectory, writeCompleteSync, writeJsonAtomic } from "../util/fsx.js";
 import { natural, recoverLines, recoveryBytes, recoveryJson, RecoveryError, recoveryObject } from "../util/recovery.js";
-import { StorageBackpressure, type Persistence } from "../util/persist.js";
+import { StorageBackpressure, type InputAdmission, type Persistence } from "../util/persist.js";
 
 /** Who the event concerns for per-client rendering (control is relative to the receiver). */
 export interface EntryMeta {
@@ -466,7 +466,7 @@ export class Journal {
   }
 
   /** Reserves a position now. A prerequisite delays the write and its dependent suffix. */
-  appendDurable(event: ThreadEvent, meta?: EntryMeta, prerequisite?: Promise<void>, beforePublish?: () => Promise<void>): Promise<JournalEntry> {
+  appendDurable(event: ThreadEvent, meta?: EntryMeta, prerequisite?: Promise<void>, beforePublish?: () => Promise<void>, admission?: InputAdmission): Promise<JournalEntry> {
     return new Promise((resolve, reject) => {
       if (!this.opts.persistence) {
         if (beforePublish) throw new Error("publication callback requires an ordered journal writer");
@@ -475,7 +475,17 @@ export class Journal {
         return;
       }
       void prerequisite?.catch(() => {});
-      this.writeEntry(event, meta, false, { resolve, reject, prerequisite, beforePublish });
+      const owner = this.opts.persistence;
+      const submit = () => {
+        try {
+          this.writeEntry(event, meta, false, { resolve, reject, prerequisite, beforePublish }, admission?.retained ? 0 : admission?.bytes);
+          if (admission) admission.retained = true;
+        } catch (error) {
+          if (!(error instanceof StorageBackpressure) || !admission) reject(error);
+          else void owner.waitForCapacity().then(submit, reject);
+        }
+      };
+      submit();
     });
   }
 

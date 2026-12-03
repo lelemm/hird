@@ -1,6 +1,6 @@
 import { recordCount, recordTime } from "../util/load.js";
 import { recoveryJson, RecoveryError, recoveryObject } from "../util/recovery.js";
-import { incomingBytes, StorageBackpressure, type Persistence } from "../util/persist.js";
+import { incomingBytes, StorageBackpressure, type InputAdmission, type Persistence } from "../util/persist.js";
 import { Troubleshooter } from "./troubleshoot.js";
 import { chooseWorkerMode, exceeds, neverAsks } from "../mesh/modes.js";
 import { BRIDGE_DISCONNECTED } from "../mesh/link.js";
@@ -189,11 +189,6 @@ interface CommittedThreadView {
   takeOverBlocked?: string;
   effective: ThreadEffective | null;
   queued: QueuedMessage[];
-}
-
-interface EventAdmission {
-  bytes: number;
-  retained: boolean;
 }
 
 // ── Agent mesh wiring (WP7) ──────────────────────────────────────────────────────────────
@@ -455,7 +450,7 @@ export class Core {
   private subagentKids = new Map<string, Set<string>>();
   private snapshots = new Map<string, Snapshot>();
   private pendingStarts = new Map<string, number>();
-  private buffered = new Map<string, Array<{ event: ProviderEvent; admission: EventAdmission }>>();
+  private buffered = new Map<string, Array<{ event: ProviderEvent; admission: InputAdmission }>>();
   private readonly pressureReported = new Set<string>();
   private metadataReads = new WeakMap<ThreadRuntime, { pending: Promise<void> | null; failedAt?: number }>();
   private readonly threadsDir: string;
@@ -1887,22 +1882,34 @@ export class Core {
     }
   }
 
-  private append(rt: ThreadRuntime, event: ThreadEvent, meta?: JournalEntry["meta"]): JournalEntry {
+  private append(rt: ThreadRuntime, event: ThreadEvent, meta?: JournalEntry["meta"], admission?: InputAdmission): JournalEntry {
     if (event.type !== "itemDelta" && !this.flushDeltas(rt)) {
       throw rt.deltaWriteFailure?.error ?? new StorageBackpressure("earlier journal deltas are waiting for storage");
     }
-    return this.journalOf(rt).append(event, meta);
+    const entry = this.journalOf(rt).append(event, meta, false, admission?.retained ? 0 : admission?.bytes);
+    if (admission) admission.retained = true;
+    return entry;
   }
 
-  private appendDurable(rt: ThreadRuntime, event: ThreadEvent, prerequisite?: Promise<void>, meta?: JournalEntry["meta"], beforePublish?: () => Promise<void>): Promise<JournalEntry> {
+  private appendObserved(rt: ThreadRuntime, event: ThreadEvent, admission?: InputAdmission, meta?: JournalEntry["meta"]): void | Promise<void> {
+    try {
+      this.append(rt, event, meta, admission);
+    } catch (error) {
+      if (!(error instanceof StorageBackpressure) || !admission) throw error;
+      // A pre-write refusal leaves the event in its already-accounted provider lane.
+      return (rt.deltaWaiting ?? this.opts.persistence.waitForCapacity()).then(() => this.appendObserved(rt, event, admission, meta));
+    }
+  }
+
+  private appendDurable(rt: ThreadRuntime, event: ThreadEvent, prerequisite?: Promise<void>, meta?: JournalEntry["meta"], beforePublish?: () => Promise<void>, admission?: InputAdmission): Promise<JournalEntry> {
     if (!this.flushDeltas(rt)) {
       void prerequisite?.catch(() => {});
       if (rt.deltaWriteFailure) return Promise.reject(rt.deltaWriteFailure.error);
-      return rt.deltaWaiting!.then(() => this.appendDurable(rt, event, prerequisite, meta, beforePublish));
+      return rt.deltaWaiting!.then(() => this.appendDurable(rt, event, prerequisite, meta, beforePublish, admission));
     }
     const journal = this.journalOf(rt);
     if (!this.threadViews.has(rt)) this.threadViews.set(rt, this.committedThreadView(rt));
-    return journal.appendDurable(event, meta, prerequisite, beforePublish);
+    return journal.appendDurable(event, meta, prerequisite, beforePublish, admission);
   }
 
   private async waitForProjection(rt: ThreadRuntime): Promise<void> {
@@ -1949,7 +1956,7 @@ export class Core {
   }
 
   /** Coalesces a delta; sequence numbers are assigned only when it is flushed. */
-  private delta(rt: ThreadRuntime, itemId: string, field: "text" | "reasoning" | "output", delta: string, admission?: EventAdmission): void {
+  private delta(rt: ThreadRuntime, itemId: string, field: "text" | "reasoning" | "output", delta: string, admission?: InputAdmission): void {
     if (delta.length === 0) return;
     if (admission) admission.retained = true;
     const inputBytes = admission?.bytes ?? 0;
@@ -4217,7 +4224,7 @@ export class Core {
   }
 
   private setRequestState(rt: ThreadRuntime, rec: RequestRecord, state: RequestRecord["state"], resolution: RequestResolution | null,
-    changes?: Partial<RequestRecord>, mustBePending = false): Promise<void> {
+    changes?: Partial<RequestRecord>, mustBePending = false, admission?: InputAdmission): Promise<void> {
     return this.editRequests(rt, async () => {
       if (mustBePending && rec.state !== "pending") throw notActed("request_not_pending", `the request is ${rec.state}`, { state: rec.state });
       // Decide using the state after all earlier request writes finished. In particular, a
@@ -4236,9 +4243,9 @@ export class Core {
           await rt.saveRequests(next);
           this.mesh?.applyPermissionDecision?.(rt, permission);
           Object.assign(rec, next);
-        });
+        }, admission);
       } else {
-        await this.appendDurable(rt, event, rt.saveRequests(next));
+        await this.appendDurable(rt, event, rt.saveRequests(next), undefined, undefined, admission);
         Object.assign(rec, next);
       }
       this.updateIndex(rt);
@@ -4829,9 +4836,9 @@ export class Core {
     return state.pending;
   }
 
-  private onProviderEvent(instanceId: string, ev: ProviderEvent, reserved?: EventAdmission): void | Promise<void> | false {
+  private onProviderEvent(instanceId: string, ev: ProviderEvent, reserved?: InputAdmission): void | Promise<void> | false {
     if (ev.type === "descriptorChanged" || ev.type === "rateLimitsChanged") return;
-    let admission: EventAdmission;
+    let admission: InputAdmission;
     try { admission = reserved ?? { bytes: incomingBytes(ev), retained: false }; }
     catch (error) {
       this.providerInputFailed = true;
@@ -4891,7 +4898,7 @@ export class Core {
     return pending;
   }
 
-  private handleProviderEvent(instanceId: string, ev: ProviderEvent, admission?: EventAdmission): void | Promise<void> {
+  private handleProviderEvent(instanceId: string, ev: ProviderEvent, admission?: InputAdmission): void | Promise<void> {
     if (this.closing) return;
     const instance = this.registry.get(instanceId);
     if (!instance) return;
@@ -4954,19 +4961,24 @@ export class Core {
           return this.turnBegan(rt, ev.turnId, x.origin, x.parts, x.driver, x.items, x.opId);
         }
         rt.activeTurn = ev.turnId;
-        rt.turnOrigin = ev.origin ?? "external";
+        const origin = ev.origin ?? "external";
+        rt.turnOrigin = origin;
         rt.driver = ev.origin === "user" ? rt.compactDriver : null;
         rt.lastStatus = null;
         rt.saveRuntime();
-        this.append(rt, { type: "turnStarted", turnId: ev.turnId, origin: rt.turnOrigin, at: ev.at ?? nowIso() });
-        if (rt.driver) this.appendControl(rt);
-        this.updateIndex(rt);
-        this.activity.emit();
-        this.mesh?.turnStarted(rt, ev.turnId, rt.turnOrigin);
+        const appended = this.appendObserved(rt, { type: "turnStarted", turnId: ev.turnId, origin, at: ev.at ?? nowIso() }, admission);
+        const publish = () => {
+          if (rt.driver) this.appendControl(rt);
+          this.updateIndex(rt);
+          this.activity.emit();
+          this.mesh?.turnStarted(rt, ev.turnId, origin);
+        };
+        if (appended) return appended.then(publish);
+        publish();
         return;
       }
       case "turnCompleted":
-        return this.completeTurn(rt, ev);
+        return this.completeTurn(rt, ev, admission);
       case "itemStarted":
       case "itemUpdated":
       case "itemCompleted": {
@@ -4978,9 +4990,9 @@ export class Core {
           this.stampItem(rt, item, ev.type === "itemCompleted");
           const meta = outputVersion && item.kind === "toolCall" ? { output: { version: outputVersion, bytes: item.outputBytes! } } : undefined;
           if (durable || meta) {
-            return this.appendDurable(rt, { type: ev.type, item }, undefined, meta).then(() => {});
+            return this.appendDurable(rt, { type: ev.type, item }, undefined, meta, undefined, admission).then(() => {});
           }
-          this.append(rt, { type: ev.type, item });
+          return this.appendObserved(rt, { type: ev.type, item }, admission);
         };
         if (item.kind === "toolCall") return this.boundToolOutput(rt, item, ev.type === "itemCompleted").then(record);
         return record();
@@ -4995,7 +5007,7 @@ export class Core {
         return;
       }
       case "requestRaised":
-        return this.recordProviderRequest(rt, ev);
+        return this.recordProviderRequest(rt, ev, admission);
       case "requestResolved": {
         const rec = rt.requests.get(ev.requestId);
         if (!rec || rec.state === "resolved") return;
@@ -5015,12 +5027,12 @@ export class Core {
         }
         const answer = this.redact(rec, ev.answer);
         if (answer) resolution.answer = answer;
-        return this.setRequestState(rt, rec, "resolved", resolution);
+        return this.setRequestState(rt, rec, "resolved", resolution, undefined, false, admission);
       }
       case "requestExpired": {
         const rec = rt.requests.get(ev.requestId);
         if (rec) this.approvalTimings.delete(rec);
-        if (rec && (rec.state === "pending" || rec.state === "submitted")) return this.setRequestState(rt, rec, "expired", null);
+        if (rec && (rec.state === "pending" || rec.state === "submitted")) return this.setRequestState(rt, rec, "expired", null, undefined, false, admission);
         return;
       }
       case "controlChanged":
@@ -5038,20 +5050,17 @@ export class Core {
       }
       case "settingsChanged": {
         if (ev.applied.model) rt.record.model = ev.applied.model;
-        const settled = this.computeEffective(rt).then((effective) => {
+        return this.computeEffective(rt).then(async (effective) => {
           if (rt.deleted) return;
-          this.append(rt, { type: "settingsChanged", effective: { ...effective, applied: { ...effective.applied, ...ev.applied } } });
+          await this.appendObserved(rt, { type: "settingsChanged", effective: { ...effective, applied: { ...effective.applied, ...ev.applied } } }, admission);
           this.updateIndex(rt);
         });
-        this.trackProviderEvent(`provider settings for ${rt.id}`, settled);
-        return;
       }
       case "usageUpdated": {
         const u: ThreadEvent = { type: "usageUpdated" };
         if (ev.tokens) u.tokens = ev.tokens;
         if (ev.context) u.context = ev.context;
-        this.append(rt, u);
-        return;
+        return this.appendObserved(rt, u, admission);
       }
     }
   }
@@ -5065,7 +5074,7 @@ export class Core {
     } as Item;
   }
 
-  private async recordProviderRequest(rt: ThreadRuntime, ev: Extract<ProviderEvent, { type: "requestRaised" }>): Promise<void> {
+  private async recordProviderRequest(rt: ThreadRuntime, ev: Extract<ProviderEvent, { type: "requestRaised" }>, admission?: InputAdmission): Promise<void> {
     const source = this.registry.get(rt.record.instance)?.provider;
     const req = clone(ev.request);
     const secret = req.requestKind === "question" ? (req.questions ?? []).filter((q) => q.secret).map((q) => q.id) : [];
@@ -5082,7 +5091,7 @@ export class Core {
       rec.resolution = { by: "yaacd", automatic: auto.automatic, answer: auto.answer, at: nowIso() };
     }
     const item = this.raisedRequestItem(rec);
-    if (!(await this.recordRaisedRequest(rt, rec, (snapshot) => this.appendDurable(rt, { type: "itemStarted", item }, snapshot)))) return;
+    if (!(await this.recordRaisedRequest(rt, rec, (snapshot) => this.appendDurable(rt, { type: "itemStarted", item }, snapshot, undefined, undefined, admission)))) return;
     if (auto) this.approveAutomatically(rt, rec, auto.answer, source);
     else {
       this.updateIndex(rt);
@@ -5091,7 +5100,7 @@ export class Core {
     }
   }
 
-  private async completeTurn(rt: ThreadRuntime, ev: Extract<ProviderEvent, { type: "turnCompleted" }>): Promise<void> {
+  private async completeTurn(rt: ThreadRuntime, ev: Extract<ProviderEvent, { type: "turnCompleted" }>, admission?: InputAdmission): Promise<void> {
     const stop = this.stopTimings.get(rt);
     if (stop?.turn === ev.turnId) {
       recordTime("stop provider invocation to completion event", stop.invoked);
@@ -5118,7 +5127,7 @@ export class Core {
     const done: ThreadEvent = { type: "turnCompleted", turnId: ev.turnId, status, at: ev.at ?? nowIso() };
     if (ev.error) done.error = ev.error;
     if (ev.usage) done.usage = ev.usage;
-    await this.appendDurable(rt, done);
+    await this.appendDurable(rt, done, undefined, undefined, undefined, admission);
     await this.mesh?.turnFinishing(rt, ev.turnId, status, ev.error ?? null);
     const hadDriver = !!rt.driver;
     if (rt.activeTurn === ev.turnId) {
@@ -5161,7 +5170,7 @@ export class Core {
     }
   }
 
-  private bufferEvent(instanceId: string, event: ProviderEvent, admission?: EventAdmission): void {
+  private bufferEvent(instanceId: string, event: ProviderEvent, admission?: InputAdmission): void {
     if (!admission) throw new Error("provider event must hold admission before buffering");
     admission.retained = true;
     const list = this.buffered.get(instanceId) ?? [];
