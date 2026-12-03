@@ -1,0 +1,974 @@
+//! The state sheets: one fixture both renderers draw, cell for cell, with the same copy and the
+//! same geometry (the UX plan's `ux-states` scenes). A page is plain data: where each cell
+//! goes (laid out here, from the tokens, so no renderer lays anything out on its own), what it
+//! shows (in the demo fleet's words), and the interaction state it is forced into.
+//!
+//! The renderers draw a cell with the same painters their production screens call; the sheet
+//! only forces the state. Anchor ids are `sheet.<page>.<cell id>`.
+
+use serde::Serialize;
+use serde_json::Value;
+
+use super::{Interaction, control, menu, row, space, text};
+
+/// A rectangle in logical units: x, y, width, height.
+pub type Rect = [f32; 4];
+
+/// The pages, by id. The screenshot scene of page `p` is `ux-states-<p>`.
+pub const PAGES: [&str; 3] = ["rows", "controls", "disclosure"];
+
+/// Every page's size in logical units.
+pub const SIZE: [f32; 2] = [1280.0, 800.0];
+
+/// One page.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Page {
+    pub id: String,
+    pub size: [f32; 2],
+    /// Drawn first, in order: the surfaces cells sit on (a sidebar's panel, a menu's popup).
+    pub surfaces: Vec<Surface>,
+    pub cells: Vec<Cell>,
+}
+
+/// A surface a cell sits on, so a fill is judged against the ground it has in the product.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Surface {
+    pub role: SurfaceRole,
+    pub rect: Rect,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SurfaceRole {
+    /// The window's regions beside the content: the sidebar, the dock, the side pane.
+    Panel,
+    /// A menu or popover.
+    Popup,
+}
+
+/// One cell: a caption naming its state, and one component in a forced state.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Cell {
+    /// Stable: the anchor id is `sheet.<page>.<id>`.
+    pub id: String,
+    /// Caption-12, secondary, over the cell: its box is `[x, y - 20, w, 16]` for the cell's
+    /// `rect` `[x, y, w, h]` (4 above the rect). None for a cell that continues the one above
+    /// (the rows under an open group header, the row under an open menu).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub caption: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub caption_rect: Option<Rect>,
+    /// Where the component goes. A row or a field fills it; a button, a tab or a toggle hugs
+    /// its content from its left edge, centred vertically.
+    pub rect: Rect,
+    pub state: Interaction,
+    pub component: Component,
+}
+
+/// What a cell shows.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum Component {
+    SidebarRow(SidebarRow),
+    DockRow(DockRow),
+    MenuItem(MenuItem),
+    TreeRow(TreeRow),
+    NavRow(NavRow),
+    Button(Button),
+    Input(Input),
+    Tab(Tab),
+    Toggle(Toggle),
+    Checkbox(Checkbox),
+    Scroll(Scroll),
+    SidebarTop(SidebarTop),
+    GroupHeader(GroupHeader),
+    WorkedLine(WorkedLine),
+    ActivityLeaf(ActivityLeaf),
+    ControlRow(ControlRow),
+    Menu(Menu),
+    /// `Show 12 inactive agents` ↔ `Show fewer`; the state's `open` picks the label.
+    ShowMore(Reveal),
+    /// A dialog section: `Show transcript preview` ↔ `Hide preview`.
+    SectionToggle(Reveal),
+}
+
+/// A thread's state mark in a row's leading slot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Mark {
+    Running,
+    NeedsYou,
+    Waiting,
+    Done,
+    Failed,
+    /// Nothing drawn.
+    Idle,
+}
+
+/// Git counts; zero counts are not shown.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Git {
+    pub added: u32,
+    pub modified: u32,
+    pub deleted: u32,
+    pub ahead: u32,
+    pub behind: u32,
+}
+
+/// One part of the git summary.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GitPart {
+    Added,
+    Modified,
+    Deleted,
+    Ahead,
+    Behind,
+}
+
+impl Git {
+    /// The summary in its written order, with signs: `+1 ~6 ↑2`. No boxes.
+    pub fn parts(&self) -> Vec<(GitPart, String)> {
+        [
+            (GitPart::Added, self.added, "+"),
+            (GitPart::Modified, self.modified, "~"),
+            (GitPart::Deleted, self.deleted, "-"),
+            (GitPart::Ahead, self.ahead, "↑"),
+            (GitPart::Behind, self.behind, "↓"),
+        ]
+        .into_iter()
+        .filter(|(_, n, _)| *n > 0)
+        .map(|(part, n, sign)| (part, format!("{sign}{n}")))
+        .collect()
+    }
+}
+
+/// A thread's meta line: provider glyph · branch · git summary · workers.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Meta {
+    /// The provider kind, for its glyph (unknown kinds get the fallback glyph).
+    pub provider: String,
+    pub branch: String,
+    pub git: Git,
+    pub workers: u32,
+}
+
+/// A sidebar thread row: 48, title + age, then the meta line.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SidebarRow {
+    pub mark: Mark,
+    pub title: String,
+    pub age: String,
+    pub meta: Meta,
+    /// The row reserves a trailing slot for More actions (`⋯`), shown on hover and focus.
+    pub action: bool,
+}
+
+/// A dock row: 68, three lines.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DockRow {
+    pub mark: Mark,
+    pub title: String,
+    /// The state word after the title (attention and failure are always on this line).
+    pub status: String,
+    pub age: String,
+    /// What it is doing.
+    pub doing: String,
+    pub meta: Meta,
+    /// The pull request, a focusable bare link (`#33290`).
+    pub pr: String,
+    pub model: String,
+    pub target: String,
+}
+
+/// A menu row: a check in the leading slot when chosen, the label, a right-aligned caption
+/// (a shortcut, or a note like `default`).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MenuItem {
+    pub label: String,
+    pub checked: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trailing: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TreeNode {
+    FolderOpen,
+    FolderClosed,
+    File,
+}
+
+/// A file-tree row: a folder silhouette (open or closed) or a file, indented 16 a level.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TreeRow {
+    pub name: String,
+    pub depth: u32,
+    pub node: TreeNode,
+    /// A git letter at the trailing edge (`M`, `A`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub git: Option<String>,
+}
+
+/// A settings navigation row.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NavRow {
+    pub label: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ButtonVariant {
+    /// Filled: one per surface.
+    Primary,
+    /// Text with a hover fill.
+    Quiet,
+    /// Quiet, in the failed colour (filled only in a confirmation).
+    Danger,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Button {
+    pub variant: ButtonVariant,
+    pub label: String,
+    /// A key hint: caption text inside the button, never a box.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
+}
+
+/// A one-line field with its label above and its message below.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Input {
+    pub label: String,
+    pub value: String,
+    pub placeholder: String,
+    /// Shown under the field when the state is invalid.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Tab {
+    pub title: String,
+    /// A close slot at its trailing edge.
+    pub closable: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Toggle {
+    pub on: bool,
+    /// Its accessible name (not drawn).
+    pub name: String,
+}
+
+/// A checkbox and its label; the whole line is the hit area.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Checkbox {
+    pub checked: bool,
+    pub label: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Axis {
+    Vertical,
+    Horizontal,
+}
+
+/// A scroll area with real overflowing content. Hovered = the pointer in the gutter;
+/// pressed = the thumb being dragged.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Scroll {
+    pub axis: Axis,
+    pub mono: bool,
+    pub lines: Vec<String>,
+    /// How far it is scrolled, 0 (start) to 1 (end).
+    pub offset: f32,
+}
+
+/// The sidebar's top: the search field with Order and Group in it, and New beside it.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SidebarTop {
+    pub placeholder: String,
+    /// The two icon buttons' names (tooltips).
+    pub order: String,
+    pub group: String,
+    pub new: String,
+}
+
+/// The two candidate group headers (OPEN in the plan).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum GroupStyle {
+    /// Closed `api · 3`: the count in a fixed slot, secondary; open `api`; no glyph.
+    G1,
+    /// A count button with a small + (closed) or − (open).
+    G2,
+}
+
+/// A sidebar group header; the whole header is the toggle. The state's `open` says whether
+/// its rows show. A group with no threads has no toggle.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupHeader {
+    pub style: GroupStyle,
+    pub name: String,
+    pub count: u32,
+}
+
+/// `Worked for 3m 18s · 3 steps`: closed it says what it holds; open, its steps follow.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkedLine {
+    pub text: String,
+    pub steps: String,
+}
+
+/// The only marks that may lead an activity row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LeafMark {
+    Failed,
+    /// A message this agent sent (mesh direction).
+    Out,
+    /// A message it received.
+    In,
+}
+
+/// One step: ends in what it holds (`14 lines`, `reasoning`, `Details`); open, `Hide`, and its
+/// body under it on a faint fill with the guide beside it.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActivityLeaf {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mark: Option<LeafMark>,
+    pub text: String,
+    pub holds: String,
+    pub hide: String,
+    /// The body's lines, already broken (so both renderers break them alike).
+    pub body: Vec<String>,
+    pub mono: bool,
+}
+
+/// The two candidate selector styles (OPEN in the plan).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum SelectorStyle {
+    /// Two-tone label and value; a plate only on hover, focus or open.
+    S1,
+    /// A permanent neutral plate.
+    S2,
+}
+
+/// One selector of the composer's control row; its own state (one hovered, one open).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Selector {
+    pub id: String,
+    pub label: String,
+    pub value: String,
+    pub state: Interaction,
+}
+
+/// The composer's control row: selectors, the static context meter, Fork.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ControlRow {
+    pub style: SelectorStyle,
+    pub selectors: Vec<Selector>,
+    /// How full the context window is, 0–100.
+    pub context: u8,
+    pub fork: String,
+}
+
+/// A flat menu, grouped by section headers. No submenus.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Menu {
+    pub groups: Vec<MenuGroup>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MenuGroup {
+    pub title: String,
+    pub items: Vec<MenuItem>,
+}
+
+impl Menu {
+    /// Its height: padding, a header per group, a row per item.
+    pub fn height(&self) -> f32 {
+        let rows: usize = self.groups.iter().map(|g| g.items.len()).sum();
+        menu::PAD * 2.0 + menu::HEADER * self.groups.len() as f32 + row::ONE * rows as f32
+    }
+}
+
+/// A disclosure whose verb changes: the closed and the open label.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Reveal {
+    pub closed: String,
+    pub open: String,
+}
+
+/// The page with this id.
+pub fn page(id: &str) -> Option<Page> {
+    match id {
+        "rows" => Some(rows()),
+        "controls" => Some(controls()),
+        "disclosure" => Some(disclosure()),
+        _ => None,
+    }
+}
+
+/// The page as the WPF renderer receives it; `null` for an unknown page.
+pub fn view(page_id: &str) -> Value {
+    page(page_id).map_or(Value::Null, |p| serde_json::to_value(p).unwrap_or(Value::Null))
+}
+
+// ── Layout ────────────────────────────────────────────────────────────────────────────────
+
+/// The page's margin.
+const MARGIN: f32 = space::XL;
+/// Between cells on a line.
+const COL_GAP: f32 = space::L;
+/// Between lines of cells.
+const LINE_GAP: f32 = space::M;
+/// Between groups of lines.
+const GROUP_GAP: f32 = space::XL;
+/// A caption's line and its gap to the cell.
+const CAPTION: f32 = text::CAPTION.line + space::XS;
+
+/// The states of a row, in the rows page's columns.
+fn row_states() -> [(&'static str, &'static str, Interaction); 6] {
+    [
+        ("rest", "rest", Interaction::default()),
+        ("hover", "hover", Interaction { hovered: true, ..Interaction::default() }),
+        ("pressed", "pressed", Interaction { hovered: true, pressed: true, ..Interaction::default() }),
+        ("selected", "selected", Interaction { selected: true, ..Interaction::default() }),
+        ("focus", "focus", Interaction { focused: true, ..Interaction::default() }),
+        ("disabled", "disabled", Interaction { disabled: true, ..Interaction::default() }),
+    ]
+}
+
+struct Builder {
+    page: Page,
+}
+
+impl Builder {
+    fn new(id: &str) -> Self {
+        Self { page: Page { id: id.into(), size: SIZE, surfaces: Vec::new(), cells: Vec::new() } }
+    }
+
+    fn surface(&mut self, role: SurfaceRole, rect: Rect) {
+        self.page.surfaces.push(Surface { role, rect });
+    }
+
+    /// A cell with its caption above `rect`'s top (`rect` is the component's).
+    fn captioned(&mut self, id: impl Into<String>, caption: impl Into<String>, rect: Rect, state: Interaction, component: Component) {
+        let caption_rect = [rect[0], rect[1] - CAPTION, rect[2], text::CAPTION.line];
+        self.page.cells.push(Cell { id: id.into(), caption: Some(caption.into()), caption_rect: Some(caption_rect), rect, state, component });
+    }
+
+    fn plain(&mut self, id: impl Into<String>, rect: Rect, state: Interaction, component: Component) {
+        self.page.cells.push(Cell { id: id.into(), caption: None, caption_rect: None, rect, state, component });
+    }
+}
+
+/// `n` equal columns across `[x, x + w]`.
+fn columns(x: f32, w: f32, n: usize) -> Vec<(f32, f32)> {
+    let cw = (w - COL_GAP * (n as f32 - 1.0)) / n as f32;
+    (0..n).map(|i| (x + i as f32 * (cw + COL_GAP), cw)).collect()
+}
+
+fn s(v: &str) -> String {
+    v.to_owned()
+}
+
+fn meta(provider: &str, branch: &str, git: Git, workers: u32) -> Meta {
+    Meta { provider: s(provider), branch: s(branch), git, workers }
+}
+
+fn fix_row(action: bool) -> SidebarRow {
+    SidebarRow {
+        mark: Mark::NeedsYou,
+        title: s("Fix frame decoder"),
+        age: s("2m"),
+        meta: meta("codex", "feature/protocol", Git { added: 1, modified: 6, ahead: 2, ..Git::default() }, 0),
+        action,
+    }
+}
+
+// ── Pages ─────────────────────────────────────────────────────────────────────────────────
+
+fn rows() -> Page {
+    let mut b = Builder::new("rows");
+    let cols = columns(MARGIN, SIZE[0] - MARGIN * 2.0, 6);
+    let dock = DockRow {
+        mark: Mark::Running,
+        title: s("search-service"),
+        status: s("running"),
+        age: s("20s"),
+        doing: s("rebuilding the index"),
+        meta: meta("claude", "main", Git { modified: 3, ..Git::default() }, 1),
+        pr: s("#33290"),
+        model: s("opus-5.5"),
+        target: s("devbox"),
+    };
+    let lines: Vec<(&str, &str, f32, SurfaceRole, Component)> = vec![
+        ("sidebar-row", "Sidebar row", row::TWO, SurfaceRole::Panel, Component::SidebarRow(fix_row(false))),
+        ("dock-row", "Dock row", row::THREE, SurfaceRole::Panel, Component::DockRow(dock)),
+        (
+            "menu-item",
+            "Menu item",
+            row::ONE,
+            SurfaceRole::Popup,
+            Component::MenuItem(MenuItem { label: s("Pinned"), checked: true, trailing: Some(s("Ctrl+Shift+P")) }),
+        ),
+        (
+            "tree-folder-open",
+            "Folder, open",
+            row::ONE,
+            SurfaceRole::Panel,
+            Component::TreeRow(TreeRow { name: s("src"), depth: 0, node: TreeNode::FolderOpen, git: None }),
+        ),
+        (
+            "tree-folder-closed",
+            "Folder, closed",
+            row::ONE,
+            SurfaceRole::Panel,
+            Component::TreeRow(TreeRow { name: s("tests"), depth: 0, node: TreeNode::FolderClosed, git: None }),
+        ),
+        (
+            "tree-file",
+            "File",
+            row::ONE,
+            SurfaceRole::Panel,
+            Component::TreeRow(TreeRow { name: s("session.rs"), depth: 1, node: TreeNode::File, git: Some(s("M")) }),
+        ),
+        ("settings-nav", "Settings nav", row::ONE, SurfaceRole::Panel, Component::NavRow(NavRow { label: s("Providers") })),
+    ];
+    let mut y = MARGIN;
+    for (id, name, h, role, component) in lines {
+        y += CAPTION;
+        for ((x, w), (sid, sname, state)) in cols.iter().zip(row_states()) {
+            let rect = [*x, y, *w, h];
+            b.surface(role, rect);
+            b.captioned(format!("{id}.{sid}"), format!("{name} · {sname}"), rect, state, component.clone());
+        }
+        y += h + LINE_GAP;
+    }
+    y += GROUP_GAP - LINE_GAP + CAPTION;
+    let combined = [
+        ("selected-hover", "Selected + hover", Interaction { selected: true, hovered: true, ..Interaction::default() }, false),
+        ("selected-focus", "Selected + focus", Interaction { selected: true, focused: true, ..Interaction::default() }, false),
+        (
+            "current-multi-unread-focus",
+            "Current + multi-selected + unread + focus",
+            Interaction { selected: true, multi: true, unread: true, focused: true, ..Interaction::default() },
+            false,
+        ),
+        ("hover-action", "Hover shows More actions in its slot", Interaction { hovered: true, ..Interaction::default() }, true),
+    ];
+    for ((x, w), (id, caption, state, action)) in columns(MARGIN, SIZE[0] - MARGIN * 2.0, 4).into_iter().zip(combined) {
+        let rect = [x, y, w, row::TWO];
+        b.surface(SurfaceRole::Panel, rect);
+        b.captioned(format!("combined.{id}"), caption, rect, state, Component::SidebarRow(fix_row(action)));
+    }
+    b.page
+}
+
+fn controls() -> Page {
+    let mut b = Builder::new("controls");
+    let width = SIZE[0] - MARGIN * 2.0;
+    let states5 = [
+        ("rest", "rest", Interaction::default()),
+        ("hover", "hover", Interaction { hovered: true, ..Interaction::default() }),
+        ("pressed", "pressed", Interaction { hovered: true, pressed: true, ..Interaction::default() }),
+        ("focus", "focus", Interaction { focused: true, ..Interaction::default() }),
+        ("disabled", "disabled", Interaction { disabled: true, ..Interaction::default() }),
+    ];
+    let buttons = [
+        ("button-primary", "Primary", ButtonVariant::Primary, "Queue", Some("Enter")),
+        ("button-quiet", "Quiet", ButtonVariant::Quiet, "Send now", Some("Ctrl+Enter")),
+        ("button-danger", "Danger", ButtonVariant::Danger, "Delete thread", None),
+    ];
+    let mut y = MARGIN;
+    for (id, name, variant, label, hint) in buttons {
+        y += CAPTION;
+        for ((x, w), (sid, sname, state)) in columns(MARGIN, width, 5).into_iter().zip(states5) {
+            let c = Component::Button(Button { variant, label: s(label), hint: hint.map(s) });
+            b.captioned(format!("{id}.{sid}"), format!("{name} · {sname}"), [x, y, w, control::HEIGHT], state, c);
+        }
+        y += control::HEIGHT + LINE_GAP;
+    }
+    y += GROUP_GAP - LINE_GAP + CAPTION;
+    let input_h = text::CAPTION.line + space::LABEL_GAP + control::HEIGHT + space::XS + text::CAPTION.line;
+    let good = Input { label: s("Host"), value: s("devbox.example.com"), placeholder: s("host or user@host"), message: None };
+    let bad = Input { value: s("devbox..example.com"), message: Some(s("Not a valid host name")), ..good.clone() };
+    let inputs = [
+        ("rest", "rest", Interaction::default(), &good),
+        ("hover", "hover", Interaction { hovered: true, ..Interaction::default() }, &good),
+        ("focus", "focus", Interaction { focused: true, ..Interaction::default() }, &good),
+        ("invalid", "invalid", Interaction { invalid: true, ..Interaction::default() }, &bad),
+        ("invalid-focus", "invalid + focus", Interaction { invalid: true, focused: true, ..Interaction::default() }, &bad),
+        ("disabled", "disabled", Interaction { disabled: true, ..Interaction::default() }, &good),
+    ];
+    for ((x, w), (sid, sname, state, input)) in columns(MARGIN, width, 6).into_iter().zip(inputs) {
+        b.captioned(format!("input.{sid}"), format!("Input · {sname}"), [x, y, w, input_h], state, Component::Input(input.clone()));
+    }
+    y += input_h + GROUP_GAP + CAPTION;
+    let cols7 = columns(MARGIN, width, 7);
+    let tabs = [
+        ("rest", "rest", Interaction::default()),
+        ("hover", "hover", Interaction { hovered: true, ..Interaction::default() }),
+        ("selected", "selected", Interaction { selected: true, ..Interaction::default() }),
+        ("focus", "focus", Interaction { focused: true, ..Interaction::default() }),
+    ];
+    for ((x, w), (sid, sname, state)) in cols7.iter().zip(tabs) {
+        let rect = [*x, y, *w, row::ONE];
+        b.surface(SurfaceRole::Panel, rect);
+        b.captioned(format!("tab.{sid}"), format!("Tab · {sname}"), rect, state, Component::Tab(Tab { title: s("app.rs"), closable: true }));
+    }
+    let toggles = [
+        ("on", "on", true, Interaction::default()),
+        ("off", "off", false, Interaction::default()),
+        ("disabled", "disabled", true, Interaction { disabled: true, ..Interaction::default() }),
+    ];
+    for ((x, w), (sid, sname, on, state)) in cols7[4..].iter().zip(toggles) {
+        let c = Component::Toggle(Toggle { on, name: s("Fast mode") });
+        b.captioned(format!("toggle.{sid}"), format!("Toggle · {sname}"), [*x, y, *w, row::ONE], state, c);
+    }
+    y += row::ONE + LINE_GAP + CAPTION;
+    let checks = [
+        ("off", "off", false, Interaction::default()),
+        ("on", "on", true, Interaction::default()),
+        ("focus", "focus", true, Interaction { focused: true, ..Interaction::default() }),
+        ("disabled", "disabled", false, Interaction { disabled: true, ..Interaction::default() }),
+    ];
+    for ((x, w), (sid, sname, checked, state)) in columns(MARGIN, width, 4).into_iter().zip(checks) {
+        let c = Component::Checkbox(Checkbox { checked, label: s("Also delete it in the harness") });
+        b.captioned(format!("checkbox.{sid}"), format!("Checkbox · {sname}"), [x, y, w, row::ONE], state, c);
+    }
+    y += row::ONE + GROUP_GAP + CAPTION;
+    let titles = [
+        "Migrate auth module · orchestrator",
+        "users-service",
+        "billing-service",
+        "search-service",
+        "index-rebuild",
+        "CI integration",
+        "Release notes",
+        "Fix frame decoder",
+        "Explain the handshake",
+        "Try the new parser",
+    ];
+    let vertical: Vec<String> = titles.iter().chain(titles.iter()).map(|t| s(t)).collect();
+    let horizontal: Vec<String> = [
+        "running 14 tests",
+        "test session::tests::expires_after_the_configured_timeout ... ok",
+        "test session::tests::refresh_keeps_the_original_creation_time ... ok",
+        "test auth::tests::argon2_parameters_match_the_documented_defaults ... ok",
+        "test auth::tests::a_wrong_password_is_rejected_without_timing_leaks ... ok",
+        "test users::tests::create_rejects_a_duplicate_email_address ... ok",
+        "test users::tests::delete_removes_the_sessions_of_the_user ... ok",
+        "test result: ok. 14 passed; 0 failed; 0 ignored; finished in 0.42s",
+    ]
+    .iter()
+    .map(|t| s(t))
+    .collect();
+    let scrolls = [
+        ("rest", "rest", Interaction::default(), 0.0),
+        ("gutter-hover", "gutter hover", Interaction { hovered: true, ..Interaction::default() }, 0.0),
+        ("drag", "drag", Interaction { hovered: true, pressed: true, ..Interaction::default() }, 0.4),
+    ];
+    let scroll_h = 200.0;
+    let cols6 = columns(MARGIN, width, 6);
+    for (i, (x, w)) in cols6.into_iter().enumerate() {
+        let (axis, name, lines, mono) =
+            if i < 3 { (Axis::Vertical, "Vertical", &vertical, false) } else { (Axis::Horizontal, "Horizontal", &horizontal, true) };
+        let (sid, sname, state, offset) = scrolls[i % 3];
+        let id = if i < 3 { "scroll-v" } else { "scroll-h" };
+        let c = Component::Scroll(Scroll { axis, mono, lines: lines.clone(), offset });
+        b.captioned(format!("{id}.{sid}"), format!("{name} scrollbar · {sname}"), [x, y, w, scroll_h], state, c);
+    }
+    b.page
+}
+
+fn disclosure() -> Page {
+    let mut b = Builder::new("disclosure");
+    let half = (SIZE[0] - MARGIN * 2.0 - XL_GAP) / 2.0;
+    let (left, right) = (MARGIN, MARGIN + half + XL_GAP);
+    let open = Interaction { open: true, ..Interaction::default() };
+
+    // Left: the sidebar's top and groups, G1 beside G2.
+    let mut y_end = 0.0_f32;
+    for ((x, w), (style, tag, caption)) in columns(left, half, 2).into_iter().zip([
+        (GroupStyle::G1, "g1", "G1 · count in a fixed slot, no glyph"),
+        (GroupStyle::G2, "g2", "G2 · count button with + and −"),
+    ]) {
+        let mut y = MARGIN + CAPTION;
+        let inner = space::S;
+        // The field sits at the panel's top, so the caption is above both by the one rule.
+        let top_rect = [x + inner, y, w - inner * 2.0, control::HEIGHT];
+        let mut cy = top_rect[1] + control::HEIGHT + space::S;
+        let header = |name: &str, count: u32| Component::GroupHeader(GroupHeader { style, name: s(name), count });
+        let mut items: Vec<(String, f32, Interaction, Component)> = vec![
+            (s("header-open"), row::ONE, open, header("api", 2)),
+            (
+                s("row-1"),
+                row::TWO,
+                Interaction::default(),
+                Component::SidebarRow(SidebarRow {
+                    mark: Mark::Running,
+                    title: s("CI integration"),
+                    age: s("1m"),
+                    meta: meta("codex", "main", Git { behind: 2, ..Git::default() }, 0),
+                    action: false,
+                }),
+            ),
+            (
+                s("row-2"),
+                row::TWO,
+                Interaction::default(),
+                Component::SidebarRow(SidebarRow {
+                    mark: Mark::Idle,
+                    title: s("billing-service"),
+                    age: s("9m"),
+                    meta: meta("claude", "main", Git::default(), 0),
+                    action: false,
+                }),
+            ),
+            (s("header-folded"), row::ONE, Interaction::default(), header("search", 2)),
+            (s("header-empty"), row::ONE, Interaction::default(), header("web", 0)),
+            (s("header-hover"), row::ONE, Interaction { hovered: true, ..Interaction::default() }, header("yaac", 2)),
+            (s("header-focus"), row::ONE, Interaction { focused: true, ..Interaction::default() }, header("docs", 1)),
+        ];
+        let body: f32 = items.iter().map(|i| i.1).sum();
+        let panel = [x, y, w, control::HEIGHT + space::S + body + inner];
+        b.surface(SurfaceRole::Panel, panel);
+        let top = Component::SidebarTop(SidebarTop { placeholder: s("Search…"), order: s("Order"), group: s("Group"), new: s("New") });
+        b.captioned(format!("{tag}.top"), caption, top_rect, Interaction::default(), top);
+        for (id, h, state, c) in items.drain(..) {
+            b.plain(format!("{tag}.{id}"), [x + inner, cy, w - inner * 2.0, h], state, c);
+            cy += h;
+        }
+        y = panel[1] + panel[3];
+        y_end = y_end.max(y);
+    }
+
+    // Left, under the sidebars: the worked line and its steps.
+    let cols = columns(left, half, 2);
+    let mut y = y_end + GROUP_GAP + CAPTION;
+    let worked = Component::WorkedLine(WorkedLine { text: s("Worked for 3m 18s"), steps: s("3 steps") });
+    let leaves = [
+        ActivityLeaf {
+            mark: None,
+            text: s("Ran cargo test -p users · 14 passed"),
+            holds: s("14 lines"),
+            hide: s("Hide"),
+            body: Vec::new(),
+            mono: true,
+        },
+        ActivityLeaf {
+            mark: None,
+            text: s("Thought for 12s"),
+            holds: s("reasoning"),
+            hide: s("Hide"),
+            body: vec![
+                s("The decoder reads the length prefix before it checks the frame kind,"),
+                s("so a ping that carries a body is rejected as oversized. Checking"),
+                s("the kind first keeps every fixture valid."),
+            ],
+            mono: false,
+        },
+        ActivityLeaf {
+            mark: Some(LeafMark::Out),
+            text: s("Sent a message to billing-service"),
+            holds: s("Details"),
+            hide: s("Hide"),
+            body: Vec::new(),
+            mono: false,
+        },
+    ];
+    b.captioned("worked.closed", "Worked line · closed", [cols[0].0, y, cols[0].1, row::ONE], Interaction::default(), worked.clone());
+    b.captioned(
+        "leaf.hover",
+        "Step · hover",
+        [cols[1].0, y, cols[1].1, row::ONE],
+        Interaction { hovered: true, ..Interaction::default() },
+        Component::ActivityLeaf(leaves[0].clone()),
+    );
+    y += row::ONE + LINE_GAP + CAPTION;
+    b.captioned("worked.open", "Worked line · open, steps at rest", [left, y, half, row::ONE], open, worked);
+    y += row::ONE;
+    for (i, leaf) in leaves.iter().enumerate() {
+        let rect = [left + row::INDENT, y, half - row::INDENT, row::ONE];
+        b.plain(format!("worked.open.step-{}", i + 1), rect, Interaction::default(), Component::ActivityLeaf(leaf.clone()));
+        y += row::ONE;
+    }
+    y += LINE_GAP + CAPTION;
+    let open_leaf = &leaves[1];
+    let body_h = space::S * 2.0 + text::UI.line * open_leaf.body.len() as f32;
+    b.captioned("leaf.open", "Step · open", [left, y, half, row::ONE + body_h], open, Component::ActivityLeaf(open_leaf.clone()));
+
+    // Right: the control row in S1, then S2; then show more and a dialog section.
+    let model_menu = Menu {
+        groups: vec![MenuGroup {
+            title: s("Codex"),
+            items: vec![
+                MenuItem { label: s("gpt-6.2-sol"), checked: true, trailing: Some(s("default")) },
+                MenuItem { label: s("gpt-6.2-astra"), checked: false, trailing: None },
+                MenuItem { label: s("gpt-6.2-mini"), checked: false, trailing: None },
+            ],
+        }],
+    };
+    let mut y = MARGIN;
+    for (style, tag, name) in [(SelectorStyle::S1, "s1", "S1"), (SelectorStyle::S2, "s2", "S2")] {
+        let selectors = |hovered: Option<&str>, opened: Option<&str>| -> Vec<Selector> {
+            [("model", "Codex", "gpt-6.2-sol"), ("effort", "effort", "high"), ("mode", "mode", "Ask"), ("agents", "agents", "ask")]
+                .into_iter()
+                .map(|(id, label, value)| Selector {
+                    id: s(id),
+                    label: s(label),
+                    value: s(value),
+                    state: Interaction { hovered: hovered == Some(id), open: opened == Some(id), ..Interaction::default() },
+                })
+                .collect()
+        };
+        let row = |hovered, opened| Component::ControlRow(ControlRow { style, selectors: selectors(hovered, opened), context: 42, fork: s("Fork") });
+        y += CAPTION;
+        b.captioned(format!("{tag}.rest"), format!("{name} · rest"), [right, y, half, control::HEIGHT], Interaction::default(), row(None, None));
+        y += control::HEIGHT + LINE_GAP + CAPTION;
+        b.captioned(
+            format!("{tag}.hover"),
+            format!("{name} · effort hovered"),
+            [right, y, half, control::HEIGHT],
+            Interaction::default(),
+            row(Some("effort"), None),
+        );
+        y += control::HEIGHT + LINE_GAP + CAPTION;
+        // The menu opens upwards from the model selector, which starts the row, so its place
+        // does not depend on any text's width.
+        let menu_rect = [right, y, menu::WIDTH, model_menu.height()];
+        let row_y = y + model_menu.height() + space::XS;
+        // The caption names the state over the menu; the row follows it.
+        b.captioned(format!("{tag}.open.menu"), format!("{name} · model open"), menu_rect, Interaction::default(), Component::Menu(model_menu.clone()));
+        b.plain(format!("{tag}.open"), [right, row_y, half, control::HEIGHT], Interaction::default(), row(None, Some("model")));
+        y = row_y + control::HEIGHT + space::L;
+    }
+    let cols = columns(right, half, 2);
+    let more = Reveal { closed: s("Show 12 inactive agents"), open: s("Show fewer") };
+    let section = Reveal { closed: s("Show transcript preview"), open: s("Hide preview") };
+    y += CAPTION;
+    b.captioned("show-more.closed", "Show more · closed", [cols[0].0, y, cols[0].1, row::ONE], Interaction::default(), Component::ShowMore(more.clone()));
+    b.captioned("show-more.open", "Show more · open", [cols[1].0, y, cols[1].1, row::ONE], open, Component::ShowMore(more));
+    y += row::ONE + LINE_GAP + CAPTION;
+    b.captioned(
+        "section-toggle.closed",
+        "Dialog section · closed",
+        [cols[0].0, y, cols[0].1, row::ONE],
+        Interaction::default(),
+        Component::SectionToggle(section.clone()),
+    );
+    b.captioned("section-toggle.open", "Dialog section · open", [cols[1].0, y, cols[1].1, row::ONE], open, Component::SectionToggle(section));
+    b.page
+}
+
+/// Between the disclosure page's two halves.
+const XL_GAP: f32 = space::XL;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn inside(r: Rect) -> bool {
+        r[0] >= MARGIN - 0.01 && r[1] >= 0.0 && r[0] + r[2] <= SIZE[0] - MARGIN + 0.01 && r[1] + r[3] <= SIZE[1] - MARGIN + 0.01
+    }
+
+    fn overlap(a: Rect, b: Rect) -> bool {
+        a[0] < b[0] + b[2] - 0.01 && b[0] < a[0] + a[2] - 0.01 && a[1] < b[1] + b[3] - 0.01 && b[1] < a[1] + a[3] - 0.01
+    }
+
+    #[test]
+    fn every_page_fits_its_window_without_overlaps() {
+        for id in PAGES {
+            let p = page(id).expect(id);
+            let mut rects: Vec<(String, Rect)> = Vec::new();
+            for c in &p.cells {
+                assert!(inside(c.rect), "{id}.{} {:?} is outside the page", c.id, c.rect);
+                rects.push((c.id.clone(), c.rect));
+                if let Some(r) = c.caption_rect {
+                    assert_eq!(r, [c.rect[0], c.rect[1] - CAPTION, c.rect[2], text::CAPTION.line], "{id}.{}: the caption rule", c.id);
+                    assert!(inside(r), "{id}.{} caption is outside the page", c.id);
+                    rects.push((format!("{} caption", c.id), r));
+                }
+            }
+            for (i, (a, ra)) in rects.iter().enumerate() {
+                for (bn, rb) in &rects[i + 1..] {
+                    assert!(!overlap(*ra, *rb), "{id}: {a} overlaps {bn}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ids_are_unique_and_stable() {
+        for id in PAGES {
+            let p = page(id).expect(id);
+            let mut seen = std::collections::HashSet::new();
+            for c in &p.cells {
+                assert!(seen.insert(c.id.clone()), "{id}: {} twice", c.id);
+                assert!(c.id.chars().all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '-' || ch == '.'), "{}", c.id);
+            }
+        }
+        assert!(page("rows").expect("rows").cells.iter().any(|c| c.id == "combined.current-multi-unread-focus"));
+    }
+
+    #[test]
+    fn the_rows_page_has_every_state_for_every_row() {
+        let p = page("rows").expect("rows");
+        for line in ["sidebar-row", "dock-row", "menu-item", "tree-folder-open", "tree-folder-closed", "tree-file", "settings-nav"] {
+            for state in ["rest", "hover", "pressed", "selected", "focus", "disabled"] {
+                assert!(p.cells.iter().any(|c| c.id == format!("{line}.{state}")), "{line}.{state}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_view_is_tagged_and_camel_cased() {
+        let v = view("disclosure");
+        assert_eq!(v["id"], "disclosure");
+        let cells = v["cells"].as_array().expect("cells");
+        let open = cells.iter().find(|c| c["id"] == "s1.open").expect("s1.open");
+        assert_eq!(open["component"]["kind"], "controlRow");
+        assert_eq!(open["component"]["style"], "S1");
+        assert_eq!(open["component"]["selectors"][0]["state"]["open"], true);
+        assert!(cells.iter().find(|c| c["id"] == "s1.open.menu").expect("menu")["captionRect"].is_array());
+        assert_eq!(view("nope"), Value::Null);
+        let rows = view("rows");
+        let multi = rows["cells"].as_array().expect("cells").iter().find(|c| c["id"] == "combined.current-multi-unread-focus").expect("combined");
+        assert_eq!(multi["state"], serde_json::json!({ "selected": true, "focused": true, "multi": true, "unread": true }));
+    }
+
+    #[test]
+    fn the_git_summary_has_signs_in_order() {
+        let g = Git { added: 1, modified: 6, ahead: 2, ..Git::default() };
+        let text: Vec<String> = g.parts().into_iter().map(|(_, t)| t).collect();
+        assert_eq!(text.join(" "), "+1 ~6 ↑2");
+    }
+}

@@ -6,6 +6,40 @@
 
 use serde_json::{Value, json};
 
+pub mod sheet;
+
+/// The interaction state a component is drawn in. Production code fills it from the toolkit's
+/// response (hover, press, focus); the state sheets force it. Every flag is independent: a
+/// selected row can be hovered and focused at once, and each shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Interaction {
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub hovered: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub pressed: bool,
+    /// The current item: the open thread, the active tab, the page shown.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub selected: bool,
+    /// Keyboard focus (the ring), never implied by selection.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub focused: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub disabled: bool,
+    /// In the sidebar's multi-selection (D138).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub multi: bool,
+    /// A finished turn nobody has looked at (D114).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unread: bool,
+    /// A disclosure shows what it holds; a selector's menu is open.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub open: bool,
+    /// A field whose value is refused.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub invalid: bool,
+}
+
 /// The spacing scale. Every gap, inset and padding is one of these.
 pub mod space {
     /// Optical glyph alignment and the focus ring only.
@@ -139,6 +173,25 @@ pub mod control {
     /// An input's padding.
     pub const INPUT_PAD_X: f32 = 12.0;
     pub const INPUT_PAD_Y: f32 = 8.0;
+    /// A toggle switch's track; its knob is inset by `space::HAIR`.
+    pub const TOGGLE_W: f32 = 32.0;
+    pub const TOGGLE_H: f32 = 18.0;
+    /// A checkbox's box, and its corner radius.
+    pub const CHECK: f32 = 16.0;
+    pub const CHECK_RADIUS: f32 = 4.0;
+    /// The composer's static context meter: its bar.
+    pub const METER_W: f32 = 64.0;
+    pub const METER_H: f32 = 4.0;
+}
+
+/// Menus: flat, grouped by section headers, rows of `row::ONE`.
+pub mod menu {
+    /// Between the menu's edge and its rows.
+    pub const PAD: f32 = 4.0;
+    /// A group's header: caption text, 4 + 16 + 4.
+    pub const HEADER: f32 = 24.0;
+    /// The model picker's width.
+    pub const WIDTH: f32 = 280.0;
 }
 
 fn type_json(t: Type) -> Value {
@@ -181,8 +234,10 @@ pub fn metrics() -> Value {
         },
         "control": {
             "height": control::HEIGHT, "padX": control::PAD_X, "inputPadX": control::INPUT_PAD_X,
-            "inputPadY": control::INPUT_PAD_Y,
+            "inputPadY": control::INPUT_PAD_Y, "toggleW": control::TOGGLE_W, "toggleH": control::TOGGLE_H,
+            "check": control::CHECK, "checkRadius": control::CHECK_RADIUS, "meterW": control::METER_W, "meterH": control::METER_H,
         },
+        "menu": { "pad": menu::PAD, "header": menu::HEADER, "width": menu::WIDTH },
     })
 }
 
@@ -209,7 +264,7 @@ mod tests {
     #[test]
     fn the_table_names_every_group() {
         let m = metrics();
-        for key in ["space", "type", "radius", "row", "line", "scroll", "depth", "control"] {
+        for key in ["space", "type", "radius", "row", "line", "scroll", "depth", "control", "menu"] {
             assert!(m[key].is_object(), "{key}");
         }
         assert_eq!(m["type"]["title"]["size"], 20.0);
