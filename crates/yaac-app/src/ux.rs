@@ -751,6 +751,26 @@ pub(crate) fn icon_action(ui: &mut Ui, p: &Palette, code: char, tip: &str, enabl
     if enabled { resp.on_hover_text(tip) } else { resp.on_disabled_hover_text(tip) }
 }
 
+/// A small quiet button (24 high, caption text in secondary ink, padding 8): `Copy` on a code
+/// block, `Retry`, a card's helper action, a disclosure's verb. Hover plate, focus ring.
+pub(crate) fn small_button(ui: &mut Ui, p: &Palette, label: &str) -> Response {
+    let g = galley(ui, label, font(text::CAPTION), p.text2);
+    let w = (g.size().x + control::PAD_X_SMALL * 2.0).ceil();
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, control::HEIGHT_SMALL), egui::Sense::click());
+    let st = interaction(&resp);
+    let fill = if st.pressed { Some(p.pressed) } else if st.hovered { Some(p.hover) } else { None };
+    if let Some(f) = fill {
+        ui.painter().rect_filled(rect, radius::CONTROL, f);
+    }
+    let ink = if st.hovered { p.text } else { p.text2 };
+    ui.painter().galley(pos2(rect.left() + control::PAD_X_SMALL, rect.center().y - g.size().y / 2.0), g, ink);
+    if st.focused {
+        focus_ring(ui.painter(), rect, p.focus);
+    }
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
 /// A link inside a secondary line (a caption line, an open step's body): the primary ink at
 /// the line's own weight, underlined under the pointer or with keyboard focus.
 pub(crate) fn quiet_link(ui: &mut Ui, p: &Palette, label: &str, size: f32) -> Response {

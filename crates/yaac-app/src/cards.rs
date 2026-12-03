@@ -445,7 +445,7 @@ fn approval_buttons(
         }
         if helper {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let choose = crate::ux::quiet_link(ui, &p, requests::CHOOSE_EXPLANATION, yaac_core::design::text::CAPTION.size);
+                let choose = crate::ux::small_button(ui, &p, requests::CHOOSE_EXPLANATION);
                 crate::anchors::record_visible(ui.ctx(), ui.clip_rect(), format!("transcript.card.{}.chooseExplanation", r.request_id), crate::anchors::Anchor { visual: choose.rect, hit: Some(choose.rect), text: Some(choose.rect) });
                 if choose.clicked() {
                     actions.push(Action::SettingsPage(yaac_core::settings::Page::Approvals));
