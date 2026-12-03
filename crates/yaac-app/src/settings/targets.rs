@@ -205,7 +205,7 @@ fn section_header(ui: &mut Ui, app: &mut YaacApp, section: &Section) {
 fn button_text(action: &ActionView) -> ux::ButtonText<'_> {
     ux::ButtonText {
         variant: match (action.style, action.enabled) {
-            (ActionStyle::Primary, true) => ButtonVariant::Primary,
+            (ActionStyle::Primary, _) => ButtonVariant::Primary,
             (ActionStyle::Danger, true) => ButtonVariant::Danger,
             _ => ButtonVariant::Quiet,
         },
@@ -551,57 +551,12 @@ fn add_distro(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>, view: &
             data.insert_temp(focus_key, true);
             focus
         });
-    let top = ui.next_widget_position();
     let focused = focus_before_escape(ui);
-    let mut submitted = false;
-    let mut field_enter = false;
-    let width = ((ui.available_width() - space::S) / 2.0).min(space::XXL * 7.0);
-    ui.horizontal_top(|ui| {
-        ui.vertical(|ui| match &view.picker {
-            DistroControl::Typed { .. } => {
-                let response = edit_field(
-                    ui,
-                    &p,
-                    prefix,
-                    &view.distro,
-                    width,
-                    &mut app.ui.set.wsl_distro,
-                );
-                field_enter |=
-                    response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            }
-            _ => distro_choice(ui, app, view, prefix, width),
-        });
-        ui.vertical(|ui| {
-            let response = edit_field(ui, &p, prefix, &view.user, width, &mut app.ui.set.wsl_user);
-            field_enter |= response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-        });
+    let panel = inline_plate(ui, &p, prefix, &view.title, |ui| {
+        distro_form(ui, &p, app, actions, view, prefix)
     });
-    ui.add_space(space::S);
-    if let DistroControl::Typed { message } = &view.picker {
-        paragraph(ui, &p, message, text::CAPTION);
-    }
-    paragraph(ui, &p, &view.note, text::CAPTION);
-    ui.add_space(depth::DIALOG_ACTIONS_GAP);
-    ui.horizontal_wrapped(|ui| {
-        for action in &view.actions {
-            let response = action_button(ui, &p, action, prefix);
-            if action.enabled
-                && (response.clicked() || action.id == ActionId::AddDistro && field_enter)
-            {
-                match action.id {
-                    ActionId::Refresh => actions.push(Action::LoadDistros),
-                    ActionId::AddDistro => submitted = true,
-                    ActionId::Close => close_distro(ui, app),
-                    _ => {}
-                }
-            }
-        }
-    });
-    let rect = Rect::from_min_max(
-        top,
-        ui.next_widget_position() + vec2(ui.available_width(), 0.0),
-    );
+    let rect = panel.response.rect;
+    let submitted = panel.inner;
     if focus {
         if app.ui.menu != Some(Menu::WslDistro) {
             let field = if view.user.invalid.is_some() {
@@ -611,7 +566,7 @@ fn add_distro(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>, view: &
             };
             ui.memory_mut(|mem| mem.request_focus(Id::unique(field)));
         }
-        ui.scroll_to_rect(rect.expand2(vec2(0.0, space::XL)), None);
+        reveal_flow(ui, rect);
     }
     if app.ui.menu.is_none()
         && app.ui.set.target_confirmation.is_none()
@@ -644,6 +599,90 @@ fn add_distro(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>, view: &
         }
     }
 }
+fn distro_form(
+    ui: &mut Ui,
+    p: &Palette,
+    app: &mut YaacApp,
+    actions: &mut Vec<Action>,
+    view: &model::AddDistro,
+    prefix: &str,
+) -> bool {
+    ui.add_space(depth::DIALOG_GROUP_GAP);
+    let mut submitted = false;
+    let mut field_enter = false;
+    let width = ((ui.available_width() - space::S) / 2.0).min(space::XXL * 7.0);
+    ui.horizontal_top(|ui| {
+        ui.vertical(|ui| match &view.picker {
+            DistroControl::Typed { .. } => {
+                let response = edit_field(
+                    ui,
+                    &p,
+                    prefix,
+                    &view.distro,
+                    width,
+                    &mut app.ui.set.wsl_distro,
+                );
+                field_enter |=
+                    response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            }
+            _ => distro_choice(ui, app, view, prefix, width),
+        });
+        ui.vertical(|ui| {
+            let response = edit_field(ui, p, prefix, &view.user, width, &mut app.ui.set.wsl_user);
+            field_enter |= response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        });
+    });
+    ui.add_space(depth::DIALOG_GROUP_GAP);
+    if let DistroControl::Typed { message } = &view.picker {
+        paragraph(ui, p, message, text::CAPTION);
+    }
+    paragraph(ui, p, &view.note, text::CAPTION);
+    ui.add_space(depth::DIALOG_ACTIONS_GAP);
+    let reason = view
+        .actions
+        .iter()
+        .find_map(|action| action.reason.as_deref());
+    let buttons_width = view
+        .actions
+        .iter()
+        .map(|action| ux::button_size(ui, &button_text(action)).x + space::S)
+        .sum::<f32>();
+    let inline_reason = reason.is_some_and(|why| {
+        ui.available_width()
+            >= buttons_width + space::M + ux_side::width(ui, why, ux::font(text::CAPTION))
+    });
+    ui.horizontal_wrapped(|ui| {
+        ui.set_min_height(control::HEIGHT);
+        for action in &view.actions {
+            let response = action_button(ui, p, action, prefix);
+            if action.enabled
+                && (response.clicked() || action.id == ActionId::AddDistro && field_enter)
+            {
+                match action.id {
+                    ActionId::Refresh => actions.push(Action::LoadDistros),
+                    ActionId::AddDistro => submitted = true,
+                    ActionId::Close => close_distro(ui, app),
+                    _ => {}
+                }
+            }
+        }
+        if inline_reason && let Some(reason) = reason {
+            ui.add_space(space::XS);
+            let caption = egui::Label::new(
+                egui::RichText::new(reason)
+                    .font(ux::font(text::CAPTION))
+                    .color(p.text2),
+            );
+            ui.add_sized(vec2(0.0, control::HEIGHT), caption);
+        }
+    });
+    if !inline_reason && let Some(reason) = reason {
+        ui.add_space(space::S);
+        paragraph(ui, p, reason, text::CAPTION);
+    }
+    submitted
+}
+
 fn distro_choice(
     ui: &mut Ui,
     app: &mut YaacApp,
@@ -882,6 +921,44 @@ fn reset_flow_focus(ui: &Ui) {
     ui.data_mut(|data| data.remove::<Step>(Id::unique("settings.currentFlowStep")));
 }
 
+fn inline_plate<R>(
+    ui: &mut Ui,
+    p: &Palette,
+    id: &str,
+    title: &str,
+    body: impl FnOnce(&mut Ui) -> R,
+) -> egui::InnerResponse<R> {
+    let frame = egui::Frame::NONE
+        .fill(p.panel)
+        .corner_radius(radius::CARD)
+        .inner_margin(egui::Margin::same(space::L as i8))
+        .show(ui, |ui| {
+            heading(ui, p, title, text::SECTION, &format!("{id}.title"));
+            body(ui)
+        });
+    ux_side::record_visible(
+        ui,
+        id,
+        Anchor {
+            visual: frame.response.rect,
+            hit: None,
+            text: None,
+        },
+    );
+    frame
+}
+
+fn reveal_flow(ui: &Ui, rect: Rect) {
+    let rect = rect.expand2(vec2(0.0, space::XL));
+    if rect.height() <= ui.clip_rect().height() {
+        ui.scroll_to_rect(rect, None);
+    } else {
+        let start =
+            Rect::from_min_size(rect.min, vec2(rect.width(), text::SECTION.line + space::XL));
+        ui.scroll_to_rect(start, Some(egui::Align::Min));
+    }
+}
+
 fn inline_flow(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>, flow: &Flow) {
     let p = app.p;
     let id = format!("settings.flow.{}", flow.step.as_str());
@@ -893,133 +970,113 @@ fn inline_flow(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>, flow: 
     });
     let focused = focus_before_escape(ui);
     let mut activated = None;
-    let frame =
-        egui::Frame::NONE
-            .fill(p.panel)
-            .corner_radius(radius::CARD)
-            .inner_margin(egui::Margin::same(space::L as i8))
-            .show(ui, |ui| {
-                heading(ui, &p, &flow.title, text::SECTION, &format!("{id}.title"));
-                if let Some(summary) = &flow.summary {
-                    paragraph(ui, &p, summary, text::CAPTION);
-                }
-                let mut focus = focus_new && app.ui.set.target_confirmation.is_none();
-                if !flow.statuses.is_empty() {
-                    ui.add_space(depth::DIALOG_GROUP_GAP);
-                    for status in &flow.statuses {
-                        status_row(ui, &p, status);
+    let frame = inline_plate(ui, &p, &id, &flow.title, |ui| {
+        if let Some(summary) = &flow.summary {
+            paragraph(ui, &p, summary, text::CAPTION);
+        }
+        let mut focus = focus_new && app.ui.set.target_confirmation.is_none();
+        if !flow.statuses.is_empty() {
+            ui.add_space(depth::DIALOG_GROUP_GAP);
+            for status in &flow.statuses {
+                status_row(ui, &p, status);
+            }
+        }
+        if !flow.choices.is_empty() {
+            ui.add_space(depth::DIALOG_GROUP_GAP);
+            ui.horizontal_wrapped(|ui| {
+                for choice in &flow.choices {
+                    let mut action_id = format!("{id}.action.{}", choice.id.as_str());
+                    if let Some(argument) = &choice.argument {
+                        action_id.push('.');
+                        action_id.push_str(argument);
                     }
-                }
-                if !flow.choices.is_empty() {
-                    ui.add_space(depth::DIALOG_GROUP_GAP);
-                    ui.horizontal_wrapped(|ui| {
-                        for choice in &flow.choices {
-                            let mut action_id = format!("{id}.action.{}", choice.id.as_str());
-                            if let Some(argument) = &choice.argument {
-                                action_id.push('.');
-                                action_id.push_str(argument);
-                            }
-                            let size = ux::button_size(ui, &button_text(choice));
-                            let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-                            if flow.selected == Some(choice.id) {
-                                ui.painter().rect_filled(rect, radius::CONTROL, p.selected);
-                            }
-                            let response = action_at(ui, &p, choice, &action_id, rect);
-                            if focus && flow.fields.is_empty() {
-                                response.request_focus();
-                                focus = false;
-                            }
-                            if response.clicked() {
-                                activated = Some((choice, response.id));
-                            }
-                        }
-                    });
-                }
-                if !flow.fields.is_empty() {
-                    ui.add_space(depth::DIALOG_GROUP_GAP);
-                    if let Some(panel) = &mut app.ui.set.ssh {
-                        let enter =
-                            flow_fields(ui, &p, panel, flow, &id, &mut focus, &mut activated);
-                        if enter
-                            && let Some(primary) = flow.actions.iter().find(|action| {
-                                action.enabled && action.style == ActionStyle::Primary
-                            })
-                        {
-                            activated = Some((primary, ui.scope_id()));
-                        }
+                    let size = ux::button_size(ui, &button_text(choice));
+                    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+                    if flow.selected == Some(choice.id) {
+                        ui.painter().rect_filled(rect, radius::CONTROL, p.selected);
                     }
-                }
-                if let Some(code) = &flow.code {
-                    ui.add_space(depth::DIALOG_GROUP_GAP);
-                    paragraph(ui, &p, &code.label, text::CAPTION);
-                    ui.add_space(space::LABEL_GAP);
-                    egui::Frame::NONE
-                        .fill(p.faint)
-                        .corner_radius(radius::CARD)
-                        .inner_margin(egui::Margin::same(space::M as i8))
-                        .show(ui, |ui| {
-                            ui.set_min_width(ui.available_width());
-                            ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(&code.text)
-                                        .font(ux::mono())
-                                        .color(p.text),
-                                )
-                                .wrap()
-                                .selectable(true),
-                            );
-                        });
-                    if let Some(action) = &code.action {
-                        let response = action_button(ui, &p, action, &id);
-                        if response.clicked() {
-                            activated = Some((action, response.id));
-                        }
+                    let response = action_at(ui, &p, choice, &action_id, rect);
+                    if focus && flow.fields.is_empty() {
+                        response.request_focus();
+                        focus = false;
                     }
-                }
-                if let Some(note) = &flow.note {
-                    ui.add_space(depth::DIALOG_GROUP_GAP);
-                    paragraph(ui, &p, note, text::CAPTION);
-                }
-                if flow
-                    .actions
-                    .iter()
-                    .any(|action| !matches!(action.id, ActionId::Reveal | ActionId::Browse))
-                {
-                    ui.add_space(depth::DIALOG_ACTIONS_GAP);
-                    ui.horizontal_wrapped(|ui| {
-                        for action in flow.actions.iter().filter(|action| {
-                            !matches!(action.id, ActionId::Reveal | ActionId::Browse)
-                        }) {
-                            let response = action_button(ui, &p, action, &id);
-                            if focus {
-                                response.request_focus();
-                                focus = false;
-                            }
-                            if action.enabled && response.clicked() {
-                                activated = Some((action, response.id));
-                            }
-                        }
-                    });
+                    if response.clicked() {
+                        activated = Some((choice, response.id));
+                    }
                 }
             });
-    ux_side::record_visible(
-        ui,
-        &id,
-        Anchor {
-            visual: frame.response.rect,
-            hit: None,
-            text: None,
-        },
-    );
-    if focus_new {
-        let rect = frame.response.rect.expand2(vec2(0.0, space::XL));
-        if rect.height() <= ui.clip_rect().height() {
-            ui.scroll_to_rect(rect, None);
-        } else {
-            let target =
-                Rect::from_min_size(rect.min, vec2(rect.width(), text::SECTION.line + space::XL));
-            ui.scroll_to_rect(target, Some(egui::Align::Min));
         }
+        if !flow.fields.is_empty() {
+            ui.add_space(depth::DIALOG_GROUP_GAP);
+            if let Some(panel) = &mut app.ui.set.ssh {
+                let enter = flow_fields(ui, &p, panel, flow, &id, &mut focus, &mut activated);
+                if enter
+                    && let Some(primary) = flow
+                        .actions
+                        .iter()
+                        .find(|action| action.enabled && action.style == ActionStyle::Primary)
+                {
+                    activated = Some((primary, ui.scope_id()));
+                }
+            }
+        }
+        if let Some(code) = &flow.code {
+            ui.add_space(depth::DIALOG_GROUP_GAP);
+            paragraph(ui, &p, &code.label, text::CAPTION);
+            ui.add_space(space::LABEL_GAP);
+            egui::Frame::NONE
+                .fill(p.faint)
+                .corner_radius(radius::CARD)
+                .inner_margin(egui::Margin::same(space::M as i8))
+                .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(&code.text)
+                                .font(ux::mono())
+                                .color(p.text),
+                        )
+                        .wrap()
+                        .selectable(true),
+                    );
+                });
+            if let Some(action) = &code.action {
+                let response = action_button(ui, &p, action, &id);
+                if response.clicked() {
+                    activated = Some((action, response.id));
+                }
+            }
+        }
+        if let Some(note) = &flow.note {
+            ui.add_space(depth::DIALOG_GROUP_GAP);
+            paragraph(ui, &p, note, text::CAPTION);
+        }
+        if flow
+            .actions
+            .iter()
+            .any(|action| !matches!(action.id, ActionId::Reveal | ActionId::Browse))
+        {
+            ui.add_space(depth::DIALOG_ACTIONS_GAP);
+            ui.horizontal_wrapped(|ui| {
+                for action in flow
+                    .actions
+                    .iter()
+                    .filter(|action| !matches!(action.id, ActionId::Reveal | ActionId::Browse))
+                {
+                    let response = action_button(ui, &p, action, &id);
+                    if focus {
+                        response.request_focus();
+                        focus = false;
+                    }
+                    if action.enabled && response.clicked() {
+                        activated = Some((action, response.id));
+                    }
+                }
+            });
+        }
+    });
+    if focus_new {
+        reveal_flow(ui, frame.response.rect);
     }
     if app.ui.set.target_confirmation.is_none()
         && focus_in(ui, focused, frame.response.rect)

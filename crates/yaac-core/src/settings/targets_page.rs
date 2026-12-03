@@ -325,6 +325,7 @@ pub enum DistroControl {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AddDistro {
+    pub title: String,
     pub distro: Field,
     pub picker: DistroControl,
     pub user: Field,
@@ -685,7 +686,7 @@ fn distro_controls(state: &AppState, input: DistroInput<'_>) -> AddDistro {
             )
         }
         DistroPicker::Choose { options, selected } => {
-            let reason = selected.is_none().then_some("Choose a distro first");
+            let reason = selected.is_none().then_some(super::CHOOSE_DISTRO);
             let options = options
                 .into_iter()
                 .map(|o| Choice {
@@ -723,6 +724,7 @@ fn distro_controls(state: &AppState, input: DistroInput<'_>) -> AddDistro {
         None => add,
     };
     AddDistro {
+        title: "Add distro".into(),
         distro: field,
         picker,
         user,

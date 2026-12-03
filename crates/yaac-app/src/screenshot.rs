@@ -37,7 +37,9 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("11n", "fork-native"),
     ("12", "forked-thread"),
     ("13", "settings-targets"),
-    ("13d", "settings-wsl-distros"),
+    ("13d", "settings-wsl-add"),
+    ("13d@menu", "settings-wsl-distros"),
+    ("13d@hover", "settings-wsl-refresh-hover"),
     ("13h", "settings-navigation-hover"),
     ("13f", "settings-action-focus"),
     ("13r", "settings-disabled-reason"),
@@ -698,16 +700,16 @@ git diff --check
                 app.open(&k, None);
             }
         }
-        "13" | "13d" | "13h" | "13f" | "13r" | "13t" | "13i" | "13n" | "13c" | "34s" => {
+        "13" | "13d" | "13d@menu" | "13d@hover" | "13h" | "13f" | "13r" | "13t" | "13i" | "13n" | "13c" | "34s" => {
             play(app, Scene::WslConnections);
             app.host_windows = true;
             app.client.state.wsl_on = id != "34s";
             app.ui.settings = true;
             app.ui.settings_page = Page::Targets;
-            app.ui.set.wsl_add_open = matches!(id, "13d" | "13i");
+            app.ui.set.wsl_add_open = matches!(id, "13d" | "13d@menu" | "13d@hover" | "13i");
             app.client.load_wsl_distros();
             app.pump_demo();
-            if id == "13d" {
+            if id == "13d@menu" {
                 // The distro dropdown open: Ubuntu, the default, already has a connection, so
                 // nothing is chosen.
                 app.ui.menu = Some(Menu::WslDistro);
@@ -721,6 +723,7 @@ git diff --check
             let focused = Interaction { focused: true, ..Default::default() };
             let forced = match id {
                 "13h" => vec![("settings.nav.providers", hovered)],
+                "13d@hover" => vec![("settings.flow.addDistro.action.refresh", hovered)],
                 "13f" => vec![("settings.row.ssh:devbox.action.revoke", hovered),
                               ("settings.row.ssh:staging.action.retry", focused)],
                 "13r" => vec![("settings.row.ssh:gpu-box.action.revoke", focused)],
