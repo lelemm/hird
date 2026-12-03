@@ -55,6 +55,14 @@ pub(super) fn view(app: &YaacApp) -> Value {
             "Rename",
             vec![field("label", "Label", label)],
         )
+    } else if let Some(review) = &app.client.family_archive_review {
+        let view = review.dialog(|target| app.client.state.target_name(target).into());
+        let body = view.body();
+        if let Some(label) = view.confirm { form("familyArchive", &view.title, &body, label, vec![]) }
+        else { form("familyArchiveBlocked", &view.title, &body, "Close", vec![]) }
+    } else if let Some(report) = &app.client.family_archive_report {
+        if report.can_check_status() { form("familyArchiveStatus", "Family archive and restore", &report.body(), "Check status", vec![]) }
+        else { form("familyArchiveReport", "Family archive and restore", &report.body(), "Close", vec![]) }
     } else if let Some(d) = &u.archive {
         form("archive", &d.title, d.body, "Archive", vec![])
     } else if let Some(d) = &u.delete {
@@ -437,6 +445,8 @@ pub(super) fn command(app: &mut YaacApp, name: &str, p: &Value) -> Result<(), St
             "rename" => u.rename = None,
             "hubRename" => u.hub_rename = None,
             "archive" => u.archive = None,
+            "familyArchive" | "familyArchiveBlocked" => app.client.family_archive_review = None,
+            "familyArchiveReport" | "familyArchiveStatus" => app.client.close_family_archive_report(),
             "delete" => u.delete = None,
             "bulkArchive" => u.bulk_archive = None,
             "mute" => u.mute = None,
@@ -524,6 +534,21 @@ pub(super) fn command(app: &mut YaacApp, name: &str, p: &Value) -> Result<(), St
             .archive
             .as_ref()
             .map(|d| Action::Archive(d.key.clone())),
+        "familyArchive" => Some(Action::ConfirmFamilyArchive),
+        "familyArchiveBlocked" => {
+            app.client.family_archive_review = None;
+            None
+        }
+        "familyArchiveReport" => {
+            app.client.close_family_archive_report();
+            None
+        }
+        "familyArchiveStatus" => {
+            if let Some(id) = app.client.family_archive_report.as_ref().map(|report| report.cleanup_id.clone()) {
+                app.client.check_family_archive(id);
+            }
+            None
+        }
         "delete" => app.ui.delete.as_ref().map(|d| {
             Action::Delete(
                 d.key.clone(),

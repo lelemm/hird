@@ -76,6 +76,7 @@ impl std::fmt::Debug for Input {
             Input::Command(_) => "Command",
             Input::Wake => "Wake",
             Input::BrowserWake => "BrowserWake",
+            Input::Quit => "Quit",
             Input::Closed => "Closed",
         })
     }
@@ -144,7 +145,7 @@ impl ViewController {
         let (commands, relay) = mpsc::channel::<Input>();
         std::thread::Builder::new().name("yaac-view-commands".into()).spawn(move || {
             for command in relay {
-                let last = matches!(command, Input::Closed);
+                let last = matches!(command, Input::Quit | Input::Closed);
                 if input.send(command).is_err() || last {
                     return;
                 }
@@ -190,16 +191,13 @@ impl ViewController {
     /// Ends the loop (drafts are flushed to the hub first) and waits for its thread. Frames
     /// written before the end, and the `stopped` frame, can still be taken afterwards.
     pub fn stop(&self) {
-        self.close();
+        let _ = self.commands.send(Input::Quit);
         let thread = self.thread.lock().ok().and_then(|mut t| t.take());
         if let Some(thread) = thread {
             let _ = thread.join();
         }
     }
 
-    fn close(&self) {
-        let _ = self.commands.send(Input::Closed);
-    }
 }
 
 /// The controller's output as a [`Write`]: `wpf::serve` writes each frame as one line and
@@ -285,7 +283,7 @@ mod tests {
             .find(|f| f.get("error").is_some())
             .unwrap();
         assert!(error["error"].as_str().unwrap().contains("no.such"));
-        controller.close();
+        controller.stop();
         // The loop ends, its sink is dropped, and the channel closes after the last frame.
         let last: Value = std::iter::from_fn(|| controller.wait_frame(Duration::from_secs(60)))
             .last()

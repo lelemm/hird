@@ -128,6 +128,7 @@ pub(super) struct Transfer {
     total: Option<u64>,
     /// Refusing state changes; every target but X closed.
     pub(super) quiesced: bool,
+    pub(super) snapshot_started: bool,
     /// `hubHost/start` was sent: the new hub may be armed.
     arming: bool,
     probe: Option<HubHostProbeResult>,
@@ -489,6 +490,9 @@ impl Core {
     // ── hub/transfer/start ──────────────────────────────────────────────────────────────
 
     pub(super) fn transfer_start(&mut self, client: ClientKey, id: &RpcId, params: Value) -> Option<Result<Value, ErrorObject>> {
+        if self.retention.active() {
+            return Some(Err(hub_err(codes::NOT_ELIGIBLE, "Settle the current family action before transferring this hub.")));
+        }
         let p: HubTransferStartParams = match parse(params) {
             Ok(p) => p,
             Err(e) => return Some(Err(e)),
@@ -523,6 +527,7 @@ impl Core {
             done: None,
             total: None,
             quiesced: false,
+            snapshot_started: false,
             arming: false,
             probe: None,
             login: None,
@@ -1076,6 +1081,15 @@ impl Core {
         let t = self.transfer.as_mut().unwrap();
         t.quiesced = true;
         (t.phase, t.done, t.total) = (phases::HANDING_OVER, None, None);
+        self.transfer_announce(true);
+        self.refuse_unprepared_views();
+        self.finish_transfer_quiesce();
+    }
+
+    pub(super) fn finish_transfer_quiesce(&mut self) {
+        let Some(t) = self.transfer.as_mut().filter(|t| t.quiesced && !t.snapshot_started) else { return };
+        if self.view_grants_in_flight != 0 { return }
+        t.snapshot_started = true;
         let (x, label, op, dir) = (t.target.clone(), t.label.clone(), t.op.clone(), t.dir.clone());
         let interop_exe = t.wsl.as_ref().map(|(_, exe)| exe.clone());
         let from_wsl = source_wsl(&self.settings);
@@ -1085,7 +1099,6 @@ impl Core {
             (None, true) => crate::transfer::Destination::ToWindows { from_wsl: from_wsl.as_ref() },
             (None, false) => crate::transfer::Destination::Remote,
         };
-        self.transfer_announce(true);
         let others: Vec<TargetId> = self.targets.iter().filter(|(id, t)| **id != x && t.supervisor.is_some()).map(|(id, _)| id.clone()).collect();
         for id in &others {
             self.stop_target(id, state(yaac_protocol::attach::ConnectionStatus::Offline, Some(format!("The hub is moving to {label}."))));
@@ -1110,6 +1123,7 @@ impl Core {
             v.push(b'\n');
             v
         });
+        let retention_file = self.cfg.paths.retention_file();
         self.worker.submit(move |stores| {
             let result = (|| {
                 let json = json.map_err(|e| e.to_string())?;
@@ -1129,6 +1143,15 @@ impl Core {
                     staged("data/drafts.sqlite", fin.join("drafts.sqlite"))?,
                     staged("data/cache.sqlite", fin.join("cache.sqlite"))?,
                 ];
+                match retention_file.try_exists() {
+                    Ok(true) => {
+                        let dest = fin.join("housekeeping.sqlite");
+                        snapshot_file(&retention_file, &dest)?;
+                        out.push(staged("data/housekeeping.sqlite", dest)?);
+                    }
+                    Ok(false) => {}
+                    Err(error) => return Err(format!("cannot read the family retention journal: {error}")),
+                }
                 for f in files {
                     out.push(staged(&f.name, f.path)?);
                 }

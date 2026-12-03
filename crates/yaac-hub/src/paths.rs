@@ -89,6 +89,11 @@ impl HubPaths {
         self.data_dir.join("relay.sqlite")
     }
 
+    /// Durable Housekeeping and manual family operation journal.
+    pub fn retention_file(&self) -> PathBuf {
+        self.data_dir.join("housekeeping.sqlite")
+    }
+
     /// Records the new address after this hub has moved.
     pub fn moved_file(&self) -> PathBuf {
         self.data_dir.join("moved.json")

@@ -21,9 +21,14 @@ pub(crate) struct Stores {
     pub(crate) cache: Cache,
     pub(crate) drafts: DraftStore,
     pub(crate) relay: RelayQueue,
+    pub(crate) retention: Option<Result<crate::retention_journal::RetentionJournal, String>>,
 }
 
 impl Stores {
+    pub(crate) fn retention(&mut self, file: &std::path::Path) -> Result<&crate::retention_journal::RetentionJournal, String> {
+        self.retention.get_or_insert_with(|| crate::retention_journal::RetentionJournal::open(file).map_err(|e| e.to_string()))
+            .as_ref().map_err(Clone::clone)
+    }
     pub(crate) fn checkpoint(&mut self) {
         let _ = self.relay.checkpoint();
         let _ = self.drafts.checkpoint();

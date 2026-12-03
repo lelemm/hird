@@ -179,6 +179,7 @@ pub(crate) enum Input {
     Command(Value),
     Wake,
     BrowserWake,
+    Quit,
     Closed,
 }
 
@@ -343,6 +344,7 @@ pub(crate) fn serve(launch: crate::Launch, commands: Connection, mut stdout: imp
                 for command in &viewport.commands {
                     match command {
                         egui::ViewportCommand::Close => {
+                            app.close_thread_views();
                             write_frame(&mut stdout, &json!({ "window": "quit" }))?;
                             return Ok(());
                         }
@@ -541,6 +543,10 @@ pub(crate) fn serve(launch: crate::Launch, commands: Connection, mut stdout: imp
                 once = true;
             }
             Ok(Input::Wake | Input::BrowserWake) | Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Ok(Input::Quit) => {
+                app.close_thread_views();
+                return Ok(());
+            }
             Ok(Input::Closed) | Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
         }
     })();

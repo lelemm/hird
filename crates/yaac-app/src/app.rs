@@ -648,6 +648,7 @@ pub(crate) enum Action {
     /// Open the Mute dialog (`true`: "Change…", prefilled with the current mute).
     OpenMute(ThreadKey, bool),
     Unarchive(ThreadKey),
+    ConfirmFamilyArchive,
     /// Ask before archiving (D111).
     OpenArchive(ThreadKey),
     /// Ask before deleting (D110).
@@ -1066,29 +1067,35 @@ impl DeskHubs {
     }
 }
 
-/// A connection to the hub `config` names, and a client and SSH setup backend on it.
+/// Start the shared attach link and its SSH setup backend.
 #[cfg(feature = "hub")]
-fn connect_hub(config: AttachConfig, ctx: &egui::Context) -> (HubConn, Client, crate::ssh_hub::HubSsh) {
-    let remote = config.is_remote();
-    let link = if remote {
+fn hub_connection(config: AttachConfig, ctx: &egui::Context) -> (HubConn, crate::ssh_hub::HubSsh) {
+    let link = if config.is_remote() {
         HubAttach::start_with_drafts(config.clone(), waker(ctx))
     } else {
         HubAttach::start(config.clone(), waker(ctx))
     };
     let attach = Arc::new(Mutex::new(link));
-    let mut c = hub_client(&attach, remote);
-    c.expect_hub(config.expected_hub_id.clone());
-    // Remote drafts stay on this device, even while the store is being read (P393).
-    if remote {
-        c.keep_drafts_on_device(Vec::new());
-    }
     let ssh = std::rc::Rc::new(std::cell::RefCell::new(crate::ssh_hub::SshBridge::new(ctx.clone())));
     let backend = crate::ssh_hub::HubSsh(ssh.clone());
     let conn = HubConn {
         attach, config, shutdown_sent: false, restarted: false, prefs_loaded: false, prefs_asked: false,
         next_reattach: None, reattach_delay: REATTACH_FIRST, ssh, device_drafts: None, moved_followed: false, lost_since: None, follow_probe: None,
     };
-    (conn, c, backend)
+    (conn, backend)
+}
+
+/// A new client on the hub `config` names.
+#[cfg(feature = "hub")]
+fn connect_hub(config: AttachConfig, ctx: &egui::Context) -> (HubConn, Client, crate::ssh_hub::HubSsh) {
+    let (conn, backend) = hub_connection(config, ctx);
+    let mut client = hub_client(&conn.attach, conn.config.is_remote());
+    client.expect_hub(conn.config.expected_hub_id.clone());
+    // Remote drafts stay on this device, even while the store is being read (P393).
+    if conn.config.is_remote() {
+        client.keep_drafts_on_device(Vec::new());
+    }
+    (conn, client, backend)
 }
 
 /// The SSH setup backend of a window attached to no hub (or built without one): SSH setup is
@@ -1252,8 +1259,7 @@ const REATTACH_MAX: std::time::Duration = std::time::Duration::from_secs(30);
 
 fn hub_client(attach: &Arc<Mutex<HubAttach>>, remote: bool) -> Client {
     // The client id is a placeholder until `hub/hello` returns this host's own.
-    let mut c = Client::new(Box::new(SharedAttach(attach.clone())), crate::BUILD, ClientId::new("window"));
-    c.set_run(window_run());
+    let mut c = Client::new_for_run(Box::new(SharedAttach(attach.clone())), crate::BUILD, ClientId::new("window"), window_run());
     if remote {
         c.state.transcript_capacity = 3;
     }
@@ -1756,6 +1762,15 @@ impl YaacApp {
         })
     }
 
+    pub(crate) fn close_thread_views(&mut self) {
+        #[cfg(feature = "hub")]
+        if self.hub.as_ref().is_some_and(|hub| {
+            hub.attach.lock().is_ok_and(|attach| attach.status() == LinkStatus::Connected)
+        }) {
+            self.client.release_views_on_exit(std::time::Duration::from_millis(500));
+        }
+    }
+
     pub(crate) fn quit_window(&mut self) {
         self.shell.quit(&self.ctx);
     }
@@ -1922,10 +1937,22 @@ impl YaacApp {
                     });
                     self.ui.menu = None;
                 }
-                Action::Unarchive(k) => self.client.unarchive(&k),
-                Action::OpenArchive(k) => {
-                    self.ui.archive = yaac_core::thread_menu::ArchiveDialog::new(&self.client.state, &k);
+                Action::Unarchive(k) => {
+                    if !self.client.review_family_archive(&k, yaac_protocol::ThreadFamilyAction::Restore) {
+                        self.client.unarchive(&k);
+                    }
                     self.ui.menu = None;
+                }
+                Action::OpenArchive(k) => {
+                    if !self.client.review_family_archive(&k, yaac_protocol::ThreadFamilyAction::Archive) {
+                        self.ui.archive = yaac_core::thread_menu::ArchiveDialog::new(&self.client.state, &k);
+                    }
+                    self.ui.menu = None;
+                }
+                Action::ConfirmFamilyArchive => {
+                    let bulk = self.client.family_archive_review.as_ref().is_some_and(|review| review.bulk);
+                    self.client.confirm_family_archive();
+                    if bulk && self.client.family_archive_review.is_none() { self.ui.list_sel.clear(); }
                 }
                 Action::OpenDelete(k) => {
                     self.ui.delete = yaac_core::thread_menu::DeleteDialog::new(&self.client.state, &k);
@@ -1958,8 +1985,7 @@ impl YaacApp {
                     self.ui.archive = None;
                 }
                 Action::OpenBulkArchive(keys) => {
-                    let now = self.now();
-                    self.ui.bulk_archive = Some(yaac_core::bulk::BulkArchiveDialog::new(&self.client.state, &keys, now));
+                    self.client.review_bulk_family_archive(&keys);
                     self.ui.menu = None;
                 }
                 Action::BulkArchive(keys) => {
@@ -2239,7 +2265,7 @@ impl YaacApp {
                     #[cfg(feature = "hub")]
                     if self.retry_wsl_update() {
                     } else if self.desk_hubs.is_some() {
-                        self.attach_selected_hub();
+                        self.attach_hub(self.hub.is_some());
                     } else if let Some(h) = &mut self.hub {
                         h.next_reattach = Some(std::time::Instant::now());
                     }
@@ -2372,12 +2398,31 @@ impl YaacApp {
     /// new connection, as a window started on that hub would have.
     #[cfg(feature = "hub")]
     pub(crate) fn attach_selected_hub(&mut self) {
+        self.attach_hub(false);
+    }
+
+    #[cfg(feature = "hub")]
+    fn attach_hub(&mut self, reconnecting: bool) {
         let Some(desk) = self.desk_hubs.as_ref().filter(|d| !d.saved.needs_choice()) else { return };
         let config = desk.config();
         self.client.flush_drafts();
         self.keep_device_drafts(true);
-        let (conn, client, backend) = connect_hub(config, &self.ctx);
-        self.client = client;
+        let (conn, backend) = if reconnecting {
+            self.client.state.hub.moved = None;
+            let remote = config.is_remote();
+            self.client.expect_hub(config.expected_hub_id.clone());
+            let (conn, backend) = hub_connection(config, &self.ctx);
+            if remote {
+                self.client.state.transcript_capacity = 3;
+            }
+            self.client.rebind(Box::new(SharedAttach(conn.attach.clone())));
+            (conn, backend)
+        } else {
+            self.close_thread_views();
+            let (conn, client, backend) = connect_hub(config, &self.ctx);
+            self.client = client;
+            (conn, backend)
+        };
         self.hub = Some(conn);
         self.ssh = Box::new(backend);
         self.browsers = Default::default();
@@ -2537,7 +2582,7 @@ impl YaacApp {
                         let written = yaac_hub::paths::moved_tombstone(&d.local.paths).ok().flatten().filter(|t| t.hub_id == m.hub_id);
                         d.moved_here = Some(written.unwrap_or(yaac_hub::paths::MovedTombstone { hub_id: m.hub_id, address: m.address, host_name: m.host_name, at_ms, wsl_distro: None, via: m.via }));
                     }
-                    self.attach_selected_hub();
+                    self.attach_hub(true);
                     self.client.notice(format!("{old} moved to {destination}; switched"));
                     return;
                 }
@@ -2550,7 +2595,7 @@ impl YaacApp {
                             && d.saved.accept_candidate(&key, &hello) =>
                         {
                             let destination = d.saved.current().own_name();
-                            self.attach_selected_hub();
+                            self.attach_hub(true);
                             self.client.notice(format!("{old} moved to {destination}; switched"));
                             return;
                         }
@@ -2642,8 +2687,8 @@ impl YaacApp {
                     self.browsers = Default::default();
                     self.preview_ui = Default::default();
                     self.browser_agent = Default::default();
-                    self.client = hub_client(&attach, false);
                     self.client.expect_hub(h.config.expected_hub_id.clone());
+                    self.client.rebind(Box::new(SharedAttach(attach)));
                 }
             }
             HelloOutcome::HubOutdated { hub_build } => {
@@ -3129,6 +3174,16 @@ impl eframe::App for YaacApp {
         }
     }
 
+    #[cfg(feature = "glow")]
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.close_thread_views();
+    }
+
+    #[cfg(not(feature = "glow"))]
+    fn on_exit(&mut self) {
+        self.close_thread_views();
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.paint_window(ui);
     }
@@ -3169,7 +3224,8 @@ impl YaacApp {
             }
         }
         let mut actions = Vec::new();
-        if self.ui.ultrafast_confirm.is_some() {
+        let family_dialog = self.client.family_archive_review.is_some() || self.client.family_archive_report.is_some();
+        if !family_dialog && self.ui.ultrafast_confirm.is_some() {
             let escape = ctx.input_mut(|i| {
                 i.consume_key(egui::Modifiers::NONE, Key::Enter);
                 i.consume_key(egui::Modifiers::CTRL, Key::Enter);
@@ -3178,7 +3234,7 @@ impl YaacApp {
             if escape {
                 self.ui.ultrafast_confirm = None;
             }
-        } else if !self.images.is_open() {
+        } else if !family_dialog && !self.images.is_open() {
             self.keyboard(&ctx, &mut actions);
         }
         let map = AttentionMap::compute(&self.client.state);
@@ -3264,6 +3320,10 @@ impl YaacApp {
         }
         if self.client.poll_create_pr() {
             ctx.request_repaint();
+        }
+        if family_dialog {
+            actions.clear();
+            crate::dialogs::family_archive(&ctx, self, &mut actions);
         }
         self.apply(actions);
         self.persist_prefs();
@@ -4430,7 +4490,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn ctrl_click_two_rows_and_archive_selected_sends_one_archive_each_with_its_own_op_id() {
+    fn archive_selected_on_an_older_hub_leaves_both_selected_rows_unchanged() {
         let ctx = egui::Context::default();
         let mut app = demo_app(&ctx);
         for key in [threads::users(), threads::billing()] {
@@ -4452,28 +4512,59 @@ pub(crate) mod tests {
         // Its first entry, "Archive selected (2)…", opens one confirmation for both.
         let item = app.ui.list_rows.iter().find(|(k, _)| *k == billing).map(|(_, r)| egui::pos2(r.right() + 60.0, r.top() + 16.0)).unwrap();
         click_at(&ctx, &mut app, item, egui::PointerButton::Primary, Modifiers::NONE);
-        let d = app.ui.bulk_archive.clone().expect("the bulk confirmation");
-        assert_eq!(d.title, "Archive 2 threads?");
-        assert_eq!(d.skipped, None);
-        // Enter confirms: one `thread/archive` per thread, each with its own operation id.
+        let review = app.client.family_archive_review.as_ref().unwrap().dialog(|_| String::new());
+        assert_eq!(review.title, "Cannot archive the selected families yet");
+        assert_eq!(review.confirm, None);
+        assert!(review.body().contains("Update the hub"));
         let hub = app.demo.clone().unwrap();
         let before = hub.requests().len();
         keys(&ctx, &mut app, vec![press(Key::Enter, Modifiers::NONE)]);
-        assert!(app.ui.bulk_archive.is_none());
-        let archives: Vec<_> = hub.requests().into_iter().skip(before).filter(|(_, m, _)| m == "thread/archive").collect();
-        assert_eq!(archives.len(), 2, "{archives:?}");
-        let ops: BTreeSet<String> = archives.iter().map(|(_, _, p)| p["opId"].as_str().unwrap().to_owned()).collect();
-        assert_eq!(ops.len(), 2, "distinct operation ids");
-        let ids: BTreeSet<String> = archives.iter().map(|(_, _, p)| p["threadId"].as_str().unwrap().to_owned()).collect();
-        assert_eq!(ids, BTreeSet::from([users.thread.to_string(), billing.thread.to_string()]));
-        // Both moved to Archived; the selection is gone; nothing is sent again.
         app.pump_demo();
-        assert!(app.ui.list_sel.is_empty());
-        assert!(app.client.state.summary(&users).unwrap().archived && app.client.state.summary(&billing).unwrap().archived);
-        assert!(app.client.bulk_report.is_none(), "all succeeded: no report");
-        let n = hub.requests().len();
+        assert!(hub.requests()[before..].iter().all(|(_, method, _)| method != "thread/archive"));
+        assert_eq!(app.ui.list_sel.len(), 2);
+        for key in [&users, &billing] { assert!(!app.client.state.summary(key).unwrap().archived); }
+
+    }
+
+    #[test]
+    fn the_family_archive_dialog_names_the_count_and_only_its_focused_primary_submits_the_review() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        let hub = app.demo.clone().unwrap();
+        let applies = || hub.requests().into_iter().filter(|(_, method, _)|
+            method == yaac_protocol::attach::names::THREAD_FAMILY_APPLY).map(|(_, _, params)| params).collect::<Vec<_>>();
+        let root = threads::orchestrator();
+        app.client.state.hub.thread_family_retention = true;
+        app.apply(vec![Action::OpenArchive(root.clone())]);
+        assert!(hub.requests().into_iter().any(|(_, method, params)|
+            method == yaac_protocol::attach::names::THREAD_FAMILY_FORECAST
+            && params["root"] == root.address().as_str() && params["action"] == "archive"));
+        assert!(applies().is_empty());
+        crate::screenshot::family_archive_demo(&mut app, true);
+        let review = app.client.family_archive_review.as_ref().unwrap().dialog(|_| "Fixture target".into());
+        assert_eq!(review.title, "Cannot archive Migration coordinator yet");
+        assert!(review.body().starts_with("Review billing retries has an approval waiting for you.\n\n"));
+        assert_eq!(review.confirm, None);
         keys(&ctx, &mut app, vec![]);
-        assert!(hub.requests()[n..].iter().all(|(_, m, _)| m != "thread/archive"));
+        keys(&ctx, &mut app, vec![press(Key::Enter, Modifiers::NONE)]);
+        assert!(applies().is_empty());
+        assert!(hub.requests().into_iter().all(|(_, method, _)| method != "request/respond"));
+        crate::screenshot::family_archive_demo(&mut app, false);
+        let review = app.client.family_archive_review.as_ref().unwrap().dialog(|_| "Fixture target".into());
+        assert_eq!(review.title, "Archive “Migration coordinator” and its 2 workers?");
+        assert_eq!(review.groups[0].len(), 3);
+        assert!(review.groups[1][0].starts_with("YAAC checks for pending work"));
+        keys(&ctx, &mut app, vec![]);
+        keys(&ctx, &mut app, vec![press(Key::Enter, Modifiers::NONE)]);
+        assert!(applies().is_empty());
+        crate::screenshot::family_archive_demo(&mut app, false);
+        keys(&ctx, &mut app, vec![]);
+        keys(&ctx, &mut app, vec![press(Key::Tab, Modifiers::NONE)]);
+        keys(&ctx, &mut app, vec![press(Key::Space, Modifiers::NONE)]);
+        let sent = applies();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0]["planDigest"], "demo");
+        assert!(sent[0]["opId"].is_string() && sent[0]["cleanupId"].is_string());
     }
 
     /// Press on `from`, move in steps to `to`, release there: one frame per event.

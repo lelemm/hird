@@ -306,6 +306,16 @@ pub mod names {
     pub const TARGET_STATE: &str = "hub/target/state";
     /// Window → hub: carry a YAAC request to a target; answered with the target's result.
     pub const REQUEST: &str = "hub/request";
+    /// Review one parent and its descendants before ordinary archive or restore.
+    pub const THREAD_FAMILY_FORECAST: &str = "hub/thread/familyForecast";
+    /// Review a P98 bulk archive selection with one cumulative space reserve.
+    pub const THREAD_FAMILY_BULK_FORECAST: &str = "hub/thread/familyBulkForecast";
+    /// Accept a reviewed archive or restore family.
+    pub const THREAD_FAMILY_APPLY: &str = "hub/thread/familyApply";
+    /// Read a durable manual or Housekeeping family result.
+    pub const HOUSEKEEPING_STATUS: &str = "hub/housekeeping/status";
+    /// A durable family operation advanced.
+    pub const HOUSEKEEPING_RESULT: &str = "hub/housekeeping/result";
     /// Window → hub: resize a target upload for inline display.
     /// See [`super::HubUploadPreviewParams`] and [`super::HubUploadPreviewResult`].
     pub const UPLOAD_PREVIEW: &str = "hub/upload/preview";
@@ -436,6 +446,9 @@ pub struct HelloParams {
     /// The window's build. If it differs from the hub's, the two are not the same build: a
     /// newer window replaces the hub, an older one tells the user to update.
     pub build: String,
+    /// A window-run identifier for reclaiming that window's view lease after reconnect.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view_lease: Option<String>,
 }
 
 /// `hub/hello` result.
@@ -466,6 +479,12 @@ pub struct HelloResult {
     /// an older hub.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hub_kind: Option<HubKind>,
+    /// This hub can coordinate ordinary thread family archive or restore.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_family_retention: Option<bool>,
+    /// Latest journaled family operation, including a result that settled while no window was attached.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest_family_retention: Option<HubThreadFamilyUpdate>,
 }
 
 /// What runs a hub (`hub/hello`'s `hubKind`, docs/17-updates.md#what-runs-the-hub).
@@ -973,6 +992,61 @@ pub struct RoutedRequest {
     pub method: String,
     /// Its params, in current shape.
     pub params: Value,
+}
+
+/// The hub's immutable review of a complete family across targets.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HubThreadFamilyForecastResult {
+    /// The reviewed root and action.
+    pub selection: crate::ThreadFamilyForecastParams,
+    /// Exact members in stable target/address order.
+    pub members: Vec<crate::ThreadFamilyMember>,
+    /// Blockers that apply to a participant or to the review as a whole.
+    pub blockers: Vec<crate::ThreadFamilyBlocker>,
+    /// Present only when the reviewed operation is eligible to start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub digest: Option<crate::Sha256Hex>,
+    /// A WSL participant or coordinator can measure guest space only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub windows_host_disk_unmeasured: Option<bool>,
+    /// The hub can guard a single legacy write on this older daemon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub legacy_write: Option<bool>,
+}
+
+/// Roots selected for a bulk Archive review.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HubThreadFamilyBulkForecastParams {
+    /// Selected addresses. The hub deduplicates descendants from the live family evidence.
+    pub roots: Vec<crate::Address>,
+}
+
+/// Accept a family review by digest. The window allocates its operation and
+/// command ids before it sends this request.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HubThreadFamilyApplyParams {
+    /// The id of this acceptance request.
+    pub op_id: crate::OpId,
+    /// Stable family operation id for subsequent status reads.
+    pub cleanup_id: String,
+    /// The plan the window showed to the user and received confirmation for.
+    pub plan_digest: crate::Sha256Hex,
+}
+
+/// Latest confirmed result for one family retention operation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HubThreadFamilyUpdate {
+    /// Stable operation id.
+    pub cleanup_id: String,
+    /// Progress and observed member outcomes.
+    pub result: crate::HousekeepingStatusResult,
+    /// Reviewed labels for a window that did not open the original confirmation.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub members: Vec<crate::ThreadFamilyMember>,
 }
 
 /// `hub/notification` params: a YAAC notification to or from a target.
