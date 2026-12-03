@@ -176,7 +176,13 @@ fn body_h(ui: &Ui, v: &DialogView, w: f32) -> f32 {
 /// on a caption line under it.
 struct ActionsLayout {
     sizes: Vec<Vec2>,
-    reason: Option<(String, bool)>,
+    /// Each button's place from the row's top-left: the actions wrap to further rows, 8 apart,
+    /// in order (primary first; Cancel, or Dismiss and Later, last) — never clipped, never
+    /// narrower than their text.
+    places: Vec<Vec2>,
+    /// The reason a disabled action gives: inline after the last button when it fits, else on
+    /// a caption line under the rows; its place.
+    reason: Option<(String, Pos2, bool)>,
     height: f32,
 }
 
@@ -193,17 +199,31 @@ fn button_text<'a>(a: &'a yaac_core::dialog_view::Action, hint: Option<&'a str>)
 
 fn actions_layout(ui: &Ui, v: &DialogView, w: f32) -> ActionsLayout {
     let sizes: Vec<Vec2> = v.actions.iter().map(|a| ux::button_size(ui, &button_text(a, v.hint(a).as_deref()))).collect();
-    let used = sizes.iter().map(|s| s.x).sum::<f32>() + space::S * sizes.len().saturating_sub(1) as f32;
+    let mut places = Vec::with_capacity(sizes.len());
+    let (mut x, mut y) = (0.0_f32, 0.0_f32);
+    for s in &sizes {
+        if x > 0.0 && x + s.x > w {
+            x = 0.0;
+            y += control::HEIGHT + space::S;
+        }
+        places.push(vec2(x, y));
+        x += s.x + space::S;
+    }
+    let rows_h = y + control::HEIGHT;
     let reason = v.actions.iter().find_map(|a| a.disabled.clone()).filter(|r| !r.is_empty());
     let (reason, height) = match reason {
         Some(r) => {
-            let fits = ux_side::width(ui, &r, font(text::CAPTION)) <= (w - used - space::M).max(0.0) && w - used - space::M >= REASON_MIN;
-            let h = if fits { control::HEIGHT } else { control::HEIGHT + space::XS + text::CAPTION.line };
-            (Some((r, fits)), h)
+            let left = x - space::S + space::M;
+            let fits = ux_side::width(ui, &r, font(text::CAPTION)) <= (w - left).max(0.0) && w - left >= REASON_MIN;
+            if fits {
+                (Some((r, pos2(left, y), true)), rows_h)
+            } else {
+                (Some((r, pos2(0.0, rows_h + space::XS), false)), rows_h + space::XS + text::CAPTION.line)
+            }
         }
-        None => (None, control::HEIGHT),
+        None => (None, rows_h),
     };
-    ActionsLayout { sizes, reason, height }
+    ActionsLayout { sizes, places, reason, height }
 }
 
 /// The card's size for `v` in a window `win_h` high, and its body's view and content heights.
@@ -228,10 +248,37 @@ pub(crate) fn size(ui: &Ui, v: &DialogView, win_h: f32) -> Size {
 
 // ── States and anchors ───────────────────────────────────────────────────────────────────────
 
+/// One control an embedded region drew: what the host needs to apply its rules to it as to a
+/// native one — its widget, what kind of control it is, its accessible name.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct EmbeddedControl {
+    pub id: Id,
+    pub kind: EmbedKind,
+    pub name: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum EmbedKind {
+    /// A text field of `lines` lines: one line, Enter submits the dialog (after its edit); more,
+    /// Enter is a new line.
+    Field { lines: u32 },
+    /// An input that is not text: a select, a choice, a checkbox, a toggle, a slider. Enter
+    /// presses it.
+    Choice,
+    /// A link or another control that is not an input.
+    Other,
+}
+
+impl EmbedKind {
+    fn is_input(self) -> bool {
+        !matches!(self, Self::Other)
+    }
+}
+
 /// Draws an embedded region (`Block::Embedded`, by its name) in the `Ui` it is given — its
-/// width is the body's, its height its own — and returns the ids of the controls it drew, in
-/// order (they join the dialog's Tab order where the region stands).
-pub(crate) type Embed<'e> = &'e mut dyn FnMut(&mut Ui, &str) -> Vec<Id>;
+/// width is the body's, its height its own — and returns the controls it drew, in reading
+/// order (they join the dialog's Tab order where the region stands, and its rules).
+pub(crate) type Embed<'e> = &'e mut dyn FnMut(&mut Ui, &str) -> Vec<EmbeddedControl>;
 
 fn embed_h_key(name: &str) -> Id {
     Id::unique(("ux-dialog-embed-h", name))
@@ -500,7 +547,7 @@ fn block(ui: &mut Ui, cx: &mut Ctx<'_, '_>, b: &Block, rect: Rect) {
         Block::List(l) => list(ui, cx, l, rect),
         Block::Embedded { name } => {
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(rect.min, vec2(rect.width(), f32::INFINITY))).id_salt(("embedded", name.as_str())));
-            let ids = cx.embed.as_mut().map(|f| f(&mut child, name)).unwrap_or_default();
+            let controls = cx.embed.as_mut().map(|f| f(&mut child, name)).unwrap_or_default();
             let h = child.min_rect().height().max(0.0);
             let old = ui.data(|d| d.get_temp::<f32>(embed_h_key(name)));
             if old.is_none_or(|o| (o - h).abs() > 0.5) {
@@ -508,7 +555,7 @@ fn block(ui: &mut Ui, cx: &mut Ctx<'_, '_>, b: &Block, rect: Rect) {
                 ui.ctx().request_discard("a dialog's embedded region changed height");
                 ui.ctx().request_repaint();
             }
-            ui.data_mut(|d| d.insert_temp(embed_ids_key(cx.base, name), ids));
+            ui.data_mut(|d| d.insert_temp(embed_ids_key(cx.base, name), controls));
         }
     }
 }
@@ -843,7 +890,12 @@ fn selector(ui: &mut Ui, cx: &mut Ctx<'_, '_>, s: &Selector, rect: Rect) {
     let part = format!("field.{}", s.name);
     let enabled = !s.menu.is_empty();
     let resp = ui.interact(rect, cx.id(&part), if enabled { Sense::click() } else { Sense::hover() });
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, enabled, format!("{} {}", s.label, s.value)));
+    // Named by its label; its value is its own.
+    resp.widget_info(|| {
+        let mut i = egui::WidgetInfo::labeled(egui::Role::ComboBox, enabled, &s.label);
+        i.current_text_value = Some(s.value.clone());
+        i
+    });
     keep_in_view(ui, &resp, rect);
     let popup_id = egui::Popup::default_response_id(&resp);
     let mut st = cx.state(&resp, &part);
@@ -907,10 +959,8 @@ fn entries(cx: &Ctx<'_, '_>, s: &Selector) -> Vec<Entry> {
 fn actions(ui: &mut Ui, cx: &mut Ctx<'_, '_>, v: &DialogView, at: Pos2, w: f32) {
     let p = cx.p;
     let lay = actions_layout(ui, v, w);
-    let mut x = at.x;
-    for (a, size) in v.actions.iter().zip(&lay.sizes) {
-        let r = Rect::from_min_size(pos2(x, at.y), *size);
-        x = r.right() + space::S;
+    for ((a, size), place) in v.actions.iter().zip(&lay.sizes).zip(&lay.places) {
+        let r = Rect::from_min_size(at + *place, *size);
         let part = format!("action.{}", a.name);
         let hint = v.hint(a);
         let bt = button_text(a, hint.as_deref());
@@ -939,18 +989,13 @@ fn actions(ui: &mut Ui, cx: &mut Ctx<'_, '_>, v: &DialogView, at: Pos2, w: f32) 
             cx.events.push(Event::Action(a.name.clone()));
         }
     }
-    if let Some((reason, inline)) = &lay.reason {
+    if let Some((reason, place, inline)) = &lay.reason {
         let c = p.text2;
-        if *inline {
-            let left = x - space::S + space::M;
-            let g = ux_side::elided(ui, reason, &font(text::CAPTION), c, at.x + w - left);
-            let r = ux_side::put(ui.painter(), g, left, at.y, control::HEIGHT, c);
-            crate::anchors::record(ui.ctx(), cx.anchor("reason"), crate::anchors::Anchor { visual: r, hit: None, text: Some(r) });
-        } else {
-            let g = ux_side::elided(ui, reason, &font(text::CAPTION), c, w);
-            let r = ux_side::put(ui.painter(), g, at.x, at.y + control::HEIGHT + space::XS, text::CAPTION.line, c);
-            crate::anchors::record(ui.ctx(), cx.anchor("reason"), crate::anchors::Anchor { visual: r, hit: None, text: Some(r) });
-        }
+        let room = if *inline { w - place.x } else { w };
+        let h = if *inline { control::HEIGHT } else { text::CAPTION.line };
+        let g = ux_side::elided(ui, reason, &font(text::CAPTION), c, room);
+        let r = ux_side::put(ui.painter(), g, at.x + place.x, at.y + place.y, h, c);
+        crate::anchors::record(ui.ctx(), cx.anchor("reason"), crate::anchors::Anchor { visual: r, hit: None, text: Some(r) });
     }
 }
 
@@ -998,12 +1043,34 @@ fn tab_order(ctx: &egui::Context, v: &DialogView, base: Id) -> Vec<Id> {
         match b {
             Block::Selector(s) if s.menu.is_empty() => {}
             // An embedded region's controls, as it drew them last pass.
-            Block::Embedded { name } => out.extend(ctx.data(|d| d.get_temp::<Vec<Id>>(embed_ids_key(base, name))).unwrap_or_default()),
+            Block::Embedded { name } => out.extend(ctx.data(|d| d.get_temp::<Vec<EmbeddedControl>>(embed_ids_key(base, name))).unwrap_or_default().into_iter().map(|c| c.id)),
             b => out.extend(b.controls().into_iter().map(|n| base.with(format!("field.{n}").as_str()))),
         }
     }
     out.extend(v.actions.iter().map(|a| base.with(format!("action.{}", a.name).as_str())));
     out
+}
+
+/// The controls the dialog's embedded regions drew last pass, in order.
+fn embedded(ctx: &egui::Context, v: &DialogView, base: Id) -> Vec<EmbeddedControl> {
+    v.body
+        .iter()
+        .filter_map(|b| if let Block::Embedded { name } = b { Some(name) } else { None })
+        .flat_map(|name| ctx.data(|d| d.get_temp::<Vec<EmbeddedControl>>(embed_ids_key(base, name))).unwrap_or_default())
+        .collect()
+}
+
+/// What the dialog opens on: the descriptor's rule ([`DialogView::initial_focus`]); a dialog
+/// with no field of its own but an embedded input opens on the first one (unless it needs
+/// explicit activation: then Cancel, as always).
+fn opening_focus(ctx: &egui::Context, v: &DialogView, base: Id) -> Option<Id> {
+    let native_field = v.body.iter().any(|b| matches!(b, Block::Group { value: Value::Controls { controls }, .. } if controls.iter().any(|c| matches!(c, Control::Field { .. }))));
+    if !v.explicit() && !native_field
+        && let Some(c) = embedded(ctx, v, base).into_iter().find(|c| c.kind.is_input())
+    {
+        return Some(c.id);
+    }
+    v.initial_focus().map(|part| base.with(part.as_str()))
 }
 
 /// Shows the dialog `v` over the window: the scrim, the card, the keys. Returns what the user
@@ -1014,6 +1081,8 @@ pub(crate) fn show(ctx: &egui::Context, p: &Palette, v: &DialogView) -> Vec<Even
 
 /// As [`show`], drawing the dialog's embedded regions with `embed`.
 pub(crate) fn show_with(ctx: &egui::Context, p: &Palette, v: &DialogView, mut embed: Option<Embed<'_>>) -> Vec<Event> {
+    // The keyboard the gate held for the open dialog.
+    claim_keys(ctx);
     let base = Id::unique(("ux-dialog", v.id.as_str()));
     let pass = ctx.cumulative_pass_nr();
     let win = ctx.content_rect();
@@ -1026,6 +1095,13 @@ pub(crate) fn show_with(ctx: &egui::Context, p: &Palette, v: &DialogView, mut em
     let mut fresh = false;
     // Opened from a menu's row (gone with the menu): the menu's trigger is the opener.
     let trigger = ctx.data(|d| d.get_temp::<(Id, u64)>(menu_trigger_key())).filter(|(_, at)| at + 2 >= pass).map(|(t, _)| t);
+    let opening = opening_focus(ctx, v, base);
+    // An embedded region tells its controls once it has drawn: until then the opening focus is
+    // not settled (it may be one of them).
+    let measured = v.body.iter().all(|b| match b {
+        Block::Embedded { name } => ctx.data(|d| d.get_temp::<Vec<EmbeddedControl>>(embed_ids_key(base, name)).is_some()),
+        _ => true,
+    });
     let want = ctx.data_mut(|d| {
         let open = d.get_temp_mut_or_default::<Open>(open_key());
         let i = match open.iter().position(|o| o.id == v.id) {
@@ -1034,7 +1110,7 @@ pub(crate) fn show_with(ctx: &egui::Context, p: &Palette, v: &DialogView, mut em
                 if let Some(i) = found {
                     open.remove(i);
                 }
-                let want = v.initial_focus().map(|part| base.with(part.as_str()));
+                let want = opening;
                 open.push(OpenDialog { id: v.id.clone(), opener: trigger.or(focused), last: pass, want, held: None });
                 fresh = true;
                 open.len() - 1
@@ -1042,7 +1118,11 @@ pub(crate) fn show_with(ctx: &egui::Context, p: &Palette, v: &DialogView, mut em
         };
         let o = &mut open[i];
         o.last = pass;
-        if o.want.is_some() && (o.want == focused || tabbed) {
+        // Still opening: the target may have moved (an embedded region told its controls).
+        if o.want.is_some() && !tabbed {
+            o.want = opening;
+        }
+        if o.want.is_some() && ((o.want == focused && measured) || tabbed) {
             o.want = None;
         }
         // An Esc this pass dropped the focus (egui does on any Esc): back where it was, unless
@@ -1113,15 +1193,16 @@ pub(crate) fn show_with(ctx: &egui::Context, p: &Palette, v: &DialogView, mut em
     // a new line, or another control has the focus (Enter presses that one).
     if !menu_open && ctx.input(|i| i.key_pressed(egui::Key::Enter) && i.modifiers.is_none()) {
         // Single-line fields take Enter as the dialog's; every other part presses itself.
+        let emb = embedded(ctx, v, base);
         let in_field = v.body.iter().any(|b| match b {
             Block::Group { value: Value::Controls { controls }, .. } => controls.iter().any(|c| matches!(c, Control::Field { name, lines, .. } if *lines <= 1 && is(format!("field.{name}")))),
             _ => false,
-        });
+        }) || emb.iter().any(|c| matches!(c.kind, EmbedKind::Field { lines } if lines <= 1) && Some(c.id) == focused);
         let other = !in_field && tab_order(ctx, v, base).into_iter().any(|id| Some(id) == focused) && !v.enter_candidate().is_some_and(|a| is(format!("action.{a}")));
         let multiline = v.body.iter().any(|b| match b {
             Block::Group { value: Value::Controls { controls }, .. } => controls.iter().any(|c| matches!(c, Control::Field { name, lines, .. } if *lines > 1 && is(format!("field.{name}")))),
             _ => false,
-        });
+        }) || emb.iter().any(|c| matches!(c.kind, EmbedKind::Field { lines } if lines > 1) && Some(c.id) == focused);
         let bare = !v.enter_chord().ctrl;
         if !multiline && !other {
             // The candidate, enabled or not: the caller checks it after this batch's edits.
@@ -1152,6 +1233,7 @@ pub(crate) fn show_with(ctx: &egui::Context, p: &Palette, v: &DialogView, mut em
         let ppp = ui.ctx().pixels_per_point();
         let min = win.center() - sz.card / 2.0;
         let rect = Rect::from_min_size(pos2((min.x * ppp).round() / ppp, (min.y * ppp).round() / ppp), sz.card);
+        ui.data_mut(|d| d.insert_temp(base.with("card").with("rect"), rect));
         // The card is drawn in its own Ui, whose node is the modal dialog — named, described —
         // and owns every control of the card (egui parents a widget's node to its Ui's).
         ui.scope_builder(egui::UiBuilder::new().max_rect(rect).id_salt("dialog-node"), |ui| {
@@ -1195,6 +1277,64 @@ pub(crate) fn any_open(ctx: &egui::Context) -> bool {
     let pass = ctx.cumulative_pass_nr();
     ctx.data(|d| d.get_temp::<Open>(open_key())).is_some_and(|o| o.iter().any(|o| o.last + 1 >= pass))
 }
+
+// ── The keyboard gate ────────────────────────────────────────────────────────────────────────
+
+fn held_key() -> Id {
+    Id::unique("ux-dialog-held-keys")
+}
+
+/// Whether `e` is keyboard input: a key, text, a paste, a copy or cut, IME composition.
+fn is_keyboard(e: &egui::Event) -> bool {
+    matches!(e, egui::Event::Key { .. } | egui::Event::Text(_) | egui::Event::Paste(_) | egui::Event::Copy | egui::Event::Cut | egui::Event::Ime(_))
+}
+
+/// The paste chord: it still reaches the window's dispatcher, which reads the clipboard; the
+/// text then arrives as a paste event — held, and handed to the dialog's field.
+fn is_paste_chord(e: &egui::Event) -> bool {
+    matches!(e, egui::Event::Key { key: egui::Key::V, modifiers, .. } if modifiers.command && !modifiers.alt)
+        || matches!(e, egui::Event::Key { key: egui::Key::Paste, .. })
+        || matches!(e, egui::Event::Key { key: egui::Key::Insert, modifiers, .. } if modifiers.shift)
+}
+
+/// **The one gate for the keyboard while a dialog is open.** Called once, first thing in the
+/// window's frame: if a dialog is open, every keyboard event leaves the input, held for the
+/// dialog. Nothing drawn before or around the dialog can read or consume a key it never sees —
+/// no shortcut, no selection, no shell handler, whether or not it checks for a dialog. The
+/// host gives them back ([`claim_keys`]) when it draws the open dialog.
+pub(crate) fn hold_keys(ctx: &egui::Context) {
+    if !any_open(ctx) {
+        return;
+    }
+    let held: Vec<egui::Event> = ctx.input_mut(|i| {
+        let (held, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut i.events).into_iter().partition(|e| is_keyboard(e) && !is_paste_chord(e));
+        i.events = rest;
+        held
+    });
+    if !held.is_empty() {
+        ctx.data_mut(|d| d.insert_temp(held_key(), held));
+    }
+}
+
+/// Gives the held keyboard events back (to the open dialog, about to read them). The host
+/// calls it as it draws a dialog; a dialog that reads keys before it is drawn (the calendar)
+/// calls it first.
+pub(crate) fn claim_keys(ctx: &egui::Context) {
+    let held = ctx.data_mut(|d| {
+        let h = d.get_temp::<Vec<egui::Event>>(held_key());
+        d.remove::<Vec<egui::Event>>(held_key());
+        h
+    });
+    if let Some(mut held) = held {
+        ctx.input_mut(|i| {
+            held.append(&mut i.events);
+            i.events = held;
+        });
+        // The menus learn whether the last input was a key from what they can see.
+        ux_side::note_input(ctx);
+    }
+}
+
 
 /// Notes that the menu of `trigger` (a row, a button) is open this pass: a dialog one of its
 /// rows opens gives the focus back to the trigger, the menu's row being gone.
