@@ -148,6 +148,23 @@ pub(super) fn upkeep(app: &mut YaacApp, target: Option<&TargetId>) {
     }
 }
 
+fn native_preferences(app: &YaacApp, page: Page) -> Option<model::preferences::PreferencesPage> {
+    use model::preferences as preferences;
+    if app.ui.platform == yaac_core::input::Platform::Android { return None }
+    Some(match page {
+        Page::Notifications => preferences::notifications(app.client.state.hub.notifications),
+        Page::Terminal => preferences::terminal(app.ui.terminal),
+        Page::Approvals => preferences::approvals(&app.client.state),
+        Page::Window => preferences::window(preferences::WindowInput {
+            host: host(app), built: crate::display::built(), tray_supported: app.shell.has_tray(),
+            tray_on_close: app.ui.tray_on_close, voice_language: &app.ui.voice_language,
+            device_language: crate::voice_language::device().as_deref(),
+            display: &app.display.file, in_use: &app.display.in_use, started_with: app.display.started_with,
+        }),
+        _ => return None,
+    })
+}
+
 pub(super) fn view(app: &YaacApp, target: Option<&TargetId>) -> Value {
     if !app.ui.settings && matches!(app.client.state.hub.outcome, HelloOutcome::WindowOutdated { .. } | HelloOutcome::HubOutdated { .. }) {
         let message = match &app.client.state.hub.outcome {
@@ -225,7 +242,12 @@ pub(super) fn view(app: &YaacApp, target: Option<&TargetId>) -> Value {
     };
     with(
         content,
-        json!({ "mode": "settings", "page": page.label().to_ascii_lowercase(), "theme": app.ui.theme.id() }),
+        json!({
+            "mode": "settings", "page": page.label().to_ascii_lowercase(), "title": page.label(), "theme": app.ui.theme.id(),
+            "pageSelector": model::PAGE_SELECTOR_LABEL,
+            "pages": Page::ALL.map(|page| json!({ "id": page.label().to_ascii_lowercase(), "label": page.label() })),
+            "preferences": native_preferences(app, page),
+        }),
     )
 }
 

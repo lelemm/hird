@@ -5,21 +5,24 @@
              Focusable="True"
              UseLayoutRounding="True" SnapsToDevicePixels="True"
              PreviewKeyDown="HandleKey" PreviewMouseDown="HandleMouse">
-    <Grid Background="{DynamicResource YaacCanvas}"
+    <Grid x:Name="SettingsRoot" SizeChanged="SettingsSizeChanged" Background="{DynamicResource YaacCanvas}"
           TextElement.Foreground="{DynamicResource YaacText}">
         <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="220"/>
+            <ColumnDefinition x:Name="NavigationColumn" Width="{DynamicResource Design.settings.navWidth.grid}"/>
             <ColumnDefinition Width="*"/>
         </Grid.ColumnDefinitions>
         <Border x:Name="Navigation" Background="{DynamicResource YaacPanel}"
                 BorderBrush="{DynamicResource YaacRule}" BorderThickness="0,0,1,0">
-            <DockPanel Margin="12,7,12,0">
+            <DockPanel Margin="8,4,8,0">
                 <Button DockPanel.Dock="Top" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
-                        Padding="10,4" Margin="0,0,0,14" Click="CloseClicked" shell:WindowChrome.IsHitTestVisibleInChrome="True"
+                        Style="{StaticResource YaacQuietButton}" Height="{DynamicResource Design.control.height}"
+                        Padding="{DynamicResource Design.row.padX.horizontal}" Margin="{DynamicResource Design.space.s.bottom}" Click="CloseClicked" shell:WindowChrome.IsHitTestVisibleInChrome="True"
                         AutomationProperties.Name="Back to threads" ToolTip="Esc">
                     <StackPanel Orientation="Horizontal">
                         <TextBlock Text="←" Margin="0,0,7,0"/>
                         <TextBlock Text="Back to threads"/>
+                        <TextBlock Text="Esc" Foreground="{DynamicResource YaacMuted}"
+                                   Margin="{DynamicResource Design.space.s.left}" FontSize="{DynamicResource Design.type.caption.size}" />
                     </StackPanel>
                 </Button>
                 <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
@@ -29,11 +32,37 @@
                 </ScrollViewer>
             </DockPanel>
         </Border>
+        <StackPanel x:Name="CompactSettingsHeader" Grid.ColumnSpan="2" VerticalAlignment="Top" Visibility="Collapsed">
+            <Button x:Name="CompactSettingsBack" HorizontalAlignment="Left" Margin="8,4,0,0"
+                    Style="{StaticResource YaacQuietButton}" Click="CloseClicked" Height="{DynamicResource Design.control.height}"
+                    AutomationProperties.Name="Back to threads" AutomationProperties.AutomationId="settings.back"
+                    shell:WindowChrome.IsHitTestVisibleInChrome="True">
+                <StackPanel Orientation="Horizontal">
+                    <TextBlock Text="←  Back to threads"/>
+                    <TextBlock Text="Esc" Foreground="{DynamicResource YaacMuted}"
+                               Margin="{DynamicResource Design.space.s.left}" FontSize="{DynamicResource Design.type.caption.size}" />
+                </StackPanel>
+            </Button>
+            <Button x:Name="CompactSettingsPage" Margin="12,12,0,0" HorizontalAlignment="Left"
+                    HorizontalContentAlignment="Left" Width="{DynamicResource Design.settings.navWidth}"
+                    Height="{DynamicResource Design.control.height}" Style="{StaticResource YaacQuietButton}"
+                    AutomationProperties.Name="Settings page" AutomationProperties.AutomationId="settings.page-selector"
+                    Click="CompactPageClicked">
+                <StackPanel Orientation="Horizontal">
+                    <TextBlock x:Name="CompactPageLabel" Foreground="{DynamicResource YaacMuted}" />
+                    <TextBlock x:Name="CompactPageValue" Margin="{DynamicResource Design.space.s.left}" />
+                </StackPanel>
+            </Button>
+        </StackPanel>
         <ScrollViewer x:Name="Scroller" Grid.Column="1" VerticalScrollBarVisibility="Auto"
                       HorizontalScrollBarVisibility="Disabled" Focusable="False"
                       PreviewMouseWheel="HandleScrollInput">
             <ContentControl x:Name="SurfaceHost" HorizontalContentAlignment="Stretch"
                             VerticalContentAlignment="Stretch" Focusable="False"/>
         </ScrollViewer>
+        <Grid x:Name="SettingsMenuLayer" Grid.ColumnSpan="2" Panel.ZIndex="1" Visibility="Collapsed">
+            <Border Background="Transparent" MouseLeftButtonDown="DismissSettingsMenuClicked" />
+            <Canvas x:Name="SettingsMenuCanvas" ClipToBounds="True" />
+        </Grid>
     </Grid>
 </UserControl>

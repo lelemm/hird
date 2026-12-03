@@ -19,8 +19,9 @@ public partial class SettingsView : UserControl
 
     public bool IsRecordingShortcut => capturing is not null;
 
-    private static readonly string[] PageIds =
-        ["targets", "providers", "skills", "approvals", "appearance", "window", "android", "keyboard", "terminal", "notifications", "hubs", "advanced", "about"];
+    private (string Id, string Label)[] pages = [];
+    private string modeShown = "hidden";
+    private string activePage = "";
 
     private readonly Dictionary<string, Surface> surfaces = new(StringComparer.Ordinal);
     private Surface? current;
@@ -32,13 +33,13 @@ public partial class SettingsView : UserControl
     public SettingsView()
     {
         InitializeComponent();
-        foreach (var id in PageIds)
-            Pages.Items.Add(new ListBoxItem { Content = PageTitle(id), Tag = id });
-
         IsVisibleChanged += (_, _) =>
         {
             if (!IsVisible)
+            {
+                DismissSettingsMenu();
                 ClearSensitiveInputs();
+            }
             else if (current?.Mode == "firstRun")
                 FocusFirstRun();
         };
@@ -59,19 +60,34 @@ public partial class SettingsView : UserControl
             "updateNeeded" => "updateNeeded",
             _ => "settings"
         };
-        var page = Str(view, "page").ToLowerInvariant();
-        if (!PageIds.Contains(page))
-            page = "targets";
-
+        var page = Str(view, "page");
+        modeShown = mode;
         closeAllowed = Flag(view, "closeAllowed", true);
         settingPage = true;
-        Navigation.Visibility = mode == "settings" ? Visibility.Visible : Visibility.Collapsed;
-        Scroller.Margin = new Thickness(0, mode == "settings" ? 42 : 0, 0, 0);
-        Grid.SetColumn(Scroller, mode == "settings" ? 1 : 0);
-        Grid.SetColumnSpan(Scroller, mode == "settings" ? 1 : 2);
         if (mode == "settings")
-            Pages.SelectedIndex = Array.IndexOf(PageIds, page);
+        {
+            var descriptors = view.Value("pages").Elements().Select(row => (Str(row, "id"), Str(row, "label"))).ToArray();
+            if (!descriptors.SequenceEqual(pages))
+            {
+                pages = descriptors;
+                Pages.Items.Clear();
+                foreach (var entry in pages)
+                {
+                    var row = new ListBoxItem { Content = entry.Label, Tag = entry.Id };
+                    row.SetResourceReference(HeightProperty, "Design.row.one");
+                    row.SetResourceReference(FontSizeProperty, "Design.type.ui.size");
+                    AutomationProperties.SetAutomationId(row, "settings.nav." + entry.Id);
+                    Pages.Items.Add(row);
+                }
+            }
+            if (activePage != page) DismissSettingsMenu();
+            activePage = page;
+            Pages.SelectedIndex = Array.FindIndex(pages, entry => entry.Id == page);
+            CompactPageLabel.Text = Str(view, "pageSelector");
+            CompactPageValue.Text = Str(view, "title");
+        }
         settingPage = false;
+        UpdateSettingsNavigation(ActualWidth);
 
         var key = mode == "settings" ? page : mode;
         if (!surfaces.TryGetValue(key, out var next))
@@ -80,9 +96,11 @@ public partial class SettingsView : UserControl
             surfaces.Add(key, next);
         }
 
-        next.Apply(view, mode == "settings" ? PageTitle(page) : mode == "firstRun" ? "YAAC" : "Update YAAC");
+        if (mode == "settings") SetSettingsWidth(next, ActualWidth - NavigationColumn.Width.Value);
+        next.Apply(view, mode == "settings" ? Str(view, "title") : mode == "firstRun" ? "YAAC" : "Update YAAC");
         if (current == next)
             return;
+        if (view.Value("preferences").ValueKind != JsonValueKind.Object) preferenceRows.Clear();
 
         if (current is not null)
         {
@@ -149,6 +167,12 @@ public partial class SettingsView : UserControl
     {
         var key = e.Key == Key.System ? e.SystemKey : e.Key;
         var modifiers = Keyboard.Modifiers;
+        if (key == Key.Escape && SettingsMenuLayer.Visibility == Visibility.Visible)
+        {
+            DismissSettingsMenu();
+            e.Handled = true;
+            return;
+        }
         if (capturing is not null)
         {
             e.Handled = true;
@@ -314,7 +338,6 @@ public partial class SettingsView : UserControl
         return null;
     }
 
-    private static string PageTitle(string id) => char.ToUpperInvariant(id[0]) + id[1..];
 
     private static JsonElement Prop(JsonElement json, string property) =>
         json.ValueKind == JsonValueKind.Object && json.TryGetProperty(property, out var value) ? value : default;

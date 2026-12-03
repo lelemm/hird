@@ -68,6 +68,7 @@ public partial class SettingsView
         private readonly Panel sectionHost;
         private readonly Dictionary<string, Section> sections = new(StringComparer.Ordinal);
         private readonly Row header;
+        private string? preferencesSignature;
 
         public StackPanel Root { get; }
         public string Mode { get; }
@@ -83,6 +84,16 @@ public partial class SettingsView
                 MaxWidth = settings ? 1012 : 1160,
                 Margin = settings ? new Thickness(36, 22, 36, 30) : new Thickness(28, 54, 28, 24)
             };
+            if (settings)
+            {
+                Root.HorizontalAlignment = HorizontalAlignment.Left;
+                Root.SetResourceReference(MaxWidthProperty, "Design.shell.columnMax");
+                Root.SetResourceReference(MarginProperty, "Design.space.xl.thickness");
+                title.SetResourceReference(TextBlock.FontSizeProperty, "Design.type.title.size");
+                title.SetResourceReference(TextBlock.LineHeightProperty, "Design.type.title.line");
+                title.FontWeight = FontWeights.Bold;
+                title.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
+            }
             var intro = new StackPanel { Margin = new Thickness(0, 0, 0, settings ? 2 : 24) };
             if (!settings)
             {
@@ -133,6 +144,18 @@ public partial class SettingsView
             owner.SayDetail(detail, Str(view, "detail"));
             owner.SayDetail(footer, Str(view, "footer"));
             header.Apply(view, actionsOnly: true, reverseActions: Mode == "settings");
+            if (view.Value("preferences") is { ValueKind: JsonValueKind.Object } preferences)
+            {
+                title.Margin = new Thickness();
+                detail.Visibility = Visibility.Collapsed;
+                if (preferences.GetRawText() != preferencesSignature || owner.current != this)
+                {
+                    preferencesSignature = preferences.GetRawText();
+                    owner.DismissSettingsMenu();
+                    owner.RenderPreferences(preferences, sectionHost);
+                }
+                return;
+            }
             Arrange(sectionHost, sections, Items(view, "sections"), item => Str(item, "id"),
                 _ => new Section(owner, Mode == "firstRun"), (section, item) => section.Apply(item),
                 section => section.Root, section => section.Detach());
