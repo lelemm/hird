@@ -1,0 +1,1635 @@
+//! Targets layout and its bindings to the desktop controller.
+
+use std::sync::mpsc;
+
+use egui::{Id, Rect, Response, Sense, Ui, pos2, vec2};
+use yaac_core::attention::Mark;
+use yaac_core::design::sheet::{ButtonVariant, SelectorStyle};
+use yaac_core::design::{Type, control, depth, icon, line, menu, radius, row, space, text};
+use yaac_core::settings::targets_page::{
+    self as model, ActionId, ActionStyle, ActionView, Confirmation, DistroControl, Field, FieldId,
+    Flow, Row, RowKind, Section, SectionId, Status, Step, Tone,
+};
+use yaac_core::ssh_setup::{Credential, Phase, Revoke, RevokePhase, SignInMethod, SshConn};
+use yaac_protocol::TargetId;
+use yaac_protocol::attach::{SshTransport, TargetTransport, WslTransport};
+
+use super::{RevokePanel, SshPanel, read_ssh_config_hosts};
+use crate::anchors::Anchor;
+use crate::app::{Action, Menu, YaacApp};
+use crate::theme::Palette;
+use crate::{ux, ux_dialog, ux_side};
+
+#[derive(Debug)]
+pub(super) struct PendingConfirmation {
+    view: Confirmation,
+    target: Option<TargetId>,
+}
+
+pub(super) fn show(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
+    poll_import(app);
+    record_ready(app, actions);
+    if app.ui.set.wsl_add_open
+        && app.ui.menu.is_none()
+        && app.ui.set.target_confirmation.is_none()
+        && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+    {
+        close_distro(ui, app);
+    }
+    if !app.ui.set.wsl_add_open {
+        ui.data_mut(|data| data.remove::<bool>(Id::unique("settings.distroFocused")));
+    }
+    let distro = app.ui.set.wsl_add_open.then_some(model::DistroInput {
+        distro: &app.ui.set.wsl_distro,
+        user: &app.ui.set.wsl_user,
+    });
+    let view = model::targets_page(&app.client.state, app.host_windows, distro, flow_view(app));
+    let p = app.p;
+    ui.spacing_mut().item_spacing = vec2(space::S, 0.0);
+    heading(ui, &p, &view.title, text::TITLE, "settings.title");
+    ui.add_space(space::SECTION_GAP);
+    let last = view.sections.len().saturating_sub(1);
+    for (index, section) in view.sections.iter().enumerate() {
+        section_header(ui, app, section);
+        ui.add_space(space::S);
+        let columns = Columns::new(ui, section);
+        for row in &section.rows {
+            target_row(ui, app, actions, row, &columns);
+        }
+        if let Some(note) = &section.note {
+            if !section.rows.is_empty() {
+                ui.add_space(space::S);
+            }
+            paragraph(ui, &p, note, text::CAPTION);
+        }
+        if section.id == SectionId::Ssh {
+            if let Some(ref flow) = view.ssh_flow {
+                ui.add_space(space::L);
+                inline_flow(ui, app, actions, flow);
+            } else {
+                reset_flow_focus(ui);
+            }
+        }
+        if section.id == SectionId::Wsl
+            && let Some(add) = &view.add_distro
+        {
+            ui.add_space(space::L);
+            add_distro(ui, app, actions, add);
+        }
+        if index != last {
+            ui.add_space(space::SECTION_GAP);
+        }
+    }
+    confirmation(ui, app, actions);
+}
+
+fn heading(ui: &mut Ui, p: &Palette, value: &str, font: Type, id: &str) {
+    let width = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(vec2(width, font.line), Sense::hover());
+    let painted = single_line(ui, rect, value, font, p.text, false);
+    ux_side::record_visible(
+        ui,
+        id,
+        Anchor {
+            visual: rect,
+            hit: None,
+            text: Some(painted),
+        },
+    );
+}
+
+fn single_line(
+    ui: &Ui,
+    rect: Rect,
+    value: &str,
+    font: Type,
+    color: egui::Color32,
+    right: bool,
+) -> Rect {
+    let line = ux_side::elided(ui, value, &ux::font(font), color, rect.width().max(1.0));
+    if right {
+        ux_side::put_right(
+            ui.painter(),
+            line,
+            rect.right(),
+            rect.top(),
+            rect.height(),
+            color,
+        )
+    } else {
+        ux_side::put(
+            ui.painter(),
+            line,
+            rect.left(),
+            rect.top(),
+            rect.height(),
+            color,
+        )
+    }
+}
+
+fn paragraph(ui: &mut Ui, p: &Palette, value: &str, font: Type) -> Response {
+    ui.add(
+        egui::Label::new(egui::RichText::new(value).font(ux::font(font)).color(
+            if font == text::CAPTION {
+                p.text2
+            } else {
+                p.text
+            },
+        ))
+        .wrap(),
+    )
+}
+
+fn section_header(ui: &mut Ui, app: &mut YaacApp, section: &Section) {
+    let p = app.p;
+    let id = format!("settings.section.{}", section.id.as_str());
+    let id = id.as_str();
+    if section.actions.is_empty() {
+        heading(ui, &p, &section.title, text::SECTION, id);
+        return;
+    }
+    let controls: f32 = section
+        .actions
+        .iter()
+        .map(|a| ux::button_size(ui, &button_text(a)).x + space::S)
+        .sum();
+    if ui.available_width() > controls + space::XXL * 2.0 {
+        let (rect, _) =
+            ui.allocate_exact_size(vec2(ui.available_width(), control::HEIGHT), Sense::hover());
+        let painted = single_line(ui, rect, &section.title, text::SECTION, p.text, false);
+        ux_side::record_visible(
+            ui,
+            id,
+            Anchor {
+                visual: rect,
+                hit: None,
+                text: Some(painted),
+            },
+        );
+        let mut x = rect.right() - controls + space::S;
+        for action in &section.actions {
+            let size = ux::button_size(ui, &button_text(action));
+            let hit = Rect::from_min_size(pos2(x, rect.top()), size);
+            if action_at(
+                ui,
+                &p,
+                action,
+                &format!("{id}.action.{}", action.id.as_str()),
+                hit,
+            )
+            .clicked()
+                && action.enabled
+            {
+                open_header_action(ui, app, action.id);
+            }
+            x += size.x + space::S;
+        }
+    } else {
+        heading(ui, &p, &section.title, text::SECTION, id);
+        ui.horizontal_wrapped(|ui| {
+            for action in &section.actions {
+                if action_button(ui, &p, action, id).clicked() && action.enabled {
+                    open_header_action(ui, app, action.id);
+                }
+            }
+        });
+    }
+}
+
+fn button_text(action: &ActionView) -> ux::ButtonText<'_> {
+    ux::ButtonText {
+        variant: match (action.style, action.enabled) {
+            (ActionStyle::Primary, true) => ButtonVariant::Primary,
+            (ActionStyle::Danger, true) => ButtonVariant::Danger,
+            _ => ButtonVariant::Quiet,
+        },
+        label: &action.label,
+        hint: action.key_hint.as_deref(),
+    }
+}
+
+fn action_button(ui: &mut Ui, p: &Palette, action: &ActionView, prefix: &str) -> Response {
+    let size = ux::button_size(ui, &button_text(action));
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let id = format!("{prefix}.action.{}", action.id.as_str());
+    action_at(ui, p, action, &id, rect)
+}
+
+fn action_at(ui: &Ui, p: &Palette, action: &ActionView, id: &str, rect: Rect) -> Response {
+    let sense = if action.enabled {
+        Sense::click()
+    } else {
+        Sense::focusable_noninteractive()
+    };
+    let response = ui.interact(rect, Id::unique(id), sense);
+    response.widget_info(|| {
+        let mut info = egui::WidgetInfo::labeled(egui::Role::Button, action.enabled, &action.label);
+        info.hint_text.clone_from(&action.reason);
+        info
+    });
+    let mut state = ux_side::state(&response, id);
+    state.disabled |= !action.enabled;
+    let painted = ux::paint_button(ui, p, rect, state, &button_text(action));
+    if state.focused && state.disabled {
+        ux::focus_ring(ui.painter(), rect, p.focus);
+    }
+    ux_side::record_visible(ui, id, painted);
+    if response.gained_focus() {
+        response.scroll_to_me(None);
+    }
+    if let Some(reason) = &action.reason {
+        tip(ui, p, &response, id, reason, state.focused || state.open);
+    }
+    response
+}
+
+fn tip(ui: &Ui, p: &Palette, response: &Response, id: &str, reason: &str, show: bool) {
+    if !ui.clip_rect().intersects(response.rect) {
+        return;
+    }
+    if show {
+        egui::Tooltip::always_open(
+            ui.ctx().clone(),
+            ui.layer_id(),
+            ui.make_persistent_id((id, "reason")),
+            response.rect,
+        )
+        .show(|ui| {
+            let response = paragraph(ui, p, reason, text::CAPTION);
+            ux_side::record_visible(
+                ui,
+                format!("{id}.reason"),
+                Anchor {
+                    visual: response.rect,
+                    hit: None,
+                    text: Some(response.rect),
+                },
+            );
+        });
+    } else {
+        response.clone().on_hover_text(reason);
+    }
+}
+
+struct Columns {
+    status: f32,
+    actions: Vec<(ActionId, f32)>,
+    stacked: bool,
+}
+
+impl Columns {
+    fn new(ui: &Ui, section: &Section) -> Self {
+        let mut actions = Vec::new();
+        // Set up and Revoke share a slot, independently of the presence of Retry or Remove.
+        for ids in [
+            &[ActionId::Retry][..],
+            &[ActionId::Revoke, ActionId::SetUp],
+            &[ActionId::UpdateDaemon],
+            &[ActionId::Remove],
+        ] {
+            let width = section
+                .rows
+                .iter()
+                .flat_map(|row| &row.actions)
+                .filter(|action| ids.contains(&action.id))
+                .map(|action| ux::button_size(ui, &button_text(action)).x)
+                .fold(0.0, f32::max);
+            if width > 0.0 {
+                actions.push((ids[0], width));
+            }
+        }
+        let status = section
+            .rows
+            .iter()
+            .filter_map(|row| row.status.as_ref())
+            .map(|s| ux_side::width(ui, &s.text, ux::font(text::UI)))
+            .fold(0.0, f32::max)
+            .ceil();
+        let controls: f32 =
+            actions.iter().map(|(_, width)| width).sum::<f32>() + control::TOGGLE_W + space::L;
+        let stacked = ui.available_width() < controls + status + space::L * 2.0 + space::XXL * 4.0;
+        Self {
+            status,
+            actions,
+            stacked,
+        }
+    }
+}
+
+fn target_row(
+    ui: &mut Ui,
+    app: &mut YaacApp,
+    actions: &mut Vec<Action>,
+    row: &Row,
+    columns: &Columns,
+) {
+    let p = app.p;
+    let id = format!("settings.row.{}", row.id);
+    let width = ui.available_width();
+    let controls_width: f32 = columns.actions.iter().map(|(_, w)| w).sum();
+    let toggle_x = width - control::TOGGLE_W;
+    let actions_x = toggle_x - space::L - controls_width;
+    let status_x = if columns.stacked {
+        width
+    } else {
+        actions_x - space::L
+    };
+    let name_width = (status_x - columns.status - space::L).max(space::XXL);
+    let name_font = if row.kind == RowKind::WslIntegration {
+        text::UI
+    } else {
+        text::ROW_TITLE
+    };
+    let name = ux_dialog::wrapped(ui, &row.name, name_font, p.text, name_width);
+    let caption_height = row.caption.as_ref().map_or(0.0, |_| text::CAPTION.line);
+    let name_height = name.rows.len().max(1) as f32 * text::UI.line;
+    let name_row = (if row.caption.is_some() {
+        row::TWO
+    } else {
+        row::ONE
+    }) + name_height
+        - text::UI.line;
+    let controls_row = if columns.stacked { row::ONE } else { 0.0 };
+    let (full, _) = ui.allocate_exact_size(vec2(width, name_row + controls_row), Sense::hover());
+    let toggle_left = full.left() + toggle_x;
+    let actions_left = full.left() + actions_x;
+    let status_right = full.left() + status_x;
+    let status_left = status_right - columns.status;
+    let control_y = full.bottom()
+        - (if columns.stacked {
+            controls_row
+        } else {
+            name_row
+        }) / 2.0;
+    let name_top = full.top() + (name_row - name_height - caption_height) / 2.0;
+    let label = Rect::from_min_size(pos2(full.left(), name_top), name.size());
+    ui.painter().galley(label.min, name, p.text);
+    if let Some(caption) = &row.caption {
+        let caption_width = if columns.stacked {
+            full.width()
+        } else {
+            name_width
+        };
+        let caption_box = Rect::from_min_size(
+            pos2(full.left(), name_top + name_height),
+            vec2(caption_width, text::CAPTION.line),
+        );
+        let caption_ink = single_line(ui, caption_box, caption, text::CAPTION, p.text2, false);
+        if ux_side::width(ui, caption, ux::font(text::CAPTION)) > caption_box.width() {
+            ui.interact(caption_ink, Id::unique((&id, "caption")), Sense::hover())
+                .on_hover_text(caption);
+        }
+    }
+    ux_side::record_visible(
+        ui,
+        &id,
+        Anchor {
+            visual: full,
+            hit: None,
+            text: Some(label),
+        },
+    );
+    if let Some(status) = &row.status {
+        let top = name_top;
+        let ink = if status.tone == Tone::Muted {
+            p.text2
+        } else {
+            p.text
+        };
+        let status_box = Rect::from_min_max(
+            pos2(status_left, top),
+            pos2(status_right, top + text::UI.line),
+        );
+        let painted = single_line(ui, status_box, &status.text, text::UI, ink, true);
+        ux_side::record_visible(
+            ui,
+            format!("{id}.status"),
+            Anchor {
+                visual: status_box,
+                hit: None,
+                text: Some(painted),
+            },
+        );
+    }
+    if let Some(on) = row.toggle {
+        let hit = ux::toggle_hit(toggle_left - space::XS, control_y);
+        let toggle_id = format!("{id}.toggle");
+        let response = ui.interact(hit, Id::unique(&toggle_id), Sense::click());
+        response
+            .widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, &row.name));
+        ux_side::record_visible(
+            ui,
+            toggle_id.clone(),
+            ux::paint_toggle(
+                ui.painter(),
+                &p,
+                hit,
+                ux_side::state(&response, &toggle_id),
+                on,
+            ),
+        );
+        if response.gained_focus() {
+            response.scroll_to_me(None);
+        }
+        if response
+            .on_hover_text(if on { "Disable" } else { "Enable" })
+            .clicked()
+        {
+            actions.push(match &row.target {
+                Some(target) => Action::TargetEnabled(target.clone(), !on),
+                None => Action::WslOn(!on),
+            });
+        }
+    }
+    let mut x = actions_left;
+    for &(slot, width) in &columns.actions {
+        if let Some(action) = row.actions.iter().find(|action| {
+            action.id == slot || (slot == ActionId::Revoke && action.id == ActionId::SetUp)
+        }) {
+            let size = ux::button_size(ui, &button_text(action));
+            let hit = Rect::from_min_size(pos2(x + width - size.x, control_y - size.y / 2.0), size);
+            let response = action_at(
+                ui,
+                &p,
+                action,
+                &format!("{id}.action.{}", action.id.as_str()),
+                hit,
+            );
+            if response.clicked()
+                && action.enabled
+                && let Some(target) = &row.target
+            {
+                target_action(ui, app, actions, target, action, response.id);
+            }
+        }
+        x += width;
+    }
+}
+
+fn target_action(
+    ui: &Ui,
+    app: &mut YaacApp,
+    actions: &mut Vec<Action>,
+    target: &TargetId,
+    action: &ActionView,
+    opener: Id,
+) {
+    if let Some(confirm) = &action.confirm {
+        ui.memory_mut(|mem| mem.request_focus(opener));
+        app.ui.set.target_confirmation = Some(PendingConfirmation {
+            view: (**confirm).clone(),
+            target: Some(target.clone()),
+        });
+        return;
+    }
+    match action.id {
+        ActionId::Retry => actions.push(Action::Retry(target.clone())),
+        ActionId::UpdateDaemon => actions.push(Action::UpdateDaemon(target.clone())),
+        ActionId::SetUp => {
+            if let Some(entry) = app.client.state.target(target)
+                && let TargetTransport::Ssh(transport) = &entry.entry.transport
+            {
+                app.ui.set.ssh = Some(SshPanel::new(
+                    app.now(),
+                    Some((target.clone(), transport, entry.entry.name.as_str())),
+                ));
+                app.ui.set.revoke = None;
+                app.ui.set.ssh_config_hosts = None;
+                app.ui.set.ssh_import = None;
+                reset_flow_focus(ui);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn close_distro(ui: &Ui, app: &mut YaacApp) {
+    app.ui.set.wsl_add_open = false;
+    app.ui.set.wsl_distro.clear();
+    app.ui.set.wsl_user.clear();
+    ui.memory_mut(|mem| mem.request_focus(Id::unique("settings.section.wsl.action.openDistro")));
+    ui.ctx().request_repaint();
+}
+
+fn add_distro(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>, view: &model::AddDistro) {
+    let prefix = "settings.flow.addDistro";
+    let p = app.p;
+    let focus_key = Id::unique("settings.distroFocused");
+    let focus = !matches!(view.picker, DistroControl::Loading)
+        && ui.data_mut(|data| {
+            let focus = data.get_temp::<bool>(focus_key).is_none();
+            data.insert_temp(focus_key, true);
+            focus
+        });
+    let top = ui.next_widget_position();
+    let mut submitted = false;
+    let mut field_enter = false;
+    let width = ((ui.available_width() - space::S) / 2.0).min(space::XXL * 7.0);
+    ui.horizontal_top(|ui| {
+        ui.vertical(|ui| match &view.picker {
+            DistroControl::Typed { .. } => {
+                let response = edit_field(
+                    ui,
+                    &p,
+                    prefix,
+                    &view.distro,
+                    width,
+                    &mut app.ui.set.wsl_distro,
+                );
+                field_enter |=
+                    response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            }
+            _ => distro_choice(ui, app, view, prefix, width),
+        });
+        ui.vertical(|ui| {
+            let response = edit_field(ui, &p, prefix, &view.user, width, &mut app.ui.set.wsl_user);
+            field_enter |= response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        });
+    });
+    ui.add_space(space::S);
+    if let DistroControl::Typed { message } = &view.picker {
+        paragraph(ui, &p, message, text::CAPTION);
+    }
+    paragraph(ui, &p, &view.note, text::CAPTION);
+    ui.add_space(depth::DIALOG_ACTIONS_GAP);
+    ui.horizontal_wrapped(|ui| {
+        for action in &view.actions {
+            let response = action_button(ui, &p, action, prefix);
+            if action.enabled
+                && (response.clicked() || action.id == ActionId::AddDistro && field_enter)
+            {
+                match action.id {
+                    ActionId::Refresh => actions.push(Action::LoadDistros),
+                    ActionId::AddDistro => submitted = true,
+                    ActionId::Close => close_distro(ui, app),
+                    _ => {}
+                }
+            }
+        }
+    });
+    if focus {
+        if app.ui.menu != Some(Menu::WslDistro) {
+            ui.memory_mut(|mem| {
+                mem.request_focus(Id::unique("settings.flow.addDistro.field.distro"))
+            });
+        }
+        let form = Rect::from_min_max(
+            top,
+            ui.next_widget_position() + vec2(ui.available_width(), 0.0),
+        );
+        ui.scroll_to_rect(form, None);
+    }
+    if submitted {
+        let distro = match &view.picker {
+            DistroControl::Choose { selected, .. } => selected.clone(),
+            DistroControl::Typed { .. } => {
+                Some(app.ui.set.wsl_distro.trim().to_owned()).filter(|d| !d.is_empty())
+            }
+            DistroControl::Loading => None,
+        };
+        if let Some(distro) = distro {
+            let user = Some(app.ui.set.wsl_user.trim().to_owned()).filter(|user| !user.is_empty());
+            let name = match &user {
+                Some(user) => format!("wsl: {distro} ({user})"),
+                None => format!("wsl: {distro}"),
+            };
+            actions.push(Action::AddTarget(
+                name,
+                TargetTransport::Wsl(WslTransport { distro, user }),
+            ));
+            app.client.choose_wsl_distro(None);
+            close_distro(ui, app);
+        }
+    }
+}
+fn distro_choice(
+    ui: &mut Ui,
+    app: &mut YaacApp,
+    view: &model::AddDistro,
+    prefix: &str,
+    width: f32,
+) {
+    let p = app.p;
+    let id = format!("{prefix}.field.distro");
+    field_label(ui, &p, &view.distro, width);
+    let (rect, _) = ui.allocate_exact_size(vec2(width, control::HEIGHT), Sense::hover());
+    let rect = rect.translate(vec2(-space::S, 0.0));
+    let DistroControl::Choose { options, selected } = &view.picker else {
+        let painted = ux::paint_selector(
+            ui,
+            &p,
+            rect,
+            SelectorStyle::S1,
+            yaac_core::design::Interaction {
+                disabled: true,
+                ..Default::default()
+            },
+            "",
+            &view.distro.placeholder,
+        );
+        ux_side::record_visible(ui, id, painted);
+        return;
+    };
+    let response = ui.interact(rect, Id::unique(&id), Sense::click());
+    let value = selected.as_deref().unwrap_or(&view.distro.placeholder);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, value));
+    if response.gained_focus() {
+        response.scroll_to_me(None);
+    }
+    if response.clicked() {
+        ui.input_mut(|input| {
+            input.consume_key(egui::Modifiers::NONE, egui::Key::Enter);
+            input.consume_key(egui::Modifiers::NONE, egui::Key::Space);
+        });
+        app.ui.toggle_menu(Menu::WslDistro);
+    }
+    let mut open = app.ui.menu == Some(Menu::WslDistro);
+    let mut state = ux_side::state(&response, &id);
+    state.open |= open;
+    let shown = ux_side::elided(ui, value, &ux::font(text::UI), p.text, width - space::XL);
+    ux_side::record_visible(
+        ui,
+        &id,
+        ux::paint_selector(ui, &p, rect, SelectorStyle::S1, state, "", shown.text()),
+    );
+    let entries: Vec<_> = options
+        .iter()
+        .map(|option| {
+            ux_side::Entry::Item(
+                ux_side::MenuRow::new(&option.label)
+                    .trailing(&option.detail)
+                    .checked(selected.as_ref() == Some(&option.value))
+                    .id(format!("menu.item.settings.wsl.{}", option.value)),
+            )
+        })
+        .collect();
+    let mut picked = None;
+    ux_side::placed(
+        ux_side::popup(egui::Popup::from_response(&response)),
+        response.rect,
+    )
+    .kind(egui::PopupKind::Menu)
+    .open_bool(&mut open)
+    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+    .show(|ui| {
+        picked = ux_side::menu_body(
+            ui,
+            &p,
+            egui::Id::unique("settings-distros"),
+            &entries,
+            menu::WIDTH,
+            response.id,
+        );
+    });
+    if let Some(index) = picked {
+        app.client
+            .choose_wsl_distro(Some(options[index].value.clone()));
+        response.request_focus();
+        open = false;
+    }
+    if !open && app.ui.menu == Some(Menu::WslDistro) {
+        app.ui.menu = None;
+    }
+}
+
+fn local_key_picker(app: &YaacApp) -> bool {
+    #[cfg(all(feature = "desktop", feature = "hub"))]
+    return !app.hub.as_ref().is_some_and(|hub| hub.config.is_remote());
+    #[cfg(not(all(feature = "desktop", feature = "hub")))]
+    {
+        let _ = app;
+        false
+    }
+}
+
+fn flow_view(app: &YaacApp) -> Option<Flow> {
+    if let Some(panel) = &app.ui.set.revoke {
+        return Some(model::revoke_flow(
+            &panel.revoke,
+            app.client.state.ssh_records.get(&panel.target),
+        ));
+    }
+    if let Some(panel) = &app.ui.set.ssh {
+        return Some(model::setup_flow(
+            &panel.setup,
+            model::SetupInput {
+                host: &panel.host,
+                port: &panel.port,
+                method: panel.method,
+                password_revealed: panel.show,
+                local_key_picker: local_key_picker(app),
+            },
+        ));
+    }
+    if app.ui.set.ssh_import.is_some() {
+        return Some(model::import_flow_loading());
+    }
+    app.ui
+        .set
+        .ssh_config_hosts
+        .as_deref()
+        .map(model::import_flow)
+}
+
+fn poll_import(app: &mut YaacApp) {
+    if let Some(receiver) = &app.ui.set.ssh_import {
+        match receiver.try_recv() {
+            Ok(hosts) => {
+                app.ui.set.ssh_import = None;
+                app.ui.set.ssh_config_hosts = Some(hosts);
+            }
+            Err(mpsc::TryRecvError::Disconnected) => {
+                app.ui.set.ssh_import = None;
+                app.ui.set.ssh_config_hosts = Some(Vec::new());
+            }
+            Err(mpsc::TryRecvError::Empty) => {}
+        }
+    }
+    if let Some(panel) = &mut app.ui.set.ssh
+        && let Some(receiver) = &panel.key_picker
+    {
+        match receiver.try_recv() {
+            Ok(path) => {
+                panel.key_picker = None;
+                if let Some(path) = path {
+                    panel.key_path = path.to_string_lossy().into_owned();
+                }
+            }
+            Err(mpsc::TryRecvError::Disconnected) => panel.key_picker = None,
+            Err(mpsc::TryRecvError::Empty) => {}
+        }
+    }
+}
+
+fn ssh_busy(app: &YaacApp) -> bool {
+    app.ui
+        .set
+        .ssh
+        .as_ref()
+        .is_some_and(|panel| panel.setup.work().is_some())
+        || app
+            .ui
+            .set
+            .revoke
+            .as_ref()
+            .is_some_and(|panel| panel.revoke.phase == RevokePhase::Working)
+}
+
+fn open_header_action(ui: &Ui, app: &mut YaacApp, action: ActionId) {
+    if action == ActionId::OpenDistro {
+        app.ui.set.wsl_add_open = true;
+        ui.ctx().request_repaint();
+    } else {
+        open_ssh_flow(ui, app, action);
+        ui.ctx().request_repaint();
+    }
+}
+
+fn open_ssh_flow(ui: &Ui, app: &mut YaacApp, action: ActionId) {
+    if ssh_busy(app) {
+        return;
+    }
+    app.ui.set.ssh = None;
+    app.ui.set.revoke = None;
+    app.ui.set.ssh_config_hosts = None;
+    app.ui.set.ssh_import = None;
+    reset_flow_focus(ui);
+    match action {
+        ActionId::AddSsh => app.ui.set.ssh = Some(SshPanel::new(app.now(), None)),
+        ActionId::Import => {
+            let (tx, rx) = mpsc::channel();
+            let ctx = ui.ctx().clone();
+            app.ui.set.ssh_import = Some(rx);
+            std::thread::spawn(move || {
+                let _ = tx.send(read_ssh_config_hosts());
+                ctx.request_repaint();
+            });
+        }
+        _ => {}
+    }
+}
+
+fn record_ready(app: &mut YaacApp, actions: &mut Vec<Action>) {
+    let Some(panel) = app.ui.set.ssh.as_mut() else {
+        return;
+    };
+    if let Phase::Ready(record) = &panel.setup.phase
+        && !panel.recorded
+    {
+        let conn = &panel.setup.conn;
+        let id = panel
+            .existing
+            .clone()
+            .unwrap_or_else(|| TargetId::new(conn.name.clone()));
+        if panel.existing.is_some() {
+            actions.push(Action::TargetEnabled(id.clone(), true));
+        } else {
+            let transport = SshTransport {
+                host: conn.host.clone(),
+                port: (conn.port != 22).then_some(conn.port),
+                user: Some(conn.user.clone()),
+                via: None,
+            };
+            actions.push(Action::AddTarget(
+                conn.name.clone(),
+                TargetTransport::Ssh(transport),
+            ));
+        }
+        actions.push(Action::SetRecord(id, record.clone()));
+        panel.recorded = true;
+    }
+}
+
+fn reset_flow_focus(ui: &Ui) {
+    ui.data_mut(|data| data.remove::<Step>(Id::unique("settings.currentFlowStep")));
+}
+
+fn inline_flow(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>, flow: &Flow) {
+    let p = app.p;
+    let id = format!("settings.flow.{}", flow.step.as_str());
+    let step_key = Id::unique("settings.currentFlowStep");
+    let focus_new = ui.data_mut(|data| {
+        let old = data.get_temp::<Step>(step_key);
+        data.insert_temp(step_key, flow.step);
+        old != Some(flow.step)
+    });
+    let mut activated = None;
+    let frame =
+        egui::Frame::NONE
+            .fill(p.panel)
+            .corner_radius(radius::CARD)
+            .inner_margin(egui::Margin::same(space::L as i8))
+            .show(ui, |ui| {
+                heading(ui, &p, &flow.title, text::SECTION, &id);
+                if let Some(summary) = &flow.summary {
+                    paragraph(ui, &p, summary, text::CAPTION);
+                }
+                let mut focus = focus_new && app.ui.set.target_confirmation.is_none();
+                if !flow.statuses.is_empty() {
+                    ui.add_space(space::S);
+                    for status in &flow.statuses {
+                        status_row(ui, &p, status);
+                    }
+                }
+                if !flow.choices.is_empty() {
+                    ui.add_space(space::S);
+                    ui.horizontal_wrapped(|ui| {
+                        for choice in &flow.choices {
+                            let mut action_id = format!("{id}.action.{}", choice.id.as_str());
+                            if let Some(argument) = &choice.argument {
+                                action_id.push('.');
+                                action_id.push_str(argument);
+                            }
+                            let size = ux::button_size(ui, &button_text(choice));
+                            let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+                            if flow.selected == Some(choice.id) {
+                                ui.painter().rect_filled(rect, radius::CONTROL, p.selected);
+                            }
+                            let response = action_at(ui, &p, choice, &action_id, rect);
+                            if focus && flow.fields.is_empty() {
+                                response.request_focus();
+                                focus = false;
+                            }
+                            if response.clicked() {
+                                activated = Some((choice, response.id));
+                            }
+                        }
+                    });
+                }
+                if !flow.fields.is_empty() {
+                    ui.add_space(depth::DIALOG_GROUP_GAP);
+                    if let Some(panel) = &mut app.ui.set.ssh {
+                        let enter =
+                            flow_fields(ui, &p, panel, flow, &id, &mut focus, &mut activated);
+                        if enter
+                            && let Some(primary) = flow.actions.iter().find(|action| {
+                                action.enabled && action.style == ActionStyle::Primary
+                            })
+                        {
+                            activated = Some((primary, ui.scope_id()));
+                        }
+                    }
+                }
+                if let Some(code) = &flow.code {
+                    ui.add_space(depth::DIALOG_GROUP_GAP);
+                    paragraph(ui, &p, &code.label, text::CAPTION);
+                    ui.add_space(space::LABEL_GAP);
+                    egui::Frame::NONE
+                        .fill(p.faint)
+                        .corner_radius(radius::CARD)
+                        .inner_margin(egui::Margin::same(space::M as i8))
+                        .show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(&code.text)
+                                        .font(ux::mono())
+                                        .color(p.text),
+                                )
+                                .wrap()
+                                .selectable(true),
+                            );
+                        });
+                    if let Some(action) = &code.action {
+                        let response = action_button(ui, &p, action, &id);
+                        if response.clicked() {
+                            activated = Some((action, response.id));
+                        }
+                    }
+                }
+                if let Some(note) = &flow.note {
+                    ui.add_space(depth::DIALOG_GROUP_GAP);
+                    paragraph(ui, &p, note, text::CAPTION);
+                }
+                if flow
+                    .actions
+                    .iter()
+                    .any(|action| !matches!(action.id, ActionId::Reveal | ActionId::Browse))
+                {
+                    ui.add_space(depth::DIALOG_ACTIONS_GAP);
+                    ui.horizontal_wrapped(|ui| {
+                        for action in flow.actions.iter().filter(|action| {
+                            !matches!(action.id, ActionId::Reveal | ActionId::Browse)
+                        }) {
+                            let response = action_button(ui, &p, action, &id);
+                            if focus {
+                                response.request_focus();
+                                focus = false;
+                            }
+                            if action.enabled && response.clicked() {
+                                activated = Some((action, response.id));
+                            }
+                            if action.key_hint.as_deref() == Some("Esc")
+                                && app.ui.set.target_confirmation.is_none()
+                                && ui.input_mut(|i| {
+                                    i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)
+                                })
+                            {
+                                activated = Some((action, response.id));
+                            }
+                        }
+                    });
+                }
+            });
+    if focus_new && !ui.clip_rect().contains_rect(frame.response.rect) {
+        frame.response.scroll_to_me(Some(egui::Align::Min));
+    }
+    if flow.step == Step::Ready
+        && app.ui.set.target_confirmation.is_none()
+        && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+    {
+        activated = flow
+            .actions
+            .iter()
+            .find(|action| action.id == ActionId::Done)
+            .map(|action| (action, frame.response.id));
+    }
+    if let Some((action, opener)) = activated {
+        if let Some(confirm) = &action.confirm {
+            ui.memory_mut(|mem| mem.request_focus(opener));
+            app.ui.set.target_confirmation = Some(PendingConfirmation {
+                view: (**confirm).clone(),
+                target: None,
+            });
+        } else {
+            apply_flow(ui, app, actions, flow, action);
+        }
+    }
+}
+
+fn flow_fields<'a>(
+    ui: &mut Ui,
+    p: &Palette,
+    panel: &mut SshPanel,
+    flow: &'a Flow,
+    prefix: &str,
+    focus: &mut bool,
+    activated: &mut Option<(&'a ActionView, Id)>,
+) -> bool {
+    let mut enter = false;
+    let width = (ui.available_width() - space::S) / 2.0;
+    let mut field = |ui: &mut Ui, f: &Field, width: f32| {
+        let response = match f.id {
+            FieldId::Name => edit_field(ui, p, prefix, f, width, &mut panel.name),
+            FieldId::User => edit_field(ui, p, prefix, f, width, &mut panel.user),
+            FieldId::Host => edit_field(ui, p, prefix, f, width, &mut panel.host),
+            FieldId::Port => edit_field(
+                ui,
+                p,
+                prefix,
+                f,
+                width.min(space::XXL * 4.0),
+                &mut panel.port,
+            ),
+            FieldId::KeyPath => edit_field(ui, p, prefix, f, width, &mut panel.key_path),
+            FieldId::Password => {
+                secret_field(ui, p, prefix, f, width, &mut panel.password, panel.show)
+            }
+            FieldId::Passphrase => {
+                secret_field(ui, p, prefix, f, width, &mut panel.passphrase, false)
+            }
+            FieldId::Distro => unreachable!("SSH fields do not bind the distro"),
+        };
+        if *focus {
+            response.request_focus();
+            *focus = false;
+        }
+        enter |= (response.has_focus() || response.lost_focus())
+            && ui.input(|i| i.key_pressed(egui::Key::Enter));
+    };
+    if flow.step == Step::Form && width >= space::XXL * 4.0 {
+        for (index, pair) in flow.fields.chunks(2).enumerate() {
+            if index > 0 {
+                ui.add_space(depth::DIALOG_GROUP_GAP);
+            }
+            ui.horizontal_top(|ui| {
+                for f in pair {
+                    ui.vertical(|ui| field(ui, f, width));
+                }
+            });
+        }
+    } else {
+        for (index, f) in flow.fields.iter().enumerate() {
+            if index > 0 {
+                ui.add_space(depth::DIALOG_GROUP_GAP);
+            }
+            let room = ui.available_width();
+            let width = width.max(room.min(space::XXL * 9.0));
+            if let Some(action) = flow.actions.iter().find(|a| {
+                matches!(
+                    (f.id, a.id),
+                    (FieldId::Password, ActionId::Reveal) | (FieldId::KeyPath, ActionId::Browse)
+                )
+            }) {
+                let action_width = ux::button_size(ui, &button_text(action)).x;
+                let field_width = width.min((room - action_width - space::S).max(1.0));
+                ui.horizontal_top(|ui| {
+                    ui.vertical(|ui| field(ui, f, field_width));
+                    ui.vertical(|ui| {
+                        ui.add_space(text::CAPTION.line + space::LABEL_GAP);
+                        let response = action_button(ui, p, action, prefix);
+                        if response.clicked() {
+                            *activated = Some((action, response.id));
+                        }
+                    });
+                });
+            } else {
+                field(ui, f, width);
+            }
+        }
+    }
+    enter
+}
+
+fn field_label(ui: &mut Ui, p: &Palette, field: &Field, width: f32) {
+    let (rect, _) = ui.allocate_exact_size(vec2(width, text::CAPTION.line), Sense::hover());
+    single_line(ui, rect, &field.label, text::CAPTION, p.text2, false);
+    ui.add_space(space::LABEL_GAP);
+}
+
+fn edit_field(
+    ui: &mut Ui,
+    p: &Palette,
+    prefix: &str,
+    field: &Field,
+    width: f32,
+    value: &mut String,
+) -> Response {
+    field_label(ui, p, field, width);
+    let anchor = format!("{prefix}.field.{}", field.id.as_str());
+    let id = Id::unique(&anchor);
+    let (rect, _) = ui.allocate_exact_size(vec2(width, control::HEIGHT), Sense::hover());
+    let hover = ui.interact(rect, id.with("plate"), Sense::hover());
+    let mut state = ux_side::state(&hover, &anchor);
+    state.focused |= ui.memory(|mem| mem.has_focus(id));
+    state.invalid |= field.invalid.is_some();
+    let response = ux_dialog::edit_text(ui, p, rect, id, value, &field.placeholder, 1, state);
+    field_tail(ui, p, field, &response, rect, &anchor);
+    response
+}
+
+/// Edit the zeroizing buffer directly. A TextEdit keeps undo history, so it only binds
+/// the non-secret fields.
+fn secret_field(
+    ui: &mut Ui,
+    p: &Palette,
+    prefix: &str,
+    field: &Field,
+    width: f32,
+    value: &mut yaac_core::ssh_setup::Secret,
+    show: bool,
+) -> Response {
+    field_label(ui, p, field, width);
+    let anchor = format!("{prefix}.field.{}", field.id.as_str());
+    let (rect, _) = ui.allocate_exact_size(vec2(width, control::HEIGHT), Sense::hover());
+    let response = ui
+        .interact(rect, Id::unique(&anchor), Sense::click())
+        .on_hover_cursor(egui::CursorIcon::Text);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, &field.label));
+    if response.clicked() {
+        response.request_focus();
+    }
+    if response.has_focus() {
+        ui.input(|i| {
+            for event in &i.events {
+                match event {
+                    egui::Event::Text(text) | egui::Event::Paste(text) => {
+                        for c in text.chars().filter(|c| !c.is_control()) {
+                            value.push(c);
+                        }
+                    }
+                    egui::Event::Key {
+                        key: egui::Key::Backspace,
+                        pressed: true,
+                        ..
+                    } => value.pop(),
+                    _ => {}
+                }
+            }
+        });
+    }
+    let state = ux_side::state(&response, &anchor);
+    ux_dialog::field_plate(ui, p, rect, state);
+    let painter = ui.painter().with_clip_rect(
+        rect.shrink2(vec2(control::INPUT_PAD_X, 0.0))
+            .intersect(ui.clip_rect()),
+    );
+    let mut x = rect.left() + control::INPUT_PAD_X;
+    let cy = rect.center().y;
+    if show {
+        // Lay out one glyph at a time, as the existing password widget does. A complete
+        // revealed credential never enters the font cache.
+        for c in value.expose().chars() {
+            let galley = ux_side::galley(ui, &c.to_string(), ux::font(text::UI), p.text);
+            x = ux_side::put(&painter, galley, x, rect.top(), rect.height(), p.text).right();
+        }
+    } else {
+        for _ in 0..value.chars() {
+            painter.circle_filled(pos2(x + space::XS, cy), space::HAIR, p.text);
+            x += space::S;
+        }
+    }
+    if response.has_focus() {
+        painter.vline(
+            x,
+            (cy - space::S)..=(cy + space::S),
+            egui::Stroke::new(line::HAIRLINE, p.text),
+        );
+    }
+    ux_dialog::field_edge(ui, p, rect, state);
+    field_tail(ui, p, field, &response, rect, &anchor);
+    response
+}
+
+fn field_tail(
+    ui: &mut Ui,
+    p: &Palette,
+    field: &Field,
+    response: &Response,
+    rect: Rect,
+    anchor: &str,
+) {
+    ux_side::record_visible(
+        ui,
+        anchor,
+        Anchor {
+            visual: rect,
+            hit: Some(rect),
+            text: None,
+        },
+    );
+    if response.gained_focus() {
+        response.scroll_to_me(None);
+    }
+    if let Some(detail) = field.invalid.as_ref().or(field.detail.as_ref()) {
+        ui.add_space(space::LABEL_GAP);
+        ui.allocate_ui_with_layout(
+            vec2(rect.width(), 0.0),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                ui.set_max_width(rect.width());
+                paragraph(ui, p, detail, text::CAPTION);
+            },
+        );
+    }
+}
+
+fn status_row(ui: &mut Ui, p: &Palette, status: &Status) {
+    let rect = Rect::from_min_size(
+        ui.next_widget_position(),
+        vec2(ui.available_width(), text::UI.line),
+    );
+    let height = ux_dialog::paint_status(ui, p, rect, &status.text, |center| match status.tone {
+        Tone::Connected => ux::paint_mark(ui.painter(), p, center, Mark::Done, None),
+        Tone::Working => ux::paint_mark(ui.painter(), p, center, Mark::Running, None),
+        Tone::Neutral | Tone::Muted => {
+            ux::glyph(ui.painter(), center, row::ICON, icon::INFO, p.text2);
+        }
+        Tone::Failed => {
+            ux::glyph(ui.painter(), center, row::ICON, icon::ERROR, p.failed);
+        }
+        Tone::Warning => {
+            ux::glyph(ui.painter(), center, row::ICON, icon::WARNING, p.needs);
+        }
+    });
+    ui.allocate_space(vec2(rect.width(), height));
+    if let Some(detail) = &status.detail {
+        ui.add_space(space::LABEL_GAP);
+        ui.horizontal(|ui| {
+            ui.add_space(row::SLOT);
+            paragraph(ui, p, detail, text::CAPTION);
+        });
+    }
+}
+
+fn apply_flow(
+    ui: &Ui,
+    app: &mut YaacApp,
+    actions: &mut Vec<Action>,
+    flow: &Flow,
+    action: &ActionView,
+) {
+    use ActionId as A;
+    match action.id {
+        A::ImportHost => {
+            if let Some(host) = &action.argument {
+                let mut panel = SshPanel::new(app.now(), None);
+                panel.name = host.clone();
+                panel.host = host.clone();
+                app.ui.set.ssh = Some(panel);
+                app.ui.set.ssh_config_hosts = None;
+            }
+        }
+        A::Close | A::Done => {
+            app.ui.set.ssh = None;
+            app.ui.set.revoke = None;
+            app.ui.set.ssh_import = None;
+            app.ui.set.ssh_config_hosts = None;
+        }
+        A::Copy => {
+            if let Some(code) = &flow.code {
+                ui.ctx().copy_text(code.text.clone());
+            }
+        }
+        A::RetryRevoke => {
+            if let Some(panel) = &mut app.ui.set.revoke {
+                panel.revoke.retry(app.ssh.as_mut());
+            }
+        }
+        A::RemovedByHand => {
+            if let Some(panel) = &mut app.ui.set.revoke {
+                actions.push(Action::SetRecord(
+                    panel.target.clone(),
+                    panel.revoke.removed_by_hand(),
+                ));
+            }
+        }
+        id => {
+            let now = app.now();
+            let Some(panel) = &mut app.ui.set.ssh else {
+                return;
+            };
+            match id {
+                A::Probe if yaac_core::ssh_setup::form_ready(&panel.host, &panel.port) => {
+                    panel.setup = yaac_core::ssh_setup::SshSetup::new(panel.conn(), now)
+                        .in_zone(now, app.zone);
+                    panel.setup.start(app.ssh.as_mut());
+                }
+                A::ConfirmHost => panel.setup.confirm_host(app.ssh.as_mut()),
+                A::Password => panel.method = SignInMethod::Password,
+                A::KeyFile => panel.method = SignInMethod::KeyFile,
+                A::Reveal => panel.show = !panel.show,
+                A::Browse if panel.key_picker.is_none() => {
+                    let (tx, rx) = mpsc::channel();
+                    panel.key_picker = Some(rx);
+                    let ctx = ui.ctx().clone();
+                    std::thread::spawn(move || {
+                        let _ = tx.send(crate::platform::pick_file(
+                            Some("Choose an SSH key file"),
+                            None,
+                        ));
+                        ctx.request_repaint();
+                    });
+                }
+                A::Connect => {
+                    let credential = match panel.method {
+                        SignInMethod::Password => Credential::Password(panel.password.take()),
+                        SignInMethod::KeyFile => Credential::KeyFile {
+                            path: panel.key_path.clone(),
+                            passphrase: (!panel.passphrase.is_empty())
+                                .then(|| panel.passphrase.take()),
+                        },
+                    };
+                    panel.show = false;
+                    panel.setup.sign_in(app.ssh.as_mut(), credential);
+                }
+                A::TryAgain => panel.setup.try_again(),
+                _ => {}
+            }
+        }
+    }
+    ui.ctx().request_repaint();
+}
+
+fn start_revoke(app: &mut YaacApp, target: Option<&TargetId>) {
+    let input = if let Some(id) = target {
+        if let Some(t) = app.client.state.target(id)
+            && let TargetTransport::Ssh(s) = &t.entry.transport
+            && let Some(key) = app
+                .client
+                .state
+                .ssh_records
+                .get(id)
+                .and_then(|r| r.installed())
+        {
+            Some((
+                id.clone(),
+                SshConn {
+                    name: t.entry.name.to_string(),
+                    host: s.host.clone(),
+                    port: s.port.unwrap_or(22),
+                    user: s.user.clone().unwrap_or_default(),
+                },
+                key.clone(),
+            ))
+        } else {
+            None
+        }
+    } else {
+        app.ui.set.ssh.as_ref().and_then(|panel| {
+            let Phase::Ready(record) = &panel.setup.phase else {
+                return None;
+            };
+            let conn = &panel.setup.conn;
+            let target = panel
+                .existing
+                .clone()
+                .unwrap_or_else(|| TargetId::new(conn.name.clone()));
+            Some((target, conn.clone(), record.installed()?.clone()))
+        })
+    };
+    if let Some((target, conn, key)) = input {
+        let now = app.now();
+        let revoke = Revoke::start(conn, key, now, app.ssh.as_mut()).in_zone(now, app.zone);
+        app.ui.set.revoke = Some(RevokePanel { target, revoke });
+        app.ui.set.ssh = None;
+        app.ui.set.ssh_config_hosts = None;
+        app.ui.set.ssh_import = None;
+    }
+}
+
+fn confirmation(ui: &Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
+    use yaac_core::dialog_view as dialog;
+
+    let Some(pending) = app.ui.set.target_confirmation.take() else {
+        return;
+    };
+    let view = dialog::DialogView {
+        id: "settingsTarget".into(),
+        title: pending.view.title.clone(),
+        width: dialog::DialogWidth::Confirm,
+        body: vec![dialog::Block::prose(&pending.view.body)],
+        actions: pending
+            .view
+            .actions
+            .iter()
+            .map(|action| {
+                let name = action.id.as_str();
+                match (action.style, action.id) {
+                    (_, ActionId::Close) => dialog::Action::cancel(),
+                    (ActionStyle::Danger, _) => dialog::Action::destructive(name, &action.label),
+                    (ActionStyle::Primary, _) => dialog::Action::primary(name, &action.label),
+                    _ => dialog::Action::quiet(name, &action.label),
+                }
+                .disabled(action.reason.as_deref())
+            })
+            .collect(),
+        keeps_on_esc: false,
+    };
+    for event in ux_dialog::show(ui.ctx(), &app.p, &view) {
+        let ux_dialog::Event::Action(name) = event else {
+            continue;
+        };
+        if name == ActionId::RemoveOnly.as_str() {
+            if let Some(target) = pending.target {
+                actions.push(Action::RemoveTarget(target));
+            }
+        } else if [
+            ActionId::Revoke,
+            ActionId::RevokeReady,
+            ActionId::RevokeFirst,
+        ]
+        .iter()
+        .any(|id| id.as_str() == name)
+            && !ssh_busy(app)
+        {
+            start_revoke(app, pending.target.as_ref());
+        }
+        ui.ctx().request_repaint();
+        return;
+    }
+    app.ui.set.target_confirmation = Some(pending);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::tests::{demo_app, window_frame};
+    use egui::{Context, Event, Key, Modifiers};
+    use yaac_core::demo::ssh::{ScriptedSsh, SshScript};
+    use yaac_core::settings::Page;
+    use yaac_core::ssh_setup::SetupRecord;
+
+    struct Keyboard {
+        ctx: Context,
+        app: YaacApp,
+    }
+
+    impl Keyboard {
+        fn new(script: SshScript) -> Self {
+            let ctx = Context::default();
+            let mut app = demo_app(&ctx);
+            app.ssh = Box::new(ScriptedSsh::new(script));
+            app.apply(vec![Action::SettingsPage(Page::Targets)]);
+            let mut keyboard = Self { ctx, app };
+            keyboard.frame(Vec::new());
+            keyboard.frame(Vec::new());
+            keyboard
+        }
+
+        fn frame(&mut self, events: Vec<Event>) {
+            self.app.pump_demo();
+            self.app.ui.set.pump_ssh(self.app.ssh.as_mut());
+            window_frame(
+                &self.ctx,
+                &mut self.app,
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 800.0))),
+                    events,
+                    ..Default::default()
+                },
+            );
+        }
+
+        fn key(&mut self, key: Key) {
+            let event = |pressed| Event::Key {
+                key,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            };
+            self.frame(vec![event(true), event(false)]);
+            self.frame(Vec::new());
+        }
+
+        fn type_text(&mut self, text: &str) {
+            self.frame(vec![Event::Text(text.into())]);
+        }
+
+        fn tab_to(&mut self, id: Id) {
+            for _ in 0..60 {
+                if self.ctx.memory(|mem| mem.has_focus(id)) {
+                    return;
+                }
+                self.key(Key::Tab);
+            }
+            panic!(
+                "Tab did not reach {id:?}; current focus is {:?}",
+                self.ctx.memory(|m| m.focused())
+            );
+        }
+
+        fn activate(&mut self, anchor: &str) {
+            self.tab_to(Id::unique(anchor));
+            self.key(Key::Enter);
+        }
+
+        fn step(&self) -> Option<Step> {
+            flow_view(&self.app).map(|view| view.step)
+        }
+
+        fn enter_new_server(&mut self) {
+            self.activate("settings.section.ssh.action.addSsh");
+            assert_eq!(self.step(), Some(Step::Form));
+            self.tab_to(Id::unique("settings.flow.form.field.name"));
+            self.type_text("example-ssh");
+            self.tab_to(Id::unique("settings.flow.form.field.host"));
+            self.type_text("example.test");
+            self.key(Key::Enter);
+            assert_eq!(self.step(), Some(Step::ConfirmHost));
+            self.activate("settings.flow.confirmHost.action.confirmHost");
+            assert_eq!(self.step(), Some(Step::SignIn));
+            self.tab_to(Id::unique("settings.flow.signIn.field.password"));
+            self.type_text("test-value");
+            self.key(Key::Enter);
+        }
+
+        fn dialog_action(&mut self, action: ActionId) {
+            self.tab_to(
+                Id::unique(("ux-dialog", "settingsTarget"))
+                    .with(format!("action.{}", action.as_str()).as_str()),
+            );
+            self.key(Key::Space);
+        }
+    }
+
+    #[test]
+    fn keyboard_adds_and_revokes_ssh_after_password_sign_in() {
+        let mut keys = Keyboard::new(SshScript::Happy);
+        keys.enter_new_server();
+        assert_eq!(keys.step(), Some(Step::Ready));
+        assert!(keys.app.ui.set.ssh.as_ref().unwrap().password.is_empty());
+        assert!(keys.app.ui.applied.iter().any(|action| matches!(action,
+            Action::AddTarget(name, TargetTransport::Ssh(transport))
+                if name == "example-ssh" && transport.host == "example.test")));
+        assert!(keys.app.ui.applied.iter().any(|action| matches!(action,
+            Action::SetRecord(target, SetupRecord::InstalledByYaac { .. }) if target.as_str() == "example-ssh")));
+        keys.activate("settings.flow.ready.action.revokeReady");
+        assert_eq!(keys.step(), Some(Step::Ready));
+        // Bare Enter on the destructive choice must not start an exchange.
+        let dialog = Id::unique(("ux-dialog", "settingsTarget"));
+        keys.tab_to(dialog.with("action.revokeReady"));
+        keys.key(Key::Enter);
+        assert_eq!(keys.step(), Some(Step::Ready));
+        keys.dialog_action(ActionId::RevokeReady);
+        assert_eq!(keys.step(), Some(Step::Revoked));
+        assert!(keys.app.ui.applied.iter().any(|action| matches!(action,
+            Action::SetRecord(target, SetupRecord::Revoked { .. }) if target.as_str() == "example-ssh")));
+    }
+
+    #[test]
+    fn keyboard_retries_after_setup_cleans_up_a_failed_key() {
+        let mut keys = Keyboard::new(SshScript::KeysRefused);
+        keys.enter_new_server();
+        assert!(matches!(
+            keys.app.ui.set.ssh.as_ref().unwrap().setup.phase,
+            Phase::Failed { cleaned_up: true }
+        ));
+        assert!(!keys.app.ui.applied.iter().any(|action| matches!(action,
+            Action::AddTarget(name, _) if name == "example-ssh")));
+        keys.activate("settings.flow.failed.action.tryAgain");
+        assert_eq!(keys.step(), Some(Step::SignIn));
+        keys.key(Key::Escape);
+        assert_eq!(keys.step(), None);
+        assert!(keys.app.ui.settings);
+    }
+
+    #[test]
+    fn keyboard_reports_the_exact_key_when_revoke_fails_and_records_manual_removal() {
+        let mut keys = Keyboard::new(SshScript::Unreachable);
+        let id = TargetId::new("devbox");
+        let expected = keys
+            .app
+            .client
+            .state
+            .ssh_records
+            .get(&id)
+            .unwrap()
+            .installed()
+            .unwrap()
+            .line
+            .clone();
+        keys.activate("settings.row.ssh:devbox.action.revoke");
+        keys.dialog_action(ActionId::Revoke);
+        let view = flow_view(&keys.app).unwrap();
+        assert_eq!(view.step, Step::CouldNotRevoke);
+        assert_eq!(view.code.unwrap().text, expected);
+        keys.activate("settings.flow.couldNotRevoke.action.retryRevoke");
+        assert_eq!(keys.step(), Some(Step::CouldNotRevoke));
+        keys.activate("settings.flow.couldNotRevoke.action.removedByHand");
+        assert!(keys.app.ui.applied.iter().any(|action| matches!(action,
+            Action::SetRecord(target, SetupRecord::RemovedByHand { .. }) if target == &id)));
+    }
+
+    #[test]
+    fn keyboard_toggles_a_target_and_adds_a_distro_for_an_explicit_user() {
+        let mut keys = Keyboard::new(SshScript::Happy);
+        keys.app.host_windows = true;
+        keys.app.apply(vec![Action::WslOn(true)]);
+        keys.frame(Vec::new());
+        keys.activate("settings.row.ssh:devbox.toggle");
+        assert!(keys.app.ui.applied.iter().any(|action| matches!(action,
+            Action::TargetEnabled(id, false) if id.as_str() == "devbox")));
+        keys.activate("settings.section.wsl.action.openDistro");
+        keys.activate("settings.flow.addDistro.field.distro");
+        assert_eq!(keys.app.ui.menu, Some(Menu::WslDistro));
+        keys.key(Key::End);
+        keys.key(Key::Enter);
+        let selected = keys
+            .app
+            .client
+            .state
+            .wsl_distros
+            .selected
+            .clone()
+            .expect("picked a distro");
+        keys.tab_to(Id::unique("settings.flow.addDistro.field.user"));
+        keys.type_text("deploy");
+        keys.activate("settings.flow.addDistro.action.addDistro");
+        assert!(keys.app.ui.applied.iter().any(|action| matches!(action,
+            Action::AddTarget(_, TargetTransport::Wsl(transport))
+                if transport.distro == selected && transport.user.as_deref() == Some("deploy"))));
+    }
+}

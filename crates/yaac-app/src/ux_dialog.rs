@@ -60,7 +60,7 @@ pub(crate) type Forced = [(String, Interaction)];
 // ── Measuring ────────────────────────────────────────────────────────────────────────────────
 
 /// Text laid out at `w`, its lines exactly `t.line` apart.
-fn wrapped(ui: &Ui, s: &str, t: Type, c: Color32, w: f32) -> Arc<Galley> {
+pub(crate) fn wrapped(ui: &Ui, s: &str, t: Type, c: Color32, w: f32) -> Arc<Galley> {
     let mut job = LayoutJob::single_section(s.to_owned(), TextFormat { font_id: font(t), color: c, line_height: Some(t.line), ..TextFormat::default() });
     job.wrap.max_width = w;
     ui.fonts_mut(|f| f.layout_job(job))
@@ -346,10 +346,7 @@ fn block(ui: &mut Ui, cx: &mut Ctx<'_>, b: &Block, rect: Rect) {
                 Tone::Warning => (icon::WARNING, p.needs),
                 Tone::Error => (icon::ERROR, p.failed),
             };
-            let slot = Rect::from_min_size(pos2(rect.left(), rect.top() + (text::UI.line - row::SLOT) / 2.0), Vec2::splat(row::SLOT));
-            ux::glyph(ui.painter(), slot.center(), row::ICON, code, c);
-            let g = wrapped(ui, t, text::UI, p.text, rect.width() - row::SLOT - row::GAP);
-            ui.painter().galley(pos2(slot.right() + row::GAP, rect.top()), g, p.text);
+            paint_status(ui, p, rect, t, |center| { ux::glyph(ui.painter(), center, row::ICON, code, c); });
         }
         Block::Check { name, label, checked, tip } => {
             // The box on the body's edge: the hit area's inset reaches into the padding.
@@ -388,6 +385,16 @@ fn block(ui: &mut Ui, cx: &mut Ctx<'_>, b: &Block, rect: Rect) {
             }
         }
     }
+}
+
+/// Status text stays primary. The caller supplies the glyph for the state.
+pub(crate) fn paint_status(ui: &Ui, p: &Palette, rect: Rect, t: &str, glyph: impl FnOnce(Pos2)) -> f32 {
+    let center = rect.left_top() + vec2(row::SLOT / 2.0, text::UI.line / 2.0);
+    glyph(center);
+    let g = wrapped(ui, t, text::UI, p.text, rect.width() - row::SLOT - row::GAP);
+    let height = lines_h(&g, text::UI);
+    ui.painter().galley(rect.left_top() + vec2(row::SLOT + row::GAP, 0.0), g, p.text);
+    height
 }
 
 /// The revealed block: a code surface (radius 8, padding 12, mono 13/20) that scrolls past
@@ -493,33 +500,49 @@ fn field(ui: &mut Ui, cx: &mut Ctx<'_>, rect: Rect, name: &str, value: &str, pla
     let mut st = cx.state(&hover, &part);
     st.focused |= focused;
     st.invalid |= error.is_some();
-    let fill = if st.hovered && !st.focused { p.hover } else { p.faint };
-    ui.painter().rect_filled(rect, radius::CONTROL, fill);
-    let pad_y = if lines <= 1 { control::INPUT_PAD_Y } else { space::M };
-    let inner = Rect::from_min_max(pos2(rect.left() + control::INPUT_PAD_X, rect.top() + pad_y), pos2(rect.right() - control::INPUT_PAD_X, rect.bottom() - pad_y));
     let mut s = value.to_owned();
-    let color = p.text;
-    let mut layouter = move |ui: &Ui, buf: &dyn egui::TextBuffer, wrap: f32| field_layout(ui, buf.as_str(), wrap, color);
-    let hint = egui::RichText::new(placeholder).font(font(text::UI)).color(p.text2);
-    let te = if lines <= 1 { egui::TextEdit::singleline(&mut s) } else { egui::TextEdit::multiline(&mut s).desired_rows(lines as usize) };
-    let out = ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
-        te.id(id).frame(egui::Frame::NONE).margin(egui::Margin::ZERO).desired_width(inner.width()).hint_text(hint).layouter(&mut layouter).show(ui)
-    });
-    let resp = out.inner.response;
+    let resp = edit_text(ui, p, rect, id, &mut s, placeholder, lines, st);
     if resp.changed() {
         cx.events.push(Event::Edit(name.to_owned(), s));
-    }
-    if st.focused {
-        ux::focus_ring(ui.painter(), rect, if st.invalid { p.failed } else { p.focus });
-    } else if st.invalid {
-        ui.painter().rect_stroke(rect, radius::CONTROL, Stroke::new(line::HAIRLINE, p.failed), StrokeKind::Inside);
     }
     if let Some(m) = error {
         let g = wrapped(ui, m, text::CAPTION, p.failed, rect.width());
         ui.painter().galley(pos2(rect.left(), rect.bottom() + space::XS), g, p.failed);
     }
+    let pad_y = if lines <= 1 { control::INPUT_PAD_Y } else { space::M };
+    let inner = rect.shrink2(vec2(control::INPUT_PAD_X, pad_y));
     let text = if value.is_empty() { None } else { Some(Rect::from_min_size(inner.min, vec2(ux_side::width(ui, value, font(text::UI)).min(inner.width()), text::UI.line))) };
     cx.record(ui, &part, Painted { visual: rect, hit: rect, text });
+}
+
+/// Field chrome shared by dialog inputs and inline settings fields, including secret buffers.
+pub(crate) fn field_plate(ui: &Ui, p: &Palette, rect: Rect, st: Interaction) {
+    let fill = if st.hovered && !st.focused { p.hover } else { p.faint };
+    ui.painter().rect_filled(rect, radius::CONTROL, fill);
+}
+
+pub(crate) fn field_edge(ui: &Ui, p: &Palette, rect: Rect, st: Interaction) {
+    if st.focused {
+        ux::focus_ring(ui.painter(), rect, if st.invalid { p.failed } else { p.focus });
+    } else if st.invalid {
+        ui.painter().rect_stroke(rect, radius::CONTROL, Stroke::new(line::HAIRLINE, p.failed), StrokeKind::Inside);
+    }
+}
+
+#[allow(clippy::too_many_arguments, reason = "the field's draft binding and visual state")]
+pub(crate) fn edit_text(ui: &mut Ui, p: &Palette, rect: Rect, id: Id, value: &mut String, placeholder: &str, lines: u32, mut st: Interaction) -> egui::Response {
+    field_plate(ui, p, rect, st);
+    let pad_y = if lines <= 1 { control::INPUT_PAD_Y } else { space::M };
+    let inner = rect.shrink2(vec2(control::INPUT_PAD_X, pad_y));
+    let mut layouter = |ui: &Ui, buf: &dyn egui::TextBuffer, wrap: f32| field_layout(ui, buf.as_str(), wrap, p.text);
+    let hint = egui::RichText::new(placeholder).font(font(text::UI)).color(p.text2);
+    let te = if lines <= 1 { egui::TextEdit::singleline(value) } else { egui::TextEdit::multiline(value).desired_rows(lines as usize) };
+    let resp = ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
+        te.id(id).frame(egui::Frame::NONE).margin(egui::Margin::ZERO).desired_width(inner.width()).hint_text(hint).layouter(&mut layouter).show(ui)
+    }).inner.response;
+    st.focused |= resp.has_focus();
+    field_edge(ui, p, rect, st);
+    resp.response
 }
 
 /// A selector (S1) and the flat menu it opens.

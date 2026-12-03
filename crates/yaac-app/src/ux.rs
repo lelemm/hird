@@ -1314,7 +1314,7 @@ pub(crate) fn activity_step(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, s
 
 pub(crate) fn selector_size(ui: &Ui, label: &str, value: &str) -> Vec2 {
     let f = font(text::UI);
-    vec2(space::S * 2.0 + width(ui, label, f.clone()) + space::XS + width(ui, value, f), control::HEIGHT)
+    vec2(space::S * 2.0 + width(ui, label, f.clone()) + if label.is_empty() { 0.0 } else { space::XS } + width(ui, value, f), control::HEIGHT)
 }
 
 /// A selector: label (secondary) and value (primary). S1: a plate only on hover, focus or
@@ -1339,7 +1339,7 @@ pub(crate) fn paint_selector(ui: &Ui, p: &Palette, rect: Rect, style: SelectorSt
     let top = rect.center().y - lh / 2.0;
     let f = font(text::UI);
     let lr = put(painter, galley(ui, label, f.clone(), ink2(p, st)), rect.left() + space::S, top, lh, ink2(p, st));
-    let vr = put(painter, galley(ui, value, f, ink(p, st)), lr.right() + space::XS, top, lh, ink(p, st));
+    let vr = put(painter, galley(ui, value, f, ink(p, st)), lr.right() + if label.is_empty() { 0.0 } else { space::XS }, top, lh, ink(p, st));
     if st.focused && !st.disabled {
         focus_ring(painter, rect, p.focus);
     }

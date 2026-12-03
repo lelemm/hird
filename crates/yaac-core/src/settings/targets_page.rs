@@ -24,6 +24,7 @@ pub enum ActionId {
     RevokeFirst,
     Revoke,
     Refresh,
+    OpenDistro,
     AddDistro,
     Probe,
     ConfirmHost,
@@ -55,6 +56,7 @@ impl ActionId {
             Self::RevokeFirst => "revokeFirst",
             Self::Revoke => "revoke",
             Self::Refresh => "refresh",
+            Self::OpenDistro => "openDistro",
             Self::AddDistro => "addDistro",
             Self::Probe => "probe",
             Self::ConfirmHost => "confirmHost",
@@ -172,19 +174,28 @@ impl Status {
             detail: None,
         }
     }
-    fn from_line(line: String, mark: Mark) -> Self {
-        let tone = match mark {
-            Mark::Done => Tone::Connected,
-            Mark::Running => Tone::Working,
-            Mark::Failed => Tone::Failed,
-            Mark::Off | Mark::Offline => Tone::Muted,
-            _ => Tone::Neutral,
-        };
-        let mut parts = line.splitn(2, " · ");
-        let mut status = Self::new(parts.next().unwrap_or_default(), tone);
-        status.detail = parts.next().map(str::to_owned);
-        status
-    }
+}
+
+fn row_status(line: &str, mark: Mark) -> (Status, Option<&str>) {
+    let tone = match mark {
+        Mark::Done => Tone::Connected,
+        Mark::Running => Tone::Working,
+        Mark::Failed => Tone::Failed,
+        Mark::Off | Mark::Offline => Tone::Muted,
+        _ => Tone::Neutral,
+    };
+    let (word, detail) = line
+        .split_once(" · ")
+        .map_or((line, None), |(word, detail)| (word, Some(detail)));
+    (Status::new(word, tone), detail)
+}
+
+fn caption<'a>(first: &'a str, rest: impl IntoIterator<Item = &'a str>) -> String {
+    std::iter::once(first)
+        .chain(rest)
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ")
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -404,14 +415,24 @@ pub struct TargetsPage {
     pub ssh_flow: Option<Flow>,
 }
 
+/// Binds the visible Add distro form to the controller's current draft.
+#[derive(Debug)]
+pub struct DistroInput<'a> {
+    pub distro: &'a str,
+    pub user: &'a str,
+}
+
 pub fn targets_page(
     state: &AppState,
     wsl_available: bool,
-    typed_distro: &str,
+    distro: Option<DistroInput<'_>>,
     ssh_flow: Option<Flow>,
 ) -> TargetsPage {
     use ActionId as A;
     let view = targets_view(state);
+    let ssh_busy = ssh_flow
+        .as_ref()
+        .is_some_and(|flow| matches!(flow.step, Step::Probe | Step::Progress | Step::Revoke));
     let mut sections = Vec::new();
     let rows = view
         .local
@@ -423,15 +444,18 @@ pub fn targets_page(
                     ConnectionStatus::Disabled => ("Off", Tone::Muted),
                     _ => ("Offline", Tone::Muted),
                 };
-                let mut status = Status::new(word, tone);
-                status.detail = target.entry.state.detail.clone();
+                let status = (on && word != "Off").then(|| Status::new(word, tone));
+                let caption = caption(
+                    super::HUB_HERE,
+                    target.entry.state.detail.iter().map(String::as_str),
+                );
                 Row {
                     id: id.to_string(),
                     target: Some(id),
                     kind: RowKind::Local,
                     name: target.entry.name.to_string(),
-                    caption: Some(super::HUB_HERE.into()),
-                    status: Some(status),
+                    caption: Some(caption),
+                    status,
                     toggle: Some(on),
                     actions: vec![],
                 }
@@ -463,19 +487,18 @@ pub fn targets_page(
                         }
                     })
                     .collect();
-                let caption = row
-                    .daemon
-                    .into_iter()
-                    .chain([row.exe])
-                    .collect::<Vec<_>>()
-                    .join(" · ");
+                let (status, detail) = row_status(&row.line, row.mark);
+                let caption = caption(
+                    &row.exe,
+                    row.daemon.iter().map(String::as_str).chain(detail),
+                );
                 Row {
                     id: format!("windows:{}", row.id),
                     target: Some(row.id),
                     kind: RowKind::Windows,
                     name: row.name,
                     caption: Some(caption),
-                    status: Some(Status::from_line(row.line, row.mark)),
+                    status: (row.enabled && status.text != "Off").then_some(status),
                     toggle: Some(row.enabled),
                     actions,
                 }
@@ -499,7 +522,7 @@ pub fn targets_page(
                 .get(&row.id)
                 .and_then(SetupRecord::installed)
                 .is_some();
-            let actions = row
+            let actions: Vec<_> = row
                 .actions
                 .into_iter()
                 .map(|action| match action {
@@ -512,13 +535,25 @@ pub fn targets_page(
                     SshAction::Remove => remove_action(&row.name, installed),
                 })
                 .collect();
+            let actions = actions
+                .into_iter()
+                .map(|action: ActionView| {
+                    if ssh_busy && matches!(action.id, A::Revoke | A::SetUp) && action.enabled {
+                        action.unavailable("Wait for the current SSH operation to finish.")
+                    } else {
+                        action
+                    }
+                })
+                .collect();
+            let (status, detail) = row_status(&row.line, row.mark);
+            let caption = caption(&row.address, detail);
             Row {
                 id: format!("ssh:{}", row.id),
                 target: Some(row.id),
                 kind: RowKind::Ssh,
                 name: row.name,
-                caption: Some(row.address),
-                status: Some(Status::from_line(row.line, row.mark)),
+                caption: Some(caption),
+                status: (row.switch != Some(false) && status.text != "Off").then_some(status),
                 toggle: row.switch,
                 actions,
             }
@@ -529,17 +564,11 @@ pub fn targets_page(
     } else {
         super::LEGEND
     };
-    let add = ActionView::new(A::AddSsh, "Add SSH server");
-    let add = if ssh_flow.is_none() {
-        add.styled(ActionStyle::Primary)
-    } else {
-        add
-    };
-    let mut ssh_actions = vec![add, ActionView::new(A::Import, "Import from SSH config")];
-    if ssh_flow
-        .as_ref()
-        .is_some_and(|flow| matches!(flow.step, Step::Probe | Step::Progress | Step::Revoke))
-    {
+    let mut ssh_actions = vec![
+        ActionView::new(A::AddSsh, "Add SSH server"),
+        ActionView::new(A::Import, "Import from SSH config"),
+    ];
+    if ssh_busy {
         ssh_actions = ssh_actions
             .into_iter()
             .map(|a| a.unavailable("Wait for the current SSH operation to finish."))
@@ -567,27 +596,25 @@ pub fn targets_page(
         }];
         let note = if state.wsl_on {
             rows.extend(view.wsl.into_iter().map(|row| {
-                let status = if row.enabled {
-                    row.note.map(|note| Status::new(note, Tone::Neutral))
-                } else {
-                    Some(Status::new("Off", Tone::Muted))
-                };
-                let name = state
-                    .target(&row.id)
-                    .map_or(row.distro, |target| target.entry.name.to_string());
+                let target = state.target(&row.id);
+                let name = target.map_or(row.distro, |target| target.entry.name.to_string());
+                let detail = target.and_then(|target| target.off_detail());
                 let action = remove_action(&name, false);
                 Row {
                     id: format!("wsl:{}", row.id),
                     target: Some(row.id),
                     kind: RowKind::Wsl,
                     name,
-                    caption: Some(row.user),
-                    status,
+                    caption: Some(caption(
+                        &row.user,
+                        row.note.as_deref().into_iter().chain(detail),
+                    )),
+                    status: None,
                     toggle: Some(row.enabled),
                     actions: vec![action],
                 }
             }));
-            add_distro = Some(distro_controls(state, typed_distro));
+            add_distro = distro.map(|input| distro_controls(state, input));
             None
         } else {
             Some("Off. Turn it on to run agents inside a Linux distro on this PC.".into())
@@ -596,7 +623,11 @@ pub fn targets_page(
             id: SectionId::Wsl,
             title: "WSL".into(),
             rows,
-            actions: vec![],
+            actions: if state.wsl_on {
+                vec![ActionView::new(A::OpenDistro, "Add distro")]
+            } else {
+                vec![]
+            },
             note,
         });
     }
@@ -615,8 +646,8 @@ fn remove_action(name: &str, installed: bool) -> ActionView {
         (
             format!("YAAC installed a key on {name}. Revoke it before removing?"),
             vec![
-                ActionView::new(A::RevokeFirst, "Revoke first"),
                 ActionView::new(A::RemoveOnly, "Remove only").styled(ActionStyle::Danger),
+                ActionView::new(A::RevokeFirst, "Revoke first"),
             ],
         )
     } else {
@@ -643,7 +674,7 @@ fn revoke_action(id: ActionId, name: &str) -> ActionView {
     )
 }
 
-fn distro_controls(state: &AppState, typed_distro: &str) -> AddDistro {
+fn distro_controls(state: &AppState, input: DistroInput<'_>) -> AddDistro {
     let mut field = Field::new(FieldId::Distro, "Distro", super::CHOOSE_DISTRO);
     let (picker, reason) = match distro_picker(state) {
         DistroPicker::Loading => {
@@ -671,7 +702,8 @@ fn distro_controls(state: &AppState, typed_distro: &str) -> AddDistro {
         }
         DistroPicker::Typed { message } => {
             field.placeholder = "Type the distro's name".into();
-            let reason = typed_distro
+            let reason = input
+                .distro
                 .trim()
                 .is_empty()
                 .then_some("Type a distro's name");
@@ -681,16 +713,24 @@ fn distro_controls(state: &AppState, typed_distro: &str) -> AddDistro {
             (DistroControl::Typed { message }, reason)
         }
     };
-    let add = ActionView::new(ActionId::AddDistro, "Add");
-    let add = match reason {
+    let mut user = Field::new(FieldId::User, "User (optional)", "Distro default");
+    if input.user.contains('\0') {
+        user.invalid = Some("Remove the null character from the user name.".into());
+    }
+    let add = primary(ActionId::AddDistro, "Add");
+    let add = match user.invalid.as_deref().or(reason) {
         Some(reason) => add.unavailable(reason),
         None => add,
     };
     AddDistro {
         distro: field,
         picker,
-        user: Field::new(FieldId::User, "User (optional)", "Distro default"),
-        actions: vec![ActionView::new(ActionId::Refresh, "Refresh"), add],
+        user,
+        actions: vec![
+            add,
+            ActionView::new(ActionId::Refresh, "Refresh"),
+            cancel("Cancel"),
+        ],
         note: "Adding a distro again with another user opens a second session to it.".into(),
     }
 }
@@ -703,6 +743,14 @@ fn primary(id: ActionId, label: &str) -> ActionView {
 
 fn cancel(label: &str) -> ActionView {
     ActionView::new(ActionId::Close, label).key("Esc")
+}
+
+pub fn import_flow_loading() -> Flow {
+    let mut flow = Flow::new(Step::Import, "Import from SSH config");
+    flow.statuses
+        .push(Status::new("Reading ~/.ssh/config…", Tone::Working));
+    flow.actions = vec![cancel("Cancel")];
+    flow
 }
 
 pub fn import_flow(hosts: &[String]) -> Flow {
@@ -729,6 +777,7 @@ pub fn import_flow(hosts: &[String]) -> Flow {
 
 /// The transient facts that affect presentation. Values typed into the fields are bound
 /// directly to the app's draft. The public host fingerprint and removal line are display data.
+#[derive(Debug)]
 pub struct SetupInput<'a> {
     pub host: &'a str,
     pub port: &'a str,
