@@ -15,7 +15,7 @@ use super::{Interaction, control, menu, row, space, text};
 pub type Rect = [f32; 4];
 
 /// The pages, by id. The screenshot scene of page `p` is `ux-states-<p>`.
-pub const PAGES: [&str; 3] = ["rows", "controls", "disclosure"];
+pub const PAGES: [&str; 4] = ["rows", "dock", "controls", "disclosure"];
 
 /// Every page's size in logical units.
 pub const SIZE: [f32; 2] = [1280.0, 800.0];
@@ -439,6 +439,7 @@ pub struct Reveal {
 pub fn page(id: &str) -> Option<Page> {
     match id {
         "rows" => Some(rows()),
+        "dock" => Some(dock()),
         "controls" => Some(controls()),
         "disclosure" => Some(disclosure()),
         _ => None,
@@ -525,62 +526,92 @@ fn fix_row(action: bool) -> SidebarRow {
 
 // ── Pages ─────────────────────────────────────────────────────────────────────────────────
 
+/// Lays out one component in every state of `states`, `per_line` to a line, each cell `w`
+/// wide; then `extra` cells (a narrow variant) after the last one when they fit on its line.
+/// Returns the y under the last line.
+#[allow(clippy::too_many_arguments, reason = "one call per kind of row")]
+fn state_lines(
+    b: &mut Builder,
+    mut y: f32,
+    id: &str,
+    name: &str,
+    w: f32,
+    h: f32,
+    role: SurfaceRole,
+    states: &[(&str, &str, Interaction)],
+    per_line: usize,
+    component: &Component,
+    extra: &[(&str, &str, f32, Interaction, Component)],
+) -> f32 {
+    let mut x = MARGIN;
+    y += CAPTION;
+    for (i, (sid, sname, state)) in states.iter().enumerate() {
+        if i > 0 && i % per_line == 0 {
+            y += h + LINE_GAP + CAPTION;
+            x = MARGIN;
+        }
+        let rect = [x, y, w, h];
+        b.surface(role, rect);
+        b.captioned(format!("{id}.{sid}"), format!("{name} · {sname}"), rect, *state, component.clone());
+        x += w + COL_GAP;
+    }
+    for (sid, caption, ew, state, c) in extra {
+        if x + ew > SIZE[0] - MARGIN {
+            y += h + LINE_GAP + CAPTION;
+            x = MARGIN;
+        }
+        let rect = [x, y, *ew, h];
+        b.surface(role, rect);
+        b.captioned(format!("{id}.{sid}"), *caption, rect, *state, c.clone());
+        x += ew + COL_GAP;
+    }
+    y + h
+}
+
+/// The real panel widths: the sidebar's and the dock's, and narrow ones where metadata gives way.
+const SIDEBAR_W: f32 = 280.0;
+const SIDEBAR_NARROW: f32 = 220.0;
+const DOCK_W: f32 = 300.0;
+const DOCK_NARROW: f32 = 240.0;
+
 fn rows() -> Page {
     let mut b = Builder::new("rows");
-    let cols = columns(MARGIN, SIZE[0] - MARGIN * 2.0, 6);
-    let dock = DockRow {
-        mark: Mark::Running,
-        title: s("search-service"),
-        status: s("running"),
-        age: s("20s"),
-        doing: s("rebuilding the index"),
-        meta: meta("claude", "main", Git { modified: 3, ..Git::default() }, 1),
-        pr: s("#33290"),
-        model: s("opus-5.5"),
-        target: s("devbox"),
-    };
-    let lines: Vec<(&str, &str, f32, SurfaceRole, Component)> = vec![
-        ("sidebar-row", "Sidebar row", row::TWO, SurfaceRole::Panel, Component::SidebarRow(fix_row(false))),
-        ("dock-row", "Dock row", row::THREE, SurfaceRole::Panel, Component::DockRow(dock)),
-        (
-            "menu-item",
-            "Menu item",
-            row::ONE,
-            SurfaceRole::Popup,
-            Component::MenuItem(MenuItem { label: s("Pinned"), checked: true, trailing: Some(s("Ctrl+Shift+P")) }),
-        ),
-        (
-            "tree-folder-open",
-            "Folder, open",
-            row::ONE,
-            SurfaceRole::Panel,
-            Component::TreeRow(TreeRow { name: s("src"), depth: 0, node: TreeNode::FolderOpen, git: None }),
-        ),
-        (
-            "tree-folder-closed",
-            "Folder, closed",
-            row::ONE,
-            SurfaceRole::Panel,
-            Component::TreeRow(TreeRow { name: s("tests"), depth: 0, node: TreeNode::FolderClosed, git: None }),
-        ),
-        (
-            "tree-file",
-            "File",
-            row::ONE,
-            SurfaceRole::Panel,
-            Component::TreeRow(TreeRow { name: s("session.rs"), depth: 1, node: TreeNode::File, git: Some(s("M")) }),
-        ),
-        ("settings-nav", "Settings nav", row::ONE, SurfaceRole::Panel, Component::NavRow(NavRow { label: s("Providers") })),
-    ];
+    let states = row_states();
+    let narrow = Interaction::default();
     let mut y = MARGIN;
-    for (id, name, h, role, component) in lines {
+    let sidebar = Component::SidebarRow(fix_row(false));
+    y = state_lines(
+        &mut b,
+        y,
+        "sidebar-row",
+        "Sidebar row",
+        SIDEBAR_W,
+        row::TWO,
+        SurfaceRole::Panel,
+        &states,
+        4,
+        &sidebar,
+        &[("narrow", "Sidebar row · narrow (220)", SIDEBAR_NARROW, narrow, sidebar.clone())],
+    );
+    y += GROUP_GAP;
+    let item = Component::MenuItem(MenuItem { label: s("Pinned"), checked: true, trailing: Some(s("Ctrl+Shift+P")) });
+    y = state_lines(&mut b, y, "menu-item", "Menu item", menu::WIDTH, row::ONE, SurfaceRole::Popup, &states, 4, &item, &[]);
+    y += GROUP_GAP;
+    let cols = columns(MARGIN, SIZE[0] - MARGIN * 2.0, 6);
+    let lines: Vec<(&str, &str, Component)> = vec![
+        ("tree-folder-open", "Folder, open", Component::TreeRow(TreeRow { name: s("src"), depth: 0, node: TreeNode::FolderOpen, git: None })),
+        ("tree-folder-closed", "Folder, closed", Component::TreeRow(TreeRow { name: s("tests"), depth: 0, node: TreeNode::FolderClosed, git: None })),
+        ("tree-file", "File", Component::TreeRow(TreeRow { name: s("session.rs"), depth: 1, node: TreeNode::File, git: Some(s("M")) })),
+        ("settings-nav", "Settings nav", Component::NavRow(NavRow { label: s("Providers") })),
+    ];
+    for (id, name, component) in lines {
         y += CAPTION;
         for ((x, w), (sid, sname, state)) in cols.iter().zip(row_states()) {
-            let rect = [*x, y, *w, h];
-            b.surface(role, rect);
+            let rect = [*x, y, *w, row::ONE];
+            b.surface(SurfaceRole::Panel, rect);
             b.captioned(format!("{id}.{sid}"), format!("{name} · {sname}"), rect, state, component.clone());
         }
-        y += h + LINE_GAP;
+        y += row::ONE + LINE_GAP;
     }
     y += GROUP_GAP - LINE_GAP + CAPTION;
     let combined = [
@@ -594,11 +625,43 @@ fn rows() -> Page {
         ),
         ("hover-action", "Hover shows More actions in its slot", Interaction { hovered: true, ..Interaction::default() }, true),
     ];
-    for ((x, w), (id, caption, state, action)) in columns(MARGIN, SIZE[0] - MARGIN * 2.0, 4).into_iter().zip(combined) {
-        let rect = [x, y, w, row::TWO];
+    let mut x = MARGIN;
+    for (id, caption, state, action) in combined {
+        let rect = [x, y, SIDEBAR_W, row::TWO];
         b.surface(SurfaceRole::Panel, rect);
         b.captioned(format!("combined.{id}"), caption, rect, state, Component::SidebarRow(fix_row(action)));
+        x += SIDEBAR_W + COL_GAP;
     }
+    b.page
+}
+
+fn dock() -> Page {
+    let mut b = Builder::new("dock");
+    let row_ = DockRow {
+        mark: Mark::Running,
+        title: s("search-service"),
+        status: s("running"),
+        age: s("20s"),
+        doing: s("rebuilding the index"),
+        meta: meta("claude", "main", Git { modified: 3, ..Git::default() }, 1),
+        pr: s("#33290"),
+        model: s("opus-5.5"),
+        target: s("devbox"),
+    };
+    let c = Component::DockRow(row_);
+    state_lines(
+        &mut b,
+        MARGIN,
+        "dock-row",
+        "Dock row",
+        DOCK_W,
+        row::THREE,
+        SurfaceRole::Panel,
+        &row_states(),
+        3,
+        &c,
+        &[("narrow", "Dock row · narrow (240)", DOCK_NARROW, Interaction::default(), c.clone())],
+    );
     b.page
 }
 
@@ -965,11 +1028,15 @@ mod tests {
     #[test]
     fn the_rows_page_has_every_state_for_every_row() {
         let p = page("rows").expect("rows");
+        let d = page("dock").expect("dock");
         for line in ["sidebar-row", "dock-row", "menu-item", "tree-folder-open", "tree-folder-closed", "tree-file", "settings-nav"] {
+            let p = if line == "dock-row" { &d } else { &p };
             for state in ["rest", "hover", "pressed", "selected", "focus", "disabled"] {
                 assert!(p.cells.iter().any(|c| c.id == format!("{line}.{state}")), "{line}.{state}");
             }
         }
+        assert!(p.cells.iter().any(|c| c.id == "sidebar-row.narrow" && c.rect[2] == SIDEBAR_NARROW));
+        assert!(d.cells.iter().any(|c| c.id == "dock-row.narrow" && c.rect[2] == DOCK_NARROW));
     }
 
     #[test]
