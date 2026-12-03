@@ -37,12 +37,18 @@ pub(super) fn setup(app: &mut YaacApp, id: &str) {
     }
     state.projects.clear();
     state.view.clear();
-    let api = project(
+    let mut api = project(
         "portal-api",
         "Portal API",
         "/work/portal/api",
         Some(ProjectDiscovery::Enabled),
     );
+    if id.starts_with("discovery@long") {
+        api.name = "Portal API integration, observability and deployment".into();
+    }
+    if id == "discovery@long-min-sidebar" {
+        app.ui.sidebar.width = yaac_core::strip::MIN_WIDTH;
+    }
     let paused = project(
         "warehouse",
         "Data warehouse integration and provenance",
@@ -214,6 +220,22 @@ pub(super) fn setup(app: &mut YaacApp, id: &str) {
     );
     state.upsert_summary(&focused.target, muted);
 
+    if matches!(id, "discovery@older" | "discovery@older-error") {
+        use yaac_core::sidebar_discovery::{Older, OlderScope};
+        let older = if id.ends_with("-error") {
+            Older { error: Some("This daemon does not support thread/older.".into()), ..Default::default() }
+        } else {
+            Older {
+                rows: vec![session(state, &focused.target, "old-warehouse-run".into(),
+                    "Validate the original import", paused.folder.as_str(), 9_000)],
+                cursor: Some("next-older-page".into()),
+                ..Default::default()
+            }
+        };
+        state.sidebar_older.insert(OlderScope {
+            target: focused.target.clone(), folder: paused.folder.to_string(),
+        }, older);
+    }
     app.ui.sidebar.collapsed = id.ends_with("@strip");
     app.ui.grouping.project = !id.ends_with("no-project");
     match id {

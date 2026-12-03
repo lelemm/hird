@@ -548,6 +548,8 @@ pub struct AppState {
     pub projects: Vec<crate::projects::Project>,
     /// `hub/threads/find` results for the sidebar search, when attached to a real hub.
     pub find: Option<FindState>,
+    /// Ephemeral, per-folder pages from the target's `thread/older`.
+    pub sidebar_older: BTreeMap<crate::sidebar_discovery::OlderScope, crate::sidebar_discovery::Older>,
     /// What YAAC did on each SSH target during setup (when, the line it installed): from the
     /// hub's `hub/ssh/records`, per server, shown on every target of that server (window-local
     /// only with the demo hub).

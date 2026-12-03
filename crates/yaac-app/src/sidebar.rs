@@ -6,9 +6,10 @@ use yaac_core::attention::{AttentionMap, Mark};
 use yaac_core::commands::Cmd;
 use yaac_core::design::{Interaction, control, icon, radius, row, space, text};
 use yaac_core::sidebar::{NeedsCycle, Section, SectionKind, hub_footer, needs_you, sections};
-use yaac_core::sidebar_discovery;
+use yaac_core::sidebar_discovery::{self, OlderScope};
 use yaac_core::thread_menu::{MenuAction, MenuEntry, thread_menu};
 use yaac_core::state::Selection;
+use yaac_core::ThreadKey;
 
 use crate::app::{Action, Menu, YaacApp};
 use crate::ux::{self, Painted};
@@ -27,6 +28,127 @@ enum Line<'a> {
     Head(&'a Section),
     Discovered(&'a Section),
     Row(&'a Section, usize),
+    Older(&'a Section, OlderScope, OlderLine),
+}
+
+enum OlderLine {
+    Fetch,
+    Status(String, bool),
+    Result(ThreadKey, String),
+}
+
+fn older_lines(app: &YaacApp, section: &Section) -> Option<(OlderScope, Vec<OlderLine>)> {
+    if section.collapsed || !app.ui.search.trim().is_empty() {
+        return None;
+    }
+    let state = &app.client.state;
+    let header = section.header.as_ref()?;
+    let scope = OlderScope::from_header(state, header)?;
+    let page = state.sidebar_older.get(&scope);
+    let paused = header.project.as_deref().and_then(|id| state.project(id))
+        .is_some_and(|project| project.discovery == Some(false));
+    if page.is_none() && !paused && !header.temporary
+        && (section.count == 0 || section.discovery.as_ref().is_none_or(|discovery| discovery.count == 0)) {
+        return None;
+    }
+    let mut lines = Vec::new();
+    if let Some(page) = page {
+        lines.extend(page.rows.iter().filter_map(|summary| {
+            let key = ThreadKey::new(scope.target.clone(), summary.id.clone());
+            (!state.threads.contains_key(&key)).then(|| {
+                let title = if summary.title.trim().is_empty() { summary.id.to_string() }
+                    else { summary.title.clone() };
+                OlderLine::Result(key, title)
+            })
+        }));
+        if page.loading {
+            lines.push(OlderLine::Status("Loading older sessions…".into(), false));
+        } else if let Some(error) = &page.error {
+            lines.push(OlderLine::Status(error.clone(), true));
+            lines.push(OlderLine::Fetch);
+        } else if page.cursor.is_some() {
+            lines.push(OlderLine::Fetch);
+        } else if page.rows.is_empty() {
+            lines.push(OlderLine::Status("No older sessions".into(), false));
+        }
+    } else {
+        lines.push(OlderLine::Fetch);
+    }
+    Some((scope, lines))
+}
+
+fn older_line(ui: &egui::Ui, app: &mut YaacApp, section: &Section, scope: &OlderScope, line: &OlderLine, rect: Rect, actions: &mut Vec<Action>) {
+    let p = app.p;
+    let anchor = format!("sidebar.group.{}.older", section.id);
+    let a = ux::anatomy(rect, true, 0);
+    match line {
+        OlderLine::Fetch => {
+            let page = app.client.state.sidebar_older.get(scope);
+            let label = if page.is_some_and(|p| p.error.is_some()) { "Retry" }
+                else if page.is_some_and(|p| p.cursor.is_some()) { "Load more older sessions" }
+                else { "Show older" };
+            let anchor = format!("{anchor}.fetch");
+            let hit = Rect::from_min_size(pos2(a.text_x - control::PAD_X_SMALL, rect.top()),
+                vec2(ux_side::small_size(ui, label).x, ROW));
+            let reason = sidebar_discovery::older_unavailable(&app.client.state, scope);
+            let clicked = older_button(ui, &p, &anchor, label, hit, reason);
+            if clicked {
+                app.client.fetch_sidebar_older(scope.clone());
+            }
+        }
+        OlderLine::Status(message, failed) => {
+            let mark = if *failed { Mark::Failed } else { Mark::Idle };
+            ux::paint_mark(ui.painter(), &p, a.lead.center(), mark, None);
+            let galley = ux_side::elided(ui, message, &ux::font(text::CAPTION), p.text2, a.right - a.text_x);
+            let at = pos2(a.text_x, rect.center().y - galley.size().y / 2.0);
+            let bounds = Rect::from_min_size(at, galley.size());
+            ui.painter().galley(at, galley, p.text2);
+            ui.interact(rect, egui::Id::unique((&anchor, "status")), Sense::hover()).on_hover_text(message);
+            ux_side::record_visible(ui, format!("{anchor}.status"),
+                ux_side::passive(Painted { visual: rect, hit: rect, text: Some(bounds) }));
+        }
+        OlderLine::Result(key, title) => {
+            let anchor = format!("{anchor}.result.{key}");
+            let pin = Rect::from_min_max(pos2(a.right - row::ICON_HIT, rect.top()), pos2(a.right, rect.bottom()));
+            let hit = rect.with_max_x(pin.left() - space::XS);
+            let resp = ui.interact(hit, egui::Id::unique(&anchor), Sense::click()).on_hover_text(title);
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, title));
+            let state = ux_side::state(&resp, &anchor);
+            ux::row_back(ui.painter(), &p, hit, state);
+            let galley = ux_side::elided(ui, title, &ux::font(text::UI), p.text, hit.right() - a.text_x);
+            let at = pos2(a.text_x, hit.center().y - galley.size().y / 2.0);
+            let label = Rect::from_min_size(at, galley.size());
+            ui.painter().galley(at, galley, p.text);
+            ux_side::record_visible(ui, &anchor, Painted { visual: hit, hit, text: Some(label) });
+            let pin_anchor = format!("{anchor}.pin");
+            let pin_response = ui.interact(pin, egui::Id::unique(&pin_anchor), Sense::click()).on_hover_text("Pin thread");
+            pin_response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Pin {title}")));
+            let painted = ux_side::icon_action(ui.painter(), &p, pin, ux_side::state(&pin_response, &pin_anchor), icon::PIN);
+            ux_side::record_visible(ui, pin_anchor, painted);
+            if (resp.clicked() || pin_response.clicked()) && app.client.admit_sidebar_older(scope, key) {
+                if pin_response.clicked() {
+                    app.client.set_pinned(key, true);
+                } else {
+                    actions.push(Action::Open(key.clone()));
+                }
+            }
+        }
+    }
+}
+
+fn older_button(ui: &egui::Ui, p: &crate::theme::Palette, anchor: &str, label: &str, hit: Rect, reason: Option<&str>) -> bool {
+    let resp = ui.interact(hit, egui::Id::unique(anchor), Sense::click());
+    let resp = if let Some(reason) = reason { resp.on_hover_text(reason) } else { resp };
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, reason.is_none(), label));
+    #[cfg(feature = "desktop")]
+    if let Some(reason) = reason {
+        ui.ctx().accesskit_node_builder(resp.id, |node| node.set_description(reason));
+    }
+    let mut state = ux_side::state(&resp, anchor);
+    state.disabled = reason.is_some();
+    let painted = ux_side::small_button(ui, p, hit, state, label);
+    ux_side::record_visible(ui, anchor, painted);
+    reason.is_none() && resp.clicked()
 }
 
 pub(crate) fn window_sections(app: &YaacApp, map: &AttentionMap, now: i64) -> Vec<Section> {
@@ -70,6 +192,7 @@ pub(crate) fn sections_for_query(app: &YaacApp, map: &AttentionMap, now: i64, qu
         &app.client.state,
         map,
         app.ui.grouping,
+        app.ui.ordering,
         &app.ui.sidebar_discovery,
         &app.ui.collapsed_groups,
         !query.trim().is_empty(),
@@ -301,6 +424,7 @@ fn list(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, now: i64, area
     let mut lines: Vec<(f32, f32, Line<'_>)> = Vec::new();
     let mut y = 0.0;
     let mut first = true;
+    let mut older_scopes = std::collections::BTreeSet::new();
     for s in &secs {
         if s.header.is_some() {
             if !first {
@@ -319,6 +443,15 @@ fn list(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, now: i64, area
             let h = if row.line2.is_some() { ROW2 } else { ROW };
             lines.push((y, h, Line::Row(s, r)));
             y += h;
+        }
+        if let Some((scope, older)) = older_lines(app, s)
+            && older_scopes.insert(scope.clone())
+        {
+            for line in older {
+                let height = if matches!(line, OlderLine::Status(..)) { yaac_core::design::menu::HEADER } else { ROW };
+                lines.push((y, height, Line::Older(s, scope.clone(), line)));
+                y += height;
+            }
         }
     }
     let total = y;
@@ -364,7 +497,7 @@ fn list(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, now: i64, area
                 }
                 let rect = Rect::from_min_size(pos2(left, origin + ly), vec2(width, *h));
                 let id = match line {
-                    Line::Head(s) | Line::Discovered(s) | Line::Row(s, _) => &s.id,
+                    Line::Head(s) | Line::Discovered(s) | Line::Row(s, _) | Line::Older(s, ..) => &s.id,
                 };
                 // Where each section is, for dropping dragged rows on it (D144).
                 match app.ui.drop_zones.last_mut() {
@@ -378,13 +511,14 @@ fn list(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, now: i64, area
                     }
                     Line::Discovered(s) => {
                         let text_rect = ui.painter().text(
-                            pos2(rect.left() + row::PAD_X, rect.center().y),
+                            pos2(ux::anatomy(rect, true, 0).text_x, rect.center().y),
                             egui::Align2::LEFT_CENTER, "Discovered", ux::font(text::CAPTION), p.text2,
                         );
-                        ux_side::record_visible(ui, format!("sidebar.group.{}.discovered.caption", s.id),
+                        ux_side::record_visible(ui, format!("sidebar.group.{}.discovered.header", s.id),
                             ux_side::passive(Painted { visual: rect, hit: rect, text: Some(text_rect) }));
                     }
                     Line::Row(s, r) => row(ui, app, s, *r, rect, selected.as_ref(), now, actions),
+                    Line::Older(s, scope, line) => older_line(ui, app, s, scope, line, rect, actions),
                 }
             }
             // Sticky header: the section being read stays pinned until the next pushes it away.
@@ -976,7 +1110,7 @@ fn header(ui: &mut egui::Ui, app: &mut YaacApp, s: &Section, rect: Rect, actions
     let can_toggle = can_toggle_section(app, s) && has_rows;
     let menu = Menu::Header(s.id.clone());
     let discovery = app.client.state.header_discovery(h);
-    let has_menu = h.temporary || discovery.is_some() || (matches!(s.kind, SectionKind::Group | SectionKind::Pinned) && has_rows);
+    let has_menu = h.temporary || h.project.is_some() || discovery.is_some() || (matches!(s.kind, SectionKind::Group | SectionKind::Pinned) && has_rows);
     let anchor = format!("sidebar.group.{}", s.id);
     let Some(view) = yaac_core::row_view::header(s, can_toggle) else { return };
     let name = view.name.as_str();
@@ -1106,6 +1240,8 @@ pub(crate) fn header_menu(app: &mut YaacApp, s: &Section, h: &yaac_core::sidebar
         Mute,
         Discovery,
         DiscoveredSessions,
+        Older,
+        OlderResult(ThreadKey),
     }
     let mut entries = Vec::new();
     let mut does = Vec::new();
@@ -1132,6 +1268,39 @@ pub(crate) fn header_menu(app: &mut YaacApp, s: &Section, h: &yaac_core::sidebar
         let label = sidebar_discovery::session_label(sessions.count, sessions.revealed);
         push(Entry::Item(MenuRow::new(label).id("section.discovered")), Some(Do::DiscoveredSessions));
     }
+    let older = OlderScope::from_header(&app.client.state, h);
+    let strip = app.ui.sidebar.collapsed || resp.ctx.content_rect().width() < crate::shell::NARROW;
+    if let Some(scope) = &older {
+        let page = app.client.state.sidebar_older.get(scope);
+        if strip && let Some(page) = page {
+            for summary in &page.rows {
+                let key = ThreadKey::new(scope.target.clone(), summary.id.clone());
+                let label = if summary.title.trim().is_empty() { summary.id.to_string() } else { summary.title.clone() };
+                push(Entry::Item(MenuRow::new(label).id(format!("section.older.{key}"))), Some(Do::OlderResult(key)));
+            }
+            let (status, reason) = if page.loading {
+                (Some("Loading older sessions…"), None)
+            } else if let Some(error) = &page.error {
+                (Some("Could not load older sessions"), Some(error.clone()))
+            } else if page.rows.is_empty() {
+                (Some("No older sessions"), None)
+            } else { (None, None) };
+            if let Some(label) = status {
+                let item = MenuRow { disabled: true, reason, ..MenuRow::new(label).id("section.olderStatus") };
+                push(Entry::Item(item), None);
+            }
+        }
+        if page.is_none_or(|page| !page.loading && (page.cursor.is_some() || page.error.is_some())) {
+            let label = if page.is_some_and(|page| page.error.is_some()) { "Retry older sessions" }
+                else if page.is_some() { "Load more older sessions" } else { "Show older" };
+            let mut item = MenuRow::new(label).id("section.showOlder");
+            if let Some(reason) = sidebar_discovery::older_unavailable(&app.client.state, scope) {
+                item.disabled = true;
+                item.reason = Some(reason.into());
+            }
+            push(Entry::Item(item), Some(Do::Older));
+        }
+    }
     // A user project's thread discovery (P428), last.
     if let Some((label, _, _)) = &discovery {
         if !keys.is_empty() || new_thread.is_some() {
@@ -1156,6 +1325,22 @@ pub(crate) fn header_menu(app: &mut YaacApp, s: &Section, h: &yaac_core::sidebar
         Some(Do::Archive) => actions.push(Action::OpenBulkArchive(keys.clone())),
         Some(Do::Mute) => actions.push(Action::OpenBulkMute(keys.clone())),
         Some(Do::DiscoveredSessions) => toggle_discovered_sessions(app, &s.id),
+        Some(Do::Older) => {
+            if let Some(scope) = older {
+                app.ui.collapsed_groups.remove(&s.id);
+                app.client.fetch_sidebar_older(scope);
+                app.persist_prefs();
+                if strip {
+                    open = true;
+                    app.ui.menu = Some(menu.clone());
+                }
+            }
+        }
+        Some(Do::OlderResult(key)) => {
+            if let Some(scope) = older && app.client.admit_sidebar_older(&scope, key) {
+                actions.push(Action::Open(key.clone()));
+            }
+        }
         Some(Do::Discovery) => {
             if let Some((_, on, id)) = &discovery {
                 actions.push(Action::ProjectDiscovery(id.clone(), *on));

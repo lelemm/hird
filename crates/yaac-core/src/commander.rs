@@ -158,6 +158,7 @@ fn choice_id(value: &StepValue) -> String {
         },
         StepValue::Order(o) => format!("{o:?}").to_lowercase(),
         StepValue::Grouping(field) => format!("{field:?}").to_lowercase(),
+        StepValue::DiscoveredSessions(section) => part(section),
         StepValue::Theme(t) => t.id().to_owned(),
         StepValue::Retry(t) | StepValue::TargetEnabled(t, _) | StepValue::Refresh(t) => part(t.as_str()),
         StepValue::Shell(path, _) => part(path),

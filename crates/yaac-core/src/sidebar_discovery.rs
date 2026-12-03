@@ -4,11 +4,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
-use yaac_protocol::{Address, OriginKind, ThreadState};
+use yaac_protocol::{Address, OriginKind, PageCursor, TargetId, ThreadOlderResult, ThreadState, ThreadSummary};
 
 use crate::attention::{AttentionMap, Mark, display};
 use crate::key::ThreadKey;
-use crate::sidebar::{Grouping, Header, Section, SectionKind, ThreadRow};
+use crate::sidebar::{Grouping, Header, Ordering, Section, SectionKind, ThreadRow};
 use crate::state::AppState;
 
 pub const PROJECTS: &str = "discovered-projects";
@@ -56,6 +56,57 @@ pub fn session_label(count: usize, revealed: bool) -> String {
             "Show {count} discovered {}",
             if count == 1 { "session" } else { "sessions" }
         )
+    }
+}
+
+/// The daemon's older-session results belong to one target and project folder even if
+/// the registered project's display name changes.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct OlderScope {
+    pub target: TargetId,
+    pub folder: String,
+}
+
+impl OlderScope {
+    pub fn from_header(state: &AppState, header: &Header) -> Option<Self> {
+        if let Some((target, folder)) = &header.folder {
+            return Some(Self { target: target.clone(), folder: folder.to_string() });
+        }
+        let project = state.project(header.project.as_deref()?)?;
+        Some(Self { target: project.target.clone(), folder: project.folder.clone() })
+    }
+}
+
+/// Pages retrieved in this window. They do not enter the indexed rows or their counts
+/// until the user opens or pins a result.
+#[derive(Clone, Debug, Default)]
+pub struct Older {
+    pub rows: Vec<ThreadSummary>,
+    pub cursor: Option<PageCursor>,
+    pub loading: bool,
+    pub error: Option<String>,
+}
+
+impl Older {
+    pub(crate) fn finish(&mut self, result: Result<ThreadOlderResult, String>) {
+        self.loading = false;
+        match result {
+            Ok(page) => {
+                let mut known: BTreeSet<_> = self.rows.iter().map(|row| row.id.clone()).collect();
+                self.rows.extend(page.threads.into_iter().filter(|row| known.insert(row.id.clone())));
+                self.cursor = page.cursor;
+                self.error = None;
+            }
+            Err(error) => self.error = Some(error),
+        }
+    }
+}
+
+pub fn older_unavailable(state: &AppState, scope: &OlderScope) -> Option<&'static str> {
+    if !state.target(&scope.target).is_some_and(|target| target.connected()) {
+        Some("This machine is offline.")
+    } else {
+        None
     }
 }
 
@@ -151,6 +202,7 @@ fn apply_fold(section: &mut Section, folded: &BTreeSet<String>) {
     {
         section.collapsed = true;
         if section.kind == SectionKind::Group
+            && section.count > 0
             && let Some(header) = &mut section.header
         {
             header.left = format!("{} · {}", header.left, section.count);
@@ -187,7 +239,8 @@ fn split_group(
         .map(|(row, _)| row)
         .collect();
     let caption_at =
-        (!section.collapsed && reveal && !hidden.is_empty()).then_some(section.rows.len());
+        (!section.collapsed && reveal && !section.rows.is_empty() && !hidden.is_empty())
+            .then_some(section.rows.len());
     section.discovery = Some(Sessions {
         count: hidden.len(),
         revealed: reveal,
@@ -205,6 +258,7 @@ pub fn project(
     state: &AppState,
     attention: &AttentionMap,
     grouping: Grouping,
+    ordering: Ordering,
     prefs: &Prefs,
     folded: &BTreeSet<String>,
     searching: bool,
@@ -231,20 +285,35 @@ pub fn project(
     // A worktree grouping can place the same temporary folder into multiple sections. If
     // one needs promotion the folder belongs to the normal side only, with no idle siblings
     // leaking into the aggregate. Coalesce its sections by target and folder first.
-    let mut temporary_sections = BTreeMap::new();
     if grouping.project && grouping.worktree {
+        let folders: BTreeSet<_> = sections.iter().filter_map(|section| {
+            section.rows.iter().any(|row| visibility.external(row))
+                .then_some(section.header.as_ref()?.folder.as_ref()?).cloned()
+        }).collect();
+        let mut by_folder = BTreeMap::new();
         let mut merged: Vec<Section> = Vec::new();
-        for section in sections {
-            if let Some(folder) = section.header.as_ref().and_then(|h| h.folder.as_ref()) {
-                if let Some(&at) = temporary_sections.get(folder) {
+        for mut section in sections {
+            if let Some(header) = &mut section.header
+                && let Some((target, folder)) = &header.folder
+                && folders.contains(&(target.clone(), folder.clone()))
+            {
+                if let Some(&at) = by_folder.get(&(target.clone(), folder.clone())) {
                     let base: &mut Section = &mut merged[at];
                     base.count += section.count;
                     base.rows.extend(section.rows);
                     continue;
                 }
-                temporary_sections.insert(folder.clone(), merged.len());
+                by_folder.insert((target.clone(), folder.clone()), merged.len());
+                section.id = format!("g|t:{target}:{folder}");
+                if grouping.machine {
+                    section.id.push_str(&format!("|m:{target}"));
+                }
+                header.left = folder.clone();
             }
             merged.push(section);
+        }
+        for at in by_folder.into_values() {
+            merged[at].rows.sort_by(|a, b| crate::sidebar::row_order(state, attention, ordering, &a.key, &b.key));
         }
         sections = merged;
     }
@@ -292,11 +361,7 @@ pub fn project(
         let (mut section, hidden) = split_group(section, &visibility, prefs, folded);
         if section.header.is_none() {
             all_hidden.extend(hidden);
-        } else if section
-            .discovery
-            .as_ref()
-            .is_some_and(|d| d.caption_at.is_some())
-        {
+        } else if !section.collapsed && section.discovery.as_ref().is_some_and(|d| d.revealed) {
             section.rows.extend(hidden);
         }
         if section.header.is_some() || !section.rows.is_empty() {

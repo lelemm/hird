@@ -243,6 +243,7 @@ fn the_commander_lists_the_machines_projects_with_the_current_one_ticked() {
         has_tray: false,
         grouping: Grouping::default(),
         ordering: Ordering::default(),
+        discovery: None,
         archived_open: false,
         docked: false,
         theme: yaac_core::prefs::ThemePref::System,

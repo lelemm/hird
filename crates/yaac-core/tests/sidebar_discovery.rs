@@ -81,7 +81,7 @@ fn draw(
         0,
         time::Zone::UTC,
     );
-    sidebar_discovery::project(base, s, &map, grouping, prefs, folded, false)
+    sidebar_discovery::project(base, s, &map, grouping, Ordering::default(), prefs, folded, false)
 }
 
 fn shown(sections: &[Section]) -> Vec<&str> {

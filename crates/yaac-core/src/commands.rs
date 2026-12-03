@@ -95,6 +95,7 @@ pub enum Cmd {
     ToggleSidebar,
     Dock,
     Grouping,
+    DiscoveredSessions,
     Order,
     UnseenFirst,
     NeedsFirst,
@@ -223,6 +224,8 @@ pub enum StepKind {
     Order,
     /// The grouping checkboxes.
     Grouping,
+    /// Choose a section whose discovered sessions can be shown or hidden.
+    DiscoveredSessions,
     /// The theme.
     Theme,
     /// An offline target to retry.
@@ -343,6 +346,7 @@ pub static COMMANDS: &[CommandDef] = &[
     def(Cmd::CycleFullscreenTabs, "cycle-fullscreen-tabs", "Cycle full-screen tabs", "Step through Chat and full-screen tabs. Release the shortcut modifier to switch.", &["switch", "browser", "file", "terminal"], G::View, &["Ctrl+Tab"]),
     def(Cmd::Dock, "dock", "Dock / undock the agents panel", "Dock the agents panel beside the thread, or float it.", &["panel", "pill"], G::View, &["Ctrl+Shift+B"]),
     step(def(Cmd::Grouping, "grouping", "Grouping: machine / project / worktree…", "Toggle each grouping of the sidebar.", &["group by", "sections"], G::View, &[]), StepKind::Grouping),
+    step(def(Cmd::DiscoveredSessions, "discovered-sessions", "Show or hide discovered sessions…", "Choose which sidebar section shows its discovered sessions.", &["discovery", "external sessions", "show discovered", "hide discovered"], G::View, &[]), StepKind::DiscoveredSessions),
     step(def(Cmd::Order, "order", "Order: last message / A → Z / Z → A…", "How threads are ordered in each group.", &["sort", "ordering"], G::View, &[]), StepKind::Order),
     def(Cmd::UnseenFirst, "unseen-first", "Keep unseen at the top", "Unseen finished threads stay at the top of their group.", &["ordering", "sort"], G::View, &[]),
     def(Cmd::NeedsFirst, "needs-first", "Keep needs-you at the top", "Threads that need you stay at the top of their group.", &["ordering", "sort"], G::View, &[]),
@@ -408,6 +412,8 @@ pub struct Ctx<'a> {
     pub grouping: Grouping,
     /// The sidebar ordering.
     pub ordering: Ordering,
+    /// This hub's discovery disclosures and the saved G1 folds.
+    pub discovery: Option<DiscoveryCtx<'a>>,
     /// The Archived section is open.
     pub archived_open: bool,
     /// The agents panel is docked.
@@ -429,6 +435,13 @@ pub struct Ctx<'a> {
     pub fullscreen_tabs: bool,
     /// A mouse and keyboard, or touch: the reasons that name an input mechanic follow it.
     pub input: crate::input::InputMode,
+}
+
+/// Sidebar disclosure state shared by the catalogue and its section picker.
+#[derive(Clone, Copy, Debug)]
+pub struct DiscoveryCtx<'a> {
+    pub prefs: &'a crate::sidebar_discovery::Prefs,
+    pub folded: &'a std::collections::BTreeSet<String>,
 }
 
 /// The terminal panel's part of [`Ctx`] (P338).
@@ -729,6 +742,7 @@ pub fn availability(cmd: Cmd, ctx: &Ctx<'_>) -> Avail {
         Cmd::ZoomReset => Avail::Enabled,
         Cmd::ExpandAll | Cmd::CollapseAll => when(key.as_ref().is_some_and(|k| st.transcripts.contains_key(k)), "This thread is not loaded yet"),
         Cmd::CopyMessage => when(key.as_ref().and_then(|k| last_agent_message(st, k)).is_some(), "No agent message in this thread yet"),
+        Cmd::DiscoveredSessions => if discovery_sections(ctx).is_empty() { Avail::Hidden } else { Avail::Enabled },
         Cmd::Retry => when(st.targets.iter().any(|t| t.entry.enabled && !t.connected()), "Every target is connected"),
         Cmd::StartWsl => {
             if ctx.host_windows {
@@ -867,6 +881,8 @@ pub enum StepValue {
     Order(Order),
     /// Toggle this grouping.
     Grouping(GroupField),
+    /// Toggle discovered sessions in this stable sidebar section.
+    DiscoveredSessions(String),
     /// This theme.
     Theme(ThemePref),
     /// Retry (or start) this target.
@@ -934,6 +950,19 @@ pub const MUTE_DURATIONS: &[(&str, Option<i64>)] =
     &[("For 1 hour", Some(3600)), ("For 4 hours", Some(4 * 3600)), ("For 1 day", Some(86_400)), ("For 1 week", Some(7 * 86_400)), ("Until I unmute it", None)];
 
 /// The rows of a step, before the query filters them.
+fn discovery_sections(ctx: &Ctx<'_>) -> Vec<crate::sidebar::Section> {
+    let Some(discovery) = ctx.discovery else { return Vec::new() };
+    let map = crate::attention::AttentionMap::compute(ctx.state);
+    let sections = crate::sidebar::sections(
+        ctx.state, &map, ctx.grouping, ctx.ordering, "", crate::sidebar::Open::default(),
+        ctx.now, crate::time::Zone::UTC,
+    );
+    crate::sidebar_discovery::project(sections, ctx.state, &map, ctx.grouping, ctx.ordering,
+        discovery.prefs, discovery.folded, false)
+        .into_iter().filter(|section| section.kind == crate::sidebar::SectionKind::DiscoveredSessions
+            || section.discovery.as_ref().is_some_and(|discovery| discovery.count > 0)).collect()
+}
+
 pub fn step_items(kind: StepKind, ctx: &Ctx<'_>, history: &[(isize, String, Option<String>)]) -> Vec<StepItem> {
     let st = ctx.state;
     match kind {
@@ -1017,6 +1046,28 @@ pub fn step_items(kind: StepKind, ctx: &Ctx<'_>, history: &[(isize, String, Opti
             out
         }
         StepKind::Order => Order::ALL.iter().map(|o| item(o.label(), None, StepValue::Order(*o), ctx.ordering.order == *o)).collect(),
+        StepKind::DiscoveredSessions => {
+            let mut sections = discovery_sections(ctx);
+            // The section of the open thread comes first. A pinned thread can still
+            // have a project whose other discoveries can be toggled.
+            let belongs = |section: &crate::sidebar::Section| ctx.thread.is_some_and(|thread| {
+                section.action_keys().contains(thread)
+                    || section.header.as_ref().and_then(|header| header.project.as_ref())
+                        .is_some_and(|id| ctx.state.project_of(thread).is_some_and(|p| &p.id == id))
+            });
+            sections.sort_by_key(|section| !belongs(section));
+            sections.into_iter().filter_map(|section| {
+                let header = section.header?;
+                let suffix = format!(" · {}", section.count);
+                let name = if section.collapsed { header.left.strip_suffix(&suffix).unwrap_or(&header.left) }
+                    else { &header.left };
+                let (count, revealed) = section.discovery.as_ref()
+                    .map_or((section.count, !section.collapsed), |d| (d.count, d.revealed));
+                let verb = crate::sidebar_discovery::session_label(count, revealed);
+                let detail = header.machine.map_or(verb.clone(), |machine| format!("{machine} · {verb}"));
+                Some(item(name, Some(detail), StepValue::DiscoveredSessions(section.id), false))
+            }).collect()
+        }
         StepKind::Grouping => [
             ("Machine", GroupField::Machine, ctx.grouping.machine),
             ("Project", GroupField::Project, ctx.grouping.project),

@@ -222,7 +222,7 @@ fn label(ui: &mut egui::Ui, app: &mut YaacApp, s: &Section, width: f32, actions:
         crate::sidebar::toggle_section(app, s);
         ui.ctx().request_repaint();
     }
-    if h.temporary || s.discovery.as_ref().is_some_and(|d| d.count > 0)
+    if h.temporary || h.project.is_some() || s.discovery.as_ref().is_some_and(|d| d.count > 0)
         || app.client.state.header_discovery(h).is_some_and(|(_, enable, _)| enable)
     {
         let menu = Menu::Header(s.id.clone());

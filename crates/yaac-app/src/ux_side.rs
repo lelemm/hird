@@ -710,7 +710,7 @@ pub(crate) fn group_head_with_eye(ui: &Ui, p: &Palette, rect: Rect, st: Interact
     if let Some(eye) = eye {
         right = eye.left() - space::S;
     }
-    let count = (h.toggles && !h.expanded).then(|| format!(" · {}", h.count));
+    let count = (h.toggles && !h.expanded && h.count > 0).then(|| format!(" · {}", h.count));
     let count_w = count.as_ref().map_or(0.0, |c| width(ui, c, cap.clone()));
     let mark_w = if h.temporary { space::XS + META_GLYPH } else { 0.0 };
     let nr = put(painter, elided(ui, h.name, &cap, p.text2, right - a.text_x - count_w - mark_w), a.text_x, a.line_top, lh, p.text2);

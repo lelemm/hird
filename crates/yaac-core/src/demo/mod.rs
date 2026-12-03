@@ -203,6 +203,7 @@ struct Inner {
     log: VecDeque<(Option<TargetId>, String, Value)>,
     /// What `hub/wsl/distros` answers: the distros, or an error message.
     distros: Result<Value, String>,
+    older_pages: VecDeque<Result<yaac_protocol::ThreadOlderResult, ErrorObject>>,
     /// The next routed request is lost on the way: answered `outcome_unknown`, not acted on.
     lose_next: bool,
     /// Demo terminals (`hub/terminal/*` and their data streams).
@@ -267,7 +268,7 @@ impl DemoHub {
             Scenario::Fleet => Fleet::standard(now),
             Scenario::Fresh => Fleet::fresh(now),
         };
-        Self { inner: Rc::new(RefCell::new(Inner { explanations: Default::default(), always: true, notifications: Default::default(), feed: None, feed_seen: Default::default(), tunnels: Default::default(), next_tunnel: 10_000, fleet, ready: VecDeque::new(), scheduled: VecDeque::new(), counter: 0, drafts: Default::default(), blobs: Default::default(), created: Vec::new(), distros: Ok(demo_distros()), log: VecDeque::new(), lose_next: false, terminals: terminal::Terminals::default(), voices: voice::Voices::default() })) }
+        Self { inner: Rc::new(RefCell::new(Inner { explanations: Default::default(), always: true, notifications: Default::default(), feed: None, feed_seen: Default::default(), tunnels: Default::default(), next_tunnel: 10_000, fleet, ready: VecDeque::new(), scheduled: VecDeque::new(), counter: 0, drafts: Default::default(), blobs: Default::default(), created: Vec::new(), distros: Ok(demo_distros()), older_pages: VecDeque::new(), log: VecDeque::new(), lose_next: false, terminals: terminal::Terminals::default(), voices: voice::Voices::default() })) }
     }
 
     /// Every thread of the scenario — the window's "recently used" set, so their hints are
@@ -342,6 +343,11 @@ impl DemoHub {
     /// routed request (else `None`), the method, and its params. Tests read it.
     pub fn requests(&self) -> Vec<(Option<TargetId>, String, Value)> {
         self.inner.borrow().log.iter().cloned().collect()
+    }
+
+    /// Script the next older-session request without putting its result in the demo index.
+    pub fn queue_older_page(&self, page: Result<yaac_protocol::ThreadOlderResult, ErrorObject>) {
+        self.inner.borrow_mut().older_pages.push_back(page);
     }
 
     /// The program holding `key` will not hand it over (`Some(reason)`), or will again
@@ -869,6 +875,14 @@ impl Inner {
             m::PROVIDER_LIST => {
                 let providers = self.fleet.providers.get(target).cloned().unwrap_or_default();
                 self.ready.push_back(result(id, json!({ "providers": providers })));
+            }
+            m::THREAD_OLDER => {
+                let reply = match self.older_pages.pop_front() {
+                    Some(Ok(page)) => result(id, json!(page)),
+                    Some(Err(error)) => Message::Error { id: Some(id), error },
+                    None => result(id, json!({ "threads": [] })),
+                };
+                self.ready.push_back(reply);
             }
             m::THREAD_SYNC => {
                 let token = p.get("token").and_then(Value::as_str).unwrap_or("");

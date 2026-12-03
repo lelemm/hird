@@ -28,6 +28,7 @@ fn ctx<'a>(state: &'a AppState, thread: Option<&'a ThreadKey>) -> Ctx<'a> {
         has_tray: false,
         grouping: Grouping::default(),
         ordering: Ordering::default(),
+        discovery: None,
         archived_open: false,
         docked: false,
         theme: yaac_core::prefs::ThemePref::System,
