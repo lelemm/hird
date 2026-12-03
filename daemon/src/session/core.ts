@@ -605,9 +605,14 @@ export class Core {
 
   private rememberSubagentParent(rt: ThreadRuntime): void {
     const parent = this.subagentParent(rt);
-    if (parent?.record.storeKey && parent.record.instance === rt.record.instance && rt.record.nativeParentThreadId !== parent.id) {
-      rt.record.nativeParentThreadId = parent.id;
+    if (!parent?.record.storeKey || parent.record.instance !== rt.record.instance || rt.record.nativeParentThreadId === parent.id) return;
+    rt.record.nativeParentThreadId = parent.id;
+    try {
       rt.saveRecord();
+    } catch (error) {
+      // Attribution is optional. Keep the usable history and let the next ordinary
+      // record write carry the in-memory address.
+      this.opts.log(`thread ${rt.id}: could not save subagent ancestry: ${(error as Error).message}`);
     }
   }
 

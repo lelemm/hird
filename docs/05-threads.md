@@ -278,6 +278,8 @@ be checked. With no recoverable parent target, the label is **Parent unavailable
 A legacy native subagent remains a worker. A native subagent’s record can remember its
 parent address for display, scoped to the native parent, instance and store. This
 historical address does not establish writer or answer authority or authorize deletion.
+If this attribution cannot be saved, the daemon logs the failure, keeps the address in
+memory, and saves it on the child’s next successful record write.
 
 For **P519** (Proposed), one section per parent target follows the ordinary groups
 and precedes Muted and Archived. It starts folded, shows the count of idle workers
