@@ -362,7 +362,7 @@ fn check(ui: &mut Ui, w: &mut Walk<'_>, id: &str, label: &str, on: bool, toggle:
     let cy = rect.top() + line_h / 2.0;
     let box_hit = if toggle { ux::toggle_hit(left, cy) } else { Rect::from_min_size(pos2(left, cy - line_h / 2.0), vec2(lead + space::XS, line_h)) };
     let sense = if enabled { Sense::click() } else { Sense::hover() };
-    let resp = ui.interact(rect, ui.scope_id().with(("check", id)), sense);
+    let resp = crate::ux::interact(ui, rect, ui.scope_id().with(("check", id)), sense);
     resp.widget_info(|| egui::WidgetInfo::selected(if toggle { egui::Role::Switch } else { egui::Role::CheckBox }, enabled, on, label));
     w.note(ui, &resp, EmbedKind::Choice, label, Some(id));
     let mut st = ux::interaction(&resp);
@@ -390,7 +390,7 @@ fn select(ui: &mut Ui, w: &mut Walk<'_>, s: &yaac_protocol::DialogSelect, draft:
     // Its value on the column's edge: the plate reaches into the gap before it.
     let (slot, _) = ui.allocate_exact_size(vec2(size.x - space::S, size.y), Sense::hover());
     let rect = Rect::from_min_size(pos2(slot.left() - space::S, slot.top()), size);
-    let resp = ui.interact(rect, ui.scope_id().with(("select", &id)), if enabled { Sense::click() } else { Sense::hover() });
+    let resp = crate::ux::interact(ui, rect, ui.scope_id().with(("select", &id)), if enabled { Sense::click() } else { Sense::hover() });
     // Named by its field's label; its value is its own.
     let name = s.input.label.clone().unwrap_or_else(|| id.clone());
     resp.widget_info(|| {
@@ -442,14 +442,14 @@ pub(crate) fn choice_row(
     let h = (content + row::PAD_Y * 2.0).max(if dg.is_some() { row::TWO } else { row::ONE });
     let (alloc, _) = ui.allocate_exact_size(vec2(room, h), Sense::hover());
     let rect = Rect::from_min_max(pos2(left, alloc.top()), pos2(alloc.right(), alloc.bottom()));
-    let resp = ui.interact(rect, id, if enabled { sense } else { Sense::hover() });
+    let resp = crate::ux::interact(ui, rect, id, if enabled { sense } else { Sense::hover() });
     resp.widget_info(|| egui::WidgetInfo::selected(if multi { egui::Role::CheckBox } else { egui::Role::RadioButton }, enabled, chosen, label));
     if let Some(detail) = detail {
         ui.ctx().accesskit_node_builder(resp.id, |b| b.set_description(detail));
     }
     let mut st = ux::interaction(&resp);
     st.disabled = !enabled;
-    st.focused |= active;
+    st.focused |= active && ux::fully_visible(&resp);
     ux::row_back(ui.painter(), p, rect, st);
     let top = rect.top() + row::PAD_Y;
     if multi {

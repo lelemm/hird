@@ -543,7 +543,7 @@ fn block(ui: &mut Ui, cx: &mut Ctx<'_, '_>, b: &Block, rect: Rect) {
             // The box on the body's edge: the hit area's inset reaches into the padding.
             let hit = ux::checkbox_hit(ui, rect.left() - space::XS, rect.center().y, label);
             let part = format!("field.{name}");
-            let mut resp = ui.interact(hit, cx.id(&part), Sense::click());
+            let mut resp = crate::ux::interact(ui, hit, cx.id(&part), Sense::click());
             resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, *checked, label));
             keep_in_view(ui, &resp, hit);
             let st = cx.state(&resp, &part);
@@ -562,7 +562,7 @@ fn block(ui: &mut Ui, cx: &mut Ctx<'_, '_>, b: &Block, rect: Rect) {
             // The verb on the body's edge, like a selector's.
             let r = Rect::from_min_size(pos2(rect.left() - control::PAD_X_SMALL, rect.top()), size);
             let part = format!("field.{name}");
-            let resp = ui.interact(r, cx.id(&part), Sense::click());
+            let resp = crate::ux::interact(ui, r, cx.id(&part), Sense::click());
             resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
             keep_in_view(ui, &resp, r);
             let st = cx.state(&resp, &part);
@@ -581,7 +581,7 @@ fn block(ui: &mut Ui, cx: &mut Ctx<'_, '_>, b: &Block, rect: Rect) {
             let size = ux_side::small_size(ui, label);
             let r = Rect::from_min_size(pos2(rect.left() - control::PAD_X_SMALL, rect.top()), size);
             let part = format!("field.{name}");
-            let resp = ui.interact(r, cx.id(&part), Sense::click());
+            let resp = crate::ux::interact(ui, r, cx.id(&part), Sense::click());
             resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
             keep_in_view(ui, &resp, r);
             let st = cx.state(&resp, &part);
@@ -624,7 +624,7 @@ fn list(ui: &mut Ui, cx: &mut Ctx<'_, '_>, l: &yaac_core::dialog_view::ListView,
         let size = ux_side::small_size(ui, label);
         let r = Rect::from_min_size(pos2(head.right() - size.x + control::PAD_X_SMALL, head.center().y - size.y / 2.0), size);
         let part = format!("field.{name}");
-        let resp = ui.interact(r, cx.id(&part), Sense::click());
+        let resp = crate::ux::interact(ui, r, cx.id(&part), Sense::click());
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
         keep_in_view(ui, &resp, r);
         let st = cx.state(&resp, &part);
@@ -680,7 +680,7 @@ fn list(ui: &mut Ui, cx: &mut Ctx<'_, '_>, l: &yaac_core::dialog_view::ListView,
             let (area, _) = ui.allocate_exact_size(vec2(inner.width(), rows.max(1) as f32 * row::ONE), Sense::hover());
             for (i, (id, label)) in l.items.iter().enumerate() {
                 let r = Rect::from_min_size(pos2(area.left(), area.top() + row::ONE * i as f32), vec2(area.width(), row::ONE));
-                let resp = ui.interact(r, cx.id(&format!("{part}.{id}")), Sense::click());
+                let resp = crate::ux::interact(ui, r, cx.id(&format!("{part}.{id}")), Sense::click());
                 if resp.hovered() {
                     cursor = Some(i);
                 }
@@ -754,7 +754,7 @@ pub(crate) fn wrapped_code(ui: &mut Ui, p: &Palette, anchor: &str, body: &str, c
 
     let ((id, label), size) = copy.zip(button_size)?;
     let hit = Rect::from_min_size(pos2(rect.right() - space::S - size.x, rect.top() + space::S), size);
-    let response = ui.interact(hit, Id::unique(id), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    let response = crate::ux::interact(ui, hit, Id::unique(id), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
     let st = ux_side::state(&response, id);
     let mut ink = *p;
@@ -834,7 +834,7 @@ fn controls_line(ui: &mut Ui, cx: &mut Ctx<'_, '_>, controls: &[Control], rect: 
             Control::Icon { name, icon: code, tip } => {
                 let r = Rect::from_min_size(pos2(x, rect.top()), Vec2::splat(row::ICON_HIT));
                 let part = format!("field.{name}");
-                let resp = ui.interact(r, cx.id(&part), Sense::click());
+                let resp = crate::ux::interact(ui, r, cx.id(&part), Sense::click());
                 resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip));
                 keep_in_view(ui, &resp, r);
                 let st = cx.state(&resp, &part);
@@ -849,7 +849,7 @@ fn controls_line(ui: &mut Ui, cx: &mut Ctx<'_, '_>, controls: &[Control], rect: 
                 let size = ux_side::quiet_size(ui, label);
                 let r = Rect::from_min_size(pos2(x, rect.top()), size);
                 let part = format!("field.{name}");
-                let resp = ui.interact(r, cx.id(&part), Sense::click());
+                let resp = crate::ux::interact(ui, r, cx.id(&part), Sense::click());
                 resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
                 keep_in_view(ui, &resp, r);
                 let st = cx.state(&resp, &part);
@@ -931,7 +931,11 @@ pub(crate) fn edit_text_with(ui: &mut Ui, p: &Palette, rect: Rect, id: Id, value
     let resp = ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
         te.password(secret).id(id).frame(egui::Frame::NONE).margin(egui::Margin::ZERO).desired_width(inner.width()).hint_text(hint).layouter(&mut layouter).show(ui)
     }).inner.response;
-    st.focused |= resp.has_focus();
+    let visible = ui.clip_rect().expand(0.05).contains_rect(rect);
+    if !visible && (resp.gained_focus() || ux_side::last_input_was_key(ui.ctx())) {
+        ux::reveal_focus(ui, resp.id, rect);
+    }
+    st.focused |= resp.has_focus() && visible;
     field_edge(ui, p, rect, st);
     resp.response
 }
@@ -941,7 +945,7 @@ fn selector(ui: &mut Ui, cx: &mut Ctx<'_, '_>, s: &Selector, rect: Rect) {
     let p = cx.p;
     let part = format!("field.{}", s.name);
     let enabled = !s.menu.is_empty();
-    let resp = ui.interact(rect, cx.id(&part), if enabled { Sense::click() } else { Sense::hover() });
+    let resp = crate::ux::interact(ui, rect, cx.id(&part), if enabled { Sense::click() } else { Sense::hover() });
     // Named by its label; its value is its own.
     resp.widget_info(|| {
         let mut i = egui::WidgetInfo::labeled(egui::Role::ComboBox, enabled, &s.label);
@@ -1021,7 +1025,7 @@ fn action_button(ui: &mut Ui, cx: &mut Ctx<'_, '_>, v: &DialogView, a: &yaac_cor
     let bt = button_text(a, hint.as_deref());
     // A disabled action keeps the focus (its reason is read from it), never the click.
     let sense = if a.enabled() { Sense::click() } else { Sense::focusable_noninteractive() };
-    let mut resp = ui.interact(r, cx.id(&part), sense);
+    let mut resp = crate::ux::interact(ui, r, cx.id(&part), sense);
     resp.widget_info(|| {
         let mut info = egui::WidgetInfo::labeled(egui::Role::Button, a.enabled(), &a.label);
         if let Some(why) = &a.disabled {

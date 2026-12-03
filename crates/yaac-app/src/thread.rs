@@ -893,6 +893,9 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
         ui.spacing_mut().scroll.kinetic.decay_time = 0.0;
     }
     let out = sa.show_viewport(ui, |ui, view| {
+        if let Some(scroll) = ui.stack().iter().find(|stack| stack.kind() == Some(egui::UiKind::ScrollArea)) {
+            ui.data_mut(|d| d.insert_temp(transcript_scroll_id(), scroll.scope_id));
+        }
         #[cfg(test)]
         {
             geom.drawn_offset = view.top();
@@ -926,7 +929,7 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
                 _ => None,
             };
             if let Some(index) = menu {
-                let bg = ui.interact(rect, ui.scope_id().with(("message-menu", idents[i])), Sense::click());
+                let bg = ui.interact(rect, ui.scope_id().with(("message-menu", idents[i])), Sense::CLICK);
                 let has_sel = app.ui.textsel.selection().is_some();
                 let mut copy_sel = false;
                 if let Some(shown) = crate::widgets::menu_popup(egui::Popup::context_menu(&bg), &p).show_surface("transcript", |ui| {
@@ -1022,7 +1025,8 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
                     if card.artifact.name != card.artifact.title { ui.label(&card.artifact.name); }
                     ui.horizontal_wrapped(|ui| {
                         for (cmd, label) in card.actions(artifact_browser) {
-                            if ui.button(label).clicked() {
+                            let response = ui.button(label);
+                            if crate::ux::scroll_control(ui, response).clicked() {
                                 actions_local.push(Action::Artifact(key.clone(), card.clone(), cmd));
                             }
                         }
@@ -1041,6 +1045,7 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
             let item = t.items().get(block_unit(b, t).item)?.id.clone();
             Some(yaac_core::history::Anchor { item, offset: view.top() - tops[i] })
         });
+        ui.data_mut(|d| d.remove::<egui::Id>(transcript_scroll_id()));
     });
     if repositioning {
         ui.spacing_mut().scroll.kinetic = kinetic;
@@ -1068,6 +1073,7 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
             // The control's rect is measured. Prefer it over another estimated item jump.
             pinned = None;
             app.ui.scroll_to = None;
+            ui.ctx().request_discard("reveal the transcript's focused control");
             ui.ctx().request_repaint();
         }
     }
@@ -1269,9 +1275,21 @@ fn reveal_control_id() -> egui::Id {
     egui::Id::unique("transcript-reveal-control")
 }
 
+fn transcript_scroll_id() -> egui::Id {
+    egui::Id::unique("transcript-scroll-scope")
+}
+
+pub(crate) fn owns_scroll(ctx: &egui::Context, scope: egui::Id) -> bool {
+    ctx.data(|d| d.get_temp::<egui::Id>(transcript_scroll_id()) == Some(scope))
+}
+
 /// Bring a measured control into the interactive viewport after the current layout.
 pub(crate) fn reveal_control(ui: &egui::Ui, target: Rect) {
-    ui.ctx().data_mut(|d| d.insert_temp(reveal_control_id(), Some(target)));
+    #[cfg(test)]
+    if ui.data(|d| d.get_temp::<bool>(egui::Id::unique("test-hold-transcript-scroll")) == Some(true)) {
+        return;
+    }
+    ui.data_mut(|d| d.insert_temp(reveal_control_id(), Some(target)));
 }
 
 /// The transcript ends this far above the composer.
@@ -1889,7 +1907,7 @@ fn line_row(ui: &mut egui::Ui, sc: &mut SelCx<'_>, p: &Palette, row: Row<'_>, ac
     let clickable = row.folded || row.open.is_some();
     let rect = activity_rect(ui);
     let id = ui.auto_id_with(("activity-line", row.text));
-    let resp = ui.interact(rect, id, if clickable { Sense::click() } else { Sense::hover() });
+    let resp = crate::ux::interact(ui, crate::ux::trim_hit_width(ui, rect), id, if clickable { Sense::click() } else { Sense::hover() });
     let mut st = if clickable { crate::ux::interaction(&resp) } else { yaac_core::design::Interaction::default() };
     st.selected = row.highlighted;
     if let Some(a) = row.anchor {
@@ -1915,7 +1933,7 @@ fn line_row(ui: &mut egui::Ui, sc: &mut SelCx<'_>, p: &Palette, row: Row<'_>, ac
         ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(("test-link", &row.text[range.clone()])), r));
     }
     if let (Some(r), Some((_, Some(k), at))) = (link_rect, &row.link) {
-        let name = ui.interact(r, id.with("link"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        let name = crate::ux::interact(ui, r, id.with("link"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
         if name.hovered() || name.has_focus() {
             ui.painter().hline(r.x_range(), r.bottom(), egui::Stroke::new(yaac_core::design::line::HAIRLINE, p.text));
         }
@@ -2210,7 +2228,7 @@ fn code_surface(ui: &mut egui::Ui, sc: &mut SelCx<'_>, p: &Palette, shown: &str,
 fn body_guide(ui: &mut egui::Ui, p: &Palette, r: Rect, id: &yaac_protocol::ItemId) -> bool {
     let x = r.left() + f32::from(BODY_MARGIN.left) - yaac_core::design::space::M;
     let guide = egui::Rect::from_min_max(pos2(x - yaac_core::design::space::S, r.top()), pos2(x + yaac_core::design::space::S, r.bottom() - 4.0));
-    let g = ui.interact(guide, ui.scope_id().with(("collapse-guide", id)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Collapse");
+    let g = crate::ux::interact(ui, guide, ui.scope_id().with(("collapse-guide", id)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Collapse");
     let stroke = egui::Stroke::new(if g.hovered() { yaac_core::design::line::FOCUS } else { yaac_core::design::line::HAIRLINE }, if g.hovered() { p.text2 } else { p.border });
     ui.painter().vline(x, (r.top() + 2.0)..=(r.bottom() - 6.0), stroke);
     g.clicked()

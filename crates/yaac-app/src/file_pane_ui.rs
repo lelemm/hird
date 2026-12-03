@@ -163,7 +163,7 @@ fn segmented(ui: &mut Ui, p: &Palette, side: bool) -> Option<bool> {
     ] {
         let hit = egui::Rect::from_min_size(egui::pos2(x, rect.top()), egui::vec2(segment_width(ui, label), row::ONE));
         x = hit.right() + space::XS;
-        let resp = ui.interact(hit, ui.scope_id().with(anchor), egui::Sense::click());
+        let resp = crate::ux::interact(ui, hit, ui.scope_id().with(anchor), egui::Sense::click());
         let mut st = ux::interaction(&resp);
         st.focused &= ux_side::last_input_was_key(ui.ctx());
         st.selected = side == right;
@@ -379,7 +379,7 @@ fn tree_row(ui: &mut Ui, p: &Palette, root: egui::Id, item: &TreeRow, state: &mu
     let hit = if item.git.is_some() { rect.with_max_x(git_hit.left()) } else { rect };
     let live = !item.is_folder() || item.expandable;
     let sense = if live { egui::Sense::click() } else { egui::Sense::focusable_noninteractive() };
-    let response = ui.interact(hit, id, sense);
+    let response = crate::ux::interact(ui, hit, id, sense);
     #[cfg(feature = "desktop")]
     ui.ctx().accesskit_node_builder(id, |node| {
         node.set_role(egui::Role::TreeItem);
@@ -392,7 +392,7 @@ fn tree_row(ui: &mut Ui, p: &Palette, root: egui::Id, item: &TreeRow, state: &mu
             node.set_selected(state.selected.as_deref() == Some(&item.path));
         }
     });
-    let mark = item.git.as_ref().map(|_| ui.interact(git_hit, id.with("git"), egui::Sense::click()));
+    let mark = item.git.as_ref().map(|_| crate::ux::interact(ui, git_hit, id.with("git"), egui::Sense::click()));
     let mut st = ux::interaction(&response);
     st.focused &= ux_side::last_input_was_key(ui.ctx());
     st.hovered |= mark.as_ref().is_some_and(egui::Response::contains_pointer);
@@ -722,7 +722,7 @@ fn viewer(
 
     let focus = ui.scope_id().with(("selection", path));
     let fold_root = focus.with("fold");
-    let document = ui.interact(content, focus, egui::Sense::click());
+    let document = crate::ux::interact(ui, content, focus, egui::Sense::click());
     let mut menu_at = document.secondary_clicked().then(|| document.interact_pointer_pos()).flatten();
     let forced = ux_side::forced(pane_view::DOCUMENT_MENU);
     if forced.selected && let Some(cell) = layout.cell(state, 0, false) {

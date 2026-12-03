@@ -686,7 +686,7 @@ pub(crate) fn group_head(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, h: &
 
 /// The quiet 28-point disclosure used in transcript and document bodies.
 pub(crate) fn disclosure(ui: &Ui, p: &Palette, rect: Rect, id: egui::Id, anchor: &str, label: &str, expanded: bool) -> egui::Response {
-    let response = ui.interact(rect, id, egui::Sense::click());
+    let response = crate::ux::interact(ui, rect, id, egui::Sense::click());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
     #[cfg(feature = "desktop")]
     ui.ctx().accesskit_node_builder(id, |node| node.set_expanded(expanded));
@@ -982,7 +982,7 @@ fn paint_menu_rows(
                 }
                 let sense = if m.disabled { egui::Sense::hover() } else { egui::Sense::click() };
                 let anchor = m.anchor.as_ref().map(|a| format!("menu.item.{a}"));
-                let resp = ui.interact(r, id.with(i), sense);
+                let resp = crate::ux::interact(ui, r, id.with(i), sense);
                 let mut st = ux::interaction(&resp);
                 if !query && st.hovered && !m.disabled && (pointer_moved || keys.cursor.is_none()) {
                     keys.cursor = Some(i);
@@ -1114,7 +1114,7 @@ pub(crate) fn note_input(ctx: &egui::Context) {
     let (keys, pointer) = ctx.input(|i| {
         (
             i.events.iter().any(|e| matches!(e, egui::Event::Key { pressed: true, .. })),
-            i.events.iter().any(|e| matches!(e, egui::Event::PointerMoved(_) | egui::Event::PointerButton { .. })),
+            i.events.iter().any(|e| matches!(e, egui::Event::PointerMoved(_) | egui::Event::PointerButton { .. } | egui::Event::MouseWheel { .. } | egui::Event::Touch { .. })),
         )
     });
     if keys || pointer {

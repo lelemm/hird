@@ -232,7 +232,7 @@ fn action_at(ui: &Ui, p: &Palette, action: &ActionView, id: &str, rect: Rect) ->
     if action.destructive && ui.memory(|mem| mem.has_focus(widget)) {
         ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
     }
-    let response = ui.interact(rect, widget, sense);
+    let response = crate::ux::interact(ui, rect, widget, sense);
     response.widget_info(|| {
         let mut info = egui::WidgetInfo::labeled(egui::Role::Button, action.enabled, &action.label);
         info.hint_text.clone_from(&action.reason);
@@ -245,9 +245,6 @@ fn action_at(ui: &Ui, p: &Palette, action: &ActionView, id: &str, rect: Rect) ->
         ux::focus_ring(ui.painter(), rect, p.focus);
     }
     ux_side::record_visible(ui, id, painted);
-    if response.gained_focus() {
-        response.scroll_to_me(None);
-    }
     if let Some(reason) = &action.reason {
         tip(ui, p, &response, id, reason, state.focused || state.open);
     }
@@ -433,7 +430,7 @@ fn target_row(
     if let Some(on) = row.toggle {
         let hit = ux::toggle_hit(toggle_left - space::XS, control_y);
         let toggle_id = format!("{id}.toggle");
-        let response = ui.interact(hit, Id::unique(&toggle_id), Sense::click());
+        let response = crate::ux::interact(ui, hit, Id::unique(&toggle_id), Sense::click());
         response
             .widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, &row.name));
         ux_side::record_visible(
@@ -447,9 +444,6 @@ fn target_row(
                 on,
             ),
         );
-        if response.gained_focus() {
-            response.scroll_to_me(None);
-        }
         if response
             .on_hover_text(if on { "Disable" } else { "Enable" })
             .clicked()
@@ -741,12 +735,9 @@ fn distro_choice(
         ux_side::record_visible(ui, id, painted);
         return;
     };
-    let response = ui.interact(rect, Id::unique(&id), Sense::click());
+    let response = crate::ux::interact(ui, rect, Id::unique(&id), Sense::click());
     let value = selected.as_deref().unwrap_or(&view.distro.placeholder);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, value));
-    if response.gained_focus() {
-        response.scroll_to_me(None);
-    }
     if response.clicked() {
         app.ui.toggle_menu(Menu::WslDistro);
     }
@@ -1168,7 +1159,7 @@ fn flow_fields<'a>(
             response.request_focus();
             *focus = false;
         }
-        enter |= (response.has_focus() || response.lost_focus())
+        enter |= ux::fully_visible(&response) && (response.has_focus() || response.lost_focus())
             && ui.input(|i| i.key_pressed(egui::Key::Enter));
     };
     if flow.step == Step::Form && width >= space::XXL * 4.0 {
@@ -1333,8 +1324,8 @@ fn field_tail(
             text: None,
         },
     );
-    if response.gained_focus() {
-        response.scroll_to_me(None);
+    if response.gained_focus() || ux_side::last_input_was_key(ui.ctx()) {
+        ux::reveal_focus(ui, response.id, rect);
     }
     if let Some(detail) = field.invalid.as_ref().or(field.detail.as_ref()) {
         ui.add_space(space::LABEL_GAP);
@@ -2026,9 +2017,14 @@ mod tests {
 
         keys.enter_new_server();
         keys.tab_to(Id::unique("settings.flow.ready.action.done"));
+        // The new SSH record arrives after the Ready card first paints and adds a row
+        // above it. Let the focused button reveal at its new position before pressing Enter.
+        for _ in 0..6 { keys.frame(Vec::new()); }
         assert!(!keys.focused(ADD_SSH));
+        let done = keys.ctx.read_response(Id::unique("settings.flow.ready.action.done")).unwrap();
+        assert!(ux::fully_visible(&done), "Done is in view: {:?} clipped to {:?}", done.rect, done.interact_rect);
         keys.key(Key::Enter);
-        assert!(keys.focused(ADD_SSH));
+        assert!(keys.focused(ADD_SSH), "step {:?}, focused {:?}", keys.step(), keys.ctx.memory(|m| m.focused()));
 
         keys.activate(SET_UP_LEGACY);
         keys.activate("settings.flow.form.action.probe");

@@ -23,7 +23,7 @@ use crate::theme::Palette;
 pub(crate) fn link(ui: &mut egui::Ui, app: &mut YaacApp, key: &ThreadKey, b: &PrBadge, rect: Rect, more: Option<Rect>, salt: &str, actions: &mut Vec<Action>) {
     let p = app.p;
     let id = egui::Id::unique(("pr-link", salt, key.to_string()));
-    let resp = ui.interact(rect, id, Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    let resp = crate::ux::interact(ui, rect, id, Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
     let st = crate::ux_side::state(&resp, &format!("pr.link.{salt}.{key}"));
     if st.hovered && b.enabled {
         ui.painter().hline(rect.x_range(), rect.bottom() - 1.0, Stroke::new(1.0, p.text));
@@ -99,7 +99,7 @@ pub(crate) fn link(ui: &mut egui::Ui, app: &mut YaacApp, key: &ThreadKey, b: &Pr
         }
         let mut on_more = false;
         if let Some(more) = more {
-            let extra = ui.interact(more, trigger, Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            let extra = crate::ux::interact(ui, more, trigger, Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
             extra.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Other pull requests ({})", b.others.len())));
             crate::ux_side::record_visible(ui, format!("pr.more.{salt}.{key}"), crate::anchors::Anchor { visual: more, hit: Some(more), text: Some(more) });
             if extra.has_focus() {
@@ -120,7 +120,7 @@ pub(crate) fn link(ui: &mut egui::Ui, app: &mut YaacApp, key: &ThreadKey, b: &Pr
             let opener = id.with("others-opener");
             if from_primary {
                 ui.data_mut(|d| d.insert_temp(opener, id));
-            } else if ui.ctx().read_response(trigger).is_some_and(|r| r.clicked()) {
+            } else if ui.ctx().read_response(trigger).is_some_and(|r| crate::ux::scroll_control(ui, r).clicked()) {
                 ui.data_mut(|d| d.insert_temp(opener, trigger));
             }
             let return_to = ui.data(|d| d.get_temp::<egui::Id>(opener)).or(more.map(|_| trigger)).unwrap_or(id);

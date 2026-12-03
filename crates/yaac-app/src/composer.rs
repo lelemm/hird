@@ -609,7 +609,6 @@ fn attachment_plate(
         let row_rect = egui::Rect::from_min_max(at, rect.right_bottom() - egui::vec2(space::S, space::XS));
         ui.scope_builder(egui::UiBuilder::new().max_rect(row_rect).layout(egui::Layout::top_down(egui::Align::Min)), |ui| {
             for (i, r) in ux::action_group(ui, &p, &attachment_choices(), None, None).decisions {
-                if r.gained_focus() { r.scroll_to_me(None); }
                 crate::ux_side::record_visible(ui, format!("{anchor}.route.{i}"), crate::anchors::Anchor { visual: r.rect, hit: Some(r.rect), text: None });
                 if r.clicked() {
                     actions.push(Action::SendAs(draft.clone(), chip.id, if i == 0 { SendAs::Image } else { SendAs::File }));
@@ -622,8 +621,7 @@ fn attachment_plate(
     let mut action = |ui: &mut egui::Ui, id: &str, code: char, tip: &str| {
         let r = egui::Rect::from_min_size(egui::pos2(right - row::ICON_HIT, center_y - row::ICON_HIT / 2.0), egui::Vec2::splat(row::ICON_HIT));
         right = r.left();
-        let rb = ui.interact(r, ui.scope_id().with((chip.id, id)), egui::Sense::click());
-        if rb.gained_focus() { rb.scroll_to_me(None); }
+        let rb = crate::ux::interact(ui, r, ui.scope_id().with((chip.id, id)), egui::Sense::click());
         let st = ux::interaction(&rb);
         let painted = ux_side::icon_action(ui.painter(), &p, r, st, code);
         ux_side::record_visible(ui, format!("{anchor}.{id}"), painted);
@@ -647,8 +645,7 @@ fn attachment_plate(
     if plate.retry {
         let size = ux::button_size(ui, &retry_button);
         let rect = egui::Rect::from_min_size(egui::pos2(right - size.x - space::XS, center_y - size.y / 2.0), size);
-        let resp = ui.interact(rect, ui.scope_id().with(("attachment-retry", chip.id)), egui::Sense::click());
-        if resp.gained_focus() { resp.scroll_to_me(None); }
+        let resp = crate::ux::interact(ui, rect, ui.scope_id().with(("attachment-retry", chip.id)), egui::Sense::click());
         let painted = ux::paint_button(ui, &p, rect, ux::interaction(&resp), &retry_button);
         ux_side::record_visible(ui, format!("{anchor}.retry"), painted);
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, retry_button.label));
@@ -1371,7 +1368,7 @@ fn queue_strip(ui: &mut egui::Ui, app: &YaacApp, key: &ThreadKey, send_now: Opti
                 let free = !r.busy && may;
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let (_, rect) = ui.allocate_space(egui::Vec2::splat(row::ICON_HIT));
-                    let cancel = ui.interact(rect, strip_button_id("cancel", &r.queue_id), if free { egui::Sense::click() } else { egui::Sense::hover() });
+                    let cancel = crate::ux::interact(ui, rect, strip_button_id("cancel", &r.queue_id), if free { egui::Sense::click() } else { egui::Sense::hover() });
                     let st = yaac_core::design::Interaction { disabled: !free, ..crate::ux::interaction(&cancel) };
                     let painted = crate::ux_side::icon_action(ui.painter(), &p, rect, st, icon::CLOSE);
                     crate::ux_side::record_visible(ui, format!("composer.queue.{}.cancel", r.queue_id), crate::anchors::Anchor { visual: painted.visual, hit: free.then_some(painted.hit), text: None });

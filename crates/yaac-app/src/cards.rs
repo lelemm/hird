@@ -353,7 +353,8 @@ fn request(ui: &mut egui::Ui, v: &mut View<'_>, viewing: &ThreadKey, key: &Threa
                 });
                 ui.label(requests::UNKNOWN_DETAIL);
                 ui.add_space(4.0);
-                let latest = crate::ux::button(ui, &p, &crate::ux::ButtonText { variant: yaac_core::design::sheet::ButtonVariant::Quiet, label: requests::UNKNOWN_CHECK, hint: None }, true);
+                let focus = ui.scope_id().with(("check-latest", &r.request_id));
+                let latest = crate::ux::button_with_id(ui, &p, &crate::ux::ButtonText { variant: Quiet, label: requests::UNKNOWN_CHECK, hint: None }, true, Some(focus));
                 crate::anchors::record_visible(ui.ctx(), ui.clip_rect(), format!("transcript.card.{}.latest", r.request_id), crate::anchors::Anchor { visual: latest.rect, hit: Some(latest.rect), text: None });
                 if latest.clicked() {
                     actions.push(Action::CheckLatest(key.clone()));
@@ -449,7 +450,8 @@ fn command_details(ui: &mut egui::Ui, v: &View<'_>, approval: &yaac_protocol::Ap
                 let b = crate::ux::ButtonText { variant: yaac_core::design::sheet::ButtonVariant::Quiet, label: &label, hint: None };
                 let size = egui::vec2(crate::ux::button_size(ui, &b).x, control::HEIGHT_SMALL);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                    let (r, resp) = ui.allocate_exact_size(size, egui::Sense::click());
+                    let (_, r) = ui.allocate_space(size);
+                    let resp = ux::interact(ui, r, ui.scope_id().with(("approval-command-lines", id)), egui::Sense::click());
                     let st = crate::ux::interaction(&resp);
                     if st.hovered || st.pressed {
                         ui.painter().rect_filled(r, radius::CONTROL, if st.pressed { p.pressed } else { p.hover });
@@ -525,7 +527,9 @@ fn approval_buttons(
     let keys = decision_keys(decisions);
     let mut card_focused = false;
     let buttons: Vec<_> = decisions.iter().zip(&keys).map(|(decision, hint)| {
-        GroupButton::new(if *hint == Some("Enter") { Primary } else { Quiet }, &decision.label, *hint)
+        let mut button = GroupButton::new(if *hint == Some("Enter") { Primary } else { Quiet }, &decision.label, *hint);
+        button.id = Some(ui.scope_id().with(("approval", &r.request_id, &decision.id)));
+        button
     }).collect();
     let pair = keys.iter().position(|key| *key == Some("Enter"))
         .zip(keys.iter().position(|key| *key == Some("Esc")));
@@ -536,7 +540,7 @@ fn approval_buttons(
     for (i, resp) in &group.decisions {
         let d = &decisions[*i];
         crate::anchors::record_visible(ui.ctx(), ui.clip_rect(), format!("transcript.card.{}.approval:{}", r.request_id, d.id), crate::anchors::Anchor { visual: resp.rect, hit: Some(resp.rect), text: None });
-        card_focused |= resp.has_focus();
+        card_focused |= resp.has_focus() && ux::fully_visible(resp);
         if resp.has_focus() {
             ui.memory_mut(|m| m.set_focus_lock_filter(resp.id, egui::EventFilter { escape: true, ..Default::default() }));
             v.ui.card_focus = Some(item.id.clone());
@@ -606,9 +610,6 @@ fn question_body(
             let st = ux::interaction(&hover);
             let response = crate::ux_dialog::edit_text_with(ui, &p, rect, input_id, other, placeholder, 1, st, question.secret);
             ui.ctx().accesskit_node_builder(response.id, |node| node.set_label(label));
-            if response.gained_focus() && !ui.clip_rect().contains_rect(rect) {
-                crate::thread::reveal_control(ui, rect);
-            }
             crate::ux_side::record_visible(ui, format!("{prefix}.other"), crate::anchors::Anchor { visual: rect, hit: Some(rect), text: None });
             other_focus.get_or_insert(input_id);
             (!other.trim().is_empty()).then(|| other.clone())
@@ -627,7 +628,9 @@ fn question_body(
     send.id = Some(send_id);
     let mut buttons = vec![send];
     if other_focus.is_some() {
-        buttons.push(GroupButton::new(Quiet, requests::QUESTION_OTHER, None));
+        let mut words = GroupButton::new(Quiet, requests::QUESTION_OTHER, None);
+        words.id = Some(ui.scope_id().with(("answer-in-own-words", &r.request_id)));
+        buttons.push(words);
     }
     for (i, resp) in ux::action_group(ui, &p, &buttons, None, None).decisions {
         let part = if i == 0 { "submit" } else { "ownWords" };
@@ -692,20 +695,23 @@ fn question_choices(
             activate = take(Key::Enter) || take(Key::Space);
         });
     }
-    let mut picked = activate.then_some(cursor);
+    let mut picked = None;
     let group = ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         for (i, option) in question.options.iter().enumerate() {
             let row_id = id.with(("option", i));
             let marked = selected.contains(&option.label);
             let sense = if question.multi_select { Sense::click() } else { Sense::CLICK };
-            let active = focused && i == cursor && crate::ux_side::last_input_was_key(ui.ctx());
+            let current = focused && i == cursor;
+            let active = current && crate::ux_side::last_input_was_key(ui.ctx());
             let (r, text) = crate::dialog_ui::choice_row(ui, p, row_id, &option.label, option.description.as_deref(), marked, true, question.multi_select, active, sense);
-            if (active || r.gained_focus()) && !ui.clip_rect().contains_rect(r.rect) {
-                crate::thread::reveal_control(ui, r.rect);
-            }
             crate::ux_side::record_visible(ui, format!("{anchor}.option.{i}"), crate::anchors::Anchor { visual: r.rect, hit: Some(r.rect), text: Some(text) });
-            if r.clicked() {
+            let active_visible = current && if active || activate {
+                ux::reveal_focus(ui, id, r.rect)
+            } else {
+                ux::fully_visible(&r)
+            };
+            if r.clicked() || activate && active_visible {
                 picked = Some(i);
             }
         }
@@ -790,7 +796,7 @@ fn permission_body(
         crate::anchors::record_visible(ui.ctx(), ui.clip_rect(), format!("transcript.card.{}.permission:{id}", r.request_id),
             crate::anchors::Anchor { visual: button.rect, hit: Some(button.rect), text: None });
         if button.has_focus() {
-            focused = true;
+            focused = ux::fully_visible(&button);
             ui.memory_mut(|m| m.set_focus_lock_filter(button.id, egui::EventFilter { escape: true, ..Default::default() }));
         }
         if button.clicked() {
@@ -852,7 +858,8 @@ fn permission_budget_field(ui: &mut egui::Ui, p: &crate::theme::Palette, request
             }
             ui.add_sized(egui::vec2(share, control::HEIGHT), egui::DragValue::new(value).range(min..=10_000))
         }).inner.labelled_by(name.id);
-        if response.has_focus() {
+        let response = ux::scroll_control(ui, response);
+        if response.has_focus() && ux::fully_visible(&response) {
             ux::focus_ring(ui.painter(), response.rect, p.focus);
         }
         crate::ux_side::record_visible(ui, format!("transcript.card.{request}.budget.{id}"), crate::anchors::Anchor {

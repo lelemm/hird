@@ -335,22 +335,29 @@ impl SelCx<'_> {
         }
         let mut hovered = false;
         let mut activated = false;
+        let link_rect = fragments.iter().fold(Rect::NOTHING, |bounds, (ink, _)| {
+            bounds.union(crate::ux::trim_hit_width(ui, *ink))
+        });
+        let keyboard_visible = ui.clip_rect().expand(0.05).contains_rect(link_rect);
         for (line, (ink, _)) in fragments.iter().filter(|(ink, _)| ink.intersect(ui.clip_rect()).is_positive()).enumerate() {
-            let hit = ink.intersect(ui.clip_rect());
+            let hit = crate::ux::trim_hit_width(ui, *ink);
             let (id, sense) = match (enabled, line) {
                 (true, 0) => (focus, Sense::click()),
                 (true, _) => (focus.with(line), Sense::CLICK),
                 (false, _) => (focus.with(line), Sense::hover()),
             };
-            let response = ui.interact(hit, id, sense);
+            let response = crate::ux::interact(ui, hit, id, sense);
             if enabled && line == 0 {
                 response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, true, label));
                 ui.ctx().accesskit_node_builder(id, |node| node.set_description(url));
+                if !keyboard_visible && (response.gained_focus() || crate::ux_side::last_input_was_key(ui.ctx())) {
+                    crate::ux::reveal_focus(ui, focus, link_rect);
+                }
             }
             // A shift click belongs to the existing text selection, as does a drag.
             let pointer = response.clicked_by(egui::PointerButton::Primary);
             let selecting = pointer && (ui.input(|i| i.modifiers.shift) || (self.ts.drag.dragging() && self.ts.selection().is_some()));
-            if enabled && response.clicked() && !selecting {
+            if enabled && response.clicked() && !selecting && (pointer || keyboard_visible) {
                 response.ctx.memory_mut(|m| m.request_focus(focus));
                 activated = true;
             }
@@ -365,7 +372,7 @@ impl SelCx<'_> {
                 visual: *ink, hit: enabled.then_some(hit), text: Some(*ink),
             });
         }
-        let focused = ui.memory(|m| m.has_focus(focus));
+        let focused = keyboard_visible && ui.memory(|m| m.has_focus(focus));
         let state = crate::ux::with_forced(ui.ctx(), &anchor, yaac_core::design::Interaction { hovered, focused, ..Default::default() });
         if enabled && (prose || state.hovered || state.focused) {
             for (ink, baseline) in fragments {
