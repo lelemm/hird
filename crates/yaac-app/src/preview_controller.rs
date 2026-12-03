@@ -23,6 +23,8 @@ struct ArtifactSnapshot {
 pub(crate) struct BrowserTab {
     pub(crate) id: u64,
     pub(crate) kind: TabKind,
+    /// A responsive presentation of an existing bottom-panel session.
+    panel_session: bool,
     pub(crate) document: Option<Arc<Document>>,
     pub(crate) work: Option<Work>,
     pub(crate) generation: u64,
@@ -76,6 +78,8 @@ pub(crate) struct BrowserArea {
     pub(crate) full_screen: bool,
     /// The window cannot fit both minimum-width columns. The saved split remains intact.
     pub(crate) fitted_tabs: bool,
+    pub(crate) one_view: bool,
+    last_pane: Option<u64>,
     /// In full screen, the pinned **Chat** tab is shown instead of `active`, which stays the
     /// last non-chat tab for Restore (docs/12-files.md#tab-strip). False outside full screen.
     pub(crate) chat: bool,
@@ -114,6 +118,8 @@ impl Default for BrowserArea {
             ratio: 0.5,
             full_screen: false,
             fitted_tabs: false,
+            one_view: false,
+            last_pane: None,
             chat: false,
             chat_seen: None,
             tree: FileTree::default(),
@@ -153,11 +159,21 @@ pub(crate) struct Browsers {
     /// Terminal sessions: side-pane Terminal tabs and the panel under the composer.
     pub(crate) terms: crate::terminal::Terminals,
     tab_switch: Option<(ThreadKey, usize)>,
+    pub(crate) one_view: bool,
+    panel_tab_ids: HashMap<u64, u64>,
     next: u64,
     #[cfg(feature = "preview")]
     host: yaac_preview::BrowserHost,
     /// The embedder's own browser host (Android, P380), when it has one.
     pub(crate) external: Option<crate::external_host::Host>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum ViewFocus {
+    #[default]
+    Conversation,
+    Pane,
+    TerminalPanel(u64),
 }
 
 pub(crate) fn address(input: &str) -> Result<Url, String> {
@@ -292,8 +308,71 @@ impl Browsers {
             ..Default::default()
         });
         area.active = self.next;
+        area.last_pane = Some(self.next);
         area.chat = false;
+        if self.one_view {
+            area.one_view = true;
+            area.fitted_tabs = true;
+        }
         self.next
+    }
+
+    /// Reuse the tab strip on small windows. Panel tabs are presentations of the same
+    /// terminal sessions, and dropping a presentation has no terminal side effects.
+    pub(crate) fn fit_window(&mut self, key: &ThreadKey, one_view: bool, previous: ViewFocus) {
+        self.one_view = one_view;
+        self.panel_tab_ids.retain(|session, _| self.terms.get(*session).is_some());
+        let panel = self.terms.panel(key).filter(|panel| one_view && panel.open);
+        let tabs: Vec<_> = panel.into_iter().flat_map(|panel| &panel.tabs).copied()
+            .filter(|session| !self.terms.closing.contains(session)).collect();
+        if tabs.is_empty() && !self.areas.contains_key(key) {
+            return;
+        }
+        let area = self.areas.entry(key.clone()).or_default();
+        let was_one_view = area.one_view;
+        let old_active = area.active;
+        area.tabs.retain(|tab| !tab.panel_session || matches!(tab.kind, TabKind::Terminal(session) if tabs.contains(&session)));
+        for session in tabs {
+            let id = *self.panel_tab_ids.entry(session).or_insert_with(|| {
+                self.next += 1;
+                self.next
+            });
+            if area.tabs.iter().all(|tab| tab.id != id) {
+                area.tabs.push(BrowserTab { id, kind: TabKind::Terminal(session), panel_session: true, ..Default::default() });
+            }
+        }
+        let active = |id| area.tabs.iter().any(|tab| tab.id == id);
+        if !active(old_active) {
+            area.active = area.last_pane.filter(|id| active(*id)).or_else(|| area.tabs.first().map(|tab| tab.id)).unwrap_or(0);
+            if was_one_view {
+                area.chat = true;
+            }
+        }
+        area.one_view = one_view;
+        if !one_view {
+            if was_one_view {
+                area.fit_tabs(false);
+            }
+        } else {
+            let to_panel = self.terms.focus.and_then(|sid| self.panel_tab_ids.get(&sid).copied())
+                .filter(|id| active(*id));
+            let match_view = match previous {
+                ViewFocus::TerminalPanel(session) => self.panel_tab_ids.get(&session).copied().filter(|id| active(*id)),
+                ViewFocus::Pane => area.tabs.iter().find(|tab| tab.id == old_active && !tab.panel_session)
+                    .map(|tab| tab.id).or_else(|| area.last_pane.filter(|id| active(*id))),
+                ViewFocus::Conversation => None,
+            };
+            if let Some(id) = to_panel.or_else(|| (!was_one_view && !area.full_screen).then_some(match_view).flatten()) {
+                area.active = id;
+                area.chat = false;
+            } else if !was_one_view && !area.full_screen {
+                area.chat = true;
+            }
+            area.fitted_tabs = true;
+        }
+        if area.tabs.is_empty() {
+            self.areas.remove(key);
+        }
     }
 
     /// **+ → Terminal** in the side pane: a Terminal tab with a new session (the default shell
@@ -341,11 +420,12 @@ impl Browsers {
             return Err(reason);
         }
         address(input)?;
-        let active = self.areas.get(key).filter(|a| !a.tabs.is_empty()).map(|a| (a.active, a.chat));
+        let active = self.areas.get(key).filter(|a| !a.tabs.is_empty()).map(|a| (a.active, a.last_pane, a.chat));
         let id = self.insert(key);
-        if let Some((active, chat)) = active {
+        if let Some((active, last_pane, chat)) = active {
             let area = self.areas.get_mut(key).expect("area just used");
             area.active = active;
+            area.last_pane = last_pane;
             area.chat = chat;
         }
         if let Err(e) = self.navigate(client, key, id, input) {
@@ -394,6 +474,14 @@ impl Browsers {
             && area.tabs.iter().any(|t| t.id == id)
         {
             area.active = id;
+            if let Some(tab) = area.tabs.iter().find(|tab| tab.id == id) {
+                if tab.panel_session && let TabKind::Terminal(session) = tab.kind {
+                    self.terms.panel_select(key, session);
+                }
+                if !tab.panel_session {
+                    area.last_pane = Some(id);
+                }
+            }
             area.chat = false;
         }
     }

@@ -44,7 +44,7 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, full: egui::Rect, capti
         && let Some(area) = app.browsers.areas.get_mut(key)
     {
         let fit = chat_split(center.width(), area.ratio, panel.is_some());
-        area.fit_tabs(matches!(fit, ChatSplit::Tabs));
+        area.fit_tabs(area.one_view || matches!(fit, ChatSplit::Tabs));
         if !area.tabs_full_screen() && let ChatSplit::Split { chat, compact_agents } = fit {
             split.max.x = center.left() + chat;
             compact = compact_agents;

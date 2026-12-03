@@ -210,7 +210,7 @@ pub(crate) fn dispatch(app: &mut YaacApp, ctx: &egui::Context, actions: &mut Vec
         return;
     }
     // An open preference selector owns navigation, type-ahead and Escape until it closes.
-    if matches!(app.ui.menu, Some(crate::app::Menu::Preference(_))) {
+    if matches!(app.ui.menu, Some(crate::app::Menu::Preference(_) | crate::app::Menu::SettingsPages)) {
         return;
     }
     let in_text = ctx.text_edit_focused();

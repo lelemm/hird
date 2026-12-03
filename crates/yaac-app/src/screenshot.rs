@@ -23,6 +23,32 @@ mod discovery;
 
 /// The screens, by brief number and file name.
 pub(crate) const SCREENS: &[(&str, &str)] = &[
+    ("narrow-720x1280-chat", "conversation-tall"),
+    ("narrow-720x600-chat", "conversation"),
+    ("narrow-864x600-files", "files-tab"),
+    ("narrow-959x600-browser", "browser-tab"),
+    ("narrow-960x600-browser", "browser-split"),
+    ("narrow-720x600-terminal", "terminal-tab"),
+    ("narrow-720x600-settings-pages", "settings-page-menu"),
+    ("narrow-720x480-settings-keys", "settings-keyboard"),
+    ("narrow-720x480-notices", "stopped-target-notices"),
+    ("narrow-540x480-attachments", "attachment-reflow"),
+    ("narrow-360x480-attachments", "attachment-reflow"),
+    ("narrow-360x480-settings-targets", "settings-targets"),
+    ("narrow-540x600-question", "question-card"),
+    ("narrow-720x480-dialog", "dialog-reflow"),
+    ("narrow-720x600-drawer", "sidebar-drawer"),
+    ("narrow-720x600-browser-update", "browser-caption-update"),
+    ("narrow-720x600-settings-update", "settings-caption-update"),
+    ("narrow-720x600-many-tabs", "pane-tab-scroll"),
+    ("narrow-720x600-takeover", "read-only"),
+    ("narrow-720x600-providers", "settings-providers"),
+    ("narrow-720x600-usage", "usage-popover"),
+    ("narrow-720x600-commander", "commander"),
+    ("narrow-540x600-large-paste", "attachment-paste"),
+    ("narrow-360x600-budget", "budget-header"),
+    ("narrow-360x600-details", "thread-details"),
+    ("narrow-540x600-command", "command-output"),
     ("narrow-999-strip", "forced-strip"),
     ("narrow-999-drawer", "sidebar-drawer"),
     ("narrow-1000-inline", "inline-sidebar"),
@@ -585,8 +611,11 @@ fn shell_e_min(id: &str) -> bool {
 }
 
 fn scene_size(id: &str) -> Option<[f32; 2]> {
-    if let Some(width) = id.strip_prefix("narrow-").and_then(|rest| rest.split('-').next()).and_then(|width| width.parse::<f32>().ok()) {
-        return Some([width, yaac_core::design::shell::WINDOW_MIN_HEIGHT]);
+    if let Some(size) = id.strip_prefix("narrow-").and_then(|rest| rest.split('-').next()) {
+        if let Some((width, height)) = size.split_once('x') {
+            return Some([width.parse().ok()?, height.parse().ok()?]);
+        }
+        return Some([size.parse().ok()?, yaac_core::design::shell::WINDOW_MIN_HEIGHT]);
     }
     if let Some((width, _)) = id.strip_prefix("feedback-").and_then(|id| id.split_once('-')) {
         let width: f32 = width.parse().ok()?;
@@ -682,7 +711,7 @@ impl Shots {
     #[cfg(feature = "wgpu")]
     pub(crate) fn offscreen_pixels(&self) -> [u32; 2] {
         let base = window_px();
-        self.jobs.iter().filter(|(id, _, _)| id.starts_with("feedback-"))
+        self.jobs.iter().filter(|(id, _, _)| id.starts_with("feedback-") || id.starts_with("narrow-"))
             .filter_map(|(id, _, _)| scene_size(id).map(|size| (id, size)))
             .fold(base, |target, (id, size)| {
                 let scale = scene_zoom(id);
@@ -809,10 +838,53 @@ impl Shots {
 }
 
 pub(crate) fn setup(app: &mut YaacApp, id: &str) {
-    if id.starts_with("narrow-") {
-        let base = if id.contains("-settings-") { "49" } else if id.contains("-welcome-") { "07" } else { "02" };
+    if let Some((_, variant)) = id.strip_prefix("narrow-").and_then(|rest| rest.split_once('-')) {
+        let base = match variant {
+            "browser" | "browser-update" => "pane-wide-browser",
+            "files" | "chat" => "pane-wide-files",
+            "many-tabs" => "pane-narrow-many-tabs",
+            "large-paste" => "39@large-paste",
+            "takeover" => "74",
+            "providers" => "17",
+            "usage" => "111@e-min",
+            "commander" => "64",
+            "budget" | "details" => "20",
+            "command" => "144",
+            "terminal" => "term-panel-open",
+            "attachments" => "38@attachment-scroll",
+            "notices" => "19",
+            "question" => "05@choices",
+            "dialog" => "d-inbox-long",
+            "settings-keys" => "67",
+            "settings-targets" => "13",
+            "settings-pages" | "settings-update" => "49",
+            "welcome-update" => "07",
+            _ => "02",
+        };
         setup(app, base);
         app.ui.layout_size = scene_size(id).map(Into::into);
+        if variant == "settings-pages" {
+            app.ui.menu = Some(Menu::SettingsPages);
+        }
+        if let Some(key) = app.client.state.selected_thread().cloned() {
+            let narrow = app.ui.layout_size.is_some_and(|size| yaac_core::shell_layout::one_view(size.x));
+            if matches!(variant, "browser" | "browser-update" | "files" | "many-tabs") {
+                app.browsers.fit_window(&key, narrow, crate::preview_controller::ViewFocus::Pane);
+            } else if matches!(variant, "budget" | "details") {
+                if variant == "details" {
+                    app.ui.forced.insert("thread.details".into(), yaac_core::design::Interaction { open: true, ..Default::default() });
+                }
+                if let Some(budget) = app.client.state.budgets.get_mut(&key.address()) {
+                    budget.held = Some(0);
+                }
+                if let Some(thread) = app.client.state.threads.get_mut(&key) {
+                    thread.summary.worktree = None;
+                    thread.summary.branch = Some("feature/orchestration-budget-review".into());
+                }
+            } else if variant == "terminal" && let Some(panel) = app.browsers.terms.panel(&key) {
+                app.browsers.terms.focus = Some(panel.active);
+            }
+        }
         if id.ends_with("-drawer") {
             let ctx = app.ctx.clone();
             crate::sidebar::search(app, &ctx, None);

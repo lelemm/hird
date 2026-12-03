@@ -140,6 +140,8 @@ pub(crate) fn owner(id: &str, regions: &Regions) -> Option<&'static str> {
         } else {
             "sidebar"
         }
+    } else if id.starts_with("settings.") {
+        "settings"
     } else if id.starts_with("pane.") {
         "pane"
     } else if id.starts_with("wsl.notice") || id.starts_with("window.notice.") {

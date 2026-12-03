@@ -96,9 +96,11 @@ impl Default for ChatWidth {
 impl ChatWidth {
     pub fn resolve(self, viewport: f32, margin: f32) -> f32 {
         let viewport = viewport.max(0.0);
-        let room = (viewport - margin.max(crate::timeline::COLUMN) - margin).max(shell::COLUMN_MIN.min(viewport));
+        let rail = crate::timeline::COLUMN;
+        let minimum = shell::COLUMN_MIN.min((viewport - rail - crate::design::scroll::GUTTER).max(0.0));
+        let room = (viewport - margin.max(rail) - margin).max(minimum);
         match self {
-            Self::Points(width) => width.clamp(shell::COLUMN_MIN.min(viewport), room),
+            Self::Points(width) => width.clamp(minimum, room),
             Self::Full => room,
         }
     }
@@ -117,6 +119,27 @@ impl ChatWidth {
             Self::Points(Self::Points(width).resolve(viewport, margin))
         }
     }
+}
+
+/// The same post-zoom layout breakpoint governs both the workspace and Settings navigation.
+pub fn one_view(width: f32) -> bool {
+    width < shell::SPLIT_FROM
+}
+
+#[cfg(test)]
+#[test]
+fn narrow_width_keeps_rails_and_recovers_full_width_when_space_returns() {
+    assert!(one_view(959.0));
+    assert!(!one_view(960.0));
+    let width = ChatWidth::Full;
+    assert_eq!(width.resolve(312.0, space::CHAT_GUTTER), 268.0);
+    assert_eq!(width.resolve(672.0, shell::PILL_GUTTER), 544.0);
+    assert_eq!(width.resolve(2512.0, shell::PILL_GUTTER), 2384.0);
+}
+
+/// Short views trade editor and attachment height for space to reach the transcript.
+pub fn short_view(height: f32) -> bool {
+    height < shell::WINDOW_MIN_HEIGHT
 }
 
 /// The chat's share of the split and where the Related agents trigger fits.

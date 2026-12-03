@@ -1,6 +1,10 @@
 //! The thread header, its banners, and the composer's state.
 
 pub const START_STOPPED_TARGET: &str = "Start it";
+pub const DETAILS: &str = "Thread details";
+pub const BUDGET_REACHED: &str = "Agent budget reached";
+pub const BUDGET_CONTINUE: &str = "Continue";
+pub const BUDGET_HELP: &str = "Agents working for this chat have used their budget: what they start is held back until you choose Continue. Your own turns are not affected.";
 
 use serde::{Deserialize, Serialize};
 use yaac_protocol::attach::{ConnectionState, ConnectionStatus, DaemonUpdatePhase};

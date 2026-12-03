@@ -118,6 +118,7 @@ fn pane_tab_widths_reserve_the_active_title_before_sharing_space() {
 
 pub const NEW_TAB: &str = "New tab";
 pub const CHAT: &str = "Chat";
+pub const CONVERSATION: &str = "Conversation";
 pub const CLOSE_TAB: &str = "Close tab";
 pub const CLOSE_TAB_HELP: &str = "Close tab (middle-click)";
 pub const RENAME_TAB: &str = "Rename";

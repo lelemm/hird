@@ -71,7 +71,7 @@ pub(crate) fn composer_column(ui: &mut egui::Ui, preferred: ChatWidth, contents:
     for (x, direction, side) in [(editor.left(), -1.0, "left"), (editor.right(), 1.0, "right")] {
         let edge = pos2(x, editor.center().y);
         let grip = ui.interact(
-            Rect::from_center_size(edge, vec2(10.0, editor.height())),
+            Rect::from_center_size(edge, vec2(10.0, editor.height())).intersect(ui.clip_rect()),
             ui.scope_id().with(("chat-width-grip", side)),
             Sense::click_and_drag(),
         ).on_hover_and_drag_cursor(egui::CursorIcon::ResizeHorizontal)
@@ -104,7 +104,8 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, key
         let col = Rect::from_min_max(pos2(column.left(), avail.top()), pos2(column.right(), avail.bottom()));
         let lines = ui.scope_builder(UiBuilder::new().max_rect(col), |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            header_view(ui, &p, key, header, actions);
+            let model = app.client.state.next_model_info(key).map(|model| model.display_name.as_str());
+            header_view(ui, &p, key, header, model, actions);
         });
         // The scroll region starts right under the header's last line, across the region.
         ui.advance_cursor_after_rect(Rect::from_min_max(avail.min, pos2(avail.right(), lines.response.rect.bottom())));
@@ -152,7 +153,7 @@ fn body(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, key: &ThreadKe
     }
     // The terminal panel under the composer (P338): the whole column when maximised.
     let column = ui.available_rect_before_wrap();
-    if app.browsers.terms.panel_open(key) {
+    if !app.browsers.one_view && app.browsers.terms.panel_open(key) {
         if app.browsers.terms.panel(key).is_some_and(|t| t.maximised) {
             // The floating Related agents pill keeps its gutter at the column's right edge.
             crate::terminal_ui::panel(ui, app, key, pill_gutter(app, column));
@@ -281,35 +282,86 @@ fn ux_mark(painter: &egui::Painter, p: &Palette, c: egui::Pos2, d: &yaac_core::a
 /// The header's caption lines (spec-shell §3), on the column's left edge: the state word in
 /// its colour then the breadcrumb (`Running · local · api · main`), with the budget note and
 /// its **Continue**; then, when the thread has a parent or a source, its line; then banners.
-fn header_view(ui: &mut egui::Ui, p: &Palette, key: &ThreadKey, h: &HeaderView, actions: &mut Vec<Action>) {
-    const BUDGET: &str = "Agent budget reached";
+fn header_view(ui: &mut egui::Ui, p: &Palette, key: &ThreadKey, h: &HeaderView, model: Option<&str>, actions: &mut Vec<Action>) {
+    use yaac_core::design::{space, text};
+    use yaac_core::header::{BUDGET_CONTINUE, BUDGET_HELP, BUDGET_REACHED, DETAILS};
+
     ui.spacing_mut().item_spacing.y = 0.0;
     let line = h.state_line();
-    let caption = theme::ui(yaac_core::design::text::CAPTION.size);
-    ui.spacing_mut().interact_size.y = yaac_core::design::text::CAPTION.line;
-    let sub = ui.horizontal(|ui| {
+    let caption = crate::ux::font(text::CAPTION);
+    ui.spacing_mut().interact_size.y = text::CAPTION.line;
+    let budget_note = h.budget.as_ref().map(|_| format!(" · {BUDGET_REACHED} · "));
+    let measure = |label: &str| crate::ux_side::width(ui, label, caption.clone());
+    let width = ui.available_width();
+    let complete = measure(&line.text()) + budget_note.as_ref()
+        .map_or(0.0, |note| measure(note) + measure(BUDGET_CONTINUE));
+    let details = complete > width && !h.breadcrumb.is_empty();
+    let budget = |ui: &mut egui::Ui, label: &str, actions: &mut Vec<Action>| {
+        let Some(root) = &h.budget else { return };
+        ui.add(egui::Label::new(egui::RichText::new(label).font(caption.clone()).color(p.text2)).selectable(false))
+            .on_hover_text(BUDGET_HELP);
+        let button = widgets::link(ui, p, BUDGET_CONTINUE, caption.clone());
+        crate::ux_side::record_visible(ui, "thread.header.budget.continue", crate::ux::Painted::same(button.rect));
+        if button.clicked() {
+            actions.push(Action::ContinueBudget(root.clone()));
+        }
+    };
+
+    let sub = ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
-        ui.set_min_height(yaac_core::design::text::CAPTION.line);
+        ui.set_min_height(text::CAPTION.line);
         if let Some((word, tone)) = &line.state {
             ui.add(egui::Label::new(egui::RichText::new(word).font(caption.clone()).color(tone_color(p, *tone))).selectable(false));
         }
-        ui.add(egui::Label::new(egui::RichText::new(&line.rest).font(caption.clone()).color(p.text2)).truncate().selectable(false));
-        // The budget never hides what the thread does (D164): a quiet note on the state line.
-        if let Some(root) = &h.budget {
-            ui.add(egui::Label::new(egui::RichText::new(format!(" · {BUDGET} · ")).font(caption.clone()).color(p.text2)).selectable(false))
-                .on_hover_text("Agents working for this chat have used their budget: what they start is held back until you choose Continue. Your own turns are not affected.");
-            let continue_budget = widgets::link(ui, p, "Continue", caption.clone());
-            crate::anchors::record_visible(ui.ctx(), ui.clip_rect(), "thread.header.budget.continue", crate::anchors::Anchor { visual: continue_budget.rect, hit: Some(continue_budget.rect), text: Some(continue_budget.rect) });
-            if continue_budget.clicked() {
-                actions.push(Action::ContinueBudget(root.clone()));
+        if details {
+            if line.state.is_some() {
+                ui.add_space(space::S);
+            }
+            let response = crate::ux::quiet_link(ui, p, DETAILS, text::CAPTION.size);
+            crate::ux_side::record_visible(ui, "thread.details", crate::ux::Painted::same(response.rect));
+            let popup = if crate::ux_side::forced("thread.details").open {
+                egui::Popup::from_response(&response).open(true).kind(egui::PopupKind::Menu)
+            } else {
+                egui::Popup::menu(&response)
+            };
+            crate::ux_side::placed(crate::ux_side::popup(popup), response.rect)
+                .show_surface("chat", |ui| {
+                    let p = p.on_raised();
+                    ui.set_max_width(yaac_core::design::menu::WIDTH.min(width));
+                    for (index, value) in h.breadcrumb.iter().map(String::as_str).chain(model).enumerate() {
+                        let text = crate::cards::role_label(ui, value, text::UI, p.text2).rect;
+                        crate::ux_side::record_visible(ui, format!("thread.details.value.{index}"),
+                            crate::anchors::Anchor { visual: text, hit: None, text: Some(text) });
+                    }
+                    header_links(ui, &p, h, actions);
+                });
+        } else {
+            ui.add(egui::Label::new(egui::RichText::new(&line.rest).font(caption.clone()).color(p.text2)).truncate().selectable(false));
+            if let Some(note) = &budget_note {
+                budget(ui, note, actions);
             }
         }
     });
-    crate::anchors::record(ui.ctx(), "thread.subtitle", crate::anchors::Anchor { visual: sub.response.rect, hit: None, text: Some(sub.response.rect) });
+    crate::ux_side::record_visible(ui, "thread.subtitle", crate::anchors::Anchor { visual: sub.response.rect, hit: None, text: Some(sub.response.rect) });
+    if details && h.budget.is_some() {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = space::S;
+            budget(ui, BUDGET_REACHED, actions);
+        });
+    }
+    if !details {
+        header_links(ui, p, h, actions);
+    }
+    for banner in &h.banners {
+        paint_banner(ui, p, key, &banner.view(), actions);
+    }
+}
+
+fn header_links(ui: &mut egui::Ui, p: &Palette, h: &HeaderView, actions: &mut Vec<Action>) {
     match &h.links {
         LinkLine::None => {}
         LinkLine::SpawnedBy { parent, target } => {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 // A caption line is a 16 row.
                 ui.set_min_height(yaac_core::design::text::CAPTION.line);
                 ui.set_max_height(yaac_core::design::text::CAPTION.line);
@@ -320,7 +372,7 @@ fn header_view(ui: &mut egui::Ui, p: &Palette, key: &ThreadKey, h: &HeaderView, 
             });
         }
         LinkLine::Ancestry(parts) => {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 // A caption line is a 16 row.
                 ui.set_min_height(yaac_core::design::text::CAPTION.line);
                 ui.set_max_height(yaac_core::design::text::CAPTION.line);
@@ -339,7 +391,7 @@ fn header_view(ui: &mut egui::Ui, p: &Palette, key: &ThreadKey, h: &HeaderView, 
             });
         }
         LinkLine::ForkedFrom { source, detail } => {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 // A caption line is a 16 row.
                 ui.set_min_height(yaac_core::design::text::CAPTION.line);
                 ui.set_max_height(yaac_core::design::text::CAPTION.line);
@@ -355,9 +407,6 @@ fn header_view(ui: &mut egui::Ui, p: &Palette, key: &ThreadKey, h: &HeaderView, 
                 ui.label(widgets::secondary(format!("· {detail}"), p));
             });
         }
-    }
-    for banner in &h.banners {
-        paint_banner(ui, p, key, &banner.view(), actions);
     }
 }
 
@@ -383,22 +432,6 @@ fn paint_banner(ui: &mut egui::Ui, p: &Palette, key: &ThreadKey, banner: &Banner
                 ui.set_width(ui.available_width());
                 ui.spacing_mut().item_spacing.y = space::XS;
                 let prefix = format!("thread.banner.{}", banner.id);
-                let body = crate::cards::role_label(ui, &banner.body, text::UI, p.text);
-                crate::ux_side::record_visible(ui, format!("{prefix}.body"), crate::anchors::Anchor { visual: body.rect, hit: None, text: Some(body.rect) });
-                if let Some(caption) = &banner.caption {
-                    let line = ui.horizontal_top(|ui| {
-                        ui.spacing_mut().item_spacing.x = space::S;
-                        if banner.caption_failed {
-                            ux::status_glyph(ui, icon::ERROR, p.failed, text::CAPTION.line);
-                        }
-                        crate::cards::role_label(ui, caption, text::CAPTION, p.text2)
-                    }).inner;
-                    crate::ux_side::record_visible(ui, format!("{prefix}.caption"), crate::anchors::Anchor { visual: line.rect, hit: None, text: Some(line.rect) });
-                }
-                if banner.buttons.is_empty() {
-                    return;
-                }
-                ui.add_space(space::XS);
                 let buttons: Vec<_> = banner.buttons.iter().map(|button| {
                     let mut b = GroupButton::new(if button.primary { Primary } else { Quiet }, &button.label, None);
                     b.enabled = button.enabled;
@@ -407,25 +440,60 @@ fn paint_banner(ui: &mut egui::Ui, p: &Palette, key: &ThreadKey, banner: &Banner
                     }
                     b
                 }).collect();
-                for (i, resp) in ux::action_group(ui, p, &buttons, None, None).decisions {
-                    let b = &banner.buttons[i];
-                    crate::ux_side::record_visible(ui, format!("{prefix}.{}", b.id), crate::anchors::Anchor {
-                        visual: resp.rect, hit: b.enabled.then_some(resp.rect), text: None,
+                let body = |ui: &mut egui::Ui| {
+                    let response = crate::cards::role_label(ui, &banner.body, text::UI, p.text);
+                    crate::ux_side::record_visible(ui, format!("{prefix}.body"), crate::anchors::Anchor {
+                        visual: response.rect, hit: None, text: Some(response.rect),
                     });
-                    if let Some(tip) = &b.tip {
-                        let description = banner.caption.as_deref().unwrap_or(tip);
-                        ui.ctx().accesskit_node_builder(resp.id, |node| node.set_description(description));
-                    }
-                    if resp.clicked() {
-                        actions.push(match &b.action {
-                            BannerAction::TakeOver => Action::TakeOver(key.clone()),
-                            BannerAction::Fork => Action::OpenFork(key.clone()),
-                            BannerAction::OpenParent { target, thread } => Action::Open(ThreadKey::new(target.clone(), thread.clone())),
-                            BannerAction::UpdateDaemon(target) => Action::UpdateDaemon(target.clone()),
+                };
+                let mut decisions = |ui: &mut egui::Ui| {
+                    for (i, resp) in ux::action_group(ui, p, &buttons, None, None).decisions {
+                        let b = &banner.buttons[i];
+                        crate::ux_side::record_visible(ui, format!("{prefix}.{}", b.id), crate::anchors::Anchor {
+                            visual: resp.rect, hit: b.enabled.then_some(resp.rect), text: None,
                         });
+                        if let Some(tip) = &b.tip {
+                            let description = banner.caption.as_deref().unwrap_or(tip);
+                            ui.ctx().accesskit_node_builder(resp.id, |node| node.set_description(description));
+                        }
+                        if resp.clicked() {
+                            actions.push(match &b.action {
+                                BannerAction::TakeOver => Action::TakeOver(key.clone()),
+                                BannerAction::Fork => Action::OpenFork(key.clone()),
+                                BannerAction::OpenParent { target, thread } => Action::Open(ThreadKey::new(target.clone(), thread.clone())),
+                                BannerAction::UpdateDaemon(target) => Action::UpdateDaemon(target.clone()),
+                            });
+                        }
+                        if let Some(tip) = &b.tip {
+                            resp.on_hover_text(tip);
+                        }
                     }
-                    if let Some(tip) = &b.tip {
-                        resp.on_hover_text(tip);
+                };
+                let inline = yaac_core::shell_layout::short_view(ui.ctx().content_rect().height())
+                    && banner.caption.is_none() && buttons.len() == 1
+                    && crate::ux_side::width(ui, &banner.body, ux::font(text::UI))
+                        + space::S + ux::button_size(ui, &buttons[0].text).x <= ui.available_width();
+                if inline {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = space::S;
+                        body(ui);
+                        decisions(ui);
+                    });
+                } else {
+                    body(ui);
+                    if let Some(caption) = &banner.caption {
+                        let line = ui.horizontal_top(|ui| {
+                            ui.spacing_mut().item_spacing.x = space::S;
+                            if banner.caption_failed {
+                                ux::status_glyph(ui, banner.glyph, p.failed, text::CAPTION.line);
+                            }
+                            crate::cards::role_label(ui, caption, text::CAPTION, p.text2)
+                        }).inner;
+                        crate::ux_side::record_visible(ui, format!("{prefix}.caption"), crate::anchors::Anchor { visual: line.rect, hit: None, text: Some(line.rect) });
+                    }
+                    if !buttons.is_empty() {
+                        ui.add_space(space::XS);
+                        decisions(ui);
                     }
                 }
             });

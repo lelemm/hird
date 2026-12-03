@@ -4,7 +4,7 @@ use crate::{
     app::YaacApp,
     file_pane::TabKind,
     icons,
-    preview_controller::Browsers,
+    preview_controller::{Browsers, ViewFocus},
     theme::{self, Palette},
     ux, ux_side, widgets,
 };
@@ -23,6 +23,8 @@ pub(crate) struct Renderer {
     pub(crate) page_focus: Option<egui::Id>,
     pub(crate) file_focus: Option<egui::Id>,
     switch_hold: Option<yaac_core::keys::Chord>,
+    split_bounds: Option<(ThreadKey, egui::Rect, egui::Rect)>,
+    split_focus: std::collections::HashMap<ThreadKey, ViewFocus>,
     edits: std::collections::HashMap<u64, String>,
     invalid_addresses: std::collections::HashSet<u64>,
     pub(crate) external_address: String,
@@ -237,6 +239,49 @@ fn tab_switch_overlay(ctx: &egui::Context, app: &YaacApp, key: &ThreadKey) {
     crate::anchors::surface(ctx, shown.response.layer_id, "pane.tab-switcher", "pane", shown.response.rect, crate::anchors::OverlayPolicy::Transient);
 }
 
+/// Decide which surfaces are present before routing keys or testing modal ownership.
+pub(crate) fn fit_window(ctx: &egui::Context, app: &mut YaacApp, window_width: f32) {
+    let one_view = yaac_core::shell_layout::one_view(window_width);
+    app.browsers.one_view = one_view;
+    let Some(key) = app.client.state.selected_thread().cloned().filter(|_| !app.ui.settings) else { return };
+    if !app.browsers.areas.contains_key(&key) {
+        app.preview_ui.split_bounds = None;
+    }
+    if let Some((_, chat, pane)) = app.preview_ui.split_bounds.as_ref().filter(|(thread, _, _)| thread == &key)
+        && !egui::Popup::is_any_open(ctx)
+        && app.ui.commander.is_none() && app.ui.sidebar_drawer.is_none()
+    {
+        let focused = ctx.memory(|m| m.focused());
+        let panel_focus = app.browsers.terms.panel(&key).filter(|panel| panel.open && !panel.tabs.is_empty())
+            .map(|panel| panel.active).filter(|session| focused == Some(crate::terminal_ui::widget_id(*session)));
+        let at = ctx.input(|i| {
+            i.events.iter().find_map(|event| match event {
+                egui::Event::PointerButton { pos, pressed: true, .. } => Some(*pos),
+                _ => None,
+            })
+        }).or_else(|| focused.and_then(|id| ctx.read_response(id)).map(|response| response.rect.center()));
+        let view = if let Some(session) = panel_focus {
+            Some(ViewFocus::TerminalPanel(session))
+        } else if at.is_some_and(|pos| pane.contains(pos)) {
+            Some(ViewFocus::Pane)
+        } else if at.is_some_and(|pos| chat.contains(pos)) {
+            Some(ViewFocus::Conversation)
+        } else {
+            None
+        };
+        if let Some(view) = view {
+            app.preview_ui.split_focus.insert(key.clone(), view);
+        }
+    } else if let Some(panel) = app.browsers.terms.panel(&key).filter(|panel| panel.open)
+        && !app.browsers.areas.get(&key).is_some_and(|area| area.one_view)
+        && ctx.memory(|m| m.has_focus(crate::terminal_ui::widget_id(panel.active)))
+    {
+        app.preview_ui.split_focus.insert(key.clone(), ViewFocus::TerminalPanel(panel.active));
+    }
+    let previous = app.preview_ui.split_focus.get(&key).copied().unwrap_or_default();
+    app.browsers.fit_window(&key, one_view, previous);
+}
+
 /// What of the selected thread's panes is drawn this pass — the one rule [`layout`] and
 /// `thread::show` lay them out by, asked again by the painters of the panes' own dialogs and
 /// by the keyboard gate (`crate::app::Modal`), so the gate owns the input exactly when one of
@@ -264,7 +309,7 @@ pub(crate) fn on_screen(app: &YaacApp) -> OnScreen {
     // The thread body (with the panel under the composer): no pane, or a pane beside the chat,
     // or the chat full screen — not a full-screen pane.
     let body = area.is_none_or(|a| !a.tabs_full_screen() || a.chat);
-    let panel = body.then(|| app.browsers.terms.panel(key).filter(|p| p.open && !p.tabs.is_empty()).map(|p| p.active)).flatten();
+    let panel = (body && !app.browsers.one_view).then(|| app.browsers.terms.panel(key).filter(|p| p.open && !p.tabs.is_empty()).map(|p| p.active)).flatten();
     OnScreen { tab, panel }
 }
 
@@ -285,6 +330,7 @@ pub(crate) fn page_on_screen(app: &YaacApp, id: u64) -> bool {
 pub(crate) fn layout(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, key: &ThreadKey, split_at: Option<f32>, pane_bottom: Option<f32>) -> Option<egui::Rect> {
     let full = ui.available_rect_before_wrap();
     let Some(area) = app.browsers.areas.get_mut(key) else {
+        app.preview_ui.split_bounds = None;
         return Some(full);
     };
     let full_screen = area.tabs_full_screen();
@@ -322,6 +368,7 @@ pub(crate) fn layout(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, k
     if let Some(bottom) = pane_bottom {
         pane.max.y = pane.bottom().min(bottom);
     }
+    app.preview_ui.split_bounds = chat.map(|chat| (key.clone(), chat, pane));
     let strip = egui::Rect::from_min_size(pane.min, egui::vec2(pane.width(), STRIP_H));
     ui.scope_builder(
         egui::UiBuilder::new().id_salt(("preview", key)).max_rect(strip),
@@ -543,15 +590,19 @@ fn strip_ui(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, key: &Thre
     let full = area.tabs_full_screen();
     let mut infos = Vec::new();
     if full {
-        let title = app
-            .client
-            .state
-            .summary(key)
-            .map(|s| s.title.clone())
-            .filter(|t| !t.is_empty())
-            .unwrap_or_else(|| "Chat".to_owned());
+        let title = if area.one_view {
+            pane_view::CONVERSATION.to_owned()
+        } else {
+            app.client.state.summary(key).map(|s| s.title.clone()).filter(|t| !t.is_empty())
+                .unwrap_or_else(|| pane_view::CHAT.to_owned())
+        };
         let kind = app.client.state.provider_of(key).map(|d| d.kind.as_str().to_owned());
-        infos.push(TabView { id: Entry::Chat, tooltip: format!("{title}\nThe chat"), title, glyph: TabGlyph::Provider(kind), agent: None, unseen: false, bell: false, renamable: false });
+        let tooltip = if area.one_view {
+            if map.of(key).is_some() { format!("{title} · Needs you") } else { title.clone() }
+        } else {
+            format!("{title}\nThe chat")
+        };
+        infos.push(TabView { id: Entry::Chat, tooltip, title, glyph: TabGlyph::Provider(kind), agent: None, unseen: false, bell: false, renamable: false });
     }
     infos.extend(area.tabs.iter().map(|t| tab_info(app, area, t)));
     let current = if full && area.chat { Entry::Chat } else { Entry::Tab(area.active) };
@@ -790,21 +841,29 @@ pub(crate) fn tab_strip(
 
     let left = strip.left() + space::S;
     let room = (right_edge - row::ICON_HIT - space::XS - left).max(0.);
-    let active = tabs.iter().position(|tab| tab.id == current);
-    let measured = active.map(|i| {
-        let tab = &tabs[i];
+    let natural_width = |tab: &TabView| {
         let title = ux_side::elided(ui, &tab.title, &ux::font(text::ROW_TITLE), p.text, f32::INFINITY);
-        (i, tab.natural_width(title.size().x.ceil()))
-    });
-    let widths = pane_view::tab_widths(room, tabs.len(), measured);
+        tab.natural_width(title.size().x.ceil())
+    };
+    // Conversation remains a visible return while the other tabs scroll.
+    let pin_width = tabs.first().filter(|tab| tab.id == Entry::Chat && tab.title == pane_view::CONVERSATION)
+        .map(natural_width).map(|width| width.clamp(pane::TAB_MIN, pane::TAB_MAX))
+        .filter(|width| width + pane::TAB_MIN <= room).unwrap_or(0.0);
+    let pinned_count = usize::from(pin_width > 0.0);
+    let scroll_left = left + pin_width;
+    let scroll_room = room - pin_width;
+    let active = tabs.iter().position(|tab| tab.id == current).filter(|index| *index >= pinned_count);
+    let measured = active.map(|i| (i - pinned_count, natural_width(&tabs[i])));
+    let widths = pane_view::tab_widths(scroll_room, tabs.len() - pinned_count, measured);
     let mut total = 0.;
     let starts: Vec<_> = widths.iter().map(|&w| {
         let x = total;
         total += w;
         x
     }).collect();
-    let view_w = total.min(room);
-    let tab_area = egui::Rect::from_min_size(egui::pos2(left, strip.top()), egui::vec2(view_w, STRIP_H));
+    let view_w = total.min(scroll_room);
+    let tab_area = egui::Rect::from_min_size(egui::pos2(scroll_left, strip.top()), egui::vec2(view_w, STRIP_H));
+    let pinned_area = tab_area.with_min_x(left).with_max_x(scroll_left);
     let state_id = scope.with("tab-scroll");
     let previous: StripScroll = ui.data(|d| d.get_temp(state_id)).unwrap_or_default();
     let mut offset = previous.offset;
@@ -821,12 +880,13 @@ pub(crate) fn tab_strip(
             ui.input_mut(|input| input.smooth_scroll_delta = egui::Vec2::ZERO);
         }
     }
-    let selected = active.map(|i| (current, starts[i], widths[i]));
+    let placement = |index: usize| index.checked_sub(pinned_count).map(|i| (starts[i], widths[i]));
+    let selected = active.and_then(placement).map(|(start, width)| (current, start, width));
     let reveal = active.filter(|_| selected != previous.selected || view_w != previous.viewport)
-        .or_else(|| focused.filter(|_| focused != previous.focused));
-    if let Some(i) = reveal {
-        let (a, b) = (starts[i], starts[i] + widths[i]);
-        if a < offset || widths[i] >= view_w {
+        .or_else(|| focused.filter(|_| focused != previous.focused)).and_then(placement);
+    if let Some((a, width)) = reveal {
+        let b = a + width;
+        if a < offset || width >= view_w {
             offset = a;
         } else if b > offset + view_w {
             offset = b - view_w;
@@ -853,12 +913,14 @@ pub(crate) fn tab_strip(
     offset = offset.clamp(0., max_off);
     ui.data_mut(|d| d.insert_temp(state_id, StripScroll { offset, selected, focused, viewport: view_w }));
 
-    ui.scope_builder(egui::UiBuilder::new().max_rect(tab_area), |ui| {
-        ui.set_clip_rect(ui.clip_rect().intersect(tab_area));
+    ui.scope_builder(egui::UiBuilder::new().max_rect(tab_area.with_min_x(left)), |ui| {
+        let strip_clip = ui.clip_rect();
         for (i, tab) in tabs.iter().enumerate() {
-            let x = left + starts[i] - offset;
-            let rect = egui::Rect::from_min_size(egui::pos2(x, strip.center().y - row::ONE / 2.), egui::vec2(widths[i], row::ONE));
-            if !rect.intersect(tab_area).is_positive() {
+            let (x, width, viewport) = placement(i).map_or((left, pin_width, pinned_area),
+                |(start, width)| (scroll_left + start - offset, width, tab_area));
+            ui.set_clip_rect(strip_clip.intersect(viewport));
+            let rect = egui::Rect::from_min_size(egui::pos2(x, strip.center().y - row::ONE / 2.), egui::vec2(width, row::ONE));
+            if !rect.intersect(viewport).is_positive() {
                 continue;
             }
             let anchor = tab.id.anchor(view.scope);
@@ -872,11 +934,18 @@ pub(crate) fn tab_strip(
             let show_close = tab.closable() && (selected || has_focus || ui.rect_contains_pointer(rect)
                 || tab_forced.hovered || tab_forced.focused || close_forced.hovered || close_forced.focused);
             let title_hit = if show_close { rect.with_max_x(close_rect.left()) } else { rect };
-            let title_hit = if rect.width() > view_w { title_hit.intersect(tab_area) } else { title_hit };
+            let title_hit = if rect.width() > viewport.width() { title_hit.intersect(viewport) } else { title_hit };
             let resp = crate::ux::interact(ui, title_hit, id, egui::Sense::click());
             resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, tab.id == current, &tab.title));
+            #[cfg(feature = "desktop")]
+            if tab.id == Entry::Chat && tab.title == pane_view::CONVERSATION {
+                ui.ctx().accesskit_node_builder(resp.id, |node| {
+                    node.set_description(&tab.tooltip);
+                    node.set_live(egui::accesskit::Live::Polite);
+                });
+            }
             let close = show_close.then(|| crate::ux::interact(ui, close_rect, id.with("close"), egui::Sense::click()));
-            if !tab_area.contains_rect(rect)
+            if !viewport.contains_rect(rect)
                 && (resp.gained_focus() || close.as_ref().is_some_and(egui::Response::gained_focus))
             {
                 ui.ctx().request_discard("reveal the focused pane tab");

@@ -94,7 +94,7 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, now
         let w = ux_side::needs_width(ui, needs).min(side.width() - space::XS * 2.0);
         foot -= CELL;
         let r = Rect::from_min_size(pos2(cx - w / 2.0, foot), vec2(w, CELL));
-        crate::sidebar::needs_button(ui, app, r, needs, actions);
+        crate::sidebar::needs_button(ui, app, r, needs, "sidebar.bar.needs", actions);
     }
     let list = Rect::from_min_max(pos2(side.left(), y), pos2(side.right(), foot));
     let secs = crate::sidebar::sections_for_query(app, map, now, "");
@@ -102,7 +102,7 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, now
     let mut hovered: Option<(yaac_core::ThreadKey, Rect)> = None;
     ui.scope_builder(egui::UiBuilder::new().max_rect(list).id_salt("strip-list"), |ui| {
         ui.set_clip_rect(list);
-        let mut scroll = egui::ScrollArea::vertical().id_salt("strip-scroll").auto_shrink([false, false])
+        let mut scroll = egui::ScrollArea::vertical().id_salt("strip-scroll").animated(false).auto_shrink([false, false])
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
         if let Some(offset) = ux_side::take_scroll(ui.ctx(), "strip.scroll") {
             scroll = scroll.vertical_scroll_offset(offset);

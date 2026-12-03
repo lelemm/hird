@@ -143,7 +143,9 @@ fn text_box(ui: &mut egui::Ui, text: &mut String, id: egui::Id, placeholder: &st
     // text scrolls inside.
     let width = ui.available_width();
     let lines = if text.is_empty() { 1 } else { lay(ui, text, width - 8.0, p).rows.len() };
-    let (rows, _) = compose::rows(lines);
+    let short = yaac_core::shell_layout::short_view(ui.ctx().content_rect().height());
+    let max_rows = if short { 1 } else { compose::MAX_ROWS };
+    let rows = if short { 1 } else { compose::rows(lines).0 };
     // Lines are the message role's 22 (the layouter sets it); `!` mode's mono keeps its own.
     let row_h = if mono { ui.fonts_mut(|f| f.row_height(&font)) } else { MESSAGE.line };
     let te = egui::TextEdit::multiline(text)
@@ -163,7 +165,7 @@ fn text_box(ui: &mut egui::Ui, text: &mut String, id: egui::Id, placeholder: &st
     // the caret in view" reaches it on that very frame (D102).
     let out = egui::ScrollArea::vertical()
         .id_salt(("composer-scroll", id))
-        .max_height(row_h * compose::MAX_ROWS as f32)
+        .max_height(row_h * max_rows as f32)
         .auto_shrink([false, true])
         .show(ui, |ui| ui.add(te));
     // Exactly the rows' height (the scroll area can come out a little short of it).
@@ -434,7 +436,12 @@ fn chips(ui: &mut egui::Ui, app: &mut YaacApp, d: &DraftRef, chips: &[ChipView],
 
     let room = ui.available_width();
     let (mut plates, mut rows) = plan(room);
-    let limit = attachments::VISIBLE_ROWS;
+    // Keep the attachment controls, editor and transcript in separate scroll regions.
+    let limit = if yaac_core::shell_layout::short_view(ui.ctx().content_rect().height()) {
+        2
+    } else {
+        attachments::VISIBLE_ROWS
+    };
     let scrolls = rows.len() > limit;
     let content_width = if scrolls { room - scroll::GUTTER } else { room };
     if scrolls {

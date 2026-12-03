@@ -61,6 +61,7 @@ pub(crate) enum Menu {
     WslDistro,
     /// A selector on a Settings preference row.
     Preference(yaac_core::settings::preferences::SettingId),
+    SettingsPages,
     Demo,
     /// A row's PR badge menu (D119): Create a new PR, Copy link.
     PrBadge(ThreadKey),
@@ -2043,6 +2044,7 @@ impl YaacApp {
                     } else {
                         self.client.browser_interaction(Some(&k));
                         self.open(&k, None);
+                        self.browsers.select_chat(&k);
                         self.pending_card(&k)
                     };
                     self.ui.scroll_to = item.clone();
@@ -3457,6 +3459,11 @@ impl YaacApp {
             crate::ux_sheet::show(ui, &p, ui.max_rect().min, &page);
             return;
         }
+        let window = match self.ui.layout_size {
+            Some(sz) => egui::Rect::from_min_size(ui.max_rect().min, sz),
+            None => ui.max_rect(),
+        };
+        crate::preview_ui::fit_window(&ctx, self, window.width());
         // The keyboard gate: while a dialog is open, nothing but the dialog gets the keyboard.
         crate::ux_dialog::hold_keys(&ctx, &self.requested_dialogs());
         crate::ux_side::note_input(&ctx);
@@ -3464,6 +3471,7 @@ impl YaacApp {
         // The Ultrafast consent is on the dialog host, which owns its keys.
         if !self.images.is_open() {
             self.keyboard(&ctx, &mut actions);
+            crate::preview_ui::fit_window(&ctx, self, window.width());
             // A shortcut may have brought a dialog on screen (a terminal panel whose paste is
             // pending): from here the rest of the input is that dialog's.
             crate::ux_dialog::hold_keys(&ctx, &self.requested_dialogs());
@@ -3472,10 +3480,7 @@ impl YaacApp {
         let now = self.now();
         // The window's own title strip (D104): the strip's empty part drags the window; the
         // content's widgets in it come later and win; the buttons are drawn last, on top.
-        let window = match self.ui.layout_size {
-            Some(sz) => egui::Rect::from_min_size(ui.max_rect().min, sz),
-            None => ui.max_rect(),
-        };
+
         #[cfg(all(target_os = "linux", feature = "desktop", feature = "hub"))]
         self.poll_local_update();
         let update_caption = self.updater.caption();
@@ -3511,7 +3516,7 @@ impl YaacApp {
             })) {
                 self.client.browser_interaction(None);
             }
-            crate::settings::show(ui, window, rest.top(), self, &mut actions);
+            crate::settings::show(ui, window, rest.top(), window.left() + caption.title_right, self, &mut actions);
             false
         } else {
             let drawer_open = self.ui.sidebar_drawer.is_some();

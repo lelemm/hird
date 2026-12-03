@@ -224,62 +224,156 @@ impl SettingsUi {
     }
 }
 
-pub(crate) fn show(ui: &mut egui::Ui, full: egui::Rect, body_top: f32, app: &mut YaacApp, actions: &mut Vec<Action>) {
+fn page_selector(ui: &mut Ui, app: &mut YaacApp, rect: Rect) -> Option<Page> {
+    use crate::app::Menu;
+    let id = "settings.page-selector";
+    let response = crate::ux::interact(ui, rect, egui::Id::unique(id), Sense::click());
+    let page = app.ui.settings_page;
+    response.widget_info(|| {
+        let mut info = egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Settings page");
+        info.current_text_value = Some(page.label().to_owned());
+        info
+    });
+    if response.clicked() {
+        app.ui.toggle_menu(Menu::SettingsPages);
+    }
+    let mut open = app.ui.menu == Some(Menu::SettingsPages);
+    if open && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        response.request_focus();
+        open = false;
+    }
+    let mut state = ux_side::state(&response, id);
+    state.open |= open;
     let p = app.p;
+    ux::row_back(ui.painter(), &p, rect, state);
+    let label_rect = rect.with_min_x(rect.left() + row::PAD_X).with_max_x(rect.right() - row::ICON_HIT);
+    let label = single_line(ui, label_rect, page.label(), text::UI, p.text, false);
+    let icon_center = pos2(rect.right() - row::ICON_HIT / 2.0, rect.center().y);
+    ux::glyph(ui.painter(), icon_center, row::ICON, yaac_core::design::icon::MORE, p.text2);
+    ux::row_front(ui.painter(), &p, rect, state);
+    ux_side::record_visible(ui, id, Anchor { visual: rect, hit: Some(rect), text: Some(label) });
+    let mut picked = None;
+    if open {
+        let mut entries = vec![ux_side::Entry::Scope("settings.pages".into())];
+        entries.extend(Page::ALL.into_iter().map(|entry| {
+            ux_side::Entry::Item(ux_side::MenuRow::new(entry.label()).checked(entry == page)
+                .id(format!("settings.pages.{}", entry.label().to_ascii_lowercase())))
+        }));
+        picked = ux_side::selector_menu(ui, &p, &response, &entries, ux_side::AnchorEdge::Left, &mut open)
+            .and_then(|index| Page::ALL.get(index.checked_sub(1)?).copied());
+        if picked.is_some() {
+            response.request_focus();
+            open = false;
+        }
+    }
+    if !open && app.ui.menu == Some(Menu::SettingsPages) {
+        app.ui.menu = None;
+    }
+    picked
+}
+
+pub(crate) fn show(ui: &mut egui::Ui, full: egui::Rect, body_top: f32, title_right: f32, app: &mut YaacApp, actions: &mut Vec<Action>) {
+    let p = app.p;
+    crate::anchors::region(ui.ctx(), "settings", full);
     for (t, r) in std::mem::take(&mut app.ui.set.records) {
         actions.push(Action::SetRecord(t, r));
     }
     ui.painter().rect_filled(full, 0.0, p.bg);
-    let nav = egui::Rect::from_min_max(full.min, pos2(full.left() + metrics::NAV_WIDTH, full.bottom()));
-    ui.painter().rect_filled(nav, 0.0, p.panel);
-    ui.painter().vline(nav.right(), full.y_range(), egui::Stroke::new(line::HAIRLINE, p.border));
+    let compact = yaac_core::shell_layout::one_view(full.width());
+    let nav = full.with_max_x(full.left() + if compact { 0.0 } else { metrics::NAV_WIDTH });
+    if !compact {
+        ui.painter().rect_filled(nav, 0.0, p.panel);
+        ui.painter().vline(nav.right(), full.y_range(), egui::Stroke::new(line::HAIRLINE, p.border));
+        if app.ui.menu == Some(crate::app::Menu::SettingsPages) {
+            app.ui.menu = None;
+        }
+    }
 
     let inset = metrics::NAV_CONTENT_EDGE - row::PAD_X;
-    let back = egui::Rect::from_min_size(
-        nav.min + vec2(inset, (shell::TITLEBAR - control::HEIGHT) / 2.0),
-        vec2(nav.width() - 2.0 * inset, control::HEIGHT),
-    );
+    let caption_room = title_right - full.left() - inset;
+    let back_below = compact && caption_room < row::ICON_HIT;
+    let back_y = if back_below { body_top + space::XS } else { full.top() + (shell::TITLEBAR - control::HEIGHT) / 2.0 };
+    let back_width = metrics::NAV_WIDTH - 2.0 * inset;
+    let width = if compact {
+        back_width.min(if back_below { full.width() - 2.0 * inset } else { caption_room })
+    } else {
+        back_width
+    };
+    let back = Rect::from_min_size(pos2(full.left() + inset, back_y), vec2(width, control::HEIGHT));
     let back_id = "settings.back";
     let back_response = crate::ux::interact(ui, back, ui.make_persistent_id(back_id), egui::Sense::click());
     back_response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Back to threads"));
     let back_state = ux_side::state(&back_response, back_id);
     ux::row_back(ui.painter(), &p, back, back_state);
-    let anatomy = ux::anatomy(back, true, 0);
-    ux::glyph(ui.painter(), anatomy.lead.center(), row::ICON, yaac_core::design::icon::BACK, p.text);
-    let label = ux_side::put(ui.painter(), ux_side::galley(ui, "Back to threads", ux::font(text::UI), p.text),
-        anatomy.text_x, back.top(), back.height(), p.text);
-    ux_side::put(ui.painter(), ux_side::galley(ui, "Esc", ux::font(text::CAPTION), p.text2),
-        label.right() + space::S, back.top(), back.height(), p.text2);
+    let label = if width >= back_width {
+        let anatomy = ux::anatomy(back, true, 0);
+        ux::glyph(ui.painter(), anatomy.lead.center(), row::ICON, yaac_core::design::icon::BACK, p.text);
+        let label = ux_side::put(ui.painter(), ux_side::galley(ui, "Back to threads", ux::font(text::UI), p.text),
+            anatomy.text_x, back.top(), back.height(), p.text);
+        ux_side::put(ui.painter(), ux_side::galley(ui, "Esc", ux::font(text::CAPTION), p.text2),
+            label.right() + space::S, back.top(), back.height(), p.text2);
+        Some(label)
+    } else {
+        ux::glyph(ui.painter(), back.center(), row::ICON, yaac_core::design::icon::BACK, p.text);
+        back_response.clone().on_hover_text("Back to threads");
+        None
+    };
     ux::row_front(ui.painter(), &p, back, back_state);
-    crate::anchors::record(ui.ctx(), back_id, ux::Painted { visual: back, hit: back, text: Some(label) });
+    crate::anchors::record(ui.ctx(), back_id, ux::Painted { visual: back, hit: back, text: label });
     if back_response.clicked() {
         actions.push(Action::Settings(false));
     }
 
-    let nav_content = egui::Rect::from_min_max(pos2(nav.left() + inset, body_top + space::S), nav.max - vec2(inset, space::S));
-    ui.scope_builder(egui::UiBuilder::new().max_rect(nav_content).id_salt("settings-nav"), |ui| {
-        ui.spacing_mut().item_spacing.y = 0.0;
-        egui::ScrollArea::vertical().animated(false).auto_shrink([false, false]).show(ui, |ui| {
-            for page in Page::ALL {
-                let id = format!("settings.nav.{}", page.label().to_ascii_lowercase());
-                let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), row::ONE), egui::Sense::hover());
-                let response = crate::ux::interact(ui, rect, ui.make_persistent_id(&id), egui::Sense::click());
-                let selected = page == app.ui.settings_page;
-                response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, selected, page.label()));
-                let mut state = ux_side::state(&response, &id);
-                state.selected = selected;
-                let painted = ux::line_row(ui, &p, rect, state, &ux::LineRow { lead: ux::Lead::None,
-                    label: page.label(), trailing: None, depth: 0 });
-                ux_side::record_visible(ui, id, painted);
-                if response.clicked() {
-                    actions.push(Action::SettingsPage(page));
+    let mut content_top = body_top;
+    if compact {
+        let top = body_top.max(back.bottom()) + space::S;
+        let map = yaac_core::attention::AttentionMap::compute(&app.client.state);
+        let needs = yaac_core::sidebar::needs_you(&app.client.state, &map, app.now()).len();
+        let needs_width = if needs > 0 { ux_side::needs_width(ui, needs) } else { 0.0 };
+        let room = full.width() - 2.0 * space::XL;
+        let alongside = needs > 0 && room >= needs_width + space::S + yaac_core::design::menu::SELECTOR_MIN;
+        let width = (if alongside { room - needs_width - space::S } else { room }).min(metrics::NAV_WIDTH);
+        let rect = egui::Rect::from_min_size(pos2(full.left() + space::XL, top), vec2(width, control::HEIGHT));
+        if let Some(page) = page_selector(ui, app, rect) {
+            actions.push(Action::SettingsPage(page));
+        }
+        content_top = rect.bottom();
+        if needs > 0 {
+            let origin = if alongside { rect.right_top() + vec2(space::S, 0.0) }
+                else { rect.left_bottom() + vec2(0.0, space::S) };
+            let target = Rect::from_min_size(origin, vec2(needs_width.min(room), control::HEIGHT));
+            crate::sidebar::needs_button(ui, app, target, needs, "settings.needs", actions);
+            content_top = content_top.max(target.bottom());
+        }
+    } else {
+        let nav_content = egui::Rect::from_min_max(pos2(nav.left() + inset, body_top + space::S), nav.max - vec2(inset, space::S));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(nav_content).id_salt("settings-nav"), |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            egui::ScrollArea::vertical().animated(false).auto_shrink([false, false]).show(ui, |ui| {
+                for page in Page::ALL {
+                    let id = format!("settings.nav.{}", page.label().to_ascii_lowercase());
+                    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), row::ONE), egui::Sense::hover());
+                    let response = crate::ux::interact(ui, rect, ui.make_persistent_id(&id), egui::Sense::click());
+                    let selected = page == app.ui.settings_page;
+                    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, selected, page.label()));
+                    let mut state = ux_side::state(&response, &id);
+                    state.selected = selected;
+                    let painted = ux::line_row(ui, &p, rect, state, &ux::LineRow { lead: ux::Lead::None,
+                        label: page.label(), trailing: None, depth: 0 });
+                    ux_side::record_visible(ui, id, painted);
+                    if response.clicked() {
+                        actions.push(Action::SettingsPage(page));
+                    }
                 }
-            }
+            });
         });
-    });
-    let content = egui::Rect::from_min_max(pos2(nav.right(), body_top), full.max);
+    }
+    let content = egui::Rect::from_min_max(pos2(nav.right(), content_top.min(full.bottom())), full.max);
     let body = content.with_max_x(content.right() - scroll::GUTTER);
     let shown = ui.scope_builder(egui::UiBuilder::new().max_rect(body).id_salt("settings-content"), |ui| {
+        if compact {
+            ui.set_clip_rect(body.intersect(ui.clip_rect()));
+        }
         let mut area = egui::ScrollArea::vertical()
             .id_salt(("settings-scroll", app.ui.settings_page as u8))
             .animated(false)

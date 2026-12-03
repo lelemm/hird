@@ -508,7 +508,7 @@ fn top_bar(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, now: i64, b
         crate::nav::button(ui, app, ux_side::icon_hit(x + row::ICON_HIT, cy), true, actions);
         if needs > 0 {
             let r = Rect::from_min_size(pos2(x + row::ICON_HIT * 2.0, cy - row::ICON_HIT / 2.0), vec2(needs_w, row::ICON_HIT));
-            needs_button(ui, app, r, needs, actions);
+            needs_button(ui, app, r, needs, "sidebar.bar.needs", actions);
         }
     } else {
         overflow(ui, app, ux_side::icon_hit(x, cy), needs, actions);
@@ -517,11 +517,13 @@ fn top_bar(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, now: i64, b
 
 /// The Needs-you count (D117): the `!` mark and the number, shown only while some thread needs
 /// the user. Each press opens the next one.
-pub(crate) fn needs_button(ui: &mut egui::Ui, app: &YaacApp, rect: Rect, n: usize, actions: &mut Vec<Action>) {
-    let resp = ui.interact(rect, egui::Id::unique(("needs-you", rect.top().to_bits())), Sense::click());
-    let painted = ux_side::needs_count(ui, &app.p, rect, ux_side::state(&resp, "sidebar.bar.needs"), n);
-    crate::anchors::record(ui.ctx(), "sidebar.bar.needs", painted);
-    if resp.on_hover_text(crate::commander::tip(app, &NeedsCycle::tooltip(n), Cmd::NeedsNext)).clicked() {
+pub(crate) fn needs_button(ui: &mut egui::Ui, app: &YaacApp, rect: Rect, n: usize, anchor: &'static str, actions: &mut Vec<Action>) {
+    let resp = crate::ux::interact(ui, rect, egui::Id::unique(anchor), Sense::click());
+    let label = NeedsCycle::tooltip(n);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
+    let painted = ux_side::needs_count(ui, &app.p, rect, ux_side::state(&resp, anchor), n);
+    crate::anchors::record(ui.ctx(), anchor, painted);
+    if resp.on_hover_text(crate::commander::tip(app, &label, Cmd::NeedsNext)).clicked() {
         actions.push(Action::NeedsNext);
     }
 }
