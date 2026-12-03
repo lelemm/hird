@@ -172,14 +172,24 @@ fn body_h(ui: &Ui, v: &DialogView, w: f32) -> f32 {
     v.body.iter().enumerate().map(|(i, b)| gap_above(&v.body, i) + block_h(ui, b, w)).sum()
 }
 
-/// The action row: each button's size, and the reason a disabled one gives, after the row or
-/// on a caption line under it.
+/// The action area's most: three rows of buttons, 8 apart. Past it the actions that are not
+/// pinned scroll inside it, the pinned ones (Cancel; Dismiss and Later) on a last row that
+/// never scrolls away.
+const ACTIONS_MAX: f32 = control::HEIGHT * 3.0 + space::S * 2.0;
+
+/// The action row: each button's size (a label wider than the row wraps inside its button),
+/// where it goes, whether part of the row scrolls, and the reason a disabled one gives.
 struct ActionsLayout {
     sizes: Vec<Vec2>,
-    /// Each button's place from the row's top-left: the actions wrap to further rows, 8 apart,
-    /// in order (primary first; Cancel, or Dismiss and Later, last) — never clipped, never
-    /// narrower than their text.
+    /// The width each label wraps at, when it does.
+    wraps: Vec<Option<f32>>,
+    /// Each button's place: from the area's top-left — or, for one in the scrolled part, from
+    /// the scrolled content's top-left. The buttons flow into rows 8 apart, in order (primary
+    /// first; Cancel, or Dismiss and Later, last), never clipped, never wider than the row.
     places: Vec<Vec2>,
+    /// When the row is taller than [`ACTIONS_MAX`]: the scrolled part's view and content
+    /// heights (every action that is not pinned is in it).
+    scroll: Option<(f32, f32)>,
     /// The reason a disabled action gives: inline after the last button when it fits, else on
     /// a caption line under the rows; its place.
     reason: Option<(String, Pos2, bool)>,
@@ -197,33 +207,67 @@ fn button_text<'a>(a: &'a yaac_core::dialog_view::Action, hint: Option<&'a str>)
     ux::ButtonText { variant, label: &a.label, hint }
 }
 
-fn actions_layout(ui: &Ui, v: &DialogView, w: f32) -> ActionsLayout {
-    let sizes: Vec<Vec2> = v.actions.iter().map(|a| ux::button_size(ui, &button_text(a, v.hint(a).as_deref()))).collect();
+/// Buttons of `sizes` flowed into rows `w` wide, 8 apart: their places, the height, and where
+/// the last row is (its top, its height, the x after its last button).
+struct Flow {
+    places: Vec<Vec2>,
+    height: f32,
+    last_y: f32,
+    last_h: f32,
+    end_x: f32,
+}
+
+fn flow(sizes: &[Vec2], w: f32) -> Flow {
     let mut places = Vec::with_capacity(sizes.len());
-    let (mut x, mut y) = (0.0_f32, 0.0_f32);
-    for s in &sizes {
+    let (mut x, mut y, mut row_h) = (0.0_f32, 0.0_f32, 0.0_f32);
+    for s in sizes {
         if x > 0.0 && x + s.x > w {
             x = 0.0;
-            y += control::HEIGHT + space::S;
+            y += row_h + space::S;
+            row_h = 0.0;
         }
         places.push(vec2(x, y));
         x += s.x + space::S;
+        row_h = row_h.max(s.y);
     }
-    let rows_h = y + control::HEIGHT;
+    Flow { places, height: if sizes.is_empty() { 0.0 } else { y + row_h }, last_y: y, last_h: row_h, end_x: x }
+}
+
+fn actions_layout(ui: &Ui, v: &DialogView, w: f32) -> ActionsLayout {
+    let (sizes, wraps): (Vec<Vec2>, Vec<Option<f32>>) = v.actions.iter().map(|a| ux::button_in(ui, &button_text(a, v.hint(a).as_deref()), w)).unzip();
+    let all = flow(&sizes, w);
+    let (pinned, free): (Vec<usize>, Vec<usize>) = (0..sizes.len()).partition(|&i| v.actions[i].pinned);
+    let (places, scroll, last_y, last_h, end_x, rows_h) = if all.height <= ACTIONS_MAX || free.is_empty() {
+        (all.places, None, all.last_y, all.last_h, all.end_x, all.height)
+    } else {
+        let f = flow(&free.iter().map(|&i| sizes[i]).collect::<Vec<_>>(), w);
+        let pin = flow(&pinned.iter().map(|&i| sizes[i]).collect::<Vec<_>>(), w);
+        let view = if pinned.is_empty() { ACTIONS_MAX } else { (ACTIONS_MAX - space::S - pin.height).max(control::HEIGHT) };
+        let top = if pinned.is_empty() { view } else { view + space::S };
+        let mut places = vec![Vec2::ZERO; sizes.len()];
+        for (k, &i) in free.iter().enumerate() {
+            places[i] = f.places[k];
+        }
+        for (k, &i) in pinned.iter().enumerate() {
+            places[i] = pin.places[k] + vec2(0.0, top);
+        }
+        let (last_y, last_h, end_x) = if pinned.is_empty() { (0.0, control::HEIGHT, w + space::S) } else { (top + pin.last_y, pin.last_h, pin.end_x) };
+        (places, Some((view, f.height)), last_y, last_h, end_x, top + pin.height)
+    };
     let reason = v.actions.iter().find_map(|a| a.disabled.clone()).filter(|r| !r.is_empty());
     let (reason, height) = match reason {
         Some(r) => {
-            let left = x - space::S + space::M;
+            let left = end_x - space::S + space::M;
             let fits = ux_side::width(ui, &r, font(text::CAPTION)) <= (w - left).max(0.0) && w - left >= REASON_MIN;
             if fits {
-                (Some((r, pos2(left, y), true)), rows_h)
+                (Some((r, pos2(left, last_y + (last_h - control::HEIGHT) / 2.0), true)), rows_h)
             } else {
                 (Some((r, pos2(0.0, rows_h + space::XS), false)), rows_h + space::XS + text::CAPTION.line)
             }
         }
         None => (None, rows_h),
     };
-    ActionsLayout { sizes, places, reason, height }
+    ActionsLayout { sizes, wraps, places, scroll, reason, height }
 }
 
 /// The card's size for `v` in a window `win_h` high, and its body's view and content heights.
@@ -958,38 +1002,88 @@ fn entries(cx: &Ctx<'_, '_>, s: &Selector) -> Vec<Entry> {
 
 /// The action row from `at`: primary first, 8 between buttons; a disabled action's reason
 /// after the row (12 after it), or on a caption line under it when it does not fit.
+fn actions_reveal_key() -> Id {
+    Id::unique("ux-dialog-actions-reveal")
+}
+
+/// One action's button in `r`: its state, look, anchor, reason and press. `scrolled`: it is
+/// in the scrolled part of the row, which brings it into view when it takes the focus.
+fn action_button(ui: &mut Ui, cx: &mut Ctx<'_, '_>, v: &DialogView, a: &yaac_core::dialog_view::Action, r: Rect, wrap: Option<f32>, scrolled: bool) {
+    let p = cx.p;
+    let part = format!("action.{}", a.name);
+    let hint = v.hint(a);
+    let bt = button_text(a, hint.as_deref());
+    // A disabled action keeps the focus (its reason is read from it), never the click.
+    let sense = if a.enabled() { Sense::click() } else { Sense::focusable_noninteractive() };
+    let mut resp = ui.interact(r, cx.id(&part), sense);
+    resp.widget_info(|| {
+        let mut info = egui::WidgetInfo::labeled(egui::Role::Button, a.enabled(), &a.label);
+        if let Some(why) = &a.disabled {
+            info.hint_text = Some(why.clone());
+        }
+        info
+    });
+    if scrolled && resp.gained_focus() {
+        ui.data_mut(|d| d.insert_temp(actions_reveal_key(), r));
+    }
+    let mut st = cx.state(&resp, &part);
+    st.disabled |= !a.enabled();
+    let mut painted = ux::paint_button_wrapped(ui, p, r, st, &bt, wrap);
+    if st.focused && st.disabled {
+        ux::focus_ring(ui.painter(), r, p.focus);
+    }
+    painted.hit = r;
+    cx.record(ui, &part, painted);
+    if let Some(why) = &a.disabled {
+        resp = resp.on_hover_text(why);
+    }
+    if a.enabled() && resp.clicked() {
+        cx.events.push(Event::Action(a.name.clone()));
+    }
+}
+
 fn actions(ui: &mut Ui, cx: &mut Ctx<'_, '_>, v: &DialogView, at: Pos2, w: f32) {
     let p = cx.p;
     let lay = actions_layout(ui, v, w);
-    for ((a, size), place) in v.actions.iter().zip(&lay.sizes).zip(&lay.places) {
-        let r = Rect::from_min_size(at + *place, *size);
-        let part = format!("action.{}", a.name);
-        let hint = v.hint(a);
-        let bt = button_text(a, hint.as_deref());
-        // A disabled action keeps the focus (its reason is read from it), never the click.
-        let sense = if a.enabled() { Sense::click() } else { Sense::focusable_noninteractive() };
-        let mut resp = ui.interact(r, cx.id(&part), sense);
-        resp.widget_info(|| {
-            let mut info = egui::WidgetInfo::labeled(egui::Role::Button, a.enabled(), &a.label);
-            if let Some(why) = &a.disabled {
-                info.hint_text = Some(why.clone());
+    let scrolled = |a: &yaac_core::dialog_view::Action| lay.scroll.is_some() && !a.pinned;
+    for (i, a) in v.actions.iter().enumerate().filter(|(_, a)| !scrolled(a)) {
+        action_button(ui, cx, v, a, Rect::from_min_size(at + lay.places[i], lay.sizes[i]), lay.wraps[i], false);
+    }
+    if let Some((view_h, content_h)) = lay.scroll {
+        // Past three rows: the actions that are not pinned scroll in their own view, with the
+        // standard thumb in the card's right padding; a button Tab reaches comes into view.
+        let area = Rect::from_min_size(at, vec2(w, view_h));
+        let anchor = cx.anchor("actions.scroll");
+        let mut sa = egui::ScrollArea::vertical()
+            .id_salt(cx.base.with("actions"))
+            .max_height(view_h)
+            .auto_shrink([false, false])
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
+        if let Some(y) = ux_side::take_scroll(ui.ctx(), &anchor) {
+            sa = sa.vertical_scroll_offset(y);
+        }
+        let out = ui
+            .scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
+                sa.show(ui, |ui| {
+                    let (content, _) = ui.allocate_exact_size(vec2(w, content_h), Sense::hover());
+                    for (i, a) in v.actions.iter().enumerate().filter(|(_, a)| scrolled(a)) {
+                        action_button(ui, cx, v, a, Rect::from_min_size(content.min + lay.places[i], lay.sizes[i]), lay.wraps[i], true);
+                    }
+                })
+            })
+            .inner;
+        if let Some(want) = ui.data_mut(|d| {
+            let w = d.get_temp::<Rect>(actions_reveal_key());
+            d.remove::<Rect>(actions_reveal_key());
+            w
+        }) {
+            let to = reveal_offset(out.inner_rect, out.state.clamped_offset().y, want).clamp(0.0, (content_h - view_h).max(0.0));
+            if (to - out.state.clamped_offset().y).abs() > 0.5 {
+                ux_side::request_scroll(ui.ctx(), &anchor, to);
             }
-            info
-        });
-        let mut st = cx.state(&resp, &part);
-        st.disabled |= !a.enabled();
-        let mut painted = ux::paint_button(ui, p, r, st, &bt);
-        if st.focused && st.disabled {
-            ux::focus_ring(ui.painter(), r, p.focus);
         }
-        painted.hit = r;
-        cx.record(ui, &part, painted);
-        if let Some(why) = &a.disabled {
-            resp = resp.on_hover_text(why);
-        }
-        if a.enabled() && resp.clicked() {
-            cx.events.push(Event::Action(a.name.clone()));
-        }
+        let bar = Rect::from_min_max(area.min, pos2(at.x + w + PAD, area.bottom()));
+        ux_side::scrollbar(ui, p, bar, &out, &anchor);
     }
     if let Some((reason, place, inline)) = &lay.reason {
         let c = p.text2;

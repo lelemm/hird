@@ -279,6 +279,11 @@ pub struct Action {
     /// secondary), and the button's tooltip and accessible description.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub disabled: Option<String>,
+    /// Kept in sight on the action row's last line when the row is longer than the footer
+    /// shows (it scrolls past three rows): Cancel and Close, an integrator dialog's Dismiss
+    /// and Later — the ways out are never scrolled away.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub pinned: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -307,26 +312,26 @@ pub const ESC: &str = "Esc";
 impl Action {
     /// The filled primary: what Enter confirms.
     pub fn primary(name: &str, label: impl Into<String>) -> Self {
-        Self { name: name.into(), label: label.into(), kind: ActionKind::Primary, keyless: false, explicit: false, disabled: None }
+        Self { name: name.into(), label: label.into(), kind: ActionKind::Primary, keyless: false, explicit: false, disabled: None, pinned: false }
     }
 
     /// The filled danger primary: never a key.
     pub fn danger(name: &str, label: impl Into<String>) -> Self {
-        Self { name: name.into(), label: label.into(), kind: ActionKind::Danger, keyless: true, explicit: true, disabled: None }
+        Self { name: name.into(), label: label.into(), kind: ActionKind::Danger, keyless: true, explicit: true, disabled: None, pinned: false }
     }
 
     pub fn quiet(name: &str, label: impl Into<String>) -> Self {
-        Self { name: name.into(), label: label.into(), kind: ActionKind::Quiet, keyless: true, explicit: false, disabled: None }
+        Self { name: name.into(), label: label.into(), kind: ActionKind::Quiet, keyless: true, explicit: false, disabled: None, pinned: false }
     }
 
     /// `Cancel` with `Esc`.
     pub fn cancel() -> Self {
-        Self { name: "cancel".into(), label: "Cancel".into(), kind: ActionKind::Cancel, keyless: false, explicit: false, disabled: None }
+        Self { name: "cancel".into(), label: "Cancel".into(), kind: ActionKind::Cancel, keyless: false, explicit: false, disabled: None, pinned: true }
     }
 
     /// The only action of a dialog with nothing to do: `Close`, which Esc presses too.
     pub fn close() -> Self {
-        Self { name: "close".into(), label: "Close".into(), kind: ActionKind::Cancel, keyless: false, explicit: false, disabled: None }
+        Self { name: "close".into(), label: "Close".into(), kind: ActionKind::Cancel, keyless: false, explicit: false, disabled: None, pinned: true }
     }
 
     /// Unavailable now, for `why`.
@@ -344,6 +349,13 @@ impl Action {
     pub fn explicit(mut self, on: bool) -> Self {
         self.explicit |= on;
         self.keyless |= on;
+        self
+    }
+
+    /// Kept in sight on the row's last line when the action row scrolls ([`Self::pinned`]).
+    #[must_use]
+    pub fn pinned(mut self) -> Self {
+        self.pinned = true;
         self
     }
 

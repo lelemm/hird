@@ -625,8 +625,8 @@ pub(crate) fn inbox_view(d: &DialogRequest, draft: &DialogDraft, state: &Request
                     a.disabled(dialogs::blocked(&d.layout, draft, &b.id))
                 })
                 .collect();
-            actions.push(DAction::quiet("dismiss", "Dismiss"));
-            actions.push(DAction::quiet("later", "Later"));
+            actions.push(DAction::quiet("dismiss", "Dismiss").pinned());
+            actions.push(DAction::quiet("later", "Later").pinned());
             v.actions = actions;
             v.keeps_on_esc = true;
         }
