@@ -332,18 +332,21 @@ pub(crate) fn delete(ctx: &egui::Context, app: &mut YaacApp, actions: &mut Vec<A
     }
 }
 
+pub(crate) const FAMILY_ARCHIVE_REVIEW: &str = "family-archive-review";
+pub(crate) const FAMILY_ARCHIVE_REPORT: &str = "family-archive-report";
+
 pub(crate) fn family_archive(ctx: &egui::Context, app: &mut YaacApp, actions: &mut Vec<Action>) {
     if let Some(review) = app.client.family_archive_review.as_ref() {
         let d = review.dialog(|target| app.client.state.target_name(target).into());
         let close = if d.confirm.is_some() { "Cancel" } else { "Close" };
-        match family_archive_window(ctx, &app.p, &d.title, &d.groups, d.confirm, close) {
+        match family_archive_window(ctx, &app.p, FAMILY_ARCHIVE_REVIEW, &d.title, &d.groups, d.confirm, close) {
             Some(true) => actions.push(Action::ConfirmFamilyArchive),
             Some(false) => app.client.family_archive_review = None,
             None => {}
         }
     } else if let Some(report) = app.client.family_archive_report.as_ref() {
         let check = report.can_check_status().then_some("Check status");
-        match family_archive_window(ctx, &app.p, "Family archive and restore", &[vec![report.body()]], check, "Close") {
+        match family_archive_window(ctx, &app.p, FAMILY_ARCHIVE_REPORT, "Family archive and restore", &[vec![report.body()]], check, "Close") {
             Some(true) => app.client.check_family_archive(report.cleanup_id.clone()),
             Some(false) => app.client.close_family_archive_report(),
             None => {}
@@ -374,6 +377,7 @@ pub(crate) fn archive(ctx: &egui::Context, app: &mut YaacApp, actions: &mut Vec<
 fn family_archive_window(
     ctx: &egui::Context,
     palette: &crate::theme::Palette,
+    id: &str,
     title: &str,
     groups: &[Vec<String>],
     confirm: Option<&str>,
@@ -381,7 +385,7 @@ fn family_archive_window(
 ) -> Option<bool> {
     use yaac_core::dialog_view::{Action, Block, DialogView, DialogWidth};
 
-    let mut view = DialogView::new("family-archive", title, DialogWidth::Confirm);
+    let mut view = DialogView::new(id, title, DialogWidth::Confirm);
     view.body.extend(groups.iter().map(|group| Block::prose(group.join("\n"))));
     if let Some(label) = confirm {
         view.actions.push(Action::primary("confirm", label).explicit(true));

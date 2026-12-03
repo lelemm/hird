@@ -1486,7 +1486,11 @@ impl YaacApp {
             Modal::Delete => "delete",
             Modal::Archive => "archive",
             Modal::BulkArchive => "bulk-archive",
-            Modal::FamilyArchive => "family-archive",
+            Modal::FamilyArchive => if self.client.family_archive_review.is_some() {
+                crate::dialogs::FAMILY_ARCHIVE_REVIEW
+            } else {
+                crate::dialogs::FAMILY_ARCHIVE_REPORT
+            },
             Modal::Move => "move",
             Modal::Mute => "mute",
             Modal::Rename => "rename",
@@ -3275,7 +3279,7 @@ impl YaacApp {
     /// The keyboard: one dispatcher, through the command table (D131).
     /// The window's shortcuts take their keys (they act at the pass's end: `run_shortcuts`).
     pub(crate) fn keyboard(&mut self, ctx: &egui::Context) {
-        if crate::sidebar::drawer_keys(self, ctx) {
+        if !crate::ux_dialog::any_open(ctx) && crate::sidebar::drawer_keys(self, ctx) {
             return;
         }
         crate::preview_ui::switch_keys(self, ctx);
