@@ -107,6 +107,18 @@ impl Client {
         }
     }
 
+    /// Replaces the characters `start..end` (char indices, clamped) of a composer's text with
+    /// `text`; returns where the caret goes (after it), or `None` if the draft is gone.
+    pub fn replace_in_draft(&mut self, d: &DraftRef, start: usize, end: usize, text: &str) -> Option<usize> {
+        let draft = self.draft_mut(d)?;
+        let n = draft.text.chars().count();
+        let (a, b) = (start.min(n), end.clamp(start.min(n), n));
+        let byte = |c: usize| draft.text.char_indices().nth(c).map_or(draft.text.len(), |(i, _)| i);
+        let (ba, bb) = (byte(a), byte(b));
+        draft.text.replace_range(ba..bb, text);
+        Some(a + text.chars().count())
+    }
+
     fn draft_mut(&mut self, d: &DraftRef) -> Option<&mut Draft> {
         match d {
             DraftRef::Thread(k) => Some(self.state.drafts.entry(k.clone()).or_default()),

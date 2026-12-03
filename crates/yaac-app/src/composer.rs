@@ -405,7 +405,7 @@ fn chips(ui: &mut egui::Ui, app: &mut YaacApp, d: &DraftRef, chips: &[ChipView],
             }
         }
         if cancel || (inside && !crate::ux_dialog::any_open(ui.ctx()) && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))) {
-            app.files.large_paste = None;
+            actions.push(Action::LargePasteCancel);
             ui.memory_mut(|m| m.request_focus(field));
         }
         ui.add_space(space::XS);

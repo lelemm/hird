@@ -104,7 +104,9 @@ pub(crate) fn mute(ctx: &egui::Context, app: &mut YaacApp, actions: &mut Vec<Act
     let cal_id = egui::Id::unique("mute-calendar");
     let was_open = d.calendar_open;
     // The calendar reads its keys before the dialog is drawn: claim them from the gate first.
-    ux_dialog::claim_keys(ctx);
+    if ux_dialog::is_top(ctx, "mute") {
+        ux_dialog::claim_keys(ctx);
+    }
     if d.calendar_open {
         calendar_keys(ctx, &mut d, now, zone);
     }
@@ -334,14 +336,14 @@ pub(crate) fn family_archive(ctx: &egui::Context, app: &mut YaacApp, actions: &m
     if let Some(review) = app.client.family_archive_review.as_ref() {
         let d = review.dialog(|target| app.client.state.target_name(target).into());
         let close = if d.confirm.is_some() { "Cancel" } else { "Close" };
-        match family_archive_window(ctx, app.p, &d.title, &d.groups, d.confirm, close) {
+        match family_archive_window(ctx, &app.p, &d.title, &d.groups, d.confirm, close) {
             Some(true) => actions.push(Action::ConfirmFamilyArchive),
             Some(false) => app.client.family_archive_review = None,
             None => {}
         }
     } else if let Some(report) = app.client.family_archive_report.as_ref() {
         let check = report.can_check_status().then_some("Check status");
-        match family_archive_window(ctx, app.p, "Family archive and restore", &[vec![report.body()]], check, "Close") {
+        match family_archive_window(ctx, &app.p, "Family archive and restore", &[vec![report.body()]], check, "Close") {
             Some(true) => app.client.check_family_archive(report.cleanup_id.clone()),
             Some(false) => app.client.close_family_archive_report(),
             None => {}
@@ -371,41 +373,24 @@ pub(crate) fn archive(ctx: &egui::Context, app: &mut YaacApp, actions: &mut Vec<
 
 fn family_archive_window(
     ctx: &egui::Context,
-    palette: crate::theme::Palette,
+    palette: &crate::theme::Palette,
     title: &str,
     groups: &[Vec<String>],
     confirm: Option<&str>,
     close_label: &str,
 ) -> Option<bool> {
-    let frame = egui::Frame::popup(&ctx.global_style()).fill(palette.raised).inner_margin(Margin::same(20));
-    let modal = egui::Modal::new(egui::Id::unique("family-archive"))
-        .backdrop_color(palette.scrim).frame(frame).show(ctx, |ui| {
-        ui.set_width(420.0);
-        ui.label(RichText::new(title).font(theme::bold(size::SECTION + 1.5)));
-        ui.add_space(10.0);
-        egui::ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            for (index, group) in groups.iter().enumerate() {
-                if index > 0 { ui.add_space(8.0); }
-                ui.scope(|ui| {
-                    ui.spacing_mut().item_spacing.y = 4.0;
-                    for row in group { ui.label(widgets::secondary(row, &palette)); }
-                });
-            }
-        });
-        ui.add_space(14.0);
-        ui.horizontal(|ui| {
-            let close = widgets::plain(ui, &palette, close_label, Some("Esc"));
-            let submit = confirm.map(|label| widgets::primary(ui, &palette, label, None));
-            if !close.has_focus() && !submit.as_ref().is_some_and(egui::Response::has_focus) {
-                close.request_focus();
-            }
-            if close.clicked() { Some(false) }
-            else if submit.as_ref().is_some_and(egui::Response::clicked) { Some(true) }
-            else { None }
-        }).inner
-    });
-    if modal.should_close() { Some(false) } else { modal.inner }
+    use yaac_core::dialog_view::{Action, Block, DialogView, DialogWidth};
+
+    let mut view = DialogView::new("family-archive", title, DialogWidth::Confirm);
+    view.body.extend(groups.iter().map(|group| Block::prose(group.join("\n"))));
+    if let Some(label) = confirm {
+        view.actions.push(Action::primary("confirm", label).explicit(true));
+    }
+    view.actions.push(if close_label == "Cancel" { Action::cancel() } else { Action::close() });
+    ux_dialog::show(ctx, palette, &view).into_iter().find_map(|event| match event {
+        Event::Action(action) => Some(action == "confirm"),
+        _ => None,
+    })
 }
 
 /// "Update yaacd on <target> now?" — shown by **Update now** only while turns there would be
