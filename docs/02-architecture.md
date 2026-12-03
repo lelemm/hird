@@ -608,7 +608,9 @@ within the release hub's 45-second silence limit. The release window shows Conne
 the bridge waits. An expired wait reports the completed and total journals on standard error.
 A hub that recognizes daemon startup refusals shows the reason and waits for an explicit
 reconnect. Release 1083 treats the failed bridge as an ordinary closed connection and retains
-its backoff behavior. `yaacd load` on the target reports the predecessor's seal progress.
+its backoff behavior. The window may alternate between Connecting… and Offline until the
+claim is released. These attempts check ownership without repeating the predecessor's seal.
+`yaacd load` on the target reports the predecessor's seal progress.
 
 **Umask.** Stage 0 runs under `umask 077`, so what it installs stays private, and passes the
 user's previous umask on in `YAAC_USER_UMASK`. `yaacd serve` restores it before it starts

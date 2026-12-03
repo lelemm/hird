@@ -158,15 +158,17 @@ test("a legacy or copied journal must seal its replay before the root can say cl
     return seq;
   };
   const tail = simulateLegacyStop();
-  const inherited = await startDaemon(home, { noSocket: true });
+  const inherited = await startDaemon(home);
   const example = inherited.core.thread(threadId)!.journal!;
   const sync = Persistence.prototype.syncOpenFile;
+  let barriers = 0;
   let entered!: () => void;
   let release!: () => void;
   const waiting = new Promise<void>((resolve) => { entered = resolve; });
   const held = new Promise<void>((resolve) => { release = resolve; });
   Persistence.prototype.syncOpenFile = function (fd, kind, dir) {
     if (kind !== "journal inherited replay") return sync.call(this, fd, kind, dir);
+    barriers++;
     entered();
     return held.then(() => sync.call(this, fd, kind, dir));
   };
@@ -179,6 +181,21 @@ test("a legacy or copied journal must seal its replay before the root can say cl
     assert.equal(state().legacyCheckpoint, undefined);
     await until(() => readLoadReport(home).includes("inherited journal seals processed: 0/1"), "the offline progress report");
     assert.ok(readLoadReport(home).includes(`runtime: Node ${process.versions.node}`));
+    // Release 1083 reconnects with backoff after a failed bridge. Each connection attempt
+    // must leave ownership and the predecessor's current seal unchanged.
+    const owner = fs.readFileSync(path.join(home, "run", "owner.json"));
+    const dirty = fs.readFileSync(stateFile);
+    const refusals: string[] = [];
+    for (let i = 0; i < 2; i++) {
+      await assert.rejects(startDaemon(home, { writerWaitMs: 10, sealWaitMs: 60 }), (error: Error) => {
+        refusals.push(error.message);
+        return /one-time upgrade seal, 0 of 1 journals; connect again in a moment/.test(error.message);
+      });
+    }
+    assert.equal(refusals[0], refusals[1]);
+    assert.deepEqual(fs.readFileSync(path.join(home, "run", "owner.json")), owner);
+    assert.deepEqual(fs.readFileSync(stateFile), dirty);
+    assert.equal(barriers, 1);
     release();
     await stopping;
     assert.equal(state().journalSeal, 1);
@@ -188,7 +205,7 @@ test("a legacy or copied journal must seal its replay before the root can say cl
     Persistence.prototype.syncOpenFile = sync;
     await inherited.stop("cleanup");
   }
-  const unchanged = await startDaemon(home, { noSocket: true });
+  const unchanged = await startDaemon(home);
   try {
     assert.equal(unchanged.core.thread(threadId)!.journal!.needsInheritedSeal, false);
   } finally {
