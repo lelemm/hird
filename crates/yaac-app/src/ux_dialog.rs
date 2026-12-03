@@ -185,7 +185,7 @@ const REASON_MIN: f32 = 96.0;
 fn button_text<'a>(a: &'a yaac_core::dialog_view::Action, hint: Option<&'a str>) -> ux::ButtonText<'a> {
     let variant = match a.kind {
         ActionKind::Primary => ButtonVariant::Primary,
-        ActionKind::Destructive => ButtonVariant::Destructive,
+        ActionKind::Danger => ButtonVariant::Destructive,
         ActionKind::Quiet | ActionKind::Cancel => ButtonVariant::Quiet,
     };
     ux::ButtonText { variant, label: &a.label, hint }
@@ -301,7 +301,7 @@ pub(crate) fn card(ui: &mut Ui, p: &Palette, rect: Rect, v: &DialogView, sz: &Si
         .body
         .iter()
         .flat_map(|b| b.controls())
-        .filter_map(|n| v.field_label(n).map(|l| (n.to_owned(), l.to_owned())))
+        .filter_map(|n| v.field_label(n).map(|l| (n.to_owned(), l)))
         .collect();
     let mut cx = Ctx { p, embed, base, prefix: prefix.to_owned(), forced, events: Vec::new(), labels };
     crate::anchors::record(ui.ctx(), prefix.to_owned(), crate::anchors::Anchor { visual: rect, hit: None, text: None });
@@ -1100,7 +1100,7 @@ pub(crate) fn show_with(ctx: &egui::Context, p: &Palette, v: &DialogView, mut em
     // An action that needs explicit activation (or only its button) is never pressed by Enter,
     // with or without modifiers, even with the focus on it (egui would click a focused button):
     // Space presses it.
-    let explicit_focused = v.actions.iter().any(|a| (a.destructive || a.keyless) && is(format!("action.{}", a.name)));
+    let explicit_focused = v.actions.iter().any(|a| (a.explicit || a.keyless) && is(format!("action.{}", a.name)));
     if explicit_focused {
         ctx.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Key { key: egui::Key::Enter, pressed: true, .. })));
     }
@@ -1128,7 +1128,7 @@ pub(crate) fn show_with(ctx: &egui::Context, p: &Palette, v: &DialogView, mut em
             if let Some(a) = v.enter_candidate().filter(|_| bare) {
                 ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
                 events.push(Event::Action(a.to_owned()));
-            } else if v.destructive() {
+            } else if v.explicit() {
                 ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
             }
         }
@@ -1152,17 +1152,20 @@ pub(crate) fn show_with(ctx: &egui::Context, p: &Palette, v: &DialogView, mut em
         let ppp = ui.ctx().pixels_per_point();
         let min = win.center() - sz.card / 2.0;
         let rect = Rect::from_min_size(pos2((min.x * ppp).round() / ppp, (min.y * ppp).round() / ppp), sz.card);
-        events.extend(card(ui, p, rect, v, &sz, base, &format!("dialog.{}", v.id), &[], embed.take()));
-        // What is being confirmed, for assistive technology: the dialog's name and description.
-        let node = ui.interact(rect, base.with("dialog"), Sense::hover());
-        let (name, description) = (v.accessible_name().to_owned(), v.accessible_description());
-        ui.ctx().accesskit_node_builder(node.id, |b| {
-            b.set_role(egui::accesskit::Role::Dialog);
-            b.set_modal();
-            b.set_label(name);
-            if !description.is_empty() {
-                b.set_description(description);
-            }
+        // The card is drawn in its own Ui, whose node is the modal dialog — named, described —
+        // and owns every control of the card (egui parents a widget's node to its Ui's).
+        ui.scope_builder(egui::UiBuilder::new().max_rect(rect).id_salt("dialog-node"), |ui| {
+            let node = ui.unique_id();
+            let (name, description) = (v.accessible_name().to_owned(), v.accessible_description());
+            ui.ctx().accesskit_node_builder(node, |b| {
+                b.set_role(egui::accesskit::Role::Dialog);
+                b.set_modal();
+                b.set_label(name);
+                if !description.is_empty() {
+                    b.set_description(description);
+                }
+            });
+            events.extend(card(ui, p, rect, v, &sz, base, &format!("dialog.{}", v.id), &[], embed.take()));
         });
     });
     settle(v, events)
@@ -1235,7 +1238,7 @@ mod tests {
     fn delete() -> DialogView {
         let mut v = DialogView::new("t-delete", "Delete “Fix frame decoder”?", DialogWidth::Confirm);
         v.body = vec![Block::prose("Its transcript is removed."), Block::Check { name: "harness".into(), label: "Also delete the session".into(), checked: true, tip: None }];
-        v.actions = vec![Action::destructive("delete", "Delete"), Action::cancel()];
+        v.actions = vec![Action::danger("delete", "Delete"), Action::cancel()];
         v
     }
 
@@ -1425,6 +1428,34 @@ mod tests {
         let body_bottom = ok.expect("drawn").top() - yaac_core::design::depth::DIALOG_ACTIONS_GAP;
         assert!(field.bottom() <= body_bottom + 0.5 && field.top() >= title.expect("drawn").bottom(), "the focused field is in view: {field:?}");
         assert_eq!(part_rect(&ctx, "t-scroll", "title"), title);
+    }
+
+
+    /// A page's dialogs on the host: an alert's OK by Enter or Esc; a confirm's Esc cancels and
+    /// its Enter accepts; a prompt's edit comes before its OK in the same batch.
+    #[test]
+    fn page_dialogs_answer_ok_or_cancel() {
+        use yaac_core::dialog_view::page_dialog;
+        for (k, want) in [(egui::Key::Enter, "ok"), (egui::Key::Escape, "ok")] {
+            let ctx = egui::Context::default();
+            let v = page_dialog(0, "localhost:5173", "Saved.", "");
+            pass(&ctx, Some(&v), vec![]);
+            pass(&ctx, Some(&v), vec![]);
+            assert_eq!(pass(&ctx, Some(&v), vec![key(k)]), vec![Event::Action(want.into())], "alert, {k:?}");
+        }
+        for (k, want) in [(egui::Key::Escape, "cancel"), (egui::Key::Enter, "ok")] {
+            let ctx = egui::Context::default();
+            let v = page_dialog(1, "localhost:5173", "Leave?", "");
+            pass(&ctx, Some(&v), vec![]);
+            pass(&ctx, Some(&v), vec![]);
+            assert_eq!(pass(&ctx, Some(&v), vec![key(k)]), vec![Event::Action(want.into())], "confirm, {k:?}");
+        }
+        let ctx = egui::Context::default();
+        let v = page_dialog(2, "localhost:5173", "Your name?", "An");
+        pass(&ctx, Some(&v), vec![]);
+        pass(&ctx, Some(&v), vec![]);
+        let ev = pass(&ctx, Some(&v), vec![key(egui::Key::End), egui::Event::Text("a".into()), key(egui::Key::Enter)]);
+        assert_eq!(ev, vec![Event::Edit("answer".into(), "Ana".into()), Event::Action("ok".into())], "the edit first, then OK");
     }
 
 }

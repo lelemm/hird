@@ -176,6 +176,9 @@ pub(crate) struct UiState {
     pub mode_workers_open: bool,
     /// "Open in browser…": the thread, the address typed, and why it could not open.
     pub open_address: Option<(ThreadKey, String, Option<String>)>,
+    /// Screenshots only: a production dialog view shown on the host as it is (one whose real
+    /// trigger needs what the demo has not: a browser engine, an Ultrafast offer).
+    pub scene_dialog: Option<yaac_core::dialog_view::DialogView>,
     /// The Archive confirmation (D111).
     pub archive: Option<yaac_core::thread_menu::ArchiveDialog>,
     /// **Update now**'s confirmation, while turns would be interrupted.
@@ -408,6 +411,7 @@ impl UiState {
             delete: None,
             mode_workers_open: false,
             open_address: None,
+            scene_dialog: None,
             archive: None,
             update_now: None,
             bulk_archive: None,
@@ -3274,6 +3278,9 @@ impl YaacApp {
         crate::pr_ui::create_dialog(ui.ctx(), self, &mut actions);
         crate::dialogs::quit(ui.ctx(), self);
         crate::dialogs::open_address(ui.ctx(), self);
+        if let Some(v) = &self.ui.scene_dialog {
+            let _ = crate::ux_dialog::show(ui.ctx(), &self.p, v);
+        }
         // A dialog that closed this pass gives the focus back to what opened it.
         crate::ux_dialog::end_pass(ui.ctx());
         crate::commander::show(ui.ctx(), self, &mut actions);
@@ -3854,6 +3861,57 @@ pub(crate) mod tests {
         assert_eq!(dialog.label(), Some("Delete “billing-service”?"));
         assert!(dialog.is_modal());
         assert!(dialog.description().is_some_and(|d| d.contains("cannot be undone")), "{:?}", dialog.description());
+    }
+
+    /// The accessibility tree a frame publishes, and a node's ancestors in it.
+    fn accesskit_frame(ctx: &egui::Context, app: &mut YaacApp) -> egui::accesskit::TreeUpdate {
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: screen(), ..Default::default() }, |ui| eframe::App::ui(app, ui, &mut frame));
+        out.textures_delta.clear();
+        out.platform_output.accesskit_update.expect("a tree")
+    }
+
+    /// Whether the node labelled `label` is under the modal dialog node in `tree`.
+    fn under_the_dialog(tree: &egui::accesskit::TreeUpdate, label: &str) -> bool {
+        use egui::accesskit::{NodeId, Role};
+        let parent: std::collections::HashMap<NodeId, NodeId> = tree.nodes.iter().flat_map(|(id, n)| n.children().iter().map(move |c| (*c, *id))).collect();
+        let Some(dialog) = tree.nodes.iter().find(|(_, n)| n.role() == Role::Dialog && n.is_modal()).map(|(id, _)| *id) else { return false };
+        let Some(mut at) = tree.nodes.iter().find(|(_, n)| n.label() == Some(label)).map(|(id, _)| *id) else { return false };
+        while let Some(up) = parent.get(&at) {
+            if *up == dialog {
+                return true;
+            }
+            at = *up;
+        }
+        false
+    }
+
+    /// Review 2, round 2, item 3: the modal dialog node owns the controls, and each field is
+    /// named — Mute's two Until fields apart, the handoff's message — read back from the tree.
+    #[test]
+    fn the_dialog_owns_its_named_fields_in_the_accessibility_tree() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = demo_app(&ctx);
+        app.apply(vec![Action::Open(threads::fix()), Action::OpenMute(threads::billing(), false)]);
+        if let Some(d) = app.ui.mute.as_mut() {
+            d.choose("kind", yaac_core::mute::KIND_UNTIL);
+        }
+        keys(&ctx, &mut app, vec![]);
+        let tree = accesskit_frame(&ctx, &mut app);
+        for label in ["Until date", "Until time", "Mute", "Cancel"] {
+            assert!(under_the_dialog(&tree, label), "{label} under the modal dialog");
+        }
+        app.ui.mute = None;
+        keys(&ctx, &mut app, vec![]);
+        let fix = threads::fix();
+        let dest = yaac_core::fork::ForkChoice { instance: "claude".into(), model: None };
+        app.client.fork_preview(&fix, &dest.instance);
+        app.pump_demo();
+        app.ui.fork = Some(ForkDialog { key: fix, choice: dest, preview_open: true, keep_children: false, message: String::new() });
+        keys(&ctx, &mut app, vec![]);
+        let tree = accesskit_frame(&ctx, &mut app);
+        assert!(under_the_dialog(&tree, "First message to the new agent"), "the handoff's message field is named, under the dialog");
     }
 
     /// Review 2, item 5: a dialog opened from a row's menu gives the focus back to the row (the

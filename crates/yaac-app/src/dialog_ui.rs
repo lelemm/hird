@@ -566,7 +566,7 @@ pub(crate) fn inbox_view(d: &DialogRequest, state: &RequestState, source_line: &
                     let name = format!("{BUTTON}{}", b.id);
                     match dialogs::button_style(b) {
                         ButtonStyle::Primary => DAction::primary(&name, b.label.clone()),
-                        ButtonStyle::Danger => DAction::destructive(&name, b.label.clone()),
+                        ButtonStyle::Danger => DAction::danger(&name, b.label.clone()),
                         ButtonStyle::Normal => DAction::quiet(&name, b.label.clone()),
                     }
                 })
@@ -745,4 +745,19 @@ mod tests {
         let acts = pass(&ctx, &mut app, &[(egui::Key::Space, N)]);
         assert!(matches!(responds(&acts).as_slice(), [a] if a.cancelled), "{acts:?}");
     }
+
+    /// An integrator's button it declares dangerous takes the danger look and is explicit; its
+    /// others are regular (the owner's rule, with the table in yaac-core's dialog_actions test).
+    #[test]
+    fn an_integrators_danger_button_is_the_danger_look_and_explicit() {
+        let d: DialogRequest = serde_json::from_value(json!({ "title": "Review", "source": { "channelId": "c1", "name": "ci" }, "channelOpen": true,
+            "layout": { "type": "column", "children": [
+                { "type": "button", "id": "send", "label": "Send", "kind": "primary" },
+                { "type": "button", "id": "reject", "label": "Fail the build", "kind": "danger" } ] } })).unwrap();
+        let v = inbox_view(&d, &RequestState::Pending, "From ci", None, "local");
+        let of = |n: &str| v.actions.iter().find(|a| a.name == n).map(|a| (a.kind == yaac_core::dialog_view::ActionKind::Danger, a.explicit));
+        assert_eq!(of("b:reject"), Some((true, true)));
+        assert_eq!(of("b:send"), Some((false, false)));
+    }
+
 }
