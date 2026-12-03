@@ -694,7 +694,7 @@ pub(crate) fn pane_tool(ui: &mut egui::Ui, p: &Palette, tool: Tool, enabled: boo
 pub(crate) fn tool_at(ui: &Ui, p: &Palette, rect: egui::Rect, tool: Tool, tip: Option<&str>, enabled: bool) -> egui::Response {
     let (anchor, label, glyph) = tool.view();
     let sense = if enabled { egui::Sense::click() } else { egui::Sense::hover() };
-    let resp = ui.interact(rect, ui.scope_id().with(anchor), sense);
+    let resp = crate::ux::interact(ui, rect, ui.scope_id().with(anchor), sense);
     let mut state = ux::interaction(&resp);
     state.disabled = !enabled;
     state.focused &= ux_side::last_input_was_key(ui.ctx());
@@ -716,7 +716,10 @@ fn tab_focus(ui: &Ui, tabs: &[TabView], renaming: bool) -> Option<usize> {
         return None;
     }
     let scope = ui.scope_id();
-    let current = tabs.iter().position(|tab| ui.memory(|m| m.has_focus(scope.with(("tab", tab.id)))))?;
+    let current = tabs.iter().position(|tab| {
+        let id = scope.with(("tab", tab.id));
+        ui.memory(|m| m.has_focus(id) || m.has_focus(id.with("close")))
+    })?;
     let next = ui.input_mut(|input| {
         let mut take = |key| input.consume_key(egui::Modifiers::NONE, key);
         Some(if take(egui::Key::ArrowLeft) {
@@ -870,9 +873,16 @@ pub(crate) fn tab_strip(
             let show_close = tab.closable() && (selected || has_focus || ui.rect_contains_pointer(rect)
                 || tab_forced.hovered || tab_forced.focused || close_forced.hovered || close_forced.focused);
             let title_hit = if show_close { rect.with_max_x(close_rect.left()) } else { rect };
-            let resp = ui.interact(title_hit.intersect(tab_area), id, egui::Sense::click());
+            let title_hit = if rect.width() > view_w { title_hit.intersect(tab_area) } else { title_hit };
+            let resp = crate::ux::interact(ui, title_hit, id, egui::Sense::click());
             resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, tab.id == current, &tab.title));
-            let close = show_close.then(|| ui.interact(close_rect.intersect(tab_area), id.with("close"), egui::Sense::click()));
+            let close = show_close.then(|| crate::ux::interact(ui, close_rect, id.with("close"), egui::Sense::click()));
+            if !tab_area.contains_rect(rect)
+                && (resp.gained_focus() || close.as_ref().is_some_and(egui::Response::gained_focus))
+            {
+                ui.ctx().request_discard("reveal the focused pane tab");
+                ui.ctx().request_repaint();
+            }
             let mut st = ux::interaction(&resp);
             st.selected = selected;
             st.focused &= ux_side::last_input_was_key(ui.ctx());
@@ -1476,7 +1486,7 @@ fn server_row(ui: &mut Ui, p: &Palette, root: egui::Id, server: &pane_view::Serv
     let rect = body.shrink2(egui::vec2(space::XS, 0.));
     let id = root.with(&server.url);
     let anchor = server.anchor();
-    let response = ui.interact(rect, id, egui::Sense::click());
+    let response = crate::ux::interact(ui, rect, id, egui::Sense::click());
     let mut st = ux::interaction(&response);
     st.focused &= ux_side::last_input_was_key(ui.ctx());
     let st = ux_side::or(st, ux_side::forced(&anchor));

@@ -823,11 +823,10 @@ pub(crate) fn copy_button_box(ui: &mut egui::Ui, p: &Palette, block: egui::Rect,
     let label = if copied { "Copied" } else { "Copy" };
     let size = egui::vec2(copy_width(ui), control::HEIGHT_SMALL);
     let rect = egui::Rect::from_min_size(egui::pos2(block.right() - size.x - space::S, block.top() + space::S), size);
-    let resp = ui.interact(rect, id, egui::Sense::click());
+    let resp = crate::ux::interact(ui, rect, id, egui::Sense::click());
     let force = ui.data(|d| d.get_temp::<bool>(egui::Id::unique(FORCE_COPY_BUTTONS))).unwrap_or(false);
     let show = force || copied || resp.has_focus() || ui.rect_contains_pointer(block);
-    let enter = resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space));
-    if resp.clicked() || enter {
+    if resp.clicked() {
         ui.ctx().copy_text(text.to_owned());
         ui.data_mut(|d| d.insert_temp(id, now));
         // One repaint when "Copied" should read "Copy" again.

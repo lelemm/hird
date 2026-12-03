@@ -104,7 +104,8 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, now
                     label(ui, app, s, list.width(), actions);
                 }
                 for r in s.visible_rows() {
-                    let (outer, resp) = ui.allocate_exact_size(vec2(list.width(), CELL), Sense::click());
+                    let (outer, _) = ui.allocate_exact_size(vec2(list.width(), CELL), Sense::hover());
+                    let resp = ux::interact(ui, outer, ui.scope_id().with(("strip-thread", &r.key)), Sense::click());
                     let c = Rect::from_center_size(outer.center(), vec2(CELL, CELL));
                     let anchor = format!("sidebar.row.{}", r.key);
                     let mut st = ux_side::state(&resp, &anchor);
@@ -189,6 +190,7 @@ fn label(ui: &mut egui::Ui, app: &mut YaacApp, s: &Section, width: f32, actions:
         ui.painter().add(egui::epaint::TextShape::new(pos, g, p.text2).with_angle(-std::f32::consts::FRAC_PI_2));
         (outer, resp)
     };
+    let resp = ux::scroll_control(ui, resp);
     let hit = Rect::from_center_size(outer.center(), vec2(CELL, outer.height()));
     let anchor = format!("sidebar.group.{}", s.id);
     let resp = if aggregate { ui.interact(hit, egui::Id::unique(&anchor), Sense::click()) } else { resp };

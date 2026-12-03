@@ -228,8 +228,17 @@ fn the_docks_fold_opens_and_closes() {
     click(&ctx, &mut app, hit(&ctx, &fold).center(), PointerButton::Primary);
     assert_ne!(app.ui.dock_folds_open, before, "a click opens it");
     settle(&ctx, &mut app);
-    let rect = hit(&ctx, &fold);
-    tab_to(&ctx, &mut app, rect);
+    for _ in 0..160 {
+        let anchor = anchors::snapshot(&ctx).get(&fold).and_then(|a| a.hit);
+        if anchor.is_some_and(|hit| {
+            ctx.memory(|m| m.focused()).and_then(|id| ctx.read_response(id))
+                .is_some_and(|r| hit == r.rect && crate::ux::fully_visible(&r))
+        }) {
+            break;
+        }
+        key(&ctx, &mut app, Key::Tab, Modifiers::NONE);
+    }
+    assert_eq!(focused_control(&ctx).rect, hit(&ctx, &fold));
     key(&ctx, &mut app, Key::Enter, Modifiers::NONE);
     assert_eq!(app.ui.dock_folds_open, before, "Enter closes it");
 }
@@ -656,6 +665,199 @@ fn narrow_click(ctx: &egui::Context, app: &mut YaacApp, at: Pos2) {
     for _ in 0..3 {
         narrow_frame(ctx, app, Vec::new());
     }
+}
+
+fn narrow_key(ctx: &egui::Context, app: &mut YaacApp, key: Key, modifiers: Modifiers) {
+    for pressed in [true, false] {
+        narrow_frame(ctx, app, vec![Event::Key { key, physical_key: None, pressed, repeat: false, modifiers }]);
+    }
+    for _ in 0..3 {
+        narrow_frame(ctx, app, vec![]);
+    }
+}
+
+fn focused_control(ctx: &egui::Context) -> egui::Response {
+    let id = ctx.memory(|m| m.focused()).expect("keyboard focus");
+    ctx.read_response(id).expect("focused widget drawn")
+}
+
+fn narrow_tab_to_anchor(ctx: &egui::Context, app: &mut YaacApp, anchor: &str, reverse: bool) -> egui::Response {
+    for _ in 0..160 {
+        let response = ctx.memory(|m| m.focused()).and_then(|id| ctx.read_response(id));
+        if let (Some(response), Some(target)) = (response, anchors::snapshot(ctx).get(anchor))
+            && target.hit.is_some_and(|hit| hit.center().distance(response.rect.center()) < 1.0)
+        {
+            assert!(crate::ux::fully_visible(&response), "{anchor}: {response:?}");
+            return response;
+        }
+        narrow_key(ctx, app, Key::Tab, if reverse { Modifiers::SHIFT } else { Modifiers::NONE });
+    }
+    panic!("Tab never reached {anchor}");
+}
+
+#[test]
+fn shell_keyboard_sweep_keeps_tab_stops_inside_their_clips() {
+    // The review runner supplies the full capture index's minimum-size scene IDs. The
+    // default matrix also runs in an ordinary checkout without the screenshot archive.
+    let default = "01@e-pane,05@choices@e-pane,05@unknown@e-pane,10@e-pane,19@e-pane,19@e-min,20@e-pane,25@budget@e-pane,38@attachment-scroll@e-pane,74@e-pane,86@e-pane,96@e-pane,141@e-min,143@e-min";
+    let scenes = std::env::var("YAAC_KEYBOARD_SWEEP").unwrap_or_else(|_| default.to_owned());
+    let mut clipped = Vec::new();
+    let mut checked = 0;
+    let mut scene_count = 0;
+    for scene in scenes.split(',') {
+        scene_count += 1;
+        let ctx = egui::Context::default();
+        let mut app = app(&ctx);
+        crate::screenshot::setup(&mut app, scene);
+        for _ in 0..8 {
+            app.pump_demo();
+            narrow_frame(&ctx, &mut app, vec![]);
+        }
+        // The screenshot pins 25@actions to a particular crop. Users can scroll from it.
+        app.ui.timeline.force_inset = None;
+        let mut seen = std::collections::HashSet::new();
+        for n in 0..260 {
+            narrow_key(&ctx, &mut app, Key::Tab, Modifiers::NONE);
+            let Some(id) = ctx.memory(|m| m.focused()) else { continue };
+            let Some(response) = ctx.read_response(id) else {
+                clipped.push(format!("{scene} tab {n} has no drawn response for {id:?}"));
+                continue;
+            };
+            // Composite keyboard stops show their active row within their viewport. Their
+            // responses include the surrounding group rather than one actionable row.
+            let scrolls_its_own_text = app.open_composer().is_some_and(|draft| id == crate::composer::composer_id(&draft));
+            if scrolls_its_own_text {
+                // This response measures the whole text, including its own off-screen lines.
+                // The visible editor is the actual keyboard stop.
+                let snapshot = anchors::snapshot(&ctx);
+                if !snapshot.get("composer.editor").and_then(|a| a.hit)
+                    .is_some_and(|hit| hit.is_positive() && anchors::regions(&ctx)["composer"].contains_rect(hit))
+                {
+                    clipped.push(format!("{scene} tab {n} has no visible composer editor"));
+                }
+                checked += 1;
+            } else if response.sense.senses_click() {
+                checked += 1;
+                if !crate::ux::fully_visible(&response) {
+                    let matching: Vec<_> = anchors::snapshot(&ctx).into_iter().filter_map(|(name, anchor)| {
+                        (anchor.hit == Some(response.interact_rect)).then_some(name)
+                    }).collect();
+                    clipped.push(format!("{scene} tab {n} {id:?} {matching:?}: {:?} inside {:?}", response.rect, response.interact_rect));
+                }
+            }
+            if !seen.insert(id) { break; }
+        }
+    }
+    assert!(checked > 50, "{checked} actionable stops visited");
+    assert!(clipped.is_empty(), "{checked} stops visited\n{}", clipped.join("\n"));
+    eprintln!("Keyboard sweep: {checked} actionable stops in {scene_count} scenes");
+}
+
+#[test]
+fn shell_wrapped_approval_reveals_the_actual_focused_scope_before_enter() {
+    const PREFIX: &str = "transcript.card.r-fix.approval:";
+    for hold_scroll in [false, true] {
+        let ctx = egui::Context::default();
+        let mut app = narrow_fixture(&ctx, "19");
+        app.ui.focus_card = Some("f5".into());
+        for _ in 0..4 {
+            narrow_frame(&ctx, &mut app, vec![]);
+        }
+        let hub = app.demo.clone().unwrap();
+        let before = hub.requests().len();
+        let actions_before = app.ui.applied.len();
+        assert_eq!(focused_control(&ctx).rect, hit(&ctx, &format!("{PREFIX}allow")));
+        assert!(!drawn(&ctx, &format!("{PREFIX}allow-thread")));
+        if hold_scroll {
+            ctx.data_mut(|d| d.insert_temp(egui::Id::unique("test-hold-transcript-scroll"), true));
+            app.ui.timeline.force_inset = app.ui.history.current().and_then(|e| e.anchor.clone());
+            assert!(app.ui.timeline.force_inset.is_some());
+        }
+        narrow_key(&ctx, &mut app, Key::Tab, Modifiers::NONE);
+        let deny = focused_control(&ctx);
+        assert_eq!(deny.rect, hit(&ctx, &format!("{PREFIX}deny")));
+        if hold_scroll {
+            // A platform can deliver both key presses together. Neither Deny nor the
+            // concealed thread-wide action may consume Enter from this batch.
+            let press = |key| Event::Key {
+                key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE,
+            };
+            narrow_frame(&ctx, &mut app, vec![press(Key::Tab), press(Key::Enter)]);
+            for _ in 0..4 { narrow_frame(&ctx, &mut app, vec![]); }
+        } else {
+            narrow_key(&ctx, &mut app, Key::Tab, Modifiers::NONE);
+        }
+        let thread_wide = focused_control(&ctx);
+        assert_ne!(thread_wide.id, deny.id);
+        assert_ne!(thread_wide.rect, deny.rect);
+        let read_replies = || hub.requests().into_iter().skip(before)
+            .filter(|(_, method, _)| method == "request/respond").collect::<Vec<_>>();
+        assert!(read_replies().is_empty(), "focus alone does not answer");
+        if hold_scroll {
+            assert!(!drawn(&ctx, &format!("{PREFIX}allow-thread")));
+            assert!(!crate::ux::fully_visible(&thread_wide));
+            narrow_key(&ctx, &mut app, Key::Enter, Modifiers::NONE);
+            assert!(read_replies().is_empty(), "an invisible action cannot grant approval");
+            assert!(!since(&app, actions_before).iter().any(|a| matches!(a, Action::Respond { .. })));
+        } else {
+            let view = anchors::snapshot(&ctx)["thread.transcript"].visual;
+            assert_eq!(thread_wide.rect, hit(&ctx, &format!("{PREFIX}allow-thread")));
+            assert!(view.contains_rect(thread_wide.rect) && crate::ux::interaction(&thread_wide).focused,
+                "the label and inside focus ring are in view: {:?} in {view:?}", thread_wide.rect);
+            narrow_key(&ctx, &mut app, Key::Tab, Modifiers::SHIFT);
+            let reverse = focused_control(&ctx);
+            assert_eq!(reverse.id, deny.id);
+            assert_eq!(reverse.rect, hit(&ctx, &format!("{PREFIX}deny")));
+            assert!(crate::ux::interaction(&reverse).focused);
+            narrow_key(&ctx, &mut app, Key::Tab, Modifiers::NONE);
+            assert_eq!(focused_control(&ctx).id, thread_wide.id);
+            assert!(crate::ux::fully_visible(&focused_control(&ctx)));
+            narrow_key(&ctx, &mut app, Key::Enter, Modifiers::NONE);
+            let replies = read_replies();
+            assert_eq!(replies.len(), 1);
+            assert_eq!(replies[0].0.as_ref(), Some(&threads::fix().target));
+            assert_eq!(replies[0].2["threadId"], threads::fix().thread.as_str());
+            assert_eq!(replies[0].2["requestId"], "r-fix");
+            assert_eq!(replies[0].2["response"]["decision"], "allow-thread");
+        }
+    }
+}
+
+#[test]
+fn shell_narrow_question_reveals_a_choice_before_applying_it_and_submitting() {
+    let ctx = egui::Context::default();
+    let mut app = narrow_fixture(&ctx, "05@choices");
+    let thread = threads::fix();
+    let hub = app.demo.clone().unwrap();
+    let request = (thread.clone(), "r-q1".into());
+    let scope = yaac_protocol::QuestionId::new("scope");
+    let before = hub.requests().len();
+    let choice = "transcript.card.r-q1.question.scope.option.0";
+    assert!(!app.ui.questions[&request].selected[&scope].contains("yaac-protocol"));
+
+    // Begin further down the request, with the top of its Scope list above the clip.
+    let top = app.ui.history.current().and_then(|e| e.anchor.clone()).unwrap();
+    let viewport = anchors::snapshot(&ctx)["thread.transcript"].visual;
+    app.ui.timeline.force_inset = Some(yaac_core::history::Anchor {
+        item: top.item, offset: top.offset + viewport.height(),
+    });
+    for _ in 0..4 { narrow_frame(&ctx, &mut app, vec![]); }
+    app.ui.timeline.force_inset = None;
+    assert!(!drawn(&ctx, choice));
+
+    // Move backwards through the request's real controls.
+    ctx.memory_mut(|m| m.request_focus(egui::Id::unique(("transcript-scrollbar", thread.to_string()))));
+    narrow_tab_to_anchor(&ctx, &mut app, choice, true);
+    narrow_key(&ctx, &mut app, Key::Space, Modifiers::NONE);
+    assert!(app.ui.questions[&request].selected[&scope].contains("yaac-protocol"));
+    assert!(hub.requests()[before..].iter().all(|(_, m, _)| m != "request/respond"));
+    narrow_tab_to_anchor(&ctx, &mut app, "transcript.card.r-q1.question.submit", false);
+    narrow_key(&ctx, &mut app, Key::Enter, Modifiers::NONE);
+    let replies: Vec<_> = hub.requests().into_iter().skip(before).filter(|(_, m, _)| m == "request/respond").collect();
+    assert_eq!(replies.len(), 1);
+    assert_eq!(replies[0].2["threadId"], thread.thread.as_str());
+    assert_eq!(replies[0].2["requestId"], "r-q1");
+    assert_eq!(replies[0].2["response"]["answers"]["scope"]["selected"], serde_json::json!(["yaac-protocol","yaac-core"]));
 }
 
 #[test]
@@ -1399,47 +1601,87 @@ fn shell_wide_split_permission_origin_link_opens_its_exact_worker_item() {
 fn shell_narrow_request_cards_leave_their_first_actions_reachable() {
     for (scene, id) in [
         ("01", "transcript.card.r-fix.approval:allow"),
+        ("25@budget", "transcript.card.r-perm.permission:allow"),
         ("20", "transcript.budget.o-budget.continue"),
         ("05@unknown", "transcript.card.r-q5.latest"),
         ("10", "thread.banner.held.takeOver"),
         ("74", "thread.banner.held.fork"),
         ("96", "thread.banner.subagent.parent"),
     ] {
-        let ctx = egui::Context::default();
-        let mut app = narrow_fixture(&ctx, scene);
-        for _ in 0..12 {
-            app.pump_demo();
-            narrow_frame(&ctx, &mut app, Vec::new());
-        }
-        let hub = app.demo.clone().unwrap();
-        let request_count = hub.requests().len();
-        let before = app.ui.applied.len();
-        let at = narrow_hit(&ctx, id).center();
-        narrow_click(&ctx, &mut app, at);
-        let sent = &hub.requests()[request_count..];
-        let actions = since(&app, before);
-        match scene {
-            "01" => {
-                let replies: Vec<_> = sent.iter().filter(|(_, method, _)| method == "request/respond").collect();
-                assert_eq!(replies.len(), 1);
-                assert_eq!(replies[0].2["requestId"], "r-fix");
-                assert_eq!(replies[0].2["response"]["decision"], "allow");
-                assert_eq!(replies[0].2["threadId"], threads::fix().thread.as_str());
-            }
-            "20" => {
-                let root = threads::orchestrator().address();
-                assert_eq!(actions.iter().filter(|a| matches!(a, Action::ContinueBudget(k) if k == &root)).count(), 1);
+        for keyboard in [false, true] {
+            let ctx = egui::Context::default();
+            let mut app = narrow_fixture(&ctx, scene);
+            for _ in 0..12 {
                 app.pump_demo();
-                assert!(!app.client.state.budgets[&root].exhausted);
+                narrow_frame(&ctx, &mut app, Vec::new());
             }
-            "05@unknown" => assert_eq!(sent.iter().filter(|(_, method, params)| {
-                method == "thread/subscribe" && params["threadId"] == threads::fix().thread.as_str()
-            }).count(), 1),
-            "10" => assert_eq!(sent.iter().filter(|(_, method, params)| {
-                method == "thread/takeOver" && params["threadId"] == threads::handshake().thread.as_str()
-            }).count(), 1),
-            "74" => assert!(actions.iter().any(|a| matches!(a, Action::OpenFork(k) if k == &threads::handshake())) && app.ui.fork.is_some()),
-            _ => assert_eq!(app.client.state.selected_thread(), Some(&threads::search())),
+            let hub = app.demo.clone().unwrap();
+            let request_count = hub.requests().len();
+            let before = app.ui.applied.len();
+            if keyboard {
+                if matches!(scene, "20" | "05@unknown") {
+                    let key = app.client.state.selected_thread().unwrap();
+                    let first = app.client.state.transcripts[key].items().first().unwrap();
+                    let view = anchors::snapshot(&ctx)["thread.transcript"].visual;
+                    let (item, offset) = match scene {
+                        "05@unknown" => ("q5".into(), -view.height()),
+                        _ => (first.id.clone(), 0.0),
+                    };
+                    app.ui.timeline.force_inset = Some(yaac_core::history::Anchor { item, offset });
+                    for _ in 0..4 {
+                        narrow_frame(&ctx, &mut app, vec![]);
+                    }
+                    app.ui.timeline.force_inset = None;
+                    assert!(!drawn(&ctx, id), "{scene} starts with its action scrolled out");
+                }
+                let backwards = scene == "05@unknown";
+                if backwards {
+                    // The reply-status card is the last action in this slice of history.
+                    // Start at the scrollbar, the next keyboard stop in reading order.
+                    let thread = app.client.state.selected_thread().unwrap();
+                    ctx.memory_mut(|m| m.request_focus(egui::Id::unique(("transcript-scrollbar", thread.to_string()))));
+                    narrow_frame(&ctx, &mut app, vec![]);
+                    assert!(!drawn(&ctx, id));
+                }
+                narrow_tab_to_anchor(&ctx, &mut app, id, backwards);
+                narrow_key(&ctx, &mut app, Key::Enter, Modifiers::NONE);
+            } else {
+                let at = narrow_hit(&ctx, id).center();
+                narrow_click(&ctx, &mut app, at);
+            }
+            let sent = &hub.requests()[request_count..];
+            let actions = since(&app, before);
+            match scene {
+                "01" => {
+                    let replies: Vec<_> = sent.iter().filter(|(_, method, _)| method == "request/respond").collect();
+                    assert_eq!(replies.len(), 1);
+                    assert_eq!(replies[0].2["requestId"], "r-fix");
+                    assert_eq!(replies[0].2["response"]["decision"], "allow");
+                    assert_eq!(replies[0].2["threadId"], threads::fix().thread.as_str());
+                }
+                "25@budget" => {
+                    let replies: Vec<_> = sent.iter().filter(|(_, method, _)| method == "request/respond").collect();
+                    assert_eq!(replies.len(), 1);
+                    assert_eq!(replies[0].2["requestId"], "r-perm");
+                    assert_eq!(replies[0].2["threadId"], threads::orchestrator().thread.as_str());
+                    assert_eq!(replies[0].2["response"]["decision"], "allow");
+                    assert_eq!(replies[0].2["response"]["alwaysAllow"], false);
+                }
+                "20" => {
+                    let root = threads::orchestrator().address();
+                    assert_eq!(actions.iter().filter(|a| matches!(a, Action::ContinueBudget(k) if k == &root)).count(), 1);
+                    app.pump_demo();
+                    assert!(!app.client.state.budgets[&root].exhausted);
+                }
+                "05@unknown" => assert_eq!(sent.iter().filter(|(_, method, params)| {
+                    method == "thread/subscribe" && params["threadId"] == threads::fix().thread.as_str()
+                }).count(), 1),
+                "10" => assert_eq!(sent.iter().filter(|(_, method, params)| {
+                    method == "thread/takeOver" && params["threadId"] == threads::handshake().thread.as_str()
+                }).count(), 1),
+                "74" => assert!(actions.iter().any(|a| matches!(a, Action::OpenFork(k) if k == &threads::handshake())) && app.ui.fork.is_some()),
+                _ => assert_eq!(app.client.state.selected_thread(), Some(&threads::search())),
+            }
         }
     }
 }

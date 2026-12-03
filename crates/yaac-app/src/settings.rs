@@ -196,7 +196,7 @@ pub(crate) fn show(ui: &mut egui::Ui, full: egui::Rect, app: &mut YaacApp, actio
         vec2(nav.width() - 2.0 * inset, control::HEIGHT),
     );
     let back_id = "settings.back";
-    let back_response = ui.interact(back, ui.make_persistent_id(back_id), egui::Sense::click());
+    let back_response = crate::ux::interact(ui, back, ui.make_persistent_id(back_id), egui::Sense::click());
     back_response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Back to threads"));
     let back_state = ux_side::state(&back_response, back_id);
     ux::row_back(ui.painter(), &p, back, back_state);
@@ -215,11 +215,11 @@ pub(crate) fn show(ui: &mut egui::Ui, full: egui::Rect, app: &mut YaacApp, actio
     let nav_content = egui::Rect::from_min_max(nav.min + vec2(inset, shell::TITLEBAR + space::S), nav.max - vec2(inset, space::S));
     ui.scope_builder(egui::UiBuilder::new().max_rect(nav_content).id_salt("settings-nav"), |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        egui::ScrollArea::vertical().animated(false).auto_shrink([false, false]).show(ui, |ui| {
             for page in Page::ALL {
                 let id = format!("settings.nav.{}", page.label().to_ascii_lowercase());
                 let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), row::ONE), egui::Sense::hover());
-                let response = ui.interact(rect, ui.make_persistent_id(&id), egui::Sense::click());
+                let response = crate::ux::interact(ui, rect, ui.make_persistent_id(&id), egui::Sense::click());
                 let selected = page == app.ui.settings_page;
                 response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, selected, page.label()));
                 let mut state = ux_side::state(&response, &id);
@@ -227,9 +227,6 @@ pub(crate) fn show(ui: &mut egui::Ui, full: egui::Rect, app: &mut YaacApp, actio
                 let painted = ux::line_row(ui, &p, rect, state, &ux::LineRow { lead: ux::Lead::None,
                     label: page.label(), trailing: None, depth: 0 });
                 ux_side::record_visible(ui, id, painted);
-                if response.has_focus() {
-                    response.scroll_to_me(None);
-                }
                 if response.clicked() {
                     actions.push(Action::SettingsPage(page));
                 }
@@ -241,6 +238,7 @@ pub(crate) fn show(ui: &mut egui::Ui, full: egui::Rect, app: &mut YaacApp, actio
     let shown = ui.scope_builder(egui::UiBuilder::new().max_rect(body).id_salt("settings-content"), |ui| {
         let mut area = egui::ScrollArea::vertical()
             .id_salt(("settings-scroll", app.ui.settings_page as u8))
+            .animated(false)
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
             .auto_shrink([false, false]);
         if let Some(offset) = ux_side::take_scroll(ui.ctx(), "settings.scroll") {

@@ -66,7 +66,7 @@ fn button(ui: &mut Ui, p: &Palette, label: &str, key: Option<&str>, filled: bool
     let tw = galley.size();
     let size = vec2(tw.x + kw + pad.x * 2.0, (tw.y + pad.y * 2.0).max(28.0));
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
-    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let resp = crate::ux::scroll_control(ui, resp).on_hover_cursor(egui::CursorIcon::PointingHand);
     if filled {
         let fill = if resp.hovered() { p.primary.gamma_multiply(0.88) } else { p.primary };
         ui.painter().rect_filled(rect, 5.0, fill);
@@ -84,7 +84,7 @@ fn button(ui: &mut Ui, p: &Palette, label: &str, key: Option<&str>, filled: bool
             ui.painter().galley(pos2(rect.right() - pad.x - g.size().x, rect.center().y - g.size().y / 2.0), g, kc);
         }
     }
-    if resp.has_focus() {
+    if resp.has_focus() && crate::ux::fully_visible(&resp) {
         focus_ring(ui, rect, p);
     }
     resp
@@ -96,7 +96,8 @@ fn button(ui: &mut Ui, p: &Palette, label: &str, key: Option<&str>, filled: bool
 pub(crate) fn link(ui: &mut Ui, p: &Palette, text: &str, font: egui::FontId) -> Response {
     let font = theme::bold(font.size);
     let resp = ui.add(egui::Label::new(egui::RichText::new(text).font(font).color(p.text)).selectable(false).sense(Sense::click()));
-    if resp.hovered() || resp.has_focus() {
+    let resp = crate::ux::scroll_control(ui, resp);
+    if resp.hovered() || (resp.has_focus() && crate::ux::fully_visible(&resp)) {
         let r = resp.rect;
         ui.painter().hline(r.x_range(), r.bottom() - 1.0, Stroke::new(1.0, p.text));
     }
@@ -110,7 +111,8 @@ pub(crate) fn selector(ui: &mut Ui, p: &Palette, label: &str, enabled: bool) -> 
     let chevron = if enabled { 14.0 } else { 0.0 };
     let size = vec2(tw.x + chevron + 10.0, 26.0);
     let (rect, resp) = ui.allocate_exact_size(size, if enabled { Sense::click() } else { Sense::hover() });
-    if enabled && (resp.hovered() || resp.has_focus()) {
+    let resp = crate::ux::scroll_control(ui, resp);
+    if enabled && (resp.hovered() || (resp.has_focus() && crate::ux::fully_visible(&resp))) {
         ui.painter().rect_filled(rect, 5.0, p.faint);
     }
     let color = p.text;
@@ -119,7 +121,7 @@ pub(crate) fn selector(ui: &mut Ui, p: &Palette, label: &str, enabled: bool) -> 
     if enabled {
         icons::chevron(ui.painter(), pos2(rect.right() - 11.0, rect.center().y + 1.0), 12.0, true, p.text2);
     }
-    if resp.has_focus() {
+    if resp.has_focus() && crate::ux::fully_visible(&resp) {
         focus_ring(ui, rect, p);
     }
     resp
@@ -212,14 +214,14 @@ pub(crate) fn elided(ui: &Ui, text: &str, font: &egui::FontId, color: Color32, w
 /// A switch: a filled track (the primary-button neutral when on) and a knob. No outline.
 pub(crate) fn switch(ui: &mut Ui, p: &Palette, on: bool) -> Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(32.0, 18.0), Sense::click());
-    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let resp = crate::ux::scroll_control(ui, resp).on_hover_cursor(egui::CursorIcon::PointingHand);
     let off_fill = if p.dark { Color32::from_rgb(0x3A, 0x40, 0x4C) } else { Color32::from_rgb(0xC9, 0xCE, 0xD6) };
     let track = if on { p.primary } else { off_fill };
     ui.painter().rect_filled(rect, 9.0, track);
     let x = if on { rect.right() - 9.0 } else { rect.left() + 9.0 };
     let knob = if on { p.on_primary } else { p.bg };
     ui.painter().circle_filled(pos2(x, rect.center().y), 6.5, knob);
-    if resp.has_focus() {
+    if resp.has_focus() && crate::ux::fully_visible(&resp) {
         focus_ring(ui, rect, p);
     }
     resp
@@ -235,7 +237,8 @@ pub(crate) fn field(ui: &mut Ui, p: &Palette, text: &mut String, hint: &str, wid
         te = te.font(theme::mono(size::MONO));
     }
     let r = ui.add(te);
-    if r.has_focus() {
+    let r = crate::ux::scroll_control(ui, r);
+    if r.has_focus() && crate::ux::fully_visible(&r) {
         focus_ring(ui, r.rect, p);
     }
     r
@@ -262,8 +265,8 @@ pub(crate) fn rich_inline(ui: &mut Ui, p: &Palette, text: &str, color: Color32, 
 /// A small icon button: no outline, a faint fill on hover; the hover text says what it does.
 pub(crate) fn icon_button(ui: &mut Ui, p: &Palette, d: f32, hover: &str, f: impl FnOnce(&egui::Painter, egui::Pos2, f32, Color32)) -> Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(d + 8.0), Sense::click());
-    let resp = resp.on_hover_text(hover);
-    if resp.hovered() || resp.has_focus() {
+    let resp = crate::ux::scroll_control(ui, resp).on_hover_text(hover);
+    if resp.hovered() || (resp.has_focus() && crate::ux::fully_visible(&resp)) {
         ui.painter().rect_filled(rect, 4.0, p.faint);
     }
     let col = if resp.hovered() { p.text } else { p.text2 };

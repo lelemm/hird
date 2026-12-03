@@ -55,10 +55,56 @@ pub(crate) fn interaction(r: &Response) -> Interaction {
     Interaction {
         hovered: r.hovered() || (r.contains_pointer() && r.enabled()),
         pressed: r.is_pointer_button_down_on(),
-        focused: r.has_focus(),
+        focused: r.has_focus() && fully_visible(r),
         disabled: !r.enabled(),
         ..Interaction::default()
     }
+}
+
+/// The whole hit and its inside focus ring must be inside the current clip.
+pub(crate) fn fully_visible(r: &Response) -> bool {
+    r.rect.is_positive() && r.interact_rect.expand(0.05).contains_rect(r.rect)
+}
+
+/// Reveal a keyboard stop, or the active row of a composite keyboard stop, in its nearest
+/// scroller. The transcript uses a measured offset so its top-block anchor keeps working.
+pub(crate) fn reveal_focus(ui: &Ui, id: egui::Id, rect: Rect) -> bool {
+    let visible = rect.is_positive() && ui.clip_rect().expand(0.05).contains_rect(rect);
+    if visible || !ui.memory(|m| m.has_focus(id)) {
+        return visible;
+    }
+    let Some(scroll) = ui.stack().iter().find(|stack| stack.kind() == Some(egui::UiKind::ScrollArea)) else {
+        return false;
+    };
+    if crate::thread::owns_scroll(ui.ctx(), scroll.scope_id) {
+        crate::thread::reveal_control(ui, rect);
+    } else {
+        ui.scroll_to_rect_animation(rect, None, egui::style::ScrollAnimation::none());
+    }
+    false
+}
+
+/// Keep keyboard and assistive activation from clicking a clipped control. Pointer input
+/// still uses egui's clipped hit, including partially visible controls the user can see.
+pub(crate) fn scroll_control(ui: &Ui, mut response: Response) -> Response {
+    if !fully_visible(&response) {
+        if response.gained_focus() || crate::ux_side::last_input_was_key(ui.ctx()) {
+            reveal_focus(ui, response.id, response.rect);
+        }
+        response.flags.remove(egui::response::Flags::FAKE_PRIMARY_CLICKED);
+    }
+    response
+}
+
+pub(crate) fn interact(ui: &Ui, rect: Rect, id: egui::Id, sense: egui::Sense) -> Response {
+    scroll_control(ui, ui.interact(rect, id, sense))
+}
+
+/// A plate may extend horizontally into the timeline or scrollbar margin. Those parts are
+/// decorative. Keep the actual target and its ring inside the readable column.
+pub(crate) fn trim_hit_width(ui: &Ui, rect: Rect) -> Rect {
+    let clip = ui.clip_rect();
+    rect.with_min_x(rect.left().max(clip.left())).with_max_x(rect.right().min(clip.right()))
 }
 
 /// Where screenshot scenes put the states they force on painters (by anchor id).
@@ -772,6 +818,7 @@ fn measured_button(ui: &mut Ui, p: &Palette, b: &ButtonText<'_>, enabled: bool, 
     } else {
         ui.allocate_exact_size(size, sense)
     };
+    let resp = scroll_control(ui, resp);
     let mut st = interaction(&resp);
     st.disabled = !enabled;
     paint_button_wrapped(ui, p, rect, st, b, wrap);
@@ -839,6 +886,7 @@ pub(crate) fn action_group(ui: &mut Ui, p: &Palette, buttons: &[GroupButton<'_>]
 pub(crate) fn icon_action(ui: &mut Ui, p: &Palette, code: char, tip: &str, enabled: bool) -> Response {
     let sense = if enabled { egui::Sense::click() } else { egui::Sense::hover() };
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(row::ICON_HIT), sense);
+    let resp = scroll_control(ui, resp);
     let mut st = interaction(&resp);
     st.disabled = !enabled;
     let fill = if st.disabled { None } else if st.pressed { Some(p.pressed) } else if st.hovered { Some(p.hover) } else { None };
@@ -866,6 +914,7 @@ pub(crate) fn small_button(ui: &mut Ui, p: &Palette, label: &str) -> Response {
     let g = galley(ui, label, font(text::CAPTION), p.text2);
     let w = (g.size().x + control::PAD_X_SMALL * 2.0).ceil();
     let (rect, resp) = ui.allocate_exact_size(vec2(w, control::HEIGHT_SMALL), egui::Sense::click());
+    let resp = scroll_control(ui, resp);
     let st = interaction(&resp);
     let fill = if st.pressed { Some(p.pressed) } else if st.hovered { Some(p.hover) } else { None };
     if let Some(f) = fill {
@@ -884,7 +933,8 @@ pub(crate) fn small_button(ui: &mut Ui, p: &Palette, label: &str) -> Response {
 /// the line's own weight, underlined under the pointer or with keyboard focus.
 pub(crate) fn quiet_link(ui: &mut Ui, p: &Palette, label: &str, size: f32) -> Response {
     let resp = ui.add(egui::Label::new(egui::RichText::new(label).font(FontId::proportional(size)).color(p.text)).selectable(false).sense(egui::Sense::click()));
-    if resp.hovered() || resp.has_focus() {
+    let resp = scroll_control(ui, resp);
+    if resp.hovered() || (resp.has_focus() && fully_visible(&resp)) {
         let r = resp.rect;
         ui.painter().hline(r.x_range(), r.bottom() - line::HAIRLINE, Stroke::new(line::HAIRLINE, p.text));
     }
@@ -1233,7 +1283,7 @@ pub(crate) fn worked_line_in(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, 
     let x = activity_text_x(rect);
     let tr = put(painter, elided(ui, label, &font(text::UI), color, rect.right() - space::S - x), x, activity_line_top(rect), text::UI.line, color);
     if st.focused {
-        focus_ring(painter, rect, p.focus);
+        focus_ring(painter, trim_hit_width(ui, rect), p.focus);
     }
     Painted::same(rect).with_text(tr)
 }
@@ -1354,7 +1404,7 @@ pub(crate) fn step_line(
         put(painter, l, cx + space::M, top, lh, label_c);
     }
     if st.focused && !st.disabled {
-        focus_ring(painter, rect, p.focus);
+        focus_ring(painter, trim_hit_width(ui, rect), p.focus);
     }
     (Painted { visual: rect, hit: rect, text: Some(tr) }, link_rect)
 }

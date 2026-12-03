@@ -1364,20 +1364,20 @@ fn pointer_event(e: &egui::Event) -> bool {
 }
 
 impl YaacApp {
-    /// **A click takes effect before the input after it.** A pointer press or release can
-    /// change who owns the keyboard (it opens a dialog, or brings one on screen) only as the
-    /// frame is drawn — after the window's shortcuts have run. So when a frame's input has a
-    /// pointer button followed by other input, everything from the first non-pointer event
-    /// after the button waits one frame: it is delivered first next frame, in order, where the
-    /// keyboard gate decides with the click's effect applied. Nothing is dropped or reordered;
-    /// at most one frame of latency on what was typed in the same frame as a click; the part
-    /// before it is never held, so input always moves on.
+    /// Let a click or Tab finish changing focus before handling subsequent keyboard input.
+    /// A click can open a dialog, and Tab can scroll its new target into view. The next pass
+    /// sees the new owner and geometry before reading any input queued after that event.
     pub(crate) fn order_input(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         let mut events = std::mem::take(&mut self.ui.deferred_input);
         events.append(&mut raw.events);
         let split = events
             .iter()
-            .position(|e| matches!(e, egui::Event::PointerButton { .. }))
+            .position(|e| match e {
+                egui::Event::PointerButton { .. } => true,
+                egui::Event::Key { key: egui::Key::Tab, pressed: true, modifiers, .. } =>
+                    !modifiers.any() || modifiers.shift_only(),
+                _ => false,
+            })
             .and_then(|b| events[b + 1..].iter().position(|e| !pointer_event(e)).map(|k| b + 1 + k));
         if let Some(k) = split {
             self.ui.deferred_input = events.split_off(k);
