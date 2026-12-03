@@ -863,8 +863,8 @@ fn menu_rows(ui: &mut Ui, p: &Palette, id: egui::Id, entries: &[Entry], inner: R
                 st.hovered |= m.cursor || (!external && cur == Some(i));
                 let painted = menu_row(ui, p, r, st, m, checks);
                 if let Some(a) = &m.anchor {
-                    let hit = (!m.disabled).then_some(r);
-                    crate::anchors::record(ui.ctx(), format!("menu.item.{a}"), crate::anchors::Anchor { visual: r, hit, text: painted.text });
+                    // A disabled row is still a control: its bounds are its hit.
+                    crate::anchors::record(ui.ctx(), format!("menu.item.{a}"), crate::anchors::Anchor { visual: r, hit: Some(r), text: painted.text });
                 }
                 if let Some(why) = &m.reason {
                     resp = resp.on_hover_text(why);
