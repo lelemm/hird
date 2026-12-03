@@ -55,7 +55,8 @@ interface Channel {
 
 interface ChannelHooks {
   thread(id?: string, nativeThreadId?: string): { id: string; turnId: string } | undefined;
-  publishThread(threadId: string, item: Item, started: boolean): void;
+  publishThread(threadId: string, item: Item, started: boolean): Promise<void>;
+  threadChanged(threadId: string): void;
   broadcast(method: string, params: unknown): void;
   activity(): void;
   log(line: string): void;
@@ -78,6 +79,9 @@ function isObject(value: unknown): value is Record<string, unknown> {
 }
 
 export class Channels {
+  private tail: Promise<unknown> = Promise.resolve();
+  private stopping = false;
+  private queuedBytes = 0;
   private readonly dir: string;
   private readonly identities = new Map<string, ChannelIdentity>();
   private readonly channels = new Map<string, Channel>();
@@ -134,7 +138,7 @@ export class Channels {
   }
 
   /** Restore durable channel identities and decisions. Every connection starts disconnected. */
-  restore(): void {
+  async restore(): Promise<void> {
     const files = fs.readdirSync(this.dir);
     for (const file of files) {
       if (!/^channel-[A-Za-z0-9_-]+\.json$/.test(file)) continue;
@@ -171,7 +175,7 @@ export class Channels {
       }
       stored.item.channelOpen = false;
       if (stored.threadId && !this.hooks.thread(stored.threadId)) delete stored.threadId;
-      this.store(stored, false);
+      await this.store(stored, false);
     }
   }
 
@@ -188,7 +192,7 @@ export class Channels {
     return request;
   }
 
-  private store(record: DialogRecord, started: boolean, committed?: () => void): void {
+  private async store(record: DialogRecord, started: boolean, committed?: () => void): Promise<void> {
     const { item } = record;
     const id = item.requestId;
     const previous = this.pending.get(id);
@@ -201,24 +205,14 @@ export class Channels {
     // The record is authoritative before the request is visible, whether it is projected
     // into a thread journal or into the inbox. No secret answer enters this record.
     this.save(id, record);
+    committed?.();
+    if (record.threadId) await this.hooks.publishThread(record.threadId, { ...item, kind: "request" }, started);
     this.pendingBytes += bytes - previousBytes;
     if (pending) this.pending.set(id, record);
     else this.pending.delete(id);
-    committed?.();
-    try {
-      if (record.threadId) {
-        this.hooks.publishThread(record.threadId, { ...item, kind: "request" }, started);
-      } else {
-        this.hooks.broadcast(NOTIFICATIONS.INBOX_UPDATED, { request: this.asRequest(record) });
-      }
-    } catch {
-      // The authoritative record is already committed. Keep it for replay if the
-      // transcript journal or a host connection fails while it is being published.
-      this.hooks.log(`Could not publish dialog ${id}; its record is durable.`);
-      return;
-    } finally {
-      this.hooks.activity();
-    }
+    if (record.threadId) this.hooks.threadChanged(record.threadId);
+    else this.hooks.broadcast(NOTIFICATIONS.INBOX_UPDATED, { request: this.asRequest(record) });
+    this.hooks.activity();
     if (record.result) {
       // After the terminal item has been published, retain only the decision and its
       // delivery receipt. A crash before compaction replays the terminal item.
@@ -248,16 +242,22 @@ export class Channels {
   }
 
   /** Preserve outstanding dialogs when the user deletes their thread. */
-  threadRemoved(threadId: string): void {
-    for (const record of this.pending.values()) {
-      if (record.threadId !== threadId) continue;
-      const moved = { ...record };
-      delete moved.threadId;
-      this.store(moved, false);
-    }
+  threadRemoved(threadId: string): Promise<void> {
+    return this.run(async () => {
+      for (const record of this.pending.values()) {
+        if (record.threadId !== threadId) continue;
+        const moved = { ...record };
+        delete moved.threadId;
+        await this.store(moved, false);
+      }
+    });
   }
 
-  respond(threadId: string | undefined, requestId: unknown, raw: unknown, client: ClientLink): void {
+  respond(threadId: string | undefined, requestId: unknown, raw: unknown, client: ClientLink): Promise<void> {
+    return this.run(() => this.respondNow(threadId, requestId, raw, client));
+  }
+
+  private async respondNow(threadId: string | undefined, requestId: unknown, raw: unknown, client: ClientLink): Promise<void> {
     const record = typeof requestId === "string" ? this.pending.get(requestId) : undefined;
     if (!record) throw new RpcError("request_not_pending", "This dialog has already been answered or dismissed.");
     if (record.threadId !== threadId) throw new RpcError("request_not_found", "This dialog is in a different request scope.");
@@ -274,18 +274,18 @@ export class Channels {
     const result: DialogResultParams = answer.cancelled
       ? { requestId: record.integratorId, outcome: "cancelled" }
       : { requestId: record.integratorId, outcome: "answered", action: answer.action, values };
-    this.finish(record, result, resolution, secrets);
+    await this.finish(record, result, resolution, secrets);
   }
 
   isDialogId(id: unknown): boolean {
     return typeof id === "string" && id.startsWith(REQUEST_PREFIX);
   }
 
-  private finish(
+  private async finish(
     record: DialogRecord, result: DialogResultParams, resolution?: RequestResolution,
     secrets: NonNullable<DialogResultParams["values"]> = {},
-  ): void {
-    this.store({
+  ): Promise<void> {
+    await this.store({
       ...record,
       result,
       item: {
@@ -337,7 +337,7 @@ export class Channels {
     }
   }
 
-  private register(raw: unknown, writeResult: Channel["writeResult"]): Channel {
+  private async register(raw: unknown, writeResult: Channel["writeResult"]): Promise<Channel> {
     const { resume, ...params } = parse(registration, raw);
     if (resume && this.channels.has(resume)) throw new RpcError("channel_busy", "That channel already has a live connection.");
     if (this.channels.size >= CHANNEL_LIMIT) throw new RpcError("limit_exceeded", "Too many integrator channels are connected.");
@@ -354,12 +354,12 @@ export class Channels {
     const channel: Channel = { identity, writeResult, sent: new Set(), writing: false };
     this.channels.set(identity.info.channelId, channel);
     this.hooks.broadcast(NOTIFICATIONS.CHANNEL_REGISTERED, identity.info);
-    if (resume) this.setChannelOpen(channel, true);
+    if (resume) await this.setChannelOpen(channel, true);
     this.hooks.activity();
     return channel;
   }
 
-  private open(channel: Channel, raw: unknown): DialogOpenResult {
+  private async open(channel: Channel, raw: unknown): Promise<DialogOpenResult> {
     const { requestId: integratorId } = parse(withdrawal, raw);
     if (channel.identity.seen.has(integratorId)) throw new RpcError("duplicate_request", "This requestId was already used on this channel.");
     const params = parseOpen(raw);
@@ -384,7 +384,7 @@ export class Channels {
       },
     };
     // Once the record is published the integrator ID is consumed, even if its reply is lost.
-    this.store(record, true, () => channel.identity.seen.set(integratorId, requestId));
+    await this.store(record, true, () => channel.identity.seen.set(integratorId, requestId));
     return thread
       ? { accepted: true, placement: "thread", threadId: thread.id }
       : { accepted: true, placement: "inbox" };
@@ -406,32 +406,46 @@ export class Channels {
     return { state: outcome, action, values };
   }
 
-  private withdraw(channel: Channel, raw: unknown): object {
+  private async withdraw(channel: Channel, raw: unknown): Promise<object> {
     const { requestId } = parse(withdrawal, raw);
     const record = this.pending.get(this.scopedId(channel, requestId));
     if (!record) throw new RpcError("request_not_pending", "This dialog has already ended.");
-    this.finish(record, { requestId, outcome: "cancelled" });
+    await this.finish(record, { requestId, outcome: "cancelled" });
     return {};
   }
 
-  private setChannelOpen(channel: Channel, channelOpen: boolean): void {
+  private async setChannelOpen(channel: Channel, channelOpen: boolean): Promise<void> {
     for (const record of this.pending.values()) {
       if (record.item.source.channelId !== channel.identity.info.channelId) continue;
       try {
-        this.store({ ...record, item: { ...record.item, channelOpen } }, false);
+        await this.store({ ...record, item: { ...record.item, channelOpen } }, false);
       } catch {
         this.hooks.log(`Could not publish the channel status for dialog ${record.item.requestId}.`);
       }
     }
   }
 
-  private disconnect(channel: Channel): void {
+  private async disconnect(channel: Channel): Promise<void> {
     const { channelId } = channel.identity.info;
     if (this.channels.get(channelId) !== channel) return;
     this.channels.delete(channelId);
-    this.setChannelOpen(channel, false);
+    await this.setChannelOpen(channel, false);
     this.hooks.broadcast(NOTIFICATIONS.CHANNEL_CLOSED, { channelId });
     this.hooks.activity();
+  }
+
+  private run<T>(act: () => T | Promise<T>): Promise<T> {
+    const job = this.tail.then(act);
+    this.tail = job.catch(() => {});
+    return job;
+  }
+
+  stopAdmission(): void {
+    this.stopping = true;
+  }
+
+  async drain(): Promise<void> {
+    await this.tail;
   }
 
   /** Newline-delimited JSON-RPC 2.0. The hub transport has its own error envelope. */
@@ -447,7 +461,7 @@ export class Channels {
       socket.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`, written);
       return true;
     };
-    const handle = (line: string) => {
+    const handle = async (line: string) => {
       let raw: unknown;
       try {
         raw = JSON.parse(line);
@@ -464,7 +478,7 @@ export class Channels {
         let result: unknown;
         if (raw.method === METHODS.CHANNEL_REGISTER) {
           if (channel) throw new RpcError("already_registered", "This connection already has a channel.");
-          channel = this.register(raw.params, (params, written) => write({ method: NOTIFICATIONS.DIALOG_RESULT, params }, written));
+          channel = await this.register(raw.params, (params, written) => write({ method: NOTIFICATIONS.DIALOG_RESULT, params }, written));
           result = { channelId: channel.identity.info.channelId };
           // A reconnecting integrator learns which channel it owns before replay begins.
           write({ id, result });
@@ -473,8 +487,8 @@ export class Channels {
         }
         if (!channel) throw new RpcError("not_registered", "Register this connection with channel/register first.");
         switch (raw.method) {
-          case METHODS.DIALOG_OPEN: result = this.open(channel, raw.params); break;
-          case METHODS.DIALOG_CLOSE: result = this.withdraw(channel, raw.params); break;
+          case METHODS.DIALOG_OPEN: result = await this.open(channel, raw.params); break;
+          case METHODS.DIALOG_CLOSE: result = await this.withdraw(channel, raw.params); break;
           case METHODS.DIALOG_STATUS: result = this.status(channel, raw.params); break;
           default: throw new RpcError("method_not_found", "This method is unavailable on a channel connection.");
         }
@@ -498,16 +512,35 @@ export class Channels {
           socket.end();
           return;
         }
-        if (line.trim()) handle(line);
+        if (!line.trim()) continue;
+        const bytes = Buffer.byteLength(line) + 128;
+        if (this.stopping || this.queuedBytes + bytes > PENDING_BYTES_LIMIT) {
+          write({ id: null, error: rpcError(this.stopping ? "internal_error" : "limit_exceeded", this.stopping ? "yaacd is stopping" : "Too many pending channel requests.") });
+          socket.end();
+          return;
+        }
+        this.queuedBytes += bytes;
+        void this.run(async () => {
+          try {
+            await handle(line);
+          } finally {
+            this.queuedBytes -= bytes;
+          }
+        });
       }
       if (Buffer.byteLength(buffer) > CHANNEL_LINE_BYTES) {
         write({ id: null, error: rpcError("limit_exceeded", "Channel message is too large.") });
         socket.end();
       }
     });
+    let disconnected = false;
     const disconnect = () => {
-      if (channel) this.disconnect(channel);
-      channel = undefined;
+      if (disconnected) return;
+      disconnected = true;
+      void this.run(async () => {
+        if (channel) await this.disconnect(channel);
+        channel = undefined;
+      });
     };
     socket.once("end", disconnect);
     socket.once("close", disconnect);

@@ -3,7 +3,8 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import * as fs from "node:fs";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import * as path from "node:path";
 import { client, fakeOf, opId, readAll, sleep, startDaemon, startThread, tmpHome, until, waitTurnDone, RpcFailure, text } from "./helpers.js";
 import type { Item } from "../src/protocol/generated/types.js";
@@ -11,6 +12,91 @@ import type { Item } from "../src/protocol/generated/types.js";
 function requests(items: Item[]): any[] {
   return items.filter((i) => i.kind === "request");
 }
+
+test("a raised request crosses both files before it is visible or answerable", async (t) => {
+  const home = tmpHome();
+  const image = tmpHome();
+  t.after(() => {
+    fs.rmSync(home, { recursive: true, force: true });
+    fs.rmSync(image, { recursive: true, force: true });
+  });
+  const daemon = await startDaemon(home);
+  const c = await client(daemon);
+  let release!: () => void;
+  const held = new Promise<void>((finish) => { release = finish; });
+  let arrived!: () => void;
+  const barrier = new Promise<void>((found) => { arrived = found; });
+  const fsync = fs.fsync;
+  let copyReady = false;
+  let threadId = "";
+  try {
+    const started = await startThread(c, "/fake say ready");
+    threadId = started.threadId;
+    await c.request("thread/subscribe", { threadId, epoch: 1, afterSeq: 0 });
+    await waitTurnDone(c, threadId, started.turnId);
+    const rt = daemon.core.thread(threadId)!;
+    await until(() => !rt.activeTurn);
+    const events = path.join(rt.journal!.dir, "events.jsonl");
+    const inode = fs.statSync(events);
+    const durableEvents = fs.readFileSync(events);
+    const requestId = "held-durability";
+    let heldOnce = false;
+    fs.fsync = ((fd: number, callback: Parameters<typeof fsync>[1]) => {
+      const stat = fs.fstatSync(fd);
+      if (heldOnce || stat.ino !== inode.ino || stat.dev !== inode.dev) return fsync(fd, callback);
+      heldOnce = true;
+      arrived();
+      void held.then(() => fsync(fd, callback));
+    }) as typeof fsync;
+    syncBuiltinESMExports();
+
+    const eventsBefore = rt.journal!.headSeq;
+    const fake = fakeOf(daemon);
+    fake.events.emit({ type: "requestRaised", thread: rt.record.native, requestId, turnId: started.turnId,
+      request: { requestKind: "question", questions: [{ id: "q", text: "Continue?", options: [] }] } });
+    await barrier;
+    assert.match(fs.readFileSync(path.join(rt.dir, "requests.json"), "utf8"), /held-durability/);
+    assert.equal(rt.requests.has(requestId), false);
+    assert.equal(rt.journal!.headSeq, eventsBefore);
+    assert.equal(daemon.busy().pendingRequests, 0);
+    fake.events.emit({ type: "itemCompleted", thread: rt.record.native,
+      item: { id: "after-question", turnId: started.turnId, status: "completed", kind: "agentMessage", text: "Later output" } });
+    assert.equal(rt.journal!.headSeq, eventsBefore);
+    await assert.rejects(c.request("request/respond", { opId: opId(), threadId, requestId,
+      response: { requestKind: "question", answers: {} } }), (error: RpcFailure) => error.code === "request_not_found");
+    await c.request("ping");
+    let snapshotReturned = false;
+    const snapshot = c.request("thread/read", { threadId }).then((view) => { snapshotReturned = true; return view; });
+    await c.request("ping");
+    assert.equal(snapshotReturned, false);
+
+    fs.cpSync(home, image, { recursive: true, filter: (source) => source !== path.join(home, "run") });
+    fs.writeFileSync(path.join(image, path.relative(home, events)), durableEvents);
+    copyReady = true;
+    release();
+    const visible = await snapshot;
+    assert.equal(requests(visible.items).find((item) => item.requestId === requestId)?.state, "pending");
+    const rows = rt.journal!.entries();
+    assert.ok(rows.findIndex(({ event }) => event.type === "itemStarted" && event.item.id === `request:${requestId}`) <
+      rows.findIndex(({ event }) => event.type === "itemCompleted" && event.item.id === "after-question"));
+  } finally {
+    release();
+    fs.fsync = fsync;
+    syncBuiltinESMExports();
+    await c.close();
+    await daemon.stop("test cleanup");
+  }
+  assert.equal(copyReady, true);
+  const recovered = await startDaemon(image);
+  const retry = await client(recovered);
+  try {
+    const result = requests((await readAll(retry, threadId)).flatMap((page) => page.items));
+    assert.ok(result.some((item) => item.requestId === "held-durability" && item.questions[0].text === "Continue?"));
+  } finally {
+    await retry.close();
+    await recovered.stop("test cleanup");
+  }
+});
 
 function grepTree(dir: string, needle: string): string[] {
   const hits: string[] = [];

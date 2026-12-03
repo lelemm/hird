@@ -88,6 +88,8 @@ export class UploadStore {
   readonly root: string;
   private partials = new Map<string, Partial>();
   private byStream = new Map<number, Partial>();
+  private readonly publishedBlobs = new Map<string, string>();
+  private readonly publishedMetadata = new Map<string, string>();
   private nextStream = 1;
 
   /** Uploads and tunnels share the wire's stream-number space. */
@@ -145,10 +147,14 @@ export class UploadStore {
     const blob = this.blobPath(sha256);
     if (!this.blobStat(blob)) {
       this.persistence.replaceSync(blob, "upload blob", bytes);
+      this.rememberPublished(this.publishedBlobs, blob, this.blobStamp(blob, bytes.length));
     }
-    if (!this.meta(uploadId)) {
-      this.publishUpload(blob, { uploadId, sha256, size: bytes.length, name: sanitiseName(label), mediaType });
+    const prior = this.meta(uploadId);
+    if (prior && (prior.sha256 !== sha256 || prior.size !== bytes.length)) {
+      throw new RecoveryError(this.metaPath(uploadId), "upload metadata does not identify the referenced blob");
     }
+    const meta = prior ?? { uploadId, sha256, size: bytes.length, name: sanitiseName(label), mediaType };
+    this.publishUpload(blob, meta);
     return { uploadId, name: label };
   }
 
@@ -172,7 +178,7 @@ export class UploadStore {
       mediaType: params.mediaType ?? null,
     };
     const blob = this.blobPath(params.sha256);
-    if (this.blobStat(blob)?.size === params.size) {
+    if (this.blobStat(blob)) {
       this.publishUpload(blob, meta);
       return { uploadId, exists: true };
     }
@@ -254,21 +260,58 @@ export class UploadStore {
     p.meta.mediaType = sniffMediaType(head) ?? p.meta.mediaType;
     const blob = this.blobPath(p.meta.sha256);
     fs.renameSync(p.file, blob);
-    this.publishUpload(blob, p.meta);
+    this.publishUpload(blob, p.meta, true);
     return { uploadId, size: p.meta.size };
   }
 
-  private publishUpload(blob: string, meta: UploadMeta): void {
+  private blobStamp(file: string, expectedSize: number): string {
+    const stat = this.blobStat(file);
+    if (!stat || stat.size !== expectedSize) throw new RecoveryError(file, "upload blob is missing or has the wrong size");
+    return this.fileStamp(stat);
+  }
+
+  private fileStamp(stat: fs.Stats): string {
+    return `${stat.dev}/${stat.ino}/${stat.size}/${stat.mtimeMs}/${stat.ctimeMs}`;
+  }
+
+  private rememberPublished(cache: Map<string, string>, file: string, stamp: string): void {
+    if (cache.size >= 512 && !cache.has(file)) cache.delete(cache.keys().next().value!);
+    cache.set(file, stamp);
+  }
+
+  private publishUpload(blob: string, meta: UploadMeta, verifiedBytes = false): void {
     this.persistence.assertWritable("upload publication");
-    const fd = fs.openSync(blob, "r+");
-    try {
-      fsyncMeasuredSync(fd, "upload blob");
-    } finally {
-      fs.closeSync(fd);
+    const stamp = this.blobStamp(blob, meta.size);
+    if (this.publishedBlobs.get(blob) !== stamp) {
+      const fd = fs.openSync(blob, "r+");
+      try {
+        if (!verifiedBytes) {
+          const hash = createHash("sha256");
+          const chunk = Buffer.alloc(Math.min(128 * 1024, meta.size));
+          for (let offset = 0; offset < meta.size;) {
+            const count = fs.readSync(fd, chunk, 0, Math.min(chunk.length, meta.size - offset), offset);
+            if (!count) throw new RecoveryError(blob, "upload blob ended before its recorded size");
+            hash.update(chunk.subarray(0, count));
+            offset += count;
+          }
+          if (hash.digest("hex") !== meta.sha256) throw new RecoveryError(blob, "upload blob does not match its recorded hash");
+        }
+        if (this.fileStamp(fs.fstatSync(fd)) !== stamp || this.blobStamp(blob, meta.size) !== stamp) {
+          throw new RecoveryError(blob, "upload blob changed during validation");
+        }
+        fsyncMeasuredSync(fd, "upload blob");
+      } finally {
+        fs.closeSync(fd);
+      }
+      syncDirectory(path.dirname(blob));
+      this.rememberPublished(this.publishedBlobs, blob, stamp);
     }
-    syncDirectory(path.dirname(blob));
-    this.persistence.replaceSync(this.metaPath(meta.uploadId), "upload metadata", JSON.stringify(meta), true,
+    const file = this.metaPath(meta.uploadId);
+    const current = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (current && this.publishedMetadata.get(file) === this.fileStamp(current)) return;
+    this.persistence.replaceSync(file, "upload metadata", JSON.stringify(meta), true,
       [this.root, path.dirname(this.root), path.dirname(path.dirname(this.root))]);
+    this.rememberPublished(this.publishedMetadata, file, this.fileStamp(fs.lstatSync(file)));
   }
 
   cancel(uploadId: string, owner: object): void {

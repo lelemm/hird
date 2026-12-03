@@ -305,6 +305,10 @@ Preserve startup validation and turn reconciliation.
 **Proposed.** A journal can allocate a durable entry before its per-file barrier completes.
 Its committed position and listeners advance in sequence after the barrier. Replay maintenance
 must leave the active inode in place while the barrier is pending.
+Keep request bodies in the recovery snapshot so a surviving request can be journaled before
+it is shown after restart. Publish captured output bytes and their file names before the
+journal advertises a spool reference. Keep references needed by item/read when trimming.
+Revalidate reused uploads when their file identities change.
 
 **Proposed.** Include local window pump and frame aggregates in the existing Troubleshoot
 report.

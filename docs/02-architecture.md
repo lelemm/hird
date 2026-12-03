@@ -926,6 +926,13 @@ The daemon's ordered persistence service groups writes for one file behind that 
 barrier. It handles short writes at known byte offsets, publishes authoritative replacements in
 order, and fences a file after an uncertain write or sync failure. The stores determine which
 effects can follow a completed barrier. The daemon keeps ownership through the final drain.
+The live journal, transcript snapshots and thread summaries publish request state after both
+the request snapshot and journal barriers. Successive provider inputs for a thread wait for
+its pending requests and turn transitions. The daemon holds turns through the journaled
+completion and its report bookkeeping before continuing idle dispatch. Tool output spools
+sync their bytes and names before a journal entry advertises the extended output. Reused
+uploads verify the existing content-addressed inode and its metadata before returning a
+reference. Closing journals drains pending barriers and seals modified replay files off the loop.
 Operation-log compaction at startup uses that writer's replacement path and completes the
 directory barrier before the daemon opens the log for new operations. A repaired tail also
 crosses a recovery barrier. The dispatcher bounds batch copies and rotates between files.

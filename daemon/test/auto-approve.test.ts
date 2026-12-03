@@ -10,6 +10,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { codexProviderFactory } from "../src/providers/codex/index.js";
 import type { Daemon } from "../src/session/daemon.js";
+import { Persistence } from "../src/util/persist.js";
 import { FAKE, client, fakeOf, opId, readAll, sleep, startDaemon, startThread, text, tmpHome, until, waitTurnDone, type TestClient } from "./helpers.js";
 import { FakeCodex } from "./fixtures/codex/fake-codex.js";
 
@@ -38,6 +39,79 @@ async function setup(): Promise<{ d: Daemon; c: TestClient; done: () => Promise<
 }
 
 const requestsOf = async (c: TestClient, threadId: string) => (await readAll(c, threadId)).flatMap((p) => p.items).filter((i) => i.kind === "request") as any[];
+
+test("an automatic approval waits for the committed request prefix before reaching the harness", async () => {
+  const { d, c, done } = await setup();
+  let enter!: () => void;
+  let release!: () => void;
+  const entered = new Promise<void>((resolve) => { enter = resolve; });
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const sync = Persistence.prototype.syncOpenFile;
+  let once = false;
+  try {
+    const { threadId } = await startThread(c, "/fake say ready", { mode: "f-bypass" });
+    const rt = d.core.thread(threadId)!;
+    await until(() => !rt.activeTurn);
+    const journal = rt.journal!;
+    const log = path.join(journal.dir, "events.jsonl");
+    const inode = fs.statSync(log);
+    await c.request("thread/subscribe", { threadId, epoch: journal.epoch, afterSeq: journal.headSeq });
+    Persistence.prototype.syncOpenFile = async function(fd, kind, dir) {
+      const current = fs.fstatSync(fd);
+      if (!once && inode.ino === current.ino && inode.dev === current.dev && fs.readFileSync(log, "utf8").includes('"by":"yaacd"')) {
+        once = true;
+        enter();
+        await held;
+      }
+      return sync.call(this, fd, kind, dir);
+    };
+    const started = c.request("turn/start", { opId: opId(), threadId, input: text("/fake approve preview checksum") });
+    await entered;
+    await c.request("ping");
+    assert.match(fs.readFileSync(path.join(rt.dir, "requests.json"), "utf8"), /"state":"submitted"/);
+    assert.deepEqual(fakeOf(d).answers, []);
+    assert.equal(c.events(threadId).some(({ event }) => event.type === "itemStarted" && event.item.kind === "request"), false);
+    release();
+    await waitTurnDone(c, threadId, (await started).turnId);
+    assert.equal(fakeOf(d).answers.length, 1);
+  } finally {
+    release();
+    Persistence.prototype.syncOpenFile = sync;
+    await done();
+  }
+});
+
+test("a snapshot-only automatic approval recovers pending without sending an answer", async (t) => {
+  const home = tmpHome();
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  let daemon = await startDaemon(home);
+  let connection = await client(daemon);
+  try {
+    const { threadId, turnId } = await startThread(connection, "/fake say ready");
+    const rt = daemon.core.thread(threadId)!;
+    await until(() => !rt.activeTurn);
+    await connection.close();
+    await daemon.stop("snapshot-only recovery image");
+    const at = new Date().toISOString();
+    const automatic = { mode: "f-bypass" };
+    const requestId = "approval-before-journal";
+    fs.writeFileSync(path.join(rt.dir, "requests.json"), JSON.stringify([{
+      requestId, itemId: `request:${requestId}`, turnId, requestKind: "approval", state: "submitted", secretQuestions: [], automatic,
+      raised: { request: { requestKind: "approval", action: "command", command: "preview checksum", reason: "fixture", decisions: [] }, blocking: true, at },
+      resolution: { by: "yaacd", automatic, answer: { requestKind: "approval", decision: "allow" }, at },
+    }]));
+    daemon = await startDaemon(home);
+    connection = await client(daemon);
+    const [req] = await requestsOf(connection, threadId);
+    assert.equal(req.requestId, requestId);
+    assert.equal(req.state, "pending");
+    assert.equal(req.resolution, undefined);
+    assert.deepEqual(fakeOf(daemon).answers, []);
+  } finally {
+    await connection.close();
+    await daemon.stop("test cleanup");
+  }
+});
 
 test("P342: a tool approval in a never-ask mode is journaled, then approved by yaacd with the mode and the reason", async () => {
   const { d, c, done } = await setup();

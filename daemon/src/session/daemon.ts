@@ -251,7 +251,7 @@ export class Daemon implements FrozenCoreHost {
       coalesceMs: config.coalesceMs ?? 25,
       coalesceBytes: config.coalesceBytes ?? 8 * 1024,
       journal: {
-        ...DEFAULT_JOURNAL_OPTIONS, log: (l) => this.log(l), ...config.journal,
+        ...DEFAULT_JOURNAL_OPTIONS, log: (l) => this.log(l), ...config.journal, persistence,
         // Windows does not expose directory fsync through Node. Fence the journal epoch
         // whenever the durability of the previous process's published names cannot be proved.
         ...(!cleanStart ? { uncleanStartAt: this.startedAt } : {}),
@@ -342,7 +342,7 @@ export class Daemon implements FrozenCoreHost {
         writeJsonAtomic(stateFile, { ...opening, restoreFence: daemon.restoreFence });
         syncDirectory(config.home);
       }
-      daemon.mesh.start();
+      await daemon.mesh.start();
       if (server) await daemon.startChannels();
       const startupError = startupErrorPath(config.home);
       if (fs.lstatSync(startupError, { throwIfNoEntry: false })) {
@@ -646,6 +646,7 @@ export class Daemon implements FrozenCoreHost {
       await this.hubHost?.waitForLaunch();
       await this.mesh.drainDispatches();
       await this.core.quiesce();
+      await this.mesh.drainDispatches();
       const meshSealed = this.mesh.close();
       this.forge.close();
       this.rateLimits.close();

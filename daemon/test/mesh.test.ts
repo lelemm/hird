@@ -914,6 +914,7 @@ test("active turns do not prevent spawning or waking another thread", async () =
 test("list_threads is scoped and paged; find_thread finds by id prefix and fuzzy title, on this target only without the hub", async () => {
   const { d, c, done } = await setup();
   try {
+    await c.request("discovery/caps", { opId: opId(), update: { enabled: false } });
     const ids: string[] = [];
     for (let i = 0; i < 23; i++) ids.push((await startThread(c, `/fake say filler ${i}`)).threadId);
     const { threadId: named } = await startThread(c, "CI integration tests\n/fake say ok");
@@ -976,10 +977,12 @@ test("without any hub: same-target send, spawn, wait, read and stop work; cross-
     await until(async () => (await itemsOf(c, child)).some((i) => i.kind === "agentMessage" && i.status === "completed"), "the worker to speak");
     const read = await call(d, a, "read_thread", { thread: addressOf(d, child) });
     assert.match(read.text, /working on it/);
+    const wait = call(d, a, "wait", { threads: [addressOf(d, child)] });
+    await until(async () => (await kinds(c, a, "meshWait")).some((i) => i.status === "inProgress"), "the parent to wait");
     const stop = await call(d, a, "stop_thread", { thread: addressOf(d, child) });
     assert.match(stop.text, /Staller.*: stopped\./);
     assert.match(stop.text, /held/);
-    const w = await call(d, a, "wait", { threads: [addressOf(d, child)] });
+    const w = await wait;
     assert.match(w.text, /result from .*Staller/);
     assert.match(w.text, /interrupted/);
   } finally {
@@ -1056,6 +1059,7 @@ test("a message stored before a restart is delivered after it; a crash between i
 test("a thread YAAC has never held gets the one-time introduction before its first message", async () => {
   const { d, c, done } = await setup();
   try {
+    await c.request("discovery/caps", { opId: opId(), update: { enabled: false } });
     const a = await idleThread(d, c);
     const outside = d.core.allThreads().find((t) => t.record.native === "ext-terminal-1")!;
     await call(d, a, "send_message", { to: addressOf(d, outside.id), text: "/fake say hi from outside" });

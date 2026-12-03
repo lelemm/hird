@@ -110,7 +110,7 @@ export class ClientSession implements SessionHandler, ClientLink {
         return core.channels.inbox();
       case METHODS.INBOX_RESPOND:
         return core.ops.run(method, p.opId, async () => {
-          core.channels.respond(undefined, str(p, "requestId"), p.response, this);
+          await core.channels.respond(undefined, str(p, "requestId"), p.response, this);
           return {};
         });
       case METHODS.PING:

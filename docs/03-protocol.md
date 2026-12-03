@@ -488,6 +488,11 @@ the harness itself, rather than being dropped.
 
 ### Request states
 
+A raised request is recorded in its recovery file, then committed in the journal, before it
+is shown, announced in the thread summary, or answerable. An automatic approval likewise
+waits for both files before contacting the harness. A crash before the journal barrier can
+leave a recoverable request in the recovery file. Recovery journals it before publishing it.
+
 A request item is always in exactly one of these states:
 
 | State | Meaning |
@@ -664,6 +669,10 @@ yaacd:  { mode: "replay", epoch: 3, fromSeq: 399, headSeq: 431, control: "free" 
   it is valid at, and its page cursor stays bound to that snapshot. `yaacd` then delivers events
   strictly after that position. Events that arrive while the UI is still paging are neither
   lost nor applied twice.
+- **Durable events publish in sequence.** Each journal assigns positions in arrival order.
+  Replay and subscribers end at the first pending durability barrier, including when an ordinary
+  event follows a durable request. A shared sync applies to one file. Tool output previews
+  reference a synced spool revision. Trimming keeps those revisions' references for `item/read`.
 - **The client commits atomically.** The host cache stores a thread's items and its position
   in one transaction, so a crash cannot leave "data at 410, position at 398" or the reverse.
 - `thread/ack { threadId, epoch, seq }` tells `yaacd` how far this client has durably got.

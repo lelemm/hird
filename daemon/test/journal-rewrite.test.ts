@@ -443,7 +443,7 @@ test("a killed inherited seal resumes data barriers for only the unsealed replay
     fs.writeFileSync(file, JSON.stringify(meta));
   }
   const env = { YAAC_FAKE_PROVIDER: "0", YAAC_CODEX_PROVIDER: "0", YAAC_CLAUDE_PROVIDER: "0" };
-  const child = spawnSync(process.execPath, ["--no-turbofan", "--input-type=module", "-e", `
+  const child = spawnSync(process.execPath, ["--no-turbofan", "--no-maglev", "--input-type=module", "-e", `
     import fs from 'node:fs';
     import { startDaemon } from ${JSON.stringify(new URL("./helpers.js", import.meta.url).href)};
     import { Persistence } from ${JSON.stringify(new URL("../src/util/persist.js", import.meta.url).href)};

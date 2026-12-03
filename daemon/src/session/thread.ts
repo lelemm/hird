@@ -24,7 +24,7 @@ import type {
   TurnOrigin,
   WorktreeRef,
 } from "../protocol/generated/types.js";
-import type { ExternalControl, MeshInputMessage, NativeId, TurnOverrides } from "../providers/types.js";
+import type { ExternalControl, MeshInputMessage, NativeId, RaisedRequest, TurnOverrides } from "../providers/types.js";
 import { Journal, type JournalOptions } from "./journal.js";
 import type { Projection } from "./items.js";
 import { sha256Hex } from "../util/fsx.js";
@@ -178,6 +178,8 @@ export interface RequestRecord {
   itemId: string;
   turnId: TurnId;
   requestKind: string;
+  /** Enough to rebuild the display item if the request snapshot outlived its journal append. */
+  raised?: { request: RaisedRequest; blocking: boolean; at: string };
   state: RequestState;
   secretQuestions: string[];
   /** Only stored when the original tool approval was eligible for P342. */
@@ -222,9 +224,12 @@ export interface Work {
 
 export interface OutputTrack {
   file: string;
+  version: string;
   bytes: number;
+  sealedBytes: number;
   headBytes: number;
   truncated: boolean;
+  failure?: { error: unknown };
 }
 
 export function threadDirName(id: string): string {
@@ -254,6 +259,7 @@ export class ThreadRuntime {
   pendingDeltaBytes = 0;
   flushTimer: NodeJS.Timeout | null = null;
   outputs = new Map<string, OutputTrack>();
+  nativeOutputVersions = new Map<string, string>();
   interruptReason: "update" | null = null;
   effective: ThreadEffective | null = null;
   deleted = false;
@@ -305,8 +311,11 @@ export class ThreadRuntime {
     return runtime;
   }
 
-  saveRequests(): void {
-    if (!this.deleted) this.persistence.replaceSync(path.join(this.dir, "requests.json"), "thread/requests.json", JSON.stringify([...this.requests.values()]));
+  saveRequests(next: RequestRecord): Promise<void> {
+    if (this.deleted) return Promise.reject(new Error("thread was removed"));
+    const records = [...this.requests.values()].filter((record) => record.requestId !== next.requestId);
+    records.push(next);
+    return this.persistence.replaceStream(path.join(this.dir, "requests.json"), "thread/requests.json", requestSnapshot(records));
   }
 
   loadRequests(): void {
@@ -314,7 +323,9 @@ export class ThreadRuntime {
     const list = recoveryJson<RequestRecord[]>(file);
     if (list === undefined) return;
     if (!Array.isArray(list) || list.some((record) => !recoveryObject(record) || typeof record.requestId !== "string"
-      || typeof record.itemId !== "string" || typeof record.state !== "string")) {
+      || typeof record.itemId !== "string" || typeof record.state !== "string"
+      || (record.raised !== undefined && (!recoveryObject(record.raised) || !recoveryObject(record.raised.request)
+        || record.raised.request.requestKind !== record.requestKind || typeof record.raised.blocking !== "boolean" || typeof record.raised.at !== "string")))) {
       throw new RecoveryError(file, "invalid request records");
     }
     for (const record of list) {
@@ -354,4 +365,14 @@ export class ThreadRuntime {
     // A held (stopped) thread starts nothing by itself; a claimed one waits for its `now` input.
     return !this.deleted && !this.record.metadataPending && !this.activeTurn && !this.dispatching && !this.external.external && !this.record.hold && !this.claimed;
   }
+}
+
+function* requestSnapshot(records: readonly RequestRecord[]): Generator<string> {
+  yield "[";
+  let separator = "";
+  for (const record of records) {
+    yield separator + JSON.stringify(record);
+    separator = ",";
+  }
+  yield "]\n";
 }

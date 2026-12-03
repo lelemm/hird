@@ -27,7 +27,11 @@ export interface EntryMeta {
   driver?: string | null;
   /** Another program holds the thread, for `controlChanged`. */
   external?: boolean;
+  /** Local spool revision for a tool preview whose complete output is kept on disk. */
+  output?: OutputReference;
 }
+
+interface OutputReference { version: string; bytes: number }
 
 export interface JournalEntry {
   seq: number;
@@ -55,6 +59,8 @@ interface MetaFile {
   acks?: AckPositions;
   /** Identifies the surviving replay inodes after a complete data and name seal. */
   sealedInodes?: { primary: string | null; fallback: string | null };
+  /** File references whose item records were removed by a journal trim. */
+  outputs?: Record<string, OutputReference>;
 }
 
 // The legacy reader uses this lease like any other client cursor. It preserves the
@@ -100,6 +106,8 @@ export interface JournalOptions {
 interface PendingEntry {
   entry: JournalEntry;
   bytes: number;
+  line?: string;
+  prerequisite?: Promise<void>;
   resolve?: (entry: JournalEntry) => void;
   reject?: (error: unknown) => void;
 }
@@ -142,6 +150,7 @@ export class Journal {
   private inheritedSeal = false;
   private pending: PendingEntry[] = [];
   private syncTask?: Promise<void>;
+  private syncing = false;
   private writes = 0;
   private readonly notifications: JournalEntry[] = [];
   private notifying = false;
@@ -183,6 +192,9 @@ export class Journal {
     }
     if (meta.acks !== undefined) validateAcks(metaFile, meta.acks);
     if (meta.sealedInodes !== undefined && !validSeal(meta.sealedInodes)) throw new RecoveryError(metaFile, "invalid journal seal");
+    if (meta.outputs !== undefined && (!recoveryObject(meta.outputs) || !Object.values(meta.outputs).every(validOutputReference))) {
+      throw new RecoveryError(metaFile, "invalid retained tool output references");
+    }
     if (!primary && !fallback && meta.headSeq > 0) throw new RecoveryError(eventsFile, "both journal data files are missing");
     const shutdownAcks = meta.acks;
     delete meta.acks;
@@ -308,6 +320,7 @@ export class Journal {
         || typeof value.event.type !== "string") throw new Error("invalid journal event");
       const entry = value as unknown as JournalEntry;
       if (!natural(lastSeqOf(entry)) || lastSeqOf(entry) < entry.seq) throw new Error("invalid journal range");
+      if (entry.meta?.output !== undefined && !validOutputReference(entry.meta.output)) throw new Error("invalid tool output reference");
       if (alreadyMerged && lastSeqOf(entry) <= lastSeqOf(alreadyMerged)) return;
       const previous = this.list.at(-1);
       if (previous && entry.seq <= lastSeqOf(previous)) throw new Error("overlapping journal ranges");
@@ -380,6 +393,10 @@ export class Journal {
     return this.inheritedSeal && !this.closed;
   }
 
+  get needsSeal(): boolean {
+    return !this.closed && (this.checkpointDirty || !!this.appendFailure || this.unsyncedFiles.size > 0 || this.unpublishedName);
+  }
+
   /** Events at or below this have been dropped; a position below it gets a reset. */
   get trimmedThrough(): number {
     return this.meta.trimmedThrough;
@@ -403,6 +420,12 @@ export class Journal {
     return this.list;
   }
 
+  outputReference(itemId: string): OutputReference | undefined {
+    const latest = this.list.findLast(({ event }) => "item" in event && event.item.kind === "toolCall" && event.item.id === itemId);
+    if (latest) return latest.meta?.output;
+    return this.meta.outputs && Object.hasOwn(this.meta.outputs, itemId) ? this.meta.outputs[itemId] : undefined;
+  }
+
   onAppend(listener: (entry: JournalEntry) => void): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
@@ -417,19 +440,21 @@ export class Journal {
     return this.writeEntry(event, meta, durable).entry;
   }
 
-  /** Allocates and writes now, returning the entry only after its file's barrier publishes it. */
-  appendDurable(event: ThreadEvent, meta?: EntryMeta): Promise<JournalEntry> {
+  /** Reserves a position now. A prerequisite delays the write and its dependent suffix. */
+  appendDurable(event: ThreadEvent, meta?: EntryMeta, prerequisite?: Promise<void>): Promise<JournalEntry> {
     return new Promise((resolve, reject) => {
       if (!this.opts.persistence) {
-        resolve(this.append(event, meta, true));
+        if (prerequisite) void prerequisite.then(() => resolve(this.append(event, meta, true))).catch(reject);
+        else resolve(this.append(event, meta, true));
         return;
       }
-      this.writeEntry(event, meta, false, { resolve, reject });
+      void prerequisite?.catch(() => {});
+      this.writeEntry(event, meta, false, { resolve, reject, prerequisite });
     });
   }
 
   private writeEntry(event: ThreadEvent, meta: EntryMeta | undefined, durable: boolean,
-    deferred?: Required<Pick<PendingEntry, "resolve" | "reject">>,
+    deferred?: Required<Pick<PendingEntry, "resolve" | "reject">> & Pick<PendingEntry, "prerequisite">,
   ): PendingEntry {
     this.assertOpen();
     const entry: JournalEntry = { seq: (this.pending.at(-1)?.entry.seq ?? this.meta.headSeq) + 1, event };
@@ -440,19 +465,16 @@ export class Journal {
     const bytes = Buffer.byteLength(line, "utf8");
     const queued = deferred !== undefined || this.pending.length > 0;
     if (queued && !this.opts.persistence!.reserve(bytes)) throw new Error("journal persistence queue is full or stopping");
-    // Even a failed write may have left data in this inode.
-    this.unsyncedFiles.add(writer.file);
+    const waiting = deferred?.prerequisite !== undefined || this.pending.at(-1)?.line !== undefined;
     try {
-      if (this.usingFallback && this.unsyncedFiles.has(this.eventsFile)) this.syncClosedFile(this.eventsFile);
-      writeCompleteSync(writer.fd, line, writer.file);
-      this.writes++;
+      if (!waiting) this.writeLine(writer, line);
       if (!queued && (durable || this.usingFallback)) this.syncData(writer.file, writer.fd);
     } catch (error) {
       if (queued) this.opts.persistence!.release(bytes);
       this.fence(error);
       throw error;
     }
-    const written = { entry, bytes, ...deferred };
+    const written = { entry, bytes, ...(waiting ? { line } : {}), ...deferred };
     if (queued) {
       this.pending.push(written);
       this.scheduleSync();
@@ -461,6 +483,14 @@ export class Journal {
       this.checkCeiling();
     }
     return written;
+  }
+
+  private writeLine(writer: { file: string; fd: number }, line: string): void {
+    // Even a failed write may have left data in this inode.
+    this.unsyncedFiles.add(writer.file);
+    if (this.usingFallback && this.unsyncedFiles.has(this.eventsFile)) this.syncClosedFile(this.eventsFile);
+    writeCompleteSync(writer.fd, line, writer.file);
+    this.writes++;
   }
 
   private publish(records: readonly PendingEntry[]): void {
@@ -501,15 +531,29 @@ export class Journal {
     this.syncTask = new Promise<void>((resume) => setImmediate(resume)).then(async () => {
       const writer = this.writer;
       if (!writer || this.appendFailure || !this.pending.length) return;
-      const count = this.pending.length;
-      const writes = this.writes;
+      const batch = [...this.pending];
       const persistence = this.opts.persistence!;
       try {
-        await persistence.syncOpenFile(writer.fd, "journal/events.jsonl", this.unpublishedName ? this.dir : undefined);
+        this.syncing = true;
+        let writes: number;
+        try {
+          for (const record of batch) {
+            if (record.prerequisite) await record.prerequisite;
+            if (this.appendFailure) return;
+            if (record.line !== undefined) {
+              this.writeLine(writer, record.line);
+              record.line = undefined;
+            }
+          }
+          writes = this.writes;
+          await persistence.syncOpenFile(writer.fd, "journal/events.jsonl", this.unpublishedName ? this.dir : undefined);
+        } finally {
+          this.syncing = false;
+        }
         if (this.appendFailure) return;
         if (this.writes === writes) this.unsyncedFiles.delete(writer.file);
         this.unpublishedName = false;
-        const batch = this.pending.splice(0, count);
+        this.pending.splice(0, batch.length);
         for (const record of batch) persistence.release(record.bytes);
         this.publish(batch);
         for (const record of batch) record.resolve?.(record.entry);
@@ -606,7 +650,7 @@ export class Journal {
           const through = lastSeqOf(last);
           const state = this.itemStateAt(id, through);
           if (state) {
-            out.push({ seq: e.seq, through, event: { type: "itemUpdated", item: state, throughSeq: through } });
+            out.push({ seq: e.seq, through, event: { type: "itemUpdated", item: state, throughSeq: through }, ...(last.meta ? { meta: last.meta } : {}) });
             folded += j - i - 1;
             i = j;
             continue;
@@ -782,7 +826,7 @@ export class Journal {
    */
   private rewrite(entries: JournalEntry[]): boolean {
     this.assertOpen();
-    if (this.syncTask || this.appendFailure || Date.now() < this.rewriteRetryAt) return false;
+    if (this.syncing || this.pending.length || this.appendFailure || Date.now() < this.rewriteRetryAt) return false;
     const lines = entries.map((e) => `${JSON.stringify(e)}\n`);
     const tmp = `${this.eventsFile}.tmp`;
     try {
@@ -793,8 +837,10 @@ export class Journal {
       } finally {
         fsio.closeSync(fd);
       }
-      // Persist the head before a swap can remove its last entry.
-      if (entries.length === 0) {
+      // Retain references to full outputs and the head before dropping their last replay records.
+      const trim = this.indexAfter(entries[0] ? entries[0].seq - 1 : this.headSeq);
+      const changedOutputs = this.retainTrimmedOutputs(trim);
+      if (entries.length === 0 || changedOutputs) {
         this.writeMeta();
         this.syncNames();
       }
@@ -855,6 +901,22 @@ export class Journal {
     return swapped;
   }
 
+  private retainTrimmedOutputs(trim: number): boolean {
+    let outputs: Record<string, OutputReference> | undefined;
+    for (let i = 0; i < trim; i++) {
+      const { event, meta } = this.list[i]!;
+      if (!("item" in event) || event.item.kind !== "toolCall") continue;
+      const id = event.item.id;
+      if (!meta?.output && !Object.hasOwn(outputs ?? this.meta.outputs ?? {}, id)) continue;
+      outputs ??= Object.assign(Object.create(null), this.meta.outputs);
+      if (meta?.output) outputs![id] = meta.output;
+      else delete outputs![id];
+    }
+    if (!outputs) return false;
+    this.meta.outputs = outputs;
+    return true;
+  }
+
   private scheduleAppendRecovery(): void {
     if (this.retryAppend || this.closed || this.appendFailure) return;
     this.retryAppend = setTimeout(() => {
@@ -891,8 +953,10 @@ export class Journal {
 
   private writeMeta(): void {
     this.assertOpen();
-    writeJsonAtomic(this.metaFile, this.meta);
-    this.unpublishedName = true;
+    const owner = this.owner;
+    if (owner) owner.replaceSync(this.metaFile, "journal/meta.json", JSON.stringify(this.meta));
+    else writeJsonAtomic(this.metaFile, this.meta);
+    this.unpublishedName = !owner;
     this.checkpointDirty = true;
   }
 
@@ -921,8 +985,8 @@ export class Journal {
   }
 
   /** An inherited legacy journal owes every replay inode and its metadata name a barrier. */
-  async closeInherited(persistence: Persistence): Promise<boolean> {
-    if (!this.inheritedSeal || this.closed) return this.close();
+  async closeDurably(persistence: Persistence): Promise<boolean> {
+    if (!this.needsSeal) return this.close();
     if (this.syncTask) throw new Error("drain journal barriers before closing");
     this.closed = true;
     clearTimeout(this.retryAppend);
@@ -936,17 +1000,17 @@ export class Journal {
       for (const file of files) {
         const handle = await fs.promises.open(file, "r+");
         try {
-          await persistence.syncOpenFile(handle.fd, "journal inherited replay");
+          await persistence.syncOpenFile(handle.fd, this.inheritedSeal ? "journal inherited replay" : "journal/events.jsonl");
         } finally {
           await handle.close();
         }
       }
-      await persistence.replaceStream(this.metaFile, "journal inherited metadata", [JSON.stringify(this.metadataForClose())]);
+      await persistence.replaceStream(this.metaFile, this.inheritedSeal ? "journal inherited metadata" : "journal/meta.json", [JSON.stringify(this.metadataForClose())]);
       this.unsyncedFiles.clear();
       this.unpublishedName = false;
       return true;
     } catch (error) {
-      this.opts.log?.(`journal ${this.dir}: could not seal inherited replay: ${(error as Error).message}`);
+      this.opts.log?.(`journal ${this.dir}: could not seal replay: ${(error as Error).message}`);
       return false;
     } finally {
       this.closeFd();
@@ -1015,4 +1079,8 @@ function replayInode(file: string): string | null {
 
 function validSeal(value: unknown): boolean {
   return recoveryObject(value) && [value.primary, value.fallback].every((identity) => identity === null || typeof identity === "string");
+}
+
+function validOutputReference(value: unknown): value is OutputReference {
+  return recoveryObject(value) && typeof value.version === "string" && value.version.length <= 128 && natural(value.bytes);
 }

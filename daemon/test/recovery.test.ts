@@ -13,14 +13,175 @@ import { listenExclusive, SealBusy, socketPathFor, WriterBusy } from "../src/ses
 import { threadDirName } from "../src/session/thread.js";
 import { UploadStore } from "../src/session/uploads.js";
 import { writeAtomic } from "../src/util/fsx.js";
+import { Persistence } from "../src/util/persist.js";
 import { recoveryBytes } from "../src/util/recovery.js";
-import { client, fakeOf, startDaemon, startThread, tmpHome, waitTurnDone } from "./helpers.js";
+import { client, fakeOf, opId, startDaemon, startThread, text, tmpHome, until, waitTurnDone } from "./helpers.js";
 
 function gate(): { promise: Promise<void>; resolve: () => void } {
   let resolve!: () => void;
   const promise = new Promise<void>((done) => { resolve = done; });
   return { promise, resolve };
 }
+
+test("a turn awaiting its journal barrier is absent from the roster and subscription state", async (t) => {
+  const home = tmpHome();
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const d = await startDaemon(home);
+  const c = await client(d);
+  const entered = gate();
+  const release = gate();
+  const sync = Persistence.prototype.syncOpenFile;
+  try {
+    const { threadId } = await startThread(c, "/fake say ready");
+    const rt = d.core.thread(threadId)!;
+    await until(() => !rt.activeTurn);
+    const journal = rt.journal!;
+    const position = journal.headSeq;
+    const inode = fs.statSync(path.join(journal.dir, "events.jsonl"));
+    let once = false;
+    Persistence.prototype.syncOpenFile = async function(fd, kind, dir) {
+      const target = fs.fstatSync(fd);
+      if (!once && target.ino === inode.ino && target.dev === inode.dev && kind === "journal/events.jsonl") {
+        once = true;
+        entered.resolve();
+        await release.promise;
+      }
+      return sync.call(this, fd, kind, dir);
+    };
+    const start = c.request("turn/start", { opId: opId(), threadId, input: text("/fake stall") });
+    await entered.promise;
+    assert.ok(rt.activeTurn, "the provider already accepted the turn");
+    assert.equal(d.core.summaryOf(rt).turnActive, false);
+    assert.equal(d.core.summaryOf(rt).state, "idle");
+    const subscribed = await c.request("thread/subscribe", { threadId, epoch: journal.epoch, afterSeq: position });
+    assert.equal(subscribed.activeTurn, undefined);
+    assert.equal(subscribed.headSeq, position);
+    release.resolve();
+    await start;
+    assert.equal(d.core.summaryOf(rt).turnActive, true);
+  } finally {
+    release.resolve();
+    Persistence.prototype.syncOpenFile = sync;
+    await c.close();
+    await d.stop("test cleanup");
+  }
+});
+
+test("tool output references wait for the spool and survive trimming and recovery", async (t) => {
+  const home = tmpHome();
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  let d = await startDaemon(home);
+  let c = await client(d);
+  const entered = gate();
+  const release = gate();
+  const oldSync = Persistence.prototype.syncOpenFile;
+  try {
+    const { threadId, turnId } = await startThread(c, "/fake say seed");
+    const rt = d.core.thread(threadId)!;
+    await until(() => !rt.activeTurn);
+    const journal = rt.journal!;
+    await c.request("thread/subscribe", { threadId, epoch: journal.epoch, afterSeq: journal.headSeq });
+    const tool = { id: "spooled-tool", kind: "toolCall", tool: "command", title: "demo", turnId, status: "inProgress" } as const;
+    const text = "x".repeat(32768) + "Ω-end";
+    Persistence.prototype.syncOpenFile = async function(fd, kind, dir) {
+      if (kind === "tool output spool") {
+        entered.resolve();
+        await release.promise;
+      }
+      return oldSync.call(this, fd, kind, dir);
+    };
+    const events = fakeOf(d).events;
+    events.emit({ type: "itemStarted", thread: rt.record.native, item: tool });
+    events.emit({ type: "itemDelta", thread: rt.record.native, itemId: tool.id, field: "output", delta: text });
+    events.emit({ type: "itemCompleted", thread: rt.record.native, item: { ...tool, status: "completed" } });
+    await entered.promise;
+    await c.request("ping");
+    assert.equal(journal.outputReference(tool.id), undefined);
+    assert.equal(c.events(threadId).some(({ event }) => event.type === "itemCompleted" && event.item.id === tool.id), false);
+    release.resolve();
+    await c.waitEvent(({ event }) => event.type === "itemCompleted" && event.item.id === tool.id, "published tool output");
+    assert.equal(journal.outputReference(tool.id)?.bytes, Buffer.byteLength(text));
+    const read = () => c.request("item/read", { threadId, itemId: tool.id, offset: 32768, maxBytes: 100 });
+    assert.equal((await read()).data, "Ω-end");
+    await journal.drain();
+    journal.trimThrough(journal.headSeq);
+    assert.equal(journal.entries().length, 0);
+    assert.equal((await read()).data, "Ω-end");
+    await c.close();
+    await d.stop("seal trimmed output references");
+    d = await startDaemon(home);
+    c = await client(d);
+    assert.equal((await read()).data, "Ω-end");
+  } finally {
+    release.resolve();
+    Persistence.prototype.syncOpenFile = oldSync;
+    await c.close();
+    await d.stop("test cleanup");
+  }
+});
+
+test("a reused image must match its durable blob before returning an upload reference", (t) => {
+  const dir = tmpHome();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const store = new UploadStore(dir);
+  const bytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1]);
+  const image = store.storeToolImage(bytes, "test.png")!;
+  const meta = store.meta(image.uploadId)!;
+  const blob = path.join(store.root, "blobs", meta.sha256);
+  const replacement = Buffer.from(bytes);
+  replacement[replacement.length - 1] = 2;
+  fs.renameSync(blob, `${blob}.previous`);
+  fs.writeFileSync(blob, replacement);
+  assert.throws(() => store.storeToolImage(bytes, "test.png"), /does not match its recorded hash/);
+  assert.throws(() => store.begin({ name: "test.png", size: bytes.length, sha256: meta.sha256 }, {}), /does not match its recorded hash/);
+  assert.deepEqual(fs.readFileSync(blob), replacement);
+  assert.deepEqual(store.meta(image.uploadId), meta);
+});
+
+test("an uncertain tool-output revision cannot replace the last published output", async (t) => {
+  const home = tmpHome();
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  let daemon = await startDaemon(home);
+  let connection = await client(daemon);
+  const staged = gate();
+  const fail = gate();
+  const write = Persistence.prototype.replaceStream;
+  try {
+    const { threadId, turnId } = await startThread(connection, "/fake say ready");
+    const rt = daemon.core.thread(threadId)!;
+    await until(() => !rt.activeTurn);
+    const item = { id: "tool-revision", kind: "toolCall", title: "demo", tool: "command", status: "completed", turnId } as const;
+    const event = (output: string) => fakeOf(daemon).events.emit({ type: "itemCompleted", thread: rt.record.native, item: { ...item, output } });
+    event("a".repeat(32768));
+    await until(() => rt.journal?.outputReference(item.id));
+    const original = rt.journal!.outputReference(item.id);
+    Persistence.prototype.replaceStream = async function(file, kind, parts) {
+      await write.call(this, file, kind, parts);
+      if (kind === "tool output spool") {
+        staged.resolve();
+        await fail.promise;
+        throw Object.assign(new Error("injected output publication failure"), { code: "ENOSPC" });
+      }
+    };
+    event("b".repeat(32768));
+    await staged.promise;
+    const read = () => connection.request("item/read", { threadId, itemId: item.id, maxBytes: 1 });
+    assert.equal((await read()).data, "a");
+    assert.deepEqual(rt.journal!.outputReference(item.id), original);
+    fail.resolve();
+    await connection.close();
+    await daemon.stop("test storage failure");
+    assert.match(readLoadReport(home), /requires a verified clean stop/);
+    daemon = await startDaemon(home);
+    connection = await client(daemon);
+    assert.equal((await read()).data, "a");
+  } finally {
+    fail.resolve();
+    Persistence.prototype.replaceStream = write;
+    await connection.close();
+    await daemon.stop("test cleanup");
+  }
+});
 
 test("a disconnected client's admitted operation retains ownership through its durable outcome", async (t) => {
   const home = tmpHome();
@@ -219,7 +380,7 @@ test("a provider question and subsequent output reach the journal while shutdown
       request: { requestKind: "question", questions: [] }, blocking: true });
     provider.events.emit({ type: "itemCompleted", thread: rt.record.native,
       item: { id: "during-stop-output", kind: "agentMessage", status: "completed", turnId, text: "final output" } });
-    assert.ok(rt.requests.has("during-stop"));
+    await until(() => rt.requests.has("during-stop"), "the question reaches its barriers while the op log is held");
     release.resolve();
     await Promise.all([op, stop]);
     assert.match(fs.readFileSync(path.join(rt.dir, "requests.json"), "utf8"), /during-stop/);
