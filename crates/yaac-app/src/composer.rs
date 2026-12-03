@@ -1340,7 +1340,7 @@ fn choice_menu<T: Clone + PartialEq>(
         app.ui.toggle_menu(menu.clone());
     }
     let mut open = app.ui.menu.as_ref() == Some(menu);
-    crate::ux_side::placed(crate::widgets::menu_popup(egui::Popup::from_response(&r), &p), r.rect)
+    if let Some(shown) = crate::ux_side::placed(crate::widgets::menu_popup(egui::Popup::from_response(&r), &p), r.rect)
         .kind(egui::PopupKind::Menu)
         .open_bool(&mut open)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
@@ -1356,7 +1356,9 @@ fn choice_menu<T: Clone + PartialEq>(
                 actions.push(on_pick(choice.options[i].0.clone()));
             }
             scope.finish(ui);
-        });
+        }) {
+        crate::anchors::record(ui.ctx(), format!("menu.surface.{}", format!("composer.{anchor}")), crate::anchors::Anchor { visual: shown.response.rect, hit: None, text: None });
+    }
     if !open && app.ui.menu.as_ref() == Some(menu) {
         app.ui.menu = None;
     }
@@ -1416,7 +1418,7 @@ fn control_row(ui: &mut egui::Ui, app: &mut YaacApp, row: &ControlRow, target: &
                 app.ui.toggle_menu(Menu::Model);
             }
             let mut open = app.ui.menu == Some(Menu::Model);
-            crate::ux_side::placed(crate::widgets::menu_popup(egui::Popup::from_response(&r), &p), r.rect)
+            if let Some(shown) = crate::ux_side::placed(crate::widgets::menu_popup(egui::Popup::from_response(&r), &p), r.rect)
                 .kind(egui::PopupKind::Menu)
                 .open_bool(&mut open)
                 .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
@@ -1431,7 +1433,9 @@ fn control_row(ui: &mut egui::Ui, app: &mut YaacApp, row: &ControlRow, target: &
                         };
                         let (hr, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), yaac_core::design::menu::HEADER), egui::Sense::hover());
                         let hg = ui.fonts_mut(|f| f.layout_no_wrap(header, theme::ui(tx::CAPTION.size), p.text2));
-                        ui.painter().galley(egui::pos2(hr.left() + yaac_core::design::row::PAD_X, hr.center().y - hg.size().y / 2.0), hg, p.text2);
+                        let hpos = egui::pos2(hr.left() + yaac_core::design::row::PAD_X, hr.center().y - hg.size().y / 2.0);
+                        crate::anchors::record(ui.ctx(), format!("menu.header.composer.model.{}", g.instance), crate::anchors::Anchor { visual: hr, hit: None, text: Some(egui::Rect::from_min_size(hpos, hg.size())) });
+                        ui.painter().galley(hpos, hg, p.text2);
                         if g.reason.is_some() {
                             continue;
                         }
@@ -1452,7 +1456,9 @@ fn control_row(ui: &mut egui::Ui, app: &mut YaacApp, row: &ControlRow, target: &
                         ui.add_space(space::XS);
                     }
                     scope.finish(ui);
-                });
+                }) {
+                crate::anchors::record(ui.ctx(), format!("menu.surface.{}", "composer.model".to_owned()), crate::anchors::Anchor { visual: shown.response.rect, hit: None, text: None });
+            }
             if !open && app.ui.menu == Some(Menu::Model) {
                 app.ui.menu = None;
             }
@@ -1475,7 +1481,7 @@ fn control_row(ui: &mut egui::Ui, app: &mut YaacApp, row: &ControlRow, target: &
                     app.ui.toggle_menu(Menu::Speed);
                 }
                 let mut open = app.ui.menu == Some(Menu::Speed);
-                crate::ux_side::placed(crate::widgets::menu_popup(egui::Popup::from_response(&trigger), &p), trigger.rect)
+                if let Some(shown) = crate::ux_side::placed(crate::widgets::menu_popup(egui::Popup::from_response(&trigger), &p), trigger.rect)
                     .kind(egui::PopupKind::Menu).open_bool(&mut open).close_behavior(egui::PopupCloseBehavior::CloseOnClick)
                     .show(|ui| {
                         let mut scope = crate::ux_side::MenuScope::begin(ui, trigger.id.with("menu-keys"), trigger.id);
@@ -1486,7 +1492,9 @@ fn control_row(ui: &mut egui::Ui, app: &mut YaacApp, row: &ControlRow, target: &
                             actions.push(Action::ChooseSpeed(draft.clone(), options[i]));
                         }
                         scope.finish(ui);
-                    });
+                    }) {
+                    crate::anchors::record(ui.ctx(), format!("menu.surface.{}", "composer.speed".to_owned()), crate::anchors::Anchor { visual: shown.response.rect, hit: None, text: None });
+                }
                 if !open && app.ui.menu == Some(Menu::Speed) {
                     app.ui.menu = None;
                 }
@@ -1546,8 +1554,10 @@ fn control_row(ui: &mut egui::Ui, app: &mut YaacApp, row: &ControlRow, target: &
             }
         }
     });
+    // The occupied bounds: from the row's start through its last control (both lines when it
+    // wraps), not the space it was given.
     let r = wrapped.response.rect;
-    let full = egui::Rect::from_min_max(egui::pos2(ui.max_rect().left(), r.top()), egui::pos2(ui.max_rect().right(), r.bottom()));
+    let full = egui::Rect::from_min_max(egui::pos2(ui.max_rect().left(), r.top()), r.max);
     crate::anchors::record(ui.ctx(), "composer.controls", crate::anchors::Anchor { visual: full, hit: None, text: None });
 }
 
@@ -1622,7 +1632,7 @@ pub(crate) fn draft_view(ui: &mut egui::Ui, app: &mut YaacApp, id: u64, actions:
                 }
                 let mut open = app.ui.menu == Some(Menu::Project);
                 let groups = yaac_core::first_run::project_picker(&app.client.state, d.project.as_deref());
-                crate::ux_side::placed(crate::widgets::menu_popup(egui::Popup::from_response(&r), &p), r.rect).kind(egui::PopupKind::Menu).open_bool(&mut open).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+                if let Some(shown) = crate::ux_side::placed(crate::widgets::menu_popup(egui::Popup::from_response(&r), &p), r.rect).kind(egui::PopupKind::Menu).open_bool(&mut open).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
                     let mut scope = crate::ux_side::MenuScope::begin(ui, r.id.with("menu-keys"), r.id);
                     ui.set_width(MENU_INNER);
                     for g in &groups {
@@ -1632,7 +1642,9 @@ pub(crate) fn draft_view(ui: &mut egui::Ui, app: &mut YaacApp, id: u64, actions:
                         };
                         let (hr, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), yaac_core::design::menu::HEADER), egui::Sense::hover());
                         let hg = ui.fonts_mut(|f| f.layout_no_wrap(header, theme::ui(tx::CAPTION.size), p.text2));
-                        ui.painter().galley(egui::pos2(hr.left() + yaac_core::design::row::PAD_X, hr.center().y - hg.size().y / 2.0), hg, p.text2);
+                        let hpos = egui::pos2(hr.left() + yaac_core::design::row::PAD_X, hr.center().y - hg.size().y / 2.0);
+                        crate::anchors::record(ui.ctx(), format!("menu.header.composer.project.{}", g.target), crate::anchors::Anchor { visual: hr, hit: None, text: Some(egui::Rect::from_min_size(hpos, hg.size())) });
+                        ui.painter().galley(hpos, hg, p.text2);
                         let rows: Vec<_> = g.projects.iter().map(|x| (x.name.clone(), x.selected, None, true, format!("project:{}", x.id))).collect();
                         if let Some(i) = menu_rows(ui, &p, &rows, &mut scope) {
                             actions.push(Action::DraftProject(id, g.projects[i].id.clone()));
@@ -1650,7 +1662,9 @@ pub(crate) fn draft_view(ui: &mut egui::Ui, app: &mut YaacApp, id: u64, actions:
                         ui.close();
                     }
                     scope.finish(ui);
-                });
+                }) {
+                    crate::anchors::record(ui.ctx(), format!("menu.surface.{}", "composer.project".to_owned()), crate::anchors::Anchor { visual: shown.response.rect, hit: None, text: None });
+                }
                 if !open && app.ui.menu == Some(Menu::Project) {
                     app.ui.menu = None;
                 }
@@ -1664,7 +1678,7 @@ pub(crate) fn draft_view(ui: &mut egui::Ui, app: &mut YaacApp, id: u64, actions:
                         app.ui.toggle_menu(Menu::DraftWorktree);
                     }
                     let mut open = app.ui.menu == Some(Menu::DraftWorktree);
-                    crate::ux_side::placed(crate::widgets::menu_popup(egui::Popup::from_response(&r), &p), r.rect)
+                    if let Some(shown) = crate::ux_side::placed(crate::widgets::menu_popup(egui::Popup::from_response(&r), &p), r.rect)
                         .kind(egui::PopupKind::Menu).open_bool(&mut open)
                         .close_behavior(egui::PopupCloseBehavior::CloseOnClick).show(|ui| {
                             let mut scope = crate::ux_side::MenuScope::begin(ui, r.id.with("menu-keys"), r.id);
@@ -1674,7 +1688,9 @@ pub(crate) fn draft_view(ui: &mut egui::Ui, app: &mut YaacApp, id: u64, actions:
                                 actions.push(Action::DraftWorktree(id, worktrees[i].0.root.clone()));
                             }
                             scope.finish(ui);
-                        });
+                        }) {
+                        crate::anchors::record(ui.ctx(), format!("menu.surface.{}", "composer.worktree".to_owned()), crate::anchors::Anchor { visual: shown.response.rect, hit: None, text: None });
+                    }
                     if !open && app.ui.menu == Some(Menu::DraftWorktree) {
                         app.ui.menu = None;
                     }

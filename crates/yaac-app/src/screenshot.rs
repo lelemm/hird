@@ -116,7 +116,14 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     // the project menu open (the draft's caption selectors).
     ("102h", "worked-expanded-hover-focus"),
     ("02f", "orchestrator-card-focus"),
-    ("08p", "new-thread-project-menu"),
+    // Menus open (forced), with WPF's ids: the id is the file name's prefix.
+    ("08@project", "new-thread-project-menu"),
+    ("08@effort", "new-thread-effort-menu"),
+    ("08@mode", "new-thread-mode-menu"),
+    ("101@agents", "worked-agents-menu"),
+    ("02@dock-menu", "orchestrator-dock-menu"),
+    ("28@card-menu", "agents-card-menu"),
+    ("36@usage", "sidebar-wide-usage"),
     ("103", "message-time"),
     ("104", "worked-failed"),
     ("110", "rate-limits"),
@@ -387,7 +394,11 @@ fn setup(app: &mut YaacApp, id: &str) {
     let id = match id {
         "102h" => "102",
         "02f" => "02",
-        "08p" => "08",
+        "08@project" | "08@effort" | "08@mode" => "08",
+        "101@agents" => "101",
+        "02@dock-menu" => "02",
+        "28@card-menu" => "28",
+        "36@usage" => "36",
         other => other,
     };
     app.ui.forced.clear();
@@ -417,7 +428,14 @@ fn setup(app: &mut YaacApp, id: &str) {
             });
             app.ui.focus_card = item.map(|i| yaac_core::copies::copy_id(&worker, &i));
         }
-        "08p" => app.ui.menu = Some(Menu::Project),
+        "08@project" => app.ui.menu = Some(Menu::Project),
+        "08@effort" => app.ui.menu = Some(Menu::Effort),
+        "08@mode" => app.ui.menu = Some(Menu::Mode),
+        "101@agents" => app.ui.menu = Some(Menu::Agents),
+        // CI integration's row menu in the docked panel and in the floating card.
+        "02@dock-menu" | "28@card-menu" => app.ui.menu = Some(Menu::Context(threads::ci())),
+        // The Usage and hub popover open.
+        "36@usage" => app.ui.limits_tip_force = Some("usage".into()),
         _ => {}
     }
 }

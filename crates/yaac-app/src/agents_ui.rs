@@ -472,7 +472,7 @@ pub(crate) fn agent_row_at(ui: &mut egui::Ui, app: &mut YaacApp, row: &AgentRow,
             } else if resp.clicked() {
                 actions.push(Action::Open(k.clone()));
             }
-            crate::sidebar::row_menu(ui, app, k, &resp, now, actions);
+            crate::sidebar::row_menu(ui, app, k, &resp, now, "sidebar.thread", actions);
         }
     }
     resp

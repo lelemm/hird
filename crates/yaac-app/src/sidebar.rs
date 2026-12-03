@@ -483,7 +483,7 @@ fn inbox_rows(ui: &mut egui::Ui, app: &YaacApp, side: Rect, top: f32, actions: &
 }
 
 /// The thread menu (D109) as flat menu entries: a separator becomes a gap between groups.
-pub(crate) fn thread_menu_entries(entries: &[MenuEntry]) -> (Vec<Entry>, Vec<Option<MenuAction>>) {
+pub(crate) fn thread_menu_entries(entries: &[MenuEntry], scope: &str) -> (Vec<Entry>, Vec<Option<MenuAction>>) {
     let mut out = Vec::new();
     let mut acts = Vec::new();
     for e in entries {
@@ -498,7 +498,7 @@ pub(crate) fn thread_menu_entries(entries: &[MenuEntry]) -> (Vec<Entry>, Vec<Opt
             }
         }
     }
-    out.push(Entry::Scope("sidebar.thread".into()));
+    out.push(Entry::Scope(scope.to_owned()));
     acts.push(None);
     (out, acts)
 }
@@ -513,7 +513,9 @@ pub(crate) fn menu_action_id(a: MenuAction) -> String {
 /// A row's context menu, attached to `resp`: opened by a right-click, Shift+F10 on the focused
 /// row, or its `⋯` (which sets `app.ui.menu` first); one at a time. Returns whether it is open
 /// (the row then keeps its hover colour, D108).
-pub(crate) fn row_menu(ui: &egui::Ui, app: &mut YaacApp, key: &yaac_core::ThreadKey, resp: &egui::Response, now: i64, actions: &mut Vec<Action>) -> bool {
+/// `scope` names it for the anchors (`sidebar.thread` wherever a thread row opens it: the
+/// sidebar, the strip, the dock, the card).
+pub(crate) fn row_menu(ui: &egui::Ui, app: &mut YaacApp, key: &yaac_core::ThreadKey, resp: &egui::Response, now: i64, scope: &str, actions: &mut Vec<Action>) -> bool {
     let shift_f10 = resp.has_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::F10));
     if resp.secondary_clicked() || shift_f10 {
         ux_side::set_menu_anchor(ui.ctx(), ux_side::opened_at(resp));
@@ -524,7 +526,7 @@ pub(crate) fn row_menu(ui: &egui::Ui, app: &mut YaacApp, key: &yaac_core::Thread
         return false;
     }
     let p = app.p;
-    let (entries, acts) = thread_menu_entries(&thread_menu(&app.client.state, key, now));
+    let (entries, acts) = thread_menu_entries(&thread_menu(&app.client.state, key, now), scope);
     let mut picked = None;
     ux_side::placed(ux_side::popup(egui::Popup::from_response(resp)), ux_side::menu_anchor(ui.ctx(), resp.rect))
         .kind(egui::PopupKind::Menu)
@@ -638,11 +640,13 @@ fn status(ui: &mut egui::Ui, app: &mut YaacApp, now: i64, room: Rect, actions: &
         popup = popup.open(true);
     }
     let mut demo = false;
-    popup.show(|ui| {
+    if let Some(shown) = popup.show(|ui| {
         ux_side::surface_frame(&p, space::S).show(ui, |ui| {
             demo = status_popover(ui, app, &panel, resp.id, actions);
         });
-    });
+    }) {
+        crate::anchors::record(ui.ctx(), "menu.surface.sidebar.usage", crate::anchors::Anchor { visual: shown.response.rect, hit: None, text: None });
+    }
     if demo {
         app.ui.toggle_menu(Menu::Demo);
         egui::Popup::close_id(ui.ctx(), popup_id);
@@ -667,7 +671,8 @@ pub(crate) fn status_popover(ui: &mut egui::Ui, app: &YaacApp, panel: &yaac_core
     };
     let head = |ui: &mut egui::Ui, s: &str| {
         let (r, _) = ui.allocate_exact_size(vec2(w, yaac_core::design::menu::HEADER), Sense::hover());
-        ux_side::put(ui.painter(), ux_side::galley(ui, s, ux::font(text::CAPTION), p.text2), r.left() + row::PAD_X, r.top(), r.height(), p.text2);
+        let t = ux_side::put(ui.painter(), ux_side::galley(ui, s, ux::font(text::CAPTION), p.text2), r.left() + row::PAD_X, r.top(), r.height(), p.text2);
+        crate::anchors::record(ui.ctx(), format!("menu.header.sidebar.usage.{}", s.to_lowercase()), crate::anchors::Anchor { visual: r, hit: None, text: Some(t) });
     };
     if !panel.groups.is_empty() {
         head(ui, "Usage");
@@ -712,7 +717,7 @@ pub(crate) fn status_popover(ui: &mut egui::Ui, app: &YaacApp, panel: &yaac_core
         what.push(true);
     }
     if app.demo.is_some() {
-        entries.push(Entry::Item(MenuRow::new("Play the story").id("status.playStory")));
+        entries.push(Entry::Item(MenuRow::new("Play the story").id("shell.story")));
         what.push(false);
     }
     let mut demo = false;
@@ -1259,7 +1264,7 @@ pub(crate) fn row(ui: &mut egui::Ui, app: &mut YaacApp, s: &Section, r: usize, r
     if app.ui.list_sel.len() >= 2 && app.ui.list_sel.contains(&key) {
         selection_menu(ui, app, &key, &resp, now, actions);
     } else {
-        row_menu(ui, app, &key, &resp, now, actions);
+        row_menu(ui, app, &key, &resp, now, "sidebar.thread", actions);
     }
 }
 
@@ -1297,7 +1302,7 @@ fn selection_menu(ui: &egui::Ui, app: &mut YaacApp, key: &yaac_core::ThreadKey, 
     }
     entries.push(Entry::Item(MenuRow::new(format!("Move selected ({n})…")).id("bulk.move")));
     entries.push(Entry::Gap);
-    entries.push(Entry::Item(MenuRow::new("Clear selection").trailing("Esc").id("bulk.clear")));
+    entries.push(Entry::Item(MenuRow::new("Clear selection").trailing("Esc").id("clearSelection")));
     entries.push(Entry::Scope("sidebar.bulk".into()));
     let mut picked = None;
     ux_side::placed(ux_side::popup(egui::Popup::from_response(resp)), ux_side::menu_anchor(ui.ctx(), resp.rect))
