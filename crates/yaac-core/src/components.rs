@@ -44,7 +44,7 @@ pub fn components(state: &AppState, window_build: &str) -> Vec<Component> {
         HelloOutcome::HubOutdated { hub_build } => Component {
             name: "Hub".into(),
             build: Some(hub_build.clone()),
-            status: ComponentStatus::Outdated("older than this window; it is replaced by this build's hub".into()),
+            status: ComponentStatus::Outdated("Older than this window. The hub needs an update to connect.".into()),
         },
         HelloOutcome::WindowOutdated { message } => {
             // The hub is the newer one: it is this window that is out of date.

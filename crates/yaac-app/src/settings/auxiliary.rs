@@ -233,7 +233,7 @@ pub(super) fn about(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
     };
     let view = model::about(
         &app.client.state,
-        crate::BUILD,
+        app.client.build(),
         &app.updater.check,
         release_status,
     );
