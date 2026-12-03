@@ -933,6 +933,9 @@ and the writer claim is released last. The load report includes the serving Node
 Failed initialization closes input sources and the persistence owner before releasing the
 same claim. A late cache result still belongs to the closed owner and cannot publish through
 it after a successor takes over.
+Provider-owned uploads use that same owner for blob and metadata publication. A finished
+Claude orphan poll checks its source again before translating history into transcript items
+or writing tool images. Claude query consumers finish under the old claim.
 
 Startup verifies existing journal replay data. A verified clean primary opens for append
 when it first receives an event. At shutdown an unchanged prior seal can be reused. Changes

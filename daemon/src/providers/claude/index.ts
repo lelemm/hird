@@ -492,6 +492,7 @@ export class ClaudeProvider implements HarnessProvider {
   private readonly orphans = new Map<NativeId, Orphan>();
   private scanSnapshot: { id: string; threads: NativeThreadInfo[] } | null = null;
   private disposed = false;
+  private disposing = false;
   /** Claude Code's configuration folder (where `projects/` is), as the last probe found it. */
   private configDir: string;
   /** The account and its rate-limit windows (D161). */
@@ -948,9 +949,11 @@ export class ClaudeProvider implements HarnessProvider {
   }
 
   async readThread(thread: NativeId, page: PageRequest): Promise<ItemPage> {
+    if (this.disposing) throw new Error("the Claude Code provider is stopping");
     const sdk = await this.sdk();
     const sub = parseSubagentNative(thread);
     const messages = sub ? await sdk.getSubagentMessages(sub.sessionId, sub.agentId) : await sdk.getSessionMessages(thread);
+    if (this.disposing) throw new Error("the Claude Code provider is stopping");
     const start = Math.max(0, Number.parseInt(page.cursor ?? "0", 10) || 0);
     const size = Math.max(1, page.limit ?? 200);
     const items = historyItems(messages, this.settings[sub?.sessionId ?? thread]?.cwd ?? null, {
@@ -1151,7 +1154,7 @@ export class ClaudeProvider implements HarnessProvider {
         if (typeof r?.pid === "number") {
           live.pid = r.pid;
           this.ownPids.set(r.pid, Number.POSITIVE_INFINITY);
-          if (!live.ended) this.children.add(r.pid, native, live.turn?.turnId ?? null);
+          if (!this.disposing && !live.ended) this.children.add(r.pid, native, live.turn?.turnId ?? null);
         }
       })
       .catch(() => {});
@@ -2173,7 +2176,7 @@ export class ClaudeProvider implements HarnessProvider {
   }
 
   private scheduleOrphan(o: Orphan, ms = this.options.orphanPollMs ?? 3000): void {
-    if (this.disposed) return;
+    if (this.disposing) return;
     if (o.timer) clearTimeout(o.timer);
     o.timer = setTimeout(() => {
       o.timer = null;
@@ -2187,9 +2190,13 @@ export class ClaudeProvider implements HarnessProvider {
     return false;
   }
 
+  private orphanCurrent(o: Orphan): boolean {
+    return !this.disposing && this.orphans.get(o.entry.native) === o;
+  }
+
   /** Looks at an orphan: imports what it saved since, and ends its turn once it has exited. */
   private async pollOrphan(o: Orphan): Promise<void> {
-    if (this.disposed || o.polling || this.orphans.get(o.entry.native) !== o) return;
+    if (!this.orphanCurrent(o) || o.polling) return;
     o.polling = true;
     try {
       const alive = this.children.alive(o.entry.pid);
@@ -2201,7 +2208,7 @@ export class ClaudeProvider implements HarnessProvider {
         this.emit({ type: "itemCompleted", thread: native, item });
       }
       if (o.turnId) await this.importOrphan(o, !alive).catch((e) => this.log(`could not read the session of ${native}: ${(e as Error).message}`));
-      if (alive) return;
+      if (!this.orphanCurrent(o) || alive) return;
       // It has exited: what it saved is imported; the thread is ours again.
       this.orphans.delete(native);
       this.children.remove(o.entry.pid);
@@ -2228,12 +2235,15 @@ export class ClaudeProvider implements HarnessProvider {
     const sdk = await this.sdk();
     const native = o.entry.native;
     const info = await sdk.getSessionInfo(native).catch(() => undefined);
+    if (!this.orphanCurrent(o)) return;
     const modified = typeof info?.lastModified === "number" ? info.lastModified : null;
     if (!final && modified !== null && modified === o.lastModified) return;
     o.lastModified = modified;
-    const items = await workflowHistory(this.configDir, native,
-      historyItems(await sdk.getSessionMessages(native), this.settings[native]?.cwd ?? null, { storeImage: this.options.storeToolImage }),
-      undefined, !final);
+    const messages = await sdk.getSessionMessages(native);
+    if (!this.orphanCurrent(o)) return;
+    const translated = historyItems(messages, this.settings[native]?.cwd ?? null, { storeImage: this.options.storeToolImage });
+    const items = await workflowHistory(this.configDir, native, translated, undefined, !final);
+    if (!this.orphanCurrent(o)) return;
     const first = items.findIndex((i) => i.turnId === o.turnId);
     if (first < 0) return;
     for (const raw of items.slice(first)) {
@@ -2499,14 +2509,18 @@ export class ClaudeProvider implements HarnessProvider {
   }
 
   async dispose(): Promise<void> {
+    this.disposing = true;
     this.dictation.dispose();
     for (const stream of this.directDictations) stream.cancel();
     for (const live of [...this.live.values()]) this.closeLive(live, "yaacd is stopping");
     for (const o of this.orphans.values()) if (o.timer) clearTimeout(o.timer);
-    this.disposed = true;
     const sdk = await this.sdkPromise?.catch(() => null);
-    sdk?.dispose?.();
-    await Promise.all(this.consumers);
+    try {
+      sdk?.dispose?.();
+      await Promise.all(this.consumers);
+    } finally {
+      this.disposed = true;
+    }
   }
 }
 

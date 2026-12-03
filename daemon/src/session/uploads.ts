@@ -17,7 +17,8 @@ import { createHash, type Hash } from "node:crypto";
 import type { UploadBeginParams, UploadBeginResult, UploadEndResult, UploadReadResult } from "../protocol/generated/types.js";
 import { RpcError } from "../protocol/rpc.js";
 import { ReceiveWindow } from "../protocol/scheduler.js";
-import { fsyncMeasuredSync, randomId, readJson, sha256Hex, syncDirectory, writeAtomic, writeCompleteSync, writeJsonDurable } from "../util/fsx.js";
+import { fsyncMeasuredSync, randomId, readJson, sha256Hex, syncDirectory, writeCompleteSync } from "../util/fsx.js";
+import { Persistence } from "../util/persist.js";
 
 export const UPLOAD_WINDOW = 256 * 1024;
 export const UPLOAD_MAX_FILE = 512 * 1024 * 1024;
@@ -93,11 +94,12 @@ export class UploadStore {
     if (this.nextStream > 0xffffffff) throw new RpcError("limit_exceeded", "data stream numbers exhausted");
     return this.nextStream++;
   }
-  constructor(tempDir: string = os.tmpdir(), user: string = os.userInfo().username) {
+  constructor(tempDir: string = os.tmpdir(), user: string = os.userInfo().username, private readonly persistence = new Persistence(() => {})) {
     this.root = path.join(tempDir, `yaac-${sanitiseName(user)}`, "uploads");
   }
 
   private prepare(): void {
+    this.persistence.assertWritable("upload storage");
     // The system can remove temporary directories while yaacd is still running.
     const top = path.dirname(this.root);
     fs.mkdirSync(path.dirname(top), { recursive: true });
@@ -128,13 +130,14 @@ export class UploadStore {
   }
 
   private storeSnapshot(bytes: Buffer, label: string, mediaType: string, kind: string, accept?: (uploadId: string) => void) {
+    this.persistence.assertWritable("upload snapshot");
     const sha256 = sha256Hex(bytes);
     const uploadId = `u_${kind}_${sha256}`;
     accept?.(uploadId);
     this.prepare();
     const blob = this.blobPath(sha256);
     if (!fs.existsSync(blob)) {
-      writeAtomic(blob, bytes);
+      this.persistence.replaceSync(blob, "upload blob", bytes);
     }
     if (!fs.existsSync(this.metaPath(uploadId))) {
       this.publishUpload(blob, { uploadId, sha256, size: bytes.length, name: sanitiseName(label), mediaType });
@@ -199,6 +202,7 @@ export class UploadStore {
   onData(stream: number, bytes: Buffer, owner: object, grant: (stream: number, bytes: number) => void): void {
     const p = this.byStream.get(stream);
     if (!p || p.owner !== owner) return; // may cross a cancel
+    this.persistence.assertWritable("upload stream");
     p.window.onReceived(bytes.length);
     if (p.received + bytes.length > p.meta.size) {
       p.received += bytes.length; // remembered as a mismatch; nothing more is written
@@ -220,6 +224,7 @@ export class UploadStore {
   end(uploadId: string, owner: object): UploadEndResult {
     const p = this.partials.get(uploadId);
     if (!p || p.owner !== owner) throw new RpcError("upload_not_found", `no upload ${uploadId} in progress`);
+    this.persistence.assertWritable("upload publication");
     this.drop(p);
     const digest = p.hash.digest("hex");
     if (p.received !== p.meta.size || digest !== p.meta.sha256) {
@@ -247,6 +252,7 @@ export class UploadStore {
   }
 
   private publishUpload(blob: string, meta: UploadMeta): void {
+    this.persistence.assertWritable("upload publication");
     const fd = fs.openSync(blob, "r+");
     try {
       fsyncMeasuredSync(fd, "upload blob");
@@ -254,15 +260,14 @@ export class UploadStore {
       fs.closeSync(fd);
     }
     syncDirectory(path.dirname(blob));
-    writeJsonDurable(this.metaPath(meta.uploadId), meta);
-    syncDirectory(this.root);
-    syncDirectory(path.dirname(this.root));
-    syncDirectory(path.dirname(path.dirname(this.root)));
+    this.persistence.replaceSync(this.metaPath(meta.uploadId), "upload metadata", JSON.stringify(meta), true,
+      [this.root, path.dirname(this.root), path.dirname(path.dirname(this.root))]);
   }
 
   cancel(uploadId: string, owner: object): void {
     const p = this.partials.get(uploadId);
     if (!p || p.owner !== owner) return;
+    this.persistence.assertWritable("upload cancellation");
     this.drop(p);
     fs.rmSync(p.file, { force: true });
   }
@@ -341,6 +346,7 @@ export class UploadStore {
   }
 
   removeThread(threadKey: string): void {
+    this.persistence.assertWritable("thread uploads");
     fs.rmSync(path.join(this.root, "threads", sha256Hex(threadKey).slice(0, 24)), { recursive: true, force: true });
   }
 }

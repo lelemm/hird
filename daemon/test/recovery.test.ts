@@ -171,6 +171,21 @@ test("failed initialization fences a parked project refresh before releasing own
   }
 });
 
+test("tool-image publication is fenced after a daemon releases the home", async (t) => {
+  const home = tmpHome();
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const old = await startDaemon(home);
+  const notice = () => old.core.uploads.storeToolImage(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), "late.png");
+  await old.stop("handover");
+  const successor = await startDaemon(home);
+  try {
+    assert.throws(notice, /persistence is stopping/);
+    assert.equal(fs.existsSync(path.join(successor.core.uploads.root, "meta")), false);
+  } finally {
+    await successor.stop("test cleanup");
+  }
+});
+
 test("a provider question and subsequent output reach the journal while shutdown drains the op log", async (t) => {
   const home = tmpHome();
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));

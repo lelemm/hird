@@ -1857,6 +1857,39 @@ function orphanRig(children: Array<{ pid: number; start: string; native: string;
 const ORPHAN = "11111111-2222-3333-4444-555555555555";
 const busyEntry = (pid: number, sessionId = ORPHAN) => ({ pid, sessionId, kind: "interactive", status: "busy" });
 
+test("orphans: a parked SDK poll cannot translate an image after disposal", async () => {
+  const procs = new FakeProcs();
+  procs.table.set(1234, "9001");
+  const r = orphanRig([{ pid: 1234, start: "9001", native: ORPHAN, turnId: "turn-a" }], procs);
+  let enter!: () => void;
+  let release!: () => void;
+  const entered = new Promise<void>((resolve) => { enter = resolve; });
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const data = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+XBBkAAAAASUVORK5CYII=";
+  let stored = 0;
+  r.provider.options.storeToolImage = () => { stored++; return null; };
+  r.sdk.getSessionMessages = async () => {
+    enter();
+    await held;
+    return [
+      { type: "user", uuid: "turn-a", session_id: ORPHAN, message: { role: "user", content: "read" } },
+      { type: "assistant", uuid: "use", session_id: ORPHAN, message: { id: "m", role: "assistant", content: [{ type: "tool_use", name: "Read", id: "p", input: { file_path: "x" } }] } },
+      { type: "user", uuid: "res", session_id: ORPHAN, message: { role: "user", content: [{ type: "tool_result", tool_use_id: "p", content: [{ type: "image", source: { type: "base64", media_type: "image/png", data } }] }] } },
+    ] as unknown as SessionMessage[];
+  };
+  try {
+    await entered;
+    await r.provider.dispose();
+    release();
+    await tick();
+    assert.equal(stored, 0);
+  } finally {
+    release();
+    await r.provider.dispose();
+    fs.rmSync(r.dir, { recursive: true, force: true });
+  }
+});
+
 test("orphans: a process a previous yaacd started is its own, not another program; its turn is still running", async () => {
   const procs = new FakeProcs();
   procs.table.set(1234, "9001");

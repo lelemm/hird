@@ -449,7 +449,7 @@ export class Core {
     this.threadsDir = path.join(opts.home, "threads");
     ensureDir(this.threadsDir);
     syncDirectory(opts.home);
-    this.uploads = new UploadStore(opts.tempDir);
+    this.uploads = new UploadStore(opts.tempDir, undefined, opts.persistence);
     this.registry = new ProviderRegistry(opts.home, opts.env, opts.log, (id) => this.clearInstanceCommands(id),
       (bytes, name) => this.uploads.storeToolImage(bytes, name), opts.persistence);
     for (const f of opts.factories) this.registry.registerKind(f);

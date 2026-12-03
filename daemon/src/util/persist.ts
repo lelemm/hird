@@ -117,6 +117,10 @@ export class Persistence {
     this.unpublishedReplacements.delete(file);
   }
 
+  assertWritable(kind: string): void {
+    if (this.stopping) throw new Error(`${kind}: persistence is stopping`);
+  }
+
   release(bytes: number): void {
     this.bytes -= bytes + WRITE_OVERHEAD;
   }
@@ -180,9 +184,9 @@ export class Persistence {
   }
 
   /** Publication for call sites that still run synchronously, guarded by this owner's lifetime. */
-  replaceSync(file: string, kind: string, data: string, durable = true, ancestorDirectories: readonly string[] = []): void {
+  replaceSync(file: string, kind: string, data: string | Buffer, durable = true, ancestorDirectories: readonly string[] = []): void {
     file = path.resolve(file);
-    if (this.stopping) throw new Error(`${kind}: persistence is stopping`);
+    this.assertWritable(kind);
     if (this.logs.has(file) || this.replacements.has(file)) throw new Error(`${kind}: file already has a writer`);
     if (this.failures.has(file)) throw this.failures.get(file);
     let installed = false;

@@ -278,6 +278,8 @@ disconnects. At shutdown, drain it and keep receiving provider events through de
 Leave new approvals pending while stopping. Seal the stores after their sources quiesce.
 Apply the same admission and publication fence when initialization fails. Disposable
 background work may finish later and its closed persistence owner refuses its writes.
+Bind the upload store to the same owner. Invalidate parked Claude history polls at disposal
+and check again before expanding tool images into local files.
 
 **Proposed.** Open a verified clean journal's append descriptor when first needed. Reuse its
 prior clean checkpoint while its replay inodes, name publication, position and leases remain
