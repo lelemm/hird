@@ -2031,6 +2031,10 @@ fn draw_pill(ui: &mut egui::Ui, sc: &mut SelCx<'_>, p: &Palette, pill: &yaac_cor
     }
     if let Some(k) = &pill.key {
         let resp = ui.interact(rect, id, Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, true, &pill.label));
+        if resp.has_focus() {
+            crate::ux::focus_ring(ui.painter(), rect, p.focus);
+        }
         if resp.clicked() {
             actions.push(Action::OpenAt(k.clone(), pill.at.clone()));
         }
@@ -3033,6 +3037,53 @@ mod tests {
         let row = found.get("transcript.row.ac1").expect("ac1 is in view").visual;
         let at = row.top() - view.top();
         assert!((at - yaac_core::timeline::ITEM_MARGIN).abs() < 1.0, "ac1 is {at} below the view's top");
+    }
+
+    #[test]
+    fn an_indexed_agent_reference_in_prose_opens_the_named_thread() {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::demo_app(&ctx);
+        let caller = threads::orchestrator();
+        let billing = threads::billing();
+        let named = ThreadKey::new(billing.target.clone(), "yaac-01234567-89ab-cdef-0123-456789abcdef");
+        let mut summary = app.client.state.summary(&billing).unwrap().clone();
+        summary.id = named.thread.clone();
+        app.client.state.upsert_summary(&named.target, summary);
+        let prose = markdown::parse(&format!("Review **{}** for the result.", named.address()));
+        let blocks: Vec<_> = prose.iter().collect();
+        let mut frame = |events| {
+            let mut actions = Vec::new();
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(850.0, 600.0))),
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                let mut view = View {
+                    p: Palette::DARK,
+                    state: &app.client.state,
+                    ui: &mut app.ui,
+                    md: &mut app.md,
+                    images: &mut app.images,
+                };
+                view.chat_prose(ui, Unit::new(0, 0), &caller, &blocks, size::PROSE, &mut actions);
+            });
+            output.textures_delta.clear();
+            actions
+        };
+        frame(Vec::new());
+        let rect: Rect = ctx.data(|d| d.get_temp(egui::Id::unique(("test-pill", "billing-service")))).expect("the prose reference is a pill");
+        let pos = rect.center();
+        frame(vec![egui::Event::PointerMoved(pos)]);
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        assert!(frame(vec![button(true), button(false)]).iter().any(|action| {
+            matches!(action, Action::OpenAt(key, _) if key == &named)
+        }));
     }
 
     #[test]
