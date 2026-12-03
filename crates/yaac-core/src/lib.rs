@@ -26,6 +26,7 @@ pub mod attention;
 pub mod bulk;
 pub mod client;
 pub mod compose;
+pub mod commander;
 pub mod commands;
 pub mod copies;
 pub mod components;

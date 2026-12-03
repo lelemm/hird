@@ -478,7 +478,7 @@ impl DialogView {
         if let Some(f) = field {
             return Some(format!("field.{f}"));
         }
-        self.actions.iter().find(|a| a.kind == ActionKind::Primary && a.enabled()).or_else(|| self.actions.first()).map(|a| format!("action.{}", a.name))
+        self.actions.iter().find(|a| a.kind == ActionKind::Primary && !a.destructive && a.enabled()).or_else(|| self.actions.first()).map(|a| format!("action.{}", a.name))
     }
 
     /// The anchor id of one of its parts (`title`, `field.<name>`, `action.<name>`).

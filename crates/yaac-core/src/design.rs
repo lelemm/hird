@@ -215,6 +215,12 @@ pub mod control {
 }
 
 /// The window's frame.
+pub mod settings {
+    pub const NAV_WIDTH: f32 = 220.0;
+    pub const NAV_CONTENT_EDGE: f32 = 20.0;
+    pub const NAME_COLUMN_MIN: f32 = 200.0;
+}
+
 pub mod shell {
     /// The window's own title strip.
     pub const TITLEBAR: f32 = 40.0;
@@ -254,6 +260,20 @@ pub mod menu {
     pub const HEADER: f32 = 24.0;
     /// The model picker's width.
     pub const WIDTH: f32 = 280.0;
+}
+
+/// The in-window Commander overlay.
+pub mod commander {
+    /// Maximum width of the palette.
+    pub const WIDTH: f32 = 600.0;
+    /// Top edge, measured from the window top.
+    pub const TOP: f32 = 112.0;
+    /// Search row height.
+    pub const QUERY: f32 = 40.0;
+    /// Space left below the palette when its list scrolls.
+    pub const BOTTOM: f32 = super::space::XL;
+    /// Search row horizontal inset.
+    pub const QUERY_PAD: f32 = super::menu::PAD + super::row::PAD_X;
 }
 
 fn type_json(t: Type) -> Value {
@@ -305,6 +325,10 @@ pub fn metrics() -> Value {
         "drawn": drawn::metrics(),
         "icons": icon::TABLE.iter().map(|(name, code, _)| ((*name).to_owned(), json!(u32::from(*code)))).collect::<serde_json::Map<String, Value>>(),
         "shell": { "titlebar": shell::TITLEBAR, "columnMax": shell::COLUMN_MAX, "columnMin": shell::COLUMN_MIN, "pillGutter": shell::PILL_GUTTER },
+        "commander": {
+            "width": commander::WIDTH, "top": commander::TOP, "query": commander::QUERY,
+            "bottom": commander::BOTTOM, "queryPad": commander::QUERY_PAD,
+        },
         "menu": { "pad": menu::PAD, "header": menu::HEADER, "width": menu::WIDTH },
         "usage": {
             "glyph": usage::GLYPH, "segments": usage::SEGMENTS, "segment": usage::SEGMENT, "segmentGap": usage::SEGMENT_GAP,
@@ -344,7 +368,7 @@ mod tests {
     #[test]
     fn the_table_names_every_group() {
         let m = metrics();
-        for key in ["space", "type", "radius", "row", "line", "scroll", "depth", "control", "menu", "shell", "icons", "drawn", "usage"] {
+        for key in ["space", "type", "radius", "row", "line", "scroll", "depth", "control", "menu", "shell", "icons", "drawn", "usage", "commander"] {
             assert!(m[key].is_object(), "{key}");
         }
         assert_eq!(m["type"]["title"]["size"], 20.0);

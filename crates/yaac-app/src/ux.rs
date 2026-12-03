@@ -1321,7 +1321,7 @@ pub(crate) fn activity_step(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, s
 
 pub(crate) fn selector_size(ui: &Ui, label: &str, value: &str) -> Vec2 {
     let f = font(text::UI);
-    vec2(space::S * 2.0 + width(ui, label, f.clone()) + space::XS + width(ui, value, f), control::HEIGHT)
+    vec2(space::S * 2.0 + width(ui, label, f.clone()) + if label.is_empty() { 0.0 } else { space::XS } + width(ui, value, f), control::HEIGHT)
 }
 
 /// A selector: label (secondary) and value (primary). S1: a plate only on hover, focus or
@@ -1346,7 +1346,7 @@ pub(crate) fn paint_selector(ui: &Ui, p: &Palette, rect: Rect, style: SelectorSt
     let top = rect.center().y - lh / 2.0;
     let f = font(text::UI);
     let lr = put(painter, galley(ui, label, f.clone(), ink2(p, st)), rect.left() + space::S, top, lh, ink2(p, st));
-    let vr = put(painter, galley(ui, value, f, ink(p, st)), lr.right() + space::XS, top, lh, ink(p, st));
+    let vr = put(painter, galley(ui, value, f, ink(p, st)), lr.right() + if label.is_empty() { 0.0 } else { space::XS }, top, lh, ink(p, st));
     if st.focused && !st.disabled {
         focus_ring(painter, rect, p.focus);
     }
@@ -1386,13 +1386,20 @@ pub(crate) fn control_row(ui: &Ui, p: &Palette, rect: Rect, r: &sheet::ControlRo
     out
 }
 
-/// A floating surface: the menu shadow, the popup fill, a hairline edge.
-pub(crate) fn popup_surface(painter: &Painter, p: &Palette, rect: Rect) {
-    let d = depth::MENU;
+fn shadow(p: &Palette, d: yaac_core::design::Shadow) -> egui::epaint::Shadow {
     let alpha = if p.dark { d.dark } else { d.light };
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "small positive token values")]
-    let shadow = egui::epaint::Shadow { offset: [0, d.y as i8], blur: d.blur as u8, spread: 0, color: Color32::from_black_alpha((alpha * 255.0) as u8) };
-    painter.add(shadow.as_shape(rect, egui::CornerRadius::from(radius::CARD)));
+    egui::epaint::Shadow { offset: [0, d.y as i8], blur: d.blur as u8, spread: 0, color: Color32::from_black_alpha((alpha * 255.0) as u8) }
+}
+
+/// Frame of an in-window dialog surface, with its popup fill and modal shadow.
+pub(crate) fn dialog_frame(p: &Palette) -> egui::Frame {
+    egui::Frame::NONE.fill(p.raised).corner_radius(radius::MODAL).shadow(shadow(p, depth::DIALOG))
+}
+
+/// A floating surface: the menu shadow, the popup fill, a hairline edge.
+pub(crate) fn popup_surface(painter: &Painter, p: &Palette, rect: Rect) {
+    painter.add(shadow(p, depth::MENU).as_shape(rect, egui::CornerRadius::from(radius::CARD)));
     painter.rect_filled(rect, radius::CARD, p.raised);
     painter.rect_stroke(rect, radius::CARD, Stroke::new(line::HAIRLINE, p.border), StrokeKind::Inside);
 }

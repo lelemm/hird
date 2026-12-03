@@ -60,7 +60,7 @@ pub(crate) type Forced = [(String, Interaction)];
 // ── Measuring ────────────────────────────────────────────────────────────────────────────────
 
 /// Text laid out at `w`, its lines exactly `t.line` apart.
-fn wrapped(ui: &Ui, s: &str, t: Type, c: Color32, w: f32) -> Arc<Galley> {
+pub(crate) fn wrapped(ui: &Ui, s: &str, t: Type, c: Color32, w: f32) -> Arc<Galley> {
     let mut job = LayoutJob::single_section(s.to_owned(), TextFormat { font_id: font(t), color: c, line_height: Some(t.line), ..TextFormat::default() });
     job.wrap.max_width = w;
     ui.fonts_mut(|f| f.layout_job(job))
@@ -381,10 +381,7 @@ fn block(ui: &mut Ui, cx: &mut Ctx<'_>, b: &Block, rect: Rect) {
                 Tone::Warning => (icon::WARNING, p.needs),
                 Tone::Error => (icon::ERROR, p.failed),
             };
-            let slot = Rect::from_min_size(pos2(rect.left(), rect.top() + (text::UI.line - row::SLOT) / 2.0), Vec2::splat(row::SLOT));
-            ux::glyph(ui.painter(), slot.center(), row::ICON, code, c);
-            let g = wrapped(ui, t, text::UI, p.text, rect.width() - row::SLOT - row::GAP);
-            ui.painter().galley(pos2(slot.right() + row::GAP, rect.top()), g, p.text);
+            paint_status(ui, p, rect, t, None, |center| { ux::glyph(ui.painter(), center, row::ICON, code, c); });
         }
         Block::Check { name, label, checked, tip } => {
             // The box on the body's edge: the hit area's inset reaches into the padding.
@@ -425,6 +422,62 @@ fn block(ui: &mut Ui, cx: &mut Ctx<'_>, b: &Block, rect: Rect) {
             }
         }
     }
+}
+
+/// Status text stays primary. A secondary detail is aligned with the text, beyond the glyph.
+pub(crate) fn paint_status(ui: &Ui, p: &Palette, rect: Rect, t: &str, detail: Option<&str>, glyph: impl FnOnce(Pos2)) -> f32 {
+    let center = rect.left_top() + vec2(row::SLOT / 2.0, text::UI.line / 2.0);
+    glyph(center);
+    let indent = row::SLOT + row::GAP;
+    let width = rect.width() - indent;
+    let text = wrapped(ui, t, text::UI, p.text, width);
+    let mut height = lines_h(&text, text::UI);
+    let start = rect.left_top() + vec2(indent, 0.0);
+    ui.painter().galley(start, text, p.text);
+    if let Some(detail) = detail {
+        let caption = wrapped(ui, detail, text::CAPTION, p.text2, width);
+        let top = height + space::LABEL_GAP;
+        height = top + lines_h(&caption, text::CAPTION);
+        ui.painter().galley(start + vec2(0.0, top), caption, p.text2);
+    }
+    height
+}
+
+/// The code surface for a complete value such as a fingerprint or public key. The value
+/// wraps at the available width, leaving a slot for the optional overlaid Copy button.
+pub(crate) fn wrapped_code(ui: &mut Ui, p: &Palette, anchor: &str, body: &str, copy: Option<(&str, &str)>) -> Option<egui::Response> {
+    let width = ui.available_width();
+    let button_size = copy.map(|(_, label)| ux_side::small_size(ui, label));
+    let reserve = button_size.map_or(0.0, |size| size.x + space::S);
+    let text_width = (width - 2.0 * space::M - reserve).max(1.0);
+    let mut job = LayoutJob::single_section(body.to_owned(), TextFormat {
+        font_id: ux::mono(), color: p.text, line_height: Some(text::MONO.line), ..Default::default()
+    });
+    job.wrap.max_width = text_width;
+    let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
+    let size = vec2(width, 2.0 * space::M + lines_h(&galley, text::MONO));
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    ui.painter().rect_filled(rect, radius::CARD, p.code_bg);
+    let ink = Rect::from_min_size(rect.left_top() + Vec2::splat(space::M), vec2(text_width, galley.size().y));
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(ink));
+    child.set_clip_rect(ink.intersect(ui.clip_rect()));
+    child.add(egui::Label::new(galley).selectable(true));
+    ux_side::record_visible(ui, anchor, crate::anchors::Anchor { visual: rect, hit: None, text: Some(ink) });
+
+    let ((id, label), size) = copy.zip(button_size)?;
+    let hit = Rect::from_min_size(pos2(rect.right() - space::S - size.x, rect.top() + space::S), size);
+    let response = ui.interact(hit, Id::unique(id), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    let st = ux_side::state(&response, id);
+    let mut ink = *p;
+    if !st.hovered && !st.focused {
+        ink.text = p.text2;
+    }
+    ux_side::record_visible(ui, id, ux_side::small_button(ui, &ink, hit, st, label));
+    if response.gained_focus() {
+        response.scroll_to_me(None);
+    }
+    Some(response)
 }
 
 /// The revealed block: a code surface (radius 8, padding 12, mono 13/20) that scrolls past
@@ -523,19 +576,8 @@ fn field(ui: &mut Ui, cx: &mut Ctx<'_>, rect: Rect, name: &str, value: &str, pla
     let mut st = cx.state(&hover, &part);
     st.focused |= focused;
     st.invalid |= error.is_some();
-    let fill = if st.hovered && !st.focused { p.hover } else { p.faint };
-    ui.painter().rect_filled(rect, radius::CONTROL, fill);
-    let pad_y = if lines <= 1 { control::INPUT_PAD_Y } else { space::M };
-    let inner = Rect::from_min_max(pos2(rect.left() + control::INPUT_PAD_X, rect.top() + pad_y), pos2(rect.right() - control::INPUT_PAD_X, rect.bottom() - pad_y));
     let mut s = value.to_owned();
-    let color = p.text;
-    let mut layouter = move |ui: &Ui, buf: &dyn egui::TextBuffer, wrap: f32| field_layout(ui, buf.as_str(), wrap, color);
-    let hint = egui::RichText::new(placeholder).font(font(text::UI)).color(p.text2);
-    let te = if lines <= 1 { egui::TextEdit::singleline(&mut s) } else { egui::TextEdit::multiline(&mut s).desired_rows(lines as usize) };
-    let out = ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
-        te.id(id).frame(egui::Frame::NONE).margin(egui::Margin::ZERO).desired_width(inner.width()).hint_text(hint).layouter(&mut layouter).show(ui)
-    });
-    let resp = out.inner.response;
+    let resp = edit_text(ui, p, rect, id, &mut s, placeholder, lines, st);
     // Its accessible label is its group's.
     if let Some(label) = cx.labels.get(name).cloned() {
         ui.ctx().accesskit_node_builder(resp.id, |b| b.set_label(label));
@@ -544,17 +586,44 @@ fn field(ui: &mut Ui, cx: &mut Ctx<'_>, rect: Rect, name: &str, value: &str, pla
     if resp.changed() {
         cx.events.push(Event::Edit(name.to_owned(), s));
     }
+    if let Some(m) = error {
+        let g = wrapped(ui, m, text::CAPTION, p.failed, rect.width());
+        ui.painter().galley(pos2(rect.left(), rect.bottom() + space::XS), g, p.failed);
+    }
+    let pad_y = if lines <= 1 { control::INPUT_PAD_Y } else { space::M };
+    let inner = rect.shrink2(vec2(control::INPUT_PAD_X, pad_y));
+    let text = if value.is_empty() { None } else { Some(Rect::from_min_size(inner.min, vec2(ux_side::width(ui, value, font(text::UI)).min(inner.width()), text::UI.line))) };
+    cx.record(ui, &part, Painted { visual: rect, hit: rect, text });
+}
+
+/// Field chrome shared by dialog inputs and inline settings fields, including secret buffers.
+pub(crate) fn field_plate(ui: &Ui, p: &Palette, rect: Rect, st: Interaction) {
+    let fill = if st.hovered && !st.focused { p.hover } else { p.faint };
+    ui.painter().rect_filled(rect, radius::CONTROL, fill);
+}
+
+pub(crate) fn field_edge(ui: &Ui, p: &Palette, rect: Rect, st: Interaction) {
     if st.focused {
         ux::focus_ring(ui.painter(), rect, if st.invalid { p.failed } else { p.focus });
     } else if st.invalid {
         ui.painter().rect_stroke(rect, radius::CONTROL, Stroke::new(line::HAIRLINE, p.failed), StrokeKind::Inside);
     }
-    if let Some(m) = error {
-        let g = wrapped(ui, m, text::CAPTION, p.failed, rect.width());
-        ui.painter().galley(pos2(rect.left(), rect.bottom() + space::XS), g, p.failed);
-    }
-    let text = if value.is_empty() { None } else { Some(Rect::from_min_size(inner.min, vec2(ux_side::width(ui, value, font(text::UI)).min(inner.width()), text::UI.line))) };
-    cx.record(ui, &part, Painted { visual: rect, hit: rect, text });
+}
+
+#[allow(clippy::too_many_arguments, reason = "the field's draft binding and visual state")]
+pub(crate) fn edit_text(ui: &mut Ui, p: &Palette, rect: Rect, id: Id, value: &mut String, placeholder: &str, lines: u32, mut st: Interaction) -> egui::Response {
+    field_plate(ui, p, rect, st);
+    let pad_y = if lines <= 1 { control::INPUT_PAD_Y } else { space::M };
+    let inner = rect.shrink2(vec2(control::INPUT_PAD_X, pad_y));
+    let mut layouter = |ui: &Ui, buf: &dyn egui::TextBuffer, wrap: f32| field_layout(ui, buf.as_str(), wrap, p.text);
+    let hint = egui::RichText::new(placeholder).font(font(text::UI)).color(p.text2);
+    let te = if lines <= 1 { egui::TextEdit::singleline(value) } else { egui::TextEdit::multiline(value).desired_rows(lines as usize) };
+    let resp = ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
+        te.id(id).frame(egui::Frame::NONE).margin(egui::Margin::ZERO).desired_width(inner.width()).hint_text(hint).layouter(&mut layouter).show(ui)
+    }).inner.response;
+    st.focused |= resp.has_focus();
+    field_edge(ui, p, rect, st);
+    resp.response
 }
 
 /// A selector (S1) and the flat menu it opens.

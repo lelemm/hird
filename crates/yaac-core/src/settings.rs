@@ -10,6 +10,7 @@ use yaac_protocol::{BackendKind, Capability, InstanceId, ProviderKind, ProviderS
 use crate::attention::Mark;
 use crate::ssh_setup::SetupRecord;
 use crate::state::{AppState, TargetRecord};
+pub mod targets_page;
 
 /// The settings pages.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

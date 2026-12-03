@@ -2831,6 +2831,11 @@ impl YaacApp {
         let focused = ctx.memory(|m| m.focused());
         // Under a dialog nothing is attached to the composer: text goes to the focused field.
         let into = self.open_composer().filter(|d| !crate::ux_dialog::any_open(ctx) && (focused.is_none() || focused == Some(crate::composer::composer_id(d))));
+        self.paste_into(into);
+    }
+
+    /// Request a clipboard read for a known draft, independent of widget focus.
+    pub(crate) fn paste_into(&mut self, into: Option<DraftRef>) {
         use chrono::{Datelike as _, Timelike as _};
         let now = chrono::Local::now();
         self.files.paste(into, (now.year(), now.month(), now.day(), now.hour(), now.minute()));
@@ -3183,6 +3188,9 @@ impl YaacApp {
                 self.shots = Some(shots);
             }
         }
+        // Screenshot collection above reads the completed frame. The painters below
+        // publish this frame's anchors afresh, including when a panel has scrolled away.
+        crate::anchors::clear(&ctx);
         if let Some(page) = self.ui.ux_sheet.as_deref().and_then(yaac_core::design::sheet::page) {
             crate::ux_sheet::show(ui, &p, ui.max_rect().min, &page);
             return;
@@ -3242,7 +3250,7 @@ impl YaacApp {
             })) {
                 self.client.browser_interaction(None);
             }
-            crate::settings::show(ui, self, &mut actions);
+            crate::settings::show(ui, window, self, &mut actions);
             false
         } else {
             crate::shell::show(ui, self, &map, now, &mut actions)
@@ -4314,6 +4322,62 @@ pub(crate) mod tests {
         keys(&ctx, &mut app, vec![press(Key::Escape, Modifiers::NONE)]);
         assert!(app.ui.commander.is_none());
         assert!(app.ui.ordering.running_only);
+    }
+
+    #[test]
+    fn commander_keyboard_moves_between_results_and_activates_the_cursor() {
+        use yaac_core::commands::{Cmd, def_of};
+        use yaac_core::commander::Row;
+
+        for movement in [Key::ArrowUp, Key::ArrowDown, Key::Home, Key::End] {
+            let ctx = egui::Context::default();
+            let mut app = demo_app(&ctx);
+            app.apply(vec![Action::Open(threads::orchestrator())]);
+            keys(&ctx, &mut app, vec![]);
+            keys(&ctx, &mut app, vec![press(Key::Space, CTRL)]);
+            keys(&ctx, &mut app, vec![egui::Event::Text("zoom".into())]);
+            let palette = app.ui.commander.as_ref().unwrap();
+            let results: Vec<Cmd> = crate::commander::rows(&app, palette).into_iter().filter_map(|row| match row {
+                Row::Cmd(row) if row.avail.enabled() => Some(row.cmd),
+                _ => None,
+            }).collect();
+            assert!(results.len() >= 3, "query has at least three enabled results");
+            let expected = match movement {
+                Key::ArrowUp | Key::End => *results.last().unwrap(),
+                Key::ArrowDown => results[1],
+                Key::Home => results[0],
+                _ => unreachable!(),
+            };
+            if movement == Key::Home {
+                keys(&ctx, &mut app, vec![press(Key::End, Modifiers::NONE)]);
+            }
+            keys(&ctx, &mut app, vec![press(movement, Modifiers::NONE)]);
+            assert!(ctx.text_edit_focused(), "navigation keeps the query focused");
+            keys(&ctx, &mut app, vec![press(Key::Enter, Modifiers::NONE)]);
+            assert!(app.ui.commander.is_none(), "{movement:?}");
+            assert_eq!(app.ui.recent.first().map(String::as_str), Some(def_of(expected).id), "{movement:?}");
+        }
+    }
+
+    #[test]
+    fn commander_escape_returns_to_the_previous_level_then_to_the_opener() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        app.apply(vec![Action::Open(threads::orchestrator())]);
+        app.ui.focus_search = true;
+        keys(&ctx, &mut app, vec![]);
+        let opener = ctx.memory(|m| m.focused()).expect("sidebar search is focused");
+        keys(&ctx, &mut app, vec![press(Key::Space, CTRL)]);
+        keys(&ctx, &mut app, vec![egui::Event::Text("change model".into())]);
+        keys(&ctx, &mut app, vec![press(Key::Enter, Modifiers::NONE)]);
+        assert!(app.ui.commander.as_ref().unwrap().step.is_some());
+        keys(&ctx, &mut app, vec![press(Key::Escape, Modifiers::NONE)]);
+        let palette = app.ui.commander.as_ref().expect("Esc only removes the step");
+        assert!(palette.step.is_none());
+        assert_eq!(palette.query, "change model");
+        keys(&ctx, &mut app, vec![press(Key::Escape, Modifiers::NONE)]);
+        assert!(app.ui.commander.is_none());
+        assert_eq!(ctx.memory(|m| m.focused()), Some(opener));
     }
 
     /// Ctrl+Space → "Find a thread…" → the thread whose title is `title`.
