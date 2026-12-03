@@ -284,24 +284,6 @@ pub(crate) fn lock(p: &Painter, c: Pos2, d: f32, col: Color32) {
     p.line(pts, stroke(col, w));
 }
 
-pub(crate) fn folder(p: &Painter, c: Pos2, d: f32, col: Color32) {
-    let p = &soft(p);
-    let w = (d * 0.08).max(1.1);
-    let r = Rect::from_center_size(c + vec2(0.0, d * 0.05), vec2(d * 0.8, d * 0.55));
-    p.line(
-        vec![
-            pos2(r.left(), r.top() - d * 0.08),
-            pos2(r.left() + d * 0.28, r.top() - d * 0.08),
-            pos2(r.left() + d * 0.36, r.top()),
-            pos2(r.right(), r.top()),
-            r.right_bottom(),
-            r.left_bottom(),
-            pos2(r.left(), r.top() - d * 0.08),
-        ],
-        stroke(col, w),
-    );
-}
-
 #[allow(dead_code, reason = "retired from the sidebar, strip, dock and title bar by the icon table; the other screens migrate scene by scene")]
 pub(crate) fn person(p: &Painter, c: Pos2, d: f32, col: Color32) {
     let p = &soft(p);
@@ -331,16 +313,6 @@ pub(crate) fn prompt(p: &Painter, c: Pos2, d: f32, col: Color32) {
     let at = |x: f32, y: f32| pos2(c.x + (x - 8.0) * d / 16.0, c.y + (y - 8.0) * d / 16.0);
     p.line(vec![at(2.5, 4.0), at(6.5, 8.0), at(2.5, 12.0)], stroke(col, w));
     p.line_segment([at(8.0, 12.0), at(14.0, 12.0)], stroke(col, w));
-}
-
-/// Clear: an eraser over a baseline. M3 9.5 L8 4.5 L12.5 9 L8.5 13 H6.5 Z, M9 13 H14.
-pub(crate) fn clear(p: &Painter, c: Pos2, d: f32, col: Color32) {
-    let p = &soft(p);
-    let w = (d * 0.08).max(1.1);
-    let at = |x: f32, y: f32| pos2(c.x + (x - 8.0) * d / 16.0, c.y + (y - 8.0) * d / 16.0);
-    p.add(egui::Shape::closed_line(vec![at(3.0, 9.5), at(8.0, 4.5), at(12.5, 9.0), at(8.5, 13.0), at(6.5, 13.0)], stroke(col, w)));
-    p.line_segment([at(5.5, 7.0), at(10.5, 11.5)], stroke(col, w));
-    p.line_segment([at(9.0, 13.0), at(14.0, 13.0)], stroke(col, w));
 }
 
 pub(crate) fn file(p: &Painter, c: Pos2, d: f32, col: Color32, broken: bool) {
@@ -380,18 +352,6 @@ pub(crate) fn gear(p: &Painter, c: Pos2, d: f32, col: Color32) {
     }).collect();
     p.line(pts, stroke(col, w));
 }
-
-pub(crate) fn search(p: &Painter, c: Pos2, d: f32, col: Color32) {
-    let p = &soft(p);
-    let w = (d * 0.09).max(1.2);
-    let cc = c - vec2(d * 0.08, d * 0.08);
-    p.circle_stroke(cc, d * 0.26, stroke(col, w));
-    p.line_segment([cc + vec2(d * 0.19, d * 0.19), c + vec2(d * 0.36, d * 0.36)], stroke(col, w));
-}
-
-
-
-
 
 /// The Return key.
 pub(crate) fn return_key(p: &Painter, c: Pos2, d: f32, col: Color32) {
@@ -439,17 +399,6 @@ pub(crate) fn git_square(p: &Painter, c: Pos2, d: f32, col: Color32, kind: char)
     }
 }
 
-/// An arrow pointing up (or down).
-pub(crate) fn arrow_vertical(p: &Painter, c: Pos2, d: f32, col: Color32, up: bool) {
-    let p = &soft(p);
-    let w = (d * 0.09).max(1.2);
-    let s = d * 0.32;
-    let dir = if up { -1.0 } else { 1.0 };
-    p.line_segment([pos2(c.x, c.y - s * dir), pos2(c.x, c.y + s * dir)], stroke(col, w));
-    p.line(vec![pos2(c.x - s * 0.7, c.y + s * dir * 0.2), pos2(c.x, c.y + s * dir), pos2(c.x + s * 0.7, c.y + s * dir * 0.2)], stroke(col, w));
-}
-
-
 /// A fork: one stem splitting in two.
 #[allow(dead_code, reason = "retired from the sidebar, strip, dock and title bar by the icon table; the other screens migrate scene by scene")]
 pub(crate) fn fork(p: &Painter, c: Pos2, d: f32, col: Color32) {
@@ -472,15 +421,6 @@ pub(crate) fn check(p: &Painter, c: Pos2, d: f32, col: Color32) {
     let w = (d * 0.1).max(1.3);
     let s = d * 0.36;
     p.line(vec![pos2(c.x - s, c.y), pos2(c.x - s * 0.3, c.y + s * 0.7), pos2(c.x + s, c.y - s * 0.6)], stroke(col, w));
-}
-
-/// Back (‹) and forward (›): a single chevron pointing left or right.
-pub(crate) fn nav(p: &Painter, c: Pos2, d: f32, forward: bool, col: Color32) {
-    let p = &soft(p);
-    let w = (d * 0.1).max(1.4);
-    let s = d * 0.22;
-    let dir = if forward { 1.0 } else { -1.0 };
-    p.line(vec![pos2(c.x - s * dir * 0.6, c.y - s * 1.4), pos2(c.x + s * dir * 0.8, c.y), pos2(c.x - s * dir * 0.6, c.y + s * 1.4)], stroke(col, w));
 }
 
 /// The sidebar toggle: a frame with a narrow left column.
@@ -600,135 +540,6 @@ pub(crate) fn download(p: &Painter, c: Pos2, d: f32, col: Color32) {
 pub(crate) fn stop_square(p: &Painter, c: Pos2, d: f32, col: Color32) {
     let p = &soft(p);
     p.rect_filled(Rect::from_center_size(c, Vec2::splat(d * 0.5)), 2.0, col);
-}
-
-/// Reload: a circular arrow, open at the top right, its head pointing on round.
-pub(crate) fn reload(p: &Painter, c: Pos2, d: f32, col: Color32) {
-    let p = &soft(p);
-    let r = d * 0.34;
-    let s = Stroke::new((d * 0.085).max(1.3), col);
-    // Clockwise from the top (−90°) round to about 45° short of a full turn.
-    let (start, sweep) = (-TAU * 0.22, TAU * 0.82);
-    let n = 28;
-    let pts: Vec<Pos2> = (0..=n)
-        .map(|i| {
-            let a = start + (i as f32 / n as f32) * sweep;
-            pos2(c.x + r * a.cos(), c.y + r * a.sin())
-        })
-        .collect();
-    let end = start + sweep;
-    p.add(Shape::line(pts, s));
-    // A filled head at the end, pointing along the arc.
-    let tip = pos2(c.x + r * end.cos(), c.y + r * end.sin());
-    let dir = vec2(-end.sin(), end.cos());
-    let side = vec2(-dir.y, dir.x);
-    let h = d * 0.2;
-    p.add(Shape::convex_polygon(vec![tip + dir * h * 0.9, tip - side * h * 0.75, tip + side * h * 0.75], col, Stroke::NONE));
-}
-
-/// A globe: a web page without a favicon, and the address field's leading mark.
-pub(crate) fn globe(p: &Painter, c: Pos2, d: f32, col: Color32) {
-    let p = &soft(p);
-    let w = (d * 0.075).max(1.1);
-    let r = d * 0.4;
-    p.circle_stroke(c, r, stroke(col, w));
-    // The meridian: an ellipse half as wide.
-    let n = 24;
-    let ellipse: Vec<Pos2> = (0..=n)
-        .map(|i| {
-            let a = i as f32 / n as f32 * TAU;
-            pos2(c.x + r * 0.45 * a.cos(), c.y + r * a.sin())
-        })
-        .collect();
-    p.add(Shape::line(ellipse, stroke(col, w)));
-    p.line_segment([pos2(c.x - r, c.y), pos2(c.x + r, c.y)], stroke(col, w));
-}
-
-/// An eye: show what is hidden (Show ignored).
-pub(crate) fn eye(p: &Painter, c: Pos2, d: f32, col: Color32) {
-    let p = &soft(p);
-    let w = (d * 0.08).max(1.2);
-    let (rx, ry) = (d * 0.44, d * 0.27);
-    let n = 12;
-    let lid = |sign: f32| -> Vec<Pos2> {
-        (0..=n)
-            .map(|i| {
-                let t = i as f32 / n as f32 * std::f32::consts::PI;
-                pos2(c.x - rx * t.cos(), c.y + sign * ry * t.sin())
-            })
-            .collect()
-    };
-    p.line(lid(-1.0), stroke(col, w));
-    p.line(lid(1.0), stroke(col, w));
-    p.circle_stroke(c, d * 0.13, stroke(col, w));
-}
-
-/// Collapse all: two chevrons pointing up, one above the other.
-pub(crate) fn collapse_all(p: &Painter, c: Pos2, d: f32, col: Color32) {
-    let p = &soft(p);
-    let w = (d * 0.09).max(1.3);
-    let s = d * 0.3;
-    for dy in [-d * 0.14, d * 0.14] {
-        let y = c.y + dy;
-        p.line(vec![pos2(c.x - s, y + s * 0.5), pos2(c.x, y - s * 0.5), pos2(c.x + s, y + s * 0.5)], stroke(col, w));
-    }
-}
-
-/// Code brackets, `</>`: Inspect (the page's DevTools).
-pub(crate) fn code(p: &Painter, c: Pos2, d: f32, col: Color32) {
-    let p = &soft(p);
-    let w = (d * 0.08).max(1.2);
-    let s = d * 0.24;
-    let (l, r) = (c.x - d * 0.2, c.x + d * 0.2);
-    p.line(vec![pos2(l, c.y - s), pos2(l - s, c.y), pos2(l, c.y + s)], stroke(col, w));
-    p.line(vec![pos2(r, c.y - s), pos2(r + s, c.y), pos2(r, c.y + s)], stroke(col, w));
-    p.line_segment([pos2(c.x + d * 0.08, c.y - s * 1.2), pos2(c.x - d * 0.08, c.y + s * 1.2)], stroke(col, w));
-}
-
-/// An arrow out of a box: open elsewhere (Open in browser).
-pub(crate) fn open_external(p: &Painter, c: Pos2, d: f32, col: Color32) {
-    let p = &soft(p);
-    let w = (d * 0.08).max(1.2);
-    let r = Rect::from_center_size(c + vec2(-d * 0.04, d * 0.04), Vec2::splat(d * 0.64));
-    let gap = d * 0.26;
-    p.line(
-        vec![pos2(r.right() - gap, r.top()), r.left_top(), r.left_bottom(), r.right_bottom(), pos2(r.right(), r.top() + gap)],
-        stroke(col, w),
-    );
-    let tip = pos2(r.right() + d * 0.06, r.top() - d * 0.06);
-    let h = d * 0.24;
-    p.line_segment([pos2(c.x - d * 0.02, c.y + d * 0.02), tip], stroke(col, w));
-    p.line(vec![pos2(tip.x - h, tip.y), tip, pos2(tip.x, tip.y + h)], stroke(col, w));
-}
-
-/// An open folder: the back with its tab, and the front leaning open (an expanded folder).
-pub(crate) fn folder_open(p: &Painter, c: Pos2, d: f32, col: Color32) {
-    let p = &soft(p);
-    let w = (d * 0.08).max(1.1);
-    let r = Rect::from_center_size(c + vec2(0.0, d * 0.05), vec2(d * 0.8, d * 0.55));
-    p.line(
-        vec![
-            pos2(r.left() + d * 0.06, r.bottom()),
-            r.left_bottom(),
-            pos2(r.left(), r.top() - d * 0.08),
-            pos2(r.left() + d * 0.28, r.top() - d * 0.08),
-            pos2(r.left() + d * 0.36, r.top()),
-            pos2(r.right() - d * 0.06, r.top()),
-            pos2(r.right() - d * 0.06, r.top() + d * 0.14),
-        ],
-        stroke(col, w),
-    );
-    let lip = r.top() + d * 0.14;
-    p.line(
-        vec![
-            pos2(r.left() + d * 0.1, lip),
-            pos2(r.right() + d * 0.08, lip),
-            pos2(r.right() - d * 0.06, r.bottom()),
-            r.left_bottom(),
-            pos2(r.left() + d * 0.1, lip),
-        ],
-        stroke(col, w),
-    );
 }
 
 #[cfg(test)]

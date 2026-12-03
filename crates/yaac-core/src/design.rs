@@ -152,6 +152,7 @@ pub mod pane {
     pub const TAB_MIN: f32 = 110.0;
     pub const TAB_MAX: f32 = 200.0;
     pub const ADDRESS_MIN: f32 = 80.0;
+    pub const TERMINAL_SEARCH_W: f32 = 368.0;
 }
 
 /// A shadow: offset down, blur, and black's opacity in dark and in light.
@@ -333,6 +334,7 @@ pub fn metrics() -> Value {
         "drawn": drawn::metrics(),
         "icons": icon::TABLE.iter().map(|(name, code, _)| ((*name).to_owned(), json!(u32::from(*code)))).collect::<serde_json::Map<String, Value>>(),
         "shell": { "titlebar": shell::TITLEBAR, "columnMax": shell::COLUMN_MAX, "columnMin": shell::COLUMN_MIN, "pillGutter": shell::PILL_GUTTER },
+        "pane": { "menuWidth": pane::MENU_W, "tabMin": pane::TAB_MIN, "tabMax": pane::TAB_MAX, "addressMin": pane::ADDRESS_MIN, "terminalSearchWidth": pane::TERMINAL_SEARCH_W },
         "commander": {
             "width": commander::WIDTH, "top": commander::TOP, "query": commander::QUERY,
             "bottom": commander::BOTTOM, "queryPad": commander::QUERY_PAD,

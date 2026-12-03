@@ -4,7 +4,7 @@ use crate::{
     file_pane::TabKind,
     icons,
     preview_controller::Browsers,
-    theme::{self, Palette, size},
+    theme::{self, Palette},
     ux, ux_side, widgets,
 };
 use yaac_core::{ThreadKey, attention::AttentionMap, pane_view::{self, TabGlyph, TabScope, TabStripView, TabView, Tool}};
@@ -351,12 +351,13 @@ pub(crate) fn terminal_info(app: &YaacApp, id: Entry, sid: u64) -> TabView {
         Some(s) => {
             let title = s.title();
             let state = match &s.state {
-                crate::terminal::SessionState::Exited(code) => format!("\nExited with code {code}"),
-                crate::terminal::SessionState::Failed(e) => format!("\n{e}"),
-                crate::terminal::SessionState::Reconnecting => "\nReconnecting…".to_owned(),
-                _ => String::new(),
+                crate::terminal::SessionState::Exited(code) => Some(pane_view::TerminalStatus::Exited(*code)),
+                crate::terminal::SessionState::Failed(error) => Some(pane_view::TerminalStatus::Failed(error.clone())),
+                crate::terminal::SessionState::Reconnecting => Some(pane_view::TerminalStatus::Reconnecting),
+                _ => None,
             };
-            (title.clone(), format!("{title}\n{} in {}{state}", s.shell_name(), s.cwd), s.unseen, s.bell(now))
+            let tip = pane_view::terminal_tooltip(&title, &s.shell_name(), &s.cwd, state.as_ref());
+            (title, tip, s.unseen, s.bell(now))
         }
         None => (pane_view::TERMINAL.to_owned(), pane_view::TERMINAL.to_owned(), false, false),
     };
@@ -533,26 +534,12 @@ fn strip_ui(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, key: &Thre
         Some(false) => app.browsers.terms.cancel_rename(),
         None => {}
     }
-    // A terminal tab's right-click menu: Rename, Close.
     if let Some((entry, resp)) = &out.context
         && let Some(sid) = session_of(*entry)
     {
-        let mut pick = None;
-        widgets::menu_popup(egui::Popup::context_menu(resp), &p).show(|ui| {
-            ui.set_min_width(180.);
-            for (label, n) in [(pane_view::RENAME_TAB, 0), (pane_view::CLOSE_TAB, 1)] {
-                let (row, rr) = widgets::menu_row(ui, &p, false, true);
-                let g = ui.fonts_mut(|f| f.layout_no_wrap(label.to_owned(), theme::ui(size::UI), p.text));
-                ui.painter().galley(egui::pos2(rr.left() + 12., rr.center().y - g.size().y / 2.), g, p.text);
-                if row.clicked() {
-                    pick = Some(n);
-                    ui.close();
-                }
-            }
-        });
-        match (pick, entry) {
-            (Some(0), _) => app.browsers.terms.begin_rename(sid),
-            (Some(1), Entry::Tab(t)) => app.browsers.close(key, *t),
+        match (terminal_tab_menu(ui, &p, resp, None), entry) {
+            (Some(pane_view::TerminalTabChoice::Rename), _) => app.browsers.terms.begin_rename(sid),
+            (Some(pane_view::TerminalTabChoice::Close), Entry::Tab(t)) => app.browsers.close(key, *t),
             _ => {}
         }
     }
@@ -589,6 +576,30 @@ fn strip_ui(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, key: &Thre
     ui.ctx().request_repaint();
 }
 
+pub(crate) fn terminal_tab_menu(
+    ui: &Ui,
+    p: &Palette,
+    resp: &egui::Response,
+    shells: Option<&[yaac_protocol::TerminalShell]>,
+) -> Option<pane_view::TerminalTabChoice> {
+    let popup = ux_side::popup(egui::Popup::context_menu(resp));
+    ux_side::placed(popup, ux_side::menu_anchor(ui.ctx(), resp.rect)).show(|ui| {
+        let rows = pane_view::terminal_tab_rows(shells);
+        let mut entries: Vec<_> = rows.iter().map(|row| match row {
+            pane_view::TerminalTabRow::Heading { label } => ux_side::Entry::Header(label.clone()),
+            pane_view::TerminalTabRow::Choice { id, label, detail, .. } => ux_side::Entry::Item(ux_side::MenuRow {
+                trailing: detail.clone(), shortcut: detail.clone(), ..ux_side::MenuRow::new(label).id(id)
+            }),
+        }).collect();
+        entries.push(ux_side::Entry::Scope("terminal.tab".into()));
+        let i = ux_side::menu_body(ui, p, resp.id.with("list"), &entries, pane::MENU_W, resp.id)?;
+        match &rows[i] {
+            pane_view::TerminalTabRow::Choice { choice, .. } => Some(choice.clone()),
+            _ => None,
+        }
+    }).and_then(|shown| shown.inner)
+}
+
 /// The Chat tab's attention mark painter.
 pub(crate) type ChatMark<'a> = &'a dyn Fn(&egui::Painter, egui::Pos2, egui::Color32);
 
@@ -616,7 +627,7 @@ pub(crate) fn pane_tool(ui: &mut egui::Ui, p: &Palette, tool: Tool, enabled: boo
     tool_at(ui, p, rect, tool, None, enabled)
 }
 
-fn tool_at(ui: &Ui, p: &Palette, rect: egui::Rect, tool: Tool, tip: Option<&str>, enabled: bool) -> egui::Response {
+pub(crate) fn tool_at(ui: &Ui, p: &Palette, rect: egui::Rect, tool: Tool, tip: Option<&str>, enabled: bool) -> egui::Response {
     let (anchor, label, glyph) = tool.view();
     let sense = if enabled { egui::Sense::click() } else { egui::Sense::hover() };
     let resp = ui.interact(rect, ui.scope_id().with(anchor), sense);
@@ -630,11 +641,14 @@ fn tool_at(ui: &Ui, p: &Palette, rect: egui::Rect, tool: Tool, tip: Option<&str>
     let painted = ux_side::icon_action(ui.painter(), p, rect, state, glyph);
     ux_side::record_visible(ui, anchor, painted);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
-    resp.on_hover_text(tip.unwrap_or(label))
+    match (tip, tool.shortcut()) {
+        (None, Some(shortcut)) => resp.on_hover_text(format!("{label} ({shortcut})")),
+        _ => resp.on_hover_text(tip.unwrap_or(label)),
+    }
 }
 
 fn tab_focus(ui: &Ui, tabs: &[TabView], renaming: bool) -> Option<usize> {
-    if renaming {
+    if renaming || egui::Popup::is_any_open(ui.ctx()) {
         return None;
     }
     let scope = ui.scope_id();
@@ -703,23 +717,8 @@ pub(crate) fn tab_strip(
     let left = strip.left() + space::S;
     let room = (right_edge - row::ICON_HIT - space::XS - left).max(0.);
     let active = tabs.iter().position(|tab| tab.id == current);
-    let selected_font = ux::font(text::ROW_TITLE);
-    let mut widths = vec![(room / tabs.len().max(1) as f32).clamp(pane::TAB_MIN, pane::TAB_MAX).floor(); tabs.len()];
-    if let Some(i) = active {
-        let padding = row::PAD_X * 2. + row::SLOT + row::GAP
-            + if tabs[i].closable() { row::ICON_HIT } else { 0. };
-        // The selected tab may use spare width, keeping every other tab at least 110.
-        // If even the minimums overflow, retain that width and let the strip scroll.
-        let others = tabs.len().saturating_sub(1) as f32;
-        let maximum = (room - others * pane::TAB_MIN).clamp(pane::TAB_MIN, pane::TAB_MAX);
-        let need = (ux_side::width(ui, &tabs[i].title, selected_font) + padding).min(maximum);
-        if need > widths[i] {
-            let remaining = ((room - need) / others.max(1.))
-                .clamp(pane::TAB_MIN, pane::TAB_MAX).floor();
-            widths.fill(remaining);
-            widths[i] = need;
-        }
-    }
+    let share = (room / tabs.len().max(1) as f32).clamp(pane::TAB_MIN, pane::TAB_MAX);
+    let widths = vec![share; tabs.len()];
     let mut total = 0.;
     let starts: Vec<_> = widths.iter().map(|&w| {
         let x = total;
@@ -785,15 +784,21 @@ pub(crate) fn tab_strip(
             let close_anchor = format!("{anchor}.close");
             let id = scope.with(("tab", tab.id));
             let close_rect = rect.with_min_x(rect.right() - row::ICON_HIT);
-            let title_hit = if tab.closable() { rect.with_max_x(close_rect.left()) } else { rect };
+            let tab_forced = ux_side::forced(&anchor);
+            let close_forced = ux_side::forced(&close_anchor);
+            let has_focus = ui.memory(|m| m.has_focus(id) || m.has_focus(id.with("close")));
+            let selected = tab.id == current || tab_forced.selected;
+            let show_close = tab.closable() && (selected || has_focus || ui.rect_contains_pointer(rect)
+                || tab_forced.hovered || tab_forced.focused || close_forced.hovered || close_forced.focused);
+            let title_hit = if show_close { rect.with_max_x(close_rect.left()) } else { rect };
             let resp = ui.interact(title_hit.intersect(tab_area), id, egui::Sense::click());
             resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, tab.id == current, &tab.title));
-            let close = tab.closable().then(|| ui.interact(close_rect.intersect(tab_area), id.with("close"), egui::Sense::click()));
+            let close = show_close.then(|| ui.interact(close_rect.intersect(tab_area), id.with("close"), egui::Sense::click()));
             let mut st = ux::interaction(&resp);
-            st.selected = tab.id == current;
+            st.selected = selected;
             st.focused &= ux_side::last_input_was_key(ui.ctx());
             st.hovered |= close.as_ref().is_some_and(egui::Response::contains_pointer);
-            let st = ux_side::or(st, ux_side::forced(&anchor));
+            let st = ux_side::or(st, tab_forced);
             let editing = renaming.as_ref().is_some_and(|(entry, _)| *entry == tab.id);
             if close.as_ref().is_some_and(|r| r.clicked() || r.middle_clicked()) || (tab.closable() && resp.middle_clicked()) {
                 if let Entry::Tab(tab_id) = tab.id {
@@ -807,11 +812,18 @@ pub(crate) fn tab_strip(
             } else if resp.clicked() && !editing {
                 out_select = Some(tab.id);
             }
-            if tab.renamable {
-                if (resp.secondary_clicked() || resp.context_menu_opened()) && !editing {
+            if tab.renamable && !editing {
+                let keyboard_menu = resp.has_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::F10));
+                if keyboard_menu {
+                    ux_side::set_menu_anchor(ui.ctx(), resp.rect);
+                    egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&resp));
+                } else if resp.secondary_clicked() {
+                    ux_side::set_menu_anchor(ui.ctx(), ux_side::opened_at(&resp));
+                }
+                if keyboard_menu || resp.secondary_clicked() || resp.context_menu_opened() {
                     out_context = Some((tab.id, resp.clone()));
                 }
-                if !editing && (resp.double_clicked() || (resp.has_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F2)))) {
+                if resp.double_clicked() || (resp.has_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F2))) {
                     out_rename = Some(tab.id);
                 }
             }
@@ -845,29 +857,34 @@ pub(crate) fn tab_strip(
             }
 
             let title_left = rect.left() + row::PAD_X + row::SLOT + row::GAP;
-            let title_right = title_hit.right() - space::S;
-            let title_rect = title_hit.with_min_x(title_left).with_max_x(title_right);
+            let text_end = if st.selected && tab.closable() { close_rect.left() - space::S } else { rect.right() - row::PAD_X };
+            let title_rect = rect.with_min_x(title_left).with_max_x(text_end);
+            let title_clip = if show_close { title_rect.with_max_x(text_end.min(close_rect.left())) } else { title_rect };
             let title = if let Some((_, rename)) = renaming.as_mut().filter(|(entry, _)| *entry == tab.id) {
                 let edit_id = id.with("rename");
-                let field = title_rect.expand2(egui::vec2(space::XS, 0.));
-                out_rename_done = rename_tab(ui, p, field, edit_id, id, rename);
-                ux_side::record_visible(ui, format!("{anchor}.rename"), ux::Painted { visual: field, hit: field, text: Some(title_rect) });
-                None
+                let field = title_clip.expand2(egui::vec2(space::XS, 0.));
+                let (done, text) = rename_tab(ui, p, field, edit_id, id, rename);
+                out_rename_done = done;
+                ux_side::record_visible(ui, format!("{anchor}.rename"), ux::Painted { visual: field, hit: field, text });
+                text
             } else {
                 let font = if st.selected { ux::font(text::ROW_TITLE) } else { ux::font(text::UI) };
                 let galley = ux_side::elided(ui, &tab.title, &font, ink, title_rect.width().max(0.));
-                Some(ux_side::put(ui.painter(), galley, title_left, rect.center().y - text::UI.line / 2., text::UI.line, ink))
+                let painter = ui.painter().with_clip_rect(title_clip);
+                Some(ux_side::put(&painter, galley, title_left, rect.top(), row::ONE, ink).intersect(title_clip))
+                    .filter(|r| r.is_positive())
             };
             ux_side::record_visible(ui, anchor, ux::Painted { visual: rect, hit: title_hit, text: title });
 
             if let Some(close) = close {
                 let mut close_st = ux::interaction(&close);
                 close_st.focused &= ux_side::last_input_was_key(ui.ctx());
-                let close_st = ux_side::or(close_st, ux_side::forced(&close_anchor));
-                if st.selected || st.hovered || st.focused || close.has_focus() || close_st.hovered || close_st.focused {
-                    let painted = ux_side::icon_action(ui.painter(), p, close_rect, close_st, icon::CLOSE);
-                    ux_side::record_visible(ui, close_anchor, painted);
+                let close_st = ux_side::or(close_st, close_forced);
+                if !st.selected {
+                    ui.painter().rect_filled(close_rect, radius::CONTROL, p.hover);
                 }
+                let painted = ux_side::icon_action(ui.painter(), p, close_rect, close_st, icon::CLOSE);
+                ux_side::record_visible(ui, close_anchor, painted);
                 close.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, pane_view::CLOSE_TAB));
                 close.on_hover_text(pane_view::CLOSE_TAB_HELP);
             }
@@ -906,7 +923,7 @@ fn rename_tab(
     id: egui::Id,
     tab: egui::Id,
     rename: &mut crate::terminal::Rename,
-) -> Option<bool> {
+) -> (Option<bool>, Option<egui::Rect>) {
     let fresh = rename.fresh;
     if fresh {
         rename.fresh = false;
@@ -926,14 +943,15 @@ fn rename_tab(
     if fresh {
         select_text(ui.ctx(), id, rename.text.chars().count());
     }
-    if enter || esc {
+    let done = if enter || esc {
         ui.memory_mut(|m| m.request_focus(tab));
         Some(enter)
     } else if !fresh && resp.response.lost_focus() {
         Some(false)
     } else {
         None
-    }
+    };
+    (done, resp.text)
 }
 
 pub(crate) struct PaneField<'a> {
@@ -1076,7 +1094,11 @@ fn browser_overflow(ui: &mut Ui, p: &Palette, rect: egui::Rect, external: bool, 
     let tools = [(Tool::OpenExternal, external), (Tool::Inspect, inspect)];
     let mut entries: Vec<_> = tools.iter().map(|(tool, enabled)| {
         let (id, label, _) = tool.view();
-        ux_side::Entry::Item(ux_side::MenuRow { disabled: !enabled, ..ux_side::MenuRow::new(label).id(id) })
+        let shortcut = tool.shortcut();
+        ux_side::Entry::Item(ux_side::MenuRow {
+            disabled: !enabled, trailing: shortcut.clone(), shortcut,
+            ..ux_side::MenuRow::new(label).id(id)
+        })
     }).collect();
     entries.push(ux_side::Entry::Scope("pane.browser".into()));
     let popup = if forced_open {
@@ -1147,7 +1169,8 @@ fn draw(ui: &mut egui::Ui, app: &mut YaacApp, key: &ThreadKey) {
         ui.memory(|m| m.has_focus(server_root.with(&url)))
     });
     // Shortcuts stay local to the browser, so Ctrl+L still focuses the composer elsewhere.
-    let ours = editing || server_focused || app.preview_ui.page_focus.is_some_and(|f| ui.memory(|m| m.has_focus(f)));
+    let page_focused = app.preview_ui.page_focus.is_some_and(|f| ui.memory(|m| m.has_focus(f)));
+    let ours = editing || server_focused || page_focused;
     let (mut back, mut forward, mut reload, mut inspect) = (false, false, false, false);
     let (mut submit, mut cancel) = (false, false);
     if ours {
@@ -1155,6 +1178,9 @@ fn draw(ui: &mut egui::Ui, app: &mut YaacApp, key: &ThreadKey) {
             back = i.consume_key(egui::Modifiers::ALT, egui::Key::ArrowLeft);
             forward = i.consume_key(egui::Modifiers::ALT, egui::Key::ArrowRight);
             reload = i.consume_key(egui::Modifiers::NONE, egui::Key::F5) | i.consume_key(egui::Modifiers::COMMAND, egui::Key::R);
+            if page_focused && let Some(key) = egui::Key::from_name(pane_view::INSPECT_BINDING) {
+                inspect = i.consume_key(egui::Modifiers::NONE, key);
+            }
             if !document && i.consume_key(egui::Modifiers::COMMAND, egui::Key::L) {
                 app.preview_ui.focus_address = Some(id);
             }
@@ -1502,6 +1528,7 @@ mod pane_tests {
                 }).collect();
                 frame(&mut app, locate, false);
                 frame(&mut app, vec![Event::Text("8000".into())], false);
+                assert_eq!(app.preview_ui.edits[&active], "8000");
                 frame(&mut app, key(Key::Escape), false);
                 assert!(app.browsers.tab_mut(&thread, active).unwrap().url.is_empty());
                 app.preview_ui.focus_address = Some(active);

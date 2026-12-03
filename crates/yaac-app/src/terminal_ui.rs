@@ -14,12 +14,14 @@ use std::time::{Duration, Instant};
 
 use egui::{self, Color32, Pos2, Rect, Vec2, epaint::Vertex, pos2, vec2};
 use yaac_core::ThreadKey;
+use yaac_core::design::{control, pane, row, shell, space, text};
+use yaac_core::pane_view::{self, TerminalAction as MenuPick, Tool};
 use yaac_term::{CellSide, Color, CursorShape, Flags, Frame, Key, Mods, MouseAction, MouseButton, SelectKind, Shortcut, Theme};
 
 use crate::app::YaacApp;
 use crate::terminal::SessionState;
 use crate::theme::{self, Palette, size};
-use crate::{icons, widgets};
+use crate::{ux, ux_side, widgets};
 
 /// Padding around the grid inside its area.
 const PAD: Vec2 = vec2(8., 4.);
@@ -784,18 +786,6 @@ struct Input {
     selecting: bool,
 }
 
-/// Which menu actions the right-click menu chose.
-enum MenuPick {
-    Copy,
-    Paste,
-    AddToComposer,
-    SearchFor,
-    SelectAll,
-    Clear,
-    Search,
-    Restart,
-}
-
 /// The grid of one session in `area`: draws it, sizes the shell to it, and takes its input.
 /// `panel`: the thread whose panel shows it (Ctrl+PageUp/Down switch its tabs).
 #[allow(clippy::too_many_lines)]
@@ -850,8 +840,16 @@ pub(crate) fn grid(ui: &mut egui::Ui, app: &mut YaacApp, session: u64, area: Rec
     let mut cycle: Option<bool> = None;
     let mut paste_now = false;
 
-    // Keys.
-    if focused {
+    let menu_id = egui::Popup::default_response_id(&resp);
+    let keyboard_menu = focused && !modes.mouse()
+        && ui.input_mut(|input| input.consume_key(egui::Modifiers::SHIFT, egui::Key::F10));
+    if keyboard_menu {
+        ux_side::set_menu_anchor(&ctx, resp.rect);
+        egui::Popup::open_id(&ctx, menu_id);
+    }
+
+    // Keys belong to the shell when its menu is closed.
+    if focused && !egui::Popup::is_id_open(&ctx, menu_id) {
         let events = ui.input(|i| i.events.clone());
         let mut skip_text = false;
         for e in &events {
@@ -1023,40 +1021,28 @@ pub(crate) fn grid(ui: &mut egui::Ui, app: &mut YaacApp, session: u64, area: Rec
         }
     }
 
-    // Right-click menu.
-    let has_sel = s.frame.selection.is_some();
-    let exited = !s.live();
     if !reporting {
-        widgets::menu_popup(egui::Popup::context_menu(&resp), &p).show(|ui| {
-            ui.set_min_width(200.);
-            let mut row = |ui: &mut egui::Ui, label: &str, key: &str, pick: MenuPick| {
-                let (r, rect) = widgets::menu_row(ui, &p, false, true);
-                let g = ui.fonts_mut(|f| f.layout_no_wrap(label.to_owned(), theme::ui(size::UI), p.text));
-                ui.painter().galley(pos2(rect.left() + 12., rect.center().y - g.size().y / 2.), g, p.text);
-                if !key.is_empty() {
-                    let g = ui.fonts_mut(|f| f.layout_no_wrap(key.to_owned(), theme::ui(size::SMALL), p.text2));
-                    ui.painter().galley(pos2(rect.right() - 10. - g.size().x, rect.center().y - g.size().y / 2.), g, p.text2);
-                }
-                if r.clicked() {
-                    picked = Some(pick);
-                    ui.close();
-                }
-            };
-            if has_sel {
-                row(ui, "Copy", "Ctrl+Shift+C", MenuPick::Copy);
-                row(ui, "Add to composer", "", MenuPick::AddToComposer);
-                row(ui, "Search for this", "", MenuPick::SearchFor);
-            } else {
-                row(ui, "Paste", "Ctrl+Shift+V", MenuPick::Paste);
-            }
-            ui.separator();
-            row(ui, "Select all", "", MenuPick::SelectAll);
-            row(ui, "Search", "Ctrl+Shift+F", MenuPick::Search);
-            row(ui, "Clear", "", MenuPick::Clear);
-            if exited {
-                row(ui, "Restart", "", MenuPick::Restart);
-            }
-        });
+        if resp.secondary_clicked() {
+            ux_side::set_menu_anchor(&ctx, ux_side::opened_at(&resp));
+        }
+        let popup = ux_side::popup(egui::Popup::context_menu(&resp));
+        if let Some(context_pick) = ux_side::placed(popup, ux_side::menu_anchor(&ctx, resp.rect))
+            .show(|ui| {
+                let actions = pane_view::terminal_menu(s.frame.selection.is_some(), !s.live());
+                let mut entries: Vec<_> = actions.iter().map(|action| {
+                    let (id, label, shortcut) = action.menu();
+                    ux_side::Entry::Item(ux_side::MenuRow {
+                        shortcut: shortcut.map(str::to_owned), trailing: shortcut.map(str::to_owned),
+                        ..ux_side::MenuRow::new(label).id(id)
+                    })
+                }).collect();
+                entries.push(ux_side::Entry::Scope("terminal.context".into()));
+                let i = ux_side::menu_body(ui, &p, menu_id.with("items"), &entries, pane::MENU_W, wid)?;
+                Some(actions[i])
+            }).and_then(|shown| shown.inner)
+        {
+            picked = Some(context_pick);
+        }
     }
 
     // Draw.
@@ -1180,77 +1166,117 @@ fn search_id(session: u64) -> egui::Id {
     egui::Id::unique(("yaac-terminal-search", session))
 }
 
-/// The search field (toolbar or floating): typing searches, Enter finds older, Shift+Enter
-/// newer, Esc closes.
-fn search_field(ui: &mut egui::Ui, app: &mut YaacApp, session: u64, width: f32) {
-    let p = app.p;
+/// The search field in the pane toolbar or above the bottom panel's grid.
+fn search_field(ui: &mut egui::Ui, app: &mut YaacApp, p: &Palette, session: u64) {
+    use crate::preview_ui::{PaneField, pane_field, tool_at};
     let Some(s) = app.browsers.terms.get_mut(session) else { return };
     let Some(query) = s.search.as_mut() else { return };
     let id = search_id(session);
     let before = query.clone();
-    let (enter, shift_enter, esc) = if ui.memory(|m| m.has_focus(id)) {
-        ui.input_mut(|i| (i.consume_key(egui::Modifiers::NONE, egui::Key::Enter), i.consume_key(egui::Modifiers::SHIFT, egui::Key::Enter), i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)))
+    let (older, newer, escape) = if ui.memory(|m| m.has_focus(id)) {
+        ui.input_mut(|i| {
+            // The plain egui pattern also matches Shift, so try the specific chord first.
+            let newer = i.consume_key(egui::Modifiers::SHIFT, egui::Key::Enter);
+            let older = !newer && i.consume_key(egui::Modifiers::NONE, egui::Key::Enter);
+            let escape = i.consume_key(egui::Modifiers::NONE, egui::Key::Escape);
+            (older, newer, escape)
+        })
     } else {
         (false, false, false)
     };
-    let edit = egui::TextEdit::singleline(query).id(id).hint_text("Search").desired_width(width).font(theme::ui(size::UI)).margin(egui::Margin::symmetric(8, 4));
-    let r = ui.add(edit);
-    let changed = *query != before;
     let found = s.frame.search.as_ref();
     let label = match found {
-        Some(v) if v.query.is_empty() => String::new(),
-        Some(v) if !v.found => "No results".to_owned(),
-        Some(v) if !v.matches.is_empty() => format!("{} here", v.matches.len()),
-        _ => String::new(),
+        Some(v) if v.query.is_empty() => None,
+        Some(v) if !v.found => Some(pane_view::NO_TERMINAL_RESULTS.to_owned()),
+        Some(v) if !v.matches.is_empty() => Some(pane_view::terminal_match_count(v.matches.len())),
+        _ => None,
     };
-    if !label.is_empty() {
-        ui.label(egui::RichText::new(label).font(theme::ui(size::SMALL)).color(p.text2));
+    let bar = ui.max_rect();
+    let font = ux::font(text::CAPTION);
+    let count = label.as_ref().map(|label| ux_side::galley(ui, label, font, p.text2));
+    let stride = row::ICON_HIT + space::XS;
+    let field_right = bar.right() - stride * 3.;
+    let count = count.filter(|g| field_right - bar.left() - g.size().x - space::S >= pane::ADDRESS_MIN);
+    let reserve = count.as_ref().map_or(0., |g| g.size().x + space::S);
+    let field_rect = Rect::from_min_max(
+        pos2(bar.left(), bar.center().y - control::HEIGHT / 2.),
+        pos2(field_right - reserve, bar.center().y + control::HEIGHT / 2.),
+    );
+    let field = pane_field(ui, p, field_rect, id, query, PaneField {
+        label: pane_view::SEARCH_TERMINAL,
+        hint: pane_view::SEARCH_TERMINAL,
+        padding: [control::INPUT_PAD_X; 2],
+        invalid: false,
+        interactive: true,
+    });
+    ux_side::record_visible(ui, "terminal.search.query", ux::Painted { visual: field_rect, hit: field_rect, text: field.text });
+    if let Some(g) = count {
+        let bounds = ux_side::put_right(ui.painter(), g, field_right, bar.top(), bar.height(), p.text2);
+        ux_side::record_visible(ui, "terminal.search.results", crate::anchors::Anchor { visual: bounds, hit: None, text: Some(bounds) });
     }
-    let up = widgets::tool_button(ui, &p, p.bg, "Older match (Enter)", true, false, |pa, c, d, col| icons::arrow_vertical(pa, c, d, col, true)).clicked();
-    let down = widgets::tool_button(ui, &p, p.bg, "Newer match (Shift+Enter)", true, false, |pa, c, d, col| icons::arrow_vertical(pa, c, d, col, false)).clicked();
-    let close = widgets::tool_button(ui, &p, p.bg, "Close search (Esc)", true, false, icons::close).clicked();
-    let q = query.clone();
-    if changed {
-        s.term.search(&q);
+    let click = |tool, distance: f32| {
+        let rect = Rect::from_min_size(pos2(bar.right() - stride * distance + space::XS, bar.center().y - row::ICON_HIT / 2.), Vec2::splat(row::ICON_HIT));
+        tool_at(ui, p, rect, tool, None, true).clicked()
+    };
+    let up = click(Tool::TerminalSearchPrevious, 3.);
+    let down = click(Tool::TerminalSearchNext, 2.);
+    let close = click(Tool::TerminalSearchClose, 1.);
+    if *query != before {
+        s.term.search(query);
     }
-    if enter || up {
+    if older || up {
         s.term.search_next(true);
-        r.request_focus();
+        field.response.request_focus();
     }
-    if shift_enter || down {
+    if newer || down {
         s.term.search_next(false);
-        r.request_focus();
+        field.response.request_focus();
     }
-    if esc || close {
+    if escape || close {
         s.search = None;
         s.term.search_close();
         app.browsers.terms.focus = Some(session);
     }
 }
 
-/// The exited banner over the grid's bottom, with **Restart**.
+/// An ended or reconnecting session keeps its status above the grid.
 fn exited_banner(ui: &mut egui::Ui, app: &mut YaacApp, session: u64, area: Rect) {
-    let p = app.p;
+    let p = app.p.on_panel();
     let Some(s) = app.browsers.terms.get(session) else { return };
-    let text = match &s.state {
-        SessionState::Exited(code) => format!("Process exited with code {code}"),
-        SessionState::Failed(e) => format!("The terminal could not start: {e}"),
-        SessionState::Reconnecting => "Reconnecting… the shell keeps running on the machine".to_owned(),
+    let status = match &s.state {
+        SessionState::Exited(code) => pane_view::TerminalStatus::Exited(*code),
+        SessionState::Failed(error) => pane_view::TerminalStatus::Failed(error.clone()),
+        SessionState::Reconnecting => pane_view::TerminalStatus::Reconnecting,
         _ => return,
     };
-    let reconnecting = s.state == SessionState::Reconnecting;
-    let bar = Rect::from_min_max(pos2(area.left(), area.bottom() - 40.), area.max);
+    let message = status.label();
+    let reconnecting = matches!(status, pane_view::TerminalStatus::Reconnecting);
+    let bar = area.with_min_y(area.bottom() - shell::TITLEBAR);
     ui.painter().rect_filled(bar, 0., p.panel);
-    ui.painter().hline(bar.x_range(), ui.painter().round_to_pixel_center(bar.top() + 0.5), egui::Stroke::new(1., p.border));
     let mut restart = false;
-    ui.scope_builder(egui::UiBuilder::new().max_rect(bar.shrink2(vec2(12., 6.))).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
-        ui.label(egui::RichText::new(text).font(theme::ui(size::UI)).color(p.text));
-        if !reconnecting {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                restart = widgets::primary(ui, &p, "Restart", None).clicked();
-            });
-        }
-    });
+    ui.scope_builder(
+        egui::UiBuilder::new().max_rect(bar.shrink2(vec2(space::S, 0.))).layout(egui::Layout::left_to_right(egui::Align::Center)),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = space::XS;
+            let button = ux::ButtonText {
+                label: Tool::TerminalRestart.view().1, hint: None,
+                variant: yaac_core::design::sheet::ButtonVariant::Quiet,
+            };
+            let button_size = if reconnecting { 0. } else { ux::button_size(ui, &button).x + space::XS };
+            let w = (ui.available_width() - button_size).max(0.);
+            let font = ux::font(text::UI);
+            let g = ux_side::elided(ui, &message, &font, p.text, w);
+            let (rect, hover) = ui.allocate_exact_size(vec2(w, row::ONE), egui::Sense::hover());
+            let text = ux_side::put(ui.painter(), g, rect.left(), rect.top(), row::ONE, p.text);
+            hover.on_hover_text(&message);
+            ux_side::record_visible(ui, "terminal.status", crate::anchors::Anchor { visual: bar, hit: None, text: Some(text) });
+            if !reconnecting {
+                let response = ux::button(ui, &p, &button, true);
+                ux_side::record_visible(ui, "terminal.status.restart", ux::Painted { visual: response.rect, hit: response.rect, text: None });
+                restart = response.clicked();
+            }
+        },
+    );
     if restart {
         app.browsers.terms.restart(&mut app.client, session);
     }
@@ -1292,57 +1318,63 @@ fn paste_question(ui: &mut egui::Ui, app: &mut YaacApp, session: u64, area: Rect
 pub(crate) fn session_view(ui: &mut egui::Ui, app: &mut YaacApp, session: u64, area: Rect, panel: Option<&ThreadKey>, floating_search: bool) {
     grid(ui, app, session, area, panel);
     if floating_search && app.browsers.terms.get(session).is_some_and(|s| s.search.is_some()) {
-        let p = app.p;
-        let r = Rect::from_min_size(pos2(area.right() - 380., area.top() + 6.), vec2(370., 34.));
-        ui.painter().rect_filled(r, 6., p.raised);
-        ui.painter().rect_stroke(r, 6., egui::Stroke::new(1., p.border), egui::StrokeKind::Inside);
-        ui.scope_builder(egui::UiBuilder::new().max_rect(r.shrink2(vec2(6., 3.))).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
-            ui.spacing_mut().item_spacing.x = 2.;
-            search_field(ui, app, session, 180.);
+        let p = app.p.on_raised();
+        let width = (area.width() - space::S * 2.).min(pane::TERMINAL_SEARCH_W);
+        let r = Rect::from_min_size(pos2(area.right() - width - space::S, area.top() + space::S), vec2(width, shell::TITLEBAR));
+        ux::popup_surface(ui.painter(), &p, r);
+        ui.scope_builder(egui::UiBuilder::new().max_rect(r.shrink2(vec2(space::S, 0.))), |ui| {
+            search_field(ui, app, &p, session);
         });
     }
     exited_banner(ui, app, session, area);
     paste_question(ui, app, session, area);
 }
 
-/// A side-pane Terminal tab: the toolbar (shell and folder; Search, Clear, Restart) and the
-/// grid (docs/13-terminal.md#the-tab).
+/// A side-pane Terminal tab: its controls and the shell's grid.
 pub(crate) fn tab(ui: &mut egui::Ui, app: &mut YaacApp, session: u64) {
     let p = app.p;
     let Some(s) = app.browsers.terms.get(session) else {
-        ui.label("This terminal has ended.");
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), row::ONE), egui::Sense::hover());
+        let label = ux_side::galley(ui, pane_view::TERMINAL_ENDED, ux::font(text::UI), p.text2);
+        let text = ux_side::put(ui.painter(), label, rect.left() + space::L, rect.top(), row::ONE, p.text2);
+        ux_side::record_visible(ui, "terminal.empty", crate::anchors::Anchor { visual: rect, hit: None, text: Some(text) });
         return;
     };
-    let label = format!("{} · {}", s.shell_name(), s.folder());
+    let label = pane_view::terminal_location(&s.shell_name(), s.folder());
     let exited = !s.live();
     let searching = s.search.is_some();
     let mut action = None;
-    let (_, rest) = crate::preview_ui::toolbar(ui, &p, |ui| {
-        ui.add_space(6.);
-        if searching {
-            search_field(ui, app, session, (ui.available_width() - 200.).clamp(120., 320.));
-        } else {
-            let w = (ui.available_width() - 3. * 30. - 8.).max(0.);
-            let g = widgets::elided(ui, &label, &theme::ui(size::UI), p.text2, w);
-            let (r, _) = ui.allocate_exact_size(vec2(w, 28.), egui::Sense::hover());
-            ui.painter().galley(pos2(r.left(), r.center().y - g.size().y / 2.), g, p.text2);
-        }
+    let (_, mut rest) = crate::preview_ui::toolbar(ui, &p, |ui| {
+        let controls = if exited { 3. } else { 2. };
+        let w = (ui.available_width() - controls * (row::ICON_HIT + space::XS)).max(0.);
+        let g = ux_side::elided(ui, &label, &ux::font(text::CAPTION), p.text2, w);
+        let (r, hover) = ui.allocate_exact_size(vec2(w, row::ONE), egui::Sense::hover());
+        let text = ux_side::put(ui.painter(), g, r.left(), r.top(), row::ONE, p.text2);
+        hover.on_hover_text(&label);
+        ux_side::record_visible(ui, "terminal.location", crate::anchors::Anchor { visual: r, hit: None, text: Some(text) });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if exited && widgets::tool_button(ui, &p, p.bg, "Restart", true, false, icons::reload).clicked() {
+            use crate::preview_ui::pane_tool;
+            if exited && pane_tool(ui, &p, Tool::TerminalRestart, true).clicked() {
                 action = Some(MenuPick::Restart);
             }
-            if widgets::tool_button(ui, &p, p.bg, "Clear", true, false, icons::clear).clicked() {
+            if pane_tool(ui, &p, Tool::TerminalClear, true).clicked() {
                 action = Some(MenuPick::Clear);
             }
-            if !searching && widgets::tool_button(ui, &p, p.bg, "Search (Ctrl+Shift+F)", true, false, icons::search).clicked() {
+            if pane_tool(ui, &p, Tool::TerminalSearch, true).clicked() {
                 action = Some(MenuPick::Search);
             }
         });
     });
+    if searching {
+        let search = Rect::from_min_size(rest.min, vec2(rest.width(), shell::TITLEBAR));
+        rest.min.y = search.bottom();
+        ui.scope_builder(egui::UiBuilder::new().max_rect(search.shrink2(vec2(space::S, 0.))), |ui| {
+            search_field(ui, app, &p, session);
+        });
+    }
     session_view(ui, app, session, rest, None, false);
-    if let Some(a) = action {
-        let ctx = ui.ctx().clone();
-        menu_action(app, &ctx, session, a);
+    if let Some(action) = action {
+        menu_action(app, &ui.ctx().clone(), session, action);
     }
 }
 
@@ -1361,7 +1393,7 @@ pub(crate) fn panel(ui: &mut egui::Ui, app: &mut YaacApp, key: &ThreadKey, rect:
     let strip = Rect::from_min_size(rect.min, vec2(rect.width(), crate::preview_ui::STRIP_H));
     let infos: Vec<_> = panel.tabs.iter().map(|id| crate::preview_ui::terminal_info(app, crate::preview_ui::Entry::Tab(*id), *id)).collect();
     let max = panel.maximised;
-    use yaac_core::pane_view::{TabScope, TabStripView, Tool};
+    use yaac_core::pane_view::{TabScope, TabStripView};
     let close_hover = {
         let keys = app.ui.bindings.label(yaac_core::commands::Cmd::ToggleTerminalPanel);
         let (_, label, _) = Tool::CloseTerminalPanel.view();
@@ -1391,57 +1423,19 @@ pub(crate) fn panel(ui: &mut egui::Ui, app: &mut YaacApp, key: &ThreadKey, rect:
     if out.plus.clicked() {
         new_shell = Some(None);
     }
-    // A tab's right-click: New terminal with shell…, Close.
     if let Some((crate::preview_ui::Entry::Tab(tab), resp)) = &out.context {
-        let tab = *tab;
         let shells = match app.browsers.terms.shells(&mut app.client, &key.target) {
-            crate::terminal::Shells::Ready(list) => list.clone(),
-            _ => Vec::new(),
+            crate::terminal::Shells::Ready(list) => list.as_slice(),
+            _ => &[],
         };
-        let mut close = false;
-        let mut rename = false;
-        widgets::menu_popup(egui::Popup::context_menu(resp), &p).show(|ui| {
-            ui.set_min_width(220.);
-            let (row, rr) = widgets::menu_row(ui, &p, false, true);
-            let g = ui.fonts_mut(|f| f.layout_no_wrap("Rename".into(), theme::ui(size::UI), p.text));
-            ui.painter().galley(pos2(rr.left() + 34., rr.center().y - g.size().y / 2.), g, p.text);
-            if row.clicked() {
-                rename = true;
-                ui.close();
+        match crate::preview_ui::terminal_tab_menu(ui, &p, resp, Some(shells)) {
+            Some(pane_view::TerminalTabChoice::Rename) => app.browsers.terms.begin_rename(*tab),
+            Some(pane_view::TerminalTabChoice::New(shell)) => new_shell = Some(Some(shell)),
+            Some(pane_view::TerminalTabChoice::Close) => {
+                app.browsers.terms.close(&mut app.client, *tab);
+                forget(ui.ctx(), *tab);
             }
-            ui.separator();
-            let g = ui.fonts_mut(|f| f.layout_no_wrap("New terminal with shell".into(), theme::ui(size::SMALL), p.text2));
-            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.), egui::Sense::hover());
-            ui.painter().galley(pos2(r.left() + 12., r.center().y - g.size().y / 2.), g, p.text2);
-            if shells.is_empty() {
-                ui.label(widgets::secondary("Loading shells…", &p));
-            }
-            for (i, sh) in shells.iter().enumerate() {
-                let (row, rr) = widgets::menu_row(ui, &p, false, true);
-                icons::prompt(ui.painter(), pos2(rr.left() + 18., rr.center().y), 16., p.text);
-                let label = if i == 0 { format!("{} (default)", sh.name) } else { sh.name.clone() };
-                let g = ui.fonts_mut(|f| f.layout_no_wrap(label, theme::ui(size::UI), p.text));
-                ui.painter().galley(pos2(rr.left() + 34., rr.center().y - g.size().y / 2.), g, p.text);
-                if row.on_hover_text(&sh.path).clicked() {
-                    new_shell = Some(Some(sh.clone()));
-                    ui.close();
-                }
-            }
-            ui.separator();
-            let (row, rr) = widgets::menu_row(ui, &p, false, true);
-            let g = ui.fonts_mut(|f| f.layout_no_wrap("Close terminal".into(), theme::ui(size::UI), p.text));
-            ui.painter().galley(pos2(rr.left() + 34., rr.center().y - g.size().y / 2.), g, p.text);
-            if row.clicked() {
-                close = true;
-                ui.close();
-            }
-        });
-        if close {
-            app.browsers.terms.close(&mut app.client, tab);
-            forget(ui.ctx(), tab);
-        }
-        if rename {
-            app.browsers.terms.begin_rename(tab);
+            None => {}
         }
     }
     if let Some(id) = out.close {
@@ -1543,6 +1537,45 @@ mod tests {
             let r = r.lock().unwrap();
             (r.rows_built, r.assembled)
         }
+    }
+
+    #[test]
+    fn pane_terminal_search_keyboard_changes_match_direction_and_restores_grid_focus() {
+        let mut rig = Rig::new();
+        rig.session().term.feed(b"alpha a\r\nalpha b\r\nalpha c\r\n$ ");
+        rig.settle();
+        let id = rig.id;
+        let ctx = rig.ctx.clone();
+        let key = |key, modifiers| [true, false].into_iter().map(|pressed| egui::Event::Key {
+            key, physical_key: None, pressed, repeat: false, modifiers,
+        }).collect();
+        let frame = |rig: &mut Rig, events| {
+            rig.settle();
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(AREA), events, ..Default::default() }, |ui| {
+                ux_side::note_input(ui.ctx());
+                session_view(ui, &mut rig.app, id, AREA, None, true);
+            });
+            out.textures_delta.clear();
+        };
+        ctx.memory_mut(|m| m.request_focus(widget_id(id)));
+        assert!(rig.session().search.is_none());
+        frame(&mut rig, key(egui::Key::F, egui::Modifiers::CTRL | egui::Modifiers::SHIFT));
+        assert_eq!(rig.session().search.as_deref(), Some(""));
+        frame(&mut rig, vec![egui::Event::Text("alpha".to_owned())]);
+        assert_eq!(rig.session().search.as_deref(), Some("alpha"));
+        frame(&mut rig, vec![]);
+        let current = rig.session().frame.search.as_ref().unwrap().focused.expect("one of three matches");
+        frame(&mut rig, key(egui::Key::Enter, egui::Modifiers::NONE));
+        frame(&mut rig, vec![]);
+        let older = rig.session().frame.search.as_ref().unwrap().focused.expect("another match");
+        assert_ne!(current, older);
+        frame(&mut rig, key(egui::Key::Enter, egui::Modifiers::SHIFT));
+        frame(&mut rig, vec![]);
+        assert_eq!(rig.session().frame.search.as_ref().unwrap().focused, Some(current));
+        frame(&mut rig, key(egui::Key::Escape, egui::Modifiers::NONE));
+        assert!(rig.session().search.is_none());
+        frame(&mut rig, vec![]);
+        assert!(ctx.memory(|m| m.has_focus(widget_id(id))));
     }
 
     #[test]

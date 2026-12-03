@@ -232,6 +232,7 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     // The terminal panel under the composer (P338).
     ("term-panel-open", "term"),
     ("term-panel-open@hover", "term"),
+    ("term-panel-open@search", "term"),
     ("term-panel-maximised", "term"),
     ("term-panel-fullchat", "term"),
     ("term-panel-rename", "term"),
@@ -593,6 +594,14 @@ fn setup(app: &mut YaacApp, id: &str) {
                 ..Default::default()
             };
             crate::ux_side::set_forced(vec![(anchor.to_owned(), state)]);
+        }
+        "term-panel-open@search" => {
+            let key = threads::orchestrator();
+            let id = app.browsers.terms.panels[&key].active;
+            if let Some(session) = app.browsers.terms.get_mut(id) {
+                session.search = Some("cargo".into());
+                session.term.search("cargo");
+            }
         }
         "pane-narrow-many-tabs@scroll" | "pane-narrow-many-tabs@scroll-hover" | "term-panel-open@hover" => {
             let anchor = if variant.starts_with("pane-") { "pane.tabs.scroll" } else { "terminal.panel.add" };

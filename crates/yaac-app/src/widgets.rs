@@ -389,41 +389,7 @@ pub(crate) fn blend(under: Color32, over: Color32, t: f32) -> Color32 {
     Color32::from_rgb(mix(under.r(), over.r()), mix(under.g(), over.g()), mix(under.b(), over.b()))
 }
 
-/// The hover fill of a quiet control on `under`: between the surface and the selected fill.
-pub(crate) fn hover_fill(p: &Palette, under: Color32) -> Color32 {
-    blend(under, p.selected, 0.6)
-}
 
-/// A toolbar icon button (the side pane's, docs/12-files.md#visual-design-of-the-side-pane):
-/// 28 px, no outline, a faint fill on hover, the selected fill while pressed or toggled on;
-/// disabled ones draw in the unavailable colour and do not react. The hover text names the
-/// action and its shortcut.
-pub(crate) fn tool_button(ui: &mut Ui, p: &Palette, under: Color32, hover: &str, enabled: bool, on: bool, f: impl FnOnce(&egui::Painter, egui::Pos2, f32, Color32)) -> Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(28.0), if enabled { Sense::click() } else { Sense::hover() });
-    let resp = if enabled { resp.on_hover_text(hover) } else { resp.on_hover_text(format!("{hover} (unavailable)")) };
-    let fill = if enabled && (resp.is_pointer_button_down_on() || on) {
-        Some(p.selected)
-    } else if enabled && resp.hovered() {
-        Some(hover_fill(p, under))
-    } else {
-        None
-    };
-    if let Some(fill) = fill {
-        ui.painter().rect_filled(rect, 5.0, fill);
-    }
-    let col = if !enabled {
-        p.unavailable.gamma_multiply(0.55)
-    } else if resp.hovered() || on {
-        p.text
-    } else {
-        p.text2
-    };
-    f(ui.painter(), rect.center(), 16.0, col);
-    if resp.has_focus() {
-        ui.painter().rect_stroke(rect, CornerRadius::same(5), Stroke::new(2.0, p.focus), StrokeKind::Inside);
-    }
-    resp
-}
 
 /// One line of text cut at its start with "…" to fit `width` (a path, whose end matters).
 pub(crate) fn elided_start(ui: &Ui, text: &str, font: &egui::FontId, color: Color32, width: f32) -> std::sync::Arc<egui::Galley> {

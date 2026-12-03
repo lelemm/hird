@@ -126,6 +126,13 @@ pub enum Tool {
 }
 
 impl Tool {
+    pub fn shortcut(self) -> Option<String> {
+        match self {
+            Self::Inspect => crate::keys::Chord::parse(INSPECT_BINDING).map(|c| c.to_string()),
+            _ => None,
+        }
+    }
+
     pub const fn view(self) -> (&'static str, &'static str, char) {
         match self {
             Self::NewTab => ("pane.add", NEW_TAB, icon::ADD),
@@ -152,7 +159,7 @@ impl Tool {
                 "Open in browser",
                 icon::OPEN_EXTERNAL,
             ),
-            Self::Inspect => ("pane.browser.inspect", "Inspect (F12)", icon::CODE),
+            Self::Inspect => ("pane.browser.inspect", "Inspect", icon::CODE),
             Self::BrowserMore => ("pane.browser.more", "More browser actions", icon::MORE),
             Self::DismissBrowserError => ("pane.browser.error.dismiss", "Dismiss", icon::CLOSE),
             Self::ShowIgnored => ("pane.files.ignored", "Show ignored files", icon::EYE),
@@ -191,6 +198,7 @@ impl Tool {
 pub const SWITCH_BROWSER_PC: &str = "Switch the browser to this PC first";
 pub const FILES_UNAVAILABLE: &str = "The target is offline or does not offer its files";
 pub const OPEN_THREAD_FIRST: &str = "Open a thread first";
+pub const INSPECT_BINDING: &str = "F12";
 pub const BROWSER_ADDRESS: &str = "Address";
 pub const ADDRESS_PROMPT: &str = "Enter a URL or a port";
 pub const START_SERVER: &str = "Start your dev server — it shows up here.";
@@ -501,4 +509,116 @@ pub fn add_pane_rows(
 
 pub fn shell_label(shell: &yaac_protocol::TerminalShell, default: bool) -> String {
     if default { format!("{} (default)", shell.name) } else { shell.name.clone() }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TerminalStatus {
+    Exited(i32),
+    Failed(String),
+    Reconnecting,
+}
+
+impl TerminalStatus {
+    pub fn label(&self) -> String {
+        match self {
+            Self::Exited(code) => format!("Process exited with code {code}"),
+            Self::Failed(error) => format!("The terminal could not start: {error}"),
+            Self::Reconnecting => "Reconnecting… the shell keeps running on the machine".to_owned(),
+        }
+    }
+}
+
+pub fn terminal_location(shell: &str, folder: &str) -> String {
+    format!("{shell} · {folder}")
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TerminalAction {
+    Copy,
+    Paste,
+    AddToComposer,
+    SearchFor,
+    SelectAll,
+    Clear,
+    Search,
+    Restart,
+}
+
+impl TerminalAction {
+    pub const fn menu(self) -> (&'static str, &'static str, Option<&'static str>) {
+        match self {
+            Self::Copy => ("terminal.copy", COPY, Some("Ctrl+Shift+C")),
+            Self::Paste => ("terminal.paste", PASTE_CONFIRM, Some("Ctrl+Shift+V")),
+            Self::AddToComposer => ("terminal.add", ADD_TO_COMPOSER, None),
+            Self::SearchFor => ("terminal.search.selection", "Search for this", None),
+            Self::SelectAll => ("terminal.select.all", "Select all", None),
+            Self::Clear => ("terminal.clear", "Clear", None),
+            Self::Search => ("terminal.search.open", SEARCH_TERMINAL, Some("Ctrl+Shift+F")),
+            Self::Restart => ("terminal.restart", "Restart", None),
+        }
+    }
+}
+
+pub fn terminal_menu(has_selection: bool, ended: bool) -> Vec<TerminalAction> {
+    use TerminalAction as A;
+    let mut actions = if has_selection { vec![A::Copy, A::AddToComposer, A::SearchFor] } else { vec![A::Paste] };
+    actions.extend([A::SelectAll, A::Search, A::Clear]);
+    if ended {
+        actions.push(A::Restart);
+    }
+    actions
+}
+
+pub fn terminal_tooltip(title: &str, shell: &str, cwd: &str, status: Option<&TerminalStatus>) -> String {
+    let mut label = format!("{title}\n{shell} in {cwd}");
+    if let Some(status) = status {
+        use std::fmt::Write;
+        let _ = write!(label, "\n{}", status.label());
+    }
+    label
+}
+
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TerminalTabChoice {
+    Rename,
+    New(yaac_protocol::TerminalShell),
+    Close,
+}
+
+pub fn terminal_tab_rows(shells: Option<&[yaac_protocol::TerminalShell]>) -> Vec<TerminalTabRow> {
+    let mut rows = vec![TerminalTabRow::Choice {
+        id: "terminal.tab.rename".to_owned(), label: RENAME_TAB.to_owned(), choice: TerminalTabChoice::Rename, detail: Some("F2".to_owned()),
+    }];
+    if let Some(shells) = shells {
+        rows.push(TerminalTabRow::Heading { label: NEW_TERMINAL_WITH_SHELL.to_owned() });
+        if shells.is_empty() {
+            rows.push(TerminalTabRow::Heading { label: LOADING_SHELLS.to_owned() });
+        }
+        for (i, shell) in shells.iter().enumerate() {
+            rows.push(TerminalTabRow::Choice {
+                id: format!("terminal.panel.new.shell.{i}"),
+                label: shell_label(shell, i == 0),
+                choice: TerminalTabChoice::New(shell.clone()),
+                detail: None,
+            });
+        }
+    }
+    rows.push(TerminalTabRow::Choice {
+        id: "terminal.tab.close".to_owned(),
+        label: if shells.is_some() { CLOSE_TERMINAL } else { CLOSE_TAB }.to_owned(),
+        choice: TerminalTabChoice::Close,
+        detail: None,
+    });
+    rows
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum TerminalTabRow {
+    Heading { label: String },
+    Choice { id: String, label: String, choice: TerminalTabChoice, detail: Option<String> },
 }
