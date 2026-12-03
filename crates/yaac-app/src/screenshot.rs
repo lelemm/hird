@@ -66,6 +66,7 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("39", "attach-unknown"),
     ("40", "attach-drop"),
     ("41", "context-menu"),
+    ("41@keyboard", "context-menu-keyboard"),
     ("42", "delete-confirm"),
     ("43", "archive-confirm"),
     ("44", "unseen"),
@@ -399,8 +400,11 @@ fn setup(app: &mut YaacApp, id: &str) {
         "02@dock-menu" => "02",
         "28@card-menu" => "28",
         "36@usage" => "36",
+        "41@keyboard" => "41",
         other => other,
     };
+    // Menus open as from the pointer, except where a scene says the keyboard opened them.
+    crate::ux_side::set_last_input_keys(&app.ctx, variant == "41@keyboard");
     app.ui.forced.clear();
     setup_scene(app, id);
     // Every scene shows the pull requests the demo forge has for its threads, fetched here
@@ -439,6 +443,9 @@ fn setup(app: &mut YaacApp, id: &str) {
         }
         // The Usage and hub popover open.
         "36@usage" => app.ui.limits_tip_force = Some("usage".into()),
+        // The same row menu opened with Shift+F10: the cursor on its first row with the focus
+        // ring as well as the fill.
+        "41@keyboard" => {}
         _ => {}
     }
 }

@@ -1246,7 +1246,7 @@ fn menu_rows(ui: &mut egui::Ui, p: &Palette, rows: &[(String, bool, Option<Strin
         let (on, chosen) = scope.row(*enabled, *checked, resp.hovered());
         let mut st = crate::ux::interaction(resp);
         st.hovered = on;
-        st.focused = false;
+        st.focused = on && scope.by_keys();
         st.disabled = !enabled;
         let item = yaac_core::design::sheet::MenuItem { label: label.clone(), checked: *checked, trailing: trailing.clone() };
         let painted = crate::ux::menu_item(ui, p, *rect, st, &item);
@@ -1277,7 +1277,7 @@ fn model_rows(ui: &mut egui::Ui, p: &Palette, instance: &yaac_protocol::Instance
         }
         let mut st = crate::ux::interaction(resp);
         st.hovered = on;
-        st.focused = false;
+        st.focused = on && scope.by_keys();
         st.disabled = !m.enabled;
         let painter = ui.painter();
         crate::ux::row_back(painter, p, *rect, st);

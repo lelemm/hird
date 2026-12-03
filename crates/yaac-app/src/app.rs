@@ -3170,6 +3170,7 @@ impl YaacApp {
             crate::ux_sheet::show(ui, &p, ui.max_rect().min, &page);
             return;
         }
+        crate::ux_side::note_input(&ctx);
         let mut actions = Vec::new();
         if self.ui.ultrafast_confirm.is_some() {
             let escape = ctx.input_mut(|i| {

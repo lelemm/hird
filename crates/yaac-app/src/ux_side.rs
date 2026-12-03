@@ -837,8 +837,10 @@ fn menu_rows(ui: &mut Ui, p: &Palette, id: egui::Id, entries: &[Entry], inner: R
     let external = entries.iter().any(|e| matches!(e, Entry::Item(r) if r.cursor));
     let enabled: Vec<bool> = entries.iter().map(|e| matches!(e, Entry::Item(r) if !r.disabled)).collect();
     let checked = entries.iter().position(|e| matches!(e, Entry::Item(r) if r.checked && !r.disabled));
-    let MenuKeys { mut cursor, chosen } = if external { MenuKeys { cursor: None, chosen: None } } else { menu_keys(ui, id, &enabled, checked, trigger) };
+    let MenuKeys { mut cursor, chosen, by_keys } = if external { MenuKeys::default() } else { menu_keys(ui, id, &enabled, checked, trigger) };
     let mut cur = cursor.take();
+    let mut by_keys = by_keys;
+    let pointer_moved = ui.input(|i| i.pointer.delta() != Vec2::ZERO);
     let mut picked = chosen;
     let mut y = inner.top();
     for (i, e) in entries.iter().enumerate() {
@@ -858,12 +860,19 @@ fn menu_rows(ui: &mut Ui, p: &Palette, id: egui::Id, entries: &[Entry], inner: R
             Entry::Item(m) => {
                 let sense = if m.disabled { egui::Sense::hover() } else { egui::Sense::click() };
                 let mut resp = ui.interact(r, id.with(i), sense);
-                if resp.hovered() && !m.disabled {
+                if resp.hovered() && !m.disabled && (pointer_moved || cur.is_none()) {
+                    // The pointer moved the cursor: no longer the keyboard's.
+                    if cur != Some(i) || pointer_moved {
+                        by_keys = false;
+                    }
                     cur = Some(i);
                 }
                 let mut st = ux::interaction(&resp);
                 st.disabled = m.disabled;
+                // The cursor row always has the hover fill; the focus ring only when the
+                // keyboard put the cursor there.
                 st.hovered |= m.cursor || (!external && cur == Some(i));
+                st.focused = !external && by_keys && cur == Some(i);
                 let painted = menu_row(ui, p, r, st, m, checks);
                 if let Some(a) = &m.anchor {
                     // A disabled row is still a control: its bounds are its hit.
@@ -879,6 +888,9 @@ fn menu_rows(ui: &mut Ui, p: &Palette, id: egui::Id, entries: &[Entry], inner: R
         }
     }
     menu_cursor_store(ui, id, cur);
+    if !external {
+        ui.data_mut(|d| d.insert_temp(id.with("by-keys"), by_keys));
+    }
     picked
 }
 
@@ -887,6 +899,37 @@ fn menu_rows(ui: &mut Ui, p: &Palette, id: egui::Id, entries: &[Entry], inner: R
 pub(crate) struct MenuKeys {
     pub cursor: Option<usize>,
     pub chosen: Option<usize>,
+    /// The keyboard put the cursor where it is: the menu was opened from the keyboard, or a
+    /// navigation key was pressed since. Its row gets the focus ring as well as the fill.
+    pub by_keys: bool,
+}
+
+/// Notes this pass's input for the menus: whether the last thing the user did was a key
+/// (a menu opened now was opened from the keyboard) or the pointer. Once per pass.
+pub(crate) fn note_input(ctx: &egui::Context) {
+    let (keys, pointer) = ctx.input(|i| {
+        (
+            i.events.iter().any(|e| matches!(e, egui::Event::Key { pressed: true, .. })),
+            i.events.iter().any(|e| matches!(e, egui::Event::PointerMoved(_) | egui::Event::PointerButton { .. })),
+        )
+    });
+    if keys || pointer {
+        ctx.data_mut(|d| d.insert_temp(last_input_id(), keys));
+    }
+}
+
+/// Screenshots: whether a menu opened now counts as opened from the keyboard.
+pub(crate) fn set_last_input_keys(ctx: &egui::Context, keys: bool) {
+    ctx.data_mut(|d| d.insert_temp(last_input_id(), keys));
+}
+
+fn last_input_id() -> egui::Id {
+    egui::Id::unique("ux-side-last-input-keys")
+}
+
+/// Whether a menu's cursor was put where it is by the keyboard.
+pub(crate) fn menu_by_keys(ctx: &egui::Context, id: egui::Id) -> bool {
+    ctx.data(|d| d.get_temp::<bool>(id.with("by-keys"))).unwrap_or(false)
 }
 
 /// The keyboard of a menu whose rows are `enabled` (index = row): it opens with the cursor on
@@ -899,11 +942,14 @@ pub(crate) fn menu_keys(ui: &mut Ui, id: egui::Id, enabled: &[bool], checked: Op
     let pass = ui.ctx().cumulative_pass_nr();
     let stored: Option<(Option<usize>, u64)> = ui.data(|d| d.get_temp(key));
     let (mut cur, last) = stored.unwrap_or((None, 0));
-    if stored.is_none() || last + 1 < pass {
-        // Just opened: on the checked row.
-        cur = checked;
-    }
     let live: Vec<usize> = enabled.iter().enumerate().filter(|(_, e)| **e).map(|(i, _)| i).collect();
+    let mut by_keys = ui.data(|d| d.get_temp::<bool>(id.with("by-keys"))).unwrap_or(false);
+    if stored.is_none() || last + 1 < pass {
+        // Just opened: on the checked row, else the first; the keyboard's if the last input
+        // was a key (Enter, Space or Shift+F10 on its trigger).
+        cur = checked.or_else(|| live.first().copied());
+        by_keys = ui.ctx().data(|d| d.get_temp::<bool>(last_input_id())).unwrap_or(false);
+    }
     let mut chosen = None;
     if !live.is_empty() && !ui.ctx().text_edit_focused() {
         let (down, up, home, end, choose, esc) = ui.input_mut(|i| {
@@ -919,6 +965,9 @@ pub(crate) fn menu_keys(ui: &mut Ui, id: egui::Id, enabled: &[bool], checked: Op
         });
         let at = cur.and_then(|c| live.iter().position(|&i| i == c));
         let last_i = live.len() - 1;
+        if down || up || home || end {
+            by_keys = true;
+        }
         if down {
             cur = Some(live[at.map_or(0, |a| if a == last_i { 0 } else { a + 1 })]);
         }
@@ -940,7 +989,8 @@ pub(crate) fn menu_keys(ui: &mut Ui, id: egui::Id, enabled: &[bool], checked: Op
         }
     }
     menu_cursor_store(ui, id, cur);
-    MenuKeys { cursor: cur, chosen }
+    ui.data_mut(|d| d.insert_temp(id.with("by-keys"), by_keys));
+    MenuKeys { cursor: cur, chosen, by_keys }
 }
 
 /// Keeps a menu's cursor for the next frame.
@@ -1342,6 +1392,27 @@ mod tests {
         // Nothing pressed: nothing chosen.
         assert_eq!(frame(&ctx, &entries, Vec::new()), None);
     }
+
+    /// The cursor row always has the fill; the focus ring only while the keyboard put it
+    /// there: a pointer-opened menu has none, a navigation key turns it on, moving the pointer
+    /// over the rows turns it off again.
+    #[test]
+    fn the_focus_ring_follows_the_keyboard_and_leaves_with_the_pointer() {
+        let entries = vec![Entry::Header("Order".into()), Entry::Item(MenuRow::new("Last message")), Entry::Item(MenuRow::new("A → Z"))];
+        let ctx = egui::Context::default();
+        let id = egui::Id::unique("test-menu");
+        frame(&ctx, &entries, vec![egui::Event::PointerMoved(pos2(600.0, 600.0))]);
+        assert!(!menu_by_keys(&ctx, id), "opened by the pointer: no ring");
+        frame(&ctx, &entries, vec![key(egui::Key::ArrowDown)]);
+        assert!(menu_by_keys(&ctx, id), "a key: the ring");
+        // The pointer over the first row (the header is 24, the surface's padding 4).
+        let row = pos2(60.0, menu::PAD + menu::HEADER + row::ONE / 2.0);
+        frame(&ctx, &entries, vec![egui::Event::PointerMoved(row)]);
+        frame(&ctx, &entries, vec![egui::Event::PointerMoved(row + vec2(0.0, 2.0))]);
+        assert!(!menu_by_keys(&ctx, id), "the pointer moved the cursor: no ring");
+        frame(&ctx, &entries, vec![key(egui::Key::ArrowUp)]);
+        assert!(menu_by_keys(&ctx, id), "a key again: the ring");
+    }
 }
 
 /// The keyboard of a menu whose rows are painted by someone else, in one or several runs (a
@@ -1356,6 +1427,8 @@ pub(crate) struct MenuScope {
     chosen: Option<usize>,
     enabled: Vec<bool>,
     opening: bool,
+    by_keys: bool,
+    pointer_moved: bool,
 }
 
 impl MenuScope {
@@ -1365,7 +1438,13 @@ impl MenuScope {
         let opening = stored.is_none_or(|(_, last)| last + 1 < pass);
         let rows: Vec<bool> = if opening { Vec::new() } else { ui.data(|d| d.get_temp(id.with("rows"))).unwrap_or_default() };
         let keys = menu_keys(ui, id, &rows, None, trigger);
-        Self { id, cursor: if opening { None } else { keys.cursor }, chosen: keys.chosen, enabled: Vec::new(), opening }
+        let pointer_moved = ui.input(|i| i.pointer.delta() != Vec2::ZERO);
+        Self { id, cursor: if opening { None } else { keys.cursor }, chosen: keys.chosen, enabled: Vec::new(), opening, by_keys: keys.by_keys, pointer_moved }
+    }
+
+    /// Whether the cursor row also gets the focus ring (the keyboard put it there).
+    pub(crate) fn by_keys(&self) -> bool {
+        self.by_keys
     }
 
     /// The next row: whether the cursor is on it, and whether the keys chose it.
@@ -1375,14 +1454,24 @@ impl MenuScope {
         if self.opening && checked && enabled && self.cursor.is_none() {
             self.cursor = Some(i);
         }
-        if hovered && enabled {
+        if hovered && enabled && (self.pointer_moved || self.cursor.is_none()) {
+            if self.pointer_moved {
+                self.by_keys = false;
+            }
             self.cursor = Some(i);
         }
         (self.cursor == Some(i), self.chosen == Some(i))
     }
 
-    pub(crate) fn finish(self, ui: &Ui) {
-        ui.data_mut(|d| d.insert_temp(self.id.with("rows"), self.enabled));
+    pub(crate) fn finish(mut self, ui: &Ui) {
+        // Opened with nothing checked: the cursor on the first row.
+        if self.opening && self.cursor.is_none() {
+            self.cursor = self.enabled.iter().position(|e| *e);
+        }
+        ui.data_mut(|d| {
+            d.insert_temp(self.id.with("rows"), self.enabled);
+            d.insert_temp(self.id.with("by-keys"), self.by_keys);
+        });
         menu_cursor_store(ui, self.id, self.cursor);
     }
 }
