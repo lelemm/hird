@@ -1594,11 +1594,14 @@ pub(crate) fn draft_view(ui: &mut egui::Ui, app: &mut YaacApp, id: u64, actions:
             let tr = egui::Rect::from_min_size(egui::pos2(bar.left(), bar.center().y - g.size().y / 2.0), g.size());
             ui.painter().galley(tr.min, g, p.text);
             crate::anchors::record(ui.ctx(), "thread.title", crate::anchors::Anchor { visual: tr, hit: None, text: Some(tr) });
+            ui.spacing_mut().interact_size.y = yaac_core::design::control::HEIGHT_SMALL;
             let line = ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
                 ui.set_min_height(yaac_core::design::control::HEIGHT_SMALL);
+                // Before a selector the separator has no trailing space: the selector's own
+                // padding is that space.
                 let sep = |ui: &mut egui::Ui| {
-                    ui.label(egui::RichText::new(" · ").font(theme::ui(tx::CAPTION.size)).color(p.text2));
+                    ui.label(egui::RichText::new(" ·").font(theme::ui(tx::CAPTION.size)).color(p.text2));
                 };
                 if let Some(target) = &target_name {
                     ui.label(egui::RichText::new(target).font(theme::ui(tx::CAPTION.size)).color(p.text2));
