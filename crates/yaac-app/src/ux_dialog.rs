@@ -352,7 +352,7 @@ fn block(ui: &mut Ui, cx: &mut Ctx<'_>, b: &Block, rect: Rect) {
                 Tone::Warning => (icon::WARNING, p.needs),
                 Tone::Error => (icon::ERROR, p.failed),
             };
-            paint_status(ui, p, rect, t, |center| { ux::glyph(ui.painter(), center, row::ICON, code, c); });
+            paint_status(ui, p, rect, t, None, |center| { ux::glyph(ui.painter(), center, row::ICON, code, c); });
         }
         Block::Check { name, label, checked, tip } => {
             // The box on the body's edge: the hit area's inset reaches into the padding.
@@ -393,14 +393,60 @@ fn block(ui: &mut Ui, cx: &mut Ctx<'_>, b: &Block, rect: Rect) {
     }
 }
 
-/// Status text stays primary. The caller supplies the glyph for the state.
-pub(crate) fn paint_status(ui: &Ui, p: &Palette, rect: Rect, t: &str, glyph: impl FnOnce(Pos2)) -> f32 {
+/// Status text stays primary. A secondary detail is aligned with the text, beyond the glyph.
+pub(crate) fn paint_status(ui: &Ui, p: &Palette, rect: Rect, t: &str, detail: Option<&str>, glyph: impl FnOnce(Pos2)) -> f32 {
     let center = rect.left_top() + vec2(row::SLOT / 2.0, text::UI.line / 2.0);
     glyph(center);
-    let g = wrapped(ui, t, text::UI, p.text, rect.width() - row::SLOT - row::GAP);
-    let height = lines_h(&g, text::UI);
-    ui.painter().galley(rect.left_top() + vec2(row::SLOT + row::GAP, 0.0), g, p.text);
+    let indent = row::SLOT + row::GAP;
+    let width = rect.width() - indent;
+    let text = wrapped(ui, t, text::UI, p.text, width);
+    let mut height = lines_h(&text, text::UI);
+    let start = rect.left_top() + vec2(indent, 0.0);
+    ui.painter().galley(start, text, p.text);
+    if let Some(detail) = detail {
+        let caption = wrapped(ui, detail, text::CAPTION, p.text2, width);
+        let top = height + space::LABEL_GAP;
+        height = top + lines_h(&caption, text::CAPTION);
+        ui.painter().galley(start + vec2(0.0, top), caption, p.text2);
+    }
     height
+}
+
+/// The code surface for a complete value such as a fingerprint or public key. The value
+/// wraps at the available width, leaving a slot for the optional overlaid Copy button.
+pub(crate) fn wrapped_code(ui: &mut Ui, p: &Palette, anchor: &str, body: &str, copy: Option<(&str, &str)>) -> Option<egui::Response> {
+    let width = ui.available_width();
+    let button_size = copy.map(|(_, label)| ux_side::small_size(ui, label));
+    let reserve = button_size.map_or(0.0, |size| size.x + space::S);
+    let text_width = (width - 2.0 * space::M - reserve).max(1.0);
+    let mut job = LayoutJob::single_section(body.to_owned(), TextFormat {
+        font_id: ux::mono(), color: p.text, line_height: Some(text::MONO.line), ..Default::default()
+    });
+    job.wrap.max_width = text_width;
+    let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
+    let size = vec2(width, 2.0 * space::M + lines_h(&galley, text::MONO));
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    ui.painter().rect_filled(rect, radius::CARD, p.code_bg);
+    let ink = Rect::from_min_size(rect.left_top() + Vec2::splat(space::M), vec2(text_width, galley.size().y));
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(ink));
+    child.set_clip_rect(ink.intersect(ui.clip_rect()));
+    child.add(egui::Label::new(galley).selectable(true));
+    ux_side::record_visible(ui, anchor, crate::anchors::Anchor { visual: rect, hit: None, text: Some(ink) });
+
+    let ((id, label), size) = copy.zip(button_size)?;
+    let hit = Rect::from_min_size(pos2(rect.right() - space::S - size.x, rect.top() + space::S), size);
+    let response = ui.interact(hit, Id::unique(id), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    let st = ux_side::state(&response, id);
+    let mut ink = *p;
+    if !st.hovered && !st.focused {
+        ink.text = p.text2;
+    }
+    ux_side::record_visible(ui, id, ux_side::small_button(ui, &ink, hit, st, label));
+    if response.gained_focus() {
+        response.scroll_to_me(None);
+    }
+    Some(response)
 }
 
 /// The revealed block: a code surface (radius 8, padding 12, mono 13/20) that scrolls past

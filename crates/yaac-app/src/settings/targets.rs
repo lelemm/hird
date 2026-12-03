@@ -1038,27 +1038,16 @@ fn inline_flow(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>, flow: 
             ui.add_space(depth::DIALOG_GROUP_GAP);
             paragraph(ui, &p, &code.label, text::CAPTION);
             ui.add_space(space::LABEL_GAP);
-            egui::Frame::NONE
-                .fill(p.faint)
-                .corner_radius(radius::CARD)
-                .inner_margin(egui::Margin::same(space::M as i8))
-                .show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(&code.text)
-                                .font(ux::mono())
-                                .color(p.text),
-                        )
-                        .wrap()
-                        .selectable(true),
-                    );
-                });
-            if let Some(action) = &code.action {
-                let response = action_button(ui, &p, action, &id);
-                if response.clicked() {
-                    activated = Some((action, response.id));
-                }
+            let action = code.action.as_ref().filter(|action| action.enabled);
+            let copy_id = action.map(|action| format!("{id}.action.{}", action.id.as_str()));
+            let copy = action
+                .zip(copy_id.as_deref())
+                .map(|(action, anchor)| (anchor, action.label.as_str()));
+            let response = ux_dialog::wrapped_code(ui, &p, &format!("{id}.code"), &code.text, copy);
+            if let (Some(action), Some(response)) = (action, response)
+                && response.clicked()
+            {
+                activated = Some((action, response.id));
             }
         }
         if let Some(note) = &flow.note {
@@ -1337,27 +1326,27 @@ fn status_row(ui: &mut Ui, p: &Palette, status: &Status) {
         ui.next_widget_position(),
         vec2(ui.available_width(), text::UI.line),
     );
-    let height = ux_dialog::paint_status(ui, p, rect, &status.text, |center| match status.tone {
-        Tone::Connected => ux::paint_mark(ui.painter(), p, center, Mark::Done, None),
-        Tone::Working => ux::paint_mark(ui.painter(), p, center, Mark::Running, None),
-        Tone::Neutral | Tone::Muted => {
-            ux::glyph(ui.painter(), center, row::ICON, icon::INFO, p.text2);
-        }
-        Tone::Failed => {
-            ux::glyph(ui.painter(), center, row::ICON, icon::ERROR, p.failed);
-        }
-        Tone::Warning => {
-            ux::glyph(ui.painter(), center, row::ICON, icon::WARNING, p.needs);
-        }
-    });
+    let height = ux_dialog::paint_status(
+        ui,
+        p,
+        rect,
+        &status.text,
+        status.detail.as_deref(),
+        |center| match status.tone {
+            Tone::Connected => ux::paint_mark(ui.painter(), p, center, Mark::Done, None),
+            Tone::Working => ux::paint_mark(ui.painter(), p, center, Mark::Running, None),
+            Tone::Neutral | Tone::Muted => {
+                ux::glyph(ui.painter(), center, row::ICON, icon::INFO, p.text2);
+            }
+            Tone::Failed => {
+                ux::glyph(ui.painter(), center, row::ICON, icon::ERROR, p.failed);
+            }
+            Tone::Warning => {
+                ux::glyph(ui.painter(), center, row::ICON, icon::WARNING, p.needs);
+            }
+        },
+    );
     ui.allocate_space(vec2(rect.width(), height));
-    if let Some(detail) = &status.detail {
-        ui.add_space(space::LABEL_GAP);
-        ui.horizontal(|ui| {
-            ui.add_space(row::SLOT);
-            paragraph(ui, p, detail, text::CAPTION);
-        });
-    }
 }
 
 fn apply_flow(
