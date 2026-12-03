@@ -325,6 +325,37 @@ mod tests {
         assert_eq!(launches.get(), 2);
     }
 
+    type HubThread = std::thread::JoinHandle<Result<yaac_hub::HubExit, yaac_hub::HubError>>;
+
+    struct TestHub {
+        socket: std::path::PathBuf,
+        thread: Option<HubThread>,
+    }
+
+    impl TestHub {
+        fn join(mut self) -> std::thread::Result<Result<yaac_hub::HubExit, yaac_hub::HubError>> {
+            self.thread.take().unwrap().join()
+        }
+    }
+
+    impl Drop for TestHub {
+        fn drop(&mut self) {
+            let Some(thread) = self.thread.take() else { return };
+            let deadline = Instant::now() + Duration::from_secs(8);
+            while !thread.is_finished() && Instant::now() < deadline {
+                if let Ok(client) = HubClient::connect(&self.socket) {
+                    let timeout = Duration::from_millis(300);
+                    let _ = client.request_blocking("hub/hello", json!({"build": crate::BUILD}), timeout);
+                    let _ = client.request_blocking("hub/shutdown", json!({}), timeout);
+                }
+                std::thread::sleep(POLL);
+            }
+            if thread.is_finished() {
+                let _ = thread.join();
+            }
+        }
+    }
+
     #[test]
     fn retire_stops_a_real_hub_and_keeps_its_data_then_enable_starts_it_again() {
         let (_root, config) = profile();
@@ -340,7 +371,13 @@ mod tests {
             let mut hub = yaac_hub::HubConfig::new(crate::BUILD, paths.clone(), std::sync::Arc::new(connector));
             hub.seed_local_target = false;
             hub.handle_signals = false;
-            std::thread::spawn(move || yaac_hub::run_wanted_hub(hub))
+            // A failed assertion drops the attach clients. Let this test profile's hub
+            // exit promptly even when the retirement path was not reached.
+            hub.idle_exit = Some(Duration::from_secs(8));
+            TestHub {
+                socket: paths.socket(),
+                thread: Some(std::thread::spawn(move || yaac_hub::run_wanted_hub(hub))),
+            }
         };
         let start = || {
             let mut thread = None;
