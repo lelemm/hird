@@ -111,8 +111,7 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, key
                 ui.spacing_mut().item_spacing.y = 0.0;
                 ui.scope_builder(UiBuilder::new().max_rect(col), |ui| header_view(ui, &p, key, header, actions));
             });
-        // No item spacing between the header and the scroll region under it.
-        ui.add_space(-ui.spacing().item_spacing.y);
+
     }
     if app.browsers.areas.contains_key(key) {
         if let Some(chat) = crate::preview_ui::layout(ui, app, map, key) {
