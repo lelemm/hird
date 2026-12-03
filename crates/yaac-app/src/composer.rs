@@ -768,6 +768,9 @@ pub(crate) fn bottom(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, k
     }
 }
 
+/// A flat menu's rows: `menu.width` outer, less its padding on each side.
+const MENU_INNER: f32 = yaac_core::design::menu::WIDTH - 2.0 * yaac_core::design::menu::PAD;
+
 /// A composer button: the primary (filled) when it can act now, otherwise quiet; `enabled`
 /// false draws it disabled (muted, no hover).
 fn composer_button(ui: &mut egui::Ui, p: &Palette, primary: bool, label: &str, hint: Option<&str>, enabled: bool) -> egui::Response {
@@ -1249,6 +1252,75 @@ fn menu_rows(ui: &mut egui::Ui, p: &Palette, rows: &[(String, bool, Option<Strin
     picked
 }
 
+/// The model picker's rows (agreed with WPF): the check in the leading slot, the model's name,
+/// then `default` in caption secondary and the image-input glyph (12), left-aligned; the effort
+/// range trailing in caption secondary. When the row is tight the effort range leaves before
+/// the name is cut; the tooltip has it all. Returns the row picked.
+fn model_rows(ui: &mut egui::Ui, p: &Palette, instance: &yaac_protocol::InstanceId, models: &[yaac_core::controls::PickerModel], scope: &mut crate::ux_side::MenuScope) -> Option<usize> {
+    use yaac_core::design::{icon, row, space, text as tx};
+    let placed: Vec<(egui::Rect, egui::Response)> = models
+        .iter()
+        .map(|m| ui.allocate_exact_size(egui::vec2(ui.available_width(), row::ONE), if m.enabled { egui::Sense::click() } else { egui::Sense::hover() }))
+        .collect();
+    let mut picked = None;
+    for (i, (m, (rect, resp))) in models.iter().zip(&placed).enumerate() {
+        // The shared menu keyboard: one cursor across the menu's groups.
+        let (on, chosen) = scope.row(m.enabled, m.selected, resp.hovered());
+        if chosen && m.enabled {
+            picked = Some(i);
+        }
+        let mut st = crate::ux::interaction(resp);
+        st.hovered = on;
+        st.focused = false;
+        st.disabled = !m.enabled;
+        let painter = ui.painter();
+        crate::ux::row_back(painter, p, *rect, st);
+        let a = crate::ux::anatomy(*rect, true, 0);
+        if m.selected {
+            crate::ux::glyph(painter, a.lead.center(), row::ICON, icon::CHECK, if m.enabled { p.text } else { p.unavailable });
+        }
+        let ink = if m.enabled { p.text } else { p.unavailable };
+        let cap = theme::ui(tx::CAPTION.size);
+        let name_w = widgets::text_size(ui, &m.name, &theme::ui(tx::UI.size)).x;
+        let note_w = if m.is_default { space::S + widgets::text_size(ui, "default", &cap).x } else { 0.0 };
+        let glyph_w = if m.image.is_supported() { space::S + tx::CAPTION.size } else { 0.0 };
+        let effort = m.effort_range.as_ref().map(|e| (e, widgets::text_size(ui, e, &cap).x));
+        let room = a.right - a.text_x;
+        // The effort range leaves first.
+        let effort = effort.filter(|(_, w)| name_w + note_w + glyph_w + row::GAP + w <= room);
+        let name_room = room - note_w - glyph_w - effort.map_or(0.0, |(_, w)| row::GAP + w);
+        let g = widgets::elided(ui, &m.name, &theme::ui(tx::UI.size), ink, name_room.max(row::SLOT));
+        let top = a.line_top;
+        let nr = egui::Rect::from_min_size(egui::pos2(a.text_x, top + (tx::UI.line - g.size().y) / 2.0), g.size());
+        painter.galley(nr.min, g, ink);
+        let mut x = nr.right();
+        if m.is_default {
+            let dg = ui.fonts_mut(|f| f.layout_no_wrap("default".to_owned(), cap.clone(), p.text2));
+            painter.galley(egui::pos2(x + space::S, top + (tx::UI.line - dg.size().y) / 2.0), dg.clone(), p.text2);
+            x += space::S + dg.size().x;
+        }
+        if m.image.is_supported() {
+            crate::ux::glyph(painter, egui::pos2(x + space::S + tx::CAPTION.size / 2.0, rect.center().y), tx::CAPTION.size, icon::IMAGE, p.text2);
+        }
+        if let Some((e, _)) = effort {
+            let eg = ui.fonts_mut(|f| f.layout_no_wrap(e.clone(), cap.clone(), p.text2));
+            painter.galley(egui::pos2(a.right - eg.size().x, top + (tx::UI.line - eg.size().y) / 2.0), eg, p.text2);
+        }
+        let mut tip = m.name.clone();
+        if m.is_default {
+            tip.push_str(" · default");
+        }
+        if let Some(e) = &m.effort_range {
+            tip.push_str(&format!(" · {e}"));
+        }
+        crate::anchors::record(ui.ctx(), format!("menu.item.model:[{instance},{}]", m.id), crate::anchors::Anchor { visual: *rect, hit: Some(*rect), text: Some(nr) });
+        if resp.clone().on_hover_text(tip).clicked() && m.enabled {
+            picked = Some(i);
+        }
+    }
+    picked
+}
+
 #[allow(clippy::too_many_arguments, reason = "a selector, its menu and what picking does")]
 fn choice_menu<T: Clone + PartialEq>(
     ui: &mut egui::Ui,
@@ -1274,7 +1346,7 @@ fn choice_menu<T: Clone + PartialEq>(
         .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
         .show(|ui| {
             let mut scope = crate::ux_side::MenuScope::begin(ui, r.id.with("menu-keys"), r.id);
-            ui.set_min_width(yaac_core::design::menu::WIDTH * 0.7);
+            ui.set_width(MENU_INNER);
             let rows: Vec<_> = choice
                 .options
                 .iter()
@@ -1350,8 +1422,7 @@ fn control_row(ui: &mut egui::Ui, app: &mut YaacApp, row: &ControlRow, target: &
                 .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
                 .show(|ui| {
                     let mut scope = crate::ux_side::MenuScope::begin(ui, r.id.with("menu-keys"), r.id);
-                    ui.set_min_width(yaac_core::design::menu::WIDTH);
-                    ui.set_max_width(yaac_core::design::menu::WIDTH + 80.0);
+                    ui.set_width(MENU_INNER);
                     for g in &m.groups {
                         // A group's header: caption secondary; an unavailable group says why.
                         let header = match &g.reason {
@@ -1364,22 +1435,7 @@ fn control_row(ui: &mut egui::Ui, app: &mut YaacApp, row: &ControlRow, target: &
                         if g.reason.is_some() {
                             continue;
                         }
-                        let rows: Vec<_> = g
-                            .models
-                            .iter()
-                            .map(|model| {
-                                let mut trailing: Vec<String> = Vec::new();
-                                if model.is_default {
-                                    trailing.push("default".to_owned());
-                                }
-                                if let Some(e) = &model.effort_range {
-                                    trailing.push(e.clone());
-                                }
-                                let trailing = (!trailing.is_empty()).then(|| trailing.join(" · "));
-                                (model.name.clone(), model.selected, trailing, model.enabled, format!("model:[{},{}]", g.instance, model.id))
-                            })
-                            .collect();
-                        if let Some(i) = menu_rows(ui, &p, &rows, &mut scope) {
+                        if let Some(i) = model_rows(ui, &p, &g.instance, &g.models, &mut scope) {
                             let model = &g.models[i];
                             actions.push(match target {
                                 Target::Thread(k) => Action::SetModel(k.clone(), model.id.clone()),
@@ -1423,7 +1479,7 @@ fn control_row(ui: &mut egui::Ui, app: &mut YaacApp, row: &ControlRow, target: &
                     .kind(egui::PopupKind::Menu).open_bool(&mut open).close_behavior(egui::PopupCloseBehavior::CloseOnClick)
                     .show(|ui| {
                         let mut scope = crate::ux_side::MenuScope::begin(ui, trigger.id.with("menu-keys"), trigger.id);
-                        ui.set_min_width(yaac_core::design::menu::WIDTH * 0.6);
+                        ui.set_width(MENU_INNER);
                         let options: Vec<_> = speed.options().collect();
                         let rows: Vec<_> = options.iter().map(|o| (o.label().to_owned(), speed.current() == *o, None, true, format!("speed:{}", o.id()))).collect();
                         if let Some(i) = menu_rows(ui, &p, &rows, &mut scope) {
@@ -1527,6 +1583,8 @@ pub(crate) fn draft_view(ui: &mut egui::Ui, app: &mut YaacApp, id: u64, actions:
     let Some(d) = app.client.state.new_threads.iter().find(|d| d.id == id).cloned() else { return };
     let target_name = d.target.as_ref().map(|target| app.client.state.target_name(target));
     let preferred = app.ui.chat_width;
+    // A draft has no agents pill: the chat gutter on both sides.
+    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("thread-column-margin"), space::CHAT_GUTTER));
     // The header (spec-shell §3, the 08 ruling): "New thread" on the column's edge, then one
     // caption line — the target, then the project and the worktree as caption selectors with
     // their menus. Nothing above the editor.
@@ -1566,7 +1624,7 @@ pub(crate) fn draft_view(ui: &mut egui::Ui, app: &mut YaacApp, id: u64, actions:
                 let groups = yaac_core::first_run::project_picker(&app.client.state, d.project.as_deref());
                 crate::ux_side::placed(crate::widgets::menu_popup(egui::Popup::from_response(&r), &p), r.rect).kind(egui::PopupKind::Menu).open_bool(&mut open).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
                     let mut scope = crate::ux_side::MenuScope::begin(ui, r.id.with("menu-keys"), r.id);
-                    ui.set_min_width(yaac_core::design::menu::WIDTH);
+                    ui.set_width(MENU_INNER);
                     for g in &groups {
                         let header = match &g.note {
                             Some(n) => format!("{} · {n}", g.name),
@@ -1610,7 +1668,7 @@ pub(crate) fn draft_view(ui: &mut egui::Ui, app: &mut YaacApp, id: u64, actions:
                         .kind(egui::PopupKind::Menu).open_bool(&mut open)
                         .close_behavior(egui::PopupCloseBehavior::CloseOnClick).show(|ui| {
                             let mut scope = crate::ux_side::MenuScope::begin(ui, r.id.with("menu-keys"), r.id);
-                            ui.set_min_width(yaac_core::design::menu::WIDTH * 0.7);
+                            ui.set_width(MENU_INNER);
                             let rows: Vec<_> = worktrees.iter().map(|(w, sel)| (w.label.clone(), *sel, None, true, format!("worktree:{}", w.root))).collect();
                             if let Some(i) = menu_rows(ui, &p, &rows, &mut scope) {
                                 actions.push(Action::DraftWorktree(id, worktrees[i].0.root.clone()));

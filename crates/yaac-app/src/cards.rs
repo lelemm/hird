@@ -172,6 +172,8 @@ fn request(ui: &mut egui::Ui, v: &mut View<'_>, viewing: &ThreadKey, key: &Threa
                 ui.horizontal_wrapped(|ui| {
                     use yaac_core::design::{icon, row, text};
                     ui.spacing_mut().item_spacing.x = row::GAP;
+                    // One 20-high line (row title 14/20).
+                    ui.spacing_mut().interact_size.y = text::ROW_TITLE.line;
                     let glyph = match &r.body {
                         RequestBody::Approval(_) => icon::TERMINAL,
                         _ => icon::QUESTION,

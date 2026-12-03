@@ -21,6 +21,15 @@ pub const MIN_PITCH: f32 = 3.0;
 pub const MIN_ENTRIES: usize = 2;
 /// Going to a prompt puts its top this far below the top of the view.
 pub const MARGIN: f32 = 16.0;
+/// Going to any other item (a request, a message an agent sent, a search hit) puts its top this
+/// far below the top of the view — clamped to the scroll extent — and keeps it there while
+/// real heights and late rows arrive; sticking to the bottom never overrides it.
+pub const ITEM_MARGIN: f32 = 80.0;
+
+/// The offset that shows an item whose top is `top` [`ITEM_MARGIN`] below the view's top.
+pub fn item_target(top: f32) -> f32 {
+    (top - ITEM_MARGIN).max(0.0)
+}
 /// The longest prompt title a hover card shows.
 pub const TITLE_CHARS: usize = 80;
 

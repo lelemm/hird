@@ -12,22 +12,26 @@ pub(crate) fn focus_ring(ui: &Ui, rect: Rect, p: &Palette) {
     ui.painter().rect_stroke(rect.expand(2.0), CornerRadius::same(6), Stroke::new(2.0, p.focus), StrokeKind::Outside);
 }
 
-/// A row with a chevron and a quiet label that opens and closes what is under it. Returns
-/// true when clicked.
+/// A disclosure that opens and closes what is under it (plan §4, no chevron): a small quiet
+/// button — caption text in secondary ink, 24 high, a hover plate, the focus ring — whose
+/// label the caller words for each state (`Show raw call` / `Hide raw call`). Returns true
+/// when clicked.
 pub(crate) fn disclosure_row(ui: &mut Ui, p: &Palette, label: &str, open: bool, id: egui::Id) -> bool {
-    let font = theme::ui(size::SMALL);
+    use yaac_core::design::{control, radius, text};
+    let font = theme::ui(text::CAPTION.size);
     let g = ui.fonts_mut(|f| f.layout_no_wrap(label.to_owned(), font, p.text2));
-    let w = g.size().x + 22.0;
-    let (rect, _) = ui.allocate_exact_size(vec2(w, 20.0), Sense::hover());
+    let w = g.size().x + control::PAD_X_SMALL * 2.0;
+    let (rect, _) = ui.allocate_exact_size(vec2(w, control::HEIGHT_SMALL), Sense::hover());
     let resp = ui.interact(rect, id, Sense::click());
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
-    if resp.hovered() || resp.has_focus() {
-        ui.painter().rect_filled(rect.expand2(vec2(3.0, 0.0)), 4.0, p.faint);
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, open, label));
+    let st = crate::ux::interaction(&resp);
+    let fill = if st.pressed { Some(p.pressed) } else if st.hovered { Some(p.hover) } else { None };
+    if let Some(f) = fill {
+        ui.painter().rect_filled(rect, radius::CONTROL, f);
     }
-    icons::chevron(ui.painter(), pos2(rect.left() + 6.0, rect.center().y), 9.0, open, p.text2);
-    ui.painter().galley(pos2(rect.left() + 16.0, rect.center().y - g.size().y / 2.0), g, p.text2);
-    if resp.has_focus() {
-        focus_ring(ui, rect, p);
+    ui.painter().galley(pos2(rect.left() + control::PAD_X_SMALL, rect.center().y - g.size().y / 2.0), g, if st.hovered { p.text } else { p.text2 });
+    if st.focused {
+        crate::ux::focus_ring(ui.painter(), rect, p.focus);
     }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }

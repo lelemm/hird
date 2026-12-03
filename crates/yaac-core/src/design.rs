@@ -206,8 +206,8 @@ pub mod shell {
     /// The content column's widest and narrowest.
     pub const COLUMN_MAX: f32 = 800.0;
     pub const COLUMN_MIN: f32 = 320.0;
-    /// The room the floating Related agents pill keeps at the content region's right edge
-    /// (the pill, 44, its 12 margin and 8): the column never runs under it.
+    /// While the agents pill floats over the content region, the column's side margin on
+    /// both sides (so the column stays centred and the pill never covers it).
     pub const PILL_GUTTER: f32 = 64.0;
 }
 

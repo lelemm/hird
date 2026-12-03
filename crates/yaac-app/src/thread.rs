@@ -23,16 +23,21 @@ use crate::widgets;
 /// The content column's width in a region `viewport` wide (spec-shell §1): the user's width
 /// (the grip beside the composer) up to `shell.columnMax`, leaving `space.chatGutter` on each
 /// side, never under `shell.columnMin` while the region has it.
-fn chat_width(viewport: f32, preferred: f32) -> f32 {
-    use yaac_core::design::{shell, space};
-    let room = (viewport - 2.0 * space::CHAT_GUTTER).max(0.0);
+fn chat_width(viewport: f32, preferred: f32, margin: f32) -> f32 {
+    use yaac_core::design::shell;
+    let room = (viewport - 2.0 * margin).max(0.0);
     preferred.min(shell::COLUMN_MAX).min(room).max(shell::COLUMN_MIN.min(viewport.max(0.0)))
 }
 
 /// The content column in `region`: centred, [`chat_width`] wide. Title, subtitle, transcript,
 /// cards, composer and control row share its left and right edges.
 pub(crate) fn column(region: Rect, preferred: f32) -> Rect {
-    let width = chat_width(region.width(), preferred);
+    column_with(region, preferred, yaac_core::design::space::CHAT_GUTTER)
+}
+
+/// As [`column`], with side margins of `margin` (the pill gutter while the agents pill floats).
+pub(crate) fn column_with(region: Rect, preferred: f32, margin: f32) -> Rect {
+    let width = chat_width(region.width(), preferred, margin);
     let x0 = region.left() + (region.width() - width) / 2.0;
     Rect::from_min_max(pos2(x0, region.top()), pos2(x0 + width, region.bottom()))
 }
@@ -46,12 +51,28 @@ pub(crate) fn content_column(app: &YaacApp, key: &ThreadKey, region: Rect) -> Re
         true => app.ui.chat_column.unwrap_or(region),
         false => region,
     };
-    column(pill_gutter(app, region), app.ui.chat_width)
+    use yaac_core::design::{shell, space};
+    let margin = if app.ui.chat_gutter { shell::PILL_GUTTER.max(space::CHAT_GUTTER) } else { space::CHAT_GUTTER };
+    column_with(region, app.ui.chat_width, margin)
 }
+
+/// The column's side margin this frame: `shell.pillGutter` on both sides while the agents pill
+/// floats over the region, otherwise the chat gutter.
+pub(crate) fn column_margin(ctx: &egui::Context) -> f32 {
+    ctx.data(|d| d.get_temp::<f32>(egui::Id::unique("thread-column-margin"))).unwrap_or(yaac_core::design::space::CHAT_GUTTER)
+}
+
+fn set_column_margin(ctx: &egui::Context, pill: bool) {
+    use yaac_core::design::{shell, space};
+    let m = if pill { shell::PILL_GUTTER.max(space::CHAT_GUTTER) } else { space::CHAT_GUTTER };
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique("thread-column-margin"), m));
+}
+
 
 pub(crate) fn composer_column(ui: &mut egui::Ui, preferred: f32, p: &Palette, contents: impl FnOnce(&mut egui::Ui)) -> Option<f32> {
     let viewport = ui.available_width();
-    let width = chat_width(viewport, preferred);
+    let margin = column_margin(ui.ctx());
+    let width = chat_width(viewport, preferred, margin);
     let spacing = (viewport - width) * 0.5;
     let row = ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
@@ -68,7 +89,7 @@ pub(crate) fn composer_column(ui: &mut egui::Ui, preferred: f32, p: &Palette, co
     if grip.hovered() || grip.dragged() {
         ui.painter().vline(edge.x, (edge.y - 10.0)..=(edge.y + 10.0), egui::Stroke::new(yaac_core::design::line::FOCUS, p.text2));
     }
-    let resized = chat_width(viewport, width + grip.drag_delta().x * 2.0);
+    let resized = chat_width(viewport, width + grip.drag_delta().x * 2.0, margin);
     if resized != width {
         ui.ctx().request_repaint();
         Some(resized)
@@ -80,10 +101,11 @@ pub(crate) fn composer_column(ui: &mut egui::Ui, preferred: f32, p: &Palette, co
 pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, key: &ThreadKey, header: Option<&HeaderView>, now: i64, actions: &mut Vec<Action>) -> bool {
     let p = app.p;
     let chat_pref = app.ui.chat_width;
+    set_column_margin(ui.ctx(), app.ui.chat_gutter);
     if let Some(header) = header {
         Panel::top("thread-header")
             .show_separator_line(false)
-            .frame(egui::Frame::NONE.fill(p.bg).inner_margin(Margin { left: 0, right: 0, top: 0, bottom: yaac_core::design::space::XS as i8 }))
+            .frame(egui::Frame::NONE.fill(p.bg).inner_margin(Margin { left: 0, right: 0, top: 0, bottom: 0 }))
             .show(ui, |ui| {
                 // The header's lines in the transcript's column (the pane, the dock and the
                 // pill's gutter narrow the region the same way below).
@@ -91,7 +113,7 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, key
                     true => app.ui.chat_column.unwrap_or(ui.max_rect()),
                     false => ui.max_rect(),
                 };
-                let col = column(pill_gutter(app, region), chat_pref);
+                let col = column_with(region, chat_pref, column_margin(ui.ctx()));
                 let col = Rect::from_min_max(pos2(col.left(), ui.max_rect().top()), pos2(col.right(), ui.max_rect().bottom()));
                 ui.scope_builder(UiBuilder::new().max_rect(col), |ui| header_view(ui, &p, key, header, actions));
             });
@@ -164,7 +186,9 @@ fn body(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, key: &ThreadKe
         let y = ui.painter().round_to_pixel_center(top - 0.5);
         ui.painter().hline(column.x_range(), y, egui::Stroke::new(1.0, p.border));
     }
-    let rest = pill_gutter(app, ui.available_rect_before_wrap());
+    // The whole region: while the pill floats, it sits in the column's wider margin (and left
+    // of the scrollbar's gutter), so nothing is narrowed for it.
+    let rest = ui.available_rect_before_wrap();
     ui.scope_builder(egui::UiBuilder::new().max_rect(rest), |ui| {
         ui.set_clip_rect(rest.intersect(ui.clip_rect()));
         transcript_and_composer(ui, app, map, key, now, actions)
@@ -176,7 +200,7 @@ fn transcript_and_composer(ui: &mut egui::Ui, app: &mut YaacApp, map: &Attention
     let p = app.p;
     Panel::bottom("thread-composer")
         .show_separator_line(false)
-        .frame(egui::Frame::NONE.fill(p.bg).inner_margin(Margin { left: 0, right: 0, top: 0, bottom: 10 }))
+        .frame(egui::Frame::NONE.fill(p.bg).inner_margin(Margin { left: 0, right: 0, top: yaac_core::design::space::S as i8, bottom: 10 }))
         .show(ui, |ui| {
             if let Some(width) = composer_column(ui, app.ui.chat_width, &p, |ui| {
                 crate::composer::running_commands(ui, app, key, actions);
@@ -669,7 +693,7 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
     if std::env::var_os("YAAC_DEBUG_LAYOUT").is_some() {
         eprintln!("transcript rect {:?} avail {avail}", ui.max_rect());
     }
-    let width = chat_width(avail, app.ui.chat_width);
+    let width = chat_width(avail, app.ui.chat_width, column_margin(ui.ctx()));
     let x0 = ui.max_rect().left() + (avail - width) * 0.5;
     const GAP: f32 = yaac_core::design::space::L;
     // Positions from measured heights. A block whose content changed since (a streaming
@@ -678,9 +702,9 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
     let idents: Vec<u64> = bl.iter().map(|b| block_ident(b, t)).collect();
     let mut heights = Vec::with_capacity(bl.len());
     let mut tops = Vec::with_capacity(bl.len());
-    // 16 from the header to the first item: 4 under the header, 12 here (the room a prompt
-    // gone to keeps above it, timeline::MARGIN).
-    let mut y = yaac_core::design::space::M;
+    // 16 from the header to the first item, inside the scroll extent (the room a prompt gone
+    // to keeps above it, timeline::MARGIN).
+    let mut y = yaac_core::timeline::MARGIN;
     let metrics = Metrics::of(ui, width);
     for (i, b) in bl.iter().enumerate() {
         tops.push(y);
@@ -732,6 +756,8 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
         .stick_to_bottom(!t.history_away);
     let drag_id = egui::Id::unique(("transcript-scroll-drag", key.to_string()));
+    // An item gone to, kept in place while the heights around it are measured.
+    let mut pinned: Option<yaac_protocol::ItemId> = None;
     let dragged_to = ui.ctx().data_mut(|d| d.remove_temp::<f32>(drag_id));
     if let Some(offset) = dragged_to {
         sa = sa.vertical_scroll_offset(offset).stick_to_bottom(false);
@@ -765,7 +791,9 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
             Block::Copy { worker, item: source } => yaac_core::copies::copy_id(worker, source) == item,
             _ => t.index_of(&item).is_some_and(|i| block_items(b).contains(&i)),
         }) {
-            sa = sa.vertical_scroll_offset((tops[bi] - 80.0).max(0.0));
+            // Its top ITEM_MARGIN below the view's top; the bottom does not pull it away.
+            sa = sa.vertical_scroll_offset(yaac_core::timeline::item_target(tops[bi])).stick_to_bottom(false);
+            pinned = Some(item);
         } else if !t.is_loaded() || t.loading_older {
             app.ui.scroll_to = Some(item);
         }
@@ -849,7 +877,7 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
                 && let Some(item) = t.items().get(*index)
             {
                 let drawn = r.response.rect;
-                crate::anchors::record_visible(ui.ctx(), ui.clip_rect(), format!("transcript.row.{}", item.id), crate::anchors::Anchor { visual: drawn, hit: None, text: Some(drawn) });
+                crate::anchors::record_visible(ui.ctx(), ui.clip_rect(), format!("transcript.row.{}", item.id), crate::anchors::Anchor { visual: drawn, hit: None, text: None });
             }
             // Its time, while it is hovered, in the line kept free under it (D154).
             let space = crate::messages::stamp_space(b);
@@ -1050,7 +1078,7 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
         use yaac_core::design::{control, depth, space, text as tx};
         let g = ui.fonts_mut(|f| f.layout_no_wrap(label, theme::ui(tx::CAPTION.size), p.text));
         let size = vec2(g.size().x + control::PAD_X * 2.0, control::HEIGHT_SMALL);
-        let r = Rect::from_center_size(pos2(x0 + width / 2.0, area.bottom() - space::M - size.y / 2.0), size);
+        let r = Rect::from_center_size(pos2(x0 + width / 2.0, area.bottom() + space::S - space::M - size.y / 2.0), size);
         let resp = ui.interact(r, ui.scope_id().with(("jump-to-bottom", key.to_string())), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
         let st = crate::ux::interaction(&resp);
         let d = depth::MENU;
@@ -1080,6 +1108,23 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
     actions.extend(actions_local);
     // A prompt just gone to (D153): while heights around it are still being measured, aim
     // again, a few frames at most.
+    // An item gone to stays pinned while heights around it change (measured blocks, a late
+    // mirrored request, streamed content): aim again, a few changing frames at most.
+    let pin_id = egui::Id::unique(("transcript-scroll-pin", key.to_string()));
+    match pinned {
+        Some(item) if changed => {
+            let left = ui.ctx().data(|d| d.get_temp::<u32>(pin_id)).unwrap_or(PIN_FRAMES);
+            if left > 0 {
+                ui.ctx().data_mut(|d| d.insert_temp(pin_id, left - 1));
+                app.ui.scroll_to = Some(item);
+                ui.ctx().request_repaint();
+            }
+        }
+        Some(_) => {
+            ui.ctx().data_mut(|d| d.remove_temp::<u32>(pin_id));
+        }
+        None => {}
+    }
     match app.ui.timeline.settle.take() {
         Some((item, n)) if changed && n > 0 => {
             app.ui.timeline.settle = Some((item.clone(), n - 1));
@@ -1089,11 +1134,13 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
     }
 }
 
-/// The room under the last block: the same whatever the block (D152, D163: the newest line
-/// holds still when a message gives way to an activity line, and a page of history arriving
-/// near the end never moves the content against the wheel) — the user bubble's 24, which also
-/// holds a message's time line. Spec-shell §4 asks 16 after an agent item: open with the
-/// owner (the two rules conflict).
+/// How many changing frames an item gone to is aimed at again.
+const PIN_FRAMES: u32 = 12;
+
+/// The room under the last block: 24 whatever the block (the owner's ruling; D152, D163: the
+/// newest line holds still when a message gives way to an activity line, and a page of history
+/// arriving near the end never moves the content against the wheel). It holds a message's time
+/// line too.
 fn last_room(_b: &Block) -> f32 {
     yaac_core::design::space::XL
 }
@@ -1127,6 +1174,15 @@ impl View<'_> {
     /// The selection context for a unit.
     pub(crate) fn sel(&mut self, unit: Unit) -> SelCx<'_> {
         SelCx { ts: &mut self.ui.textsel, unit }
+    }
+
+    /// An open step's prose body (a thought): primary text, UI 14/20, the Markdown kept.
+    fn step_prose(&mut self, ui: &mut egui::Ui, unit: Unit, item: &yaac_protocol::Item, text: &str) {
+        let p = self.p;
+        let complete = item.status != yaac_protocol::ItemStatus::InProgress;
+        let parsed = self.md.get(&item.id, text, complete).clone();
+        let refs: Vec<&markdown::Block> = parsed.blocks().collect();
+        markdown::show(ui, &mut self.sel(unit), &refs, &p, p.text, yaac_core::design::text::UI.size);
     }
 
     fn assistant_prose(&mut self, ui: &mut egui::Ui, unit: Unit, item: &yaac_protocol::Item, text: &str) {
@@ -1794,7 +1850,7 @@ fn activity_line(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, t: &Trans
         ui.set_width(ui.available_width());
         if let Some(text) = thought {
             ui.spacing_mut().item_spacing.y = prose_gap;
-            v.assistant_prose(ui, unit, item, text);
+            v.step_prose(ui, unit, item, text);
             return;
         }
         ui.spacing_mut().item_spacing.y = 3.0;
@@ -1811,9 +1867,12 @@ fn activity_line(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, t: &Trans
                 }
                 if !tc.output.is_empty() {
                     let out = bounded(&tc.output);
-                    let fr = egui::Frame::NONE.fill(p.code_bg).corner_radius(4).inner_margin(Margin::symmetric(8, 6)).show(ui, |ui| {
+                    // Output: mono 13/20 on the code surface (radius 8, padding 12).
+                    #[allow(clippy::cast_possible_truncation, reason = "a token")]
+                    let pad = yaac_core::design::space::M as i8;
+                    let fr = egui::Frame::NONE.fill(p.code_bg).corner_radius(yaac_core::design::radius::CARD).inner_margin(Margin::same(pad)).show(ui, |ui| {
                         ui.set_width(ui.available_width());
-                        sc.text(ui, &out, theme::mono(size::MONO - 1.0), p.text2);
+                        sc.text(ui, &out, theme::mono(yaac_core::design::text::MONO.size), p.text);
                     });
                     markdown::copy_button(ui, &p, fr.response.rect, &tc.output, ui.scope_id().with(("out-copy", &item.id)));
                 }
@@ -2009,7 +2068,7 @@ fn call_detail(
         md(v, ui, "call-result", &bounded(result), p.text);
     }
     ui.add_space(2.0);
-    let clicked = widgets::disclosure_row(ui, &p, "Raw call", raw_open, ui.scope_id().with(("raw", &item.id)));
+    let clicked = widgets::disclosure_row(ui, &p, if raw_open { "Hide raw call" } else { "Show raw call" }, raw_open, ui.scope_id().with(("raw", &item.id)));
     if raw_open {
         for (label, body) in [("Input", &d.raw_input), ("Output", &d.raw_output)] {
             if body.is_empty() {
@@ -2415,7 +2474,7 @@ mod tests {
         let mut output = ctx.run_ui(input, |ui| {
             let viewport = ui.available_rect_before_wrap();
             for preferred in [100.0, 620.0, 2000.0] {
-                let width = chat_width(viewport.width(), preferred);
+                let width = chat_width(viewport.width(), preferred, yaac_core::design::space::CHAT_GUTTER);
                 composer_column(ui, preferred, &Palette::DARK, |ui| {
                     assert!((ui.available_width() - width).abs() < 1.0);
                     let left = viewport.left() + (viewport.width() - width) * 0.5;
@@ -2539,6 +2598,37 @@ mod tests {
         let pressed = frame(&mut app, vec![button(at, egui::PointerButton::Primary, true)]);
         let released = frame(&mut app, vec![button(at, egui::PointerButton::Primary, false)]);
         assert_eq!(pressed.or(released).as_deref(), Some(want.as_str()), "Copy copies the selection");
+    }
+
+    /// Going to an item puts its top `timeline::ITEM_MARGIN` below the view's top, and keeps it
+    /// there while the heights around it are measured: sticking to the bottom never wins.
+    #[test]
+    fn going_to_an_item_pins_it_below_the_top_of_the_view() {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::demo_app(&ctx);
+        if let Some(h) = &app.demo {
+            h.play(Scene::AgentCalls);
+            h.drain();
+        }
+        app.pump_demo();
+        let key = threads::orchestrator();
+        app.open(&key, None);
+        app.ui.scroll_to = Some("ac1".into());
+        app.ui.scroll_end = false;
+        crate::anchors::enable(true);
+        for _ in 0..24 {
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 260.0))), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                let map = AttentionMap::compute(&app.client.state);
+                transcript(ui, &mut app, &map, &key, 0, &mut Vec::new());
+            });
+            out.textures_delta.clear();
+        }
+        let found = crate::anchors::snapshot(&ctx);
+        let view = found.get("thread.transcript").expect("the transcript").visual;
+        let row = found.get("transcript.row.ac1").expect("ac1 is in view").visual;
+        let at = row.top() - view.top();
+        assert!((at - yaac_core::timeline::ITEM_MARGIN).abs() < 1.0, "ac1 is {at} below the view's top");
     }
 
     #[test]
