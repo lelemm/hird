@@ -3243,7 +3243,7 @@ impl YaacApp {
             })) {
                 self.client.browser_interaction(None);
             }
-            crate::settings::show(ui, self, &mut actions);
+            crate::settings::show(ui, window, self, &mut actions);
             false
         } else {
             crate::shell::show(ui, self, &map, now, &mut actions)

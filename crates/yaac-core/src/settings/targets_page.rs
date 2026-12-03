@@ -925,7 +925,8 @@ pub fn setup_flow(setup: &SshSetup, input: SetupInput<'_>) -> Flow {
             detail: step.detail,
             tone: match step.mark {
                 StepMark::Done => Tone::Connected,
-                StepMark::Current => Tone::Working,
+                StepMark::Current if setup.work().is_some() => Tone::Working,
+                StepMark::Current => Tone::Neutral,
                 StepMark::Failed => Tone::Failed,
                 StepMark::Hollow => Tone::Neutral,
             },

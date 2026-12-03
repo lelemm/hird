@@ -156,12 +156,11 @@ impl SettingsUi {
     }
 }
 
-pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
+pub(crate) fn show(ui: &mut egui::Ui, full: egui::Rect, app: &mut YaacApp, actions: &mut Vec<Action>) {
     let p = app.p;
     for (t, r) in std::mem::take(&mut app.ui.set.records) {
         actions.push(Action::SetRecord(t, r));
     }
-    let full = ui.max_rect();
     ui.painter().rect_filled(full, 0.0, p.bg);
     let nav = egui::Rect::from_min_max(full.min, pos2(full.left() + metrics::NAV_WIDTH, full.bottom()));
     ui.painter().rect_filled(nav, 0.0, p.panel);
