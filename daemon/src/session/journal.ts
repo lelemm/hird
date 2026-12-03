@@ -29,7 +29,11 @@ export interface EntryMeta {
   external?: boolean;
   /** Local spool revision for a tool preview whose complete output is kept on disk. */
   output?: OutputReference;
+  /** Local identity of a source record. Never serialized in the thread protocol. */
+  ingress?: IngressStamp;
 }
+
+export interface IngressStamp { id: string; position: number }
 
 interface OutputReference { version: string; bytes: number }
 
@@ -83,6 +87,8 @@ export interface JournalOptions {
   /** The home writer claim, including while event commits still use the legacy path. */
   owner?: Persistence;
   persistence?: Persistence;
+  /** The ingress cursor that has crossed its own publication barrier. */
+  appliedIngress?: () => number;
   /** Per-thread size cap in bytes; the oldest events are trimmed beyond it. */
   ceilingBytes: number;
   /** Drop cursors of clients not seen for this long. */
@@ -124,6 +130,8 @@ export const DEFAULT_JOURNAL_OPTIONS: JournalOptions = {
 export class Journal {
   private meta: MetaFile;
   private list: JournalEntry[] = [];
+  private readonly ingressEntries = new Map<string, JournalEntry>();
+  private readonly ingressPending = new Map<string, Promise<JournalEntry>>();
   /** Cumulative on-disk bytes after each retained entry, relative to the retained prefix. */
   private byteOffsets: number[] = [];
   private bytes = 0;
@@ -327,10 +335,15 @@ export class Journal {
       const entry = value as unknown as JournalEntry;
       if (!natural(lastSeqOf(entry)) || lastSeqOf(entry) < entry.seq) throw new Error("invalid journal range");
       if (entry.meta?.output !== undefined && !validOutputReference(entry.meta.output)) throw new Error("invalid tool output reference");
+      const ingress = entry.meta?.ingress;
+      if (ingress !== undefined && (!recoveryObject(ingress) || typeof ingress.id !== "string" || !ingress.id ||
+        !natural(ingress.position) || ingress.position === 0)) throw new Error("invalid journal ingress identity");
       if (alreadyMerged && lastSeqOf(entry) <= lastSeqOf(alreadyMerged)) return;
       const previous = this.list.at(-1);
       if (previous && entry.seq <= lastSeqOf(previous)) throw new Error("overlapping journal ranges");
+      if (ingress && this.ingressEntries.has(ingress.id)) throw new Error("duplicate journal ingress identity");
       this.list.push(entry);
+      if (ingress) this.ingressEntries.set(ingress.id, entry);
       this.bytes += size;
       this.byteOffsets.push(this.bytes);
     });
@@ -467,7 +480,16 @@ export class Journal {
 
   /** Reserves a position now. A prerequisite delays the write and its dependent suffix. */
   appendDurable(event: ThreadEvent, meta?: EntryMeta, prerequisite?: Promise<void>, beforePublish?: () => Promise<void>, admission?: InputAdmission): Promise<JournalEntry> {
-    return new Promise((resolve, reject) => {
+    const ingress = meta?.ingress;
+    if (ingress) {
+      if (beforePublish) return Promise.reject(new Error("a provider ingress event needs separate destination barriers"));
+      const committed = this.ingressEntries.get(ingress.id);
+      const pending = this.ingressPending.get(ingress.id);
+      if (committed || pending) {
+        return Promise.resolve(prerequisite).then(() => committed ?? pending!);
+      }
+    }
+    const outcome = new Promise<JournalEntry>((resolve, reject) => {
       if (!this.opts.persistence) {
         if (beforePublish) throw new Error("publication callback requires an ordered journal writer");
         if (prerequisite) void prerequisite.then(() => resolve(this.append(event, meta, true))).catch(reject);
@@ -487,6 +509,10 @@ export class Journal {
       };
       submit();
     });
+    if (!ingress) return outcome;
+    const tracked = outcome.finally(() => { this.ingressPending.delete(ingress.id); });
+    this.ingressPending.set(ingress.id, tracked);
+    return tracked;
   }
 
   private writeEntry(event: ThreadEvent, meta: EntryMeta | undefined, durable: boolean,
@@ -544,6 +570,7 @@ export class Journal {
     for (const { entry, bytes } of records) {
       this.meta.headSeq = entry.seq;
       this.list.push(entry);
+      if (entry.meta?.ingress) this.ingressEntries.set(entry.meta.ingress.id, entry);
       const { event } = entry;
       recordBytes(`journal ${"item" in event ? event.item.kind : event.type}`, bytes);
       this.bytes += bytes;
@@ -697,7 +724,7 @@ export class Journal {
       const e = this.list[i]!;
       const id = eventItemId(e.event);
       const foldable = (x: JournalEntry) =>
-        (x.event.type === "itemDelta" || x.event.type === "itemUpdated") && eventItemId(x.event) === id;
+        !this.ingressPinned(x) && (x.event.type === "itemDelta" || x.event.type === "itemUpdated") && eventItemId(x.event) === id;
       if (id && completed.has(id) && foldable(e)) {
         let j = i + 1;
         while (j < this.list.length && this.list[j]!.seq === lastSeqOf(this.list[j - 1]!) + 1 && foldable(this.list[j]!)) j++;
@@ -790,8 +817,21 @@ export class Journal {
   }
 
   private compactionTrimIndex(now: number): number {
-    const drop = this.indexAfter(this.lowestAck(now));
+    const drop = this.indexAfter(this.limitIngressTrim(this.lowestAck(now)));
     return (this.byteOffsets[drop - 1] ?? 0) >= 1024 * 1024 ? drop : 0;
+  }
+
+  private ingressPinned(entry: JournalEntry): boolean {
+    return entry.meta?.ingress !== undefined && entry.meta.ingress.position > (this.opts.appliedIngress?.() ?? 0);
+  }
+
+  private limitIngressTrim(seq: number): number {
+    if (!this.ingressEntries.size) return seq;
+    for (const entry of this.ingressEntries.values()) {
+      if (entry.seq > seq) break;
+      if (this.ingressPinned(entry)) return entry.seq - 1;
+    }
+    return seq;
   }
 
   private scheduleAckCheckpoint(): void {
@@ -847,6 +887,7 @@ export class Journal {
   trimThrough(seq: number): void {
     this.assertOpen();
     if (this.usingFallback) return;
+    seq = this.limitIngressTrim(seq);
     const idx = this.indexAfter(seq);
     // A compacted entry straddling `seq` is kept whole; the trim point is what is really gone.
     const kept = this.list.slice(idx);
@@ -929,6 +970,8 @@ export class Journal {
       // separate durability obligation until it is synced or actually removed.
       this.unsyncedFiles.delete(this.eventsFile);
       this.list = entries;
+      this.ingressEntries.clear();
+      for (const entry of entries) if (entry.meta?.ingress) this.ingressEntries.set(entry.meta.ingress.id, entry);
       let bytes = 0;
       this.byteOffsets = lines.map((line) => {
         bytes += Buffer.byteLength(line, "utf8");

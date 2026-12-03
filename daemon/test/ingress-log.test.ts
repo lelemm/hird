@@ -1,8 +1,13 @@
 import assert from "node:assert/strict";
+import { spawn, type ChildProcessByStdio } from "node:child_process";
+import { once } from "node:events";
 import fs from "node:fs";
 import path from "node:path";
+import type { Readable } from "node:stream";
 import { test } from "node:test";
 import { IngressLog } from "../src/providers/ingress-log.js";
+import { DEFAULT_JOURNAL_OPTIONS, Journal } from "../src/session/journal.js";
+import type { ThreadEvent } from "../src/protocol/generated/types.js";
 import { Persistence, StorageBackpressure, type AppendIo } from "../src/util/persist.js";
 import { tmpHome } from "./helpers.js";
 
@@ -120,5 +125,70 @@ test("provider ingress distinguishes a quota refusal from an uncertain write", a
   } finally {
     await log.close();
     fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("only one journal event survives a kill on either side of the ingress destination barrier", async () => {
+  const event: ThreadEvent = {
+    type: "itemCompleted",
+    item: { id: "native-42", turnId: "turn-a", status: "completed", kind: "notice", noticeKind: "warning", text: "noticed once" },
+  };
+  const identity = { ingress: { id: "subscription-1:1", position: 1 } };
+  for (const afterDestination of [false, true]) {
+    const home = tmpHome("ingress-destination-");
+    const dir = path.join(home, "journal");
+    fs.mkdirSync(dir);
+    const child: ChildProcessByStdio<null, Readable, null> = spawn(process.execPath, ["--input-type=module", "-e", `
+      import { IngressLog } from ${JSON.stringify(new URL("../src/providers/ingress-log.js", import.meta.url).href)};
+      import { DEFAULT_JOURNAL_OPTIONS, Journal } from ${JSON.stringify(new URL("../src/session/journal.js", import.meta.url).href)};
+      import { Persistence } from ${JSON.stringify(new URL("../src/util/persist.js", import.meta.url).href)};
+      const log = await IngressLog.open(${JSON.stringify(home)}, () => {});
+      await log.append(${JSON.stringify(fact(1))});
+      if (${afterDestination}) {
+        const p = new Persistence(() => {});
+        const journal = Journal.open(${JSON.stringify(dir)}, { ...DEFAULT_JOURNAL_OPTIONS, persistence: p }, true);
+        await journal.appendDurable(${JSON.stringify(event)}, ${JSON.stringify(identity)});
+      }
+      process.stdout.write("barrier\\n");
+      setInterval(() => {}, 1000);
+    `], { stdio: ["ignore", "pipe", "inherit"] });
+    const exited = once(child, "exit") as Promise<[number | null, NodeJS.Signals | null]>;
+    let log: IngressLog<string> | undefined;
+    let journal: Journal | undefined;
+    const writer = new Persistence(() => {});
+    try {
+      const reached = once(child.stdout, "data");
+      const result = await Promise.race([
+        reached.then(([data]) => String(data)),
+        exited.then(([code, signal]) => `exited ${code ?? signal}`),
+      ]);
+      assert.match(result, /^barrier/);
+      child.kill("SIGKILL");
+      const [, signal] = await exited;
+      assert.equal(signal, "SIGKILL");
+      log = await IngressLog.open<string>(home, () => {});
+      assert.equal((await log.read(1))?.fact, fact(1).fact);
+      journal = Journal.open(dir, {
+        ...DEFAULT_JOURNAL_OPTIONS,
+        persistence: writer,
+        uncleanStartAt: Date.now(),
+        appliedIngress: () => log!.progress.applied,
+      }, !afterDestination);
+      await journal.appendDurable(event, identity);
+      assert.equal(journal.entries().length, 1);
+      assert.equal(journal.entries()[0]?.event.type, "itemCompleted");
+      journal.trimThrough(journal.headSeq);
+      assert.equal(journal.entries().length, 1);
+      await log.checkpoint(1);
+      journal.trimThrough(journal.headSeq);
+      assert.equal(journal.entries().length, 0);
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+      await exited;
+      await journal?.close();
+      await writer.close();
+      await log?.close();
+      fs.rmSync(home, { recursive: true, force: true });
+    }
   }
 });
