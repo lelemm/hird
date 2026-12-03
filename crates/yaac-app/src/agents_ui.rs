@@ -222,6 +222,12 @@ pub(crate) fn pill_cap_for(thread: Rect) -> usize {
     pill_cap(thread.height() * 0.6, PILL_ROW, 3.0 * GLYPH_H + 3.0 * SEP_H + MORE_H + MORE_LINE + 12.0)
 }
 
+/// A persistent pill must fit in the available vertical span as well as its gutter.
+pub(crate) fn pill_fits(thread: Rect, panel: &AgentsPanel) -> bool {
+    let layout = pill(panel, pill_cap_for(thread));
+    thread.height() >= pill_height(&layout) + budget_extra(panel).0 + space::S
+}
+
 /// The card's height: a heading per cluster and every row, but never taller than the thread
 /// view less a margin (the list scrolls then).
 fn card_height(groups: &[(&str, Vec<&AgentRow>)], thread: Rect) -> f32 {
@@ -348,11 +354,23 @@ fn floating_at(ctx: &egui::Context, app: &mut YaacApp, thread: Rect, panel: &Age
         }
     }
     let (strip, mut card_rect) = floating_regions(thread, pill_h, card_h, app.ui.pill_drag.unwrap_or(app.ui.pill_position));
+    let mut width = if card { CARD_W } else { PILL_W };
+    let mut compact_room = None;
     if let Some(trigger) = compact {
-        let right = trigger.rect.right().min(thread.right() - space::S).max(thread.left() + CARD_W + space::S);
-        card_rect = Rect::from_min_size(pos2(right - CARD_W, thread.top() + space::S), card_rect.size());
+        let window = ctx.content_rect().shrink(space::S);
+        let chat = thread.intersect(window);
+        let room = if chat.width() >= CARD_W + space::S {
+            window.with_min_x(chat.left() + space::S).with_max_x(chat.right() - space::S)
+        } else {
+            window
+        };
+        width = CARD_W.min(room.width());
+        let left = (trigger.rect.right() - width).clamp(room.left(), (room.right() - width).max(room.left()));
+        let top = (thread.top() + space::S).min(room.bottom());
+        card_rect = Rect::from_min_size(pos2(left, top), vec2(width, card_rect.height().min(room.bottom() - top)));
+        compact_room = Some(room);
     }
-    let width = if card { CARD_W } else { PILL_W };
+    let narrow_card = card && width < CARD_W;
     let pos = if card { card_rect.min } else { strip.min };
     let mut any_focus = false;
     let mut to_hidden = app.ui.card_to_hidden && card;
@@ -363,7 +381,18 @@ fn floating_at(ctx: &egui::Context, app: &mut YaacApp, thread: Rect, panel: &Age
     let base_p = app.p;
     app.p = base_p.on_raised();
     let p = app.p;
-    let resp = egui::Area::new(egui::Id::unique("agents-floating")).order(egui::Order::Foreground).fixed_pos(pos).show(ctx, |ui| {
+    let area = egui::Area::new(egui::Id::unique("agents-floating")).order(egui::Order::Foreground).fixed_pos(pos);
+    let area = if let Some(room) = compact_room {
+        area.constrain_to(room)
+    } else if !card {
+        area.constrain_to(thread)
+    } else {
+        area
+    };
+    let resp = area.show(ctx, |ui| {
+        if narrow_card || !card {
+            ui.set_clip_rect(ui.clip_rect().intersect(if card { card_rect } else { thread }));
+        }
         // The card is a popup surface (radius 8, the menu's shadow); the pill the same surface,
         // fully round.
         let pad = if card { CARD_PAD } else { PILL_PAD };
@@ -379,7 +408,20 @@ fn floating_at(ctx: &egui::Context, app: &mut YaacApp, thread: Rect, panel: &Age
                 }
                 ui.set_min_height(card_rect.height() - pad * 2.0);
                 ui.set_max_height(card_rect.height() - pad * 2.0);
-                ui.horizontal(|ui| {
+                if narrow_card {
+                    ui.add(egui::Label::new(egui::RichText::new(yaac_core::agents::RELATED_AGENTS)
+                        .font(ux::font(text::ROW_TITLE)).color(p.text)).truncate());
+                    let dock = quiet_button(ui, &p, "Dock", "agents.dock-button").on_hover_text("Pin to the side");
+                    if std::mem::take(&mut app.ui.card_focus_dock) { dock.request_focus(); }
+                    any_focus |= dock.has_focus();
+                    if dock.clicked() {
+                        app.ui.compact_agents_open = None;
+                        app.ui.floating_agents_open = false;
+                        actions.push(Action::Panel(PanelInput::Dock));
+                    }
+                    any_focus |= mark_all_as_read(ui, &p, all.iter().flat_map(|(_, rows)| rows.iter().copied()), actions);
+                } else {
+                    ui.horizontal(|ui| {
                     ui.set_min_height(rowm::ONE);
                     // The grip in the leading slot (at the content edge, 20 from the card's), the
                     // title after it.
@@ -418,7 +460,8 @@ fn floating_at(ctx: &egui::Context, app: &mut YaacApp, thread: Rect, panel: &Age
                         }
                         any_focus |= mark_all_as_read(ui, &p, all.iter().flat_map(|(_, rows)| rows.iter().copied()), actions);
                     });
-                });
+                    });
+                }
                 ui.add_space(space::XS);
                 if let Some(b) = &panel.budget {
                     // Its caption lines at the content edge.
@@ -533,10 +576,11 @@ fn floating_at(ctx: &egui::Context, app: &mut YaacApp, thread: Rect, panel: &Age
     });
     let id = if compact.is_some() { "agents.compact.card" } else if card { "agents.floating.card" } else { "agents.floating.pill" };
     let policy = if card { crate::anchors::OverlayPolicy::Transient } else { crate::anchors::OverlayPolicy::Clear };
-    crate::anchors::surface(ctx, resp.response.layer_id, id, "agents", resp.response.rect, policy);
+    let surface = if card { resp.response.rect } else { resp.response.rect.intersect(thread) };
+    crate::anchors::surface(ctx, resp.response.layer_id, id, "agents", surface, policy);
     if compact.is_none() {
         crate::anchors::record_visible(ctx, ctx.content_rect(), id, crate::anchors::Anchor {
-            visual: resp.response.rect, hit: None, text: None,
+            visual: surface, hit: None, text: None,
         });
     }
     app.p = base_p;
@@ -671,6 +715,12 @@ fn hairline(ui: &mut egui::Ui, _p: &Palette) {
 /// A quiet button laid out in `ui`, recorded as `anchor`.
 fn quiet_button(ui: &mut egui::Ui, p: &Palette, label: &str, anchor: &str) -> egui::Response {
     let size = ux_side::quiet_size(ui, label);
+    if size.x > ui.max_rect().width() {
+        let button = ux::ButtonText { variant: yaac_core::design::sheet::ButtonVariant::Quiet, label, hint: None };
+        let response = ux::button(ui, p, &button, true);
+        ux_side::record_visible(ui, anchor, Painted::same(response.rect));
+        return response;
+    }
     let (r, resp) = ui.allocate_exact_size(size, Sense::click());
     let painted = ux_side::quiet(ui, p, r, ux_side::state(&resp, anchor), label);
     crate::anchors::record(ui.ctx(), anchor.to_owned(), painted);

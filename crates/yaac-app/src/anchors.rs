@@ -119,7 +119,9 @@ pub(crate) fn regions(ctx: &Context) -> Regions {
 
 /// An overlay's popup is allowed to cross regions. Its launcher still belongs to its region.
 pub(crate) fn owner(id: &str, regions: &Regions) -> Option<&'static str> {
-    let owner = if id == "thread.title" || id == "agents.compact" || id.starts_with("titlebar.") {
+    let owner = if id == "agents.compact" && regions.contains_key("agents-strip") {
+        "agents-strip"
+    } else if id == "thread.title" || id == "agents.compact" || id.starts_with("titlebar.") {
         "titlebar"
     } else if id == "composer.attach.drop" {
         "chat"

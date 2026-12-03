@@ -137,6 +137,12 @@ fn narrow_width_keeps_rails_and_recovers_full_width_when_space_returns() {
     assert_eq!(width.resolve(2512.0, shell::PILL_GUTTER), 2384.0);
 }
 
+/// Let chat controls use the rail space once the transcript cannot fit two icon actions beside it.
+pub fn reflow_chat(width: f32) -> bool {
+    use crate::design::{row, scroll, space};
+    width < 2.0 * row::ICON_HIT + 2.0 * space::S + crate::timeline::COLUMN + scroll::GUTTER
+}
+
 /// Short views trade editor and attachment height for space to reach the transcript.
 pub fn short_view(height: f32) -> bool {
     height < shell::WINDOW_MIN_HEIGHT

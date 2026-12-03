@@ -143,7 +143,8 @@ fn text_box(ui: &mut egui::Ui, text: &mut String, id: egui::Id, placeholder: &st
     // text scrolls inside.
     let width = ui.available_width();
     let lines = if text.is_empty() { 1 } else { lay(ui, text, width - 8.0, p).rows.len() };
-    let short = yaac_core::shell_layout::short_view(ui.ctx().content_rect().height());
+    let short = yaac_core::shell_layout::short_view(ui.ctx().content_rect().height())
+        || yaac_core::shell_layout::reflow_chat(width);
     let max_rows = if short { 1 } else { compose::MAX_ROWS };
     let rows = if short { 1 } else { compose::rows(lines).0 };
     // Lines are the message role's 22 (the layouter sets it); `!` mode's mono keeps its own.
@@ -175,7 +176,7 @@ fn text_box(ui: &mut egui::Ui, text: &mut String, id: egui::Id, placeholder: &st
     }
     ui.data_mut(|d| {
         d.insert_temp(id.with("scroll-offset"), out.state.clamped_offset().y);
-        d.insert_temp(id.with("file-picker-anchor"), out.inner.rect);
+        d.insert_temp(id.with("file-picker-anchor"), out.inner.interact_rect);
     });
     let r = out.inner;
     if *focus {
@@ -413,7 +414,7 @@ fn chips(ui: &mut egui::Ui, app: &mut YaacApp, d: &DraftRef, chips: &[ChipView],
     if chips.is_empty() {
         return;
     }
-    use yaac_core::design::{scroll, space};
+    use yaac_core::design::{row, scroll, space};
 
     let sources: Vec<_> = app.client.draft(d).into_iter().flat_map(|draft| draft.attachments.iter())
         .map(|attachment| (attachment.id, attachment.source.clone())).collect();
@@ -442,14 +443,22 @@ fn chips(ui: &mut egui::Ui, app: &mut YaacApp, d: &DraftRef, chips: &[ChipView],
     } else {
         attachments::VISIBLE_ROWS
     };
-    let scrolls = rows.len() > limit;
+    let cap = if plates.iter().any(|plate| plate.stack_actions) {
+        row::THREE + row::ONE
+    } else {
+        f32::INFINITY
+    };
+    let height = |plates: &[AttachmentPlate], rows: &[Vec<usize>], limit| {
+        rows.iter().take(limit).map(|row| row.iter().map(|&i| plates[i].height).fold(0.0, f32::max)).sum::<f32>()
+            + space::S * rows.len().min(limit).saturating_sub(1) as f32
+    };
+    let scrolls = rows.len() > limit || height(&plates, &rows, limit) > cap;
     let content_width = if scrolls { room - scroll::GUTTER } else { room };
     if scrolls {
         (plates, rows) = plan(content_width);
     }
     let row_height = |row: &[usize]| row.iter().map(|&i| plates[i].height).fold(0.0, f32::max);
-    let view_height = rows.iter().take(limit).map(|row| row_height(row)).sum::<f32>()
-        + space::S * rows.len().min(limit).saturating_sub(1) as f32;
+    let view_height = height(&plates, &rows, limit).min(cap);
     let total_height = rows.iter().map(|row| row_height(row)).sum::<f32>()
         + space::S * rows.len().saturating_sub(1) as f32;
     let mut draw_rows = |ui: &mut egui::Ui| {
@@ -503,6 +512,8 @@ struct AttachmentPlate {
     previewable: bool,
     retry: bool,
     route: bool,
+    stack_actions: bool,
+    action_height: f32,
 }
 
 fn attachment_choices() -> [crate::ux::GroupButton<'static>; 2] {
@@ -524,20 +535,26 @@ impl AttachmentPlate {
         let route = matches!(chip.status, ChipStatus::Ready) && chip.route == ImageRoute::Ask;
         let end = row::ICON_HIT * if previewable { 2.0 } else { 1.0 }
             + if retry { ux::button_size(ui, &retry_attachment_button()).x + space::XS } else { 0.0 };
-        let lead = control::HEIGHT_SMALL + space::S;
-        let chrome = space::S * 3.0 + lead + end;
+        let glyph = control::HEIGHT_SMALL + space::S;
         let progress = match &chip.status { ChipStatus::Uploading { fraction, .. } => *fraction, _ => None };
         let caption = chip.status.caption().or_else(|| (chip.route == ImageRoute::AsFileCannotSee).then(|| attachments::CANNOT_SEE_IMAGE.into()));
         let error_w = if failed { text::CAPTION.size + space::XS } else { 0.0 };
-        let track_w = if progress.is_some() { control::METER_W + space::S } else { 0.0 };
-        let caption_width = caption.as_ref().map_or(0.0, |caption| ux_side::width(ui, caption, ux::font(text::CAPTION)) + track_w + error_w);
         let name_width = ux_side::width(ui, &chip.name, ux::font(text::UI));
         let minimum_name = ux_side::width(ui, "mmm", ux::font(text::UI));
+        let stack_actions = room < space::S * 3.0 + glyph + end + minimum_name;
+        let inset = if stack_actions { space::XS } else { space::S };
+        let body_inset = if stack_actions { inset } else { inset * 2.0 + control::HEIGHT_SMALL };
+        let track_w = if progress.is_some() && !stack_actions { control::METER_W + space::S } else { 0.0 };
+        let caption_width = caption.as_ref().map_or(0.0, |caption| ux_side::width(ui, caption, ux::font(text::CAPTION)) + track_w + error_w);
         let choices = attachment_choices().map(|choice| ux::button_size(ui, &choice.text).x);
         let route_width = if route { choices.iter().sum::<f32>() + space::XS } else { 0.0 };
+        let chrome = inset + body_inset + if stack_actions { 0.0 } else { end + space::S };
         let width = (chrome + name_width.max(minimum_name))
-            .max(space::S * 2.0 + lead + caption_width.max(route_width)).ceil().min(room);
-        let detail_room = (width - lead - space::S * 2.0).max(1.0);
+            .max(inset + body_inset + caption_width.max(route_width)).ceil().min(room);
+        let detail_room = (width - body_inset - inset).max(1.0);
+        let action_height = if stack_actions {
+            row::ICON_HIT * (1.0 + f32::from(u8::from(previewable)) + f32::from(u8::from(retry)))
+        } else { 0.0 };
         let caption = caption.map(|caption| {
             let mut job = egui::text::LayoutJob::single_section(caption.into_owned(), egui::TextFormat {
                 font_id: ux::font(text::CAPTION), color: p.text2, line_height: Some(text::CAPTION.line), ..Default::default()
@@ -549,13 +566,15 @@ impl AttachmentPlate {
         });
         let caption_h = caption.as_ref().map_or(0.0, |g| g.size().y.max(text::CAPTION.line));
         let route_h = if route {
-            let count = yaac_core::shell_layout::action_rows(detail_room, &choices, None, None).rows.len();
-            count as f32 * control::HEIGHT + count.saturating_sub(1) as f32 * space::S
+            let sizes = attachment_choices().map(|choice| ux::button_in(ui, &choice.text, detail_room).0);
+            let rows = yaac_core::shell_layout::action_rows(detail_room, &sizes.map(|size| size.x), None, None).rows;
+            rows.iter().map(|line| line.iter().map(|&i| sizes[i].y).fold(0.0, f32::max)).sum::<f32>()
+                + rows.len().saturating_sub(1) as f32 * space::S
         } else { 0.0 };
         let height = if caption.is_some() || route {
-            (row::ONE + caption_h + route_h + space::XS).max(row::TWO)
-        } else { row::ONE };
-        Self { width, height, name_room: (width - chrome).max(1.0), caption, progress, previewable, retry, route }
+            (row::ONE + action_height + caption_h + route_h + space::XS).max(row::TWO)
+        } else { row::ONE + action_height };
+        Self { width, height, name_room: (width - chrome).max(1.0), caption, progress, previewable, retry, route, stack_actions, action_height }
     }
 }
 
@@ -571,17 +590,20 @@ fn attachment_plate(
     let status = &chip.status;
     let failed = matches!(status, ChipStatus::Failed { .. });
     let error_w = if failed { text::CAPTION.size + space::XS } else { 0.0 };
-    let track_w = if plate.progress.is_some() { control::METER_W + space::S } else { 0.0 };
+    let track_w = if plate.progress.is_some() && !plate.stack_actions { control::METER_W + space::S } else { 0.0 };
     let retry_button = retry_attachment_button();
     ui.painter().rect_filled(rect, radius::CONTROL, p.raised);
     let anchor = format!("composer.attachment.{}", chip.id);
     let center_y = rect.top() + row::ONE / 2.0;
     let glyph_center = egui::pos2(rect.left() + space::S + control::HEIGHT_SMALL / 2.0, center_y);
-    let body_left = rect.left() + space::S * 2.0 + control::HEIGHT_SMALL;
+    let inset = if plate.stack_actions { space::XS } else { space::S };
+    let body_left = rect.left() + if plate.stack_actions { inset } else { space::S * 2.0 + control::HEIGHT_SMALL };
     let name = ux_side::elided(ui, &chip.name, &ux::font(text::UI), p.text, plate.name_room);
     let name_rect = ux_side::put(ui.painter(), name, body_left, rect.top(), row::ONE, p.text);
     let thumb_box = egui::Rect::from_center_size(glyph_center, egui::Vec2::splat(control::HEIGHT_SMALL));
-    if let Some(thumbnail) = thumbnail {
+    if plate.stack_actions {
+        // There is room for the name and action labels on separate rows.
+    } else if let Some(thumbnail) = thumbnail {
         let size = thumbnail.size_vec2();
         let scaled = size * (control::HEIGHT_SMALL / size.x.max(size.y).max(1.0));
         let target = egui::Rect::from_center_size(thumb_box.center(), scaled);
@@ -591,14 +613,14 @@ fn attachment_plate(
     }
 
     let mut open = false;
-    if plate.previewable {
+    if plate.previewable && !plate.stack_actions {
         let value_hit = thumb_box.union(name_rect);
         open = ui.interact(value_hit, ui.scope_id().with(("attachment-value", chip.id)), egui::Sense::CLICK)
             .on_hover_text(&chip.name).clicked();
     }
     if let Some(caption) = &plate.caption {
-        let y = rect.top() + row::ONE;
-        if let Some(fraction) = plate.progress {
+        let y = rect.top() + row::ONE + plate.action_height;
+        if let Some(fraction) = plate.progress.filter(|_| !plate.stack_actions) {
             let track = egui::Rect::from_min_size(
                 egui::pos2(body_left, y + (text::CAPTION.line - control::METER_H) / 2.0),
                 egui::vec2(control::METER_W, control::METER_H),
@@ -612,8 +634,8 @@ fn attachment_plate(
         ui.painter().galley(egui::pos2(body_left + track_w + error_w, y), caption.clone(), p.text2);
     }
     if plate.route {
-        let at = egui::pos2(body_left, rect.top() + row::ONE + plate.caption.as_ref().map_or(0.0, |g| g.size().y.max(text::CAPTION.line)));
-        let row_rect = egui::Rect::from_min_max(at, rect.right_bottom() - egui::vec2(space::S, space::XS));
+        let at = egui::pos2(body_left, rect.top() + row::ONE + plate.action_height + plate.caption.as_ref().map_or(0.0, |g| g.size().y.max(text::CAPTION.line)));
+        let row_rect = egui::Rect::from_min_max(at, rect.right_bottom() - egui::vec2(inset, space::XS));
         ui.scope_builder(egui::UiBuilder::new().max_rect(row_rect).layout(egui::Layout::top_down(egui::Align::Min)), |ui| {
             for (i, r) in ux::action_group(ui, &p, &attachment_choices(), None, None).decisions {
                 crate::ux_side::record_visible(ui, format!("{anchor}.route.{i}"), crate::anchors::Anchor { visual: r.rect, hit: Some(r.rect), text: None });
@@ -624,10 +646,18 @@ fn attachment_plate(
         });
     }
 
-    let mut right = rect.right() - space::S;
+    let mut right = rect.right() - inset;
+    let mut action_top = rect.top() + row::ONE;
     let mut action = |ui: &mut egui::Ui, id: &str, code: char, tip: &str| {
-        let r = egui::Rect::from_min_size(egui::pos2(right - row::ICON_HIT, center_y - row::ICON_HIT / 2.0), egui::Vec2::splat(row::ICON_HIT));
-        right = r.left();
+        let r = if plate.stack_actions {
+            let r = egui::Rect::from_min_size(egui::pos2(rect.left() + inset, action_top), egui::Vec2::splat(row::ICON_HIT));
+            action_top += row::ICON_HIT;
+            r
+        } else {
+            let r = egui::Rect::from_min_size(egui::pos2(right - row::ICON_HIT, center_y - row::ICON_HIT / 2.0), egui::Vec2::splat(row::ICON_HIT));
+            right = r.left();
+            r
+        };
         let rb = crate::ux::interact(ui, r, ui.scope_id().with((chip.id, id)), egui::Sense::click());
         let st = ux::interaction(&rb);
         let painted = ux_side::icon_action(ui.painter(), &p, r, st, code);
@@ -651,9 +681,23 @@ fn attachment_plate(
     }
     if plate.retry {
         let size = ux::button_size(ui, &retry_button);
-        let rect = egui::Rect::from_min_size(egui::pos2(right - size.x - space::XS, center_y - size.y / 2.0), size);
-        let resp = crate::ux::interact(ui, rect, ui.scope_id().with(("attachment-retry", chip.id)), egui::Sense::click());
-        let painted = ux::paint_button(ui, &p, rect, ux::interaction(&resp), &retry_button);
+        let r = if plate.stack_actions {
+            egui::Rect::from_min_size(egui::pos2(rect.left() + inset, action_top),
+                egui::vec2(size.x.min(rect.width() - 2.0 * inset), row::ICON_HIT))
+        } else {
+            egui::Rect::from_min_size(egui::pos2(right - size.x - space::XS, center_y - size.y / 2.0), size)
+        };
+        let resp = crate::ux::interact(ui, r, ui.scope_id().with(("attachment-retry", chip.id)), egui::Sense::click());
+        let painter = ui.painter_at(r);
+        let painted = if plate.stack_actions {
+            ux::row_back(&painter, &p, r, ux::interaction(&resp));
+            let label = ux_side::elided(ui, retry_button.label, &ux::font(text::UI), p.text, (r.width() - space::XS).max(0.0));
+            let ink = ux_side::put(&painter, label, r.left() + space::XS, r.top(), row::ICON_HIT, p.text);
+            ux::row_front(&painter, &p, r, ux::interaction(&resp));
+            ux::Painted { visual: r, hit: r, text: Some(ink) }
+        } else {
+            ux::paint_button(ui, &p, r, ux::interaction(&resp), &retry_button)
+        };
         ux_side::record_visible(ui, format!("{anchor}.retry"), painted);
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, retry_button.label));
         if resp.clicked() {
@@ -756,7 +800,7 @@ pub(crate) fn bottom(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, k
             // voice, the primary and the quiet actions — so the text never runs under them.
             use yaac_core::design::{line as dline, radius, space, text as tx};
             #[allow(clippy::cast_possible_truncation, reason = "a token")]
-            let pad = space::M as i8;
+            let pad = if yaac_core::shell_layout::reflow_chat(ui.available_width()) { space::XS } else { space::M } as i8;
             let mut frame = egui::Frame::NONE.fill(p.faint).corner_radius(radius::CARD).inner_margin(Margin::same(pad));
             if shell.is_some() {
                 frame = frame.fill(widgets::blend(p.faint, p.shell, f32::from(p.shell_tint().a()) / 255.0));
@@ -869,13 +913,13 @@ pub(crate) fn bottom(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, k
                         }
                         if let Some(what) = send_now {
                             // Quiet, and disabled while there is nothing to send (like Send and Queue).
-                            let r = composer_button(ui, &p, false, yaac_core::queue::SEND_NOW, None, has && blocked.is_none()).on_hover_text(format!("{what} ({now_key})"));
+                            let r = composer_action(ui, &p, "action.sendNow", false, yaac_core::queue::SEND_NOW, None, has && blocked.is_none()).on_hover_text(format!("{what} ({now_key})"));
                             if r.clicked() && has && blocked.is_none() {
                                 *submit = Submit::SendNow;
                             }
                         }
                         let tip = "Delivered when the running turn ends";
-                        let r = composer_button(ui, &p, true, "Queue", Some(queue_key), has && blocked.is_none());
+                        let r = composer_action(ui, &p, "action.queue", true, "Queue", Some(queue_key), has && blocked.is_none());
                         let r = match blocked.as_deref() {
                             Some(why) if has => r.on_hover_text(why),
                             _ => r.on_hover_text(tip),
@@ -921,7 +965,7 @@ pub(crate) fn bottom(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, k
                 let rr = radius::CARD as u8;
                 ui.painter().rect_filled(bar, egui::CornerRadius { nw: rr, sw: rr, ne: 0, se: 0 }, p.shell);
             }
-            crate::anchors::record(ui.ctx(), "composer", crate::anchors::Anchor { visual: inner.response.rect, hit: None, text: None });
+            crate::ux_side::record_visible(ui, "composer", crate::anchors::Anchor { visual: inner.response.rect, hit: None, text: None });
             if ui.memory(|m| m.has_focus(id)) {
                 ui.painter().rect_stroke(inner.response.rect, yaac_core::design::radius::CARD, egui::Stroke::new(yaac_core::design::line::FOCUS, p.focus), egui::StrokeKind::Inside);
             }
@@ -957,7 +1001,15 @@ pub(crate) fn bottom(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, k
     };
     // The control row 4 under the composer (the column's item spacing).
     if let ControlRowView::Row(row) = controls {
-        control_row(ui, app, &row, &Target::Thread(key.clone()), actions);
+        let target = Target::Thread(key.clone());
+        if ui.available_width() < yaac_core::design::shell::COLUMN_MIN {
+            use yaac_core::design::{row, space};
+            egui::ScrollArea::vertical().id_salt("composer-controls").max_height(2.0 * row::ONE + space::XS)
+                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                .show(ui, |ui| control_row(ui, app, &row, &target, actions));
+        } else {
+            control_row(ui, app, &row, &target, actions);
+        }
     }
     editor
 }
@@ -969,7 +1021,11 @@ const MENU_INNER: f32 = yaac_core::design::menu::WIDTH - 2.0 * yaac_core::design
 /// false draws it disabled (muted, no hover).
 fn composer_button(ui: &mut egui::Ui, p: &Palette, primary: bool, label: &str, hint: Option<&str>, enabled: bool) -> egui::Response {
     let variant = if primary { yaac_core::design::sheet::ButtonVariant::Primary } else { yaac_core::design::sheet::ButtonVariant::Quiet };
-    crate::ux::button(ui, p, &crate::ux::ButtonText { variant, label, hint }, enabled)
+    let mut text = crate::ux::ButtonText { variant, label, hint };
+    if hint.is_some() && crate::ux::button_size(ui, &text).x > ui.max_rect().width() {
+        text.hint = None;
+    }
+    crate::ux::button_elided(ui, p, &text, enabled)
 }
 
 fn composer_action(ui: &mut egui::Ui, p: &Palette, id: &str, primary: bool, label: &str, hint: Option<&str>, enabled: bool) -> egui::Response {
@@ -1444,12 +1500,13 @@ fn selector(ui: &mut egui::Ui, p: &Palette, name: &str, value: &str, open: bool,
     let sense = if enabled { egui::Sense::click() } else { egui::Sense::hover() };
     size.x = size.x.min(ui.max_rect().width());
     let (rect, resp) = ui.allocate_exact_size(size, sense);
+    let resp = crate::ux::scroll_control(ui, resp);
     let mut st = crate::ux::interaction(&resp);
     st.open = open;
     st.disabled = !enabled;
     let painted = crate::ux::paint_selector_with_warning(ui, p, rect, SelectorStyle::S1, st, name, value, warn);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, enabled, format!("{name} {value}")));
-    crate::anchors::record(ui.ctx(), format!("composer.controls.{anchor}"), crate::anchors::Anchor { visual: rect, hit: enabled.then_some(rect), text: painted.text });
+    crate::ux_side::record_visible(ui, format!("composer.controls.{anchor}"), crate::anchors::Anchor { visual: rect, hit: enabled.then_some(rect), text: painted.text });
     resp
 }
 
@@ -1613,7 +1670,7 @@ fn speed_action(ui: &mut egui::Ui, p: &Palette, speed: yaac_core::controls::Fast
     if st.focused {
         crate::ux::focus_ring(ui.painter(), rect, p.focus);
     }
-    crate::anchors::record(ui.ctx(), "composer.controls.speed", crate::anchors::Anchor { visual: rect, hit: Some(rect), text: None });
+    crate::ux_side::record_visible(ui, "composer.controls.speed", crate::anchors::Anchor { visual: rect, hit: Some(rect), text: None });
     resp.on_hover_text(label)
 }
 
@@ -1749,7 +1806,7 @@ fn control_row(ui: &mut egui::Ui, app: &mut YaacApp, row: &ControlRow, target: &
             let (r, resp) = ui.allocate_exact_size(egui::vec2(yaac_core::design::control::METER_W + space::S + widgets::text_size(ui, "100%", &theme::ui(tx::CAPTION.size)).x, yaac_core::design::control::HEIGHT), egui::Sense::hover());
             let m = crate::ux::paint_meter(ui, &p, r.left(), r.center().y, pct);
             resp.on_hover_text("How full the context window is");
-            crate::anchors::record(ui.ctx(), "composer.controls.context", crate::anchors::Anchor { visual: m.visual, hit: None, text: m.text });
+            crate::ux_side::record_visible(ui, "composer.controls.context", crate::anchors::Anchor { visual: m.visual, hit: None, text: m.text });
         }
         if let Some(n) = &row.note {
             ui.label(widgets::secondary(n, &p));
@@ -1759,7 +1816,7 @@ fn control_row(ui: &mut egui::Ui, app: &mut YaacApp, row: &ControlRow, target: &
         {
             ui.add_space(space::L - space::S);
             let r = crate::ux::button(ui, &p, &crate::ux::ButtonText { variant: yaac_core::design::sheet::ButtonVariant::Quiet, label: "Fork", hint: None }, true);
-            crate::anchors::record(ui.ctx(), "composer.controls.fork", crate::anchors::Anchor { visual: r.rect, hit: Some(r.rect), text: None });
+            crate::ux_side::record_visible(ui, "composer.controls.fork", crate::anchors::Anchor { visual: r.rect, hit: Some(r.rect), text: None });
             if r.clicked() {
                 actions.push(Action::OpenFork(k.clone()));
             }
@@ -1777,7 +1834,7 @@ fn control_row(ui: &mut egui::Ui, app: &mut YaacApp, row: &ControlRow, target: &
                 ui.painter().rect_filled(r.rect, yaac_core::design::radius::CONTROL, p.selected.gamma_multiply(0.6));
                 crate::ux::glyph(ui.painter(), r.rect.center(), yaac_core::design::row::ICON, yaac_core::design::icon::TERMINAL, p.text);
             }
-            crate::anchors::record(ui.ctx(), "composer.controls.terminal", crate::anchors::Anchor { visual: r.rect, hit: Some(r.rect), text: None });
+            crate::ux_side::record_visible(ui, "composer.controls.terminal", crate::anchors::Anchor { visual: r.rect, hit: Some(r.rect), text: None });
             if r.clicked()
                 && let Err(e) = app.browsers.toggle_terminal_panel(&app.client, k)
             {
@@ -1789,7 +1846,7 @@ fn control_row(ui: &mut egui::Ui, app: &mut YaacApp, row: &ControlRow, target: &
     // wraps), not the space it was given.
     let r = wrapped.response.rect;
     let full = egui::Rect::from_min_max(egui::pos2(ui.max_rect().left(), r.top()), egui::pos2(r.right().min(right), r.bottom()));
-    crate::anchors::record(ui.ctx(), "composer.controls", crate::anchors::Anchor { visual: full, hit: None, text: None });
+    crate::ux_side::record_visible(ui, "composer.controls", crate::anchors::Anchor { visual: full, hit: None, text: None });
 }
 
 /// A new thread before its first message.

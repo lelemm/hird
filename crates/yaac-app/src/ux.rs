@@ -777,7 +777,15 @@ pub(crate) fn paint_button_wrapped(ui: &Ui, p: &Palette, rect: Rect, st: Interac
             painter.galley(r.min, g, fg);
             r
         }
-        None => put(painter, galley(ui, b.label, button_font(b.variant), fg), rect.left() + control::PAD_X, top, lh, fg),
+        None => {
+            let font = button_font(b.variant);
+            let label = if b.hint.is_some() {
+                galley(ui, b.label, font, fg)
+            } else {
+                crate::ux_side::elided(ui, b.label, &font, fg, (rect.width() - 2.0 * control::PAD_X).max(0.0))
+            };
+            put(painter, label, rect.left() + control::PAD_X, top, lh, fg)
+        }
     };
     if let Some(h) = b.hint {
         if let Some(prefix) = h.strip_suffix(RETURN) {
@@ -803,6 +811,15 @@ pub(crate) fn paint_button_wrapped(ui: &Ui, p: &Palette, rect: Rect, st: Interac
 #[allow(dead_code, reason = "production screens move to it scene by scene")]
 pub(crate) fn button(ui: &mut Ui, p: &Palette, b: &ButtonText<'_>, enabled: bool) -> Response {
     button_with_id(ui, p, b, enabled, None)
+}
+
+/// One line in a wrapping action strip. An abbreviated label keeps its full accessible name.
+pub(crate) fn button_elided(ui: &mut Ui, p: &Palette, b: &ButtonText<'_>, enabled: bool) -> Response {
+    let mut size = button_size(ui, b);
+    size.x = size.x.min(ui.max_rect().width());
+    let response = measured_button(ui, p, b, enabled, None, (size, None));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, b.label));
+    response
 }
 
 pub(crate) fn button_with_id(ui: &mut Ui, p: &Palette, b: &ButtonText<'_>, enabled: bool, id: Option<egui::Id>) -> Response {
@@ -846,8 +863,14 @@ pub(crate) struct ActionGroup {
 /// Wraps the buttons as one action group and moves the small auxiliary action below it
 /// when it cannot keep its own trailing slot.
 pub(crate) fn action_group(ui: &mut Ui, p: &Palette, buttons: &[GroupButton<'_>], pair: Option<(usize, usize)>, helper: Option<&str>) -> ActionGroup {
-    let room = ui.available_width();
-    let measured: Vec<_> = buttons.iter().map(|b| button_in(ui, &b.text, room)).collect();
+    // A long title or code block above the actions can grow egui's layout bounds.
+    // Fit the action rows to the actual interactive width of the card.
+    let available = ui.available_rect_before_wrap();
+    let room = (available.right().min(ui.clip_rect().right()) - available.left()).max(0.0);
+    let tight = room < 2.0 * control::HEIGHT;
+    let measured: Vec<_> = buttons.iter().map(|b| {
+        if tight { (vec2(room, control::HEIGHT), None) } else { button_in(ui, &b.text, room) }
+    }).collect();
     let widths: Vec<_> = measured.iter().map(|(size, _)| size.x).collect();
     let small = helper.map(|label| (width(ui, label, font(text::CAPTION)) + control::PAD_X_SMALL * 2.0).ceil());
     let plan = yaac_core::shell_layout::action_rows(room, &widths, pair, small);
@@ -860,8 +883,10 @@ pub(crate) fn action_group(ui: &mut Ui, p: &Palette, buttons: &[GroupButton<'_>]
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = space::XS;
             for i in row {
-                let b = buttons[i];
+                let mut b = buttons[i];
+                if tight { b.text.hint = None; }
                 let resp = measured_button(ui, p, &b.text, b.enabled, b.id, measured[i]);
+                let resp = if tight { resp.on_hover_text(b.text.label) } else { resp };
                 resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, b.enabled, b.text.label));
                 out.decisions.push((i, resp));
             }
@@ -911,8 +936,9 @@ pub(crate) fn status_glyph(ui: &mut Ui, code: char, ink: Color32, line: f32) {
 /// A small quiet button (24 high, caption text in secondary ink, padding 8): `Copy` on a code
 /// block, `Retry`, a card's helper action, a disclosure's verb. Hover plate, focus ring.
 pub(crate) fn small_button(ui: &mut Ui, p: &Palette, label: &str) -> Response {
-    let g = galley(ui, label, font(text::CAPTION), p.text2);
-    let w = (g.size().x + control::PAD_X_SMALL * 2.0).ceil();
+    let room = ui.max_rect().width();
+    let g = crate::ux_side::elided(ui, label, &font(text::CAPTION), p.text2, (room - control::PAD_X_SMALL * 2.0).max(0.0));
+    let w = (g.size().x + control::PAD_X_SMALL * 2.0).ceil().min(room);
     let (rect, resp) = ui.allocate_exact_size(vec2(w, control::HEIGHT_SMALL), egui::Sense::click());
     let resp = scroll_control(ui, resp);
     let st = interaction(&resp);

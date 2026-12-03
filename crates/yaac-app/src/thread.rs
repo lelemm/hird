@@ -29,6 +29,11 @@ pub(crate) fn column(region: Rect, preferred: ChatWidth) -> Rect {
 
 /// As [`column`], with side margins of `margin` (the pill gutter while the agents pill floats).
 pub(crate) fn column_with(region: Rect, preferred: ChatWidth, margin: f32) -> Rect {
+    if yaac_core::shell_layout::reflow_chat(region.width()) {
+        use yaac_core::design::{scroll, space};
+        return region.with_min_x((region.left() + space::S).min(region.right()))
+            .with_max_x((region.right() - scroll::GUTTER).max(region.left() + space::S));
+    }
     let width = preferred.resolve(region.width(), margin);
     let free = (region.width() - width).max(0.0);
     let x0 = region.left() + (free / 2.0).max(yaac_core::timeline::COLUMN).min(free);
@@ -55,7 +60,8 @@ pub(crate) fn composer_column(ui: &mut egui::Ui, preferred: ChatWidth, contents:
     let column = column_with(bounds, preferred, margin);
     let width = column.width();
     let spacing = column.left() - bounds.left();
-    crate::anchors::region(ui.ctx(), "composer", bounds.intersect(column));
+    let visible = bounds.intersect(column).intersect(ui.clip_rect());
+    crate::anchors::region(ui.ctx(), "composer", visible);
     // Top-aligned: a centred row would push its contents down by part of the row's minimum
     // height (13 in scene 02), and the composer must sit 8 under the transcript.
     let editor = ui.with_layout(egui::Layout::left_to_right(egui::Align::Min), |ui| {
@@ -63,6 +69,9 @@ pub(crate) fn composer_column(ui: &mut egui::Ui, preferred: ChatWidth, contents:
         ui.add_space(spacing);
         ui.allocate_ui_with_layout(vec2(width, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
             ui.set_width(width);
+            if margin == yaac_core::design::shell::PILL_GUTTER || yaac_core::shell_layout::reflow_chat(bounds.width()) {
+                ui.set_clip_rect(ui.clip_rect().intersect(column));
+            }
             contents(ui)
         }).inner
     }).inner?;
@@ -189,52 +198,67 @@ fn body(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, key: &ThreadKe
 
 fn transcript_and_composer(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, key: &ThreadKey, now: i64, actions: &mut Vec<Action>) -> bool {
     let p = app.p;
+    let mut composer_top = ui.available_rect_before_wrap().bottom();
+    let mut contents = |ui: &mut egui::Ui| {
+        if let Some(width) = composer_column(ui, app.ui.chat_width, |ui| {
+            crate::composer::running_commands(ui, app, key, actions);
+            for error in app.client.errors.iter().filter(|e| e.key.as_ref() == Some(key)) {
+                crate::shell::error_notice(ui, app, error, actions);
+            }
+            match app.client.state.stopped_distro(&key.target) {
+                // A stopped WSL distro: the composer and control row give way to one line (D96).
+                Some(_) => {
+                    ui.add_space(8.0);
+                    ui.horizontal_wrapped(|ui| {
+                        use yaac_core::design::{icon, row, sheet::ButtonVariant::Quiet, space, text};
+                        ui.spacing_mut().item_spacing.x = space::S;
+                        crate::ux::status_glyph(ui, icon::WARNING, p.needs, row::ONE);
+                        if let Some(notice) = yaac_core::header::composer_connection_notice(&app.client.state, &key.target) {
+                            crate::cards::role_label(ui, &notice, text::UI, p.text2);
+                        }
+                        let b = crate::ux::ButtonText { variant: Quiet, label: yaac_core::header::START_STOPPED_TARGET, hint: None };
+                        let start = crate::ux::button(ui, &p, &b, true);
+                        crate::ux_side::record_visible(ui, "thread.connection.start", crate::ux::Painted::same(start.rect));
+                        if start.clicked() {
+                            actions.push(Action::StartTarget(key.target.clone()));
+                        }
+                    });
+                    ui.add_space(8.0);
+                    None
+                }
+                None => crate::composer::bottom(ui, app, map, key, actions),
+            }
+        }) {
+            app.ui.chat_width = width;
+        }
+    };
     Panel::bottom("thread-composer")
         .show_separator_line(false)
         .frame(egui::Frame::NONE.fill(p.bg).inner_margin(Margin { left: 0, right: 0, top: COMPOSER_GAP, bottom: 10 }))
         .show(ui, |ui| {
-            if let Some(width) = composer_column(ui, app.ui.chat_width, |ui| {
-                crate::composer::running_commands(ui, app, key, actions);
-                for error in app.client.errors.iter().filter(|e| e.key.as_ref() == Some(key)) {
-                    crate::shell::error_notice(ui, app, error, actions);
-                }
-                match app.client.state.stopped_distro(&key.target) {
-                    // A stopped WSL distro: the composer and control row give way to one line (D96).
-                    Some(_) => {
-                        ui.add_space(8.0);
-                        ui.horizontal_wrapped(|ui| {
-                            use yaac_core::design::{icon, row, sheet::ButtonVariant::Quiet, space, text};
-                            ui.spacing_mut().item_spacing.x = space::S;
-                            crate::ux::status_glyph(ui, icon::WARNING, p.needs, row::ONE);
-                            if let Some(notice) = yaac_core::header::composer_connection_notice(&app.client.state, &key.target) {
-                                crate::cards::role_label(ui, &notice, text::UI, p.text2);
-                            }
-                            let b = crate::ux::ButtonText { variant: Quiet, label: yaac_core::header::START_STOPPED_TARGET, hint: None };
-                            let start = crate::ux::button(ui, &p, &b, true);
-                            crate::ux_side::record_visible(ui, "thread.connection.start", crate::ux::Painted::same(start.rect));
-                            if start.clicked() {
-                                actions.push(Action::StartTarget(key.target.clone()));
-                            }
-                        });
-                        ui.add_space(8.0);
-                        None
-                    }
-                    None => crate::composer::bottom(ui, app, map, key, actions),
-                }
-            }) {
-                app.ui.chat_width = width;
-            }
+            composer_top = ui.max_rect().top();
+            contents(ui);
         });
     let preview = app.ui.dock_preview.target(key).cloned();
     egui::CentralPanel::no_frame().show(ui, |ui| {
-        if let Some(preview) = &preview {
-            if let Some(summary) = app.client.state.summary(preview) {
-                ui.vertical_centered(|ui| ui.label(widgets::secondary(format!("Previewing {}", summary.title), &p)));
-            }
-            ui.push_id("docked-agent-preview", |ui| transcript(ui, app, map, preview, now, actions));
-        } else {
-            transcript(ui, app, map, key, now, actions);
+        // The scroll area uses the same bounds for its extent and its clips. When the
+        // composer is tall, the final transcript controls still scroll into that clip.
+        let room = ui.available_rect_before_wrap();
+        let room = room.with_max_y(room.bottom().min(composer_top).max(room.top()));
+        if !room.is_positive() {
+            return;
         }
+        ui.scope_builder(egui::UiBuilder::new().max_rect(room), |ui| {
+            ui.set_clip_rect(ui.clip_rect().intersect(room));
+            if let Some(preview) = &preview {
+                if let Some(summary) = app.client.state.summary(preview) {
+                    ui.vertical_centered(|ui| ui.label(widgets::secondary(format!("Previewing {}", summary.title), &p)));
+                }
+                ui.push_id("docked-agent-preview", |ui| transcript(ui, app, map, preview, now, actions));
+            } else {
+                transcript(ui, app, map, key, now, actions);
+            }
+        });
     });
     preview.is_some()
 }
@@ -850,6 +874,14 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
     // Jump to bottom owns its own band above the composer. The scrolling transcript,
     // including its pointer hits, stops above that band at every width.
     let available = ui.available_height();
+    if app.ui.focus_card.is_some() && ui.rect_contains_pointer(ui.available_rect_before_wrap())
+        && ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::MouseWheel { delta, .. } if delta.y != 0.0)))
+    {
+        // The reader can move past the first action even while an opening request has
+        // not yet finished scrolling that action into focus.
+        app.ui.focus_card = None;
+        app.ui.scroll_to = None;
+    }
     if let Some(item) = &app.ui.scroll_to
         && app.ui.focus_card.as_ref().is_some_and(|card| card != item)
     {
@@ -1008,8 +1040,13 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
         area = clip.with_max_y((clip.bottom() - jump_band).max(clip.top()));
         // Row plates may outdent into the side margins. Their paint and interactions stop
         // at the timeline rail on the left and the scroll track on the right.
+        let right_inset = if column_margin(ui.ctx()) == yaac_core::design::shell::PILL_GUTTER {
+            yaac_core::design::shell::PILL_GUTTER
+        } else {
+            yaac_core::design::scroll::GUTTER
+        };
         let safe = area.with_min_x((area.left() + yaac_core::timeline::COLUMN).min(x0))
-            .with_max_x((area.right() - yaac_core::design::scroll::GUTTER).max(column.right()));
+            .with_max_x((area.right() - right_inset).max(column.right()));
         ui.set_clip_rect(safe);
         // Blocks are placed in the same unrounded space as the offset the anchor (D163) sets:
         // the content ui's own top is `viewport_top - offset` rounded to a pixel, and a
@@ -1234,7 +1271,9 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
             visible
         };
         let markers = timeline::markers(t, &entries, &bl);
-        if let Some(item) = crate::timeline::show(ui, &mut app.ui.timeline, &p, key, rail_area, &markers, highlight, now, app.zone) {
+        if !yaac_core::shell_layout::reflow_chat(rail_area.width())
+            && let Some(item) = crate::timeline::show(ui, &mut app.ui.timeline, &p, key, rail_area, &markers, highlight, now, app.zone)
+        {
             if t.item(&item).is_none() {
                 actions.push(Action::FocusHistory(key.clone(), item.clone()));
             }

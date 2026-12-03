@@ -62,7 +62,17 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, full: egui::Rect, capti
     }
     let chat_dock = (text_region.right() < split.right()).then(|| split.with_min_x(text_region.right()));
     let owns_float = panel.is_some() && chat_dock.is_none() && (!docked || pane);
-    compact = owns_float && (compact || one_view_pane || split.width() < floating_min);
+    let pill_room = split.with_min_y(body_top);
+    compact = owns_float && (compact || one_view_pane || split.width() < floating_min
+        || panel.as_ref().is_some_and(|panel| !crate::agents_ui::pill_fits(pill_room, panel)));
+    let title_limit = full.left() + caption.title_right;
+    let compact_rect = (compact && title_limit >= center.left() + row::ICON_HIT + space::S).then(|| {
+        let right = title_limit.min(split.right()) - space::S;
+        let center_y = full.top() + crate::titlebar::HEIGHT / 2.0;
+        egui::Rect::from_center_size(egui::pos2(right - row::ICON_HIT / 2.0, center_y), egui::Vec2::splat(row::ICON_HIT))
+    });
+    let compact_in_strip = (compact && compact_rect.is_none())
+        .then(|| selected.as_ref().zip(panel.as_ref())).flatten();
     let had_pill = app.ui.chat_gutter;
     app.ui.chat_column = pane.then_some(split);
     app.ui.chat_dock = chat_dock;
@@ -119,11 +129,11 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, full: egui::Rect, capti
         _ => Vec::new(),
     };
     app.client.set_showing(showing);
-    let notice = if app.ui.sidebar_drawer.is_some() {
+    let (notice, strip_agents) = if app.ui.sidebar_drawer.is_some() {
         crate::strip::mark(ui, &p, side);
-        None
+        (None, None)
     } else if strip {
-        crate::strip::show(ui, app, map, now, side, body_top, narrow, !full_browser, actions)
+        crate::strip::show(ui, app, map, now, side, body_top, narrow, !full_browser, compact_in_strip, actions)
     } else {
         // The sidebar lays out its own rows in the whole column: the bar in the title-bar row,
         // every item's content at x = 20 (row inset 8 + pad 12).
@@ -131,7 +141,7 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, full: egui::Rect, capti
             ui.set_clip_rect(side);
             crate::sidebar::show(ui, app, map, now, side, actions);
         });
-        None
+        (None, None)
     };
     // The strip and the pane keep their full height. A strip notice shares the chat's
     // background at its foot, with its own band clear of the composer and transcript.
@@ -185,12 +195,6 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, full: egui::Rect, capti
     let header = selected.as_ref().and_then(|key| yaac_core::header::header(&app.client.state, map, key));
     let margin = if app.ui.chat_gutter { shell::PILL_GUTTER.max(space::CHAT_GUTTER) } else { space::CHAT_GUTTER };
     let column = crate::thread::column_with(below(text_region), app.ui.chat_width, margin);
-    let title_limit = full.left() + caption.title_right;
-    let compact_rect = (compact && title_limit >= center.left() + row::ICON_HIT + space::S).then(|| {
-        let right = title_limit.min(split.right()) - space::S;
-        let center_y = full.top() + crate::titlebar::HEIGHT / 2.0;
-        egui::Rect::from_center_size(egui::pos2(right - row::ICON_HIT / 2.0, center_y), egui::Vec2::splat(row::ICON_HIT))
-    });
     let title_limit = compact_rect.map_or(title_limit, |r| r.left() - space::S)
         .min(if let Some(dock) = chat_dock {
             dock.left() - space::S
@@ -213,7 +217,7 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, full: egui::Rect, capti
     }
     let compact_button = compact_rect.zip(panel.as_ref()).zip(selected.as_ref()).map(|((rect, panel), key)| {
         crate::agents_ui::compact_button(ui, app, key, panel, rect)
-    });
+    }).or(strip_agents);
     let preview_target = |app: &YaacApp| selected.as_ref().and_then(|key| app.ui.dock_preview.target(key)).cloned();
     let drawn_target = preview_target(app);
     let content = if selected.is_some() {
@@ -302,6 +306,7 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, full: egui::Rect, capti
         let column = if pane && !one_view_pane { app.ui.chat_column } else { Some(below(center)) };
         // Above the terminal panel under the composer, never over it.
         let column = column.map(|mut c| {
+            c.min.y = c.top().max(body_top);
             c.max.y = c.max.y.min(text_region.bottom());
             if let Some(top) = app.ui.terminal_top.filter(|t| *t > c.top()) {
                 c.max.y = c.max.y.min(top);
@@ -311,7 +316,7 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, full: egui::Rect, capti
         if let Some(column) = column {
             if let Some(trigger) = &compact_button {
                 crate::agents_ui::floating_compact(ui.ctx(), app, column, panel, trigger, actions);
-            } else {
+            } else if !compact {
                 crate::agents_ui::floating(ui.ctx(), app, column, panel, actions);
             }
         }

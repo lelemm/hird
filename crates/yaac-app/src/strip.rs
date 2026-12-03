@@ -36,7 +36,9 @@ pub(crate) fn mark(ui: &egui::Ui, p: &crate::theme::Palette, side: Rect) {
 }
 
 /// Draw the strip in `side`.
-pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, now: i64, side: Rect, body_top: f32, forced: bool, notice_in_chat: bool, actions: &mut Vec<Action>) -> Option<Rect> {
+pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, now: i64, side: Rect, body_top: f32, forced: bool, notice_in_chat: bool,
+    compact_agents: Option<(&yaac_core::ThreadKey, &yaac_core::agents::AgentsPanel)>, actions: &mut Vec<Action>,
+) -> (Option<Rect>, Option<egui::Response>) {
     let p = app.p;
     let cx = side.center().x;
     crate::anchors::record(ui.ctx(), "shell.sidebar", ux_side::passive(ux::Painted { visual: side, hit: side, text: None }));
@@ -74,6 +76,12 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, now
     y += CELL;
     crate::nav::button(ui, app, cell(y), true, actions);
     y += CELL;
+    let agents = compact_agents.map(|(key, panel)| {
+        let rect = cell(y);
+        y += CELL;
+        crate::anchors::region(ui.ctx(), "agents-strip", rect);
+        crate::agents_ui::compact_button(ui, app, key, panel, rect)
+    });
     // The foot, bottom up: Settings, the usage bars with the hub mark, the needs-you count.
     let mut foot = side.bottom() - row::INSET - CELL;
     let panel = crate::limits_ui::panel(ui, app, now).unwrap_or_default();
@@ -146,7 +154,7 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, now
         });
     });
     hover_card(ui, app, &secs, hovered.as_ref(), now, actions);
-    notice
+    (notice, agents)
 }
 
 /// A thread's cell: its provider's glyph, its state on the glyph's corner (the needs-you mark

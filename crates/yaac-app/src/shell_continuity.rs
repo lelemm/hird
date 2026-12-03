@@ -835,6 +835,178 @@ fn narrow_pane_keeps_the_related_agents_card_reachable() {
     assert!(!app.browsers.areas[&thread].chat);
 }
 
+/// Exact boundary widths and intermediate samples exercise the update's wrapped row, the
+/// compact trigger's move from strip to caption and the return to the reserved pill gutter.
+const EMERGENCY_WIDTHS: [f32; 18] = [
+    135., 136., 160., 171., 172., 192., 239., 240., 241., 255., 256., 257., 320., 360.,
+    495., 496., 719., 720.,
+];
+
+fn emergency_fixture(ctx: &egui::Context, scene: &str, width: f32, height: f32) -> YaacApp {
+    let mut app = app(ctx);
+    crate::screenshot::setup(&mut app, scene);
+    app.ui.layout_size = Some(vec2(width, height));
+    for _ in 0..8 {
+        app.pump_demo();
+        narrow_frame(ctx, &mut app, vec![]);
+    }
+    app
+}
+
+fn emergency_audit_pill(ctx: &egui::Context, case: &str) {
+    let foreground = anchors::foreground(ctx);
+    if let Some(pill) = foreground.surfaces.get("agents.floating.pill") {
+        for (id, anchor) in anchors::snapshot(ctx) {
+            if let Some(hit) = anchor.hit && !id.starts_with("agents.pill.") {
+                assert!(!pill.rect.shrink(0.05).intersect(hit).is_positive(), "{case} pill covers {id}: {hit:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn narrow_emergency_composer_centres_dispatch_only_the_named_action() {
+    for width in EMERGENCY_WIDTHS {
+        for height in [480.0, 600.0] {
+            for (scene, id) in [
+                ("narrow-135-caption", "composer.action.stop"),
+                ("narrow-135-caption", "composer.action.queue"),
+                ("feedback-1280-send-ready", "composer.action.send"),
+                ("38", "composer.attachment.3.retry"),
+                ("38", "composer.attachment.3.remove"),
+            ] {
+                let ctx = egui::Context::default();
+                let mut app = emergency_fixture(&ctx, scene, width, height);
+                let case = format!("{width}×{height} {id}");
+                if scene == "38" {
+                    // Keep the known failed upload and its live attachment controls in view.
+                    app.client.state.drafts.get_mut(&threads::billing()).unwrap().attachments.retain(|a| a.id == 3);
+                    for _ in 0..4 { narrow_frame(&ctx, &mut app, vec![]); }
+                }
+                emergency_audit_pill(&ctx, &case);
+                let anchor = anchors::snapshot(&ctx).get(id).and_then(|a| a.hit)
+                    .unwrap_or_else(|| panic!("{case} has no hit"));
+                let key = app.client.state.selected_thread().unwrap().clone();
+                let before = app.ui.applied.len();
+                let hub = app.demo.clone().unwrap();
+                let emitted_before = hub.requests().len();
+                let at = anchor.center();
+                narrow_frame(&ctx, &mut app, vec![Event::PointerMoved(at)]);
+                let hovered = ctx.interaction_snapshot(|s| s.hovered.iter().copied().collect::<Vec<_>>());
+                let moved = anchors::snapshot(&ctx);
+                let moved_hit = moved.get(id).and_then(|a| a.hit);
+                for pressed in [true, false] {
+                    narrow_frame(&ctx, &mut app, vec![Event::PointerButton {
+                        pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE,
+                    }]);
+                }
+                let clicked = ctx.interaction_snapshot(|s| s.clicked);
+                for _ in 0..3 { narrow_frame(&ctx, &mut app, vec![]); }
+                let operations: Vec<_> = since(&app, before).iter().filter(|action| matches!(action,
+                    Action::Stop(_) | Action::Send(_) | Action::SendNow(_) | Action::Respond { .. } |
+                    Action::Open(_) | Action::OpenAt(_, _) | Action::RetryAttachment(_, _) | Action::RemoveAttachment(_, _))).collect();
+                let draft = yaac_core::attachments::DraftRef::Thread(key.clone());
+                assert!(match (id, operations.as_slice()) {
+                    ("composer.action.stop", [Action::Stop(k)]) => *k == key,
+                    ("composer.action.send" | "composer.action.queue", [Action::Send(k)]) => *k == key,
+                    ("composer.attachment.3.retry", [Action::RetryAttachment(d, 3)]) => *d == draft,
+                    ("composer.attachment.3.remove", [Action::RemoveAttachment(d, 3)]) => *d == draft,
+                    _ => false,
+                }, "{case} at {at:?}, moved {moved_hit:?}, hovered {hovered:?}, clicked {clicked:?}, all actions {:?}, geometry {:?}", since(&app, before), ["composer", "composer.attachment.3", "composer.attachments.viewport", "thread.transcript"].map(|name| moved.get(name).map(|a| a.visual)));
+                if id == "composer.action.stop" {
+                    let requests = hub.requests();
+                    let interrupts: Vec<_> = requests[emitted_before..].iter().filter(|(_, method, _)| method == "turn/interrupt").collect();
+                    assert_eq!(interrupts.len(), 1, "{case}");
+                    assert_eq!(interrupts[0].2["threadId"], key.thread.as_str(), "{case}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn narrow_emergency_request_centres_reach_the_exact_decision_after_scroll() {
+    for width in EMERGENCY_WIDTHS {
+        for height in [480.0, 600.0] {
+            for (scene, request, kind, button, decision) in [
+                ("01", "r-fix", "approval", "allow", "allow"),
+                ("01", "r-fix", "approval", "allow-thread", "allow-thread"),
+                ("01", "r-fix", "approval", "deny", "deny"),
+                ("25@budget", "r-perm", "permission", "allow", "allow"),
+                ("25@budget", "r-perm", "permission", "always", "allow"),
+                ("25@budget", "r-perm", "permission", "deny", "deny"),
+            ] {
+                let ctx = egui::Context::default();
+                let mut app = emergency_fixture(&ctx, scene, width, height);
+                let id = format!("transcript.card.{request}.{kind}:{button}");
+                let case = format!("{width}×{height} {id}");
+                let key = match kind {
+                    "approval" => threads::fix(),
+                    _ => threads::orchestrator(),
+                };
+                let before = app.ui.applied.len();
+                for direction in [-1.0, 1.0] {
+                    for _ in 0..900 {
+                        let visible = || anchors::snapshot(&ctx).get(&id).and_then(|a| a.hit)
+                            .filter(|hit| hit.height() >= 8.0).is_some();
+                        if visible() {
+                            // A wheel pulse can continue as momentum after the first paint.
+                            // Click the hit after the user has stopped scrolling.
+                            narrow_frame(&ctx, &mut app, vec![Event::PointerGone]);
+                            for _ in 0..12 { narrow_frame(&ctx, &mut app, vec![]); }
+                            if visible() { break; }
+                        }
+                        let view = anchors::snapshot(&ctx).get("thread.transcript")
+                            .unwrap_or_else(|| panic!("{case} has no transcript viewport")).visual;
+                        let pointer = Pos2::new(view.left() + 16.0, view.center().y);
+                        narrow_frame(&ctx, &mut app, vec![Event::PointerMoved(pointer), Event::MouseWheel {
+                            unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, direction * (view.height() * 0.30).clamp(6.0, 64.0)),
+                            modifiers: Modifiers::NONE, phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Wheel,
+                        }]);
+                    }
+                }
+                emergency_audit_pill(&ctx, &case);
+                let hit = anchors::snapshot(&ctx).get(&id).and_then(|a| a.hit)
+                    .unwrap_or_else(|| panic!("{case} not revealed by scrolling, last position {:?}, viewport {:?}, selected {:?}",
+                        app.ui.history.current().and_then(|e| e.anchor.as_ref()),
+                        anchors::snapshot(&ctx).get("thread.transcript"), app.client.state.selected_thread()));
+                narrow_click(&ctx, &mut app, hit.center());
+                let actual = since(&app, before);
+                assert_eq!(actual.iter().filter(|a| matches!(a, Action::Respond { .. })).count(), 1, "{case}: {actual:?}");
+                assert!(actual.iter().any(|a| matches!(a, Action::Respond { key: owner, request: req, response, .. }
+                    if *owner == key && req.as_str() == request
+                    && {
+                        let response = serde_json::to_value(response).unwrap();
+                        response["decision"] == decision
+                            && (kind != "permission" || response["alwaysAllow"] == (button == "always"))
+                    })), "{case}: {actual:?}");
+                assert!(!actual.iter().any(|a| matches!(a, Action::Open(_) | Action::OpenAt(_, _) | Action::JumpToEnd(_))), "{case}: {actual:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn narrow_emergency_agents_opens_from_the_strip_and_escape_restores_its_focus() {
+    let ctx = egui::Context::default();
+    let mut app = emergency_fixture(&ctx, "narrow-135-caption", 135.0, 480.0);
+    let key = threads::orchestrator();
+    let trigger = hit(&ctx, "agents.compact");
+    assert_eq!(trigger.size(), Vec2::splat(32.0));
+    assert!(anchors::regions(&ctx)["sidebar"].contains_rect(trigger));
+    assert!(!drawn(&ctx, "agents.floating.pill"));
+
+    narrow_click(&ctx, &mut app, trigger.center());
+    assert_eq!(app.ui.compact_agents_open.as_ref(), Some(&key));
+    let card = anchors::snapshot(&ctx)["agents.compact.card"].visual;
+    assert!(Rect::from_min_size(Pos2::ZERO, vec2(135.0, 480.0)).contains_rect(card));
+    assert!(drawn(&ctx, "agents.dock-button"));
+    narrow_key(&ctx, &mut app, Key::Escape, Modifiers::NONE);
+    assert!(app.ui.compact_agents_open.is_none());
+    assert_eq!(focused_control(&ctx).id, egui::Id::unique(("agents-compact", &key)));
+    assert_eq!(hit(&ctx, "agents.compact"), trigger);
+}
+
 #[test]
 fn narrow_conversation_remains_clickable_while_other_tabs_scroll() {
     let ctx = egui::Context::default();

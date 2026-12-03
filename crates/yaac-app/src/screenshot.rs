@@ -61,6 +61,12 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("narrow-540-update", "caption-update"),
     ("narrow-360-update", "caption-update"),
     ("narrow-135-caption", "caption-wrap"),
+    ("narrow-135x480-update", "caption-wrap-short"),
+    ("narrow-240x600-update", "agents-strip"),
+    ("narrow-256x600-update", "agents-caption"),
+    ("narrow-135x480-agents", "agents-open"),
+    ("narrow-135x480-attachments", "attachment-actions"),
+    ("narrow-135x480-approval", "approval-actions"),
     ("feedback-1280-compaction", "context-compaction"),
     ("feedback-960-compaction", "context-compaction"),
     ("feedback-960-compaction@hover", "context-compaction"),
@@ -901,6 +907,7 @@ pub(crate) fn setup(app: &mut YaacApp, id: &str) {
             "files" | "chat" => "pane-wide-files",
             "many-tabs" => "pane-narrow-many-tabs",
             "large-paste" => "39@large-paste",
+            "approval" => "01",
             "takeover" => "74",
             "providers" => "17",
             "usage" => "111@e-min",
@@ -924,6 +931,9 @@ pub(crate) fn setup(app: &mut YaacApp, id: &str) {
             app.ui.menu = Some(Menu::SettingsPages);
         }
         if let Some(key) = app.client.state.selected_thread().cloned() {
+            if variant == "agents" {
+                app.ui.compact_agents_open = Some(key.clone());
+            }
             let narrow = app.ui.layout_size.is_some_and(|size| yaac_core::shell_layout::one_view(size.x));
             if matches!(variant, "browser" | "browser-update" | "files" | "many-tabs") {
                 app.browsers.fit_window(&key, narrow, crate::preview_controller::ViewFocus::Pane);
