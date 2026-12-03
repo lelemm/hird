@@ -487,3 +487,35 @@ fn an_empty_drafts_send_now_is_disabled() {
     key(&ctx, &mut app, Key::Enter, Modifiers { ctrl: true, command: true, ..Modifiers::NONE });
     assert!(!since(&app, n).iter().any(|a| matches!(a, Action::SendNow(_))), "{:?}", since(&app, n));
 }
+
+#[test]
+fn muted_and_archived_headings_reveal_only_their_own_threads() {
+    let ctx = egui::Context::default();
+    let mut app = app(&ctx);
+    let muted = threads::billing();
+    let archived = threads::notes();
+    let current = threads::fix();
+    app.open(&current, None);
+    for _ in 0..6 { app.pump_demo(); }
+    app.client.state.threads.retain(|k, _| [ &muted, &archived, &current ].contains(&k));
+    app.client.set_muted(&muted, true);
+    app.client.archive(&archived);
+    app.ui.muted_open = false;
+    app.ui.archived_open = false;
+    settle(&ctx, &mut app);
+
+    let muted_row = format!("sidebar.row.{muted}");
+    let archived_row = format!("sidebar.row.{archived}");
+    assert!(!drawn(&ctx, &muted_row) && !drawn(&ctx, &archived_row));
+    click(&ctx, &mut app, hit(&ctx, "sidebar.group.muted").center(), PointerButton::Primary);
+    assert!(app.ui.muted_open && drawn(&ctx, &muted_row));
+    assert!(!app.ui.archived_open && !drawn(&ctx, &archived_row));
+    click(&ctx, &mut app, hit(&ctx, "sidebar.group.archived").center(), PointerButton::Primary);
+    assert!(app.ui.archived_open && drawn(&ctx, &archived_row));
+    click(&ctx, &mut app, hit(&ctx, "sidebar.group.muted").center(), PointerButton::Primary);
+    assert!(!app.ui.muted_open && !drawn(&ctx, &muted_row));
+    assert!(app.ui.archived_open && drawn(&ctx, &archived_row));
+    click(&ctx, &mut app, hit(&ctx, "sidebar.group.archived").center(), PointerButton::Primary);
+    assert!(!app.ui.archived_open && !drawn(&ctx, &archived_row));
+    assert_eq!(app.client.state.selected_thread(), Some(&current));
+}
