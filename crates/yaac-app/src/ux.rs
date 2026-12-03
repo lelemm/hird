@@ -1332,11 +1332,11 @@ pub(crate) fn step_line(
     st: Interaction,
     mark: StepMark,
     label_text: &str,
-    link: Option<std::ops::Range<usize>>,
+    names: &[yaac_core::agentcall::InlineName],
     counts: Option<(String, String)>,
     label: Option<(&str, bool)>,
     paint: &mut GalleyPaint<'_>,
-) -> (Painted, Option<Rect>) {
+) -> (Painted, Vec<(usize, Rect, Rect)>) {
     let painter = ui.painter();
     row_back(painter, p, rect, st);
     let slot = Rect::from_min_size(pos2(activity_text_x(rect), rect.center().y - row::SLOT / 2.0), Vec2::splat(row::SLOT));
@@ -1370,28 +1370,41 @@ pub(crate) fn step_line(
     }
     let ink = if mark == StepMark::Failed { p.failed } else { ink2(p, st) };
     let room = (rect.right() - space::S - tail - x).max(row::SLOT);
-    // An agent's name in the text is a link: the primary ink, bolder (the link rule).
-    let link = link.filter(|r| r.end <= label_text.len() && label_text.is_char_boundary(r.start) && label_text.is_char_boundary(r.end) && r.start < r.end);
-    let g = match &link {
-        Some(r) => {
-            let fmt = |f: FontId, c: Color32| egui::TextFormat { font_id: f, color: c, ..Default::default() };
-            let mut job = egui::text::LayoutJob::default();
-            job.append(&label_text[..r.start], 0.0, fmt(font(text::UI), ink));
-            // In a secondary line a link is the primary ink at the same weight (underlined on
-            // hover or focus by its owner).
-            job.append(&label_text[r.clone()], 0.0, fmt(font(text::UI), if st.disabled { p.unavailable } else { p.text }));
-            job.append(&label_text[r.end..], 0.0, fmt(font(text::UI), ink));
-            job.wrap = egui::text::TextWrapping { max_width: room, max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
-            ui.fonts_mut(|f| f.layout_job(job))
+    // One layout job keeps selection and copy intact. Leading space makes room for each
+    // logo without inserting a character into the selected text.
+    let g = if names.is_empty() {
+        elided(ui, label_text, &font(text::UI), ink, room)
+    } else {
+        let fmt = |c| egui::TextFormat { font_id: font(text::UI), color: c, ..Default::default() };
+        let mut job = egui::text::LayoutJob::default();
+        let mut start = 0;
+        for name in names {
+            let range = &name.range;
+            job.append(&label_text[start..range.start], 0.0, fmt(p.text2));
+            job.append(&label_text[range.clone()], crate::agents_ui::INLINE_NAME_INSET, fmt(if st.disabled { p.unavailable } else { p.text }));
+            start = range.end;
         }
-        None => elided(ui, label_text, &font(text::UI), ink, room),
+        job.append(&label_text[start..], 0.0, fmt(p.text2));
+        job.wrap = egui::text::TextWrapping { max_width: room, max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
+        ui.fonts_mut(|f| f.layout_job(job))
     };
     let tr = Rect::from_min_size(pos2(x, top + (lh - g.size().y) / 2.0), g.size());
-    let link_rect = link.map(|r| {
-        let before = width(ui, &label_text[..r.start], font(text::UI));
-        let name = width(ui, &label_text[r], font(text::UI));
-        let l = (tr.left() + before).min(tr.right());
-        Rect::from_min_max(pos2(l, tr.top()), pos2((l + name).min(tr.right()), tr.bottom()))
+    let positions = g.rows.first().map_or_else(Vec::new, |row| {
+        names.iter().enumerate().filter_map(|(i, name)| {
+            let start = label_text[..name.range.start].chars().count();
+            let span = &label_text[name.range.clone()];
+            let first = row.glyphs.get(start)?;
+            if Some(first.chr) != span.chars().next() {
+                return None;
+            }
+            let last = row.glyphs.get(start + span.chars().count().saturating_sub(1)).or_else(|| row.glyphs.last())?;
+            let left = tr.left() + row.pos.x + first.pos.x;
+            let right = tr.left() + row.pos.x + last.pos.x + last.advance_width;
+            let logo = Rect::from_center_size(pos2(left - space::XS - crate::agents_ui::INLINE_LOGO / 2.0, rect.center().y),
+                Vec2::splat(crate::agents_ui::INLINE_LOGO));
+            let text = Rect::from_min_max(pos2(left, top), pos2(right, top + lh));
+            Some((i, logo, text))
+        }).collect()
     });
     paint(ui, tr.min, g, ink);
     let mut cx = tr.right();
@@ -1406,7 +1419,7 @@ pub(crate) fn step_line(
     if st.focused && !st.disabled {
         focus_ring(painter, trim_hit_width(ui, rect), p.focus);
     }
-    (Painted { visual: rect, hit: rect, text: Some(tr) }, link_rect)
+    (Painted { visual: rect, hit: rect, text: Some(tr) }, positions)
 }
 
 /// Where an activity row's text starts: 8 inside, a 16 slot, 8.

@@ -919,6 +919,48 @@ fn narrow_attachment_scroll_reaches_the_last_row_without_moving_the_composer_edi
 }
 
 #[test]
+fn shell_inline_agent_names_have_a_logo_at_the_start_of_the_same_hit() {
+    let cases: &[(&str, &[&str])] = &[
+        ("02", &["transcript.row.o3.agent.0", "transcript.agent.o4.from", "transcript.card.r-index.originLink"]),
+        ("03@from", &["transcript.agent.b1.from"]),
+        ("25", &["transcript.card.r-index.originLink"]),
+        ("86@agent-ref", &["transcript.agent.prose.4.0.0.0.6"]),
+        ("90", &["transcript.row.ac3.agent.0", "transcript.row.ac7.agent.0", "transcript.row.ac7.agent.1"]),
+        ("91", &["transcript.agent.ac4.call.0", "transcript.agent.ac5.call.0"]),
+        ("93", &["transcript.row.ua3.agent.0", "transcript.agent.ua3.call.0"]),
+    ];
+    for theme in [crate::theme::ThemeChoice::Dark, crate::theme::ThemeChoice::Light] {
+        for (scene, required) in cases {
+            let ctx = egui::Context::default();
+            let mut app = app(&ctx);
+            crate::screenshot::setup(&mut app, scene);
+            app.ui.theme = theme;
+            for _ in 0..8 {
+                app.pump_demo();
+                settle(&ctx, &mut app);
+            }
+            let snapshot = anchors::snapshot(&ctx);
+            for id in *required {
+                assert!(snapshot.contains_key(*id), "{scene} did not paint {id}");
+            }
+            for (id, name) in snapshot.iter().filter(|(id, _)| {
+                (id.starts_with("transcript.agent.") || id.starts_with("transcript.row.") && id.contains(".agent.") || id.ends_with(".originLink"))
+                    && !id.ends_with(".logo")
+            }) {
+                let logo = snapshot.get(&format!("{id}.logo")).expect("each inline identity has a logo").visual;
+                let ink = name.text.expect("text of the agent's name");
+                assert_eq!(logo.width(), yaac_core::design::text::UI.size);
+                assert!(ink.left() - logo.right() >= yaac_core::design::space::XS - 0.05, "{scene} {id}");
+                assert!(name.visual.contains_rect(logo), "{id} logo outside the name plate");
+                if let Some(hit) = name.hit {
+                    assert!(hit.contains_rect(logo), "{id} logo outside its link");
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn narrow_pane_cards_notices_and_attachments_stay_in_their_own_regions() {
     const SCENES: &[&str] = &[
         "01", "01e", "02", "02f", "04", "05", "05@answered", "05@choices", "05@elsewhere",

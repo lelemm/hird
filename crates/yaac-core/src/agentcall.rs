@@ -38,6 +38,50 @@ pub struct Pill {
     pub at: Option<ItemId>,
 }
 
+/// The identity and live state shown beside a named agent in the transcript.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct InlineAgent {
+    pub kind: Option<String>,
+    pub provider: Option<String>,
+    pub finished: bool,
+}
+
+impl InlineAgent {
+    pub fn thread(state: &AppState, map: &AttentionMap, key: &ThreadKey) -> Self {
+        let provider = state.provider_of(key);
+        Self {
+            kind: provider.map(|p| p.kind.to_string()),
+            provider: provider.map(|p| p.display_name.clone()),
+            finished: display(state, map, key).mark == Mark::Done,
+        }
+    }
+
+    pub fn peer(state: &AppState, map: &AttentionMap, peer: &yaac_protocol::MeshPeer) -> Self {
+        let mut identity = state.key_of(&peer.address).as_ref().map_or_else(Self::default, |key| Self::thread(state, map, key));
+        if identity.provider.is_none() {
+            identity.provider.clone_from(&peer.provider);
+        }
+        identity
+    }
+
+    pub fn pill(state: &AppState, map: &AttentionMap, pill: &Pill) -> Self {
+        let mut identity = pill.key.as_ref().map_or_else(Self::default, |key| Self::thread(state, map, key));
+        if identity.kind.is_none() {
+            identity.kind.clone_from(&pill.kind);
+        }
+        identity
+    }
+}
+
+/// A named span in a row. An unresolved peer still has an icon and a label.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InlineName {
+    pub range: std::ops::Range<usize>,
+    pub agent: InlineAgent,
+    pub key: Option<ThreadKey>,
+    pub at: Option<ItemId>,
+}
+
 /// An agent's name inside a line (a byte range) and its thread, when YAAC knows it: a link.
 pub type NameLink = (std::ops::Range<usize>, Option<ThreadKey>);
 
@@ -66,19 +110,31 @@ impl CallLine {
     /// first agent's name inside it as a byte range with its thread (the link). The machine,
     /// the model and effort, and the message itself belong to the open body ([`Self::body`]).
     pub fn one_line(&self) -> (String, Option<NameLink>) {
-        let mut text = self.lead.clone();
-        let mut link = None;
+        let (text, names) = self.one_line_names();
+        let first = names.into_iter().next().map(|(range, pill)| (range, pill.key.clone()));
+        (text, first)
+    }
+
+    /// The flat line and every visible agent's range, in reading order.
+    pub fn one_line_names(&self) -> (String, Vec<(std::ops::Range<usize>, &Pill)>) {
+        let mut text = self.lead.trim_start().to_owned();
+        let mut names = Vec::new();
         if let Some(first) = self.pills.first() {
             if !text.is_empty() {
                 text.push(' ');
             }
             let start = text.len();
             text.push_str(&first.label);
-            link = Some((start..text.len(), first.key.clone()));
-            match self.pills.len() {
-                1 => {}
-                2 => text.push_str(&format!(" and {}", self.pills[1].label)),
-                n => text.push_str(&format!(" and {} more", n - 1)),
+            names.push((start..text.len(), first));
+            match self.pills.as_slice() {
+                [_] => {}
+                [_, second] => {
+                    text.push_str(" and ");
+                    let start = text.len();
+                    text.push_str(&second.label);
+                    names.push((start..text.len(), second));
+                }
+                pills => text.push_str(&format!(" and {} more", pills.len() - 1)),
             }
         }
         if !self.after.is_empty() {
@@ -92,7 +148,7 @@ impl CallLine {
             text.push_str(" · ");
             text.push_str(if s.starts_with("failed") { "failed" } else { s });
         }
-        (text.trim().to_owned(), link)
+        (text.trim_end().to_owned(), names)
     }
 
     /// What the open row shows under it beside the call's own detail: every agent with its

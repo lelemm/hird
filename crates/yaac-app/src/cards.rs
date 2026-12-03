@@ -175,16 +175,16 @@ fn request(ui: &mut egui::Ui, v: &mut View<'_>, viewing: &ThreadKey, key: &Threa
                 ui.spacing_mut().item_spacing.x = 0.0;
                 let (range, worker) = &origin.link;
                 let before = ui.label(widgets::secondary(&origin.text[..range.start], &p));
-                let name = crate::ux::quiet_link(ui, &p, &origin.text[range.clone()], yaac_core::design::text::CAPTION.size).on_hover_text("Open worker thread");
+                let agent = yaac_core::agentcall::InlineAgent::thread(v.state, v.attention, worker);
+                let link = format!("transcript.card.{}.originLink", r.request_id);
+                let name = crate::agents_ui::inline_name(ui, &p, &agent, &origin.text[range.clone()], text::CAPTION, &link, true)
+                    .on_hover_text("Open worker thread");
                 let after = ui.label(widgets::secondary(&origin.text[range.end..], &p));
                 // The shaped run's box (the caption font's row), not the 24 row.
                 let row_h = ui.fonts_mut(|f| f.row_height(&theme::ui(yaac_core::design::text::CAPTION.size)));
                 let ink = |r: egui::Rect| egui::Rect::from_center_size(r.center(), egui::vec2(r.width(), row_h));
                 let run = ink(before.rect.union(name.rect).union(after.rect));
                 crate::anchors::record_visible(ui.ctx(), ui.clip_rect(), format!("transcript.card.{}.origin", r.request_id), crate::anchors::Anchor { visual: run, hit: None, text: Some(run) });
-                // The link's line: the 16 caption line centred in the 24 row.
-                let line = egui::Rect::from_center_size(name.rect.center(), egui::vec2(name.rect.width(), yaac_core::design::text::CAPTION.line));
-                crate::anchors::record_visible(ui.ctx(), ui.clip_rect(), format!("transcript.card.{}.originLink", r.request_id), crate::anchors::Anchor { visual: line, hit: Some(line), text: Some(ink(name.rect)) });
                 if name.clicked() {
                     actions.push(Action::OpenAt(worker.clone(), Some(item.id.clone())));
                 }

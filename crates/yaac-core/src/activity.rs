@@ -420,6 +420,8 @@ pub struct MeshLine {
     /// The agent's name inside `text` (a byte range) and its thread, when the line names one
     /// agent: the link.
     pub link: Option<(std::ops::Range<usize>, Option<ThreadKey>)>,
+    /// Every named agent's icon and destination, in text order.
+    pub names: Vec<crate::agentcall::InlineName>,
     /// A sent message's full receipt, for the open body ("Delivered · stored in its mailbox…").
     pub receipt: Option<String>,
     /// Something went wrong.
@@ -429,56 +431,69 @@ pub struct MeshLine {
 /// The line of a mesh item (a message sent or received, workers started, a wait); `None` for
 /// any other item. Agent calls (D150) have their own line: [`crate::agentcall::line`].
 pub fn mesh_line(state: &AppState, map: &AttentionMap, item: &Item) -> Option<MeshLine> {
+    use crate::agentcall::{InlineAgent, InlineName};
+
     let in_progress = item.status == ItemStatus::InProgress;
+    let name = |peer: &MeshPeer, text: &mut String| {
+        let start = text.len();
+        text.push_str(&peer_title(peer));
+        InlineName {
+            range: start..text.len(),
+            agent: InlineAgent::peer(state, map, peer),
+            key: state.key_of(&peer.address),
+            at: None,
+        }
+    };
     let named = |peer: &MeshPeer, rest: String| {
-        let title = peer_title(peer);
-        let range = 0..title.len();
-        (format!("{title}{rest}"), Some((range, state.key_of(&peer.address))))
+        let mut text = String::new();
+        let peer = name(peer, &mut text);
+        text.push_str(&rest);
+        let link = Some((peer.range.clone(), peer.key.clone()));
+        (text, link, vec![peer])
     };
     Some(match &item.body {
         ItemBody::MeshSent(s) => {
             let receipt = if in_progress { "sending…".to_owned() } else { short_receipt(s) };
-            let (text, link) = named(&s.to, format!(" · {receipt}"));
+            let (text, link, names) = named(&s.to, format!(" · {receipt}"));
             let target = s.to.target_name.clone().unwrap_or_default();
             let full = crate::header::receipt_text(&s.receipt.status, s.receipt.reason.as_ref(), s.receipt.detail.as_deref(), &target);
-            MeshLine { mark: LineMark::Sent, text, link, receipt: Some(full), failed: s.receipt.status == ReceiptStatus::Failed }
+            MeshLine { mark: LineMark::Sent, text, link, names, receipt: Some(full), failed: s.receipt.status == ReceiptStatus::Failed }
         }
         ItemBody::MeshReceived(r) => {
-            let (text, link) = named(&r.from, format!(" · {}", clip(&plain(&r.message.text), 60)));
-            MeshLine { mark: LineMark::Received, text, link, receipt: None, failed: false }
+            let (text, link, names) = named(&r.from, format!(" · {}", clip(&plain(&r.message.text), 60)));
+            MeshLine { mark: LineMark::Received, text, link, names, receipt: None, failed: false }
         }
         ItemBody::MeshSpawn(s) => {
             let n = s.threads.len();
-            let finished = s
-                .threads
-                .iter()
-                .filter(|t| match state.key_of(&t.peer.address) {
-                    Some(k) => matches!(display(state, map, &k).mark, Mark::Done | Mark::Idle),
-                    None => matches!(t.state, ThreadState::Idle),
-                })
-                .count();
+            let finished = s.threads.iter().filter(|t| match state.key_of(&t.peer.address) {
+                Some(k) => matches!(display(state, map, &k).mark, Mark::Done | Mark::Idle),
+                None => matches!(t.state, ThreadState::Idle),
+            }).count();
             let noun = if n == 1 { "worker" } else { "workers" };
             MeshLine {
                 mark: LineMark::Workers,
                 text: format!("Started {n} {noun} · {finished} of {n} finished"),
                 link: None,
+                names: Vec::new(),
                 receipt: None,
                 failed: s.threads.iter().any(|t| t.error.is_some()),
             }
         }
         ItemBody::MeshWait(w) => {
-            let lead = if in_progress { "Waiting for " } else { "Waited for " };
-            let end = if in_progress { "…" } else { "" };
-            let (text, link) = match w.targets.as_slice() {
-                [one] => {
-                    let title = peer_title(&one.peer);
-                    let range = lead.len()..lead.len() + title.len();
-                    (format!("{lead}{title}{end}"), Some((range, state.key_of(&one.peer.address))))
-                }
-                [] => (format!("{lead}a message{end}"), None),
-                many => (format!("{lead}{}{end}", many.iter().map(|t| peer_title(&t.peer)).collect::<Vec<_>>().join(", ")), None),
+            let mut text = if in_progress { "Waiting for " } else { "Waited for " }.to_owned();
+            if w.targets.is_empty() {
+                text.push_str("a message");
+            }
+            let names: Vec<_> = w.targets.iter().enumerate().map(|(i, target)| {
+                if i > 0 { text.push_str(", "); }
+                name(&target.peer, &mut text)
+            }).collect();
+            if in_progress { text.push('…'); }
+            let link = match names.as_slice() {
+                [one] => Some((one.range.clone(), one.key.clone())),
+                _ => None,
             };
-            MeshLine { mark: LineMark::Waiting, text, link, receipt: None, failed: false }
+            MeshLine { mark: LineMark::Waiting, text, link, names, receipt: None, failed: false }
         }
         _ => return None,
     })

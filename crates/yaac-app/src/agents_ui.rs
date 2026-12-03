@@ -5,7 +5,7 @@
 //! and are static: an idle fleet costs no CPU.
 
 use crate::anchors::PopupSurface as _;
-use egui::{self, Align2, Rect, Sense, Stroke, pos2, vec2};
+use egui::{self, Align2, Rect, Sense, Stroke, Vec2, pos2, vec2};
 use yaac_core::agents::{AgentRow, AgentsPanel, BudgetLine, DockEntry, RanOut, Flow, Overflow, PanelInput, PanelMode, PillLayout, Relation, card_groups, clusters, docked_clusters, docked_entries, pill, pill_cap, sibling_rows};
 use yaac_core::attention::Mark;
 use yaac_core::hover::Region;
@@ -138,6 +138,47 @@ pub(crate) fn harness_mark(painter: &egui::Painter, c: egui::Pos2, d: f32, kind:
             painter.text(c, Align2::CENTER_CENTER, initial.to_uppercase().to_string(), theme::bold(d * 0.5), color);
         }
     }
+}
+
+/// A 14-point identity mark in the transcript, with a four-point gap before the name.
+pub(crate) const INLINE_LOGO: f32 = text::UI.size;
+pub(crate) const INLINE_NAME_INSET: f32 = INLINE_LOGO + space::XS;
+
+pub(crate) fn inline_logo(
+    ui: &egui::Ui, p: &Palette, agent: &yaac_core::agentcall::InlineAgent, name: &str, logo: Rect, anchor: &str,
+) {
+    harness_mark(ui.painter(), logo.center(), INLINE_LOGO, agent.kind.as_deref(),
+        agent.provider.as_deref().or(Some(name)), agent.finished, p);
+    crate::ux_side::record_visible(ui, format!("{anchor}.logo"), crate::anchors::Anchor {
+        visual: logo, hit: None, text: None,
+    });
+}
+
+/// Keep a caption's logo and its name in one measured link target.
+pub(crate) fn inline_name(
+    ui: &mut egui::Ui, p: &Palette, agent: &yaac_core::agentcall::InlineAgent,
+    name: &str, role: yaac_core::design::Type, anchor: &str, linked: bool,
+) -> egui::Response {
+    let font = ux::font(role);
+    let natural = ux_side::width(ui, name, font.clone()) + INLINE_NAME_INSET;
+    let width = natural.min(ui.available_width().max(INLINE_NAME_INSET));
+    let (rect, _) = ui.allocate_exact_size(vec2(width, role.line), Sense::hover());
+    let logo = Rect::from_center_size(pos2(rect.left() + INLINE_LOGO / 2.0, rect.center().y), Vec2::splat(INLINE_LOGO));
+    inline_logo(ui, p, agent, name, logo, anchor);
+    let label = ux_side::elided(ui, name, &font, p.text, (rect.width() - INLINE_NAME_INSET).max(0.0));
+    let ink = ux_side::put(ui.painter(), label, rect.left() + INLINE_NAME_INSET, rect.top(), rect.height(), p.text);
+    let response = ux::interact(ui, rect, ui.scope_id().with(anchor), if linked { Sense::click() } else { Sense::hover() });
+    if linked {
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, true, name));
+        if response.hovered() || (response.has_focus() && ux::fully_visible(&response)) {
+            ui.painter().hline(ink.x_range(), rect.bottom() - yaac_core::design::line::HAIRLINE,
+                Stroke::new(yaac_core::design::line::HAIRLINE, p.text));
+        }
+    }
+    crate::ux_side::record_visible(ui, anchor, crate::anchors::Anchor {
+        visual: rect, hit: linked.then_some(rect), text: Some(ink),
+    });
+    if linked { response.on_hover_cursor(egui::CursorIcon::PointingHand) } else { response }
 }
 
 /// The glyph that heads a relation's cluster in the pill (D118), from the icon table.

@@ -106,6 +106,7 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     // 02 with one sidebar row hovered and another keyboard-focused (forced, as the state
     // sheets force them).
     ("02h", "orchestrator-states"),
+    ("03@from", "worker-sender"),
     ("03", "worker-side"),
     ("04", "blocked-worker"),
     ("05", "request-states"),
@@ -359,6 +360,7 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("83", "markdown-table"),
     ("84", "tool-open"),
     ("85", "silent-reasoning"),
+    ("86@agent-ref", "inline-agent-reference"),
     ("86", "markdown-parity"),
     ("86@link-hover", "markdown-link-hover"),
     ("86@link-keyboard", "markdown-link-keyboard"),
@@ -794,6 +796,36 @@ impl Shots {
 }
 
 pub(crate) fn setup(app: &mut YaacApp, id: &str) {
+    if id == "03@from" {
+        setup(app, "03");
+        let worker = threads::billing();
+        app.ui.expansion.toggle_file(&worker, &"b3".into(), 0);
+        app.ui.scroll_to = Some("b1".into());
+        app.ui.scroll_end = false;
+        return;
+    }
+
+    if id == "86@agent-ref" {
+        setup(app, "86");
+        let worker = threads::billing();
+        let named = yaac_core::ThreadKey::new(worker.target.clone(), "yaac-01234567-89ab-cdef-0123-456789abcdef");
+        if let Some(mut summary) = app.client.state.summary(&worker).cloned() {
+            summary.id = named.thread.clone();
+            app.client.state.upsert_summary(&named.target, summary);
+        }
+        let item_id = yaac_protocol::ItemId::from("u5");
+        if let Some(transcript) = app.client.state.transcripts.get_mut(&threads::users())
+            && let Some(mut item) = transcript.item(&item_id).cloned()
+            && let yaac_protocol::ItemBody::AgentMessage(message) = &mut item.body
+        {
+            message.text = format!("Check {} for the migration results.
+
+{}", named.address(), message.text);
+            transcript.upsert(item, transcript.revision + 1);
+        }
+        return;
+    }
+
     if id == "feedback-1280-send-ready" {
         setup(app, "03");
         let key = threads::billing();
