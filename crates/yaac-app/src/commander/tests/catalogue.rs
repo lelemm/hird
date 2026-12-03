@@ -74,6 +74,11 @@ fn enabled_fixture(app: &mut YaacApp, cmd: Cmd) -> ThreadKey {
                 .take(2).enumerate().map(|(i, item)| (item.id.clone(), i as f32 * 100.0)).collect();
             app.ui.timeline.last = Some((key.clone(), markers, 50.0));
         }
+        Cmd::AnswerQuestion => {
+            // Opening the thread can focus the pending question automatically.
+            app.ui.focus_card = None;
+            app.ui.scroll_to = None;
+        }
         Cmd::NextUnseen => {
             app.client.state.view.insert(threads::notes(), ViewPref { unseen: true, ..Default::default() });
         }
@@ -132,18 +137,17 @@ fn enabled_fixture(app: &mut YaacApp, cmd: Cmd) -> ThreadKey {
     key
 }
 
-fn assert_effect(app: &mut YaacApp, ctx: &egui::Context, cmd: Cmd, key: &ThreadKey, actions: &[Action], out: &egui::FullOutput) {
+fn has_effect(app: &YaacApp, cmd: Cmd, key: &ThreadKey, actions: &[Action], out: &egui::FullOutput) -> bool {
     let step = app.ui.commander.as_ref().and_then(|p| p.step);
     if let Some(expected) = cmds::def_of(cmd).step {
-        assert_eq!(step, Some((cmd, expected)));
-        return;
+        return step == Some((cmd, expected));
     }
     let copied = || out.platform_output.commands.iter().find_map(|c| match c {
         egui::OutputCommand::CopyText(value) => Some(value.as_str()),
         _ => None,
     });
     let item = app.client.state.transcripts.get(key).and_then(|t| t.items().first());
-    let checks = match cmd {
+    match cmd {
         Cmd::Commander => app.ui.commander.as_ref().is_some_and(|p| p.query.is_empty()),
         Cmd::SearchThreads => app.ui.focus_search,
         Cmd::NeedsNext => matches!(actions, [Action::NeedsNext, Action::TypeHere]),
@@ -184,10 +188,7 @@ fn assert_effect(app: &mut YaacApp, ctx: &egui::Context, cmd: Cmd, key: &ThreadK
         Cmd::NewLine => app.client.state.drafts[key].text == "\n",
         Cmd::Stop => matches!(actions, [Action::Stop(k)] if k == key),
         Cmd::Attach => matches!(actions, [Action::AttachPick(yaac_core::attachments::DraftRef::Thread(k))] if k == key),
-        Cmd::Paste => {
-            app.upkeep(ctx);
-            app.ui.focus_composer && app.client.state.drafts.get(key).is_some_and(|d| d.attachments.len() == 1)
-        }
+        Cmd::Paste => app.ui.focus_composer && app.client.state.drafts.get(key).is_some_and(|d| d.attachments.len() == 1),
         Cmd::Fast => matches!(actions, [Action::SetFast(k, _)] if k == key),
         Cmd::AllowOnce | Cmd::AllowSession | Cmd::Deny => {
             let decision = match cmd {
@@ -197,7 +198,10 @@ fn assert_effect(app: &mut YaacApp, ctx: &egui::Context, cmd: Cmd, key: &ThreadK
             };
             matches!(actions, [Action::Respond { response: yaac_protocol::RequestResponse::Approval(answer), .. }] if answer.decision.as_str() == decision)
         }
-        Cmd::AnswerQuestion => app.ui.focus_card.as_ref().is_some_and(|id| id.as_str() == "q1"),
+        Cmd::AnswerQuestion => {
+            let question = ItemId::new("q1");
+            app.ui.focus_card.as_ref() == Some(&question) && app.ui.scroll_to.as_ref() == Some(&question)
+        }
         Cmd::OpenPr => matches!(actions, [Action::OpenUrl(url)] if !url.is_empty()),
         Cmd::CreatePr => matches!(actions, [Action::OpenCreatePr(k)] if k == key),
         Cmd::CopyPrLink => copied().is_some_and(|url| url.starts_with("https://")),
@@ -225,8 +229,7 @@ fn assert_effect(app: &mut YaacApp, ctx: &egui::Context, cmd: Cmd, key: &ThreadK
         Cmd::Quit => app.ui.quit_confirm,
         Cmd::Renderer => matches!(actions, [Action::SettingsPage(yaac_core::settings::Page::Window)]),
         _ => panic!("missing observable effect for {cmd:?}"),
-    };
-    assert!(checks, "{cmd:?} produced {actions:?}");
+    }
 }
 
 #[test]
@@ -252,25 +255,32 @@ fn commander_catalogue_activates_every_enabled_command_by_keyboard_and_pointer()
                 let i = (0..entries.len()).find(|i| ux_side::chosen_id(&entries, *i) == Some(def.id)).unwrap();
                 app.ui.commander = Some(palette);
                 let mut actions = Vec::new();
-                for _ in 0..3 {
-                    frame(&mut app, &ctx, vec![], &mut actions);
+                let mut before = frame(&mut app, &ctx, vec![], &mut actions);
+                for _ in 0..2 {
+                    before = frame(&mut app, &ctx, vec![], &mut actions);
                 }
-                let mut out;
-                if pointer {
+                let activation = if pointer {
                     let id = egui::Id::unique("commander").with(i);
                     let pos = ctx.read_response(id).expect("result hit area").interact_rect.center();
-                    for pressed in [true, false] {
-                        let events = vec![Event::PointerMoved(pos), Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE }];
-                        out = frame(&mut app, &ctx, events, &mut actions);
-                        if !pressed {
-                            assert_effect(&mut app, &ctx, def.cmd, &key, &actions, &out);
-                        }
-                    }
+                    before = frame(&mut app, &ctx, vec![
+                        Event::PointerMoved(pos),
+                        Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE },
+                    ], &mut actions);
+                    Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE }
                 } else {
-                    let events = vec![Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }];
-                    out = frame(&mut app, &ctx, events, &mut actions);
-                    assert_effect(&mut app, &ctx, def.cmd, &key, &actions, &out);
+                    Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }
+                };
+                if def.cmd == Cmd::Paste {
+                    app.upkeep(&ctx);
                 }
+                assert!(!has_effect(&app, def.cmd, &key, &actions, &before),
+                    "{:?} effect already present before activation (pointer={pointer})", def.cmd);
+                let after = frame(&mut app, &ctx, vec![activation], &mut actions);
+                if def.cmd == Cmd::Paste {
+                    app.upkeep(&ctx);
+                }
+                assert!(has_effect(&app, def.cmd, &key, &actions, &after),
+                    "{:?} had no expected effect after activation (pointer={pointer}); actions: {actions:?}", def.cmd);
             });
             if result.is_err() {
                 failures.push((def.cmd, pointer));
