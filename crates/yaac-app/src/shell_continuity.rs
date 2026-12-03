@@ -832,17 +832,18 @@ fn shell_composer_editor_click_and_binding_focus_the_open_draft() {
     app.open(&thread, None);
     let editor = crate::composer::composer_id(&DraftRef::Thread(thread.clone()));
     settle(&ctx, &mut app);
-    for by_key in [false, true] {
+    for (by_key, text) in [(false, "First editor entry."), (true, "Next editor entry.")] {
         click(&ctx, &mut app, hit(&ctx, "sidebar.search").center(), PointerButton::Primary);
         assert!(!ctx.memory(|m| m.has_focus(editor)));
+        assert!(app.client.state.drafts.get(&thread).is_none_or(|draft| !draft.text.contains(text)));
         if by_key {
             key(&ctx, &mut app, Key::L, Modifiers::CTRL);
         } else {
             click(&ctx, &mut app, hit(&ctx, "composer.editor").center(), PointerButton::Primary);
         }
         assert!(ctx.memory(|m| m.has_focus(editor)));
-        frame(&ctx, &mut app, vec![Event::Text("typed in Billing".into())]);
-        assert!(app.client.state.drafts[&thread].text.contains("typed in Billing"));
+        frame(&ctx, &mut app, vec![Event::Text(text.into())]);
+        assert!(app.client.state.drafts[&thread].text.contains(text));
     }
 }
 

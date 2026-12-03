@@ -752,26 +752,23 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
     // egui's bars are hidden: the transcript's scrollbar is painted below (spec-shell §1, the
     // 12 gutter at the region's right end, reserved always).
     use yaac_core::design::{control, space};
-    // A brought-into-view question keeps its controls out of the jump button's band.
-    // Keep the reservation while the question is pending, including between focus moves.
-    let jump_band_id = egui::Id::unique(("question-jump-band", key));
-    let requested = app.ui.focus_card.as_ref().or(app.ui.scroll_to.as_ref());
-    let question = requested.cloned().or_else(|| ui.data(|d| d.get_temp::<yaac_protocol::ItemId>(jump_band_id)));
-    let question = question.filter(|id| {
-        let owner_item = t.item(id).or_else(|| bl.iter().find_map(|block| match block {
-            Block::Copy { worker, item } if yaac_core::copies::copy_id(worker, item) == *id => state.transcripts.get(worker)?.item(item),
-            _ => None,
-        }));
-        owner_item.is_some_and(|item| matches!(&item.body, ItemBody::Request(request)
+    // Keep pending questions clear of the jump button, including when the reader
+    // scrolls to another card above a question in the same transcript.
+    let pending_question = |item: &yaac_protocol::Item| {
+        matches!(&item.body, ItemBody::Request(request)
             if matches!(request.body, yaac_protocol::RequestBody::Question(_))
-                && request.state == yaac_protocol::RequestState::Pending))
-    });
+                && request.state == yaac_protocol::RequestState::Pending)
+    };
+    let question_block = |block: &Block| match block {
+        Block::Card { index } => t.items().get(*index).is_some_and(pending_question),
+        Block::Copy { worker, item } => state.transcripts.get(worker).and_then(|t| t.item(item)).is_some_and(pending_question),
+        _ => false,
+    };
+    let targeting = app.ui.focus_card.is_some() || app.ui.scroll_to.is_some();
     let ended = app.ui.scroll_end || app.ui.at_end.as_ref().is_some_and(|(k, _)| k == key);
-    let focus_band = if let Some(question) = question.filter(|_| !preview && (!ended || requested.is_some())) {
-        ui.data_mut(|d| d.insert_temp(jump_band_id, question));
+    let focus_band = if !preview && (targeting || !ended) && bl.iter().any(question_block) {
         control::HEIGHT_SMALL + space::M
     } else {
-        ui.data_mut(|d| d.remove::<yaac_protocol::ItemId>(jump_band_id));
         0.0
     };
     let viewport_height = (ui.available_height() - focus_band).max(0.0);
@@ -829,7 +826,8 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
             // Clamped to the extent here, not by egui, which would spring back from beyond it.
             // Give the reserved band back to the card's launch spacing so the same rows
             // remain visible when the jump button gets its own space.
-            let aimed = yaac_core::timeline::item_target(tops[bi] + inner + focus_band);
+            let band = if question_block(&bl[bi]) { focus_band } else { 0.0 };
+            let aimed = yaac_core::timeline::item_target(tops[bi] + inner + band);
             let aim = aimed.min((total - viewport_height).max(0.0));
             sa = sa.vertical_scroll_offset(aim).stick_to_bottom(false);
             ui.ctx().data_mut(|d| d.insert_temp(pin_watch_id(), item.clone()));
