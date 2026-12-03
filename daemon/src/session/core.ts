@@ -4676,10 +4676,15 @@ export class Core {
           const provider = await this.gated(rt, "threadDelete", "remove");
           await this.requireRetentionSingleton(rt, "delete");
           this.assertRetentionWorkSettled(rt);
+          const earlierRequests = new Set(rt.requests.values());
           const removal = await provider.remove!(rt.record.native)
             .then(() => ({ ok: true as const }), (error: unknown) => ({ ok: false as const, error }));
-          try { this.assertRetentionWorkSettled(rt); }
-          catch (error) {
+          try {
+            this.assertRetentionWorkSettled(rt);
+            if ([...rt.requests.values()].some((request) => !earlierRequests.has(request))) {
+              throw notActed("retention_stopped", "A request arrived while the harness was deleting this thread.");
+            }
+          } catch (error) {
             // An adapter can already have removed its session. The journal is
             // still ours, and keeping it is independent of the native result.
             let observed: Awaited<ReturnType<NonNullable<HarnessProvider["lookupThread"]>>> | undefined;

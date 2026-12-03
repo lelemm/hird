@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { test } from "node:test";
 import { PendingLedger } from "../src/session/pending-ledger.js";
-import type { ThreadSyncResult, TurnStartResult } from "../src/protocol/generated/types.js";
+import type { RequestResponse, ThreadSyncResult, TurnStartResult } from "../src/protocol/generated/types.js";
 import { client, fakeOf, opId, readAll, startDaemon, startThread, tmpHome, until, waitTurnDone } from "./helpers.js";
 
 const text = (value: string) => [{ type: "text", text: value }];
@@ -106,8 +106,10 @@ test("a recovery witness keeps an absent primary unknown and a completed merge i
   assert.equal(fs.existsSync(buffer), false);
 });
 
-for (const result of ["present", "removed", "removed before the native error"] as const) {
+for (const result of ["present", "removed", "removed before the native error", "removed after a late request settles"] as const) {
   const nativeGone = result !== "present";
+  const externallyAnswered = result === "removed after a late request settles";
+  const response: RequestResponse = { requestKind: "question", answers: { q1: { selected: ["Yes"] } } };
   test(`legacy native delete keeps a late question and its journal when the native session is ${result}`, async (t) => {
     const home = tmpHome("yaac-late-delete-");
     let daemon = await startDaemon(home);
@@ -134,7 +136,13 @@ for (const result of ["present", "removed", "removed before the native error"] a
       const prompt = "/fake ask A question during delete? | Yes | No";
       await provider.startTurn(id, { parts: [{ type: "text", text: prompt }], text: prompt, images: [], files: [], origin: "user" }, {});
       await until(() => runtime.pendingRequestCount() === 1, "the native question arrived during Delete");
-      assert.equal(JSON.parse(fs.readFileSync(requestFile, "utf8"))[0].state, "pending");
+      const recorded = JSON.parse(fs.readFileSync(requestFile, "utf8"))[0];
+      assert.equal(recorded.state, "pending");
+      if (externallyAnswered) {
+        await provider.respond(id, recorded.requestId as string, structuredClone(response));
+        await until(() => runtime.activeTurn === null && runtime.requests.get(recorded.requestId)?.state === "resolved",
+          "the question settled outside YAAC before the native call returned");
+      }
       if (nativeGone) await remove(id);
       if (result === "removed before the native error") throw new Error("The native reply was lost.");
     };
@@ -147,12 +155,14 @@ for (const result of ["present", "removed", "removed before the native error"] a
     assert.equal(await provider.lookupThread(native) === null, nativeGone);
     const pending = JSON.parse(fs.readFileSync(requestFile, "utf8"))[0].requestId as string;
     const page = await host.request<ThreadSyncResult>("thread/sync", { token: "" });
-    assert.equal(page.changed?.find((row) => row.id === threadId)?.state, "needsAttention");
+    if (!externallyAnswered) assert.equal(page.changed?.find((row) => row.id === threadId)?.state, "needsAttention");
     const history = () => readAll(host, threadId);
     assert.ok((await history()).some((p) => p.items.some((item) => item.kind === "request" && item.requestId === pending)));
     const answer = { threadId, opId: opId(), requestId: pending,
-      response: { requestKind: "question", answers: { q1: { selected: ["Yes"] } } } };
-    if (!nativeGone) {
+      response };
+    if (externallyAnswered) {
+      assert.equal(runtime.requests.get(pending)?.state, "resolved");
+    } else if (!nativeGone) {
       await host.request("request/respond", answer);
       await until(() => runtime.requests.get(pending)?.state === "resolved", "the actual native answer");
     } else {
