@@ -138,7 +138,7 @@ impl TextSel {
     /// After the frame's text is drawn: pointer input, the copy shortcut, and keeping the
     /// text of what was drawn. `area` is the transcript's visible rectangle. Returns true when
     /// the selection changed (the caller repaints).
-    pub(crate) fn end(&mut self, ui: &Ui, area: Rect, data: impl FnMut(usize) -> Vec<(Unit, Vec<String>)>) -> bool {
+    pub(crate) fn end(&mut self, ui: &Ui, area: Rect, overlay: Option<Rect>, data: impl FnMut(usize) -> Vec<(Unit, Vec<String>)>) -> bool {
         for (u, parts) in std::mem::take(&mut self.frame_texts) {
             self.texts.insert(u, parts);
         }
@@ -159,7 +159,8 @@ impl TextSel {
         // A press on something drawn over the transcript (its right-click menu, a popup, a
         // dialog) is not a press on the text: it neither starts nor clears a selection, so the
         // menu's Copy still has one to copy.
-        let over = pos.and_then(|p| ui.ctx().layer_id_at(p)).is_some_and(|l| l != ui.layer_id());
+        let over = pos.is_some_and(|p| overlay.is_some_and(|r| r.contains(p))
+            || ui.ctx().layer_id_at(p).is_some_and(|layer| layer != ui.layer_id()));
         if pressed && !over {
             let p = pos.unwrap_or_default();
             let n = self.clicks.press(time, [p.x, p.y], delay, slop);
@@ -429,7 +430,7 @@ mod tests {
                 ui.add_space(8.0);
             }
             let area = ui.max_rect();
-            ts.end(ui, area, |n| vec![(Unit::new(n, 0), vec![TEXTS[n].to_owned()])]);
+            ts.end(ui, area, None, |n| vec![(Unit::new(n, 0), vec![TEXTS[n].to_owned()])]);
         });
         out.textures_delta.clear();
         out
@@ -565,7 +566,7 @@ mod tests {
                 job.append(CODE, 0.0, egui::TextFormat { font_id: FontId::monospace(14.0), color: Color32::WHITE, ..Default::default() });
                 SelCx { ts, unit: Unit::new(0, 0) }.code(ui, job, Color32::WHITE);
                 let area = ui.max_rect();
-                ts.end(ui, area, |_| vec![(Unit::new(0, 0), vec![CODE.to_owned()])]);
+                ts.end(ui, area, None, |_| vec![(Unit::new(0, 0), vec![CODE.to_owned()])]);
             });
             out.textures_delta.clear();
             copied(&out)

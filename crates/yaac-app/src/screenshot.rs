@@ -78,6 +78,10 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("feedback-1280-composer-fence-long", "composer-fence-scrolled"),
     ("feedback-1280-code-prose", "user-code-prose"),
     ("feedback-1280-code-languages", "agent-code-languages"),
+    ("feedback-1280-glyphs", "transcript-symbols"),
+    ("feedback-1280-spawn-from-claude", "spawn-from-claude"),
+    ("feedback-1280-spawn-from-codex", "spawn-from-codex"),
+    ("feedback-1280-spawn-unresolved", "spawn-unresolved"),
     ("feedback-1280-live-pill", "worker-states"),
     ("feedback-1920-request", "chat-width"),
     ("feedback-2560-request", "chat-width"),
@@ -86,6 +90,12 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("feedback-1920-jump", "chat-width"),
     ("feedback-2560-jump", "chat-width"),
     ("feedback-960-request", "chat-width"),
+    ("feedback-720-jump-reading", "jump-over-transcript"),
+    ("feedback-960-jump-reading", "jump-over-transcript"),
+    ("feedback-1280-jump-reading", "jump-over-transcript"),
+    ("feedback-720-jump-running", "jump-with-running-commands"),
+    ("feedback-960-jump-running", "jump-with-running-commands"),
+    ("feedback-1280-jump-running", "jump-with-running-commands"),
     ("feedback-960-dock", "dock-divider"),
     ("feedback-1920-dock", "dock-divider"),
     ("feedback-960-pane", "pane-divider"),
@@ -998,7 +1008,46 @@ fn compaction_fixture(app: &mut YaacApp, scene: &str) {
     app.ui.timeline.force_hover = scene.ends_with("@hover").then_some(1);
 }
 
+fn spawn_fixture(app: &mut YaacApp, id: &str) {
+    use serde_json::json;
+    setup(app, "90");
+    let codex = threads::orchestrator();
+    let claude = threads::billing();
+    let (parent, child, wrapped) = if id.ends_with("from-codex") { (codex, claude, true) } else { (claude, threads::fix(), false) };
+    app.open(&parent, None);
+    let instance = app.client.state.summary(&child).unwrap().instance.as_str();
+    let target = app.client.state.target_name(&child.target);
+    let task = "Check the API migration and report what still needs review.";
+    let title = "Review the migration";
+    let mut args = json!({"title": title, "text": task, "target": target});
+    if !id.ends_with("unresolved") {
+        args["instance"] = json!(instance);
+    }
+    let input = if wrapped {
+        json!({"server":"yaac","tool":"spawn_thread","arguments":args})
+    } else {
+        args["name"] = json!("mcp__yaac__spawn_thread");
+        args
+    };
+    let item: yaac_protocol::Item = serde_json::from_value(json!({
+        "id":"feedback-spawn","turnId":"feedback-spawn","status":"inProgress","kind":"toolCall",
+        "tool":"mcp","title":"Starting a thread","input":input,
+        "agentCall":{"kind":"spawn","target":target,"title":title,"text":task},
+    })).expect("live-shaped spawn call");
+    let transcript = app.client.state.transcripts.get_mut(&parent).expect("parent fixture");
+    transcript.replace_all(vec![item], transcript.revision + 1);
+    transcript.prompts = None;
+    app.ui.expansion.toggle_line(&parent, &"feedback-spawn".into());
+    app.ui.scroll_to = None;
+    app.ui.scroll_end = true;
+    app.ui.layout_size = scene_size(id).map(Into::into);
+}
+
 pub(crate) fn setup(app: &mut YaacApp, id: &str) {
+    if id.starts_with("feedback-1280-spawn-") {
+        spawn_fixture(app, id);
+        return;
+    }
     if let Some((_, variant)) = id.strip_prefix("narrow-").and_then(|rest| rest.split_once('-')) {
         let base = match variant {
             "browser" | "browser-update" => "pane-wide-browser",
@@ -1097,7 +1146,7 @@ pub(crate) fn setup(app: &mut YaacApp, id: &str) {
         return;
     }
 
-    if matches!(id, "feedback-1280-code-prose" | "feedback-1280-code-languages") {
+    if matches!(id, "feedback-1280-code-prose" | "feedback-1280-code-languages" | "feedback-1280-glyphs") {
         use yaac_protocol::{AgentMessageItem, InputPart, Item, ItemBody, ItemStatus, UserMessageItem};
         setup(app, "03");
         let key = threads::billing();
@@ -1108,6 +1157,16 @@ pub(crate) fn setup(app: &mut YaacApp, id: &str) {
                 "Construção\nNão iniciou (spec aprovada)\nÍcones de projeto + Settings → Projects\n",
                 "Construção\nNão iniciou (spec aprovada)\nAba Housekeeping\nConstrução\nNão iniciou (spec aprovada)\n```",
             ))], op_id: None })
+        } else if id.ends_with("glyphs") {
+            ItemBody::AgentMessage(AgentMessageItem { text: concat!(
+                "| Stage | Status |\n| --- | --- |\n",
+                "| **Review** | ✅ Approved · Cancel→Delete |\n",
+                "| **Deploy** | ❌ Pending · Recheck↗ |\n\n",
+                "**Bold checks ✓ ✗ ✅ ❌ · arrows ← ↑ → ↓ ↔ ↗**\n\n",
+                "Math ≥ ≤ ≠ ± ∑ · ‘single’ and “double” · • ◦ ▪\n\n",
+                "Emoji 🚀 🎉 😀 🤔 👍 📎 🧪 🔧 🤖 💡 🔥 ✨\n\n",
+                "```text\n┌────┬────┐\n│ ✓  │ ✅ │\n└────┴────┘\nCancel→Delete ≥ ≤ ≠ ±\n```",
+            ).into() })
         } else {
             ItemBody::AgentMessage(AgentMessageItem { text: concat!(
                 "```rust\nlet Ações = \"construção\";\n```\n\n",
@@ -1160,6 +1219,24 @@ pub(crate) fn setup(app: &mut YaacApp, id: &str) {
         return;
     }
     if let Some((_, case)) = id.strip_prefix("feedback-").and_then(|scene| scene.split_once('-')) {
+        if matches!(case, "jump-reading" | "jump-running") {
+            setup(app, if case == "jump-running" { "143@process" } else { "03" });
+            let key = app.client.state.selected_thread().cloned().expect("jump fixture thread");
+            let transcript = app.client.state.transcripts.get_mut(&key).unwrap();
+            let lines = (1..=120).map(|line| format!("{line:02}. Read the current integration notes before adding the next change.  \n")).collect::<String>();
+            let item = yaac_protocol::Item {
+                id: "jump-prose".into(), turn_id: "jump-prose".into(), status: yaac_protocol::ItemStatus::Completed,
+                started_at: None, completed_at: None,
+                body: yaac_protocol::ItemBody::AgentMessage(yaac_protocol::AgentMessageItem { text: lines }),
+            };
+            transcript.replace_all(vec![item], transcript.revision + 1);
+            transcript.prompts = None;
+            app.ui.scroll_to = None;
+            app.ui.scroll_end = false;
+            app.ui.timeline.force_inset = Some(yaac_core::history::Anchor { item: "jump-prose".into(), offset: 137.0 });
+            app.ui.layout_size = scene_size(id).map(Into::into);
+            return;
+        }
         let base = match case {
             "request" => "25@budget",
             "markup" => "76",

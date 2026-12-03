@@ -744,6 +744,15 @@ pub fn tool_output_detail(tool: &yaac_protocol::ToolCallItem) -> Option<&str> {
     (!text.is_empty() && text != tool.title.trim()).then_some(tool.output.as_str())
 }
 
+pub const SHOW_RAW: &str = "Show raw";
+pub const HIDE_RAW: &str = "Hide raw";
+pub const RAW_MENU: &str = "transcript.tool";
+pub const RAW_ACTION: &str = "transcript.tool.raw";
+
+pub fn has_raw_tool_payload(tool: &yaac_protocol::ToolCallItem) -> bool {
+    tool.input.is_some() || !tool.output.is_empty() || tool.output_truncated
+}
+
 /// The disclosure label, only for steps with content beyond the collapsed row.
 pub fn holds(item: &Item, line: &ActivityLine) -> Option<String> {
     if line.diff.is_some() {
@@ -754,7 +763,7 @@ pub fn holds(item: &Item, line: &ActivityLine) -> Option<String> {
     }
     let has_details = match &item.body {
         ItemBody::ToolCall(tc) if line.call.is_some() => {
-            // Agent calls expose the receipt and the raw call, including its input.
+            // Agent calls expose the receipt and the peer, task or result.
             tc.agent_call.is_some()
         }
         ItemBody::ToolCall(tc) => {

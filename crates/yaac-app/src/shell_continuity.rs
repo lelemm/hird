@@ -1891,6 +1891,78 @@ fn shell_composer_editor_click_and_binding_focus_the_open_draft() {
 }
 
 #[test]
+fn shell_mesh_spawn_uses_the_requested_worker_instance_through_completion() {
+    use yaac_protocol::{AgentCallOutcome, AgentRef, ItemBody, ItemStatus};
+
+    for (scene, parent, child, expected) in [
+        ("feedback-1280-spawn-from-claude", threads::billing(), threads::fix(), "codex"),
+        ("feedback-1280-spawn-from-codex", threads::orchestrator(), threads::billing(), "claude"),
+    ] {
+        let ctx = egui::Context::default();
+        let mut app = app(&ctx);
+        crate::screenshot::setup(&mut app, scene);
+        let id = "feedback-spawn".into();
+        for _ in 0..3 { narrow_frame(&ctx, &mut app, vec![]); }
+        assert!(drawn(&ctx, "transcript.row.feedback-spawn.agent.0.logo"), "{scene}");
+        let state = &mut app.client.state;
+        assert_ne!(state.provider_of(&parent).unwrap().kind.as_str(), expected);
+        assert_eq!(state.provider_of(&child).unwrap().kind.as_str(), expected);
+        let mut item = state.transcripts[&parent].item(&id).unwrap().clone();
+        let project = |state: &yaac_core::state::AppState, item: &yaac_protocol::Item| {
+            let map = yaac_core::attention::AttentionMap::compute(state);
+            let (_, call) = yaac_core::agentcall::of(item).unwrap();
+            yaac_core::agentcall::line(state, &map, &parent, state.transcripts.get(&parent), item, call)
+        };
+        let pending = project(state, &item);
+        assert_eq!(pending.lead, "Starting");
+        assert_eq!(pending.pills[0].kind.as_deref(), Some(expected));
+        assert!(pending.pills[0].key.is_none());
+        assert!(!pending.pills[0].starting);
+
+        item.status = ItemStatus::Completed;
+        let ItemBody::ToolCall(tool) = &mut item.body else { unreachable!() };
+        let call = tool.agent_call.as_mut().unwrap();
+        call.outcome = Some(AgentCallOutcome::Started);
+        call.peers = vec![AgentRef { address: Some(child.address()), ..Default::default() }];
+        let child_record = state.threads.remove(&child).unwrap();
+        let started = project(state, &item);
+        assert_eq!(started.lead, "Started");
+        assert_eq!(started.pills[0].kind.as_deref(), Some(expected), "the result can precede the index update");
+        assert!(started.pills[0].key.is_none());
+        assert!(state.threads.insert(child.clone(), child_record).is_none());
+        state.threads.get_mut(&child).unwrap().summary.spawned_by = Some(parent.address());
+        let indexed = project(state, &item);
+        assert_eq!(indexed.pills[0].kind.as_deref(), Some(expected));
+        assert_eq!(indexed.pills[0].key.as_ref(), Some(&child));
+        let map = yaac_core::attention::AttentionMap::compute(state);
+        let panel = yaac_core::agents::agents_panel(state, &map, &parent).unwrap();
+        let worker = panel.workers.iter().find(|r| r.key.as_ref() == Some(&child)).unwrap();
+        assert_eq!(worker.kind.as_deref(), Some(expected));
+        let transcript = state.transcripts.get_mut(&parent).unwrap();
+        transcript.upsert(item, transcript.revision + 1);
+        for _ in 0..3 { narrow_frame(&ctx, &mut app, vec![]); }
+        assert!(anchors::snapshot(&ctx)["transcript.row.feedback-spawn.agent.0"].hit.is_some());
+    }
+}
+
+#[test]
+fn shell_unresolved_mesh_spawn_uses_a_neutral_starting_mark() {
+    let ctx = egui::Context::default();
+    let mut app = app(&ctx);
+    crate::screenshot::setup(&mut app, "feedback-1280-spawn-unresolved");
+    let parent = threads::billing();
+    let state = &app.client.state;
+    let transcript = &state.transcripts[&parent];
+    let item = transcript.item(&"feedback-spawn".into()).unwrap();
+    let (_, call) = yaac_core::agentcall::of(item).unwrap();
+    let map = yaac_core::attention::AttentionMap::compute(state);
+    let pending = yaac_core::agentcall::line(state, &map, &parent, Some(transcript), item, call);
+    assert_eq!(pending.lead, "Starting");
+    assert!(pending.pills[0].kind.is_none());
+    assert!(pending.pills[0].starting);
+}
+
+#[test]
 fn shell_composer_editor_uses_the_full_card_height_and_accepts_clicks_near_the_bottom() {
     use yaac_core::design::{scroll, space, text};
 
@@ -2362,14 +2434,71 @@ fn shell_transcript_activity_controls_toggle_the_named_thought_tool_file_and_tur
 }
 
 #[test]
+fn shell_tool_raw_payload_opens_only_from_the_row_context_menu() {
+    use yaac_core::activity::{RAW_ACTION, RAW_MENU};
+
+    for (scene, thread, id, keyboard) in [
+        ("90", threads::orchestrator(), "ac3", false),
+        ("91", threads::orchestrator(), "ac4", true),
+        ("03", threads::billing(), "b4", false),
+        ("143", threads::users(), "bang-c", false),
+    ] {
+        let ctx = egui::Context::default();
+        let mut app = app(&ctx);
+        app.ui.layout_size = Some(vec2(1280.0, 800.0));
+        if scene == "03" {
+            app.open(&thread, None);
+            app.ui.worked.toggle(&thread, &"b-t1".into());
+        } else {
+            crate::screenshot::setup(&mut app, scene);
+        }
+        settle(&ctx, &mut app);
+        let row = if scene == "143" { "transcript.command.bang-u.context".to_owned() } else { format!("transcript.row.{id}") };
+        let raw = format!("transcript.row.{id}.raw");
+        let surface = format!("menu.surface.{RAW_MENU}");
+        let action = format!("menu.item.{RAW_ACTION}");
+        let selected = (thread, id.into());
+        let details = app.ui.expansion.lines.contains(&selected);
+        assert!(!drawn(&ctx, &action) && !drawn(&ctx, &raw));
+        assert!(!app.ui.expansion.raw.contains(&selected));
+        if keyboard {
+            let row_focus = narrow_tab_to_anchor(&ctx, &mut app, &row, false).id;
+            key(&ctx, &mut app, Key::F10, Modifiers::SHIFT);
+            assert!(drawn(&ctx, &surface) && drawn(&ctx, &action));
+            key(&ctx, &mut app, Key::Escape, Modifiers::NONE);
+            assert!(!drawn(&ctx, &surface));
+            assert_eq!(focused_control(&ctx).id, row_focus);
+            key(&ctx, &mut app, Key::F10, Modifiers::SHIFT);
+            key(&ctx, &mut app, Key::Enter, Modifiers::NONE);
+        } else {
+            click(&ctx, &mut app, hit(&ctx, &row).right_center() - vec2(10.0, 0.0), PointerButton::Secondary);
+            assert!(drawn(&ctx, &surface) && drawn(&ctx, &action));
+            click(&ctx, &mut app, hit(&ctx, &action).center(), PointerButton::Primary);
+        }
+        settle(&ctx, &mut app);
+        assert!(app.ui.expansion.raw.contains(&selected));
+        assert_eq!(app.ui.expansion.lines.contains(&selected), details);
+        assert!(drawn(&ctx, &raw) && !drawn(&ctx, &action));
+        click(&ctx, &mut app, hit(&ctx, &row).center(), PointerButton::Secondary);
+        assert!(drawn(&ctx, &action), "{scene}: reopen on {:?}; focused {:?}; interaction {:?}",
+            anchors::snapshot(&ctx).get(&row), ctx.memory(|m| m.focused()).and_then(|id| ctx.read_response(id)),
+            ctx.interaction_snapshot(|s| (s.clicked, s.hovered.clone())));
+        click(&ctx, &mut app, hit(&ctx, &action).center(), PointerButton::Primary);
+        settle(&ctx, &mut app);
+        assert!(!app.ui.expansion.raw.contains(&selected) && !drawn(&ctx, &raw));
+    }
+}
+
+#[test]
 fn shell_focused_question_choice_clears_the_jump_button_in_the_narrow_split() {
     let ctx = egui::Context::default();
     let mut app = narrow_fixture(&ctx, "05@choices");
     let snapshot = anchors::snapshot(&ctx);
     let option = snapshot["transcript.card.r-q1.question.approach.option.2"];
-    let jump = snapshot["transcript.jump"];
-    assert!(!jump.visual.contains(option.hit.unwrap().center()));
-    assert!(!jump.visual.intersect(option.text.unwrap()).is_positive());
+    if let Some(jump) = snapshot.get("transcript.jump") {
+        assert!(!jump.visual.intersect(option.hit.unwrap()).is_positive());
+        assert!(!jump.visual.intersect(option.text.unwrap()).is_positive());
+    }
     let draft = (threads::fix(), "r-q1".into());
     assert_eq!(app.ui.questions[&draft].selected["approach"], ["Rewrite the reader".to_owned()].into_iter().collect());
     let pos = option.hit.unwrap().center();
@@ -2489,7 +2618,7 @@ fn shell_wide_split_permission_origin_link_opens_its_exact_worker_item() {
     }
     let worker = threads::index();
     assert_eq!(app.client.state.selected_thread(), Some(&threads::orchestrator()));
-    // Leave the end with ordinary scrolling so the link and the jump button are both active.
+    // Leave the end with ordinary scrolling and keep the origin link actionable.
     app.apply(vec![Action::JumpToEnd(threads::orchestrator())]);
     settle(&ctx, &mut app);
     let viewport = anchors::snapshot(&ctx)["thread.transcript"].visual;
@@ -2504,7 +2633,8 @@ fn shell_wide_split_permission_origin_link_opens_its_exact_worker_item() {
     }
     let snapshot = anchors::snapshot(&ctx);
     let origin = snapshot["transcript.card.r-index.originLink"].hit.unwrap();
-    assert!(!origin.intersect(snapshot["transcript.jump"].visual).is_positive());
+    assert_ne!(app.ui.at_end.as_ref(), Some(&threads::orchestrator()));
+    assert!(snapshot.get("transcript.jump").is_none_or(|jump| !origin.intersect(jump.visual).is_positive()));
     let before = app.ui.applied.len();
     click(&ctx, &mut app, origin.center(), PointerButton::Primary);
     assert_eq!(app.client.state.selected_thread(), Some(&worker));
@@ -2629,7 +2759,7 @@ fn shell_strip_move_and_archive_notices_leave_the_editors_centre_reachable() {
 }
 
 #[test]
-fn shell_jump_button_uses_a_separate_band_after_a_user_scroll() {
+fn shell_jump_button_keeps_the_transcript_and_rail_stable_after_a_user_scroll() {
     let ctx = egui::Context::default();
     let mut app = narrow_fixture(&ctx, "25@budget");
     app.client.state.transcripts.get_mut(&threads::orchestrator()).unwrap().prompts = Some(
@@ -2641,7 +2771,7 @@ fn shell_jump_button_uses_a_separate_band_after_a_user_scroll() {
     narrow_frame(&ctx, &mut app, vec![]);
     let initial = anchors::snapshot(&ctx);
     let band = initial["transcript.jump"].hit.unwrap();
-    assert!(initial["thread.transcript"].visual.bottom() < band.top());
+    assert!(initial["thread.transcript"].visual.contains_rect(band));
     assert!(!app.ui.at_end.as_ref().is_some_and(|key| key == &threads::orchestrator()));
     let hub = app.demo.clone().unwrap();
     let before = hub.requests().len();
@@ -2672,11 +2802,55 @@ fn shell_jump_button_uses_a_separate_band_after_a_user_scroll() {
         }
         let frame = anchors::snapshot(&ctx);
         if delta > 0.0 {
-            assert!(frame["thread.transcript"].visual.bottom() < frame["transcript.jump"].visual.top());
+            assert_eq!(frame["thread.transcript"].visual, viewport);
+            assert!(viewport.contains_rect(frame["transcript.jump"].visual));
             assert!(!rail.intersects(frame["transcript.jump"].hit.unwrap()));
         } else {
             assert!(!frame.contains_key("transcript.jump"));
         }
     }
     assert!(hub.requests()[before..].iter().all(|(_, method, _)| method != "request/respond"));
+}
+
+#[test]
+fn shell_jump_paints_transcript_on_both_sides_of_the_button() {
+    for width in [720, 960, 1280] {
+        for running in [false, true] {
+            let ctx = egui::Context::default();
+            let mut app = app(&ctx);
+            let case = if running { "running" } else { "reading" };
+            crate::screenshot::setup(&mut app, &format!("feedback-{width}-jump-{case}"));
+            let thread = app.client.state.selected_thread().unwrap().clone();
+            let transcript = app.client.state.transcripts.get_mut(&thread).unwrap();
+            let mut item = transcript.item(&"jump-prose".into()).unwrap().clone();
+            let yaac_protocol::ItemBody::AgentMessage(message) = &mut item.body else { unreachable!() };
+            // Make the text dense at all three widths so every test has ink beside the pill.
+            message.text = "Read the current integration notes before adding the next change. ".repeat(160);
+            transcript.upsert(item, transcript.revision + 1);
+            for _ in 0..6 { narrow_frame(&ctx, &mut app, vec![]); }
+            let size = app.ui.layout_size.unwrap();
+            let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)), ..Default::default() };
+            let mut frame = eframe::Frame::_new_kittest();
+            let mut output = ctx.run_ui(input, |ui| eframe::App::ui(&mut app, ui, &mut frame));
+            output.textures_delta.clear();
+            let controls = anchors::snapshot(&ctx);
+            let jump = controls["transcript.jump"].hit.unwrap();
+            let viewport = controls["thread.transcript"].visual;
+            assert!(viewport.contains_rect(jump), "{width} {case}");
+            let sides = [
+                Rect::from_min_max(Pos2::new(viewport.left(), jump.top()), jump.left_bottom()),
+                Rect::from_min_max(jump.right_top(), Pos2::new(viewport.right(), jump.bottom())),
+            ];
+            for side in sides {
+                assert!(output.shapes.iter().any(|shape| {
+                    let egui::Shape::Text(text) = &shape.shape else { return false };
+                    text.galley.text().contains("Read the current integration notes")
+                        && text.visual_bounding_rect().intersect(shape.clip_rect).intersect(side).is_positive()
+                }), "{width} {case}: the transcript must paint behind the pill in {side:?}");
+            }
+            if running {
+                assert!(controls["composer.commands.toggle"].visual.top() >= jump.bottom(), "{width}");
+            }
+        }
+    }
 }
