@@ -87,7 +87,8 @@ export const DEFAULT_JOURNAL_OPTIONS: JournalOptions = {
 export class Journal {
   private meta: MetaFile;
   private list: JournalEntry[] = [];
-  private sizes: number[] = [];
+  /** Cumulative on-disk bytes after each retained entry, relative to the retained prefix. */
+  private byteOffsets: number[] = [];
   private bytes = 0;
   private fd: number | null = null;
   private readonly eventsFile: string;
@@ -191,7 +192,7 @@ export class Journal {
       Journal.setAside(this.eventsFile);
       Journal.setAside(this.fallbackFile);
       this.list = [];
-      this.sizes = [];
+      this.byteOffsets = [];
       this.bytes = 0;
       this.recoveredUnsyncedFiles.clear();
       this.meta = { epoch: this.meta.epoch + 1, headSeq: 0, trimmedThrough: 0, complete: false };
@@ -239,8 +240,8 @@ export class Journal {
         if (alreadyMerged && entry.seq <= lastSeqOf(alreadyMerged)) continue;
         const size = Buffer.byteLength(line, "utf8") + 1;
         this.list.push(entry);
-        this.sizes.push(size);
         this.bytes += size;
+        this.byteOffsets.push(this.bytes);
       } catch {
         return false;
       }
@@ -274,9 +275,7 @@ export class Journal {
 
   get acknowledgedBytes(): number {
     const end = this.indexAfter(this.lowestAck(Date.now()));
-    let bytes = 0;
-    for (let i = 0; i < end; i++) bytes += this.sizes[i]!;
-    return bytes;
+    return this.byteOffsets[end - 1] ?? 0;
   }
 
   entries(): readonly JournalEntry[] {
@@ -308,8 +307,8 @@ export class Journal {
     this.list.push(entry);
     const size = Buffer.byteLength(line, "utf8");
     recordBytes(`journal ${"item" in event ? event.item.kind : event.type}`, size);
-    this.sizes.push(size);
     this.bytes += size;
+    this.byteOffsets.push(this.bytes);
     if (!this.usingFallback && this.bytes > this.opts.ceilingBytes) this.enforceCeiling();
     for (const l of [...this.listeners]) l(entry);
     return entry;
@@ -444,12 +443,7 @@ export class Journal {
 
   private compactionTrimIndex(now: number): number {
     const drop = this.indexAfter(this.lowestAck(now));
-    let bytes = 0;
-    for (let i = 0; i < drop; i++) {
-      bytes += this.sizes[i]!;
-      if (bytes >= 1024 * 1024) return drop;
-    }
-    return 0;
+    return (this.byteOffsets[drop - 1] ?? 0) >= 1024 * 1024 ? drop : 0;
   }
 
   private scheduleAckCheckpoint(): void {
@@ -505,9 +499,8 @@ export class Journal {
 
   private enforceCeiling(): void {
     let drop = 0;
-    let bytes = this.bytes;
-    while (drop < this.list.length - 1 && bytes > (this.opts.ceilingBytes * 3) / 4) {
-      bytes -= this.sizes[drop]!;
+    const reclaim = this.bytes - (this.opts.ceilingBytes * 3) / 4;
+    while (drop < this.list.length - 1 && (this.byteOffsets[drop - 1] ?? 0) < reclaim) {
       drop++;
     }
     if (drop === 0) return;
@@ -558,8 +551,12 @@ export class Journal {
       this.unsyncedEvents = false;
       this.recoveredUnsyncedFiles.clear();
       this.list = entries;
-      this.sizes = lines.map((l) => Buffer.byteLength(l, "utf8"));
-      this.bytes = this.sizes.reduce((a, b) => a + b, 0);
+      let bytes = 0;
+      this.byteOffsets = lines.map((line) => {
+        bytes += Buffer.byteLength(line, "utf8");
+        return bytes;
+      });
+      this.bytes = bytes;
     }
     // After a failed recovery swap the fallback may still hold the only copy of events.
     try {
