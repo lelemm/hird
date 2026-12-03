@@ -2259,12 +2259,10 @@ export class Core {
     const projected = reference ? undefined : (await this.ensureProjection(rt)).get(p.itemId);
     reference ??= journal.outputReference(p.itemId);
     const item = projected?.kind === "toolCall" ? projected : undefined;
-    const version = reference?.version ?? (item?.outputTruncated ? rt.nativeOutputVersions.get(p.itemId) : undefined);
-    const file = this.outputFile(rt, p.itemId, version);
+    const { file, spool, version, bytes } = this.toolOutputSource(rt, p.itemId, item, reference);
     let total = 0;
-    const spool = version || !item || item.outputTruncated ? fs.lstatSync(file, { throwIfNoEntry: false }) : undefined;
     if (spool) {
-      total = reference?.bytes ?? item?.outputBytes ?? spool.size;
+      total = bytes ?? spool.size;
       if (!spool.isFile() || spool.size < total) throw rpc("storage_error", "the saved tool output is shorter than its transcript record");
     } else if (version) {
       throw rpc("storage_error", "the saved tool output is missing");
@@ -5241,6 +5239,13 @@ export class Core {
     return path.join(rt.dir, "outputs", `${name}${version ? `.${sha256Hex(version).slice(0, 32)}` : ""}.out`);
   }
 
+  private toolOutputSource(rt: ThreadRuntime, itemId: string, item?: Extract<Item, { kind: "toolCall" }>, reference?: { version: string; bytes: number }) {
+    const version = reference?.version ?? (item?.outputTruncated ? rt.nativeOutputVersions.get(itemId) : undefined);
+    const file = this.outputFile(rt, itemId, version);
+    const spool = version || !item || item.outputTruncated ? fs.lstatSync(file, { throwIfNoEntry: false }) : undefined;
+    return { file, spool, version, bytes: reference?.bytes ?? item?.outputBytes ?? spool?.size };
+  }
+
   get outputSpoolBytes(): number {
     let bytes = 0;
     for (const value of this.spoolSizes.values()) bytes += value;
@@ -5366,20 +5371,18 @@ export class Core {
         ensureDir(path.dirname(file));
         const fd = fs.openSync(file, "wx", 0o600);
         try {
-          const last = confirmed ? undefined : journal.itemStateAt(itemId, journal.headSeq);
+          const last = confirmed ? undefined : journal.itemStateAt(itemId, journal.headSeq) ?? rt.projection?.get(itemId);
           const tool = last?.kind === "toolCall" ? last : undefined;
-          const legacyFile = this.outputFile(rt, itemId);
-          const legacy = tool?.outputTruncated ? fs.lstatSync(legacyFile, { throwIfNoEntry: false }) : undefined;
-          if (tool?.outputTruncated && !legacy && tool.outputBytes !== undefined) {
-            throw new Error(`cannot continue missing legacy tool output ${legacyFile}`);
+          const source = this.toolOutputSource(rt, itemId, tool, confirmed);
+          if (!source.spool && (source.version || (tool?.outputTruncated && source.bytes !== undefined))) {
+            throw new Error(`cannot continue missing tool output ${source.file}`);
           }
-          const source = confirmed ? { file: this.outputFile(rt, itemId, confirmed.version), bytes: confirmed.bytes }
-            : legacy ? { file: legacyFile, bytes: tool?.outputBytes ?? legacy.size } : undefined;
-          if (source) {
-            const input = this.openOutput(source.file, source.bytes, "r");
+          if (source.spool) {
+            const bytes = source.bytes ?? source.spool.size;
+            const input = this.openOutput(source.file, bytes, "r");
             try {
               const block = Buffer.allocUnsafe(64 * 1024);
-              for (let left = source.bytes; left > 0;) {
+              for (let left = bytes; left > 0;) {
                 const count = Math.min(left, block.length);
                 const read = fs.readSync(input, block, 0, count, null);
                 if (read !== count) throw new Error(`short read while continuing tool output ${source.file}`);
@@ -5389,7 +5392,7 @@ export class Core {
             } finally {
               fs.closeSync(input);
             }
-            track.bytes = source.bytes;
+            track.bytes = bytes;
           } else if (tool?.output) {
             const prefix = Buffer.from(tool.output);
             writeCompleteSync(fd, prefix, file);

@@ -246,38 +246,41 @@ for (const initial of [4000, 40000]) {
   });
 }
 
-test("a legacy tool preview resumes from the whole unversioned spool", async (t) => {
-  const home = tmpHome();
-  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
-  let d = await startDaemon(home);
-  let c = await client(d);
-  try {
-    const { threadId, turnId } = await startThread(c, "/fake say ready");
-    const rt = () => d.core.thread(threadId)!;
-    await until(() => !rt().activeTurn);
-    const tool = { id: "legacy-spool", kind: "toolCall", tool: "command", title: "fixture", turnId, status: "inProgress" } as const;
-    const dir = path.join(rt().dir, "outputs");
-    fs.mkdirSync(dir, { recursive: true });
-    const legacy = path.join(dir, `${sha256Hex(tool.id).slice(0, 32)}.out`);
-    writeAtomic(legacy, "A".repeat(40000));
-    await rt().journal!.appendDurable({ type: "itemStarted", item: { ...tool, output: "A".repeat(16384), outputTruncated: true, outputBytes: 40000 } });
-    await c.close();
-    await d.stop("seed legacy tool output");
-    d = await startDaemon(home);
-    c = await client(d);
-    const read = () => c.request("item/read", { threadId, itemId: tool.id, offset: 39998, maxBytes: 6 });
-    assert.equal((await read()).totalBytes, 40000);
-    fakeOf(d).events.emit({ type: "itemDelta", thread: rt().record.native, itemId: tool.id, field: "output", delta: "B".repeat(33000) });
-    fakeOf(d).events.emit({ type: "itemCompleted", thread: rt().record.native, item: { ...tool, status: "completed" } });
-    await until(() => rt().journal!.outputReference(tool.id)?.bytes === 73000, "the complete legacy continuation");
-    const result = await read();
-    assert.equal(result.totalBytes, 73000);
-    assert.equal(result.data, "AABBBB");
-  } finally {
-    await c.close();
-    await d.stop("test cleanup");
-  }
-});
+for (const trimmed of [false, true]) {
+  test(`a legacy tool preview resumes from the whole unversioned spool after ${trimmed ? "trim" : "reopen"}`, async (t) => {
+    const home = tmpHome();
+    t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+    let d = await startDaemon(home);
+    let c = await client(d);
+    try {
+      const { threadId, turnId } = await startThread(c, "/fake say ready");
+      const rt = () => d.core.thread(threadId)!;
+      await until(() => !rt().activeTurn);
+      const tool = { id: "legacy-spool", kind: "toolCall", tool: "command", title: "fixture", turnId, status: "inProgress" } as const;
+      const dir = path.join(rt().dir, "outputs");
+      fs.mkdirSync(dir, { recursive: true });
+      const legacy = path.join(dir, `${sha256Hex(tool.id).slice(0, 32)}.out`);
+      writeAtomic(legacy, "A".repeat(40000));
+      await rt().journal!.appendDurable({ type: "itemStarted", item: { ...tool, output: "A".repeat(16384), outputTruncated: true, outputBytes: 40000 } });
+      if (trimmed) rt().journal!.trimThrough(rt().journal!.headSeq);
+      await c.close();
+      await d.stop("seed legacy tool output");
+      d = await startDaemon(home);
+      c = await client(d);
+      const read = () => c.request("item/read", { threadId, itemId: tool.id, offset: 39998, maxBytes: 6 });
+      assert.equal((await read()).totalBytes, 40000);
+      fakeOf(d).events.emit({ type: "itemDelta", thread: rt().record.native, itemId: tool.id, field: "output", delta: "B".repeat(33000) });
+      fakeOf(d).events.emit({ type: "itemCompleted", thread: rt().record.native, item: { ...tool, status: "completed" } });
+      await until(() => rt().journal!.outputReference(tool.id)?.bytes === 73000, "the complete legacy continuation");
+      const result = await read();
+      assert.equal(result.totalBytes, 73000);
+      assert.equal(result.data, "AABBBB");
+    } finally {
+      await c.close();
+      await d.stop("test cleanup");
+    }
+  });
+}
 
 test("reclaiming superseded output keeps referenced and in-flight revisions", async (t) => {
   const home = tmpHome();

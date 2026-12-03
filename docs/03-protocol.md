@@ -678,9 +678,9 @@ yaacd:  { mode: "replay", epoch: 3, fromSeq: 399, headSeq: 431, control: "free" 
   event follows a durable request. A shared sync applies to one file. Tool output previews
   reference a synced spool revision. Trimming keeps those revisions' references for `item/read`.
   A stream continues at its last committed byte length, including after a cumulative update or
-  a restart. When an older journal advertises a longer unversioned spool, the continuation
-  uses that spool's confirmed bytes. Until the continuation is committed, `item/read` serves
-  the previously recorded range.
+  a restart. The continuation uses the same saved legacy spool that `item/read` can serve,
+  including after trimming its preview. Until the continuation is committed, `item/read`
+  serves the previously recorded range.
   Sidebar sync, lookup and subscription details keep the last published view while a thread's
   barrier is pending. Preview, waiting state, usage and the mesh's completed-item notification
   advance with their journal entries.
