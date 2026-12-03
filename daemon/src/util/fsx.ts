@@ -12,6 +12,8 @@ export const fsio = {
   closeSync: fs.closeSync as (fd: number) => void,
   renameSync: fs.renameSync as (from: string, to: string) => void,
   syncJournal: (fd: number) => fsyncMeasuredSync(fd, "journal/events.jsonl"),
+  syncJournalRewrite: (fd: number) => fsyncMeasuredSync(fd, "journal/rewrite"),
+  syncJournalDirectory: (dir: string) => syncDirectory(dir),
 };
 
 /** Rename errors Windows gives for a file another handle holds (libuv: ACCESS_DENIED → EPERM, SHARING_VIOLATION → EBUSY). */

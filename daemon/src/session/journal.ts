@@ -17,7 +17,7 @@ import * as path from "node:path";
 import type { Item, ThreadEvent } from "../protocol/generated/types.js";
 import { applyDelta, clone, eventItemId } from "./items.js";
 import { recordBytes, recordTime } from "../util/load.js";
-import { ensureDir, fsio, fsyncMeasuredSync, randomId, readJson, removeQuietly, renameReplacing, syncDirectory, writeJsonAtomic } from "../util/fsx.js";
+import { ensureDir, fsio, randomId, readJson, removeQuietly, renameReplacing, writeJsonAtomic } from "../util/fsx.js";
 
 /** Who the event concerns for per-client rendering (control is relative to the receiver). */
 export interface EntryMeta {
@@ -47,6 +47,8 @@ interface MetaFile {
   complete: boolean;
   /** A crash may have hidden an uncheckpointed retention lease until this time. */
   retentionFenceUntil?: number;
+  /** Clients before the last missing range must rebuild even if earlier entries survived. */
+  replayAfterGap?: number;
   /** Saved on a clean close, also present in older versions. */
   acks?: AckPositions;
 }
@@ -90,10 +92,10 @@ export class Journal {
   /** Cumulative on-disk bytes after each retained entry, relative to the retained prefix. */
   private byteOffsets: number[] = [];
   private bytes = 0;
-  private fd: number | null = null;
+  private writer: { file: string; fd: number } | null = null;
   private readonly eventsFile: string;
   private readonly fallbackFile: string;
-  private usingFallback = false;
+
   private retryAppend: ReturnType<typeof setTimeout> | undefined;
   private readonly metaFile: string;
   private readonly ackFile: string;
@@ -107,8 +109,11 @@ export class Journal {
   private rewriteRetryAt = 0;
   private rewriteFailing = false;
   private closed = false;
-  private unsyncedEvents = false;
-  private readonly recoveredUnsyncedFiles = new Set<string>();
+  // A pathname names one replay inode until our own remove or replacement. Switching the
+  // writer leaves the previous inode's dirtiness intact.
+  private readonly unsyncedFiles = new Set<string>();
+  private unpublishedName = false;
+  private appendFailure: { error: unknown } | undefined;
 
   private constructor(
     readonly dir: string,
@@ -142,6 +147,7 @@ export class Journal {
     // file still here is from a rewrite that did not happen.
     removeQuietly(`${eventsFile}.tmp`);
     const hasEvents = fs.existsSync(eventsFile) && fs.statSync(eventsFile).size > 0;
+    const createdMeta = meta === undefined;
     if (!meta) {
       if (metaBroken || hasEvents) {
         // The position bookkeeping is gone: start afresh in an epoch no client can hold.
@@ -155,14 +161,15 @@ export class Journal {
     const shutdownAcks = meta.acks;
     delete meta.acks;
     const j = new Journal(dir, opts, meta);
-    j.load();
-    if (!fresh && (opts.uncleanStartAt !== undefined || opts.fenceEpochOnOpen)) {
+    j.unpublishedName = createdMeta;
+    const gap = j.load();
+    if (gap || (!fresh && (opts.uncleanStartAt !== undefined || opts.fenceEpochOnOpen))) {
       // A remote cache can have ordinary events that the target's disk lost. Keep the contents
       // that survived and force the remote cache to reset, even if the new seqs overlap the old.
       // Preserve a clean shutdown's known leases even when the platform requires a new
       // epoch. A dirty shutdown may have acquired leases missing from *any* checkpoint.
-      if (opts.uncleanStartAt === undefined && j.epoch === meta.epoch) j.loadAcks(shutdownAcks);
-      j.fenceEpoch(opts.uncleanStartAt);
+      if (!gap && opts.uncleanStartAt === undefined && j.epoch === meta.epoch) j.loadAcks(shutdownAcks);
+      j.fenceEpoch(gap ? opts.uncleanStartAt ?? Date.now() : opts.uncleanStartAt);
     } else if (j.epoch === meta.epoch) {
       j.loadAcks(shutdownAcks);
     }
@@ -180,21 +187,21 @@ export class Journal {
     const last = this.list.at(-1);
     if (last) this.meta.headSeq = lastSeqOf(last);
     this.writeMeta();
-    syncDirectory(this.dir);
+    this.syncNames();
   }
 
   private static setAside(file: string): void {
     if (fs.existsSync(file)) fs.renameSync(file, `${file}.corrupt-${Date.now()}`);
   }
 
-  private load(): void {
+  private load(): boolean {
     if (!this.loadEntries(this.eventsFile) || !this.loadEntries(this.fallbackFile)) {
       Journal.setAside(this.eventsFile);
       Journal.setAside(this.fallbackFile);
       this.list = [];
       this.byteOffsets = [];
       this.bytes = 0;
-      this.recoveredUnsyncedFiles.clear();
+      this.unsyncedFiles.clear();
       this.meta = { epoch: this.meta.epoch + 1, headSeq: 0, trimmedThrough: 0, complete: false };
       this.writeMeta();
     }
@@ -203,21 +210,35 @@ export class Journal {
     // The swap commits the trim. Recover the boundary if a crash kept the previous meta.
     this.meta.trimmedThrough = this.list[0] ? this.list[0].seq - 1 : this.meta.headSeq;
     if (this.meta.trimmedThrough > 0) this.meta.complete = false;
+    const newGap = this.inspectCoverage();
     try {
       if (fs.existsSync(this.fallbackFile)) {
         // The fallback may contain events beyond the primary file, even after a failed swap.
-        this.fd = fsio.openSync(this.fallbackFile, "a", 0o600);
-        this.usingFallback = true;
+        this.writer = this.openWriter(this.fallbackFile);
         this.scheduleAppendRecovery();
       } else {
-        this.fd = fsio.openSync(this.eventsFile, "a", 0o600);
+        this.writer = this.openWriter(this.eventsFile);
       }
     } catch (e) {
       if (fs.existsSync(this.fallbackFile)) throw e;
-      this.fd = fsio.openSync(this.fallbackFile, "a", 0o600);
-      this.usingFallback = true;
+      this.writer = this.openWriter(this.fallbackFile);
       this.scheduleAppendRecovery();
     }
+    return newGap;
+  }
+
+  private inspectCoverage(): boolean {
+    let previous = this.trimmedThrough;
+    let floor = this.meta.replayAfterGap ?? 0;
+    const knownGap = floor;
+    for (const entry of this.list) {
+      if (entry.seq > previous + 1) floor = Math.max(floor, entry.seq - 1);
+      previous = lastSeqOf(entry);
+    }
+    const missingTail = this.list.length > 0 && previous < this.meta.headSeq;
+    if (floor > this.trimmedThrough || missingTail) this.meta.complete = false;
+    if (floor > 0) this.meta.replayAfterGap = floor;
+    return missingTail || floor > knownGap;
   }
 
   private loadEntries(file: string): boolean {
@@ -235,9 +256,12 @@ export class Journal {
       if (!line) continue;
       try {
         const entry = JSON.parse(line) as JournalEntry;
-        if (typeof entry.seq !== "number" || !entry.event) return false;
+        if (!Number.isSafeInteger(entry.seq) || entry.seq < 1 || !entry.event
+          || !Number.isSafeInteger(lastSeqOf(entry)) || lastSeqOf(entry) < entry.seq) return false;
         // A crash can leave the fallback in place after successfully merging it.
-        if (alreadyMerged && entry.seq <= lastSeqOf(alreadyMerged)) continue;
+        if (alreadyMerged && lastSeqOf(entry) <= lastSeqOf(alreadyMerged)) continue;
+        const previous = this.list.at(-1);
+        if (previous && entry.seq <= lastSeqOf(previous)) return false;
         const size = Buffer.byteLength(line, "utf8") + 1;
         this.list.push(entry);
         this.bytes += size;
@@ -246,9 +270,39 @@ export class Journal {
         return false;
       }
     }
+    if (cut < text.length || this.opts.uncleanStartAt !== undefined) this.unsyncedFiles.add(file);
     if (cut < text.length) fs.truncateSync(file, Buffer.byteLength(text.slice(0, cut), "utf8"));
-    if (cut < text.length || this.opts.uncleanStartAt !== undefined) this.recoveredUnsyncedFiles.add(file);
     return true;
+  }
+
+  private get usingFallback(): boolean {
+    return this.writer?.file === this.fallbackFile;
+  }
+
+  private openWriter(file: string): { file: string; fd: number } {
+    const exists = fs.existsSync(file);
+    const fd = fsio.openSync(file, "a", 0o600);
+    if (!exists) this.unpublishedName = true;
+    return { file, fd };
+  }
+
+  private syncData(file: string, fd: number): void {
+    fsio.syncJournal(fd);
+    this.unsyncedFiles.delete(file);
+    this.syncNames();
+  }
+
+  private syncNames(): void {
+    if (!this.unpublishedName) return;
+    fsio.syncJournalDirectory(this.dir);
+    this.unpublishedName = false;
+  }
+
+  private removeFallback(): void {
+    const existed = fs.existsSync(this.fallbackFile);
+    fs.rmSync(this.fallbackFile, { force: true });
+    if (existed) this.unpublishedName = true;
+    this.unsyncedFiles.delete(this.fallbackFile);
   }
 
   get epoch(): number {
@@ -295,13 +349,17 @@ export class Journal {
     const entry: JournalEntry = { seq: this.meta.headSeq + 1, event };
     if (meta) entry.meta = meta;
     const line = `${JSON.stringify(entry)}\n`;
-    if (this.fd === null) throw new Error("journal is closed");
-    fs.writeFileSync(this.fd, line);
-    this.unsyncedEvents = true;
-    if (durable || this.usingFallback) {
-      fsio.syncJournal(this.fd);
-      this.recoveredUnsyncedFiles.delete(this.usingFallback ? this.fallbackFile : this.eventsFile);
-      this.unsyncedEvents = false;
+    if (this.appendFailure) throw this.appendFailure.error;
+    const writer = this.writer;
+    if (!writer || this.closed) throw new Error("journal is closed");
+    // Even a failed write may have left data in this inode.
+    this.unsyncedFiles.add(writer.file);
+    try {
+      fs.writeFileSync(writer.fd, line);
+      if (durable || this.usingFallback) this.syncData(writer.file, writer.fd);
+    } catch (error) {
+      this.appendFailure = { error };
+      throw error;
     }
     this.meta.headSeq = entry.seq;
     this.list.push(entry);
@@ -328,7 +386,13 @@ export class Journal {
 
   /** Whether a client at `(epoch, afterSeq)` can be replayed to rather than reset. */
   canReplay(epoch: number, afterSeq: number): boolean {
-    return epoch === this.meta.epoch && afterSeq >= this.meta.trimmedThrough && afterSeq <= this.meta.headSeq;
+    const floor = Math.max(this.trimmedThrough, this.meta.replayAfterGap ?? 0);
+    return epoch === this.epoch && afterSeq >= floor && afterSeq <= this.headSeq;
+  }
+
+  /** Older readers only enforce the physical trim boundary. */
+  get legacyReplaySafe(): boolean {
+    return (this.meta.replayAfterGap ?? 0) <= this.trimmedThrough;
   }
 
   /** The item as it was after every event up to and including `seq`; null if unknown. */
@@ -369,7 +433,7 @@ export class Journal {
         (x.event.type === "itemDelta" || x.event.type === "itemUpdated") && eventItemId(x.event) === id;
       if (id && completed.has(id) && foldable(e)) {
         let j = i + 1;
-        while (j < this.list.length && foldable(this.list[j]!)) j++;
+        while (j < this.list.length && this.list[j]!.seq === lastSeqOf(this.list[j - 1]!) + 1 && foldable(this.list[j]!)) j++;
         if (j - i >= 2) {
           const last = this.list[j - 1]!;
           const through = lastSeqOf(last);
@@ -513,26 +577,29 @@ export class Journal {
    * next event can be persisted even if Windows denies reopening the primary file.
    */
   private rewrite(entries: JournalEntry[]): boolean {
-    if (Date.now() < this.rewriteRetryAt) return false;
+    if (this.appendFailure || Date.now() < this.rewriteRetryAt) return false;
     const lines = entries.map((e) => `${JSON.stringify(e)}\n`);
     const tmp = `${this.eventsFile}.tmp`;
     try {
       const fd = fsio.openSync(tmp, "w", 0o600);
       try {
         fs.writeFileSync(fd, lines.join(""));
-        fsyncMeasuredSync(fd, "journal/rewrite");
+        fsio.syncJournalRewrite(fd);
       } finally {
         fsio.closeSync(fd);
       }
       // Persist the head before a swap can remove its last entry.
       this.writeMeta();
+      this.syncNames();
       if (!this.usingFallback) {
         // A leftover fallback must be removed before this rewrite can trim its entries.
-        fs.rmSync(this.fallbackFile, { force: true });
-        const fallback = fsio.openSync(this.fallbackFile, "a", 0o600);
+        // The temp replacement may fail. Preserve the original prefix before a later
+        // durable fallback append can depend on it.
+        if (this.writer && this.unsyncedFiles.has(this.eventsFile)) this.syncData(this.eventsFile, this.writer.fd);
+        this.removeFallback();
+        const fallback = this.openWriter(this.fallbackFile);
         this.closeFd();
-        this.fd = fallback;
-        this.usingFallback = true;
+        this.writer = fallback;
       }
     } catch (e) {
       removeQuietly(tmp);
@@ -540,16 +607,21 @@ export class Journal {
       return false;
     }
     let swapped = false;
+    let published = false;
     try {
       renameReplacing(tmp, this.eventsFile);
       swapped = true;
+      this.unpublishedName = true;
+      this.syncNames();
+      published = true;
     } catch (e) {
       removeQuietly(tmp);
       this.rewriteFailed(e);
     }
     if (swapped) {
-      this.unsyncedEvents = false;
-      this.recoveredUnsyncedFiles.clear();
+      // A synced temporary inode replaced the old primary. The fallback still has its own
+      // separate durability obligation until it is synced or actually removed.
+      this.unsyncedFiles.delete(this.eventsFile);
       this.list = entries;
       let bytes = 0;
       this.byteOffsets = lines.map((line) => {
@@ -560,12 +632,13 @@ export class Journal {
     }
     // After a failed recovery swap the fallback may still hold the only copy of events.
     try {
-      if (swapped || (this.fd !== null && fs.fstatSync(this.fd).size === 0)) {
-        const primary = fsio.openSync(this.eventsFile, "a", 0o600);
+      // A replaced name that could roll back cannot take over the append stream. Keep
+      // using the fallback until its merge can be published without that window.
+      if (published || (!swapped && this.writer !== null && fs.fstatSync(this.writer.fd).size === 0)) {
+        const primary = this.openWriter(this.eventsFile);
         this.closeFd();
-        this.fd = primary;
-        this.usingFallback = false;
-        removeQuietly(this.fallbackFile);
+        this.writer = primary;
+        this.removeFallback();
       }
     } catch (e) {
       this.rewriteFailed(e);
@@ -579,7 +652,7 @@ export class Journal {
   }
 
   private scheduleAppendRecovery(): void {
-    if (this.retryAppend || this.closed) return;
+    if (this.retryAppend || this.closed || this.appendFailure) return;
     this.retryAppend = setTimeout(() => {
       this.retryAppend = undefined;
       if (!this.usingFallback) return;
@@ -598,30 +671,28 @@ export class Journal {
   }
 
   private closeFd(): void {
-    if (this.fd === null) return;
+    const writer = this.writer;
+    if (!writer) return;
+    this.writer = null;
     try {
-      fsio.closeSync(this.fd);
+      fsio.closeSync(writer.fd);
     } catch {
       /* already unusable */
     }
-    this.fd = null;
   }
 
   writeMeta(): void {
     writeJsonAtomic(this.metaFile, this.meta);
+    this.unpublishedName = true;
   }
 
   private sealData(): void {
-    const appendFile = this.usingFallback ? this.fallbackFile : this.eventsFile;
-    if (this.fd !== null && (this.unsyncedEvents || this.recoveredUnsyncedFiles.has(appendFile))) {
-      fsio.syncJournal(this.fd);
-    }
-    // After an interrupted reopen or swap, replay can need both inodes.
-    for (const file of this.recoveredUnsyncedFiles) {
-      if (file === appendFile) continue;
+    if (this.appendFailure) throw this.appendFailure.error;
+    if (this.writer && this.unsyncedFiles.has(this.writer.file)) this.syncData(this.writer.file, this.writer.fd);
+    for (const file of this.unsyncedFiles) {
       const fd = fsio.openSync(file, "r+");
       try {
-        fsio.syncJournal(fd);
+        this.syncData(file, fd);
       } finally {
         fsio.closeSync(fd);
       }
@@ -647,7 +718,8 @@ export class Journal {
     try {
       this.sealData();
       writeJsonAtomic(this.metaFile, { ...this.meta, acks: this.cursorsForClose(Date.now()) });
-      syncDirectory(this.dir);
+      this.unpublishedName = true;
+      this.syncNames();
       return true;
     } catch (error) {
       this.opts.log?.(`journal ${this.dir}: could not seal the journal for clean restart: ${(error as Error).message}`);

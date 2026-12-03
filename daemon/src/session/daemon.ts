@@ -74,6 +74,7 @@ interface StateFile {
   stateFormat: number;
   clean: boolean;
   legacyCheckpoint?: true;
+  legacyJournalGap?: true;
 }
 
 export function defaultHome(env: NodeJS.ProcessEnv = process.env): string {
@@ -90,16 +91,21 @@ export function readLoadReport(home: string): string {
     // The marker can be inspected even if diagnostics could not be written.
   }
   let stoppedSafely = false;
+  let legacyJournalGap = false;
   try {
     const state = readJson<StateFile>(path.join(home, "state.json"));
-    stoppedSafely = state?.stateFormat === STATE_FORMAT && state.clean === true
-      && state.legacyCheckpoint === true && !fs.existsSync(path.join(home, "run", "yaacd.pid"));
+    const stopped = state?.stateFormat === STATE_FORMAT && state.clean === true
+      && !fs.existsSync(path.join(home, "run", "yaacd.pid"));
+    stoppedSafely = stopped && state?.legacyCheckpoint === true;
+    legacyJournalGap = stopped && state?.legacyJournalGap === true;
   } catch {
     // An unverified state must be reopened and cleanly closed by the same build first.
   }
   const downgrade = stoppedSafely
     ? "mesh downgrade: clean stop verified; the legacy pair and retention state are saved"
-    : "mesh downgrade: requires a verified clean stop of this build before starting an older daemon";
+    : legacyJournalGap
+      ? "mesh downgrade: the legacy reader cannot safely replay a retained journal gap"
+      : "mesh downgrade: requires a verified clean stop of this build before starting an older daemon";
   return `${downgrade}\n${sample}`;
 }
 
@@ -488,13 +494,16 @@ export class Daemon implements FrozenCoreHost {
       const meshSealed = this.mesh.close();
       this.forge.close();
       this.rateLimits.close();
-      const journalsSealed = await this.core.close();
-      const clean = meshSealed && journalsSealed;
+      const journals = await this.core.close();
+      const clean = meshSealed && journals.clean;
       // Closing a Unix listener can remove its socket before the state is flushed.
       // Keep the pid file as the ownership marker until all writes are complete.
       if (!this.server || this.ownsPidFile()) {
         const stateFile = path.join(this.config.home, "state.json");
-        writeJsonAtomic(stateFile, { stateFormat: STATE_FORMAT, clean, ...(clean ? { legacyCheckpoint: true } : {}) } satisfies StateFile);
+        const state: StateFile = { stateFormat: STATE_FORMAT, clean };
+        if (clean && journals.legacyReplaySafe) state.legacyCheckpoint = true;
+        if (clean && !journals.legacyReplaySafe) state.legacyJournalGap = true;
+        writeJsonAtomic(stateFile, state);
         syncDirectory(this.config.home);
         await this.dumpLoad(this.load.lines(), true);
         if (this.server) {

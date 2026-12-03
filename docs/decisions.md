@@ -245,7 +245,9 @@ prefix until potentially missing acknowledgement leases expire. Sync locally app
 recovered journal data before sealing the cursor and writing the clean marker. Export an
 active recovery lease in the legacy cursor format. Before returning to an older daemon,
 verify the current marker using `yaacd load`. The clean stop checkpoints recovered mesh
-pair sequences.
+pair sequences. Track journal durability separately for the primary and fallback files, and
+record recovered gaps as a replay bound. Withhold legacy downgrade verification while such a
+gap remains ahead of the physical trim boundary.
 
 ## Proposed
 

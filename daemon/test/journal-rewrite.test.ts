@@ -521,3 +521,271 @@ test("a crash before an ack checkpoint preserves the original journal positions 
     fs.rmSync(home, { recursive: true, force: true });
   }
 });
+
+function powerLossDisk(dir: string) {
+  const primary = path.join(dir, "events.jsonl");
+  const fallback = path.join(dir, "events.append.jsonl");
+  const paths = new Map<number, string>();
+  const synced = new Map<string, Buffer>();
+  let pendingPrimary: Buffer | undefined;
+  let publishedPrimary: Buffer | undefined;
+  let publishedFallback: Buffer | undefined;
+  let renamed = false;
+  const faults = {
+    tempSync: false,
+    primarySync: false,
+    fallbackSync: false,
+    fallbackOpen: false,
+    primaryOpen: false,
+    rename: false,
+    renameDirectory: false,
+  };
+
+  fsio.openSync = (file, flags, mode) => {
+    if (flags === "a" && ((file === primary && faults.primaryOpen) || (file === fallback && faults.fallbackOpen))) {
+      throw new Error(`append open failed for ${path.basename(file)}`);
+    }
+    const fd = real.openSync(file, flags, mode);
+    paths.set(fd, file);
+    return fd;
+  };
+  fsio.syncJournal = (fd) => {
+    const file = paths.get(fd)!;
+    if ((file === primary && faults.primarySync) || (file === fallback && faults.fallbackSync)) {
+      throw new Error("journal data sync failed");
+    }
+    real.syncJournal(fd);
+    const data = fs.readFileSync(file);
+    synced.set(file, data);
+    if (file === primary && !renamed) publishedPrimary = data;
+    if (file === fallback && publishedFallback) publishedFallback = data;
+  };
+  fsio.syncJournalRewrite = (fd) => {
+    if (faults.tempSync) throw new Error("temporary journal sync failed");
+    real.syncJournalRewrite(fd);
+    pendingPrimary = fs.readFileSync(paths.get(fd)!);
+  };
+  fsio.renameSync = (from, to) => {
+    if (to === primary && faults.rename) throw new Error("journal rename failed");
+    real.renameSync(from, to);
+    if (to === primary) {
+      renamed = true;
+      synced.delete(primary);
+    }
+  };
+  fsio.syncJournalDirectory = (file) => {
+    if (renamed && faults.renameDirectory) throw new Error("journal directory sync failed");
+    real.syncJournalDirectory(file);
+    if (renamed) {
+      publishedPrimary = synced.get(primary) ?? pendingPrimary;
+      renamed = false;
+    }
+    if (fs.existsSync(fallback)) publishedFallback = synced.get(fallback) ?? Buffer.alloc(0);
+    else {
+      publishedFallback = undefined;
+      synced.delete(fallback);
+    }
+  };
+
+  return {
+    primary, fallback, faults,
+    image: () => [publishedPrimary, publishedFallback] as const,
+    restore([primaryBytes, fallbackBytes]: readonly [Buffer | undefined, Buffer | undefined]) {
+      Object.assign(fsio, real);
+      if (primaryBytes) fs.writeFileSync(primary, primaryBytes);
+      else fs.rmSync(primary, { force: true });
+      if (fallbackBytes) fs.writeFileSync(fallback, fallbackBytes);
+      else fs.rmSync(fallback, { force: true });
+    },
+  };
+}
+
+const textDelta = (delta: string): ThreadEvent => ({ type: "itemDelta", itemId: "a", field: "text", delta });
+
+for (const [label, inject, retained] of [
+  ["before the replacement file's fsync", { tempSync: true }, [1, 2, 3]],
+  ["before opening the fallback writer", { fallbackOpen: true }, [1, 2, 3]],
+  ["after the failed rename and a successful primary reopen", { rename: true }, [1, 2, 3]],
+  ["after the failed rename and a failed primary reopen", { rename: true, primaryOpen: true }, [1, 2, 3]],
+  ["after the published replacement and a failed primary reopen", { primaryOpen: true }, [2, 3]],
+  ["after the published replacement and a successful reopen", {}, [2, 3]],
+] as const) {
+  test(`a seal preserves continuous replay ${label}`, () => {
+    const home = tmpHome();
+    const dir = path.join(home, "journal");
+    const disk = powerLossDisk(dir);
+    const j = journalIn(dir);
+    try {
+      j.append(textDelta("x".repeat(1024 * 1024)), undefined, true);
+      j.append(textDelta("primary tail"));
+      j.ack("hub", j.epoch, 1);
+      Object.assign(disk.faults, inject);
+      j.compact();
+      Object.assign(disk.faults, { tempSync: false, rename: false, primaryOpen: false, fallbackOpen: false });
+      j.append(textDelta("later acknowledged tail"), undefined, true);
+      assert.equal(j.close(), true);
+
+      disk.restore(disk.image());
+      const sealed = Journal.open(dir, DEFAULT_JOURNAL_OPTIONS, false);
+      try {
+        assert.equal(sealed.epoch, j.epoch);
+        assert.deepEqual(sealed.entries().map(({ seq }) => seq), retained);
+        assert.equal(sealed.canReplay(j.epoch, retained[0] - 1), true);
+      } finally {
+        sealed.close();
+      }
+    } finally {
+      j.close();
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+}
+
+test("a rename that has not crossed its directory barrier may roll back under a fresh epoch", () => {
+  const home = tmpHome();
+  const dir = path.join(home, "journal");
+  const disk = powerLossDisk(dir);
+  const j = journalIn(dir);
+  try {
+    j.append(textDelta("x".repeat(1024 * 1024)), undefined, true);
+    j.append(textDelta("old file"), undefined, true);
+    j.ack("hub", j.epoch, 1);
+    disk.faults.renameDirectory = true;
+    j.compact();
+    assert.equal(j.close(), false);
+    disk.restore(disk.image());
+    const recovered = Journal.open(dir, { ...DEFAULT_JOURNAL_OPTIONS, uncleanStartAt: Date.now() }, false);
+    try {
+      assert.equal(recovered.canReplay(j.epoch, 1), false);
+      assert.deepEqual(recovered.entries().map(({ seq }) => seq), [1, 2]);
+    } finally {
+      recovered.close();
+    }
+  } finally {
+    j.close();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("a failed primary append barrier fences the old position until a dirty restart", () => {
+  const home = tmpHome();
+  const dir = path.join(home, "journal");
+  const disk = powerLossDisk(dir);
+  const j = journalIn(dir);
+  try {
+    j.append(textDelta("before"), undefined, true);
+    disk.faults.primarySync = true;
+    assert.throws(() => j.append(textDelta("failed"), undefined, true), /journal data sync failed/);
+    assert.equal(j.headSeq, 1);
+    assert.throws(() => j.append(textDelta("refused")), /journal data sync failed/);
+    assert.equal(j.close(), false);
+    disk.restore(disk.image());
+    const recovered = Journal.open(dir, { ...DEFAULT_JOURNAL_OPTIONS, uncleanStartAt: Date.now() }, false);
+    try {
+      assert.equal(recovered.canReplay(j.epoch, 1), false);
+      assert.deepEqual(recovered.entries().map(({ seq }) => seq), [1]);
+    } finally {
+      recovered.close();
+    }
+  } finally {
+    j.close();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("a sparse journal retains recoverable entries but rejects replay across its last gap", () => {
+  const home = tmpHome();
+  const dir = path.join(home, "journal");
+  const j = journalIn(dir);
+  try {
+    j.append(textDelta("first"), undefined, true);
+    const first = fs.readFileSync(path.join(dir, "events.jsonl"));
+    j.append(textDelta("unsynced primary"));
+    j.close();
+    fs.writeFileSync(path.join(dir, "events.jsonl"), first);
+    fs.writeFileSync(path.join(dir, "events.append.jsonl"), JSON.stringify({ seq: 3, event: textDelta("synced fallback") }) + "\n");
+    const recovered = Journal.open(dir, { ...DEFAULT_JOURNAL_OPTIONS, uncleanStartAt: Date.now() }, false);
+    const epoch = recovered.epoch;
+    try {
+      assert.notEqual(epoch, j.epoch);
+      assert.equal(recovered.complete, false);
+      assert.equal(recovered.legacyReplaySafe, false);
+      assert.deepEqual(recovered.entries().map(({ seq }) => seq), [1, 3]);
+      assert.equal(recovered.canReplay(epoch, 1), false);
+      assert.equal(recovered.canReplay(epoch, 3), true);
+    } finally {
+      assert.equal(recovered.close(), true);
+    }
+    const clean = Journal.open(dir, DEFAULT_JOURNAL_OPTIONS, false);
+    try {
+      assert.equal(clean.epoch, epoch);
+      assert.equal(clean.complete, false);
+      assert.equal(clean.canReplay(epoch, 1), false);
+      assert.equal(clean.canReplay(epoch, 3), true);
+    } finally {
+      clean.close();
+    }
+  } finally {
+    j.close();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("a failed fallback barrier retains the earlier primary prefix without certifying a clean stop", () => {
+  const home = tmpHome();
+  const dir = path.join(home, "journal");
+  const disk = powerLossDisk(dir);
+  const j = journalIn(dir);
+  try {
+    j.append(textDelta("x".repeat(1024 * 1024)), undefined, true);
+    j.append(textDelta("primary tail"));
+    j.ack("hub", j.epoch, 1);
+    Object.assign(disk.faults, { rename: true, primaryOpen: true });
+    j.compact();
+    disk.faults.fallbackSync = true;
+    assert.throws(() => j.append(textDelta("failed on fallback"), undefined, true), /journal data sync failed/);
+    assert.equal(j.close(), false);
+    disk.restore(disk.image());
+    const recovered = Journal.open(dir, { ...DEFAULT_JOURNAL_OPTIONS, uncleanStartAt: Date.now() }, false);
+    try {
+      assert.equal(recovered.canReplay(j.epoch, 1), false);
+      assert.deepEqual(recovered.entries().map(({ seq }) => seq), [1, 2]);
+    } finally {
+      recovered.close();
+    }
+  } finally {
+    j.close();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("the fallback recovery swap preserves both prefixes and later appends to the reopened primary", async () => {
+  const home = tmpHome();
+  const dir = path.join(home, "journal");
+  const disk = powerLossDisk(dir);
+  const j = journalIn(dir);
+  try {
+    j.append(textDelta("x".repeat(1024 * 1024)), undefined, true);
+    j.append(textDelta("primary tail"));
+    j.ack("hub", j.epoch, 1);
+    Object.assign(disk.faults, { rename: true, primaryOpen: true });
+    j.compact();
+    j.append(textDelta("fallback tail"), undefined, true);
+    Object.assign(disk.faults, { rename: false, primaryOpen: false });
+    await until(() => !fs.existsSync(disk.fallback), "the merged fallback was retired");
+    j.append(textDelta("reopened primary tail"));
+    assert.equal(j.close(), true);
+
+    disk.restore(disk.image());
+    const sealed = Journal.open(dir, DEFAULT_JOURNAL_OPTIONS, false);
+    try {
+      assert.equal(sealed.epoch, j.epoch);
+      assert.deepEqual(sealed.entries().map(({ seq }) => seq), [1, 2, 3, 4]);
+    } finally {
+      sealed.close();
+    }
+  } finally {
+    j.close();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});

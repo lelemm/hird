@@ -876,7 +876,8 @@ event-loop and CPU samples with process-lifetime timing histograms, counters, an
 journal and transport sizes. The interval can lag when the loop is blocked.
 Run `yaacd load` on a target to print its latest sample with the current downgrade status.
 The command verifies the durable stop marker and checks that the daemon has released the
-state directory. The periodic sample is historical.
+state directory. A retained gap also withholds downgrade verification because a legacy
+daemon cannot enforce the newer replay boundary. The periodic sample is historical.
 
 Run `yaac hub --load` on the machine serving the hub to collect its latest sample and request
 each connected target's load section over the regular target connection. The command uses

@@ -631,7 +631,10 @@ a client is attached. A journal position is a pair:
 - **`seq`** increases by one per event within an epoch and is never reused.
   Before marking a stop clean, the daemon syncs the journal data that was appended or
   recovered without proof of a barrier. Replay may require both the primary and fallback
-  files. A failure leaves the stop unclean.
+  files. A failure leaves the stop unclean. The daemon tracks these two files separately.
+  It syncs a dirty primary before switching its writer to a fallback during a rewrite.
+  The fallback stays available until the replacement name has crossed its directory barrier
+  on platforms that support directory fsync.
 
 ```
 UI:     thread/subscribe { threadId, epoch: 3, afterSeq: 398 }
@@ -643,7 +646,10 @@ yaacd:  { mode: "replay", epoch: 3, fromSeq: 399, headSeq: 431, control: "free" 
 
 - **Replay is the normal path** after any disconnect, however long.
 - **`reset` is the fallback**: the client has no position (first open, or its cache was
-  cleared), its epoch is not the current one, or its position predates the journal's start.
+  cleared), its epoch is not the current one, or its position predates the journal's replay
+  boundary. On recovery, a journal with a missing internal range keeps surviving entries
+  for snapshot reconstruction and declares its history incomplete. Replay can resume after
+  the last gap.
 - **A reset has no gap.** `thread/read` returns the snapshot together with the exact position
   it is valid at, and its page cursor stays bound to that snapshot. `yaacd` then delivers events
   strictly after that position. Events that arrive while the UI is still paging are neither
