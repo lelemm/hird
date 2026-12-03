@@ -58,6 +58,48 @@ pub struct CallLine {
 }
 
 impl CallLine {
+    /// The row as every renderer shows it (spec-shell §4, one row grammar for "an agent did
+    /// something"): one quiet line — `[lead ]name[ and N more][ after] · status` — and the
+    /// first agent's name inside it as a byte range with its thread (the link). The machine,
+    /// the model and effort, and the message itself belong to the open body ([`Self::body`]).
+    pub fn one_line(&self) -> (String, Option<(std::ops::Range<usize>, Option<ThreadKey>)>) {
+        let mut text = self.lead.clone();
+        let mut link = None;
+        if let Some(first) = self.pills.first() {
+            if !text.is_empty() {
+                text.push(' ');
+            }
+            let start = text.len();
+            text.push_str(&first.label);
+            link = Some((start..text.len(), first.key.clone()));
+            match self.pills.len() {
+                1 => {}
+                2 => text.push_str(&format!(" and {}", self.pills[1].label)),
+                n => text.push_str(&format!(" and {} more", n - 1)),
+            }
+        }
+        if !self.after.is_empty() {
+            if !self.after.starts_with('…') {
+                text.push(' ');
+            }
+            text.push_str(&self.after);
+        }
+        if let Some(s) = self.status.as_ref().filter(|s| !s.is_empty()) {
+            text.push_str(" · ");
+            text.push_str(s);
+        }
+        (text.trim().to_owned(), link)
+    }
+
+    /// What the open row shows under it beside the call's own detail: every agent with its
+    /// machine, the model and effort, and the message, one per line.
+    pub fn body(&self) -> Vec<String> {
+        let mut out: Vec<String> = self.pills.iter().map(Pill::plain).collect();
+        out.extend(self.meta.clone());
+        out.extend(self.preview.as_ref().map(|p| format!("\u{201c}{p}\u{201d}")));
+        out
+    }
+
     /// The line as plain text (copy, fold summaries, tests).
     pub fn plain(&self) -> String {
         let mut parts: Vec<String> = Vec::new();
@@ -427,5 +469,34 @@ impl Echoes {
             ItemBody::MeshWait(_) => self.waits.contains(&item.turn_id),
             _ => false,
         }
+    }
+}
+
+#[cfg(test)]
+mod one_line_tests {
+    use super::{CallLine, Pill};
+
+    fn pill(label: &str) -> Pill {
+        Pill { label: label.into(), kind: None, machine: Some("devbox".into()), key: None, at: None }
+    }
+
+    #[test]
+    fn a_call_reads_as_one_line_with_its_agent_as_the_link() {
+        let l = CallLine { lead: "Started".into(), pills: vec![pill("users-service")], after: String::new(), preview: None, meta: Some("opus-5.5".into()), status: Some("running".into()) };
+        let (text, link) = l.one_line();
+        assert_eq!(text, "Started users-service · running");
+        assert_eq!(&text[link.expect("link").0], "users-service");
+        let l = CallLine {
+            lead: String::new(),
+            pills: vec![pill("billing-service"), pill("search-service"), pill("index")],
+            after: String::new(),
+            preview: Some("billing is merged".into()),
+            meta: None,
+            status: Some("delivered".into()),
+        };
+        assert_eq!(l.one_line().0, "billing-service and 2 more · delivered");
+        assert_eq!(l.body(), ["billing-service · devbox", "search-service · devbox", "index · devbox", "\u{201c}billing is merged\u{201d}"]);
+        let l = CallLine { lead: "Waiting for".into(), pills: vec![pill("search-service")], after: "…".into(), preview: None, meta: None, status: None };
+        assert_eq!(l.one_line().0, "Waiting for search-service…");
     }
 }
