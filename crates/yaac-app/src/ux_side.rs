@@ -928,6 +928,7 @@ fn last_input_id() -> egui::Id {
 }
 
 /// Whether a menu's cursor was put where it is by the keyboard.
+#[cfg(test)]
 pub(crate) fn menu_by_keys(ctx: &egui::Context, id: egui::Id) -> bool {
     ctx.data(|d| d.get_temp::<bool>(id.with("by-keys"))).unwrap_or(false)
 }
@@ -949,6 +950,9 @@ pub(crate) fn menu_keys(ui: &mut Ui, id: egui::Id, enabled: &[bool], checked: Op
         // was a key (Enter, Space or Shift+F10 on its trigger).
         cur = checked.or_else(|| live.first().copied());
         by_keys = ui.ctx().data(|d| d.get_temp::<bool>(last_input_id())).unwrap_or(false);
+        // The keys are the menu's now: its trigger lets the focus go, or Enter on a row would
+        // also press the trigger (and close the menu it opened). Esc gives it back.
+        ui.memory_mut(|m| m.surrender_focus(trigger));
     }
     let mut chosen = None;
     if !live.is_empty() && !ui.ctx().text_edit_focused() {

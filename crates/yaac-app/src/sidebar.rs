@@ -1026,8 +1026,9 @@ fn header_menu(app: &mut YaacApp, s: &Section, h: &yaac_core::sidebar::Header, r
     }
 }
 
-/// The bottom bar's height with one line.
-const BAR_H: f32 = row::ONE + space::S;
+/// The bottom bar's height with one line: a surface holding controls, a control row with the
+/// menu's padding above and below (32 + 2 × 4).
+const BAR_H: f32 = control::HEIGHT + yaac_core::design::menu::PAD * 2.0;
 
 /// The bulk report's text, wrapped to the bar.
 fn report_galley(ui: &egui::Ui, app: &YaacApp, text: &str, width: f32) -> std::sync::Arc<egui::Galley> {

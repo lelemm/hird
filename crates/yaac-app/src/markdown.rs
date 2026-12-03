@@ -11,7 +11,7 @@ use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 use yaac_protocol::ItemId;
 
 use crate::seltext::SelCx;
-use crate::theme::{self, Palette, size};
+use crate::theme::{self, Palette};
 
 /// A run of inline text with its style.
 #[derive(Clone, Debug, PartialEq)]
@@ -287,7 +287,7 @@ impl Cache {
     }
 }
 
-fn job_for(spans: &[Span], font: &FontId, color: Color32, p: &Palette, wrap: f32) -> LayoutJob {
+fn job_for(spans: &[Span], font: &FontId, color: Color32, wrap: f32) -> LayoutJob {
     let mut job = LayoutJob::default();
     job.wrap.max_width = wrap;
     let line = role_line(font.size);
@@ -308,12 +308,69 @@ fn job_for(spans: &[Span], font: &FontId, color: Color32, p: &Palette, wrap: f32
             ..Default::default()
         };
         if s.code {
-            fmt.background = p.code_bg;
-            fmt.expand_bg = 1.0;
+            // The ground is painted after layout ([`paint_code_grounds`]): rounded, and
+            // adding nothing to the advance or the line. This marks the section for it.
+            fmt.expand_bg = CODE_GROUND;
         }
         job.append(&s.text, 0.0, fmt);
     }
     job
+}
+
+/// Marks an inline code section of a layout job (its `expand_bg`, unused while the section has
+/// no background of its own): [`paint_code_grounds`] paints its ground, this far beyond the run
+/// on each side.
+const CODE_GROUND: f32 = 2.0;
+
+/// Inline code's ground (spec: paint only): a rounded rectangle (radius 4) under each line
+/// fragment of each code run, 2 beyond it horizontally, as high as the code's own font box. It
+/// adds nothing to the text's advance or line height, so wrapping is the plain text's.
+pub(crate) fn paint_code_grounds(painter: &egui::Painter, pos: egui::Pos2, galley: &egui::Galley, fill: Color32) {
+    use egui::Rect;
+    use yaac_core::design::control::CHECK_RADIUS;
+    let job = &galley.job;
+    let code: Vec<std::ops::Range<usize>> = job
+        .sections
+        .iter()
+        .filter(|sec| sec.format.background == Color32::TRANSPARENT && (sec.format.expand_bg - CODE_GROUND).abs() < f32::EPSILON)
+        .map(|sec| {
+            // Byte range to char range.
+            let (a, b) = (sec.byte_range.start.0, sec.byte_range.end.0);
+            let start = job.text[..a].chars().count();
+            start..start + job.text[a..b].chars().count()
+        })
+        .collect();
+    if code.is_empty() {
+        return;
+    }
+    let run_of = |c: usize| code.iter().position(|r| r.contains(&c));
+    let mut ch = 0;
+    for placed in &galley.rows {
+        let mut run: Option<(usize, Rect)> = None;
+        let flush = |run: &mut Option<(usize, Rect)>| {
+            if let Some((_, r)) = run.take() {
+                let r = Rect::from_min_max(egui::pos2(r.left() - CODE_GROUND, r.top()), egui::pos2(r.right() + CODE_GROUND, r.bottom())).translate(pos.to_vec2());
+                painter.rect_filled(r, CHECK_RADIUS, fill);
+            }
+        };
+        for g in &placed.row.glyphs {
+            // The code font's own box (its ascent and height), not the paragraph's line.
+            let rect = Rect::from_min_size(g.pos - egui::vec2(0.0, g.font_ascent), egui::vec2(g.advance_width, g.font_height)).translate(placed.pos.to_vec2());
+            match (run_of(ch), &mut run) {
+                (Some(i), Some((j, r))) if i == *j => *r = r.union(rect),
+                (Some(i), _) => {
+                    flush(&mut run);
+                    run = Some((i, rect));
+                }
+                (None, _) => flush(&mut run),
+            }
+            ch += 1;
+        }
+        flush(&mut run);
+        if placed.ends_with_newline {
+            ch += 1;
+        }
+    }
 }
 
 /// The line height of the type role at `size` (message 15/22, UI 14/20, caption 12/16, …).
@@ -333,7 +390,7 @@ fn code_size(size: f32) -> f32 {
 }
 
 /// Inline markdown in a single string (tool titles, message bodies).
-pub(crate) fn inline_job(text: &str, font: &FontId, color: Color32, p: &Palette, wrap: f32) -> LayoutJob {
+pub(crate) fn inline_job(text: &str, font: &FontId, color: Color32, wrap: f32) -> LayoutJob {
     let spans: Vec<Span> = parse(text)
         .into_iter()
         .flat_map(|b| match b {
@@ -352,7 +409,7 @@ pub(crate) fn inline_job(text: &str, font: &FontId, color: Color32, p: &Palette,
             }
         })
         .collect();
-    job_for(&spans, font, color, p, wrap)
+    job_for(&spans, font, color, wrap)
 }
 
 const KEYWORDS: &[&str] = &[
@@ -438,7 +495,7 @@ pub(crate) fn plain_parts(blocks: &[&Block]) -> Vec<String> {
 /// are near the truth before it is measured. Cheap: one pass over the text, no parse.
 pub(crate) fn guess_height(text: &str, width: f32, char_w: f32, font_size: f32, gap: f32) -> f32 {
     let line = font_size * 1.45;
-    let code_line = size::MONO * 1.55;
+    let code_line = yaac_core::design::text::MONO.line;
     let per = (width / char_w.max(1.0)).max(8.0);
     let (mut h, mut blocks, mut code, mut para) = (0.0_f32, 0_u16, false, false);
     for l in text.split('\n') {
@@ -496,7 +553,7 @@ fn show_blocks(ui: &mut egui::Ui, sc: &mut SelCx<'_>, blocks: &[&Block], p: &Pal
         }
         match b {
             Block::Para(s) => {
-                sc.job(ui, job_for(s, &font, color, p, width), color);
+                sc.job(ui, job_for(s, &font, color, width), color);
             }
             Block::Heading(level, s) => {
                 let size = match level {
@@ -504,7 +561,7 @@ fn show_blocks(ui: &mut egui::Ui, sc: &mut SelCx<'_>, blocks: &[&Block], p: &Pal
                     2 => font_size + 3.0,
                     _ => font_size + 1.0,
                 };
-                let mut job = job_for(s, &theme::bold(size), color, p, width);
+                let mut job = job_for(s, &theme::bold(size), color, width);
                 for sec in &mut job.sections {
                     if !sec.format.font_id.family.eq(&egui::FontFamily::Monospace) {
                         sec.format.font_id = theme::bold(size);
@@ -523,7 +580,7 @@ fn show_blocks(ui: &mut egui::Ui, sc: &mut SelCx<'_>, blocks: &[&Block], p: &Pal
                         0.0,
                         egui::TextFormat { font_id: font.clone(), color: p.text2, line_height: Some(font.size * 1.45), ..Default::default() },
                     );
-                    let rest = job_for(spans, &font, color, p, f32::INFINITY);
+                    let rest = job_for(spans, &font, color, f32::INFINITY);
                     for sec in rest.sections {
                         job.append(&rest.text[sec.byte_range.start.0..sec.byte_range.end.0], 0.0, sec.format);
                     }
@@ -533,7 +590,7 @@ fn show_blocks(ui: &mut egui::Ui, sc: &mut SelCx<'_>, blocks: &[&Block], p: &Pal
             }
             Block::Quote(s) => {
                 egui::Frame::NONE.inner_margin(egui::Margin { left: 12, right: 0, top: 0, bottom: 0 }).show(ui, |ui| {
-                    sc.job(ui, job_for(s, &font, p.text2, p, width - 12.0), p.text2);
+                    sc.job(ui, job_for(s, &font, p.text2, width - 12.0), p.text2);
                 });
             }
             Block::Rule => {
@@ -566,7 +623,7 @@ fn table(ui: &mut egui::Ui, sc: &mut SelCx<'_>, head: &[Vec<Span>], rows: &[Vec<
         row.get(c).map_or(&[][..], Vec::as_slice)
     }
     let header_job = |spans: &[Span], w: f32| {
-        let mut job = job_for(spans, &bold, color, p, w);
+        let mut job = job_for(spans, &bold, color, w);
         for sec in &mut job.sections {
             if !sec.format.font_id.family.eq(&egui::FontFamily::Monospace) {
                 sec.format.font_id = bold.clone();
@@ -583,7 +640,7 @@ fn table(ui: &mut egui::Ui, sc: &mut SelCx<'_>, head: &[Vec<Span>], rows: &[Vec<
             w = w.max(ui.fonts_mut(|f| f.layout_job(header_job(cell(head, c), f32::INFINITY))).size().x);
         }
         for r in rows {
-            w = w.max(ui.fonts_mut(|f| f.layout_job(job_for(cell(r, c), font, color, p, f32::INFINITY))).size().x);
+            w = w.max(ui.fonts_mut(|f| f.layout_job(job_for(cell(r, c), font, color, f32::INFINITY))).size().x);
         }
         w.ceil()
     };
@@ -595,7 +652,7 @@ fn table(ui: &mut egui::Ui, sc: &mut SelCx<'_>, head: &[Vec<Span>], rows: &[Vec<
     let lay_row = |ui: &egui::Ui, row: &[Vec<Span>], header: bool| -> Vec<std::sync::Arc<egui::Galley>> {
         (0..cols)
             .map(|c| {
-                let job = if header { header_job(cell(row, c), widths[c]) } else { job_for(cell(row, c), font, color, p, widths[c]) };
+                let job = if header { header_job(cell(row, c), widths[c]) } else { job_for(cell(row, c), font, color, widths[c]) };
                 ui.fonts_mut(|f| f.layout_job(job))
             })
             .collect()
@@ -731,14 +788,14 @@ pub(crate) fn natural_width(ui: &egui::Ui, blocks: &[&Block], p: &Palette, font_
     let mut w: f32 = 0.0;
     for b in blocks {
         let job = match b {
-            Block::Para(s) => job_for(s, &font, p.text, p, f32::INFINITY),
+            Block::Para(s) => job_for(s, &font, p.text, f32::INFINITY),
             Block::Heading(level, s) => {
                 let size = match level {
                     1 => font_size + 5.0,
                     2 => font_size + 3.0,
                     _ => font_size + 1.0,
                 };
-                job_for(s, &theme::bold(size), p.text, p, f32::INFINITY)
+                job_for(s, &theme::bold(size), p.text, f32::INFINITY)
             }
             Block::Rule => continue,
             _ => return None,

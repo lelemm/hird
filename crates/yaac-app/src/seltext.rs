@@ -267,6 +267,8 @@ impl SelCx<'_> {
             let range = CCursorRange::two(CCursor::new(egui::text::CharIndex(a)), CCursor::new(egui::text::CharIndex(b)));
             egui::text_selection::visuals::paint_text_selection(&mut shown, ui.visuals(), &range, None);
         }
+        // Inline code's rounded ground under the text (and under the selection's tint).
+        crate::markdown::paint_code_grounds(ui.painter(), pos, &galley, ui.visuals().code_bg_color);
         ui.painter().galley(pos, shown, fallback);
         self.ts.frame.push(Placed { unit: self.unit, part, pos, galley, block });
     }

@@ -1934,7 +1934,7 @@ fn activity_line(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, t: &Trans
             ItemBody::ToolCall(tc) => {
                 // The line above already says it; repeat the title only when it says more.
                 if tc.title.replace('`', "").trim() != l.text.replace('`', "").trim() {
-                    sc.job(ui, markdown::inline_job(&tc.title, &small, p.text2, &p, ui.available_width()), p.text2);
+                    sc.job(ui, markdown::inline_job(&tc.title, &small, p.text2, ui.available_width()), p.text2);
                 }
                 if let Some(cwd) = &tc.cwd {
                     sc.text(ui, cwd.as_str(), small.clone(), p.text2);
@@ -1946,7 +1946,11 @@ fn activity_line(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, t: &Trans
                     let pad = yaac_core::design::space::M as i8;
                     let fr = egui::Frame::NONE.fill(p.code_bg).corner_radius(yaac_core::design::radius::CARD).inner_margin(Margin::same(pad)).show(ui, |ui| {
                         ui.set_width(ui.available_width());
-                        sc.text(ui, &out, theme::mono(yaac_core::design::text::MONO.size), p.text);
+                        // On the mono role's 20 lines: one line is 12 + 20 + 12.
+                        let mono = yaac_core::design::text::MONO;
+                        let mut job = egui::text::LayoutJob::single_section(out.to_string(), egui::TextFormat { font_id: theme::mono(mono.size), color: p.text, line_height: Some(mono.line), ..Default::default() });
+                        job.wrap.max_width = ui.available_width();
+                        sc.job(ui, job, p.text);
                     });
                     markdown::copy_button(ui, &p, fr.response.rect, &tc.output, ui.scope_id().with(("out-copy", &item.id)));
                 }
@@ -1971,7 +1975,7 @@ fn activity_line(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, t: &Trans
                     peer_link(ui, &p, v.state, &s.to, Some(&s.message.id), gone, actions);
                     sc.text(ui, &peer_rest(&s.to), ui_font.clone(), p.text2);
                 });
-                sc.job(ui, markdown::inline_job(&s.message.text, &ui_font, p.text, &p, ui.available_width()), p.text);
+                sc.job(ui, markdown::inline_job(&s.message.text, &ui_font, p.text, ui.available_width()), p.text);
                 let target = s.to.target_name.clone().unwrap_or_default();
                 let mut receipt = yaac_core::header::receipt_text(&s.receipt.status, s.receipt.reason.as_ref(), s.receipt.detail.as_deref(), &target);
                 if s.receipt.status == ReceiptStatus::Delivered
@@ -1998,7 +2002,7 @@ fn activity_line(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, t: &Trans
                     peer_link(ui, &p, v.state, &r.from, Some(&r.message.id), false, actions);
                     sc.text(ui, &peer_rest(&r.from), ui_font.clone(), p.text2);
                 });
-                sc.job(ui, markdown::inline_job(&r.message.text, &ui_font, p.text, &p, ui.available_width()), p.text);
+                sc.job(ui, markdown::inline_job(&r.message.text, &ui_font, p.text, ui.available_width()), p.text);
                 if let Some(ago) = yaac_core::time::ago(now, &r.message.sent_at) {
                     body_line(ui, yaac_core::design::text::CAPTION.line, |ui| {
                         sc.text(ui, &format!("Sent {ago}"), caption.clone(), p.text2);

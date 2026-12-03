@@ -285,7 +285,7 @@ fn the_hub_badge_switches_hub() {
     let remote = SavedHub { address: Some("lab:47380".into()), label: Some("Lab".into()), ..Default::default() };
     app.desk_hubs = Some(crate::app::DeskHubs::for_test(SavedHubs::in_memory(vec![SavedHub::default(), remote], 0)));
     let side = Rect::from_min_size(Pos2::ZERO, vec2(280.0, 800.0));
-    let mut sidebar = |app: &mut YaacApp, events: Vec<Event>| {
+    let sidebar = |app: &mut YaacApp, events: Vec<Event>| {
         let mut actions = Vec::new();
         let mut out = ctx.run_ui(RawInput { screen_rect: screen(), events, ..Default::default() }, |ui| {
             let map = yaac_core::attention::AttentionMap::compute(&app.client.state);
@@ -298,7 +298,7 @@ fn the_hub_badge_switches_hub() {
         sidebar(&mut app, Vec::new());
     }
     let press = |at: Pos2, pressed| Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
-    let mut tap = |app: &mut YaacApp, at: Pos2| {
+    let tap = |app: &mut YaacApp, at: Pos2| {
         let mut got = sidebar(app, vec![Event::PointerMoved(at)]);
         got.extend(sidebar(app, vec![press(at, true)]));
         got.extend(sidebar(app, vec![press(at, false)]));
@@ -310,6 +310,15 @@ fn the_hub_badge_switches_hub() {
     assert!(app.ui.hubs_menu, "the badge opens the hub menu");
     let row = hit(&ctx, "menu.item.hub.1");
     let got = tap(&mut app, row.center());
+    assert!(got.iter().any(|a| matches!(a, Action::SelectHub(1))), "{got:?}");
+    // By keyboard: the menu opens on the selected hub; Down, Enter picks the other.
+    app.ui.hubs_menu = false;
+    sidebar(&mut app, vec![Event::PointerGone]);
+    tap(&mut app, badge.center());
+    sidebar(&mut app, vec![Event::PointerGone]);
+    let k = |key: Key| Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+    sidebar(&mut app, vec![k(Key::ArrowDown)]);
+    let got = sidebar(&mut app, vec![k(Key::Enter)]);
     assert!(got.iter().any(|a| matches!(a, Action::SelectHub(1))), "{got:?}");
 }
 
@@ -351,4 +360,48 @@ fn an_empty_drafts_send_is_the_disabled_primary() {
     key(&ctx, &mut app, Key::Enter, Modifiers::NONE);
     app.pump_demo();
     assert_eq!(starts(&app), before, "Enter sends nothing");
+}
+
+/// The keyboard for what the pointer tests drive: the strip group's New Thread (Shift+F10,
+/// Enter), the popover's Play the story and the story's first moment (Enter on the cursor
+/// row), and Undock (Tab, Enter).
+#[test]
+fn menus_and_the_dock_by_keyboard() {
+    let ctx = egui::Context::default();
+    let mut app = app(&ctx);
+    app.apply(vec![Action::Open(threads::orchestrator())]);
+    app.ui.sidebar.collapsed = true;
+    settle(&ctx, &mut app);
+    // The strip group's menu: Shift+F10 on the focused group, Enter on its first row.
+    let anchor = ids(&ctx, "sidebar.group.g|p:").into_iter().next().expect("a project group in the strip");
+    let id = anchor.trim_start_matches("sidebar.group.").to_owned();
+    tab_to(&ctx, &mut app, hit(&ctx, &anchor));
+    key(&ctx, &mut app, Key::F10, Modifiers::SHIFT);
+    assert_eq!(app.ui.menu, Some(Menu::Header(format!("strip:{id}"))), "Shift+F10 opens the group's menu");
+    let n = app.ui.applied.len();
+    key(&ctx, &mut app, Key::Enter, Modifiers::NONE);
+    assert!(since(&app, n).iter().any(|a| matches!(a, Action::NewAt { .. })), "{:?}", since(&app, n));
+    // The popover: Enter on the Usage and hub button, Enter on Play the story, Enter on the
+    // story's first moment.
+    app.ui.menu = None;
+    app.ui.sidebar.collapsed = false;
+    settle(&ctx, &mut app);
+    tab_to(&ctx, &mut app, hit(&ctx, "sidebar.footer.status"));
+    key(&ctx, &mut app, Key::Enter, Modifiers::NONE);
+    settle(&ctx, &mut app);
+    key(&ctx, &mut app, Key::Enter, Modifiers::NONE);
+    assert_eq!(app.ui.menu, Some(Menu::Demo), "Enter on Play the story");
+    settle(&ctx, &mut app);
+    let n = app.ui.applied.len();
+    key(&ctx, &mut app, Key::Enter, Modifiers::NONE);
+    assert!(since(&app, n).iter().any(|a| matches!(a, Action::Scene(s) if *s == Scene::ALL[0])), "{:?}", since(&app, n));
+    // Undock: Tab to it, Enter.
+    app.ui.menu = None;
+    app.apply(vec![Action::Open(threads::orchestrator())]);
+    app.ui.panel = PanelMode::Docked;
+    settle(&ctx, &mut app);
+    let n = app.ui.applied.len();
+    tab_to(&ctx, &mut app, hit(&ctx, "agents.undock"));
+    key(&ctx, &mut app, Key::Enter, Modifiers::NONE);
+    assert!(since(&app, n).iter().any(|a| matches!(a, Action::Panel(PanelInput::Undock))), "{:?}", since(&app, n));
 }
