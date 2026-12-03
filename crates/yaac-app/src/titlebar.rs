@@ -50,7 +50,12 @@ pub(crate) fn drag_area(ui: &mut egui::Ui, full: Rect, layout: &CaptionLayout) {
     if !ui.input(|i| i.viewport().maximized.unwrap_or(false)) {
         resize_edges(ui, full);
     }
-    let bar = Rect::from_min_size(full.min, vec2(layout.title_right, HEIGHT));
+    let bar = if layout.title_right >= BUTTON_W {
+        Rect::from_min_size(full.min, vec2(layout.title_right, HEIGHT))
+    } else {
+        // The space beneath the slots is still a drag target when they fill the first row.
+        Rect::from_min_max(pos2(full.left(), full.top() + (HEIGHT + BUTTON_W) / 2.0), pos2(full.right(), full.top() + HEIGHT))
+    };
     let resp = ui.interact(bar, egui::Id::unique("title-drag"), Sense::click_and_drag());
     let maximized = ui.input(|i| i.viewport().maximized.unwrap_or(false));
     if resp.double_clicked() {

@@ -393,7 +393,7 @@ pub(crate) fn show_drawer(ui: &mut egui::Ui, app: &mut YaacApp, body: Rect, map:
             // The dismiss target consumes clicks outside the drawer, leaving the caption free.
             let backdrop = body.with_min_x(rect.right());
             if backdrop.is_positive() {
-                let outside = ui.interact(backdrop, ui.scope_id().with("outside"), Sense::click());
+                let outside = ui.interact(backdrop, ui.scope_id().with("outside"), Sense::CLICK);
                 ui.painter().rect_filled(backdrop, 0.0, app.p.scrim);
                 anchors::surface(&ctx, ui.layer_id(), "sidebar.drawer.backdrop", "sidebar", backdrop, OverlayPolicy::Transient);
                 if outside.clicked() && !egui::Popup::is_any_open(&ctx) {

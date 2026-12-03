@@ -29,6 +29,8 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("narrow-960-update", "caption-update"),
     ("narrow-960-progress", "caption-progress"),
     ("narrow-960-ready", "caption-restart"),
+    ("narrow-960-settings-update", "settings-update"),
+    ("narrow-960-welcome-update", "welcome-update"),
     ("narrow-720-update", "caption-update"),
     ("narrow-540-update", "caption-update"),
     ("narrow-360-update", "caption-update"),
@@ -656,7 +658,7 @@ impl Shots {
     #[cfg(feature = "wgpu")]
     pub(crate) fn viewport_override(&self) -> Option<egui::Vec2> {
         let id = self.jobs.get(self.cur)?.0.as_ref();
-        (id.starts_with("pane-") || id.starts_with("term-") || matches!(id, "64@min" | "49@min-language" | "d-inbox-many@min" | "d-inbox-many28@min" | "d-inbox-long@min") || shell_e_min(id) || discovery::at_min(id))
+        (id.starts_with("pane-") || id.starts_with("term-") || id.starts_with("narrow-") || matches!(id, "64@min" | "49@min-language" | "d-inbox-many@min" | "d-inbox-many28@min" | "d-inbox-long@min") || shell_e_min(id) || discovery::at_min(id))
             .then(|| scene_size(id).map(egui::Vec2::from)).flatten()
     }
 
@@ -768,13 +770,16 @@ impl Shots {
 
 pub(crate) fn setup(app: &mut YaacApp, id: &str) {
     if id.starts_with("narrow-") {
-        setup(app, "02");
+        let base = if id.contains("-settings-") { "49" } else if id.contains("-welcome-") { "07" } else { "02" };
+        setup(app, base);
         app.ui.layout_size = scene_size(id).map(Into::into);
         if id.ends_with("-drawer") {
             let ctx = app.ctx.clone();
             crate::sidebar::search(app, &ctx, None);
         } else if ["-update", "-progress", "-ready", "-caption"].iter().any(|suffix| id.ends_with(suffix)) {
-            demo_update_offer(app, if id.ends_with("-ready") { "@ready" } else { "" });
+            // An offered app update in these scenes is independent of the demo hub's build.
+            app.client.state.hub.build = None;
+            demo_update_caption(app, if id.ends_with("-ready") { "@ready" } else { "" });
             if id.ends_with("-progress")
                 && let crate::updater::Phase::Available(found) = app.updater.phase.clone()
             {
@@ -1061,11 +1066,15 @@ pub(crate) fn setup(app: &mut YaacApp, id: &str) {
 }
 
 fn demo_update_offer(app: &mut YaacApp, id: &str) {
-    use crate::updater::{DownloadSource, Found, Phase};
-    use yaac_core::update::{Manifest, Pending};
     let hub = app.demo.clone().unwrap();
     app.client = yaac_core::client::Client::new(Box::new(hub), "0.1.0+1075", yaac_protocol::ClientId::new("update-review"));
     app.pump_demo();
+    demo_update_caption(app, id);
+}
+
+fn demo_update_caption(app: &mut YaacApp, id: &str) {
+    use crate::updater::{DownloadSource, Found, Phase};
+    use yaac_core::update::{Manifest, Pending};
     let found = Found {
         manifest: Manifest { schema: 1, version: "0.1.0".into(), build: 1076,
             tag: String::new(), released_at: String::new(), artifacts: vec![] },
