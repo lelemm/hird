@@ -1256,35 +1256,40 @@ fn exited_banner(ui: &mut egui::Ui, app: &mut YaacApp, session: u64, area: Rect)
     }
 }
 
-/// The multi-line paste question.
-fn paste_question(ui: &mut egui::Ui, app: &mut YaacApp, session: u64, area: Rect) {
+/// The multi-line paste question, on the dialog host (`yaac_core::dialog_view::paste_confirm`):
+/// Paste (explicit: it opens on Cancel), Cancel, and "Don't ask again". The terminal gets the
+/// focus back either way.
+fn paste_question(ui: &mut egui::Ui, app: &mut YaacApp, session: u64, _area: Rect) {
     let p = app.p;
     let Some(text) = app.browsers.terms.get(session).and_then(|s| s.paste_confirm.clone()) else { return };
     let lines = text.trim_end_matches(['\r', '\n']).lines().count();
-    let card = Rect::from_center_size(area.center(), vec2(340f32.min(area.width() - 16.), 104.));
-    ui.painter().rect_filled(card, 8., p.raised);
-    ui.painter().rect_stroke(card, 8., egui::Stroke::new(1., p.border), egui::StrokeKind::Inside);
-    let (mut go, mut never, mut cancel) = (false, false, false);
-    ui.scope_builder(egui::UiBuilder::new().max_rect(card.shrink(14.)).layout(egui::Layout::top_down(egui::Align::Min)), |ui| {
-        ui.label(egui::RichText::new(format!("Paste {lines} lines? They will run.")).font(theme::bold(size::UI)).color(p.text));
-        ui.add_space(14.);
-        ui.horizontal(|ui| {
-            go = widgets::primary(ui, &p, "Paste", Some("Enter")).clicked();
-            never = ui.button("Don't ask again").clicked();
-            cancel = ui.button("Cancel").clicked();
-        });
-    });
-    if go || never {
-        if never {
+    let dont_ask = ui.ctx().data(|d| d.get_temp::<bool>(egui::Id::unique(("paste-dont-ask", session)))).unwrap_or(false);
+    let (mut go, mut cancel, mut toggled) = (false, false, false);
+    for e in crate::ux_dialog::show(ui.ctx(), &p, &yaac_core::dialog_view::paste_confirm(lines, dont_ask)) {
+        match e {
+            crate::ux_dialog::Event::Toggle(_) => toggled = true,
+            crate::ux_dialog::Event::Action(a) if a == "paste" => go = true,
+            crate::ux_dialog::Event::Action(_) => cancel = true,
+            _ => {}
+        }
+    }
+    if toggled {
+        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(("paste-dont-ask", session)), !dont_ask));
+    }
+    if go {
+        if dont_ask {
             app.ui.terminal.confirm_multiline_paste = false;
         }
         app.browsers.terms.paste(&mut app.client, session, &text, true);
         app.browsers.terms.focus = Some(session);
-    } else if cancel || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+    } else if cancel {
         if let Some(s) = app.browsers.terms.get_mut(session) {
             s.paste_confirm = None;
         }
         app.browsers.terms.focus = Some(session);
+    }
+    if go || cancel {
+        ui.ctx().data_mut(|d| d.remove::<bool>(egui::Id::unique(("paste-dont-ask", session))));
     }
 }
 
@@ -1541,6 +1546,42 @@ mod tests {
             let r = r.lock().unwrap();
             (r.rows_built, r.assembled)
         }
+    }
+
+    /// The multi-line paste question on the dialog host, by keyboard: it opens on Cancel, Enter
+    /// on Paste does nothing, Space on "Don't ask again" ticks it, Space on Paste pastes and
+    /// turns the question off.
+    #[test]
+    fn the_paste_question_opens_on_cancel_and_pastes_only_explicitly() {
+        let mut rig = Rig::new();
+        rig.session().paste_confirm = Some("ls\nrm -rf build\n".into());
+        let key = |k: egui::Key, modifiers: egui::Modifiers| egui::Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers };
+        let mut pass = |rig: &mut Rig, events: Vec<egui::Event>| {
+            let id = rig.id;
+            let app = &mut rig.app;
+            rig.ctx
+                .run_ui(egui::RawInput { screen_rect: Some(AREA), events, ..Default::default() }, |ui| {
+                    paste_question(ui, app, id, AREA);
+                    crate::ux_dialog::end_pass(ui.ctx());
+                })
+                .textures_delta
+                .clear();
+        };
+        let at = |rig: &Rig, part: &str| rig.ctx.memory(|m| m.focused()) == Some(egui::Id::unique(("ux-dialog", "paste")).with(part));
+        pass(&mut rig, vec![]);
+        pass(&mut rig, vec![]);
+        assert!(at(&rig, "action.cancel"), "it opens on Cancel");
+        pass(&mut rig, vec![key(egui::Key::Tab, egui::Modifiers::SHIFT)]);
+        assert!(at(&rig, "action.paste"));
+        pass(&mut rig, vec![key(egui::Key::Enter, egui::Modifiers::NONE)]);
+        assert!(rig.session().paste_confirm.is_some(), "Enter does not paste");
+        pass(&mut rig, vec![key(egui::Key::Tab, egui::Modifiers::SHIFT)]);
+        pass(&mut rig, vec![key(egui::Key::Space, egui::Modifiers::NONE)]);
+        pass(&mut rig, vec![key(egui::Key::Tab, egui::Modifiers::NONE)]);
+        assert!(at(&rig, "action.paste"));
+        pass(&mut rig, vec![key(egui::Key::Space, egui::Modifiers::NONE)]);
+        assert!(rig.session().paste_confirm.is_none(), "Space on Paste pastes");
+        assert!(!rig.app.ui.terminal.confirm_multiline_paste, "and Don't ask again turned the question off");
     }
 
     #[test]

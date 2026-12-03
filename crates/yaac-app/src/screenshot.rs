@@ -124,6 +124,7 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("d-quit", "quit-confirm"),
     ("d-update-now", "update-now-confirm"),
     ("d-update-notice", "update-not-installed"),
+    ("d-paste", "terminal-paste"),
     ("72", "group-header-menu"),
     ("73", "bulk-archive-report"),
     ("74", "take-over-blocked"),
@@ -1207,6 +1208,16 @@ git diff --check
             }
             app.ui.scroll_to = Some("um1".into());
             app.ui.scroll_end = false;
+        }
+        "d-paste" => {
+            // The terminal panel open, a three-line paste waiting for the user.
+            terminal(app, "panel-open");
+            let key = app.client.state.selected_thread().cloned();
+            if let Some(id) = key.and_then(|k| app.browsers.terms.panels.get(&k).map(|p| p.active))
+                && let Some(s) = app.browsers.terms.get_mut(id)
+            {
+                s.paste_confirm = Some("cargo build\ncargo test -p auth\nrm -rf target/tmp\n".into());
+            }
         }
         "d-quit" => {
             app.open(&threads::fix(), None);
