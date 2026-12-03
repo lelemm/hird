@@ -882,6 +882,7 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
     let original_selection = preview.then(|| std::mem::take(&mut app.ui.textsel));
     app.ui.textsel.begin(key);
     let mut area = ui.max_rect();
+    let mut rail_area = area;
     let mut reading = None;
     #[cfg(test)]
     let mut geom = Geom::default();
@@ -908,6 +909,9 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
         // The footer shortens the interactive clip, while the scroll extent stays stable.
         // Removing it at the newest item must not move content against the wheel.
         let clip = ui.clip_rect();
+        // The rail is fixed to the chat body. Only transcript content and its scrollbar
+        // yield room to the jump button.
+        rail_area = clip;
         area = clip.with_max_y((clip.bottom() - jump_band).max(clip.top()));
         // Row plates may outdent into the side margins. Their paint and interactions stop
         // at the timeline rail on the left and the scroll track on the right.
@@ -1136,7 +1140,7 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
         } else {
             visible
         };
-        if let Some(item) = crate::timeline::show(ui, &mut app.ui.timeline, &p, key, area, &entries, index, highlight, now, app.zone) {
+        if let Some(item) = crate::timeline::show(ui, &mut app.ui.timeline, &p, key, rail_area, &entries, index, highlight, now, app.zone) {
             if t.item(&item).is_none() {
                 actions.push(Action::FocusHistory(key.clone(), item.clone()));
             }
@@ -2968,6 +2972,39 @@ mod tests {
                 frame(2560.0, vec![click(at, false)]);
             }
             assert_eq!(frame(2560.0, vec![]).1, new);
+        }
+    }
+
+    #[test]
+    fn timeline_uses_the_unshortened_view_on_both_sides_of_the_jump_threshold() {
+        crate::anchors::enable(true);
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::demo_app(&ctx);
+        crate::screenshot::setup(&mut app, "101");
+        let key = app.client.state.selected_thread().cloned().unwrap();
+        app.ui.scroll_end = false;
+        app.client.state.transcripts.get_mut(&key).unwrap().history_away = true;
+        let mut previous: Option<Rect> = None;
+        for (available, jump) in [(67.0, false), (68.0, true), (67.0, false)] {
+            let height = available + yaac_core::timeline::MARGIN;
+            for _ in 0..4 {
+                let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(600.0, height))), ..Default::default() };
+                let mut output = ctx.run_ui(input, |ui| {
+                    crate::anchors::clear(ui.ctx());
+                    let map = AttentionMap::compute(&app.client.state);
+                    let now = app.now();
+                    transcript(ui, &mut app, &map, &key, now, &mut Vec::new());
+                });
+                output.textures_delta.clear();
+            }
+            let anchors = crate::anchors::snapshot(&ctx);
+            let rail = anchors.get("timeline").unwrap_or_else(|| panic!("rail absent at {available}")).visual;
+            assert_eq!(anchors.contains_key("transcript.jump"), jump);
+            if let Some(prev) = previous {
+                assert_eq!(rail.top(), prev.top());
+                assert_eq!((rail.bottom() - prev.bottom()).abs(), 1.0);
+            }
+            previous = Some(rail);
         }
     }
 
