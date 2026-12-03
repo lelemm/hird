@@ -38,6 +38,9 @@ pub struct Pill {
     pub at: Option<ItemId>,
 }
 
+/// An agent's name inside a line (a byte range) and its thread, when YAAC knows it: a link.
+pub type NameLink = (std::ops::Range<usize>, Option<ThreadKey>);
+
 /// What an agent-call line shows, in reading order:
 /// `[mark] lead [pill] [pill] after  "preview"  meta · status`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -62,7 +65,7 @@ impl CallLine {
     /// something"): one quiet line — `[lead ]name[ and N more][ after] · status` — and the
     /// first agent's name inside it as a byte range with its thread (the link). The machine,
     /// the model and effort, and the message itself belong to the open body ([`Self::body`]).
-    pub fn one_line(&self) -> (String, Option<(std::ops::Range<usize>, Option<ThreadKey>)>) {
+    pub fn one_line(&self) -> (String, Option<NameLink>) {
         let mut text = self.lead.clone();
         let mut link = None;
         if let Some(first) = self.pills.first() {

@@ -192,7 +192,7 @@ fn transcript_and_composer(ui: &mut egui::Ui, app: &mut YaacApp, map: &Attention
     let p = app.p;
     Panel::bottom("thread-composer")
         .show_separator_line(false)
-        .frame(egui::Frame::NONE.fill(p.bg).inner_margin(Margin { left: 0, right: 0, top: yaac_core::design::space::S as i8, bottom: 10 }))
+        .frame(egui::Frame::NONE.fill(p.bg).inner_margin(Margin { left: 0, right: 0, top: COMPOSER_GAP, bottom: 10 }))
         .show(ui, |ui| {
             if let Some(width) = composer_column(ui, app.ui.chat_width, &p, |ui| {
                 crate::composer::running_commands(ui, app, key, actions);
@@ -1126,6 +1126,10 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
     }
 }
 
+/// The transcript ends this far above the composer.
+#[allow(clippy::cast_possible_truncation, reason = "a token")]
+const COMPOSER_GAP: i8 = yaac_core::design::space::S as i8;
+
 /// How many changing frames an item gone to is aimed at again.
 const PIN_FRAMES: u32 = 12;
 
@@ -1681,6 +1685,7 @@ fn activity_rect(ui: &mut egui::Ui) -> Rect {
 /// semantic mark only (failure, a running spinner, a mesh direction); a line that opens ends in
 /// what it holds, `Hide` while open. Its text is selectable (a drag selects; a click still
 /// expands it).
+#[allow(clippy::needless_pass_by_value, reason = "a row is built for this call")]
 fn line_row(ui: &mut egui::Ui, sc: &mut SelCx<'_>, p: &Palette, row: Row<'_>, actions: &mut Vec<Action>) -> egui::Response {
     let clickable = row.folded || row.open.is_some();
     let rect = activity_rect(ui);

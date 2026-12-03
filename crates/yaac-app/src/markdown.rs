@@ -571,6 +571,7 @@ pub(crate) fn code_block(ui: &mut egui::Ui, sc: &mut SelCx<'_>, text: &str, p: &
     let line_h = tx::MONO.line;
     let fmt = |c: Color32| egui::TextFormat { font_id: font.clone(), color: c, line_height: Some(line_h), ..Default::default() };
     let num_fmt = egui::TextFormat { font_id: theme::ui(tx::CAPTION.size), color: p.text2, line_height: Some(line_h), valign: egui::Align::Center, ..Default::default() };
+    #[allow(clippy::cast_possible_truncation, reason = "a token")]
     let pad = space::M as i8;
     #[allow(clippy::cast_possible_truncation, reason = "a button's width")]
     let slot = (copy_width(ui) + space::S) as i8;

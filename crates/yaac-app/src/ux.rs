@@ -1121,6 +1121,9 @@ pub(crate) struct Step<'a> {
     pub mono: bool,
 }
 
+/// Paints a laid-out text where its owner wants (the selectable-text context of a row).
+pub(crate) type GalleyPaint<'a> = dyn FnMut(&Ui, Pos2, Arc<Galley>, Color32) + 'a;
+
 /// What leads a step: only semantic marks (failure, a running spinner, a mesh direction).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum StepMark {
@@ -1148,7 +1151,7 @@ pub(crate) fn step_line(
     link: Option<std::ops::Range<usize>>,
     counts: Option<(String, String)>,
     label: Option<(&str, bool)>,
-    paint: &mut dyn FnMut(&Ui, Pos2, Arc<Galley>, Color32),
+    paint: &mut GalleyPaint<'_>,
 ) -> (Painted, Option<Rect>) {
     let painter = ui.painter();
     row_back(painter, p, rect, st);

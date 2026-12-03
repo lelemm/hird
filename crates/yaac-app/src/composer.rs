@@ -1205,6 +1205,7 @@ enum Target {
 /// A selector of the control row (S1): its name secondary, its value primary, a plate on
 /// hover, focus and while its menu is open; no chevron. `warn`: the value is in the failed
 /// colour after the warning glyph (a mode that bypasses approvals).
+#[allow(clippy::too_many_arguments, reason = "a selector's two tones, its states and its anchor")]
 fn selector(ui: &mut egui::Ui, p: &Palette, name: &str, value: &str, open: bool, warn: bool, enabled: bool, anchor: &str) -> egui::Response {
     use yaac_core::design::sheet::SelectorStyle;
     let size = crate::ux::selector_size(ui, name, value);
@@ -1583,7 +1584,9 @@ pub(crate) fn draft_view(ui: &mut egui::Ui, app: &mut YaacApp, id: u64, actions:
     // caption line — the target, then the project and the worktree as caption selectors with
     // their menus. Nothing above the editor.
     let mut new_project = None;
-    egui::Panel::top("draft-header").show_separator_line(false).frame(egui::Frame::NONE.inner_margin(Margin { left: 0, right: 0, top: 0, bottom: space::XS as i8 })).show(ui, |ui| {
+    #[allow(clippy::cast_possible_truncation, reason = "a token")]
+    let below = space::XS as i8;
+    egui::Panel::top("draft-header").show_separator_line(false).frame(egui::Frame::NONE.inner_margin(Margin { left: 0, right: 0, top: 0, bottom: below })).show(ui, |ui| {
         let col = crate::thread::column(ui.max_rect(), preferred);
         let right = (ui.max_rect().right() - crate::titlebar::THREAD_CONTROLS_WIDTH).min(col.right());
         let region = egui::Rect::from_min_max(egui::pos2(col.left(), ui.max_rect().top()), egui::pos2(col.right(), ui.max_rect().bottom()));
