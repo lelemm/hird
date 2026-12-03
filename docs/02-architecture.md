@@ -910,6 +910,10 @@ effects can follow a completed barrier. The daemon keeps ownership through the f
 Operation-log compaction at startup uses that writer's replacement path and completes the
 directory barrier before the daemon opens the log for new operations. A repaired tail also
 crosses a recovery barrier. The dispatcher bounds batch copies and rotates between files.
+Startup pruning defers when the retained operation records exceed the replacement budget or
+the temporary write fails. The original log and its operation ids stay active in that case.
+If rename succeeds and directory sync fails, the active writer carries that directory
+barrier into its next durable append or clean close.
 
 On shutdown the daemon closes admission, stops scheduling new deliveries and drains accepted
 operations through their outcome. It keeps provider listeners and journals active through

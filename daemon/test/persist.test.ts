@@ -404,12 +404,67 @@ test("an operation-log rotation blocks new effects until its name can be synced"
   const persistence = new Persistence(() => {});
   try {
     const ops = new OpLog(log, persistence);
-    await assert.rejects(ops.ready, /operation directory sync failed/);
+    await ops.ready;
     await assert.rejects(ops.run("test", "new", async () => assert.fail("the replacement was not published")), { code: "EIO" });
     assert.equal(await ops.close(), false);
   } finally {
     fs.promises.open = open;
     assert.equal(await persistence.close(), false);
+    cleanup();
+  }
+});
+
+test("startup pruning defers an oversized rotation and keeps expired operation ids", async () => {
+  const { file, cleanup } = fixture();
+  const log = file("ops.jsonl");
+  const outcome = { ok: true, result: "x".repeat(90) };
+  const record = (op: string, at: number) =>
+    `${JSON.stringify({ op, method: "test", phase: "begin", at })}\n${JSON.stringify({ op, phase: "end", at, outcome })}\n`;
+  const original = record("expired", 1) + Array.from({ length: 6 }, (_, i) => record(String(i), Date.now())).join("");
+  fs.writeFileSync(log, original);
+  try {
+    for (let i = 0; i < 2; i++) {
+      const warnings: string[] = [];
+      const persistence = new Persistence((line) => warnings.push(line), undefined, 1024);
+      const ops = new OpLog(log, persistence);
+      try {
+        await ops.ready;
+        assert.equal(ops.has("expired"), true);
+        assert.equal(await ops.run("test", "expired", async () => assert.fail("an unpruned operation still deduplicates")), outcome.result);
+        assert.equal(fs.readFileSync(log, "utf8"), original);
+        assert.match(warnings.join("\n"), /exceed the persistence byte limit/);
+        if (i === 1) assert.equal(await ops.run("test", "new", async () => 7), 7);
+      } finally {
+        await ops.close();
+        await persistence.close();
+      }
+    }
+  } finally {
+    cleanup();
+  }
+});
+
+test("startup pruning can skip a failed temporary write and append to the verified log", async () => {
+  const { file, cleanup } = fixture();
+  const log = file("ops.jsonl");
+  const old = '{"op":"expired","phase":"begin","method":"test","at":1}\n';
+  fs.writeFileSync(log, old);
+  const open = fs.promises.open;
+  fs.promises.open = async (...args) => {
+    if (String(args[0]).startsWith(`${log}.tmp-`)) throw Object.assign(new Error("no space for maintenance"), { code: "ENOSPC" });
+    return open(...args);
+  };
+  const persistence = new Persistence(() => {});
+  try {
+    const ops = new OpLog(log, persistence);
+    await ops.ready;
+    assert.equal(ops.has("expired"), true);
+    assert.equal(await ops.run("test", "new", async () => 7), 7);
+    assert.ok(fs.readFileSync(log, "utf8").startsWith(old));
+    assert.equal(await ops.close(), true);
+  } finally {
+    fs.promises.open = open;
+    assert.equal(await persistence.close(), true);
     cleanup();
   }
 });

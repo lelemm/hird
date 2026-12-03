@@ -52,9 +52,10 @@ export class Persistence {
   private bytes = 0;
   private active = 0;
   private pending: Task[] = [];
-  private replacements = new Map<string, Promise<void>>();
+  private replacements = new Map<string, Promise<boolean>>();
   private failures = new Map<string, unknown>();
   private recoveredTails = new Set<string>();
+  private unpublishedReplacements = new Set<string>();
   private readonly descriptorBarriers = new Set<Promise<void>>();
   private logs = new Map<string, DurableLog>();
   private stopping = false;
@@ -87,8 +88,9 @@ export class Persistence {
     const fd = fs.openSync(file, found ? append : append | fs.constants.O_CREAT | fs.constants.O_EXCL, 0o600);
     const directories = [path.dirname(file), ...(options.ancestorDirectories ?? [])];
     const recoverExisting = found !== undefined && (options.recoverExisting === true || this.recoveredTails.has(file));
-    const log = new DurableLog(fd, file, kind, this, this.io, !found || recoverExisting ? directories : [],
-      recoverExisting, this.generation, () => this.logs.delete(file));
+    const rotatedName = this.unpublishedReplacements.has(file);
+    const log = new DurableLog(fd, file, kind, this, this.io, !found || recoverExisting || rotatedName ? directories : [],
+      recoverExisting, rotatedName, this.generation, () => this.logs.delete(file));
     this.logs.set(file, log);
     return log;
   }
@@ -97,6 +99,14 @@ export class Persistence {
     if (generation !== this.generation || this.stopping || this.bytes + bytes + WRITE_OVERHEAD > this.maxPendingBytes) return false;
     this.bytes += bytes + WRITE_OVERHEAD;
     return true;
+  }
+
+  fits(bytes: number): boolean {
+    return bytes + WRITE_OVERHEAD <= this.maxPendingBytes;
+  }
+
+  published(file: string): void {
+    this.unpublishedReplacements.delete(file);
   }
 
   release(bytes: number): void {
@@ -153,17 +163,37 @@ export class Persistence {
 
   /** Replacements of the same path finish in submission order, even when other files write. */
   replace(file: string, kind: string, data: string, durable = true): Promise<void> {
+    return this.submitReplacement(file, kind, data, durable, false).then(() => {});
+  }
+
+  /** Optional pruning may keep the old inode. A renamed inode still owes publication. */
+  rotateAtStartup(file: string, kind: string, data: string): Promise<boolean> {
+    return this.submitReplacement(file, kind, data, true, true);
+  }
+
+  private submitReplacement(file: string, kind: string, data: string, durable: boolean, maintenance: boolean): Promise<boolean> {
     file = path.resolve(file);
     if (this.logs.has(file)) return Promise.reject(new Error(`${kind}: file already has an append writer`));
     if (this.failures.has(file)) return Promise.reject(this.failures.get(file));
     const bytes = Buffer.byteLength(data);
-    if (!this.reserve(bytes)) return this.queueFull(kind);
+    if (!this.fits(bytes)) {
+      const error = new Error(`${kind}: replacement exceeds the persistence byte limit`);
+      if (!maintenance) return Promise.reject(error);
+      this.failed(kind, error);
+      return Promise.resolve(false);
+    }
+    if (maintenance && !this.reserve(bytes)) {
+      this.failed(kind, new Error("startup prune deferred while the persistence queue is full or stopping"));
+      return Promise.resolve(false);
+    }
+    if (!maintenance && !this.reserve(bytes)) return this.queueFull(kind);
     const previous = this.replacements.get(file) ?? Promise.resolve();
     const done = previous.catch(() => {}).then(() => this.perform(async () => {
       if (this.failures.has(file)) throw this.failures.get(file);
       const started = performance.now();
       const dir = path.dirname(file);
       const temp = `${file}.tmp-${process.pid}-${randomBytes(4).toString("hex")}`;
+      let installed = false;
       try {
         const handle = await fs.promises.open(temp, "wx", 0o600);
         try {
@@ -173,11 +203,19 @@ export class Persistence {
           await handle.close();
         }
         await renameReplacing(temp, file);
+        installed = true;
         if (durable) {
-          await syncDir(dir);
           this.recoveredTails.delete(file);
+          this.unpublishedReplacements.add(file);
+          await syncDir(dir);
+          this.published(file);
         }
+        return true;
       } catch (error) {
+        if (maintenance) {
+          this.failed(kind, new Error(`startup prune ${installed ? "awaits directory publication" : "deferred"}: ${(error as Error).message}`));
+          return installed;
+        }
         this.failed(kind, error, durable ? file : undefined);
         throw error;
       } finally {
@@ -205,7 +243,7 @@ export class Persistence {
       const barriers = Promise.allSettled(this.descriptorBarriers);
       const [sealed] = await Promise.all([logs, replacements, barriers]);
       this.generation++;
-      return sealed.every(Boolean) && this.failures.size === 0;
+      return sealed.every(Boolean) && this.failures.size === 0 && this.unpublishedReplacements.size === 0;
     })();
   }
 }
@@ -235,6 +273,7 @@ export class DurableLog {
     private readonly io: AppendIo,
     private directories: readonly string[],
     recoverExisting: boolean,
+    private readonly sealNameOnClose: boolean,
     private readonly generation: number,
     private readonly onClose: () => void,
   ) {
@@ -317,6 +356,7 @@ export class DurableLog {
     await measuredSync(this.kind, () => this.io.sync(this.fd));
     for (const dir of this.directories) await syncDir(dir);
     this.directories = [];
+    this.owner.published(this.file);
   }
 
   private fence(error: unknown): void {
@@ -330,7 +370,15 @@ export class DurableLog {
     return this.closed ??= this.ready.catch(() => {}).then(() => new Promise<void>((resolve) => {
       if (this.busy || this.scheduled) this.drained = resolve;
       else resolve();
-    })).then(() => new Promise<boolean>((resolve) => {
+    })).then(async () => {
+      if (this.sealNameOnClose && this.directories.length && !this.failure) {
+        try {
+          await this.owner.perform(() => this.barrier());
+        } catch (error) {
+          this.fence(error);
+        }
+      }
+    }).then(() => new Promise<boolean>((resolve) => {
       fs.close(this.fd, (error) => {
         if (error) this.fence(error);
         this.onClose();

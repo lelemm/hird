@@ -42,14 +42,14 @@ export class OpLog {
     private readonly reconcile: Reconciler = async () => null,
     dirtyStart = false,
   ) {
-    const compacted = this.load(persistence);
-    this.writer = this.open(persistence, dirtyStart, compacted);
+    this.load(persistence);
+    this.writer = this.open(persistence, dirtyStart);
     void this.writer.catch(() => {});
   }
 
-  private async open(persistence: Persistence, dirtyStart: boolean, compacted?: string): Promise<DurableLog> {
-    if (compacted !== undefined) await persistence.replace(this.file, "ops.jsonl", compacted);
-    const writer = persistence.openAppend(this.file, "ops.jsonl", { recoverExisting: dirtyStart && compacted === undefined });
+  private async open(persistence: Persistence, dirtyStart: boolean): Promise<DurableLog> {
+    const rotated = await this.prune(persistence);
+    const writer = persistence.openAppend(this.file, "ops.jsonl", { recoverExisting: dirtyStart && !rotated });
     try {
       await writer.ready;
       return writer;
@@ -59,8 +59,8 @@ export class OpLog {
     }
   }
 
-  private load(persistence: Persistence): string | undefined {
-    const present = persistence.recoverLog(this.file, (value) => {
+  private load(persistence: Persistence): void {
+    persistence.recoverLog(this.file, (value) => {
       if (!recoveryObject(value) || typeof value.op !== "string" || !natural(value.at)) throw new Error("invalid operation record");
       const line = value as unknown as Line;
       if (line.phase === "begin") {
@@ -74,25 +74,36 @@ export class OpLog {
       else if (line.phase === "end" && recoveryObject(line.outcome) && typeof line.outcome.ok === "boolean") record.outcome = line.outcome;
       else throw new Error("invalid operation outcome");
     });
-    if (!present) return;
-    // Keep the file bounded: rewrite without records older than the retention period.
+  }
+
+  private async prune(persistence: Persistence): Promise<boolean> {
     const cutoff = Date.now() - OP_RETENTION_MS;
-    let dropped = false;
-    for (const [k, r] of this.records) {
-      if (r.at < cutoff) {
-        this.records.delete(k);
-        dropped = true;
+    let hasExpired = false;
+    for (const record of this.records.values()) {
+      if (record.at < cutoff) {
+        hasExpired = true;
+        break;
       }
     }
-    if (dropped) {
-      function* lines(records: Iterable<OpRecord>): Generator<string> {
-        for (const r of records) {
-          yield `${JSON.stringify({ op: r.opId, method: r.method, phase: "begin", at: r.at })}\n`;
-          if (r.outcome) yield `${JSON.stringify({ op: r.opId, phase: "end", outcome: r.outcome, at: r.at })}\n`;
-        }
+    if (!hasExpired) return false;
+    const lines: string[] = [];
+    let bytes = 0;
+    for (const r of this.records.values()) {
+      if (r.at < cutoff) continue;
+      const begin = `${JSON.stringify({ op: r.opId, method: r.method, phase: "begin", at: r.at })}\n`;
+      const end = r.outcome ? `${JSON.stringify({ op: r.opId, phase: "end", outcome: r.outcome, at: r.at })}\n` : "";
+      bytes += Buffer.byteLength(begin) + Buffer.byteLength(end);
+      if (!persistence.fits(bytes)) {
+        persistence.failed("ops.jsonl", new Error("startup prune deferred: retained records exceed the persistence byte limit"));
+        return false;
       }
-      return [...lines(this.records.values())].join("");
+      lines.push(begin, end);
     }
+    if (!(await persistence.rotateAtStartup(this.file, "ops.jsonl", lines.join("")))) return false;
+    for (const [id, record] of this.records) {
+      if (record.at < cutoff) this.records.delete(id);
+    }
+    return true;
   }
 
   /** Whether an operation id has been seen. */

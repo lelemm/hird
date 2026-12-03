@@ -261,6 +261,10 @@ authoritative replacements cross a directory barrier where supported. An uncerta
 fences that path until recovery. Bound outstanding writes and leave room in the I/O pool for
 unrelated work.
 
+**Proposed.** Defer optional operation-log pruning when it cannot fit or publish safely.
+Keep deduplicating ids in an unpruned log. If its replacement reached rename, the service
+holds the new name's next operation behind its publication barrier.
+
 **Proposed.** Keep admitted work attached to a daemon's writer claim even after its transport
 disconnects. At shutdown, drain it and keep receiving provider events through detachment.
 Leave new approvals pending while stopping. Seal the stores after their sources quiesce.
