@@ -5,7 +5,7 @@ use yaac_core::design::sheet::{ButtonVariant, SelectorStyle};
 use yaac_core::design::{control, menu, row, settings, space, text};
 use yaac_core::display::{Host, Renderer};
 use yaac_core::settings::preferences::{
-    self as model, Choice, Control, PreferencesPage, Row, SettingId,
+    self as model, Choice, ChoiceOption, Control, PreferencesPage, Row, SettingId,
 };
 use yaac_protocol::attach::NotificationSound;
 
@@ -133,9 +133,8 @@ fn paint(ui: &mut Ui, app: &mut YaacApp, page: &PreferencesPage) -> Vec<(Setting
 fn control_width(ui: &Ui, control: &Control) -> f32 {
     match control {
         Control::Toggle { .. } => control::TOGGLE_W,
-        Control::Choice(choice) => {
-            ux_side::width(ui, &choice.label, ux::font(text::UI)).min(settings::CHOICE_MAX)
-        }
+        Control::Choice(choice) => ux_side::width(ui, choice_label(ui, choice), ux::font(text::UI))
+            .min(settings::CHOICE_MAX),
         Control::Action { label } => ux::button_size(ui, &quiet(label)).x,
         Control::ReadOnly => 0.0,
     }
@@ -147,6 +146,23 @@ fn quiet(label: &str) -> ux::ButtonText<'_> {
         label,
         hint: None,
     }
+}
+
+fn option_label<'a>(ui: &Ui, option: &'a ChoiceOption) -> &'a str {
+    if let Some(fallback) = &option.fallback_label
+        && !ui.fonts_mut(|fonts| fonts.has_glyphs(&ux::font(text::UI), &option.label))
+    {
+        return fallback;
+    }
+    &option.label
+}
+
+fn choice_label<'a>(ui: &Ui, choice: &'a Choice) -> &'a str {
+    choice
+        .options
+        .iter()
+        .find(|option| option.id == choice.selected)
+        .map_or(choice.label.as_str(), |option| option_label(ui, option))
 }
 
 fn paint_row(
@@ -304,7 +320,9 @@ fn selector(
 ) -> Option<String> {
     let p = app.p;
     let id = format!("settings.row.{}.choice", setting.as_str());
-    let width = ux_side::width(ui, &choice.label, ux::font(text::UI)).min(settings::CHOICE_MAX);
+    let label = choice_label(ui, choice);
+    let natural_width = ux_side::width(ui, label, ux::font(text::UI));
+    let width = natural_width.min(settings::CHOICE_MAX);
     let value_box = Rect::from_min_size(
         pos2(right - width, y - text::UI.line / 2.0),
         vec2(width, text::UI.line),
@@ -335,7 +353,7 @@ fn selector(
     let mut state = ux_side::state(&response, &id);
     state.open |= open;
     ux::paint_selector_plate(ui.painter(), &p, hit, SelectorStyle::S1, state);
-    let ink = single_line(ui, value_box, &choice.label, text::UI, p.text, true);
+    let ink = single_line(ui, value_box, label, text::UI, p.text, true);
     ux_side::record_visible(
         ui,
         &id,
@@ -347,13 +365,16 @@ fn selector(
     );
 
     if !open {
+        if natural_width > width {
+            response.on_hover_text(label);
+        }
         return None;
     }
     let scope = format!("settings.{}", setting.as_str());
     let mut entries = vec![ux_side::Entry::Scope(scope.clone())];
     entries.extend(choice.options.iter().map(|option| {
         ux_side::Entry::Item(
-            ux_side::MenuRow::new(&option.label)
+            ux_side::MenuRow::new(option_label(ui, option))
                 .checked(option.id == choice.selected)
                 .id(format!("{scope}.{}", option.id)),
         )
@@ -676,6 +697,7 @@ mod tests {
 
         expected.confirm_multiline_paste = true;
         assert_ne!(screen.app.ui.prefs().terminal, expected);
+        screen.tab_to(confirmation);
         assert!(screen.ctx.memory(|memory| memory.has_focus(confirmation)));
         screen.key(Key::Space);
         assert_eq!(screen.app.ui.prefs().terminal, expected);

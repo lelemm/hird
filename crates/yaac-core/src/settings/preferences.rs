@@ -48,6 +48,9 @@ impl SettingId {
 pub struct ChoiceOption {
     pub id: String,
     pub label: String,
+    /// A readable name when the configured font is missing glyphs for the native label.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fallback_label: Option<String>,
 }
 
 impl ChoiceOption {
@@ -55,6 +58,7 @@ impl ChoiceOption {
         Self {
             id: id.into(),
             label: label.into(),
+            fallback_label: None,
         }
     }
 }
@@ -182,6 +186,18 @@ pub fn notifications(prefs: NotificationSettings) -> PreferencesPage {
 
 pub const DEVICE_LANGUAGE: &str = "device";
 
+fn voice_fallback_label(tag: &str) -> Option<&'static str> {
+    match tag {
+        "ar" => Some("Arabic"),
+        "hi-IN" => Some("Hindi"),
+        "ja-JP" => Some("Japanese"),
+        "ko-KR" => Some("Korean"),
+        "zh-CN" => Some("Chinese (Simplified)"),
+        "zh-TW" => Some("Chinese (Traditional)"),
+        _ => None,
+    }
+}
+
 #[derive(Debug)]
 pub struct WindowInput<'a> {
     pub host: Host,
@@ -223,11 +239,20 @@ pub fn window(input: WindowInput<'_>) -> PreferencesPage {
             )
         },
     );
-    let mut languages = vec![ChoiceOption::new(DEVICE_LANGUAGE, &same_as_device)];
+    let mut device = ChoiceOption::new(DEVICE_LANGUAGE, &same_as_device);
+    device.fallback_label = input
+        .device_language
+        .and_then(voice_fallback_label)
+        .map(|name| format!("{} ({name})", voice_language::SAME_AS_DEVICE));
+    let mut languages = vec![device];
     languages.extend(
         voice_language::CHOICES
             .iter()
-            .map(|&(tag, label)| ChoiceOption::new(tag, label)),
+            .map(|&(tag, label)| ChoiceOption {
+                id: tag.into(),
+                label: label.into(),
+                fallback_label: voice_fallback_label(tag).map(str::to_owned),
+            }),
     );
     let language = input.voice_language;
     let (selected, label) = if language.is_empty() {
@@ -388,6 +413,13 @@ mod tests {
         assert_eq!(language.selected, "eo");
         assert_eq!(language.label, "eo");
         assert!(!language.options.iter().any(|option| option.id == "eo"));
+        let japanese = language
+            .options
+            .iter()
+            .find(|option| option.id == "ja-JP")
+            .unwrap();
+        assert_eq!(japanese.label, "日本語");
+        assert_eq!(japanese.fallback_label.as_deref(), Some("Japanese"));
         assert!(
             voice
                 .caption
