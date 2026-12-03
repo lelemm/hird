@@ -9,7 +9,7 @@ import { ClaudeProvider } from "../src/providers/claude/index.js";
 import { CodexProvider } from "../src/providers/codex/index.js";
 import { readLoadReport } from "../src/session/daemon.js";
 import { Core } from "../src/session/core.js";
-import { listenExclusive, socketPathFor, WriterBusy } from "../src/session/server.js";
+import { listenExclusive, SealBusy, socketPathFor, WriterBusy } from "../src/session/server.js";
 import { threadDirName } from "../src/session/thread.js";
 import { UploadStore } from "../src/session/uploads.js";
 import { writeAtomic } from "../src/util/fsx.js";
@@ -681,5 +681,38 @@ test("an uncertain legacy PID inspection refuses the home without touching its o
     assert.equal(fs.existsSync(path.join(run, "owner.json")), false);
   } finally {
     process.kill = kill;
+  }
+});
+
+test("a successor waits for a reported inherited seal and refuses with progress if its bound expires", async (t) => {
+  const home = tmpHome();
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const run = path.join(home, "run");
+  const endpoint = socketPathFor(home, {});
+  const ignore = (socket: import("node:net").Socket) => socket.destroy();
+  const first = await listenExclusive(endpoint, run, ignore, 0);
+  try {
+    await new Promise<void>((resolve) => first.server.close(() => resolve()));
+    first.reportSealing({ done: 1, total: 4 });
+    await assert.rejects(listenExclusive(endpoint, run, ignore, 10, undefined, 60), (error: unknown) => {
+      return error instanceof SealBusy && /one-time upgrade seal, 1 of 4 journals; connect again in a moment/.test(error.message);
+    });
+    const progress = gate();
+    const incoming = listenExclusive(endpoint, run, ignore, 10, (report) => {
+      assert.deepEqual(report, { done: 1, total: 4 });
+      progress.resolve();
+    }, 5000);
+    await Promise.race([progress.promise, incoming.then(() => assert.fail("the predecessor still holds the claim"))]);
+    await first.release();
+    const next = await incoming;
+    try {
+      assert.equal(next.server.listening, true);
+    } finally {
+      await new Promise<void>((resolve) => next.server.close(() => resolve()));
+      await next.release();
+    }
+  } finally {
+    if (first.server.listening) await new Promise<void>((resolve) => first.server.close(() => resolve()));
+    await first.release();
   }
 });

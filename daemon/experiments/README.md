@@ -25,9 +25,12 @@ and the workers have finished their turns. A separate process samples ping durin
 These scripts are on demand and have no CI thresholds.
 
 The clean-home journal probe takes the compiled test tree and a revision label. It seeds
-1,803 verified journals by default and times readiness and clean stop with providers disabled.
-It uses a temporary home and opens no transport listener.
+1,803 legacy journals by default and times readiness and clean stop with providers disabled.
+An optional second pass reuses the seals. Adding `handover` connects a real local bridge two
+seconds into the first stop and measures initialize on the successor. The default uses no
+listener. The handover uses a private local socket and stops the successor after measuring.
 
 ```sh
-node --no-turbofan experiments/journal-start.mjs "$PWD/dist/test-build" current 1803
+node --no-turbofan daemon/experiments/journal-start.mjs "$PWD/daemon/dist/test-build" current 1803 2
+node --no-turbofan daemon/experiments/journal-start.mjs "$PWD/daemon/dist/test-build" current 1803 2 handover
 ```

@@ -23,7 +23,7 @@ import { Persistence } from "../util/persist.js";
 import { Core } from "./core.js";
 import { ClientSession, DEFAULT_CLIENT_OPTIONS, type ClientOptions, type MethodHandler } from "./client.js";
 import { DEFAULT_JOURNAL_OPTIONS, type JournalOptions } from "./journal.js";
-import { channelPathFor, listenChannels, listenExclusive, removePipeKey, sniffConnection, socketPathFor, withOfflineWriter } from "./server.js";
+import { channelPathFor, listenChannels, listenExclusive, removePipeKey, sniffConnection, socketPathFor, withOfflineWriter, type SealProgress } from "./server.js";
 import { Mesh, type MeshOptions } from "../mesh/mesh.js";
 import { MeshStore } from "../mesh/store.js";
 import { serveBridge } from "../mesh/mcp.js";
@@ -64,6 +64,10 @@ export interface DaemonConfig {
   tempDir?: string;
   /** Called once the daemon has stopped. The CLI exits the process here. */
   onExit?: (reason: string) => void;
+  onStartupSealing?: (progress: SealProgress) => void;
+  /** Tests may shorten the kernel-claim and inherited-seal waits. */
+  writerWaitMs?: number;
+  sealWaitMs?: number;
   /** Do not listen on a socket (in-process tests attach streams directly). */
   noSocket?: boolean;
   /** The agent mesh's options (tests shorten its waits). */
@@ -210,6 +214,7 @@ export class Daemon implements FrozenCoreHost {
   private loadDumpPending: Promise<void> | undefined;
   private readonly clientOptions: ClientOptions;
   private readonly hubHost?: HubHost;
+  private reportSealing?: (progress: SealProgress) => void;
   private restoreFence?: RestoreFence;
   private markReady!: () => void;
   /** Resolves once state is loaded and providers are probed; connections wait for it. */
@@ -303,7 +308,7 @@ export class Daemon implements FrozenCoreHost {
         }
         s.resume();
       });
-    });
+    }, config.writerWaitMs, config.onStartupSealing, config.sealWaitMs);
     const server = listener?.server ?? null;
     const persistence = new Persistence((line) => daemon?.log(line));
     try {
@@ -319,6 +324,7 @@ export class Daemon implements FrozenCoreHost {
       daemon.restoreFence = state?.restoreFence;
       daemon.server = server;
       daemon.releaseWriter = listener?.release;
+      daemon.reportSealing = listener?.reportSealing;
       if (server && process.platform !== "win32") daemon.socketId = fileId(socket);
       await daemon.core.start();
       if (daemon.restoreFence && !daemon.restoreFence.appliedAt) {
@@ -635,6 +641,11 @@ export class Daemon implements FrozenCoreHost {
       this.rateLimits.close();
       const journals = await this.core.close((done, total) => {
         this.inheritedSealProgress = `inherited journal seals processed: ${done}/${total}`;
+        try {
+          this.reportSealing?.({ done, total });
+        } catch (error) {
+          this.log(`stop: could not publish journal seal progress: ${(error as Error).message}`);
+        }
         void this.dumpLoad(this.load.lines(), false, true);
       });
       const clean = interrupted && meshSealed && journals.clean;

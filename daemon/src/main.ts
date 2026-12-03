@@ -22,6 +22,7 @@ import { isMainThread } from "node:worker_threads";
 declare const __YAAC_BUILD__: string | undefined;
 export const BUILD: string = typeof __YAAC_BUILD__ === "string" ? __YAAC_BUILD__ : "0.1.0+dev";
 const STARTUP_BLOCKED = "yaacd startup blocked: ";
+const STARTUP_SEALING = "yaacd startup sealing: ";
 
 function flag(args: string[], name: string): string | undefined {
   const i = args.indexOf(name);
@@ -46,6 +47,7 @@ async function serve(args: string[]): Promise<void> {
       idleTimeoutMs,
       // How often a parent asks other targets for its workers' states (default 10 s).
       ...(env.YAAC_MESH_WORKER_POLL_MS && /^\d+$/.test(env.YAAC_MESH_WORKER_POLL_MS) ? { mesh: { workerPollMs: Number(env.YAAC_MESH_WORKER_POLL_MS) } } : {}),
+      onStartupSealing: ({ done, total }) => { process.stderr.write(`${STARTUP_SEALING}${done}/${total}\n`); },
       onExit: () => process.exit(0),
     });
   } catch (e) {
@@ -65,7 +67,7 @@ async function serve(args: string[]): Promise<void> {
 async function connect(channel?: { name: string; description?: string }): Promise<void> {
   const env = process.env;
   const { defaultHome, readStartupError } = await import("./session/daemon.js");
-  const { channelPathFor, connectChannelSocket, connectDaemonSocket, socketPathFor } = await import("./session/server.js");
+  const { channelPathFor, connectChannelSocket, connectDaemonSocket, sealingRefusal, socketPathFor } = await import("./session/server.js");
   const home = defaultHome(env);
   const socket = channel ? channelPathFor(home) : socketPathFor(home, env);
   const dial = channel ? connectChannelSocket : connectDaemonSocket;
@@ -77,7 +79,10 @@ async function connect(channel?: { name: string; description?: string }): Promis
     }
   };
   let childError = "";
+  let lastSeal: import("./session/server.js").SealProgress | undefined;
+  let lastSealAt = -Infinity;
   const blocked = (): string | undefined => childError.split("\n")
+    .slice(0, -1)
     .find((line) => line.startsWith(STARTUP_BLOCKED))?.slice(STARTUP_BLOCKED.length);
   let sock = await dial(socket);
   if (!sock) {
@@ -88,16 +93,33 @@ async function connect(channel?: { name: string; description?: string }): Promis
       stdio: ["ignore", "ignore", "pipe"],
       env,
     });
-    child.stderr?.setEncoding("utf8").on("data", (text: string) => { childError = (childError + text).slice(-8192); });
-    child.on("error", (error) => { childError = `${STARTUP_BLOCKED}${error.message}`; });
+    let partial = "";
+    child.stderr?.setEncoding("utf8").on("data", (text: string) => {
+      childError = (childError + text).slice(-8192);
+      const lines = (partial + text).split("\n");
+      partial = lines.pop()!.slice(-1024);
+      for (const line of lines) {
+        if (!line.startsWith(STARTUP_SEALING)) continue;
+        const progress = /^(\d{1,9})\/(\d{1,9})$/.exec(line.slice(STARTUP_SEALING.length));
+        if (!progress) continue;
+        lastSeal = { done: Number(progress[1]), total: Number(progress[2]) };
+        lastSealAt = performance.now();
+        process.stderr.write(`${line}\n`);
+      }
+    });
+    child.on("error", (error) => { childError = `${STARTUP_BLOCKED}${error.message}\n`; });
     child.unref();
-    const deadline = Date.now() + 15000;
-    while (!sock && !blocked() && Date.now() < deadline) {
+    const began = performance.now();
+    const timeRemains = () => {
+      const now = performance.now();
+      return now - began < 15_000 || (now - began < 39_000 && now - lastSealAt < 4000);
+    };
+    while (!sock && !blocked() && timeRemains()) {
       await new Promise((r) => setTimeout(r, 50));
       sock = await dial(socket);
     }
     if (!sock) {
-      const error = blocked() ?? startupError();
+      const error = blocked() ?? (lastSeal && sealingRefusal(lastSeal)) ?? startupError();
       const line = error ? `${STARTUP_BLOCKED}${error}` : `yaacd ${channel ? "channel" : "connect"}: no daemon is serving on ${socket}`;
       process.stderr.write(`${line}\n`, () => process.exit(1));
       return;

@@ -246,6 +246,9 @@ unterminated final log record when recovering an interrupted append.
 state directory. Hold it across transport shutdown and keep the numeric PID for older builds.
 Report a busy writer through the connection bridge's standard error. The hub waits for an
 explicit reconnect after a refused startup.
+When the owner reports a first-upgrade seal, wait on its claim with bounded, work-based
+timing and report progress on standard error. The 35-second cap leaves time for initialize
+on release 1083.
 
 **Proposed.** Keep bounded daemon load measurements in the server's existing diagnostics
 and a replaceable local dump. Update the dump at ten-second intervals and log sustained

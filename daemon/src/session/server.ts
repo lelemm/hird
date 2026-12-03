@@ -131,9 +131,25 @@ async function isServing(socket: string): Promise<boolean> {
 
 export class AlreadyServing extends Error {}
 export class WriterBusy extends Error {}
+export class SealBusy extends WriterBusy {}
 
 /** How long a starting daemon waits for the previous one (named by the pid file) to exit. */
 export const PREVIOUS_EXIT_WAIT_MS = 8000;
+// The release hub (1083) drops a bridge after 45 s without protocol bytes. Reserve
+// the rest for bridge boot, claim acquisition, daemon recovery, and initialize.
+export const UPGRADE_SEAL_WAIT_MS = 35_000;
+
+export interface SealProgress { done: number; total: number }
+
+interface OwnerFile {
+  pid: number;
+  identity: string;
+  sealing?: SealProgress;
+}
+
+export function sealingRefusal({ done, total }: SealProgress): string {
+  return `yaacd on ${os.hostname()} is finishing a one-time upgrade seal, ${done} of ${total} journals; connect again in a moment`;
+}
 
 function pidIdentity(pidFile: string): string {
   const info = fs.lstatSync(pidFile, { bigint: true });
@@ -141,10 +157,13 @@ function pidIdentity(pidFile: string): string {
 }
 
 /** The numeric PID remains readable by older builds and scripts. */
-function publishOwner(runDir: string): void {
+function publishOwner(runDir: string): (progress: SealProgress) => void {
   const pidFile = path.join(runDir, "yaacd.pid");
+  const ownerFile = path.join(runDir, "owner.json");
   writeAtomic(pidFile, `${process.pid}\n`);
-  writeJsonAtomic(path.join(runDir, "owner.json"), { pid: process.pid, identity: pidIdentity(pidFile) });
+  const owner = { pid: process.pid, identity: pidIdentity(pidFile) };
+  writeJsonAtomic(ownerFile, owner);
+  return (sealing) => writeJsonAtomic(ownerFile, { ...owner, sealing });
 }
 
 /** An older daemon may have closed its listener while it still owns the files. */
@@ -158,7 +177,7 @@ async function waitForLegacyWriter(runDir: string, deadline: number): Promise<vo
     throw new RecoveryError(pidFile, "invalid daemon PID");
   }
   const ownerFile = path.join(runDir, "owner.json");
-  const owner = recoveryJson<{ pid: number; identity: string }>(ownerFile);
+  const owner = recoveryJson<OwnerFile>(ownerFile);
   if (owner !== undefined && (!recoveryObject(owner) || !Number.isSafeInteger(owner.pid) || typeof owner.identity !== "string")) {
     throw new RecoveryError(ownerFile, "invalid daemon owner identity");
   }
@@ -176,6 +195,23 @@ async function waitForLegacyWriter(runDir: string, deadline: number): Promise<vo
   }
 }
 
+function previousSeal(runDir: string): SealProgress | undefined {
+  const owner = recoveryJson<OwnerFile>(path.join(runDir, "owner.json"));
+  const progress = owner?.sealing;
+  if (!owner || !progress || !Number.isSafeInteger(owner.pid) || owner.pid <= 0 ||
+      !Number.isSafeInteger(progress.done) || !Number.isSafeInteger(progress.total) ||
+      progress.total <= 0 || progress.done < 0 || progress.done > progress.total) return undefined;
+  const pidFile = path.join(runDir, "yaacd.pid");
+  const pid = recoveryBytes(pidFile)?.toString("ascii").trim();
+  if (pid !== String(owner.pid) || inspectProcessPresence(owner.pid).state !== "alive") return undefined;
+  try {
+    return owner.identity === pidIdentity(pidFile) ? progress : undefined;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
+}
+
 function claimAddress(runDir: string): string {
   const home = fs.realpathSync(path.dirname(runDir));
   const directory = fs.statSync(home, { bigint: true });
@@ -190,9 +226,12 @@ function closeServer(server: net.Server): Promise<void> {
 }
 
 /** Holds a kernel-owned address for the state's whole lifetime, with no traffic protocol. */
-async function claimWriter(runDir: string, deadline: number): Promise<net.Server> {
+async function claimWriter(runDir: string, waitMs: number, onSealing?: (progress: SealProgress) => void, sealWaitMs = UPGRADE_SEAL_WAIT_MS): Promise<net.Server> {
   const address = claimAddress(runDir);
   const file = !address.startsWith("\0") && process.platform !== "win32";
+  const began = performance.now();
+  let deadline = began + waitMs;
+  let lastReport = -Infinity;
   if (file) ensurePrivateDir(path.dirname(address));
   for (;;) {
     const claim = net.createServer((connection) => connection.destroy());
@@ -202,7 +241,19 @@ async function claimWriter(runDir: string, deadline: number): Promise<net.Server
       return claim;
     } catch (error) {
       if (!(error instanceof AlreadyServing) && (error as NodeJS.ErrnoException).code !== "EADDRINUSE") throw error;
-      if (Date.now() >= deadline) throw new WriterBusy(`yaacd still owns ${path.dirname(runDir)} and has not finished stopping`);
+      const now = performance.now();
+      const sealing = waitMs > 0 ? previousSeal(runDir) : undefined;
+      if (sealing) {
+        const estimate = 12_000 + (sealing.total - sealing.done) * 60;
+        deadline = Math.max(deadline, began + Math.min(sealWaitMs, estimate));
+        if (now >= deadline) throw new SealBusy(sealingRefusal(sealing));
+        if (now - lastReport >= 1000) {
+          onSealing?.(sealing);
+          lastReport = now;
+        }
+      } else if (now >= deadline) {
+        throw new WriterBusy(`yaacd still owns ${path.dirname(runDir)} and has not finished stopping`);
+      }
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
   }
@@ -240,7 +291,7 @@ export async function withOfflineWriter<T>(socket: string, runDir: string, apply
   return withStartupLock(runDir, async () => {
     let claim: net.Server;
     try {
-      claim = await claimWriter(runDir, Date.now());
+      claim = await claimWriter(runDir, 0);
     } catch (error) {
       if (!(error instanceof WriterBusy)) throw error;
       const pid = recoveryBytes(path.join(runDir, "yaacd.pid"))?.toString("ascii").trim();
@@ -263,17 +314,20 @@ export async function withOfflineWriter<T>(socket: string, runDir: string, apply
  */
 export async function listenExclusive(
   socket: string, runDir: string, onConnection: (s: net.Socket) => void, waitMs = PREVIOUS_EXIT_WAIT_MS,
-): Promise<{ server: net.Server; release: () => Promise<void> }> {
+  onSealing?: (progress: SealProgress) => void, sealWaitMs = UPGRADE_SEAL_WAIT_MS,
+): Promise<{ server: net.Server; release: () => Promise<void>; reportSealing: (progress: SealProgress) => void }> {
   const windows = process.platform === "win32";
   ensurePrivateDir(path.dirname(runDir));
   ensurePrivateDir(runDir);
   if (!windows) ensurePrivateDir(path.dirname(socket));
-  return withStartupLock(runDir, async () => {
-    if (await isServing(socket)) throw new AlreadyServing(`a yaacd is already serving on ${socket}`);
-    const deadline = Date.now() + waitMs;
-    const claim = await claimWriter(runDir, deadline);
-    try {
-      await waitForLegacyWriter(runDir, deadline);
+  if (await isServing(socket)) throw new AlreadyServing(`a yaacd is already serving on ${socket}`);
+  // The kernel claim serializes current builds during the wait. Do not hold the legacy
+  // startup lock across a multi-second seal, which can outlive its stale-lock threshold.
+  const claim = await claimWriter(runDir, waitMs, onSealing, sealWaitMs);
+  try {
+    return await withStartupLock(runDir, async () => {
+      if (await isServing(socket)) throw new AlreadyServing(`a yaacd is already serving on ${socket}`);
+      await waitForLegacyWriter(runDir, Date.now() + waitMs);
       if (!windows) await removeStaleSocket(socket);
       const key = windows ? pipeKey(socket, true) : undefined;
       const server = key
@@ -282,17 +336,17 @@ export async function listenExclusive(
       await bindPrivate(server, socket);
       try {
         if (!windows) fs.chmodSync(socket, 0o600);
-        publishOwner(runDir);
-        return { server, release: () => closeServer(claim) };
+        const reportSealing = publishOwner(runDir);
+        return { server, release: () => closeServer(claim), reportSealing };
       } catch (error) {
         server.close();
         throw error;
       }
-    } catch (error) {
-      await closeServer(claim);
-      throw error;
-    }
-  });
+    });
+  } catch (error) {
+    await closeServer(claim);
+    throw error;
+  }
 }
 
 async function bindPrivate(server: net.Server, address: string): Promise<void> {

@@ -601,6 +601,13 @@ ssh/wsl/local child ──► yaacd connect   (a small stdio ⇄ socket bridge)
 `yaacd connect` attaches to the running daemon, starting it first if needed. This is the same
 shape Codex itself uses.
 
+If the previous daemon is sealing inherited journals after an upgrade, the successor waits
+for its writer claim. It reports `yaacd startup sealing: N/M` on standard error while it waits.
+The wait scales with the remaining work and caps at 35 seconds, leaving room to initialize
+within the release hub's 45-second silence limit. The release window shows Connecting… while
+the bridge waits. An expired wait reports the completed and total journals and asks the user
+to connect again. The hub pauses reconnects on that refusal.
+
 **Umask.** Stage 0 runs under `umask 077`, so what it installs stays private, and passes the
 user's previous umask on in `YAAC_USER_UMASK`. `yaacd serve` restores it before it starts
 anything, so the harnesses, terminals and `!` commands it launches create files as the user's
