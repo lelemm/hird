@@ -313,6 +313,8 @@ Fence captured provider calls with the same generation primitive as storage. An 
 answer that never reached the adapter returns to the pending request state during shutdown.
 Serialize mesh permission decisions per root. A prepared request snapshot carries the data
 for recovery, and the journal resolution authorizes applying its root update once.
+Keep complete tool-output revisions until the published journal and its trim checkpoint no
+longer reference them and no publication or reader can still use them.
 
 **Proposed.** Include local window pump and frame aggregates in the existing Troubleshoot
 report.

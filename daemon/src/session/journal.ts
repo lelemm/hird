@@ -155,6 +155,8 @@ export class Journal {
   private writes = 0;
   private readonly notifications: JournalEntry[] = [];
   private notifying = false;
+  private outputReclaimSafe = false;
+  private readonly rewriteListeners = new Set<() => void>();
 
   private constructor(
     readonly dir: string,
@@ -212,6 +214,7 @@ export class Journal {
       const fallbackSealed = previousSeal !== undefined && previousSeal.fallback === replayInode(fallbackFile);
       const verifiedCheckpoint = !created && shutdownAcks !== undefined && cleanOpen && opts.trustPreviousSeal !== false &&
         primarySealed && fallbackSealed;
+      j.outputReclaimSafe = created || verifiedCheckpoint;
       j.inheritedSeal = dirtyRecovery || (!created && cleanOpen && !verifiedCheckpoint);
       if (dirtyRecovery) {
         // Inode stamps follow their data barriers, even if the predecessor died before
@@ -429,6 +432,21 @@ export class Journal {
     const latest = this.list.findLast(({ event }) => "item" in event && event.item.kind === "toolCall" && event.item.id === itemId);
     if (latest) return latest.meta?.output;
     return this.meta.outputs && Object.hasOwn(this.meta.outputs, itemId) ? this.meta.outputs[itemId] : undefined;
+  }
+
+  get mayReclaimOutputs(): boolean {
+    return this.outputReclaimSafe && !this.hasUncommittedEntries && !this.unpublishedName && this.unsyncedFiles.size === 0;
+  }
+
+  *outputReferences(): IterableIterator<[string, OutputReference]> {
+    yield* Object.entries(this.meta.outputs ?? {});
+    for (const { event, meta } of this.list) {
+      if (meta?.output && "item" in event && event.item.kind === "toolCall") yield [event.item.id, meta.output];
+    }
+  }
+
+  onPublishedRewrite(listener: () => void): void {
+    this.rewriteListeners.add(listener);
   }
 
   onAppend(listener: (entry: JournalEntry) => void): () => void {
@@ -910,6 +928,10 @@ export class Journal {
       this.rewriteFailing = false;
       this.opts.log?.(`journal ${this.dir}: rewriting works again`);
     }
+    if (published && !this.usingFallback && !this.unpublishedName) {
+      this.outputReclaimSafe = true;
+      for (const listener of this.rewriteListeners) listener();
+    }
     return swapped;
   }
 
@@ -1020,6 +1042,7 @@ export class Journal {
       await persistence.replaceStream(this.metaFile, this.inheritedSeal ? "journal inherited metadata" : "journal/meta.json", [JSON.stringify(this.metadataForClose())]);
       this.unsyncedFiles.clear();
       this.unpublishedName = false;
+      this.outputReclaimSafe = true;
       return true;
     } catch (error) {
       this.opts.log?.(`journal ${this.dir}: could not seal replay: ${(error as Error).message}`);
@@ -1043,6 +1066,7 @@ export class Journal {
       writeJsonAtomic(this.metaFile, this.metadataForClose());
       this.unpublishedName = true;
       this.syncNames();
+      this.outputReclaimSafe = true;
       return true;
     } catch (error) {
       this.opts.log?.(`journal ${this.dir}: could not seal the journal for clean restart: ${(error as Error).message}`);

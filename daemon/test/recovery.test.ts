@@ -186,6 +186,67 @@ for (const dirty of [false, true]) {
   });
 }
 
+test("reclaiming superseded output keeps referenced and in-flight revisions", async (t) => {
+  const home = tmpHome();
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  let d = await startDaemon(home);
+  let c = await client(d);
+  const staged = gate();
+  const release = gate();
+  const replace = Persistence.prototype.replaceStream;
+  try {
+    const { threadId, turnId } = await startThread(c, "/fake say ready");
+    const rt = d.core.thread(threadId)!;
+    await until(() => !rt.activeTurn);
+    const tool = { id: "reclaim-spool", kind: "toolCall", tool: "command", title: "fixture", turnId, status: "inProgress" } as const;
+    const update = (bytes: number) => fakeOf(d).events.emit({ type: "itemUpdated", thread: rt.record.native, item: { ...tool, output: "A".repeat(bytes) } });
+    const dir = path.join(rt.dir, "outputs");
+    const journal = rt.journal!;
+    for (let i = 0; i < 6; i++) {
+      const bytes = 40000 + i * 4096;
+      update(bytes);
+      await until(() => journal.outputReference(tool.id)?.bytes === bytes, "full revision to commit");
+    }
+    assert.equal(fs.readdirSync(dir).length, 6, "retained events can still refer to those versions");
+    let pendingFile = "";
+    Persistence.prototype.replaceStream = async function(file, kind, parts) {
+      await replace.call(this, file, kind, parts);
+      if (kind === "tool output spool") {
+        pendingFile = file;
+        staged.resolve();
+        await release.promise;
+      }
+    };
+    update(75000);
+    await staged.promise;
+    const stagedBytes = fs.readdirSync(dir).reduce((sum, name) => sum + fs.statSync(path.join(dir, name)).size, 0);
+    await journal.drain();
+    journal.trimThrough(journal.headSeq);
+    await until(() => d.core.outputSpoolBytes === stagedBytes, "maintenance to account for the held revision");
+    assert.ok(fs.existsSync(pendingFile));
+    release.resolve();
+    await until(() => journal.outputReference(tool.id)?.bytes === 75000, "held revision to commit");
+    await journal.drain();
+    journal.trimThrough(journal.headSeq);
+    await until(() => fs.readdirSync(dir).length === 1, "obsolete versions to be reclaimed");
+    assert.equal(d.core.outputSpoolBytes, 75000);
+    await c.close();
+    await d.stop("seal tool output reclamation");
+    assert.match(readLoadReport(home), /output spool retained bytes=75000/);
+    d = await startDaemon(home);
+    c = await client(d);
+    const latest = await c.request("item/read", { threadId, itemId: tool.id, offset: 74998, maxBytes: 6 });
+    assert.equal(latest.totalBytes, 75000);
+    assert.equal(latest.data, "AA");
+    assert.equal(fs.readdirSync(dir).length, 1);
+  } finally {
+    release.resolve();
+    Persistence.prototype.replaceStream = replace;
+    await c.close();
+    await d.stop("test cleanup");
+  }
+});
+
 test("a reused image must match its durable blob before returning an upload reference", (t) => {
   const dir = tmpHome();
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));

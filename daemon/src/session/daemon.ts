@@ -534,6 +534,7 @@ export class Daemon implements FrozenCoreHost {
       `runtime: Node ${process.versions.node}`,
       "mesh downgrade: stop this build cleanly before starting an older daemon",
       `running turns=${b.runningTurns} pending requests=${b.pendingRequests} open journals=${openJournals} journal bytes=${journalBytes} acknowledged bytes retained=${acknowledgedBytes} mesh records=${this.mesh.store.size}`,
+      `output spool retained bytes=${this.core.outputSpoolBytes}`,
       this.inheritedSealProgress ?? `inherited journal seals pending: ${inheritedJournals}`,
       ...[...this.hosts].slice(0, 32).map((host, i) => `connection ${i + 1}: ${JSON.stringify(host.transportLoad())}`),
     ];

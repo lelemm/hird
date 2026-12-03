@@ -405,6 +405,12 @@ export class Core {
   private readonly threadViews = new WeakMap<ThreadRuntime, CommittedThreadView>();
   private readonly deferredIndex = new WeakSet<ThreadRuntime>();
   private readonly scheduledIndex = new WeakSet<ThreadRuntime>();
+  private readonly spoolFilesSeen = new WeakSet<ThreadRuntime>();
+  private readonly spoolSweepDue = new Set<ThreadRuntime>();
+  private readonly spoolSweepDeferred = new Set<ThreadRuntime>();
+  private readonly spoolSizes = new Map<string, number>();
+  private readonly spoolMeasuredAt = new WeakMap<ThreadRuntime, number>();
+  private spoolSweep?: Promise<void>;
   private readonly turnBegins = new WeakMap<ThreadRuntime, { turnId: TurnId; committed: Promise<void>; settled: boolean; published: boolean }>();
   private readonly requestWrites = new WeakMap<ThreadRuntime, Promise<unknown>>();
   private readonly requestConfirmations = new WeakMap<RequestRecord, Promise<void>>();
@@ -544,6 +550,7 @@ export class Core {
     await this.reconcileAfterRestart();
     await this.channels.restore();
     await this.scanAll();
+    for (const rt of this.threads.values()) this.scheduleOutputSweep(rt);
     // Queued user messages are delivered with no window attached.
     for (const rt of this.allThreads()) if (rt.userQueue.length > 0) this.pump(rt);
     void this.refreshProjectRepos().catch((error) => this.opts.log(`could not refresh project repositories: ${error}`));
@@ -1813,9 +1820,13 @@ export class Core {
   private journalOf(rt: ThreadRuntime) {
     const journal = rt.openJournal(this.opts.journal, false);
     if (!this.attachedJournals.has(rt)) {
-      journal.onAppend(({ event }) => {
+      journal.onAppend(({ event, meta }) => {
         rt.projection?.apply(event);
         this.applyJournalView(rt, event);
+        if (meta?.output) {
+          this.spoolFilesSeen.add(rt);
+          this.measureOutputs(rt);
+        }
         for (const client of this.clients) client.wake(rt.id);
         if (!journal.hasUncommittedEntries && this.deferredIndex.has(rt) && !this.scheduledIndex.has(rt)) {
           // Settle runtime state that belongs to the just-published batch before indexing.
@@ -1825,6 +1836,9 @@ export class Core {
             if (this.deferredIndex.has(rt) && !this.closing) this.updateIndex(rt);
           });
         }
+      });
+      journal.onPublishedRewrite(() => {
+        if (this.spoolFilesSeen.has(rt)) this.scheduleOutputSweep(rt);
       });
       this.attachedJournals.add(rt);
     }
@@ -4692,6 +4706,9 @@ export class Core {
     this.calls.endThread(rt.id, "The thread was removed.");
     for (const rec of rt.requests.values()) this.questionWaiters.get(rec)?.(null);
     rt.deleted = true;
+    this.spoolSweepDue.delete(rt);
+    this.spoolSweepDeferred.delete(rt);
+    this.spoolSizes.delete(rt.id);
     for (const w of rt.queue.splice(0)) w.reject(rpc("thread_not_found", "the thread was deleted"));
     if (rt.flushTimer) clearTimeout(rt.flushTimer);
     await this.requestWrites.get(rt)?.catch(() => {});
@@ -4769,7 +4786,9 @@ export class Core {
       if (key !== undefined) {
         this.providerTails.set(key, pending);
         void pending.then(() => {
-          if (this.providerTails.get(key) === pending) this.providerTails.delete(key);
+          if (this.providerTails.get(key) !== pending) return;
+          this.providerTails.delete(key);
+          if (rt?.journal?.mayReclaimOutputs && this.spoolSweepDeferred.has(rt)) this.scheduleOutputSweep(rt);
         });
       }
       return pending;
@@ -5072,6 +5091,76 @@ export class Core {
     return path.join(rt.dir, "outputs", `${name}${version ? `.${sha256Hex(version).slice(0, 32)}` : ""}.out`);
   }
 
+  get outputSpoolBytes(): number {
+    let bytes = 0;
+    for (const value of this.spoolSizes.values()) bytes += value;
+    return bytes;
+  }
+
+  private measureOutputs(rt: ThreadRuntime): void {
+    if (Date.now() - (this.spoolMeasuredAt.get(rt) ?? 0) >= 5000) this.scheduleOutputSweep(rt);
+  }
+
+  private scheduleOutputSweep(rt: ThreadRuntime): void {
+    this.spoolSweepDue.add(rt);
+    if (this.spoolSweep || this.admissionStopped) return;
+    this.spoolSweep = new Promise<void>((resolve) => setImmediate(resolve)).then(async () => {
+      for (const thread of this.spoolSweepDue) {
+        if (this.admissionStopped) break;
+        this.spoolSweepDue.delete(thread);
+        await this.sweepOutputs(thread);
+      }
+    }).finally(() => { this.spoolSweep = undefined; });
+  }
+
+  private async sweepOutputs(rt: ThreadRuntime): Promise<void> {
+    try {
+      this.spoolMeasuredAt.set(rt, Date.now());
+      await this.opts.persistence.runMaintenance(async () => {
+        const dir = path.join(rt.dir, "outputs");
+        const entries = await fs.promises.readdir(dir).catch((error: NodeJS.ErrnoException) => {
+          if (error.code === "ENOENT") return [];
+          throw error;
+        });
+        if (entries.length) this.spoolFilesSeen.add(rt);
+        let bytes = 0;
+        let deferred = false;
+        for (let start = 0; start < entries.length; start += 64) {
+          if (start) await new Promise<void>((resolve) => setImmediate(resolve));
+          const journal = rt.journal;
+          const mayReclaim = !rt.deleted && journal?.mayReclaimOutputs && !rt.projectionLoading
+            && !this.providerTails.has(this.nativeKey(rt.record.instance, rt.record.native));
+          const keep = new Set<string>();
+          if (mayReclaim) {
+            for (const [id, reference] of journal.outputReferences()) keep.add(this.outputFile(rt, id, reference.version));
+            for (const [id, version] of rt.nativeOutputVersions) keep.add(this.outputFile(rt, id, version));
+            for (const track of rt.outputs.values()) keep.add(track.file);
+          }
+          for (const name of entries.slice(start, start + 64)) {
+            const file = path.join(dir, name);
+            const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+            if (!stat?.isFile()) continue;
+            // Legacy unversioned spools can be named implicitly by older transcript items.
+            const versioned = /^[0-9a-f]{32}\.[0-9a-f]{32}\.out(?:\.tmp-\d+-[0-9a-f]{8})?$/.test(name);
+            if (mayReclaim && versioned && !keep.has(file)) {
+              this.opts.persistence.assertWritable("tool output reclamation");
+              fs.unlinkSync(file);
+            } else {
+              bytes += stat.size;
+              if (versioned && !mayReclaim) deferred = true;
+            }
+          }
+        }
+        if (bytes && !rt.deleted) this.spoolSizes.set(rt.id, bytes);
+        else this.spoolSizes.delete(rt.id);
+        if (deferred) this.spoolSweepDeferred.add(rt);
+        else this.spoolSweepDeferred.delete(rt);
+      });
+    } catch (error) {
+      this.opts.log(`thread ${rt.id}: could not inspect or reclaim output spools: ${error}`);
+    }
+  }
+
   /** Records streamed output; returns the part that still fits the inline head. */
   private trackOutput(rt: ThreadRuntime, itemId: string, delta: string): string {
     this.opts.persistence.assertWritable("tool output spool");
@@ -5091,6 +5180,8 @@ export class Core {
       throw error;
     }
     t.bytes += bytes.length;
+    this.spoolFilesSeen.add(rt);
+    this.measureOutputs(rt);
     if (t.headBytes >= OUTPUT_HEAD_BYTES) {
       t.truncated = true;
       return "";
@@ -5297,6 +5388,7 @@ export class Core {
   /** Release files opened before recovery failed, without writing a clean checkpoint. */
   async abandonRecovery(): Promise<void> {
     await this.quiesce();
+    await this.spoolSweep;
     this.terminals.shutdown();
     this.voice.shutdown();
     this.calls.shutdown();
@@ -5344,6 +5436,7 @@ export class Core {
    */
   async close(onInheritedProgress?: (done: number, total: number) => void): Promise<{ clean: boolean; legacyReplaySafe: boolean }> {
     const providersQuiesced = await this.quiesce();
+    await this.spoolSweep;
     if (!(await within(this.gitStatus.idle().catch(() => {}), CLOSE_GIT_WAIT_MS))) {
       this.opts.log(`stop: git status still computing after ${CLOSE_GIT_WAIT_MS} ms; not waiting for it`);
     }
@@ -5399,6 +5492,9 @@ export class Core {
       await Promise.all([seal(), seal()]);
     }
     await Promise.all(ackCheckpoints);
+    for (const rt of new Set([...this.spoolSweepDue, ...this.spoolSweepDeferred])) {
+      if (this.spoolFilesSeen.has(rt) && !rt.deleted) await this.sweepOutputs(rt);
+    }
     try {
       syncDirectory(this.threadsDir);
     } catch (error) {
