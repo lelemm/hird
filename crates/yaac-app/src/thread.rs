@@ -319,7 +319,7 @@ fn header_view(ui: &mut egui::Ui, p: &Palette, key: &ThreadKey, h: &HeaderView, 
             }
             let response = crate::ux::quiet_link(ui, p, DETAILS, text::CAPTION.size);
             crate::ux_side::record_visible(ui, "thread.details", crate::ux::Painted::same(response.rect));
-            let popup = if crate::ux_side::forced("thread.details").open {
+            let popup = if crate::ux::with_forced(ui.ctx(), "thread.details", Default::default()).open {
                 egui::Popup::from_response(&response).open(true).kind(egui::PopupKind::Menu)
             } else {
                 egui::Popup::menu(&response)

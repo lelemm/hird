@@ -802,6 +802,11 @@ impl Shots {
                 self.display_before_fixture = Some(app.display.clone());
             }
             setup(app, id);
+            // At 480 points only one decision row fits. Capture that row at the same
+            // offset in both themes. The live keyboard fixtures let focus drive scrolling.
+            if id == "narrow-720x480-notices" {
+                app.ui.timeline.force_inset = Some(yaac_core::history::Anchor { item: "f5".into(), offset: 258.0 });
+            }
             // Forced hover and focus (scene variants) reach the painters through the context.
             let forced = app.ui.forced.clone();
             ctx.data_mut(|d| d.insert_temp(egui::Id::unique(crate::ux::FORCED), forced));

@@ -5447,7 +5447,7 @@ pub(crate) mod tests {
     #[test]
     fn narrow_strip_drawer_restores_each_opener_and_preserves_the_saved_sidebar() {
         crate::anchors::enable(true);
-        for (width, trigger) in [(960.0, "expand"), (999.0, "search")] {
+        for (width, trigger) in [(720.0, "expand"), (720.0, "search"), (959.0, "expand"), (999.0, "search")] {
             let ctx = egui::Context::default();
             let mut app = demo_app(&ctx);
             app.ui.layout_size = Some(egui::vec2(width, 600.0));
