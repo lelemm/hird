@@ -3974,17 +3974,21 @@ pub(crate) mod tests {
     /// An integrator's Deploy dialog in the inbox (Environment required, a one-line Note, a
     /// checkbox, Deploy), open on the host.
     fn open_deploy(app: &mut YaacApp) -> yaac_protocol::TargetId {
+        open_inbox(app, "Deploy", &serde_json::json!({ "type": "column", "children": [
+            { "type": "text", "text": "Ship the build?" },
+            { "type": "select", "id": "env", "label": "Environment", "required": true,
+              "options": [{ "value": "prod", "label": "Production" }, { "value": "stage", "label": "Staging" }] },
+            { "type": "textInput", "id": "note", "label": "Note" },
+            { "type": "checkbox", "id": "notify", "label": "Notify" },
+            { "type": "button", "id": "go", "label": "Deploy", "kind": "primary" } ] }))
+    }
+
+    /// An integrator's dialog `title` with `layout`, request d1 in the inbox, open on the host.
+    fn open_inbox(app: &mut YaacApp, title: &str, layout: &serde_json::Value) -> yaac_protocol::TargetId {
         app.apply(vec![Action::Open(threads::fix())]);
         let target = app.client.state.targets[0].entry.id.clone();
-        let request = serde_json::json!({ "requestId": "d1", "state": "pending", "requestKind": "dialog", "title": "Deploy",
-            "source": { "channelId": "c1", "name": "deployer" }, "channelOpen": true,
-            "layout": { "type": "column", "children": [
-                { "type": "text", "text": "Ship the build?" },
-                { "type": "select", "id": "env", "label": "Environment", "required": true,
-                  "options": [{ "value": "prod", "label": "Production" }, { "value": "stage", "label": "Staging" }] },
-                { "type": "textInput", "id": "note", "label": "Note" },
-                { "type": "checkbox", "id": "notify", "label": "Notify" },
-                { "type": "button", "id": "go", "label": "Deploy", "kind": "primary" } ] } });
+        let request = serde_json::json!({ "requestId": "d1", "state": "pending", "requestKind": "dialog", "title": title,
+            "source": { "channelId": "c1", "name": "deployer" }, "channelOpen": true, "layout": layout });
         app.client.state.inbox.replace(serde_json::from_value(serde_json::json!({ "target": target, "requests": [request], "channels": [{ "channelId": "c1", "name": "deployer", "connected": true }] })).unwrap());
         app.ui.inbox_dialog = Some((target.clone(), "d1".into()));
         target
@@ -4068,6 +4072,60 @@ pub(crate) mod tests {
         keys(&ctx, &mut app, vec![]);
         keys(&ctx, &mut app, vec![press(Key::Enter, Modifiers::NONE)]);
         assert_eq!(requests(&app, "inbox/respond"), 1, "and only once");
+    }
+
+    /// Review 2, round 4, item 3: an optional part this build cannot read, required by one
+    /// button's own `requires` (and that button not submitting): neither Enter nor Space on it
+    /// sends anything; it says why; Dismiss still answers.
+    #[test]
+    fn a_button_requiring_an_unknown_part_sends_nothing() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = demo_app(&ctx);
+        open_inbox(&mut app, "Pick a cluster", &serde_json::json!({ "type": "column", "children": [
+            { "type": "clusterPicker", "id": "cluster", "label": "Cluster" },
+            { "type": "button", "id": "pick", "label": "Use this cluster", "kind": "primary", "submit": false, "requires": ["cluster"] } ] }));
+        for _ in 0..3 {
+            keys(&ctx, &mut app, vec![]);
+        }
+        assert!(dialog_focus(&ctx, "inbox", "action.b:pick"), "no input it can use: it opens on its primary");
+        keys(&ctx, &mut app, vec![press(Key::Enter, Modifiers::NONE)]);
+        keys(&ctx, &mut app, vec![press(Key::Space, Modifiers::NONE)]);
+        assert_eq!(requests(&app, "inbox/respond"), 0, "nothing the daemon would refuse leaves the app");
+        let tree = accesskit_frame(&ctx, &mut app);
+        let pick = tree.nodes.iter().find(|(_, n)| n.label() == Some("Use this cluster")).map(|(_, n)| n.clone()).expect("the button");
+        assert!(pick.is_disabled() && pick.placeholder() == Some(format!("{} to be answered", yaac_core::dialogs::NEWER_YAAC).as_str()), "{pick:?}");
+        // Use this cluster → Dismiss.
+        keys(&ctx, &mut app, vec![press(Key::Tab, Modifiers::NONE)]);
+        keys(&ctx, &mut app, vec![press(Key::Space, Modifiers::NONE)]);
+        assert_eq!(requests(&app, "inbox/respond"), 1, "Dismiss still answers (a cancellation)");
+    }
+
+    /// Review 2, round 4, item 4: a disabled input before the first editable one takes neither
+    /// the opening focus nor a Tab stop: the dialog opens on Note, typing and Enter send once.
+    #[test]
+    fn the_opening_focus_skips_a_disabled_input() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        let target = open_inbox(&mut app, "Hand over", &serde_json::json!({ "type": "column", "children": [
+            { "type": "textInput", "id": "owner", "label": "Owner", "default": "ops", "disabled": true },
+            { "type": "textInput", "id": "note", "label": "Note", "required": true },
+            { "type": "button", "id": "go", "label": "Hand over", "kind": "primary" } ] }));
+        for _ in 0..3 {
+            keys(&ctx, &mut app, vec![]);
+        }
+        // Tab from Note goes to Hand over, Dismiss, Later, and back to Note — never Owner.
+        let first = ctx.memory(|m| m.focused());
+        let mut seen = Vec::new();
+        for _ in 0..4 {
+            keys(&ctx, &mut app, vec![press(Key::Tab, Modifiers::NONE)]);
+            seen.push(ctx.memory(|m| m.focused()));
+        }
+        assert_eq!(seen[3], first, "four stops: Note, Hand over, Dismiss, Later: {seen:?}");
+        keys(&ctx, &mut app, vec![egui::Event::Text("on call until Friday".into()), press(Key::Enter, Modifiers::NONE)]);
+        assert_eq!(requests(&app, "inbox/respond"), 1, "the opening focus was Note");
+        let sent = deploy_answer(&app, &target).expect("sent");
+        assert!(sent.contains("Note: on call until Friday"), "{sent}");
     }
 
     /// Review 2, round 3, item 2: an integrator dialog with five buttons of its own wraps its

@@ -46,7 +46,8 @@ impl Walk<'_> {
     /// (`name`, its label — the value, if any, is the node's own); in the host, its anchor
     /// (`<dialog>.field.<input id>`).
     fn note(&mut self, ui: &Ui, resp: &egui::Response, kind: EmbedKind, name: &str, part: Option<&str>) {
-        self.focus.push(EmbeddedControl { id: resp.id, kind, name: name.to_owned() });
+        let enabled = resp.enabled() && resp.sense.is_focusable();
+        self.focus.push(EmbeddedControl { id: resp.id, kind, name: name.to_owned(), enabled });
         if !name.is_empty() {
             let label = name.to_owned();
             ui.ctx().accesskit_node_builder(resp.id, |b| b.set_label(label));
@@ -161,6 +162,10 @@ fn text_field(ui: &mut Ui, w: &mut Walk<'_>, id: &str, name: &str, draft: &mut D
     let st = Interaction { hovered: hover.hovered(), invalid: w.problem(draft, id).is_some(), disabled: !enabled, ..Interaction::default() };
     let resp = ui.add_enabled_ui(enabled, |ui| ux_dialog::edit_text_with(ui, w.p, rect, wid, &mut s, hint, lines, st, secret)).inner;
     w.note(ui, &resp, EmbedKind::Field { lines }, name, Some(id));
+    // Its anchor: the painted field, the editor inside it the hit.
+    if let Some(prefix) = &w.anchor {
+        crate::anchors::record(ui.ctx(), format!("{prefix}.field.{id}"), crate::anchors::Anchor { visual: rect, hit: Some(resp.rect), text: None });
+    }
     if resp.changed() {
         draft.set(id, DraftValue::Text(s));
     }
