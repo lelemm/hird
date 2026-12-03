@@ -411,6 +411,11 @@ export class InputOutcomeUnknown extends Error {}
 export class PeerInputDenied extends Error {}
 
 /** What a provider implements inside yaacd. */
+export interface TurnProbeScope {
+  storeKey: string;
+  ownedTurn?: TurnId;
+}
+
 export interface HarnessProvider {
   /** A one-shot text explanation with no durable harness conversation. */
   troubleshoot?(model: string, command: string, options: { cwd: string; effort: string; instructions: string }, signal: AbortSignal): Promise<string | null>;
@@ -481,9 +486,9 @@ export interface HarnessProvider {
    * to tell a turn that survived from one that died with the old process. Return null only
    * when the provider has confirmed no turn is running. Reject when the state is unknown.
    */
-  runningTurn?(thread: NativeId, expectedOwnedTurn?: TurnId): Promise<TurnId | null>;
+  runningTurn?(thread: NativeId, scope?: TurnProbeScope): Promise<TurnId | null>;
   /** Positive evidence of interruption for a turn that ended during daemon downtime. */
-  wasTurnInterrupted?(thread: NativeId, turn: TurnId): Promise<boolean>;
+  wasTurnInterrupted?(thread: NativeId, turn: TurnId, expectedStore?: string): Promise<boolean>;
 
   // Optional — presence must match the declared capabilities.
   forkThread?(thread: NativeId, opts: ForkOptions): Promise<NativeId>;

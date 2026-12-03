@@ -269,6 +269,9 @@ holds the new name's next operation behind its publication barrier.
 outcomes. Use ordered streamed replacements for growing project snapshots. A failed barrier
 after rename leaves an uncertain outcome. A verified YAAC journaled turn may restore missing
 Codex ownership only when its bound store and the backend's live turn identity both match.
+Verify the binding before querying a recovered turn. Keep turns unclassified and approvals
+pending while ownership or store identity is uncertain. Scope persisted ownership to its
+verified store and deduplicate restart subscriptions on each connection.
 
 **Proposed.** Keep admitted work attached to a daemon's writer claim even after its transport
 disconnects. At shutdown, drain it and keep receiving provider events through detachment.

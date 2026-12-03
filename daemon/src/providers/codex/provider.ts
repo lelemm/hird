@@ -39,6 +39,7 @@ import { recoveryJson, recoveryObject, RecoveryError } from "../../util/recovery
 import { QUESTION_INSTRUCTIONS, QUESTION_SERVER_NAME, QUESTION_TIMEOUT_SECS } from "../../mesh/user-questions.js";
 import type {
   ExternalControl,
+  TurnProbeScope,
   FolderTrustOutcome,
   ForkOptions,
   HarnessProvider,
@@ -290,6 +291,7 @@ interface LiveRequest {
 interface PersistedState {
   /** Running turns yaacd started, by thread: lets `runningTurn` adopt a turn after a restart. */
   ownTurns: Record<string, string>;
+  storeKey?: string;
 }
 
 export class ThreadInUseError extends Error {}
@@ -332,11 +334,13 @@ export class CodexProvider implements HarnessProvider {
   private reconnectTimer: NodeJS.Timeout | null = null;
   private reconnectDelay: number;
   private disposed = false;
+  private storeChanged = false;
   private readonly stateFile: string;
   private readonly persistence: Persistence;
   private publishAncestors = true;
   private backgroundSaveFailed: unknown;
   private persisted: PersistedState;
+  private readonly recovering = new Map<NativeId, { conn: CodexConnection; turn: TurnId; done: Promise<void> }>();
   /** The account and its rate-limit windows (D161). */
   private readonly limits = new CodexRateLimits((report) => this.emit({ type: "rateLimitsChanged", report }));
 
@@ -351,6 +355,7 @@ export class CodexProvider implements HarnessProvider {
     this.persistence = ctx.persistence ?? new Persistence(ctx.log);
     const persisted = recoveryJson<PersistedState>(this.stateFile);
     if (persisted !== undefined && (!recoveryObject(persisted) || !recoveryObject(persisted.ownTurns) ||
+      (persisted.storeKey !== undefined && typeof persisted.storeKey !== "string") ||
       Object.values(persisted.ownTurns).some((turn) => typeof turn !== "string"))) {
       throw new RecoveryError(this.stateFile, "invalid Codex ownership snapshot");
     }
@@ -442,8 +447,24 @@ export class CodexProvider implements HarnessProvider {
     }
   }
 
+  private connectionStore(conn: CodexConnection, expected?: string): string | null {
+    if (conn !== this.conn || !conn.isOpen) throw new Error("the Codex connection changed during recovery");
+    const home = this.init?.codexHome;
+    const actual = home ? storeKey(home) : null;
+    if (expected !== undefined && actual !== expected) throw new Error("the current Codex store does not match the bound thread store");
+    return actual;
+  }
+
+  private markOwned(native: NativeId, turn: TurnId): void {
+    const actual = this.conn && this.connectionStore(this.conn);
+    if (!actual) throw new Error("Codex did not identify its thread store");
+    if (this.persisted.storeKey !== actual) this.persisted = { storeKey: actual, ownTurns: {} };
+    this.persisted.ownTurns[native] = turn;
+  }
+
   private async ensure(): Promise<CodexConnection> {
     if (this.disposed) throw new Error("the Codex provider was disposed");
+    if (this.storeChanged) throw new Error("the connected Codex store changed; reconnect the provider instance to verify its store");
     if (this.conn?.isOpen) return this.conn;
     if (this.connecting) return this.connecting;
     this.connecting = this.connect().finally(() => {
@@ -477,6 +498,15 @@ export class CodexProvider implements HarnessProvider {
       throw new Error("the Codex provider was disposed");
     }
     const before = this.init;
+    if (before?.codexHome && (!init.codexHome || storeKey(before.codexHome) !== storeKey(init.codexHome))) {
+      this.storeChanged = true;
+      const message = "the connected Codex store changed; reconnect the provider instance to verify its store";
+      this.lastFailure = { status: "unreachable", message };
+      conn.close();
+      this.resubscribe.clear();
+      this.emit({ type: "descriptorChanged" });
+      throw new Error(message);
+    }
     this.init = init;
     this.lastFailure = null;
     this.conn = conn;
@@ -512,7 +542,7 @@ export class CodexProvider implements HarnessProvider {
   private resubscribe = new Set<NativeId>();
 
   private scheduleReconnect(): void {
-    if (this.disposed || this.reconnectTimer) return;
+    if (this.disposed || this.storeChanged || this.reconnectTimer) return;
     const delay = this.reconnectDelay;
     this.reconnectDelay = Math.min(delay * 2, this.options.reconnectMaxMs ?? 10_000);
     this.reconnectTimer = setTimeout(() => {
@@ -619,9 +649,10 @@ export class CodexProvider implements HarnessProvider {
     this.emit({ type: "controlChanged", thread: st.native, control: c });
   }
 
-  private async readThreadMeta(native: NativeId): Promise<Thread> {
-    const conn = await this.ensure();
+  private async readThreadMeta(native: NativeId, connection?: CodexConnection): Promise<Thread> {
+    const conn = connection ?? await this.ensure();
     const r = (await conn.request("thread/read", { threadId: native })) as { thread: Thread };
+    if (r.thread?.id !== native) throw new Error("Codex reported a different native thread id");
     const st = this.state(native);
     if (r.thread.status) st.status = r.thread.status;
     if (r.thread.model !== undefined && (!st.subscribed || !st.model)) st.model = r.thread.model ?? null;
@@ -645,10 +676,11 @@ export class CodexProvider implements HarnessProvider {
   }
 
   /** `thread/resume`: subscribes this connection (rejoins a loaded thread). */
-  private async resume(native: NativeId, model: string | null): Promise<Thread> {
-    const conn = await this.ensure();
+  private async resume(native: NativeId, model: string | null, connection?: CodexConnection): Promise<Thread> {
+    const conn = connection ?? await this.ensure();
     const st = this.state(native);
     const extras = await this.setup({ phase: "resume", thread: native, cwd: st.cwd });
+    this.connectionStore(conn);
     // A moved thread (D144) is resumed in its new folder (`ThreadResumeParams.cwd`).
     const r = (await conn.request("thread/resume", { threadId: native, excludeTurns: true, ...(model ? { model } : {}), ...(st.cwd ? { cwd: st.cwd } : {}), ...extras })) as {
       thread: Thread;
@@ -656,6 +688,8 @@ export class CodexProvider implements HarnessProvider {
       reasoningEffort?: string | null;
       collaborationMode?: { mode: string } | null;
     } & ReportedSettings;
+    this.connectionStore(conn);
+    if (r.thread?.id !== native) throw new Error("Codex resumed a different native thread id");
     st.collaborationMode = r.collaborationMode?.mode ?? st.collaborationMode;
     st.subscribed = true;
     const reported = reportedMode(r);
@@ -1266,7 +1300,7 @@ export class CodexProvider implements HarnessProvider {
     st.turnsSeen.add(turnId);
     st.usageAtStart = st.lastUsage;
     st.plan = null;
-    this.persisted.ownTurns[st.native] = turnId;
+    this.markOwned(st.native, turnId);
     this.save();
     this.emit({ type: "turnStarted", thread: st.native, turnId, origin, at: new Date().toISOString() });
   }
@@ -1404,7 +1438,7 @@ export class CodexProvider implements HarnessProvider {
         sh.answer = answer;
         st.ownTurn = answer;
         st.turnsSeen.add(answer);
-        this.persisted.ownTurns[st.native] = answer;
+        this.markOwned(st.native, answer);
         this.save();
         st.starting = false;
         this.flushHeld(st);
@@ -1420,20 +1454,24 @@ export class CodexProvider implements HarnessProvider {
     return true;
   }
 
-  async wasTurnInterrupted(thread: NativeId, turn: TurnId): Promise<boolean> {
+  async wasTurnInterrupted(thread: NativeId, turn: TurnId, expectedStore?: string): Promise<boolean> {
     const conn = await this.ensure();
+    this.connectionStore(conn, expectedStore);
     const { data } = (await conn.request("thread/turns/list", {
       threadId: thread, limit: 5, sortDirection: "desc",
     }, 4000)) as Paged<Turn>;
     return data.some(t => t.id === turn && t.status === "interrupted");
   }
 
-  async runningTurn(thread: NativeId, expectedOwnedTurn?: TurnId): Promise<TurnId | null> {
+  async runningTurn(thread: NativeId, scope?: TurnProbeScope): Promise<TurnId | null> {
     const conn = await this.ensure();
-    const meta = await this.readThreadMeta(thread);
+    const actual = this.connectionStore(conn, scope?.storeKey);
+    const recorded = actual && this.persisted.storeKey === actual ? this.persisted.ownTurns[thread] : undefined;
+    const meta = await this.readThreadMeta(thread, conn);
+    this.connectionStore(conn, scope?.storeKey);
     const status = meta.status?.type;
     if (status === "idle" || status === "notLoaded") {
-      if (this.persisted.ownTurns[thread]) {
+      if (recorded) {
         delete this.persisted.ownTurns[thread];
         this.save();
       }
@@ -1441,23 +1479,36 @@ export class CodexProvider implements HarnessProvider {
     }
     if (status !== "active") throw new Error("Codex did not report the thread's current status");
     const page = (await conn.request("thread/turns/list", { threadId: thread, limit: 1, sortDirection: "desc" })) as Paged<Turn>;
+    this.connectionStore(conn, scope?.storeKey);
     const turn = page.data?.[0];
     if (!turn?.id || turn.status !== "inProgress") throw new Error("Codex reported an active thread without a running turn id");
-    const st = this.state(thread);
-    const recorded = this.persisted.ownTurns[thread];
-    if (recorded === turn.id || expectedOwnedTurn === turn.id) {
+    if (actual && (scope?.ownedTurn ?? recorded) === turn.id) {
       // Re-establish the ownership name when a verified YAAC journal supplies the same turn
       // that this backend reports running. That also repairs old directory-loss images.
-      if (recorded !== turn.id) {
-        this.persisted.ownTurns[thread] = turn.id;
-        this.save();
-      }
-      await this.resume(thread, null);
-      st.ownTurn = turn.id;
-      st.turnsSeen.add(turn.id);
-      st.ownInputsPending = 0;
+      await this.recoverOwnedTurn(conn, thread, turn.id, recorded === turn.id);
     }
     return turn.id;
+  }
+
+  private recoverOwnedTurn(conn: CodexConnection, native: NativeId, turn: TurnId, named: boolean): Promise<void> {
+    const st = this.state(native);
+    if (st.subscribed && st.ownTurn === turn) return Promise.resolve();
+    const current = this.recovering.get(native);
+    if (current?.conn === conn && current.turn === turn) return current.done;
+    const done = (async () => {
+      if (!named) {
+        this.markOwned(native, turn);
+        this.save();
+      }
+      await this.resume(native, null, conn);
+      st.ownTurn = turn;
+      st.turnsSeen.add(turn);
+      st.ownInputsPending = 0;
+    })().finally(() => {
+      if (this.recovering.get(native)?.done === done) this.recovering.delete(native);
+    });
+    this.recovering.set(native, { conn, turn, done });
+    return done;
   }
 
   // ── Requests ─────────────────────────────────────────────────────────────────────────────
@@ -1902,8 +1953,13 @@ export class CodexProvider implements HarnessProvider {
     if (origin === "user") {
       st.ownTurn = turn.id;
       st.ownOrigin = origin;
-      this.persisted.ownTurns[st.native] = turn.id;
-      this.saveInNotification();
+      try {
+        this.markOwned(st.native, turn.id);
+        this.saveInNotification();
+      } catch (error) {
+        this.backgroundSaveFailed = error;
+        this.ctx.log(`could not record Codex turn ownership: ${error}`);
+      }
     } else {
       st.foreignTurn = turn.id;
       st.lastForeignTurn = turn.id;

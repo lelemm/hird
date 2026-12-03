@@ -920,6 +920,9 @@ Project changes publish a complete snapshot with bounded buffers before returnin
 broadcasting it. Authoritative thread, provider and mesh snapshots also sync their directory
 entries before relying on the new names. Codex may recover a missing ownership entry from a
 YAAC journaled turn when the bound store and live harness both confirm that identity.
+Cold Codex recovery verifies the store binding and a journaled YAAC turn before probing.
+It checks the returned native thread id and joins an owned turn once per connection.
+A mismatched or unreachable backend leaves the original turn and pending requests open.
 
 On shutdown the daemon closes admission, stops scheduling new deliveries and drains accepted
 operations through their outcome. It keeps provider listeners and journals active through

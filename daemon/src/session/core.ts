@@ -662,14 +662,17 @@ export class Core {
       // A durable ending wins over the runtime file, which may have survived a crash
       // between journaling the ending and clearing the runner.
       const end = turn ? journal.entries().findLast(({ event }) => event.type === "turnCompleted" && event.turnId === turn)?.event : undefined;
-      const knownOwn = turn && rt.record.storeKey && this.storeNow(rt.record.instance) === rt.record.storeKey &&
-        journal.entries().some(({ event }) => event.type === "turnStarted" && event.turnId === turn && event.origin !== "external") ? turn : undefined;
-      const running = turn && !end ? await this.probeRunningTurn(rt, NOW_INTERRUPT_WAIT_MS, knownOwn) : undefined;
+      const knownOwn = turn && journal.entries().some(({ event }) => event.type === "turnStarted" && event.turnId === turn &&
+        (event.origin === "user" || event.origin === "mesh" || event.origin === "yaac")) ? turn : undefined;
+      // Without positive ownership evidence, leave a cold Codex turn unclassified. A
+      // native id on a different store can name a completely different conversation.
+      const canProbe = rt.record.kind !== "codex" || knownOwn !== undefined;
+      const running = turn && !end && canProbe ? await this.probeRunningTurn(rt, NOW_INTERRUPT_WAIT_MS, knownOwn) : undefined;
       const ended = turn !== null && rt.activeTurn === turn && (!!end || running === null);
       let interrupted = end?.type === "turnCompleted" && end.status.startsWith("interrupted");
       if (ended && !end && turn && [...rt.requests.values()].some(r => r.meshQuestion && r.turnId === turn && r.state === "pending")) {
         const provider = this.registry.get(rt.record.instance)?.provider;
-        interrupted = (await provider?.wasTurnInterrupted?.(rt.record.native, turn).catch(() => false)) === true;
+        interrupted = (await provider?.wasTurnInterrupted?.(rt.record.native, turn, rt.record.storeKey ?? undefined).catch(() => false)) === true;
       }
       if (turn && rt.activeTurn === turn && running !== turn && !ended) {
         this.noticeItem(rt, "warning", "YAAC could not verify whether the previous turn is still running. It remains open.");
@@ -3277,10 +3280,15 @@ export class Core {
   private async probeRunningTurn(rt: ThreadRuntime, waitMs: number, expectedOwnedTurn?: TurnId): Promise<TurnId | null | undefined> {
     const provider = this.registry.get(rt.record.instance)?.provider;
     if (!provider?.runningTurn) return undefined;
+    const storeKey = rt.record.storeKey;
+    const currentStore = this.storeNow(rt.record.instance);
+    if (storeKey && currentStore && storeKey !== currentStore) return undefined;
+    if (rt.record.kind === "codex" && (!storeKey || storeKey !== currentStore)) return undefined;
+    const scope = storeKey && storeKey === currentStore ? { storeKey, ownedTurn: expectedOwnedTurn } : undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       return await Promise.race([
-        provider.runningTurn(rt.record.native, expectedOwnedTurn),
+        provider.runningTurn(rt.record.native, scope),
         new Promise<undefined>((resolve) => { timer = setTimeout(() => resolve(undefined), waitMs); }),
       ]);
     } catch {
