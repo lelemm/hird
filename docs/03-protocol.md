@@ -658,6 +658,8 @@ a client is attached. A journal position is a pair:
 When a Codex turn needs recovery, the daemon reads from the thread’s verified provider store.
 It can read more pages or retry an unavailable page in the background. The original turn
 stays open until the daemon can journal its recovered items and ending in order.
+Codex recovery retains independently identified external input and uses the original
+client input identity to suppress the duplicate echo of a YAAC turn opening.
 
 ```
 UI:     thread/subscribe { threadId, epoch: 3, afterSeq: 398 }

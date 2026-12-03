@@ -247,6 +247,11 @@ first added. See [journal and replay](03-protocol.md#journal-and-replay) and
 files. Report the path through the connection bridge and target diagnostics. Discard only an
 unterminated final log record when recovering an interrupted append.
 
+**P557. Proposed.** Persist a private Codex input origin before starting a user turn.
+Bind the generated client input identity to the verified native store and conversation.
+When recovering an owned turn, retain independently identified external input. A legacy
+echo without an attributable client identity remains ambiguous.
+
 **Proposed.** Use the kernel's local address reservation to hold one writer claim per target
 state directory. Hold it across transport shutdown and keep the numeric PID for older builds.
 Report a busy writer through the connection bridge's standard error. Hubs that recognize

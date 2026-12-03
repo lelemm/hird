@@ -975,6 +975,9 @@ A mismatched or unreachable backend leaves the original turn and pending request
 If the verified native history is temporarily unavailable, the daemon schedules another
 read. It follows the provider’s history cursor in bounded batches until it finds the
 retained turn, and commits its items before its ending.
+The daemon records a stable Codex input origin before starting a user turn. On recovery,
+it can recognize that turn's input echo and preserve a separately identified external
+input in the same conversation.
 Recovery treats a missing file as first use or an absent optional snapshot. Uncertain reads
 of authoritative files stop recovery before serving or rewriting them. Claude also requires
 verified process-exit or PID-reuse evidence before removing a child from its ledger.

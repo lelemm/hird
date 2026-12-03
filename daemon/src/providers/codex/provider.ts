@@ -13,6 +13,7 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { createHmac } from "node:crypto";
 import type {
   Capability,
   Item,
@@ -306,6 +307,8 @@ interface PersistedState {
   /** Running turns yaacd started, by thread: lets `runningTurn` adopt a turn after a restart. */
   ownTurns: Record<string, string>;
   storeKey?: string;
+  /** Origin for client input IDs, including echoes after a cold restart. */
+  inputOrigin?: string;
 }
 
 export class ThreadInUseError extends Error {}
@@ -370,6 +373,7 @@ export class CodexProvider implements HarnessProvider {
     const persisted = recoveryJson<PersistedState>(this.stateFile);
     if (persisted !== undefined && (!recoveryObject(persisted) || !recoveryObject(persisted.ownTurns) ||
       (persisted.storeKey !== undefined && typeof persisted.storeKey !== "string") ||
+      (persisted.inputOrigin !== undefined && (typeof persisted.inputOrigin !== "string" || !/^[\w-]{22}$/.test(persisted.inputOrigin))) ||
       Object.values(persisted.ownTurns).some((turn) => typeof turn !== "string"))) {
       throw new RecoveryError(this.stateFile, "invalid Codex ownership snapshot");
     }
@@ -545,7 +549,7 @@ export class CodexProvider implements HarnessProvider {
   private markOwned(native: NativeId, turn: TurnId): void {
     const actual = this.conn && this.connectionStore(this.conn);
     if (!actual) throw new Error("Codex did not identify its thread store");
-    if (this.persisted.storeKey !== actual) this.persisted = { storeKey: actual, ownTurns: {} };
+    if (this.persisted.storeKey !== actual) this.persisted = { storeKey: actual, ownTurns: {}, inputOrigin: this.persisted.inputOrigin };
     this.persisted.ownTurns[native] = turn;
   }
 
@@ -738,7 +742,7 @@ export class CodexProvider implements HarnessProvider {
     }
     const ended = turn.status !== "inProgress";
     for (const raw of turn.items ?? []) {
-      if (raw.type === "userMessage" || isYaacPeerOutput(raw)) continue;
+      if (isYaacPeerOutput(raw) || (raw.type === "userMessage" && !this.externalHistoryInput(st, raw, turnId))) continue;
       verify();
       let resolve!: (ok: boolean) => void;
       const journaled = new Promise<boolean>((done) => { resolve = done; });
@@ -1408,7 +1412,7 @@ export class CodexProvider implements HarnessProvider {
   private async beginTurn(st: ThreadState, input: ProviderInput, o: { model: string | null; effort: string | null; mode: CodexMode | null; fast?: boolean | null; ultrafast?: boolean | null; cwd?: string | null }): Promise<TurnId> {
     const conn = await this.ensure();
     this.primeSkills(o.cwd ?? st.cwd);
-    const clientId = randomId("yaac-", 12);
+    const clientId = this.clientInputId(conn, st.native);
     let peer = this.peerOutput(input);
     const effort = o.effort ?? st.pendingEffort;
     const tier = this.serviceTierFor(o.model ?? st.model, o.fast ?? null, o.ultrafast === true);
@@ -2345,6 +2349,38 @@ export class CodexProvider implements HarnessProvider {
       default:
         return; // hooks, diffs, moderation, goals, realtime, … : nothing the item model needs
     }
+  }
+
+  private clientInputId(conn: CodexConnection, native: NativeId): string {
+    const store = this.connectionStore(conn);
+    if (!store) throw new Error("Codex did not identify its thread store");
+    if (!this.persisted.inputOrigin) {
+      this.persisted.inputOrigin = randomId("", 16);
+      try { this.save(); }
+      catch (error) { delete this.persisted.inputOrigin; throw error; }
+    }
+    const nonce = randomId("", 12);
+    return `yaac-v1-${nonce}.${this.inputTag(store, native, nonce)}`;
+  }
+
+  private inputTag(store: string, native: NativeId, nonce: string): string {
+    return createHmac("sha256", this.persisted.inputOrigin!)
+      .update(JSON.stringify([store, native, nonce])).digest("hex").slice(0, 32);
+  }
+
+  private isMarkedOwnInput(st: ThreadState, clientId: string): boolean {
+    if (st.sentClientIds.has(clientId)) return true;
+    const match = /^yaac-v1-([\w-]{16})\.([0-9a-f]{32})$/.exec(clientId);
+    const store = this.init?.codexHome && storeKey(this.init.codexHome);
+    return !!(match && store && this.persisted.inputOrigin && this.inputTag(store, st.native, match[1]!) === match[2]);
+  }
+
+  private externalHistoryInput(st: ThreadState, item: ThreadItem, turnId: TurnId): boolean {
+    if (typeof item.clientId === "string" && this.isMarkedOwnInput(st, item.clientId)) return false;
+    if (turnId !== st.ownTurn) return true;
+    // An old owned-turn record might echo no ID or an indistinguishable legacy YAAC ID.
+    // Preserve only positively identifiable external input when replaying such a turn.
+    return typeof item.clientId === "string" && !/^yaac-[\w-]{16}$/.test(item.clientId);
   }
 
   private isOwnInput(st: ThreadState, item: ThreadItem, turnId: TurnId, completed: boolean): boolean {

@@ -382,6 +382,7 @@ test("refusing each Codex event boundary recovers the same final journal state",
       let unavailable = pressure === "history unavailable";
       let unavailableReads = 0;
       const cursors: (string | null)[] = [];
+      const coldAttribution = pressure === "cold history unavailable";
       fake.handlers.set("thread/turns/list", (params) => {
         const cursor = (params as { cursor?: string }).cursor ?? null;
         cursors.push(cursor);
@@ -397,7 +398,14 @@ test("refusing each Codex event boundary recovers the same final journal state",
         if (pressure === "history pagination" && !active && cursor === null) {
           return { data: [{ id: "other-turn", status: "completed", items: [] }], nextCursor: "later-page" };
         }
-        return { data: [{ id: turn, status: active ? "inProgress" : "completed", items: itemPresent ? [item()] : [] }], nextCursor: null };
+        const items: unknown[] = itemPresent ? [item()] : [];
+        if (coldAttribution && !active) {
+          const start = fake.requests("turn/start")[0]!;
+          const prompt = (id: string, clientId: unknown, body: string) => ({ id, type: "userMessage", clientId, content: [{ type: "text", text: body }] });
+          items.unshift(prompt("native-own-echo", start.params.clientUserMessageId, "go"),
+            prompt("native-external-input", "independent-client", "external follow-up"));
+        }
+        return { data: [{ id: turn, status: active ? "inProgress" : "completed", items }], nextCursor: null };
       });
       const refusalsBeforeStart = storage.inputLoad.refusals;
       const resumesBeforeStart = fake.requests("thread/resume").length;
@@ -477,7 +485,12 @@ test("refusing each Codex event boundary recovers the same final journal state",
       await until(() => !rt.activeTurn, "the finished turn");
       if (pressure === "history unavailable") assert.equal(fake.requests("thread/resume").length - resumesBeforeStart, 1);
       if (pressure === "history pagination") assert.ok(cursors.includes("later-page"));
-      if (pressure === "cold history unavailable") assert.equal(unavailableReads, 1);
+      if (coldAttribution) {
+        assert.equal(unavailableReads, 1);
+        assert.equal(journal.itemStateAt("native-own-echo", journal.headSeq), null);
+        const external = journal.entries().filter(({ event }) => event.type === "itemCompleted" && event.item.id === "native-external-input");
+        assert.equal(external.length, 1);
+      }
       assert.equal(fake.requests("turn/start").length, 1);
       assert.equal(fake.replies.size, 0);
       const opening = journal.entries().filter(({ event }) => event.type === "turnStarted" && event.turnId === turn);
