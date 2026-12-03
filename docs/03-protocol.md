@@ -637,6 +637,9 @@ a client is attached. A journal position is a pair:
   on platforms that support directory fsync.
   Recovery discards an unterminated final append. An unreadable file or an invalid complete
   event or position record prevents startup and leaves that file available for recovery.
+  A write that makes partial progress continues at the next byte. A failed append or fsync
+  prevents further appends to that journal until recovery. Operation records and durable
+  thread snapshots likewise require the full bytes before their fsync can support a reply.
 
 ```
 UI:     thread/subscribe { threadId, epoch: 3, afterSeq: 398 }

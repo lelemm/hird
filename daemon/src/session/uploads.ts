@@ -17,7 +17,7 @@ import { createHash, type Hash } from "node:crypto";
 import type { UploadBeginParams, UploadBeginResult, UploadEndResult, UploadReadResult } from "../protocol/generated/types.js";
 import { RpcError } from "../protocol/rpc.js";
 import { ReceiveWindow } from "../protocol/scheduler.js";
-import { randomId, readJson, sha256Hex, writeJsonAtomic } from "../util/fsx.js";
+import { fsyncMeasuredSync, randomId, readJson, sha256Hex, syncDirectory, writeAtomic, writeCompleteSync, writeJsonDurable } from "../util/fsx.js";
 
 export const UPLOAD_WINDOW = 256 * 1024;
 export const UPLOAD_MAX_FILE = 512 * 1024 * 1024;
@@ -134,16 +134,10 @@ export class UploadStore {
     this.prepare();
     const blob = this.blobPath(sha256);
     if (!fs.existsSync(blob)) {
-      const temp = path.join(this.root, "partial", randomId("tool_", 12));
-      try {
-        fs.writeFileSync(temp, bytes, { flag: "wx", mode: 0o600 });
-        fs.renameSync(temp, blob);
-      } finally {
-        fs.rmSync(temp, { force: true });
-      }
+      writeAtomic(blob, bytes);
     }
     if (!fs.existsSync(this.metaPath(uploadId))) {
-      writeJsonAtomic(this.metaPath(uploadId), { uploadId, sha256, size: bytes.length, name: sanitiseName(label), mediaType });
+      this.publishUpload(blob, { uploadId, sha256, size: bytes.length, name: sanitiseName(label), mediaType });
     }
     return { uploadId, name: label };
   }
@@ -169,7 +163,7 @@ export class UploadStore {
     };
     const blob = this.blobPath(params.sha256);
     if (fs.existsSync(blob) && fs.statSync(blob).size === params.size) {
-      writeJsonAtomic(this.metaPath(uploadId), meta);
+      this.publishUpload(blob, meta);
       return { uploadId, exists: true };
     }
     const mine = [...this.partials.values()].filter((p) => p.owner === owner);
@@ -209,7 +203,13 @@ export class UploadStore {
     if (p.received + bytes.length > p.meta.size) {
       p.received += bytes.length; // remembered as a mismatch; nothing more is written
     } else {
-      fs.writeSync(p.fd, bytes);
+      try {
+        writeCompleteSync(p.fd, bytes, p.file);
+      } catch (error) {
+        this.drop(p);
+        try { fs.rmSync(p.file, { force: true }); } catch { /* retain the original failure */ }
+        throw error;
+      }
       p.hash.update(bytes);
       p.received += bytes.length;
     }
@@ -234,12 +234,30 @@ export class UploadStore {
     }
     const head = Buffer.alloc(16);
     const fd = fs.openSync(p.file, "r");
-    fs.readSync(fd, head, 0, 16, 0);
-    fs.closeSync(fd);
+    try {
+      fs.readSync(fd, head, 0, 16, 0);
+    } finally {
+      fs.closeSync(fd);
+    }
     p.meta.mediaType = sniffMediaType(head) ?? p.meta.mediaType;
-    fs.renameSync(p.file, this.blobPath(p.meta.sha256));
-    writeJsonAtomic(this.metaPath(uploadId), p.meta);
+    const blob = this.blobPath(p.meta.sha256);
+    fs.renameSync(p.file, blob);
+    this.publishUpload(blob, p.meta);
     return { uploadId, size: p.meta.size };
+  }
+
+  private publishUpload(blob: string, meta: UploadMeta): void {
+    const fd = fs.openSync(blob, "r+");
+    try {
+      fsyncMeasuredSync(fd, "upload blob");
+    } finally {
+      fs.closeSync(fd);
+    }
+    syncDirectory(path.dirname(blob));
+    writeJsonDurable(this.metaPath(meta.uploadId), meta);
+    syncDirectory(this.root);
+    syncDirectory(path.dirname(this.root));
+    syncDirectory(path.dirname(path.dirname(this.root)));
   }
 
   cancel(uploadId: string, owner: object): void {

@@ -15,8 +15,8 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import type { Address, MeshBudget, MeshLimits, MeshMessage, MeshPeer, Receipt, RosterEntry, SpawnedThread, ThreadState, TurnId } from "../protocol/generated/types.js";
 import { recordBytes, recordTime } from "../util/load.js";
-import { natural, recoverLines, recoveryBytes, recoveryJson, RecoveryError, recoveryObject } from "../util/recovery.js";
-import { ensureDir, fsyncMeasuredSync, removeQuietly, renameReplacing, syncDirectory, writeJsonAtomic } from "../util/fsx.js";
+import { natural, recoverFileLines, recoveryJson, RecoveryError, recoveryObject } from "../util/recovery.js";
+import { ensureDir, fsyncMeasuredSync, syncDirectory, writeAtomic, writeCompleteSync, writeJsonAtomic } from "../util/fsx.js";
 
 /** A message's life on this target. */
 export interface MessageRecord {
@@ -163,6 +163,8 @@ export class MeshStore {
   private readonly stateFile: string;
   private fd: number;
   private lines = 0;
+  private writeFailure: Error | undefined;
+  private closed = false;
 
   constructor(home: string) {
     this.dir = path.join(home, "mesh");
@@ -202,9 +204,20 @@ export class MeshStore {
         if (rs?.allowance?.wallClockSecs === OLD_DEFAULT_WALL_CLOCK) rs.allowance.wallClockSecs = NO_TIME_LIMIT;
       }
     }
-    this.load();
-    this.fd = fs.openSync(this.logFile, "a", 0o600);
+    const existing = this.load();
     if (this.lines > 2 * this.records.size + 1000) this.compact();
+    const append = fs.constants.O_WRONLY | fs.constants.O_APPEND;
+    this.fd = fs.openSync(this.logFile, existing ? append : append | fs.constants.O_CREAT | fs.constants.O_EXCL, 0o600);
+    try {
+      // A prior process could have left a complete record in the page cache, or created
+      // the name without syncing its parent. Duplicate puts must be durable as well.
+      fsyncMeasuredSync(this.fd, "mesh/messages.jsonl");
+      syncDirectory(this.dir);
+      syncDirectory(home);
+    } catch (error) {
+      this.close();
+      throw error;
+    }
   }
 
   private loadState(): Partial<StateFile> {
@@ -225,64 +238,74 @@ export class MeshStore {
     return state;
   }
 
-  private load(): void {
-    const bytes = recoveryBytes(this.logFile);
-    if (!bytes) return;
-    const cut = recoverLines(this.logFile, bytes, (line) => {
+  private load(): boolean {
+    return recoverFileLines(this.logFile, (line) => {
       if (!recoveryObject(line)) throw new Error("expected a mesh log record");
       if (line.op === "put") {
         if (!recoveryObject(line.rec)) throw new Error("missing message record");
         const rec = line.rec as unknown as MessageRecord;
-        const message = rec.message;
-        if (!recoveryObject(message) || typeof message.id !== "string" || typeof message.from !== "string"
-          || typeof message.to !== "string" || !natural(message.seq) || typeof message.text !== "string") {
-          throw new Error("invalid message");
-        }
+        const message = this.recoverMessage(rec.message);
         if (this.records.has(message.id)) throw new Error("duplicate mesh message put");
         this.records.set(message.id, rec);
-        const key = this.pairKey(message.from, message.to);
-        this.state.seqs[key] = Math.max(this.state.seqs[key] ?? 0, message.seq);
       } else if (line.op === "upd") {
         if (typeof line.id !== "string" || !recoveryObject(line.patch)) throw new Error("invalid message update");
         const record = this.records.get(line.id);
         if (!record) throw new Error("message update has no original put");
+        if (line.patch.message !== undefined) {
+          const message = this.recoverMessage(line.patch.message);
+          if (message.id !== line.id || message.seq !== record.message.seq) throw new Error("message update changes its ID or sequence");
+        }
         Object.assign(record, line.patch);
       } else {
         throw new Error("unknown mesh log record");
       }
       this.lines++;
     });
-    if (cut < bytes.length) fs.truncateSync(this.logFile, cut);
+  }
+
+  private recoverMessage(value: unknown): MeshMessage {
+    if (!recoveryObject(value) || typeof value.id !== "string" || typeof value.from !== "string"
+      || typeof value.to !== "string" || !natural(value.seq) || typeof value.text !== "string") {
+      throw new Error("invalid mesh message");
+    }
+    const message = value as unknown as MeshMessage;
+    const key = this.pairKey(message.from, message.to);
+    this.state.seqs[key] = Math.max(this.state.seqs[key] ?? 0, message.seq);
+    return message;
   }
 
   private append(line: LogLine): void {
+    this.requireWritable();
     const started = performance.now();
     const data = `${JSON.stringify(line)}\n`;
-    fs.writeSync(this.fd, data);
-    fsyncMeasuredSync(this.fd, "mesh/messages.jsonl");
+    try {
+      writeCompleteSync(this.fd, data, this.logFile);
+      fsyncMeasuredSync(this.fd, "mesh/messages.jsonl");
+    } catch (error) {
+      this.writeFailure = error as Error;
+      throw error;
+    }
     recordBytes(`mesh ${line.op}`, Buffer.byteLength(data));
     recordTime(`mesh ${line.op}`, started);
     this.lines++;
   }
 
-  /** Rewrites the log with one line per record. */
-  compact(): void {
-    const tmp = `${this.logFile}.tmp`;
-    const body = [...this.records.values()].map((rec) => JSON.stringify({ op: "put", rec } satisfies LogLine)).join("\n");
-    fs.writeFileSync(tmp, body ? `${body}\n` : "", { mode: 0o600 });
-    const fd = fs.openSync(tmp, "r");
-    fsyncMeasuredSync(fd, "mesh/compact");
-    fs.closeSync(fd);
-    // Windows does not replace a file that has an open handle: ours is closed for the swap.
-    fs.closeSync(this.fd);
-    try {
-      renameReplacing(tmp, this.logFile);
-      this.lines = this.records.size;
-    } catch {
-      removeQuietly(tmp); // the log is kept whole; compaction is retried on a later start
-    } finally {
-      this.fd = fs.openSync(this.logFile, "a", 0o600);
+  /** Rewrites the log with one line per record, before opening the writer. */
+  private compact(): void {
+    function* puts(records: Iterable<MessageRecord>): Generator<string> {
+      for (const rec of records) yield `${JSON.stringify({ op: "put", rec } satisfies LogLine)}\n`;
     }
+    writeAtomic(this.logFile, puts(this.records.values()));
+    this.lines = this.records.size;
+  }
+
+  private requireWritable(): void {
+    if (this.writeFailure) throw this.writeFailure;
+    if (this.closed) throw new Error("mesh store is closed");
+  }
+
+  get writable(): boolean {
+    return !this.closed && !this.writeFailure;
   }
 
   get(id: string): MessageRecord | undefined {
@@ -291,6 +314,7 @@ export class MeshStore {
 
   /** Stores a new message durably. Returns false (and changes nothing) when the id is known. */
   put(rec: MessageRecord): boolean {
+    this.requireWritable();
     if (this.records.has(rec.message.id)) return false;
     this.append({ op: "put", rec });
     this.records.set(rec.message.id, rec);
@@ -322,15 +346,22 @@ export class MeshStore {
     return out;
   }
 
-  save(): void {
-    writeJsonAtomic(this.stateFile, this.state);
+  save(durableName = false): void {
+    this.requireWritable();
+    try {
+      writeJsonAtomic(this.stateFile, this.state);
+      if (durableName) syncDirectory(this.dir);
+    } catch (error) {
+      this.writeFailure = error as Error;
+      throw error;
+    }
   }
 
   /** Publish recovered pair sequences before allowing a return to a pre-log-recovery build. */
   saveForDowngrade(): void {
+    this.requireWritable();
     fsyncMeasuredSync(this.fd, "mesh/messages.jsonl");
-    this.save();
-    syncDirectory(this.dir);
+    this.save(true);
   }
 
   thread(id: string): ThreadMesh {
@@ -358,6 +389,8 @@ export class MeshStore {
   }
 
   close(): void {
+    if (this.closed) return;
+    this.closed = true;
     try {
       fs.closeSync(this.fd);
     } catch {

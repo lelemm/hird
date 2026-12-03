@@ -685,6 +685,9 @@ any other. Each provider adapter has a test proving the model can tell an agent'
 - Recovery reads the complete mailbox log and pair snapshot before serving. `ENOENT` means a
   file is absent. A read error, a short or changing read, or a malformed complete record
   blocks startup and downgrade verification. An interrupted final append can be discarded.
+- The first receipt after creating or compacting the mesh log waits for the active name to
+  be published durably. A failed append or fsync withholds the receipt and fences further
+  writes to that log until restart. A partial record is recovered at the end of the file.
 - Being *stored in the mailbox* and being *consumed by a turn* are tracked separately. Before
   `yaacd` asks the harness to accept the message, it records the intent on disk. Once the
   harness acknowledges, it records the turn id. A timeout, disconnect, or daemon crash during

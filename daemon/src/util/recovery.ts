@@ -1,6 +1,7 @@
 // Reads an authoritative store before the daemon begins serving. Keep the file name in
 // errors so the operator can identify which store prevented recovery.
 import * as fs from "node:fs";
+import { TextDecoder } from "node:util";
 
 export class RecoveryError extends Error {
   constructor(readonly file: string, detail: string, cause?: unknown) {
@@ -8,23 +9,31 @@ export class RecoveryError extends Error {
   }
 }
 
-export function recoveryBytes(file: string): Buffer | undefined {
-  let before: fs.BigIntStats;
+function existingFile(file: string): fs.BigIntStats | undefined {
   try {
-    before = fs.lstatSync(file, { bigint: true });
+    const stat = fs.lstatSync(file, { bigint: true });
+    if (!stat.isFile()) throw new Error("expected a regular file");
+    return stat;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
     throw readError(file, error);
   }
+}
+
+function verifyFile(file: string, before: fs.BigIntStats, count: bigint): void {
+  const after = fs.lstatSync(file, { bigint: true });
+  if (count !== before.size || after.size !== before.size || after.dev !== before.dev
+    || after.ino !== before.ino || after.mtimeNs !== before.mtimeNs || after.ctimeNs !== before.ctimeNs) {
+    throw new Error("short read or file changed during recovery");
+  }
+}
+
+export function recoveryBytes(file: string): Buffer | undefined {
+  const before = existingFile(file);
+  if (!before) return undefined;
   try {
-    if (!before.isFile()) throw new Error("expected a regular file");
     const bytes = fs.readFileSync(file);
-    const after = fs.lstatSync(file, { bigint: true });
-    if (BigInt(bytes.length) !== before.size || after.size !== before.size
-      || after.dev !== before.dev || after.ino !== before.ino
-      || after.mtimeNs !== before.mtimeNs || after.ctimeNs !== before.ctimeNs) {
-      throw new Error("short read or file changed during recovery");
-    }
+    verifyFile(file, before, BigInt(bytes.length));
     return bytes;
   } catch (error) {
     throw readError(file, error);
@@ -59,27 +68,74 @@ export function natural(value: unknown): value is number {
  * A newline-terminated record is authoritative, including at the end of the file.
  */
 export function recoverLines(file: string, bytes: Buffer, visit: (value: unknown, bytes: number) => void): number {
-  const decoder = new TextDecoder("utf-8", { fatal: true });
+  let end = 0;
+  readRecords(file, [bytes], visit, (count) => { end += count; });
+  return end;
+}
+
+/** Loads an unbounded JSONL log in chunks. Each decoded string contains only one record. */
+export function recoverFileLines(file: string, visit: (value: unknown, bytes: number) => void): boolean {
+  const before = existingFile(file);
+  if (!before) return false;
   let offset = 0;
-  let number = 0;
-  for (let end = bytes.indexOf(10); end >= 0; end = bytes.indexOf(10, offset)) {
-    number++;
-    const count = end - offset + 1;
-    const data = bytes.subarray(offset, end);
-    offset = end + 1;
-    let record: unknown;
+  try {
+    const fd = fs.openSync(file, "r");
     try {
-      const line = decoder.decode(data);
-      if (!line.trim()) continue;
-      record = JSON.parse(line);
-    } catch (error) {
-      throw new RecoveryError(file, `invalid JSON or UTF-8 at line ${number}`, error);
+      readRecords(file, fileChunks(fd, before.size), visit, (count) => { offset += count; });
+      verifyFile(file, before, before.size);
+    } finally {
+      fs.closeSync(fd);
     }
-    try {
-      visit(record, count);
-    } catch (error) {
-      throw new RecoveryError(file, `invalid record at line ${number}: ${(error as Error).message}`, error);
-    }
+    if (BigInt(offset) < before.size) fs.truncateSync(file, offset);
+  } catch (error) {
+    if (error instanceof RecoveryError) throw error;
+    throw readError(file, error);
   }
-  return offset;
+  return true;
+}
+
+function* fileChunks(fd: number, size: bigint): Generator<Buffer> {
+  const chunkSize = 64 * 1024;
+  for (let remaining = size; remaining > 0n;) {
+    const expected = remaining < BigInt(chunkSize) ? Number(remaining) : chunkSize;
+    const chunk = Buffer.allocUnsafe(expected);
+    if (fs.readSync(fd, chunk, 0, expected, null) !== expected) throw new Error("short read");
+    remaining -= BigInt(expected);
+    yield chunk;
+  }
+}
+
+function readRecords(file: string, chunks: Iterable<Buffer>, visit: (value: unknown, bytes: number) => void, advance: (bytes: number) => void): void {
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  const fragments: Buffer[] = [];
+  let number = 0;
+  for (const chunk of chunks) {
+    let offset = 0;
+    for (let end = chunk.indexOf(10); end >= 0; end = chunk.indexOf(10, offset)) {
+      const tail = chunk.subarray(offset, end);
+      const data = fragments.length ? Buffer.concat([...fragments, tail]) : tail;
+      fragments.length = 0;
+      offset = end + 1;
+      advance(data.length + 1);
+      number++;
+      readRecord(file, decoder, data, number, visit);
+    }
+    if (offset < chunk.length) fragments.push(chunk.subarray(offset));
+  }
+}
+
+function readRecord(file: string, decoder: TextDecoder, data: Buffer, number: number, visit: (value: unknown, bytes: number) => void): void {
+  let record: unknown;
+  try {
+    const line = decoder.decode(data);
+    if (!line.trim()) return;
+    record = JSON.parse(line);
+  } catch (error) {
+    throw new RecoveryError(file, `invalid JSON or UTF-8 at line ${number}`, error);
+  }
+  try {
+    visit(record, data.length + 1);
+  } catch (error) {
+    throw new RecoveryError(file, `invalid record at line ${number}: ${(error as Error).message}`, error);
+  }
 }

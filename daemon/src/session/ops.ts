@@ -1,4 +1,4 @@
-import { fsyncMeasuredSync } from "../util/fsx.js";
+import { fsyncMeasuredSync, syncDirectory, writeAtomic, writeCompleteSync } from "../util/fsx.js";
 import { natural, recoverLines, recoveryBytes, recoveryObject } from "../util/recovery.js";
 // Operation ids (docs/03-protocol.md#idempotency).
 //
@@ -36,6 +36,7 @@ export class OpLog {
   private records = new Map<string, OpRecord>();
   private inflight = new Map<string, Promise<unknown>>();
   private fd: number;
+  private writeFailure: Error | undefined;
 
   constructor(
     private readonly file: string,
@@ -43,19 +44,21 @@ export class OpLog {
     dirtyStart = false,
   ) {
     fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-    this.load();
-    this.fd = fs.openSync(file, "a", 0o600);
+    const loaded = this.load();
+    const append = fs.constants.O_WRONLY | fs.constants.O_APPEND;
+    this.fd = fs.openSync(file, loaded ? append : append | fs.constants.O_CREAT | fs.constants.O_EXCL, 0o600);
     try {
-      if (dirtyStart) fsyncMeasuredSync(this.fd, "ops.jsonl");
+      if (dirtyStart || !loaded) fsyncMeasuredSync(this.fd, "ops.jsonl");
+      syncDirectory(path.dirname(file));
     } catch (error) {
       fs.closeSync(this.fd);
       throw error;
     }
   }
 
-  private load(): void {
+  private load(): boolean {
     const bytes = recoveryBytes(this.file);
-    if (!bytes) return;
+    if (!bytes) return false;
     const cut = recoverLines(this.file, bytes, (value) => {
       if (!recoveryObject(value) || typeof value.op !== "string" || !natural(value.at)) throw new Error("invalid operation record");
       const line = value as unknown as Line;
@@ -86,15 +89,20 @@ export class OpLog {
         lines.push(JSON.stringify({ op: r.opId, method: r.method, phase: "begin", at: r.at }));
         if (r.outcome) lines.push(JSON.stringify({ op: r.opId, phase: "end", outcome: r.outcome, at: r.at }));
       }
-      const tmp = `${this.file}.tmp`;
-      fs.writeFileSync(tmp, lines.map((l) => `${l}\n`).join(""), { mode: 0o600 });
-      fs.renameSync(tmp, this.file);
+      writeAtomic(this.file, lines.map((line) => `${line}\n`).join(""));
     }
+    return true;
   }
 
   private write(line: Line): void {
-    fs.writeSync(this.fd, `${JSON.stringify(line)}\n`);
-    fsyncMeasuredSync(this.fd, "ops.jsonl");
+    if (this.writeFailure) throw this.writeFailure;
+    try {
+      writeCompleteSync(this.fd, `${JSON.stringify(line)}\n`, this.file);
+      fsyncMeasuredSync(this.fd, "ops.jsonl");
+    } catch (error) {
+      this.writeFailure = error as Error;
+      throw error;
+    }
   }
 
   /** Whether an operation id has been seen. */
@@ -107,6 +115,7 @@ export class OpLog {
    * harness may be marked `retryable` (via `forget`), so a corrected request is not stuck.
    */
   async run<T>(method: string, opId: unknown, act: () => Promise<T>): Promise<T> {
+    if (this.writeFailure) throw this.writeFailure;
     if (typeof opId !== "string" || opId.length === 0) throw new RpcError("invalid_params", "opId is required");
     const pending = this.inflight.get(opId);
     if (pending) return (await pending) as T;
@@ -115,7 +124,7 @@ export class OpLog {
       if (rec.method !== method) throw new RpcError("invalid_params", `opId ${opId} was used for ${rec.method}`);
       if (!rec.outcome) {
         const reconciled = await this.reconcile(method, opId);
-        rec.outcome = reconciled ?? {
+        const outcome: Outcome = reconciled ?? {
           ok: false,
           error: new RpcError(
             "outcome_unknown",
@@ -123,15 +132,16 @@ export class OpLog {
             { opId },
           ).toObject(),
         };
-        this.write({ op: opId, phase: "end", outcome: rec.outcome, at: Date.now() });
+        this.write({ op: opId, phase: "end", outcome, at: Date.now() });
+        rec.outcome = outcome;
       }
       if (rec.outcome.ok) return rec.outcome.result as T;
       const e = rec.outcome.error;
       throw new RpcError(e.code, e.message, e.data);
     }
     const record: OpRecord = { opId, method, at: Date.now() };
-    this.records.set(opId, record);
     this.write({ op: opId, method, phase: "begin", at: record.at });
+    this.records.set(opId, record);
     const p = (async () => {
       try {
         const result = await act();
@@ -140,8 +150,8 @@ export class OpLog {
       } catch (e) {
         if (e instanceof NotActed) {
           // Nothing was handed to a harness: forget the op so the client may retry it.
-          this.records.delete(opId);
           this.write({ op: opId, phase: "forget", at: Date.now() });
+          this.records.delete(opId);
           throw e.error;
         }
         const err = e instanceof RpcError ? e : new RpcError("internal_error", (e as Error)?.message ?? String(e));
@@ -156,12 +166,13 @@ export class OpLog {
     return p;
   }
 
-  close(): void {
+  close(): boolean {
     try {
       fs.closeSync(this.fd);
     } catch {
       /* already closed */
     }
+    return !this.writeFailure;
   }
 }
 

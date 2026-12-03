@@ -5,14 +5,18 @@ import path from "node:path";
 import { test } from "node:test";
 import { MeshStore, type MessageRecord } from "../src/mesh/store.js";
 import { readLoadReport } from "../src/session/daemon.js";
+import { OpLog } from "../src/session/ops.js";
 import { threadDirName } from "../src/session/thread.js";
+import { writeAtomic } from "../src/util/fsx.js";
 import { recoveryBytes } from "../src/util/recovery.js";
-import { client, startDaemon, startThread, tmpHome } from "./helpers.js";
+import { client, startDaemon, startThread, tmpHome, waitTurnDone } from "./helpers.js";
 
 type Fault = "EIO" | "EACCES" | "EMFILE" | "short" | "changed";
 
 async function withReadFault(file: string, fault: Fault, use: () => Promise<void>): Promise<void> {
   const read = fs.readFileSync;
+  const readSync = fs.readSync;
+  const target = fs.statSync(file);
   let hit = false;
   fs.readFileSync = ((...args: Parameters<typeof read>) => {
     if (args[0] !== file || hit) return read(...args);
@@ -25,12 +29,19 @@ async function withReadFault(file: string, fault: Fault, use: () => Promise<void
     }
     throw Object.assign(new Error(`injected ${fault}`), { code: fault });
   }) as typeof read;
+  fs.readSync = ((fd: number, buffer: Buffer, offset: number, length: number, position: number | null) => {
+    const actual = fs.fstatSync(fd);
+    if (hit || actual.dev !== target.dev || actual.ino !== target.ino) return readSync(fd, buffer, offset, length, position);
+    hit = true;
+    throw Object.assign(new Error(`injected ${fault}`), { code: fault });
+  }) as typeof readSync;
   syncBuiltinESMExports();
   try {
     await use();
     assert.ok(hit, `recovery read ${file}`);
   } finally {
     fs.readFileSync = read;
+    fs.readSync = readSync;
     syncBuiltinESMExports();
   }
 }
@@ -114,6 +125,163 @@ test("recovery refuses bad complete log records and cuts an interrupted final ap
     assert.equal(recovered.get("second")?.message.seq, 2);
   } finally {
     recovered.close();
+  }
+});
+
+test("a mailbox log record and its UTF-8 can cross recovery chunk boundaries", (t) => {
+  const home = tmpHome();
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const text = "😀".repeat(75_000);
+  const first = new MeshStore(home);
+  try {
+    put(first, text);
+  } finally {
+    first.close();
+  }
+  const loaded = new MeshStore(home);
+  try {
+    assert.equal(loaded.get(text)?.message.text, text);
+  } finally {
+    loaded.close();
+  }
+});
+
+async function withWriteFault(file: string, failRemainder: boolean, use: () => Promise<void>, temporary = false): Promise<void> {
+  const write = fs.writeSync;
+  let hits = 0;
+  fs.writeSync = ((fd: number, data: Buffer, offset: number, length: number) => {
+    const writtenFile = temporary
+      ? fs.readdirSync(path.dirname(file)).filter((name) => name.startsWith(`${path.basename(file)}.tmp-`))
+        .map((name) => path.join(path.dirname(file), name))[0]
+      : file;
+    if (writtenFile) {
+      const active = fs.fstatSync(fd);
+      const target = fs.statSync(writtenFile);
+      if (active.dev === target.dev && active.ino === target.ino) {
+        hits++;
+        if (hits === 1) return write(fd, data, offset, 8);
+        if (failRemainder) throw Object.assign(new Error("injected disk full"), { code: "ENOSPC" });
+      }
+    }
+    return write(fd, data, offset, length);
+  }) as typeof write;
+  syncBuiltinESMExports();
+  try {
+    await use();
+    assert.ok(hits >= 2, `write continued after eight bytes in ${file}`);
+  } finally {
+    fs.writeSync = write;
+    syncBuiltinESMExports();
+  }
+}
+
+test("mailbox delivery completes known short writes and withholds receipts on a full disk", async (t) => {
+  const home = tmpHome();
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const d = await startDaemon(home);
+  const c = await client(d);
+  const file = path.join(home, "mesh", "messages.jsonl");
+  try {
+    const { threadId, turnId } = await startThread(c, "/fake say hello", { agents: "allow" });
+    await c.request("thread/subscribe", { threadId, epoch: 1, afterSeq: 0 });
+    await waitTurnDone(c, threadId, turnId);
+    const message = { id: "short", from: "other/remote", to: d.mesh.addressOf(threadId), kind: "message",
+      text: "/fake say accepted", sentAt: new Date().toISOString(), seq: 1 };
+    await withWriteFault(file, false, async () => {
+      const result = await c.request<{ receipt: { status: string } }>("mesh/deliver", { message });
+      assert.equal(result.receipt.status, "delivered");
+    });
+    await withWriteFault(file, true, async () => {
+      await assert.rejects(c.request("mesh/deliver", { message: { ...message, id: "partial", seq: 2 } }), /injected disk full/);
+      const partial = fs.readFileSync(file);
+      await assert.rejects(c.request("mesh/deliver", { message: { ...message, id: "later", seq: 3 } }), /injected disk full/);
+      assert.deepEqual(fs.readFileSync(file), partial);
+    });
+  } finally {
+    await c.close();
+    await d.stop("test");
+  }
+  assert.match(readLoadReport(home), /requires a verified clean stop/);
+  const recovered = new MeshStore(home);
+  try {
+    assert.ok(recovered.get("short"));
+    assert.equal(recovered.get("partial"), undefined);
+    assert.equal(recovered.get("later"), undefined);
+  } finally {
+    recovered.close();
+  }
+});
+
+test("failed atomic replacements preserve their original and an incomplete operation begin has no effect", async (t) => {
+  const home = tmpHome();
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const snapshot = path.join(home, "snapshot.json");
+  writeAtomic(snapshot, '{"previous":true}\n');
+  await withWriteFault(snapshot, true, async () => {
+    assert.throws(() => writeAtomic(snapshot, '{"published":true}\n'), { code: "ENOSPC" });
+    assert.deepEqual(fs.readdirSync(home), ["snapshot.json"]);
+    assert.equal(fs.readFileSync(snapshot, "utf8"), '{"previous":true}\n');
+  }, true);
+  const file = path.join(home, "ops.jsonl");
+  const ops = new OpLog(file);
+  try {
+    await withWriteFault(file, true, async () => {
+      const effect = async () => assert.fail("operation was not durable");
+      await assert.rejects(ops.run("test", "torn", effect), { code: "ENOSPC" });
+      await assert.rejects(ops.run("test", "later", effect), { code: "ENOSPC" });
+    });
+  } finally {
+    assert.equal(ops.close(), false);
+  }
+  const recovered = new OpLog(file);
+  try {
+    assert.equal(recovered.has("torn"), false);
+    assert.equal(recovered.has("later"), false);
+  } finally {
+    recovered.close();
+  }
+});
+
+test("a mailbox constructor waits for its directory barrier on creation and after rotation", (t) => {
+  const home = tmpHome();
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const directory = path.join(home, "mesh");
+  const log = path.join(directory, "messages.jsonl");
+  if (process.platform === "win32") return t.skip("Node cannot fsync directories on Windows");
+  const sync = fs.fsyncSync;
+  const rejectDirectoryBarrier = () => {
+    fs.fsyncSync = (fd: number) => {
+      const target = fs.statSync(directory);
+      const current = fs.fstatSync(fd);
+      if (target.dev === current.dev && target.ino === current.ino) throw Object.assign(new Error("injected directory barrier"), { code: "EIO" });
+      sync(fd);
+    };
+    syncBuiltinESMExports();
+    try {
+      assert.throws(() => new MeshStore(home), /injected directory barrier/);
+    } finally {
+      fs.fsyncSync = sync;
+      syncBuiltinESMExports();
+    }
+  };
+  rejectDirectoryBarrier();
+  const created = new MeshStore(home);
+  try {
+    put(created, "first");
+  } finally {
+    created.close();
+  }
+  fs.appendFileSync(log, `${JSON.stringify({ op: "upd", id: "first", patch: { inState: "consumed" } })}\n`.repeat(1_004));
+  const original = fs.statSync(log).ino;
+  rejectDirectoryBarrier();
+  assert.notEqual(fs.statSync(log).ino, original);
+  const rotated = new MeshStore(home);
+  try {
+    assert.equal(rotated.get("first")?.inState, "consumed");
+    put(rotated, "second");
+    assert.equal(rotated.get("second")?.message.seq, 2);
+  } finally {
+    rotated.close();
   }
 });
 

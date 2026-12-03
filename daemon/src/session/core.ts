@@ -81,7 +81,7 @@ import { CompactionUnconfirmed } from "../providers/types.js";
 import { ProviderRegistry, type Instance } from "../providers/registry.js";
 import { restoreGeneratedImage } from "../providers/codex/mapping.js";
 import { Emitter } from "../util/emitter.js";
-import { ensureDir, nowIso, randomId, readJson, sha256Hex, syncDirectory, writeJsonAtomic } from "../util/fsx.js";
+import { ensureDir, nowIso, randomId, readJson, sha256Hex, syncDirectory, writeJsonAtomic, writeJsonDurable } from "../util/fsx.js";
 import { OUTPUT_HEAD_BYTES, Projection, applyDelta, clone, utf8Head } from "./items.js";
 import { CommandExplanations } from "./command-explanations.js";
 import { lastSeqOf, type JournalEntry, type JournalOptions } from "./journal.js";
@@ -440,6 +440,7 @@ export class Core {
   constructor(readonly opts: CoreOptions) {
     this.threadsDir = path.join(opts.home, "threads");
     ensureDir(this.threadsDir);
+    syncDirectory(opts.home);
     this.uploads = new UploadStore(opts.tempDir);
     this.registry = new ProviderRegistry(opts.home, opts.env, opts.log, (id) => this.clearInstanceCommands(id),
       (bytes, name) => this.uploads.storeToolImage(bytes, name));
@@ -1145,6 +1146,8 @@ export class Core {
     if (fresh) fs.rmSync(path.join(dir, "journal"), { recursive: true, force: true });
     const rt = new ThreadRuntime(record, dir);
     rt.saveRecord();
+    syncDirectory(dir);
+    syncDirectory(this.threadsDir);
     rt.openJournal(this.opts.journal, fresh);
     this.threads.set(id, rt);
     this.byNative.set(instance.config.id, storeKey, native, id);
@@ -3386,18 +3389,19 @@ export class Core {
       if (rt.expectTurn === expected) this.turnBegan(rt, turnId, work.origin, work.parts, work.driver, work.journalItems, work.opId);
       else if (speedChanged) this.updateIndex(rt);
       rt.dispatching = false;
-      try {
-        await work.onStarted?.(turnId);
-      } finally {
-        work.resolve(turnId);
-      }
+      await work.onStarted?.(turnId);
+      work.resolve(turnId);
       if (rt.canDispatch()) this.afterIdle(rt);
     } catch (e) {
       rt.dispatching = false;
       const err = handedOver
         ? rpc("outcome_unknown", (e as Error).message)
         : e instanceof NotActed || e instanceof RpcError ? e : rpc("internal_error", (e as Error).message);
-      work.onFailed?.(err instanceof NotActed ? err.error : err);
+      try {
+        work.onFailed?.(err instanceof NotActed ? err.error : err);
+      } catch (failure) {
+        this.opts.log(`could not record delivery failure for ${rt.id}: ${(failure as Error).message}`);
+      }
       work.reject(err);
       if (rt.canDispatch()) this.afterIdle(rt);
     }
@@ -3536,9 +3540,8 @@ export class Core {
         requestKind: "question", state: "pending", secretQuestions: [],
         meshQuestion: { body, openedAt: nowIso() },
       };
-      rt.requests.set(requestId, rec);
-      rt.saveRequests();
-      this.journalQuestion(rt, rec);
+      const question = rec;
+      this.recordRaisedRequest(rt, question, () => this.journalQuestion(rt, question));
       this.updateIndex(rt);
       this.activity.emit();
       this.mesh?.requestRaised(rt, rec);
@@ -3569,6 +3572,19 @@ export class Core {
       this.questionWaiters.set(pending, finish);
       signal?.addEventListener("abort", abort, { once: true });
     });
+  }
+
+  private recordRaisedRequest(rt: ThreadRuntime, rec: RequestRecord, append: () => void): void {
+    const previous = rt.requests.get(rec.requestId);
+    rt.requests.set(rec.requestId, rec);
+    try {
+      rt.saveRequests();
+      append();
+    } catch (error) {
+      if (previous) rt.requests.set(rec.requestId, previous);
+      else rt.requests.delete(rec.requestId);
+      throw error;
+    }
   }
 
   private journalQuestion(rt: ThreadRuntime, rec: RequestRecord): void {
@@ -3866,12 +3882,20 @@ export class Core {
   }
 
   private setRequestState(rt: ThreadRuntime, rec: RequestRecord, state: RequestRecord["state"], resolution: RequestResolution | null): void {
+    const previousState = rec.state;
+    const previousResolution = rec.resolution;
     rec.state = state;
     if (resolution) rec.resolution = resolution;
-    rt.saveRequests();
     const ev: ThreadEvent = { type: "requestChanged", itemId: rec.itemId, requestId: rec.requestId, state };
     if (resolution) ev.resolution = resolution;
-    this.append(rt, ev, undefined, true);
+    try {
+      rt.saveRequests();
+      this.append(rt, ev, undefined, true);
+    } catch (error) {
+      rec.state = previousState;
+      rec.resolution = previousResolution;
+      throw error;
+    }
     this.updateIndex(rt);
     this.activity.emit();
     if (rt.pendingRequestCount() === 0) this.mesh?.holdReleased?.(rt);
@@ -4344,7 +4368,7 @@ export class Core {
         await provider.remove!(rt.record.native);
       } else {
         this.forgotten.add(this.nativeKey(rt.record.instance, rt.record.native));
-        writeJsonAtomic(this.forgottenFile, { natives: [...this.forgotten] });
+        writeJsonDurable(this.forgottenFile, { natives: [...this.forgotten] });
       }
       this.forget(rt);
       return {};
@@ -4357,7 +4381,7 @@ export class Core {
 
   /** An explicit lookup found a forgotten session: it is wanted again. */
   private remember(instanceId: string, native: string): void {
-    if (this.forgotten.delete(this.nativeKey(instanceId, native))) writeJsonAtomic(this.forgottenFile, { natives: [...this.forgotten] });
+    if (this.forgotten.delete(this.nativeKey(instanceId, native))) writeJsonDurable(this.forgottenFile, { natives: [...this.forgotten] });
   }
 
   private forget(rt: ThreadRuntime): void {
@@ -4589,9 +4613,6 @@ export class Core {
         const secret = req.requestKind === "question" ? (req.questions ?? []).filter((q) => q.secret).map((q) => q.id) : [];
         const rec: RequestRecord = { requestId: ev.requestId, itemId, turnId: ev.turnId, requestKind: req.requestKind, state: "pending", secretQuestions: secret };
         if (req.requestKind === "approval" && !ev.userRule) rec.approval = req;
-        rt.requests.set(ev.requestId, rec);
-        // Journaled — durably — before anything else happens to it.
-        rt.saveRequests();
         const auto = this.automaticApproval(rt, req, ev.mode ?? null, ev.userRule ?? null);
         if (auto) {
           // A tool approval in a never-ask thread (P342): yaacd answers it. The hand-over is
@@ -4600,10 +4621,9 @@ export class Core {
           rec.automatic = auto.automatic;
           rec.state = "submitted";
           rec.resolution = { by: "yaacd", automatic: auto.automatic, answer: auto.answer, at: nowIso() };
-          rt.saveRequests();
         }
         const item = { id: itemId, turnId: ev.turnId, status: "inProgress", startedAt: nowIso(), kind: "request", requestId: ev.requestId, state: rec.state, ...(rec.resolution ? { resolution: rec.resolution } : {}), blocking: ev.blocking ?? true, ...req } as Item;
-        this.append(rt, { type: "itemStarted", item }, undefined, true);
+        this.recordRaisedRequest(rt, rec, () => this.append(rt, { type: "itemStarted", item }, undefined, true));
         if (auto) {
           this.approveAutomatically(rt, rec, auto.answer);
           return;
@@ -4831,7 +4851,10 @@ export class Core {
       journalsSealed = false;
     }
     this.index.save();
-    this.ops.close();
+    if (!this.ops.close()) {
+      this.opts.log("stop: an incomplete operation-log write prevented a clean checkpoint");
+      journalsSealed = false;
+    }
     if (!(await within(this.registry.dispose().catch(() => {}), CLOSE_DISPOSE_WAIT_MS))) {
       this.opts.log(`stop: a provider had not finished closing after ${CLOSE_DISPOSE_WAIT_MS} ms; not waiting for it`);
     }

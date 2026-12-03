@@ -1885,7 +1885,7 @@ export class Mesh implements CoreMeshHooks {
         added = true;
       }
     }
-    if (added) this.store.save();
+    if (added) this.store.save(true);
   }
 
   private sentItem(rt: ThreadRuntime, rec: MessageRecord, type: "itemStarted" | "itemUpdated"): void {
@@ -1947,18 +1947,22 @@ export class Mesh implements CoreMeshHooks {
 
   private async relay(rec: MessageRecord): Promise<void> {
     const hub = this.hub;
-    if (!hub || hub.isClosed || !this.store.state.self) return;
+    if (!hub || hub.isClosed || !this.store.state.self || !this.store.writable) return;
     // An address made before the hub named this target is rewritten to its id now.
     const m = rec.message;
     const fixed: MeshMessage = { ...m, from: this.normalise(m.from), ...(m.root ? { root: this.normalise(m.root) } : {}) };
-    if (fixed.from !== m.from || fixed.root !== m.root) this.store.update(m.id, { message: fixed });
     try {
+      if (fixed.from !== m.from || fixed.root !== m.root) this.store.update(m.id, { message: fixed });
       const r = (await hub.requestHost("mesh/relay", { message: fixed }, 30_000)) as { receipt?: Receipt };
       const current = this.store.get(m.id);
       if (!current || current.outState !== "relayPending") return;
       this.store.update(m.id, { outState: "relayed" });
       if (r.receipt) this.updateReceipt(current, r.receipt);
     } catch (e) {
+      if (!this.store.writable) {
+        this.opts.log(`mesh: could not persist relay state: ${(e as Error).message}`);
+        return;
+      }
       if (e instanceof RpcError && e.code === "policy_denied") {
         this.store.update(m.id, { outState: "done" });
         this.updateReceipt(rec, { status: "failed", reason: "policyDenied", detail: e.message });
@@ -1983,10 +1987,11 @@ export class Mesh implements CoreMeshHooks {
   }
 
   kick(threadId: string): void {
-    if (!this.started || this.closed || this.kickScheduled.has(threadId)) return;
+    if (!this.started || !this.store.writable || this.kickScheduled.has(threadId)) return;
     this.kickScheduled.add(threadId);
     setImmediate(() => {
       this.kickScheduled.delete(threadId);
+      if (!this.store.writable) return;
       try {
         this.deliver(threadId);
       } catch (e) {
@@ -2047,7 +2052,9 @@ export class Mesh implements CoreMeshHooks {
     if (hold?.by && pending.some((r) => r.message.kind === "message" && this.normalise(r.message.from) === this.normalise(hold.by!))) this.core.releaseHold(rt, false);
     if (this.nowInFlight.has(threadId) || this.peerInFlight.has(threadId)) return;
     if (pending.some((r) => r.message.delivery === "now" && !r.nowHandled) && (rt.activeTurn || rt.dispatching)) {
-      void this.tryNow(rt);
+      void this.tryNow(rt).catch((error: Error) => {
+        this.opts.log(`mesh: delivery to ${rt.id} failed: ${error.message}`);
+      });
       return;
     }
     const waiter = this.waiters.get(threadId);
@@ -2148,7 +2155,6 @@ export class Mesh implements CoreMeshHooks {
     const inputs = recs.map((r) => this.inputOf(r));
     const items = recs.filter((r) => !reportNotice(r.message)).map((r) => this.receivedItem(r, ""));
     const ids = recs.map((r) => r.message.id);
-    let turn: TurnId | null = null;
     const handle = this.core.enqueueAgentInput(rt.id, {
       input: [{ type: "text", text: frameMessages(inputs, intro) }],
       mesh: inputs,
@@ -2159,7 +2165,6 @@ export class Mesh implements CoreMeshHooks {
         this.pendingRoots.set(rt.id, this.normalise(root));
       },
       onStarted: (turnId) => {
-        turn = turnId;
         for (const r of recs) {
           const patch = { inState: "consumed" as const, turnId, ...(r.message.delivery === "now" ? { nowHandled: true } : {}) };
           if (r.message.kind === "notice") this.store.update(r.message.id, patch);
@@ -2170,6 +2175,7 @@ export class Mesh implements CoreMeshHooks {
       },
       onFailed: (error) => {
         this.pendingRoots.delete(rt.id);
+        if (!this.store.writable) return;
         // Retry only a definite refusal. A missing response can mean the turn already ran.
         for (const id of ids) {
           const r = this.store.get(id);
@@ -2192,14 +2198,11 @@ export class Mesh implements CoreMeshHooks {
       },
     });
     this.dispatches.set(rt.id, handle);
-    handle.started
+    void handle.started
       .catch(() => null)
       .finally(() => {
         if (this.dispatches.get(rt.id) === handle) this.dispatches.delete(rt.id);
-        // Cancelled before it was handed over (a `wait` took the mail): nothing was consumed,
-        // and the records are still pending.
-        void turn;
-        this.store.save();
+        // countTurn saved the mesh snapshot on success. Cancellation does not change it.
         this.kick(rt.id);
       });
   }
@@ -2624,8 +2627,11 @@ export class Mesh implements CoreMeshHooks {
       const root = this.pendingRoots.get(rt.id);
       this.pendingRoots.delete(rt.id);
       if (root) {
-        this.store.thread(rt.id).currentRoot = root;
-        this.store.save();
+        const thread = this.store.thread(rt.id);
+        if (thread.currentRoot !== root) {
+          thread.currentRoot = root;
+          this.store.save();
+        }
       }
       return;
     }
@@ -2804,7 +2810,7 @@ export class Mesh implements CoreMeshHooks {
   // ── Housekeeping ───────────────────────────────────────────────────────────────────
 
   tick(): void {
-    if (this.closed) return;
+    if (!this.store.writable) return;
     const limit = this.store.state.policy.limits.undeliveredNoticeSecs * 1000;
     const now = Date.now();
     for (const r of this.store.all()) {
@@ -3013,7 +3019,7 @@ export class Mesh implements CoreMeshHooks {
       if (typeof update?.acceptFromOtherTargets === "boolean") pol.acceptFromOtherTargets = update.acceptFromOtherTargets;
       for (const [k, v] of Object.entries(update?.budget ?? {})) if (typeof v === "number" && v >= 0) (pol.budget as unknown as Record<string, number>)[k] = v;
       for (const [k, v] of Object.entries(update?.limits ?? {})) if (typeof v === "number" && v >= 0) (pol.limits as unknown as Record<string, number>)[k] = v;
-      this.store.save();
+      this.store.save(true);
       return this.policyResult();
     };
     if (!update) return this.policyResult();

@@ -667,6 +667,29 @@ test("a rename that has not crossed its directory barrier may roll back under a 
   }
 });
 
+test("discarding the final retained entry still publishes the head before replacement", () => {
+  const home = tmpHome();
+  const dir = path.join(home, "journal");
+  const journal = journalIn(dir);
+  try {
+    const previous = journal.append(textDelta("previous"), undefined, true).seq;
+    journal.trimThrough(previous);
+    journal.abandon();
+    const recovered = Journal.open(dir, { ...DEFAULT_JOURNAL_OPTIONS, uncleanStartAt: Date.now() }, false);
+    try {
+      assert.notEqual(recovered.epoch, journal.epoch);
+      assert.equal(recovered.entries().length, 0);
+      assert.equal(recovered.headSeq, previous);
+      assert.equal(recovered.append(textDelta("next")).seq, previous + 1);
+    } finally {
+      recovered.close();
+    }
+  } finally {
+    journal.abandon();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test("a failed primary append barrier fences the old position until a dirty restart", () => {
   const home = tmpHome();
   const dir = path.join(home, "journal");

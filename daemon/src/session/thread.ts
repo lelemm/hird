@@ -27,7 +27,7 @@ import type {
 import type { ExternalControl, MeshInputMessage, NativeId, TurnOverrides } from "../providers/types.js";
 import { Journal, type JournalOptions } from "./journal.js";
 import type { Projection } from "./items.js";
-import { sha256Hex, writeJsonAtomic } from "../util/fsx.js";
+import { sha256Hex, writeJsonAtomic, writeJsonDurable } from "../util/fsx.js";
 import { recoveryJson, RecoveryError, recoveryObject } from "../util/recovery.js";
 
 /** The immutable binding plus what YAAC itself knows about a thread (`thread.json`). */
@@ -296,12 +296,15 @@ export class ThreadRuntime {
   loadRuntime(): RuntimeFile | undefined {
     const file = path.join(this.dir, "runtime.json");
     const runtime = recoveryJson<RuntimeFile>(file);
-    if (runtime !== undefined && !recoveryObject(runtime)) throw new RecoveryError(file, "invalid thread runtime");
+    if (runtime !== undefined && (!recoveryObject(runtime) || [runtime.activeTurn, runtime.turnOrigin, runtime.lastStatus]
+      .some((value) => value !== null && value !== undefined && typeof value !== "string"))) {
+      throw new RecoveryError(file, "invalid thread runtime");
+    }
     return runtime;
   }
 
   saveRequests(): void {
-    if (!this.deleted) writeJsonAtomic(path.join(this.dir, "requests.json"), [...this.requests.values()]);
+    if (!this.deleted) writeJsonDurable(path.join(this.dir, "requests.json"), [...this.requests.values()]);
   }
 
   loadRequests(): void {
@@ -312,11 +315,14 @@ export class ThreadRuntime {
       || typeof record.itemId !== "string" || typeof record.state !== "string")) {
       throw new RecoveryError(file, "invalid request records");
     }
-    for (const record of list) this.requests.set(record.requestId, record);
+    for (const record of list) {
+      if (this.requests.has(record.requestId)) throw new RecoveryError(file, "duplicate request ID");
+      this.requests.set(record.requestId, record);
+    }
   }
 
   saveQueue(): void {
-    if (!this.deleted) writeJsonAtomic(path.join(this.dir, "queue.json"), this.userQueue);
+    if (!this.deleted) writeJsonDurable(path.join(this.dir, "queue.json"), this.userQueue);
   }
 
   loadQueue(): void {

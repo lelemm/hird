@@ -4,8 +4,8 @@
 // well (it is bounded by the ceiling). Events are appended whether or not a client is
 // attached. Completed items' delta runs are compacted into one `itemUpdated` covering the run
 // (`throughSeq`); maintenance trims acknowledged prefixes by size, and the ceiling trims the
-// oldest entries. A corrupt journal is started afresh in a new
-// epoch, so clients holding the old epoch get a `reset`.
+// oldest entries. Recovery gaps change the epoch and bound replay. A malformed complete
+// record prevents recovery.
 //
 // Compaction and trimming rewrite the file (temp file, then rename over it). They are
 // optimisations: a rewrite that fails is logged and leaves the journal whole and as it was, and
@@ -17,7 +17,7 @@ import * as path from "node:path";
 import type { Item, ThreadEvent } from "../protocol/generated/types.js";
 import { applyDelta, clone, eventItemId } from "./items.js";
 import { recordBytes, recordTime } from "../util/load.js";
-import { ensureDir, fsio, randomId, removeQuietly, renameReplacing, writeJsonAtomic } from "../util/fsx.js";
+import { ensureDir, fsio, randomId, removeQuietly, renameReplacing, syncDirectory, writeCompleteSync, writeJsonAtomic } from "../util/fsx.js";
 import { natural, recoverLines, recoveryBytes, recoveryJson, RecoveryError, recoveryObject } from "../util/recovery.js";
 
 /** Who the event concerns for per-client rendering (control is relative to the receiver). */
@@ -164,6 +164,7 @@ export class Journal {
     j.unpublishedName = created;
     try {
       const gap = j.load(primary, fallback);
+      if (created) syncDirectory(path.dirname(dir));
       if (!gap && opts.uncleanStartAt === undefined) j.loadAcks(shutdownAcks);
       if (gap || (!fresh && (opts.uncleanStartAt !== undefined || opts.fenceEpochOnOpen))) {
         // A remote cache can have ordinary events that the target's disk lost. Preserve
@@ -280,10 +281,20 @@ export class Journal {
   }
 
   private removeFallback(): void {
-    const existed = fs.existsSync(this.fallbackFile);
+    const hadEvents = (fs.lstatSync(this.fallbackFile, { throwIfNoEntry: false })?.size ?? 0) > 0;
     fs.rmSync(this.fallbackFile, { force: true });
-    if (existed) this.unpublishedName = true;
+    // A leftover empty fallback has no effect on replay or cursor coverage.
+    if (hadEvents) this.unpublishedName = true;
     this.unsyncedFiles.delete(this.fallbackFile);
+  }
+
+  private syncClosedFile(file: string): void {
+    const fd = fsio.openSync(file, "r+");
+    try {
+      this.syncData(file, fd);
+    } finally {
+      fsio.closeSync(fd);
+    }
   }
 
   get epoch(): number {
@@ -336,7 +347,8 @@ export class Journal {
     // Even a failed write may have left data in this inode.
     this.unsyncedFiles.add(writer.file);
     try {
-      fs.writeFileSync(writer.fd, line);
+      if (this.usingFallback && this.unsyncedFiles.has(this.eventsFile)) this.syncClosedFile(this.eventsFile);
+      writeCompleteSync(writer.fd, line, writer.file);
       if (durable || this.usingFallback) this.syncData(writer.file, writer.fd);
     } catch (error) {
       this.appendFailure = { error };
@@ -566,19 +578,18 @@ export class Journal {
     try {
       const fd = fsio.openSync(tmp, "w", 0o600);
       try {
-        fs.writeFileSync(fd, lines.join(""));
+        writeCompleteSync(fd, lines.join(""), tmp);
         fsio.syncJournalRewrite(fd);
       } finally {
         fsio.closeSync(fd);
       }
       // Persist the head before a swap can remove its last entry.
-      this.writeMeta();
-      this.syncNames();
+      if (entries.length === 0) {
+        this.writeMeta();
+        this.syncNames();
+      }
       if (!this.usingFallback) {
         // A leftover fallback must be removed before this rewrite can trim its entries.
-        // The temp replacement may fail. Preserve the original prefix before a later
-        // durable fallback append can depend on it.
-        if (this.writer && this.unsyncedFiles.has(this.eventsFile)) this.syncData(this.eventsFile, this.writer.fd);
         this.removeFallback();
         const fallback = this.openWriter(this.fallbackFile);
         this.closeFd();
@@ -672,14 +683,7 @@ export class Journal {
   private sealData(): void {
     if (this.appendFailure) throw this.appendFailure.error;
     if (this.writer && this.unsyncedFiles.has(this.writer.file)) this.syncData(this.writer.file, this.writer.fd);
-    for (const file of this.unsyncedFiles) {
-      const fd = fsio.openSync(file, "r+");
-      try {
-        this.syncData(file, fd);
-      } finally {
-        fsio.closeSync(fd);
-      }
-    }
+    for (const file of this.unsyncedFiles) this.syncClosedFile(file);
   }
 
   private cursorsForClose(now: number): AckPositions {
