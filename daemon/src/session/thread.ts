@@ -184,6 +184,8 @@ export interface RequestRecord {
   secretQuestions: string[];
   /** Only stored when the original tool approval was eligible for P342. */
   approval?: Extract<import("../providers/types.js").RaisedRequest, { requestKind: "approval" }>;
+  /** Prepared while pending. The root can apply it once the resolution reached the journal. */
+  permissionDecision?: MeshPermissionDecision;
   /** A question owned by yaacd. The body also repairs a crash before the journal append. */
   meshQuestion?: {
     body: QuestionRequest;
@@ -196,6 +198,13 @@ export interface RequestRecord {
   /** Set while yaacd answers it itself (P342): the never-ask mode that made it automatic. */
   automatic?: AutomaticResolution | null;
   resolution?: RequestResolution | null;
+}
+
+export interface MeshPermissionDecision {
+  root: string;
+  seq: number;
+  actedAt: number;
+  resolution: RequestResolution;
 }
 
 /** Something that can start work in a thread: the dispatcher's unit. */
@@ -324,6 +333,11 @@ export class ThreadRuntime {
     if (list === undefined) return;
     if (!Array.isArray(list) || list.some((record) => !recoveryObject(record) || typeof record.requestId !== "string"
       || typeof record.itemId !== "string" || typeof record.state !== "string"
+      || (record.permissionDecision !== undefined && (!recoveryObject(record.permissionDecision)
+        || typeof record.permissionDecision.root !== "string" || !Number.isSafeInteger(record.permissionDecision.seq)
+        || record.permissionDecision.seq < 1 || !Number.isSafeInteger(record.permissionDecision.actedAt)
+        || !recoveryObject(record.permissionDecision.resolution)
+        || record.permissionDecision.resolution.answer?.requestKind !== "meshPermission"))
       || (record.raised !== undefined && (!recoveryObject(record.raised) || !recoveryObject(record.raised.request)
         || record.raised.request.requestKind !== record.requestKind || typeof record.raised.blocking !== "boolean" || typeof record.raised.at !== "string")))) {
       throw new RecoveryError(file, "invalid request records");

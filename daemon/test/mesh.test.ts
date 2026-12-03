@@ -17,6 +17,7 @@ import { readLoadReport, type Daemon } from "../src/session/daemon.js";
 import { MeshStore } from "../src/mesh/store.js";
 import { encodeMessageFrame } from "../src/protocol/frame.js";
 import { encodeMessage } from "../src/protocol/rpc.js";
+import { Persistence } from "../src/util/persist.js";
 import type { MeshMessage, Receipt } from "../src/protocol/generated/types.js";
 
 const MESH_OPTS = { waitMaxMs: 3000, permissionWaitMs: 4000, remotePollMs: 200, tickMs: 0 };
@@ -503,6 +504,75 @@ test("notify_when_done fires from yaacd even when the turn is interrupted", asyn
     assert.match(m.text, /interrupted/);
   } finally {
     await done();
+  }
+});
+
+test("a prepared mesh grant keeps the old allowance until its resolution belongs to the journal", async (t) => {
+  const { d, c, done, home } = await setup();
+  const uncommitted = tmpHome("mesh-before-");
+  const committed = tmpHome("mesh-after-");
+  for (const image of [uncommitted, committed]) t.after(() => fs.rmSync(image, { recursive: true, force: true }));
+  const sync = Persistence.prototype.syncOpenFile;
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  let enter!: () => void;
+  const entered = new Promise<void>((resolve) => { enter = resolve; });
+  let threadId = "";
+  let requestId = "";
+  let allowance = 0;
+  try {
+    ({ threadId } = await startThread(c, "/fake mesh-spawn | /fake say done"));
+    const rt = d.core.thread(threadId)!;
+    const request = await until(() => [...rt.requests.values()].find((r) => r.requestKind === "meshPermission" && r.state === "pending"));
+    requestId = request.requestId;
+    const root = d.mesh.addressOf(threadId);
+    const budget = () => c.request("mesh/budget", { action: "status", root });
+    allowance = (await budget()).allowance.agentTurns;
+    assert.notEqual(allowance, 7);
+    const log = path.join(rt.journal!.dir, "events.jsonl");
+    const inode = fs.statSync(log);
+    const prior = fs.readFileSync(log);
+    let intercepted = false;
+    Persistence.prototype.syncOpenFile = async function(fd, kind, directory) {
+      const stat = fs.fstatSync(fd);
+      if (!intercepted && stat.ino === inode.ino && stat.dev === inode.dev &&
+          fs.readFileSync(log, "utf8").includes(`"requestId":"${requestId}","state":"resolved"`)) {
+        intercepted = true;
+        enter();
+        await held;
+      }
+      return sync.call(this, fd, kind, directory);
+    };
+    const answer = c.request("request/respond", { threadId, opId: opId(), requestId,
+      response: { requestKind: "meshPermission", decision: "allow", budget: { agentTurns: 7, threadsSpawned: 2, wallClockSecs: 60 } } });
+    await entered;
+    assert.equal(request.state, "pending");
+    assert.equal((await budget()).allowance.agentTurns, allowance);
+    assert.equal(d.mesh.store.state.roots[root]?.granted, false);
+    for (const image of [uncommitted, committed]) {
+      fs.cpSync(home, image, { recursive: true, filter: (source) => source !== path.join(home, "run") });
+    }
+    fs.writeFileSync(path.join(uncommitted, path.relative(home, log)), prior);
+    release();
+    await answer;
+    assert.equal((await budget()).allowance.agentTurns, 7);
+  } finally {
+    release();
+    Persistence.prototype.syncOpenFile = sync;
+    await done();
+  }
+  for (const [image, state, expected] of [[uncommitted, "pending", allowance], [committed, "resolved", 7]] as const) {
+    const recovered = await startDaemon(image, { mesh: MESH_OPTS });
+    const read = await client(recovered);
+    try {
+      const root = recovered.mesh.addressOf(threadId);
+      assert.equal(recovered.core.thread(threadId)?.requests.get(requestId)?.state, state);
+      assert.equal((await read.request("mesh/budget", { action: "status", root })).allowance.agentTurns, expected);
+      assert.equal(recovered.mesh.store.state.roots[root]?.granted, state === "resolved");
+    } finally {
+      await read.close();
+      await recovered.stop("test cleanup");
+    }
   }
 });
 

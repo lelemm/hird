@@ -89,7 +89,7 @@ import { CommandExplanations } from "./command-explanations.js";
 import { lastSeqOf, type JournalEntry, type JournalOptions } from "./journal.js";
 import { NotActed, OpLog } from "./ops.js";
 import { ThreadIndex, type Holder } from "./thread-index.js";
-import { ThreadRuntime, threadDirName, type Driver, type PlacementRecord, type QueuedEntry, type RequestRecord, type ThreadRecord, type Work } from "./thread.js";
+import { ThreadRuntime, threadDirName, type Driver, type MeshPermissionDecision, type PlacementRecord, type QueuedEntry, type RequestRecord, type ThreadRecord, type Work } from "./thread.js";
 import { UploadStore } from "./uploads.js";
 import { HANDOFF_ITEM_BYTES, boundTranscript, cutoffTurn, itemsThrough, preamble, previewOf, renderTranscript, type AttachmentLookup, type RenderedTranscript } from "./handoff.js";
 import { normaliseRemote } from "./fsinfo.js";
@@ -222,6 +222,7 @@ export interface CoreMeshHooks {
   decorate(rt: ThreadRuntime, summary: ThreadSummary): void;
   /** Answers a request the mesh raised (`meshPermission`). */
   respond(rt: ThreadRuntime, rec: RequestRecord, response: RequestResponse, client: ClientLink): Promise<void>;
+  applyPermissionDecision?(rt: ThreadRuntime, decision: MeshPermissionDecision): void;
   /** The thread's summary changed. */
   stateChanged(rt: ThreadRuntime): void;
   /** The thread is about to be forgotten (deleted). */
@@ -702,6 +703,21 @@ export class Core {
         this.noticeItem(rt, "warning", "YAAC could not verify whether the previous turn is still running. It remains open.");
       }
       for (const r of rt.requests.values()) {
+        if (r.permissionDecision) {
+          // A crash can preserve the prepared snapshot without reaching the resolution
+          // journal. That image still asks the user and gives no authority to the grant.
+          const journaled = journal.entries().some(({ event }) => event.type === "requestChanged"
+            && event.requestId === r.requestId && event.state === "resolved");
+          if (r.state === "resolved" || journaled) {
+            this.mesh?.applyPermissionDecision?.(rt, r.permissionDecision);
+            if (r.state !== "resolved") {
+              const recovered = { ...r, state: "resolved" as const, resolution: r.permissionDecision.resolution };
+              await rt.saveRequests(recovered);
+              Object.assign(r, recovered);
+            }
+          }
+          continue;
+        }
         if (r.meshQuestion) {
           if (r.state === "pending" && !journal.entries().some(({ event }) => event.type === "itemStarted" && event.item.id === r.itemId)) {
             await this.journalQuestion(rt, r);
@@ -1854,11 +1870,11 @@ export class Core {
     return this.journalOf(rt).append(event, meta);
   }
 
-  private appendDurable(rt: ThreadRuntime, event: ThreadEvent, prerequisite?: Promise<void>, meta?: JournalEntry["meta"]): Promise<JournalEntry> {
+  private appendDurable(rt: ThreadRuntime, event: ThreadEvent, prerequisite?: Promise<void>, meta?: JournalEntry["meta"], beforePublish?: () => Promise<void>): Promise<JournalEntry> {
     this.flushDeltas(rt);
     const journal = this.journalOf(rt);
     if (!this.threadViews.has(rt)) this.threadViews.set(rt, this.committedThreadView(rt));
-    return journal.appendDurable(event, meta, prerequisite);
+    return journal.appendDurable(event, meta, prerequisite, beforePublish);
   }
 
   private async waitForProjection(rt: ThreadRuntime): Promise<void> {
@@ -3915,12 +3931,14 @@ export class Core {
   }
 
   /** Records the answer to a request yaacd raised itself. */
-  resolveOwnRequest(rt: ThreadRuntime, rec: RequestRecord, answer: RequestResponse, client: ClientLink | null, changes?: Partial<RequestRecord>): Promise<void> {
+  resolveOwnRequest(rt: ThreadRuntime, rec: RequestRecord, answer: RequestResponse, client: ClientLink | null,
+    changes?: Partial<RequestRecord>, permission?: Omit<MeshPermissionDecision, "resolution">): Promise<void> {
     const resolution: RequestResolution = { by: client ? "client" : "elsewhere", at: nowIso(), answer };
     if (client) {
       resolution.clientId = client.key;
       if (client.host) resolution.clientHost = client.host;
     }
+    if (permission) changes = { ...changes, permissionDecision: { ...permission, resolution } };
     return this.setRequestState(rt, rec, "resolved", resolution, changes, true);
   }
 
@@ -4138,8 +4156,19 @@ export class Core {
       const next = { ...rec, ...changes, state, resolution: resolution ?? undefined };
       const event: ThreadEvent = { type: "requestChanged", itemId: rec.itemId, requestId: rec.requestId, state,
         ...(resolution ? { resolution } : {}) };
-      await this.appendDurable(rt, event, rt.saveRequests(next));
-      Object.assign(rec, next);
+      const permission = changes?.permissionDecision;
+      if (permission) {
+        await this.appendDurable(rt, event, rt.saveRequests({ ...rec, permissionDecision: permission }), undefined, async () => {
+          // The journal now proves exactly which decision is recoverable. Finish the two
+          // named stores before either the request resolution or the effective grant escapes.
+          await rt.saveRequests(next);
+          this.mesh?.applyPermissionDecision?.(rt, permission);
+          Object.assign(rec, next);
+        });
+      } else {
+        await this.appendDurable(rt, event, rt.saveRequests(next));
+        Object.assign(rec, next);
+      }
       this.updateIndex(rt);
       this.activity.emit();
       if (rt.pendingRequestCount() === 0) this.mesh?.holdReleased?.(rt);
@@ -4178,14 +4207,14 @@ export class Core {
           throw new NotActed(e as RpcError);
         }
       }
-      // A sub-agent's answer is its parent's orchestration acted on.
-      this.mesh?.humanInput?.(writer ?? rt);
       if (rec.requestKind === "meshPermission") {
         // yaacd's own request: answered by the mesh, never by the harness.
         if (!this.mesh) throw notActed("capability_missing", "the agent mesh is not available");
         await this.mesh.respond(rt, rec, p.response, client);
         return {};
       }
+      // A sub-agent's answer is its parent's orchestration acted on.
+      this.mesh?.humanInput?.(writer ?? rt);
       if (rec.meshQuestion && questionAnswer) {
         const meshQuestion = rec.meshQuestion.detached || rt.activeTurn !== rec.turnId ? { ...rec.meshQuestion, followupOp: p.opId } : rec.meshQuestion;
         await this.resolveOwnRequest(rt, rec, questionAnswer, client, { meshQuestion });

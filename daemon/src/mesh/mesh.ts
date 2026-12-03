@@ -50,7 +50,7 @@ import { PeerInputDenied } from "../providers/types.js";
 import type { MeshAttachment, MeshHooks, MeshInputMessage, MeshToolCall, MeshToolResult, NativeId } from "../providers/types.js";
 import type { ClientSession, MethodHandler } from "../session/client.js";
 import type { ClientLink, Core, CoreMeshHooks, DispatchHandle } from "../session/core.js";
-import type { RequestRecord, ThreadRuntime } from "../session/thread.js";
+import type { MeshPermissionDecision, RequestRecord, ThreadRuntime } from "../session/thread.js";
 import { artifactBytes } from "../session/files.js";
 import { gitRunner } from "../session/git.js";
 import { normaliseRemote } from "../session/fsinfo.js";
@@ -229,6 +229,7 @@ export class Mesh implements CoreMeshHooks {
   private readonly lastText = new Map<string, { turnId: TurnId; text: string }>();
   private readonly permissionWaiters = new Map<string, Array<(answer: { decision: string } | null) => void>>();
   private readonly permissionRoots = new Map<string, Address>();
+  private readonly permissionCommits = new Map<Address, Promise<void>>();
   private readonly pendingRoots = new Map<string, Address>();
   private readonly pendingTurns = new Map<Address, number>();
   private readonly snapshots = new Map<string, Snapshot>();
@@ -1452,37 +1453,56 @@ export class Mesh implements CoreMeshHooks {
 
   /** `request/respond` for a `meshPermission` (from `Core.requestRespond`). */
   async respond(rt: ThreadRuntime, rec: RequestRecord, response: RequestResponse, client: ClientLink): Promise<void> {
-    if (this.eachPrompt.get(rt.id) === rec.requestId) this.eachPrompt.delete(rt.id);
-    const r = response as RequestResponse & { decision?: string; budget?: MeshBudget | null; alwaysAllow?: boolean };
-    const root = this.permissionRoots.get(rec.requestId) ?? this.addressOf(rt.id);
-    const rs = this.rootState(root);
-    rs.pendingRequest = null;
-    rs.lastHumanAt = Date.now();
-    if (r.decision === "allow") {
-      rs.granted = true;
-      rs.denied = false;
-      if (r.budget && typeof r.budget.agentTurns === "number") {
-        rs.allowance = { agentTurns: Math.max(0, r.budget.agentTurns), threadsSpawned: Math.max(0, r.budget.threadsSpawned), wallClockSecs: Math.max(0, r.budget.wallClockSecs) };
-      }
-      if (r.alwaysAllow) {
-        rt.record.agents = "allow";
-        rt.saveRecord();
-      }
-    } else {
-      rs.denied = true;
+    if (response.requestKind !== "meshPermission") throw new RpcError("invalid_params", "mesh permission answer is required");
+    const root = this.normalise(this.permissionRoots.get(rec.requestId) ?? rec.permissionDecision?.root ?? this.addressOf(rt.id));
+    const commit = (this.permissionCommits.get(root) ?? Promise.resolve()).catch(() => {}).then(() => {
+      const seq = (this.rootState(root).permissionSeq ?? 0) + 1;
+      return this.core.resolveOwnRequest(rt, rec, response, client, undefined, { root, seq, actedAt: Date.now() });
+    });
+    this.permissionCommits.set(root, commit);
+    try {
+      await commit;
+    } finally {
+      if (this.permissionCommits.get(root) === commit) this.permissionCommits.delete(root);
     }
-    this.store.save();
-    await this.core.resolveOwnRequest(rt, rec, response, client);
+    if (this.eachPrompt.get(rt.id) === rec.requestId) this.eachPrompt.delete(rt.id);
     const waiters = this.permissionWaiters.get(rec.requestId) ?? [];
     this.permissionWaiters.delete(rec.requestId);
-    if (waiters.length > 0) for (const w of waiters) w({ decision: r.decision ?? "deny" });
+    if (waiters.length > 0) for (const w of waiters) w({ decision: response.decision ?? "deny" });
     else {
       // The tool call gave up waiting: tell the agent at its next turn or wait (passive).
-      this.notice(this.addressOf(rt.id), this.addressOf(rt.id), r.decision === "allow" ? "The user allowed this chat's agent to work with other agents. You can now try again what you asked for." : "The user did not allow this chat's agent to work with other agents.", root);
+      this.notice(this.addressOf(rt.id), this.addressOf(rt.id), response.decision === "allow" ? "The user allowed this chat's agent to work with other agents. You can now try again what you asked for." : "The user did not allow this chat's agent to work with other agents.", root);
     }
     this.core.updateIndex(rt);
     this.budgetChanged(root);
     for (const id of this.threadsWithMail()) this.kick(id);
+  }
+
+  /** Called after the permission resolution's journal barrier and on restart. */
+  applyPermissionDecision(rt: ThreadRuntime, decision: MeshPermissionDecision): void {
+    const response = decision.resolution.answer;
+    if (response?.requestKind !== "meshPermission") throw new Error("invalid recorded mesh permission answer");
+    const root = this.normalise(decision.root);
+    const previous = this.rootState(root);
+    if ((previous.permissionSeq ?? 0) >= decision.seq) return;
+    const next = { ...previous, permissionSeq: decision.seq, pendingRequest: null, lastHumanAt: decision.actedAt };
+    if (response.decision === "allow") {
+      next.granted = true;
+      next.denied = false;
+      if (response.budget && typeof response.budget.agentTurns === "number") {
+        next.allowance = { agentTurns: Math.max(0, response.budget.agentTurns), threadsSpawned: Math.max(0, response.budget.threadsSpawned), wallClockSecs: Math.max(0, response.budget.wallClockSecs) };
+      }
+      if (response.alwaysAllow && rt.record.agents !== "allow") {
+        const agents = rt.record.agents;
+        rt.record.agents = "allow";
+        try { rt.saveRecord(); }
+        catch (error) { rt.record.agents = agents; throw error; }
+      }
+    } else {
+      next.denied = true;
+    }
+    this.store.save({ ...this.store.state, roots: { ...this.store.state.roots, [root]: next } });
+    Object.assign(previous, next);
   }
 
   // ── Spawning ───────────────────────────────────────────────────────────────────────

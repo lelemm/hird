@@ -94,6 +94,8 @@ export interface RootState {
   granted: boolean;
   denied?: boolean;
   pendingRequest?: string | null;
+  /** Last journal-backed permission decision applied to this root. */
+  permissionSeq?: number;
   /** A budget notice is showing (until Continue). */
   exhaustedNoticed?: boolean;
 }
@@ -347,10 +349,10 @@ export class MeshStore {
     return out;
   }
 
-  save(): void {
+  save(state = this.state): void {
     this.requireWritable();
     try {
-      this.persistence.replaceSync(this.stateFile, "mesh/state.json", JSON.stringify(this.state));
+      this.persistence.replaceSync(this.stateFile, "mesh/state.json", JSON.stringify(state));
     } catch (error) {
       this.writeFailure = error as Error;
       throw error;

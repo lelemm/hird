@@ -591,6 +591,10 @@ The daemon makes a worker's completed turn durable in its journal before publish
 result. A parent waiting on a worker it is stopping can receive the result after that
 barrier, followed by the stopped state. Pending turn starts reserve budget before handoff;
 the published count advances when the harness accepts the start.
+An answer granting mesh permission publishes its allowance and wakes waiting agents after
+the request resolution and the root's new state are durable. Recovery applies a surviving
+recorded decision once. A prepared answer without its journal resolution leaves the request
+pending and the existing allowance in effect.
 
 ### What happens to a message
 

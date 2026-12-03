@@ -108,6 +108,7 @@ interface PendingEntry {
   bytes: number;
   line?: string;
   prerequisite?: Promise<void>;
+  beforePublish?: () => Promise<void>;
   resolve?: (entry: JournalEntry) => void;
   reject?: (error: unknown) => void;
 }
@@ -445,20 +446,21 @@ export class Journal {
   }
 
   /** Reserves a position now. A prerequisite delays the write and its dependent suffix. */
-  appendDurable(event: ThreadEvent, meta?: EntryMeta, prerequisite?: Promise<void>): Promise<JournalEntry> {
+  appendDurable(event: ThreadEvent, meta?: EntryMeta, prerequisite?: Promise<void>, beforePublish?: () => Promise<void>): Promise<JournalEntry> {
     return new Promise((resolve, reject) => {
       if (!this.opts.persistence) {
+        if (beforePublish) throw new Error("publication callback requires an ordered journal writer");
         if (prerequisite) void prerequisite.then(() => resolve(this.append(event, meta, true))).catch(reject);
         else resolve(this.append(event, meta, true));
         return;
       }
       void prerequisite?.catch(() => {});
-      this.writeEntry(event, meta, false, { resolve, reject, prerequisite });
+      this.writeEntry(event, meta, false, { resolve, reject, prerequisite, beforePublish });
     });
   }
 
   private writeEntry(event: ThreadEvent, meta: EntryMeta | undefined, durable: boolean,
-    deferred?: Required<Pick<PendingEntry, "resolve" | "reject">> & Pick<PendingEntry, "prerequisite">,
+    deferred?: Required<Pick<PendingEntry, "resolve" | "reject">> & Pick<PendingEntry, "prerequisite" | "beforePublish">,
   ): PendingEntry {
     this.assertOpen();
     const entry: JournalEntry = { seq: (this.pending.at(-1)?.entry.seq ?? this.meta.headSeq) + 1, event };
@@ -469,7 +471,8 @@ export class Journal {
     const bytes = Buffer.byteLength(line, "utf8");
     const queued = deferred !== undefined || this.pending.length > 0;
     if (queued && !this.opts.persistence!.reserve(bytes)) throw new Error("journal persistence queue is full or stopping");
-    const waiting = deferred?.prerequisite !== undefined || this.pending.at(-1)?.line !== undefined;
+    const previous = this.pending.at(-1);
+    const waiting = deferred?.prerequisite !== undefined || previous?.line !== undefined || previous?.beforePublish !== undefined;
     try {
       if (!waiting) this.writeLine(writer, line);
       if (!queued && (durable || this.usingFallback)) this.syncData(writer.file, writer.fd);
@@ -535,7 +538,8 @@ export class Journal {
     this.syncTask = new Promise<void>((resume) => setImmediate(resume)).then(async () => {
       const writer = this.writer;
       if (!writer || this.appendFailure || !this.pending.length) return;
-      const batch = [...this.pending];
+      const boundary = this.pending.findIndex((record) => record.beforePublish !== undefined);
+      const batch = boundary < 0 ? [...this.pending] : this.pending.slice(0, boundary + 1);
       const persistence = this.opts.persistence!;
       try {
         this.syncing = true;
@@ -551,6 +555,9 @@ export class Journal {
           }
           writes = this.writes;
           await persistence.syncOpenFile(writer.fd, "journal/events.jsonl", this.unpublishedName ? this.dir : undefined);
+          if (this.appendFailure) return;
+          const publishEffect = batch.at(-1)?.beforePublish;
+          if (publishEffect) await publishEffect();
         } finally {
           this.syncing = false;
         }
