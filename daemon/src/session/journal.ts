@@ -53,6 +53,8 @@ interface MetaFile {
   replayAfterGap?: number;
   /** Saved on a clean close, also present in older versions. */
   acks?: AckPositions;
+  /** Identifies the surviving replay inodes after a complete data and name seal. */
+  sealedInodes?: { primary: string | null; fallback: string | null };
 }
 
 // The legacy reader uses this lease like any other client cursor. It preserves the
@@ -85,6 +87,8 @@ export interface JournalOptions {
   fenceEpochOnOpen?: boolean;
   /** A verified clean primary can remain closed for append until the first new event. */
   deferCleanWriters?: boolean;
+  /** Explicitly false for a root written by a release without replay-inode seals. */
+  trustPreviousSeal?: boolean;
   /** After a rewrite fails, the next one is not tried for this long. */
   rewriteRetryMs?: number;
   /** Where a failed rewrite is reported (once until one succeeds again). */
@@ -133,6 +137,7 @@ export class Journal {
   private unpublishedName = false;
   private appendFailure: { error: unknown } | undefined;
   private checkpointDirty = true;
+  private inheritedSeal = false;
   private pending: PendingEntry[] = [];
   private syncTask?: Promise<void>;
   private writes = 0;
@@ -174,15 +179,26 @@ export class Journal {
       throw new RecoveryError(metaFile, "invalid journal position metadata");
     }
     if (meta.acks !== undefined) validateAcks(metaFile, meta.acks);
+    if (meta.sealedInodes !== undefined && !validSeal(meta.sealedInodes)) throw new RecoveryError(metaFile, "invalid journal seal");
     if (!primary && !fallback && meta.headSeq > 0) throw new RecoveryError(eventsFile, "both journal data files are missing");
     const shutdownAcks = meta.acks;
     delete meta.acks;
+    const previousSeal = meta.sealedInodes;
+    delete meta.sealedInodes;
     const previousMetadata = JSON.stringify(meta);
     const j = new Journal(dir, opts, meta);
     j.unpublishedName = created;
     try {
-      const verifiedCheckpoint = !created && shutdownAcks !== undefined && opts.uncleanStartAt === undefined && !opts.fenceEpochOnOpen;
-      const gap = j.load(primary, fallback, verifiedCheckpoint && opts.deferCleanWriters === true);
+      const cleanOpen = opts.uncleanStartAt === undefined && !opts.fenceEpochOnOpen;
+      const verifiedCheckpoint = !created && shutdownAcks !== undefined && cleanOpen && opts.trustPreviousSeal !== false &&
+        previousSeal !== undefined && previousSeal.primary === replayInode(eventsFile) && previousSeal.fallback === replayInode(fallbackFile);
+      const gap = j.load(primary, fallback, cleanOpen && opts.deferCleanWriters === true);
+      j.inheritedSeal = !created && cleanOpen && !verifiedCheckpoint;
+      if (j.inheritedSeal) {
+        if (primary !== undefined) j.unsyncedFiles.add(eventsFile);
+        if (fallback !== undefined) j.unsyncedFiles.add(fallbackFile);
+        j.unpublishedName = true;
+      }
       if (created) syncDirectory(path.dirname(dir));
       if (!gap && opts.uncleanStartAt === undefined) j.loadAcks(shutdownAcks);
       if (gap || (!fresh && (opts.uncleanStartAt !== undefined || opts.fenceEpochOnOpen))) {
@@ -333,6 +349,10 @@ export class Journal {
 
   get appendOpen(): boolean {
     return this.writer !== null;
+  }
+
+  get needsInheritedSeal(): boolean {
+    return this.inheritedSeal && !this.closed;
   }
 
   /** Events at or below this have been dropped; a position below it gets a reset. */
@@ -835,6 +855,43 @@ export class Journal {
     };
   }
 
+  private metadataForClose(): MetaFile {
+    return {
+      ...this.meta,
+      acks: this.cursorsForClose(Date.now()),
+      sealedInodes: { primary: replayInode(this.eventsFile), fallback: replayInode(this.fallbackFile) },
+    };
+  }
+
+  /** An inherited legacy journal owes every replay inode and its metadata name a barrier. */
+  async closeInherited(persistence: Persistence): Promise<boolean> {
+    if (!this.inheritedSeal || this.closed) return this.close();
+    if (this.syncTask) throw new Error("drain journal barriers before closing");
+    this.closed = true;
+    clearTimeout(this.retryAppend);
+    clearTimeout(this.ackTimer);
+    try {
+      if (this.appendFailure) throw this.appendFailure.error;
+      for (const file of this.unsyncedFiles) {
+        const handle = await fs.promises.open(file, "r+");
+        try {
+          await persistence.syncOpenFile(handle.fd, "journal inherited replay");
+        } finally {
+          await handle.close();
+        }
+      }
+      await persistence.replaceStream(this.metaFile, "journal inherited metadata", [JSON.stringify(this.metadataForClose())]);
+      this.unsyncedFiles.clear();
+      this.unpublishedName = false;
+      return true;
+    } catch (error) {
+      this.opts.log?.(`journal ${this.dir}: could not seal inherited replay: ${(error as Error).message}`);
+      return false;
+    } finally {
+      this.closeFd();
+    }
+  }
+
   /** Returns whether this journal can be reopened under its current epoch after clean exit. */
   close(): boolean {
     if (this.syncTask) throw new Error("drain journal barriers before closing");
@@ -845,7 +902,7 @@ export class Journal {
     try {
       if (!this.checkpointDirty && !this.appendFailure && !this.unsyncedFiles.size && !this.unpublishedName) return true;
       this.sealData();
-      writeJsonAtomic(this.metaFile, { ...this.meta, acks: this.cursorsForClose(Date.now()) });
+      writeJsonAtomic(this.metaFile, this.metadataForClose());
       this.unpublishedName = true;
       this.syncNames();
       return true;
@@ -871,4 +928,15 @@ export class Journal {
     this.abandon();
     fs.rmSync(this.dir, { recursive: true, force: true });
   }
+}
+
+function replayInode(file: string): string | null {
+  const stat = fs.lstatSync(file, { throwIfNoEntry: false, bigint: true });
+  if (!stat) return null;
+  if (!stat.isFile()) throw new RecoveryError(file, "journal seal requires a regular file");
+  return `${stat.dev}/${stat.ino}/${stat.size}/${stat.mtimeNs}/${stat.ctimeNs}`;
+}
+
+function validSeal(value: unknown): boolean {
+  return recoveryObject(value) && [value.primary, value.fallback].every((identity) => identity === null || typeof identity === "string");
 }

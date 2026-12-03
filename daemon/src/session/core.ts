@@ -4922,7 +4922,7 @@ export class Core {
   /**
    * Seals the stores after their sources have stopped. Git status is a cache.
    */
-  async close(): Promise<{ clean: boolean; legacyReplaySafe: boolean }> {
+  async close(onInheritedProgress?: (done: number, total: number) => void): Promise<{ clean: boolean; legacyReplaySafe: boolean }> {
     const providersQuiesced = await this.quiesce();
     if (!(await within(this.gitStatus.idle().catch(() => {}), CLOSE_GIT_WAIT_MS))) {
       this.opts.log(`stop: git status still computing after ${CLOSE_GIT_WAIT_MS} ms; not waiting for it`);
@@ -4934,17 +4934,42 @@ export class Core {
     let journalsSealed = providersQuiesced && !this.providerInputFailed;
     let legacyReplaySafe = true;
     const ackCheckpoints: Promise<void>[] = [];
+    const inherited: ThreadRuntime[] = [];
     for (const rt of this.threads.values()) {
       this.flushDeltas(rt);
+      if (rt.journal && !rt.journal.legacyReplaySafe) legacyReplaySafe = false;
+      if (rt.journal?.needsInheritedSeal) {
+        inherited.push(rt);
+        continue;
+      }
       if (rt.journal && !rt.journal.close()) journalsSealed = false;
       if (rt.journal) ackCheckpoints.push(rt.journal.waitForAckCheckpoint());
-      if (rt.journal && !rt.journal.legacyReplaySafe) legacyReplaySafe = false;
       try {
         if (!rt.deleted) syncDirectory(rt.dir);
       } catch (error) {
         this.opts.log(`stop: could not seal thread files: ${(error as Error).message}`);
         journalsSealed = false;
       }
+    }
+    if (inherited.length) {
+      let next = 0;
+      let done = 0;
+      onInheritedProgress?.(done, inherited.length);
+      const seal = async () => {
+        for (let rt = inherited[next++]; rt; rt = inherited[next++]) {
+          if (!await rt.journal!.closeInherited(this.opts.persistence)) journalsSealed = false;
+          await rt.journal!.waitForAckCheckpoint();
+          try {
+            if (!rt.deleted) await this.opts.persistence.syncDirectory(rt.dir);
+          } catch (error) {
+            this.opts.log(`stop: could not seal inherited thread files: ${(error as Error).message}`);
+            journalsSealed = false;
+          }
+          done++;
+          if (done % 128 === 0 || done === inherited.length) onInheritedProgress?.(done, inherited.length);
+        }
+      };
+      await Promise.all([seal(), seal()]);
     }
     await Promise.all(ackCheckpoints);
     try {

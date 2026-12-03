@@ -943,10 +943,14 @@ Provider-owned uploads use that same owner for blob and metadata publication. A 
 Claude orphan poll checks its source again before translating history into transcript items
 or writing tool images. Claude query consumers finish under the old claim.
 
-Startup verifies existing journal replay data. A verified clean primary opens for append
-when it first receives an event. At shutdown an unchanged prior seal can be reused. Changes
-to positions, leases, replay coverage, recovered data or file names still require their own
-barriers before a clean marker.
+Startup verifies existing journal replay data. An idle primary can open for append when it
+first receives an event. Reusing a seal requires both a clean root that records this seal
+format and matching journal file identities. The first clean stop after upgrading from a
+legacy writer, and clean stops after restoring a copy or returning from a legacy writer,
+seal any inherited journals. Two workers flush the replay data and publish its metadata
+off the event loop. `yaacd load` reports progress, and the root stays unclean until the
+work finishes. Changes to positions, leases, replay coverage, recovered data or file names
+also require their own barriers before a clean marker.
 
 ## Footprint budget
 

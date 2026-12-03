@@ -10,6 +10,7 @@ import * as path from "node:path";
 import { Journal, DEFAULT_JOURNAL_OPTIONS, type JournalOptions } from "../src/session/journal.js";
 import { fsio } from "../src/util/fsx.js";
 import { Persistence } from "../src/util/persist.js";
+import { readLoadReport } from "../src/session/daemon.js";
 import { client, opId, startDaemon, text, startThread, tmpHome, until, waitTurnDone } from "./helpers.js";
 import { threadDirName } from "../src/session/thread.js";
 import type { Item, ThreadEvent } from "../src/protocol/generated/types.js";
@@ -128,6 +129,86 @@ test("a verified unchanged journal keeps its append writer closed and reuses its
   reopened.append({ type: "itemDelta", itemId: "target", field: "text", delta: "new write" });
   assert.equal(reopened.appendOpen, true);
   assert.equal(reopened.close(), true);
+});
+
+test("a legacy or copied journal must seal its replay before the root can say clean", { skip: process.platform === "win32" }, async (t) => {
+  const home = tmpHome();
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const stateFile = path.join(home, "state.json");
+  const state = () => JSON.parse(fs.readFileSync(stateFile, "utf8"));
+  const seed = await startDaemon(home);
+  const c = await client(seed);
+  let threadId: string;
+  try {
+    ({ threadId } = await startThread(c, "/fake say hello"));
+    await until(() => !seed.core.thread(threadId)?.activeTurn);
+  } finally {
+    await c.close();
+    await seed.stop("seed");
+  }
+  const dir = path.join(home, "threads", threadDirName(threadId), "journal");
+  const events = path.join(dir, "events.jsonl");
+  const meta = path.join(dir, "meta.json");
+  const simulateLegacyStop = () => {
+    const prior = JSON.parse(fs.readFileSync(meta, "utf8"));
+    const seq = prior.headSeq + 1;
+    fs.appendFileSync(events, JSON.stringify({ seq, event: { type: "itemDelta", itemId: "legacy", field: "text", delta: "inherited tail" } }) + "\n");
+    fs.writeFileSync(meta, JSON.stringify({ ...prior, headSeq: seq }));
+    fs.writeFileSync(stateFile, JSON.stringify({ stateFormat: state().stateFormat, clean: true }));
+    return seq;
+  };
+  const tail = simulateLegacyStop();
+  const inherited = await startDaemon(home, { noSocket: true });
+  const example = inherited.core.thread(threadId)!.journal!;
+  const sync = Persistence.prototype.syncOpenFile;
+  let entered!: () => void;
+  let release!: () => void;
+  const waiting = new Promise<void>((resolve) => { entered = resolve; });
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  Persistence.prototype.syncOpenFile = function (fd, kind, dir) {
+    if (kind !== "journal inherited replay") return sync.call(this, fd, kind, dir);
+    entered();
+    return held.then(() => sync.call(this, fd, kind, dir));
+  };
+  try {
+    assert.equal(example.needsInheritedSeal, true);
+    assert.ok(example.entries().some(({ seq, event }) => seq === tail && event.type === "itemDelta" && event.delta === "inherited tail"));
+    const stopping = inherited.stop("inherited journal");
+    await waiting;
+    assert.equal(state().clean, false);
+    assert.equal(state().legacyCheckpoint, undefined);
+    await until(() => readLoadReport(home).includes("inherited journal seals processed: 0/1"), "the offline progress report");
+    release();
+    await stopping;
+    assert.equal(state().journalSeal, 1);
+    assert.equal(state().legacyCheckpoint, true);
+  } finally {
+    release();
+    Persistence.prototype.syncOpenFile = sync;
+    await inherited.stop("cleanup");
+  }
+  const unchanged = await startDaemon(home, { noSocket: true });
+  try {
+    assert.equal(unchanged.core.thread(threadId)!.journal!.needsInheritedSeal, false);
+  } finally {
+    await unchanged.stop("cleanup");
+  }
+  fs.copyFileSync(events, `${events}.copy`);
+  fs.renameSync(`${events}.copy`, events);
+  const copied = await startDaemon(home, { noSocket: true });
+  try {
+    assert.equal(copied.core.thread(threadId)!.journal!.needsInheritedSeal, true);
+  } finally {
+    await copied.stop("cleanup");
+  }
+  const nextTail = simulateLegacyStop();
+  const reupgrade = await startDaemon(home, { noSocket: true });
+  try {
+    assert.equal(reupgrade.core.thread(threadId)!.journal!.needsInheritedSeal, true);
+    assert.ok(reupgrade.core.thread(threadId)!.journal!.entries().some(({ seq, event }) => seq === nextTail && event.type === "itemDelta" && event.delta === "inherited tail"));
+  } finally {
+    await reupgrade.stop("cleanup");
+  }
 });
 
 function eperm(from: string, to: string): Error {

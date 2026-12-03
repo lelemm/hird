@@ -78,13 +78,15 @@ interface StateFile {
   clean: boolean;
   legacyCheckpoint?: true;
   legacyJournalGap?: true;
+  journalSeal?: 1;
 }
 
 function readStopState(file: string): StateFile | undefined {
   const state = recoveryJson<StateFile>(file);
   if (state !== undefined && (!recoveryObject(state) || !natural(state.stateFormat) || typeof state.clean !== "boolean"
     || (state.legacyCheckpoint !== undefined && state.legacyCheckpoint !== true)
-    || (state.legacyJournalGap !== undefined && state.legacyJournalGap !== true))) {
+    || (state.legacyJournalGap !== undefined && state.legacyJournalGap !== true)
+    || (state.journalSeal !== undefined && state.journalSeal !== 1))) {
     throw new RecoveryError(file, "invalid stop marker");
   }
   return state;
@@ -119,7 +121,7 @@ export function readLoadReport(home: string): string {
     const state = readStopState(path.join(home, "state.json"));
     const stopped = state?.stateFormat === STATE_FORMAT && state.clean === true
       && error === undefined && !recoveryBytes(path.join(home, "run", "yaacd.pid"));
-    stoppedSafely = stopped && state?.legacyCheckpoint === true;
+    stoppedSafely = stopped && state?.legacyCheckpoint === true && state.journalSeal === 1;
     legacyJournalGap = stopped && state?.legacyJournalGap === true;
   } catch (cause) {
     error ??= (cause as Error).message;
@@ -185,6 +187,7 @@ export class Daemon implements FrozenCoreHost {
   private constructor(
     readonly config: DaemonConfig & { env: NodeJS.ProcessEnv; idleTimeoutMs: number },
     cleanStart: boolean,
+    trustPreviousSeal: boolean,
     meshStore: MeshStore,
     private readonly persistence: Persistence,
   ) {
@@ -208,6 +211,7 @@ export class Daemon implements FrozenCoreHost {
         ...(!cleanStart ? { uncleanStartAt: this.startedAt } : {}),
         fenceEpochOnOpen: process.platform === "win32",
         deferCleanWriters: true,
+        trustPreviousSeal,
       },
       cleanStart,
       ...(config.tempDir ? { tempDir: config.tempDir } : {}),
@@ -276,7 +280,7 @@ export class Daemon implements FrozenCoreHost {
       writeJsonAtomic(stateFile, { stateFormat: STATE_FORMAT, clean: false } satisfies StateFile);
       syncDirectory(config.home);
       meshStore = new MeshStore(config.home, persistence);
-      daemon = new Daemon(config, state?.clean === true, meshStore, persistence);
+      daemon = new Daemon(config, state?.clean === true, state?.journalSeal === 1, meshStore, persistence);
       daemon.server = server;
       daemon.releaseWriter = listener?.release;
       if (server && process.platform !== "win32") daemon.socketId = fileId(socket);
@@ -460,9 +464,11 @@ export class Daemon implements FrozenCoreHost {
     let openJournals = 0;
     let journalBytes = 0;
     let acknowledgedBytes = 0;
+    let inheritedJournals = 0;
     for (const { journal } of this.core.allThreads()) {
       if (journal) {
         if (journal.appendOpen) openJournals++;
+        if (journal.needsInheritedSeal) inheritedJournals++;
         journalBytes += journal.sizeBytes;
         acknowledgedBytes += journal.acknowledgedBytes;
       }
@@ -471,13 +477,18 @@ export class Daemon implements FrozenCoreHost {
       `runtime: Node ${process.versions.node}`,
       "mesh downgrade: stop this build cleanly before starting an older daemon",
       `running turns=${b.runningTurns} pending requests=${b.pendingRequests} open journals=${openJournals} journal bytes=${journalBytes} acknowledged bytes retained=${acknowledgedBytes} mesh records=${this.mesh.store.size}`,
+      this.inheritedSealProgress ?? `inherited journal seals pending: ${inheritedJournals}`,
       ...[...this.hosts].slice(0, 32).map((host, i) => `connection ${i + 1}: ${JSON.stringify(host.transportLoad())}`),
     ];
   }
 
-  private async dumpLoad(lines: string[], final = false): Promise<void> {
-    if (final) await this.loadDumpPending;
-    else if (this.loadDumpPending || this.stopping) return;
+  private inheritedSealProgress?: string;
+
+  private async dumpLoad(lines: string[], final = false, duringStop = false): Promise<void> {
+    if (final || duringStop) {
+      while (this.loadDumpPending) await this.loadDumpPending;
+    } else if (this.loadDumpPending || this.stopping) return;
+    if (this.released) return;
     const dump = path.join(this.config.home, "logs", "yaacd-load.txt");
     const index = path.join(this.config.home, "index.json");
     const context = this.loadContext();
@@ -582,13 +593,17 @@ export class Daemon implements FrozenCoreHost {
       const meshSealed = this.mesh.close();
       this.forge.close();
       this.rateLimits.close();
-      const journals = await this.core.close();
+      const journals = await this.core.close((done, total) => {
+        this.inheritedSealProgress = `inherited journal seals processed: ${done}/${total}`;
+        void this.dumpLoad(this.load.lines(), false, true);
+      });
       const clean = interrupted && meshSealed && journals.clean;
       // Closing a Unix listener can remove its socket before the state is flushed.
       // Keep the pid file as the ownership marker until all writes are complete.
       if (!this.server || this.ownsPidFile()) {
         const stateFile = path.join(this.config.home, "state.json");
         const state: StateFile = { stateFormat: STATE_FORMAT, clean };
+        if (clean) state.journalSeal = 1;
         if (clean && journals.legacyReplaySafe) state.legacyCheckpoint = true;
         if (clean && !journals.legacyReplaySafe) state.legacyJournalGap = true;
         writeJsonAtomic(stateFile, state);

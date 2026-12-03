@@ -141,14 +141,22 @@ export class Persistence {
   /** The journal keeps its descriptor stable while this generation is queued. */
   syncOpenFile(fd: number, kind: string, publishDirectory?: string): Promise<void> {
     if (this.stopping) return Promise.reject(new Error(`${kind}: persistence is stopping`));
-    const synced = this.perform(async () => {
+    return this.trackBarrier(this.perform(async () => {
       await measuredSync(kind, () => this.io.sync(fd));
       if (publishDirectory) await syncDir(publishDirectory);
-    });
+    }));
+  }
+
+  private trackBarrier(synced: Promise<void>): Promise<void> {
     this.descriptorBarriers.add(synced);
     const remove = () => this.descriptorBarriers.delete(synced);
     void synced.then(remove, remove);
     return synced;
+  }
+
+  syncDirectory(dir: string): Promise<void> {
+    this.assertWritable("directory publication");
+    return this.trackBarrier(this.perform(() => syncDir(dir)));
   }
 
   private pump(): void {

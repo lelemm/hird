@@ -1,9 +1,10 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { monitorEventLoopDelay } from "node:perf_hooks";
 import { pathToFileURL } from "node:url";
 
-const [compiled, revision, journalCount = "1803"] = process.argv.slice(2);
+const [compiled, revision, journalCount = "1803", passes = "1"] = process.argv.slice(2);
 const { startDaemon } = await import(pathToFileURL(path.join(compiled, "test/helpers.js")).href);
 const { threadDirName } = await import(pathToFileURL(path.join(compiled, "src/session/thread.js")).href);
 const { fsio } = await import(pathToFileURL(path.join(compiled, "src/util/fsx.js")).href);
@@ -34,17 +35,39 @@ try {
     syncs++;
     return syncDir(dir);
   };
-  const start = performance.now();
-  daemon = await startDaemon(home, { noSocket: true, env: { YAAC_FAKE_PROVIDER: "0", YAAC_CODEX_PROVIDER: "0", YAAC_CLAUDE_PROVIDER: "0" } });
-  const ready = performance.now();
-  const startSyncs = syncs;
-  await daemon.stop("benchmark");
-  console.log(JSON.stringify({
-    revision, journalCount: Number(journalCount), eventsBytes: Number(journalCount) * Buffer.byteLength(events),
-    startMs: +(ready - start).toFixed(1), cleanStopMs: +(performance.now() - ready).toFixed(1),
-    journalStartDirSyncs: startSyncs, journalStopDirSyncs: syncs - startSyncs,
-    clean: JSON.parse(fs.readFileSync(path.join(home, "state.json"))).clean,
-  }));
+  const open = fs.promises.open;
+  fs.promises.open = async (...args) => {
+    const handle = await open(...args);
+    if (path.basename(args[0]) === "journal") {
+      const sync = handle.sync.bind(handle);
+      handle.sync = async () => {
+        syncs++;
+        await sync();
+      };
+    }
+    return handle;
+  };
+  for (let pass = 0; pass < Number(passes); pass++) {
+    syncs = 0;
+    const start = performance.now();
+    daemon = await startDaemon(home, { noSocket: true, env: { YAAC_FAKE_PROVIDER: "0", YAAC_CODEX_PROVIDER: "0", YAAC_CLAUDE_PROVIDER: "0" } });
+    const startMs = performance.now() - start;
+    const startSyncs = syncs;
+    const delay = monitorEventLoopDelay({ resolution: 10 });
+    delay.enable();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const stopping = performance.now();
+    await daemon.stop("benchmark");
+    const stopMs = performance.now() - stopping;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    delay.disable();
+    console.log(JSON.stringify({
+      revision, pass: pass + 1, journalCount: Number(journalCount), eventsBytes: Number(journalCount) * Buffer.byteLength(events),
+      startMs: +startMs.toFixed(1), cleanStopMs: +stopMs.toFixed(1), stopMaxLoopDelayMs: +(delay.max / 1e6).toFixed(1),
+      journalStartDirSyncs: startSyncs, journalStopDirSyncs: syncs - startSyncs,
+      clean: JSON.parse(fs.readFileSync(path.join(home, "state.json"))).clean,
+    }));
+  }
 } finally {
   await daemon?.stop("benchmark cleanup");
   fs.rmSync(home, { recursive: true, force: true });

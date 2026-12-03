@@ -632,6 +632,8 @@ a client is attached. A journal position is a pair:
   Before marking a stop clean, the daemon syncs the journal data that was appended or
   recovered without proof of a barrier. Replay may require both the primary and fallback
   files. A failure leaves the stop unclean. The daemon tracks these two files separately.
+  A legacy clean marker does not establish a data barrier. The upgraded daemon flushes
+  inherited replay inodes and publishes their metadata before issuing its own clean marker.
   It syncs a dirty primary before switching its writer to a fallback during a rewrite.
   The fallback stays available until the replacement name has crossed its directory barrier
   on platforms that support directory fsync.
