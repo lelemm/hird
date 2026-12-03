@@ -248,10 +248,37 @@ pub(crate) fn size(ui: &Ui, v: &DialogView, win_h: f32) -> Size {
 
 // ── States and anchors ───────────────────────────────────────────────────────────────────────
 
+/// One control an embedded region drew: what the host needs to apply its rules to it as to a
+/// native one — its widget, what kind of control it is, its accessible name.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct EmbeddedControl {
+    pub id: Id,
+    pub kind: EmbedKind,
+    pub name: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum EmbedKind {
+    /// A text field of `lines` lines: one line, Enter submits the dialog (after its edit); more,
+    /// Enter is a new line.
+    Field { lines: u32 },
+    /// An input that is not text: a select, a choice, a checkbox, a toggle, a slider. Enter
+    /// presses it.
+    Choice,
+    /// A link or another control that is not an input.
+    Other,
+}
+
+impl EmbedKind {
+    fn is_input(self) -> bool {
+        !matches!(self, Self::Other)
+    }
+}
+
 /// Draws an embedded region (`Block::Embedded`, by its name) in the `Ui` it is given — its
-/// width is the body's, its height its own — and returns the ids of the controls it drew, in
-/// order (they join the dialog's Tab order where the region stands).
-pub(crate) type Embed<'e> = &'e mut dyn FnMut(&mut Ui, &str) -> Vec<Id>;
+/// width is the body's, its height its own — and returns the controls it drew, in reading
+/// order (they join the dialog's Tab order where the region stands, and its rules).
+pub(crate) type Embed<'e> = &'e mut dyn FnMut(&mut Ui, &str) -> Vec<EmbeddedControl>;
 
 fn embed_h_key(name: &str) -> Id {
     Id::unique(("ux-dialog-embed-h", name))
@@ -520,7 +547,7 @@ fn block(ui: &mut Ui, cx: &mut Ctx<'_, '_>, b: &Block, rect: Rect) {
         Block::List(l) => list(ui, cx, l, rect),
         Block::Embedded { name } => {
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(rect.min, vec2(rect.width(), f32::INFINITY))).id_salt(("embedded", name.as_str())));
-            let ids = cx.embed.as_mut().map(|f| f(&mut child, name)).unwrap_or_default();
+            let controls = cx.embed.as_mut().map(|f| f(&mut child, name)).unwrap_or_default();
             let h = child.min_rect().height().max(0.0);
             let old = ui.data(|d| d.get_temp::<f32>(embed_h_key(name)));
             if old.is_none_or(|o| (o - h).abs() > 0.5) {
@@ -528,7 +555,7 @@ fn block(ui: &mut Ui, cx: &mut Ctx<'_, '_>, b: &Block, rect: Rect) {
                 ui.ctx().request_discard("a dialog's embedded region changed height");
                 ui.ctx().request_repaint();
             }
-            ui.data_mut(|d| d.insert_temp(embed_ids_key(cx.base, name), ids));
+            ui.data_mut(|d| d.insert_temp(embed_ids_key(cx.base, name), controls));
         }
     }
 }
@@ -863,7 +890,12 @@ fn selector(ui: &mut Ui, cx: &mut Ctx<'_, '_>, s: &Selector, rect: Rect) {
     let part = format!("field.{}", s.name);
     let enabled = !s.menu.is_empty();
     let resp = ui.interact(rect, cx.id(&part), if enabled { Sense::click() } else { Sense::hover() });
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, enabled, format!("{} {}", s.label, s.value)));
+    // Named by its label; its value is its own.
+    resp.widget_info(|| {
+        let mut i = egui::WidgetInfo::labeled(egui::Role::ComboBox, enabled, &s.label);
+        i.current_text_value = Some(s.value.clone());
+        i
+    });
     keep_in_view(ui, &resp, rect);
     let popup_id = egui::Popup::default_response_id(&resp);
     let mut st = cx.state(&resp, &part);
@@ -1011,12 +1043,34 @@ fn tab_order(ctx: &egui::Context, v: &DialogView, base: Id) -> Vec<Id> {
         match b {
             Block::Selector(s) if s.menu.is_empty() => {}
             // An embedded region's controls, as it drew them last pass.
-            Block::Embedded { name } => out.extend(ctx.data(|d| d.get_temp::<Vec<Id>>(embed_ids_key(base, name))).unwrap_or_default()),
+            Block::Embedded { name } => out.extend(ctx.data(|d| d.get_temp::<Vec<EmbeddedControl>>(embed_ids_key(base, name))).unwrap_or_default().into_iter().map(|c| c.id)),
             b => out.extend(b.controls().into_iter().map(|n| base.with(format!("field.{n}").as_str()))),
         }
     }
     out.extend(v.actions.iter().map(|a| base.with(format!("action.{}", a.name).as_str())));
     out
+}
+
+/// The controls the dialog's embedded regions drew last pass, in order.
+fn embedded(ctx: &egui::Context, v: &DialogView, base: Id) -> Vec<EmbeddedControl> {
+    v.body
+        .iter()
+        .filter_map(|b| if let Block::Embedded { name } = b { Some(name) } else { None })
+        .flat_map(|name| ctx.data(|d| d.get_temp::<Vec<EmbeddedControl>>(embed_ids_key(base, name))).unwrap_or_default())
+        .collect()
+}
+
+/// What the dialog opens on: the descriptor's rule ([`DialogView::initial_focus`]); a dialog
+/// with no field of its own but an embedded input opens on the first one (unless it needs
+/// explicit activation: then Cancel, as always).
+fn opening_focus(ctx: &egui::Context, v: &DialogView, base: Id) -> Option<Id> {
+    let native_field = v.body.iter().any(|b| matches!(b, Block::Group { value: Value::Controls { controls }, .. } if controls.iter().any(|c| matches!(c, Control::Field { .. }))));
+    if !v.explicit() && !native_field
+        && let Some(c) = embedded(ctx, v, base).into_iter().find(|c| c.kind.is_input())
+    {
+        return Some(c.id);
+    }
+    v.initial_focus().map(|part| base.with(part.as_str()))
 }
 
 /// Shows the dialog `v` over the window: the scrim, the card, the keys. Returns what the user
@@ -1041,6 +1095,13 @@ pub(crate) fn show_with(ctx: &egui::Context, p: &Palette, v: &DialogView, mut em
     let mut fresh = false;
     // Opened from a menu's row (gone with the menu): the menu's trigger is the opener.
     let trigger = ctx.data(|d| d.get_temp::<(Id, u64)>(menu_trigger_key())).filter(|(_, at)| at + 2 >= pass).map(|(t, _)| t);
+    let opening = opening_focus(ctx, v, base);
+    // An embedded region tells its controls once it has drawn: until then the opening focus is
+    // not settled (it may be one of them).
+    let measured = v.body.iter().all(|b| match b {
+        Block::Embedded { name } => ctx.data(|d| d.get_temp::<Vec<EmbeddedControl>>(embed_ids_key(base, name)).is_some()),
+        _ => true,
+    });
     let want = ctx.data_mut(|d| {
         let open = d.get_temp_mut_or_default::<Open>(open_key());
         let i = match open.iter().position(|o| o.id == v.id) {
@@ -1049,7 +1110,7 @@ pub(crate) fn show_with(ctx: &egui::Context, p: &Palette, v: &DialogView, mut em
                 if let Some(i) = found {
                     open.remove(i);
                 }
-                let want = v.initial_focus().map(|part| base.with(part.as_str()));
+                let want = opening;
                 open.push(OpenDialog { id: v.id.clone(), opener: trigger.or(focused), last: pass, want, held: None });
                 fresh = true;
                 open.len() - 1
@@ -1057,7 +1118,11 @@ pub(crate) fn show_with(ctx: &egui::Context, p: &Palette, v: &DialogView, mut em
         };
         let o = &mut open[i];
         o.last = pass;
-        if o.want.is_some() && (o.want == focused || tabbed) {
+        // Still opening: the target may have moved (an embedded region told its controls).
+        if o.want.is_some() && !tabbed {
+            o.want = opening;
+        }
+        if o.want.is_some() && ((o.want == focused && measured) || tabbed) {
             o.want = None;
         }
         // An Esc this pass dropped the focus (egui does on any Esc): back where it was, unless
@@ -1128,15 +1193,16 @@ pub(crate) fn show_with(ctx: &egui::Context, p: &Palette, v: &DialogView, mut em
     // a new line, or another control has the focus (Enter presses that one).
     if !menu_open && ctx.input(|i| i.key_pressed(egui::Key::Enter) && i.modifiers.is_none()) {
         // Single-line fields take Enter as the dialog's; every other part presses itself.
+        let emb = embedded(ctx, v, base);
         let in_field = v.body.iter().any(|b| match b {
             Block::Group { value: Value::Controls { controls }, .. } => controls.iter().any(|c| matches!(c, Control::Field { name, lines, .. } if *lines <= 1 && is(format!("field.{name}")))),
             _ => false,
-        });
+        }) || emb.iter().any(|c| matches!(c.kind, EmbedKind::Field { lines } if lines <= 1) && Some(c.id) == focused);
         let other = !in_field && tab_order(ctx, v, base).into_iter().any(|id| Some(id) == focused) && !v.enter_candidate().is_some_and(|a| is(format!("action.{a}")));
         let multiline = v.body.iter().any(|b| match b {
             Block::Group { value: Value::Controls { controls }, .. } => controls.iter().any(|c| matches!(c, Control::Field { name, lines, .. } if *lines > 1 && is(format!("field.{name}")))),
             _ => false,
-        });
+        }) || emb.iter().any(|c| matches!(c.kind, EmbedKind::Field { lines } if lines > 1) && Some(c.id) == focused);
         let bare = !v.enter_chord().ctrl;
         if !multiline && !other {
             // The candidate, enabled or not: the caller checks it after this batch's edits.

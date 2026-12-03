@@ -3971,6 +3971,105 @@ pub(crate) mod tests {
         assert!(until.is_some_and(|u| (u - now - 5 * 3600).abs() < 120), "for five hours: {until:?}");
     }
 
+    /// An integrator's Deploy dialog in the inbox (Environment required, a one-line Note, a
+    /// checkbox, Deploy), open on the host.
+    fn open_deploy(app: &mut YaacApp) -> yaac_protocol::TargetId {
+        app.apply(vec![Action::Open(threads::fix())]);
+        let target = app.client.state.targets[0].entry.id.clone();
+        let request = serde_json::json!({ "requestId": "d1", "state": "pending", "requestKind": "dialog", "title": "Deploy",
+            "source": { "channelId": "c1", "name": "deployer" }, "channelOpen": true,
+            "layout": { "type": "column", "children": [
+                { "type": "text", "text": "Ship the build?" },
+                { "type": "select", "id": "env", "label": "Environment", "required": true,
+                  "options": [{ "value": "prod", "label": "Production" }, { "value": "stage", "label": "Staging" }] },
+                { "type": "textInput", "id": "note", "label": "Note" },
+                { "type": "checkbox", "id": "notify", "label": "Notify" },
+                { "type": "button", "id": "go", "label": "Deploy", "kind": "primary" } ] } });
+        app.client.state.inbox.replace(serde_json::from_value(serde_json::json!({ "target": target, "requests": [request], "channels": [{ "channelId": "c1", "name": "deployer", "connected": true }] })).unwrap());
+        app.ui.inbox_dialog = Some((target.clone(), "d1".into()));
+        target
+    }
+
+    /// The summary of the answer sent to the Deploy request, if one was.
+    fn deploy_answer(app: &YaacApp, target: &yaac_protocol::TargetId) -> Option<String> {
+        app.client.state.inbox.answers.get(&(target.clone(), yaac_protocol::RequestId::new("d1"))).map(|a| a.summary.clone())
+    }
+
+    /// Review 2, round 3, item 1: the host applies its rules to the integrator's controls. The
+    /// dialog opens on the first input (Environment), not on Deploy; Deploy is disabled while
+    /// the required Environment is empty — reachable by Tab, its reason `Choose an environment`
+    /// read from it — and neither Enter nor Space on it sends anything; Dismiss and Later stay
+    /// usable. The controls are named in the tree (the select by its label, its value apart)
+    /// and anchored.
+    #[test]
+    fn an_integrators_required_input_disables_its_submit_with_the_reason() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::anchors::enable(true);
+        let mut app = demo_app(&ctx);
+        let target = open_deploy(&mut app);
+        for _ in 0..3 {
+            keys(&ctx, &mut app, vec![]);
+        }
+        let env = egui::Id::unique(("ux-dialog", "inbox"));
+        let focused = ctx.memory(|m| m.focused());
+        assert!(focused.is_some() && focused != Some(env.with("action.b:go")), "not on Deploy");
+        let tree = accesskit_frame(&ctx, &mut app);
+        let node = |label: &str| tree.nodes.iter().find(|(_, n)| n.label() == Some(label) && n.role() != egui::accesskit::Role::Dialog).map(|(id, n)| (*id, n.clone()));
+        let (env_id, env_node) = node("Environment").expect("the select is named by its label");
+        assert_eq!(env_node.role(), egui::accesskit::Role::ComboBox);
+        assert_eq!(env_node.value(), Some("Choose…"), "its value apart from its name");
+        assert_eq!(focused.map(|f| f.accesskit_id()), Some(env_id), "it opens on the first input, Environment");
+        assert!(under_the_dialog(&tree, "Note"), "the note field is named by its label, under the dialog");
+        let (_, deploy) = node("Deploy").expect("Deploy");
+        assert!(deploy.is_disabled() && deploy.placeholder() == Some("Choose an environment"), "disabled, with its reason: {deploy:?}");
+        for usable in ["Dismiss", "Later"] {
+            assert!(node(usable).is_some_and(|(_, n)| !n.is_disabled()), "{usable} stays usable");
+        }
+        let anchors = crate::anchors::snapshot(&ctx);
+        for a in ["dialog.inbox.field.env", "dialog.inbox.field.note", "dialog.inbox.field.notify", "dialog.inbox.action.b:go", "dialog.inbox.reason"] {
+            assert!(anchors.contains_key(a), "{a} anchored");
+        }
+        // Tab: Note, Notify, Deploy — reachable while disabled; Enter and Space send nothing.
+        for _ in 0..3 {
+            keys(&ctx, &mut app, vec![press(Key::Tab, Modifiers::NONE)]);
+        }
+        assert!(dialog_focus(&ctx, "inbox", "action.b:go"), "Deploy is reachable by keyboard");
+        keys(&ctx, &mut app, vec![press(Key::Enter, Modifiers::NONE)]);
+        keys(&ctx, &mut app, vec![press(Key::Space, Modifiers::NONE)]);
+        assert_eq!(deploy_answer(&app, &target), None, "nothing is sent");
+        assert!(app.ui.inbox_dialog.is_some());
+    }
+
+    /// Review 2, round 3, item 1: Environment chosen, typing in the one-line Note and Enter in
+    /// the same batch submit once, with the note as typed; Enter in a multi-line field is a new
+    /// line (the native rule, tested on the host's own fields).
+    #[test]
+    fn an_embedded_edit_and_enter_in_one_batch_submit_once_with_the_edit() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        let target = open_deploy(&mut app);
+        for _ in 0..3 {
+            keys(&ctx, &mut app, vec![]);
+        }
+        // Enter opens the select on its first row; Enter chooses Production.
+        keys(&ctx, &mut app, vec![press(Key::Enter, Modifiers::NONE)]);
+        keys(&ctx, &mut app, vec![]);
+        keys(&ctx, &mut app, vec![press(Key::Enter, Modifiers::NONE)]);
+        keys(&ctx, &mut app, vec![]);
+        assert_eq!(deploy_answer(&app, &target), None, "choosing sends nothing");
+        let key = (target.clone(), yaac_protocol::ThreadId::new(yaac_protocol::attach::INBOX_THREAD), yaac_protocol::RequestId::new("d1"));
+        assert_eq!(app.ui.dialog_drafts.get(&key).and_then(|d| d.choice("env")), Some("prod"), "Production chosen");
+        keys(&ctx, &mut app, vec![press(Key::Tab, Modifiers::NONE)]);
+        keys(&ctx, &mut app, vec![egui::Event::Text("after the freeze".into()), press(Key::Enter, Modifiers::NONE)]);
+        let sent = deploy_answer(&app, &target).expect("sent");
+        assert!(sent.starts_with("Deploy · Environment: Production") && sent.contains("Note: after the freeze"), "{sent}");
+        assert_eq!(requests(&app, "inbox/respond"), 1, "sent once");
+        keys(&ctx, &mut app, vec![]);
+        keys(&ctx, &mut app, vec![press(Key::Enter, Modifiers::NONE)]);
+        assert_eq!(requests(&app, "inbox/respond"), 1, "and only once");
+    }
+
     /// Review 2, round 3, item 2: an integrator dialog with five buttons of its own wraps its
     /// footer — rows 8 apart, in order (primary first, Dismiss and Later last), every button
     /// whole inside the card and as wide as its text — in the usual window and at the smallest.
@@ -4008,9 +4107,8 @@ pub(crate) mod tests {
                 assert!(if same_row { b.left() >= a.right() + 7.5 } else { (b.top() - a.bottom() - 8.0).abs() < 0.5 && b.left() <= a.left() },
                     "{} then {} in reading order at {size:?}: {a:?} {b:?}", order[i], order[i + 1]);
             }
-            let rows = rects.iter().map(|r| r.top().round() as i32).collect::<std::collections::BTreeSet<_>>();
-            assert!(rows.len() >= 2, "it wraps at {size:?}: {rects:?}");
-            let last = *rows.iter().next_back().unwrap() as f32;
+            let last = rects.iter().map(|r| r.top()).fold(f32::MIN, f32::max);
+            assert!(last > rects[0].top() + 0.5, "it wraps at {size:?}: {rects:?}");
             assert!((rects[5].top() - last).abs() < 0.5 && (rects[6].top() - last).abs() < 0.5, "Dismiss and Later on the last row");
             let font = egui::FontId::proportional(yaac_core::design::text::UI.size);
             let painter_w = |t: &str| ctx.fonts_mut(|f| f.layout_no_wrap(t.to_owned(), font.clone(), egui::Color32::WHITE).size().x);
@@ -4122,7 +4220,7 @@ pub(crate) mod tests {
         frame(&mut app, vec![]);
         frame(&mut app, vec![]);
         let copied = frame(&mut app, vec![egui::Event::Copy]);
-        assert!(!copied.iter().any(|c| *c == text), "Copy in the field did not export the transcript: {copied:?}");
+        assert!(!copied.contains(&text), "Copy in the field did not export the transcript: {copied:?}");
         assert_eq!(app.ui.textsel.selection(), Some(selected));
     }
 

@@ -22,7 +22,7 @@ use yaac_protocol::{DialogNode, DialogRequest, DialogTextStyle, DialogTextTone, 
 use crate::app::{Action, YaacApp};
 use crate::theme::Palette;
 use crate::ux::{self, font};
-use crate::ux_dialog::{self, Event};
+use crate::ux_dialog::{self, EmbedKind, EmbeddedControl, Event};
 use crate::ux_side::{self, Entry, MenuRow};
 
 /// How the tree is drawn this pass.
@@ -32,8 +32,34 @@ struct Walk<'a> {
     /// In the dialog host: its buttons are the host's action row, not drawn in the tree.
     hosted: bool,
     pressed: Option<String>,
-    /// The controls drawn, in order (the host's Tab order).
-    focus: Vec<egui::Id>,
+    /// The controls drawn, in order, with what the host needs to know of each (its Tab order,
+    /// its rules for Enter and the opening focus, their names).
+    focus: Vec<EmbeddedControl>,
+    /// The values that are not valid as they stand, by input id (shown under them live).
+    live: std::collections::BTreeMap<String, String>,
+    /// In the host: the dialog's anchor prefix (`dialog.inbox`), for each input's anchor.
+    anchor: Option<String>,
+}
+
+impl Walk<'_> {
+    /// Notes a control drawn: its place in the order, its kind and name; its accessible name
+    /// (`name`, its label — the value, if any, is the node's own); in the host, its anchor
+    /// (`<dialog>.field.<input id>`).
+    fn note(&mut self, ui: &Ui, resp: &egui::Response, kind: EmbedKind, name: &str, part: Option<&str>) {
+        self.focus.push(EmbeddedControl { id: resp.id, kind, name: name.to_owned() });
+        if !name.is_empty() {
+            let label = name.to_owned();
+            ui.ctx().accesskit_node_builder(resp.id, |b| b.set_label(label));
+        }
+        if let (Some(prefix), Some(part)) = (&self.anchor, part) {
+            crate::anchors::record(ui.ctx(), format!("{prefix}.field.{part}"), crate::anchors::Anchor { visual: resp.rect, hit: Some(resp.rect), text: None });
+        }
+    }
+
+    /// The problem to show under an input: the last press's, else its value's as it stands.
+    fn problem<'d>(&'d self, draft: &'d DialogDraft, id: &str) -> Option<&'d String> {
+        draft.problems.get(id).or_else(|| self.live.get(id))
+    }
 }
 
 /// Draws the dialog's layout (in a request card); returns the id of the button pressed.
@@ -43,8 +69,10 @@ pub(crate) fn layout(ui: &mut Ui, p: &Palette, d: &DialogRequest, draft: &mut Di
 
 /// Draws the layout; `hosted`, its buttons are left to the dialog host. Returns the button
 /// pressed and the controls drawn, in order.
-fn layout_in(ui: &mut Ui, p: &Palette, d: &DialogRequest, draft: &mut DialogDraft, salt: &str, hosted: bool) -> (Option<String>, Vec<egui::Id>) {
-    let mut w = Walk { p, enabled: dialogs::answerable(d), hosted, pressed: None, focus: Vec::new() };
+fn layout_in(ui: &mut Ui, p: &Palette, d: &DialogRequest, draft: &mut DialogDraft, salt: &str, hosted: bool) -> (Option<String>, Vec<EmbeddedControl>) {
+    let live = dialogs::value_problems(&d.layout, draft);
+    let anchor = hosted.then(|| format!("dialog.{INBOX}"));
+    let mut w = Walk { p, enabled: dialogs::answerable(d), hosted, pressed: None, focus: Vec::new(), live, anchor };
     ui.spacing_mut().item_spacing = vec2(space::S, depth::DIALOG_GROUP_GAP);
     if let Some(problem) = draft.problems.get("").cloned() {
         status(ui, p, Some(&DialogTextTone::Error), &problem);
@@ -97,14 +125,19 @@ fn input_header(ui: &mut Ui, p: &Palette, n: &DialogNode) {
 }
 
 /// Its help (caption, secondary) and its problem (caption, failed) under it.
-fn input_footer(ui: &mut Ui, p: &Palette, n: &DialogNode, draft: &DialogDraft) {
+fn input_footer(ui: &mut Ui, w: &Walk<'_>, n: &DialogNode, draft: &DialogDraft) {
     let Some(i) = dialog_tree::input(n) else { return };
     if let Some(h) = &i.help {
-        text_line(ui, h, text::CAPTION, p.text2);
+        text_line(ui, h, text::CAPTION, w.p.text2);
     }
-    if let Some(problem) = draft.problems.get(&i.id) {
-        text_line(ui, problem, text::CAPTION, p.failed);
+    if let Some(problem) = w.problem(draft, &i.id) {
+        text_line(ui, problem, text::CAPTION, w.p.failed);
     }
+}
+
+/// An input's accessible name: its label, else its id.
+fn name_of(n: &DialogNode) -> String {
+    dialog_tree::input(n).map(|i| i.label.clone().unwrap_or_else(|| i.id.clone())).unwrap_or_default()
 }
 
 /// An input with its label and footer, `space::LABEL_GAP` (4) apart: the group grammar.
@@ -113,21 +146,21 @@ fn labelled(ui: &mut Ui, w: &mut Walk<'_>, n: &DialogNode, draft: &mut DialogDra
         ui.spacing_mut().item_spacing.y = space::LABEL_GAP;
         input_header(ui, w.p, n);
         control(ui, w, draft);
-        input_footer(ui, w.p, n, draft);
+        input_footer(ui, w, n, draft);
     });
 }
 
 /// A 32-high field (or `lines` × 20 + 24) the width there is, at most 480.
 #[allow(clippy::too_many_arguments, reason = "a field's draft, text and state")]
-fn text_field(ui: &mut Ui, w: &mut Walk<'_>, id: &str, draft: &mut DialogDraft, hint: &str, lines: u32, secret: bool, enabled: bool) {
+fn text_field(ui: &mut Ui, w: &mut Walk<'_>, id: &str, name: &str, draft: &mut DialogDraft, hint: &str, lines: u32, secret: bool, enabled: bool) {
     let width = ui.available_width().min(480.0);
     let (rect, _) = ui.allocate_exact_size(vec2(width, ux_dialog::field_h(lines)), Sense::hover());
     let wid = ui.scope_id().with(("field", id));
     let mut s = draft.text(id).to_owned();
     let hover = ui.interact(rect, wid.with("plate"), Sense::hover());
-    let st = Interaction { hovered: hover.hovered(), invalid: draft.problems.contains_key(id), disabled: !enabled, ..Interaction::default() };
+    let st = Interaction { hovered: hover.hovered(), invalid: w.problem(draft, id).is_some(), disabled: !enabled, ..Interaction::default() };
     let resp = ui.add_enabled_ui(enabled, |ui| ux_dialog::edit_text_with(ui, w.p, rect, wid, &mut s, hint, lines, st, secret)).inner;
-    w.focus.push(resp.id);
+    w.note(ui, &resp, EmbedKind::Field { lines }, name, Some(id));
     if resp.changed() {
         draft.set(id, DraftValue::Text(s));
     }
@@ -202,7 +235,7 @@ fn node(ui: &mut Ui, w: &mut Walk<'_>, n: &DialogNode, draft: &mut DialogDraft) 
                 ux::glyph(ui.painter(), r.center(), row::ICON, icon::IMAGE, p.text2);
                 if img.src.starts_with("https://") {
                     let r = ux::quiet_link(ui, p, &img.alt, text::UI.size);
-                    w.focus.push(r.id);
+                    w.note(ui, &r, EmbedKind::Other, "", None);
                     if r.clicked() {
                         ui.ctx().open_url(egui::OpenUrl::new_tab(&img.src));
                     }
@@ -213,7 +246,7 @@ fn node(ui: &mut Ui, w: &mut Walk<'_>, n: &DialogNode, draft: &mut DialogDraft) 
         }
         DialogNode::Link(l) => {
             let r = ux::quiet_link(ui, p, &l.label, text::UI.size);
-            w.focus.push(r.id);
+            w.note(ui, &r, EmbedKind::Other, "", None);
             if r.clicked() {
                 ui.ctx().open_url(egui::OpenUrl::new_tab(&l.url));
             }
@@ -233,15 +266,18 @@ fn node(ui: &mut Ui, w: &mut Walk<'_>, n: &DialogNode, draft: &mut DialogDraft) 
             let hint = t.placeholder.clone().unwrap_or_default();
             let lines = if t.multiline == Some(true) { 3 } else { 1 };
             let enabled = on(w, &t.input);
-            labelled(ui, w, n, draft, |ui, w, draft| text_field(ui, w, &t.input.id, draft, &hint, lines, secret, enabled));
+            let name = name_of(n);
+            labelled(ui, w, n, draft, |ui, w, draft| text_field(ui, w, &t.input.id, &name, draft, &hint, lines, secret, enabled));
         }
         DialogNode::Number(num) => {
             let enabled = on(w, &num.input);
-            labelled(ui, w, n, draft, |ui, w, draft| text_field(ui, w, &num.input.id, draft, "0", 1, false, enabled));
+            let name = name_of(n);
+            labelled(ui, w, n, draft, |ui, w, draft| text_field(ui, w, &num.input.id, &name, draft, "0", 1, false, enabled));
         }
         DialogNode::Date(dt) => {
             let enabled = on(w, &dt.input);
-            labelled(ui, w, n, draft, |ui, w, draft| text_field(ui, w, &dt.input.id, draft, "YYYY-MM-DD", 1, false, enabled));
+            let name = name_of(n);
+            labelled(ui, w, n, draft, |ui, w, draft| text_field(ui, w, &dt.input.id, &name, draft, "YYYY-MM-DD", 1, false, enabled));
         }
         DialogNode::Slider(s) => {
             let enabled = on(w, &s.input);
@@ -257,7 +293,7 @@ fn node(ui: &mut Ui, w: &mut Walk<'_>, n: &DialogNode, draft: &mut DialogDraft) 
                 if check(ui, w, &c.input.id, &label, v, toggle, enabled) {
                     draft.set(&c.input.id, DraftValue::Bool(!v));
                 }
-                input_footer(ui, p, n, draft);
+                input_footer(ui, w, n, draft);
             });
         }
         DialogNode::Select(s) => {
@@ -293,7 +329,7 @@ fn node(ui: &mut Ui, w: &mut Walk<'_>, n: &DialogNode, draft: &mut DialogDraft) 
                 ButtonStyle::Normal => yaac_core::design::sheet::ButtonVariant::Quiet,
             };
             let r = ux::button(ui, p, &ux::ButtonText { variant, label: &b.label, hint: None }, w.enabled);
-            w.focus.push(r.id);
+            w.note(ui, &r, EmbedKind::Other, "", None);
             if r.clicked() {
                 w.pressed = Some(b.id.clone());
             }
@@ -322,7 +358,7 @@ fn check(ui: &mut Ui, w: &mut Walk<'_>, id: &str, label: &str, on: bool, toggle:
     let sense = if enabled { Sense::click() } else { Sense::hover() };
     let resp = ui.interact(rect, ui.scope_id().with(("check", id)), sense);
     resp.widget_info(|| egui::WidgetInfo::selected(if toggle { egui::Role::Switch } else { egui::Role::CheckBox }, enabled, on, label));
-    w.focus.push(resp.id);
+    w.note(ui, &resp, EmbedKind::Choice, label, Some(id));
     let mut st = ux::interaction(&resp);
     st.disabled = !enabled;
     let focused = st.focused;
@@ -349,8 +385,14 @@ fn select(ui: &mut Ui, w: &mut Walk<'_>, s: &yaac_protocol::DialogSelect, draft:
     let (slot, _) = ui.allocate_exact_size(vec2(size.x - space::S, size.y), Sense::hover());
     let rect = Rect::from_min_size(pos2(slot.left() - space::S, slot.top()), size);
     let resp = ui.interact(rect, ui.scope_id().with(("select", &id)), if enabled { Sense::click() } else { Sense::hover() });
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, enabled, &shown));
-    w.focus.push(resp.id);
+    // Named by its field's label; its value is its own.
+    let name = s.input.label.clone().unwrap_or_else(|| id.clone());
+    resp.widget_info(|| {
+        let mut i = egui::WidgetInfo::labeled(egui::Role::ComboBox, enabled, &name);
+        i.current_text_value = Some(shown.clone());
+        i
+    });
+    w.note(ui, &resp, EmbedKind::Choice, &name, Some(&id));
     let popup = egui::Popup::default_response_id(&resp);
     let mut st = ux::interaction(&resp);
     st.open = egui::Popup::is_id_open(ui.ctx(), popup);
@@ -398,7 +440,7 @@ fn choice_list(ui: &mut Ui, w: &mut Walk<'_>, s: &yaac_protocol::DialogSelect, d
             let resp = ui.interact(rect, ui.scope_id().with(("choice", &id, &o.value)), if enabled { Sense::click() } else { Sense::hover() });
             let chosen = draft.choice(&id) == Some(o.value.as_str());
             resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, enabled, chosen, &o.label));
-            w.focus.push(resp.id);
+            w.note(ui, &resp, EmbedKind::Choice, &o.label, Some(&format!("{id}.{}", o.value)));
             let mut st = ux::interaction(&resp);
             st.disabled = !enabled;
             ux::row_back(ui.painter(), w.p, rect, st);
@@ -445,7 +487,7 @@ fn slider(ui: &mut Ui, w: &mut Walk<'_>, s: &yaac_protocol::DialogSlider, draft:
             ui.add_enabled(enabled, sl)
         })
         .inner;
-    w.focus.push(r.id);
+    w.note(ui, &r, EmbedKind::Choice, &s.input.label.clone().unwrap_or_else(|| s.input.id.clone()), Some(&s.input.id));
     if r.changed() {
         let text = if v.fract() == 0.0 && v.abs() < 1e15 { format!("{v:.0}") } else { v.to_string() };
         draft.set(&s.input.id, DraftValue::Text(text));
@@ -541,6 +583,8 @@ pub(crate) fn press(d: &DialogRequest, draft: &mut DialogDraft, button: &str) ->
     }
 }
 
+/// The inbox dialog's id on the host.
+const INBOX: &str = "inbox";
 /// The name of the region the integrator's layout is drawn in.
 const LAYOUT: &str = "integrator-layout";
 /// An integrator button's action name in the host (`b:<id>`), apart from the host's own.
@@ -551,8 +595,12 @@ const BUTTON: &str = "b:";
 /// (the integrator is told it was cancelled) and Later (it only hides; it stays in Needs you).
 /// A pending request is never dismissed by Esc. Once answered: what was chosen, or that the
 /// outcome is unknown, and Close.
-pub(crate) fn inbox_view(d: &DialogRequest, state: &RequestState, source_line: &str, summary: Option<&str>, target_name: &str) -> DialogView {
-    let mut v = DialogView::new("inbox", d.title.clone(), DialogWidth::Form);
+///
+/// Each of the integrator's buttons is available by its own rules against `draft`
+/// ([`dialogs::blocked`]): one that cannot answer yet is disabled with the reason, naming the
+/// input in its way (`Choose an environment`); Dismiss and Later always can be pressed.
+pub(crate) fn inbox_view(d: &DialogRequest, draft: &DialogDraft, state: &RequestState, source_line: &str, summary: Option<&str>, target_name: &str) -> DialogView {
+    let mut v = DialogView::new(INBOX, d.title.clone(), DialogWidth::Form);
     v.body.push(Block::Prose { spans: vec![yaac_core::dialog_view::Span { text: source_line.to_owned(), bold: false }] });
     if let Some(gone) = dialogs::gone_line(d) {
         v.body.push(Block::warning(gone));
@@ -564,11 +612,12 @@ pub(crate) fn inbox_view(d: &DialogRequest, state: &RequestState, source_line: &
                 .into_iter()
                 .map(|b| {
                     let name = format!("{BUTTON}{}", b.id);
-                    match dialogs::button_style(b) {
+                    let a = match dialogs::button_style(b) {
                         ButtonStyle::Primary => DAction::primary(&name, b.label.clone()),
                         ButtonStyle::Danger => DAction::danger(&name, b.label.clone()),
                         ButtonStyle::Normal => DAction::quiet(&name, b.label.clone()),
-                    }
+                    };
+                    a.disabled(dialogs::blocked(&d.layout, draft, &b.id))
                 })
                 .collect();
             actions.push(DAction::quiet("dismiss", "Dismiss"));
@@ -615,7 +664,8 @@ pub(crate) fn inbox_modal(ctx: &egui::Context, app: &mut YaacApp, actions: &mut 
     let key = (target.clone(), yaac_protocol::ThreadId::new(yaac_protocol::attach::INBOX_THREAD), request_id.clone());
     let mut draft = app.ui.dialog_drafts.remove(&key).unwrap_or_else(|| DialogDraft::new(&d.layout));
     let summary = app.client.state.inbox.local_summary(&target, &request_id).map(str::to_owned);
-    let view = inbox_view(&d, &request.state, &dialogs::source_line(&d, &target_name), summary.as_deref(), &target_name);
+    let source_line = dialogs::source_line(&d, &target_name);
+    let view = inbox_view(&d, &draft, &request.state, &source_line, summary.as_deref(), &target_name);
     let mut pressed = None;
     let mut draw = |ui: &mut Ui, _name: &str| {
         let (b, focus) = layout_in(ui, &p, &d, &mut draft, request_id.as_str(), true);
@@ -628,11 +678,15 @@ pub(crate) fn inbox_modal(ctx: &egui::Context, app: &mut YaacApp, actions: &mut 
     for e in events {
         match e {
             Event::Action(a) => match a.strip_prefix(BUTTON) {
-                Some(button) => {
+                // Checked against the draft with this batch's edits (they come first): Enter
+                // in a field submits the value it just took, once.
+                Some(button) if ux_dialog::allowed(&inbox_view(&d, &draft, &request.state, &source_line, summary.as_deref(), &target_name), &a) => {
                     if let Some(answer) = press(&d, &mut draft, button) {
                         actions.push(Action::RespondInbox { target: target.clone(), request: request_id.clone(), answer });
                     }
                 }
+                // Not available yet: the button says why.
+                Some(_) => {}
                 None if a == "dismiss" => {
                     if pending {
                         actions.push(Action::RespondInbox { target: target.clone(), request: request_id.clone(), answer: dialogs::cancel() });
@@ -697,10 +751,11 @@ mod tests {
         acts.iter().filter_map(|a| if let Action::RespondInbox { answer, .. } = a { Some(answer) } else { None }).collect()
     }
 
-    /// An integrator's pending dialog on the host: Esc does nothing (it is a pending request);
-    /// Tab goes through the embedded layout in reading order, then the actions, and wraps;
-    /// Enter on Deploy with the required choice missing sends nothing and says why; Later hides
-    /// it without an answer; Dismiss tells the integrator it was cancelled.
+    /// An integrator's pending dialog on the host: it opens on its first input (the select);
+    /// Esc does nothing (it is a pending request); Tab goes through the embedded layout in
+    /// reading order, then the actions, and wraps; Deploy, disabled while the required choice
+    /// is missing, still takes the focus and Enter on it sends nothing; Later hides it without
+    /// an answer; Dismiss tells the integrator it was cancelled.
     #[test]
     fn an_integrator_dialog_on_the_host_by_keyboard() {
         let ctx = egui::Context::default();
@@ -710,25 +765,29 @@ mod tests {
             pass(&ctx, &mut app, &[]);
         }
         let base = egui::Id::unique(("ux-dialog", "inbox"));
-        assert_eq!(ctx.memory(|m| m.focused()), Some(base.with("action.b:go")), "it opens on its primary");
+        let first = ctx.memory(|m| m.focused());
+        assert!(first.is_some() && first != Some(base.with("action.b:go")), "it opens on its first input");
         let acts = pass(&ctx, &mut app, &[(egui::Key::Escape, N)]);
         assert!(responds(&acts).is_empty() && app.ui.inbox_dialog.is_some(), "Esc never dismisses a pending request");
-        // Deploy → Dismiss → Later → (wrap) the select, the note, the checkbox → Deploy.
+        assert_eq!(ctx.memory(|m| m.focused()), first, "and the focus stays");
+        // The select → the note, the checkbox → Deploy → Dismiss → Later → (wrap) the select.
         let mut seen = Vec::new();
         for _ in 0..6 {
             pass(&ctx, &mut app, &[(egui::Key::Tab, N)]);
             seen.push(ctx.memory(|m| m.focused()));
         }
-        assert_eq!(seen[0], Some(base.with("action.dismiss")));
-        assert_eq!(seen[1], Some(base.with("action.later")));
-        let embedded = seen[2..5].to_vec();
-        assert!(embedded.iter().all(|f| f.is_some() && !f.is_some_and(|f| f == base.with("action.b:go"))), "the layout's controls come next: {seen:?}");
-        assert!(ctx.memory(|m| m.focused()) == Some(base.with("action.b:go")), "then back to Deploy: {seen:?}");
-        // Enter: the required choice is missing.
+        assert!(seen[..2].iter().all(|f| f.is_some() && *f != first), "the layout's controls come next: {seen:?}");
+        assert_eq!(seen[2], Some(base.with("action.b:go")));
+        assert_eq!(seen[3], Some(base.with("action.dismiss")));
+        assert_eq!(seen[4], Some(base.with("action.later")));
+        assert_eq!(seen[5], first, "then back to the select: {seen:?}");
+        // Deploy: the required choice is missing — disabled, focusable, Enter sends nothing.
+        for _ in 0..3 {
+            pass(&ctx, &mut app, &[(egui::Key::Tab, N)]);
+        }
+        assert_eq!(ctx.memory(|m| m.focused()), Some(base.with("action.b:go")));
         let acts = pass(&ctx, &mut app, &[(egui::Key::Enter, N)]);
         assert!(responds(&acts).is_empty());
-        let key = (app.client.state.targets[0].entry.id.clone(), yaac_protocol::ThreadId::new(yaac_protocol::attach::INBOX_THREAD), yaac_protocol::RequestId::new("d1"));
-        assert!(app.ui.dialog_drafts.get(&key).is_some_and(|d| d.problems.contains_key("env")), "the problem is shown");
         // Later (Deploy → Dismiss → Later): hidden, no answer.
         pass(&ctx, &mut app, &[(egui::Key::Tab, N)]);
         pass(&ctx, &mut app, &[(egui::Key::Tab, N)]);
@@ -741,7 +800,11 @@ mod tests {
         for _ in 0..3 {
             pass(&ctx, &mut app, &[]);
         }
-        pass(&ctx, &mut app, &[(egui::Key::Tab, N)]);
+        // The select → the note, the checkbox, Deploy, Dismiss.
+        for _ in 0..4 {
+            pass(&ctx, &mut app, &[(egui::Key::Tab, N)]);
+        }
+        assert_eq!(ctx.memory(|m| m.focused()), Some(base.with("action.dismiss")));
         let acts = pass(&ctx, &mut app, &[(egui::Key::Space, N)]);
         assert!(matches!(responds(&acts).as_slice(), [a] if a.cancelled), "{acts:?}");
     }
@@ -754,7 +817,7 @@ mod tests {
             "layout": { "type": "column", "children": [
                 { "type": "button", "id": "send", "label": "Send", "kind": "primary" },
                 { "type": "button", "id": "reject", "label": "Fail the build", "kind": "danger" } ] } })).unwrap();
-        let v = inbox_view(&d, &RequestState::Pending, "From ci", None, "local");
+        let v = inbox_view(&d, &DialogDraft::new(&d.layout), &RequestState::Pending, "From ci", None, "local");
         let of = |n: &str| v.actions.iter().find(|a| a.name == n).map(|a| (a.kind == yaac_core::dialog_view::ActionKind::Danger, a.explicit));
         assert_eq!(of("b:reject"), Some((true, true)));
         assert_eq!(of("b:send"), Some((false, false)));
