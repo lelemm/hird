@@ -1890,6 +1890,28 @@ fn shell_usage_popover_opens_from_the_strip_and_exports_both_headings() {
 }
 
 #[test]
+fn narrow_usage_surface_fits_below_the_caption_at_short_height() {
+    let ctx = egui::Context::default();
+    let mut app = app(&ctx);
+    crate::screenshot::setup(&mut app, "110");
+    let client = vec2(720.0, 480.0);
+    app.ui.layout_size = Some(client);
+    for _ in 0..8 {
+        app.pump_demo();
+        narrow_frame(&ctx, &mut app, vec![]);
+    }
+    assert!(!drawn(&ctx, "menu.surface.sidebar.usage"));
+    narrow_click(&ctx, &mut app, hit(&ctx, "sidebar.footer.status").center());
+    let surface = hit(&ctx, "menu.surface.sidebar.usage");
+    assert_eq!(surface.width(), 316.0);
+    assert!(surface.top() >= anchors::regions(&ctx)["titlebar"].bottom());
+    assert!(Rect::from_min_size(Pos2::ZERO, client).contains_rect(surface));
+    for heading in ["usage", "hub"] {
+        assert!(surface.contains_rect(hit(&ctx, &format!("menu.header.sidebar.usage.{heading}"))));
+    }
+}
+
+#[test]
 fn shell_permission_actions_take_their_own_centres_in_the_split() {
     for (scene, button, decision, always) in [
         ("25@budget", "deny", "deny", false),

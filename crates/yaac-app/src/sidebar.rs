@@ -1049,7 +1049,7 @@ fn status(ui: &mut egui::Ui, app: &mut YaacApp, now: i64, room: Rect, actions: &
     let painted = ux_side::usage_cluster(ui, &p, rect, st, &usage, hub, &plan);
     crate::anchors::record(ui.ctx(), "sidebar.footer.status", painted);
     let resp = resp.on_hover_text("Usage and hub");
-    let demo = show_status_popover(ui, app, &panel, &resp, actions);
+    let demo = show_status_popover(ui, app, &panel, &resp, None, actions);
     if demo {
         open_demo(ui.ctx(), app);
         egui::Popup::close_id(ui.ctx(), popup_id);
@@ -1060,16 +1060,36 @@ fn status(ui: &mut egui::Ui, app: &mut YaacApp, now: i64, room: Rect, actions: &
 }
 
 /// The Usage and hub popover belongs to the same button in either sidebar mode.
-pub(crate) fn show_status_popover(ui: &egui::Ui, app: &YaacApp, panel: &yaac_core::limits::Panel, resp: &egui::Response, actions: &mut Vec<Action>) -> bool {
+pub(crate) fn show_status_popover(ui: &egui::Ui, app: &YaacApp, panel: &yaac_core::limits::Panel, resp: &egui::Response, body: Option<Rect>, actions: &mut Vec<Action>) -> bool {
     let forced = app.ui.limits_tip_force.is_some();
-    let mut popup = ux_side::placed(ux_side::popup(egui::Popup::from_toggle_button_response(resp)), resp.rect).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+    let mut popup = ux_side::popup(egui::Popup::from_toggle_button_response(resp))
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+    let width = body.map_or(300.0, |rect| (rect.width() - 4.0 * space::S).clamp(1.0, 300.0));
+    let max_height = body.map_or(f32::INFINITY, |rect| (rect.height() - 4.0 * space::S).max(1.0));
+    popup = if let Some(body) = body {
+        popup.at_position(body.min + vec2(space::S, space::S))
+            .align(egui::RectAlign::BOTTOM_START).align_alternatives(&[]).gap(0.0)
+    } else {
+        ux_side::placed(popup, resp.rect)
+    };
     if forced {
         popup = popup.open(true);
     }
     let mut demo = false;
     if let Some(shown) = popup.show_surface("sidebar", |ui| {
         ux_side::surface_frame(&app.p, space::S).show(ui, |ui| {
-            demo = status_popover(ui, app, panel, resp.id, actions);
+            ui.set_width(width);
+            if body.is_some() {
+                ui.set_max_height(max_height);
+                let shown = egui::ScrollArea::vertical().max_height(max_height).animated(false)
+                    .min_scrolled_height(0.0).auto_shrink([false, true])
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                    .show(ui, |ui| status_popover(ui, app, panel, resp.id, actions));
+                ux_side::scrollbar(ui, &app.p.on_raised(), shown.inner_rect, &shown, "menu.sidebar.usage.scroll");
+                demo = shown.inner;
+            } else {
+                demo = status_popover(ui, app, panel, resp.id, actions);
+            }
         });
     }) {
         crate::anchors::record(ui.ctx(), "menu.surface.sidebar.usage", crate::anchors::Anchor { visual: shown.response.rect, hit: None, text: None });
@@ -1083,7 +1103,7 @@ pub(crate) fn show_status_popover(ui: &egui::Ui, app: &YaacApp, panel: &yaac_cor
 pub(crate) fn status_popover(ui: &mut egui::Ui, app: &YaacApp, panel: &yaac_core::limits::Panel, trigger: egui::Id, actions: &mut Vec<Action>) -> bool {
     // On the popover's raised surface.
     let p = app.p.on_raised();
-    let w = 300.0;
+    let w = ui.available_width().min(300.0);
     ui.set_width(w);
     ui.spacing_mut().item_spacing.y = 0.0;
     let line = |ui: &mut egui::Ui, s: &str, c: egui::Color32| {
@@ -1094,7 +1114,7 @@ pub(crate) fn status_popover(ui: &mut egui::Ui, app: &YaacApp, panel: &yaac_core
     let head = |ui: &mut egui::Ui, s: &str| {
         let (r, _) = ui.allocate_exact_size(vec2(w, yaac_core::design::menu::HEADER), Sense::hover());
         let t = ux_side::put(ui.painter(), ux_side::galley(ui, s, ux::font(text::CAPTION), p.text2), r.left() + row::PAD_X, r.top(), r.height(), p.text2);
-        crate::anchors::record(ui.ctx(), format!("menu.header.sidebar.usage.{}", s.to_lowercase()), crate::anchors::Anchor { visual: r, hit: None, text: Some(t) });
+        ux_side::record_visible(ui, format!("menu.header.sidebar.usage.{}", s.to_lowercase()), crate::anchors::Anchor { visual: r, hit: None, text: Some(t) });
     };
     if !panel.groups.is_empty() {
         head(ui, "Usage");

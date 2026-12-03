@@ -89,7 +89,9 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, now
     if button(ui, cell(foot), "settings", &crate::commander::tip(app, "Settings", Cmd::Settings), icon::GEAR).clicked() {
         actions.push(Action::Settings(true));
     }
-    foot = status(ui, app, &panel, &usage, cx, foot, actions);
+    let body = yaac_core::shell_layout::one_view(ui.ctx().content_rect().width())
+        .then(|| ui.ctx().content_rect().with_min_y(body_top));
+    foot = status(ui, app, &panel, &usage, cx, foot, body, actions);
     if needs > 0 {
         let w = ux_side::needs_width(ui, needs).min(side.width() - space::XS * 2.0);
         foot -= CELL;
@@ -259,7 +261,7 @@ fn label(ui: &mut egui::Ui, app: &mut YaacApp, s: &Section, width: f32, actions:
 
 /// The foot's Usage and hub button: one bar per provider (its glyph over it), then the hub
 /// mark, ending at `bottom`; it opens the footer's popover. Returns its top.
-fn status(ui: &mut egui::Ui, app: &mut YaacApp, panel: &yaac_core::limits::Panel, usage: &[ux_side::Usage<'_>], cx: f32, bottom: f32, actions: &mut Vec<Action>) -> f32 {
+fn status(ui: &mut egui::Ui, app: &mut YaacApp, panel: &yaac_core::limits::Panel, usage: &[ux_side::Usage<'_>], cx: f32, bottom: f32, body: Option<Rect>, actions: &mut Vec<Action>) -> f32 {
     let p = app.p;
     // As wide as the needs-you count above it: the strip less 4 on each side.
     let h = CELL + USAGE_H * usage.len() as f32;
@@ -289,7 +291,7 @@ fn status(ui: &mut egui::Ui, app: &mut YaacApp, panel: &yaac_core::limits::Panel
     }
     crate::anchors::record(ui.ctx(), "sidebar.footer.status", ux::Painted { visual: rect, hit: rect, text: None });
     let resp = resp.on_hover_text(if f.reachable { "Usage and hub: hub running" } else { "Usage and hub: the hub cannot be reached" });
-    let demo = crate::sidebar::show_status_popover(ui, app, panel, &resp, actions);
+    let demo = crate::sidebar::show_status_popover(ui, app, panel, &resp, body, actions);
     if demo {
         crate::sidebar::open_demo(ui.ctx(), app);
         egui::Popup::close_id(ui.ctx(), popup_id);
