@@ -165,7 +165,7 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, now
         Some(column) if browser.is_some() => column,
         _ => below(center),
     };
-    if !full_browser && (browser.is_none()
+    if !full_browser && (browser.is_none() || app.ui.drop_preview
         || ui.input(|i| i.pointer.hover_pos().is_some_and(|p| chat.contains(p)))) {
         drop_target(ui, app, chat, actions);
     }
@@ -419,19 +419,23 @@ fn drop_target(ui: &mut egui::Ui, app: &mut YaacApp, area: egui::Rect, actions: 
     if !(hovering || app.ui.drop_preview) {
         return;
     }
+    use yaac_core::design::{icon, radius, row, space, text};
+
     let p = app.p;
     let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("drop-target")));
-    // Leave the hairline beside the sidebar visible.
-    let area = egui::Rect::from_min_max(egui::pos2(area.left() + 1.0, area.top()), area.max);
-    painter.rect_filled(area, 0.0, p.bg.gamma_multiply(0.7));
-    let inner = area.shrink2(vec2(28.0, 20.0));
-    painter.rect_filled(inner, 10.0, p.faint);
-    let font = theme::ui(size::SECTION);
-    let g = ui.fonts_mut(|f| f.layout_no_wrap("Drop to attach".to_owned(), font, p.text));
-    let total = 26.0 + g.size().x;
+    // Keep the persistent region separator visible.
+    let area = area.with_min_x(area.left() + space::HAIR);
+    painter.rect_filled(area, 0.0, p.scrim);
+    let inner = area.shrink(space::XL);
+    let label = yaac_core::attachments::DROP_TO_ATTACH;
+    painter.rect_filled(inner, radius::CARD, p.faint);
+    let g = crate::ux_side::galley(ui, label, crate::ux::font(text::SECTION), p.text);
+    let total = row::SLOT + space::S + g.size().x;
     let left = inner.center().x - total / 2.0;
-    crate::icons::paperclip(&painter, egui::pos2(left + 9.0, inner.center().y), 20.0, p.text2);
-    painter.galley(egui::pos2(left + 26.0, inner.center().y - g.size().y / 2.0), g, p.text);
+    crate::ux::glyph(&painter, egui::pos2(left + row::SLOT / 2.0, inner.center().y), row::ICON, icon::ATTACH, p.text2);
+    let top = inner.center().y - text::SECTION.line / 2.0;
+    let ink = crate::ux_side::put(&painter, g, left + row::SLOT + space::S, top, text::SECTION.line, p.text);
+    crate::anchors::record_visible(ui.ctx(), area, "composer.attach.drop", crate::anchors::Anchor { visual: inner, hit: Some(area), text: Some(ink) });
 }
 
 /// The hairline beside the docked agents panel resizes it (D105), between its minimum and

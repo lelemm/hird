@@ -7,7 +7,7 @@ use egui::{self, Key, KeyboardShortcut, Modifiers, Margin, text::LayoutJob};
 use yaac_core::ThreadKey;
 use yaac_core::attention::AttentionMap;
 use yaac_core::controls::{Choice, ControlRow, ControlRowView, Speed, ULTRAFAST_WARNING, draft_row, thread_row};
-use yaac_core::attachments::{DraftRef, Phase, Source};
+use yaac_core::attachments::{self, DraftRef, Source};
 use yaac_core::header::{ChipStatus, ChipView, ComposerView, composer, short_provider};
 use yaac_core::state::SendAs;
 use yaac_core::images::ImageRoute;
@@ -384,122 +384,152 @@ fn chips(ui: &mut egui::Ui, app: &mut YaacApp, d: &DraftRef, chips: &[ChipView],
     if chips.is_empty() {
         return;
     }
-    let sources: Vec<(u64, Option<Source>)> = app.client.draft(d).map(|x| x.attachments.iter().map(|a| (a.id, a.source.clone())).collect()).unwrap_or_default();
+    let sources: Vec<_> = app.client.draft(d).into_iter().flat_map(|draft| draft.attachments.iter())
+        .map(|attachment| (attachment.id, attachment.source.clone())).collect();
+    let room = ui.available_width();
     ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
-        for c in chips {
-            let key = match sources.iter().find(|(id, _)| *id == c.id).and_then(|(_, s)| s.clone()) {
+        use yaac_core::design::space;
+        ui.spacing_mut().item_spacing = egui::Vec2::splat(space::S);
+        for chip in chips {
+            let thumb_key = match sources.iter().find(|(id, _)| *id == chip.id).and_then(|(_, source)| source.clone()) {
                 Some(Source::Path { path }) => ThumbKey::Path(path),
-                _ => ThumbKey::Chip(d.clone(), c.id),
+                _ => ThumbKey::Chip(d.clone(), chip.id),
             };
-            let thumb = app.files.thumb(&key);
-            // A chip is one piece: start a new row when this one would not fit (a frame cannot
-            // wrap by itself).
-            let status_text = match &c.status {
-                ChipStatus::Storing => "saving…".to_owned(),
-                ChipStatus::Uploading { fraction: Some(_), .. } => "0000000000000 100%".to_owned(),
-                ChipStatus::Uploading { .. } => "uploading…".to_owned(),
-                ChipStatus::Failed { message, retry } => format!("{message}{}", if *retry { " Retry" } else { "" }),
-                ChipStatus::Ready => match c.route {
-                    ImageRoute::AsFileCannotSee => "00 this model cannot see images; it will be sent as a file".to_owned(),
-                    ImageRoute::Ask => "send as image file 0000".to_owned(),
-                    _ => String::new(),
-                },
-            };
-            let text_w = ui.fonts_mut(|f| {
-                let font = theme::ui(size::UI);
-                f.layout_no_wrap(c.name.clone(), font.clone(), p.text).size().x + f.layout_no_wrap(status_text, font, p.text).size().x
-            });
-            let est = text_w + 90.0;
-            if ui.cursor().left() > ui.max_rect().left() + 1.0 && ui.cursor().left() + est > ui.max_rect().right() {
-                ui.end_row();
-            }
-            egui::Frame::NONE.fill(p.raised).corner_radius(5).inner_margin(Margin { left: 6, right: 2, top: 3, bottom: 3 }).show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    let mut open_image = false;
-                    let previewable = c.image || thumb.is_some();
-                    match &thumb {
-                        Some(t) => {
-                            let sz = t.size_vec2();
-                            let h = 24.0;
-                            let w = (sz.x / sz.y.max(1.0) * h).clamp(16.0, 40.0);
-                            open_image = ui.add(egui::Image::new((t.id(), egui::vec2(w, h))).corner_radius(3).sense(egui::Sense::click()))
-                                .on_hover_text("Open image").clicked();
-                        }
-                        None => {
-                            let image = c.image;
-                            widgets::icon(ui, 16.0, |pa, ce, dd| if image { icons::image(pa, ce, dd, p.text2) } else { icons::file(pa, ce, dd, p.text2, false) });
-                        }
-                    }
-                    let failed = matches!(c.status, ChipStatus::Failed { .. });
-                    let name = egui::RichText::new(&c.name).color(if failed { p.text2 } else { p.text });
-                    if previewable {
-                        open_image |= ui.add(egui::Label::new(name).sense(egui::Sense::click())).on_hover_text("Open image").clicked();
-                    } else {
-                        ui.label(name);
-                    }
-                    if open_image {
-                        let source = match &key {
-                            ThumbKey::Path(path) => crate::images::ImageSource::Path(path.clone()),
-                            ThumbKey::Chip(draft, id) => crate::images::ImageSource::Draft(draft.clone(), *id),
-                        };
-                        actions.push(Action::OpenImage(source, c.name.clone()));
-                    }
-                    match &c.status {
-                        ChipStatus::Storing => {
-                            ui.label(widgets::secondary("saving…", &p));
-                        }
-                        ChipStatus::Uploading { fraction: Some(f), .. } => {
-                            let (r, _) = ui.allocate_exact_size(egui::vec2(64.0, 4.0), egui::Sense::hover());
-                            ui.painter().rect_filled(r, 2.0, p.faint);
-                            ui.painter().rect_filled(egui::Rect::from_min_size(r.min, egui::vec2(64.0 * f, 4.0)), 2.0, p.text2);
-                            ui.label(widgets::secondary(format!("{}%", (f * 100.0).round()), &p));
-                        }
-                        ChipStatus::Uploading { phase, .. } => {
-                            let word = match phase {
-                                Phase::Hashing => "reading…",
-                                Phase::Queued => "waiting…",
-                                Phase::Beginning | Phase::Sending => "uploading…",
-                                Phase::Verifying => "checking…",
-                            };
-                            ui.label(widgets::secondary(word, &p));
-                        }
-                        ChipStatus::Failed { message, retry } => {
-                            ui.label(egui::RichText::new(message).font(theme::ui(size::SMALL)).color(p.failed));
-                            if *retry && widgets::link(ui, &p, "Retry", theme::ui(size::SMALL)).clicked() {
-                                actions.push(Action::RetryAttachment(d.clone(), c.id));
-                            }
-                        }
-                        ChipStatus::Ready => match c.route {
-                            ImageRoute::AsFileCannotSee => {
-                                widgets::icon(ui, 13.0, |pa, ce, dd| icons::warning(pa, ce, dd, p.needs, p.raised));
-                                ui.label(widgets::secondary("this model cannot see images; it will be sent as a file", &p));
-                            }
-                            ImageRoute::Ask => {
-                                // YAAC does not guess: the user chooses.
-                                ui.spacing_mut().item_spacing.x = 4.0;
-                                ui.label(widgets::secondary("send as", &p));
-                                if widgets::link(ui, &p, "image", theme::ui(size::SMALL)).on_hover_text("The model will see it").clicked() {
-                                    actions.push(Action::SendAs(d.clone(), c.id, SendAs::Image));
-                                }
-                                ui.label(widgets::secondary("·", &p));
-                                if widgets::link(ui, &p, "file", theme::ui(size::SMALL)).on_hover_text("The agent gets its path").clicked() {
-                                    actions.push(Action::SendAs(d.clone(), c.id, SendAs::File));
-                                }
-                            }
-                            ImageRoute::AsImage | ImageRoute::AsFile => {}
-                        },
-                    }
-                    let tip = if c.status.pending() { "Remove (cancels the upload)" } else { "Remove" };
-                    if widgets::icon_button(ui, &p, 12.0, tip, icons::close).clicked() {
-                        actions.push(Action::RemoveAttachment(d.clone(), c.id));
-                    }
-                });
-            });
+            let thumbnail = app.files.thumb(&thumb_key);
+            ui.push_id(chip.id, |ui| attachment_plate(ui, &p, d, chip, &thumb_key, thumbnail.as_ref(), room, actions));
         }
     });
-    ui.add_space(6.0);
+    ui.add_space(yaac_core::design::space::S);
+}
+
+#[allow(clippy::too_many_arguments, reason = "an attachment binds its draft and thumbnail to the action handlers")]
+fn attachment_plate(
+    ui: &mut egui::Ui, p: &Palette, draft: &DraftRef, chip: &ChipView, thumb_key: &ThumbKey,
+    thumbnail: Option<&egui::TextureHandle>, room: f32, actions: &mut Vec<Action>,
+) {
+    use crate::ux::{self, GroupButton};
+    use crate::ux_side;
+    use yaac_core::design::{control, icon, radius, row, space, text};
+    use yaac_core::design::sheet::ButtonVariant::Quiet;
+
+    let p = p.on_raised();
+    let status = &chip.status;
+    let previewable = chip.image || thumbnail.is_some();
+    let retry = matches!(status, ChipStatus::Failed { retry: true, .. });
+    let failed = matches!(status, ChipStatus::Failed { .. });
+    let route = matches!(status, ChipStatus::Ready) && chip.route == ImageRoute::Ask;
+    let choices = [GroupButton::new(Quiet, attachments::SEND_AS_IMAGE, None), GroupButton::new(Quiet, attachments::SEND_AS_FILE, None)];
+    let retry_button = ux::ButtonText { variant: Quiet, label: "Retry", hint: None };
+    let retry_width = if retry { ux::button_size(ui, &retry_button).x + space::XS } else { 0.0 };
+    let end = row::ICON_HIT * if previewable { 2.0 } else { 1.0 } + retry_width;
+    let lead = control::HEIGHT_SMALL + space::S;
+    let chrome = space::S * 3.0 + lead + end;
+    let progress = match status { ChipStatus::Uploading { fraction, .. } => *fraction, _ => None };
+    let caption = status.caption().or_else(|| (chip.route == ImageRoute::AsFileCannotSee).then(|| attachments::CANNOT_SEE_IMAGE.into()));
+    let label_width = ux_side::width(ui, &chip.name, ux::font(text::UI));
+    let track_w = if progress.is_some() { control::METER_W + space::S } else { 0.0 };
+    let caption_width = caption.as_ref().map_or(0.0, |caption| ux_side::width(ui, caption, ux::font(text::CAPTION)) + track_w);
+    let choice_widths = choices.map(|choice| ux::button_size(ui, &choice.text).x);
+    let choice_width = if route { choice_widths.iter().sum::<f32>() + space::XS } else { 0.0 };
+    let width = (label_width.max(caption_width).max(choice_width) + chrome).ceil().min(room);
+    let body_width = (width - chrome).max(1.0);
+    let caption_ink = if failed { p.failed } else { p.text2 };
+    let caption = caption.map(|caption| crate::ux_dialog::wrapped(ui, &caption, text::CAPTION, caption_ink, (body_width - track_w).max(1.0)));
+    let detail_h = caption.as_ref().map_or(0.0, |g| g.size().y);
+    let route_h = if route {
+        let rows = yaac_core::shell_layout::action_rows(body_width, &choice_widths, None, None).rows.len();
+        rows as f32 * control::HEIGHT + rows.saturating_sub(1) as f32 * space::S
+    } else { 0.0 };
+    let height = if detail_h > 0.0 || route {
+        (text::UI.line + detail_h + route_h + space::S * 2.0).max(row::TWO)
+    } else { row::ONE };
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
+    ui.painter().rect_filled(rect, radius::CONTROL, p.raised);
+    let anchor = format!("composer.attachment.{}", chip.id);
+    let first_line_y = rect.top() + if height == row::ONE { 0.0 } else { space::S };
+    let glyph_center = egui::pos2(rect.left() + space::S + control::HEIGHT_SMALL / 2.0, first_line_y + text::UI.line / 2.0 + if height == row::ONE { control::INPUT_PAD_Y } else { 0.0 });
+    let body_left = rect.left() + space::S + lead;
+    let name = ux_side::elided(ui, &chip.name, &ux::font(text::UI), p.text, body_width);
+    let name_rect = ux_side::put(ui.painter(), name, body_left, first_line_y, if height == row::ONE { row::ONE } else { text::UI.line }, p.text);
+    let thumb_box = egui::Rect::from_center_size(glyph_center, egui::Vec2::splat(control::HEIGHT_SMALL));
+    if let Some(thumbnail) = thumbnail {
+        let size = thumbnail.size_vec2();
+        let scaled = size * (control::HEIGHT_SMALL / size.x.max(size.y).max(1.0));
+        let target = egui::Rect::from_center_size(thumb_box.center(), scaled);
+        ui.painter().image(thumbnail.id(), target, egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
+    } else {
+        ux::glyph(ui.painter(), glyph_center, row::ICON, if chip.image { icon::IMAGE } else { icon::FILE }, p.text2);
+    }
+
+    let mut open = false;
+    if previewable {
+        let value_hit = thumb_box.union(name_rect);
+        open = ui.interact(value_hit, ui.scope_id().with(("attachment-value", chip.id)), egui::Sense::CLICK)
+            .on_hover_text(&chip.name).clicked();
+    }
+    if let Some(caption) = caption {
+        let y = first_line_y + text::UI.line;
+        if let Some(fraction) = progress {
+            let track = egui::Rect::from_min_size(
+                egui::pos2(body_left, y + (text::CAPTION.line - control::METER_H) / 2.0),
+                egui::vec2(control::METER_W, control::METER_H),
+            );
+            ui.painter().rect_filled(track, control::METER_H / 2.0, p.pressed);
+            ui.painter().rect_filled(track.with_max_x(track.left() + track.width() * fraction), control::METER_H / 2.0, p.text2);
+        }
+        ui.painter().galley(egui::pos2(body_left + track_w, y), caption, caption_ink);
+    }
+    if route {
+        let at = egui::pos2(body_left, first_line_y + text::UI.line);
+        let row_rect = egui::Rect::from_min_size(at, egui::vec2(body_width, control::HEIGHT));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(row_rect).layout(egui::Layout::top_down(egui::Align::Min)), |ui| {
+            for (i, r) in ux::action_group(ui, &p, &choices, None, None).decisions {
+                crate::ux_side::record_visible(ui, format!("{anchor}.route.{i}"), crate::anchors::Anchor { visual: r.rect, hit: Some(r.rect), text: None });
+                if r.clicked() {
+                    actions.push(Action::SendAs(draft.clone(), chip.id, if i == 0 { SendAs::Image } else { SendAs::File }));
+                }
+            }
+        });
+    }
+
+    let mut right = rect.right() - space::S;
+    let center_y = if route { rect.top() + row::ICON_HIT / 2.0 } else { rect.center().y };
+    let mut action = |ui: &mut egui::Ui, id: &str, code: char, tip: &str| {
+        let r = egui::Rect::from_min_size(egui::pos2(right - row::ICON_HIT, center_y - row::ICON_HIT / 2.0), egui::Vec2::splat(row::ICON_HIT));
+        right = r.left();
+        let rb = ui.interact(r, ui.scope_id().with((chip.id, id)), egui::Sense::click());
+        let st = ux::interaction(&rb);
+        let painted = ux_side::icon_action(ui.painter(), &p, r, st, code);
+        ux_side::record_visible(ui, format!("{anchor}.{id}"), painted);
+        rb.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip));
+        rb.on_hover_text(tip).clicked()
+    };
+    let remove_tip = if status.pending() { "Remove (cancels the upload)" } else { "Remove" };
+    if action(ui, "remove", icon::CLOSE, remove_tip) {
+        actions.push(Action::RemoveAttachment(draft.clone(), chip.id));
+    }
+    if previewable {
+        open |= action(ui, "preview", icon::EYE, "Open image");
+    }
+    if open {
+        let source = match thumb_key {
+            ThumbKey::Path(path) => crate::images::ImageSource::Path(path.clone()),
+            ThumbKey::Chip(draft, id) => crate::images::ImageSource::Draft(draft.clone(), *id),
+        };
+        actions.push(Action::OpenImage(source, chip.name.clone()));
+    }
+    if retry {
+        let size = ux::button_size(ui, &retry_button);
+        let rect = egui::Rect::from_min_size(egui::pos2(right - retry_width, center_y - size.y / 2.0), size);
+        let resp = ui.interact(rect, ui.scope_id().with(("attachment-retry", chip.id)), egui::Sense::click());
+        let painted = ux::paint_button(ui, &p, rect, ux::interaction(&resp), &retry_button);
+        ux_side::record_visible(ui, format!("{anchor}.retry"), painted);
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, retry_button.label));
+        if resp.clicked() {
+            actions.push(Action::RetryAttachment(draft.clone(), chip.id));
+        }
+    }
+    ux_side::record_visible(ui, anchor, crate::anchors::Anchor { visual: rect, hit: None, text: Some(name_rect) });
 }
 
 pub(crate) fn human_size(bytes: u64) -> String {
@@ -1050,18 +1080,22 @@ fn shell_keys(ui: &mut egui::Ui, id: egui::Id, field: &mut String, history: &[St
 /// The prompt row of a `!`-mode composer (P346): `>_`, where it runs, and × to leave the mode.
 /// True when × was clicked.
 fn shell_prompt_row(ui: &mut egui::Ui, p: &Palette, prompt: &str, cwd: &str) -> bool {
-    let mut leave = false;
+    use crate::{ux, ux_side};
+    use yaac_core::design::{icon, row, space, text};
+    let width = ui.available_width();
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
-        let shell = p.shell;
-        widgets::icon(ui, 14.0, |pa, c, d| icons::prompt(pa, c, d, shell));
-        ui.add(egui::Label::new(widgets::secondary(prompt, p)).truncate()).on_hover_text(cwd);
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            leave = widgets::icon_button(ui, p, 12.0, "Back to a message (Backspace at the start)", icons::close).clicked();
-        });
-    });
-    ui.add_space(2.0);
-    leave
+        ui.spacing_mut().item_spacing.x = space::S;
+        ux::status_glyph(ui, icon::TERMINAL, p.shell, row::ONE);
+        let room = (width - row::SLOT - row::ICON_HIT - 2.0 * space::S).max(0.0);
+        let (line, hover) = ui.allocate_exact_size(egui::vec2(room, row::ONE), egui::Sense::hover());
+        let g = ux_side::elided(ui, prompt, &ux::font(text::CAPTION), p.text2, room);
+        let ink = ux_side::put(ui.painter(), g, line.left(), line.top(), row::ONE, p.text2);
+        hover.on_hover_text(cwd);
+        ux_side::record_visible(ui, "composer.shell.prompt", crate::anchors::Anchor { visual: line, text: Some(ink), hit: None });
+        let close = ux::icon_action(ui, p, icon::CLOSE, yaac_core::shell_block::LEAVE, true);
+        ux_side::record_visible(ui, "composer.shell.leave", ux::Painted::same(close.rect));
+        close.clicked()
+    }).inner
 }
 
 /// The id of a queue strip button (`what`: "now", "edit", "cancel"), for tests.
@@ -1069,17 +1103,12 @@ pub(crate) fn strip_button_id(what: &str, queue_id: &str) -> egui::Id {
     egui::Id::unique(("queue-strip", what, queue_id))
 }
 
-/// A small text button of the queue strip.
+/// A quiet queue-strip button, with the queue item's stable focus id.
 fn strip_button(ui: &mut egui::Ui, p: &Palette, label: &str, id: egui::Id, enabled: bool) -> egui::Response {
-    let ink = if enabled { p.text } else { p.unavailable };
-    let g = ui.fonts_mut(|f| f.layout_no_wrap(label.to_owned(), theme::ui(size::SMALL), ink));
-    let (_, rect) = ui.allocate_space(egui::vec2(g.size().x + 12.0, 22.0));
-    let r = ui.interact(rect, id, if enabled { egui::Sense::click() } else { egui::Sense::hover() });
-    if enabled && r.hovered() {
-        ui.painter().rect_filled(rect, 4.0, p.faint);
-    }
-    ui.painter().galley(egui::pos2(rect.left() + 6.0, rect.center().y - g.size().y / 2.0), g, ink);
-    if enabled { r.on_hover_cursor(egui::CursorIcon::PointingHand) } else { r }
+    let b = crate::ux::ButtonText { variant: yaac_core::design::sheet::ButtonVariant::Quiet, label, hint: None };
+    let resp = crate::ux::button_with_id(ui, p, &b, enabled, Some(id));
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
+    resp
 }
 
 pub(crate) fn running_commands(ui: &mut egui::Ui, app: &mut YaacApp, key: &ThreadKey, actions: &mut Vec<Action>) {
@@ -1147,6 +1176,8 @@ pub(crate) fn running_commands(ui: &mut egui::Ui, app: &mut YaacApp, key: &Threa
 /// The queued messages above the composer (D166), in delivery order: a one-line preview,
 /// **Send now**, **Edit** and ✕ each. Gone when nothing waits.
 fn queue_strip(ui: &mut egui::Ui, app: &YaacApp, key: &ThreadKey, send_now: Option<&'static str>, actions: &mut Vec<Action>) {
+    use yaac_core::design::{icon, row, space};
+
     let rows = yaac_core::queue::strip(&app.client.state, key);
     if rows.is_empty() {
         return;
@@ -1154,39 +1185,42 @@ fn queue_strip(ui: &mut egui::Ui, app: &YaacApp, key: &ThreadKey, send_now: Opti
     let p = app.p;
     let may = app.client.state.may_act(key);
     let when = if yaac_core::queue::running(&app.client.state, key) { "sent when the turn ends" } else { "sent in order" };
-    egui::Frame::NONE.inner_margin(Margin { left: 14, right: 6, top: 0, bottom: 4 }).show(ui, |ui| {
+    egui::Frame::NONE.inner_margin(Margin { left: space::M as i8, right: space::S as i8, top: 0, bottom: space::XS as i8 }).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.label(widgets::secondary(format!("Queued · {} · {when}", rows.len()), &p));
         for r in &rows {
             ui.horizontal(|ui| {
-                ui.set_height(24.0);
-                ui.spacing_mut().item_spacing.x = 4.0;
+                ui.set_height(row::ONE);
+                ui.spacing_mut().item_spacing.x = space::XS;
                 if r.busy {
                     ui.multiply_opacity(0.5);
                 }
                 let free = !r.busy && may;
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let (_, rect) = ui.allocate_space(egui::vec2(22.0, 22.0));
+                    let (_, rect) = ui.allocate_space(egui::Vec2::splat(row::ICON_HIT));
                     let cancel = ui.interact(rect, strip_button_id("cancel", &r.queue_id), if free { egui::Sense::click() } else { egui::Sense::hover() });
-                    if cancel.hovered() && free {
-                        ui.painter().rect_filled(rect, 4.0, p.faint);
-                    }
-                    icons::close(ui.painter(), rect.center(), 12.0, if cancel.hovered() { p.text } else { p.text2 });
+                    let st = yaac_core::design::Interaction { disabled: !free, ..crate::ux::interaction(&cancel) };
+                    let painted = crate::ux_side::icon_action(ui.painter(), &p, rect, st, icon::CLOSE);
+                    crate::ux_side::record_visible(ui, format!("composer.queue.{}.cancel", r.queue_id), crate::anchors::Anchor { visual: painted.visual, hit: free.then_some(painted.hit), text: None });
+                    cancel.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, free, "Cancel queued message"));
                     if cancel.on_hover_text("Cancel: it will not be sent").clicked() && free {
                         actions.push(Action::QueueCancel(key.clone(), r.queue_id.clone()));
                     }
                     if r.editing {
                         ui.label(widgets::secondary("editing below", &p));
-                    } else if strip_button(ui, &p, "Edit", strip_button_id("edit", &r.queue_id), free).clicked() && free {
-                        actions.push(Action::QueueEdit(key.clone(), r.queue_id.clone()));
+                    } else {
+                        let edit = strip_button(ui, &p, "Edit", strip_button_id("edit", &r.queue_id), free);
+                        crate::ux_side::record_visible(ui, format!("composer.queue.{}.edit", r.queue_id), crate::anchors::Anchor { visual: edit.rect, hit: free.then_some(edit.rect), text: None });
+                        if edit.clicked() && free {
+                            actions.push(Action::QueueEdit(key.clone(), r.queue_id.clone()));
+                        }
                     }
-                    if let Some(what) = send_now
-                        && strip_button(ui, &p, yaac_core::queue::SEND_NOW, strip_button_id("now", &r.queue_id), free)
-                            .on_hover_text(what)
-                            .clicked()
-                        && free
-                    {
-                        actions.push(Action::QueuePromote(key.clone(), r.queue_id.clone()));
+                    if let Some(what) = send_now {
+                        let now = strip_button(ui, &p, yaac_core::queue::SEND_NOW, strip_button_id("now", &r.queue_id), free).on_hover_text(what);
+                        crate::ux_side::record_visible(ui, format!("composer.queue.{}.now", r.queue_id), crate::anchors::Anchor { visual: now.rect, hit: free.then_some(now.rect), text: None });
+                        if now.clicked() && free {
+                            actions.push(Action::QueuePromote(key.clone(), r.queue_id.clone()));
+                        }
                     }
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         // The text gives way to the attachment count beside it.
@@ -1194,8 +1228,7 @@ fn queue_strip(ui: &mut egui::Ui, app: &YaacApp, key: &ThreadKey, send_now: Opti
                         ui.scope(|ui| {
                             ui.set_max_width((ui.available_width() - extra_w).max(40.0));
                             if let Some(c) = &r.shell {
-                                let shell = p.shell;
-                                widgets::icon(ui, 13.0, |pa, ce, dd| icons::prompt(pa, ce, dd, shell));
+                                crate::ux::status_glyph(ui, icon::TERMINAL, p.shell, row::ONE);
                                 ui.add(egui::Label::new(egui::RichText::new(c).font(theme::mono(size::MONO)).color(p.text)).truncate());
                             } else {
                                 ui.add(egui::Label::new(egui::RichText::new(&r.preview).font(theme::ui(size::UI)).color(p.text)).truncate());

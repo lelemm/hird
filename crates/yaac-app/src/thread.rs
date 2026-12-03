@@ -633,7 +633,8 @@ fn guess(cache: &mut std::collections::HashMap<u64, (u64, f32, f32)>, ident: u64
             let f = yaac_core::shell_block::fold(&cb.output, false);
             #[allow(clippy::cast_precision_loss, reason = "a few lines")]
             let rows = f.total - f.hidden;
-            34.0 + if f.total > 0 { 16.0 + lines(rows) * 17.0 + if f.hidden > 0 { 20.0 } else { 0.0 } } else { 0.0 }
+            use yaac_core::design::{control, row, space, text};
+            control::HEIGHT + 2.0 * space::S + if f.total > 0 { space::XS + lines(rows) * text::MONO.line + if f.hidden > 0 { space::XS + row::ACTIVITY } else { 0.0 } } else { 0.0 }
         }
         (Block::User { .. }, _) => {
             // In its bubble (D155): its share of the column, less the bubble's margins.
@@ -1511,50 +1512,49 @@ fn chip(ui: &mut egui::Ui, p: &Palette, name: &str, image: bool, gone: bool) {
 /// once done), and its output below on a code surface, folded to about twelve lines.
 #[allow(clippy::too_many_arguments, reason = "one block of the transcript")]
 fn command_block(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, t: &Transcript, cb: &yaac_core::shell_block::CommandBlock, anchor: &yaac_protocol::ItemId, unit: Unit, actions: &mut Vec<Action>) {
-    use yaac_core::shell_block::{fold, show_all_label};
-    let p = v.p;
+    use crate::{ux, ux_side};
+    use yaac_core::design::{control, icon, radius, row, sheet::ButtonVariant::Quiet, space, text};
+    use yaac_core::shell_block::{HIDE, RUNNING, STOP, STOP_HINT, TRUNCATED, fold, show_all_label};
+
+    let p = v.p.on_panel();
     let open = v.ui.expansion.lines.contains(&(key.clone(), anchor.clone()));
     let can_stop = cb.running
         && t.active_turn.as_ref() == Some(&cb.turn)
         && t.effective.as_ref().is_some_and(|e| yaac_protocol::has_capability(&e.capabilities, &yaac_protocol::Capability::Interrupt));
-    let mono = theme::mono(size::MONO);
-    let mut toggle = false;
-    let mut output_rect = None;
-    egui::Frame::NONE.fill(p.bg).stroke(egui::Stroke::new(1.0, p.border)).corner_radius(6).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.spacing_mut().item_spacing.y = 0.0;
-        // The command row.
-        egui::Frame::NONE.inner_margin(Margin { left: 12, right: 8, top: 6, bottom: 6 }).show(ui, |ui| {
+    let output = fold(&cb.output, open);
+    let expandable = fold(&cb.output, false).hidden > 0;
+    let id = ui.scope_id().with(("command-block", anchor));
+    egui::Frame::NONE.fill(p.code_bg).corner_radius(radius::CARD)
+        .inner_margin(Margin::symmetric(row::PAD_X as i8, space::S as i8))
+        .show(ui, |ui| {
             ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = space::XS;
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                let shell = p.shell;
-                widgets::icon(ui, 15.0, |pa, c, d| icons::prompt(pa, c, d, shell)).on_hover_text("A command you ran");
+                ui.set_height(control::HEIGHT);
+                ui.spacing_mut().item_spacing.x = space::S;
+                ux::status_glyph(ui, icon::TERMINAL, p.shell, control::HEIGHT);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    if cb.running {
-                        if can_stop && widgets::plain(ui, &p, "Stop", None).on_hover_text("Stop the command and its turn").clicked() {
+                    if can_stop {
+                        let button = ux::ButtonText { variant: Quiet, label: STOP, hint: None };
+                        let stop = ux::button_with_id(ui, &p, &button, true, Some(id.with("stop")));
+                        ux_side::record_visible(ui, format!("transcript.command.{anchor}.stop"), ux::Painted::same(stop.rect));
+                        if stop.on_hover_text(STOP_HINT).clicked() {
                             actions.push(Action::Stop(key.clone()));
                         }
-                        ui.label(widgets::secondary("running", &p));
-                        widgets::icon(ui, yaac_core::design::mark::ROW, |pa, c, d| icons::spinner(pa, c, d, p.running));
+                    }
+                    if cb.running {
+                        ui.label(widgets::secondary(RUNNING, &p));
+                        widgets::icon(ui, row::ICON, |pa, c, d| icons::spinner(pa, c, d, p.running));
                     } else {
                         if let Some(badge) = cb.badge() {
-                            let color = if cb.ok() == Some(false) { p.failed } else { p.text2 };
-                            ui.label(egui::RichText::new(badge).font(theme::ui(size::SMALL)).color(color));
+                            ui.label(egui::RichText::new(badge).font(ux::font(text::CAPTION)).color(if cb.ok() == Some(false) { p.failed } else { p.text2 }));
                         }
-                        match cb.ok() {
-                            Some(true) => {
-                                widgets::icon(ui, 13.0, |pa, c, d| icons::check(pa, c, d, p.done));
-                            }
-                            Some(false) => {
-                                widgets::icon(ui, 13.0, |pa, c, d| icons::close(pa, c, d, p.failed));
-                            }
-                            None => {}
+                        if let Some(ok) = cb.ok() {
+                            ux::status_glyph(ui, if ok { icon::CHECK } else { icon::CLOSE }, if ok { p.done } else { p.failed }, control::HEIGHT);
                         }
                     }
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        let g = ui.fonts_mut(|f| f.layout(cb.command.clone(), mono.clone(), p.text, ui.available_width().max(40.0)));
+                        let g = command_text(ui, &cb.command, p.text);
                         let r = v.sel(unit).label(ui, g, p.text);
                         if let Some(cwd) = &cb.cwd {
                             r.on_hover_text(format!("Ran in {cwd}"));
@@ -1562,32 +1562,58 @@ fn command_block(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, t: &Trans
                     });
                 });
             });
+            if output.total > 0 {
+                let start = ui.next_widget_position();
+                let available = ui.available_width();
+                let copy_width = markdown::copy_width(ui);
+                let mut job = command_text(ui, output.shown, p.text);
+                // Keep the temporary copy control clear of the first visible lines.
+                if job.size().x > available - copy_width - space::S {
+                    job = ui.scope(|ui| {
+                        ui.set_max_width((available - copy_width - space::S).max(1.0));
+                        command_text(ui, output.shown, p.text)
+                    }).inner;
+                }
+                let painted = v.sel(unit).label(ui, job, p.text);
+                let rect = egui::Rect::from_min_max(start - egui::vec2(0.0, space::S), egui::pos2(start.x + available + space::S, painted.rect.bottom()));
+                markdown::copy_button(ui, &p, rect, &cb.output, id.with("copy"));
+            }
+            if expandable {
+                let label = if open { HIDE.to_owned() } else { show_all_label(output.total) };
+                let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), row::ACTIVITY), egui::Sense::hover());
+                let response = ui.interact(rect, id.with("fold"), egui::Sense::click());
+                response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
+                #[cfg(feature = "desktop")]
+                ui.ctx().accesskit_node_builder(response.id, |node| node.set_expanded(open));
+                let mut st = ux::interaction(&response);
+                st.focused &= ux_side::last_input_was_key(ui.ctx());
+                ux::row_back(ui.painter(), &p, rect, st);
+                ux::row_front(ui.painter(), &p, rect, st);
+                let g = ux_side::elided(ui, &label, &ux::font(text::UI), p.text2, rect.width() - space::S);
+                let label = ux_side::put(ui.painter(), g, rect.left() + space::XS, rect.top(), row::ACTIVITY, p.text2);
+                ux_side::record_visible(ui, format!("transcript.command.{anchor}.fold"), ux::Painted { visual: rect, hit: rect, text: Some(label) });
+                if response.clicked() {
+                    v.ui.expansion.toggle_line(key, anchor);
+                }
+            }
+            if cb.truncated {
+                ui.label(widgets::secondary(TRUNCATED, &p));
+            }
         });
-        // The output, on a code surface.
-        let f = fold(&cb.output, open);
-        if f.total > 0 || cb.truncated {
-            let out = egui::Frame::NONE.fill(p.code_bg).corner_radius(egui::CornerRadius { nw: 0, ne: 0, sw: 6, se: 6 }).inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.spacing_mut().item_spacing.y = 4.0;
-                v.sel(unit).text(ui, f.shown, theme::mono(size::MONO - 0.5), p.text);
-                if f.hidden > 0 {
-                    toggle = widgets::link(ui, &p, &show_all_label(f.total), theme::ui(size::SMALL)).clicked();
-                } else if open && fold(&cb.output, false).hidden > 0 {
-                    toggle = widgets::link(ui, &p, "Show less", theme::ui(size::SMALL)).clicked();
-                }
-                if cb.truncated {
-                    ui.label(widgets::secondary("Output truncated", &p));
-                }
-            });
-            output_rect = Some(out.response.rect);
-        }
-    });
-    if let Some(rect) = output_rect.filter(|_| !cb.output.is_empty()) {
-        markdown::copy_button(ui, &p, rect, &cb.output, ui.scope_id().with(("command-copy", anchor)));
-    }
-    if toggle {
-        v.ui.expansion.toggle_line(key, anchor);
-    }
+}
+
+/// Monospace command and output use the same line grid.
+fn command_text(ui: &egui::Ui, content: &str, ink: egui::Color32) -> std::sync::Arc<egui::Galley> {
+    use yaac_core::design::text;
+    let format = egui::TextFormat {
+        font_id: theme::mono(text::MONO.size),
+        line_height: Some(text::MONO.line),
+        color: ink,
+        ..Default::default()
+    };
+    let mut job = egui::text::LayoutJob::simple_format(content.to_owned(), format);
+    job.wrap.max_width = ui.available_width().max(1.0);
+    ui.fonts_mut(|fonts| fonts.layout_job(job))
 }
 
 /// A command the user ran ("/model opus", "!ls"): a compact monochrome chip, its text

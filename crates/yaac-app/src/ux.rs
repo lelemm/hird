@@ -39,7 +39,7 @@ pub(crate) struct Painted {
 }
 
 impl Painted {
-    fn same(r: Rect) -> Self {
+    pub(crate) fn same(r: Rect) -> Self {
         Self { visual: r, hit: r, text: None }
     }
 
@@ -735,7 +735,7 @@ pub(crate) fn button(ui: &mut Ui, p: &Palette, b: &ButtonText<'_>, enabled: bool
     button_with_id(ui, p, b, enabled, None)
 }
 
-fn button_with_id(ui: &mut Ui, p: &Palette, b: &ButtonText<'_>, enabled: bool, id: Option<egui::Id>) -> Response {
+pub(crate) fn button_with_id(ui: &mut Ui, p: &Palette, b: &ButtonText<'_>, enabled: bool, id: Option<egui::Id>) -> Response {
     let mut size = button_size(ui, b);
     let room = ui.max_rect().width();
     let mut wrap = None;

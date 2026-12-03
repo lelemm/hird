@@ -294,7 +294,28 @@ impl ChipStatus {
     pub fn pending(&self) -> bool {
         matches!(self, ChipStatus::Storing | ChipStatus::Uploading { .. })
     }
+
+    pub fn caption(&self) -> Option<std::borrow::Cow<'_, str>> {
+        use std::borrow::Cow;
+        match self {
+            Self::Storing => Some(Cow::Borrowed("saving…")),
+            Self::Uploading { fraction: Some(fraction), .. } => Some(Cow::Owned(format!("{:.0}%", fraction * 100.))),
+            Self::Uploading { phase, .. } => Some(Cow::Borrowed(match phase {
+                Phase::Hashing => "reading…",
+                Phase::Queued => "waiting…",
+                Phase::Beginning | Phase::Sending => "uploading…",
+                Phase::Verifying => "checking…",
+            })),
+            Self::Failed { message, .. } => Some(Cow::Borrowed(message)),
+            Self::Ready => None,
+        }
+    }
 }
+
+pub const CANNOT_SEE_IMAGE: &str = "This model cannot see images. It will be sent as a file.";
+pub const SEND_AS_IMAGE: &str = "Send as image";
+pub const SEND_AS_FILE: &str = "Send as file";
+pub const DROP_TO_ATTACH: &str = "Drop to attach";
 
 /// One attachment chip.
 #[derive(Clone, Debug, PartialEq)]

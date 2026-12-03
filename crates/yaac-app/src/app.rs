@@ -4461,6 +4461,73 @@ pub(crate) mod tests {
         }
     }
 
+    #[test]
+    fn shell_attachment_route_and_removal_change_only_the_selected_chip() {
+        use yaac_core::state::SendAs;
+
+        for (path, choice) in [(0, SendAs::Image), (1, SendAs::File)] {
+            let ctx = egui::Context::default();
+            let mut app = demo_app(&ctx);
+            crate::screenshot::setup(&mut app, "39");
+            crate::anchors::enable(true);
+            for _ in 0..4 {
+                app.pump_demo();
+                window_frame(&ctx, &mut app, egui::RawInput { screen_rect: screen(), ..Default::default() });
+            }
+            let draft = threads::billing();
+            let chips = |app: &YaacApp| app.client.state.drafts[&draft].attachments.iter().map(|a| (a.id, a.choice)).collect::<Vec<_>>();
+            assert_eq!(chips(&app), vec![(4, None), (5, None)]);
+            let anchor = format!("composer.attachment.4.route.{path}");
+            let pos = crate::anchors::snapshot(&ctx)[&anchor].hit.unwrap().center();
+            click_at(&ctx, &mut app, pos, egui::PointerButton::Primary, Modifiers::NONE);
+            assert_eq!(chips(&app), vec![(4, Some(choice)), (5, None)]);
+            window_frame(&ctx, &mut app, egui::RawInput { screen_rect: screen(), ..Default::default() });
+            let remove = || crate::anchors::snapshot(&ctx)["composer.attachment.4.remove"].hit.unwrap();
+            let frame = |app: &mut YaacApp, events| window_frame(&ctx, app, egui::RawInput { screen_rect: screen(), events, ..Default::default() });
+            let at = remove().center();
+            frame(&mut app, vec![egui::Event::PointerMoved(at)]);
+            let pos = remove().center();
+            for pressed in [true, false] {
+                frame(&mut app, vec![egui::Event::PointerMoved(pos), egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE }]);
+            }
+            assert_eq!(chips(&app), vec![(5, None)]);
+        }
+    }
+
+    #[test]
+    fn shell_command_block_expands_and_stops_the_live_turn() {
+        use yaac_protocol::ItemId;
+
+        for (scene, control) in [("144", "fold"), ("143", "stop")] {
+            let ctx = egui::Context::default();
+            let mut app = demo_app(&ctx);
+            crate::screenshot::setup(&mut app, scene);
+            crate::anchors::enable(true);
+            for _ in 0..8 {
+                app.pump_demo();
+                window_frame(&ctx, &mut app, egui::RawInput { screen_rect: screen(), ..Default::default() });
+            }
+            let key = threads::users();
+            let interrupts = |app: &YaacApp| app.demo.as_ref().unwrap().requests().into_iter()
+                .filter(|(_, name, _)| name == "turn/interrupt").map(|(_, _, params)| params).collect::<Vec<_>>();
+            let expanded = |app: &YaacApp| app.ui.expansion.lines.contains(&(key.clone(), ItemId::new("bang-u")));
+            assert!(!expanded(&app));
+            assert!(interrupts(&app).is_empty());
+            let id = format!("transcript.command.bang-u.{control}");
+            let rect = crate::anchors::snapshot(&ctx)[&id].hit.unwrap();
+            click_at(&ctx, &mut app, rect.center(), egui::PointerButton::Primary, Modifiers::NONE);
+            if scene == "144" {
+                assert!(expanded(&app));
+                assert!(interrupts(&app).is_empty());
+            } else {
+                let calls = interrupts(&app);
+                assert_eq!(calls.len(), 1);
+                assert_eq!(calls[0]["threadId"], key.thread.as_str());
+                assert_eq!(calls[0]["turnId"], "bang-t");
+            }
+        }
+    }
+
     /// D140: the banner's **Take over** sends `thread/takeOver` with an operation id, once;
     /// when it is answered the banner goes and the composer unlocks.
     #[test]

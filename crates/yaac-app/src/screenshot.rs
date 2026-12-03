@@ -139,9 +139,17 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("35", "sidebar-strip"),
     ("36", "sidebar-wide"),
     ("37", "attach-uploading"),
+    ("37@e-min", "attach-uploading"),
+    ("37@e-pane", "attach-uploading"),
     ("38", "attach-unsupported"),
+    ("38@e-min", "attach-unsupported"),
+    ("38@e-pane", "attach-unsupported"),
     ("39", "attach-unknown"),
+    ("39@e-min", "attach-unknown"),
+    ("39@e-pane", "attach-unknown"),
     ("40", "attach-drop"),
+    ("40@e-min", "attach-drop"),
+    ("40@e-pane", "attach-drop"),
     ("41", "context-menu"),
     ("41@keyboard", "context-menu-keyboard"),
     ("42", "delete-confirm"),
@@ -243,12 +251,24 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("111", "rate-limits-tooltip"),
     ("112", "rate-limits-strip"),
     ("120", "running-queue"),
+    ("120@e-min", "running-queue"),
+    ("120@e-pane", "running-queue"),
     // `!command` in the composer and its block in the transcript (P344, P346).
     ("140", "bang-composer"),
+    ("140@e-min", "bang-composer"),
+    ("140@e-pane", "bang-composer"),
     ("141", "bang-composer-running"),
+    ("141@e-min", "bang-composer-running"),
+    ("141@e-pane", "bang-composer-running"),
     ("142", "bang-left"),
+    ("142@e-min", "bang-left"),
+    ("142@e-pane", "bang-left"),
     ("143", "bang-block-running"),
+    ("143@e-min", "bang-block-running"),
+    ("143@e-pane", "bang-block-running"),
     ("144", "bang-block-done"),
+    ("144@e-min", "bang-block-done"),
+    ("144@e-pane", "bang-block-done"),
     ("130", "many-agents-pill"),
     ("131", "many-agents-card"),
     ("132", "many-agents-docked"),
@@ -583,7 +603,7 @@ pub(crate) fn setup(app: &mut YaacApp, id: &str) {
             if variant == "25@budget" {
                 app.ui.timeline.go_to = Some(item.into());
             } else if variant == "25@actions" {
-                app.ui.restore = Some(yaac_core::history::Anchor { item: item.into(), offset: yaac_core::timeline::ITEM_MARGIN });
+                app.ui.restore = Some(yaac_core::history::Anchor { item: item.into(), offset: yaac_core::timeline::ITEM_MARGIN + yaac_core::timeline::ITEM_MARGIN });
             } else {
                 app.ui.scroll_to = Some(item.into());
             }
