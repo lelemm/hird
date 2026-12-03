@@ -1202,3 +1202,12 @@ covers this layout, with space checked again after the call.
 
 The larger Codex sample exercised archive and restore only. It did not measure
 hundreds of native Deletes and supplies no bulk Delete allowance.
+
+The production adapter smoke checks reopened those local formats in separate
+disposable stores. The Codex adapter passed inventory, space checks, archive
+and restore for two members. The reopened 321-member sample exceeded the
+measured envelope once its logging and database allocation changed and the
+space check refused it. The Claude adapter saw an old unfinished child as
+unknown despite an empty matching-store external census. Adding an explicit
+terminal marker admitted the same scope, and archive and restore both read
+back for the same parent and child.
