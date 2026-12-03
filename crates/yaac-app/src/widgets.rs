@@ -225,30 +225,6 @@ pub(crate) fn elided(ui: &Ui, text: &str, font: &egui::FontId, color: Color32, w
     ui.fonts_mut(|f| f.layout_job(job))
 }
 
-/// A selector for "instance  >  model": two words with a small chevron between them.
-pub(crate) fn selector_pair(ui: &mut Ui, p: &Palette, left: &str, right: &str, enabled: bool) -> Response {
-    let font = theme::ui(size::UI);
-    let lw = text_size(ui, left, &font).x;
-    let rw = text_size(ui, right, &font).x;
-    let chevron = if enabled { 14.0 } else { 0.0 };
-    let (rect, resp) = ui.allocate_exact_size(vec2(lw + rw + 16.0 + chevron + 10.0, 26.0), if enabled { Sense::click() } else { Sense::hover() });
-    if enabled && (resp.hovered() || resp.has_focus()) {
-        ui.painter().rect_filled(rect, 5.0, p.faint);
-    }
-    let g = ui.fonts_mut(|f| f.layout_no_wrap(left.to_owned(), font.clone(), p.text));
-    ui.painter().galley(pos2(rect.left() + 5.0, rect.center().y - g.size().y / 2.0), g, p.text);
-    icons::chevron(ui.painter(), pos2(rect.left() + 5.0 + lw + 8.0, rect.center().y), 10.0, false, p.text2);
-    let g = ui.fonts_mut(|f| f.layout_no_wrap(right.to_owned(), font, p.text));
-    ui.painter().galley(pos2(rect.left() + 5.0 + lw + 16.0, rect.center().y - g.size().y / 2.0), g, p.text);
-    if enabled {
-        icons::chevron(ui.painter(), pos2(rect.right() - 11.0, rect.center().y + 1.0), 12.0, true, p.text2);
-    }
-    if resp.has_focus() {
-        focus_ring(ui, rect, p);
-    }
-    resp
-}
-
 /// A switch: a filled track (the primary-button neutral when on) and a knob. No outline.
 pub(crate) fn switch(ui: &mut Ui, p: &Palette, on: bool) -> Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(32.0, 18.0), Sense::click());

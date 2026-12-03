@@ -159,17 +159,17 @@ struct ActionsLayout {
 
 const REASON_MIN: f32 = 96.0;
 
-fn button_text(a: &yaac_core::dialog_view::Action) -> ux::ButtonText<'_> {
+fn button_text<'a>(a: &'a yaac_core::dialog_view::Action, hint: Option<&'a str>) -> ux::ButtonText<'a> {
     let variant = match a.kind {
         ActionKind::Primary => ButtonVariant::Primary,
         ActionKind::Destructive => ButtonVariant::Destructive,
         ActionKind::Quiet | ActionKind::Cancel => ButtonVariant::Quiet,
     };
-    ux::ButtonText { variant, label: &a.label, hint: a.hint.as_deref() }
+    ux::ButtonText { variant, label: &a.label, hint }
 }
 
 fn actions_layout(ui: &Ui, v: &DialogView, w: f32) -> ActionsLayout {
-    let sizes: Vec<Vec2> = v.actions.iter().map(|a| ux::button_size(ui, &button_text(a))).collect();
+    let sizes: Vec<Vec2> = v.actions.iter().map(|a| ux::button_size(ui, &button_text(a, v.hint(a).as_deref()))).collect();
     let used = sizes.iter().map(|s| s.x).sum::<f32>() + space::S * sizes.len().saturating_sub(1) as f32;
     let reason = v.actions.iter().find_map(|a| a.disabled.clone()).filter(|r| !r.is_empty());
     let (reason, height) = match reason {
@@ -290,6 +290,14 @@ pub(crate) fn card(ui: &mut Ui, p: &Palette, rect: Rect, v: &DialogView, sz: &Si
     cx.events
 }
 
+/// A control that has just taken the focus (as the dialog opens, or by Tab) is scrolled into
+/// the body's view with 24 around it.
+fn keep_in_view(ui: &Ui, resp: &egui::Response, rect: Rect) {
+    if resp.gained_focus() {
+        ui.scroll_to_rect(rect.expand(space::XL), None);
+    }
+}
+
 fn blocks(ui: &mut Ui, cx: &mut Ctx<'_>, v: &DialogView, w: f32) {
     ui.spacing_mut().item_spacing = Vec2::ZERO;
     for (i, b) in v.body.iter().enumerate() {
@@ -363,6 +371,7 @@ fn block(ui: &mut Ui, cx: &mut Ctx<'_>, b: &Block, rect: Rect) {
             let part = format!("field.{name}");
             let mut resp = ui.interact(hit, cx.id(&part), Sense::click());
             resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, *checked, label));
+            keep_in_view(ui, &resp, hit);
             let st = cx.state(&resp, &part);
             let painted = ux::paint_checkbox(ui, p, hit, st, *checked, label);
             cx.record(ui, &part, painted);
@@ -381,6 +390,7 @@ fn block(ui: &mut Ui, cx: &mut Ctx<'_>, b: &Block, rect: Rect) {
             let part = format!("field.{name}");
             let resp = ui.interact(r, cx.id(&part), Sense::click());
             resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+            keep_in_view(ui, &resp, r);
             let st = cx.state(&resp, &part);
             let painted = ux_side::small_button(ui, p, r, st, label);
             cx.record(ui, &part, painted);
@@ -471,6 +481,7 @@ fn controls_line(ui: &mut Ui, cx: &mut Ctx<'_>, controls: &[Control], rect: Rect
                 let part = format!("field.{name}");
                 let resp = ui.interact(r, cx.id(&part), Sense::click());
                 resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip));
+                keep_in_view(ui, &resp, r);
                 let st = cx.state(&resp, &part);
                 let painted = ux_side::icon_action(ui.painter(), cx.p, r, st, *code);
                 cx.record(ui, &part, painted);
@@ -512,6 +523,7 @@ fn field(ui: &mut Ui, cx: &mut Ctx<'_>, rect: Rect, name: &str, value: &str, pla
         te.id(id).frame(egui::Frame::NONE).margin(egui::Margin::ZERO).desired_width(inner.width()).hint_text(hint).layouter(&mut layouter).show(ui)
     });
     let resp = out.inner.response;
+    keep_in_view(ui, &resp, rect);
     if resp.changed() {
         cx.events.push(Event::Edit(name.to_owned(), s));
     }
@@ -535,6 +547,7 @@ fn selector(ui: &mut Ui, cx: &mut Ctx<'_>, s: &Selector, rect: Rect) {
     let enabled = !s.menu.is_empty();
     let resp = ui.interact(rect, cx.id(&part), if enabled { Sense::click() } else { Sense::hover() });
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, enabled, format!("{} {}", s.label, s.value)));
+    keep_in_view(ui, &resp, rect);
     let popup_id = egui::Popup::default_response_id(&resp);
     let mut st = cx.state(&resp, &part);
     // A scene opens it from the keyboard.
@@ -594,7 +607,8 @@ fn actions(ui: &mut Ui, cx: &mut Ctx<'_>, v: &DialogView, at: Pos2, w: f32) {
         let r = Rect::from_min_size(pos2(x, at.y), *size);
         x = r.right() + space::S;
         let part = format!("action.{}", a.name);
-        let bt = button_text(a);
+        let hint = v.hint(a);
+        let bt = button_text(a, hint.as_deref());
         // A disabled action keeps the focus (its reason is read from it), never the click.
         let sense = if a.enabled() { Sense::click() } else { Sense::focusable_noninteractive() };
         let mut resp = ui.interact(r, cx.id(&part), sense);
@@ -641,7 +655,6 @@ fn actions(ui: &mut Ui, cx: &mut Ctx<'_>, v: &DialogView, at: Pos2, w: f32) {
 /// and the part still waiting for the focus it opens with (egui draws a new area invisibly
 /// on its first pass, where nothing can take the focus).
 #[derive(Clone, Debug)]
-#[allow(dead_code, reason = "read by `show`, which the dialogs move onto next")]
 struct OpenDialog {
     id: String,
     opener: Option<Id>,
@@ -655,7 +668,6 @@ fn open_key() -> Id {
     Id::unique("ux-dialog-open")
 }
 
-#[allow(dead_code, reason = "used by `show`")]
 /// The dialog's focusable parts in Tab order: its body's controls, then its actions.
 fn tab_order(v: &DialogView, base: Id) -> Vec<Id> {
     let mut out: Vec<Id> = v
@@ -669,7 +681,6 @@ fn tab_order(v: &DialogView, base: Id) -> Vec<Id> {
     out
 }
 
-#[allow(dead_code, reason = "the dialogs move onto it one by one, next")]
 /// Shows the dialog `v` over the window: the scrim, the card, the keys. Returns what the user
 /// did; the caller applies it (and stops calling this when the dialog closes).
 pub(crate) fn show(ctx: &egui::Context, p: &Palette, v: &DialogView) -> Vec<Event> {
@@ -704,24 +715,27 @@ pub(crate) fn show(ctx: &egui::Context, p: &Palette, v: &DialogView) -> Vec<Even
     if let Some(w) = want {
         ctx.memory_mut(|m| m.request_focus(w));
     }
-    // Tab cycles inside: past the last part to the first, before the first to the last.
+    // Tab and Shift+Tab move through the dialog's parts in the descriptor's order (the same in
+    // every renderer), wrapping at both ends; nothing behind the dialog takes the focus.
     let order = tab_order(v, base);
-    if let (Some(first), Some(last)) = (order.first().copied(), order.last().copied()) {
+    if !order.is_empty() && !egui::Popup::is_any_open(ctx) {
         let focused = ctx.memory(|m| m.focused());
-        let (tab, back) = ctx.input(|i| (i.key_pressed(egui::Key::Tab) && i.modifiers.is_none(), i.key_pressed(egui::Key::Tab) && i.modifiers.matches_exact(egui::Modifiers::SHIFT)));
-        let to = if tab && (focused == Some(last) || focused.is_none_or(|f| !order.contains(&f))) {
-            ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab));
-            Some(first)
-        } else if back && (focused == Some(first) || focused.is_none_or(|f| !order.contains(&f))) {
-            ctx.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::Tab));
-            Some(last)
+        let at = focused.and_then(|f| order.iter().position(|o| *o == f));
+        let n = order.len();
+        // Shift first: egui's NONE pattern ignores Shift and would take Shift+Tab as Tab.
+        let back = ctx.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::Tab));
+        let tab = !back && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab));
+        let to = if tab {
+            Some(at.map_or(0, |a| (a + 1) % n))
+        } else if back {
+            Some(at.map_or(n - 1, |a| (a + n - 1) % n))
         } else {
             None
         };
         if let Some(to) = to {
-            // The pass's Tab already set egui's own move: cancel it, or it moves on from here.
+            // egui's own move for this Tab is cancelled: the dialog has made it.
             ctx.memory_mut(|m| {
-                m.request_focus(to);
+                m.request_focus(order[to]);
                 m.move_focus(egui::FocusDirection::None);
             });
         }
@@ -747,16 +761,26 @@ pub(crate) fn show(ctx: &egui::Context, p: &Palette, v: &DialogView) -> Vec<Even
         });
         let other_button = v.actions.iter().any(|a| Some(a.name.as_str()) != v.enter_action() && is(format!("action.{}", a.name)))
             || v.body.iter().any(|b| matches!(b, Block::Check { .. } | Block::Disclosure { .. } | Block::Selector(_)) && b.controls().iter().any(|n| is(format!("field.{n}"))));
+        let bare = !v.enter_chord().ctrl;
         if destructive_focused {
             ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
         } else if !multiline && !other_button {
-            if let Some(a) = v.enter_action() {
+            if let Some(a) = v.enter_action().filter(|_| bare) {
                 ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
                 events.push(Event::Action(a.to_owned()));
             } else if v.destructive() {
                 ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
             }
         }
+    }
+    // Ctrl+Enter: the primary of a dialog that opens in a field of several lines (where Enter
+    // breaks the line), from anywhere in it.
+    if !menu_open
+        && v.enter_chord().ctrl
+        && let Some(a) = v.enter_action()
+        && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter))
+    {
+        events.push(Event::Action(a.to_owned()));
     }
     let area = egui::Area::new(base).order(egui::Order::Foreground).fixed_pos(win.min).interactable(true).kind(egui::UiKind::Modal);
     ctx.memory_mut(|m| m.set_modal_layer(area.layer()));

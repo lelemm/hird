@@ -635,7 +635,12 @@ fn button_font(v: ButtonVariant) -> FontId {
 pub(crate) fn button_size(ui: &Ui, b: &ButtonText<'_>) -> Vec2 {
     let mut w = control::PAD_X * 2.0 + width(ui, b.label, button_font(b.variant));
     if let Some(h) = b.hint {
-        w += row::GAP + if h == RETURN { text::CAPTION.size } else { width(ui, h, font(text::CAPTION)) };
+        w += row::GAP
+            + match h.strip_suffix(RETURN) {
+                // A chord ending in Enter draws the return glyph for it (`Ctrl+↵`).
+                Some(prefix) => width(ui, prefix, font(text::CAPTION)) + text::CAPTION.size,
+                None => width(ui, h, font(text::CAPTION)),
+            };
     }
     // Whole units, as in every renderer.
     vec2(w.ceil(), control::HEIGHT)
@@ -705,8 +710,9 @@ fn paint_button_wrapped(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, b: &B
         None => put(painter, galley(ui, b.label, button_font(b.variant), fg), rect.left() + control::PAD_X, top, lh, fg),
     };
     if let Some(h) = b.hint {
-        if h == RETURN {
-            glyph(painter, pos2(tr.right() + row::GAP + text::CAPTION.size / 2.0, rect.center().y), text::CAPTION.size, icon::RETURN, hint_c);
+        if let Some(prefix) = h.strip_suffix(RETURN) {
+            let x = if prefix.is_empty() { tr.right() + row::GAP } else { put(painter, galley(ui, prefix, font(text::CAPTION), hint_c), tr.right() + row::GAP, top, lh, hint_c).right() };
+            glyph(painter, pos2(x + text::CAPTION.size / 2.0, rect.center().y), text::CAPTION.size, icon::RETURN, hint_c);
         } else {
             put(painter, galley(ui, h, font(text::CAPTION), hint_c), tr.right() + row::GAP, top, lh, hint_c);
         }

@@ -2,12 +2,12 @@
 //! bypasses approvals (screen 30). Each dims the shell with the scrim and has one filled button.
 
 use egui::{self, Align2, Margin, RichText, vec2};
-use yaac_core::fork::ForkChoice;
 
 use crate::app::{Action, Menu, YaacApp};
 use crate::icons;
 use crate::theme::{self, Palette, size};
 use crate::widgets;
+use crate::ux_dialog::{self, Event};
 
 /// The scrim behind a dialog: dims the shell and swallows clicks.
 pub(crate) fn scrim(ctx: &egui::Context, p: &Palette, id: &str) {
@@ -146,160 +146,35 @@ pub(crate) fn danger(ui: &mut egui::Ui, p: &Palette, label: &str) -> egui::Respo
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-/// Screen 11: fork this thread.
+/// Screen 11: fork this thread — on the dialog host, from `yaac_core::fork::dialog`.
 pub(crate) fn fork(ctx: &egui::Context, app: &mut YaacApp, actions: &mut Vec<Action>) {
+    use yaac_core::fork::{self, DialogDraft};
     let p = app.p;
     let Some(mut d) = app.ui.fork.take() else { return };
-    let Some(v) = yaac_core::fork::view(&app.client.state, &d.key, &d.choice) else { return };
+    let Some(v) = fork::view(&app.client.state, &d.key, &d.choice) else { return };
+    let keep_children = fork::can_keep_children(&app.client.state, &d.key).then_some(d.keep_children);
+    let view = fork::dialog(&v, &d.choice, DialogDraft { preview_open: d.preview_open, keep_children, message: &d.message });
     let mut keep = true;
-    scrim(ctx, &p, "fork");
-    window("fork", &p, ctx).show(ctx, |ui| {
-        ui.set_width(520.0);
-        ui.label(RichText::new("Fork this thread").font(theme::bold(size::SECTION + 2.0)));
-        ui.add_space(10.0);
-        let label = |ui: &mut egui::Ui, t: &str| {
-            ui.add_space(6.0);
-            ui.label(widgets::secondary(t, &p));
-        };
-        // The body scrolls; the title and the buttons always show (a handoff's preview and
-        // first message make it taller than a small window).
-        let body_max = (ctx.content_rect().height() - 200.0).max(200.0);
-        egui::ScrollArea::vertical().max_height(body_max).auto_shrink([false, true]).show(ui, |ui| {
-            label(ui, "From");
-            ui.label(&v.from);
-            ui.label(widgets::secondary(&v.at, &p));
-            label(ui, "Continue with");
-            let (inst, model) = v.chosen.clone().unwrap_or_default();
-            let r = widgets::selector_pair(ui, &p, &inst, &model, true);
-            if r.clicked() {
-                app.ui.toggle_menu(Menu::ForkDest);
-            }
-            let mut open = app.ui.menu == Some(Menu::ForkDest);
-            let mut picked: Option<ForkChoice> = None;
-            crate::widgets::menu_popup(egui::Popup::from_response(&r), &p).kind(egui::PopupKind::Menu).open_bool(&mut open).close_behavior(egui::PopupCloseBehavior::CloseOnClick).show(|ui| {
-                ui.set_min_width(300.0);
-                for dest in &v.destinations {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(&dest.name).font(theme::bold(size::UI)));
-                        ui.label(widgets::secondary(if dest.native { "native" } else { "handoff" }, &p));
-                    });
-                    if let Some(reason) = &dest.reason {
-                        widgets::unavailable(ui, &p, &dest.name, reason);
-                        continue;
-                    }
-                    for (id, name, default) in &dest.models {
-                        let sel = d.choice.instance == dest.instance && d.choice.model.as_ref().map_or(*default, |m| m == id);
-                        let text = if *default { format!("{name}   default") } else { name.clone() };
-                        if ui.selectable_label(sel, text).clicked() {
-                            picked = Some(ForkChoice { instance: dest.instance.clone(), model: Some(id.clone()) });
-                        }
-                    }
-                    ui.add_space(4.0);
-                }
-            });
-            if !open && app.ui.menu == Some(Menu::ForkDest) {
-                app.ui.menu = None;
-            }
-            if let Some(c) = picked {
-                app.client.fork_preview(&d.key, &c.instance);
-                d.choice = c;
-            }
-            if let Some(l) = &v.instance_line {
-                ui.label(widgets::secondary(l, &p));
-            }
-            ui.add_space(12.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                ui.label(RichText::new(&v.result_word).font(theme::bold(size::UI)));
-                ui.label(&v.result_text);
-            });
-            if let Some(r) = &v.reason {
-                ui.label(widgets::secondary(r, &p));
-            }
-            ui.add_space(10.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.label(widgets::secondary("Carried over:", &p));
-                ui.label(&v.carried);
-            });
-            if let Some(s) = &v.size {
-                ui.label(widgets::secondary(s, &p));
-            }
-            if let Some(n) = &v.not_carried {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(widgets::secondary("Not carried over:", &p));
-                    ui.label(n);
-                });
-            }
-            if yaac_core::fork::can_keep_children(&app.client.state, &d.key) {
-                ui.checkbox(&mut d.keep_children, "Keep children")
-                    .on_hover_text("Show the source thread's existing children on this fork too.");
-            }
-            if let Some(n) = &v.notice {
-                ui.add_space(10.0);
-                egui::Frame::NONE.fill(p.faint).corner_radius(5).inner_margin(Margin::symmetric(10, 8)).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        widgets::icon(ui, 15.0, |pa, c, dd| icons::info(pa, c, dd, p.text2));
-                        ui.label(n);
-                    });
-                });
-            }
-            if v.preview.is_some() || v.preview_loading {
-                ui.add_space(10.0);
-                let r = ui.horizontal(|ui| {
-                    widgets::icon(ui, 12.0, |pa, c, dd| icons::chevron(pa, c, dd, d.preview_open, p.text2));
-                    widgets::link(ui, &p, "Preview transcript", theme::ui(size::UI))
-                });
-                if r.inner.clicked() {
-                    d.preview_open = !d.preview_open;
-                }
-                if d.preview_open {
-                    egui::Frame::NONE.fill(p.faint).corner_radius(5).inner_margin(Margin::same(10)).show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        egui::ScrollArea::vertical().max_height(150.0).show(ui, |ui| match &v.preview {
-                            Some(t) => {
-                                ui.label(RichText::new(t).font(theme::mono(size::SMALL)).color(p.text2));
-                            }
-                            None => {
-                                ui.label(widgets::secondary("Reading the transcript…", &p));
-                            }
-                        });
-                    });
+    for e in ux_dialog::show(ctx, &p, &view) {
+        match e {
+            Event::Choose(_, item) => {
+                if let Some(c) = fork::choice_of(&v, &item) {
+                    app.client.fork_preview(&d.key, &c.instance);
+                    d.choice = c;
                 }
             }
-            if let Some(u) = &v.unavailable {
-                ui.add_space(8.0);
-                ui.label(RichText::new(u).color(p.failed));
-            }
-            if v.handoff && v.unavailable.is_none() {
-                // A handoff creates the new conversation with its first message: it is written
-                // here, and sent after the preamble that points the agent at the transcript.
-                label(ui, "First message to the new agent");
-                ui.add(egui::TextEdit::multiline(&mut d.message).desired_rows(3).desired_width(f32::INFINITY).hint_text("What should it do next?"));
-            }
-        });
-        ui.add_space(14.0);
-        // Enter confirms a native fork; a handoff is confirmed only with the button.
-        let enter = !v.handoff && ui.input(|i| i.key_pressed(egui::Key::Enter)) && app.ui.menu.is_none();
-        let esc = ui.input(|i| i.key_pressed(egui::Key::Escape)) && app.ui.menu.is_none();
-        let empty = v.handoff && d.message.trim().is_empty();
-        ui.horizontal(|ui| {
-            if v.unavailable.is_some() {
-                widgets::unavailable(ui, &p, &v.confirm, "");
-            } else if v.confirm_waits {
-                widgets::unavailable(ui, &p, &v.confirm, "reading the transcript…");
-            } else if empty {
-                widgets::unavailable(ui, &p, &v.confirm, "write the first message");
-            } else if widgets::primary(ui, &p, &v.confirm, (!v.handoff).then_some("Enter")).clicked() || enter {
+            Event::Toggle(_) => d.keep_children = !d.keep_children,
+            Event::Disclose(_) => d.preview_open = !d.preview_open,
+            Event::Edit(_, text) => d.message = text,
+            Event::Action(a) if a == "fork" => {
                 let message = v.handoff.then(|| d.message.clone());
                 actions.push(Action::Fork(d.key.clone(), d.choice.clone(), message, d.keep_children));
                 keep = false;
             }
-            if widgets::plain(ui, &p, "Cancel", Some("Esc")).clicked() || esc {
-                keep = false;
-            }
-        });
-    });
+            Event::Action(_) => keep = false,
+            Event::Icon(..) => {}
+        }
+    }
     if keep {
         app.ui.fork = Some(d);
     }
@@ -473,75 +348,44 @@ fn month_grid(ui: &mut egui::Ui, p: &Palette, d: &mut yaac_core::mute::MuteDialo
     });
 }
 
-/// D110: "Delete <title>?" with "Also delete the session from <harness>" (checked by
-/// default) when the harness can delete its own sessions. The confirming button is the one
-/// filled button, in the failed colour; Cancel is the focused default and Esc cancels.
+/// D110: "Delete <title>?" (screen 42) on the dialog host: "Also delete the session from
+/// <harness>" (checked by default) when the harness can delete its own sessions, what happens,
+/// the filled danger Delete and Cancel. It opens on Cancel; Esc cancels; Enter never deletes.
 pub(crate) fn delete(ctx: &egui::Context, app: &mut YaacApp, actions: &mut Vec<Action>) {
     let p = app.p;
     let Some(mut d) = app.ui.delete.take() else { return };
-    scrim(ctx, &p, "delete");
-    if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
-        return;
-    }
-    ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
     let mut keep = true;
-    window("delete", &p, ctx).show(ctx, |ui| {
-        ui.set_width(440.0);
-        ui.label(RichText::new(&d.title).font(theme::bold(size::SECTION + 1.5)));
-        ui.add_space(10.0);
-        if let Some(label) = d.harness_label.clone() {
-            ui.checkbox(&mut d.also_in_harness, label);
-            ui.add_space(6.0);
-        }
-        ui.label(widgets::secondary(d.body(), &p));
-        ui.add_space(14.0);
-        ui.horizontal(|ui| {
-            let cancel = widgets::plain(ui, &p, "Cancel", Some("Esc"));
-            if cancel.clicked() {
-                keep = false;
-            }
-            ui.add_space(8.0);
-            let confirm = danger(ui, &p, "Delete");
-            if confirm.clicked() {
+    for e in ux_dialog::show(ctx, &p, &d.view()) {
+        match e {
+            Event::Toggle(_) => d.also_in_harness = !d.also_in_harness,
+            Event::Action(a) if a == "delete" => {
                 actions.push(Action::Delete(d.key.clone(), d.also_in_harness()));
                 keep = false;
             }
-            if !confirm.has_focus() && !ui.ctx().memory(|m| m.focused().is_some()) {
-                cancel.request_focus();
-            }
-        });
-    });
+            Event::Action(_) => keep = false,
+            _ => {}
+        }
+    }
     if keep {
         app.ui.delete = Some(d);
     }
 }
 
-/// D111: "Archive <title>?" — Archive (Enter) or Cancel (Esc).
+/// D111: "Archive <title>?" (screen 43) — Archive (Enter) or Cancel (Esc).
 pub(crate) fn archive(ctx: &egui::Context, app: &mut YaacApp, actions: &mut Vec<Action>) {
     let p = app.p;
     let Some(d) = app.ui.archive.take() else { return };
-    scrim(ctx, &p, "archive");
-    if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
-        return;
-    }
-    let enter = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
     let mut keep = true;
-    window("archive", &p, ctx).show(ctx, |ui| {
-        ui.set_width(420.0);
-        ui.label(RichText::new(&d.title).font(theme::bold(size::SECTION + 1.5)));
-        ui.add_space(10.0);
-        ui.label(widgets::secondary(d.body, &p));
-        ui.add_space(14.0);
-        ui.horizontal(|ui| {
-            if widgets::primary(ui, &p, "Archive", Some("Enter")).clicked() || enter {
+    for e in ux_dialog::show(ctx, &p, &d.view()) {
+        match e {
+            Event::Action(a) if a == "archive" => {
                 actions.push(Action::Archive(d.key.clone()));
                 keep = false;
             }
-            if widgets::plain(ui, &p, "Cancel", Some("Esc")).clicked() {
-                keep = false;
-            }
-        });
-    });
+            Event::Action(_) => keep = false,
+            _ => {}
+        }
+    }
     if keep {
         app.ui.archive = Some(d);
     }
@@ -848,5 +692,139 @@ pub(crate) fn move_dialog(ctx: &egui::Context, app: &mut YaacApp, actions: &mut 
         app.ui.move_dialog = Some(d);
     } else if dropdown_open {
         app.ui.menu = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! Keyboard only: each dialog opened, Tab through it, Esc, and Enter where it may confirm.
+    use super::*;
+    use yaac_core::demo::threads;
+    use yaac_core::fork::ForkChoice;
+
+    fn key(k: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
+        egui::Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers }
+    }
+
+    /// One pass of `dialog` alone, with these key presses; what it asked the app to do.
+    fn pass(ctx: &egui::Context, app: &mut YaacApp, keys: &[(egui::Key, egui::Modifiers)], dialog: fn(&egui::Context, &mut YaacApp, &mut Vec<Action>)) -> Vec<Action> {
+        let mut acts = Vec::new();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 800.0))),
+            events: keys.iter().map(|(k, m)| key(*k, *m)).collect(),
+            ..Default::default()
+        };
+        ctx.run_ui(input, |ui| {
+            dialog(ui.ctx(), app, &mut acts);
+            ux_dialog::end_pass(ui.ctx());
+        })
+        .textures_delta
+        .clear();
+        acts
+    }
+
+    fn focused(ctx: &egui::Context, dialog: &str, part: &str) -> bool {
+        ctx.memory(|m| m.focused()) == Some(egui::Id::unique(("ux-dialog", dialog)).with(part))
+    }
+
+    const N: egui::Modifiers = egui::Modifiers::NONE;
+
+    fn setup() -> (egui::Context, YaacApp) {
+        let ctx = egui::Context::default();
+        let app = crate::app::tests::demo_app(&ctx);
+        (ctx, app)
+    }
+
+    #[test]
+    fn delete_opens_on_cancel_enter_never_deletes_and_esc_cancels() {
+        let (ctx, mut app) = setup();
+        app.ui.delete = yaac_core::thread_menu::DeleteDialog::new(&app.client.state, &threads::billing());
+        assert!(app.ui.delete.as_ref().is_some_and(|d| d.harness_label.is_some()), "billing-service can delete its session");
+        for _ in 0..2 {
+            pass(&ctx, &mut app, &[], delete);
+        }
+        assert!(focused(&ctx, "delete", "action.cancel"), "it opens on Cancel");
+        // Shift+Tab to Delete; Enter there does nothing.
+        pass(&ctx, &mut app, &[(egui::Key::Tab, egui::Modifiers::SHIFT)], delete);
+        let parts = ["field.harness", "action.delete", "action.cancel"];
+        let at: Vec<_> = parts.iter().filter(|p| focused(&ctx, "delete", p)).collect();
+        assert!(focused(&ctx, "delete", "action.delete"), "focus on {at:?} ({:?})", ctx.memory(|m| m.focused()));
+        let acts = pass(&ctx, &mut app, &[(egui::Key::Enter, N)], delete);
+        assert!(acts.is_empty() && app.ui.delete.is_some(), "Enter never deletes");
+        // Back to the checkbox: Space unticks it, and what happens changes with it.
+        pass(&ctx, &mut app, &[(egui::Key::Tab, egui::Modifiers::SHIFT)], delete);
+        assert!(focused(&ctx, "delete", "field.harness"));
+        let before = app.ui.delete.as_ref().map(yaac_core::thread_menu::DeleteDialog::view);
+        pass(&ctx, &mut app, &[(egui::Key::Space, N)], delete);
+        let d = app.ui.delete.clone().expect("still open");
+        assert!(!d.also_in_harness);
+        assert_ne!(before.map(|v| v.body), Some(d.view().body), "the warning follows the checkbox");
+        // Esc cancels: nothing deleted.
+        let acts = pass(&ctx, &mut app, &[(egui::Key::Escape, N)], delete);
+        assert!(acts.is_empty() && app.ui.delete.is_none());
+    }
+
+    #[test]
+    fn delete_confirms_with_space_on_its_button() {
+        let (ctx, mut app) = setup();
+        app.ui.delete = yaac_core::thread_menu::DeleteDialog::new(&app.client.state, &threads::billing());
+        for _ in 0..2 {
+            pass(&ctx, &mut app, &[], delete);
+        }
+        pass(&ctx, &mut app, &[(egui::Key::Tab, egui::Modifiers::SHIFT)], delete);
+        let acts = pass(&ctx, &mut app, &[(egui::Key::Space, N)], delete);
+        assert!(matches!(acts.as_slice(), [Action::Delete(k, true)] if *k == threads::billing()), "{acts:?}");
+        assert!(app.ui.delete.is_none());
+    }
+
+    #[test]
+    fn archive_confirms_with_enter() {
+        let (ctx, mut app) = setup();
+        app.ui.archive = yaac_core::thread_menu::ArchiveDialog::new(&app.client.state, &threads::billing());
+        for _ in 0..2 {
+            pass(&ctx, &mut app, &[], archive);
+        }
+        assert!(focused(&ctx, "archive", "action.archive"), "it opens on Archive");
+        let acts = pass(&ctx, &mut app, &[(egui::Key::Enter, N)], archive);
+        assert!(matches!(acts.as_slice(), [Action::Archive(k)] if *k == threads::billing()), "{acts:?}");
+    }
+
+    #[test]
+    fn a_native_fork_confirms_with_enter_and_a_handoff_only_with_its_button() {
+        let (ctx, mut app) = setup();
+        let fix = threads::fix();
+        let native = yaac_core::fork::default_choice(&app.client.state, &fix).expect("a destination");
+        app.client.fork_preview(&fix, &native.instance);
+        app.pump_demo();
+        app.ui.fork = Some(crate::app::ForkDialog { key: fix.clone(), choice: native, preview_open: false, keep_children: false, message: String::new() });
+        for _ in 0..2 {
+            pass(&ctx, &mut app, &[], fork);
+        }
+        let acts = pass(&ctx, &mut app, &[(egui::Key::Enter, N)], fork);
+        assert!(matches!(acts.as_slice(), [Action::Fork(_, _, None, false)]), "{acts:?}");
+
+        // A handoff: it opens in the first message; neither Enter nor Ctrl+Enter sends it.
+        pass(&ctx, &mut app, &[], fork);
+        let dest = ForkChoice { instance: "claude".into(), model: None };
+        app.client.fork_preview(&fix, &dest.instance);
+        app.pump_demo();
+        app.ui.fork = Some(crate::app::ForkDialog { key: fix, choice: dest, preview_open: true, keep_children: false, message: "Add the regression test.".into() });
+        for _ in 0..3 {
+            pass(&ctx, &mut app, &[], fork);
+        }
+        assert!(focused(&ctx, "fork", "field.message"), "a handoff opens in its first message");
+        let acts = pass(&ctx, &mut app, &[(egui::Key::Enter, N), (egui::Key::Enter, egui::Modifiers::COMMAND)], fork);
+        assert!(acts.is_empty() && app.ui.fork.is_some(), "{acts:?}");
+        // Tab to Send and fork, Space sends it.
+        let mut sent = Vec::new();
+        for _ in 0..12 {
+            if focused(&ctx, "fork", "action.fork") {
+                sent = pass(&ctx, &mut app, &[(egui::Key::Space, N)], fork);
+                break;
+            }
+            pass(&ctx, &mut app, &[(egui::Key::Tab, N)], fork);
+        }
+        // (The Enter above was a new line in the message.)
+        assert!(matches!(sent.as_slice(), [Action::Fork(_, _, Some(m), _)] if m.starts_with("Add the regression test.")), "{sent:?}");
     }
 }

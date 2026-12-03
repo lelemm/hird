@@ -57,7 +57,6 @@ pub(crate) enum Menu {
     Speed,
     Mode,
     Agents,
-    ForkDest,
     SettingsTarget,
     /// The WSL distro dropdown of Settings → Targets.
     WslDistro,
