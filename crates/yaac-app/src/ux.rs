@@ -1,0 +1,1103 @@
+//! The UX refresh's primitives: rows, buttons, fields, tabs, toggles, checkboxes, selectors,
+//! group headers, the worked line and its steps, show-more lines, menus and the scrollbar.
+//!
+//! Every size, gap, radius and line width comes from [`yaac_core::design`]; every colour is a
+//! [`Palette`] role (or a fixed blend of two, named here). Each painter takes the rectangle it
+//! draws in and an explicit [`Interaction`]: production code fills it from the
+//! `egui::Response` ([`interaction`]), the state sheets (`ux_sheet`) force it. Both call these
+//! same functions, so a sheet shows what a screen will draw.
+//!
+//! Rules that bite here: no chevron, triangle or bullet for disclosure; lines only per the
+//! border policy (a disabled control is muted text, never a dashed outline); hover never moves
+//! anything (hover-only actions have reserved slots); the focus ring is 2 px inside the hit
+//! area and independent of selection; the title has priority over metadata; regular and bold
+//! faces only.
+
+use std::sync::Arc;
+
+use egui::{Color32, FontFamily, FontId, Galley, Painter, Pos2, Rect, Response, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
+use yaac_core::design::sheet::{self, ButtonVariant, Git, GitPart, GroupStyle, LeafMark, SelectorStyle, TreeNode};
+use yaac_core::design::{Interaction, Type, control, depth, line, menu, radius, row, scroll, space, text};
+
+use crate::icons;
+use crate::theme::Palette;
+use crate::widgets::blend;
+
+pub(crate) use yaac_core::design::sheet::Axis;
+
+// ── Colour steps that are not palette roles ──────────────────────────────────────────────────
+
+/// A selected row under the pointer: half-way from `selected` to `pressed`.
+const SELECTED_HOVER: f32 = 0.5;
+/// The primary button under the pointer, and pressed: moved this far towards the canvas.
+const PRIMARY_HOVER: f32 = 0.12;
+const PRIMARY_PRESSED: f32 = 0.24;
+
+// ── Basics ───────────────────────────────────────────────────────────────────────────────────
+
+/// What a painter drew, in points: the anchors of `docs/07-ui.md`'s sheets and scenes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Painted {
+    /// What can be seen: the fill, the plate, the glyph.
+    pub visual: Rect,
+    /// What takes the pointer.
+    pub hit: Rect,
+    /// The main text's ink box.
+    pub text: Option<Rect>,
+}
+
+impl Painted {
+    fn same(r: Rect) -> Self {
+        Self { visual: r, hit: r, text: None }
+    }
+
+    fn with_text(mut self, t: Rect) -> Self {
+        self.text = Some(t);
+        self
+    }
+}
+
+/// The state of a control from its response this frame. Selection, multi-selection, unread,
+/// open and invalid are the caller's to add.
+pub(crate) fn interaction(r: &Response) -> Interaction {
+    Interaction {
+        hovered: r.hovered() || (r.contains_pointer() && r.enabled()),
+        pressed: r.is_pointer_button_down_on(),
+        focused: r.has_focus(),
+        disabled: !r.enabled(),
+        ..Interaction::default()
+    }
+}
+
+/// The font of a text role.
+pub(crate) fn font(t: Type) -> FontId {
+    if t.bold { FontId::new(t.size, FontFamily::Name("bold".into())) } else { FontId::proportional(t.size) }
+}
+
+/// The monospace role.
+pub(crate) fn mono() -> FontId {
+    FontId::monospace(text::MONO.size)
+}
+
+const BOLD_UI: Type = Type { bold: true, ..text::UI };
+const BOLD_CAPTION: Type = Type { bold: true, ..text::CAPTION };
+
+fn galley(ui: &Ui, s: &str, f: FontId, c: Color32) -> Arc<Galley> {
+    ui.fonts_mut(|fo| fo.layout_no_wrap(s.to_owned(), f, c))
+}
+
+/// One line cut to `w` with an ellipsis.
+fn elided(ui: &Ui, s: &str, f: &FontId, c: Color32, w: f32) -> Arc<Galley> {
+    crate::widgets::elided(ui, s, f, c, w)
+}
+
+fn width(ui: &Ui, s: &str, f: FontId) -> f32 {
+    galley(ui, s, f, Color32::WHITE).size().x
+}
+
+/// Draws `g` from `x`, centred in the line box that starts at `top` and is `h` high.
+fn put(painter: &Painter, g: Arc<Galley>, x: f32, top: f32, h: f32, c: Color32) -> Rect {
+    let r = Rect::from_min_size(pos2(x, top + (h - g.size().y) / 2.0), g.size());
+    painter.galley(r.min, g, c);
+    r
+}
+
+/// As [`put`], ending at `right`.
+fn put_right(painter: &Painter, g: Arc<Galley>, right: f32, top: f32, h: f32, c: Color32) -> Rect {
+    let x = right - g.size().x;
+    put(painter, g, x, top, h, c)
+}
+
+fn ink(p: &Palette, st: Interaction) -> Color32 {
+    if st.disabled { p.unavailable } else { p.text }
+}
+
+fn ink2(p: &Palette, st: Interaction) -> Color32 {
+    if st.disabled { p.unavailable } else { p.text2 }
+}
+
+/// The keyboard focus ring: 2 px, inside `hit`, on the control radius.
+pub(crate) fn focus_ring(painter: &Painter, hit: Rect, c: Color32) {
+    painter.rect_stroke(hit, radius::CONTROL, Stroke::new(line::FOCUS, c), StrokeKind::Inside);
+}
+
+// ── Rows ─────────────────────────────────────────────────────────────────────────────────────
+
+/// A row's fill: none at rest, hover, pressed, selected (and selected under the pointer),
+/// the multi-selection tint. Disabled rows do not react.
+pub(crate) fn row_fill(p: &Palette, st: Interaction) -> Option<Color32> {
+    if st.disabled {
+        return None;
+    }
+    let base = if st.multi { Some(p.multi) } else if st.selected { Some(p.selected) } else { None };
+    match (base, st.pressed, st.hovered) {
+        (_, true, _) => Some(p.pressed),
+        (Some(b), false, true) => Some(blend(b, p.pressed, SELECTED_HOVER)),
+        (Some(b), false, false) => Some(b),
+        (None, false, true) => Some(p.hover),
+        (None, false, false) => None,
+    }
+}
+
+/// Under the row's content: its fill and the multi-selection's left mark (D138).
+pub(crate) fn row_back(painter: &Painter, p: &Palette, rect: Rect, st: Interaction) {
+    if let Some(f) = row_fill(p, st) {
+        painter.rect_filled(rect, radius::CONTROL, f);
+    }
+    if st.multi && !st.disabled {
+        let bar = Rect::from_min_size(pos2(rect.left() + space::XS, rect.top() + row::PAD_Y), vec2(line::MULTI, rect.height() - row::PAD_Y * 2.0));
+        painter.rect_filled(bar, line::MULTI / 2.0, p.text);
+    }
+}
+
+/// Over the row's content: the unread ring (inside the focus ring's band, so both show) and
+/// the focus ring.
+pub(crate) fn row_front(painter: &Painter, p: &Palette, rect: Rect, st: Interaction) {
+    if st.unread && !st.disabled {
+        painter.rect_stroke(rect.shrink(line::FOCUS), radius::CONTROL - line::FOCUS, Stroke::new(line::HAIRLINE, p.unseen), StrokeKind::Inside);
+    }
+    if st.focused && !st.disabled {
+        focus_ring(painter, rect, p.focus);
+    }
+}
+
+/// A row's slots: `left 12 · slot 16 · 8 · text … 8 · action 16 · 12`.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Anatomy {
+    /// The leading slot, centred on the first line.
+    pub lead: Rect,
+    /// Where the title starts.
+    pub text_x: f32,
+    /// Where trailing text ends.
+    pub right: f32,
+    /// The reserved slot of a hover-only action.
+    pub action: Option<Rect>,
+    /// The first line's box.
+    pub line_top: f32,
+}
+
+pub(crate) fn anatomy(rect: Rect, lead: bool, action: bool, depth: u32) -> Anatomy {
+    let left = rect.left() + row::PAD_X + row::INDENT * depth as f32;
+    let line_top = rect.top() + row::PAD_Y;
+    let slot = Rect::from_min_size(pos2(left, line_top + (text::UI.line - row::SLOT) / 2.0), Vec2::splat(row::SLOT));
+    let mut right = rect.right() - row::PAD_X;
+    let action = action.then(|| {
+        let a = Rect::from_min_size(pos2(right - row::SLOT, slot.top()), Vec2::splat(row::SLOT));
+        right = a.left() - row::GAP;
+        a
+    });
+    Anatomy { lead: slot, text_x: if lead { slot.right() + row::GAP } else { left }, right, action, line_top }
+}
+
+/// What leads a row.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Lead<'a> {
+    None,
+    Mark(yaac_core::attention::Mark),
+    #[allow(dead_code, reason = "the sidebar's rows move to it in the next step")]
+    Thread(&'a yaac_core::attention::ThreadDisplay),
+    Check(bool),
+    Node(TreeNode),
+}
+
+/// A state mark's size in the leading slot: the caption's size (the slot stays 16).
+const MARK: f32 = text::CAPTION.size;
+
+fn paint_lead(painter: &Painter, p: &Palette, slot: Rect, lead: Lead<'_>, st: Interaction) {
+    let c = slot.center();
+    let mp;
+    let p = if st.disabled {
+        mp = muted(p);
+        &mp
+    } else {
+        p
+    };
+    match lead {
+        Lead::None => {}
+        Lead::Mark(m) => icons::mark(painter, c, MARK, m, p),
+        Lead::Thread(d) => icons::thread_mark(painter, c, MARK, d, p),
+        Lead::Check(on) => {
+            if on {
+                icons::check(painter, c, row::ICON, ink(p, st));
+            }
+        }
+        Lead::Node(n) => match n {
+            TreeNode::FolderOpen => icons::folder_open(painter, c, row::ICON, ink2(p, st)),
+            TreeNode::FolderClosed => icons::folder(painter, c, row::ICON, ink2(p, st)),
+            TreeNode::File => icons::file(painter, c, row::ICON, ink2(p, st), false),
+        },
+    }
+}
+
+/// The hover-only More actions glyph in its reserved slot.
+fn paint_action(painter: &Painter, p: &Palette, a: Option<Rect>, st: Interaction) {
+    if let Some(a) = a
+        && (st.hovered || st.focused)
+        && !st.disabled
+    {
+        icons::dots(painter, a.center(), row::ICON, p.text2);
+    }
+}
+
+/// A sheet mark as the app's mark.
+pub(crate) fn mark_of(m: sheet::Mark) -> yaac_core::attention::Mark {
+    use yaac_core::attention::Mark as M;
+    match m {
+        sheet::Mark::Running => M::Running,
+        sheet::Mark::NeedsYou => M::NeedsYou,
+        sheet::Mark::Waiting => M::Waiting,
+        sheet::Mark::Done => M::Done,
+        sheet::Mark::Failed => M::Failed,
+        sheet::Mark::Idle => M::Idle,
+    }
+}
+
+/// A thread's meta line: provider glyph · branch · git summary · workers.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct MetaLine<'a> {
+    pub provider: &'a str,
+    pub branch: &'a str,
+    pub git: Git,
+    pub workers: u32,
+}
+
+fn git_color(p: &Palette, part: GitPart) -> Color32 {
+    match part {
+        GitPart::Added => p.git_added,
+        GitPart::Modified => p.git_modified,
+        GitPart::Deleted => p.git_deleted,
+        GitPart::Ahead | GitPart::Behind => p.text2,
+    }
+}
+
+/// One item of a meta line.
+#[derive(Clone, Debug)]
+enum Item<'a> {
+    Glyph(&'a str),
+    Branch(&'a str),
+    Git(Vec<(GitPart, String)>),
+    Workers(u32),
+    /// A focusable bare link (`#33290`).
+    Link(&'a str),
+    Text(&'a str),
+}
+
+/// The meta line from `x0` to `right` in the caption line at `top`. Items never ellipsize
+/// mid-item: while the line does not fit, whole items leave in `drop` order (indices into
+/// `items`); only then does the branch — the one free-text item — ellipsize. Returns the drawn
+/// text's box.
+#[allow(clippy::too_many_arguments, reason = "a line's place, its items and their order")]
+fn paint_meta(ui: &Ui, p: &Palette, x0: f32, right: f32, top: f32, items: &[Item<'_>], drop: &[usize], st: Interaction) -> Rect {
+    let painter = ui.painter();
+    let f = font(text::CAPTION);
+    let h = text::CAPTION.line;
+    // The provider glyph at the UI size: smaller, its logo no longer reads.
+    let glyph = text::UI.size;
+    let w = |it: &Item<'_>| -> f32 {
+        match it {
+            Item::Glyph(_) => glyph,
+            Item::Branch(b) => glyph + space::XS + width(ui, b, f.clone()),
+            Item::Git(parts) => parts.iter().map(|(_, s)| width(ui, s, f.clone())).sum::<f32>() + space::XS * parts.len().saturating_sub(1) as f32,
+            Item::Workers(n) => glyph + space::XS + width(ui, &n.to_string(), f.clone()),
+            Item::Link(s) => width(ui, s, font(BOLD_CAPTION)),
+            Item::Text(s) => width(ui, s, f.clone()),
+        }
+    };
+    let shown = |it: &Item<'_>| !matches!(it, Item::Branch(b) if b.is_empty()) && !matches!(it, Item::Git(g) if g.is_empty()) && !matches!(it, Item::Workers(0));
+    let mut keep: Vec<bool> = items.iter().map(shown).collect();
+    let total = |keep: &[bool]| -> f32 {
+        let ws: Vec<f32> = items.iter().zip(keep).filter(|(_, k)| **k).map(|(it, _)| w(it)).collect();
+        ws.iter().sum::<f32>() + space::S * ws.len().saturating_sub(1) as f32
+    };
+    for &i in drop {
+        if x0 + total(&keep) <= right {
+            break;
+        }
+        keep[i] = false;
+    }
+    let over = (x0 + total(&keep) - right).max(0.0);
+    let mut x = x0;
+    let mut ink_box = Rect::from_min_size(pos2(x0, top), vec2(glyph, h));
+    let mid = top + h / 2.0;
+    let c2 = ink2(p, st);
+    for (it, k) in items.iter().zip(&keep) {
+        if !*k {
+            continue;
+        }
+        match it {
+            Item::Glyph(kind) => {
+                crate::agents_ui::harness_mark(painter, pos2(x + glyph / 2.0, mid), glyph, Some(kind), None, st.disabled, p);
+                x += glyph;
+            }
+            Item::Branch(b) => {
+                icons::branch(painter, pos2(x + glyph / 2.0, mid), glyph, c2);
+                x += glyph + space::XS;
+                let room = width(ui, b, f.clone()) - over;
+                if room > glyph {
+                    let r = put(painter, elided(ui, b, &f, c2, room), x, top, h, c2);
+                    ink_box = ink_box.union(r);
+                    x = r.right();
+                }
+            }
+            Item::Git(parts) => {
+                for (n, (part, s)) in parts.iter().enumerate() {
+                    if n > 0 {
+                        x += space::XS;
+                    }
+                    let c = if st.disabled { p.unavailable } else { git_color(p, *part) };
+                    let r = put(painter, galley(ui, s, f.clone(), c), x, top, h, c);
+                    ink_box = ink_box.union(r);
+                    x = r.right();
+                }
+            }
+            Item::Workers(n) => {
+                icons::people(painter, pos2(x + glyph / 2.0, mid), glyph, c2);
+                x += glyph + space::XS;
+                let r = put(painter, galley(ui, &n.to_string(), f.clone(), c2), x, top, h, c2);
+                ink_box = ink_box.union(r);
+                x = r.right();
+            }
+            Item::Link(s) => {
+                let c = ink(p, st);
+                let r = put(painter, galley(ui, s, font(BOLD_CAPTION), c), x, top, h, c);
+                ink_box = ink_box.union(r);
+                x = r.right();
+            }
+            Item::Text(s) => {
+                let r = put(painter, galley(ui, s, f.clone(), c2), x, top, h, c2);
+                ink_box = ink_box.union(r);
+                x = r.right();
+            }
+        }
+        x += space::S;
+    }
+    ink_box
+}
+
+/// A row title: UI 14, regular; bold only while the thread is unseen (the title's weight
+/// means unread, everywhere).
+fn title_font(st: Interaction) -> FontId {
+    font(if st.unread { text::ROW_TITLE } else { text::UI })
+}
+
+/// The palette with every mark muted, for a disabled row.
+fn muted(p: &Palette) -> Palette {
+    let u = p.unavailable;
+    Palette { running: u, needs: u, failed: u, done: u, text2: u, text: u, fast: u, ultrafast: u, ..*p }
+}
+
+/// A sidebar thread row (48): mark · title (bold, priority) · age, then the meta line.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ThreadRow<'a> {
+    pub lead: Lead<'a>,
+    pub title: &'a str,
+    pub age: &'a str,
+    pub meta: MetaLine<'a>,
+    /// Reserve the More actions slot.
+    pub action: bool,
+}
+
+pub(crate) fn sidebar_row(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, r: &ThreadRow<'_>) -> Painted {
+    let painter = ui.painter();
+    row_back(painter, p, rect, st);
+    let a = anatomy(rect, true, r.action, 0);
+    paint_lead(painter, p, a.lead, r.lead, st);
+    let cap = font(text::CAPTION);
+    let age = galley(ui, r.age, cap, ink2(p, st));
+    let age_r = put_right(painter, age, a.right, a.line_top, text::ROW_TITLE.line, ink2(p, st));
+    let title_room = age_r.left() - row::GAP - a.text_x;
+    let tg = elided(ui, r.title, &title_font(st), ink(p, st), title_room);
+    let title_r = put(painter, tg, a.text_x, a.line_top, text::ROW_TITLE.line, ink(p, st));
+    let line2 = a.line_top + text::ROW_TITLE.line;
+    // The git summary leaves before the branch is cut.
+    let m = r.meta;
+    let items = [Item::Glyph(m.provider), Item::Branch(m.branch), Item::Git(m.git.parts()), Item::Workers(m.workers)];
+    paint_meta(ui, p, a.text_x, a.right, line2, &items, &[2], st);
+    paint_action(painter, p, a.action, st);
+    row_front(painter, p, rect, st);
+    Painted::same(rect).with_text(title_r)
+}
+
+/// A dock row (68): mark · title · state word · age / what it is doing / the meta line with
+/// the PR link, model and target (target, then model, leave first when narrow). More actions
+/// in its reserved slot.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct DockRow<'a> {
+    pub lead: Lead<'a>,
+    pub title: &'a str,
+    pub status: &'a str,
+    pub age: &'a str,
+    pub doing: &'a str,
+    pub meta: MetaLine<'a>,
+    pub pr: &'a str,
+    pub model: &'a str,
+    pub target: &'a str,
+}
+
+pub(crate) fn dock_row(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, r: &DockRow<'_>) -> Painted {
+    let painter = ui.painter();
+    row_back(painter, p, rect, st);
+    let a = anatomy(rect, true, true, 0);
+    paint_lead(painter, p, a.lead, r.lead, st);
+    let lh = text::ROW_TITLE.line;
+    let age_r = put_right(painter, galley(ui, r.age, font(text::CAPTION), ink2(p, st)), a.right, a.line_top, lh, ink2(p, st));
+    // The state word stays; the title gives way to it.
+    let status_w = width(ui, r.status, font(text::UI));
+    let title_room = age_r.left() - row::GAP - status_w - row::GAP - a.text_x;
+    let title_r = put(painter, elided(ui, r.title, &title_font(st), ink(p, st), title_room), a.text_x, a.line_top, lh, ink(p, st));
+    let status_room = age_r.left() - row::GAP - (title_r.right() + row::GAP);
+    put(painter, elided(ui, r.status, &font(text::UI), ink2(p, st), status_room), title_r.right() + row::GAP, a.line_top, lh, ink2(p, st));
+    let l2 = a.line_top + lh;
+    put(painter, elided(ui, r.doing, &font(text::UI), ink2(p, st), a.right - a.text_x), a.text_x, l2, text::UI.line, ink2(p, st));
+    let l3 = l2 + text::UI.line;
+    // Narrow, the target leaves, then the model (zero counts are never shown).
+    let m = r.meta;
+    let items = [
+        Item::Glyph(m.provider),
+        Item::Branch(m.branch),
+        Item::Git(m.git.parts()),
+        Item::Workers(m.workers),
+        Item::Link(r.pr),
+        Item::Text(r.model),
+        Item::Text(r.target),
+    ];
+    paint_meta(ui, p, a.text_x, a.right, l3, &items, &[6, 5], st);
+    paint_action(painter, p, a.action, st);
+    row_front(painter, p, rect, st);
+    Painted::same(rect).with_text(title_r)
+}
+
+/// A one-line row (32): menus, trees, navigation. `trailing` is caption text (a shortcut, a
+/// note) or a git letter in its colour.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct LineRow<'a> {
+    pub lead: Lead<'a>,
+    pub label: &'a str,
+    pub trailing: Option<(&'a str, Option<Color32>)>,
+    pub depth: u32,
+}
+
+pub(crate) fn line_row(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, r: &LineRow<'_>) -> Painted {
+    let painter = ui.painter();
+    row_back(painter, p, rect, st);
+    let a = anatomy(rect, !matches!(r.lead, Lead::None), false, r.depth);
+    paint_lead(painter, p, a.lead, r.lead, st);
+    let lh = text::UI.line;
+    let mut room_end = a.right;
+    if let Some((t, c)) = r.trailing {
+        let c = if st.disabled { p.unavailable } else { c.unwrap_or(p.text2) };
+        let tr = put_right(painter, galley(ui, t, font(text::CAPTION), c), a.right, a.line_top, lh, c);
+        room_end = tr.left() - row::GAP;
+    }
+    let lr = put(painter, elided(ui, r.label, &font(text::UI), ink(p, st), room_end - a.text_x), a.text_x, a.line_top, lh, ink(p, st));
+    row_front(painter, p, rect, st);
+    Painted::same(rect).with_text(lr)
+}
+
+/// A git letter's colour (`M`, `A`, `D`).
+pub(crate) fn git_letter_color(p: &Palette, letter: &str) -> Color32 {
+    match letter {
+        "A" | "U" => p.git_added,
+        "D" => p.git_deleted,
+        _ => p.git_modified,
+    }
+}
+
+// ── Buttons ──────────────────────────────────────────────────────────────────────────────────
+
+/// A button: a label and an optional key hint (caption text inside, never a box).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ButtonText<'a> {
+    pub variant: ButtonVariant,
+    pub label: &'a str,
+    pub hint: Option<&'a str>,
+}
+
+/// The hint drawn as the return glyph instead of the word.
+pub(crate) const RETURN: &str = "Enter";
+
+fn button_font(v: ButtonVariant) -> FontId {
+    font(if v == ButtonVariant::Primary { BOLD_UI } else { text::UI })
+}
+
+pub(crate) fn button_size(ui: &Ui, b: &ButtonText<'_>) -> Vec2 {
+    let mut w = control::PAD_X * 2.0 + width(ui, b.label, button_font(b.variant));
+    if let Some(h) = b.hint {
+        w += row::GAP + if h == RETURN { text::CAPTION.size } else { width(ui, h, font(text::CAPTION)) };
+    }
+    vec2(w, control::HEIGHT)
+}
+
+/// Paints a button in `rect` (its size from [`button_size`]).
+pub(crate) fn paint_button(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, b: &ButtonText<'_>) -> Painted {
+    let painter = ui.painter();
+    let filled = b.variant == ButtonVariant::Primary && !st.disabled;
+    let (fill, fg, hint_c) = if filled {
+        let fill = if st.disabled {
+            None
+        } else if st.pressed {
+            Some(blend(p.primary, p.bg, PRIMARY_PRESSED))
+        } else if st.hovered {
+            Some(blend(p.primary, p.bg, PRIMARY_HOVER))
+        } else {
+            Some(p.primary)
+        };
+        let fg = if st.disabled { p.unavailable } else { p.on_primary };
+        (fill, fg, fg)
+    } else {
+        let fill = if st.disabled {
+            None
+        } else if st.pressed {
+            Some(p.pressed)
+        } else if st.hovered {
+            Some(p.hover)
+        } else {
+            None
+        };
+        let fg = if st.disabled {
+            p.unavailable
+        } else if b.variant == ButtonVariant::Danger {
+            p.failed
+        } else {
+            p.text
+        };
+        (fill, fg, if st.disabled { p.unavailable } else { p.text2 })
+    };
+    if let Some(f) = fill {
+        painter.rect_filled(rect, radius::CONTROL, f);
+    }
+    let lh = text::UI.line;
+    let top = rect.center().y - lh / 2.0;
+    let tr = put(painter, galley(ui, b.label, button_font(b.variant), fg), rect.left() + control::PAD_X, top, lh, fg);
+    if let Some(h) = b.hint {
+        if h == RETURN {
+            icons::return_key(painter, pos2(tr.right() + row::GAP + text::CAPTION.size / 2.0, rect.center().y), text::CAPTION.size, hint_c);
+        } else {
+            put(painter, galley(ui, h, font(text::CAPTION), hint_c), tr.right() + row::GAP, top, lh, hint_c);
+        }
+    }
+    if st.focused && !st.disabled {
+        // On a filled button the ring takes the button's ink, one step inside its edge, so it
+        // shows against the fill.
+        if filled {
+            painter.rect_stroke(rect.shrink(line::FOCUS), radius::CONTROL - line::FOCUS, Stroke::new(line::FOCUS, p.on_primary), StrokeKind::Inside);
+        } else {
+            focus_ring(painter, rect, p.focus);
+        }
+    }
+    Painted::same(rect).with_text(tr)
+}
+
+/// A button laid out in `ui`, with its state from the response.
+#[allow(dead_code, reason = "production screens move to it scene by scene")]
+pub(crate) fn button(ui: &mut Ui, p: &Palette, b: &ButtonText<'_>, enabled: bool) -> Response {
+    let size = button_size(ui, b);
+    let sense = if enabled { egui::Sense::click() } else { egui::Sense::hover() };
+    let (rect, resp) = ui.allocate_exact_size(size, sense);
+    let mut st = interaction(&resp);
+    st.disabled = !enabled;
+    paint_button(ui, p, rect, st, b);
+    resp
+}
+
+// ── Fields ───────────────────────────────────────────────────────────────────────────────────
+
+/// A one-line field: its label above (caption), the field (faint, no border at rest, the ring
+/// on focus; invalid: a failed edge and its message under it).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct FieldText<'a> {
+    pub label: &'a str,
+    pub value: &'a str,
+    pub placeholder: &'a str,
+    pub message: Option<&'a str>,
+}
+
+/// The field's own box inside a labelled field's `rect`.
+pub(crate) fn field_box(rect: Rect) -> Rect {
+    Rect::from_min_size(pos2(rect.left(), rect.top() + text::CAPTION.line + space::LABEL_GAP), vec2(rect.width(), control::HEIGHT))
+}
+
+pub(crate) fn paint_field(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, f: &FieldText<'_>) -> Painted {
+    let painter = ui.painter();
+    put(painter, galley(ui, f.label, font(text::CAPTION), ink2(p, st)), rect.left(), rect.top(), text::CAPTION.line, ink2(p, st));
+    let field = field_box(rect);
+    let fill = if !st.disabled && st.hovered && !st.focused { p.hover } else { p.faint };
+    painter.rect_filled(field, radius::CONTROL, fill);
+    let (s, c) = if f.value.is_empty() { (f.placeholder, p.text2) } else { (f.value, ink(p, st)) };
+    let x = field.left() + control::INPUT_PAD_X;
+    let tr = put(painter, elided(ui, s, &font(text::UI), c, field.width() - control::INPUT_PAD_X * 2.0), x, field.center().y - text::UI.line / 2.0, text::UI.line, c);
+    if !st.disabled {
+        if st.focused {
+            focus_ring(painter, field, if st.invalid { p.failed } else { p.focus });
+        } else if st.invalid {
+            painter.rect_stroke(field, radius::CONTROL, Stroke::new(line::HAIRLINE, p.failed), StrokeKind::Inside);
+        }
+    }
+    if st.invalid
+        && let Some(m) = f.message
+    {
+        let top = field.bottom() + space::XS;
+        put(painter, galley(ui, m, font(text::CAPTION), p.failed), field.left(), top, text::CAPTION.line, p.failed);
+    }
+    Painted { visual: field, hit: field, text: Some(tr) }
+}
+
+// ── Tabs, toggles, checkboxes ────────────────────────────────────────────────────────────────
+
+pub(crate) fn tab_size(ui: &Ui, title: &str, closable: bool) -> Vec2 {
+    let mut w = row::PAD_X * 2.0 + width(ui, title, font(BOLD_UI));
+    if closable {
+        w += row::GAP + row::SLOT;
+    }
+    vec2(w, row::ONE)
+}
+
+/// A tab: a quiet title and a close slot; the selected one takes the content's surface and is
+/// bold. No rule on any side.
+pub(crate) fn paint_tab(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, title: &str, closable: bool) -> Painted {
+    let painter = ui.painter();
+    let fill = if st.selected {
+        Some(p.bg)
+    } else if st.pressed {
+        Some(p.pressed)
+    } else if st.hovered {
+        Some(p.hover)
+    } else {
+        None
+    };
+    if let Some(f) = fill {
+        painter.rect_filled(rect, radius::CONTROL, f);
+    }
+    let (t, c) = if st.selected { (BOLD_UI, ink(p, st)) } else { (text::UI, ink2(p, st)) };
+    let top = rect.center().y - text::UI.line / 2.0;
+    let tr = put(painter, galley(ui, title, font(t), c), rect.left() + row::PAD_X, top, text::UI.line, c);
+    if closable && (st.hovered || st.selected || st.focused) {
+        let slot = Rect::from_min_size(pos2(rect.right() - row::PAD_X - row::SLOT, rect.center().y - row::SLOT / 2.0), Vec2::splat(row::SLOT));
+        icons::close(painter, slot.center(), row::ICON, p.text2);
+    }
+    if st.focused {
+        focus_ring(painter, rect, p.focus);
+    }
+    Painted::same(rect).with_text(tr)
+}
+
+/// A toggle's hit area: its track with `space::XS` around it.
+pub(crate) fn toggle_hit(left: f32, center_y: f32) -> Rect {
+    Rect::from_center_size(pos2(left + control::TOGGLE_W / 2.0 + space::XS, center_y), vec2(control::TOGGLE_W + space::XS * 2.0, control::TOGGLE_H + space::XS * 2.0))
+}
+
+/// A switch: a filled track and a knob. Off is the secondary ink, on the primary's.
+pub(crate) fn paint_toggle(painter: &Painter, p: &Palette, hit: Rect, st: Interaction, on: bool) -> Painted {
+    let track = Rect::from_center_size(hit.center(), vec2(control::TOGGLE_W, control::TOGGLE_H));
+    let (fill, knob) = if st.disabled {
+        (p.selected, p.unavailable)
+    } else if on {
+        (if st.hovered { blend(p.primary, p.bg, PRIMARY_HOVER) } else { p.primary }, p.on_primary)
+    } else {
+        (if st.hovered { p.text } else { p.text2 }, p.bg)
+    };
+    painter.rect_filled(track, control::TOGGLE_H / 2.0, fill);
+    let r = control::TOGGLE_H / 2.0 - space::HAIR;
+    let x = if on { track.right() - control::TOGGLE_H / 2.0 } else { track.left() + control::TOGGLE_H / 2.0 };
+    painter.circle_filled(pos2(x, track.center().y), r, knob);
+    if st.focused && !st.disabled {
+        focus_ring(painter, hit, p.focus);
+    }
+    Painted { visual: track, hit, text: None }
+}
+
+/// A checkbox: the box at the content edge (inset `space::XS` in its hit area), the label
+/// after it; the hit area hugs both and is one UI line plus the focus ring's band high. Off is
+/// a neutral plate (no outline: the border policy), on the primary fill with its check.
+pub(crate) fn checkbox_hit(ui: &Ui, left: f32, center_y: f32, label: &str) -> Rect {
+    let w = space::XS + control::CHECK + row::GAP + width(ui, label, font(text::UI)) + space::XS;
+    Rect::from_min_size(pos2(left, center_y - CHECK_HIT / 2.0), vec2(w, CHECK_HIT))
+}
+
+const CHECK_HIT: f32 = text::UI.line + line::FOCUS * 2.0;
+
+pub(crate) fn paint_checkbox(ui: &Ui, p: &Palette, hit: Rect, st: Interaction, checked: bool, label: &str) -> Painted {
+    let painter = ui.painter();
+    let b = Rect::from_min_size(pos2(hit.left() + space::XS, hit.center().y - control::CHECK / 2.0), Vec2::splat(control::CHECK));
+    let off = if st.disabled {
+        p.hover
+    } else if st.pressed {
+        p.selected
+    } else if st.hovered {
+        p.multi
+    } else {
+        p.pressed
+    };
+    if checked {
+        painter.rect_filled(b, control::CHECK_RADIUS, if st.disabled { p.unavailable } else { p.primary });
+        icons::check(painter, b.center(), control::CHECK, if st.disabled { p.bg } else { p.on_primary });
+    } else {
+        painter.rect_filled(b, control::CHECK_RADIUS, off);
+    }
+    let lr = put(painter, galley(ui, label, font(text::UI), ink(p, st)), b.right() + row::GAP, hit.center().y - text::UI.line / 2.0, text::UI.line, ink(p, st));
+    if st.focused && !st.disabled {
+        focus_ring(painter, hit, p.focus);
+    }
+    Painted { visual: b, hit, text: Some(lr) }
+}
+
+// ── The scrollbar ────────────────────────────────────────────────────────────────────────────
+
+/// The gutter of a scroll area `area`: the last 12 across the axis.
+pub(crate) fn gutter(area: Rect, axis: Axis) -> Rect {
+    match axis {
+        Axis::Vertical => Rect::from_min_max(pos2(area.right() - scroll::GUTTER, area.top()), area.max),
+        Axis::Horizontal => Rect::from_min_max(pos2(area.left(), area.bottom() - scroll::GUTTER), area.max),
+    }
+}
+
+/// The thumb, centred in the gutter: 4 at rest, 6 with the pointer in the gutter, 8 while
+/// dragged; at least 28 long; no track, no arrows. `view` and `content` are lengths along the
+/// axis; `offset` is 0 (start) to 1 (end).
+#[allow(clippy::too_many_arguments, reason = "an area, its axis, its lengths and its state")]
+pub(crate) fn paint_scrollbar(painter: &Painter, p: &Palette, area: Rect, axis: Axis, view: f32, content: f32, offset: f32, st: Interaction) -> Painted {
+    let g = gutter(area, axis);
+    if content <= view {
+        return Painted::same(g);
+    }
+    let thick = if st.pressed {
+        scroll::THUMB_DRAG
+    } else if st.hovered {
+        scroll::THUMB_HOVER
+    } else {
+        scroll::THUMB_REST
+    };
+    let along = match axis {
+        Axis::Vertical => g.height(),
+        Axis::Horizontal => g.width(),
+    };
+    let len = (along * view / content).max(scroll::THUMB_MIN).min(along);
+    let start = offset.clamp(0.0, 1.0) * (along - len);
+    let thumb = match axis {
+        Axis::Vertical => Rect::from_min_size(pos2(g.center().x - thick / 2.0, g.top() + start), vec2(thick, len)),
+        Axis::Horizontal => Rect::from_min_size(pos2(g.left() + start, g.center().y - thick / 2.0), vec2(len, thick)),
+    };
+    let c = if st.hovered || st.pressed { p.text2 } else { p.text2.gamma_multiply(scroll::REST_ALPHA) };
+    painter.rect_filled(thumb, thick / 2.0, c);
+    Painted { visual: thumb, hit: g, text: None }
+}
+
+/// The closest egui's own scroll bars come to the spec. Not applied yet: they differ in that
+/// egui has two widths (rest, and hover = drag), sticks the bar to the outer edge instead of
+/// centring it in the gutter, takes the thumb's radius and colour from the widget visuals, and
+/// senses hover over the bar's width, not the whole gutter.
+#[allow(dead_code, reason = "kept for the decision between this and painting our own")]
+pub(crate) fn scroll_style() -> egui::style::ScrollStyle {
+    egui::style::ScrollStyle {
+        floating: true,
+        bar_width: scroll::THUMB_DRAG,
+        floating_width: scroll::THUMB_REST,
+        floating_allocated_width: scroll::GUTTER,
+        handle_min_length: scroll::THUMB_MIN,
+        bar_inner_margin: (scroll::GUTTER - scroll::THUMB_DRAG) / 2.0,
+        bar_outer_margin: (scroll::GUTTER - scroll::THUMB_DRAG) / 2.0,
+        foreground_color: true,
+        dormant_background_opacity: 0.0,
+        active_background_opacity: 0.0,
+        interact_background_opacity: 0.0,
+        dormant_handle_opacity: scroll::REST_ALPHA,
+        active_handle_opacity: scroll::REST_ALPHA,
+        interact_handle_opacity: 1.0,
+        ..egui::style::ScrollStyle::floating()
+    }
+}
+
+// ── Disclosure ───────────────────────────────────────────────────────────────────────────────
+
+/// A sidebar group header: the whole header is the toggle; the count follows the name
+/// (G1 `api · 3` closed, `api` open; G2 a small quiet count button `3 +` / `3 −`); the target
+/// at the trailing edge (`staging · offline` and `Retry` when it is not connected). A group
+/// with no threads shows its name only and does not react.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Header<'a> {
+    pub style: GroupStyle,
+    pub name: &'a str,
+    pub count: u32,
+    pub target: &'a str,
+    pub connection: Option<&'a str>,
+    pub retry: Option<&'a str>,
+}
+
+/// What a header drew: the whole, its count button (G2) and its Retry.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct HeaderPainted {
+    pub whole: Painted,
+    pub count: Option<Rect>,
+    pub retry: Option<Rect>,
+}
+
+pub(crate) fn group_header(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, h: &Header<'_>) -> HeaderPainted {
+    let painter = ui.painter();
+    let toggles = h.count > 0;
+    let st = if toggles { st } else { Interaction { hovered: false, pressed: false, focused: false, ..st } };
+    row_back(painter, p, rect, Interaction { selected: false, ..st });
+    let a = anatomy(rect, false, false, 0);
+    let lh = text::UI.line;
+    let cap = font(text::CAPTION);
+    // The trailing slot: target (and connection), then Retry.
+    let mut right = a.right;
+    let mut retry_r = None;
+    if let Some(r) = h.retry {
+        let rr = put_right(painter, galley(ui, r, font(text::CAPTION), p.text), right, a.line_top, lh, p.text);
+        right = rr.left() - row::GAP;
+        retry_r = Some(rr);
+    }
+    let target = match h.connection {
+        Some(c) => format!("{} · {c}", h.target),
+        None => h.target.to_owned(),
+    };
+    let tr = put_right(painter, galley(ui, &target, cap.clone(), p.text2), right, a.line_top, lh, p.text2);
+    let count_w = match h.style {
+        GroupStyle::G1 => width(ui, &format!(" · {}", h.count), cap.clone()),
+        GroupStyle::G2 => count_button_width(ui, h.count),
+    };
+    let name_room = tr.left() - row::GAP - a.text_x - if toggles { count_w + row::GAP } else { 0.0 };
+    let nr = put(painter, elided(ui, h.name, &font(text::CAPTION), p.text2, name_room), a.text_x, a.line_top, lh, p.text2);
+    let mut count_r = None;
+    if toggles {
+        match h.style {
+            GroupStyle::G1 => {
+                if !st.open {
+                    put(painter, galley(ui, &format!(" · {}", h.count), cap, p.text2), nr.right(), a.line_top, lh, p.text2);
+                }
+            }
+            GroupStyle::G2 => {
+                let b = Rect::from_min_size(pos2(nr.right() + row::GAP, rect.center().y - text::UI.line / 2.0), vec2(count_w, text::UI.line));
+                if st.hovered || st.focused {
+                    painter.rect_filled(b, radius::CONTROL, if st.pressed { p.pressed } else { p.selected });
+                }
+                let cr = put(painter, galley(ui, &h.count.to_string(), cap, p.text2), b.left() + space::XS, b.top(), b.height(), p.text2);
+                let c = pos2(cr.right() + space::XS + SIGN / 2.0, b.center().y);
+                let s = Stroke::new(line::HAIRLINE, p.text2);
+                painter.line_segment([c - vec2(SIGN / 2.0, 0.0), c + vec2(SIGN / 2.0, 0.0)], s);
+                if !st.open {
+                    painter.line_segment([c - vec2(0.0, SIGN / 2.0), c + vec2(0.0, SIGN / 2.0)], s);
+                }
+                count_r = Some(b);
+            }
+        }
+    }
+    row_front(painter, p, rect, st);
+    HeaderPainted { whole: Painted::same(rect).with_text(nr), count: count_r, retry: retry_r }
+}
+
+/// The + and − of a G2 count button.
+const SIGN: f32 = space::S;
+
+fn count_button_width(ui: &Ui, count: u32) -> f32 {
+    space::XS + width(ui, &count.to_string(), font(text::CAPTION)) + space::XS + SIGN + space::XS
+}
+
+/// A disclosure line: `Worked for 3m 18s · 3 steps`, `Show 12 inactive agents`, `Show
+/// transcript preview`. The whole line is the toggle; no glyph.
+pub(crate) fn disclosure_line(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, label: &str) -> Painted {
+    let painter = ui.painter();
+    row_back(painter, p, rect, Interaction { selected: false, ..st });
+    let a = anatomy(rect, false, false, 0);
+    let tr = put(painter, elided(ui, label, &font(text::UI), ink2(p, st), a.right - a.text_x), a.text_x, a.line_top, text::UI.line, ink2(p, st));
+    row_front(painter, p, rect, st);
+    Painted::same(rect).with_text(tr)
+}
+
+/// One step under an open worked line: a semantic mark only (failure, mesh direction), the
+/// text, and at its end what it holds (`14 lines`, `reasoning`, `Details`). Open: a faint
+/// fill over the line and its body, `Hide` at the end, the body aligned to the text with the
+/// guide beside it. `rect` is the line's when closed and the line's plus the body's when open.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Step<'a> {
+    pub mark: Option<LeafMark>,
+    pub text: &'a str,
+    pub holds: &'a str,
+    pub hide: &'a str,
+    pub body: &'a [String],
+    pub mono: bool,
+}
+
+pub(crate) fn activity_step(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, s: &Step<'_>) -> Painted {
+    let painter = ui.painter();
+    let line_rect = Rect::from_min_size(rect.min, vec2(rect.width(), row::ONE));
+    if st.open {
+        painter.rect_filled(rect, radius::CONTROL, p.faint);
+        if st.hovered {
+            painter.rect_filled(line_rect, radius::CONTROL, p.hover);
+        }
+    } else {
+        row_back(painter, p, line_rect, Interaction { selected: false, ..st });
+    }
+    let a = anatomy(line_rect, true, false, 0);
+    if let Some(m) = s.mark {
+        let c = a.lead.center();
+        match m {
+            LeafMark::Failed => icons::mark(painter, c, row::ICON, yaac_core::attention::Mark::Failed, p),
+            LeafMark::Out => icons::arrow_out(painter, c, row::ICON, p.text2),
+            LeafMark::In => icons::arrow_in(painter, c, row::ICON, p.text2),
+        }
+    }
+    let lh = text::UI.line;
+    let end = if st.open { s.hide } else { s.holds };
+    let er = put_right(painter, galley(ui, end, font(text::CAPTION), p.text2), a.right, a.line_top, lh, p.text2);
+    let tr = put(painter, elided(ui, s.text, &font(text::UI), ink2(p, st), er.left() - row::GAP - a.text_x), a.text_x, a.line_top, lh, ink2(p, st));
+    if st.open && !s.body.is_empty() {
+        let top = line_rect.bottom() + space::S;
+        let bottom = top + text::UI.line * s.body.len() as f32;
+        let gx = a.lead.center().x;
+        painter.line_segment([pos2(gx, top), pos2(gx, bottom)], Stroke::new(line::HAIRLINE, p.border));
+        let f = if s.mono { mono() } else { font(text::UI) };
+        for (i, l) in s.body.iter().enumerate() {
+            put(painter, galley(ui, l, f.clone(), p.text2), a.text_x, top + text::UI.line * i as f32, text::UI.line, p.text2);
+        }
+    }
+    if st.focused {
+        focus_ring(painter, line_rect, p.focus);
+    }
+    Painted { visual: rect, hit: line_rect, text: Some(tr) }
+}
+
+// ── Selectors and the composer's control row ─────────────────────────────────────────────────
+
+pub(crate) fn selector_size(ui: &Ui, label: &str, value: &str) -> Vec2 {
+    let f = font(text::UI);
+    vec2(space::S * 2.0 + width(ui, label, f.clone()) + space::XS + width(ui, value, f), control::HEIGHT)
+}
+
+/// A selector: label (secondary) and value (primary). S1: a plate only on hover, focus or
+/// open; S2: a neutral plate always. No chevron.
+pub(crate) fn paint_selector(ui: &Ui, p: &Palette, rect: Rect, style: SelectorStyle, st: Interaction, label: &str, value: &str) -> Painted {
+    let painter = ui.painter();
+    let plate = if st.disabled {
+        (style == SelectorStyle::S2).then_some(p.faint)
+    } else if st.open || st.pressed {
+        Some(p.selected)
+    } else if st.hovered {
+        Some(p.hover)
+    } else if style == SelectorStyle::S2 || st.focused {
+        Some(p.faint)
+    } else {
+        None
+    };
+    if let Some(f) = plate {
+        painter.rect_filled(rect, radius::CONTROL, f);
+    }
+    let lh = text::UI.line;
+    let top = rect.center().y - lh / 2.0;
+    let f = font(text::UI);
+    let lr = put(painter, galley(ui, label, f.clone(), ink2(p, st)), rect.left() + space::S, top, lh, ink2(p, st));
+    let vr = put(painter, galley(ui, value, f, ink(p, st)), lr.right() + space::XS, top, lh, ink(p, st));
+    if st.focused && !st.disabled {
+        focus_ring(painter, rect, p.focus);
+    }
+    Painted::same(rect).with_text(lr.union(vr))
+}
+
+/// The static context meter: a bar and the percentage. Returns its box.
+pub(crate) fn paint_meter(ui: &Ui, p: &Palette, left: f32, center_y: f32, percent: u8) -> Painted {
+    let painter = ui.painter();
+    let bar = Rect::from_min_size(pos2(left, center_y - control::METER_H / 2.0), vec2(control::METER_W, control::METER_H));
+    painter.rect_filled(bar, control::METER_H / 2.0, p.selected);
+    let filled = Rect::from_min_size(bar.min, vec2(control::METER_W * f32::from(percent.min(100)) / 100.0, control::METER_H));
+    painter.rect_filled(filled, control::METER_H / 2.0, p.text2);
+    let tr = put(painter, galley(ui, &format!("{percent}%"), font(text::CAPTION), p.text2), bar.right() + space::XS, center_y - text::UI.line / 2.0, text::UI.line, p.text2);
+    let whole = bar.union(tr);
+    Painted { visual: whole, hit: whole, text: Some(tr) }
+}
+
+/// The control row as the sheet prints it: selectors, then (16) the meter, then (8) Fork.
+/// Returns each part by id: the selectors', `meter`, `fork`.
+pub(crate) fn control_row(ui: &Ui, p: &Palette, rect: Rect, r: &sheet::ControlRow) -> Vec<(String, Painted)> {
+    let mut out = Vec::new();
+    let mut x = rect.left();
+    for s in &r.selectors {
+        let size = selector_size(ui, &s.label, &s.value);
+        let sr = Rect::from_min_size(pos2(x, rect.center().y - size.y / 2.0), size);
+        out.push((s.id.clone(), paint_selector(ui, p, sr, r.style, s.state, &s.label, &s.value)));
+        x = sr.right() + space::S;
+    }
+    x += space::L - space::S;
+    let m = paint_meter(ui, p, x, rect.center().y, r.context);
+    out.push(("meter".to_owned(), m));
+    let fork = ButtonText { variant: ButtonVariant::Quiet, label: &r.fork, hint: None };
+    let size = button_size(ui, &fork);
+    let fr = Rect::from_min_size(pos2(m.visual.right() + space::S, rect.center().y - size.y / 2.0), size);
+    out.push(("fork".to_owned(), paint_button(ui, p, fr, Interaction::default(), &fork)));
+    out
+}
+
+/// A floating surface: the menu shadow, the popup fill, a hairline edge.
+pub(crate) fn popup_surface(painter: &Painter, p: &Palette, rect: Rect) {
+    let d = depth::MENU;
+    let alpha = if p.dark { d.dark } else { d.light };
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "small positive token values")]
+    let shadow = egui::epaint::Shadow { offset: [0, d.y as i8], blur: d.blur as u8, spread: 0, color: Color32::from_black_alpha((alpha * 255.0) as u8) };
+    painter.add(shadow.as_shape(rect, egui::CornerRadius::from(radius::CARD)));
+    painter.rect_filled(rect, radius::CARD, p.raised);
+    painter.rect_stroke(rect, radius::CARD, Stroke::new(line::HAIRLINE, p.border), StrokeKind::Inside);
+}
+
+/// A flat menu grouped by headers. `state(i)` is the i-th item's state. Returns each item's
+/// painted box, in order.
+pub(crate) fn paint_menu(ui: &Ui, p: &Palette, rect: Rect, m: &sheet::Menu, state: impl Fn(usize) -> Interaction) -> Vec<Painted> {
+    let painter = ui.painter();
+    popup_surface(painter, p, rect);
+    let inner = rect.shrink(menu::PAD);
+    let mut y = inner.top();
+    let mut out = Vec::new();
+    let mut i = 0;
+    for g in &m.groups {
+        put(painter, galley(ui, &g.title, font(text::CAPTION), p.text2), inner.left() + row::PAD_X, y, menu::HEADER, p.text2);
+        y += menu::HEADER;
+        for item in &g.items {
+            let r = Rect::from_min_size(pos2(inner.left(), y), vec2(inner.width(), row::ONE));
+            out.push(menu_item(ui, p, r, state(i), item));
+            y += row::ONE;
+            i += 1;
+        }
+    }
+    out
+}
+
+/// A menu row: a check in the leading slot when chosen, the label, a caption at the end.
+pub(crate) fn menu_item(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, item: &sheet::MenuItem) -> Painted {
+    line_row(ui, p, rect, st, &LineRow { lead: Lead::Check(item.checked), label: &item.label, trailing: item.trailing.as_deref().map(|t| (t, None)), depth: 0 })
+}
+
+// ── The sidebar's top ────────────────────────────────────────────────────────────────────────
+
+/// The search field with Order and Group inside its end, and New beside it. Returns the
+/// parts: `search`, `order`, `group`, `new`.
+pub(crate) fn sidebar_top(ui: &Ui, p: &Palette, rect: Rect, t: &sheet::SidebarTop) -> Vec<(String, Painted)> {
+    let painter = ui.painter();
+    let new = ButtonText { variant: ButtonVariant::Quiet, label: &t.new, hint: None };
+    let nsize = button_size(ui, &new);
+    let nr = Rect::from_min_size(pos2(rect.right() - nsize.x, rect.top()), nsize);
+    let field = Rect::from_min_max(rect.min, pos2(nr.left() - space::S, rect.top() + control::HEIGHT));
+    painter.rect_filled(field, radius::CONTROL, p.faint);
+    let lead = Rect::from_min_size(pos2(field.left() + control::INPUT_PAD_X, field.center().y - row::SLOT / 2.0), Vec2::splat(row::SLOT));
+    icons::search(painter, lead.center(), row::ICON, p.text2);
+    let hit = control::HEIGHT;
+    let group = Rect::from_min_size(pos2(field.right() - hit, field.top()), Vec2::splat(hit));
+    let order = Rect::from_min_size(pos2(group.left() - hit, field.top()), Vec2::splat(hit));
+    icons::order(painter, order.center(), row::ICON, p.text2);
+    group_icon(painter, group.center(), row::ICON, p.text2);
+    let tr = put(painter, elided(ui, &t.placeholder, &font(text::UI), p.text2, order.left() - lead.right() - row::GAP * 2.0), lead.right() + row::GAP, field.center().y - text::UI.line / 2.0, text::UI.line, p.text2);
+    let np = paint_button(ui, p, nr, Interaction::default(), &new);
+    vec![
+        ("search".to_owned(), Painted { visual: field, hit: field, text: Some(tr) }),
+        ("order".to_owned(), Painted::same(order)),
+        ("group".to_owned(), Painted::same(group)),
+        ("new".to_owned(), np),
+    ]
+}
+
+/// The grouping glyph: three bars of falling length, centred.
+pub(crate) fn group_icon(painter: &Painter, c: Pos2, d: f32, col: Color32) {
+    let s = Stroke::new(line::HAIRLINE * 1.5, col);
+    for (i, w) in [0.75_f32, 0.5, 0.25].iter().enumerate() {
+        let y = c.y - d * 0.25 + i as f32 * d * 0.25;
+        painter.line_segment([pos2(c.x - d * w / 2.0, y), pos2(c.x + d * w / 2.0, y)], s);
+    }
+}
