@@ -133,10 +133,14 @@ pub(crate) fn owner(id: &str, regions: &Regions) -> Option<&'static str> {
         "chat"
     } else if matches!(id, "sidebar.move.ghost" | "sidebar.rail-preview") {
         return None;
-    } else if id.starts_with("sidebar.") || id == "shell.sidebar" {
+    } else if id == "shell.sidebar" {
+        "sidebar"
+    } else if id.starts_with("sidebar.") {
         if regions.contains_key("sidebar-notice") &&
             matches!(id, "sidebar.notice" | "sidebar.move.undo" | "sidebar.move.dismiss" | "sidebar.report.dismiss") {
             "sidebar-notice"
+        } else if regions.contains_key("sidebar-drawer") {
+            "sidebar-drawer"
         } else {
             "sidebar"
         }

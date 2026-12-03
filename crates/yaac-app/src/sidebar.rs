@@ -345,15 +345,24 @@ fn close_drawer(app: &mut YaacApp, ctx: &egui::Context) {
     }
 }
 
-pub(crate) fn widen_drawer(app: &mut YaacApp, ctx: &egui::Context) {
-    if app.ui.sidebar_drawer.take().is_some() {
-        // Let the user continue editing the inline field. The temporary drawer does not
-        // alter the saved collapse preference.
-        if !app.ui.sidebar.collapsed {
-            app.ui.focus_search = true;
-        } else {
-            ctx.memory_mut(|m| m.request_focus(egui::Id::unique(("strip", "expand"))));
+/// Transfer the sidebar before routing input, using the same TextEdit ID in either form.
+pub(crate) fn fit_drawer(app: &mut YaacApp, ctx: &egui::Context, width: f32) {
+    let is_wide = width >= yaac_core::design::shell::SIDEBAR_INLINE_FROM;
+    let editing = ctx.memory(|m| m.has_focus(search_field_id()));
+    let was_inline = std::mem::replace(&mut app.ui.sidebar_was_inline, is_wide && !app.ui.sidebar.collapsed);
+    if !is_wide {
+        if was_inline && editing && app.ui.sidebar_drawer.is_none() {
+            let opener = egui::Id::unique(("strip", "search"));
+            app.ui.sidebar_drawer = Some(Drawer { opener });
         }
+        return;
+    }
+    if app.ui.sidebar.collapsed && editing {
+        // Keep the temporary field open when the user prefers a collapsed sidebar.
+        return;
+    }
+    if app.ui.sidebar_drawer.take().is_some() && app.ui.sidebar.collapsed {
+        ctx.memory_mut(|m| m.request_focus(egui::Id::unique(("strip", "expand"))));
     }
 }
 
@@ -382,7 +391,7 @@ pub(crate) fn show_drawer(ui: &mut egui::Ui, app: &mut YaacApp, body: Rect, map:
     let ctx = ui.ctx().clone();
     let rect = body.with_max_x(body.left() + body.width().min(yaac_core::design::shell::SIDEBAR_DRAWER_WIDTH));
     anchors::forget(&ctx, "sidebar.");
-    anchors::region(&ctx, "sidebar", rect);
+    anchors::region(&ctx, "sidebar-drawer", rect);
     let before = actions.len();
     let shown = egui::Area::new(egui::Id::unique("sidebar-drawer"))
         .order(egui::Order::Foreground)
@@ -395,7 +404,7 @@ pub(crate) fn show_drawer(ui: &mut egui::Ui, app: &mut YaacApp, body: Rect, map:
             if backdrop.is_positive() {
                 let outside = ui.interact(backdrop, ui.scope_id().with("outside"), Sense::CLICK);
                 ui.painter().rect_filled(backdrop, 0.0, app.p.scrim);
-                anchors::surface(&ctx, ui.layer_id(), "sidebar.drawer.backdrop", "sidebar", backdrop, OverlayPolicy::Transient);
+                anchors::surface(&ctx, ui.layer_id(), "sidebar.drawer.backdrop", "sidebar-drawer", backdrop, OverlayPolicy::Transient);
                 if outside.clicked() && !egui::Popup::is_any_open(&ctx) {
                     close_drawer(app, &ctx);
                 }
@@ -403,9 +412,9 @@ pub(crate) fn show_drawer(ui: &mut egui::Ui, app: &mut YaacApp, body: Rect, map:
             ui.set_min_size(body.size());
             ui.set_clip_rect(rect);
             ui.painter().rect_filled(rect, 0.0, app.p.panel);
-            anchors::surface(&ctx, ui.layer_id(), "sidebar.drawer", "sidebar", rect, OverlayPolicy::Transient);
+            anchors::surface(&ctx, ui.layer_id(), "sidebar.drawer", "sidebar-drawer", rect, OverlayPolicy::Transient);
             anchors::record(&ctx, "sidebar.drawer", ux_side::passive(Painted { visual: rect, hit: rect, text: None }));
-            show(ui, app, map, now, rect, actions);
+            show_contents(ui, app, map, now, rect, actions);
         });
 
     if actions[before..].iter().any(|action| matches!(action,
@@ -428,9 +437,13 @@ pub(crate) fn show_drawer(ui: &mut egui::Ui, app: &mut YaacApp, body: Rect, map:
 /// field, the list, the selection bar and the footer, every item a row whose content starts at
 /// x = 20 (docs: spec-shell §2).
 pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, now: i64, side: Rect, actions: &mut Vec<Action>) {
+    crate::anchors::record(ui.ctx(), "shell.sidebar", ux_side::passive(Painted { visual: side, hit: side, text: None }));
+    show_contents(ui, app, map, now, side, actions);
+}
+
+fn show_contents(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, now: i64, side: Rect, actions: &mut Vec<Action>) {
     // A fresh install: just the name, a disabled search field, and the footer (screen 07).
     let fresh = yaac_core::first_run::is_first_run(&app.client.state);
-    crate::anchors::record(ui.ctx(), "shell.sidebar", ux_side::passive(Painted { visual: side, hit: side, text: None }));
     let bar = Rect::from_min_size(side.min, vec2(side.width(), crate::titlebar::HEIGHT));
     top_bar(ui, app, map, now, bar, fresh, actions);
     let search = Rect::from_min_size(pos2(side.left() + INSET, bar.bottom()), vec2(side.width() - INSET * 2.0, control::HEIGHT));

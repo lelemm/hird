@@ -120,6 +120,7 @@ pub const NEW_TAB: &str = "New tab";
 pub const CHAT: &str = "Chat";
 pub const CONVERSATION: &str = "Conversation";
 pub const CLOSE_TAB: &str = "Close tab";
+pub const PANE_TAB_CLOSE: &str = "pane.tab.close";
 pub const CLOSE_TAB_HELP: &str = "Close tab (middle-click)";
 pub const RENAME_TAB: &str = "Rename";
 pub const TERMINAL: &str = "Terminal";

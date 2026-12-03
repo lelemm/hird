@@ -4,15 +4,15 @@
 use egui::{Context, Id, Vec2, ViewportCommand, vec2};
 use yaac_core::window_geometry::{self, Rect};
 
-fn minimum(ctx: &Context, size: Vec2) {
+fn minimum(ctx: &Context, size: Vec2, work: Rect) {
     let id = Id::unique("native-minimum-window-size");
+    // winit keeps the converted physical tracking size. The same command in points
+    // needs to run again when the monitor changes or its point conversion changes.
+    let desired = (size, ctx.pixels_per_point(), work);
     let unchanged = ctx.data_mut(|data| {
-        let last = data.get_temp_mut_or_default::<Vec2>(id);
-        if *last == size {
-            return true;
-        }
-        *last = size;
-        false
+        let last = data.get_temp::<(Vec2, f32, Rect)>(id);
+        data.insert_temp(id, desired);
+        last == Some(desired)
     });
     if !unchanged {
         ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(size));
@@ -27,11 +27,12 @@ pub(crate) fn fit(ctx: &Context, frame: &eframe::Frame) {
     let Some(native) = yaac_winsys::WindowGeometry::measure(handle.hwnd) else { return };
     let rect = |r: yaac_winsys::WindowRect| Rect { left: r.left, top: r.top, width: r.width, height: r.height };
     let insets = [(native.visible.width - native.client.width).max(0.0), (native.visible.height - native.client.height).max(0.0)];
-    let fitted = window_geometry::fit(rect(native.work), rect(native.visible), insets, native.dpi_scale);
+    let work = rect(native.work);
+    let fitted = window_geometry::fit(work, rect(native.visible), insets, native.dpi_scale);
     let scale = f64::from(ctx.pixels_per_point());
     let point = |px: f64| (px / scale) as f32;
     let [min_width, min_height] = fitted.minimum_client;
-    minimum(ctx, vec2(point(min_width.floor()), point(min_height.floor())));
+    minimum(ctx, vec2(point(min_width.floor()), point(min_height.floor())), work);
     if !native.normal || native.moving_or_sizing || ctx.input(|i| i.pointer.any_down()) {
         return;
     }
@@ -62,5 +63,43 @@ pub(crate) fn fit(ctx: &Context, _: &eframe::Frame) {
     let work = Rect { left: 0.0, top: 0.0, width: f64::from(monitor.x), height: f64::from(monitor.y) };
     let units_per_dip = f64::from(native_scale / ctx.pixels_per_point());
     let [width, height] = window_geometry::fit(work, work, [0.0; 2], units_per_dip).minimum_client;
-    minimum(ctx, vec2(width as f32, height as f32));
+    minimum(ctx, vec2(width as f32, height as f32), work);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn narrow_native_minimum_resends_when_the_point_scale_changes() {
+        let ctx = Context::default();
+        let viewport = egui::ViewportId::ROOT;
+        let work = Rect { left: 0.0, top: 0.0, width: 1920.0, height: 1280.0 };
+        let other_work = Rect { left: -1920.0, ..work };
+        for (native, zoom, monitor, expected) in [
+            (2.0, 1.0, work, Some(vec2(1440.0, 1200.0))),
+            (2.0, 1.0, work, None),
+            (1.0, 1.0, work, Some(vec2(720.0, 600.0))),
+            (2.0, 1.0, work, Some(vec2(1440.0, 1200.0))),
+            (2.0, 1.25, work, Some(vec2(1440.0, 1200.0))),
+            (1.0, 1.25, work, Some(vec2(720.0, 600.0))),
+            (1.0, 1.25, work, None),
+            (1.0, 1.25, other_work, Some(vec2(720.0, 600.0))),
+            (1.0, 1.25, other_work, None),
+        ] {
+            ctx.set_zoom_factor(zoom);
+            let mut input = egui::RawInput::default();
+            input.viewports.get_mut(&viewport).unwrap().native_pixels_per_point = Some(native);
+            let mut out = ctx.run_ui(input, |_| minimum(&ctx, vec2(720.0, 600.0) / zoom, monitor));
+            out.textures_delta.clear();
+            let commands: Vec<_> = out.viewport_output[&viewport].commands.iter().filter_map(|cmd| {
+                if let ViewportCommand::MinInnerSize(points) = cmd {
+                    Some(*points * ctx.pixels_per_point())
+                } else {
+                    None
+                }
+            }).collect();
+            assert_eq!(commands, expected.into_iter().collect::<Vec<_>>(), "{native} × {zoom}");
+        }
+    }
 }

@@ -648,13 +648,24 @@ fn strip_ui(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, key: &Thre
         Some(false) => app.browsers.terms.cancel_rename(),
         None => {}
     }
-    if let Some((entry, resp)) = &out.context
-        && let Some(sid) = session_of(*entry)
-    {
-        match (terminal_tab_menu(ui, &p, resp, None), entry) {
-            (Some(pane_view::TerminalTabChoice::Rename), _) => app.browsers.terms.begin_rename(sid),
-            (Some(pane_view::TerminalTabChoice::Close), Entry::Tab(t)) => app.browsers.close(key, *t),
-            _ => {}
+    if let Some((Entry::Tab(tab), resp)) = &out.context {
+        if let Some(sid) = session_of(Entry::Tab(*tab)) {
+            match terminal_tab_menu(ui, &p, resp, None) {
+                Some(pane_view::TerminalTabChoice::Rename) => app.browsers.terms.begin_rename(sid),
+                Some(pane_view::TerminalTabChoice::Close) => app.browsers.close(key, *tab),
+                _ => {}
+            }
+        } else {
+            let menu = ux_side::popup(egui::Popup::context_menu(resp));
+            ux_side::placed(menu, ux_side::menu_anchor(ui.ctx(), resp.rect)).show_surface("pane", |ui| {
+                let rows = [
+                    ux_side::Entry::Item(ux_side::MenuRow::new(pane_view::CLOSE_TAB).id(pane_view::PANE_TAB_CLOSE)),
+                    ux_side::Entry::Scope("pane.tab".into()),
+                ];
+                if ux_side::menu_body(ui, &p, resp.id.with("list"), &rows, pane::MENU_W, resp.id) == Some(0) {
+                    app.browsers.close(key, *tab);
+                }
+            });
         }
     }
     let mut action = None;
@@ -852,8 +863,12 @@ pub(crate) fn tab_strip(
     let pinned_count = usize::from(pin_width > 0.0);
     let scroll_left = left + pin_width;
     let scroll_room = room - pin_width;
+    let whole_tabs = yaac_core::shell_layout::one_view(ui.ctx().content_rect().width()) && scroll_room >= pane::TAB_MIN;
     let active = tabs.iter().position(|tab| tab.id == current).filter(|index| *index >= pinned_count);
-    let measured = active.map(|i| (i - pinned_count, natural_width(&tabs[i])));
+    let measured = active.map(|i| {
+        let width = natural_width(&tabs[i]);
+        (i - pinned_count, if whole_tabs { width.min(scroll_room) } else { width })
+    });
     let widths = pane_view::tab_widths(scroll_room, tabs.len() - pinned_count, measured);
     let mut total = 0.;
     let starts: Vec<_> = widths.iter().map(|&w| {
@@ -920,7 +935,8 @@ pub(crate) fn tab_strip(
                 |(start, width)| (scroll_left + start - offset, width, tab_area));
             ui.set_clip_rect(strip_clip.intersect(viewport));
             let rect = egui::Rect::from_min_size(egui::pos2(x, strip.center().y - row::ONE / 2.), egui::vec2(width, row::ONE));
-            if !rect.intersect(viewport).is_positive() {
+            let full = viewport.expand(0.05).contains_rect(rect);
+            if (whole_tabs && !full) || !rect.intersect(viewport).is_positive() {
                 continue;
             }
             let anchor = tab.id.anchor(view.scope);
@@ -929,10 +945,11 @@ pub(crate) fn tab_strip(
             let close_rect = rect.with_min_x(rect.right() - row::ICON_HIT);
             let tab_forced = ux_side::forced(&anchor);
             let close_forced = ux_side::forced(&close_anchor);
-            let has_focus = ui.memory(|m| m.has_focus(id) || m.has_focus(id.with("close")));
             let selected = tab.id == current || tab_forced.selected;
-            let show_close = tab.closable() && (selected || has_focus || ui.rect_contains_pointer(rect)
-                || tab_forced.hovered || tab_forced.focused || close_forced.hovered || close_forced.focused);
+            // Hover cannot turn a selection target into a close target. A clipped tab
+            // reserves its entire visible hit for selection.
+            let show_close = tab.closable() && tab.id == current && full
+                && rect.width() > 2.0 * row::ICON_HIT;
             let title_hit = if show_close { rect.with_max_x(close_rect.left()) } else { rect };
             let title_hit = if rect.width() > viewport.width() { title_hit.intersect(viewport) } else { title_hit };
             let resp = crate::ux::interact(ui, title_hit, id, egui::Sense::click());
@@ -969,7 +986,7 @@ pub(crate) fn tab_strip(
             } else if resp.clicked() && !editing {
                 out_select = Some(tab.id);
             }
-            if tab.renamable && !editing {
+            if tab.closable() && !editing {
                 let keyboard_menu = resp.has_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::F10));
                 if keyboard_menu {
                     ux_side::set_menu_anchor(ui.ctx(), resp.rect);
@@ -980,7 +997,9 @@ pub(crate) fn tab_strip(
                 if keyboard_menu || resp.secondary_clicked() || resp.context_menu_opened() {
                     out_context = Some((tab.id, resp.clone()));
                 }
-                if resp.double_clicked() || (resp.has_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F2))) {
+                if tab.renamable && (resp.double_clicked()
+                    || (resp.has_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F2))))
+                {
                     out_rename = Some(tab.id);
                 }
             }
@@ -1014,7 +1033,7 @@ pub(crate) fn tab_strip(
             }
 
             let title_left = rect.left() + row::PAD_X + row::SLOT + row::GAP;
-            let text_end = if st.selected && tab.closable() { close_rect.left() - space::S } else { rect.right() - row::PAD_X };
+            let text_end = if show_close { close_rect.left() - space::S } else { rect.right() - row::PAD_X };
             let title_rect = rect.with_min_x(title_left).with_max_x(text_end);
             let title_clip = if show_close { title_rect.with_max_x(text_end.min(close_rect.left())) } else { title_rect };
             let title = if let Some((_, rename)) = renaming.as_mut().filter(|(entry, _)| *entry == tab.id) {
@@ -1037,9 +1056,6 @@ pub(crate) fn tab_strip(
                 let mut close_st = ux::interaction(&close);
                 close_st.focused &= ux_side::last_input_was_key(ui.ctx());
                 let close_st = ux_side::or(close_st, close_forced);
-                if !st.selected {
-                    ui.painter().rect_filled(close_rect, radius::CONTROL, p.hover);
-                }
                 let painted = ux_side::icon_action(ui.painter(), p, close_rect, close_st, icon::CLOSE);
                 ux_side::record_visible(ui, close_anchor, painted);
                 close.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, pane_view::CLOSE_TAB));
@@ -1053,7 +1069,7 @@ pub(crate) fn tab_strip(
 
     if let Some(thumb) = thumb {
         let recent = ui.data(|d| d.get_temp::<f64>(scroll_time)).is_some_and(|time| now - time < 0.6);
-        if ui.rect_contains_pointer(tab_area) || thumb.dragged() || recent || forced_scroll.hovered || forced_scroll.selected {
+        if whole_tabs || ui.rect_contains_pointer(tab_area) || thumb.dragged() || recent || forced_scroll.hovered || forced_scroll.selected {
             let state = yaac_core::design::Interaction {
                 hovered: thumb.contains_pointer() || thumb.dragged() || forced_scroll.hovered,
                 ..Default::default()

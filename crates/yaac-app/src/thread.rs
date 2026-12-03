@@ -885,7 +885,14 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
     // An item gone to, kept in place while the heights around it are measured.
     let mut pinned: Option<(yaac_protocol::ItemId, usize, f32, f32)> = None;
     let dragged_to = ui.ctx().data_mut(|d| d.remove_temp::<f32>(drag_id));
-    let repositioning = jumping || dragged_to.is_some() || app.ui.scroll_end;
+    let layout_changed = !preview && ui.ctx().data_mut(|d| {
+        let id = egui::Id::unique("transcript-layout");
+        let layout = (key.clone(), ui.max_rect(), width);
+        let changed = d.get_temp::<(ThreadKey, Rect, f32)>(id).is_some_and(|prior| prior != layout);
+        d.insert_temp(id, layout);
+        changed
+    });
+    let repositioning = jumping || dragged_to.is_some() || app.ui.scroll_end || layout_changed;
     let forced_offset = app.ui.timeline.force_inset.as_ref().and_then(|anchor| {
         let item = t.index_of(&anchor.item)?;
         let block = bl.iter().position(|b| block_items(b).contains(&item))?;
@@ -977,8 +984,9 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
     let viewport_top = ui.available_rect_before_wrap().top();
     let kinetic = ui.spacing().scroll.kinetic;
     if repositioning {
-        // The scroll area may remember a shorter viewport or a drag's velocity. An
-        // explicit offset takes effect in the newly measured layout without bouncing.
+        // The scroll area may remember the previous layout's bounds and start an
+        // elastic return toward them. Apply the anchored offset without that velocity
+        // when the layout changes or navigation specifies a new position.
         ui.spacing_mut().scroll.kinetic.rubber_band = false;
         ui.spacing_mut().scroll.kinetic.decay_time = 0.0;
     }

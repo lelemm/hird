@@ -245,13 +245,11 @@ fn page_selector(ui: &mut Ui, app: &mut YaacApp, rect: Rect) -> Option<Page> {
     let mut state = ux_side::state(&response, id);
     state.open |= open;
     let p = app.p;
-    ux::row_back(ui.painter(), &p, rect, state);
-    let label_rect = rect.with_min_x(rect.left() + row::PAD_X).with_max_x(rect.right() - row::ICON_HIT);
-    let label = single_line(ui, label_rect, page.label(), text::UI, p.text, false);
-    let icon_center = pos2(rect.right() - row::ICON_HIT / 2.0, rect.center().y);
-    ux::glyph(ui.painter(), icon_center, row::ICON, yaac_core::design::icon::MORE, p.text2);
-    ux::row_front(ui.painter(), &p, rect, state);
-    ux_side::record_visible(ui, id, Anchor { visual: rect, hit: Some(rect), text: Some(label) });
+    ux::paint_selector_plate(ui.painter(), &p, rect, yaac_core::design::sheet::SelectorStyle::S1, state);
+    let field = rect.shrink2(vec2(row::PAD_X, 0.0));
+    let label = single_line(ui, field, yaac_core::settings::PAGE_SELECTOR_LABEL, text::UI, p.text2, false);
+    let value = single_line(ui, field.with_min_x(label.right() + space::S), page.label(), text::UI, p.text, false);
+    ux_side::record_visible(ui, id, Anchor { visual: rect, hit: Some(rect), text: Some(label.union(value)) });
     let mut picked = None;
     if open {
         let mut entries = vec![ux_side::Entry::Scope("settings.pages".into())];

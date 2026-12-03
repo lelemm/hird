@@ -19,6 +19,8 @@ pub mod skills;
 pub mod targets_page;
 
 /// The settings pages.
+pub const PAGE_SELECTOR_LABEL: &str = "Page";
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Page {
     /// Targets (13).

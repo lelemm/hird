@@ -285,6 +285,8 @@ pub(crate) struct UiState {
     pub dismissed: BTreeSet<TargetId>,
     pub focus_search: bool,
     pub sidebar_drawer: Option<crate::sidebar::Drawer>,
+    /// The preceding shell pass presented the inline sidebar.
+    pub sidebar_was_inline: bool,
     pub focus_composer: bool,
     pub rename: Option<(ThreadKey, String)>,
     pub create_project: Option<CreateProject>,
@@ -475,6 +477,7 @@ impl UiState {
             dismissed: BTreeSet::new(),
             focus_search: false,
             sidebar_drawer: None,
+            sidebar_was_inline: false,
             focus_composer: false,
             rename: None,
             create_project: None,
@@ -3463,6 +3466,9 @@ impl YaacApp {
             Some(sz) => egui::Rect::from_min_size(ui.max_rect().min, sz),
             None => ui.max_rect(),
         };
+        if self.surface() == Surface::Shell {
+            crate::sidebar::fit_drawer(self, &ctx, window.width());
+        }
         crate::preview_ui::fit_window(&ctx, self, window.width());
         // The keyboard gate: while a dialog is open, nothing but the dialog gets the keyboard.
         crate::ux_dialog::hold_keys(&ctx, &self.requested_dialogs());
@@ -3487,9 +3493,6 @@ impl YaacApp {
         let caption = crate::titlebar::layout(window, self, update_caption.is_some());
         crate::titlebar::drag_area(ui, window, &caption);
         let surface = self.surface();
-        if window.width() >= yaac_core::design::shell::SIDEBAR_INLINE_FROM {
-            crate::sidebar::widen_drawer(self, &ctx);
-        }
         let rest = egui::Rect::from_min_max(egui::pos2(window.left(), (window.top() + caption.height).min(window.bottom())), window.max);
         let mut card_update = None;
         let previewing = if surface == Surface::ChooseHub {
@@ -5463,6 +5466,11 @@ pub(crate) mod tests {
             let search = anchors["sidebar.search"].hit.unwrap();
             assert_eq!(drawer, egui::Rect::from_min_max(egui::pos2(0.0, 40.0), egui::pos2(280.0, 600.0)));
             assert!(drawer.contains_rect(search));
+            let regions = crate::anchors::regions(&ctx);
+            assert_eq!(regions["sidebar"].width(), yaac_core::strip::STRIP_WIDTH);
+            assert_eq!(regions["sidebar-drawer"], drawer);
+            assert_eq!(crate::anchors::owner("sidebar.search", &regions), Some("sidebar-drawer"));
+            assert_eq!(crate::anchors::foreground(&ctx).surfaces["sidebar.drawer"].policy, crate::anchors::OverlayPolicy::Transient);
             assert!(ctx.memory(|m| m.has_focus(crate::sidebar::search_field_id())));
             keys(&ctx, &mut app, vec![egui::Event::Text("billing".into())]);
             assert_eq!(app.ui.search, "billing");

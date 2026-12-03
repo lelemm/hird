@@ -866,6 +866,158 @@ fn narrow_conversation_remains_clickable_while_other_tabs_scroll() {
 }
 
 #[test]
+fn narrow_transcript_restores_the_exact_reading_offset_after_a_resize_round_trip() {
+    for theme in [crate::theme::ThemeChoice::Dark, crate::theme::ThemeChoice::Light] {
+        for (start, other) in [(960.0, 960.0), (960.0, 959.0), (999.0, 1000.0)] {
+            let ctx = egui::Context::default();
+            let mut app = narrow_fixture(&ctx, "25@budget");
+            app.ui.theme = theme;
+            let settle = |app: &mut YaacApp, width, passes| {
+                app.ui.layout_size = Some(vec2(width, 600.0));
+                for _ in 0..passes { narrow_frame(&ctx, app, vec![]); }
+            };
+            let reading = |app: &YaacApp| app.ui.history.current().and_then(|entry| entry.anchor.clone()).expect("reading position");
+            app.ui.focus_card = None;
+            app.ui.scroll_to = None;
+            app.ui.scroll_end = false;
+            app.ui.timeline.force_inset = Some(yaac_core::history::Anchor { item: "p2".into(), offset: 134.0 });
+            settle(&mut app, start, 8);
+            app.ui.timeline.force_inset = None;
+            settle(&mut app, start, 4);
+            let original = reading(&app);
+            assert_eq!(original.item.as_str(), "p2");
+            assert!((original.offset - 134.0).abs() < 0.05, "{start}: {original:?}");
+            settle(&mut app, other, 8);
+            settle(&mut app, start, 8);
+            let returned = reading(&app);
+            assert_eq!(returned.item, original.item, "{start} → {other} → {start}");
+            assert!((returned.offset - original.offset).abs() < 0.05,
+                "{start} → {other} → {start}: {original:?} became {returned:?}");
+        }
+    }
+}
+
+#[test]
+fn narrow_tab_clicks_select_at_the_right_edge_without_closing_any_tab() {
+    for width in [720.0, 864.0, 959.0] {
+        for count in [4, 8, 20] {
+            let ctx = egui::Context::default();
+            let mut app = app(&ctx);
+            crate::screenshot::setup(&mut app, "narrow-720x600-browser-update");
+            app.ui.layout_size = Some(vec2(width, 600.0));
+            let thread = threads::orchestrator();
+            for i in 4..count {
+                let added = app.browsers.insert(&thread);
+                app.browsers.tab_mut(&thread, added).unwrap().title = format!("Workspace tab {}", i + 1);
+            }
+            let tab_ids = |app: &YaacApp| app.browsers.areas[&thread].tabs.iter().map(|tab| tab.id).collect::<Vec<_>>();
+            let expected = tab_ids(&app);
+            assert_eq!(expected.len(), count);
+            for _ in 0..8 {
+                app.pump_demo();
+                narrow_frame(&ctx, &mut app, vec![]);
+            }
+            let pinned = hit(&ctx, "pane.tab.chat");
+            narrow_tab_to_anchor(&ctx, &mut app, "pane.tab.chat", false);
+            for (i, next) in expected.iter().enumerate() {
+                narrow_key(&ctx, &mut app, Key::ArrowRight, Modifiers::NONE);
+                let id = format!("pane.tab.{next}");
+                let state = anchors::snapshot(&ctx);
+                audit_tab_targets(&ctx, &format!("{width} × {count}"));
+                assert_eq!(hit(&ctx, "pane.tab.chat"), pinned);
+                let response = focused_control(&ctx);
+                let target = state[&id].hit.unwrap();
+                assert_eq!(response.rect, target, "{width} × {count}: tab {i} ({next})");
+                assert!(app.browsers.areas[&thread].chat || app.browsers.areas[&thread].active != *next);
+                assert!(!drawn(&ctx, &format!("{id}.close")));
+                let at = Pos2::new(target.right() - 12.0, target.center().y);
+                narrow_frame(&ctx, &mut app, vec![Event::PointerMoved(at)]);
+                assert_eq!(hit(&ctx, &id), target, "hover keeps the select hit");
+                assert!(!drawn(&ctx, &format!("{id}.close")));
+                narrow_click(&ctx, &mut app, at);
+                assert_eq!(app.browsers.areas[&thread].active, *next);
+                assert!(!app.browsers.areas[&thread].chat);
+                assert_eq!(tab_ids(&app), expected, "primary click must select without closing");
+                audit_tab_targets(&ctx, &format!("{width} × {count} selected"));
+            }
+
+            // The context menu keeps Close available from the keyboard on an inactive tab.
+            narrow_key(&ctx, &mut app, Key::ArrowLeft, Modifiers::NONE);
+            narrow_key(&ctx, &mut app, Key::F10, Modifiers::SHIFT);
+            assert!(drawn(&ctx, "menu.item.pane.tab.close"));
+            narrow_key(&ctx, &mut app, Key::Enter, Modifiers::NONE);
+            let mut remaining = expected;
+            remaining.remove(count - 2);
+            assert_eq!(tab_ids(&app), remaining);
+        }
+    }
+}
+
+fn audit_tab_targets(ctx: &egui::Context, case: &str) {
+    use yaac_core::design::{pane, row};
+    let state = anchors::snapshot(ctx);
+    for (id, tab) in state.iter().filter(|(id, _)| {
+        id.strip_prefix("pane.tab.").is_some_and(|suffix| suffix == "chat" || suffix.parse::<u64>().is_ok())
+    }) {
+        assert!(tab.visual.width() >= pane::TAB_MIN - 0.05, "{case} {id}: {:?}", tab.visual);
+        let select = tab.hit.expect("a visible tab has a select hit");
+        if let Some(close) = state.get(&format!("{id}.close")).and_then(|anchor| anchor.hit) {
+            assert_eq!(close.size(), Vec2::splat(row::ICON_HIT));
+            assert!(select.width() > close.width() && !select.intersect(close).is_positive(),
+                "{case} {id} has no separate selection hit");
+            assert!(tab.visual.contains_rect(close));
+        }
+    }
+}
+
+#[test]
+fn narrow_search_edits_the_same_text_and_caret_on_the_first_frame_after_each_crossing() {
+    let ctx = egui::Context::default();
+    let mut app = app(&ctx);
+    crate::screenshot::setup(&mut app, "narrow-1000-inline");
+    let field = crate::sidebar::search_field_id();
+    let saved = app.ui.sidebar;
+    assert!(!saved.collapsed);
+    ctx.memory_mut(|m| m.request_focus(field));
+    app.ui.layout_size = Some(vec2(999.0, 600.0));
+    narrow_frame(&ctx, &mut app, vec![]);
+    assert!(app.ui.sidebar_drawer.is_none(), "stale focus alone does not open a drawer");
+    app.ui.layout_size = Some(vec2(1000.0, 600.0));
+    for _ in 0..8 {
+        app.pump_demo();
+        narrow_frame(&ctx, &mut app, vec![]);
+    }
+    ctx.memory_mut(|m| m.surrender_focus(field));
+    app.ui.layout_size = Some(vec2(999.0, 600.0));
+    narrow_frame(&ctx, &mut app, vec![]);
+    assert!(app.ui.sidebar_drawer.is_none(), "resizing elsewhere does not open the drawer");
+    app.ui.layout_size = Some(vec2(1000.0, 600.0));
+    narrow_frame(&ctx, &mut app, vec![]);
+    narrow_click(&ctx, &mut app, hit(&ctx, "sidebar.search").center());
+    assert_eq!(focused_control(&ctx).id, field);
+    narrow_frame(&ctx, &mut app, vec![Event::Text("bilng".into())]);
+    assert_eq!(app.ui.search, "bilng");
+    for _ in 0..2 { narrow_key(&ctx, &mut app, Key::ArrowLeft, Modifiers::NONE); }
+    let caret = || egui::TextEdit::load_state(&ctx, field).unwrap().cursor.char_range().unwrap().primary.index.0;
+    assert_eq!(caret(), 3);
+
+    app.ui.layout_size = Some(vec2(999.0, 600.0));
+    narrow_frame(&ctx, &mut app, vec![Event::Text("l".into())]);
+    assert!(app.ui.sidebar_drawer.is_some());
+    assert_eq!(focused_control(&ctx).id, field);
+    assert_eq!(app.ui.search, "billng");
+    assert_eq!(caret(), 4);
+
+    app.ui.layout_size = Some(vec2(1000.0, 600.0));
+    narrow_frame(&ctx, &mut app, vec![Event::Text("i".into())]);
+    assert!(app.ui.sidebar_drawer.is_none());
+    assert_eq!(focused_control(&ctx).id, field);
+    assert_eq!(app.ui.search, "billing");
+    assert_eq!(caret(), 5);
+    assert_eq!((app.ui.sidebar.width, app.ui.sidebar.collapsed), (saved.width, saved.collapsed));
+}
+
+#[test]
 fn narrow_panel_terminal_switches_views_without_replacing_the_session() {
     let ctx = egui::Context::default();
     let mut app = app(&ctx);
@@ -1442,7 +1594,7 @@ fn shell_compaction_markers_show_the_boundary_tooltip_and_jump_to_the_exact_item
     assert!(!snapshot.contains_key("timeline.tooltip"));
     assert_eq!(snapshot[marker].visual.size(), vec2(5.0, 3.0));
     let at = snapshot[marker].visual.center();
-    let mut input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, crate::DESKTOP_MIN_INNER_SIZE.into())),
+    let mut input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, crate::DESKTOP_SPLIT_FIXTURE_SIZE.into())),
         events: vec![Event::PointerMoved(at)], ..Default::default() };
     eframe::App::raw_input_hook(&mut app, &ctx, &mut input);
     let mut frame = eframe::Frame::_new_kittest();
