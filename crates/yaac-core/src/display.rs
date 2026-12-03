@@ -202,7 +202,12 @@ pub struct InUse {
 
 /// "In use: Direct3D 12 (WARP, software) · fell back because …".
 pub fn in_use_line(u: &InUse, host: Host) -> String {
-    let name = match (u.renderer, &u.backend) {
+    format!("In use: {}", in_use_description(u, host))
+}
+
+/// The current renderer and any fallback, for a row that already has a label.
+pub fn in_use_description(u: &InUse, host: Host) -> String {
+    let mut line = match (u.renderer, &u.backend) {
         (Renderer::Software, _) if host == Host::Windows => "Direct3D 12 (WARP, software)".to_owned(),
         (Renderer::Software, Some(b)) => format!("{b} (software)"),
         (Renderer::Auto, Some(b)) => b.clone(),
@@ -214,7 +219,6 @@ pub fn in_use_line(u: &InUse, host: Host) -> String {
             s
         }
     };
-    let mut line = format!("In use: {name}");
     if let Some(a) = u.adapter.as_deref().filter(|a| !a.is_empty() && !(u.renderer == Renderer::Software && host == Host::Windows)) {
         line.push_str(&format!(" · {a}"));
     }
