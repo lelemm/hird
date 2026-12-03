@@ -1888,6 +1888,78 @@ fn shell_composer_editor_click_and_binding_focus_the_open_draft() {
 }
 
 #[test]
+fn shell_mesh_spawn_uses_the_requested_worker_instance_through_completion() {
+    use yaac_protocol::{AgentCallOutcome, AgentRef, ItemBody, ItemStatus};
+
+    for (scene, parent, child, expected) in [
+        ("feedback-1280-spawn-from-claude", threads::billing(), threads::fix(), "codex"),
+        ("feedback-1280-spawn-from-codex", threads::orchestrator(), threads::billing(), "claude"),
+    ] {
+        let ctx = egui::Context::default();
+        let mut app = app(&ctx);
+        crate::screenshot::setup(&mut app, scene);
+        let id = "feedback-spawn".into();
+        for _ in 0..3 { narrow_frame(&ctx, &mut app, vec![]); }
+        assert!(drawn(&ctx, "transcript.row.feedback-spawn.agent.0.logo"), "{scene}");
+        let state = &mut app.client.state;
+        assert_ne!(state.provider_of(&parent).unwrap().kind.as_str(), expected);
+        assert_eq!(state.provider_of(&child).unwrap().kind.as_str(), expected);
+        let mut item = state.transcripts[&parent].item(&id).unwrap().clone();
+        let project = |state: &yaac_core::state::AppState, item: &yaac_protocol::Item| {
+            let map = yaac_core::attention::AttentionMap::compute(state);
+            let (_, call) = yaac_core::agentcall::of(item).unwrap();
+            yaac_core::agentcall::line(state, &map, &parent, state.transcripts.get(&parent), item, call)
+        };
+        let pending = project(state, &item);
+        assert_eq!(pending.lead, "Starting");
+        assert_eq!(pending.pills[0].kind.as_deref(), Some(expected));
+        assert!(pending.pills[0].key.is_none());
+        assert!(!pending.pills[0].starting);
+
+        item.status = ItemStatus::Completed;
+        let ItemBody::ToolCall(tool) = &mut item.body else { unreachable!() };
+        let call = tool.agent_call.as_mut().unwrap();
+        call.outcome = Some(AgentCallOutcome::Started);
+        call.peers = vec![AgentRef { address: Some(child.address()), ..Default::default() }];
+        let child_record = state.threads.remove(&child).unwrap();
+        let started = project(state, &item);
+        assert_eq!(started.lead, "Started");
+        assert_eq!(started.pills[0].kind.as_deref(), Some(expected), "the result can precede the index update");
+        assert!(started.pills[0].key.is_none());
+        assert!(state.threads.insert(child.clone(), child_record).is_none());
+        state.threads.get_mut(&child).unwrap().summary.spawned_by = Some(parent.address());
+        let indexed = project(state, &item);
+        assert_eq!(indexed.pills[0].kind.as_deref(), Some(expected));
+        assert_eq!(indexed.pills[0].key.as_ref(), Some(&child));
+        let map = yaac_core::attention::AttentionMap::compute(state);
+        let panel = yaac_core::agents::agents_panel(state, &map, &parent).unwrap();
+        let worker = panel.workers.iter().find(|r| r.key.as_ref() == Some(&child)).unwrap();
+        assert_eq!(worker.kind.as_deref(), Some(expected));
+        let transcript = state.transcripts.get_mut(&parent).unwrap();
+        transcript.upsert(item, transcript.revision + 1);
+        for _ in 0..3 { narrow_frame(&ctx, &mut app, vec![]); }
+        assert!(anchors::snapshot(&ctx)["transcript.row.feedback-spawn.agent.0"].hit.is_some());
+    }
+}
+
+#[test]
+fn shell_unresolved_mesh_spawn_uses_a_neutral_starting_mark() {
+    let ctx = egui::Context::default();
+    let mut app = app(&ctx);
+    crate::screenshot::setup(&mut app, "feedback-1280-spawn-unresolved");
+    let parent = threads::billing();
+    let state = &app.client.state;
+    let transcript = &state.transcripts[&parent];
+    let item = transcript.item(&"feedback-spawn".into()).unwrap();
+    let (_, call) = yaac_core::agentcall::of(item).unwrap();
+    let map = yaac_core::attention::AttentionMap::compute(state);
+    let pending = yaac_core::agentcall::line(state, &map, &parent, Some(transcript), item, call);
+    assert_eq!(pending.lead, "Starting");
+    assert!(pending.pills[0].kind.is_none());
+    assert!(pending.pills[0].starting);
+}
+
+#[test]
 fn shell_composer_editor_uses_the_full_card_height_and_accepts_clicks_near_the_bottom() {
     use yaac_core::design::{scroll, space, text};
 

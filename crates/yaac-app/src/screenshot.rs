@@ -79,6 +79,9 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("feedback-1280-code-prose", "user-code-prose"),
     ("feedback-1280-code-languages", "agent-code-languages"),
     ("feedback-1280-glyphs", "transcript-symbols"),
+    ("feedback-1280-spawn-from-claude", "spawn-from-claude"),
+    ("feedback-1280-spawn-from-codex", "spawn-from-codex"),
+    ("feedback-1280-spawn-unresolved", "spawn-unresolved"),
     ("feedback-1280-live-pill", "worker-states"),
     ("feedback-1920-request", "chat-width"),
     ("feedback-2560-request", "chat-width"),
@@ -907,7 +910,46 @@ fn compaction_fixture(app: &mut YaacApp, scene: &str) {
     app.ui.timeline.force_hover = scene.ends_with("@hover").then_some(1);
 }
 
+fn spawn_fixture(app: &mut YaacApp, id: &str) {
+    use serde_json::json;
+    setup(app, "90");
+    let codex = threads::orchestrator();
+    let claude = threads::billing();
+    let (parent, child, wrapped) = if id.ends_with("from-codex") { (codex, claude, true) } else { (claude, threads::fix(), false) };
+    app.open(&parent, None);
+    let instance = app.client.state.summary(&child).unwrap().instance.as_str();
+    let target = app.client.state.target_name(&child.target);
+    let task = "Check the API migration and report what still needs review.";
+    let title = "Review the migration";
+    let mut args = json!({"title": title, "text": task, "target": target});
+    if !id.ends_with("unresolved") {
+        args["instance"] = json!(instance);
+    }
+    let input = if wrapped {
+        json!({"server":"yaac","tool":"spawn_thread","arguments":args})
+    } else {
+        args["name"] = json!("mcp__yaac__spawn_thread");
+        args
+    };
+    let item: yaac_protocol::Item = serde_json::from_value(json!({
+        "id":"feedback-spawn","turnId":"feedback-spawn","status":"inProgress","kind":"toolCall",
+        "tool":"mcp","title":"Starting a thread","input":input,
+        "agentCall":{"kind":"spawn","target":target,"title":title,"text":task},
+    })).expect("live-shaped spawn call");
+    let transcript = app.client.state.transcripts.get_mut(&parent).expect("parent fixture");
+    transcript.replace_all(vec![item], transcript.revision + 1);
+    transcript.prompts = None;
+    app.ui.expansion.toggle_line(&parent, &"feedback-spawn".into());
+    app.ui.scroll_to = None;
+    app.ui.scroll_end = true;
+    app.ui.layout_size = scene_size(id).map(Into::into);
+}
+
 pub(crate) fn setup(app: &mut YaacApp, id: &str) {
+    if id.starts_with("feedback-1280-spawn-") {
+        spawn_fixture(app, id);
+        return;
+    }
     if let Some((_, variant)) = id.strip_prefix("narrow-").and_then(|rest| rest.split_once('-')) {
         let base = match variant {
             "browser" | "browser-update" => "pane-wide-browser",

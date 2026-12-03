@@ -147,8 +147,12 @@ pub(crate) const INLINE_NAME_INSET: f32 = INLINE_LOGO + space::XS;
 pub(crate) fn inline_logo(
     ui: &egui::Ui, p: &Palette, agent: &yaac_core::agentcall::InlineAgent, name: &str, logo: Rect, anchor: &str,
 ) {
-    harness_mark(ui.painter(), logo.center(), INLINE_LOGO, agent.kind.as_deref(),
-        agent.provider.as_deref().or(Some(name)), agent.finished, p);
+    if agent.starting {
+        crate::ux::glyph(ui.painter(), logo.center(), INLINE_LOGO, icon::WAITING, p.text2);
+    } else {
+        harness_mark(ui.painter(), logo.center(), INLINE_LOGO, agent.kind.as_deref(),
+            agent.provider.as_deref().or(Some(name)), agent.finished, p);
+    }
     crate::ux_side::record_visible(ui, format!("{anchor}.logo"), crate::anchors::Anchor {
         visual: logo, hit: None, text: None,
     });
