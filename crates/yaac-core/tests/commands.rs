@@ -109,6 +109,7 @@ const CATALOGUE: &[(&str, &[&str])] = &[
     ("Cycle full-screen tabs", &["cycle-fullscreen-tabs"]),
     ("Dock / undock the agents panel", &["dock"]),
     ("Grouping: machine / project / worktree", &["grouping"]),
+    ("Show or hide discovered sessions…", &["discovered-sessions"]),
     ("Order: last message / A → Z / Z → A", &["order"]),
     ("Keep unseen at the top on / off", &["unseen-first"]),
     ("Keep needs-you at the top on / off", &["needs-first"]),
