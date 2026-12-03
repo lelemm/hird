@@ -109,6 +109,17 @@ export interface NativeArchiveMember {
   openReason: string | null;
 }
 
+/** Native Delete scope and the independent observations it must reconcile. */
+export interface NativeDeleteMember extends NativeArchiveMember {
+  /** Null only for adapters whose authoritative store has no separate file footprint. */
+  footprint: import("./delete-footprint.js").DeleteFootprint | null;
+}
+
+export interface NativeDeleteObservation {
+  disposition: "removed" | "unchanged" | "partial";
+  detail?: string;
+}
+
 export interface ThreadPage {
   threads: NativeThreadInfo[];
   /** Next page; absent or null on the last page. */
@@ -505,6 +516,12 @@ export interface HarnessProvider {
   /** Inspect the native scope of archive and unarchive without publishing it. An
    * incomplete or unverifiable provider response rejects instead of truncating. */
   inspectArchiveScope?(root: NativeId, archive: boolean): Promise<NativeArchiveMember[]>;
+  /** Complete native deletion membership, including immutable preflight file evidence. */
+  inspectDeleteScope?(root: NativeId): Promise<NativeDeleteMember[]>;
+  /** Independent native identity and artifact read-back. Failures throw and stay unknown. */
+  observeDelete?(member: NativeDeleteMember): Promise<NativeDeleteObservation>;
+  /** Sample the measured Delete layout, including volumes of already settled steps. */
+  deleteSpace?(members: readonly NativeId[]): Promise<import("../session/retention-space.js").ArchiveSpaceSample[]>;
   /** Sample space on the exact volume(s) the native archive can write. */
   archiveSpace?(members: readonly NativeId[]): Promise<import("../session/retention-space.js").ArchiveSpaceSample[]>;
   /** Release only YAAC's own idle native views once the family is reserved. */

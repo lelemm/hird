@@ -45,6 +45,7 @@ import { ClaudeCommands, claudeCommandLogs } from "./commands.js";
 import { Emitter } from "../../util/emitter.js";
 import { readJson, sha256Hex, writeJsonAtomic } from "../../util/fsx.js";
 import { allocatedBytes, sampleArchiveSpace } from "../../session/retention-space.js";
+import { captureDeleteFootprint, classifyDelete } from "../delete-footprint.js";
 import type {
   ExternalControl,
   ForkOptions,
@@ -52,6 +53,8 @@ import type {
   ItemPage,
   MeshHooks,
   NativeArchiveMember,
+  NativeDeleteMember,
+  NativeDeleteObservation,
   NativeId,
   NativeThreadInfo,
   PageRequest,
@@ -2448,6 +2451,70 @@ export class ClaudeProvider implements HarnessProvider {
         };
       }),
     ];
+  }
+
+  private deleteTranscriptPath(projects: string, session: string): string {
+    if (!/^[0-9a-f-]{36}$/i.test(session)) throw new Error("Claude Code did not identify a native local session.");
+    const paths: string[] = [];
+    for (const directory of fs.readdirSync(projects, { withFileTypes: true })) {
+      if (!directory.isDirectory()) continue;
+      const transcript = path.join(projects, directory.name, `${session}.jsonl`);
+      try {
+        if (!fs.lstatSync(transcript).isFile()) throw new Error("A Claude Code transcript is not an ordinary file.");
+        paths.push(transcript);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      }
+    }
+    if (paths.length !== 1) throw new Error("Claude Code did not identify exactly one native local transcript.");
+    return paths[0]!;
+  }
+
+  async inspectDeleteScope(root: NativeId): Promise<NativeDeleteMember[]> {
+    const members = await this.inspectArchiveScope(root);
+    const projects = fs.realpathSync(path.join(this.configDir, "projects"));
+    const transcript = this.deleteTranscriptPath(projects, root);
+    const sessionDirectory = path.join(path.dirname(transcript), root);
+    const parentFootprint = captureDeleteFootprint(projects, [transcript, sessionDirectory]);
+    const listed = new Map(members.flatMap((member) => {
+      const child = parseSubagentNative(member.info.native);
+      return child ? [[child.agentId, member] as const] : [];
+    }));
+    const observed = new Map<string, string>();
+    for (const file of parentFootprint.entries) {
+      if (file.identity?.kind !== "file") continue;
+      const agent = /^agent-(.+)\.jsonl$/.exec(path.basename(file.name))?.[1];
+      if (!agent) continue;
+      if (observed.has(agent) || !listed.has(agent)) {
+        throw new Error("Claude Code has native subagent files outside the verified Delete membership.");
+      }
+      observed.set(agent, path.join(projects, file.name));
+    }
+    if (observed.size !== listed.size) throw new Error("Claude Code could not map every subagent to this session's native files.");
+    return members.map((member) => {
+      const child = parseSubagentNative(member.info.native);
+      const file = child ? observed.get(child.agentId)! : null;
+      const footprint = file ? captureDeleteFootprint(projects, [file, file.replace(/\.jsonl$/, ".meta.json")]) : parentFootprint;
+      // The SDK only supports deleting the native root. It takes the
+      // subagent directory with it, so this is one reviewed cascade.
+      return { ...member, footprint };
+    });
+  }
+
+  async observeDelete(member: NativeDeleteMember): Promise<NativeDeleteObservation> {
+    if (!member.footprint || fs.realpathSync(path.join(this.configDir, "projects")) !== member.footprint.store) {
+      throw new Error("The reviewed Claude Code store changed before read-back.");
+    }
+    const native = await this.lookupThread(member.info.native);
+    if (native && (native.native !== member.info.native || native.createdAt !== member.info.createdAt
+      || (native.parent ?? null) !== (member.info.parent ?? null))) {
+      throw new Error("A different Claude Code session or ancestry appeared during Delete read-back.");
+    }
+    return classifyDelete(member.footprint, native !== null);
+  }
+
+  deleteSpace(members: readonly NativeId[]) {
+    return this.archiveSpace(members);
   }
 
   async archiveSpace(members: readonly NativeId[]) {
