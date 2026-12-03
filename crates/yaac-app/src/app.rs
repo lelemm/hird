@@ -4540,10 +4540,15 @@ pub(crate) mod tests {
         })
     }
 
-    fn reveal_parser(app: &mut YaacApp) {
+    fn reveal_dialog_rows(app: &mut YaacApp) {
         app.ui.sidebar_discovery.projects_open = true;
-        let section = yaac_core::sidebar::section_of(&app.client.state, app.ui.grouping, &threads::parser()).expect("parser's project");
-        app.ui.sidebar_discovery.revealed_sections.insert(section);
+        for key in [threads::parser(), threads::handshake()] {
+            let state = &app.client.state;
+            let section = state.project_of(&key).map(|project| format!("g|p:{}", project.id))
+                .or_else(|| yaac_core::sidebar::section_of(state, app.ui.grouping, &key))
+                .expect("dialog test row has a section");
+            app.ui.sidebar_discovery.revealed_sections.insert(section);
+        }
     }
 
     /// Review 2, round 5: assistive actions are scoped to the open dialog, as the pointer is.
@@ -4555,7 +4560,7 @@ pub(crate) mod tests {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         let mut app = demo_app(&ctx);
-        reveal_parser(&mut app);
+        reveal_dialog_rows(&mut app);
         app.apply(vec![Action::Open(threads::fix())]);
         keys(&ctx, &mut app, vec![]);
         let parser = threads::parser();
@@ -4595,7 +4600,7 @@ pub(crate) mod tests {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         let mut app = demo_app(&ctx);
-        reveal_parser(&mut app);
+        reveal_dialog_rows(&mut app);
         let fix = threads::fix();
         app.apply(vec![Action::Open(fix.clone())]);
         keys(&ctx, &mut app, vec![]);
@@ -4646,7 +4651,7 @@ pub(crate) mod tests {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         let mut app = demo_app(&ctx);
-        reveal_parser(&mut app);
+        reveal_dialog_rows(&mut app);
         let fix = threads::fix();
         let parser = threads::parser();
         let sid = pending_paste(&mut app, &parser);
@@ -4843,7 +4848,7 @@ pub(crate) mod tests {
         let ctx = egui::Context::default();
         crate::anchors::enable(true);
         let mut app = demo_app(&ctx);
-        reveal_parser(&mut app);
+        reveal_dialog_rows(&mut app);
         let fix = threads::fix();
         app.apply(vec![Action::Open(fix.clone())]);
         keys(&ctx, &mut app, vec![]);
@@ -4887,7 +4892,7 @@ pub(crate) mod tests {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         let mut app = demo_app(&ctx);
-        reveal_parser(&mut app);
+        reveal_dialog_rows(&mut app);
         let fix = threads::fix();
         app.apply(vec![Action::Open(fix.clone()), Action::OpenDelete(threads::users())]);
         keys(&ctx, &mut app, vec![]);
@@ -4915,7 +4920,7 @@ pub(crate) mod tests {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         let mut app = demo_app(&ctx);
-        reveal_parser(&mut app);
+        reveal_dialog_rows(&mut app);
         app.apply(vec![Action::Open(threads::fix()), Action::OpenMute(threads::billing(), false)]);
         if let Some(d) = app.ui.mute.as_mut() {
             d.choose("kind", yaac_core::mute::KIND_UNTIL);
