@@ -761,9 +761,13 @@ pub(crate) fn tab_strip(
     if let Some(i) = active {
         let padding = row::PAD_X * 2. + row::SLOT + row::GAP
             + if tabs[i].closable() { row::ICON_HIT } else { 0. };
-        let need = (ux_side::width(ui, &tabs[i].title, selected_font) + padding).min(TAB_MAX);
+        // The selected tab may use spare width, keeping every other tab at least 110.
+        // If even the minimums overflow, retain that width and let the strip scroll.
+        let others = tabs.len().saturating_sub(1) as f32;
+        let maximum = (room - others * TAB_MIN).clamp(TAB_MIN, TAB_MAX);
+        let need = (ux_side::width(ui, &tabs[i].title, selected_font) + padding).min(maximum);
         if need > widths[i] {
-            let remaining = ((room - need) / tabs.len().saturating_sub(1).max(1) as f32)
+            let remaining = ((room - need) / others.max(1.))
                 .clamp(TAB_MIN, TAB_MAX).floor();
             widths.fill(remaining);
             widths[i] = need;
@@ -802,7 +806,7 @@ pub(crate) fn tab_strip(
         }
     }
 
-    let scroll_anchor = format!("{prefix}.strip.scrollbar");
+    let scroll_anchor = format!("{prefix}.tabs.scroll");
     let forced_scroll = ux_side::forced(&scroll_anchor);
     let scroll_hit = tab_area.with_min_y(tab_area.bottom() - scroll::THUMB_DRAG);
     let thumb = (max_off > 0. && view_w > 0.).then(|| {

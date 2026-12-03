@@ -207,6 +207,7 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("pane-narrow-diff", "pane"),
     ("pane-narrow-many-tabs", "pane"),
     ("pane-narrow-many-tabs@scroll", "pane"),
+    ("pane-narrow-many-tabs@scroll-hover", "pane"),
     ("pane-narrow-full-chat", "pane"),
     ("pane-narrow-full-browser", "pane"),
     ("pane-docked-split", "pane"),
@@ -554,9 +555,9 @@ fn setup(app: &mut YaacApp, id: &str) {
             };
             crate::ux_side::set_forced(vec![(anchor.to_owned(), state)]);
         }
-        "pane-narrow-many-tabs@scroll" | "term-panel-open@hover" => {
-            let anchor = if variant.starts_with("pane-") { "pane.strip.scrollbar" } else { "terminal.panel.add" };
-            let state = yaac_core::design::Interaction { hovered: true, ..Default::default() };
+        "pane-narrow-many-tabs@scroll" | "pane-narrow-many-tabs@scroll-hover" | "term-panel-open@hover" => {
+            let anchor = if variant.starts_with("pane-") { "pane.tabs.scroll" } else { "terminal.panel.add" };
+            let state = yaac_core::design::Interaction { hovered: variant.ends_with("hover"), selected: variant.ends_with("@scroll"), ..Default::default() };
             crate::ux_side::set_forced(vec![(anchor.to_owned(), state)]);
         }
         _ => {}
