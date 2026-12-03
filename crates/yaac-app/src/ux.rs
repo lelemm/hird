@@ -586,6 +586,12 @@ pub(crate) fn button_size(ui: &Ui, b: &ButtonText<'_>) -> Vec2 {
 
 /// Paints a button in `rect` (its size from [`button_size`]).
 pub(crate) fn paint_button(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, b: &ButtonText<'_>) -> Painted {
+    paint_button_wrapped(ui, p, rect, st, b, None)
+}
+
+/// As [`paint_button`], its label laid out to `wrap` wide when given (a label wider than the
+/// room the button has wraps inside it rather than widening its card).
+fn paint_button_wrapped(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, b: &ButtonText<'_>, wrap: Option<f32>) -> Painted {
     let painter = ui.painter();
     let filled = b.variant == ButtonVariant::Primary && !st.disabled;
     let (fill, fg, hint_c) = if b.variant == ButtonVariant::Primary {
@@ -625,7 +631,15 @@ pub(crate) fn paint_button(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, b:
     }
     let lh = text::UI.line;
     let top = rect.center().y - lh / 2.0;
-    let tr = put(painter, galley(ui, b.label, button_font(b.variant), fg), rect.left() + control::PAD_X, top, lh, fg);
+    let tr = match wrap {
+        Some(w) => {
+            let g = ui.fonts_mut(|f| f.layout(b.label.to_owned(), button_font(b.variant), fg, w));
+            let r = Rect::from_min_size(pos2(rect.left() + control::PAD_X, rect.center().y - g.size().y / 2.0), g.size());
+            painter.galley(r.min, g, fg);
+            r
+        }
+        None => put(painter, galley(ui, b.label, button_font(b.variant), fg), rect.left() + control::PAD_X, top, lh, fg),
+    };
     if let Some(h) = b.hint {
         if h == RETURN {
             glyph(painter, pos2(tr.right() + row::GAP + text::CAPTION.size / 2.0, rect.center().y), text::CAPTION.size, icon::RETURN, hint_c);
@@ -648,12 +662,21 @@ pub(crate) fn paint_button(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, b:
 /// A button laid out in `ui`, with its state from the response.
 #[allow(dead_code, reason = "production screens move to it scene by scene")]
 pub(crate) fn button(ui: &mut Ui, p: &Palette, b: &ButtonText<'_>, enabled: bool) -> Response {
-    let size = button_size(ui, b);
+    let mut size = button_size(ui, b);
+    let room = ui.max_rect().width();
+    let mut wrap = None;
+    if size.x > room {
+        let hint = size.x - control::PAD_X * 2.0 - width(ui, b.label, button_font(b.variant));
+        let w = (room - control::PAD_X * 2.0 - hint).max(row::SLOT * 2.0);
+        let g = ui.fonts_mut(|f| f.layout(b.label.to_owned(), button_font(b.variant), Color32::WHITE, w));
+        size = vec2(g.size().x + control::PAD_X * 2.0 + hint, (g.size().y + control::INPUT_PAD_Y * 2.0).max(control::HEIGHT));
+        wrap = Some(w);
+    }
     let sense = if enabled { egui::Sense::click() } else { egui::Sense::hover() };
     let (rect, resp) = ui.allocate_exact_size(size, sense);
     let mut st = interaction(&resp);
     st.disabled = !enabled;
-    paint_button(ui, p, rect, st, b);
+    paint_button_wrapped(ui, p, rect, st, b, wrap);
     resp
 }
 
