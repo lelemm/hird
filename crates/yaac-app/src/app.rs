@@ -3971,6 +3971,55 @@ pub(crate) mod tests {
         assert!(until.is_some_and(|u| (u - now - 5 * 3600).abs() < 120), "for five hours: {until:?}");
     }
 
+    /// Review 2, round 3, item 2: an integrator dialog with five buttons of its own wraps its
+    /// footer — rows 8 apart, in order (primary first, Dismiss and Later last), every button
+    /// whole inside the card and as wide as its text — in the usual window and at the smallest.
+    #[test]
+    fn a_five_action_footer_wraps_and_keeps_every_button() {
+        for size in [egui::vec2(1400.0, 900.0), egui::Vec2::from(crate::DESKTOP_MIN_INNER_SIZE)] {
+            let ctx = egui::Context::default();
+            let mut app = demo_app(&ctx);
+            app.apply(vec![Action::Open(threads::fix())]);
+            let target = app.client.state.targets[0].entry.id.clone();
+            let request = serde_json::json!({ "requestId": "d1", "state": "pending", "requestKind": "dialog", "title": "Release 2.14",
+                "source": { "channelId": "c1", "name": "deployer" }, "channelOpen": true,
+                "layout": { "type": "column", "children": [
+                    { "type": "text", "text": "The release candidate passed staging. What next?" },
+                    { "type": "button", "id": "ship", "label": "Ship to production now", "kind": "primary" },
+                    { "type": "button", "id": "canary", "label": "Start a 10% canary" },
+                    { "type": "button", "id": "hold", "label": "Hold until tomorrow morning" },
+                    { "type": "button", "id": "notes", "label": "Write the release notes first" },
+                    { "type": "button", "id": "abort", "label": "Abort the release", "kind": "danger" } ] } });
+            app.client.state.inbox.replace(serde_json::from_value(serde_json::json!({ "target": target, "requests": [request], "channels": [{ "channelId": "c1", "name": "deployer", "connected": true }] })).unwrap());
+            app.ui.inbox_dialog = Some((target, "d1".into()));
+            for _ in 0..3 {
+                window_frame(&ctx, &mut app, egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)), ..Default::default() });
+            }
+            let part = |p: &str| crate::ux_dialog::part_rect(&ctx, "inbox", p);
+            let card = part("card").expect("the card");
+            let order = ["b:ship", "b:canary", "b:hold", "b:notes", "b:abort", "dismiss", "later"];
+            let rects: Vec<egui::Rect> = order.iter().map(|n| part(&format!("action.{n}")).unwrap_or_else(|| panic!("{n} at {size:?}"))).collect();
+            for (n, r) in order.iter().zip(&rects) {
+                assert!(card.contains_rect(*r), "{n} whole inside the card at {size:?}: {r:?} in {card:?}");
+            }
+            for (i, w) in rects.windows(2).enumerate() {
+                let (a, b) = (w[0], w[1]);
+                let same_row = (a.top() - b.top()).abs() < 0.5;
+                assert!(if same_row { b.left() >= a.right() + 7.5 } else { (b.top() - a.bottom() - 8.0).abs() < 0.5 && b.left() <= a.left() },
+                    "{} then {} in reading order at {size:?}: {a:?} {b:?}", order[i], order[i + 1]);
+            }
+            let rows = rects.iter().map(|r| r.top().round() as i32).collect::<std::collections::BTreeSet<_>>();
+            assert!(rows.len() >= 2, "it wraps at {size:?}: {rects:?}");
+            let last = *rows.iter().next_back().unwrap() as f32;
+            assert!((rects[5].top() - last).abs() < 0.5 && (rects[6].top() - last).abs() < 0.5, "Dismiss and Later on the last row");
+            let font = egui::FontId::proportional(yaac_core::design::text::UI.size);
+            let painter_w = |t: &str| ctx.fonts_mut(|f| f.layout_no_wrap(t.to_owned(), font.clone(), egui::Color32::WHITE).size().x);
+            for (r, t) in rects.iter().zip(["Ship to production now", "Start a 10% canary", "Hold until tomorrow morning", "Write the release notes first", "Abort the release", "Dismiss", "Later"]) {
+                assert!(r.width() > painter_w(t), "{t} is not narrower than its text at {size:?}");
+            }
+        }
+    }
+
     /// Review 2, round 2, item 2: the full-screen tab switcher stands down under a dialog
     /// (Ctrl+Tab switches without one).
     #[test]

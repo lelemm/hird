@@ -176,7 +176,13 @@ fn body_h(ui: &Ui, v: &DialogView, w: f32) -> f32 {
 /// on a caption line under it.
 struct ActionsLayout {
     sizes: Vec<Vec2>,
-    reason: Option<(String, bool)>,
+    /// Each button's place from the row's top-left: the actions wrap to further rows, 8 apart,
+    /// in order (primary first; Cancel, or Dismiss and Later, last) — never clipped, never
+    /// narrower than their text.
+    places: Vec<Vec2>,
+    /// The reason a disabled action gives: inline after the last button when it fits, else on
+    /// a caption line under the rows; its place.
+    reason: Option<(String, Pos2, bool)>,
     height: f32,
 }
 
@@ -193,17 +199,31 @@ fn button_text<'a>(a: &'a yaac_core::dialog_view::Action, hint: Option<&'a str>)
 
 fn actions_layout(ui: &Ui, v: &DialogView, w: f32) -> ActionsLayout {
     let sizes: Vec<Vec2> = v.actions.iter().map(|a| ux::button_size(ui, &button_text(a, v.hint(a).as_deref()))).collect();
-    let used = sizes.iter().map(|s| s.x).sum::<f32>() + space::S * sizes.len().saturating_sub(1) as f32;
+    let mut places = Vec::with_capacity(sizes.len());
+    let (mut x, mut y) = (0.0_f32, 0.0_f32);
+    for s in &sizes {
+        if x > 0.0 && x + s.x > w {
+            x = 0.0;
+            y += control::HEIGHT + space::S;
+        }
+        places.push(vec2(x, y));
+        x += s.x + space::S;
+    }
+    let rows_h = y + control::HEIGHT;
     let reason = v.actions.iter().find_map(|a| a.disabled.clone()).filter(|r| !r.is_empty());
     let (reason, height) = match reason {
         Some(r) => {
-            let fits = ux_side::width(ui, &r, font(text::CAPTION)) <= (w - used - space::M).max(0.0) && w - used - space::M >= REASON_MIN;
-            let h = if fits { control::HEIGHT } else { control::HEIGHT + space::XS + text::CAPTION.line };
-            (Some((r, fits)), h)
+            let left = x - space::S + space::M;
+            let fits = ux_side::width(ui, &r, font(text::CAPTION)) <= (w - left).max(0.0) && w - left >= REASON_MIN;
+            if fits {
+                (Some((r, pos2(left, y), true)), rows_h)
+            } else {
+                (Some((r, pos2(0.0, rows_h + space::XS), false)), rows_h + space::XS + text::CAPTION.line)
+            }
         }
-        None => (None, control::HEIGHT),
+        None => (None, rows_h),
     };
-    ActionsLayout { sizes, reason, height }
+    ActionsLayout { sizes, places, reason, height }
 }
 
 /// The card's size for `v` in a window `win_h` high, and its body's view and content heights.
@@ -907,10 +927,8 @@ fn entries(cx: &Ctx<'_, '_>, s: &Selector) -> Vec<Entry> {
 fn actions(ui: &mut Ui, cx: &mut Ctx<'_, '_>, v: &DialogView, at: Pos2, w: f32) {
     let p = cx.p;
     let lay = actions_layout(ui, v, w);
-    let mut x = at.x;
-    for (a, size) in v.actions.iter().zip(&lay.sizes) {
-        let r = Rect::from_min_size(pos2(x, at.y), *size);
-        x = r.right() + space::S;
+    for ((a, size), place) in v.actions.iter().zip(&lay.sizes).zip(&lay.places) {
+        let r = Rect::from_min_size(at + *place, *size);
         let part = format!("action.{}", a.name);
         let hint = v.hint(a);
         let bt = button_text(a, hint.as_deref());
@@ -939,18 +957,13 @@ fn actions(ui: &mut Ui, cx: &mut Ctx<'_, '_>, v: &DialogView, at: Pos2, w: f32) 
             cx.events.push(Event::Action(a.name.clone()));
         }
     }
-    if let Some((reason, inline)) = &lay.reason {
+    if let Some((reason, place, inline)) = &lay.reason {
         let c = p.text2;
-        if *inline {
-            let left = x - space::S + space::M;
-            let g = ux_side::elided(ui, reason, &font(text::CAPTION), c, at.x + w - left);
-            let r = ux_side::put(ui.painter(), g, left, at.y, control::HEIGHT, c);
-            crate::anchors::record(ui.ctx(), cx.anchor("reason"), crate::anchors::Anchor { visual: r, hit: None, text: Some(r) });
-        } else {
-            let g = ux_side::elided(ui, reason, &font(text::CAPTION), c, w);
-            let r = ux_side::put(ui.painter(), g, at.x, at.y + control::HEIGHT + space::XS, text::CAPTION.line, c);
-            crate::anchors::record(ui.ctx(), cx.anchor("reason"), crate::anchors::Anchor { visual: r, hit: None, text: Some(r) });
-        }
+        let room = if *inline { w - place.x } else { w };
+        let h = if *inline { control::HEIGHT } else { text::CAPTION.line };
+        let g = ux_side::elided(ui, reason, &font(text::CAPTION), c, room);
+        let r = ux_side::put(ui.painter(), g, at.x + place.x, at.y + place.y, h, c);
+        crate::anchors::record(ui.ctx(), cx.anchor("reason"), crate::anchors::Anchor { visual: r, hit: None, text: Some(r) });
     }
 }
 
@@ -1154,6 +1167,7 @@ pub(crate) fn show_with(ctx: &egui::Context, p: &Palette, v: &DialogView, mut em
         let ppp = ui.ctx().pixels_per_point();
         let min = win.center() - sz.card / 2.0;
         let rect = Rect::from_min_size(pos2((min.x * ppp).round() / ppp, (min.y * ppp).round() / ppp), sz.card);
+        ui.data_mut(|d| d.insert_temp(base.with("card").with("rect"), rect));
         // The card is drawn in its own Ui, whose node is the modal dialog — named, described —
         // and owns every control of the card (egui parents a widget's node to its Ui's).
         ui.scope_builder(egui::UiBuilder::new().max_rect(rect).id_salt("dialog-node"), |ui| {
