@@ -4870,6 +4870,12 @@ export class Core {
 
   /** Release files opened before recovery failed, without writing a clean checkpoint. */
   async abandonRecovery(): Promise<void> {
+    await this.quiesce();
+    this.terminals.shutdown();
+    this.voice.shutdown();
+    this.calls.shutdown();
+    this.gitStatus.close();
+    this.index.close(false);
     for (const rt of this.threads.values()) rt.journal?.abandon();
     await this.ops.close();
   }

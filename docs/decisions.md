@@ -273,6 +273,8 @@ Codex ownership only when its bound store and the backend's live turn identity b
 **Proposed.** Keep admitted work attached to a daemon's writer claim even after its transport
 disconnects. At shutdown, drain it and keep receiving provider events through detachment.
 Leave new approvals pending while stopping. Seal the stores after their sources quiesce.
+Apply the same admission and publication fence when initialization fails. Disposable
+background work may finish later and its closed persistence owner refuses its writes.
 
 **Proposed.** A journal can allocate a durable entry before its per-file barrier completes.
 Its committed position and listeners advance in sequence after the barrier. Replay maintenance

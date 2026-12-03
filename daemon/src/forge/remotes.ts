@@ -7,7 +7,8 @@
 
 import * as path from "node:path";
 import { normaliseRemote } from "../session/fsinfo.js";
-import { nowIso, readJson, writeJsonAtomic } from "../util/fsx.js";
+import { nowIso, readJson } from "../util/fsx.js";
+import { Persistence } from "../util/persist.js";
 
 export interface RemoteRecord {
   /** Free-form facts, by name. */
@@ -23,7 +24,7 @@ export class RemoteStore {
   private file: string;
   private state: RemotesFile;
 
-  constructor(home: string) {
+  constructor(home: string, private readonly persistence = new Persistence(() => {})) {
     this.file = path.join(home, "remotes.json");
     let loaded: RemotesFile | undefined;
     try {
@@ -50,6 +51,6 @@ export class RemoteStore {
     else rec.data[name] = value;
     rec.updatedAt = nowIso();
     this.state.remotes[key] = rec;
-    writeJsonAtomic(this.file, this.state);
+    this.persistence.replaceSync(this.file, "remotes.json", JSON.stringify(this.state), false);
   }
 }

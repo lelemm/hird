@@ -5,6 +5,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { MeshStore, type MessageRecord } from "../src/mesh/store.js";
 import { readLoadReport } from "../src/session/daemon.js";
+import { Core } from "../src/session/core.js";
 import { listenExclusive, socketPathFor, WriterBusy } from "../src/session/server.js";
 import { threadDirName } from "../src/session/thread.js";
 import { writeAtomic } from "../src/util/fsx.js";
@@ -113,6 +114,60 @@ test("a project effect and its successful op outcome wait for the project name b
   } finally {
     await retry.close();
     await next.stop("test cleanup");
+  }
+});
+
+test("failed initialization fences a parked project refresh before releasing ownership", async (t) => {
+  const home = tmpHome();
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const seed = await startDaemon(home);
+  const project = await seed.core.projectCreate({ opId: "seed", name: "First", folder: home });
+  await seed.stop("seed");
+  const marker = path.join(home, "run", "startup-error.txt");
+  fs.writeFileSync(marker, "previous failure");
+
+  const reached = gate();
+  const release = gate();
+  const resumed = gate();
+  const unlink = fs.unlinkSync;
+  const repoOf = Object.getOwnPropertyDescriptor(Core.prototype, "repoOf")!;
+  Object.defineProperty(Core.prototype, "repoOf", { value: async () => {
+    reached.resolve();
+    await release.promise;
+    resumed.resolve();
+    return { root: home, repo: home, relative: "." };
+  } });
+  fs.unlinkSync = (file) => {
+    if (file === marker) throw Object.assign(new Error("injected failure removing startup marker"), { code: "EIO" });
+    return unlink(file);
+  };
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(async () => {
+      const unwanted = await startDaemon(home);
+      await unwanted.stop("unexpected startup success");
+    }, /injected failure removing startup marker/);
+    await reached.promise;
+    assert.equal(JSON.parse(fs.readFileSync(path.join(home, "state.json"), "utf8")).clean, false);
+  } catch (error) {
+    release.resolve();
+    throw error;
+  } finally {
+    Object.defineProperty(Core.prototype, "repoOf", repoOf);
+    fs.unlinkSync = unlink;
+    syncBuiltinESMExports();
+  }
+  const successor = await startDaemon(home);
+  try {
+    await successor.core.projectRename({ opId: "successor", projectId: project.project.id, name: "Successor" });
+    release.resolve();
+    await resumed.promise;
+    await new Promise<void>((done) => setImmediate(done));
+    assert.match(fs.readFileSync(path.join(home, "projects.json"), "utf8"), /Successor/);
+    await assert.rejects(seed.core.projects.setRepo(project.project.id, { root: home, repo: home, relative: "." }), /persistence.*stopping/);
+  } finally {
+    release.resolve();
+    await successor.stop("test cleanup");
   }
 });
 

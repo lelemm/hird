@@ -160,6 +160,7 @@ export class Daemon implements FrozenCoreHost {
   private socketId: { dev: number; ino: number } | null = null;
   private connections = new Set<ServerConnection>();
   private disconnecting = new Set<Promise<void>>();
+  private released = false;
   private localLinks = new Set<net.Socket>();
   /** The connections that finished `initialize`: the hosts, which alone hold off an idle exit. */
   private hosts = new Set<ServerConnection>();
@@ -185,7 +186,7 @@ export class Daemon implements FrozenCoreHost {
     readonly config: DaemonConfig & { env: NodeJS.ProcessEnv; idleTimeoutMs: number },
     cleanStart: boolean,
     meshStore: MeshStore,
-    persistence: Persistence,
+    private readonly persistence: Persistence,
   ) {
     ensureDir(config.home);
     ensureDir(path.join(config.home, "logs"));
@@ -303,16 +304,27 @@ export class Daemon implements FrozenCoreHost {
       }
       daemon?.log(`startup failed: ${message}`);
       daemon?.load.stop();
-      await daemon?.core.abandonRecovery();
-      await persistence.close();
-      meshStore?.close();
       daemon?.channelServer?.close();
       for (const link of daemon?.localLinks ?? []) link.destroy();
       server?.close();
+      daemon?.core.stopAdmission();
+      daemon?.mesh.stopDispatching();
+      daemon?.forge.close();
+      daemon?.rateLimits.close();
       try {
-        if (server && reported) removeOwner(runDir);
+        await daemon?.mesh.drainDispatches();
+        await daemon?.core.abandonRecovery();
+        await daemon?.mesh.drainDispatches();
+        meshStore?.close();
       } finally {
-        await listener?.release();
+        try {
+          await persistence.close();
+          await daemon?.loadDumpPending;
+          if (server && reported) removeOwner(runDir);
+        } finally {
+          if (daemon) daemon.released = true;
+          await listener?.release();
+        }
       }
       throw error;
     }
@@ -343,6 +355,7 @@ export class Daemon implements FrozenCoreHost {
   }
 
   log(line: string): void {
+    if (this.released) return;
     try {
       fs.appendFileSync(this.logFile, `${new Date().toISOString()} ${line}\n`, { mode: 0o600 });
     } catch {
@@ -588,7 +601,15 @@ export class Daemon implements FrozenCoreHost {
       }
     })().finally(() => this.load.stop()).then(() => {
       this.config.onExit?.(reason);
-    }).finally(() => this.releaseWriter?.());
+    }).finally(async () => {
+      try {
+        await this.persistence.close();
+        await this.loadDumpPending;
+      } finally {
+        this.released = true;
+        await this.releaseWriter?.();
+      }
+    });
     return this.stopping;
   }
 

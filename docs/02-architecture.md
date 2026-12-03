@@ -927,6 +927,9 @@ provider teardown, so requests and final output delivered in that interval reach
 Codex teardown detaches the YAAC connection. Claude Code teardown closes YAAC-owned queries
 and waits for their final events. The clean marker follows the journal and store barriers,
 and the writer claim is released last. The load report includes the serving Node version.
+Failed initialization closes input sources and the persistence owner before releasing the
+same claim. A late cache result still belongs to the closed owner and cannot publish through
+it after a successor takes over.
 
 ## Footprint budget
 
