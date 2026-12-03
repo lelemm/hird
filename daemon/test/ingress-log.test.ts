@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { Readable } from "node:stream";
 import { test } from "node:test";
-import { IngressLog } from "../src/providers/ingress-log.js";
+import { IngressLog, IngressRecordTooLarge } from "../src/providers/ingress-log.js";
 import { DEFAULT_JOURNAL_OPTIONS, Journal } from "../src/session/journal.js";
 import type { ThreadEvent } from "../src/protocol/generated/types.js";
 import { Persistence, StorageBackpressure, type AppendIo } from "../src/util/persist.js";
@@ -90,6 +90,29 @@ test("provider ingress replays its durable suffix and can continue after reclaim
   }
 });
 
+test("an oversized observation streams through a dedicated segment in source order", async () => {
+  const home = tmpHome("ingress-carrier-");
+  const limits = { diskBytes: 8192, outstandingBytes: 4096, recordBytes: 512, maximumCarrierRecordBytes: 4096 };
+  let log = await IngressLog.open<string>(home, () => {}, limits);
+  try {
+    const first = log.append(fact(1));
+    const large = fact(2, "x".repeat(2300));
+    const second = log.append(large);
+    assert.throws(() => log.append(fact(3)), StorageBackpressure);
+    assert.deepEqual(await Promise.all([first, second]), [1, 2]);
+    assert.equal(await log.append(fact(3)), 3);
+    await log.checkpoint(1);
+    assert.ok(await log.close());
+    log = await IngressLog.open<string>(home, () => {}, limits);
+    assert.equal(log.progress.applied, 1);
+    assert.deepEqual(await log.read(2), { ...large, position: 2 });
+    assert.deepEqual(await log.read(3), { ...fact(3), position: 3 });
+  } finally {
+    await log.close();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test("provider ingress distinguishes a quota refusal from an uncertain write", async () => {
   const home = tmpHome("ingress-stall-");
   let succeed = true;
@@ -106,7 +129,7 @@ test("provider ingress distinguishes a quota refusal from an uncertain write", a
   try {
     const { source: { ordinal: _, ...scope }, observedAt } = fact(1);
     await log.beginCoverage(scope, observedAt);
-    await assert.rejects(log.append(fact(1, "x".repeat(1200))), StorageBackpressure);
+    assert.throws(() => log.append(fact(1, "x".repeat(1200))), IngressRecordTooLarge);
     assert.equal(log.progress.committed, 0);
     assert.equal(await log.append(fact(1)), 1);
     succeed = false;
@@ -114,7 +137,7 @@ test("provider ingress distinguishes a quota refusal from an uncertain write", a
     assert.equal(log.progress.committed, 1);
     assert.deepEqual(await log.read(1), { ...fact(1), position: 1 });
     assert.equal(await log.read(2), undefined);
-    await assert.rejects(log.append(fact(3)), /ENOSPC/);
+    assert.throws(() => log.append(fact(3)), /ENOSPC/);
     assert.equal(await log.close(), false);
     log = await IngressLog.open<string>(home, () => {});
     assert.deepEqual(log.gaps, [{ instance: scope.instance, store: scope.store, gapSince: observedAt }]);

@@ -12,6 +12,8 @@ const CURSOR_KIND = "provider ingress cursor";
 const COVERAGE_KIND = "provider ingress coverage";
 const SEGMENT_NAME = /^([1-9][0-9]*)\.jsonl$/;
 
+export class IngressRecordTooLarge extends Error {}
+
 export interface IngressIdentity {
   instance: string;
   store: string;
@@ -34,7 +36,7 @@ interface Coverage {
   gapSince?: string;
 }
 
-interface Positioned<T> extends IngressRecord<T> { position: number }
+export interface Positioned<T> extends IngressRecord<T> { position: number }
 
 interface Segment {
   file: string;
@@ -43,6 +45,7 @@ interface Segment {
   bytes: number;
   charge: number;
   open?: Promise<DurableLog>;
+  largeWrite?: Promise<void>;
 }
 
 interface Location {
@@ -55,16 +58,20 @@ interface IngressLimits {
   diskBytes: number;
   outstandingBytes: number;
   recordBytes: number;
+  maximumCarrierRecordBytes?: number;
 }
 
 const defaults: IngressLimits = {
-  diskBytes: 128 * MIB,
+  diskBytes: 384 * MIB,
   outstandingBytes: 32 * MIB,
   recordBytes: 4 * MIB,
+  maximumCarrierRecordBytes: 258 * MIB,
 };
 
 function fromDisk<T>(line: Buffer, file: string): Positioned<T> {
-  const raw: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(line));
+  let raw: unknown;
+  try { raw = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(line)); }
+  catch (error) { throw new Error(`invalid provider ingress JSON or UTF-8 at ${file}`, { cause: error }); }
   if (!recoveryObject(raw) || !natural(raw.position) || raw.position === 0 ||
       !recoveryObject(raw.source) || !natural(raw.source.ordinal) || raw.source.ordinal === 0 ||
       typeof raw.source.instance !== "string" || !raw.source.instance ||
@@ -95,10 +102,13 @@ export class IngressLog<T> {
   private storedBytes = 0;
   private diskCharge = 0;
   private outstandingBytes = 0;
+  private largePending = false;
   private failure?: { error: unknown };
   private closed = false;
   private checkpointWork?: Promise<void>;
   private coverageWork?: Promise<void>;
+  private pressureReclaim?: Promise<void>;
+  private capacityWait?: { ready: Promise<void>; wake(): void };
 
   private constructor(home: string, private readonly limits: IngressLimits, private readonly log: (text: string) => void, writer?: Persistence) {
     this.directory = path.join(home, "provider-ingress");
@@ -124,6 +134,33 @@ export class IngressLog<T> {
       pendingBytes: this.outstandingBytes, diskBytes: this.storedBytes,
       failure: this.failure && String(this.failure.error),
     };
+  }
+
+  hasCarrierSpace(payloadBytes: number): boolean {
+    const max = this.limits.maximumCarrierRecordBytes ?? this.limits.recordBytes;
+    const projected = Math.min(payloadBytes + 64 * 1024, max);
+    if (this.diskCharge + projected + RECORD_OVERHEAD > this.limits.diskBytes) {
+      this.reclaimAppliedForPressure();
+      return false;
+    }
+    return !this.failure && !this.pressureReclaim && !this.largePending
+      && (projected > this.limits.recordBytes || this.outstandingBytes + 4 * (projected + RECORD_OVERHEAD) <= this.limits.outstandingBytes);
+  }
+
+  waitForCapacity(): Promise<void> {
+    if (this.closed) return Promise.reject(new Error("provider ingress is closed"));
+    if (this.failure) return Promise.reject(this.failure.error);
+    if (!this.capacityWait) {
+      let wake!: () => void;
+      const ready = new Promise<void>((done) => { wake = done; });
+      this.capacityWait = { ready, wake };
+    }
+    return this.capacityWait.ready;
+  }
+
+  private capacityChanged(): void {
+    this.capacityWait?.wake();
+    this.capacityWait = undefined;
   }
 
   private async recover(): Promise<void> {
@@ -216,7 +253,8 @@ export class IngressLog<T> {
       const before = await handle.stat({ bigint: true });
       if (!before.isFile()) throw new Error(`expected a regular ingress segment at ${segment.file}`);
       const size = Number(before.size);
-      if (!natural(size) || size > Math.max(SEGMENT_BYTES, this.limits.recordBytes)) {
+      const recordLimit = this.limits.maximumCarrierRecordBytes ?? this.limits.recordBytes;
+      if (!natural(size) || size > Math.max(SEGMENT_BYTES, recordLimit)) {
         throw new Error(`ingress segment exceeds its size bound at ${segment.file}`);
       }
       const buffer = Buffer.allocUnsafe(size);
@@ -230,7 +268,7 @@ export class IngressLog<T> {
       let offset = 0;
       for (let end = buffer.indexOf(10); end !== -1; end = buffer.indexOf(10, offset)) {
         const bytes = end + 1 - offset;
-        if (bytes > this.limits.recordBytes) throw new Error(`ingress record exceeds its size bound at ${segment.file}`);
+        if (bytes > recordLimit) throw new Error(`ingress record exceeds its size bound at ${segment.file}`);
         const record = fromDisk<T>(buffer.subarray(offset, end), segment.file);
         if (record.position !== segment.through + 1) throw new Error(`nonconsecutive ingress positions at ${segment.file}`);
         segment.through = record.position;
@@ -255,7 +293,7 @@ export class IngressLog<T> {
   }
 
   /** The caller holds the source/decode reservation until this promise settles. */
-  async append(record: IngressRecord<T>): Promise<number> {
+  append(record: IngressRecord<T>): Promise<number> {
     if (this.closed) throw new Error("provider ingress is closed");
     if (this.failure) throw this.failure.error;
     const position = this.assignedThrough + 1;
@@ -263,24 +301,36 @@ export class IngressLog<T> {
     const bytes = Buffer.byteLength(line);
     const charge = bytes + RECORD_OVERHEAD;
     const workspace = 4 * charge;
-    if (bytes > this.limits.recordBytes || this.diskCharge + charge > this.limits.diskBytes ||
-        this.outstandingBytes + workspace > this.limits.outstandingBytes) {
+    const large = bytes > this.limits.recordBytes;
+    if (bytes > (this.limits.maximumCarrierRecordBytes ?? this.limits.recordBytes) || charge > this.limits.diskBytes ||
+        (!large && workspace > this.limits.outstandingBytes)) {
+      throw new IngressRecordTooLarge("provider observation exceeds the ingress record bound");
+    }
+    if (this.diskCharge + charge > this.limits.diskBytes) this.reclaimAppliedForPressure();
+    if (this.diskCharge + charge > this.limits.diskBytes || this.pressureReclaim || this.largePending ||
+        (!large && this.outstandingBytes + workspace > this.limits.outstandingBytes)) {
       throw new StorageBackpressure("storage is behind on provider ingress");
     }
     let segment = this.segments.at(-1);
-    if (!segment?.open || segment.bytes + bytes > SEGMENT_BYTES) {
-      const previous = segment?.open;
+    if (large || !segment?.open || segment.bytes + bytes > SEGMENT_BYTES) {
+      const previous = segment;
       // A brand-new or recovered empty segment has the same first position.
       if (!segment || segment.first !== position) {
         segment = { file: path.join(this.directory, `${position}.jsonl`), first: position, through: position - 1, bytes: 0, charge: 0 };
         this.segments.push(segment);
       }
       const file = segment.file;
-      segment.open = (async () => {
-        if (previous && !(await (await previous).close())) throw new Error("could not seal the previous ingress segment");
+      const switchTo = async () => {
+        if (previous?.open && !(await (await previous.open).close())) throw new Error("could not seal the previous ingress segment");
+        await previous?.largeWrite;
         if (this.failure) throw this.failure.error;
-        return this.writer.openAppend(file, KIND);
-      })();
+      };
+      if (large) {
+        this.largePending = true;
+        segment.largeWrite = switchTo().then(() => this.writer.replaceStream(file, KIND, [line]));
+      } else {
+        segment.open = switchTo().then(() => this.writer.openAppend(file, KIND));
+      }
     }
     const offset = segment.bytes;
     segment.bytes += bytes;
@@ -290,7 +340,8 @@ export class IngressLog<T> {
     this.diskCharge += charge;
     this.outstandingBytes += workspace;
     this.assignedThrough = position;
-    const saved = segment.open.then((writer) => writer.append(line)).then(() => {
+    const write = large ? segment.largeWrite! : segment.open!.then(writer => writer.append(line));
+    const saved = write.then(() => {
       this.entries.set(position, { segment, offset, bytes });
       while (this.entries.has(this.sealedThrough + 1)) this.sealedThrough++;
       return position;
@@ -299,10 +350,16 @@ export class IngressLog<T> {
       throw error;
     }).finally(() => {
       this.outstandingBytes -= workspace;
+      if (large) this.largePending = false;
       this.writes.delete(saved);
+      this.capacityChanged();
     });
     this.writes.add(saved);
     return saved;
+  }
+
+  sizeAt(position: number): number {
+    return this.entries.get(position)?.bytes ?? 0;
   }
 
   async read(position: number): Promise<Positioned<T> | undefined> {
@@ -334,7 +391,7 @@ export class IngressLog<T> {
     if (this.closed) throw new Error("provider ingress is closed");
     if (this.failure) throw this.failure.error;
     if (!natural(position) || position > this.sealedThrough) throw new Error("cannot apply uncommitted provider ingress");
-    while (this.checkpointWork) await this.checkpointWork;
+    while (this.checkpointWork || this.pressureReclaim) await (this.checkpointWork ?? this.pressureReclaim);
     if (position <= this.appliedThrough) return;
     const work = this.writer.replace(this.cursorFile, CURSOR_KIND, `${JSON.stringify({ appliedThrough: position })}\n`)
       .then(async () => {
@@ -344,33 +401,49 @@ export class IngressLog<T> {
       }).catch((error: unknown) => {
         this.fence(error);
         throw error;
-      }).finally(() => { this.checkpointWork = undefined; });
+      }).finally(() => {
+        this.checkpointWork = undefined;
+        this.capacityChanged();
+      });
     this.checkpointWork = work;
     return work;
   }
 
-  private async reclaim(): Promise<void> {
+  private reclaimAppliedForPressure(): void {
+    const first = this.segments[0];
+    if (this.checkpointWork || this.pressureReclaim || !first || first.through > this.appliedThrough) return;
+    this.pressureReclaim = this.reclaim(true).catch((error: unknown) => this.fence(error))
+      .finally(() => {
+        this.pressureReclaim = undefined;
+        this.capacityChanged();
+      });
+  }
+
+  private async reclaim(includeActive = false): Promise<void> {
     while (this.segments[0] && this.segments[0].through <= this.appliedThrough) {
       const segment = this.segments[0];
-      if (segment === this.segments.at(-1) && segment.open) return;
+      if (segment === this.segments.at(-1) && segment.open && !includeActive) return;
       if (segment.open && !await (await segment.open).close()) throw new Error("could not close the applied ingress segment");
       await this.writer.runMaintenance(() => fs.promises.unlink(segment.file));
       await this.writer.syncDirectory(this.directory);
       this.segments.shift();
       this.storedBytes -= segment.bytes;
       this.diskCharge -= segment.charge;
+      this.capacityChanged();
     }
   }
 
   private fence(error: unknown): void {
     if (this.failure) return;
     this.failure = { error };
+    this.capacityChanged();
     this.log(`provider ingress stalled: ${(error as Error).message}`);
   }
 
   async close(): Promise<boolean> {
     this.closed = true;
-    const work = [this.checkpointWork, this.coverageWork].filter(pending => pending !== undefined);
+    this.capacityChanged();
+    const work = [this.checkpointWork, this.coverageWork, this.pressureReclaim].filter(pending => pending !== undefined);
     await Promise.allSettled([...this.writes, ...work]);
     return (await this.writer.close()) && !this.failure;
   }
