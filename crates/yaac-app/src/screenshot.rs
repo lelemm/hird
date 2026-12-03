@@ -368,7 +368,7 @@ fn setup(app: &mut YaacApp, id: &str) {
     if app.ui.ux_sheet.is_some() {
         return;
     }
-    let docked = matches!(id, "02" | "03" | "04" | "20" | "21" | "23" | "24" | "44" | "48" | "50" | "60" | "95");
+    let docked = matches!(id, "02" | "03" | "04" | "20" | "21" | "23" | "24" | "44" | "48" | "50" | "60" | "61" | "62" | "95");
     app.ui.panel = if docked { PanelMode::Docked } else { PanelMode::Pill };
     if let Some(scene) = id.strip_prefix("pane-") {
         pane(app, scene);
