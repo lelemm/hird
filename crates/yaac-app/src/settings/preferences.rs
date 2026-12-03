@@ -1,8 +1,9 @@
 //! Paint the preference pages from core and send their effects through the existing owners.
 
 use egui::{Id, Rect, Response, Sense, Ui, pos2, vec2};
-use yaac_core::design::sheet::SelectorStyle;
+use yaac_core::design::sheet::{ButtonVariant, SelectorStyle};
 use yaac_core::design::{control, menu, row, settings, space, text};
+use yaac_core::display::{Host, Renderer};
 use yaac_core::settings::preferences::{
     self as model, Choice, Control, PreferencesPage, Row, SettingId,
 };
@@ -38,9 +39,50 @@ pub(super) fn notifications(ui: &mut Ui, app: &mut YaacApp) {
     }
 }
 
+pub(super) fn window(ui: &mut Ui, app: &mut YaacApp) {
+    window_for_host(ui, app, crate::tray::Shell::supported());
+}
+
+fn window_for_host(ui: &mut Ui, app: &mut YaacApp, tray_supported: bool) {
+    let device = crate::voice_language::device();
+    let view = model::window(model::WindowInput {
+        host: Host::current(),
+        built: crate::display::built(),
+        tray_supported,
+        tray_on_close: app.ui.tray_on_close,
+        voice_language: &app.ui.voice_language,
+        device_language: device.as_deref(),
+        display: &app.display.file,
+        in_use: &app.display.in_use,
+        started_with: app.display.started_with,
+    });
+    for (id, value) in paint(ui, app, &view) {
+        match (id, value) {
+            (SettingId::Tray, Value::Toggle(on)) => app.ui.tray_on_close = on,
+            (SettingId::VoiceLanguage, Value::Choice(id)) => {
+                app.ui.voice_language = if id == model::DEVICE_LANGUAGE {
+                    String::new()
+                } else {
+                    id
+                };
+            }
+            (SettingId::Renderer, Value::Choice(id)) => {
+                if let Some(renderer) = Renderer::from_id(&id) {
+                    app.display.choose(renderer);
+                }
+            }
+            (SettingId::RetryRenderer, Value::Action) => {
+                app.display.choose(app.display.file.renderer)
+            }
+            _ => {}
+        }
+    }
+}
+
 enum Value {
     Toggle(bool),
     Choice(String),
+    Action,
 }
 
 fn paint(ui: &mut Ui, app: &mut YaacApp, page: &PreferencesPage) -> Vec<(SettingId, Value)> {
@@ -80,6 +122,16 @@ fn control_width(ui: &Ui, control: &Control) -> f32 {
         Control::Choice(choice) => {
             ux_side::width(ui, &choice.label, ux::font(text::UI)).min(settings::CHOICE_MAX)
         }
+        Control::Action { label } => ux::button_size(ui, &quiet(label)).x,
+        Control::ReadOnly => 0.0,
+    }
+}
+
+fn quiet(label: &str) -> ux::ButtonText<'_> {
+    ux::ButtonText {
+        variant: ButtonVariant::Quiet,
+        label,
+        hint: None,
     }
 }
 
@@ -97,9 +149,14 @@ fn paint_row(
     } else {
         row::ONE
     };
-    let height = label_height + if stacked { row::ONE } else { 0.0 };
+    let read_only = matches!(row.control, Control::ReadOnly);
+    let height = label_height + if stacked && !read_only { row::ONE } else { 0.0 };
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
-    let width = if stacked { rect.width() } else { name_width };
+    let width = if stacked || read_only {
+        rect.width()
+    } else {
+        name_width
+    };
     let center_y = rect.bottom() - if stacked { row::ONE } else { label_height } / 2.0;
     let text_height = text::UI.line + row.caption.as_ref().map_or(0.0, |_| text::CAPTION.line);
     let label = Rect::from_min_size(
@@ -160,6 +217,27 @@ fn paint_row(
         Control::Choice(choice) => {
             selector(ui, app, row.id, row.name, choice, rect.right(), center_y).map(Value::Choice)
         }
+        Control::Action { label } => {
+            let button = quiet(label);
+            let size = ux::button_size(ui, &button);
+            let rect = Rect::from_min_size(
+                pos2(
+                    rect.right() - size.x + control::PAD_X,
+                    center_y - size.y / 2.0,
+                ),
+                size,
+            );
+            let id = format!("{id}.action.{}", row.id.as_str());
+            let response = ui.interact(rect, Id::unique(&id), Sense::click());
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, *label));
+            let state = ux_side::state(&response, &id);
+            ux_side::record_visible(ui, id, ux::paint_button(ui, &p, rect, state, &button));
+            if response.gained_focus() {
+                response.scroll_to_me(None);
+            }
+            response.clicked().then_some(Value::Action)
+        }
+        Control::ReadOnly => None,
     }
 }
 
@@ -306,15 +384,25 @@ mod tests {
         ctx: Context,
         app: YaacApp,
         viewport: egui::Vec2,
+        paint: fn(&mut Ui, &mut YaacApp),
     }
 
     impl Screen {
         fn open(page: Page) -> Self {
+            Self::with_painter(page, |ui, app| app.paint_window(ui))
+        }
+
+        fn with_painter(page: Page, paint: fn(&mut Ui, &mut YaacApp)) -> Self {
             let ctx = Context::default();
             let mut app = demo_app(&ctx);
             app.apply(vec![Action::SettingsPage(page)]);
             let viewport = egui::Vec2::from(crate::DESKTOP_MIN_INNER_SIZE);
-            let mut screen = Self { ctx, app, viewport };
+            let mut screen = Self {
+                ctx,
+                app,
+                viewport,
+                paint,
+            };
             screen.frame(vec![]);
             screen.frame(vec![]);
             screen
@@ -328,7 +416,7 @@ mod tests {
                     events,
                     ..Default::default()
                 },
-                |ui| self.app.paint_window(ui),
+                |ui| (self.paint)(ui, &mut self.app),
             );
             output.textures_delta.clear();
         }
@@ -457,5 +545,87 @@ mod tests {
         assert!(screen.app.ui.settings);
         assert!(screen.ctx.memory(|memory| memory.has_focus(sound)));
         assert_eq!(screen.notification_requests(), updates);
+    }
+
+    #[test]
+    fn window_selects_a_renderer_and_retries_the_stored_choice() {
+        let mut screen = Screen::open(Page::Window);
+        let renderer = Id::unique("settings.row.renderer.choice");
+        let options = yaac_core::display::offered(Host::current(), crate::display::built());
+        if let Some(&next) = options.get(1) {
+            assert_eq!(screen.app.display.file.renderer, Renderer::Auto);
+            assert!(!screen.app.display.restart_needed());
+            screen.click(renderer);
+            assert_eq!(screen.app.display.file.renderer, Renderer::Auto);
+            screen.key(Key::ArrowDown);
+            screen.key(Key::Enter);
+            assert_eq!(screen.app.display.file.renderer, next);
+            assert!(screen.app.display.restart_needed());
+        }
+        let stored = screen.app.display.file.renderer;
+        screen.app.display.file.crashed = Some(stored);
+        screen.frame(vec![]);
+        assert_eq!(screen.app.display.file.crashed, Some(stored));
+        screen.click(Id::unique(
+            "settings.row.retryRenderer.action.retryRenderer",
+        ));
+        assert_eq!(screen.app.display.file.crashed, None);
+        assert_eq!(screen.app.display.file.renderer, stored);
+    }
+
+    #[test]
+    fn window_voice_menu_scrolls_to_and_selects_the_last_language() {
+        let mut screen = Screen::open(Page::Window);
+        let trigger = Id::unique("settings.row.voiceLanguage.choice");
+        screen.tab_to(trigger);
+        assert!(screen.app.ui.voice_language.is_empty());
+        screen.key(Key::Enter);
+        screen.key(Key::End);
+        for _ in 0..24 {
+            screen.frame(vec![]);
+        }
+        let languages = yaac_core::voice_language::CHOICES;
+        let (last, _) = languages.last().unwrap();
+        let last_row = trigger.with("options").with(languages.len() + 1);
+        assert!(screen.app.ui.voice_language.is_empty());
+        screen.click(last_row);
+        assert_eq!(screen.app.ui.prefs().voice_language, *last);
+        assert!(screen.ctx.memory(|memory| memory.has_focus(trigger)));
+
+        screen.key(Key::Enter);
+        screen.key(Key::Home);
+        screen.key(Key::Enter);
+        assert!(screen.app.ui.prefs().voice_language.is_empty());
+    }
+
+    #[test]
+    fn window_tray_toggle_changes_the_preference_only_when_available() {
+        let id = Id::unique("settings.row.tray.toggle");
+        for supported in [true, false] {
+            let mut screen = Screen::with_painter(
+                Page::Window,
+                if supported {
+                    |ui, app| {
+                        let rect = ui.max_rect().shrink(space::XL);
+                        ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                            window_for_host(ui, app, true)
+                        });
+                    }
+                } else {
+                    |ui, app| {
+                        let rect = ui.max_rect().shrink(space::XL);
+                        ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                            window_for_host(ui, app, false)
+                        });
+                    }
+                },
+            );
+            screen.app.ui.tray_on_close = false;
+            screen.frame(vec![]);
+            assert!(!screen.app.ui.prefs().tray_on_close);
+            screen.tab_to(id);
+            screen.key(Key::Space);
+            assert_eq!(screen.app.ui.prefs().tray_on_close, supported);
+        }
     }
 }

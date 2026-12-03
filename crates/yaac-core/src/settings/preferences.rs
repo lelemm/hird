@@ -175,6 +175,7 @@ pub fn notifications(prefs: NotificationSettings) -> PreferencesPage {
 
 pub const DEVICE_LANGUAGE: &str = "device";
 
+#[derive(Debug)]
 pub struct WindowInput<'a> {
     pub host: Host,
     pub built: Built,

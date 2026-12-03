@@ -15,7 +15,7 @@ use egui::{Color32, Galley, Painter, Pos2, Rect, Stroke, Ui, Vec2, pos2, vec2};
 use yaac_core::attention::{Mark, ThreadDisplay};
 use yaac_core::design::sheet::ButtonVariant;
 use yaac_core::row_view::{self, MetaItem, MetaKind, RowView};
-use yaac_core::design::{Interaction, control, icon, line, menu, radius, row, space, text, usage};
+use yaac_core::design::{Interaction, control, icon, line, menu, radius, row, scroll, space, text, usage};
 
 use crate::theme::Palette;
 use crate::ux::{self, Painted, font};
@@ -823,14 +823,20 @@ pub(crate) fn menu_body(ui: &mut Ui, p: &Palette, id: egui::Id, entries: &[Entry
     if size.y > max_h {
         let (rect, _) = ui.allocate_exact_size(vec2(size.x, max_h), egui::Sense::hover());
         ux::popup_surface(ui.painter(), p, rect);
+        if let Some(scope) = scope_of(entries) {
+            record_visible(ui, format!("menu.surface.{scope}"), crate::anchors::Anchor { visual: rect, hit: None, text: None });
+        }
         let inner = rect.shrink(menu::PAD);
         let out = ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
-            egui::ScrollArea::vertical()
+            let mut area = egui::ScrollArea::vertical()
                 .id_salt(id.with("scroll"))
                 .max_height(inner.height())
                 .auto_shrink([false, false])
-                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-                .show(ui, |ui| menu_list(ui, p, id, entries, inner.width(), trigger))
+                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
+            if let Some(offset) = take_scroll(ui.ctx(), "menu.scroll") {
+                area = area.vertical_scroll_offset(offset);
+            }
+            area.show(ui, |ui| menu_list(ui, p, id, entries, inner.width() - scroll::GUTTER, trigger))
         });
         scrollbar(ui, p, inner, &out.inner, "menu.scroll");
         return out.inner.inner;
@@ -901,7 +907,8 @@ fn paint_menu_rows(
     let scope = scope_of(entries);
     let headers = entries.iter().filter(|e| matches!(e, Entry::Header(_))).count();
     let query = matches!(mode, MenuCursor::Query { .. });
-    let reveal = matches!(mode, MenuCursor::Query { reveal: true, .. });
+    let reveal = matches!(mode, MenuCursor::Query { reveal: true, .. })
+        || (matches!(mode, MenuCursor::Menu) && keys.reveal);
     let external = matches!(mode, MenuCursor::External);
     let pointer_moved = ui.input(|i| i.pointer.delta() != Vec2::ZERO);
     if query && pointer_moved {
@@ -934,11 +941,7 @@ fn paint_menu_rows(
                         _ => format!("menu.header.{scope}"),
                     };
                     let bounds = crate::anchors::Anchor { visual: r, hit: None, text: Some(tr) };
-                    if query {
-                        record_visible(ui, anchor, bounds);
-                    } else {
-                        crate::anchors::record(ui.ctx(), anchor, bounds);
-                    }
+                    record_visible(ui, anchor, bounds);
                 }
             }
             Entry::Item(m) => {
@@ -985,10 +988,8 @@ fn paint_menu_rows(
                         if let Some(text) = trailing {
                             record_visible(ui, format!("{anchor}.shortcut"), crate::anchors::Anchor { visual: text, hit: None, text: Some(text) });
                         }
-                        record_visible(ui, anchor, bounds);
-                    } else {
-                        crate::anchors::record(ui.ctx(), anchor, bounds);
                     }
+                    record_visible(ui, anchor, bounds);
                 }
                 if resp.clicked() && !st.disabled {
                     picked = Some(i);
@@ -1010,6 +1011,7 @@ pub(crate) struct MenuKeys {
     /// The keyboard put the cursor where it is: the menu was opened from the keyboard, or a
     /// navigation key was pressed since. Its row gets the focus ring as well as the fill.
     pub by_keys: bool,
+    reveal: bool,
 }
 
 /// Navigation consumed by either a flat menu or the dispatcher of a searchable menu.
@@ -1119,14 +1121,14 @@ pub(crate) fn menu_keys(ui: &mut Ui, id: egui::Id, enabled: &[bool], checked: Op
         by_keys = last_input_was_key(ui.ctx());
         ui.memory_mut(|m| m.surrender_focus(trigger));
     }
-    let mut keys = MenuKeys { cursor: cur, by_keys, chosen: None };
+    let mut keys = MenuKeys { cursor: cur, by_keys, chosen: None, reveal: opening };
     if enabled.iter().any(|e| *e) && !ui.ctx().text_edit_focused() {
         let (mut nav, esc) = ui.input_mut(|i| (MenuNav::take(i, true), i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)));
         // Activation opens the menu. Only a subsequent key press chooses its cursor row.
         if opened_by_activation {
             nav.choose = false;
         }
-        nav.apply(&mut keys, enabled);
+        keys.reveal |= nav.apply(&mut keys, enabled);
         if esc {
             ui.close();
             ui.memory_mut(|m| m.request_focus(trigger));

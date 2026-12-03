@@ -64,8 +64,6 @@ pub(crate) enum Menu {
     InstanceKind,
     /// A selector on a Settings preference row.
     Preference(yaac_core::settings::preferences::SettingId),
-    /// The renderer dropdown (D128).
-    Renderer,
     Demo,
     /// A row's PR badge menu (D119): Create a new PR, Copy link.
     PrBadge(ThreadKey),

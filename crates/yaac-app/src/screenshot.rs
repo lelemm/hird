@@ -95,6 +95,14 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("62", "pr-menu"),
     ("63", "pr-create"),
     ("49", "settings-window"),
+    ("49@min", "settings-window"),
+    ("49@hover", "settings-window"),
+    ("49@focus", "settings-window"),
+    ("49@renderer", "settings-window"),
+    ("49@language", "settings-window"),
+    ("49@min-language", "settings-window"),
+    ("49@fallback", "settings-window"),
+    ("49@stale", "settings-window"),
     ("50", "fast-mode"),
     ("64", "commander"),
     ("64@min", "commander"),
@@ -290,6 +298,7 @@ pub(crate) struct Shots {
     started: f64,
     waiting: bool,
     image: Arc<Mutex<Option<Arc<ColorImage>>>>,
+    display_before_fixture: Option<crate::display::DisplayState>,
     /// Files written.
     pub written: Vec<PathBuf>,
 }
@@ -311,12 +320,12 @@ impl Shots {
             jobs.push((*id, *name, false));
         }
         crate::anchors::enable(true);
-        Self { dir, jobs, cur: 0, frame: 0, started: 0.0, waiting: false, image: Arc::default(), written: Vec::new() }
+        Self { dir, jobs, cur: 0, frame: 0, started: 0.0, waiting: false, image: Arc::default(), display_before_fixture: None, written: Vec::new() }
     }
 
     #[cfg(feature = "wgpu")]
     pub(crate) fn viewport_override(&self) -> Option<egui::Vec2> {
-        self.jobs.get(self.cur).filter(|(id, ..)| *id == "64@min").map(|_| egui::Vec2::from(crate::DESKTOP_MIN_INNER_SIZE))
+        self.jobs.get(self.cur).filter(|(id, ..)| matches!(*id, "64@min" | "49@min-language")).map(|_| egui::Vec2::from(crate::DESKTOP_MIN_INNER_SIZE))
     }
 
     /// Advance; returns true when every screen is written.
@@ -342,7 +351,7 @@ impl Shots {
                     crop(&img, w * zoom(), h * zoom())
                 } else if id == "21" {
                     crop(&img, NARROW_SIZE[0] * zoom(), NARROW_SIZE[1] * zoom())
-                } else if matches!(id, "13n" | "13l@min" | "settings-notifications@min") {
+                } else if matches!(id, "13n" | "13l@min" | "settings-notifications@min" | "49@min" | "49@min-language") {
                     let [w, h] = crate::DESKTOP_MIN_INNER_SIZE;
                     crop(&img, w * zoom(), h * zoom())
                 } else if id == "13c" {
@@ -407,6 +416,12 @@ impl Shots {
             ctx.data_mut(|d| d.insert_temp(egui::Id::unique(crate::markdown::FORCE_COPY_BUTTONS), true));
             // Scenes may depend on the theme (a terminal replays vim's light or dark colours).
             app.ui.theme = if dark { ThemeChoice::Dark } else { ThemeChoice::Light };
+            if let Some(display) = self.display_before_fixture.take() {
+                app.display = display;
+            }
+            if matches!(id, "49@fallback" | "49@stale") {
+                self.display_before_fixture = Some(app.display.clone());
+            }
             setup(app, id);
             // Forced hover and focus (scene variants) reach the painters through the context.
             let forced = app.ui.forced.clone();
@@ -418,7 +433,7 @@ impl Shots {
                 Some(egui::vec2(SHEET_SIZE[0], SHEET_SIZE[1]))
             } else if id == "21" {
                 Some(egui::vec2(NARROW_SIZE[0], NARROW_SIZE[1]))
-            } else if matches!(id, "13n" | "13l@min" | "settings-notifications@min") {
+            } else if matches!(id, "13n" | "13l@min" | "settings-notifications@min" | "49@min" | "49@min-language") {
                 Some(egui::Vec2::from(crate::DESKTOP_MIN_INNER_SIZE))
             } else if id == "13c" {
                 Some(egui::Vec2::from(SETTINGS_NARROW_SIZE))
@@ -1264,11 +1279,38 @@ git diff --check
             app.ui.settings = true;
             app.ui.settings_page = Page::About;
         }
-        "49" => {
-            // Settings → Window: the tray option and the renderer, with the line about the
-            // renderer this very window runs on (D127, D128).
+        "49" | "49@min" | "49@hover" | "49@focus" | "49@renderer" | "49@language" | "49@min-language" | "49@fallback" | "49@stale" => {
+            use yaac_core::design::Interaction;
+            use yaac_core::display::Renderer;
+            use yaac_core::settings::preferences::SettingId;
             app.ui.settings = true;
             app.ui.settings_page = Page::Window;
+            match id {
+                "49@hover" => crate::ux_side::set_forced(vec![(
+                    "settings.row.renderer.choice".into(),
+                    Interaction { hovered: true, ..Default::default() },
+                )]),
+                "49@focus" => crate::ux_side::set_forced(vec![(
+                    "settings.row.tray.toggle".into(),
+                    Interaction { focused: true, ..Default::default() },
+                )]),
+                "49@renderer" => app.ui.menu = Some(Menu::Preference(SettingId::Renderer)),
+                "49@language" | "49@min-language" => app.ui.menu = Some(Menu::Preference(SettingId::VoiceLanguage)),
+                "49@fallback" => {
+                    app.display.file.renderer = Renderer::Vulkan;
+                    app.display.started_with = Renderer::Vulkan;
+                    app.display.file.crashed = Some(Renderer::Vulkan);
+                    app.display.in_use.renderer = Renderer::Software;
+                    app.display.in_use.software = true;
+                    app.display.in_use.backend = Some("OpenGL".into());
+                    app.display.in_use.fell_back = Some("Vulkan did not finish starting".into());
+                }
+                "49@stale" => {
+                    app.display.file.renderer = Renderer::WindowsWpf;
+                    app.ui.voice_language = "eo".into();
+                }
+                _ => {}
+            }
         }
         "settings-skills" | "settings-approvals" | "settings-appearance" | "settings-android"
         | "settings-keyboard" | "settings-terminal" | "settings-hubs"
