@@ -3923,7 +3923,7 @@ pub(crate) mod tests {
         let clock = std::cell::Cell::new(0.0_f64);
         let screen = || {
             clock.set(clock.get() + 0.1);
-            egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 300.0))), time: Some(clock.get()), ..Default::default() }
+            egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 500.0))), time: Some(clock.get()), ..Default::default() }
         };
         // Settle the layout at the bottom.
         for _ in 0..4 {
@@ -3997,7 +3997,7 @@ pub(crate) mod tests {
         let clock = std::cell::Cell::new(0.0_f64);
         let screen = || {
             clock.set(clock.get() + 1.0 / 60.0);
-            egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 800.0))), time: Some(clock.get()), ..Default::default() }
+            egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 1000.0))), time: Some(clock.get()), ..Default::default() }
         };
         let frame = |app: &mut YaacApp, input: egui::RawInput| {
             app.ui.geom.clear();

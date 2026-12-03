@@ -402,7 +402,7 @@ pub(crate) const TAKE_OVER_BUTTON: &str = "thread-take-over";
 pub(crate) fn link_part(ui: &mut egui::Ui, p: &Palette, title: &str, key: Option<&ThreadKey>, actions: &mut Vec<Action>) {
     match key {
         Some(k) => {
-            if widgets::link(ui, p, title, theme::ui(size::SMALL)).clicked() {
+            if crate::ux::quiet_link(ui, p, title, yaac_core::design::text::CAPTION.size).clicked() {
                 actions.push(Action::Open(k.clone()));
             }
         }
@@ -1556,7 +1556,7 @@ fn peer_link(
     let key = state.key_of(&peer.address);
     match key.filter(|_| !gone) {
         Some(k) => {
-            if widgets::link(ui, p, &title, theme::bold(size::SMALL)).clicked() {
+            if crate::ux::quiet_link(ui, p, &title, size::SMALL + 0.5).clicked() {
                 // Land on the matching item at the other end, when it is loaded.
                 let target_item = message.and_then(|mid| {
                     state.transcripts.get(&k).and_then(|t| {
@@ -1571,7 +1571,7 @@ fn peer_link(
             }
         }
         None => {
-            ui.label(egui::RichText::new(title).font(theme::bold(size::SMALL)).color(p.text));
+            ui.label(egui::RichText::new(title).font(theme::ui(size::SMALL + 0.5)).color(p.text));
         }
     }
 }
@@ -1940,7 +1940,7 @@ fn call_detail(
                 }
                 match &pill.key {
                     Some(k) => {
-                        if widgets::link(ui, &p, &pill.label, small.clone()).clicked() {
+                        if crate::ux::quiet_link(ui, &p, &pill.label, small.size).clicked() {
                             actions.push(Action::OpenAt(k.clone(), pill.at.clone()));
                         }
                     }

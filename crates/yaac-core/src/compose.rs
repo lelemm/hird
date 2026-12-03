@@ -7,7 +7,7 @@
 use crate::prefs::SendKey;
 
 /// The fewest lines the composer shows.
-pub const MIN_ROWS: usize = 2;
+pub const MIN_ROWS: usize = 3;
 /// The most lines it grows to.
 pub const MAX_ROWS: usize = 5;
 
@@ -326,7 +326,7 @@ mod tests {
 
     #[test]
     fn height_table() {
-        for (lines, want) in [(0, (2, false)), (1, (2, false)), (2, (2, false)), (3, (3, false)), (4, (4, false)), (5, (5, false)), (6, (5, true)), (40, (5, true))] {
+        for (lines, want) in [(0, (3, false)), (1, (3, false)), (2, (3, false)), (3, (3, false)), (4, (4, false)), (5, (5, false)), (6, (5, true)), (40, (5, true))] {
             assert_eq!(rows(lines), want, "{lines} lines");
         }
     }

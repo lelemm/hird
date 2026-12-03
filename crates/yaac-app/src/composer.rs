@@ -29,14 +29,15 @@ fn layout(ui: &egui::Ui, text: &str, wrap: f32, p: &Palette) -> Arc<egui::Galley
     job.wrap.max_width = wrap;
     for span in markstyle::style(text, 64 * 1024) {
         let (font, color) = match span.style {
-            Style::Plain => (theme::ui(size::PROSE - 0.5), p.text),
-            Style::Marker => (theme::ui(size::PROSE - 0.5), p.text2),
-            Style::Heading(_) => (theme::bold(size::PROSE + 2.0), p.text),
-            Style::Bold => (theme::bold(size::PROSE - 0.5), p.text),
-            Style::Italic => (theme::ui(size::PROSE - 0.5), p.text),
-            Style::Code | Style::CodeBlock => (theme::mono(size::MONO + 0.5), p.text),
+            Style::Plain => (theme::ui(MESSAGE.size), p.text),
+            Style::Marker => (theme::ui(MESSAGE.size), p.text2),
+            Style::Heading(_) => (theme::bold(MESSAGE.size), p.text),
+            Style::Bold => (theme::bold(MESSAGE.size), p.text),
+            Style::Italic => (theme::ui(MESSAGE.size), p.text),
+            Style::Code | Style::CodeBlock => (theme::mono(yaac_core::design::text::MONO.size), p.text),
         };
-        let mut fmt = egui::TextFormat { font_id: font, color, ..Default::default() };
+        // The message role, 15/22 (spec-shell §5).
+        let mut fmt = egui::TextFormat { font_id: font, color, line_height: Some(MESSAGE.line), ..Default::default() };
         if span.style == Style::Italic {
             fmt.italics = true;
         }
@@ -47,6 +48,9 @@ fn layout(ui: &egui::Ui, text: &str, wrap: f32, p: &Palette) -> Arc<egui::Galley
     }
     ui.fonts_mut(|f| f.layout_job(job))
 }
+
+/// The composer's text role.
+const MESSAGE: yaac_core::design::Type = yaac_core::design::text::MESSAGE;
 
 /// The size of a `!`-mode command in the composer.
 const SHELL_MONO: f32 = size::MONO + 1.0;
@@ -133,19 +137,21 @@ fn text_box(ui: &mut egui::Ui, text: &mut String, id: egui::Id, placeholder: &st
     let mono = shell_field_mono(ui, id);
     let lay = move |ui: &egui::Ui, text: &str, wrap: f32, p: &Palette| if mono { layout_mono(ui, text, wrap, p) } else { layout(ui, text, wrap, p) };
     let mut layouter = move |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap: f32| lay(ui, buf.as_str(), wrap, &pp);
-    let font = if mono { theme::mono(SHELL_MONO) } else { theme::ui(size::PROSE - 0.5) };
+    let font = if mono { theme::mono(SHELL_MONO) } else { theme::ui(MESSAGE.size) };
     // Two lines empty; one more per line of text (wrapped lines counted) up to five; then the
     // text scrolls inside.
     let width = ui.available_width();
     let lines = if text.is_empty() { 1 } else { lay(ui, text, width - 8.0, p).rows.len() };
     let (rows, _) = compose::rows(lines);
-    let row_h = ui.fonts_mut(|f| f.row_height(&font));
+    // Lines are the message role's 22 (the layouter sets it); `!` mode's mono keeps its own.
+    let row_h = if mono { ui.fonts_mut(|f| f.row_height(&font)) } else { MESSAGE.line };
     let te = egui::TextEdit::multiline(text)
         .id(id)
         .frame(egui::Frame::NONE)
         .hint_text(placeholder)
         .font(font)
         .desired_rows(rows)
+        .min_size(egui::vec2(0.0, row_h * rows as f32))
         .desired_width(width)
         .return_key(newline)
         .interactive(enabled)
@@ -155,7 +161,7 @@ fn text_box(ui: &mut egui::Ui, text: &mut String, id: egui::Id, placeholder: &st
     // the caret in view" reaches it on that very frame (D102).
     let out = egui::ScrollArea::vertical()
         .id_salt(("composer-scroll", id))
-        .max_height(row_h * compose::MAX_ROWS as f32 + 2.0)
+        .max_height(row_h * compose::MAX_ROWS as f32)
         .auto_shrink([false, true])
         .show(ui, |ui| ui.add(te));
     ui.data_mut(|d| {
@@ -500,7 +506,7 @@ pub(crate) fn human_size(bytes: u64) -> String {
 fn attach_button(ui: &mut egui::Ui, app: &YaacApp, d: &DraftRef, actions: &mut Vec<Action>) {
     let p = app.p;
     let tip = if app.files.picking { "The file picker is open" } else { "Attach files (or drop them here, or paste)" };
-    if widgets::icon_button(ui, &p, 16.0, tip, icons::paperclip).clicked() && !app.files.picking {
+    if crate::ux::icon_action(ui, &p, yaac_core::design::icon::ATTACH, tip, true).clicked() && !app.files.picking {
         actions.push(Action::AttachPick(d.clone()));
     }
 }
@@ -583,9 +589,15 @@ pub(crate) fn bottom(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, k
                 SendKey::Enter => ("Enter", "Ctrl+Enter"),
                 SendKey::CtrlEnter => ("Ctrl+Enter", "Ctrl+Shift+Enter"),
             };
-            let mut frame = widgets::faint_frame(&p).inner_margin(Margin::symmetric(14, 10));
+            // One surface (spec-shell §5): the input fill, radius 8, padding 12; the text on
+            // top, the column wide; under it one row — the hint on the left, then attach,
+            // voice, the primary and the quiet actions — so the text never runs under them.
+            use yaac_core::design::{line as dline, radius, space, text as tx};
+            #[allow(clippy::cast_possible_truncation, reason = "a token")]
+            let pad = space::M as i8;
+            let mut frame = egui::Frame::NONE.fill(p.faint).corner_radius(radius::CARD).inner_margin(Margin::same(pad));
             if shell.is_some() {
-                frame = frame.fill(widgets::blend(p.faint, p.shell, f32::from(p.shell_tint().a()) / 255.0)).stroke(egui::Stroke::new(1.0, p.shell));
+                frame = frame.fill(widgets::blend(p.faint, p.shell, f32::from(p.shell_tint().a()) / 255.0));
             }
             let inner = frame.show(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -617,138 +629,125 @@ pub(crate) fn bottom(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, k
                         actions.push(Action::DraftEdited(d.clone()));
                     }
                 }
-                // One row whatever runs: the text, and the buttons beside it, so the composer
-                // keeps its height when a turn starts or ends (the transcript keeps its place).
-                // Send now and Stop name their keys in their tooltips, to leave the text room.
-                let label_w = |ui: &egui::Ui, s: &str, bold: bool| {
-                    let font = if bold { theme::bold(size::UI) } else { theme::ui(size::UI) };
-                    ui.fonts_mut(|f| f.layout_no_wrap(s.to_owned(), font, p.text).size().x) + 24.0
-                };
-                let btn_w = if let Some(sh) = &shell {
-                    label_w(ui, sh.run_label, true) + 24.0 + 22.0 + if stop && running { label_w(ui, "Stop", false) } else { 0.0 } + 16.0
-                } else if editing {
-                    label_w(ui, "Save", true) + 24.0 + label_w(ui, "Cancel edit", false) + 12.0
-                } else if running {
-                    32.0 + label_w(ui, "Queue", true) + 24.0 + send_now.map_or(0.0, |_| label_w(ui, yaac_core::queue::SEND_NOW, false)) + if stop { label_w(ui, "Stop", false) } else { 0.0 } + 16.0
-                } else {
-                    130.0
-                };
                 let mic = shell.is_none() && !editing && crate::voice_capture::AVAILABLE;
-                let btn_w = btn_w + if mic { 32.0 } else { 0.0 };
                 let mut voice_click = None;
                 #[cfg(feature = "desktop")]
                 let call = shell.is_none() && !editing && crate::desktop_call::phone_offered(app, key);
                 #[cfg(feature = "desktop")]
-                let btn_w = btn_w + if call { 32.0 } else { 0.0 };
-                #[cfg(feature = "desktop")]
                 let mut call_click = false;
-                // A narrow column (under 500 points, e.g. beside the side pane) puts the
-                // buttons on their own row under the text instead of squeezing it.
-                let stacked = ui.available_width() < STACK_BELOW;
-                let layout = if stacked { egui::Layout::top_down(egui::Align::Min) } else { egui::Layout::left_to_right(egui::Align::Center) };
-                ui.with_layout(layout, |ui| {
-                    ui.vertical(|ui| {
-                        ui.set_width(if stacked { ui.available_width() } else { (ui.available_width() - btn_w).max(0.0) });
-                        submit = text_column(ui, app, key, &d, id, &placeholder, dimmed, editing, actions);
-                        if editing {
-                            ui.label(widgets::secondary("Editing a queued message", &p));
-                        } else if let Some(h) = &dimmed_hint {
-                            ui.label(widgets::secondary(h, &p));
-                        } else if let Some(sh) = &shell {
-                            ui.label(widgets::secondary(&sh.hint, &p));
-                        } else if let Some(why) = blocked.as_ref().filter(|_| !chip_views.is_empty()) {
-                            ui.label(widgets::secondary(why, &p));
+                submit = text_column(ui, app, key, &d, id, &placeholder, dimmed, editing, actions);
+                if mic {
+                    voice_line(ui, app, &d);
+                }
+                ui.add_space(space::S);
+                // The hint: the queue's, an edit's, `!` mode's, or why sending waits.
+                let hint = if editing {
+                    Some("Editing a queued message".to_owned())
+                } else if let Some(h) = &dimmed_hint {
+                    Some(h.clone())
+                } else if let Some(sh) = &shell {
+                    Some(sh.hint.clone())
+                } else {
+                    blocked.clone().filter(|_| !chip_views.is_empty())
+                };
+                let mut buttons = |ui: &mut egui::Ui, submit: &mut Submit| {
+                    ui.spacing_mut().item_spacing.x = space::XS;
+                    if dimmed {
+                        return;
+                    }
+                    if editing {
+                        let can = app.client.state.queue_edits.get(key).is_some_and(|e| e.input().is_some());
+                        if composer_button(ui, &p, can, "Save", Some(queue_key), true).clicked() && can {
+                            actions.push(Action::Send(key.clone()));
                         }
-                        if mic {
-                            voice_line(ui, app, &d);
+                        if composer_button(ui, &p, false, "Cancel edit", None, true).on_hover_text("Leave it as it was (Esc)").clicked() {
+                            actions.push(Action::QueueEditEnd(key.clone()));
                         }
-                    });
-                    let buttons = |ui: &mut egui::Ui| {
-                        if dimmed {
-                            return;
+                        return;
+                    }
+                    if let Some(sh) = &shell {
+                        // Run (Queue run while a turn runs); no Send now, no attachments.
+                        let tip = if running { "Runs when the running turn ends, then the agent answers" } else { "Run it here, then the agent answers" };
+                        if running && stop && composer_button(ui, &p, false, "Stop", None, true).on_hover_text("Stop the running turn; nothing is sent (Esc)").clicked() {
+                            actions.push(Action::Stop(key.clone()));
                         }
-                        if editing {
-                            let can = app.client.state.queue_edits.get(key).is_some_and(|e| e.input().is_some());
-                            let save = if can { widgets::primary(ui, &p, "Save", Some(queue_key)) } else { widgets::plain(ui, &p, "Save", Some(queue_key)) };
-                            if save.clicked() && can {
-                                actions.push(Action::Send(key.clone()));
+                        if composer_button(ui, &p, sh.ready, sh.run_label, Some(queue_key), true).on_hover_text(tip).clicked() && sh.ready {
+                            *submit = Submit::Send;
+                        }
+                        return;
+                    }
+                    let has = app.client.state.drafts.get(key).is_some_and(|x| !x.text.trim().is_empty() || !x.attachments.is_empty());
+                    if !running {
+                        if sending {
+                            composer_button(ui, &p, false, "Sending…", None, false);
+                        } else {
+                            let r = composer_button(ui, &p, has && blocked.is_none(), "Send", Some("Enter"), true);
+                            let r = match blocked.as_deref() {
+                                Some(why) if has => r.on_hover_text(why),
+                                _ => r,
+                            };
+                            if r.clicked() && has && blocked.is_none() {
+                                *submit = Submit::Send;
                             }
-                            if widgets::plain(ui, &p, "Cancel edit", None).on_hover_text("Leave it as it was (Esc)").clicked() {
-                                actions.push(Action::QueueEditEnd(key.clone()));
-                            }
-                            return;
                         }
-                        if let Some(sh) = &shell {
-                            // Run (Queue run while a turn runs), with the terminal icon; no
-                            // Send now, no attachments.
-                            let tip = if running { "Runs when the running turn ends, then the agent answers" } else { "Run it here, then the agent answers" };
-                            let r = if sh.ready { widgets::primary(ui, &p, sh.run_label, Some(queue_key)) } else { widgets::plain(ui, &p, sh.run_label, Some(queue_key)) };
-                            if r.on_hover_text(tip).clicked() && sh.ready {
-                                submit = Submit::Send;
-                            }
-                            let shell_c = p.shell;
-                            widgets::icon(ui, 16.0, |pa, c, d| icons::prompt(pa, c, d, shell_c));
-                            if running && stop && widgets::plain(ui, &p, "Stop", None).on_hover_text("Stop the running turn; nothing is sent (Esc)").clicked() {
-                                actions.push(Action::Stop(key.clone()));
-                            }
-                            return;
-                        }
-                        let has = app.client.state.drafts.get(key).is_some_and(|x| !x.text.trim().is_empty() || !x.attachments.is_empty());
-                        if !running {
-                            if sending {
-                                busy_button(ui, &p, "Sending…");
-                            } else if send_button(ui, &p, has, blocked.as_deref()) {
-                                submit = Submit::Send;
-                            }
-                            attach_button(ui, app, &d, actions);
-                            voice_button(ui, app, &d, &mut voice_click);
-                            #[cfg(feature = "desktop")]
-                            if call { call_click = crate::desktop_call::phone(ui, app, key, !dimmed); }
-                            return;
-                        }
-                        if stop && widgets::plain(ui, &p, "Stop", None).on_hover_text("Stop the running turn; nothing is sent (Esc)").clicked() {
+                    } else {
+                        if stop && composer_button(ui, &p, false, "Stop", None, true).on_hover_text("Stop the running turn; nothing is sent (Esc)").clicked() {
                             actions.push(Action::Stop(key.clone()));
                         }
                         if let Some(what) = send_now {
-                            let r = widgets::plain(ui, &p, yaac_core::queue::SEND_NOW, None).on_hover_text(format!("{what} ({now_key})"));
+                            let r = composer_button(ui, &p, false, yaac_core::queue::SEND_NOW, None, true).on_hover_text(format!("{what} ({now_key})"));
                             if r.clicked() && has && blocked.is_none() {
-                                submit = Submit::SendNow;
+                                *submit = Submit::SendNow;
                             }
                         }
                         let tip = "Delivered when the running turn ends";
+                        let r = composer_button(ui, &p, has && blocked.is_none(), "Queue", Some(queue_key), true);
                         let r = match blocked.as_deref() {
-                            Some(why) if has => widgets::plain(ui, &p, "Queue", Some(queue_key)).on_hover_text(why),
-                            _ if has => widgets::primary(ui, &p, "Queue", Some(queue_key)).on_hover_text(tip),
-                            _ => widgets::plain(ui, &p, "Queue", Some(queue_key)).on_hover_text(tip),
+                            Some(why) if has => r.on_hover_text(why),
+                            _ => r.on_hover_text(tip),
                         };
                         if r.clicked() && has && blocked.is_none() {
-                            submit = Submit::Send;
+                            *submit = Submit::Send;
                         }
-                        // Attachments can be prepared while a turn runs.
-                        attach_button(ui, app, &d, actions);
-                        voice_button(ui, app, &d, &mut voice_click);
-                        #[cfg(feature = "desktop")]
-                        if call { call_click = crate::desktop_call::phone(ui, app, key, !dimmed); }
-                    };
-                    let row = egui::Layout::right_to_left(egui::Align::Center);
-                    if stacked {
-                        ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 30.0), row, buttons);
-                    } else {
-                        ui.with_layout(row, buttons);
                     }
+                    ui.add_space(space::XS);
+                    // Attachments can be prepared while a turn runs.
+                    #[cfg(feature = "desktop")]
+                    if call {
+                        call_click = crate::desktop_call::phone(ui, app, key, !dimmed);
+                    }
+                    voice_button(ui, app, &d, &mut voice_click);
+                    attach_button(ui, app, &d, actions);
+                };
+                let row = ui.horizontal(|ui| {
+                    ui.set_min_height(yaac_core::design::control::HEIGHT);
+                    let r = ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        buttons(ui, &mut submit);
+                        // The hint takes what the buttons leave, on the left.
+                        if let Some(h) = &hint {
+                            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                ui.add(egui::Label::new(egui::RichText::new(h).font(theme::ui(tx::CAPTION.size)).color(p.text2)).truncate());
+                            });
+                        }
+                    });
+                    r.response.rect
                 });
+                crate::anchors::record(ui.ctx(), "composer.actions", crate::anchors::Anchor { visual: row.inner, hit: None, text: None });
                 voice_clicked(app, &d, voice_click);
                 #[cfg(feature = "desktop")]
                 if call_click { crate::desktop_call::ask(app, key); }
             });
             if shell.is_some() {
-                // The 3 px shell bar on the left edge.
+                // The shell-mode bar on the left edge (P346, the border policy).
                 let r = inner.response.rect;
-                let bar = egui::Rect::from_min_max(r.left_top(), egui::pos2(r.left() + 3.0, r.bottom()));
-                ui.painter().rect_filled(bar, egui::CornerRadius { nw: 6, sw: 6, ne: 0, se: 0 }, p.shell);
+                let bar = egui::Rect::from_min_max(r.left_top(), egui::pos2(r.left() + dline::MULTI, r.bottom()));
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a token")]
+                let rr = radius::CARD as u8;
+                ui.painter().rect_filled(bar, egui::CornerRadius { nw: rr, sw: rr, ne: 0, se: 0 }, p.shell);
             }
+            crate::anchors::record(ui.ctx(), "composer", crate::anchors::Anchor { visual: inner.response.rect, hit: None, text: None });
             if ui.memory(|m| m.has_focus(id)) {
-                widgets::focus_ring(ui, inner.response.rect, &p);
+                ui.painter().rect_stroke(inner.response.rect, yaac_core::design::radius::CARD, egui::Stroke::new(yaac_core::design::line::FOCUS, p.focus), egui::StrokeKind::Inside);
             }
             let ready_shell = shell.as_ref().is_none_or(|sh| sh.ready);
             if !ready_shell {
@@ -780,8 +779,12 @@ pub(crate) fn bottom(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, k
     }
 }
 
-/// Below this width the composer's buttons wrap to a row under the text.
-const STACK_BELOW: f32 = 500.0;
+/// A composer button: the primary (filled) when it can act now, otherwise quiet; `enabled`
+/// false draws it disabled (muted, no hover).
+fn composer_button(ui: &mut egui::Ui, p: &Palette, primary: bool, label: &str, hint: Option<&str>, enabled: bool) -> egui::Response {
+    let variant = if primary { yaac_core::design::sheet::ButtonVariant::Primary } else { yaac_core::design::sheet::ButtonVariant::Quiet };
+    crate::ux::button(ui, p, &crate::ux::ButtonText { variant, label, hint }, enabled)
+}
 
 /// The text box of a started thread's composer, on its draft — or, while a queued message is
 /// being edited, on that edit (D166).
@@ -895,7 +898,7 @@ fn voice_button(ui: &mut egui::Ui, app: &YaacApp, key: &DraftRef, click: &mut Op
     }
     if let crate::voice::Offer::Unavailable(why) = crate::voice::offer(app, key) {
         let p = app.p;
-        ui.add_enabled_ui(false, |ui| widgets::icon_button(ui, &p, 16.0, &why, icons::mic)).inner.on_disabled_hover_text(&why);
+        crate::ux::icon_action(ui, &p, yaac_core::design::icon::MIC, &why, false);
         return;
     }
     let p = app.p;
@@ -921,7 +924,13 @@ fn voice_button(ui: &mut egui::Ui, app: &YaacApp, key: &DraftRef, click: &mut Op
     } else {
         let view = crate::voice::view(app, key);
         let tip = if busy { "The microphone is already in use" } else { view["button"]["detail"].as_str().unwrap_or("Dictate") };
-        let r = ui.add_enabled_ui(!busy, |ui| widgets::icon_button(ui, &p, 16.0, tip, icons::mic)).inner;
+        // Why a desktop call cannot start here is the voice control's reason.
+        #[cfg(feature = "desktop")]
+        let tip = match key {
+            DraftRef::Thread(k) => crate::desktop_call::reason(app, k).map_or_else(|| tip.to_owned(), |r| format!("{tip}\n{r}")),
+            DraftRef::New(_) => tip.to_owned(),
+        };
+        let r = crate::ux::icon_action(ui, &p, yaac_core::design::icon::MIC, &tip, !busy);
         if r.clicked() && !busy {
             *click = Some(VoiceClick::Start);
         }
@@ -1832,15 +1841,16 @@ mod tests {
             let (_, h) = frame(&ctx, &mut text, vec![], false);
             heights.push(h);
         }
-        // 1 and 2 lines: the same two-line box; then one step per line to five; then flat.
-        assert!((heights[0] - heights[1]).abs() < 1.0, "{heights:?}");
-        for w in heights[1..5].windows(2) {
+        // 1 to 3 lines: the same three-line box (spec-shell §5); then one step per line to
+        // five; then flat.
+        assert!((heights[0] - heights[1]).abs() < 1.0 && (heights[1] - heights[2]).abs() < 1.0, "{heights:?}");
+        for w in heights[2..5].windows(2) {
             assert!(w[1] > w[0] + 5.0, "{heights:?}");
         }
         for w in heights[4..].windows(2) {
             assert!((w[1] - w[0]).abs() < 1.0, "{heights:?}");
         }
-        // Back to empty: two lines again.
+        // Back to empty: three lines again.
         text.clear();
         frame(&ctx, &mut text, vec![], false);
         let (_, h) = frame(&ctx, &mut text, vec![], false);

@@ -145,7 +145,7 @@ fn request(ui: &mut egui::Ui, v: &mut View<'_>, viewing: &ThreadKey, key: &Threa
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = yaac_core::design::space::S;
                 ui.label(widgets::secondary(header.text(), &p));
-                if widgets::link(ui, &p, "Open", theme::ui(yaac_core::design::text::CAPTION.size)).on_hover_text("Open worker thread").clicked() {
+                if crate::ux::quiet_link(ui, &p, "Open", yaac_core::design::text::CAPTION.size).on_hover_text("Open worker thread").clicked() {
                     actions.push(Action::OpenAt(key.clone(), Some(item.id.clone())));
                 }
             });
@@ -442,7 +442,7 @@ fn approval_buttons(
         }
         if helper {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if widgets::link(ui, &p, requests::CHOOSE_EXPLANATION, theme::ui(yaac_core::design::text::CAPTION.size)).clicked() {
+                if crate::ux::quiet_link(ui, &p, requests::CHOOSE_EXPLANATION, yaac_core::design::text::CAPTION.size).clicked() {
                     actions.push(Action::SettingsPage(yaac_core::settings::Page::Approvals));
                 }
             });

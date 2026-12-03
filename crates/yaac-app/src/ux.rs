@@ -680,6 +680,37 @@ pub(crate) fn button(ui: &mut Ui, p: &Palette, b: &ButtonText<'_>, enabled: bool
     resp
 }
 
+/// An icon action (spec-shell §2): a 32 × 32 hit area, the glyph at 16 in secondary ink
+/// (primary under the pointer), a hover plate, the focus ring; the tooltip names it.
+pub(crate) fn icon_action(ui: &mut Ui, p: &Palette, code: char, tip: &str, enabled: bool) -> Response {
+    let sense = if enabled { egui::Sense::click() } else { egui::Sense::hover() };
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(row::ICON_HIT), sense);
+    let mut st = interaction(&resp);
+    st.disabled = !enabled;
+    let fill = if st.disabled { None } else if st.pressed { Some(p.pressed) } else if st.hovered { Some(p.hover) } else { None };
+    if let Some(f) = fill {
+        ui.painter().rect_filled(rect, radius::CONTROL, f);
+    }
+    let ink = if st.disabled { p.unavailable } else if st.hovered { p.text } else { p.text2 };
+    glyph(ui.painter(), rect.center(), row::ICON, code, ink);
+    if st.focused && !st.disabled {
+        focus_ring(ui.painter(), rect, p.focus);
+    }
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, tip));
+    if enabled { resp.on_hover_text(tip) } else { resp.on_disabled_hover_text(tip) }
+}
+
+/// A link inside a secondary line (a caption line, an open step's body): the primary ink at
+/// the line's own weight, underlined under the pointer or with keyboard focus.
+pub(crate) fn quiet_link(ui: &mut Ui, p: &Palette, label: &str, size: f32) -> Response {
+    let resp = ui.add(egui::Label::new(egui::RichText::new(label).font(FontId::proportional(size)).color(p.text)).selectable(false).sense(egui::Sense::click()));
+    if resp.hovered() || resp.has_focus() {
+        let r = resp.rect;
+        ui.painter().hline(r.x_range(), r.bottom() - line::HAIRLINE, Stroke::new(line::HAIRLINE, p.text));
+    }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
 // ── Fields ───────────────────────────────────────────────────────────────────────────────────
 
 /// A one-line field: its label above (caption), the field (faint, no border at rest, the ring
