@@ -154,9 +154,14 @@ fn request(ui: &mut egui::Ui, v: &mut View<'_>, viewing: &ThreadKey, key: &Threa
                 let before = ui.label(widgets::secondary(&origin.text[..range.start], &p));
                 let name = crate::ux::quiet_link(ui, &p, &origin.text[range.clone()], yaac_core::design::text::CAPTION.size).on_hover_text("Open worker thread");
                 let after = ui.label(widgets::secondary(&origin.text[range.end..], &p));
-                let run = before.rect.union(name.rect).union(after.rect);
+                // The shaped run's box (the caption font's row), not the 24 row.
+                let row_h = ui.fonts_mut(|f| f.row_height(&theme::ui(yaac_core::design::text::CAPTION.size)));
+                let ink = |r: egui::Rect| egui::Rect::from_center_size(r.center(), egui::vec2(r.width(), row_h));
+                let run = ink(before.rect.union(name.rect).union(after.rect));
                 crate::anchors::record_visible(ui.ctx(), ui.clip_rect(), format!("transcript.card.{}.origin", r.request_id), crate::anchors::Anchor { visual: run, hit: None, text: Some(run) });
-                crate::anchors::record_visible(ui.ctx(), ui.clip_rect(), format!("transcript.card.{}.originLink", r.request_id), crate::anchors::Anchor { visual: name.rect, hit: Some(name.rect), text: Some(name.rect) });
+                // The link's line: the 16 caption line centred in the 24 row.
+                let line = egui::Rect::from_center_size(name.rect.center(), egui::vec2(name.rect.width(), yaac_core::design::text::CAPTION.line));
+                crate::anchors::record_visible(ui.ctx(), ui.clip_rect(), format!("transcript.card.{}.originLink", r.request_id), crate::anchors::Anchor { visual: line, hit: Some(line), text: Some(ink(name.rect)) });
                 if name.clicked() {
                     actions.push(Action::OpenAt(worker.clone(), Some(item.id.clone())));
                 }
