@@ -281,7 +281,7 @@ historical address does not establish writer or answer authority or authorize de
 If this attribution cannot be saved, the daemon logs the failure, keeps the address in
 memory, and saves it on the child’s next successful record write.
 
-For **P519** (Proposed), one section per parent target follows the ordinary groups
+For **P519** (Confirmed by the owner, 2026-12-03), one section per parent target follows the ordinary groups
 and precedes Muted and Archived. It starts folded, shows the count of idle workers
 once each, and remembers its fold with the hub’s view preferences. A matching search
 finds workers through a closed fold. An idle worker’s own mute or archive setting is
