@@ -355,7 +355,10 @@ retains the request in memory and waits for a durable write before publishing
 it. A request recovered this way remains pending until the harness confirms
 its settlement. During an outage, new queued work also uses a separate
 recovery segment. YAAC resumes using the complete ledger after reconciling
-the primary and all outstanding segments. A queued message becomes eligible
+the primary and all outstanding segments. An older snapshot cannot reopen a
+settled request, even if the daemon stopped before retiring that snapshot.
+Unsettled updates use their recorded order, so a refused automatic approval
+can still return to the user. A queued message becomes eligible
 for delivery only after durable admission. If its admission is uncertain,
 checking the original operation ID can reconcile it. Recovery never
 re-sends a message whose delivery is uncertain.

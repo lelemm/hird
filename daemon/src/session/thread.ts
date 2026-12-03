@@ -186,6 +186,8 @@ export interface RequestRecord {
   turnId: TurnId;
   requestKind: string;
   state: RequestState;
+  /** Orders changes to this request independently of which file admitted them. */
+  ledgerRevision?: number;
   secretQuestions: string[];
   /** Only stored when the original tool approval was eligible for P342. */
   approval?: Extract<import("../providers/types.js").RaisedRequest, { requestKind: "approval" }>;
@@ -206,6 +208,23 @@ export interface RequestRecord {
   /** Set while yaacd answers it itself (P342): the never-ask mode that made it automatic. */
   automatic?: AutomaticResolution | null;
   resolution?: RequestResolution | null;
+}
+
+const requestStateOrder: Record<RequestState, number> = { pending: 0, submitted: 1, unknown: 2, expired: 3, resolved: 4 };
+
+function mergeRequestRecords(previous: RequestRecord, incoming: RequestRecord): RequestRecord {
+  const previousOrder = requestStateOrder[previous.state];
+  const incomingOrder = requestStateOrder[incoming.state];
+  const previousSettled = previousOrder >= requestStateOrder.expired;
+  const incomingSettled = incomingOrder >= requestStateOrder.expired;
+  if (previousSettled !== incomingSettled) return previousSettled ? previous : incoming;
+  // A refused automatic approval can legitimately go from submitted back to
+  // pending. Revisions distinguish that write from an old pending snapshot.
+  const previousRevision = previous.ledgerRevision ?? 0;
+  const incomingRevision = incoming.ledgerRevision ?? 0;
+  if (previousRevision !== incomingRevision) return previousRevision > incomingRevision ? previous : incoming;
+  // Older builds recorded no revision. Keep the strongest state they recorded.
+  return previousOrder > incomingOrder ? previous : incoming;
 }
 
 function retainPendingRequest(record: RequestRecord): RequestRecord {
@@ -252,6 +271,7 @@ export function threadDirName(id: string): string {
 
 export class ThreadRuntime {
   private readonly requestLedger: PendingLedger<RequestRecord>;
+  private requestLedgerRevision = 0;
   private readonly queueLedger: PendingLedger<QueuedEntry>;
 
   get requestLedgerUnknown(): boolean { return this.requestLedger.isUnknown; }
@@ -303,9 +323,11 @@ export class ThreadRuntime {
     this.requestLedger = new PendingLedger(path.join(dir, "requests.json"), (entry): entry is RequestRecord => {
       const request = entry as RequestRecord | null;
       return !!request && typeof request.requestId === "string" && typeof request.state === "string" &&
+        Object.hasOwn(requestStateOrder, request.state) &&
+        (request.ledgerRevision === undefined || (Number.isSafeInteger(request.ledgerRevision) && request.ledgerRevision > 0)) &&
         typeof request.itemId === "string" && typeof request.turnId === "string" && Array.isArray(request.secretQuestions);
     }, (entry) => entry.requestId, (entry) => JSON.stringify([entry.requestId, entry.turnId, entry.itemId]),
-    undefined, path.join(dir, "journal"));
+    mergeRequestRecords, path.join(dir, "journal"));
     this.queueLedger = new PendingLedger(path.join(dir, "queue.json"), (entry): entry is QueuedEntry => {
       const queued = entry as QueuedEntry | null;
       return !!queued && typeof queued.queueId === "string" && Array.isArray(queued.input);
@@ -341,6 +363,7 @@ export class ThreadRuntime {
 
   saveRequests(changed: RequestRecord): void {
     if (this.deleted) return;
+    changed.ledgerRevision = ++this.requestLedgerRevision;
     this.mergeRequests(this.requestLedger.record(changed, retainPendingRequest) ?? []);
   }
 
@@ -356,14 +379,14 @@ export class ThreadRuntime {
 
   private mergeRequests(records: RequestRecord[]): void {
     for (const record of records) {
+      this.requestLedgerRevision = Math.max(this.requestLedgerRevision, record.ledgerRevision ?? 0);
       // Keep live objects used by the original request's waiter.
       if (!this.requests.has(record.requestId)) this.requests.set(record.requestId, record);
     }
   }
 
   loadRequests(): void {
-    const records = this.requestLedger.load(retainPendingRequest);
-    for (const record of records) this.requests.set(record.requestId, record);
+    this.mergeRequests(this.requestLedger.load(retainPendingRequest));
   }
 
   saveQueue(prospective = this.userQueue, changes = prospective): void {

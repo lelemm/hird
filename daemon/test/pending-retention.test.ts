@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
-import * as fs from "node:fs";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import * as path from "node:path";
 import { test } from "node:test";
 import { fsio } from "../src/util/fsx.js";
 import { PendingLedger } from "../src/session/pending-ledger.js";
+import { ThreadRuntime, type RequestRecord, type ThreadRecord } from "../src/session/thread.js";
 import type { RequestResponse, ThreadSyncResult, TurnStartResult } from "../src/protocol/generated/types.js";
 import { client, fakeOf, opId, readAll, startDaemon, startThread, tmpHome, until, waitTurnDone } from "./helpers.js";
 
@@ -298,6 +300,176 @@ for (const fault of ["first segment", "both ledger paths", "all request paths"] 
     assert.ok(native && !native.archived);
   });
 }
+
+for (const settlementFile of ["primary", "segment"] as const) {
+  test(`a settled question in the ${settlementFile} survives restart with older pending evidence`, async (t) => {
+    const home = tmpHome("yaac-settled-question-");
+    let daemon = await startDaemon(home);
+    let host = await client(daemon);
+    t.after(async () => {
+      await host.close();
+      await daemon.stop("test");
+      fs.rmSync(home, { recursive: true, force: true });
+    });
+    const { threadId } = await startThread(host, "/fake ask Original? | Yes | No");
+    const runtime = () => daemon.core.thread(threadId)!;
+    await until(() => runtime().pendingRequestCount() === 1);
+    const file = path.join(runtime().dir, "requests.json");
+    const first = read(file)[0]!.requestId as string;
+    await host.request("request/respond", { threadId, opId: opId(), requestId: first,
+      response: { requestKind: "question", answers: { q1: { selected: ["Yes"] } } } });
+    await until(() => !runtime().activeTurn && runtime().pendingRequestCount() === 0);
+    assert.equal(read(file)[0]!.state, "resolved");
+    assert.deepEqual(segments(file), []);
+
+    const rename = fsio.renameSync;
+    const unlink = fs.unlinkSync;
+    let settling = false;
+    let missedStage = 0;
+    let missedCleanup = 0;
+    let oldSegment: string | undefined;
+    fsio.renameSync = (from, to) => {
+      const stage = to.startsWith(file + ".pending-recovery.");
+      if (settlementFile === "primary" && settling && stage) {
+        missedStage++;
+        throw Object.assign(new Error("fixture: settlement segment could not be committed"), { code: "EIO" });
+      }
+      if (to === file && (settlementFile === "segment" ? settling : !settling)) {
+        throw Object.assign(new Error("fixture: primary replacement failed"), { code: "EIO" });
+      }
+      rename(from, to);
+    };
+    fs.unlinkSync = (destination) => {
+      if (oldSegment && destination === oldSegment) {
+        missedCleanup++;
+        throw Object.assign(new Error("fixture: crash before retiring the pending segment"), { code: "EBUSY" });
+      }
+      unlink(destination);
+    };
+    syncBuiltinESMExports();
+    const prompt = "Which settlement survives recovery?";
+    let late: string;
+    const nextState = (source: string) => read(source).find((entry) => entry.requestId === late)?.state;
+    try {
+      const input = `/fake ask ${prompt} | Yes | No`;
+      await fakeOf(daemon).startTurn(runtime().record.native, {
+        parts: [{ type: "text", text: input }], text: input, images: [], files: [], origin: "user",
+      }, {});
+      late = await until(() => [...runtime().requests.keys()].find((id) => id !== first));
+      if (settlementFile === "primary") {
+        [oldSegment] = segments(file);
+        assert.ok(oldSegment);
+        assert.equal(nextState(oldSegment), "pending");
+        assert.equal(nextState(file), undefined);
+      } else {
+        assert.equal(nextState(file), "pending");
+        assert.deepEqual(segments(file), []);
+      }
+      settling = true;
+      fakeOf(daemon).resolveElsewhere(runtime().record.native, late);
+      await until(() => !runtime().activeTurn && runtime().requests.get(late)?.state === "resolved");
+      const retained = segments(file);
+      assert.equal(retained.length, 1);
+      assert.equal(nextState(retained[0]!), settlementFile === "primary" ? "pending" : "resolved");
+      assert.equal(nextState(file), settlementFile === "primary" ? "resolved" : "pending");
+      assert.equal(missedStage, settlementFile === "primary" ? 1 : 0);
+      assert.equal(missedCleanup, settlementFile === "primary" ? 1 : 0);
+    } finally {
+      fsio.renameSync = rename;
+      fs.unlinkSync = unlink;
+      syncBuiltinESMExports();
+    }
+
+    for (let restart = 0; restart < 2; restart++) {
+      await host.close();
+      await daemon.stop("test");
+      daemon = await startDaemon(home);
+      host = await client(daemon);
+      assert.equal(nextState(file), "resolved");
+      assert.equal(runtime().requests.get(late)?.state, "resolved");
+      assert.equal(runtime().pendingRequestCount(), 0);
+      assert.equal(runtime().requestLedgerUnknown, false);
+      assert.deepEqual(segments(file), []);
+      const cards = (await readAll(host, threadId)).flatMap((page) => page.items).flatMap((item) =>
+        item.kind === "request" && item.requestKind === "question" && item.requestId === late
+          ? [{ state: item.state, prompt: item.questions[0]?.text }] : []);
+      assert.deepEqual(cards, [{ state: "resolved", prompt }]);
+    }
+    const native = await fakeOf(daemon).lookupThread(runtime().record.native);
+    assert.ok(native && !native.archived);
+    await host.request("thread/archive", { threadId, opId: opId() });
+    assert.equal((await fakeOf(daemon).lookupThread(runtime().record.native))?.archived, true);
+  });
+}
+
+test("request recovery keeps the last committed lifecycle state across crash images", (t) => {
+  const dir = tmpHome("yaac-request-order-");
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const journal = path.join(dir, "journal");
+  fs.mkdirSync(journal);
+  const file = path.join(dir, "requests.json");
+  const record: ThreadRecord = { id: "thread", instance: "fake", storeKey: null, kind: "fake", native: "native",
+    cwd: dir, createdAt: "2026-12-03T00:00:00Z", updatedAt: "2026-12-03T00:00:00Z", originKind: "yaac" };
+  const write = (destination: string, entry: RequestRecord) => fs.writeFileSync(destination, JSON.stringify([entry]));
+  function* permutations<T>(entries: T[]): Generator<T[]> {
+    if (!entries.length) { yield []; return; }
+    for (const [i, entry] of entries.entries()) {
+      for (const rest of permutations(entries.filter((_, j) => i !== j))) yield [entry, ...rest];
+    }
+  }
+  const lifecycles: RequestRecord["state"][][] = [
+    ["pending", "submitted", "resolved"],
+    ["pending", "expired"],
+    ["pending", "submitted", "unknown", "resolved"],
+    ["pending", "submitted", "pending", "resolved"],
+  ];
+  for (const states of lifecycles) {
+    const writer = new ThreadRuntime(record, dir);
+    const history = states.map((state) => {
+      const entry: RequestRecord = { requestId: "request", itemId: "item", turnId: "turn", requestKind: "approval",
+        state, secretQuestions: [] };
+      writer.saveRequests(entry);
+      return entry;
+    });
+    for (const removeRevisions of [false, true]) {
+      for (let committed = 1; committed <= history.length; committed++) {
+        const prefix = history.slice(0, committed).map((entry) => ({ ...entry }));
+        const expected = states[committed - 1]!;
+        // Legacy files have no evidence of the confirmed return to pending.
+        if (removeRevisions && expected === "pending" && committed > 1) continue;
+        if (removeRevisions) for (const entry of prefix) delete entry.ledgerRevision;
+        for (const [primary, ...staged] of permutations(prefix)) {
+          write(file, primary!);
+          for (const [i, entry] of staged.entries()) {
+            const destinationDir = i % 2 ? journal : dir;
+            const sequence = String(i + 1).padStart(16, "0");
+            write(path.join(destinationDir, `requests.json.pending-recovery.${sequence}-fixture.json`), entry);
+          }
+          const reader = new ThreadRuntime(record, dir);
+          reader.loadRequests();
+          assert.equal(reader.requestLedgerUnknown, false);
+          assert.equal(reader.requests.size, 1);
+          assert.equal(reader.requests.get("request")?.state, expected,
+            `crash after ${states.slice(0, committed).join(" → ")}: primary ${primary!.state}, staged ${staged.map((entry) => entry.state)}`);
+          assert.equal(read(file)[0]!.state, expected);
+          assert.deepEqual(segments(file), []);
+          assert.deepEqual(segments(path.join(journal, "requests.json")), []);
+        }
+      }
+    }
+  }
+
+  const pending: RequestRecord = { requestId: "request", itemId: "item", turnId: "turn", requestKind: "approval",
+    state: "pending", secretQuestions: [] };
+  const wrongTurn = path.join(dir, "requests.json.pending-recovery.0000000000000001-foreign.json");
+  write(file, pending);
+  write(wrongTurn, { ...pending, turnId: "different turn", state: "resolved" });
+  const conflicting = new ThreadRuntime(record, dir);
+  conflicting.loadRequests();
+  assert.equal(conflicting.requestLedgerUnknown, true);
+  assert.equal(conflicting.requests.get(pending.requestId)?.state, "pending");
+  assert.deepEqual(segments(file), [wrongTurn]);
+});
 
 test("a staged first request rebuilds a verified-empty primary after restart", (t) => {
   const home = tmpHome("yaac-first-request-segment-");
