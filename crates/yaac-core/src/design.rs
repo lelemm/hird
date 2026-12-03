@@ -271,12 +271,18 @@ pub mod menu {
     pub const WIDTH: f32 = 280.0;
 }
 
-/// The in-window Commander overlay.
+/// The lift preview for a sidebar drag.
+pub mod moving {
+    pub const PREVIEW_MAX_WIDTH: f32 = 320.0;
+}
+
+/// The first-run grid.
 pub mod first_run {
     pub const MAX_WIDTH: f32 = 800.0;
     pub const GRID_MIN_WIDTH: f32 = 720.0;
 }
 
+/// The in-window Commander overlay.
 pub mod commander {
     /// Maximum width of the palette.
     pub const WIDTH: f32 = 600.0;

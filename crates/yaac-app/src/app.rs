@@ -4757,6 +4757,34 @@ pub(crate) mod tests {
         assert!(matches!(app.client.state.selection, yaac_core::state::Selection::NewThread(_)));
     }
 
+    #[test]
+    fn shell_markup_disclosures_open_only_the_requested_parts() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        crate::screenshot::setup(&mut app, "76");
+        crate::anchors::enable(true);
+        let frame = |app: &mut YaacApp| window_frame(&ctx, app, egui::RawInput { screen_rect: screen(), ..Default::default() });
+        for _ in 0..8 {
+            app.pump_demo();
+            frame(&mut app);
+        }
+        let key = threads::users();
+        let item = yaac_protocol::ItemId::new("um1");
+        let paste = (key.clone(), item.clone(), 1);
+        let context = (key, item);
+        assert!(!app.ui.expansion.pasted.contains(&paste));
+        assert!(!app.ui.expansion.context.contains(&context));
+        let anchor = crate::anchors::snapshot(&ctx)["transcript.markup.um1.paste.1"].hit.unwrap();
+        click_at(&ctx, &mut app, anchor.center(), egui::PointerButton::Primary, Modifiers::NONE);
+        assert!(app.ui.expansion.pasted.contains(&paste));
+        assert!(!app.ui.expansion.context.contains(&context));
+        frame(&mut app);
+        let anchor = crate::anchors::snapshot(&ctx)["transcript.markup.um1.context"].hit.unwrap();
+        click_at(&ctx, &mut app, anchor.center(), egui::PointerButton::Primary, Modifiers::NONE);
+        assert!(app.ui.expansion.pasted.contains(&paste));
+        assert!(app.ui.expansion.context.contains(&context));
+    }
+
     /// D140: the banner's **Take over** sends `thread/takeOver` with an operation id, once;
     /// when it is answered the banner goes and the composer unlocks.
     #[test]
@@ -5586,7 +5614,11 @@ pub(crate) mod tests {
         let notice = app.client.move_notice.clone().expect("the bar's notice");
         assert_eq!(notice.text, "Moved “billing-service” to yaac");
         // Undo puts it back: the placement is forgotten (it had none).
-        app.apply(vec![Action::UndoMove]);
+        crate::anchors::enable(true);
+        keys(&ctx, &mut app, vec![]);
+        let undo = crate::anchors::snapshot(&ctx)["sidebar.move.undo"].hit.unwrap();
+        assert_eq!(undo.height(), yaac_core::design::control::HEIGHT);
+        click_at(&ctx, &mut app, undo.center(), egui::PointerButton::Primary, Modifiers::NONE);
         let undo: Vec<_> = hub.requests().into_iter().filter(|(_, m, _)| m == "thread/move").collect();
         assert_eq!(undo.len(), 2);
         assert!(undo[1].2.get("project").is_none(), "{:?}", undo[1].2);

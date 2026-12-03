@@ -10,8 +10,6 @@ use yaac_core::thread_menu::{MenuAction, MenuEntry, thread_menu};
 use yaac_core::state::Selection;
 
 use crate::app::{Action, Menu, YaacApp};
-use crate::icons;
-use crate::theme::{self, size};
 use crate::ux::{self, Painted};
 use crate::ux_side::{self, Entry, MenuRow};
 
@@ -323,6 +321,8 @@ fn list(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, now: i64, area
     app.ui.list_heads.clear();
     app.ui.drop_zones.clear();
     app.ui.header_menu_drawn = false;
+    let tint = ui.painter_at(area);
+    let drop_fill = tint.add(egui::Shape::Noop);
     let shown = ui.scope_builder(egui::UiBuilder::new().max_rect(area).id_salt("sidebar-list-scope"), |ui| {
         ui.set_clip_rect(area);
         sa.show_viewport(ui, |ui, view| {
@@ -372,7 +372,7 @@ fn list(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, now: i64, area
     for (_, z) in &mut app.ui.drop_zones {
         *z = z.intersect(shown.inner_rect);
     }
-    drag_overlay(ui, app, &secs, actions);
+    drag_overlay(ui, app, &secs, &tint, drop_fill, actions);
 }
 
 /// The bar under the list, if it shows: one line for a selection, up to three for a report.
@@ -412,12 +412,19 @@ fn selection_bar(ui: &mut egui::Ui, app: &mut YaacApp, rect: Rect, actions: &mut
     let caption = |ui: &egui::Ui, s: &str, w: f32| ux_side::elided(ui, s, &ux::font(text::CAPTION), p.text2, w);
     if app.ui.list_sel.is_empty() && app.client.bulk_report.is_none() {
         let Some(n) = app.client.move_notice.clone() else { return };
-        let undo_w = ux_side::small_size(ui, "Undo").x;
-        let undo_x = close_r.left() - row::GAP - undo_w + yaac_core::design::control::PAD_X_SMALL;
-        let g = caption(ui, &n.text, undo_x - row::GAP - x0);
+        use yaac_core::moving::{UNDO, UNDO_HINT};
+        let size = ux_side::quiet_size(ui, UNDO);
+        let undo = Rect::from_min_size(pos2(close_r.left() - space::S - size.x, cy - size.y / 2.0), size);
+        let g = caption(ui, &n.text, undo.left() - space::S - x0);
         ux_side::put(ui.painter(), g, x0, cy - text::CAPTION.line / 2.0, text::CAPTION.line, p.text2);
-        let (ub, _) = small(ui, undo_x, "Undo", "move-notice-undo");
-        if ub.on_hover_text("Put them back where they were").clicked() {
+        let ub = ui.interact(undo, egui::Id::unique("move-notice-undo"), Sense::click());
+        ub.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, UNDO));
+        let anchor = "sidebar.move.undo";
+        let painted = ux_side::quiet(ui, &p, undo, ux_side::state(&ub, anchor), UNDO);
+        ux_side::record_visible(ui, anchor, painted);
+        ux_side::record_visible(ui, "sidebar.move.dismiss", ux::Painted::same(close_r));
+        close.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Dismiss"));
+        if ub.on_hover_text(UNDO_HINT).clicked() {
             actions.push(Action::UndoMove);
         }
         if close.on_hover_text("Dismiss").clicked() {
@@ -1044,7 +1051,7 @@ fn report_galley(ui: &egui::Ui, app: &YaacApp, text: &str, width: f32) -> std::s
 /// "Move to api" — or why not, with the not-allowed cursor ("A thread cannot move to another
 /// machine"). Releasing moves them: at once with an Undo in the bar, or through the Move
 /// dialog when a working directory would change. Esc cancels.
-fn drag_overlay(ui: &egui::Ui, app: &mut YaacApp, secs: &[Section], actions: &mut Vec<Action>) {
+fn drag_overlay(ui: &egui::Ui, app: &mut YaacApp, secs: &[Section], tint: &egui::Painter, drop_fill: egui::layers::ShapeIdx, actions: &mut Vec<Action>) {
     let Some(drag) = app.ui.drag.clone() else { return };
     let ctx = ui.ctx().clone();
     let p = app.p;
@@ -1058,44 +1065,48 @@ fn drag_overlay(ui: &egui::Ui, app: &mut YaacApp, secs: &[Section], actions: &mu
     let zone = over.as_ref().and_then(|id| app.ui.drop_zones.iter().find(|(z, _)| z == id).map(|(_, r)| *r));
     let st = &app.client.state;
     let verdict = over.as_ref().and_then(|id| secs.iter().find(|s| &s.id == id)).map_or(yaac_core::moving::Drop::Nothing, |s| yaac_core::moving::drop_on(st, app.ui.grouping, s, &drag.keys));
-    let what = match drag.keys.as_slice() {
-        [one] => st.summary(one).map_or_else(|| "1 thread".to_owned(), |s| s.title.clone()),
-        many => format!("{} threads", many.len()),
-    };
-    let (hint, refused) = match &verdict {
-        yaac_core::moving::Drop::Move { label, confirm, .. } => (Some(if *confirm { format!("Move to {label}…") } else { format!("Move to {label}") }), false),
-        yaac_core::moving::Drop::Refused(why) => (Some(why.clone()), true),
-        yaac_core::moving::Drop::Nothing => (None, false),
-    };
-    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("sidebar-drag")));
+    let ghost = yaac_core::moving::drag_ghost(st, &drag.keys, &verdict);
+    let p = p.on_panel();
     if let (yaac_core::moving::Drop::Move { .. }, Some(z)) = (&verdict, zone) {
-        painter.rect_stroke(z.expand2(vec2(5.0, 3.0)), 7.0, egui::Stroke::new(2.0, p.focus), egui::StrokeKind::Inside);
+        tint.set(drop_fill, egui::Shape::rect_filled(z, radius::CARD, p.selected));
+        crate::anchors::record_visible(&ctx, tint.clip_rect(), "sidebar.move.destination", crate::anchors::Anchor { visual: z, hit: Some(z), text: None });
     }
-    ctx.set_cursor_icon(if refused { egui::CursorIcon::NotAllowed } else { egui::CursorIcon::Grabbing });
-    // The label beside the pointer: what is dragged, and what dropping here does.
+    ctx.set_cursor_icon(if ghost.refused { egui::CursorIcon::NotAllowed } else { egui::CursorIcon::Grabbing });
     let at = match (forced, pointer, zone) {
-        (true, _, Some(z)) => pos2(z.left() + 150.0, z.top() + 40.0),
-        (_, Some(pt), _) => pt + vec2(14.0, 12.0),
+        (true, _, Some(z)) => z.right_top() + vec2(space::S, space::XL),
+        (_, Some(pt), _) => pt + vec2(space::M, space::M),
         _ => return,
     };
-    let title = ui.fonts_mut(|f| f.layout_no_wrap(what, theme::bold(size::SMALL), p.text));
-    let hint_g = hint.map(|h| ui.fonts_mut(|f| f.layout_no_wrap(h, theme::ui(size::SMALL), if refused { p.failed } else { p.text2 })));
-    let w = title.size().x.max(hint_g.as_ref().map_or(0.0, |g| g.size().x + if refused { 18.0 } else { 0.0 })).min(320.0) + 20.0;
-    let h = 10.0 + title.size().y + hint_g.as_ref().map_or(0.0, |g| g.size().y + 3.0) + 8.0;
+    let win = ctx.content_rect().shrink(space::S);
+    let limit = win.width().min(yaac_core::design::moving::PREVIEW_MAX_WIDTH) - space::M * 2.0;
+    let slot = if ghost.refused { text::CAPTION.size + space::S } else { 0.0 };
+    let title = crate::ux_dialog::wrapped(ui, &ghost.title, text::UI, p.text, limit);
+    let hint = ghost.hint.as_ref().map(|hint| crate::ux_dialog::wrapped(ui, hint, text::CAPTION, p.text2, limit - slot));
+    let w = title.size().x.max(hint.as_ref().map_or(0.0, |g| g.size().x + slot)) + space::M * 2.0;
+    let h = space::M * 2.0 + title.size().y + hint.as_ref().map_or(0.0, |g| g.size().y + space::XS);
+    let at = pos2(at.x.clamp(win.left(), (win.right() - w).max(win.left())), at.y.clamp(win.top(), (win.bottom() - h).max(win.top())));
     let card = Rect::from_min_size(at, vec2(w, h));
-    painter.rect_filled(card, 6.0, p.raised);
-    painter.rect_stroke(card, 6.0, egui::Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
-    let ty = card.top() + 8.0;
-    let th = title.size().y;
-    painter.galley(pos2(card.left() + 10.0, ty), title, p.text);
-    if let Some(g) = hint_g {
-        let mut x = card.left() + 10.0;
-        if refused {
-            icons::blocked(&painter, pos2(x + 6.0, ty + th + 3.0 + g.size().y / 2.0), 12.0, p.failed);
-            x += 18.0;
+    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("sidebar-drag")));
+    painter.add(ux::shadow(&p, yaac_core::design::depth::MENU).as_shape(card, egui::CornerRadius::from(radius::CARD)));
+    painter.rect_filled(card, radius::CARD, p.raised);
+    let inner = card.shrink(space::M);
+    let title_rect = Rect::from_min_size(inner.min, title.size());
+    painter.galley(inner.min, title, p.text);
+    let text_rect = if let Some(g) = hint {
+        let top = title_rect.bottom() + space::XS;
+        if ghost.refused {
+            ux::glyph(&painter, pos2(inner.left() + text::CAPTION.size / 2.0, top + text::CAPTION.line / 2.0), text::CAPTION.size, icon::BLOCKED, p.failed);
         }
-        painter.galley(pos2(x, ty + th + 3.0), g, p.text2);
-    }
+        let at = pos2(inner.left() + slot, top);
+        let hint_rect = Rect::from_min_size(at, g.size());
+        painter.galley(at, g, p.text2);
+        title_rect.union(hint_rect)
+    } else { title_rect };
+    crate::anchors::record_visible(&ctx, win, "sidebar.move.ghost", crate::anchors::Anchor {
+        visual: card,
+        hit: (!ghost.hit_test_transparent).then_some(card),
+        text: Some(text_rect),
+    });
     if forced {
         return;
     }

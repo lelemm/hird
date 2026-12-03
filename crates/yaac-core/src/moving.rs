@@ -468,6 +468,32 @@ pub fn can_drag(grouping: Grouping) -> bool {
     grouping.project || grouping.worktree
 }
 
+pub const UNDO: &str = "Undo";
+pub const UNDO_HINT: &str = "Put them back where they were";
+
+/// The hit-transparent preview shown when rows are dragged over a destination.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct DragGhost {
+    pub title: String,
+    pub hint: Option<String>,
+    pub refused: bool,
+    pub hit_test_transparent: bool,
+}
+
+pub fn drag_ghost(state: &AppState, keys: &[ThreadKey], drop: &Drop) -> DragGhost {
+    let title = match keys {
+        [one] => state.summary(one).map_or_else(|| "1 thread".to_owned(), |s| s.title.clone()),
+        many => format!("{} threads", many.len()),
+    };
+    let hint = match drop {
+        Drop::Move { label, confirm: true, .. } => Some(format!("Move to {label}…")),
+        Drop::Move { label, .. } => Some(format!("Move to {label}")),
+        Drop::Refused(why) => Some(why.clone()),
+        Drop::Nothing => None,
+    };
+    DragGhost { title, hint, refused: matches!(drop, Drop::Refused(_)), hit_test_transparent: true }
+}
+
 /// What dropping dragged rows on a section does.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Drop {

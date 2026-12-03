@@ -684,6 +684,28 @@ pub(crate) fn group_head(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, h: &
     HeadPainted { whole: painted(rect, rect, Some(label)), retry, more }
 }
 
+/// The quiet 28-point disclosure used in transcript and document bodies.
+pub(crate) fn disclosure(ui: &Ui, p: &Palette, rect: Rect, id: egui::Id, anchor: &str, label: &str, expanded: bool) -> egui::Response {
+    let response = ui.interact(rect, id, egui::Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    #[cfg(feature = "desktop")]
+    ui.ctx().accesskit_node_builder(id, |node| node.set_expanded(expanded));
+    let mut st = ux::interaction(&response);
+    st.focused &= last_input_was_key(ui.ctx());
+    let st = or(st, forced(anchor));
+    if st.hovered || st.pressed {
+        ui.painter().rect_filled(rect, radius::CONTROL, if st.pressed { p.pressed } else { p.hover });
+    }
+    if st.focused {
+        ux::focus_ring(ui.painter(), rect, p.focus);
+    }
+    let ink = if st.hovered { p.text } else { p.text2 };
+    let g = elided(ui, label, &ux::font(text::UI), ink, rect.width() - row::PAD_X * 2.0);
+    let text = put(ui.painter(), g, rect.left() + row::PAD_X, rect.top(), row::ACTIVITY, ink);
+    record_visible(ui, anchor, ux::Painted { visual: rect, hit: rect, text: Some(text) });
+    response
+}
+
 // ── Menus ────────────────────────────────────────────────────────────────────────────────────
 
 /// One entry of a flat menu.

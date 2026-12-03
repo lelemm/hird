@@ -952,27 +952,7 @@ fn document_menu(
 }
 
 fn fold_row(ui: &Ui, p: &Palette, rect: egui::Rect, root: egui::Id, fold: pane_view::DiffFold) -> bool {
-    let anchor = fold.anchor();
-    let id = root.with(fold.id);
-    let response = ui.interact(rect, id, egui::Sense::click());
-    let label = fold.label();
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
-    #[cfg(feature = "desktop")]
-    ui.ctx().accesskit_node_builder(id, |node| node.set_expanded(fold.expanded));
-    let mut st = ux::interaction(&response);
-    st.focused &= ux_side::last_input_was_key(ui.ctx());
-    let st = ux_side::or(st, ux_side::forced(&anchor));
-    if st.hovered || st.pressed {
-        ui.painter().rect_filled(rect, radius::CONTROL, if st.pressed { p.pressed } else { p.hover });
-    }
-    if st.focused {
-        ux::focus_ring(ui.painter(), rect, p.focus);
-    }
-    let ink = if st.hovered { p.text } else { p.text2 };
-    let g = ux_side::elided(ui, &label, &ux::font(text::UI), ink, rect.width() - row::PAD_X * 2.);
-    let text = ux_side::put(ui.painter(), g, rect.left() + row::PAD_X, rect.top(), row::ACTIVITY, ink);
-    ux_side::record_visible(ui, anchor, ux::Painted { visual: rect, hit: rect, text: Some(text) });
-    response.clicked()
+    ux_side::disclosure(ui, p, rect, root.with(fold.id), &fold.anchor(), &fold.label(), fold.expanded).clicked()
 }
 
 struct ColumnScroll {

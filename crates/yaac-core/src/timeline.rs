@@ -130,6 +130,46 @@ pub fn layout(n: usize, height: f32) -> Layout {
     Layout { dashes, pitch }
 }
 
+pub const LABEL: &str = "Message timeline";
+pub const GROUP_TITLE: &str = "Prompts";
+pub const COLUMN: f32 = crate::design::row::ICON_HIT;
+pub const END_INSET: f32 = crate::design::row::ACTIVITY;
+pub const DASH: f32 = 7.0;
+pub const DASH_LIT: f32 = 12.0;
+
+/// A focusable pointer cell contains one or more adjacent dashes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Cell {
+    pub dashes: Range<usize>,
+    pub prompts: Range<usize>,
+    pub top: f32,
+}
+
+pub fn cells(layout: &Layout, height: f32) -> Vec<Cell> {
+    let len = layout.dashes.len();
+    if len == 0 || height < COLUMN {
+        return Vec::new();
+    }
+    let span = layout.dashes[len - 1].y - layout.dashes[0].y;
+    let count = ((span / COLUMN).floor() as usize + 1).min((height / COLUMN).floor() as usize);
+    let top = (height - count as f32 * COLUMN) / 2.0;
+    let mut first = 0;
+    (0..count).filter_map(|cell| {
+        let start = top + cell as f32 * COLUMN;
+        let end = if cell + 1 == count { len } else { layout.dashes.partition_point(|dash| dash.y < start + COLUMN) };
+        if first == end {
+            return None;
+        }
+        let cell = Cell {
+            dashes: first..end,
+            prompts: layout.dashes[first].first..layout.dashes[end - 1].last + 1,
+            top: start,
+        };
+        first = end;
+        Some(cell)
+    }).collect()
+}
+
 /// The prompts in view: prompt `k` covers the transcript from its top (`tops[k]`) to the next
 /// prompt's top; those overlapping `view_top..view_bottom` are in view.
 pub fn visible(tops: &[f32], view_top: f32, view_bottom: f32) -> Range<usize> {
@@ -191,6 +231,19 @@ mod tests {
         assert!(l.dashes.iter().enumerate().all(|(i, d)| d.first == i && d.last == i));
         assert!(layout(1, 100.0).dashes.is_empty(), "hidden below two prompts");
         assert!(layout(0, 100.0).dashes.is_empty());
+    }
+
+    #[test]
+    fn pointer_cells_are_disjoint_and_cover_every_prompt() {
+        for n in [2, 31, 33, 72, 5015] {
+            for height in [64., 100., 210., 470.] {
+                let geometry = layout(n, height);
+                let cells = cells(&geometry, height);
+                assert_eq!(cells.first().unwrap().prompts.start, 0);
+                assert_eq!(cells.last().unwrap().prompts.end, n);
+                assert!(cells.windows(2).all(|c| c[0].top + COLUMN <= c[1].top && c[0].prompts.end == c[1].prompts.start));
+            }
+        }
     }
 
     #[test]

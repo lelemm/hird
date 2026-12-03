@@ -222,12 +222,18 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("74", "take-over-blocked"),
     ("75", "taken-over"),
     ("76", "message-markup"),
+    ("76@e-min", "message-markup"),
+    ("76@e-pane", "message-markup"),
     ("77", "message-markup-open"),
+    ("77@e-min", "message-markup-open"),
+    ("77@e-pane", "message-markup-open"),
     ("78", "move-dialog"),
     ("79", "move-dialog-placement"),
     ("80", "move-drag-valid"),
     ("81", "move-drag-other-machine"),
     ("82", "move-undo"),
+    ("82@e-min", "move-undo"),
+    ("82@e-pane", "move-undo"),
     ("83", "markdown-table"),
     ("84", "tool-open"),
     ("85", "silent-reasoning"),
@@ -239,6 +245,12 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("95", "harness-subagents"),
     ("96", "subagent-open"),
     ("100", "timeline"),
+    ("100@e-min", "timeline"),
+    ("100@e-pane", "timeline"),
+    ("100@keyboard", "timeline"),
+    ("100@group", "timeline"),
+    ("100@group@e-min", "timeline"),
+    ("100@group@e-pane", "timeline"),
     ("101", "worked-collapsed"),
     ("102", "worked-expanded"),
     // Hover and keyboard focus in a real scene, forced through the sheets' Interaction:
@@ -256,6 +268,8 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("36@usage", "sidebar-wide-usage"),
     ("36@usage-hover", "sidebar-wide-usage-hover"),
     ("103", "message-time"),
+    ("103@e-min", "message-time"),
+    ("103@e-pane", "message-time"),
     ("104", "worked-failed"),
     ("110", "rate-limits"),
     ("111", "rate-limits-tooltip"),
@@ -618,6 +632,13 @@ pub(crate) fn setup(app: &mut YaacApp, id: &str) {
         "05@choices" => Some("q1"),
         _ => None,
     };
+    if matches!(id, "100@keyboard" | "100@group") {
+        setup(app, "100");
+        app.ui.timeline.force_hover = None;
+        if id == "100@keyboard" { app.ui.timeline.force_cursor = Some(9); }
+        if id == "100@group" { app.ui.timeline.force_group = Some(9); }
+        return;
+    }
     if pane || item.is_some() || shell_e_min(id) {
         setup(app, if matches!(variant, "25@budget" | "25@actions") { "25" } else if item.is_some() { "05" } else { variant });
         if let Some(item) = item {

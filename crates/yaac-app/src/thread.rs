@@ -1044,7 +1044,7 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
         } else {
             visible
         };
-        if let Some(item) = crate::timeline::show(ui, &mut app.ui.timeline, &p, area, &entries, index, highlight, now, app.zone) {
+        if let Some(item) = crate::timeline::show(ui, &mut app.ui.timeline, &p, key, area, &entries, index, highlight, now, app.zone) {
             if t.item(&item).is_none() {
                 actions.push(Action::FocusHistory(key.clone(), item.clone()));
             }
@@ -1274,7 +1274,7 @@ fn render_block(ui: &mut egui::Ui, mut v: View<'_>, key: &ThreadKey, t: &Transcr
             let context_open = v.ui.expansion.context.contains(&(key.clone(), item.id.clone()));
             if yaac_core::message::context_only(u) {
                 // Only what the harness added for the model: a quiet line, no bubble.
-                if context_disclosure(ui, &p, &context, context_open, true) {
+                if context_disclosure(ui, &p, &item.id, &context, context_open, true) {
                     v.ui.expansion.toggle_context(key, &item.id);
                 }
                 if context_open {
@@ -1348,7 +1348,7 @@ fn render_block(ui: &mut egui::Ui, mut v: View<'_>, key: &ThreadKey, t: &Transcr
                 }
                 if !context.is_empty() {
                     ui.add_space(4.0);
-                    if context_disclosure(ui, &p, &context, context_open, false) {
+                    if context_disclosure(ui, &p, &item.id, &context, context_open, false) {
                         v.ui.expansion.toggle_context(key, &item.id);
                     }
                     if context_open {
@@ -1600,18 +1600,7 @@ fn command_block(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, t: &Trans
             if expandable {
                 let label = if open { HIDE.to_owned() } else { show_all_label(output.total) };
                 let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), row::ACTIVITY), egui::Sense::hover());
-                let response = ui.interact(rect, id.with("fold"), egui::Sense::click());
-                response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
-                #[cfg(feature = "desktop")]
-                ui.ctx().accesskit_node_builder(response.id, |node| node.set_expanded(open));
-                let mut st = ux::interaction(&response);
-                st.focused &= ux_side::last_input_was_key(ui.ctx());
-                ux::row_back(ui.painter(), &p, rect, st);
-                ux::row_front(ui.painter(), &p, rect, st);
-                let g = ux_side::elided(ui, &label, &ux::font(text::UI), p.text2, rect.width() - space::S);
-                let label = ux_side::put(ui.painter(), g, rect.left() + space::XS, rect.top(), row::ACTIVITY, p.text2);
-                ux_side::record_visible(ui, format!("transcript.command.{anchor}.fold"), ux::Painted { visual: rect, hit: rect, text: Some(label) });
-                if response.clicked() {
+                if ux_side::disclosure(ui, &p, rect, id.with("fold"), &format!("transcript.command.{anchor}.fold"), &label, open).clicked() {
                     v.ui.expansion.toggle_line(key, anchor);
                 }
             }
@@ -1653,35 +1642,42 @@ fn command_chip(ui: &mut egui::Ui, sc: &mut SelCx<'_>, p: &Palette, text: &str) 
 /// header was clicked.
 #[allow(clippy::too_many_arguments)]
 fn pasted_block(ui: &mut egui::Ui, v: &mut View<'_>, unit: Unit, item: &yaac_protocol::ItemId, part: usize, text: &str, lines: usize, code: bool, open: bool) -> bool {
-    let p = v.p;
-    let mut clicked = false;
-    let fr = egui::Frame::NONE.fill(p.bg).corner_radius(5).inner_margin(Margin::symmetric(8, 4)).show(ui, |ui| {
+    use yaac_core::design::{radius, row, space};
+    let p = v.p.on_panel();
+    egui::Frame::NONE.fill(v.p.code_bg).corner_radius(radius::CARD).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        clicked = widgets::disclosure_row(ui, &p, &yaac_core::message::pasted_label(lines), open, ui.scope_id().with(("pasted", item, part)));
+        let anchor = format!("transcript.markup.{item}.paste.{part}");
+        let id = ui.scope_id().with(("pasted", item, part));
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), row::ACTIVITY), Sense::hover());
+        let clicked = crate::ux_side::disclosure(ui, &p, rect, id, &anchor, &yaac_core::message::pasted_label(lines), open).clicked();
         if open {
-            ui.add_space(2.0);
-            if code {
-                let id = yaac_protocol::ItemId::new(format!("{item}#paste{part}"));
-                let parsed = v.md.get(&id, text, true).clone();
-                let refs: Vec<&markdown::Block> = parsed.blocks().collect();
-                markdown::show(ui, &mut v.sel(unit), &refs, &p, p.text, size::PROSE);
-            } else {
-                v.sel(unit).text(ui, &bounded(text), theme::ui(size::PROSE - 1.0), p.text);
-            }
+            egui::Frame::NONE.inner_margin(Margin::symmetric(space::M as i8, space::S as i8)).show(ui, |ui| {
+                if code {
+                    let id = yaac_protocol::ItemId::new(format!("{item}#paste{part}"));
+                    let parsed = v.md.get(&id, text, true).clone();
+                    let refs: Vec<&markdown::Block> = parsed.blocks().collect();
+                    markdown::show(ui, &mut v.sel(unit), &refs, &p, p.text, size::PROSE);
+                } else {
+                    let top = ui.next_widget_position();
+                    let width = ui.available_width();
+                    let room = (width - markdown::copy_width(ui) - space::S).max(1.0);
+                    let g = ui.fonts_mut(|f| f.layout(bounded(text), theme::ui(size::PROSE - 1.0), p.text, room));
+                    let body = v.sel(unit).label(ui, g, p.text);
+                    let overlay = Rect::from_min_max(top - vec2(0.0, space::S), pos2(top.x + width + space::S, body.rect.bottom()));
+                    markdown::copy_button(ui, &p, overlay, text, id.with("copy"));
+                }
+            });
         }
-    });
-    if open && !code {
-        markdown::copy_button(ui, &p, fr.response.rect, text, ui.scope_id().with(("pasted-copy", item, part)));
-    }
-    clicked
+        clicked
+    }).inner
 }
 
-/// The "Context" disclosure of a user message (or, for a message that is only context, its
-/// one quiet line). Returns true when clicked.
-fn context_disclosure(ui: &mut egui::Ui, p: &Palette, ctx: &[yaac_core::message::Context<'_>], open: bool, standalone: bool) -> bool {
+/// The "Context" disclosure of a user message or of a context-only message.
+fn context_disclosure(ui: &mut egui::Ui, p: &Palette, item: &yaac_protocol::ItemId, ctx: &[yaac_core::message::Context<'_>], open: bool, standalone: bool) -> bool {
     let label = if standalone && ctx.len() == 1 { ctx[0].label.to_owned() } else { yaac_core::message::context_label(ctx.len()) };
-    let id = ui.scope_id().with(("context", ctx.len(), ctx.first().map(|c| c.text.len())));
-    ui.horizontal(|ui| widgets::disclosure_row(ui, p, &label, open, id)).inner
+    let id = ui.scope_id().with(("context", item));
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), yaac_core::design::row::ACTIVITY), Sense::hover());
+    crate::ux_side::disclosure(ui, &p.on_panel(), rect, id, &format!("transcript.markup.{item}.context"), &label, open).clicked()
 }
 
 /// What the harness added for the model, each part under its name, as plain text.
