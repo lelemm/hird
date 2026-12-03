@@ -687,7 +687,7 @@ git diff --check
             // The end of the list: Muted open (a timed mute shows when it ends), Archived
             // collapsed to its header beneath it.
             app.ui.sidebar_to_end = true;
-            app.ui.menu = Some(Menu::Context(threads::billing()));
+            app.ui.menu = Some(Menu::Context(threads::ci()));
         }
         "29" => {
             app.open(&threads::fix(), None);
@@ -711,9 +711,10 @@ git diff --check
             // The sidebar collapsed to the strip, the card of one thread open as on hover.
             app.open(&threads::orchestrator(), None);
             app.ui.sidebar.collapsed = true;
-            app.ui.strip_hover_key = Some((threads::billing(), egui::Rect::NOTHING));
-            // users-service finished unseen: the ring around its logo (D114).
-            app.client.set_view(&threads::users(), yaac_core::state::ViewPatch { unseen: Some(true), ..Default::default() });
+            // CI integration: workers with a parent are not listed in the sidebar.
+            app.ui.strip_hover_key = Some((threads::ci(), egui::Rect::NOTHING));
+            // Release notes finished unseen (D114).
+            app.client.set_view(&threads::notes(), yaac_core::state::ViewPatch { unseen: Some(true), ..Default::default() });
             app.pump_demo();
         }
         "37" | "38" | "39" | "40" => {
@@ -760,7 +761,7 @@ git diff --check
             // A sidebar row's right-click menu (D109); the row keeps its hover colour (D108).
             app.open(&threads::fix(), None);
             app.ui.focus_card = None;
-            app.ui.menu = Some(Menu::Context(threads::billing()));
+            app.ui.menu = Some(Menu::Context(threads::ci()));
         }
         "110" | "111" | "112" => {
             // The rate-limit panel (D161): one Claude account used on local and devbox (5h
@@ -817,10 +818,11 @@ git diff --check
             app.apply(vec![crate::app::Action::OpenArchive(threads::billing())]);
         }
         "44" | "46" => {
-            // Turns that ended while nobody looked (D114): billing-service and users-service
-            // carry the cornflower outline in the sidebar, the docked panel, and the pill.
+            // Turns that ended while nobody looked (D114): Release notes and Explain the
+            // handshake, both listed in the sidebar (workers with a parent are not); Release
+            // notes is also in the docked panel and the pill.
             app.open(&threads::orchestrator(), None);
-            for k in [threads::billing(), threads::users()] {
+            for k in [threads::notes(), threads::handshake()] {
                 app.client.set_view(&k, yaac_core::state::ViewPatch { unseen: Some(true), ..Default::default() });
             }
             app.pump_demo();
@@ -835,7 +837,7 @@ git diff --check
             // The ordering menu (D116) over a list whose groups float what needs the user
             // and what finished unseen to the top.
             app.open(&threads::orchestrator(), None);
-            app.client.set_view(&threads::billing(), yaac_core::state::ViewPatch { unseen: Some(true), ..Default::default() });
+            app.client.set_view(&threads::notes(), yaac_core::state::ViewPatch { unseen: Some(true), ..Default::default() });
             app.pump_demo();
             app.ui.ordering.order = yaac_core::sidebar::Order::AToZ;
             app.ui.menu = Some(Menu::Ordering);
@@ -936,18 +938,18 @@ git diff --check
             }
         }
         "69" | "70" => {
-            // Several rows selected (D138): users-service, billing-service and search-service
+            // Several rows selected (D138): CI integration, Fix frame decoder and Release notes
             // (Ctrl+click, across three groups) with Fix frame decoder open; the bar under the
-            // list. 70: the selection's menu, right-clicked on billing-service.
+            // list. 70: the selection's menu, right-clicked on CI integration.
             use yaac_core::bulk::Click;
             app.open(&threads::fix(), None);
             let order = crate::commander::sidebar_order(app);
-            for k in [threads::users(), threads::billing(), threads::search()] {
+            for k in [threads::ci(), threads::fix(), threads::notes()] {
                 app.ui.list_sel.click(&order, &k, Click::Toggle, None);
             }
             app.ui.list_order = order;
             if id == "70" {
-                app.ui.menu = Some(Menu::Selection(threads::billing()));
+                app.ui.menu = Some(Menu::Selection(threads::ci()));
             }
         }
         "90" | "91" | "92" | "93" => {
@@ -1002,9 +1004,10 @@ git diff --check
             app.ui.bulk_archive = Some(yaac_core::bulk::BulkArchiveDialog::new(&app.client.state, &keys, STORY_NOW));
         }
         "72" => {
-            // A group header's menu (D138): "api · devbox", opened from its dots.
+            // A group header's menu (D138): "api · devbox" (CI integration's), opened from its
+            // dots.
             app.open(&threads::fix(), None);
-            if let Some(id) = yaac_core::sidebar::section_of(&app.client.state, app.ui.grouping, &threads::billing()) {
+            if let Some(id) = yaac_core::sidebar::section_of(&app.client.state, app.ui.grouping, &threads::ci()) {
                 app.ui.menu = Some(Menu::Header(id));
             }
         }
