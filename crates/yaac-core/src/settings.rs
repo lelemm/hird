@@ -11,6 +11,7 @@ use crate::attention::Mark;
 use crate::ssh_setup::SetupRecord;
 use crate::state::{AppState, TargetRecord};
 pub mod appearance;
+pub mod keyboard;
 pub mod preferences;
 pub mod targets_page;
 
