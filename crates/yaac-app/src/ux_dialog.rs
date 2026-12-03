@@ -1184,8 +1184,10 @@ pub(crate) fn show(ctx: &egui::Context, p: &Palette, v: &DialogView) -> Vec<Even
 
 /// As [`show`], drawing the dialog's embedded regions with `embed`.
 pub(crate) fn show_with(ctx: &egui::Context, p: &Palette, v: &DialogView, mut embed: Option<Embed<'_>>) -> Vec<Event> {
-    // The keyboard the gate held for the open dialog.
-    claim_keys(ctx);
+    // The keyboard the gate held, for the top-most dialog only (one under another hears none).
+    if is_top(ctx, &v.id) {
+        claim_keys(ctx);
+    }
     let base = Id::unique(("ux-dialog", v.id.as_str()));
     let pass = ctx.cumulative_pass_nr();
     let win = ctx.content_rect();
@@ -1201,6 +1203,7 @@ pub(crate) fn show_with(ctx: &egui::Context, p: &Palette, v: &DialogView, mut em
     let opening = opening_focus(ctx, v, base);
     let mut continued = false;
     let mut still_opening = false;
+    let mut instance = 0;
     // The identity the next opening gets.
     let next_instance = ctx.data(|d| d.get_temp::<u64>(Id::unique("ux-dialog-instances"))).unwrap_or(0) + 1;
     // An embedded region tells its controls once it has drawn: until then the opening focus is
@@ -1223,6 +1226,7 @@ pub(crate) fn show_with(ctx: &egui::Context, p: &Palette, v: &DialogView, mut em
             }
         };
         let o = &mut open[i];
+        instance = o.instance;
         continued = !fresh && o.last + 1 == pass;
         o.last = pass;
         o.cancel = v.esc_action().map(str::to_owned);
@@ -1384,60 +1388,69 @@ pub(crate) fn show_with(ctx: &egui::Context, p: &Palette, v: &DialogView, mut em
             events.extend(card(ui, p, rect, v, &sz, base, &format!("dialog.{}", v.id), &[], embed.take()));
         });
     });
-    settle(ctx, v, events)
+    settle(ctx, v, instance, events)
 }
 
-/// At most one terminal action per pass ([`DialogView::settle`]: cancelling wins an ambiguous
-/// batch), and it comes **last**: every edit of the same input batch is delivered before it, so
-/// the caller applies them, then checks the action against the updated draft ([`allowed`]).
-fn settle(ctx: &egui::Context, v: &DialogView, events: Vec<Event>) -> Vec<Event> {
-    let mut pressed: Vec<String> = events.iter().filter_map(|e| if let Event::Action(a) = e { Some(a.clone()) } else { None }).collect();
-    // The frame's cancel counts wherever it is in the frame's input: an Esc set aside after a
-    // click (delivered in a later pass) still makes cancelling win this pass's press.
-    if frame_cancel(ctx)
-        && let Some(esc) = v.esc_action()
-    {
-        pressed.push(esc.to_owned());
-    }
-    let names: Vec<&str> = pressed.iter().map(String::as_str).collect();
-    let one = v.settle(&names).map(str::to_owned);
+/// **A dialog's outcome is settled once per frame, from genuine activations only.** Each pass
+/// collects, for this dialog opening, the terminal actions its controls actually received —
+/// egui's own clicks (press and release on the control, a drag away cancels), a keyboard
+/// activation of the focused control, an assistive action on its node, Esc delivered to it.
+/// While more of the frame's input is still to come in a later pass (`note_input_pending`),
+/// nothing is emitted; in the pass that ends the frame's input, the collected activations are
+/// settled ([`DialogView::settle`]: cancelling wins) and at most one terminal action is
+/// emitted — **last**: every edit of the same input is delivered before it, so the caller
+/// applies them, then checks the action against the updated draft ([`allowed`]). Nothing the
+/// dialog would do leaves the window before that.
+fn settle(ctx: &egui::Context, v: &DialogView, instance: u64, events: Vec<Event>) -> Vec<Event> {
+    let frame = ctx.cumulative_frame_nr();
+    let pressed: Vec<String> = events.iter().filter_map(|e| if let Event::Action(a) = e { Some(a.clone()) } else { None }).collect();
+    let pending = input_pending(ctx);
+    let collected = ctx.data_mut(|d| {
+        let all = d.get_temp_mut_or_default::<std::collections::HashMap<u64, (u64, Vec<String>)>>(collected_key());
+        all.retain(|_, (f, _)| *f == frame);
+        let mine = all.entry(instance).or_insert((frame, Vec::new()));
+        mine.1.extend(pressed);
+        if pending { None } else { all.remove(&instance).map(|(_, names)| names) }
+    });
     let mut out: Vec<Event> = events.into_iter().filter(|e| !matches!(e, Event::Action(_))).collect();
-    out.extend(one.map(Event::Action));
+    if let Some(names) = collected {
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        out.extend(v.settle(&names).map(|a| Event::Action(a.to_owned())));
+    }
     out
 }
 
-fn frame_cancel_key() -> Id {
-    Id::unique("ux-dialog-frame-cancel")
+fn collected_key() -> Id {
+    Id::unique("ux-dialog-collected")
 }
 
-/// Whether a frame's raw input holds a cancel for the dialog on top: a release on its cancel
-/// button (egui reports one click a pass: a second click in the same frame would hide it).
-pub(crate) fn pointer_cancel(ctx: &egui::Context, events: &[egui::Event]) -> bool {
+fn input_pending_key() -> Id {
+    Id::unique("ux-dialog-input-pending")
+}
+
+/// Notes, at a pass's start, whether more of the frame's input comes in a later pass (the keys
+/// set aside after a click): until it has, no dialog settles its outcome.
+pub(crate) fn note_input_pending(ctx: &egui::Context, pending: bool) {
     let pass = ctx.cumulative_pass_nr();
-    let Some((id, cancel)) = ctx.data(|d| d.get_temp::<Open>(open_key())).and_then(|o| o.iter().rev().find(|o| o.last + 1 >= pass).and_then(|o| o.cancel.clone().map(|c| (o.id.clone(), c)))) else {
-        return false;
-    };
-    let Some(rect) = part_rect(ctx, &id, &format!("action.{cancel}")) else { return false };
-    events.iter().any(|e| matches!(e, egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, .. } if rect.contains(*pos)))
+    ctx.data_mut(|d| d.insert_temp(input_pending_key(), (pass, pending)));
 }
 
-/// Notes, as a frame starts, whether its input holds a cancel for the dialog on top — an Esc
-/// set aside after a click, or a release on its cancel button: the frame's outcome counts it
-/// wherever it is (`settle`).
-pub(crate) fn note_frame_cancel(ctx: &egui::Context, esc: bool) {
-    let frame = ctx.cumulative_frame_nr();
-    ctx.data_mut(|d| {
-        if esc {
-            d.insert_temp(frame_cancel_key(), frame);
-        } else {
-            d.remove::<u64>(frame_cancel_key());
+fn input_pending(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<(u64, bool)>(input_pending_key())).is_some_and(|(p, pending)| p == ctx.cumulative_pass_nr() && pending)
+}
+
+/// Whether dialog `id` is the top-most open one (the latest opening shown last pass or this
+/// one), or not open yet (an opening is on top of what was there): only the top-most surface
+/// receives the keys — an Esc or Enter settles only it.
+pub(crate) fn is_top(ctx: &egui::Context, id: &str) -> bool {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data(|d| d.get_temp::<Open>(open_key())).is_none_or(|o| {
+        let live: Vec<&OpenDialog> = o.iter().filter(|o| o.last + 1 >= pass).collect();
+        match live.iter().find(|o| o.id == id) {
+            None => true,
+            Some(me) => live.iter().all(|o| o.instance <= me.instance),
         }
-    });
-}
-
-/// Whether this frame's input holds a cancel set aside after its click.
-fn frame_cancel(ctx: &egui::Context) -> bool {
-    ctx.data(|d| d.get_temp::<u64>(frame_cancel_key())) == Some(ctx.cumulative_frame_nr())
+    })
 }
 
 /// Whether `action` can be pressed in `v` — the view built again from the draft after this

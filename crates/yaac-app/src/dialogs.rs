@@ -104,7 +104,9 @@ pub(crate) fn mute(ctx: &egui::Context, app: &mut YaacApp, actions: &mut Vec<Act
     let cal_id = egui::Id::unique("mute-calendar");
     let was_open = d.calendar_open;
     // The calendar reads its keys before the dialog is drawn: claim them from the gate first.
-    ux_dialog::claim_keys(ctx);
+    if ux_dialog::is_top(ctx, "mute") {
+        ux_dialog::claim_keys(ctx);
+    }
     if d.calendar_open {
         calendar_keys(ctx, &mut d, now, zone);
     }
