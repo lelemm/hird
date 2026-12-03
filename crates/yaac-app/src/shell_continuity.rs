@@ -2431,6 +2431,62 @@ fn shell_transcript_activity_controls_toggle_the_named_thought_tool_file_and_tur
 }
 
 #[test]
+fn shell_tool_raw_payload_opens_only_from_the_row_context_menu() {
+    use yaac_core::activity::{RAW_ACTION, RAW_MENU};
+
+    for (scene, thread, id, keyboard) in [
+        ("90", threads::orchestrator(), "ac3", false),
+        ("91", threads::orchestrator(), "ac4", true),
+        ("03", threads::billing(), "b4", false),
+        ("143", threads::users(), "bang-c", false),
+    ] {
+        let ctx = egui::Context::default();
+        let mut app = app(&ctx);
+        app.ui.layout_size = Some(vec2(1280.0, 800.0));
+        if scene == "03" {
+            app.open(&thread, None);
+            app.ui.worked.toggle(&thread, &"b-t1".into());
+        } else {
+            crate::screenshot::setup(&mut app, scene);
+        }
+        settle(&ctx, &mut app);
+        let row = if scene == "143" { "transcript.command.bang-u.context".to_owned() } else { format!("transcript.row.{id}") };
+        let raw = format!("transcript.row.{id}.raw");
+        let surface = format!("menu.surface.{RAW_MENU}");
+        let action = format!("menu.item.{RAW_ACTION}");
+        let selected = (thread, id.into());
+        let details = app.ui.expansion.lines.contains(&selected);
+        assert!(!drawn(&ctx, &action) && !drawn(&ctx, &raw));
+        assert!(!app.ui.expansion.raw.contains(&selected));
+        if keyboard {
+            let row_focus = narrow_tab_to_anchor(&ctx, &mut app, &row, false).id;
+            key(&ctx, &mut app, Key::F10, Modifiers::SHIFT);
+            assert!(drawn(&ctx, &surface) && drawn(&ctx, &action));
+            key(&ctx, &mut app, Key::Escape, Modifiers::NONE);
+            assert!(!drawn(&ctx, &surface));
+            assert_eq!(focused_control(&ctx).id, row_focus);
+            key(&ctx, &mut app, Key::F10, Modifiers::SHIFT);
+            key(&ctx, &mut app, Key::Enter, Modifiers::NONE);
+        } else {
+            click(&ctx, &mut app, hit(&ctx, &row).right_center() - vec2(10.0, 0.0), PointerButton::Secondary);
+            assert!(drawn(&ctx, &surface) && drawn(&ctx, &action));
+            click(&ctx, &mut app, hit(&ctx, &action).center(), PointerButton::Primary);
+        }
+        settle(&ctx, &mut app);
+        assert!(app.ui.expansion.raw.contains(&selected));
+        assert_eq!(app.ui.expansion.lines.contains(&selected), details);
+        assert!(drawn(&ctx, &raw) && !drawn(&ctx, &action));
+        click(&ctx, &mut app, hit(&ctx, &row).center(), PointerButton::Secondary);
+        assert!(drawn(&ctx, &action), "{scene}: reopen on {:?}; focused {:?}; interaction {:?}",
+            anchors::snapshot(&ctx).get(&row), ctx.memory(|m| m.focused()).and_then(|id| ctx.read_response(id)),
+            ctx.interaction_snapshot(|s| (s.clicked, s.hovered.clone())));
+        click(&ctx, &mut app, hit(&ctx, &action).center(), PointerButton::Primary);
+        settle(&ctx, &mut app);
+        assert!(!app.ui.expansion.raw.contains(&selected) && !drawn(&ctx, &raw));
+    }
+}
+
+#[test]
 fn shell_focused_question_choice_clears_the_jump_button_in_the_narrow_split() {
     let ctx = egui::Context::default();
     let mut app = narrow_fixture(&ctx, "05@choices");

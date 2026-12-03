@@ -14,7 +14,7 @@ pub(crate) fn focus_ring(ui: &Ui, rect: Rect, p: &Palette) {
 
 /// A disclosure that opens and closes what is under it (plan §4, no chevron): a small quiet
 /// button — caption text in secondary ink, 24 high, a hover plate, the focus ring — whose
-/// label the caller words for each state (`Show raw call` / `Hide raw call`). Returns true
+/// label the caller supplies for each state. Returns true
 /// when clicked.
 pub(crate) fn disclosure_row(ui: &mut Ui, p: &Palette, label: &str, open: bool, id: egui::Id) -> bool {
     use yaac_core::design::{control, radius, text};

@@ -1769,7 +1769,7 @@ fn render_block(ui: &mut egui::Ui, mut v: View<'_>, key: &ThreadKey, t: &Transcr
         }
         Block::Folded { first, text, failed, .. } => {
             let open = v.ui.expansion.runs.contains(&(key.clone(), first.clone()));
-            let resp = line_row(ui, &mut v.sel(unit), &p, Row { state_mark: if *failed { Some(Mark::Failed) } else { None }, mark: LineMark::Other, text, highlighted: false, folded: true, counts: None, trailer: None, open: Some(open), label: open.then_some(yaac_core::activity::GENERIC_HOLDS), running: false, anchor: None, names: Vec::new() }, actions);
+            let resp = line_row(ui, &mut v.sel(unit), &p, Row { state_mark: if *failed { Some(Mark::Failed) } else { None }, mark: LineMark::Other, text, highlighted: false, folded: true, counts: None, trailer: None, open: Some(open), label: open.then_some(yaac_core::activity::GENERIC_HOLDS), running: false, anchor: None, names: Vec::new(), context_menu: false }, actions);
             crate::anchors::record_visible(ui.ctx(), ui.clip_rect(), format!("transcript.row.~folded:{first}"), crate::anchors::Anchor { visual: resp.rect, hit: Some(resp.rect), text: None });
             if resp.clicked() {
                 v.ui.expansion.toggle_run(key, first);
@@ -1793,6 +1793,7 @@ fn render_block(ui: &mut egui::Ui, mut v: View<'_>, key: &ThreadKey, t: &Transcr
                     running: false,
                     anchor: None,
                     names: Vec::new(),
+                    context_menu: false,
                 },
                 actions,
             );
@@ -1892,6 +1893,11 @@ fn command_block(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, t: &Trans
     let output = fold(&cb.output, open);
     let expandable = fold(&cb.output, false).hidden > 0;
     let id = ui.scope_id().with(("command-block", anchor));
+    let raw_tool = cb.call.as_ref().and_then(|id| t.item(id)).and_then(|item| match &item.body {
+        ItemBody::ToolCall(tool) if yaac_core::activity::has_raw_tool_payload(tool) => Some((&item.id, tool)),
+        _ => None,
+    });
+    let mut context = None;
     let block = egui::Frame::NONE.fill(v.p.code_bg).corner_radius(radius::CARD)
         .inner_margin(Margin::symmetric(row::PAD_X as i8, space::S as i8))
         .show(ui, |ui| {
@@ -1924,6 +1930,16 @@ fn command_block(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, t: &Trans
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         let g = command_text(ui, &cb.command, p.text);
                         let r = v.sel(unit).label(ui, g, p.text);
+                        if raw_tool.is_some() {
+                            let rect = ux::trim_hit_width(ui, r.rect.with_max_y(r.rect.top() + control::HEIGHT));
+                            let response = ux::interact(ui, rect, id.with("context"), Sense::click());
+                            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &cb.command));
+                            if response.has_focus() && ux::fully_visible(&response) {
+                                ux::focus_ring(ui.painter(), rect, p.focus);
+                            }
+                            ux_side::record_visible(ui, format!("transcript.command.{anchor}.context"), ux::Painted::same(rect));
+                            context = Some(response);
+                        }
                         if let Some(cwd) = &cb.cwd {
                             r.on_hover_text(format!("Ran in {cwd}"));
                         }
@@ -1960,6 +1976,18 @@ fn command_block(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, t: &Trans
             }
         });
     ux_side::record_visible(ui, format!("transcript.command.{anchor}"), crate::anchors::Anchor { visual: block.response.rect, hit: None, text: None });
+    if let Some((item, tool)) = raw_tool
+        && let Some(context) = context
+    {
+        let raw_open = v.ui.expansion.raw.contains(&(key.clone(), item.clone()));
+        let toggled = tool_raw_menu(ui, &p, &context, raw_open);
+        if toggled {
+            v.ui.expansion.toggle_raw(key, item);
+        }
+        if raw_open ^ toggled {
+            raw_tool_detail(ui, v, unit, item, tool);
+        }
+    }
 }
 
 /// Monospace command and output use the same line grid.
@@ -2107,6 +2135,7 @@ struct Row<'a> {
     anchor: Option<&'a str>,
     /// Agent names, with their byte ranges and link destinations.
     names: Vec<InlineName>,
+    context_menu: bool,
 }
 
 /// An activity row's rect in the column `ui` lays out: its fill reaches 8 beyond the column on
@@ -2124,10 +2153,13 @@ fn activity_rect(ui: &mut egui::Ui) -> Rect {
 #[allow(clippy::needless_pass_by_value, reason = "a row is built for this call")]
 fn line_row(ui: &mut egui::Ui, sc: &mut SelCx<'_>, p: &Palette, row: Row<'_>, actions: &mut Vec<Action>) -> egui::Response {
     let clickable = row.folded || row.open.is_some();
+    let focusable = clickable || row.context_menu;
     let rect = activity_rect(ui);
-    let id = ui.auto_id_with(("activity-line", row.text));
-    let resp = crate::ux::interact(ui, crate::ux::trim_hit_width(ui, rect), id, if clickable { Sense::click() } else { Sense::hover() });
-    let mut st = if clickable { crate::ux::interaction(&resp) } else { yaac_core::design::Interaction::default() };
+    let id = ui.auto_id_with(("activity-line", row.anchor.unwrap_or(row.text)));
+    let resp = crate::ux::interact(ui, crate::ux::trim_hit_width(ui, rect), id, if focusable { Sense::click() } else { Sense::hover() });
+    let mut st = if clickable { crate::ux::interaction(&resp) } else {
+        yaac_core::design::Interaction { focused: focusable && resp.has_focus(), ..Default::default() }
+    };
     st.selected = row.highlighted;
     if let Some(a) = row.anchor {
         st = crate::ux::with_forced(ui.ctx(), a, st);
@@ -2170,8 +2202,10 @@ fn line_row(ui: &mut egui::Ui, sc: &mut SelCx<'_>, p: &Palette, row: Row<'_>, ac
             }
         }
     }
-    if clickable {
+    if focusable {
         resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, row.open == Some(true), row.text));
+    }
+    if clickable {
         resp.on_hover_cursor(egui::CursorIcon::PointingHand)
     } else {
         resp
@@ -2242,6 +2276,10 @@ fn activity_line(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, t: &Trans
     let unit = Unit::new(l.index, l.diff.map_or(0, |d| d.file));
     let state_mark = if l.failed { Some(Mark::Failed) } else { None };
     let holds = yaac_core::activity::holds(item, l);
+    let raw_tool = match &item.body {
+        ItemBody::ToolCall(tool) if l.diff.is_none_or(|d| d.file == 0) && yaac_core::activity::has_raw_tool_payload(tool) => Some(tool),
+        _ => None,
+    };
     // One row grammar for every step (spec-shell §4): an agent call reads as one line like a
     // mesh row, its agent's name a link.
     let (text, names) = match &l.call {
@@ -2294,10 +2332,13 @@ fn activity_line(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, t: &Trans
             label: holds.as_deref(),
             running: l.in_progress,
             names,
+            context_menu: raw_tool.is_some(),
         },
         actions,
     );
-    crate::anchors::record_visible(ui.ctx(), ui.clip_rect(), anchor, crate::anchors::Anchor { visual: resp.rect, hit: holds.as_ref().map(|_| resp.rect), text: None });
+    crate::anchors::record_visible(ui.ctx(), ui.clip_rect(), anchor, crate::anchors::Anchor {
+        visual: resp.rect, hit: (holds.is_some() || raw_tool.is_some()).then_some(resp.rect), text: None,
+    });
     // An item being gone to: where its row is inside its block (the first, for a diff's files).
     if ui.ctx().data(|d| d.get_temp::<yaac_protocol::ItemId>(pin_watch_id())).is_some_and(|w| w == l.id) {
         ui.ctx().data_mut(|d| {
@@ -2306,16 +2347,31 @@ fn activity_line(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, t: &Trans
             }
         });
     }
-    if resp.clicked() {
+    if resp.clicked() && holds.is_some() {
         match l.diff {
             Some(d) => v.ui.expansion.toggle_file(key, &l.id, d.file),
             None if thought.is_some() => v.ui.expansion.toggle_thought(key, &l.id),
             None => v.ui.expansion.toggle_line(key, &l.id),
         }
     }
-    if !l.expanded {
-        return;
+    let raw_open = v.ui.expansion.raw.contains(&(key.clone(), l.id.clone()));
+    let toggle_raw = raw_tool.is_some() && tool_raw_menu(ui, &p, &resp, raw_open);
+    if toggle_raw {
+        v.ui.expansion.toggle_raw(key, &l.id);
     }
+    if l.expanded {
+        activity_detail(ui, v, key, t, l, unit, now, prose_gap, actions);
+    }
+    if let Some(tool) = raw_tool.filter(|_| raw_open ^ toggle_raw) {
+        raw_tool_detail(ui, v, unit, &l.id, tool);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn activity_detail(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, t: &Transcript, l: &ActivityLine, unit: Unit, now: i64, prose_gap: f32, actions: &mut Vec<Action>) {
+    let p = v.p;
+    let item = &t.items()[l.index];
+    let thought = thought_text(item);
     if let Some(d) = l.diff
         && let ItemBody::ToolCall(tc) = &item.body
     {
@@ -2335,16 +2391,11 @@ fn activity_line(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, t: &Trans
     if let (Some(call), ItemBody::ToolCall(tc)) = (&l.call, &item.body)
         && let Some(ac) = &tc.agent_call
     {
-        let raw_open = v.ui.expansion.raw.contains(&(key.clone(), l.id.clone()));
-        let mut toggle_raw = false;
         let body = egui::Frame::NONE.fill(fill).corner_radius(4).inner_margin(BODY_MARGIN).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            toggle_raw = call_detail(ui, v, unit, t, item, tc, ac, call, raw_open, actions);
+            call_detail(ui, v, unit, t, item, tc, ac, call, actions);
             tool_images(ui, v.images, key, &tc.images, actions);
         });
-        if toggle_raw {
-            v.ui.expansion.toggle_raw(key, &l.id);
-        }
         if body_guide(ui, &p, body.response.rect, &l.id) {
             v.ui.expansion.toggle_line(key, &l.id);
         }
@@ -2541,8 +2592,7 @@ fn failed_call_label(tc: &yaac_protocol::ToolCallItem) -> &str {
 }
 
 /// An agent call expanded: who it was with (pills), the message or task in full, the receipt
-/// or reason, what came back, and a "Raw call" disclosure with the original input and output.
-/// Returns true when "Raw call" was clicked.
+/// or reason, and what came back.
 #[allow(clippy::too_many_arguments)]
 fn call_detail(
     ui: &mut egui::Ui,
@@ -2553,9 +2603,8 @@ fn call_detail(
     tc: &yaac_protocol::ToolCallItem,
     ac: &yaac_protocol::AgentCall,
     call: &CallLine,
-    raw_open: bool,
     actions: &mut Vec<Action>,
-) -> bool {
+) {
     let p = v.p;
     let d = yaac_core::agentcall::detail(Some(t), tc, ac);
     use yaac_core::design::text::{CAPTION, UI};
@@ -2623,27 +2672,64 @@ fn call_detail(
         });
         md(v, ui, "call-result", &bounded(result), p.text);
     }
-    let clicked = widgets::disclosure_row(ui, &p, if raw_open { "Hide raw call" } else { "Show raw call" }, raw_open, ui.scope_id().with(("raw", &item.id)));
-    if raw_open {
-        for (label, body) in [("Input", &d.raw_input), ("Output", &d.raw_output)] {
+}
+
+fn tool_raw_menu(ui: &egui::Ui, p: &Palette, row: &egui::Response, raw_open: bool) -> bool {
+    use crate::ux_side::{self, Entry, MenuRow};
+    use yaac_core::activity::{HIDE_RAW, RAW_ACTION, RAW_MENU, SHOW_RAW};
+    let id = egui::Popup::default_response_id(row);
+    let keyboard = row.has_focus() && crate::ux::fully_visible(row)
+        && ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::F10));
+    if keyboard || row.secondary_clicked() {
+        ux_side::set_menu_anchor(ui.ctx(), ux_side::opened_at(row));
+        egui::Popup::open_id(ui.ctx(), id);
+        ui.memory_mut(|m| m.surrender_focus(row.id));
+    }
+    let popup = ux_side::popup(egui::Popup::from_response(row))
+        .kind(egui::PopupKind::Menu)
+        .open_memory(None)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+    let entries = [Entry::Item(MenuRow::new(if raw_open { HIDE_RAW } else { SHOW_RAW }).id(RAW_ACTION)), Entry::Scope(RAW_MENU.into())];
+    ux_side::placed(popup, ux_side::menu_anchor(ui.ctx(), row.rect)).show_surface("transcript", |ui| {
+        if ux_side::menu_body(ui, p, id.with("items"), &entries, 0.0, row.id).is_some() {
+            ui.close();
+            ui.memory_mut(|m| m.request_focus(row.id));
+            true
+        } else {
+            false
+        }
+    }).is_some_and(|shown| shown.inner)
+}
+
+fn raw_tool_detail(ui: &mut egui::Ui, v: &mut View<'_>, unit: Unit, id: &yaac_protocol::ItemId, tool: &yaac_protocol::ToolCallItem) {
+    use yaac_core::design::text::CAPTION;
+    let p = v.p;
+    let small = theme::ui(CAPTION.size);
+    let input = tool.input.as_ref().and_then(|value| serde_json::to_string_pretty(value).ok()).unwrap_or_default();
+    let shown = egui::Frame::NONE.inner_margin(BODY_MARGIN).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.spacing_mut().item_spacing.y = 0.0;
+        for (label, body) in [("Input", input.as_str()), ("Output", tool.output.as_str())] {
             if body.is_empty() {
                 continue;
             }
             body_line(ui, CAPTION.line, |ui| {
                 v.sel(unit).text(ui, label, small.clone(), p.text2);
             });
-            let copy = ui.scope_id().with(("raw-copy", &item.id, label));
+            let copy = ui.scope_id().with(("raw-copy", id, label));
             code_surface(ui, &mut v.sel(unit), &p, body, body, copy);
         }
-        if tc.output_truncated {
-            let notice = tc.output_bytes.map_or_else(
+        if tool.output_truncated {
+            let notice = tool.output_bytes.map_or_else(
                 || "Output is longer. The rest is on the target.".to_owned(),
                 |bytes| format!("Output is longer ({bytes} bytes). The rest is on the target."),
             );
             v.sel(unit).text(ui, &notice, small, p.text2);
         }
-    }
-    clicked
+    });
+    crate::ux_side::record_visible(ui, format!("transcript.row.{id}.raw"), crate::anchors::Anchor {
+        visual: shown.response.rect, hit: None, text: None,
+    });
 }
 
 fn tool_images(ui: &mut egui::Ui, images: &mut crate::images::Images, key: &ThreadKey, entries: &[yaac_protocol::ToolImage], actions: &mut Vec<Action>) {
@@ -3017,6 +3103,7 @@ mod tests {
         }
         line.expanded = true;
         let expanded = draw(&line, 360.0, false);
+        assert!(!expanded.iter().any(|(text, _)| text.galley.text().contains("raw call")));
         let summaries: Vec<_> = expanded.iter().filter(|(text, _)| text.galley.text().contains(reason.trim())).collect();
         assert_eq!(summaries.len(), 1);
         assert!(summaries[0].0.galley.rows.len() > 1);
@@ -3408,7 +3495,7 @@ mod tests {
         );
         // The last billing-service pill drawn is the wait line's ("reported back").
         assert!(!app.ui.expansion.lines.contains(&(key.clone(), "ac5".into())), "a pill click does not expand the line");
-        // Beside the pill, the row expands; expanded, the full message and "Raw call" show.
+        // Beside the pill, the row expands to the full message.
         let beside = pos2(rect.right() + 200.0, at.y);
         frame(&mut app, vec![egui::Event::PointerMoved(beside)]);
         frame(&mut app, click(beside));

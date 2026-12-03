@@ -1543,9 +1543,10 @@ D150. The orchestrator's second turn, as `yaacd` reads its `yaac` tool calls:
 ### 91 — An agent call opened
 
 - The message line opened: **To** and the pill, the message in full (markdown), the receipt
-  ("Delivered · stored in its mailbox"), and a closed **Raw call** disclosure.
+  ("Delivered · stored in its mailbox"). In egui the row's context menu contains **Show raw**.
 - The wait line opened: **Waited for** and the pill, **Result** — what came back, attributed
-  ("Message from billing-service") — and **Raw call**.
+  ("Message from billing-service"). Right-click or press **Shift+F10** on the focused row for
+  the same menu.
 
 ### 92 — Claude Code's own subagents (users-service)
 
@@ -1560,9 +1561,9 @@ D150. The orchestrator's second turn, as `yaacd` reads its `yaac` tool calls:
 
 ### 93 — A subagent call opened, with its raw call
 
-- The resumed-subagent line opened: **To** and the pill, the message in full, and **Raw call**
-  open — the input as indented JSON and the output as the harness returned it, each in a code
-  block with its copy button. The raw form is there for debugging, never in the line.
+- The resumed-subagent line opened: **To** and the pill, the message in full, and the payload
+  revealed through **Show raw**. The input is indented JSON and the output is as the harness
+  returned it, each in a code block with its copy button.
 
 ### 95 — A harness's own subagents under their parent (search-service)
 
