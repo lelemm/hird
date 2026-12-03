@@ -181,6 +181,8 @@ enum Pending {
 
 struct Inner {
     explanations: yaac_protocol::ExplanationModels,
+    catalog_fixture: Option<Vec<yaac_protocol::CatalogSkill>>,
+    hello_fixture: Option<attach::HelloResult>,
     always: bool,
     notifications: yaac_protocol::attach::NotificationSettings,
     /// The request feed (`hub/notifications/subscribe`), once a client asked for it, and the
@@ -267,7 +269,25 @@ impl DemoHub {
             Scenario::Fleet => Fleet::standard(now),
             Scenario::Fresh => Fleet::fresh(now),
         };
-        Self { inner: Rc::new(RefCell::new(Inner { explanations: Default::default(), always: true, notifications: Default::default(), feed: None, feed_seen: Default::default(), tunnels: Default::default(), next_tunnel: 10_000, fleet, ready: VecDeque::new(), scheduled: VecDeque::new(), counter: 0, drafts: Default::default(), blobs: Default::default(), created: Vec::new(), distros: Ok(demo_distros()), log: VecDeque::new(), lose_next: false, terminals: terminal::Terminals::default(), voices: voice::Voices::default() })) }
+        Self { inner: Rc::new(RefCell::new(Inner { explanations: Default::default(), catalog_fixture: None, hello_fixture: None, always: true, notifications: Default::default(), feed: None, feed_seen: Default::default(), tunnels: Default::default(), next_tunnel: 10_000, fleet, ready: VecDeque::new(), scheduled: VecDeque::new(), counter: 0, drafts: Default::default(), blobs: Default::default(), created: Vec::new(), distros: Ok(demo_distros()), log: VecDeque::new(), lose_next: false, terminals: terminal::Terminals::default(), voices: voice::Voices::default() })) }
+    }
+
+    /// Seed the editable catalogue used by Settings review scenes.
+    pub fn set_catalog_fixture(&self, skills: Vec<yaac_protocol::CatalogSkill>) {
+        self.inner.borrow_mut().catalog_fixture = Some(skills);
+    }
+
+    /// Answer the next hello with a particular hub release and identity.
+    pub fn set_hello_fixture(&self, build: &str, hub_id: &str, host_name: &str) {
+        self.inner.borrow_mut().hello_fixture = Some(attach::HelloResult {
+            build: build.into(),
+            hub_id: Some(hub_id.into()),
+            host_name: Some(host_name.into()),
+            targets: Vec::new(),
+            client_id: None,
+            moved_from: Vec::new(),
+            hub_kind: None,
+        });
     }
 
     /// Every thread of the scenario — the window's "recently used" set, so their hints are
@@ -604,10 +624,15 @@ impl Inner {
         }
         match method.as_str() {
             attach::names::HELLO => {
-                // The demo is always the window's own build.
-                let build = params.get("build").cloned().unwrap_or_else(|| json!("demo"));
-                let targets = self.fleet.targets.clone();
-                self.ready.push_back(result(id, json!({ "build": build, "targets": targets })));
+                let hello = self.hello_fixture.as_ref().map_or_else(|| {
+                    // Unless a scene supplies another build, the demo matches the window.
+                    let build = params.get("build").cloned().unwrap_or_else(|| json!("demo"));
+                    json!({ "build": build, "targets": self.fleet.targets })
+                }, |hello| json!(hello));
+                self.ready.push_back(result(id, hello));
+            }
+            attach::names::UPDATE_REQUEST if self.hello_fixture.is_some() => {
+                self.ready.push_back(result(id, json!({ "build": params["build"], "size": 1000 })));
             }
             attach::names::SHUTDOWN | crate::client::hub_names::UI_STATE_SET => {
                 self.ready.push_back(result(id, json!({})));
@@ -684,6 +709,47 @@ impl Inner {
                     self.always = a;
                 }
                 self.ready.push_back(result(id, json!({ "settings": { "always": self.always, "explanations": self.explanations, "notifications":self.notifications, "idleExitSecs": 300 } })));
+            }
+            attach::names::CATALOG_SKILLS if self.catalog_fixture.is_some() => {
+                let skills = self.catalog_fixture.as_ref().unwrap();
+                let skill = params.get("id").and_then(Value::as_str)
+                    .and_then(|id| skills.iter().find(|skill| skill.info.id == id)).cloned();
+                let skills: Vec<_> = skills.iter().map(|skill| skill.info.clone()).collect();
+                self.ready.push_back(result(id, json!(yaac_protocol::CatalogSkillsResult { skills, skill })));
+            }
+            attach::names::CATALOG_SKILL_SAVE if self.catalog_fixture.is_some() => {
+                let Ok(mut update) = serde_json::from_value::<yaac_protocol::CatalogSkillSave>(params) else {
+                    self.ready.push_back(error(id, ErrorCode::InvalidParams, "Invalid skill"));
+                    return;
+                };
+                let skills = self.catalog_fixture.as_mut().unwrap();
+                let existing = skills.iter().position(|skill| skill.info.id == update.skill.info.id);
+                if existing.map(|index| &skills[index].info.revision) != update.previous_revision.as_ref() {
+                    self.ready.push_back(error(id, ErrorCode::InvalidParams, "The skill has changed."));
+                    return;
+                }
+                update.skill.info.revision = update.op_id.to_string();
+                if let Some(index) = existing {
+                    skills[index] = update.skill.clone();
+                } else {
+                    skills.push(update.skill.clone());
+                }
+                self.ready.push_back(result(id, json!(update.skill)));
+                self.ready.push_back(Message::notification(attach::names::CATALOG_SKILLS_CHANGED, json!({})));
+            }
+            attach::names::CATALOG_SKILL_REMOVE if self.catalog_fixture.is_some() => {
+                let Ok(removal) = serde_json::from_value::<yaac_protocol::CatalogSkillRemove>(params) else {
+                    self.ready.push_back(error(id, ErrorCode::InvalidParams, "Invalid skill removal"));
+                    return;
+                };
+                let skills = self.catalog_fixture.as_mut().unwrap();
+                if let Some(index) = skills.iter().position(|skill| skill.info.id == removal.id && !skill.info.bundled && skill.info.revision == removal.previous_revision) {
+                    skills.remove(index);
+                    self.ready.push_back(result(id, json!({})));
+                    self.ready.push_back(Message::notification(attach::names::CATALOG_SKILLS_CHANGED, json!({})));
+                } else {
+                    self.ready.push_back(error(id, ErrorCode::InvalidParams, "The skill cannot be removed."));
+                }
             }
             attach::names::TARGETS_ADD => {
                 let name = params.get("name").and_then(Value::as_str).unwrap_or("new").to_owned();

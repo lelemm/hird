@@ -119,6 +119,11 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("16", "ssh-fail-revoke"),
     ("16f", "ssh-setup-failed"),
     ("17", "settings-providers"),
+    ("17@min", "settings-providers"),
+    ("17@add", "settings-providers"),
+    ("17@models", "settings-providers"),
+    ("17@target", "settings-providers"),
+    ("17@offline", "settings-providers"),
     ("19", "notices"),
     ("20", "budget"),
     ("21", "narrow"),
@@ -177,6 +182,14 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("62@e-pane", "pr-menu"),
     ("63", "pr-create"),
     ("49", "settings-window"),
+    ("49@min", "settings-window"),
+    ("49@hover", "settings-window"),
+    ("49@focus", "settings-window"),
+    ("49@renderer", "settings-window"),
+    ("49@language", "settings-window"),
+    ("49@min-language", "settings-window"),
+    ("49@fallback", "settings-window"),
+    ("49@stale", "settings-window"),
     ("50", "fast-mode"),
     ("64", "commander"),
     ("64@min", "commander"),
@@ -189,16 +202,71 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("66@back-hover", "commander-model"),
     ("66@disabled", "commander-model"),
     ("67", "settings-keyboard"),
+    ("67@min", "settings-keyboard"),
+    ("67@column", "settings-keyboard"),
+    ("67@capture", "settings-keyboard"),
+    ("67@unbound", "settings-keyboard"),
     ("68", "settings-about"),
+    ("68@min", "settings-about"),
+    ("68@report", "settings-about"),
+    ("68@offer", "settings-about"),
+    ("68@ready", "settings-about"),
+    ("68@retry", "settings-about"),
+    ("68@pc-update", "settings-about"),
+    ("68@diagnosis-error", "settings-about"),
     ("settings-skills", "settings-skills"),
+    ("settings-skills@min", "settings-skills"),
+    ("settings-skills@new", "settings-skills"),
+    ("settings-skills@editor", "settings-skills"),
+    ("settings-skills@long", "settings-skills"),
+    ("settings-skills@remove", "settings-skills"),
+    ("settings-skills@name-hover", "settings-skills"),
     ("settings-approvals", "settings-approvals"),
+    ("settings-approvals@min", "settings-approvals"),
+    ("settings-approvals@menu", "settings-approvals"),
+    ("settings-approvals@focus", "settings-approvals"),
+    ("settings-approvals@selected", "settings-approvals"),
+    ("settings-approvals@stale", "settings-approvals"),
     ("settings-appearance", "settings-appearance"),
+    ("settings-appearance@min", "settings-appearance"),
+    ("settings-appearance@custom", "settings-appearance"),
+    ("settings-appearance@theme-menu", "settings-appearance"),
+    ("settings-appearance@font-menu", "settings-appearance"),
+    ("settings-appearance@step-focus", "settings-appearance"),
+    ("settings-appearance@limits", "settings-appearance"),
     ("settings-android", "settings-android"),
+    ("settings-android@min", "settings-android"),
+    ("settings-android@listening", "settings-android"),
+    ("settings-android@focus", "settings-android"),
     ("settings-keyboard", "settings-keyboard-default"),
     ("settings-terminal", "settings-terminal"),
+    ("settings-terminal@min", "settings-terminal"),
+    ("settings-terminal@hover", "settings-terminal"),
+    ("settings-terminal@focus", "settings-terminal"),
+    ("settings-terminal@changed", "settings-terminal"),
     ("settings-notifications", "settings-notifications"),
+    ("settings-notifications@min", "settings-notifications"),
+    ("settings-notifications@hover", "settings-notifications"),
+    ("settings-notifications@focus", "settings-notifications"),
+    ("settings-notifications@menu", "settings-notifications"),
+    ("settings-notifications@off", "settings-notifications"),
     ("settings-hubs", "settings-hubs"),
+    ("settings-hubs@min", "settings-hubs"),
+    ("settings-hubs@rename", "settings-hubs"),
+    ("settings-hubs@remove", "settings-hubs"),
+    ("settings-hubs@retire", "settings-hubs"),
+    ("settings-hubs@retire-blocked", "settings-hubs"),
+    ("settings-hubs@add", "settings-hubs"),
     ("settings-advanced", "settings-advanced"),
+    ("settings-advanced@min", "settings-advanced"),
+    ("settings-advanced@send", "settings-advanced"),
+    ("settings-advanced@target", "settings-advanced"),
+    ("settings-advanced@transfer", "settings-advanced"),
+    ("settings-advanced@clear-cache", "settings-clear-cache"),
+    ("settings-advanced@offer", "settings-advanced"),
+    ("settings-advanced@ready", "settings-advanced"),
+    ("settings-advanced@retry", "settings-advanced"),
+    ("settings-advanced@wsl-error", "settings-advanced"),
     ("69", "rows-selected"),
     ("70", "selection-menu"),
     ("71", "bulk-archive-confirm"),
@@ -460,11 +528,11 @@ fn shell_e_min(id: &str) -> bool {
 fn scene_size(id: &str) -> Option<[f32; 2]> {
     if id.starts_with("ux-states-") {
         Some(SHEET_SIZE)
-    } else if shell_e_min(id) || matches!(id, "64@min" | "d-inbox-many@min" | "d-inbox-many28@min" | "d-inbox-long@min" | "13n" | "13l@min") {
+    } else if shell_e_min(id) || id.ends_with("@min") || matches!(id, "49@min-language" | "13n" | "settings-skills@long") {
         Some(crate::DESKTOP_MIN_INNER_SIZE)
     } else if matches!(id, "02@compact" | "02@compact-open" | "02@fit-tabs") {
         Some([crate::shell::NARROW, crate::DESKTOP_MIN_INNER_SIZE[1]])
-    } else if id == "13c" {
+    } else if matches!(id, "13c" | "67@column") {
         Some(SETTINGS_NARROW_SIZE)
     } else if id == "21" {
         Some(NARROW_SIZE)
@@ -503,6 +571,7 @@ pub(crate) struct Shots {
     started: f64,
     waiting: bool,
     image: Arc<Mutex<Option<Arc<ColorImage>>>>,
+    display_before_fixture: Option<crate::display::DisplayState>,
     /// Files written.
     pub written: Vec<PathBuf>,
 }
@@ -534,13 +603,13 @@ impl Shots {
             }
         }
         crate::anchors::enable(true);
-        Self { dir, jobs, cur: 0, frame: 0, started: 0.0, waiting: false, image: Arc::default(), written: Vec::new() }
+        Self { dir, jobs, cur: 0, frame: 0, started: 0.0, waiting: false, image: Arc::default(), display_before_fixture: None, written: Vec::new() }
     }
 
     #[cfg(feature = "wgpu")]
     pub(crate) fn viewport_override(&self) -> Option<egui::Vec2> {
         let id = self.jobs.get(self.cur)?.0.as_ref();
-        (id.starts_with("pane-") || id.starts_with("term-") || matches!(id, "64@min" | "d-inbox-many@min" | "d-inbox-many28@min" | "d-inbox-long@min") || shell_e_min(id))
+        (id.starts_with("pane-") || id.starts_with("term-") || matches!(id, "64@min" | "49@min-language" | "d-inbox-many@min" | "d-inbox-many28@min" | "d-inbox-long@min") || shell_e_min(id))
             .then(|| scene_size(id).map(egui::Vec2::from)).flatten()
     }
 
@@ -613,6 +682,12 @@ impl Shots {
             ctx.data_mut(|d| d.insert_temp(egui::Id::unique(crate::markdown::FORCE_COPY_BUTTONS), true));
             // Scenes may depend on the theme (a terminal replays vim's light or dark colours).
             app.ui.theme = if dark { ThemeChoice::Dark } else { ThemeChoice::Light };
+            if let Some(display) = self.display_before_fixture.take() {
+                app.display = display;
+            }
+            if matches!(id, "49@fallback" | "49@stale") {
+                self.display_before_fixture = Some(app.display.clone());
+            }
             setup(app, id);
             // Forced hover and focus (scene variants) reach the painters through the context.
             let forced = app.ui.forced.clone();
@@ -620,8 +695,11 @@ impl Shots {
             if matches!(id, "01e" | "01e@e-min" | "01e@e-pane") { ctx.data_mut(|d| d.insert_temp(egui::Id::unique(("approval-command", "f5")), true)); }
             // This display cannot resize the window reliably, so screen 21 lays the shell out in
             // 960 × 720 points and the picture is cropped to it.
-            app.ui.layout_size = scene_size(id).filter(|_| !matches!(id, "64@min" | "d-inbox-many@min" | "d-inbox-many28@min" | "d-inbox-long@min") && !shell_e_min(id)).map(egui::Vec2::from);
+            app.ui.layout_size = scene_size(id).filter(|_| !matches!(id, "64@min" | "49@min-language" | "d-inbox-many@min" | "d-inbox-many28@min" | "d-inbox-long@min") && !shell_e_min(id)).map(egui::Vec2::from);
             app.ui.theme = if dark { ThemeChoice::Dark } else { ThemeChoice::Light };
+            if id == "settings-appearance@custom" {
+                app.ui.theme = ThemeChoice::Custom;
+            }
             app.applied = None;
             self.started = ctx.input(|i| i.time);
         }
@@ -917,11 +995,40 @@ pub(crate) fn setup(app: &mut YaacApp, id: &str) {
     }
 }
 
+fn demo_update_offer(app: &mut YaacApp, id: &str) {
+    use crate::updater::{DownloadSource, Found, Phase};
+    use yaac_core::update::{Manifest, Pending};
+    let hub = app.demo.clone().unwrap();
+    app.client = yaac_core::client::Client::new(Box::new(hub), "0.1.0+1075", yaac_protocol::ClientId::new("update-review"));
+    app.pump_demo();
+    let found = Found {
+        manifest: Manifest { schema: 1, version: "0.1.0".into(), build: 1076,
+            tag: String::new(), released_at: String::new(), artifacts: vec![] },
+        installer_url: String::new(),
+    };
+    app.updater.phase = if id.ends_with("@ready") {
+        Phase::Ready(Pending { build: 1076, version: "0.1.0+1076".into(), path: "unused".into(),
+            sha256: String::new(), size: 0, attempted: false })
+    } else if id.ends_with("@retry") {
+        Phase::Failed { source: DownloadSource::Latest(found),
+            message: "The update worker lost its connection while downloading.".into() }
+    } else {
+        Phase::Available(found)
+    };
+}
+
 fn setup_scene(app: &mut YaacApp, id: &str) {
     let scenario = if matches!(id, "07" | "08" | "09") { Scenario::Fresh } else { Scenario::Fleet };
     app.reset_demo(scenario);
     app.files.large_paste = None;
     app.files.notice = None;
+    app.updater.phase = crate::updater::Phase::Idle;
+    app.updater.notice = None;
+    #[cfg(feature = "hub")]
+    {
+        app.desk_hubs = None;
+    }
+    app.troubleshoot = Default::default();
     app.ui.timeline = crate::timeline::TimelineUi::default();
     app.ui.worked = yaac_core::turns::Opened::default();
     app.host_windows = false;
@@ -1246,13 +1353,28 @@ git diff --check
             revoke.pump(app.ssh.as_mut());
             app.ui.set.revoke = Some(RevokePanel { target: "staging".into(), revoke });
         }
-        "17" => {
+        "17" | "17@min" | "17@add" | "17@models" | "17@target" | "17@offline" => {
+            use yaac_core::settings::preferences::SettingId;
             play(app, Scene::LocalSignedOut);
             app.client.list_instances(&"devbox".into());
             app.pump_demo();
             app.ui.set.providers_target = Some("devbox".into());
             app.ui.settings = true;
             app.ui.settings_page = Page::Providers;
+            match id {
+                "17@add" => app.ui.set.providers_add_open = true,
+                "17@models" => {
+                    let target: yaac_protocol::TargetId = "devbox".into();
+                    if let Some(view) = yaac_core::settings::providers_view(&app.client.state, &target)
+                        && let Some(instance) = view.rows.into_iter().find(|row| !row.model_guidance.is_empty())
+                    {
+                        app.ui.set.model_guidance_panel = Some((target, instance.instance));
+                    }
+                }
+                "17@target" => app.ui.menu = Some(crate::app::Menu::Preference(SettingId::ProviderTarget)),
+                "17@offline" => app.ui.set.providers_target = Some("staging".into()),
+                _ => {}
+            }
         }
         "19" => {
             play(app, Scene::Notices);
@@ -1784,32 +1906,283 @@ git diff --check
             let keys = [threads::billing(), threads::users()];
             app.client.move_notice = Some(yaac_core::moving::notice(&app.client.state, &keys, "yaac"));
         }
-        "68" => {
+        "68" | "68@min" | "68@report" | "68@offer" | "68@ready" | "68@retry" | "68@pc-update" | "68@diagnosis-error" => {
             // Settings → About: version, build, links, components (D137).
             app.ui.settings = true;
             app.ui.settings_page = Page::About;
+            match id {
+                "68@offer" | "68@ready" | "68@retry" => demo_update_offer(app, id),
+                "68@pc-update" => {
+                    let hub = app.demo.clone().unwrap();
+                    hub.set_hello_fixture("0.1.0+1074", "lab-hub", "Lab");
+                    app.client = yaac_core::client::Client::new(Box::new(hub), "0.1.0+1075", yaac_protocol::ClientId::new("about-review"));
+                    app.pump_demo();
+                }
+                "68@diagnosis-error" => {
+                    app.troubleshoot.open = true;
+                    app.troubleshoot.error = Some("The diagnosis timed out. Check the target connection and try again.".into());
+                    crate::ux_side::request_scroll(&app.ctx, "settings.scroll", 470.0);
+                }
+                _ => {}
+            }
+            if id == "68@report" {
+                app.troubleshoot.open = true;
+                app.troubleshoot.symptom = "The target list continues to show an offline server.".into();
+                app.troubleshoot.report = "Source revision demo
+
+The target is offline. The hub retains its last provider list until the target reconnects.".into();
+                crate::ux_side::request_scroll(&app.ctx, "settings.scroll", 470.0);
+            }
         }
-        "49" => {
-            // Settings → Window: the tray option and the renderer, with the line about the
-            // renderer this very window runs on (D127, D128).
+        "49" | "49@min" | "49@hover" | "49@focus" | "49@renderer" | "49@language" | "49@min-language" | "49@fallback" | "49@stale" => {
+            use yaac_core::design::Interaction;
+            use yaac_core::display::Renderer;
+            use yaac_core::settings::preferences::SettingId;
             app.ui.settings = true;
             app.ui.settings_page = Page::Window;
+            match id {
+                "49@hover" => crate::ux_side::set_forced(vec![(
+                    "settings.row.renderer.choice".into(),
+                    Interaction { hovered: true, ..Default::default() },
+                )]),
+                "49@focus" => crate::ux_side::set_forced(vec![(
+                    "settings.row.tray.toggle".into(),
+                    Interaction { focused: true, ..Default::default() },
+                )]),
+                "49@renderer" => app.ui.menu = Some(Menu::Preference(SettingId::Renderer)),
+                "49@language" | "49@min-language" => app.ui.menu = Some(Menu::Preference(SettingId::VoiceLanguage)),
+                "49@fallback" => {
+                    app.display.file.renderer = Renderer::Vulkan;
+                    app.display.started_with = Renderer::Vulkan;
+                    app.display.file.crashed = Some(Renderer::Vulkan);
+                    app.display.in_use.renderer = Renderer::Software;
+                    app.display.in_use.software = true;
+                    app.display.in_use.backend = Some("OpenGL".into());
+                    app.display.in_use.fell_back = Some("Vulkan did not finish starting".into());
+                }
+                "49@stale" => {
+                    app.display.file.renderer = Renderer::WindowsWpf;
+                    app.ui.voice_language = "eo".into();
+                }
+                _ => {}
+            }
         }
-        "settings-skills" | "settings-approvals" | "settings-appearance" | "settings-android"
-        | "settings-keyboard" | "settings-terminal" | "settings-notifications" | "settings-hubs"
-        | "settings-advanced" => {
+        "settings-keyboard" => {
             app.ui.settings = true;
-            app.ui.settings_page = match id {
-                "settings-skills" => Page::Skills,
-                "settings-approvals" => Page::Approvals,
-                "settings-appearance" => Page::Appearance,
-                "settings-android" => Page::Android,
-                "settings-keyboard" => Page::Keyboard,
-                "settings-terminal" => Page::Terminal,
-                "settings-notifications" => Page::Notifications,
-                "settings-hubs" => Page::Hubs,
-                _ => Page::Advanced,
+            app.ui.settings_page = Page::Keyboard;
+        }
+        "settings-android" | "settings-android@min" | "settings-android@listening" | "settings-android@focus" => {
+            app.ui.settings = true;
+            app.ui.settings_page = Page::Android;
+            if id != "settings-android" {
+                app.client.state.hub.tailscale_attach = Some(true);
+                app.client.state.hub.tailscale_status = Some("Listening on the PC’s Tailscale addresses.".into());
+            }
+            if id == "settings-android@focus" {
+                crate::ux_side::set_forced(vec![(
+                    "settings.row.tailscaleAttach.toggle".into(),
+                    yaac_core::design::Interaction { focused: true, ..Default::default() },
+                )]);
+            }
+        }
+        "settings-hubs" | "settings-hubs@min" | "settings-hubs@rename" | "settings-hubs@remove" | "settings-hubs@add" | "settings-hubs@retire" | "settings-hubs@retire-blocked" => {
+            app.ui.settings = true;
+            app.ui.settings_page = Page::Hubs;
+            #[cfg(feature = "hub")]
+            {
+                use crate::app::{DeskHubs, hubs::{SavedHub, SavedHubs}};
+                let remote = SavedHub {
+                    address: Some("workstation.example.test:9876".into()),
+                    label: Some("Workstation".into()),
+                    host_name: Some("workstation".into()),
+                    ..Default::default()
+                };
+                let key = remote.key();
+                app.desk_hubs = Some(DeskHubs::for_test(SavedHubs::in_memory(vec![
+                    SavedHub::default(),
+                    remote,
+                    SavedHub { address: Some("lab.example.test:9876".into()), label: Some("Lab".into()), ..Default::default() },
+                ], 0)));
+                app.ui.set.hub_add_open = id == "settings-hubs@add";
+                app.ui.hub_remove_confirm = (id == "settings-hubs@remove").then(|| key.clone());
+                app.ui.hub_rename = (id == "settings-hubs@rename").then(|| (key.clone(), "Workstation".into()));
+                if matches!(id, "settings-hubs@retire" | "settings-hubs@retire-blocked") {
+                    let destination = if id == "settings-hubs@retire-blocked" { "missing.example.test:9876".into() } else { key };
+                    app.ui.remove_local = Some(crate::app::local_choice::RemoveLocal { switch_to: Some(destination) });
+                }
+            }
+        }
+        "settings-advanced" | "settings-advanced@min" | "settings-advanced@send"
+        | "settings-advanced@target" | "settings-advanced@transfer" | "settings-advanced@clear-cache"
+        | "settings-advanced@offer" | "settings-advanced@ready" | "settings-advanced@retry" | "settings-advanced@wsl-error" => {
+            use yaac_core::settings::preferences::SettingId;
+            app.ui.settings = true;
+            app.ui.settings_page = Page::Advanced;
+            app.client.state.hub.always = Some(true);
+            app.client.state.hub.transfer_candidates = Some(Ok(vec![
+                yaac_protocol::attach::HubTransferCandidate {
+                    target_id: "devbox".into(), label: "devbox".into(), eligible: true, reason: None, warning: None,
+                },
+                yaac_protocol::attach::HubTransferCandidate {
+                    target_id: "staging".into(), label: "staging".into(), eligible: false, reason: Some("This target is offline.".into()), warning: None,
+                },
+            ]));
+            app.ui.transfer_target = Some("devbox".into());
+            match id {
+                "settings-advanced@send" => app.ui.menu = Some(Menu::Preference(SettingId::SendKey)),
+                "settings-advanced@target" => {
+                    app.ui.menu = Some(Menu::Preference(SettingId::DiagnosticTarget));
+                    crate::ux_side::request_scroll(&app.ctx, "settings.scroll", 405.0);
+                }
+                "settings-advanced@transfer" => app.ui.transfer_confirm = Some("devbox".into()),
+                "settings-advanced@clear-cache" => app.ui.set.clear_cache_confirm = true,
+                "settings-advanced@offer" | "settings-advanced@ready" | "settings-advanced@retry" => demo_update_offer(app, id),
+                #[cfg(feature = "hub")]
+                "settings-advanced@wsl-error" => app.demo_failed_wsl_update(),
+                _ => {}
+            }
+        }
+        "settings-skills" | "settings-skills@min" | "settings-skills@new" | "settings-skills@editor"
+        | "settings-skills@remove" | "settings-skills@name-hover" | "settings-skills@long" => {
+            use yaac_core::design::Interaction;
+            app.ui.settings = true;
+            app.ui.settings_page = Page::Skills;
+            crate::catalog_settings::seed_demo_catalog(app);
+            match id {
+                "settings-skills@new" => crate::catalog_settings::open_demo_editor(app, false, false),
+                "settings-skills@editor" => crate::catalog_settings::open_demo_editor(app, true, false),
+                "settings-skills@long" => {
+                    crate::catalog_settings::open_demo_editor(app, true, false);
+                    crate::catalog_settings::demo_long_editor(app);
+                    crate::ux_side::request_scroll(&app.ctx, "settings.scroll", 395.0);
+                }
+                "settings-skills@remove" => crate::catalog_settings::open_demo_editor(app, true, true),
+                "settings-skills@name-hover" => crate::ux_side::set_forced(vec![(
+                    "settings.row.skill.yaac.release-notes".into(),
+                    Interaction { hovered: true, ..Default::default() },
+                )]),
+                _ => {}
+            }
+        }
+        "settings-appearance" | "settings-appearance@min" | "settings-appearance@custom"
+        | "settings-appearance@theme-menu" | "settings-appearance@font-menu"
+        | "settings-appearance@step-focus" | "settings-appearance@limits" => {
+            use yaac_core::design::Interaction;
+            use yaac_core::settings::preferences::SettingId;
+            app.ui.settings = true;
+            app.ui.settings_page = Page::Appearance;
+            let base = if app.ui.theme == ThemeChoice::Light { "light" } else { "dark" };
+            let samples: &[(&str, &str, &str)] = if id == "settings-appearance@custom" {
+                &[
+                    ("Harbour Blue", "dark", "#5387C4"),
+                    ("Harbour Mist", "light", "#3969A4"),
+                ]
+            } else {
+                &[("Harbour Blue", base, "#5387C4")]
             };
+            let catalog = std::sync::Arc::make_mut(&mut app.ui.themes);
+            for &(name, theme_base, primary) in samples {
+                let theme = serde_json::to_vec(&serde_json::json!({
+                    "name": name, "base": theme_base, "colors": { "primary": primary }
+                })).unwrap();
+                catalog.import(yaac_core::themes::Theme::parse(&theme).unwrap(), false).unwrap();
+                if theme_base == base {
+                    catalog.selected = name.into();
+                }
+            }
+            match id {
+                "settings-appearance@theme-menu" => app.ui.menu = Some(Menu::Preference(SettingId::ThemeMode)),
+                "settings-appearance@font-menu" => app.ui.menu = Some(Menu::Preference(SettingId::NormalFont)),
+                "settings-appearance@step-focus" => crate::ux_side::set_forced(vec![(
+                    "settings.row.fontSize.action.larger".into(),
+                    Interaction { focused: true, ..Default::default() },
+                )]),
+                "settings-appearance@limits" => {
+                    app.ui.font_size = yaac_core::settings::appearance::FONT_SIZE_MAX;
+                    crate::ux_side::set_forced(vec![(
+                        "settings.row.fontSize.action.larger".into(),
+                        Interaction { focused: true, ..Default::default() },
+                    )]);
+                }
+                _ => {}
+            }
+        }
+        "settings-approvals" | "settings-approvals@min" | "settings-approvals@menu"
+        | "settings-approvals@focus" | "settings-approvals@selected" | "settings-approvals@stale" => {
+            use yaac_core::design::Interaction;
+            use yaac_core::settings::{explanation_choices, preferences::SettingId};
+            app.ui.settings = true;
+            app.ui.settings_page = Page::Approvals;
+            let connected: Vec<_> = app.client.state.targets.iter().filter(|target| target.connected())
+                .map(|target| target.entry.id.clone()).collect();
+            for target in &connected {
+                app.client.list_instances(target);
+            }
+            app.pump_demo();
+            let choices = explanation_choices(&app.client.state);
+            match id {
+                "settings-approvals@menu" => app.ui.menu = Some(Menu::Preference(SettingId::ApprovalMain)),
+                "settings-approvals@focus" => crate::ux_side::set_forced(vec![(
+                    "settings.row.approvalFallback.choice".into(),
+                    Interaction { focused: true, ..Default::default() },
+                )]),
+                "settings-approvals@selected" | "settings-approvals@stale" => {
+                    app.client.state.hub.explanations.main = choices.first().map(|(model, _)| model.clone());
+                    app.client.state.hub.explanations.fallback = choices.get(1).map(|(model, _)| model.clone());
+                    if id.ends_with("@stale") && let Some((chosen, _)) = choices.first() {
+                        for provider in app.client.state.targets.iter_mut().flat_map(|target| &mut target.providers) {
+                            if provider.instance == chosen.instance {
+                                for model in &mut provider.models {
+                                    if model.id == chosen.model { model.hidden = true; }
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        "settings-notifications" | "settings-notifications@min" | "settings-notifications@hover"
+        | "settings-notifications@focus" | "settings-notifications@menu" | "settings-notifications@off" => {
+            use yaac_core::design::Interaction;
+            use yaac_core::settings::preferences::SettingId;
+            app.ui.settings = true;
+            app.ui.settings_page = Page::Notifications;
+            match id {
+                "settings-notifications@hover" => crate::ux_side::set_forced(vec![(
+                    "settings.row.notificationSound.choice".into(),
+                    Interaction { hovered: true, ..Default::default() },
+                )]),
+                "settings-notifications@focus" => crate::ux_side::set_forced(vec![(
+                    "settings.row.includeQuestions.toggle".into(),
+                    Interaction { focused: true, ..Default::default() },
+                )]),
+                "settings-notifications@menu" => app.ui.menu = Some(Menu::Preference(SettingId::NotificationSound)),
+                "settings-notifications@off" => app.client.state.hub.notifications.enabled = false,
+                _ => {}
+            }
+        }
+        "settings-terminal" | "settings-terminal@min" | "settings-terminal@hover"
+        | "settings-terminal@focus" | "settings-terminal@changed" => {
+            use yaac_core::design::Interaction;
+            app.ui.settings = true;
+            app.ui.settings_page = Page::Terminal;
+            match id {
+                "settings-terminal@hover" => crate::ux_side::set_forced(vec![(
+                    "settings.row.copyOnSelect.toggle".into(),
+                    Interaction { hovered: true, ..Default::default() },
+                )]),
+                "settings-terminal@focus" => crate::ux_side::set_forced(vec![(
+                    "settings.row.confirmMultilinePaste.toggle".into(),
+                    Interaction { focused: true, ..Default::default() },
+                )]),
+                "settings-terminal@changed" => {
+                    app.ui.terminal.copy_on_select = true;
+                    app.ui.terminal.ctrl_v_to_shell = true;
+                    app.ui.terminal.confirm_multiline_paste = false;
+                }
+                _ => {}
+            }
         }
         "64" | "64@min" | "64@keyboard" | "64@hover" | "64@scrolled" | "65" | "65@empty" | "66" | "66@back-hover" | "66@disabled" => {
             // The Commander (D130): over the orchestrator, every group (64); typed "agent" (65);
@@ -1854,14 +2227,23 @@ git diff --check
             }
             app.ui.commander = Some(c);
         }
-        "67" => {
-            // Settings → Keyboard (D131): Ctrl+K was pressed for the Commander, which Search
-            // threads has; the row asks to replace or cancel. Rename was moved to F6.
+        "67" | "67@min" | "67@column" | "67@capture" | "67@unbound" => {
             use yaac_core::commands::Cmd;
+            use yaac_core::keys::Chord;
             app.ui.settings = true;
             app.ui.settings_page = Page::Keyboard;
-            app.ui.bindings.assign(Cmd::Rename, yaac_core::keys::Chord::parse("F6").unwrap_or_else(|| yaac_core::keys::Chord::key(false, false, false, "F6")), false);
-            app.ui.set.keys.conflict = Some((Cmd::Commander, yaac_core::keys::Chord::key(true, false, false, "K"), Cmd::SearchThreads));
+            match id {
+                "67" => {
+                    app.ui.bindings.assign(Cmd::Rename, Chord::key(false, false, false, "F6"), false);
+                    app.ui.set.keys.conflict = Some((Cmd::Commander, Chord::key(true, false, false, "K"), Cmd::SearchThreads));
+                }
+                "67@capture" => app.ui.set.keys.recording = Some(Cmd::Commander),
+                "67@unbound" => {
+                    app.ui.bindings.clear(Cmd::Commander);
+                    app.ui.bindings.set_in_terminal(Cmd::SearchThreads, true);
+                }
+                _ => {}
+            }
         }
         "50" => {
             // Fast mode (D125): a worker running in it. The lightning toggle under the

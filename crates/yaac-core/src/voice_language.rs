@@ -2,41 +2,40 @@
 //! choice in Settings, or the device's own language. Pure: the platform's language is read by
 //! the window (`yaac-app`) or the renderer (Android) and handed in.
 
-/// The languages Settings offers, as BCP-47 tags with their own names. Any other tag a
-/// device reports is still used as its default.
-pub const CHOICES: &[(&str, &str)] = &[
-    ("en-US", "English (United States)"),
-    ("en-GB", "English (United Kingdom)"),
-    ("pt-BR", "Português (Brasil)"),
-    ("pt-PT", "Português (Portugal)"),
-    ("es-ES", "Español (España)"),
-    ("es-419", "Español (Latinoamérica)"),
-    ("fr-FR", "Français"),
-    ("de-DE", "Deutsch"),
-    ("it-IT", "Italiano"),
-    ("nl-NL", "Nederlands"),
-    ("pl-PL", "Polski"),
-    ("ru-RU", "Русский"),
-    ("uk-UA", "Українська"),
-    ("tr-TR", "Türkçe"),
-    ("ar", "العربية"),
-    ("hi-IN", "हिन्दी"),
-    ("ja-JP", "日本語"),
-    ("ko-KR", "한국어"),
-    ("zh-CN", "中文（简体）"),
-    ("zh-TW", "中文（繁體）"),
+/// The language tag, the shared desktop display name, and the native name.
+pub const CHOICES: &[(&str, &str, &str)] = &[
+    ("en-US", "English (United States)", "English (United States)"),
+    ("en-GB", "English (United Kingdom)", "English (United Kingdom)"),
+    ("pt-BR", "Portuguese (Brazil)", "Português (Brasil)"),
+    ("pt-PT", "Portuguese (Portugal)", "Português (Portugal)"),
+    ("es-ES", "Spanish (Spain)", "Español (España)"),
+    ("es-419", "Spanish (Latin America)", "Español (Latinoamérica)"),
+    ("fr-FR", "French", "Français"),
+    ("de-DE", "German", "Deutsch"),
+    ("it-IT", "Italian", "Italiano"),
+    ("nl-NL", "Dutch", "Nederlands"),
+    ("pl-PL", "Polish", "Polski"),
+    ("ru-RU", "Russian", "Русский"),
+    ("uk-UA", "Ukrainian", "Українська"),
+    ("tr-TR", "Turkish", "Türkçe"),
+    ("ar", "Arabic", "العربية"),
+    ("hi-IN", "Hindi", "हिन्दी"),
+    ("ja-JP", "Japanese", "日本語"),
+    ("ko-KR", "Korean", "한국어"),
+    ("zh-CN", "Chinese (Simplified)", "中文（简体）"),
+    ("zh-TW", "Chinese (Traditional)", "中文（繁體）"),
 ];
 
 /// What Settings shows for "no choice": the device's language is used.
 pub const SAME_AS_DEVICE: &str = "Same as this device";
 
-/// The label of a stored choice: `""` is [`SAME_AS_DEVICE`], a listed tag its name, any other
+/// The label of a stored choice: `""` is [`SAME_AS_DEVICE`], a listed tag its English name, any other
 /// tag itself.
 pub fn label(choice: &str) -> &str {
     if choice.is_empty() {
         return SAME_AS_DEVICE;
     }
-    CHOICES.iter().find(|(tag, _)| *tag == choice).map_or(choice, |(_, name)| name)
+    CHOICES.iter().find(|(tag, _, _)| *tag == choice).map_or(choice, |(_, name, _)| name)
 }
 
 /// `tag` in its canonical case (`pt-br` → `pt-BR`, `zh-hans-cn` → `zh-Hans-CN`) when it is a
@@ -115,8 +114,8 @@ mod tests {
         assert_eq!(effective("fr-FR", Some("pt-BR")).as_deref(), Some("fr-FR"));
         assert_eq!(effective("", None), None);
         assert_eq!(label(""), SAME_AS_DEVICE);
-        assert_eq!(label("pt-BR"), "Português (Brasil)");
+        assert_eq!(label("pt-BR"), "Portuguese (Brazil)");
         assert_eq!(label("eo"), "eo");
-        assert!(CHOICES.iter().all(|(t, _)| normalize(t).as_deref() == Some(*t)), "listed tags are canonical");
+        assert!(CHOICES.iter().all(|(t, _, _)| normalize(t).as_deref() == Some(*t)), "listed tags are canonical");
     }
 }

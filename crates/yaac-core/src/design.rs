@@ -228,6 +228,9 @@ pub mod settings {
     pub const NAV_WIDTH: f32 = 220.0;
     pub const NAV_CONTENT_EDGE: f32 = 20.0;
     pub const NAME_COLUMN_MIN: f32 = 200.0;
+    pub const CHOICE_MAX: f32 = 240.0;
+    pub const THEME_SWATCH: f32 = 12.0;
+    pub const THEME_SWATCH_RADIUS: f32 = 4.0;
 }
 
 pub mod shell {
@@ -270,6 +273,8 @@ pub mod menu {
     pub const HEADER: f32 = 24.0;
     /// The model picker's width.
     pub const WIDTH: f32 = 280.0;
+    /// Minimum outer width of a selector menu.
+    pub const SELECTOR_MIN: f32 = 160.0;
 }
 
 /// The lift preview for a sidebar drag.

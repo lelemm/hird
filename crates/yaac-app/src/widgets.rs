@@ -241,13 +241,6 @@ pub(crate) fn field(ui: &mut Ui, p: &Palette, text: &mut String, hint: &str, wid
     r
 }
 
-/// A quiet section heading inside a page: space above, small bold text, no rule.
-pub(crate) fn heading(ui: &mut Ui, text: &str) {
-    ui.add_space(18.0);
-    ui.label(egui::RichText::new(text).font(theme::bold(size::SECTION)));
-    ui.add_space(6.0);
-}
-
 /// Text with `inline code` in backticks drawn in monospace (a status message from a target).
 pub(crate) fn rich_inline(ui: &mut Ui, p: &Palette, text: &str, color: Color32, font_size: f32) {
     ui.horizontal_wrapped(|ui| {

@@ -57,12 +57,10 @@ pub(crate) enum Menu {
     Speed,
     Mode,
     Agents,
-    SettingsTarget,
     /// The WSL distro dropdown of Settings → Targets.
     WslDistro,
-    InstanceKind,
-    /// The renderer dropdown (D128).
-    Renderer,
+    /// A selector on a Settings preference row.
+    Preference(yaac_core::settings::preferences::SettingId),
     Demo,
     /// A row's PR badge menu (D119): Create a new PR, Copy link.
     PrBadge(ThreadKey),
@@ -254,16 +252,16 @@ pub(crate) struct UiState {
     /// Settings → Hubs… → Add a hub, as typed (egui).
     pub hub_add: (String, String),
     /// egui's confirmations: Transfer, Remove this hub, Start the hub here again.
-    pub transfer_confirm: bool,
-    pub hub_remove_confirm: Option<usize>,
+    pub transfer_confirm: Option<TargetId>,
+    pub hub_remove_confirm: Option<String>,
     /// Settings → Hubs → Remove This PC, open (P435).
     #[cfg(feature = "hub")]
     pub remove_local: Option<local_choice::RemoveLocal>,
     /// Settings → Hubs… → Rename…: the hub's key and the label as typed (egui inline, WPF dialog).
     pub hub_rename: Option<(String, String)>,
-    pub reclaim_confirm: bool,
+    pub reclaim_confirm: Option<String>,
     /// Settings → Advanced → Hub → Update YAAC on <pc>…, confirming (P453).
-    pub pc_update_confirm: bool,
+    pub pc_update_confirm: Option<String>,
     pub theme: ThemeChoice,
     pub themes: std::sync::Arc<yaac_core::themes::Catalog>,
     pub font_size: f32,
@@ -449,13 +447,13 @@ impl UiState {
             transfer_asked: false,
             hubs_menu: false,
             hub_add: (String::new(), String::new()),
-            transfer_confirm: false,
+            transfer_confirm: None,
             hub_remove_confirm: None,
             #[cfg(feature = "hub")]
             remove_local: None,
             hub_rename: None,
-            reclaim_confirm: false,
-            pc_update_confirm: false,
+            reclaim_confirm: None,
+            pc_update_confirm: None,
             theme,
             themes: Default::default(),
             font_size: theme::size::UI,
@@ -972,7 +970,6 @@ impl DeskHubs {
     }
 
     /// Saved hubs on a local hub that is never attached (renderer tests).
-    #[cfg(test)]
     pub(crate) fn for_test(saved: hubs::SavedHubs) -> Self {
         let paths = yaac_hub::HubPaths { config_dir: "c".into(), data_dir: "d".into(), runtime_dir: "r".into() };
         let local = AttachConfig { paths, exe: std::path::PathBuf::new(), autostart: None, start_timeout: std::time::Duration::from_secs(1), remote: None, bridge: None, expected_hub_id: None };
@@ -2306,6 +2303,9 @@ impl YaacApp {
                     }
                 }
                 Action::Settings(open) => {
+                    if !open {
+                        self.ui.set.clear_cache_confirm = false;
+                    }
                     self.ui.settings = open;
                     self.ui.threads_overlay = false;
                     if open {
@@ -2321,6 +2321,9 @@ impl YaacApp {
                     }
                 }
                 Action::SettingsPage(p) => {
+                    if p != self.ui.settings_page {
+                        self.ui.set.clear_cache_confirm = false;
+                    }
                     self.ui.settings = true;
                     self.ui.settings_page = p;
                     self.ui.menu = None;
@@ -2404,6 +2407,11 @@ impl YaacApp {
                         match d.saved.add(&address, &label, first_hub) {
                             Ok(_) => {
                                 d.add_error = None;
+                                if std::mem::take(&mut self.ui.set.hub_add_open) {
+                                    self.ctx.memory_mut(|memory| {
+                                        memory.request_focus(egui::Id::unique("settings.section.savedHubs.action.add"));
+                                    });
+                                }
                                 if first_hub {
                                     self.attach_selected_hub();
                                 }
@@ -2619,9 +2627,24 @@ impl YaacApp {
         self.browser_agent = Default::default();
         self.ui.composer_history_loading = None;
         self.ui.transfer_asked = false;
-        self.ui.pc_update_confirm = false;
+        self.ui.pc_update_confirm = None;
         self.ui.transfer_target = None;
         self.ui.hubs_menu = false;
+    }
+
+    #[cfg(feature = "hub")]
+    pub(crate) fn hub_change_unavailable(&self) -> Option<&'static str> {
+        self.local_hub_busy().or_else(|| {
+            if self.desk_hubs.as_ref().is_some_and(|desk| desk.reclaiming.is_some()) {
+                Some("Wait for the hub to finish moving back to this computer.")
+            } else if matches!(self.updater.phase, crate::updater::Phase::StoppingHub { .. })
+                || self.desk_hubs.as_ref().and_then(|desk| desk.wsl_update.as_ref()).is_some_and(|update| !update.failed())
+            {
+                Some("Wait for the hub to finish updating.")
+            } else {
+                None
+            }
+        })
     }
 
     /// **Start the hub here again** is offered: the selected hub moved away from this PC and
@@ -3191,7 +3214,7 @@ impl YaacApp {
                 name: Some(saved.name()),
                 build: if i == d.saved.selected { hub.build.clone().or_else(|| saved.build.clone()) } else { saved.build.clone() },
             });
-            return coordinate(crate::BUILD, hubs, latest.as_deref());
+            return coordinate(self.client.build(), hubs, latest.as_deref());
         }
         let tracked = self.hub_address().is_some() || hub.build.is_some();
         let hubs = tracked.then(|| HubBuild {
@@ -3199,7 +3222,7 @@ impl YaacApp {
             name: hub.host_name.clone(),
             build: hub.build.clone(),
         });
-        coordinate(crate::BUILD, hubs, latest.as_deref())
+        coordinate(self.client.build(), hubs, latest.as_deref())
     }
 
     pub(crate) fn upkeep(&mut self, ctx: &egui::Context) {

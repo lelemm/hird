@@ -493,6 +493,11 @@ impl Client {
         self.expected_hub_id = id.filter(|id| !id.is_empty());
     }
 
+    /// The pinned or last identified hub, for confirmations that must stay on one hub.
+    pub fn expected_hub_id(&self) -> Option<&str> {
+        self.expected_hub_id.as_deref()
+    }
+
     /// Show a dismissible window-wide notice.
     pub fn notice(&mut self, text: impl Into<String>) {
         self.error(None, text);
@@ -3527,6 +3532,11 @@ impl Client {
     /// `hub/hello` that found another build.
     pub fn shutdown_hub(&mut self) {
         self.request(attach::names::SHUTDOWN, json!({}), Call::Shutdown);
+    }
+
+    /// The build displayed by the window that owns this client.
+    pub fn build(&self) -> &str {
+        &self.build
     }
 
     /// Asks the hub to install this client's build on its computer (`hub/update/request`,

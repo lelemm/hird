@@ -1,13 +1,15 @@
 //! Targets layout and its bindings to the desktop controller.
 
 use crate::anchors::PopupSurface as _;
+use super::{heading, paragraph, single_line, tip};
+
 use std::sync::mpsc;
 
 use egui::{Id, Rect, Response, Sense, Ui, pos2, vec2};
 use yaac_core::attention::Mark;
 use yaac_core::design::sheet::{ButtonVariant, SelectorStyle};
 use yaac_core::design::{
-    Type, control, depth, icon, line, menu, radius, row, settings as metrics, space, text,
+    control, depth, icon, line, menu, radius, row, settings as metrics, space, text,
 };
 use yaac_core::settings::targets_page::{
     self as model, ActionId, ActionStyle, ActionView, Confirmation, DistroControl, Field, FieldId,
@@ -80,64 +82,6 @@ pub(super) fn show(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
     let focus = ui.memory(|mem| mem.focused());
     ui.data_mut(|data| data.insert_temp(Id::unique("settings.lastTargetFocus"), focus));
     confirmation(ui, app, actions);
-}
-
-fn heading(ui: &mut Ui, p: &Palette, value: &str, font: Type, id: &str) {
-    let width = ui.available_width();
-    let (rect, _) = ui.allocate_exact_size(vec2(width, font.line), Sense::hover());
-    let painted = single_line(ui, rect, value, font, p.text, false);
-    ux_side::record_visible(
-        ui,
-        id,
-        Anchor {
-            visual: rect,
-            hit: None,
-            text: Some(painted),
-        },
-    );
-}
-
-fn single_line(
-    ui: &Ui,
-    rect: Rect,
-    value: &str,
-    font: Type,
-    color: egui::Color32,
-    right: bool,
-) -> Rect {
-    let line = ux_side::elided(ui, value, &ux::font(font), color, rect.width().max(1.0));
-    if right {
-        ux_side::put_right(
-            ui.painter(),
-            line,
-            rect.right(),
-            rect.top(),
-            rect.height(),
-            color,
-        )
-    } else {
-        ux_side::put(
-            ui.painter(),
-            line,
-            rect.left(),
-            rect.top(),
-            rect.height(),
-            color,
-        )
-    }
-}
-
-fn paragraph(ui: &mut Ui, p: &Palette, value: &str, font: Type) -> Response {
-    ui.add(
-        egui::Label::new(egui::RichText::new(value).font(ux::font(font)).color(
-            if font == text::CAPTION {
-                p.text2
-            } else {
-                p.text
-            },
-        ))
-        .wrap(),
-    )
 }
 
 fn section_header(ui: &mut Ui, app: &mut YaacApp, section: &Section) {
@@ -252,34 +196,6 @@ fn action_at(ui: &Ui, p: &Palette, action: &ActionView, id: &str, rect: Rect) ->
         tip(ui, p, &response, id, reason, state.focused || state.open);
     }
     response
-}
-
-fn tip(ui: &Ui, p: &Palette, response: &Response, id: &str, reason: &str, show: bool) {
-    if !ui.clip_rect().intersects(response.rect) {
-        return;
-    }
-    if show {
-        egui::Tooltip::always_open(
-            ui.ctx().clone(),
-            ui.layer_id(),
-            ui.make_persistent_id((id, "reason")),
-            response.rect,
-        )
-        .show(|ui| {
-            let response = paragraph(ui, p, reason, text::CAPTION);
-            ux_side::record_visible(
-                ui,
-                format!("{id}.reason"),
-                Anchor {
-                    visual: response.rect,
-                    hit: None,
-                    text: Some(response.rect),
-                },
-            );
-        });
-    } else {
-        response.clone().on_hover_text(reason);
-    }
 }
 
 struct Columns {
@@ -955,7 +871,7 @@ fn reset_flow_focus(ui: &Ui) {
     ui.data_mut(|data| data.remove::<Step>(Id::unique("settings.currentFlowStep")));
 }
 
-fn inline_plate<R>(
+pub(crate) fn inline_plate<R>(
     ui: &mut Ui,
     p: &Palette,
     id: &str,
@@ -1570,35 +1486,11 @@ fn start_revoke(app: &mut YaacApp, target: Option<&TargetId>) {
 }
 
 fn confirmation(ui: &Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
-    use yaac_core::dialog_view as dialog;
-
     let Some(pending) = app.ui.set.target_confirmation.take() else {
         return;
     };
     let busy = ssh_busy(app);
-    let view = dialog::DialogView {
-        id: "settingsTarget".into(),
-        title: pending.view.title.clone(),
-        width: dialog::DialogWidth::Confirm,
-        body: vec![dialog::Block::prose(&pending.view.body)],
-        actions: pending
-            .view
-            .actions
-            .iter()
-            .map(|action| {
-                let name = action.id.as_str();
-                match (action.style, action.id) {
-                    (_, ActionId::Close) => dialog::Action::cancel(),
-                    (ActionStyle::Danger, _) => dialog::Action::danger(name, &action.label),
-                    (ActionStyle::Primary, _) => dialog::Action::primary(name, &action.label),
-                    _ => dialog::Action::quiet(name, &action.label),
-                }
-                .explicit(action.destructive)
-                .disabled(action.disabled_reason(busy))
-            })
-            .collect(),
-        keeps_on_esc: false,
-    };
+    let view = pending.view.dialog(busy);
     for event in ux_dialog::show(ui.ctx(), &app.p, &view) {
         let ux_dialog::Event::Action(name) = event else {
             continue;

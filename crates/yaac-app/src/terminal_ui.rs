@@ -833,6 +833,8 @@ pub(crate) fn grid(ui: &mut egui::Ui, app: &mut YaacApp, session: u64, area: Rec
         ctx.memory_mut(|mem| mem.set_focus_lock_filter(wid, egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true }));
         ctx.data_mut(|d| d.insert_temp(focus_slot(), wid));
     }
+    let cycle_next = app.ui.bindings.works_in_terminal(yaac_core::commands::Cmd::NextTerminal);
+    let cycle_previous = app.ui.bindings.works_in_terminal(yaac_core::commands::Cmd::PrevTerminal);
     let s = app.browsers.terms.get_mut(session).expect("present above");
     if focused != st.had_focus {
         if let Some(b) = s.term.focus(focused) {
@@ -867,7 +869,9 @@ pub(crate) fn grid(ui: &mut egui::Ui, app: &mut YaacApp, session: u64, area: Rec
                         picked = Some(MenuPick::Search);
                         continue;
                     }
-                    if mods.ctrl && !mods.shift && !mods.alt && matches!(k, Key::PageDown | Key::PageUp) && panel.is_some() {
+                    if mods.ctrl && !mods.shift && !mods.alt && panel.is_some()
+                        && ((k == Key::PageDown && cycle_next) || (k == Key::PageUp && cycle_previous))
+                    {
                         cycle = Some(k == Key::PageDown);
                         continue;
                     }
