@@ -112,6 +112,10 @@ pub mod row {
     pub const ICON: f32 = 16.0;
     /// Indentation of one tree level.
     pub const INDENT: f32 = 16.0;
+    /// A row's inset from the edges of the panel or list it sits in.
+    pub const INSET: f32 = 8.0;
+    /// An activity line in the transcript (a worked line, a step).
+    pub const ACTIVITY: f32 = 28.0;
 }
 
 /// Lines: where they are allowed is the border policy (docs/07-ui.md#border-policy).
@@ -166,13 +170,18 @@ pub mod depth {
 
 /// Controls.
 pub mod control {
-    /// Height of a button and of a one-line input.
-    pub const HEIGHT: f32 = 28.0;
+    /// Height of a button and of a one-line input: a one-line row's.
+    pub const HEIGHT: f32 = 32.0;
+    /// A small button (caption text: `Retry` in a group header, `Copy` on a code block, the
+    /// G2 count) and its horizontal padding.
+    pub const HEIGHT_SMALL: f32 = 24.0;
+    pub const PAD_X_SMALL: f32 = 8.0;
     /// A button's horizontal padding.
     pub const PAD_X: f32 = 12.0;
     /// An input's padding.
     pub const INPUT_PAD_X: f32 = 12.0;
-    pub const INPUT_PAD_Y: f32 = 8.0;
+    /// 6 + 20 + 6 = `HEIGHT`.
+    pub const INPUT_PAD_Y: f32 = 6.0;
     /// A toggle switch's track; its knob is inset by `space::HAIR`.
     pub const TOGGLE_W: f32 = 32.0;
     pub const TOGGLE_H: f32 = 18.0;
@@ -182,6 +191,15 @@ pub mod control {
     /// The composer's static context meter: its bar.
     pub const METER_W: f32 = 64.0;
     pub const METER_H: f32 = 4.0;
+}
+
+/// The window's frame.
+pub mod shell {
+    /// The window's own title strip.
+    pub const TITLEBAR: f32 = 40.0;
+    /// The content column's widest and narrowest.
+    pub const COLUMN_MAX: f32 = 800.0;
+    pub const COLUMN_MIN: f32 = 320.0;
 }
 
 /// Menus: flat, grouped by section headers, rows of `row::ONE`.
@@ -220,6 +238,7 @@ pub fn metrics() -> Value {
         "row": {
             "one": row::ONE, "two": row::TWO, "three": row::THREE, "padY": row::PAD_Y, "padX": row::PAD_X,
             "slot": row::SLOT, "gap": row::GAP, "iconHit": row::ICON_HIT, "icon": row::ICON, "indent": row::INDENT,
+            "inset": row::INSET, "activity": row::ACTIVITY, "menuInset": menu::PAD,
         },
         "line": { "hairline": line::HAIRLINE, "focus": line::FOCUS, "accent": line::ACCENT, "multi": line::MULTI },
         "scroll": {
@@ -233,10 +252,11 @@ pub fn metrics() -> Value {
             "dialogGroupGap": depth::DIALOG_GROUP_GAP, "dialogActionsGap": depth::DIALOG_ACTIONS_GAP,
         },
         "control": {
-            "height": control::HEIGHT, "padX": control::PAD_X, "inputPadX": control::INPUT_PAD_X,
+            "height": control::HEIGHT, "padX": control::PAD_X, "heightSmall": control::HEIGHT_SMALL, "padXSmall": control::PAD_X_SMALL, "inputPadX": control::INPUT_PAD_X,
             "inputPadY": control::INPUT_PAD_Y, "toggleW": control::TOGGLE_W, "toggleH": control::TOGGLE_H,
             "check": control::CHECK, "checkRadius": control::CHECK_RADIUS, "meterW": control::METER_W, "meterH": control::METER_H,
         },
+        "shell": { "titlebar": shell::TITLEBAR, "columnMax": shell::COLUMN_MAX, "columnMin": shell::COLUMN_MIN },
         "menu": { "pad": menu::PAD, "header": menu::HEADER, "width": menu::WIDTH },
     })
 }
@@ -252,6 +272,8 @@ mod tests {
         assert_eq!(row::TWO, row::PAD_Y * 2.0 + text::ROW_TITLE.line + text::CAPTION.line);
         assert_eq!(row::THREE, row::PAD_Y * 2.0 + text::ROW_TITLE.line + text::UI.line + text::CAPTION.line);
         assert_eq!(row::ONE, row::PAD_Y * 2.0 + text::UI.line);
+        assert_eq!(control::HEIGHT, control::INPUT_PAD_Y * 2.0 + text::UI.line);
+        assert_eq!(control::HEIGHT, row::ONE);
     }
 
     #[test]
@@ -264,7 +286,7 @@ mod tests {
     #[test]
     fn the_table_names_every_group() {
         let m = metrics();
-        for key in ["space", "type", "radius", "row", "line", "scroll", "depth", "control", "menu"] {
+        for key in ["space", "type", "radius", "row", "line", "scroll", "depth", "control", "menu", "shell"] {
             assert!(m[key].is_object(), "{key}");
         }
         assert_eq!(m["type"]["title"]["size"], 20.0);

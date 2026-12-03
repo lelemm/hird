@@ -27,6 +27,13 @@ pub(crate) struct Palette {
     pub hover: Color32,
     /// A row or a control while pressed: a step past `selected`.
     pub pressed: Color32,
+    /// A selected (or multi-selected) row under the pointer: half-way from `selected` to
+    /// `pressed`. Derived ([`Palette::derived`]), never set by hand.
+    pub selected_hover: Color32,
+    /// The primary button under the pointer and pressed: `primary` 12 % and 24 % towards
+    /// `bg`. Derived.
+    pub primary_hover: Color32,
+    pub primary_pressed: Color32,
     /// Selected row fill, and selected text: a neutral tint.
     pub selected: Color32,
     /// A row in the sidebar's multi-selection (D138): a neutral tint at least as strong as
@@ -73,6 +80,16 @@ pub(crate) struct Palette {
     pub diff_del_word: Color32,
 }
 
+/// `a` moved `num / den` of the way towards `b`, per channel, rounded.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a channel stays in 0..=255")]
+const fn mix(a: Color32, b: Color32, num: i32, den: i32) -> Color32 {
+    const fn ch(x: u8, y: u8, num: i32, den: i32) -> u8 {
+        let (x, y) = (x as i32, y as i32);
+        ((x * den + (y - x) * num + den / 2) / den) as u8
+    }
+    Color32::from_rgb(ch(a.r(), b.r(), num, den), ch(a.g(), b.g(), num, den), ch(a.b(), b.b(), num, den))
+}
+
 const fn hex(rgb: u32) -> Color32 {
     let [_, r, g, b] = rgb.to_be_bytes();
     Color32::from_rgb(r, g, b)
@@ -93,6 +110,9 @@ impl Palette {
         on_primary: hex(0x16181D),
         hover: hex(0x242830),
         pressed: hex(0x303540),
+        selected_hover: Color32::TRANSPARENT,
+        primary_hover: Color32::TRANSPARENT,
+        primary_pressed: Color32::TRANSPARENT,
         selected: hex(0x2A2E37),
         multi: hex(0x30353F),
         focus: hex(0xC9CED6),
@@ -119,7 +139,8 @@ impl Palette {
         diff_removed: hex(0x39252D),
         diff_add_word: hex(0x285943),
         diff_del_word: hex(0x663947),
-    };
+    }
+    .derived();
 
     pub(crate) const LIGHT: Palette = Palette {
         dark: false,
@@ -135,6 +156,9 @@ impl Palette {
         on_primary: hex(0xFFFFFF),
         hover: hex(0xECEEF1),
         pressed: hex(0xDDE1E7),
+        selected_hover: Color32::TRANSPARENT,
+        primary_hover: Color32::TRANSPARENT,
+        primary_pressed: Color32::TRANSPARENT,
         selected: hex(0xE6E8EC),
         multi: hex(0xE6E8EC),
         focus: hex(0x3A4050),
@@ -161,7 +185,16 @@ impl Palette {
         diff_removed: hex(0xFBEAEC),
         diff_add_word: hex(0xB9E7C8),
         diff_del_word: hex(0xF6BEC5),
-    };
+    }
+    .derived();
+
+    /// The palette with its derived state colours computed from the others.
+    pub(crate) const fn derived(mut self) -> Self {
+        self.selected_hover = mix(self.selected, self.pressed, 1, 2);
+        self.primary_hover = mix(self.primary, self.bg, 12, 100);
+        self.primary_pressed = mix(self.primary, self.bg, 24, 100);
+        self
+    }
 
     /// A mark's colour.
     pub(crate) fn mark(&self, mark: yaac_core::attention::Mark) -> Color32 {
@@ -362,6 +395,19 @@ pub(crate) fn contrast(a: Color32, b: Color32) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn state_blends_are_derived_roles() {
+        for p in [Palette::DARK, Palette::LIGHT] {
+            let mid = |a: u8, b: u8| ((u16::from(a) + u16::from(b) + 1) / 2) as u8;
+            assert_eq!(p.selected_hover.r(), mid(p.selected.r(), p.pressed.r()));
+            assert_ne!(p.primary_hover, p.primary);
+            assert_ne!(p.primary_pressed, p.primary_hover);
+            assert_ne!(p.selected_hover, Color32::TRANSPARENT);
+        }
+        // 12 % of the way from #E6E8EC to #16181D.
+        assert_eq!(Palette::DARK.primary_hover, Color32::from_rgb(0xCD, 0xCF, 0xD3));
+    }
 
     #[test]
     fn the_primary_nerd_fonts_have_the_expected_letter_widths() {

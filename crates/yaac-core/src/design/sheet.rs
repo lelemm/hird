@@ -891,26 +891,38 @@ fn disclosure() -> Page {
             mono: false,
         },
     ];
-    b.captioned("worked.closed", "Worked line · closed", [cols[0].0, y, cols[0].1, row::ONE], Interaction::default(), worked.clone());
+    let act = row::ACTIVITY;
+    b.captioned("worked.closed", "Worked line · closed", [cols[0].0, y, cols[0].1, act], Interaction::default(), worked.clone());
     b.captioned(
         "leaf.hover",
         "Step · hover",
-        [cols[1].0, y, cols[1].1, row::ONE],
+        [cols[1].0, y, cols[1].1, act],
         Interaction { hovered: true, ..Interaction::default() },
         Component::ActivityLeaf(leaves[0].clone()),
     );
-    y += row::ONE + LINE_GAP + CAPTION;
-    b.captioned("worked.open", "Worked line · open, steps at rest", [left, y, half, row::ONE], open, worked);
-    y += row::ONE;
+    y += act + LINE_GAP + CAPTION;
+    b.captioned("worked.open", "Worked line · open, steps at rest", [left, y, half, act], open, worked);
+    y += act;
+    // A step's rect starts where its parent's does: its leading slot starts at the parent's
+    // text edge, so its text is 24 right of the parent's, counted once.
     for (i, leaf) in leaves.iter().enumerate() {
-        let rect = [left + row::INDENT, y, half - row::INDENT, row::ONE];
-        b.plain(format!("worked.open.step-{}", i + 1), rect, Interaction::default(), Component::ActivityLeaf(leaf.clone()));
-        y += row::ONE;
+        b.plain(format!("worked.open.step-{}", i + 1), [left, y, half, act], Interaction::default(), Component::ActivityLeaf(leaf.clone()));
+        y += act;
     }
     y += LINE_GAP + CAPTION;
     let open_leaf = &leaves[1];
     let body_h = space::S * 2.0 + text::UI.line * open_leaf.body.len() as f32;
-    b.captioned("leaf.open", "Step · open", [left, y, half, row::ONE + body_h], open, Component::ActivityLeaf(open_leaf.clone()));
+    b.captioned("leaf.open", "Step · open", [left, y, half, act + body_h], open, Component::ActivityLeaf(open_leaf.clone()));
+    y += act + body_h + GROUP_GAP + CAPTION;
+    let section = Reveal { closed: s("Show transcript preview"), open: s("Hide preview") };
+    b.captioned(
+        "section-toggle.closed",
+        "Dialog section · closed",
+        [cols[0].0, y, cols[0].1, row::ONE],
+        Interaction::default(),
+        Component::SectionToggle(section.clone()),
+    );
+    b.captioned("section-toggle.open", "Dialog section · open", [cols[1].0, y, cols[1].1, row::ONE], open, Component::SectionToggle(section));
 
     // Right: the control row in S1, then S2; then show more and a dialog section.
     let model_menu = Menu {
@@ -959,19 +971,9 @@ fn disclosure() -> Page {
     }
     let cols = columns(right, half, 2);
     let more = Reveal { closed: s("Show 12 inactive agents"), open: s("Show fewer") };
-    let section = Reveal { closed: s("Show transcript preview"), open: s("Hide preview") };
     y += CAPTION;
     b.captioned("show-more.closed", "Show more · closed", [cols[0].0, y, cols[0].1, row::ONE], Interaction::default(), Component::ShowMore(more.clone()));
     b.captioned("show-more.open", "Show more · open", [cols[1].0, y, cols[1].1, row::ONE], open, Component::ShowMore(more));
-    y += row::ONE + LINE_GAP + CAPTION;
-    b.captioned(
-        "section-toggle.closed",
-        "Dialog section · closed",
-        [cols[0].0, y, cols[0].1, row::ONE],
-        Interaction::default(),
-        Component::SectionToggle(section.clone()),
-    );
-    b.captioned("section-toggle.open", "Dialog section · open", [cols[1].0, y, cols[1].1, row::ONE], open, Component::SectionToggle(section));
     b.page
 }
 

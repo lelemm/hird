@@ -2,7 +2,7 @@
 //! group headers, the worked line and its steps, show-more lines, menus and the scrollbar.
 //!
 //! Every size, gap, radius and line width comes from [`yaac_core::design`]; every colour is a
-//! [`Palette`] role (or a fixed blend of two, named here). Each painter takes the rectangle it
+//! [`Palette`] role (the state blends are derived roles there). Each painter takes the rectangle it
 //! draws in and an explicit [`Interaction`]: production code fills it from the
 //! `egui::Response` ([`interaction`]), the state sheets (`ux_sheet`) force it. Both call these
 //! same functions, so a sheet shows what a screen will draw.
@@ -21,17 +21,8 @@ use yaac_core::design::{Interaction, Type, control, depth, line, menu, radius, r
 
 use crate::icons;
 use crate::theme::Palette;
-use crate::widgets::blend;
 
 pub(crate) use yaac_core::design::sheet::Axis;
-
-// ── Colour steps that are not palette roles ──────────────────────────────────────────────────
-
-/// A selected row under the pointer: half-way from `selected` to `pressed`.
-const SELECTED_HOVER: f32 = 0.5;
-/// The primary button under the pointer, and pressed: moved this far towards the canvas.
-const PRIMARY_HOVER: f32 = 0.12;
-const PRIMARY_PRESSED: f32 = 0.24;
 
 // ── Basics ───────────────────────────────────────────────────────────────────────────────────
 
@@ -132,7 +123,7 @@ pub(crate) fn row_fill(p: &Palette, st: Interaction) -> Option<Color32> {
     let base = if st.multi { Some(p.multi) } else if st.selected { Some(p.selected) } else { None };
     match (base, st.pressed, st.hovered) {
         (_, true, _) => Some(p.pressed),
-        (Some(b), false, true) => Some(blend(b, p.pressed, SELECTED_HOVER)),
+        (Some(_), false, true) => Some(p.selected_hover),
         (Some(b), false, false) => Some(b),
         (None, false, true) => Some(p.hover),
         (None, false, false) => None,
@@ -536,9 +527,9 @@ pub(crate) fn paint_button(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, b:
         let fill = if st.disabled {
             None
         } else if st.pressed {
-            Some(blend(p.primary, p.bg, PRIMARY_PRESSED))
+            Some(p.primary_pressed)
         } else if st.hovered {
-            Some(blend(p.primary, p.bg, PRIMARY_HOVER))
+            Some(p.primary_hover)
         } else {
             Some(p.primary)
         };
@@ -692,7 +683,7 @@ pub(crate) fn paint_toggle(painter: &Painter, p: &Palette, hit: Rect, st: Intera
     let (fill, knob) = if st.disabled {
         (p.selected, p.unavailable)
     } else if on {
-        (if st.hovered { blend(p.primary, p.bg, PRIMARY_HOVER) } else { p.primary }, p.on_primary)
+        (if st.hovered { p.primary_hover } else { p.primary }, p.on_primary)
     } else {
         (if st.hovered { p.text } else { p.text2 }, p.bg)
     };
