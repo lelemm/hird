@@ -10,7 +10,7 @@ import * as path from "node:path";
 import { Journal, DEFAULT_JOURNAL_OPTIONS, type JournalOptions } from "../src/session/journal.js";
 import { fsio } from "../src/util/fsx.js";
 import { Persistence } from "../src/util/persist.js";
-import { readLoadReport } from "../src/session/daemon.js";
+import { fenceRestoredHome, readLoadReport } from "../src/session/daemon.js";
 import { client, opId, startDaemon, text, startThread, tmpHome, until, waitTurnDone } from "./helpers.js";
 import { threadDirName } from "../src/session/thread.js";
 import type { Item, ThreadEvent } from "../src/protocol/generated/types.js";
@@ -253,6 +253,117 @@ test("a parked trim cannot publish after journal close and ownership handover", 
     assert.throws(() => abandoned.destroy(), /persistence is stopping/);
   } finally {
     abandoned.abandon();
+  }
+});
+
+test("a restored home resets an acknowledged cursor before assigning that sequence again", { skip: process.platform === "win32" }, async (t) => {
+  const dir = tmpHome();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const home = path.join(dir, "home"), backup = path.join(dir, "backup");
+  let daemon = await startDaemon(home);
+  let c = await client(daemon);
+  const item = (text: string, turnId: string): Item => ({ id: "history", turnId, status: "completed", kind: "agentMessage", text });
+  try {
+    const { threadId, turnId } = await startThread(c, "/fake say seed");
+    await until(() => !daemon.core.thread(threadId)?.activeTurn);
+    await c.close();
+    await daemon.stop("capture backup");
+    fs.cpSync(home, backup, { recursive: true });
+    daemon = await startDaemon(home);
+    c = await client(daemon);
+    const original = daemon.core.thread(threadId)!.journal!;
+    const epoch = original.epoch;
+    const a = original.append({ type: "itemCompleted", item: item("before restore", turnId) }, undefined, true);
+    await c.request("thread/subscribe", { threadId, epoch, afterSeq: a.seq - 1 });
+    await c.waitEvent((entry) => entry.seq === a.seq, "the old transcript event");
+    await c.request("thread/ack", { threadId, epoch, seq: a.seq });
+    await c.close();
+    await daemon.stop("restore backup");
+    fs.renameSync(home, path.join(dir, "retired"));
+    fs.renameSync(backup, home);
+    daemon = await startDaemon(home);
+    c = await client(daemon);
+    const restored = daemon.core.thread(threadId)!.journal!;
+    const b = restored.append({ type: "itemCompleted", item: item("after restore", turnId) }, undefined, true);
+    assert.equal(b.seq, a.seq);
+    assert.notEqual(restored.epoch, epoch);
+    assert.equal((await c.request("thread/subscribe", { threadId, epoch, afterSeq: a.seq })).mode, "reset");
+    assert.ok((await c.request("thread/read", { threadId })).items.some((event: Item) => event.id === "history" && event.kind === "agentMessage" && event.text === "after restore"));
+    await c.close();
+    await daemon.stop("seal restored lineage");
+    daemon = await startDaemon(home);
+    c = await client(daemon);
+    assert.equal(daemon.core.thread(threadId)!.journal!.epoch, restored.epoch);
+    assert.equal((await c.request("thread/subscribe", { threadId, epoch, afterSeq: a.seq })).mode, "reset");
+  } finally {
+    await c.close();
+    await daemon.stop("cleanup");
+  }
+});
+
+test("an offline restore fence is idempotent and resets an unchanged journal before serving", async (t) => {
+  const home = tmpHome();
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  let daemon = await startDaemon(home);
+  let c = await client(daemon);
+  const marker = path.join(home, "state.json");
+  const state = () => JSON.parse(fs.readFileSync(marker, "utf8"));
+  try {
+    const { threadId } = await startThread(c, "/fake say seed");
+    await until(() => !daemon.core.thread(threadId)?.activeTurn);
+    const { epoch, headSeq: seq } = daemon.core.thread(threadId)!.journal!;
+    await assert.rejects(fenceRestoredHome(home), /yaacd PID \d+ still owns/);
+    assert.equal(state().restoreFence, undefined);
+    await c.close();
+    await daemon.stop("restore without inode changes");
+    assert.equal(state().clean, true);
+    assert.match(await fenceRestoredHome(home), /restore fence pending/);
+    const pending = state();
+    assert.equal(pending.clean, false);
+    assert.match(readLoadReport(home), /restore fence: pending/);
+    await fenceRestoredHome(home);
+    assert.deepEqual(state(), pending);
+    daemon = await startDaemon(home);
+    c = await client(daemon);
+    assert.match(readLoadReport(home), /restore fence: applied/);
+    assert.equal((await c.request("thread/subscribe", { threadId, epoch, afterSeq: seq })).mode, "reset");
+    await c.close();
+    await daemon.stop("certify restored state");
+    assert.equal(state().clean, true);
+    assert.equal(state().restoreFence.requestedAt, pending.restoreFence.requestedAt);
+    assert.match(readLoadReport(home), /restore fence: applied/);
+  } finally {
+    await c.close();
+    await daemon.stop("cleanup");
+  }
+});
+
+test("either same-epoch cursor ahead of a contiguous replay head forces a fresh epoch", async (t) => {
+  const home = tmpHome();
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  for (const kind of ["advisory", "shutdown", "another epoch"] as const) {
+    await t.test(kind, () => {
+      const dir = path.join(home, kind);
+      const opts = { ...DEFAULT_JOURNAL_OPTIONS, deferCleanWriters: true };
+      const first = Journal.open(dir, opts, true);
+      fill(first);
+      const { epoch, headSeq } = first;
+      assert.equal(first.close(), true);
+      const acks = { hub: { seq: headSeq + 1, at: Date.now() } };
+      if (kind === "shutdown") {
+        const file = path.join(dir, "meta.json");
+        fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, "utf8")), acks }));
+      } else {
+        fs.writeFileSync(path.join(dir, "acks.json"), JSON.stringify({ epoch: kind === "another epoch" ? epoch + 1 : epoch, acks }));
+      }
+      const recovered = Journal.open(dir, opts, false);
+      try {
+        assert.equal(recovered.epoch === epoch, kind === "another epoch");
+        assert.equal(recovered.entries().length, 6);
+      } finally {
+        assert.equal(recovered.close(), true);
+      }
+    });
   }
 });
 

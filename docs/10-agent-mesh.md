@@ -682,6 +682,12 @@ any other. Each provider adapter has a test proving the model can tell an agent'
   again and stop it cleanly first. Use `yaacd load` on the target to verify the current
   durable marker before starting the older daemon. The marker covers the legacy pair
   counters and any retained journal leases.
+- After restoring a backup, run `yaacd restore --fence` while the target is stopped and
+  the hub is disconnected. Start a build that understands the fence to issue new journal
+  epochs. For a downgrade, stop that build cleanly and confirm the marker before starting
+  the legacy reader. If the new build cannot open the restored state without migrating
+  it past the legacy reader's format, use a compatible intermediate build or clear the
+  affected hub and window transcript caches before reconnecting the legacy target.
 - Recovery reads the complete mailbox log and pair snapshot before serving. `ENOENT` means a
   file is absent. A read error, a short or changing read, or a malformed complete record
   blocks startup and downgrade verification. An interrupted final append can be discarded.

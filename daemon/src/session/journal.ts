@@ -203,8 +203,14 @@ export class Journal {
         j.unpublishedName = true;
       }
       if (created) syncDirectory(path.dirname(dir));
-      if (!gap && opts.uncleanStartAt === undefined) j.loadAcks(shutdownAcks);
-      if (gap || (!fresh && (opts.uncleanStartAt !== undefined || opts.fenceEpochOnOpen))) {
+      const cursorAhead = !gap && opts.uncleanStartAt === undefined && j.loadAcks(shutdownAcks);
+      if (cursorAhead || (j.inheritedSeal && opts.trustPreviousSeal !== undefined)) {
+        // The old head name and data may both have rolled back, or a backup may have
+        // restored an internally contiguous prefix. The daemon has published a dirty root
+        // already, so the inherited epoch can be checkpointed with the data/name seal.
+        j.acks = Object.create(null);
+        j.fenceEpoch(Date.now(), opts.trustPreviousSeal === undefined);
+      } else if (gap || (!fresh && (opts.uncleanStartAt !== undefined || opts.fenceEpochOnOpen))) {
         // A remote cache can have ordinary events that the target's disk lost. Preserve
         // surviving entries in a new epoch and fence uncheckpointed retention leases.
         j.fenceEpoch(gap ? opts.uncleanStartAt ?? Date.now() : opts.uncleanStartAt);
@@ -217,7 +223,7 @@ export class Journal {
     }
   }
 
-  private fenceEpoch(uncleanStartAt: number | undefined): void {
+  private fenceEpoch(uncleanStartAt: number | undefined, publish = true): void {
     const old = this.epoch;
     do {
       this.meta.epoch = randomBytes(6).readUIntBE(0, 6);
@@ -228,8 +234,10 @@ export class Journal {
     const last = this.list.at(-1);
     if (last) this.meta.headSeq = lastSeqOf(last);
     if (this.meta.replayAfterGap !== undefined) this.meta.replayAfterGap = Math.min(this.meta.replayAfterGap, this.headSeq);
-    this.writeMeta();
-    this.syncNames();
+    if (publish) {
+      this.writeMeta();
+      this.syncNames();
+    }
   }
 
   private load(primary: Buffer | undefined, fallback: Buffer | undefined, deferWriter: boolean): boolean {
@@ -633,7 +641,16 @@ export class Journal {
     }
   }
 
-  private loadAcks(atShutdown: AckPositions | undefined): void {
+  private loadAcks(atShutdown: AckPositions | undefined): boolean {
+    const saved = recoveryJson<AckCheckpoint>(this.ackFile);
+    if (saved !== undefined) {
+      if (!recoveryObject(saved) || !natural(saved.epoch)) throw new RecoveryError(this.ackFile, "invalid cursor checkpoint");
+      validateAcks(this.ackFile, saved.acks);
+    }
+    const advisory = saved?.epoch === this.epoch ? saved.acks : undefined;
+    // A checkpoint cannot acknowledge a future position. Treat either source above
+    // the recovered head as evidence of rollback, even if the journal has no holes.
+    if ([atShutdown, advisory].some((cursors) => Object.values(cursors ?? {}).some(({ seq }) => seq > this.headSeq))) return true;
     // The clean-close snapshot is authoritative. A background replace may have taken its
     // snapshot before a later ack arrived at the same journal.
     if (atShutdown) {
@@ -643,16 +660,14 @@ export class Journal {
         this.meta.retentionFenceUntil = Math.max(this.meta.retentionFenceUntil ?? 0, recovery.at + this.opts.ackRetentionMs);
         delete this.acks[LEGACY_RECOVERY_LEASE];
       }
-      return;
+      return false;
     }
-    const saved = recoveryJson<AckCheckpoint>(this.ackFile);
     if (saved === undefined) {
       if (this.headSeq > 0) this.meta.retentionFenceUntil = Date.now() + this.opts.ackRetentionMs;
-      return;
+    } else if (advisory) {
+      Object.assign(this.acks, advisory);
     }
-    if (!recoveryObject(saved) || !natural(saved.epoch)) throw new RecoveryError(this.ackFile, "invalid cursor checkpoint");
-    validateAcks(this.ackFile, saved.acks);
-    if (saved.epoch === this.epoch) Object.assign(this.acks, saved.acks);
+    return false;
   }
 
   private lowestAck(now: number): number {

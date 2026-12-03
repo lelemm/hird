@@ -224,6 +224,11 @@ All dated entries are from 2026-11-20.
   ownership until the final write.
 - Run the owner's 300-worker test after 0c. Before an existing format-1 mesh store migrates,
   verify available space and preserve a complete, durably published format-1 copy for recovery.
+- **P551.** After restoring a target backup, run `yaacd restore --fence` before reconnecting
+  the hub. The offline command takes the exclusive home claim and publishes a pending
+  marker. A subsequent start changes journal epochs, and `yaacd load` shows whether the
+  fence is pending or applied. Automatic detection of restores that preserve the inode
+  identities is a later stage. **Confirmed (owner, 2026-12-03).**
 
 **Proposed.** The hub checks for changed transcript cursors every five seconds and when a
 window unsubscribes or detaches. The store worker verifies these cursors after an SQLite WAL

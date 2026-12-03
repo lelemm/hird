@@ -599,7 +599,7 @@ test("existing recovery files are never treated as missing after EIO or corrupti
   const withoutCursors = JSON.parse(journalAnchor.toString("utf8"));
   delete withoutCursors.acks;
   fs.writeFileSync(fallback, "");
-  fs.writeFileSync(cursors, "{}\n");
+  fs.writeFileSync(cursors, JSON.stringify({ epoch: withoutCursors.epoch, acks: {} }));
   fs.writeFileSync(path.join(thread, "queue.json"), "[]\n");
   fs.writeFileSync(path.join(thread, "requests.json"), "[]\n");
   fs.writeFileSync(path.join(home, "forgotten.json"), "{}\n");

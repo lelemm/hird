@@ -634,6 +634,9 @@ a client is attached. A journal position is a pair:
   files. A failure leaves the stop unclean. The daemon tracks these two files separately.
   A legacy clean marker does not establish a data barrier. The upgraded daemon flushes
   inherited replay inodes and publishes their metadata before issuing its own clean marker.
+  Recovery resets the epoch when prior lineage cannot be verified or a saved cursor in that
+  epoch is ahead of the recovered head. The reset keeps surviving recorded data and protects
+  potentially missing leases without changing the replay protocol.
   It syncs a dirty primary before switching its writer to a fallback during a rewrite.
   The fallback stays available until the replacement name has crossed its directory barrier
   on platforms that support directory fsync.

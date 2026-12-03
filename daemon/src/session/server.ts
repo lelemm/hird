@@ -234,6 +234,29 @@ async function withStartupLock<T>(runDir: string, fn: () => Promise<T>): Promise
   }
 }
 
+/** Serializes an offline state change against both current and pre-claim daemons. */
+export async function withOfflineWriter<T>(socket: string, runDir: string, apply: () => T): Promise<T> {
+  ensurePrivateDir(runDir);
+  return withStartupLock(runDir, async () => {
+    let claim: net.Server;
+    try {
+      claim = await claimWriter(runDir, Date.now());
+    } catch (error) {
+      if (!(error instanceof WriterBusy)) throw error;
+      const pid = recoveryBytes(path.join(runDir, "yaacd.pid"))?.toString("ascii").trim();
+      const owner = pid && /^\d+$/.test(pid) ? `yaacd PID ${pid}` : "a daemon taking the writer claim";
+      throw new WriterBusy(`${owner} still owns ${path.dirname(runDir)}; stop it before fencing restored state`);
+    }
+    try {
+      await waitForLegacyWriter(runDir, Date.now());
+      if (await isServing(socket)) throw new AlreadyServing(`a yaacd is serving on ${socket}; stop it before fencing restored state`);
+      return apply();
+    } finally {
+      await closeServer(claim);
+    }
+  });
+}
+
 /**
  * Binds the socket exclusively: under the start-up lock, a live socket means another daemon
  * serves (AlreadyServing); a dead one is a leftover and is replaced.

@@ -23,7 +23,7 @@ import { Persistence } from "../util/persist.js";
 import { Core } from "./core.js";
 import { ClientSession, DEFAULT_CLIENT_OPTIONS, type ClientOptions, type MethodHandler } from "./client.js";
 import { DEFAULT_JOURNAL_OPTIONS, type JournalOptions } from "./journal.js";
-import { channelPathFor, listenChannels, listenExclusive, removePipeKey, sniffConnection, socketPathFor } from "./server.js";
+import { channelPathFor, listenChannels, listenExclusive, removePipeKey, sniffConnection, socketPathFor, withOfflineWriter } from "./server.js";
 import { Mesh, type MeshOptions } from "../mesh/mesh.js";
 import { MeshStore } from "../mesh/store.js";
 import { serveBridge } from "../mesh/mcp.js";
@@ -79,6 +79,12 @@ interface StateFile {
   legacyCheckpoint?: true;
   legacyJournalGap?: true;
   journalSeal?: 1;
+  restoreFence?: RestoreFence;
+}
+
+interface RestoreFence {
+  requestedAt: string;
+  appliedAt?: string;
 }
 
 function readStopState(file: string): StateFile | undefined {
@@ -86,7 +92,10 @@ function readStopState(file: string): StateFile | undefined {
   if (state !== undefined && (!recoveryObject(state) || !natural(state.stateFormat) || typeof state.clean !== "boolean"
     || (state.legacyCheckpoint !== undefined && state.legacyCheckpoint !== true)
     || (state.legacyJournalGap !== undefined && state.legacyJournalGap !== true)
-    || (state.journalSeal !== undefined && state.journalSeal !== 1))) {
+    || (state.journalSeal !== undefined && state.journalSeal !== 1)
+    || (state.restoreFence !== undefined && (!recoveryObject(state.restoreFence)
+      || typeof state.restoreFence.requestedAt !== "string" || !Number.isFinite(Date.parse(state.restoreFence.requestedAt))
+      || (state.restoreFence.appliedAt === undefined ? state.clean : typeof state.restoreFence.appliedAt !== "string" || !Number.isFinite(Date.parse(state.restoreFence.appliedAt))))))) {
     throw new RecoveryError(file, "invalid stop marker");
   }
   return state;
@@ -104,6 +113,24 @@ export function defaultHome(env: NodeJS.ProcessEnv = process.env): string {
   return path.resolve(env.YAAC_HOME ?? path.join(os.homedir(), ".yaac"));
 }
 
+/** Publish a required epoch reset without opening any provider, journal or mailbox. */
+export function fenceRestoredHome(home: string, env: NodeJS.ProcessEnv = process.env): Promise<string> {
+  const file = path.join(home, "state.json");
+  if (!fs.statSync(home, { throwIfNoEntry: false })?.isDirectory()) throw new Error(`no restored state directory at ${home}`);
+  return withOfflineWriter(socketPathFor(home, env), path.join(home, "run"), () => {
+    const state = readStopState(file);
+    if (!state) throw new RecoveryError(file, "restore fencing requires an existing stop marker");
+    if (state.stateFormat > STATE_FORMAT) throw new Error(`state format ${state.stateFormat} requires a newer yaacd`);
+    const pending = state.restoreFence && !state.restoreFence.appliedAt;
+    if (!pending) {
+      const restoreFence = { requestedAt: new Date().toISOString() };
+      writeJsonAtomic(file, { stateFormat: state.stateFormat, clean: false, restoreFence } satisfies StateFile);
+    }
+    syncDirectory(home);
+    return `restore fence pending for ${home}; start this build to replace the restored journal epochs`;
+  });
+}
+
 /** Offline load inspection uses the current durable marker, never a status from the report. */
 export function readLoadReport(home: string): string {
   let sample = "";
@@ -115,10 +142,15 @@ export function readLoadReport(home: string): string {
   }
   let stoppedSafely = false;
   let legacyJournalGap = false;
+  let restore = "";
   let error: string | undefined;
   try {
     error = readStartupError(home);
     const state = readStopState(path.join(home, "state.json"));
+    if (state?.restoreFence) {
+      const { requestedAt, appliedAt } = state.restoreFence;
+      restore = appliedAt ? `restore fence: applied at ${appliedAt}\n` : `restore fence: pending since ${requestedAt}\n`;
+    }
     const stopped = state?.stateFormat === STATE_FORMAT && state.clean === true
       && error === undefined && !recoveryBytes(path.join(home, "run", "yaacd.pid"));
     stoppedSafely = stopped && state?.legacyCheckpoint === true && state.journalSeal === 1;
@@ -131,7 +163,7 @@ export function readLoadReport(home: string): string {
     : legacyJournalGap
       ? "mesh downgrade: the legacy reader cannot safely replay a retained journal gap"
       : "mesh downgrade: requires a verified clean stop of this build before starting an older daemon";
-  return `${downgrade}\n${error === undefined ? "" : `startup error: ${error}\n`}${sample}`;
+  return `${downgrade}\n${restore}${error === undefined ? "" : `startup error: ${error}\n`}${sample}`;
 }
 
 export function targetFacts(): TargetFacts {
@@ -178,6 +210,7 @@ export class Daemon implements FrozenCoreHost {
   private loadDumpPending: Promise<void> | undefined;
   private readonly clientOptions: ClientOptions;
   private readonly hubHost?: HubHost;
+  private restoreFence?: RestoreFence;
   private markReady!: () => void;
   /** Resolves once state is loaded and providers are probed; connections wait for it. */
   readonly ready = new Promise<void>((resolve) => {
@@ -278,14 +311,21 @@ export class Daemon implements FrozenCoreHost {
       if (state && state.stateFormat > STATE_FORMAT) {
         throw new Error(`the state in ${config.home} was written by a newer yaacd (state format ${state.stateFormat}); daemons only move forward`);
       }
-      writeJsonAtomic(stateFile, { stateFormat: STATE_FORMAT, clean: false } satisfies StateFile);
+      const opening: StateFile = { stateFormat: STATE_FORMAT, clean: false, restoreFence: state?.restoreFence };
+      writeJsonAtomic(stateFile, opening);
       syncDirectory(config.home);
       meshStore = new MeshStore(config.home, persistence);
       daemon = new Daemon(config, state?.clean === true, state?.journalSeal === 1, meshStore, persistence);
+      daemon.restoreFence = state?.restoreFence;
       daemon.server = server;
       daemon.releaseWriter = listener?.release;
       if (server && process.platform !== "win32") daemon.socketId = fileId(socket);
       await daemon.core.start();
+      if (daemon.restoreFence && !daemon.restoreFence.appliedAt) {
+        daemon.restoreFence.appliedAt = new Date().toISOString();
+        writeJsonAtomic(stateFile, { ...opening, restoreFence: daemon.restoreFence });
+        syncDirectory(config.home);
+      }
       daemon.mesh.start();
       if (server) await daemon.startChannels();
       const startupError = startupErrorPath(config.home);
@@ -602,7 +642,7 @@ export class Daemon implements FrozenCoreHost {
       // Keep the pid file as the ownership marker until all writes are complete.
       if (!this.server || this.ownsPidFile()) {
         const stateFile = path.join(this.config.home, "state.json");
-        const state: StateFile = { stateFormat: STATE_FORMAT, clean };
+        const state: StateFile = { stateFormat: STATE_FORMAT, clean, restoreFence: this.restoreFence };
         if (clean) state.journalSeal = 1;
         if (clean && journals.legacyReplaySafe) state.legacyCheckpoint = true;
         if (clean && !journals.legacyReplaySafe) state.legacyJournalGap = true;

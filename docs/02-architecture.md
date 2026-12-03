@@ -885,6 +885,12 @@ Run `yaacd load` on a target to print its latest sample with the current downgra
 The command verifies the durable stop marker and checks that the daemon has released the
 state directory. A retained gap also withholds downgrade verification because a legacy
 daemon cannot enforce the newer replay boundary. The periodic sample is historical.
+After restoring a backup, keep the hub disconnected and run `yaacd restore --fence` on
+the stopped target. The command takes the home writer claim and durably records a pending
+reset. Running it again before startup keeps the same request. `yaacd load` shows when the
+reset was requested or applied. Start a build that understands the fence before reconnecting
+the hub. If returning to a legacy reader, stop that build cleanly and verify the current
+marker before starting the legacy daemon.
 
 Run `yaac hub --load` on the machine serving the hub to collect its latest sample and request
 each connected target's load section over the regular target connection. The command uses
@@ -949,7 +955,8 @@ format and matching journal file identities. The first clean stop after upgradin
 legacy writer, and clean stops after restoring a copy or returning from a legacy writer,
 seal any inherited journals. Two workers flush the replay data and publish its metadata
 off the event loop. `yaacd load` reports progress, and the root stays unclean until the
-work finishes. Changes to positions, leases, replay coverage, recovered data or file names
+work finishes. An unverified lineage or a cursor ahead of the recovered head starts a new
+epoch. Changes to positions, leases, replay coverage, recovered data or file names
 also require their own barriers before a clean marker.
 Journal maintenance checks the home writer claim and the journal's lifetime before
 replacing files. A closing writer drains admitted cursor maintenance, including its

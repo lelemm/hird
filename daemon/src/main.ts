@@ -6,6 +6,7 @@
 //   yaacd mcp        the `yaac` MCP server on stdio, for one harness thread (started by the
 //                    harness; see src/mesh/bridge.ts)
 //   yaacd load       inspect the latest load sample and the current stop marker
+//   yaacd restore --fence  replace restored journal epochs at the next start
 //   yaacd version    print the build
 //
 // Environment: YAAC_HOME (state directory, default ~/.yaac), YAAC_SOCKET (socket path),
@@ -153,12 +154,27 @@ async function main(): Promise<void> {
       process.stdout.write(readLoadReport(defaultHome()));
       return;
     }
+    case "restore": {
+      if (args.length !== 1 || args[0] !== "--fence") {
+        process.stderr.write("usage: yaacd restore --fence\n");
+        process.exitCode = 2;
+        return;
+      }
+      const { defaultHome, fenceRestoredHome } = await import("./session/daemon.js");
+      try {
+        process.stdout.write(`${await fenceRestoredHome(defaultHome())}\n`);
+      } catch (error) {
+        process.stderr.write(`yaacd restore: ${(error as Error).message}\n`);
+        process.exitCode = 1;
+      }
+      return;
+    }
     case "version":
     case "--version":
       process.stdout.write(`${BUILD}\n`);
       return;
     default:
-      process.stderr.write("usage: yaacd serve [--idle-timeout <ms>] | yaacd connect | yaacd channel --name <app> | yaacd mcp | yaacd load | yaacd version\n");
+      process.stderr.write("usage: yaacd serve [--idle-timeout <ms>] | yaacd connect | yaacd channel --name <app> | yaacd mcp | yaacd load | yaacd restore --fence | yaacd version\n");
       process.exit(2);
   }
 }
