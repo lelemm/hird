@@ -4279,6 +4279,90 @@ pub(crate) mod tests {
         }
     }
 
+    /// An assistive-technology action on the widget `id`.
+    fn assistive(id: egui::Id, action: egui::accesskit::Action, value: Option<&str>) -> egui::Event {
+        egui::Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
+            action,
+            target_tree: egui::accesskit::TreeId::ROOT,
+            target_node: id.accesskit_id(),
+            data: value.map(|v| egui::accesskit::ActionData::Value(v.into())),
+        })
+    }
+
+    /// Review 2, round 5: assistive actions are scoped to the open dialog, as the pointer is.
+    /// Under Delete, a Click on a sidebar row and a SetValue on the sidebar search change
+    /// nothing (the thread stays, the search stays empty, the dialog stays open), and those
+    /// widgets are hidden from the tree; a Click on the dialog's Cancel closes it.
+    #[test]
+    fn assistive_actions_under_a_dialog_reach_nothing_under_it() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = demo_app(&ctx);
+        app.apply(vec![Action::Open(threads::fix())]);
+        keys(&ctx, &mut app, vec![]);
+        let parser = threads::parser();
+        let section = crate::commander::sidebar_sections(&app).into_iter().find(|s| s.rows.iter().any(|r| r.key == parser)).expect("listed").id;
+        let row = egui::Id::unique(("row", section.as_str(), parser.to_string()));
+        let search = crate::sidebar::search_field_id();
+        // Without a dialog the same actions reach them (the test addresses the right nodes).
+        keys(&ctx, &mut app, vec![assistive(search, egui::accesskit::Action::SetValue, Some("bill"))]);
+        assert_eq!(app.ui.search, "bill", "SetValue reaches the search without a dialog");
+        app.ui.search.clear();
+        keys(&ctx, &mut app, vec![]);
+        app.apply(vec![Action::OpenDelete(threads::users())]);
+        keys(&ctx, &mut app, vec![]);
+        keys(&ctx, &mut app, vec![]);
+        let selected = app.client.state.selected_thread().cloned();
+        keys(&ctx, &mut app, vec![assistive(row, egui::accesskit::Action::Click, None)]);
+        keys(&ctx, &mut app, vec![assistive(search, egui::accesskit::Action::SetValue, Some("parser"))]);
+        keys(&ctx, &mut app, vec![]);
+        assert_eq!(app.client.state.selected_thread().cloned(), selected, "the thread is unchanged");
+        assert!(app.ui.search.is_empty(), "the search is empty");
+        assert!(app.ui.delete.is_some(), "Delete is still open");
+        let tree = accesskit_frame(&ctx, &mut app);
+        let node = |id: egui::Id| tree.nodes.iter().find(|(n, _)| *n == id.accesskit_id()).map(|(_, n)| n.clone());
+        assert!(node(row).is_some_and(|n| n.is_hidden()), "the row is not offered under the dialog");
+        let cancel = egui::Id::unique(("ux-dialog", "delete")).with("action.cancel");
+        assert!(node(cancel).is_some_and(|n| !n.is_hidden()), "the dialog's own controls are");
+        keys(&ctx, &mut app, vec![assistive(cancel, egui::accesskit::Action::Click, None)]);
+        keys(&ctx, &mut app, vec![]);
+        assert!(app.ui.delete.is_none(), "Click on Cancel closes it");
+    }
+
+    /// Review 2, round 5: with Mute's calendar open, an assistive action under the dialog is
+    /// dropped (the calendar stays open); one on a dialog control outside the calendar does
+    /// what a click there does — it acts on the control and closes the calendar.
+    #[test]
+    fn assistive_actions_with_the_calendar_open_follow_the_pointer() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = demo_app(&ctx);
+        app.apply(vec![Action::Open(threads::fix()), Action::OpenMute(threads::billing(), false)]);
+        if let Some(d) = app.ui.mute.as_mut() {
+            d.choose("kind", yaac_core::mute::KIND_UNTIL);
+            d.toggle_calendar();
+        }
+        for _ in 0..3 {
+            keys(&ctx, &mut app, vec![]);
+        }
+        assert!(app.ui.mute.as_ref().is_some_and(|d| d.calendar_open));
+        let parser = threads::parser();
+        let section = crate::commander::sidebar_sections(&app).into_iter().find(|s| s.rows.iter().any(|r| r.key == parser)).expect("listed").id;
+        let row = egui::Id::unique(("row", section.as_str(), parser.to_string()));
+        let selected = app.client.state.selected_thread().cloned();
+        keys(&ctx, &mut app, vec![assistive(row, egui::accesskit::Action::Click, None)]);
+        keys(&ctx, &mut app, vec![]);
+        assert_eq!(app.client.state.selected_thread().cloned(), selected, "under the dialog: dropped");
+        assert!(app.ui.mute.as_ref().is_some_and(|d| d.calendar_open), "the calendar stays open");
+        // The time field, outside the calendar: it takes the value, the calendar closes.
+        let time = egui::Id::unique(("ux-dialog", "mute")).with("field.time");
+        keys(&ctx, &mut app, vec![assistive(time, egui::accesskit::Action::SetValue, Some("09:15"))]);
+        keys(&ctx, &mut app, vec![]);
+        let d = app.ui.mute.as_ref().expect("the dialog stays open");
+        assert!(!d.calendar_open, "the calendar closed");
+        assert_eq!(d.time, "09:15", "the field took the value");
+    }
+
     /// Review 2, round 3, item 2: an integrator dialog with five buttons of its own wraps its
     /// footer — rows 8 apart, in order (primary first, Dismiss and Later last), every button
     /// whole inside the card and as wide as its text — in the usual window and at the smallest.

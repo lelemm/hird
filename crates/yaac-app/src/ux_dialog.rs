@@ -1402,6 +1402,22 @@ fn gated(e: &egui::Event) -> bool {
     }
 }
 
+/// The layer of the widget assistive technology addresses as `node`, as laid out in the last
+/// pass (or this one so far): `None` for a node no widget has now — one published earlier.
+pub(crate) fn node_layer(ctx: &egui::Context, node: egui::accesskit::NodeId) -> Option<egui::LayerId> {
+    ctx.viewport(|v| {
+        [&v.prev_pass.widgets, &v.this_pass.widgets]
+            .into_iter()
+            .find_map(|w| w.layers().find_map(|(layer, rects)| rects.iter().any(|r| r.id.accesskit_id() == node).then_some(*layer)))
+    })
+}
+
+/// Whether an assistive action on `node` reaches it while a dialog is open: by the pointer's
+/// rule, only on the modal layer or above it (the dialog, a menu or the calendar it opened).
+fn reaches(ctx: &egui::Context, node: egui::accesskit::NodeId) -> bool {
+    node_layer(ctx, node).is_some_and(|layer| ctx.memory(|m| m.is_above_modal_layer(layer)))
+}
+
 /// The gate's allow-list: the paste chord still reaches the window's paste dispatcher, which
 /// reads the clipboard for a dialog's field only (it attaches nothing to a composer while a
 /// dialog is open); the text comes back as a paste event — held, and given to the dialog.
@@ -1409,6 +1425,22 @@ fn is_paste_chord(e: &egui::Event) -> bool {
     matches!(e, egui::Event::Key { key: egui::Key::V, modifiers, .. } if modifiers.command && !modifiers.alt)
         || matches!(e, egui::Event::Key { key: egui::Key::Paste, .. })
         || matches!(e, egui::Event::Key { key: egui::Key::Insert, modifiers, .. } if modifiers.shift)
+}
+
+/// The window's widgets under an open dialog are hidden from assistive technology this pass:
+/// the dialog (and what it opens above it) is the only part offered. The pass's own dialog
+/// node marks the modality; this takes the rest out of the tree.
+fn hide_under(ctx: &egui::Context) {
+    let under: Vec<Id> = ctx.viewport(|v| {
+        v.this_pass.widgets.layers().flat_map(|(_, rects)| rects.iter().map(|r| (r.id, r.layer_id))).collect::<Vec<_>>()
+    })
+    .into_iter()
+    .filter(|(id, layer)| ctx.has_accesskit_node(*id) && !ctx.memory(|m| m.is_above_modal_layer(*layer)))
+    .map(|(id, _)| id)
+    .collect();
+    for id in under {
+        ctx.accesskit_node_builder(id, egui::accesskit::Node::set_hidden);
+    }
 }
 
 /// What the gate held, for the pass that held it: each event with its place in the input.
@@ -1430,6 +1462,15 @@ pub(crate) fn hold_keys(ctx: &egui::Context) {
     ctx.data_mut(|d| d.remove::<Held>(held_key()));
     if !any_open(ctx) {
         return;
+    }
+    // Assistive actions are scoped to the dialog, as the pointer is: one addressed to a node
+    // under it — or to a node no widget has any more — is dropped.
+    let targets: Vec<egui::accesskit::NodeId> = ctx.input(|i| {
+        i.events.iter().filter_map(|e| if let egui::Event::AccessKitActionRequest(r) = e { Some(r.target_node) } else { None }).collect()
+    });
+    let refused: Vec<egui::accesskit::NodeId> = targets.into_iter().filter(|n| !reaches(ctx, *n)).collect();
+    if !refused.is_empty() {
+        ctx.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::AccessKitActionRequest(r) if refused.contains(&r.target_node))));
     }
     let events: Vec<(usize, egui::Event)> = ctx.input_mut(|i| {
         let mut held = Vec::new();
@@ -1489,6 +1530,10 @@ pub(crate) fn end_pass(ctx: &egui::Context) {
     let pass = ctx.cumulative_pass_nr();
     // What the gate held and no dialog claimed is dropped: it belonged to this pass.
     ctx.data_mut(|d| d.remove::<Held>(held_key()));
+    let shown = ctx.data(|d| d.get_temp::<Open>(open_key())).is_some_and(|o| o.iter().any(|o| o.last == pass));
+    if shown {
+        hide_under(ctx);
+    }
     let closed: Vec<Option<Id>> = ctx.data_mut(|d| {
         let open = d.get_temp_mut_or_default::<Open>(open_key());
         let (gone, kept): (Vec<_>, Vec<_>) = std::mem::take(open).into_iter().partition(|o| o.last < pass);
@@ -1536,7 +1581,7 @@ mod tests {
             egui::Event::Paste("p".into()),
             egui::Event::PasteImage(image),
             egui::Event::MiddleClickPaste { pos: pos2(10.0, 10.0), text: "m".into() },
-            chord.clone(),
+            chord,
         ];
         let kind = |e: &egui::Event| format!("{e:?}").chars().take_while(|c| c.is_alphanumeric()).collect::<String>();
         let (mut seen, mut back) = (Vec::new(), Vec::new());
