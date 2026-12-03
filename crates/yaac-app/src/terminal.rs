@@ -1083,7 +1083,7 @@ mod tests {
             let frame = |app: &mut crate::app::YaacApp, modifiers, mut events: Vec<Event>| {
                 events.insert(0, Event::ModifiersChanged(modifiers));
                 crate::app::tests::window_frame(&ctx, app, egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::from(crate::DESKTOP_MIN_INNER_SIZE))),
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::from(crate::DESKTOP_SPLIT_FIXTURE_SIZE))),
                     events, ..Default::default()
                 });
             };

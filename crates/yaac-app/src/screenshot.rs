@@ -578,9 +578,9 @@ fn scene_size(id: &str) -> Option<[f32; 2]> {
     if id.starts_with("ux-states-") {
         Some(SHEET_SIZE)
     } else if shell_e_min(id) || discovery::at_min(id) || id.ends_with("@min") || matches!(id, "49@min-language" | "13n" | "settings-skills@long") {
-        Some(crate::DESKTOP_MIN_INNER_SIZE)
+        Some(crate::DESKTOP_SPLIT_FIXTURE_SIZE)
     } else if matches!(id, "02@compact" | "02@compact-open" | "02@fit-tabs") {
-        Some([crate::shell::NARROW, crate::DESKTOP_MIN_INNER_SIZE[1]])
+        Some([crate::shell::NARROW, crate::DESKTOP_SPLIT_FIXTURE_SIZE[1]])
     } else if matches!(id, "13c" | "67@column") {
         Some(SETTINGS_NARROW_SIZE)
     } else if id == "21" {

@@ -490,7 +490,7 @@ mod tests {
             let ctx = Context::default();
             let mut app = demo_app(&ctx);
             app.apply(vec![Action::SettingsPage(page)]);
-            let viewport = egui::Vec2::from(crate::DESKTOP_MIN_INNER_SIZE);
+            let viewport = egui::Vec2::from(crate::DESKTOP_SPLIT_FIXTURE_SIZE);
             let mut screen = Self {
                 ctx,
                 app,

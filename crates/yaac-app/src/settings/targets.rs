@@ -1671,7 +1671,7 @@ mod tests {
         }
 
         fn minimum_window(&mut self) {
-            self.app.ui.layout_size = Some(egui::Vec2::from(crate::DESKTOP_MIN_INNER_SIZE));
+            self.app.ui.layout_size = Some(egui::Vec2::from(crate::DESKTOP_SPLIT_FIXTURE_SIZE));
             self.frame(Vec::new());
         }
 
@@ -2247,7 +2247,7 @@ mod tests {
     #[test]
     fn every_targets_action_fits_the_minimum_window_and_enabled_hits_are_unobstructed() {
         let mut keys = Keyboard::new(SshScript::Happy);
-        let min = egui::Vec2::from(crate::DESKTOP_MIN_INNER_SIZE);
+        let min = egui::Vec2::from(crate::DESKTOP_SPLIT_FIXTURE_SIZE);
         keys.app.ui.layout_size = Some(min);
         keys.app.host_windows = true;
         if let Some(hub) = &keys.app.demo {

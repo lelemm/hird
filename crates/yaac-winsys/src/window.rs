@@ -56,7 +56,7 @@ impl WindowGeometry {
         unsafe {
             let selected = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
             let dpi = GetDpiForWindow(hwnd);
-            if dpi == 0 || selected.is_null() || GetMonitorInfoW(selected, &mut monitor) == 0
+            if dpi == 0 || IsIconic(hwnd) != 0 || selected.is_null() || GetMonitorInfoW(selected, &mut monitor) == 0
                 || GetWindowRect(hwnd, &mut outer) == 0 || GetClientRect(hwnd, &mut client) == 0
             {
                 return None;
@@ -74,7 +74,7 @@ impl WindowGeometry {
                 outer: outer.into(),
                 client: client.into(),
                 dpi_scale: f64::from(dpi) / 96.0,
-                normal: IsIconic(hwnd) == 0 && IsZoomed(hwnd) == 0,
+                normal: IsZoomed(hwnd) == 0,
                 moving_or_sizing,
             })
         }

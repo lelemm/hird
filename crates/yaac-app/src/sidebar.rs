@@ -409,7 +409,8 @@ pub(crate) fn show_drawer(ui: &mut egui::Ui, app: &mut YaacApp, body: Rect, map:
         });
 
     if actions[before..].iter().any(|action| matches!(action,
-        Action::Open(_) | Action::NewThread | Action::Nav(_) | Action::NeedsNext | Action::Settings(true)))
+        Action::Open(_) | Action::OpenRequest(_) | Action::NewThread | Action::NewAt { .. }
+        | Action::Nav(_) | Action::NeedsNext | Action::Settings(true) | Action::SettingsPage(_)))
     {
         close_drawer(app, &ctx);
     }

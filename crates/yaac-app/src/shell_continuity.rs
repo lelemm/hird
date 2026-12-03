@@ -630,7 +630,7 @@ fn a_wrapped_transcript_link_has_multiple_hits_and_one_focus_stop() {
 }
 
 fn narrow_frame(ctx: &egui::Context, app: &mut YaacApp, events: Vec<Event>) {
-    let size = Vec2::from(crate::DESKTOP_MIN_INNER_SIZE);
+    let size = Vec2::from(crate::DESKTOP_SPLIT_FIXTURE_SIZE);
     window_frame(ctx, app, RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)), events, ..Default::default() });
 }
 

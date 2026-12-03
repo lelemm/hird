@@ -109,8 +109,11 @@ mod ux;
 mod ux_sheet;
 mod ux_dialog;
 mod ux_side;
-/// Minimum inner size of the native window, in logical points.
-pub(crate) const DESKTOP_MIN_INNER_SIZE: [f32; 2] = [960.0, 600.0];
+/// The established 960 × 600 split fixtures, in layout points.
+pub(crate) const DESKTOP_SPLIT_FIXTURE_SIZE: [f32; 2] = [
+    yaac_core::design::shell::SPLIT_FROM,
+    yaac_core::design::shell::WINDOW_MIN_HEIGHT,
+];
 
 mod anchors;
 #[cfg(feature = "wgpu")]

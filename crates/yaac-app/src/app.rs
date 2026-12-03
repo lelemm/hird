@@ -4490,7 +4490,7 @@ pub(crate) mod tests {
     /// and each comes into view inside the card as it takes the focus.
     #[test]
     fn twenty_eight_actions_scroll_in_a_bounded_footer() {
-        for size in [egui::vec2(1400.0, 900.0), egui::Vec2::from(crate::DESKTOP_MIN_INNER_SIZE)] {
+        for size in [egui::vec2(1400.0, 900.0), egui::Vec2::from(crate::DESKTOP_SPLIT_FIXTURE_SIZE)] {
             let ctx = egui::Context::default();
             let mut app = demo_app(&ctx);
             open_inbox(&mut app, "Release 2.14", &many_actions(false));
@@ -4536,7 +4536,7 @@ pub(crate) mod tests {
     /// least 32 high, as wide as the row at most — and never leaves the card.
     #[test]
     fn a_label_wider_than_the_row_wraps_inside_its_button() {
-        for size in [egui::vec2(1400.0, 900.0), egui::Vec2::from(crate::DESKTOP_MIN_INNER_SIZE)] {
+        for size in [egui::vec2(1400.0, 900.0), egui::Vec2::from(crate::DESKTOP_SPLIT_FIXTURE_SIZE)] {
             let ctx = egui::Context::default();
             let mut app = demo_app(&ctx);
             open_inbox(&mut app, "Release 2.14", &many_actions(true));
@@ -4978,7 +4978,7 @@ pub(crate) mod tests {
     /// whole inside the card and as wide as its text — in the usual window and at the smallest.
     #[test]
     fn a_five_action_footer_wraps_and_keeps_every_button() {
-        for size in [egui::vec2(1400.0, 900.0), egui::Vec2::from(crate::DESKTOP_MIN_INNER_SIZE)] {
+        for size in [egui::vec2(1400.0, 900.0), egui::Vec2::from(crate::DESKTOP_SPLIT_FIXTURE_SIZE)] {
             let ctx = egui::Context::default();
             let mut app = demo_app(&ctx);
             app.apply(vec![Action::Open(threads::fix())]);
@@ -5245,7 +5245,7 @@ pub(crate) mod tests {
         use egui::{Event, PointerButton};
         use yaac_core::design::{control, space};
 
-        for (size, scene) in [([1280., 800.], "02"), (crate::DESKTOP_MIN_INNER_SIZE, "02@e-pane")] {
+        for (size, scene) in [([1280., 800.], "02"), (crate::DESKTOP_SPLIT_FIXTURE_SIZE, "02@e-pane")] {
             let ctx = egui::Context::default();
             let mut app = demo_app(&ctx);
             crate::screenshot::setup(&mut app, scene);
@@ -5488,6 +5488,56 @@ pub(crate) mod tests {
         shell_draw_fixture(&mut app, &ctx);
         assert!(app.ui.sidebar_drawer.is_none());
         assert!(ctx.memory(|m| m.has_focus(opener)));
+    }
+
+    #[test]
+    fn narrow_drawer_filter_opens_the_exact_matching_thread() {
+        crate::anchors::enable(true);
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        app.ui.layout_size = Some(egui::vec2(999.0, 600.0));
+        let fix = threads::fix();
+        assert_ne!(app.client.state.selected_thread(), Some(&fix));
+        shell_draw_fixture(&mut app, &ctx);
+        shell_press_anchor(&mut app, &ctx, "sidebar.bar.search");
+        keys(&ctx, &mut app, vec![egui::Event::Text("Fix frame decoder".into())]);
+        shell_draw_fixture(&mut app, &ctx);
+        let anchors = crate::anchors::snapshot(&ctx);
+        assert!(!anchors.contains_key(&format!("sidebar.row.{}", threads::orchestrator())));
+        assert!(anchors.contains_key(&format!("sidebar.row.{fix}")));
+        shell_press_anchor(&mut app, &ctx, &format!("sidebar.row.{fix}"));
+        assert_eq!(app.client.state.selected_thread(), Some(&fix));
+        assert!(app.ui.sidebar_drawer.is_none());
+    }
+
+    #[test]
+    fn narrow_caption_hits_emit_the_native_window_commands() {
+        crate::anchors::enable(true);
+        for (maximized, id, expected) in [
+            (false, "minimize", egui::ViewportCommand::Minimized(true)),
+            (false, "maximize", egui::ViewportCommand::Maximized(true)),
+            (true, "maximize", egui::ViewportCommand::Maximized(false)),
+            (false, "close", egui::ViewportCommand::Close),
+        ] {
+            let ctx = egui::Context::default();
+            let mut app = demo_app(&ctx);
+            crate::screenshot::setup(&mut app, "narrow-360-update");
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(360.0, 600.0));
+            let input = |events| {
+                let mut input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
+                input.viewports.entry(egui::ViewportId::ROOT).or_default().maximized = Some(maximized);
+                input
+            };
+            assert!(!full_pass(&ctx, &mut app, input(vec![])).contains(&expected));
+            let at = crate::anchors::snapshot(&ctx)[&format!("titlebar.{id}")].hit.unwrap().center();
+            let point = |pressed| egui::Event::PointerButton {
+                pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE,
+            };
+            full_pass(&ctx, &mut app, input(vec![egui::Event::PointerMoved(at)]));
+            assert!(!full_pass(&ctx, &mut app, input(vec![point(true)])).contains(&expected));
+            assert_eq!(full_pass(&ctx, &mut app, input(vec![point(false)]))
+                .iter().filter(|cmd| **cmd == expected).count(), 1, "{id}");
+        }
     }
 
     #[test]
@@ -7552,7 +7602,7 @@ pub(crate) mod tests {
         let mut app = discovery_scene(&ctx);
         let frame = |app: &mut YaacApp, events| {
             full_pass(&ctx, app, egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, crate::DESKTOP_MIN_INNER_SIZE.into())),
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, crate::DESKTOP_SPLIT_FIXTURE_SIZE.into())),
                 events, ..Default::default()
             });
         };
@@ -7591,7 +7641,7 @@ pub(crate) mod tests {
 
         let frame = |app: &mut YaacApp, events| {
             full_pass(&ctx, app, egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, crate::DESKTOP_MIN_INNER_SIZE.into())),
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, crate::DESKTOP_SPLIT_FIXTURE_SIZE.into())),
                 events, ..Default::default()
             });
         };
