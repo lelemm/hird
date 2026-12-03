@@ -527,8 +527,9 @@ pub(crate) fn show(ui: &mut egui::Ui, sc: &mut SelCx<'_>, blocks: &[&Block], p: 
 #[allow(clippy::too_many_arguments, reason = "the drawing context of one block")]
 fn table(ui: &mut egui::Ui, sc: &mut SelCx<'_>, head: &[Vec<Span>], rows: &[Vec<Vec<Span>>], p: &Palette, color: Color32, font: &FontId, width: f32, n: usize) {
     let cols = head.len().max(rows.iter().map(Vec::len).max().unwrap_or(0)).max(1);
-    // Cells 8 x 12: 24 between columns, 16 between rows; one hairline under the header.
-    const GAP: f32 = yaac_core::design::space::XL;
+    // Cells 8 x 12 (the table ruling): 12 between columns, the first flush on the column's
+    // edge, 16 between rows; one hairline under the header across the table.
+    const GAP: f32 = yaac_core::design::space::M;
     #[allow(clippy::cast_precision_loss, reason = "a handful of columns")]
     let col_w = ((width - GAP * (cols - 1) as f32) / cols as f32).max(60.0);
     let bold = theme::bold(font.size);
@@ -571,6 +572,7 @@ pub(crate) fn code_block(ui: &mut egui::Ui, sc: &mut SelCx<'_>, text: &str, p: &
     let line_h = tx::MONO.line;
     let fmt = |c: Color32| egui::TextFormat { font_id: font.clone(), color: c, line_height: Some(line_h), ..Default::default() };
     let num_fmt = egui::TextFormat { font_id: theme::ui(tx::CAPTION.size), color: p.text2, line_height: Some(line_h), valign: egui::Align::Center, ..Default::default() };
+    #[allow(clippy::cast_possible_truncation, reason = "a token")]
     let pad = space::M as i8;
     #[allow(clippy::cast_possible_truncation, reason = "a button's width")]
     let slot = (copy_width(ui) + space::S) as i8;

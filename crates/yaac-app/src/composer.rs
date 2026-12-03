@@ -1205,6 +1205,7 @@ enum Target {
 /// A selector of the control row (S1): its name secondary, its value primary, a plate on
 /// hover, focus and while its menu is open; no chevron. `warn`: the value is in the failed
 /// colour after the warning glyph (a mode that bypasses approvals).
+#[allow(clippy::too_many_arguments, reason = "a selector's two tones, its states and its anchor")]
 fn selector(ui: &mut egui::Ui, p: &Palette, name: &str, value: &str, open: bool, warn: bool, enabled: bool, anchor: &str) -> egui::Response {
     use yaac_core::design::sheet::SelectorStyle;
     let size = crate::ux::selector_size(ui, name, value);
@@ -1599,7 +1600,9 @@ pub(crate) fn draft_view(ui: &mut egui::Ui, app: &mut YaacApp, id: u64, actions:
     // caption line — the target, then the project and the worktree as caption selectors with
     // their menus. Nothing above the editor.
     let mut new_project = None;
-    egui::Panel::top("draft-header").show_separator_line(false).frame(egui::Frame::NONE.inner_margin(Margin { left: 0, right: 0, top: 0, bottom: space::XS as i8 })).show(ui, |ui| {
+    #[allow(clippy::cast_possible_truncation, reason = "a token")]
+    let below = space::XS as i8;
+    egui::Panel::top("draft-header").show_separator_line(false).frame(egui::Frame::NONE.inner_margin(Margin { left: 0, right: 0, top: 0, bottom: below })).show(ui, |ui| {
         let col = crate::thread::column(ui.max_rect(), preferred);
         let right = (ui.max_rect().right() - crate::titlebar::THREAD_CONTROLS_WIDTH).min(col.right());
         let region = egui::Rect::from_min_max(egui::pos2(col.left(), ui.max_rect().top()), egui::pos2(col.right(), ui.max_rect().bottom()));
@@ -1610,11 +1613,14 @@ pub(crate) fn draft_view(ui: &mut egui::Ui, app: &mut YaacApp, id: u64, actions:
             let tr = egui::Rect::from_min_size(egui::pos2(bar.left(), bar.center().y - g.size().y / 2.0), g.size());
             ui.painter().galley(tr.min, g, p.text);
             crate::anchors::record(ui.ctx(), "thread.title", crate::anchors::Anchor { visual: tr, hit: None, text: Some(tr) });
+            ui.spacing_mut().interact_size.y = yaac_core::design::control::HEIGHT_SMALL;
             let line = ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
                 ui.set_min_height(yaac_core::design::control::HEIGHT_SMALL);
+                // Before a selector the separator has no trailing space: the selector's own
+                // padding is that space.
                 let sep = |ui: &mut egui::Ui| {
-                    ui.label(egui::RichText::new(" · ").font(theme::ui(tx::CAPTION.size)).color(p.text2));
+                    ui.label(egui::RichText::new(" ·").font(theme::ui(tx::CAPTION.size)).color(p.text2));
                 };
                 if let Some(target) = &target_name {
                     ui.label(egui::RichText::new(target).font(theme::ui(tx::CAPTION.size)).color(p.text2));
