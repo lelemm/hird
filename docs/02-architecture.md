@@ -958,6 +958,8 @@ off the event loop. `yaacd load` reports progress, and the root stays unclean un
 work finishes. An unverified lineage or a cursor ahead of the recovered head starts a new
 epoch. Changes to positions, leases, replay coverage, recovered data or file names
 also require their own barriers before a clean marker.
+After an interrupted seal, a matching replay inode stamp preserves that inode's data
+barrier. Recovery still changes epochs and republishes the journal metadata and names.
 Journal maintenance checks the home writer claim and the journal's lifetime before
 replacing files. A closing writer drains admitted cursor maintenance, including its
 temporary file cleanup, before releasing the home.

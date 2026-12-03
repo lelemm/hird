@@ -367,6 +367,66 @@ test("either same-epoch cursor ahead of a contiguous replay head forces a fresh 
   }
 });
 
+test("a killed inherited seal resumes data barriers for only the unsealed replay inodes", { skip: process.platform !== "linux" }, async (t) => {
+  const home = tmpHome();
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const seed = await startDaemon(home);
+  const c = await client(seed);
+  const ids: string[] = [];
+  try {
+    for (let i = 0; i < 4; i++) ids.push((await startThread(c, `/fake say worker ${i}`)).threadId);
+    await until(() => ids.every((id) => !seed.core.thread(id)?.activeTurn));
+  } finally {
+    await c.close();
+    await seed.stop("capture legacy state");
+  }
+  const state = path.join(home, "state.json");
+  fs.writeFileSync(state, '{"stateFormat":1,"clean":true}\n');
+  for (const id of ids) {
+    const file = path.join(home, "threads", threadDirName(id), "journal", "meta.json");
+    const meta = JSON.parse(fs.readFileSync(file, "utf8"));
+    delete meta.sealedInodes;
+    fs.writeFileSync(file, JSON.stringify(meta));
+  }
+  const env = { YAAC_FAKE_PROVIDER: "0", YAAC_CODEX_PROVIDER: "0", YAAC_CLAUDE_PROVIDER: "0" };
+  const child = spawnSync(process.execPath, ["--no-turbofan", "--input-type=module", "-e", `
+    import fs from 'node:fs';
+    import { startDaemon } from ${JSON.stringify(new URL("./helpers.js", import.meta.url).href)};
+    import { Persistence } from ${JSON.stringify(new URL("../src/util/persist.js", import.meta.url).href)};
+    const d = await startDaemon(${JSON.stringify(home)}, { noSocket: true, env: ${JSON.stringify(env)} });
+    const publish = Persistence.prototype.replaceStream;
+    let sealing = false;
+    Persistence.prototype.replaceStream = async function(file, kind, parts) {
+      if (kind !== 'journal inherited metadata') return publish.call(this, file, kind, parts);
+      if (sealing) return new Promise(() => {});
+      sealing = true;
+      await publish.call(this, file, kind, parts);
+      fs.writeSync(1, file);
+      process.kill(process.pid, 'SIGKILL');
+    };
+    await d.stop('first upgrade');
+  `], { encoding: "utf8", timeout: 30_000 });
+  assert.equal(child.signal, "SIGKILL", child.stderr);
+  assert.equal(JSON.parse(fs.readFileSync(state, "utf8")).clean, false);
+  const sealed = path.join(path.dirname(child.stdout), "events.jsonl");
+  const successor = await startDaemon(home, { noSocket: true, env });
+  const sync = Persistence.prototype.syncOpenFile;
+  const flushed = new Set<string>();
+  Persistence.prototype.syncOpenFile = function (fd, kind, dir) {
+    if (kind === "journal inherited replay") flushed.add(fs.readlinkSync(`/proc/self/fd/${fd}`));
+    return sync.call(this, fd, kind, dir);
+  };
+  try {
+    await successor.stop("resume incomplete upgrade seal");
+    assert.equal(flushed.size, 3);
+    assert.equal(flushed.has(sealed), false);
+    assert.equal(JSON.parse(fs.readFileSync(state, "utf8")).clean, true);
+  } finally {
+    Persistence.prototype.syncOpenFile = sync;
+    await successor.stop("cleanup");
+  }
+});
+
 function eperm(from: string, to: string): Error {
   return Object.assign(new Error(`EPERM: operation not permitted, rename '${from}' -> '${to}'`), { code: "EPERM", errno: -4048, syscall: "rename" });
 }

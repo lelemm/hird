@@ -193,11 +193,20 @@ export class Journal {
     j.unpublishedName = created;
     try {
       const cleanOpen = opts.uncleanStartAt === undefined && !opts.fenceEpochOnOpen;
+      const dirtyRecovery = !created && opts.uncleanStartAt !== undefined && opts.trustPreviousSeal !== undefined;
+      const gap = j.load(primary, fallback, (cleanOpen || dirtyRecovery) && opts.deferCleanWriters === true);
+      const primarySealed = previousSeal !== undefined && previousSeal.primary === replayInode(eventsFile);
+      const fallbackSealed = previousSeal !== undefined && previousSeal.fallback === replayInode(fallbackFile);
       const verifiedCheckpoint = !created && shutdownAcks !== undefined && cleanOpen && opts.trustPreviousSeal !== false &&
-        previousSeal !== undefined && previousSeal.primary === replayInode(eventsFile) && previousSeal.fallback === replayInode(fallbackFile);
-      const gap = j.load(primary, fallback, cleanOpen && opts.deferCleanWriters === true);
-      j.inheritedSeal = !created && cleanOpen && !verifiedCheckpoint;
-      if (j.inheritedSeal) {
+        primarySealed && fallbackSealed;
+      j.inheritedSeal = dirtyRecovery || (!created && cleanOpen && !verifiedCheckpoint);
+      if (dirtyRecovery) {
+        // Inode stamps follow their data barriers, even if the predecessor died before
+        // sealing all other journals. Keep the dirty epoch and metadata/name obligation.
+        if (primarySealed) j.unsyncedFiles.delete(eventsFile);
+        if (fallbackSealed) j.unsyncedFiles.delete(fallbackFile);
+        j.unpublishedName = true;
+      } else if (j.inheritedSeal) {
         if (primary !== undefined) j.unsyncedFiles.add(eventsFile);
         if (fallback !== undefined) j.unsyncedFiles.add(fallbackFile);
         j.unpublishedName = true;
@@ -209,7 +218,7 @@ export class Journal {
         // restored an internally contiguous prefix. The daemon has published a dirty root
         // already, so the inherited epoch can be checkpointed with the data/name seal.
         j.acks = Object.create(null);
-        j.fenceEpoch(Date.now(), opts.trustPreviousSeal === undefined);
+        j.fenceEpoch(opts.uncleanStartAt ?? Date.now(), opts.trustPreviousSeal === undefined);
       } else if (gap || (!fresh && (opts.uncleanStartAt !== undefined || opts.fenceEpochOnOpen))) {
         // A remote cache can have ordinary events that the target's disk lost. Preserve
         // surviving entries in a new epoch and fence uncheckpointed retention leases.
@@ -254,7 +263,7 @@ export class Journal {
     this.meta.trimmedThrough = this.list[0] ? this.list[0].seq - 1 : this.meta.headSeq;
     if (this.meta.trimmedThrough > 0) this.meta.complete = false;
     const newGap = this.inspectCoverage();
-    if (deferWriter && !newGap && primary !== undefined && fallback === undefined && !this.unsyncedFiles.size) return false;
+    if (deferWriter && !newGap && primary !== undefined && fallback === undefined) return false;
     this.openReplayWriter(fallback !== undefined);
     return newGap;
   }
@@ -921,7 +930,10 @@ export class Journal {
     try {
       this.assertOwner();
       if (this.appendFailure) throw this.appendFailure.error;
-      for (const file of this.unsyncedFiles) {
+      const active = this.writer?.file;
+      const dirty = [...this.unsyncedFiles];
+      const files = active && this.unsyncedFiles.has(active) ? [active, ...dirty.filter((file) => file !== active)] : dirty;
+      for (const file of files) {
         const handle = await fs.promises.open(file, "r+");
         try {
           await persistence.syncOpenFile(handle.fd, "journal inherited replay");
