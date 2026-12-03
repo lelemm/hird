@@ -52,6 +52,7 @@ use yaac_protocol::{
 use crate::cache::LiveState;
 use crate::config::HubConfig;
 use crate::conn::{ConnEvent, Outgoing, supervise};
+use crate::load::{Histogram, WriterLoad};
 use crate::protocol::{
     self as ext, BusyReasons, ConnectionStep, Draft, DraftKey, DraftsListResult, LookupHit, LookupParams, LookupResult, OperationRef,
     OperationsListResult, SettingsResult, SettingsUpdateParams, StatusResult, TargetLogResult, TargetRef, ThreadResetParams, UiStateSetParams,
@@ -91,7 +92,8 @@ pub(crate) enum CoreEvent {
     /// Raw interactive input from a window.
     ClientData { client: ClientKey, stream: StreamId, bytes: Vec<u8> },
     /// A message from a window.
-    FromClient { client: ClientKey, message: Message },
+    FromClient { client: ClientKey, message: Message, queued_at: Instant },
+    LoadDumpFinished,
     /// A window went away.
     Detached { client: ClientKey },
     /// Something happened on a target connection (supervisor id, generation).
@@ -224,6 +226,7 @@ struct Client {
 
 #[derive(Debug)]
 enum Pending {
+    Ping(Instant),
     Mode { op: OpId, thread: ThreadId },
     Routed { client: ClientKey, id: RpcId, method: &'static str, op: Option<OpId> },
     Open { thread: ThreadId, serial: u64, flow: Box<OpenThreadFlow> },
@@ -308,6 +311,7 @@ struct Conn {
     writer: mpsc::UnboundedSender<Outgoing>,
     /// The writer holds one frame. The scheduler selects again on completion.
     writer_busy: bool,
+    writer_load: Arc<WriterLoad>,
     kill: Option<oneshot::Sender<()>>,
     ready: bool,
     pending: HashMap<RpcId, Pending>,
@@ -329,8 +333,18 @@ struct Conn {
     sync_full: bool,
 }
 
+#[derive(Debug, Default)]
+struct TargetLoad {
+    intake: Histogram,
+    decode: Histogram,
+    service: Histogram,
+    ping: Histogram,
+    bytes_read: u64,
+}
+
 #[derive(Debug)]
 struct Target {
+    load: TargetLoad,
     def: TargetDef,
     state: ConnectionState,
     supervisor: Option<(u64, JoinHandle<()>, Arc<crate::conn::Wake>)>,
@@ -505,6 +519,13 @@ pub(crate) struct Core {
     serials: u64,
     idle_since: Option<Instant>,
     last_ack: Instant,
+    last_load_dump: Instant,
+    load_dump_pending: bool,
+    core_queue_peak: usize,
+    window_intake: Histogram,
+    window_service: Histogram,
+    roster_cost: Histogram,
+    roster_entries: u64,
     pending_acks: HashMap<Key, AckCandidate>,
     ack_checkpoint_pending: bool,
     last_evict: Instant,
@@ -645,6 +666,13 @@ impl Core {
             serials: 0,
             idle_since: None,
             last_ack: Instant::now(),
+            last_load_dump: Instant::now(),
+            load_dump_pending: false,
+            core_queue_peak: 0,
+            window_intake: Histogram::default(),
+            window_service: Histogram::default(),
+            roster_cost: Histogram::default(),
+            roster_entries: 0,
             pending_acks: HashMap::new(),
             ack_checkpoint_pending: false,
             last_evict: Instant::now(),
@@ -692,7 +720,7 @@ impl Core {
         for def in defs {
             let id = def.id.clone();
             let initial = if def.enabled { state(ConnectionStatus::Connecting, None) } else { off_state(&def, &core.cfg.host_name) };
-            core.targets.insert(id.clone(), Target { def, state: initial, supervisor: None, conn: None, daemon_build: None, host: None });
+            core.targets.insert(id.clone(), Target { load: TargetLoad::default(), def, state: initial, supervisor: None, conn: None, daemon_build: None, host: None });
             core.start_target(&id);
         }
         core
@@ -715,6 +743,10 @@ impl Core {
         (self.worker, clients)
     }
 
+    pub(crate) fn observe_queue_depth(&mut self, depth: usize) {
+        self.core_queue_peak = self.core_queue_peak.max(depth);
+    }
+
     pub(crate) fn handle(&mut self, event: CoreEvent) {
         match event {
             CoreEvent::NotificationAction(group, action) => self.notification_action(group, &action),
@@ -727,7 +759,13 @@ impl Core {
                     self.terminal_input(client, stream, bytes);
                 }
             }
-            CoreEvent::FromClient { client, message } => self.on_client(client, message),
+            CoreEvent::FromClient { client, message, queued_at } => {
+                let started = Instant::now();
+                self.window_intake.record(started.duration_since(queued_at));
+                self.on_client(client, message);
+                self.window_service.record(started.elapsed());
+            }
+            CoreEvent::LoadDumpFinished => self.load_dump_pending = false,
             CoreEvent::Detached { client } => self.on_detached(client),
             CoreEvent::Conn { target, supervisor, generation, event } => self.on_conn(&target, supervisor, generation, event),
             CoreEvent::Committed { target, thread, events, position } => self.on_committed(&target, thread, events, position),
@@ -1068,7 +1106,10 @@ impl Core {
                 self.wsl_distros(client, id);
                 None
             }
-            ext::names::STATUS => Some(Ok(to_value(&self.status()))),
+            ext::names::STATUS => {
+                self.dump_load(Instant::now());
+                Some(Ok(to_value(&self.status())))
+            }
             ext::names::THREADS_FIND => match parse::<FindParams>(params) {
                 Ok(p) => {
                     self.find_threads(client, id, p);
@@ -1832,7 +1873,7 @@ impl Core {
         }
         let id = def.id.clone();
         let initial = if def.enabled { state(ConnectionStatus::Connecting, None) } else { state(ConnectionStatus::Disabled, None) };
-        self.targets.insert(id.clone(), Target { def, state: initial, supervisor: None, conn: None, daemon_build: None, host: None });
+        self.targets.insert(id.clone(), Target { load: TargetLoad::default(), def, state: initial, supervisor: None, conn: None, daemon_build: None, host: None });
         self.start_target(&id);
         self.targets_changed();
         Ok(to_value(&TargetResult { target: self.targets[&id].entry() }))
@@ -1973,7 +2014,7 @@ impl Core {
                 // user chooses Start it (`hub/targets/start`). The hub never starts it.
                 self.set_state(id, state(ConnectionStatus::Stopped, Some(reason)));
             }
-            ConnEvent::Opened { writer, kill } => {
+            ConnEvent::Opened { writer, kill, writer_load } => {
                 let client = ClientInfo {
                     name: "yaac".into(),
                     version: self.cfg.build.clone(),
@@ -1986,6 +2027,7 @@ impl Core {
                     session: ClientSession::new(client),
                     writer,
                     writer_busy: false,
+                    writer_load,
                     kill: Some(kill),
                     ready: false,
                     modes_during_reconnect: Some(HashSet::new()),
@@ -2004,13 +2046,22 @@ impl Core {
                 self.step(id, "opened", None);
                 self.flush(id);
             }
-            ConnEvent::Bytes(bytes) => {
+            ConnEvent::Bytes { bytes, queued_at } => {
                 let Some(conn) = t.conn.as_mut().filter(|c| c.generation == generation) else { return };
-                conn.last_rx = Instant::now();
-                match conn.session.receive(&bytes) {
+                let started = Instant::now();
+                conn.last_rx = started;
+                t.load.intake.record(started.duration_since(queued_at));
+                t.load.bytes_read += bytes.len() as u64;
+                let result = conn.session.receive(&bytes);
+                t.load.decode.record(started.elapsed());
+                match result {
                     Ok(events) => {
                         for event in events {
+                            let started = Instant::now();
                             self.on_session(id, event);
+                            if let Some(target) = self.targets.get_mut(id) {
+                                target.load.service.record(started.elapsed());
+                            }
                         }
                     }
                     Err(e) => {
@@ -2136,7 +2187,14 @@ impl Core {
             if paced && conn.writer_busy { break; }
             let bulk = scheduler.pending_control() == 0 && !scheduler.interactive_ready();
             let Some(bytes) = conn.session.poll_transmit() else { break };
-            if conn.writer.send(Outgoing { bytes, bulk, paced }).is_err() { break; }
+            conn.writer_load.queue.push();
+            let len = bytes.len();
+            conn.writer_load.queued_bytes.fetch_add(len, Ordering::Relaxed);
+            if conn.writer.send(Outgoing { bytes, bulk, paced, queued_at: Instant::now() }).is_err() {
+                conn.writer_load.queue.cancel();
+                conn.writer_load.queued_bytes.fetch_sub(len, Ordering::Relaxed);
+                break;
+            }
             if paced {
                 conn.writer_busy = true;
                 self.previews.grant_reads(conn);
@@ -2373,6 +2431,7 @@ impl Core {
     }
 
     fn send_rosters(&mut self) {
+        let started = Instant::now();
         let entries: Vec<RosterEntry> = self
             .settings
             .targets
@@ -2385,11 +2444,13 @@ impl Core {
             .collect();
         let ready: Vec<(TargetId, TargetName)> =
             self.targets.values().filter(|t| t.conn.as_ref().is_some_and(|c| c.ready)).map(|t| (t.def.id.clone(), t.def.name.clone())).collect();
+        self.roster_entries += (entries.len() * ready.len()) as u64;
         for (id, name) in ready {
             let params = MeshRosterParams { self_id: id.clone(), self_name: name, targets: entries.clone() };
             self.send::<MeshRoster>(&id, &params, Pending::Ignore);
             self.flush(&id);
         }
+        self.roster_cost.record(started.elapsed());
     }
 
     fn on_response(&mut self, id: &TargetId, pending: Pending, method: &'static str, outcome: Result<Value, ErrorObject>) {
@@ -2542,6 +2603,11 @@ impl Core {
                         let _ = s.relay.receipt_sent(&message_id, &receipt);
                         Some(CoreEvent::InFlight(s.relay.in_flight().unwrap_or(0)))
                     });
+                }
+            }
+            Pending::Ping(sent_at) => {
+                if outcome.is_ok() && let Some(target) = self.targets.get_mut(id) {
+                    target.load.ping.record(sent_at.elapsed());
                 }
             }
             Pending::Ignore => {}
@@ -3756,6 +3822,9 @@ impl Core {
             self.last_ack = now;
             self.send_acks();
         }
+        if now.duration_since(self.last_load_dump) >= Duration::from_secs(10) {
+            self.dump_load(now);
+        }
         // Liveness: ping quiet connections; drop dead ones.
         let ids: Vec<TargetId> = self.targets.keys().cloned().collect();
         for id in &ids {
@@ -3769,7 +3838,7 @@ impl Core {
             }
             if conn.ready && now.duration_since(conn.last_ping) >= self.cfg.ping_interval {
                 conn.last_ping = now;
-                self.send::<Ping>(id, &yaac_protocol::Empty {}, Pending::Ignore);
+                self.send::<Ping>(id, &yaac_protocol::Empty {}, Pending::Ping(now));
                 self.flush(id);
             }
         }
@@ -3804,6 +3873,49 @@ impl Core {
             log("idle: exiting");
             self.exit = Some(ExitReason::Idle);
         }
+    }
+
+    fn dump_load(&mut self, now: Instant) {
+        if self.load_dump_pending {
+            return;
+        }
+        self.last_load_dump = now;
+        self.load_dump_pending = true;
+        let targets: Vec<_> = self.targets.values().map(|t| {
+            let subs = t.conn.as_ref().map_or(0, |c| c.subs.len());
+            let watched = t.conn.as_ref().map_or(0, |c| c.subs.keys().filter(|thread| {
+                self.open.get(&(t.def.id.clone(), (*thread).clone())).is_some_and(|holders| holders.contains(&NOTIFICATION_CLIENT))
+            }).count());
+            json!({
+                "target": t.def.id,
+                "intakeAge": t.load.intake.snapshot(),
+                "bytesRead": t.load.bytes_read,
+                "decodePerRead": t.load.decode.snapshot(),
+                "servicePerMessage": t.load.service.snapshot(),
+                "pingRoundTrip": t.load.ping.snapshot(),
+                "writer": t.conn.as_ref().map(|c| c.writer_load.snapshot()),
+                "subscriptions": subs,
+                "notificationSubscriptions": watched,
+            })
+        }).collect();
+        let windows: Vec<_> = self.clients.values().take(32).map(|c| c.tx.load.snapshot()).collect();
+        let report = json!({
+            "atMs": now_ms(),
+            "coreQueuePeak": self.core_queue_peak,
+            "windowIntakeAge": self.window_intake.snapshot(),
+            "windowServicePerMessage": self.window_service.snapshot(),
+            "store": self.worker.load(),
+            "roster": { "broadcastDuration": self.roster_cost.snapshot(), "entriesSent": self.roster_entries },
+            "targets": targets,
+            "windowWriters": windows,
+        });
+        let path = self.cfg.paths.data_dir.join("hub-load.json");
+        self.pool.submit(move || {
+            if let Err(error) = crate::load::write_dump(&path, &report) {
+                log(format!("load: could not write diagnostics: {error}"));
+            }
+            Some(CoreEvent::LoadDumpFinished)
+        });
     }
 
     fn ack_candidate(&self, target: &Target, thread: &ThreadId) -> Option<AckCandidate> {

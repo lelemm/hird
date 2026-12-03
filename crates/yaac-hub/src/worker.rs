@@ -5,7 +5,8 @@
 //! and each job may hand an event back to the hub core when it finishes — for example "these
 //! events are committed; forward them and acknowledge".
 
-use std::sync::mpsc;
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::Instant;
 use std::thread::JoinHandle;
 
 use tokio::sync::mpsc::UnboundedSender;
@@ -14,6 +15,7 @@ use crate::cache::Cache;
 use crate::core::CoreEvent;
 use crate::drafts::DraftStore;
 use crate::relay::RelayQueue;
+use crate::load::{Histogram, QueueLoad};
 
 /// The stores the worker owns.
 #[derive(Debug)]
@@ -31,36 +33,50 @@ impl Stores {
     }
 }
 
-type Job = Box<dyn FnOnce(&mut Stores) -> Option<CoreEvent> + Send>;
+type Job = (Instant, Box<dyn FnOnce(&mut Stores) -> Option<CoreEvent> + Send>);
 
 /// Handle to the worker thread.
 #[derive(Debug)]
 pub(crate) struct Worker {
     jobs: Option<mpsc::Sender<Job>>,
     thread: Option<JoinHandle<Stores>>,
+    queue: Arc<QueueLoad>,
+    execution: Arc<Mutex<Histogram>>,
 }
 
 impl Worker {
     /// Starts the worker; completions go to `core`.
     pub(crate) fn start(mut stores: Stores, core: UnboundedSender<CoreEvent>) -> std::io::Result<Self> {
         let (tx, rx) = mpsc::channel::<Job>();
+        let queue = Arc::new(QueueLoad::default());
+        let execution = Arc::new(Mutex::new(Histogram::default()));
+        let (jobs_load, service) = (queue.clone(), execution.clone());
         let thread = std::thread::Builder::new().name("yaac-hub-store".into()).spawn(move || {
-            while let Ok(job) = rx.recv() {
-                if let Some(event) = job(&mut stores) {
+            while let Ok((queued_at, job)) = rx.recv() {
+                let started = Instant::now();
+                jobs_load.pop(started.duration_since(queued_at));
+                let event = job(&mut stores);
+                if let Ok(mut execution) = service.lock() { execution.record(started.elapsed()); }
+                if let Some(event) = event {
                     // The core is gone only while the hub is shutting down.
                     let _ = core.send(event);
                 }
             }
             stores
         })?;
-        Ok(Self { jobs: Some(tx), thread: Some(thread) })
+        Ok(Self { jobs: Some(tx), thread: Some(thread), queue, execution })
     }
 
     /// Queues a job.
     pub(crate) fn submit(&self, job: impl FnOnce(&mut Stores) -> Option<CoreEvent> + Send + 'static) {
         if let Some(jobs) = &self.jobs {
-            let _ = jobs.send(Box::new(job));
+            self.queue.push();
+            if jobs.send((Instant::now(), Box::new(job))).is_err() { self.queue.cancel(); }
         }
+    }
+
+    pub(crate) fn load(&self) -> serde_json::Value {
+        serde_json::json!({ "queue": self.queue.snapshot(), "execution": self.execution.lock().ok().map(|h| h.snapshot()) })
     }
 
     /// Runs every queued job, checkpoints the stores, and stops the worker.

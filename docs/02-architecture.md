@@ -873,6 +873,14 @@ maximum observed event-loop delay exceeded 100 ms. The `load` section combines 1
 event-loop and CPU samples with process-lifetime timing histograms, counters, and current
 journal and transport sizes. The interval can lag when the loop is blocked.
 
+Run `yaac hub --load` on the machine serving the hub to collect its latest sample and request
+each connected target's load section over the regular target connection. The command uses
+the existing hub and writes JSON to standard output. The hub also replaces `hub-load.json`
+in the hub data directory every ten seconds. Its report includes target intake age, decode
+and service time, ping round trips, bytes written, writer queue age, per-window attach queue
+depth, store worker execution and queue age, and roster fan-out. It uses counts, bytes,
+durations, and target identifiers.
+
 ## Footprint budget
 
 Targets to hold ourselves to, measured from the first milestone onward. These are goals, not

@@ -186,6 +186,25 @@ fn unsubscribe_and_detach_ack_committed_events_without_the_periodic_tick() {
 }
 
 #[test]
+fn hub_status_requests_a_load_dump_without_changing_its_reply() {
+    let home = Home::new();
+    let fake = FakeDaemon::new("alpha");
+    home.fakes.add(&fake);
+    let hub = home.start();
+    let c = hub.client();
+    let target = c.add_target("alpha").id;
+    c.wait_status(&target, ConnectionStatus::Connected);
+    let status = c.call(ext::STATUS, json!({})).unwrap();
+    assert!(status.get("load").is_none());
+    let path = home.paths().data_dir.join("hub-load.json");
+    wait_until("load dump published", || path.is_file());
+    let report: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    assert_eq!(report["targets"][0]["target"], target.as_str());
+    assert!(report["targets"][0]["intakeAge"]["count"].as_u64().unwrap() > 0);
+    assert!(report["store"]["queue"].is_object());
+}
+
+#[test]
 fn a_reset_rebuilds_the_cached_thread() {
     let home = Home::new();
     let fake = FakeDaemon::new("alpha");

@@ -13,10 +13,12 @@ use yaac_transport::{ConnectCtx, ConnectError, Connector, Stream};
 
 use crate::config::Backoff;
 use crate::core::CoreEvent;
+use crate::load::WriterLoad;
 
 /// One frame for the writer.
 #[derive(Debug)]
 pub(crate) struct Outgoing {
+    pub(crate) queued_at: Instant,
     /// The encoded frame.
     pub(crate) bytes: Vec<u8>,
     /// Whether this write contributes to adaptive bulk chunk sizing.
@@ -58,9 +60,9 @@ pub(crate) enum ConnEvent {
     /// connected as soon as it runs, or at once when the user asks to start it.
     Down(String),
     /// A stream is open: write frames to `writer`; send on `kill` to drop it.
-    Opened { writer: mpsc::UnboundedSender<Outgoing>, kill: oneshot::Sender<()> },
+    Opened { writer: mpsc::UnboundedSender<Outgoing>, kill: oneshot::Sender<()>, writer_load: Arc<WriterLoad> },
     /// Bytes from the target.
-    Bytes(Vec<u8>),
+    Bytes { bytes: Vec<u8>, queued_at: Instant },
     /// A frame of `bytes` bytes was written, taking `elapsed`.
     Written { bytes: usize, elapsed: Duration, bulk: bool },
     /// The stream ended.
@@ -104,10 +106,11 @@ pub(crate) async fn supervise(
             Ok(stream) => {
                 let (writer, frames) = mpsc::unbounded_channel();
                 let (kill, killed) = oneshot::channel();
-                if !send(ConnEvent::Opened { writer, kill }) {
+                let writer_load = Arc::new(WriterLoad::default());
+                if !send(ConnEvent::Opened { writer, kill, writer_load: writer_load.clone() }) {
                     return;
                 }
-                let (reason, got_bytes) = pump(stream, frames, killed, &send).await;
+                let (reason, got_bytes) = pump(stream, frames, killed, &writer_load, &send).await;
                 if !send(ConnEvent::Closed(reason)) {
                     return;
                 }
@@ -134,6 +137,7 @@ async fn pump(
     stream: Stream,
     mut frames: mpsc::UnboundedReceiver<Outgoing>,
     killed: oneshot::Receiver<()>,
+    load: &WriterLoad,
     on_event: impl Fn(ConnEvent) -> bool,
 ) -> (String, bool) {
     let Stream { mut reader, mut writer, child } = stream;
@@ -145,7 +149,7 @@ async fn pump(
                 Ok(0) => return "the target closed the connection".to_owned(),
                 Ok(n) => {
                     got_bytes = true;
-                    if !on_event(ConnEvent::Bytes(buf[..n].to_vec())) {
+                    if !on_event(ConnEvent::Bytes { bytes: buf[..n].to_vec(), queued_at: Instant::now() }) {
                         return "the hub is stopping".to_owned();
                     }
                 }
@@ -156,12 +160,18 @@ async fn pump(
     let write = async {
         while let Some(frame) = frames.recv().await {
             let started = Instant::now();
+            load.queue.pop(started.duration_since(frame.queued_at));
+            load.queued_bytes.fetch_sub(frame.bytes.len(), Ordering::Relaxed);
+            load.in_flight_bytes.store(frame.bytes.len(), Ordering::Relaxed);
             if let Err(e) = writer.write_all(&frame.bytes).await {
                 return format!("write failed: {e}");
             }
             if let Err(e) = writer.flush().await {
                 return format!("write failed: {e}");
             }
+            load.in_flight_bytes.store(0, Ordering::Relaxed);
+            load.written_bytes.fetch_add(frame.bytes.len(), Ordering::Relaxed);
+            if let Ok(mut duration) = load.duration.lock() { duration.record(started.elapsed()); }
             if frame.paced && !on_event(ConnEvent::Written { bytes: frame.bytes.len(), elapsed: started.elapsed(), bulk: frame.bulk }) {
                 return "the hub is stopping".to_owned();
             }

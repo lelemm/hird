@@ -233,6 +233,10 @@ and a replaceable local dump. Update the dump at ten-second intervals and log su
 diagnostic windows with a maximum loop delay over 100 ms. Retain timings, counts and byte
 sizes. See [load diagnostics](02-architecture.md#load-diagnostics).
 
+**Proposed.** The hub writes its load measurements to a local file on a background worker.
+`yaac hub --load` collects that report and uses the existing diagnostics method for connected
+targets. This keeps the attach and target messages unchanged.
+
 ## Proposed
 
 How the decisions above are carried out, plus choices nobody has been asked about yet. The docs

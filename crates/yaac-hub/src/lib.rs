@@ -44,6 +44,7 @@ pub mod service_update;
 pub mod imports;
 pub mod interop;
 mod limits;
+mod load;
 mod lock;
 pub mod mesh;
 mod migrate;
@@ -242,7 +243,10 @@ fn run(config: HubConfig, only_if_wanted: bool) -> Result<HubExit, HubError> {
                     () = &mut signals => {}
                     () = &mut tailscale => {}
                     event = rx.recv() => match event {
-                        Some(event) => core.handle(event),
+                        Some(event) => {
+                            core.observe_queue_depth(rx.len());
+                            core.handle(event);
+                        }
                         None => break ExitReason::Signal,
                     },
                     _ = tick.tick() => core.tick(),
