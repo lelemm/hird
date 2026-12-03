@@ -120,6 +120,35 @@ pub enum Block {
         /// Shown in the block while `body` is None.
         waiting: String,
     },
+    /// A small quiet button on its own line (its verb on the body's edge), with a caption
+    /// after it: "Use the repository root" · `/home/dev/api`.
+    Button {
+        name: String,
+        label: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        caption: Option<String>,
+    },
+    /// A list to choose from inside the dialog (a folder browser): a header line (where it is,
+    /// and an action on it), rows of 32 on a code surface that scrolls past its own max height,
+    /// or a note while it reads or when it fails.
+    List(ListView),
+}
+
+/// A list inside a dialog.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListView {
+    pub name: String,
+    /// Where it is (a folder), mono.
+    pub header: String,
+    /// An action on the header's line ("Use this folder"): its name and label.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub action: Option<(String, String)>,
+    /// Its rows: an id and a label.
+    pub items: Vec<(String, String)>,
+    /// Instead of rows, or under them: "Reading the folder…", an error, "Only the first …".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 /// A run of prose.
@@ -162,6 +191,8 @@ pub enum Control {
     Selector(Selector),
     /// An icon action (a date field's calendar): 32 square.
     Icon { name: String, icon: char, tip: String },
+    /// A quiet button beside a field ("Browse…").
+    Button { name: String, label: String },
 }
 
 /// A selector and its menu.
@@ -361,12 +392,13 @@ impl Block {
             Self::Group { value: Value::Controls { controls }, .. } => controls
                 .iter()
                 .map(|c| match c {
-                    Control::Field { name, .. } | Control::Icon { name, .. } => name.as_str(),
+                    Control::Field { name, .. } | Control::Icon { name, .. } | Control::Button { name, .. } => name.as_str(),
                     Control::Selector(s) => s.name.as_str(),
                 })
                 .collect(),
             Self::Selector(s) => vec![s.name.as_str()],
-            Self::Check { name, .. } | Self::Disclosure { name, .. } => vec![name.as_str()],
+            Self::Check { name, .. } | Self::Disclosure { name, .. } | Self::Button { name, .. } => vec![name.as_str()],
+            Self::List(l) => l.action.iter().map(|(n, _)| n.as_str()).chain(std::iter::once(l.name.as_str())).collect(),
             Self::Prose { .. } | Self::Group { .. } | Self::Status { .. } => Vec::new(),
         }
     }
