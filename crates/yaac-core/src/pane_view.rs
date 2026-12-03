@@ -1,0 +1,412 @@
+//! Shared labels, actions and display data for the side pane and terminal panel.
+//! The controllers retain tab, worktree, document and terminal state.
+
+use std::collections::{HashMap, HashSet};
+use std::ops::Range;
+
+use serde::{Deserialize, Serialize};
+use yaac_protocol::{FsTreeEntryKind, FsTreeResult, GitFileStatus, PreviewPort};
+
+use crate::design::icon;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TabId {
+    Chat,
+    Tab(u64),
+}
+
+impl TabId {
+    pub fn anchor(self, strip: TabScope) -> String {
+        let strip = strip.anchor();
+        match self {
+            Self::Chat => format!("{strip}.tab.chat"),
+            Self::Tab(id) => format!("{strip}.tab.{id}"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TabScope {
+    Pane,
+    Terminal,
+}
+
+impl TabScope {
+    pub const fn anchor(self) -> &'static str {
+        match self {
+            Self::Pane => "pane",
+            Self::Terminal => "terminal.panel",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TabGlyph {
+    Provider(Option<String>),
+    Browser,
+    Loading,
+    Folder,
+    File,
+    Diff(GitFileStatus),
+    Terminal,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TabView {
+    pub id: TabId,
+    pub title: String,
+    pub tooltip: String,
+    pub glyph: TabGlyph,
+    pub agent: Option<String>,
+    pub unseen: bool,
+    pub bell: bool,
+    pub renamable: bool,
+}
+
+impl TabView {
+    pub fn closable(&self) -> bool {
+        self.id != TabId::Chat
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TabStripView {
+    pub scope: TabScope,
+    pub tabs: Vec<TabView>,
+    pub active: TabId,
+}
+
+pub const NEW_TAB: &str = "New tab";
+pub const CHAT: &str = "Chat";
+pub const CLOSE_TAB: &str = "Close tab";
+pub const CLOSE_TAB_HELP: &str = "Close tab (middle-click)";
+pub const RENAME_TAB: &str = "Rename";
+pub const TERMINAL: &str = "Terminal";
+pub const CLOSE_TERMINAL: &str = "Close terminal";
+pub const NEW_TERMINAL_WITH_SHELL: &str = "New terminal with shell";
+pub const LOADING_SHELLS: &str = "Loading shells…";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Tool {
+    NewTab,
+    FullScreen,
+    RestoreSplit,
+    NewTerminal,
+    CloseTerminalPanel,
+    MaximiseTerminalPanel,
+    RestoreTerminalPanel,
+    Back,
+    Forward,
+    ReloadPage,
+    StopPage,
+    OpenExternal,
+    Inspect,
+    BrowserMore,
+    DismissBrowserError,
+    ShowIgnored,
+    HideIgnored,
+    RefreshTree,
+    CollapseTree,
+    ReloadDocument,
+    NextChange,
+    PreviousChange,
+    TerminalSearch,
+    TerminalSearchPrevious,
+    TerminalSearchNext,
+    TerminalSearchClose,
+    TerminalClear,
+    TerminalRestart,
+}
+
+impl Tool {
+    pub const fn view(self) -> (&'static str, &'static str, char) {
+        match self {
+            Self::NewTab => ("pane.add", NEW_TAB, icon::ADD),
+            Self::FullScreen => ("pane.fullscreen", "Full screen", icon::SCREEN_FULL),
+            Self::RestoreSplit => ("pane.fullscreen", "Restore", icon::SCREEN_NORMAL),
+            Self::NewTerminal => ("terminal.panel.add", "New terminal", icon::ADD),
+            Self::CloseTerminalPanel => ("terminal.panel.hide", "Close panel", icon::CLOSE),
+            Self::MaximiseTerminalPanel => (
+                "terminal.panel.maximise",
+                "Maximise panel",
+                icon::SCREEN_FULL,
+            ),
+            Self::RestoreTerminalPanel => (
+                "terminal.panel.maximise",
+                "Restore panel",
+                icon::SCREEN_NORMAL,
+            ),
+            Self::Back => ("pane.browser.back", "Back (Alt+Left)", icon::BACK),
+            Self::Forward => ("pane.browser.forward", "Forward (Alt+Right)", icon::FORWARD),
+            Self::ReloadPage => ("pane.browser.reload", "Reload (F5)", icon::REFRESH),
+            Self::StopPage => ("pane.browser.stop", "Stop", icon::STOP),
+            Self::OpenExternal => (
+                "pane.browser.external",
+                "Open in browser",
+                icon::OPEN_EXTERNAL,
+            ),
+            Self::Inspect => ("pane.browser.inspect", "Inspect (F12)", icon::CODE),
+            Self::BrowserMore => ("pane.browser.more", "More browser actions", icon::MORE),
+            Self::DismissBrowserError => ("pane.browser.error.dismiss", "Dismiss", icon::CLOSE),
+            Self::ShowIgnored => ("pane.files.ignored", "Show ignored files", icon::EYE),
+            Self::HideIgnored => ("pane.files.ignored", "Hide ignored files", icon::EYE_CLOSED),
+            Self::RefreshTree => ("pane.files.refresh", "Refresh (F5)", icon::REFRESH),
+            Self::CollapseTree => (
+                "pane.files.collapse.all",
+                "Collapse all",
+                icon::COLLAPSE_ALL,
+            ),
+            Self::ReloadDocument => ("pane.document.reload", "Reload (F5)", icon::REFRESH),
+            Self::NextChange => ("pane.diff.next", "Next change (F7)", icon::DOWN),
+            Self::PreviousChange => ("pane.diff.previous", "Previous change (Shift+F7)", icon::UP),
+            Self::TerminalSearch => (
+                "terminal.search.open",
+                "Search (Ctrl+Shift+F)",
+                icon::SEARCH,
+            ),
+            Self::TerminalSearchPrevious => {
+                ("terminal.search.previous", "Older match (Enter)", icon::UP)
+            }
+            Self::TerminalSearchNext => (
+                "terminal.search.next",
+                "Newer match (Shift+Enter)",
+                icon::DOWN,
+            ),
+            Self::TerminalSearchClose => {
+                ("terminal.search.close", "Close search (Esc)", icon::CLOSE)
+            }
+            Self::TerminalClear => ("terminal.clear", "Clear", icon::CLEAR),
+            Self::TerminalRestart => ("terminal.restart", "Restart", icon::REFRESH),
+        }
+    }
+}
+
+pub const ADDRESS_PROMPT: &str = "Enter a URL or a port";
+pub const START_SERVER: &str = "Start your dev server — it shows up here.";
+pub const LOADING: &str = "Loading…";
+pub const LOADING_FILES: &str = "Loading files…";
+pub const NO_FILES: &str = "No files to show.";
+pub const TREE_LIMIT: &str = "Listing limited to 5,000 entries per folder.";
+pub const DIFF_UNIFIED: &str = "Unified";
+pub const DIFF_SIDE_BY_SIDE: &str = "Side by side";
+pub const SEARCH_TERMINAL: &str = "Search";
+pub const NO_TERMINAL_RESULTS: &str = "No results";
+pub const TERMINAL_ENDED: &str = "This terminal has ended.";
+
+pub fn servers_title(machine: &str) -> String {
+    format!("Servers on {machine}")
+}
+
+pub fn no_servers(machine: &str) -> String {
+    format!("No servers are listening on {machine}.")
+}
+
+pub fn listener_url(port: &PreviewPort) -> String {
+    let host = match port.host.as_str() {
+        "::" | "::1" => "[::1]",
+        "0.0.0.0" | "127.0.0.1" => "localhost",
+        host => host,
+    };
+    format!("http://{host}:{}/", port.port)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerView {
+    pub title: String,
+    pub detail: String,
+    pub url: String,
+}
+
+impl ServerView {
+    pub fn new(port: &PreviewPort, root: Option<&str>) -> Self {
+        let url = listener_url(port);
+        let title = url
+            .trim_start_matches("http://")
+            .trim_end_matches('/')
+            .to_owned();
+        let cwd = port.cwd.as_deref().map(|cwd| {
+            match root.filter(|root| crate::projects::contains(root, cwd)) {
+                Some(root) => {
+                    let rest = cwd[root.len().min(cwd.len())..].trim_start_matches(['/', '\\']);
+                    if rest.is_empty() {
+                        "project root"
+                    } else {
+                        rest
+                    }
+                }
+                None => cwd,
+            }
+        });
+        let detail = [port.command.as_deref(), cwd]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ");
+        Self { title, detail, url }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TreeRow {
+    pub path: String,
+    pub parent: String,
+    pub name: String,
+    pub depth: usize,
+    pub kind: FsTreeEntryKind,
+    pub expanded: bool,
+    pub expandable: bool,
+    pub ignored: bool,
+    pub git: Option<GitFileStatus>,
+    pub descendants_changed: bool,
+}
+
+impl TreeRow {
+    pub fn is_folder(&self) -> bool {
+        self.kind == FsTreeEntryKind::Dir
+    }
+
+    pub fn anchor(&self) -> String {
+        format!("pane.files.row.{}", self.path)
+    }
+}
+
+pub fn worktree_rows(
+    folders: &HashMap<String, FsTreeResult>,
+    expanded: &HashSet<String>,
+    show_ignored: bool,
+) -> Vec<TreeRow> {
+    fn add(
+        rows: &mut Vec<TreeRow>,
+        folders: &HashMap<String, FsTreeResult>,
+        expanded: &HashSet<String>,
+        show_ignored: bool,
+        dir: &str,
+        depth: usize,
+    ) {
+        let Some(folder) = folders.get(dir) else {
+            return;
+        };
+        for entry in folder.entries.iter().filter(|e| show_ignored || !e.ignored) {
+            let path = if dir.is_empty() {
+                entry.name.clone()
+            } else {
+                format!("{dir}/{}", entry.name)
+            };
+            let expandable = entry.kind == FsTreeEntryKind::Dir
+                && folders.get(&path).is_none_or(|f| {
+                    f.truncated || f.entries.iter().any(|e| show_ignored || !e.ignored)
+                });
+            let open = expandable && expanded.contains(&path);
+            rows.push(TreeRow {
+                path: path.clone(),
+                parent: dir.to_owned(),
+                name: entry.name.clone(),
+                depth,
+                kind: entry.kind.clone(),
+                expanded: open,
+                expandable,
+                ignored: entry.ignored,
+                git: entry.git.clone(),
+                descendants_changed: entry.changed,
+            });
+            if open {
+                add(rows, folders, expanded, show_ignored, &path, depth + 1);
+            }
+        }
+    }
+
+    let mut rows = Vec::new();
+    add(&mut rows, folders, expanded, show_ignored, "", 0);
+    rows
+}
+
+pub fn git_mark_tooltip(status: &GitFileStatus) -> String {
+    let state = match status {
+        GitFileStatus::Modified => "Modified",
+        GitFileStatus::Added => "Added",
+        GitFileStatus::Deleted => "Deleted",
+        GitFileStatus::Renamed => "Renamed",
+        GitFileStatus::Untracked => "Untracked",
+        GitFileStatus::Conflict => "Conflict",
+        _ => "Changed",
+    };
+    format!("{state}\nShow the diff")
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DiffKind {
+    Context,
+    Added,
+    Removed,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiffCell {
+    /// Zero-based line in the source document.
+    pub line: usize,
+    pub kind: DiffKind,
+    /// Byte ranges in this line only.
+    pub words: Vec<Range<usize>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiffFoldId {
+    pub old_start: usize,
+    pub new_start: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiffFold {
+    pub id: DiffFoldId,
+    pub count: usize,
+    pub expanded: bool,
+}
+
+impl DiffFold {
+    pub fn label(self) -> String {
+        let action = if self.expanded { "Hide" } else { "Show" };
+        let noun = if self.count == 1 { "line" } else { "lines" };
+        format!("{action} {} unchanged {noun}", self.count)
+    }
+
+    pub fn anchor(self) -> String {
+        format!("pane.diff.fold.{}.{}", self.id.old_start, self.id.new_start)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DiffRowView {
+    Line {
+        old: Option<usize>,
+        new: Option<usize>,
+    },
+    Fold(DiffFold),
+}
+
+pub fn terminal_match_count(count: usize) -> String {
+    format!("{count} here")
+}
+
+pub const PASTE_DIALOG: &str = "terminal.paste";
+pub const PASTE_CONFIRM: &str = "Paste";
+pub const PASTE_CANCEL: &str = "Cancel";
+pub const PASTE_REMEMBER: &str = "Don't ask again";
+
+pub fn paste_title(lines: usize) -> String {
+    format!("Paste {lines} lines?")
+}
+
+pub const PASTE_MESSAGE: &str = "These lines will run in the terminal.";

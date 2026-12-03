@@ -54,6 +54,7 @@ pub mod message;
 pub mod mode_confirm;
 pub mod moving;
 pub mod mute;
+pub mod pane_view;
 pub mod pr;
 pub mod prefs;
 pub mod themes;
