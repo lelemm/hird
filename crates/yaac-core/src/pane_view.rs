@@ -429,7 +429,6 @@ pub fn terminal_match_count(count: usize) -> String {
 
 pub const PASTE_DIALOG: &str = "terminal.paste";
 pub const PASTE_CONFIRM: &str = "Paste";
-pub const PASTE_CANCEL: &str = "Cancel";
 pub const PASTE_REMEMBER: &str = "Don't ask again";
 
 pub fn paste_title(lines: usize) -> String {
@@ -621,4 +620,23 @@ pub fn terminal_tab_rows(shells: Option<&[yaac_protocol::TerminalShell]>) -> Vec
 pub enum TerminalTabRow {
     Heading { label: String },
     Choice { id: String, label: String, choice: TerminalTabChoice, detail: Option<String> },
+}
+
+pub const PASTE_ACTION: &str = "paste";
+pub const PASTE_CHECK: &str = "remember";
+
+/// Confirmation shown when the terminal cannot use bracketed paste.
+pub fn paste_confirmation(lines: usize, remember: bool) -> crate::dialog_view::DialogView {
+    use crate::dialog_view::{Action, Block, DialogView, DialogWidth, Span};
+    DialogView {
+        id: PASTE_DIALOG.to_owned(),
+        title: paste_title(lines),
+        width: DialogWidth::Confirm,
+        body: vec![
+            Block::Prose { spans: vec![Span { text: PASTE_MESSAGE.to_owned(), bold: false }] },
+            Block::Check { name: PASTE_CHECK.to_owned(), label: PASTE_REMEMBER.to_owned(), checked: remember, tip: None },
+        ],
+        actions: vec![Action::primary(PASTE_ACTION, PASTE_CONFIRM).explicit(true), Action::cancel()],
+        keeps_on_esc: false,
+    }
 }

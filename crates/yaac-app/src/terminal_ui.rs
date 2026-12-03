@@ -794,7 +794,9 @@ pub(crate) fn grid(ui: &mut egui::Ui, app: &mut YaacApp, session: u64, area: Rec
     let p = app.p;
     let theme = theme_of(&p);
     let wid = widget_id(session);
-    let resp = ui.interact(area, wid, egui::Sense::click_and_drag());
+    let paste_pending = app.browsers.terms.get(session).is_some_and(|s| s.paste_confirm.is_some());
+    let sense = if paste_pending { egui::Sense::hover() } else { egui::Sense::click_and_drag() };
+    let resp = ui.interact(area, wid, sense);
     let shared = renderer(&ctx);
     let m = match shared.lock() {
         Ok(mut r) => r.atlas.refresh(ui),
@@ -841,15 +843,15 @@ pub(crate) fn grid(ui: &mut egui::Ui, app: &mut YaacApp, session: u64, area: Rec
     let mut paste_now = false;
 
     let menu_id = egui::Popup::default_response_id(&resp);
-    let keyboard_menu = focused && !modes.mouse()
+    let keyboard_menu = focused && !paste_pending && !modes.mouse()
         && ui.input_mut(|input| input.consume_key(egui::Modifiers::SHIFT, egui::Key::F10));
     if keyboard_menu {
-        ux_side::set_menu_anchor(&ctx, resp.rect);
+        ux_side::set_menu_anchor(&ctx, Rect::from_min_size(resp.rect.left_top(), Vec2::ZERO));
         egui::Popup::open_id(&ctx, menu_id);
     }
 
     // Keys belong to the shell when its menu is closed.
-    if focused && !egui::Popup::is_id_open(&ctx, menu_id) {
+    if focused && !paste_pending && !egui::Popup::is_id_open(&ctx, menu_id) {
         let events = ui.input(|i| i.events.clone());
         let mut skip_text = false;
         for e in &events {
@@ -912,8 +914,8 @@ pub(crate) fn grid(ui: &mut egui::Ui, app: &mut YaacApp, session: u64, area: Rec
     // Mouse.
     let mods_now = ui.input(|i| i.modifiers);
     let mods = Mods { shift: mods_now.shift, ctrl: mods_now.ctrl || mods_now.command, alt: mods_now.alt, meta: false };
-    let hover = resp.hover_pos();
-    let reporting = modes.mouse() && !mods.shift;
+    let hover = (!paste_pending).then(|| resp.hover_pos()).flatten();
+    let reporting = !paste_pending && modes.mouse() && !mods.shift;
     let mut link = None;
     if let Some(pos) = hover {
         let (row, col, _) = cell_at(pos, origin, &m, cols, rows);
@@ -1021,7 +1023,7 @@ pub(crate) fn grid(ui: &mut egui::Ui, app: &mut YaacApp, session: u64, area: Rec
         }
     }
 
-    if !reporting {
+    if !paste_pending && !reporting {
         if resp.secondary_clicked() {
             ux_side::set_menu_anchor(&ctx, ux_side::opened_at(&resp));
         }
@@ -1088,7 +1090,9 @@ pub(crate) fn grid(ui: &mut egui::Ui, app: &mut YaacApp, session: u64, area: Rec
     if paste_now {
         request_paste(&ctx, session);
     }
-    let pending = clip_slot(&ctx).lock().ok().and_then(|mut g| g.take_if(|(id, _)| *id == session));
+    let pending = clip_slot(&ctx).lock().ok().and_then(|mut g| {
+        g.take_if(|(id, _)| *id == session && !paste_pending)
+    });
     if let Some((_, text)) = pending {
         app_paste(app, session, &text);
     }
@@ -1173,7 +1177,8 @@ fn search_field(ui: &mut egui::Ui, app: &mut YaacApp, p: &Palette, session: u64)
     let Some(query) = s.search.as_mut() else { return };
     let id = search_id(session);
     let before = query.clone();
-    let (older, newer, escape) = if ui.memory(|m| m.has_focus(id)) {
+    let owns_keyboard = ui.memory(|m| m.has_focus(id) || (m.focused().is_none() && m.had_focus_last_frame(id)));
+    let (older, newer, escape) = if owns_keyboard {
         ui.input_mut(|i| {
             // The plain egui pattern also matches Shift, so try the specific chord first.
             let newer = i.consume_key(egui::Modifiers::SHIFT, egui::Key::Enter);
@@ -1209,6 +1214,11 @@ fn search_field(ui: &mut egui::Ui, app: &mut YaacApp, p: &Palette, session: u64)
         invalid: false,
         interactive: true,
     });
+    if field.response.has_focus() {
+        ui.memory_mut(|m| m.set_focus_lock_filter(id, egui::EventFilter {
+            horizontal_arrows: true, escape: true, ..Default::default()
+        }));
+    }
     ux_side::record_visible(ui, "terminal.search.query", ux::Painted { visual: field_rect, hit: field_rect, text: field.text });
     if let Some(g) = count {
         let bounds = ux_side::put_right(ui.painter(), g, field_right, bar.top(), bar.height(), p.text2);
@@ -1282,34 +1292,32 @@ fn exited_banner(ui: &mut egui::Ui, app: &mut YaacApp, session: u64, area: Rect)
     }
 }
 
-/// The multi-line paste question.
-fn paste_question(ui: &mut egui::Ui, app: &mut YaacApp, session: u64, area: Rect) {
-    let p = app.p;
-    let Some(text) = app.browsers.terms.get(session).and_then(|s| s.paste_confirm.clone()) else { return };
-    let lines = text.trim_end_matches(['\r', '\n']).lines().count();
-    let card = Rect::from_center_size(area.center(), vec2(340f32.min(area.width() - 16.), 104.));
-    ui.painter().rect_filled(card, 8., p.raised);
-    ui.painter().rect_stroke(card, 8., egui::Stroke::new(1., p.border), egui::StrokeKind::Inside);
-    let (mut go, mut never, mut cancel) = (false, false, false);
-    ui.scope_builder(egui::UiBuilder::new().max_rect(card.shrink(14.)).layout(egui::Layout::top_down(egui::Align::Min)), |ui| {
-        ui.label(egui::RichText::new(format!("Paste {lines} lines? They will run.")).font(theme::bold(size::UI)).color(p.text));
-        ui.add_space(14.);
-        ui.horizontal(|ui| {
-            go = widgets::primary(ui, &p, "Paste", Some("Enter")).clicked();
-            never = ui.button("Don't ask again").clicked();
-            cancel = ui.button("Cancel").clicked();
-        });
-    });
-    if go || never {
-        if never {
-            app.ui.terminal.confirm_multiline_paste = false;
+/// Terminal paste uses the shared window dialog and keeps its decision local to this session.
+pub(crate) fn paste_dialog(ctx: &egui::Context, app: &mut YaacApp, session: u64) {
+    let Some(text) = app.browsers.terms.get(session).and_then(|s| s.paste_confirm.as_deref()) else { return };
+    let state = egui::Id::unique((pane_view::PASTE_DIALOG, session));
+    let mut remember = ctx.data(|d| d.get_temp::<bool>(state)).unwrap_or(false);
+    let view = pane_view::paste_confirmation(yaac_term::paste_line_count(text), remember);
+    let mut action = None;
+    for event in crate::ux_dialog::show(ctx, &app.p, &view) {
+        match event {
+            crate::ux_dialog::Event::Toggle(name) if name == pane_view::PASTE_CHECK => {
+                remember = !remember;
+                ctx.data_mut(|d| d.insert_temp(state, remember));
+            }
+            crate::ux_dialog::Event::Action(name) => action = Some(name),
+            _ => {}
         }
-        app.browsers.terms.paste(&mut app.client, session, &text, true);
-        app.browsers.terms.focus = Some(session);
-    } else if cancel || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-        if let Some(s) = app.browsers.terms.get_mut(session) {
-            s.paste_confirm = None;
+    }
+    if let Some(action) = action {
+        let Some(text) = app.browsers.terms.get_mut(session).and_then(|s| s.paste_confirm.take()) else { return };
+        if action == pane_view::PASTE_ACTION {
+            if remember {
+                app.ui.terminal.confirm_multiline_paste = false;
+            }
+            app.browsers.terms.paste(&mut app.client, session, &text, true);
         }
+        ctx.data_mut(|d| d.remove::<bool>(state));
         app.browsers.terms.focus = Some(session);
     }
 }
@@ -1327,7 +1335,7 @@ pub(crate) fn session_view(ui: &mut egui::Ui, app: &mut YaacApp, session: u64, a
         });
     }
     exited_banner(ui, app, session, area);
-    paste_question(ui, app, session, area);
+    paste_dialog(ui.ctx(), app, session);
 }
 
 /// A side-pane Terminal tab: its controls and the shell's grid.

@@ -233,6 +233,7 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("term-panel-open", "term"),
     ("term-panel-open@hover", "term"),
     ("term-panel-open@search", "term"),
+    ("term-panel-open@paste", "term"),
     ("term-panel-maximised", "term"),
     ("term-panel-fullchat", "term"),
     ("term-panel-rename", "term"),
@@ -594,6 +595,11 @@ fn setup(app: &mut YaacApp, id: &str) {
                 ..Default::default()
             };
             crate::ux_side::set_forced(vec![(anchor.to_owned(), state)]);
+        }
+        "term-panel-open@paste" => {
+            let key = threads::orchestrator();
+            let id = app.browsers.terms.panels[&key].active;
+            app.browsers.terms.get_mut(id).unwrap().paste_confirm = Some("one\ntwo\nthree".into());
         }
         "term-panel-open@search" => {
             let key = threads::orchestrator();

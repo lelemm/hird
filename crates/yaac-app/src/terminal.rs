@@ -992,6 +992,80 @@ mod tests {
         assert_eq!(hub.terminal_input(stream), b"ls\rrm -rf build\r");
     }
 
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn pane_terminal_paste_requires_explicit_activation_and_queues_bytes_once() {
+        use egui::{Event, Key, Modifiers, PointerButton};
+        use yaac_core::pane_view as view;
+
+        for decision in ["cancel", "keyboard", "pointer"] {
+            let ctx = egui::Context::default();
+            let mut app = crate::app::tests::demo_app(&ctx);
+            let key = threads::orchestrator();
+            let id = app.browsers.terms.insert(&key, None, "/work".into());
+            app.browsers.terms.detach_demo(id);
+            app.ui.terminal.confirm_multiline_paste = true;
+            let input = "one\r\ntwo\n";
+            app.browsers.terms.paste(&mut app.client, id, input, false);
+            let grid = crate::terminal_ui::widget_id(id);
+            let base = egui::Id::unique(("ux-dialog", view::PASTE_DIALOG));
+            let cancel = base.with("action.cancel");
+            let approve = base.with("action.paste");
+            let frame = |app: &mut crate::app::YaacApp, events| {
+                let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+                    ux_paste_frame(ui, app, id, grid);
+                });
+                out.textures_delta.clear();
+            };
+            let key = |key| [true, false].into_iter().map(|pressed| Event::Key {
+                key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE,
+            }).collect();
+            let session = |app: &crate::app::YaacApp| {
+                let s = app.browsers.terms.get(id).unwrap();
+                (s.paste_confirm.is_some(), s.queued.clone())
+            };
+
+            ctx.memory_mut(|m| m.request_focus(grid));
+            frame(&mut app, vec![]);
+            frame(&mut app, vec![]);
+            assert!(ctx.memory(|m| m.has_focus(cancel)));
+            assert_eq!(session(&app), (true, vec![]));
+            frame(&mut app, key(Key::Tab));
+            frame(&mut app, key(Key::Space)); // Don't ask again.
+            frame(&mut app, key(Key::Tab));
+            assert!(ctx.memory(|m| m.has_focus(approve)));
+            frame(&mut app, key(Key::Enter));
+            assert_eq!(session(&app), (true, vec![]), "bare Enter cannot send the paste");
+
+            match decision {
+                "cancel" => frame(&mut app, key(Key::Escape)),
+                "keyboard" => frame(&mut app, key(Key::Space)),
+                "pointer" => {
+                    let pos = crate::ux_dialog::part_rect(&ctx, view::PASTE_DIALOG, "action.paste").unwrap().center();
+                    frame(&mut app, vec![Event::PointerMoved(pos)]);
+                    for pressed in [true, false] {
+                        frame(&mut app, vec![Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }]);
+                    }
+                }
+                _ => unreachable!(),
+            }
+            let bytes: &[u8] = if decision == "cancel" { b"" } else { b"one\rtwo\r" };
+            assert_eq!(session(&app), (false, bytes.to_vec()));
+            assert_eq!(app.ui.terminal.confirm_multiline_paste, decision == "cancel");
+            frame(&mut app, vec![]);
+            assert_eq!(session(&app), (false, bytes.to_vec()), "a later frame cannot dispatch the paste again");
+            assert!(ctx.memory(|m| m.has_focus(grid)));
+        }
+    }
+
+    #[cfg(feature = "desktop")]
+    fn ux_paste_frame(ui: &mut egui::Ui, app: &mut crate::app::YaacApp, id: u64, grid: egui::Id) {
+        let ctx = ui.ctx();
+        ui.interact(ui.max_rect(), grid, egui::Sense::click());
+        crate::terminal_ui::paste_dialog(ctx, app, id);
+        crate::ux_dialog::end_pass(ctx);
+    }
+
     #[test]
     fn input_beyond_the_credit_waits_for_more() {
         let (mut client, hub, mut b, key) = rig();
