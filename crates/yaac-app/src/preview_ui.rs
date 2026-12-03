@@ -315,7 +315,6 @@ pub(crate) fn layout(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, k
         }
         let mut page = full;
         page.min = egui::pos2(x, ui.max_rect().top() + text::CAPTION.line);
-        ui.painter().vline(x, page.y_range(), egui::Stroke::new(1., app.p.border));
         let mut chat = full;
         chat.max.x = x;
         (page, Some(chat))
