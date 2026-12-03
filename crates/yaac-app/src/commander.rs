@@ -203,7 +203,8 @@ pub(crate) fn dispatch(app: &mut YaacApp, ctx: &egui::Context) {
     // Ctrl+V arrives as a key (`clipboard_shortcuts` is off): see `YaacApp::paste`.
     let paste = !in_terminal && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::V) || i.consume_key(Modifiers::NONE, Key::Paste) || (cfg!(windows) && i.consume_key(Modifiers::SHIFT, Key::Insert)));
     if paste {
-        app.paste(ctx);
+        // Read when the shortcuts act (`YaacApp::run_shortcuts`), for the field that takes it then.
+        app.ui.paste_pending = true;
     }
     // A dialog owns the keyboard: no window key reaches what is under it.
     if crate::ux_dialog::any_open(ctx) {
@@ -282,12 +283,22 @@ pub(crate) fn dispatch(app: &mut YaacApp, ctx: &egui::Context) {
 /// Runs the commands the dispatcher matched this pass, at its end — or none of them, when a
 /// dialog owns the input by then (`owned`: one this pass's clicks opened or brought on
 /// screen): those keys were the dialog's.
-pub(crate) fn run_pending(app: &mut YaacApp, ctx: &egui::Context, owned: bool, actions: &mut Vec<Action>) {
+///
+/// `late`: at the pass's end, after its clicks. Each command then resolves its target as it is
+/// now — the thread (in `run`), the request card focused now rather than at the pass's start —
+/// and stands down when a click put the caret in a field (or a terminal) its chord does not
+/// work in: there the key was the field's.
+pub(crate) fn run_pending(app: &mut YaacApp, ctx: &egui::Context, owned: bool, late: bool, actions: &mut Vec<Action>) {
     let pending = std::mem::take(&mut app.ui.pending_commands);
     if owned {
         return;
     }
+    let (in_text, in_terminal) = (ctx.text_edit_focused(), crate::terminal_ui::focused(ctx));
     for (cmd, type_after, card) in pending {
+        let card = if late { app.ui.card_focus.clone() } else { card };
+        if late && ((in_text && !type_after) || (in_terminal && !app.ui.bindings.works_in_terminal(cmd))) {
+            continue;
+        }
         if cmd == Cmd::Commander && let Some(palette) = app.ui.commander.take() {
             palette.return_focus(ctx);
             continue;
@@ -999,7 +1010,7 @@ mod tests {
             let mut output = ctx.run_ui(egui::RawInput { screen_rect, events, ..egui::RawInput::default() }, |ui| {
                 let mut actions = Vec::new();
                 dispatch(&mut app, ui.ctx());
-                run_pending(&mut app, ui.ctx(), false, &mut actions);
+                run_pending(&mut app, ui.ctx(), false, false, &mut actions);
                 show(ui.ctx(), &mut app, &mut actions);
                 assert!(actions.is_empty());
             });

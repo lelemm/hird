@@ -20,7 +20,7 @@ pub(super) fn frame(app: &mut YaacApp, ctx: &egui::Context, mut events: Vec<Even
     let screen_rect = Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 800.0)));
     let mut out = ctx.run_ui(egui::RawInput { screen_rect, events, ..Default::default() }, |ui| {
         dispatch(app, ui.ctx());
-        run_pending(app, ui.ctx(), false, actions);
+        run_pending(app, ui.ctx(), false, false, actions);
         show(ui.ctx(), app, actions);
     });
     out.textures_delta.clear();

@@ -186,6 +186,8 @@ pub(crate) struct UiState {
     /// ([`YaacApp::run_shortcuts`]): each with whether it may put the caret in a composer, and
     /// the request card that had the focus.
     pub pending_commands: Vec<(yaac_core::commands::Cmd, bool, Option<ItemId>)>,
+    /// The paste chord was pressed this pass: the clipboard is read when the shortcuts act.
+    pub paste_pending: bool,
     /// The Archive confirmation (D111).
     pub archive: Option<yaac_core::thread_menu::ArchiveDialog>,
     /// **Update now**'s confirmation, while turns would be interrupted.
@@ -421,6 +423,7 @@ impl UiState {
             scene_dialog: None,
             carried_modifiers: None,
             pending_commands: Vec::new(),
+            paste_pending: false,
             archive: None,
             update_now: None,
             bulk_archive: None,
@@ -1360,10 +1363,19 @@ impl YaacApp {
     /// pass's input they act at once; with one they **act at the pass's end**, once its clicks
     /// have taken effect: if a dialog is requested or painted by then (one a click opened, or
     /// brought on screen), the keys were the dialog's and do nothing.
-    pub(crate) fn run_shortcuts(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
+    ///
+    /// Every one resolves its target when it acts (`late`: at the pass's end), never from what
+    /// was current when its key was taken: the tab switcher the selected thread, a command the
+    /// thread, the focused request card and whether the caret is now in a field; a paste the
+    /// field or composer it goes to.
+    pub(crate) fn run_shortcuts(&mut self, ctx: &egui::Context, late: bool, actions: &mut Vec<Action>) {
         let owned = !self.requested_dialogs().is_empty() || crate::ux_dialog::shown_this_pass(ctx);
-        crate::preview_ui::switch_apply(self, owned);
-        crate::commander::run_pending(self, ctx, owned, actions);
+        // A paste reads the clipboard for whatever takes it now — a dialog's field included.
+        if std::mem::take(&mut self.ui.paste_pending) {
+            self.paste(ctx);
+        }
+        crate::preview_ui::switch_apply(self, ctx, owned);
+        crate::commander::run_pending(self, ctx, owned, late, actions);
     }
 }
 
@@ -3028,7 +3040,7 @@ impl YaacApp {
     pub(crate) fn paste(&mut self, ctx: &egui::Context) {
         let focused = ctx.memory(|m| m.focused());
         // Under a dialog nothing is attached to the composer: text goes to the focused field.
-        let into = self.open_composer().filter(|d| !crate::ux_dialog::any_open(ctx) && (focused.is_none() || focused == Some(crate::composer::composer_id(d))));
+        let into = self.open_composer().filter(|d| !crate::ux_dialog::any_open(ctx) && self.requested_dialogs().is_empty() && (focused.is_none() || focused == Some(crate::composer::composer_id(d))));
         self.paste_into(into);
     }
 
@@ -3405,7 +3417,7 @@ impl YaacApp {
             // Without a click in this pass's input nothing drawn can change who owns the keys:
             // the shortcuts act now (with a click they act at the pass's end).
             if !ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::PointerButton { .. }))) {
-                self.run_shortcuts(&ctx, &mut actions);
+                self.run_shortcuts(&ctx, false, &mut actions);
             }
             // A shortcut may have brought a dialog on screen (a terminal panel whose paste is
             // pending): from here the rest of the input is that dialog's.
@@ -3499,7 +3511,7 @@ impl YaacApp {
         self.apply(actions);
         // The shortcuts of this pass act now that its clicks have taken effect.
         let mut later = Vec::new();
-        self.run_shortcuts(&ctx, &mut later);
+        self.run_shortcuts(&ctx, true, &mut later);
         self.apply(later);
         self.persist_prefs();
     }
@@ -4850,6 +4862,29 @@ pub(crate) mod tests {
         assert_eq!(app.ui.search, "b", "Search has its letter");
     }
 
+    /// Review 2, round 11 (documentation, ignored): the original three batches, each a
+    /// whole click and a letter in one frame (move, press, release, text), alternating
+    /// composer, Search, composer. egui does not give a letter to a field a click focused in
+    /// the same frame: on `main` (plain egui order, no gate), on 91016cc (stage 2) and here
+    /// the composer and Search both end empty. The bar for same-frame click-and-type is "no
+    /// worse than main"; a human's press and release are frames apart
+    /// (`alternating_clicks_and_typing_in_consecutive_frames_keep_every_letter`).
+    #[test]
+    #[ignore = "documents egui's own same-frame behaviour, identical on main"]
+    fn same_frame_click_and_type_is_egui_s_own_behaviour() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        let (d, composer, search) = composer_and_search(&ctx, &mut app);
+        for (at, t) in [(composer, "a"), (search, "b"), (composer, "c")] {
+            raw(&ctx, &mut app, vec![egui::Event::PointerMoved(at), button(at, true), button(at, false), egui::Event::Text(t.into())]);
+        }
+        for _ in 0..6 {
+            raw(&ctx, &mut app, vec![]);
+        }
+        assert_eq!(app.client.draft(&d).map(|x| x.text.clone()).as_deref(), Some(""), "as on main");
+        assert_eq!(app.ui.search, "", "as on main");
+    }
+
     /// Review 2, round 9: three click-and-type pairs in consecutive frames, alternating fields
     /// (a press, then its release with a letter): every letter reaches the field clicked
     /// before it.
@@ -4950,6 +4985,62 @@ pub(crate) mod tests {
         raw(&ctx, &mut app, vec![]);
         assert_eq!(app.client.state.selected_thread(), Some(&fix), "fix stays open");
         assert_eq!(app.ui.list_sel.len(), 4, "the range fix…parser is selected");
+    }
+
+    /// Review 2, round 11: a shortcut acting after a click acts on the click's target. Fix
+    /// and parser each have two full-screen tabs (fix on its first, parser on its first);
+    /// a click on the parser row with Ctrl+Tab in its release batch selects parser and cycles
+    /// parser's tabs — not fix's — exactly as Ctrl+Tab one frame later does.
+    #[test]
+    fn a_shortcut_after_a_click_acts_on_the_clicks_target() {
+        for same_batch in [true, false] {
+            let ctx = egui::Context::default();
+            let mut app = demo_app(&ctx);
+            let (fix, parser) = (threads::fix(), threads::parser());
+            let mut tabs = Vec::new();
+            for key in [&fix, &parser] {
+                let first = app.browsers.insert(key);
+                let second = app.browsers.insert(key);
+                app.browsers.select(key, first);
+                app.browsers.set_full_screen(key, true);
+                tabs.push((first, second));
+            }
+            app.apply(vec![Action::Open(fix.clone())]);
+            keys(&ctx, &mut app, vec![]);
+            keys(&ctx, &mut app, vec![]);
+            let at = app.ui.list_rows.iter().find(|(k, _)| *k == parser).map(|(_, r)| r.center()).expect("the parser row");
+            let tab = egui::Event::Key { key: Key::Tab, physical_key: None, pressed: true, repeat: false, modifiers: CTRL };
+            raw(&ctx, &mut app, vec![egui::Event::PointerMoved(at), button(at, true)]);
+            if same_batch {
+                raw(&ctx, &mut app, vec![button(at, false), tab]);
+            } else {
+                raw(&ctx, &mut app, vec![button(at, false)]);
+                raw(&ctx, &mut app, vec![tab]);
+            }
+            raw(&ctx, &mut app, vec![]);
+            assert_eq!(app.client.state.selected_thread(), Some(&parser), "parser is selected");
+            let active = |k: &ThreadKey| app.browsers.areas[k].active;
+            assert_eq!((active(&fix), active(&parser)), (tabs[0].0, tabs[1].1), "fix keeps its tab, parser's cycles (same batch: {same_batch})");
+        }
+    }
+
+    /// Review 2, round 11 (the audit): a command that acts after a click resolves its thread
+    /// when it acts. A click on the parser row with F2 (Rename) in its release batch renames
+    /// parser — the thread the click selected — not fix.
+    #[test]
+    fn a_command_after_a_click_resolves_its_thread_when_it_acts() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        let (fix, parser) = (threads::fix(), threads::parser());
+        app.apply(vec![Action::Open(fix)]);
+        keys(&ctx, &mut app, vec![]);
+        keys(&ctx, &mut app, vec![]);
+        let at = app.ui.list_rows.iter().find(|(k, _)| *k == parser).map(|(_, r)| r.center()).expect("the parser row");
+        raw(&ctx, &mut app, vec![egui::Event::PointerMoved(at), button(at, true)]);
+        raw(&ctx, &mut app, vec![button(at, false), press(Key::F2, Modifiers::NONE)]);
+        raw(&ctx, &mut app, vec![]);
+        assert_eq!(app.client.state.selected_thread(), Some(&parser));
+        assert_eq!(app.ui.rename.as_ref().map(|(k, _)| k), Some(&parser), "Rename is for parser");
     }
 
     /// Review 2, round 6: the pass a dialog closes in is still its own. One batch with Esc (it
@@ -5253,7 +5344,7 @@ pub(crate) mod tests {
             let mut actions = Vec::new();
             let mut out = ctx.run_ui(input, |ui| {
                 app.keyboard(ui.ctx());
-                app.run_shortcuts(ui.ctx(), &mut actions);
+                app.run_shortcuts(ui.ctx(), false, &mut actions);
             });
             out.textures_delta.clear();
             app.apply(actions);
