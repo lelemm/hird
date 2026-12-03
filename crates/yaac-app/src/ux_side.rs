@@ -1111,10 +1111,9 @@ pub(crate) fn menu_keys(ui: &mut Ui, id: egui::Id, enabled: &[bool], checked: Op
     let stored: Option<(Option<usize>, u64)> = ui.data(|d| d.get_temp(key));
     let (mut cur, last) = stored.unwrap_or((None, 0));
     let mut by_keys = ui.data(|d| d.get_temp::<bool>(id.with("by-keys"))).unwrap_or(false);
-    let opening = stored.is_none() || last + 1 < pass;
-    let opened_by_activation = opening && ui.ctx().read_response(trigger).is_some_and(|response| {
-        response.clicked() && !response.clicked_by(egui::PointerButton::Primary)
-    });
+    let activation = ui.ctx().read_response(trigger).filter(|response| response.clicked());
+    let opening = activation.is_some() || stored.is_none() || last + 1 < pass;
+    let opened_by_activation = activation.is_some_and(|response| !response.clicked_by(egui::PointerButton::Primary));
     if opening {
         // Let go of the trigger so Enter presses only the row. Esc gives it back.
         cur = checked.or_else(|| enabled.iter().position(|e| *e));

@@ -593,6 +593,8 @@ mod tests {
         assert!(screen.ctx.memory(|memory| memory.has_focus(trigger)));
 
         screen.key(Key::Enter);
+        assert_eq!(screen.app.ui.menu, Some(Menu::Preference(SettingId::VoiceLanguage)));
+        assert_eq!(screen.app.ui.prefs().voice_language, *last);
         screen.key(Key::Home);
         screen.key(Key::Enter);
         assert!(screen.app.ui.prefs().voice_language.is_empty());
