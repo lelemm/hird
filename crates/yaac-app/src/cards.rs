@@ -384,6 +384,8 @@ fn command_details(ui: &mut egui::Ui, v: &View<'_>, approval: &yaac_protocol::Ap
     if let Some(command) = &approval.command {
         if let Some(warning) = requests::command_warning(command, approval.cwd.as_ref().map(|p| p.as_str()), project) {
             ui.horizontal(|ui| {
+                // One caption line, 16 high.
+                ui.set_height(text::CAPTION.line);
                 ui.spacing_mut().item_spacing.x = space::XS;
                 let (slot, _) = ui.allocate_exact_size(egui::Vec2::splat(row::SLOT), egui::Sense::hover());
                 crate::ux::glyph(ui.painter(), slot.center(), text::CAPTION.size, icon::WARNING, p.needs);
@@ -401,6 +403,8 @@ fn command_details(ui: &mut egui::Ui, v: &View<'_>, approval: &yaac_protocol::Ap
             ui.set_width(ui.available_width());
             // Mono 13 on 20 lines: 8 + 20 + 8 for a one-line command.
             let job = egui::text::LayoutJob::single_section(shown, egui::TextFormat { font_id: theme::mono(text::MONO.size), color: p.text, line_height: Some(text::MONO.line), ..Default::default() });
+            // Show all sits right under the third line, inside the plate's 8.
+            ui.spacing_mut().item_spacing.y = 0.0;
             ui.add(egui::Label::new(job).wrap());
             if long {
                 let label = if open { "Show fewer lines".to_owned() } else { format!("Show all {} lines", lines.len()) };
@@ -426,9 +430,17 @@ fn command_details(ui: &mut egui::Ui, v: &View<'_>, approval: &yaac_protocol::Ap
         crate::markdown::copy_button(ui, &p, fr.response.rect, command, egui::Id::unique(("approval-copy", id)));
     }
     if let Some(explanation) = &approval.command_explanation {
-        ui.label(widgets::secondary(requests::EXPLANATION_LABEL, &p));
-        ui.label(egui::RichText::new(explanation).font(theme::ui(text::UI.size)).color(p.text));
+        // Its label on a caption 16 line, then the explanation on UI 20 lines.
+        role_label(ui, requests::EXPLANATION_LABEL, text::CAPTION, p.text2);
+        role_label(ui, explanation, text::UI, p.text);
     }
+}
+
+/// Text in a type role on that role's lines, wrapped to the width.
+fn role_label(ui: &mut egui::Ui, text: &str, role: yaac_core::design::Type, color: egui::Color32) -> egui::Response {
+    let mut job = egui::text::LayoutJob::single_section(text.to_owned(), egui::TextFormat { font_id: crate::ux::font(role), color, line_height: Some(role.line), ..Default::default() });
+    job.wrap.max_width = ui.available_width();
+    ui.add(egui::Label::new(job).wrap())
 }
 
 fn body_summary(ui: &mut egui::Ui, v: &View<'_>, r: &RequestItem, perm: Option<&permission::PermissionRequest>) {
