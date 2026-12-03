@@ -335,6 +335,7 @@ pub(crate) fn layout(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, k
         ui.ctx().request_repaint();
     }
     let below = egui::Rect::from_min_max(egui::pos2(pane.left(), strip.bottom()), pane.max);
+    crate::anchors::region(ui.ctx(), "pane", if area.tabs_full_screen() && area.chat { strip } else { pane });
     tab_switch_overlay(ui.ctx(), app, key);
     if area.tabs_full_screen() && area.chat {
         return Some(below);

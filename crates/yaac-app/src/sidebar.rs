@@ -439,6 +439,7 @@ pub(crate) fn floating_notice(ui: &egui::Ui, app: &mut YaacApp, at: egui::Pos2, 
             ui.interact(message_rect, ui.scope_id().with("details"), Sense::hover()).on_hover_text(reason);
         }
         ui.painter().galley(pos, g, p.text2);
+        crate::anchors::region(ui.ctx(), "sidebar-notice", rect);
         ux_side::record_visible(ui, "sidebar.notice", crate::anchors::Anchor { visual: rect, hit: None, text: Some(message_rect) });
     });
 }

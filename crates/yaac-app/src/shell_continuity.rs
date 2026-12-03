@@ -3,7 +3,7 @@
 //! before — the same [`Action`] or the same state change. Controls are found by their anchor
 //! (the ids the screenshots record), so a test follows the control wherever it is drawn.
 
-use egui::{Event, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, vec2};
+use egui::{Event, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, Vec2, vec2};
 use yaac_core::agents::{PanelInput, PanelMode};
 use yaac_core::demo::{Scene, threads};
 
@@ -618,4 +618,140 @@ fn a_wrapped_transcript_link_has_multiple_hits_and_one_focus_stop() {
     assert_eq!(at(), Some(first));
     key(&ctx, &mut app, Key::Tab, Modifiers::NONE);
     assert_eq!(at(), Some(hit(&ctx, "transcript.link.1")));
+}
+
+fn narrow_frame(ctx: &egui::Context, app: &mut YaacApp, events: Vec<Event>) {
+    let size = Vec2::from(crate::DESKTOP_MIN_INNER_SIZE);
+    window_frame(ctx, app, RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)), events, ..Default::default() });
+}
+
+fn narrow_fixture(ctx: &egui::Context, scene: &str) -> YaacApp {
+    let mut app = app(ctx);
+    crate::screenshot::setup(&mut app, &format!("{scene}@e-pane"));
+    for _ in 0..7 {
+        app.pump_demo();
+        narrow_frame(ctx, &mut app, Vec::new());
+    }
+    app
+}
+
+/// A full hit belongs to its owner and receives the click outside any neighbouring surface.
+fn narrow_hit(ctx: &egui::Context, id: &str) -> Rect {
+    let hit = anchors::snapshot(ctx).get(id).and_then(|a| a.hit).unwrap_or_else(|| panic!("{id} has no hit"));
+    let regions = anchors::regions(ctx);
+    let chat = &regions["chat"];
+    assert!(chat.contains_rect(hit), "{id} exceeds chat {chat:?}: {hit:?}");
+    assert!(!regions["pane"].intersect(hit).is_positive(), "{id} is behind the pane");
+    assert!(!regions["sidebar"].intersect(hit).is_positive(), "{id} is behind the sidebar");
+    hit
+}
+
+fn narrow_click(ctx: &egui::Context, app: &mut YaacApp, at: Pos2) {
+    narrow_frame(ctx, app, vec![Event::PointerMoved(at)]);
+    for pressed in [true, false] {
+        narrow_frame(ctx, app, vec![Event::PointerButton {
+            pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE,
+        }]);
+    }
+    for _ in 0..3 {
+        narrow_frame(ctx, app, Vec::new());
+    }
+}
+
+#[test]
+fn narrow_pane_attachments_keep_retry_and_removal_reachable() {
+    use yaac_core::attachments::{DraftRef, Upload};
+
+    let ctx = egui::Context::default();
+    let mut app = narrow_fixture(&ctx, "38");
+    let thread = threads::billing();
+    let draft = DraftRef::Thread(thread.clone());
+    let attachments = |app: &YaacApp| app.client.state.drafts[&thread].attachments.clone();
+    let before = app.ui.applied.len();
+    assert!(matches!(attachments(&app)[1].upload, Upload::Failed { .. }));
+    let retry = narrow_hit(&ctx, "composer.attachment.3.retry");
+    let remove = narrow_hit(&ctx, "composer.attachment.3.remove");
+    assert_eq!(retry.height(), yaac_core::design::control::HEIGHT);
+    assert_eq!(remove.size(), Vec2::splat(yaac_core::design::row::ICON_HIT));
+    narrow_click(&ctx, &mut app, retry.center());
+    assert_eq!(since(&app, before).iter().filter(|action| matches!(action, Action::RetryAttachment(d, 3) if *d == draft)).count(), 1);
+    assert!(!matches!(attachments(&app)[1].upload, Upload::Failed { .. }));
+
+    let before = app.ui.applied.len();
+    narrow_click(&ctx, &mut app, narrow_hit(&ctx, "composer.attachment.3.remove").center());
+    assert_eq!(since(&app, before).iter().filter(|action| matches!(action, Action::RemoveAttachment(d, 3) if *d == draft)).count(), 1);
+    let map = yaac_core::attention::AttentionMap::compute(&app.client.state);
+    assert!(matches!(yaac_core::header::composer(&app.client.state, &map, &thread), yaac_core::header::ComposerView::Shown { blocked: None, .. }));
+    assert_eq!(attachments(&app).iter().map(|a| a.id).collect::<Vec<_>>(), [2]);
+
+    let ctx = egui::Context::default();
+    let mut app = narrow_fixture(&ctx, "19");
+    let key = threads::fix();
+    assert!(app.client.state.drafts[&key].attachments.iter().any(|a| a.id == 2));
+    narrow_click(&ctx, &mut app, narrow_hit(&ctx, "composer.attachment.2.remove").center());
+    assert_eq!(app.client.state.drafts[&key].attachments.iter().map(|a| a.id).collect::<Vec<_>>(), [1]);
+}
+
+#[test]
+fn narrow_attachment_scroll_reaches_the_last_row_without_moving_the_composer_editor() {
+    let ctx = egui::Context::default();
+    let mut app = narrow_fixture(&ctx, "38@attachment-scroll");
+    let before = anchors::snapshot(&ctx);
+    let editor = crate::composer::composer_id(&yaac_core::attachments::DraftRef::Thread(threads::billing()));
+    let editor_before = ctx.read_response(editor).unwrap().rect;
+    let viewport = before["composer.attachments.viewport"].visual;
+    let gutter = narrow_hit(&ctx, "composer.attachments.scroll");
+    assert!(!before.contains_key("composer.attachment.6.remove"));
+    for i in 1..=3 {
+        let button = narrow_hit(&ctx, &format!("composer.attachment.{i}.remove"));
+        assert!(viewport.contains_rect(button));
+    }
+    narrow_click(&ctx, &mut app, egui::pos2(gutter.center().x, gutter.bottom() - 1.0));
+    let after = anchors::snapshot(&ctx);
+    assert_eq!(before["composer"].visual, after["composer"].visual);
+    assert_eq!(editor_before, ctx.read_response(editor).unwrap().rect);
+    assert_eq!(before["composer.actions"].visual, after["composer.actions"].visual);
+    assert_eq!(before["composer.attachments.viewport"].visual, after["composer.attachments.viewport"].visual);
+    narrow_click(&ctx, &mut app, narrow_hit(&ctx, "composer.attachment.6.remove").center());
+    assert_eq!(app.client.state.drafts[&threads::billing()].attachments.iter().map(|a| a.id).collect::<Vec<_>>(), [1, 2, 3, 4, 5]);
+}
+
+#[test]
+fn narrow_pane_cards_notices_and_attachments_stay_in_their_own_regions() {
+    const SCENES: &[&str] = &[
+        "01", "01e", "02", "02f", "04", "05", "05@answered", "05@choices", "05@elsewhere",
+        "05@expired", "05@pending", "05@submitted", "05@unknown", "10", "19", "20", "23",
+        "25", "25@actions", "25@budget", "26", "31", "34", "37", "38", "38@attachment-scroll",
+        "39", "39@large-paste", "40", "44", "46", "47", "48", "50", "60", "61", "62", "63",
+        "73", "74", "75", "80", "81", "82", "95", "96", "110", "111", "112", "120", "130",
+        "131", "133", "141", "150", "151", "152", "153", "154", "155", "156",
+    ];
+    let mut violations = Vec::new();
+    for theme in [crate::theme::ThemeChoice::Dark, crate::theme::ThemeChoice::Light] {
+        for scene in SCENES {
+            let ctx = egui::Context::default();
+            let mut app = narrow_fixture(&ctx, scene);
+            app.ui.theme = theme;
+            for _ in 0..4 { narrow_frame(&ctx, &mut app, Vec::new()); }
+            let regions = anchors::regions(&ctx);
+            assert!(regions.contains_key("pane"), "{scene} does not paint a pane");
+            for (id, anchor) in anchors::snapshot(&ctx) {
+                let Some(owner) = anchors::owner(&id, &regions) else { continue };
+                for (part, rect) in [("visual", Some(anchor.visual)), ("hit", anchor.hit), ("text", anchor.text)] {
+                    let Some(rect) = rect else { continue };
+                    if !regions[owner].expand(0.05).contains_rect(rect) {
+                        violations.push(format!("{scene} {id}.{part} {rect:?} exceeds {owner} {:?}", regions[owner]));
+                    }
+                    if part == "hit" && matches!(owner, "composer" | "chat") {
+                        for other in ["pane", "sidebar"] {
+                            if regions.get(other).is_some_and(|r| r.shrink(0.05).intersect(rect).is_positive()) {
+                                violations.push(format!("{scene} {id}.{part} {rect:?} is under {other}"));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(violations.is_empty(), "{}", violations.join("\n"));
 }

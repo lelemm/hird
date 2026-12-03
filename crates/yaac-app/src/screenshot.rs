@@ -147,6 +147,7 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("37@e-min", "attach-uploading"),
     ("37@e-pane", "attach-uploading"),
     ("38", "attach-unsupported"),
+    ("38@attachment-scroll", "attachment-scroll"),
     ("38@e-min", "attach-unsupported"),
     ("38@e-pane", "attach-unsupported"),
     ("39", "attach-unknown"),
@@ -580,7 +581,7 @@ impl Shots {
                         Some(sz) => [sz.x, sz.y],
                         None => [ctx.content_rect().width(), ctx.content_rect().height()],
                     };
-                    let json = crate::anchors::to_json(id, theme, viewport, egui::Pos2::ZERO, &found);
+                    let json = crate::anchors::to_json(id, theme, viewport, egui::Pos2::ZERO, &found, &crate::anchors::regions(ctx));
                     let path = file.with_extension("anchors.json");
                     match serde_json::to_string_pretty(&json).map_err(|e| e.to_string()).and_then(|t| std::fs::write(&path, t).map_err(|e| e.to_string())) {
                         Ok(()) => eprintln!("wrote {} ({} anchors)", path.display(), found.len()),
@@ -654,6 +655,15 @@ pub(crate) fn setup(app: &mut YaacApp, id: &str) {
         "05@choices" => Some("q1"),
         _ => None,
     };
+    if id == "38@attachment-scroll" {
+        setup(app, "38");
+        let draft = app.client.state.drafts.get_mut(&threads::billing()).expect("attachment fixture");
+        draft.attachments = (1..=6).map(|i| {
+            let name = format!("build-cache-from-the-integration-run-{i}.tar");
+            DemoHub::failed(i, &name, "The archive is larger than 512 MiB.")
+        }).collect();
+        return;
+    }
     if id == "39@large-paste" {
         setup(app, "39");
         let draft = yaac_core::attachments::DraftRef::Thread(threads::billing());

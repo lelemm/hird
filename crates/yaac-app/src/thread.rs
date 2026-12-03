@@ -60,6 +60,10 @@ pub(crate) fn composer_column(ui: &mut egui::Ui, preferred: f32, p: &Palette, co
     let margin = column_margin(ui.ctx());
     let width = chat_width(viewport, preferred, margin);
     let spacing = (viewport - width) * 0.5;
+    let bounds = ui.available_rect_before_wrap();
+    crate::anchors::region(ui.ctx(), "composer", bounds.intersect(Rect::from_min_max(
+        pos2(bounds.left() + spacing, bounds.top()), pos2(bounds.left() + spacing + width, bounds.bottom()),
+    )));
     // Top-aligned: a centred row would push its contents down by part of the row's minimum
     // height (13 in scene 02), and the composer must sit 8 under the transcript.
     let row = ui.with_layout(egui::Layout::left_to_right(egui::Align::Min), |ui| {

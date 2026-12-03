@@ -19,6 +19,7 @@ use crate::ux::Painted;
 static ON: AtomicBool = AtomicBool::new(false);
 
 type Map = BTreeMap<String, Anchor>;
+type Regions = BTreeMap<String, Rect>;
 
 /// The boxes of one anchor.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -50,7 +51,10 @@ pub(crate) fn enabled() -> bool {
 /// Starts a new frame or scene with no anchors from earlier painting.
 pub(crate) fn clear(ctx: &Context) {
     if enabled() {
-        ctx.data_mut(|d| d.remove::<Map>(key()));
+        ctx.data_mut(|d| {
+            d.remove::<Map>(key());
+            d.remove::<Regions>(regions_key());
+        });
     }
 }
 
@@ -98,6 +102,51 @@ pub(crate) fn snapshot(ctx: &Context) -> BTreeMap<String, Anchor> {
     ctx.data(|d| d.get_temp::<Map>(key())).unwrap_or_default()
 }
 
+fn regions_key() -> Id {
+    Id::unique("yaac-anchor-regions")
+}
+
+pub(crate) fn region(ctx: &Context, id: &'static str, rect: Rect) {
+    if enabled() && rect.is_finite() && rect.is_positive() {
+        ctx.data_mut(|d| d.get_temp_mut_or_default::<Regions>(regions_key()).insert(id.to_owned(), rect));
+    }
+}
+
+pub(crate) fn regions(ctx: &Context) -> Regions {
+    ctx.data(|d| d.get_temp::<Regions>(regions_key())).unwrap_or_default()
+}
+
+/// An overlay's popup is allowed to cross regions. Its launcher still belongs to its region.
+pub(crate) fn owner(id: &str, regions: &Regions) -> Option<&'static str> {
+    let owner = if id == "thread.title" || id == "agents.compact" || id.starts_with("titlebar.") {
+        "titlebar"
+    } else if id == "composer.attach.drop" {
+        "chat"
+    } else if id == "composer" || id.starts_with("composer.") {
+        if regions.contains_key("composer") { "composer" } else { "chat" }
+    } else if id.starts_with("transcript.") || id.starts_with("thread.") && !id.starts_with("thread.notice.") {
+        "chat"
+    } else if id.starts_with("thread.notice.") {
+        if regions.contains_key("composer") { "composer" } else { "chat" }
+    } else if id == "timeline" || id.starts_with("timeline.cell.") {
+        "chat"
+    } else if id == "sidebar.move.ghost" {
+        return None;
+    } else if id.starts_with("sidebar.") || id == "shell.sidebar" {
+        if regions.contains_key("sidebar-notice") &&
+            matches!(id, "sidebar.notice" | "sidebar.move.undo" | "sidebar.move.dismiss" | "sidebar.report.dismiss") {
+            "sidebar-notice"
+        } else {
+            "sidebar"
+        }
+    } else if id.starts_with("pane.") {
+        "pane"
+    } else {
+        return None;
+    };
+    regions.contains_key(owner).then_some(owner)
+}
+
 fn r(v: Rect, origin: egui::Pos2) -> Value {
     let q = |x: f32| (f64::from(x) * 100.0).round() / 100.0;
     json!([q(v.min.x - origin.x), q(v.min.y - origin.y), q(v.width()), q(v.height())])
@@ -105,7 +154,7 @@ fn r(v: Rect, origin: egui::Pos2) -> Value {
 
 /// The file's content: `{scene, theme, viewport: [w, h], anchors: {id: {visual, hit?, text?}}}`,
 /// boxes `[x, y, w, h]` from `origin`.
-pub(crate) fn to_json(scene: &str, theme: &str, viewport: [f32; 2], origin: egui::Pos2, map: &BTreeMap<String, Anchor>) -> Value {
+pub(crate) fn to_json(scene: &str, theme: &str, viewport: [f32; 2], origin: egui::Pos2, map: &BTreeMap<String, Anchor>, regions: &Regions) -> Value {
     let clip = Rect::from_min_size(origin, egui::vec2(viewport[0], viewport[1]));
     let anchors: serde_json::Map<String, Value> = map
         .iter()
@@ -122,7 +171,15 @@ pub(crate) fn to_json(scene: &str, theme: &str, viewport: [f32; 2], origin: egui
             Some((id.clone(), Value::Object(o)))
         })
         .collect();
-    json!({ "scene": scene, "theme": theme, "viewport": viewport, "anchors": anchors })
+    let boxes: serde_json::Map<String, Value> = regions.iter()
+        .filter_map(|(id, rect)| {
+            let rect = rect.intersect(clip);
+            rect.is_positive().then(|| (id.clone(), r(rect, origin)))
+        }).collect();
+    let owners: serde_json::Map<String, Value> = anchors.keys().filter_map(|id| {
+        owner(id, regions).filter(|owner| boxes.contains_key(*owner)).map(|owner| (id.clone(), json!(owner)))
+    }).collect();
+    json!({ "scene": scene, "theme": theme, "viewport": viewport, "anchors": anchors, "regions": boxes, "regionOwners": owners })
 }
 
 #[cfg(test)]
@@ -148,7 +205,7 @@ mod tests {
         let snapshot = snapshot(&ctx);
         assert!(!snapshot.contains_key("stale"));
         assert!(!snapshot.contains_key("edge"));
-        let json = to_json("test", "light", [50.0, 50.0], view.min, &snapshot);
+        let json = to_json("test", "light", [50.0, 50.0], view.min, &snapshot, &Regions::new());
         assert_eq!(json["anchors"].as_object().unwrap().len(), 1);
         assert_eq!(json["anchors"]["clipped"]["visual"], serde_json::json!([45.0, 0.0, 5.0, 20.0]));
     }
@@ -158,7 +215,7 @@ mod tests {
         let mut m = BTreeMap::new();
         let a = Anchor { visual: Rect::from_min_size(pos2(34.0, 44.5), vec2(280.0, 48.0)), hit: None, text: Some(Rect::from_min_size(pos2(70.0, 50.0), vec2(100.25, 17.0))) };
         m.insert("sheet.rows.sidebar-row.rest".to_owned(), a);
-        let v = to_json("ux-states-rows", "dark", [1280.0, 800.0], pos2(10.0, 20.0), &m);
+        let v = to_json("ux-states-rows", "dark", [1280.0, 800.0], pos2(10.0, 20.0), &m, &Regions::new());
         assert_eq!(v["scene"], "ux-states-rows");
         assert_eq!(v["viewport"], json!([1280.0, 800.0]));
         let a = &v["anchors"]["sheet.rows.sidebar-row.rest"];

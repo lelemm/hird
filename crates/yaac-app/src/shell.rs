@@ -34,6 +34,7 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, now
     let side_w = app.ui.sidebar.shown(narrow);
     let strip = side_w <= yaac_core::strip::STRIP_WIDTH;
     let side = egui::Rect::from_min_max(full.min, egui::pos2(full.left() + side_w, full.bottom()));
+    crate::anchors::region(ui.ctx(), "sidebar", side);
     let panel = selected.as_ref().and_then(|k| agents_panel(&app.client.state, map, k)).filter(|p| p.all().next().is_some());
     let pane = selected.as_ref().is_some_and(|k| app.browsers.areas.contains_key(k));
     let docked = panel.is_some() && app.ui.panel == PanelMode::Docked && !narrow;
@@ -168,6 +169,7 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, now
     let preview_target = |app: &YaacApp| selected.as_ref().and_then(|key| app.ui.dock_preview.target(key)).cloned();
     let drawn_target = preview_target(app);
     let content = if selected.is_some() { below(center) } else { center };
+    crate::anchors::region(ui.ctx(), "chat", below(text_region));
     let previewing = ui.scope_builder(egui::UiBuilder::new().max_rect(content).id_salt("center"), |ui| {
         ui.set_clip_rect(content);
         match app.client.state.selection.clone() {

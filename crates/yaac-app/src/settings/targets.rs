@@ -1774,6 +1774,7 @@ mod tests {
                     [viewport.x, viewport.y],
                     egui::Pos2::ZERO,
                     &crate::anchors::snapshot(&self.ctx),
+                    &crate::anchors::regions(&self.ctx),
                 )
                 .to_string();
                 for secret in &self.canaries {

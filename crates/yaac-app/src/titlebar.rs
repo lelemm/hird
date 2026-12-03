@@ -55,6 +55,7 @@ pub(crate) fn drag_area(ui: &mut egui::Ui, full: Rect) {
 /// The three window buttons at the top right (glyphs of the icon table, 32 hit areas), and
 /// the resize edges.
 pub(crate) fn buttons(ui: &mut egui::Ui, full: Rect, p: &Palette) {
+    crate::anchors::region(ui.ctx(), "titlebar", full.with_max_y(full.top() + HEIGHT));
     let ctx = ui.ctx().clone();
     let maximized = ui.input(|i| i.viewport().maximized.unwrap_or(false));
     let button = |i: usize, id: &str, tip: &str, glyph: char| -> bool {
