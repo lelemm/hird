@@ -1,0 +1,242 @@
+import assert from "node:assert/strict";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { test } from "node:test";
+import { Persistence, type AppendIo } from "../src/util/persist.js";
+
+function gate() {
+  let resolve!: () => void;
+  let reject!: (error: Error) => void;
+  const promise = new Promise<void>((yes, no) => { resolve = yes; reject = no; });
+  return { promise, resolve, reject };
+}
+
+/** A crash keeps only the bytes covered by a completed sync. */
+class FakeDisk implements AppendIo {
+  readonly written = new Map<number, Buffer>();
+  readonly durable = new Map<number, Buffer>();
+  readonly syncing: Array<{ fd: number; sync: ReturnType<typeof gate> }> = [];
+  private nextSync?: () => void;
+  maxWrite = Infinity;
+  failAfterFirst = false;
+  private writes = 0;
+  draining = false;
+
+  async append(fd: number, bytes: Buffer): Promise<number> {
+    if (this.writes++ > 0 && this.failAfterFirst) throw Object.assign(new Error("disk full"), { code: "ENOSPC" });
+    const accepted = bytes.subarray(0, this.maxWrite);
+    this.written.set(fd, Buffer.concat([this.written.get(fd) ?? Buffer.alloc(0), accepted]));
+    return accepted.length;
+  }
+
+  async sync(fd: number): Promise<void> {
+    const covered = this.written.get(fd) ?? Buffer.alloc(0);
+    const sync = gate();
+    this.syncing.push({ fd, sync });
+    this.nextSync?.();
+    if (this.draining) sync.resolve();
+    await sync.promise;
+    this.durable.set(fd, covered);
+  }
+
+  releaseAll(): void {
+    this.draining = true;
+    for (const { sync } of this.syncing) sync.resolve();
+  }
+
+  async waitForSync(index: number) {
+    while (this.syncing.length <= index) {
+      await new Promise<void>((resolve) => { this.nextSync = resolve; });
+    }
+    return this.syncing[index]!;
+  }
+}
+
+function fixture(maxPendingBytes?: number) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "yaac-persist-"));
+  const disk = new FakeDisk();
+  const errors: string[] = [];
+  return {
+    disk, errors,
+    persistence: new Persistence((line) => errors.push(line), disk, maxPendingBytes),
+    file: (kind: string) => path.join(dir, kind),
+    cleanup: () => fs.rmSync(dir, { recursive: true, force: true }),
+  };
+}
+
+test("an append shares only its own file's barrier and later appends wait for a later sync", async () => {
+  const { disk, persistence, file, cleanup } = fixture();
+  const a = persistence.openAppend(file("a"), "a");
+  const b = persistence.openAppend(file("b"), "b");
+  const released: string[] = [];
+  const first = a.append("1\n").then(() => released.push("1"));
+  const second = a.append("2\n").then(() => released.push("2"));
+  try {
+    const firstBatch = await disk.waitForSync(0);
+    assert.equal(disk.written.get(firstBatch.fd)?.toString(), "1\n2\n");
+    const third = a.append("3\n").then(() => released.push("3"));
+    const otherFile = b.append("b\n").then(() => released.push("b"));
+    const other = await disk.waitForSync(1);
+    assert.notEqual(other.fd, firstBatch.fd);
+    assert.deepEqual(released, []);
+    assert.equal(disk.durable.size, 0);
+
+    firstBatch.sync.resolve();
+    await Promise.all([first, second]);
+    const next = await disk.waitForSync(2);
+    assert.equal(next.fd, firstBatch.fd);
+    assert.deepEqual(released, ["1", "2"]);
+    assert.equal(disk.durable.get(firstBatch.fd)?.toString(), "1\n2\n");
+    assert.equal(disk.durable.has(other.fd), false);
+
+    next.sync.resolve();
+    other.sync.resolve();
+    await Promise.all([third, otherFile]);
+    assert.equal(disk.durable.get(firstBatch.fd)?.toString(), "1\n2\n3\n");
+    assert.equal(disk.durable.get(other.fd)?.toString(), "b\n");
+  } finally {
+    disk.releaseAll();
+    await Promise.all([a.close(), b.close()]);
+    cleanup();
+  }
+});
+
+test("a failed fsync withholds the whole batch, including queued dependent appends", async () => {
+  const { disk, persistence, file, cleanup, errors } = fixture();
+  const log = persistence.openAppend(file("ops"), "ops");
+  const failure = Object.assign(new Error("disk full"), { code: "ENOSPC" });
+  try {
+    const a = assert.rejects(log.append("1\n"), { code: "ENOSPC" });
+    const b = assert.rejects(log.append("2\n"), { code: "ENOSPC" });
+    const { sync } = await disk.waitForSync(0);
+    const c = assert.rejects(log.append("3\n"), { code: "ENOSPC" });
+    sync.reject(failure);
+    await Promise.all([a, b, c]);
+    assert.equal(disk.durable.size, 0);
+    assert.equal(disk.syncing.length, 1);
+    assert.equal(errors.length, 1);
+    await assert.rejects(log.append("4\n"), { code: "ENOSPC" });
+  } finally {
+    await log.close();
+    cleanup();
+  }
+});
+
+test("known short writes finish the byte sequence before the barrier", async () => {
+  const { disk, persistence, file, cleanup } = fixture();
+  const log = persistence.openAppend(file("ops"), "ops");
+  try {
+    disk.maxWrite = 2;
+    const done = log.append("a😀b\n");
+    const barrier = await disk.waitForSync(0);
+    assert.equal(disk.written.get(barrier.fd)?.toString(), "a😀b\n");
+    assert.equal(disk.durable.size, 0);
+    barrier.sync.resolve();
+    await done;
+  } finally {
+    disk.releaseAll();
+    assert.equal(await persistence.close(), true);
+    cleanup();
+  }
+});
+
+test("a failed short-write continuation fences the path even after closing the descriptor", async () => {
+  const { disk, persistence, file, cleanup } = fixture();
+  const log = persistence.openAppend(file("ops"), "ops");
+  try {
+    disk.maxWrite = 2;
+    disk.failAfterFirst = true;
+    await assert.rejects(log.append("never durable\n"), { code: "ENOSPC" });
+    assert.equal(disk.syncing.length, 0);
+    assert.equal(await log.close(), false);
+    assert.throws(() => persistence.openAppend(file("ops"), "ops"), { code: "ENOSPC" });
+    await assert.rejects(persistence.replace(file("ops"), "ops", "another write"), { code: "ENOSPC" });
+  } finally {
+    assert.equal(await persistence.close(), false);
+    cleanup();
+  }
+});
+
+test("the first append waits for required directory publication", async (t) => {
+  if (process.platform === "win32") return t.skip("Node cannot fsync directories on Windows");
+  const { disk, persistence, file, cleanup } = fixture();
+  const extraDirectory = file("missing-parent");
+  const log = persistence.openAppend(file("log"), "log", { ancestorDirectories: [extraDirectory] });
+  try {
+    const confirmed = assert.rejects(log.append("record\n"), { code: "ENOENT" });
+    const barrier = await disk.waitForSync(0);
+    barrier.sync.resolve();
+    await confirmed;
+    assert.equal(disk.durable.get(barrier.fd)?.toString(), "record\n");
+  } finally {
+    disk.releaseAll();
+    assert.equal(await persistence.close(), false);
+    cleanup();
+  }
+});
+
+test("a recovered prefix crosses its own barrier before a new record is appended", async () => {
+  const { disk, persistence, file, cleanup } = fixture();
+  fs.writeFileSync(file("existing"), "previous\n");
+  const log = persistence.openAppend(file("existing"), "log", { recoverExisting: true });
+  try {
+    const append = log.append("next\n");
+    const recovered = await disk.waitForSync(0);
+    assert.equal(disk.written.has(recovered.fd), false);
+    recovered.sync.resolve();
+    await log.ready;
+    const next = await disk.waitForSync(1);
+    assert.equal(next.fd, recovered.fd);
+    assert.equal(disk.written.get(next.fd)?.toString(), "next\n");
+    next.sync.resolve();
+    await append;
+  } finally {
+    disk.releaseAll();
+    assert.equal(await persistence.close(), true);
+    cleanup();
+  }
+});
+
+test("the pending-byte bound holds across files and releases reservations after a barrier", async () => {
+  const { disk, persistence, file, cleanup } = fixture(256);
+  const a = persistence.openAppend(file("a"), "a");
+  const b = persistence.openAppend(file("b"), "b");
+  try {
+    const first = a.append("one\n");
+    const aBarrier = await disk.waitForSync(0);
+    await assert.rejects(b.append("two\n"), /persistence queue is full/);
+    aBarrier.sync.resolve();
+    await first;
+    const next = b.append("three\n");
+    const bBarrier = await disk.waitForSync(1);
+    bBarrier.sync.resolve();
+    await next;
+  } finally {
+    disk.releaseAll();
+    assert.equal(await persistence.close(), true);
+    cleanup();
+  }
+});
+
+test("a file has one owner and a later replacement cannot be overwritten by an earlier one", async () => {
+  const { persistence, file, cleanup } = fixture();
+  const path = file("snapshot.json");
+  try {
+    const first = persistence.replace(path, "snapshot", '{"version":1}');
+    const next = persistence.replace(path, "snapshot", '{"version":2}');
+    assert.throws(() => persistence.openAppend(path, "snapshot"), /already has a writer/);
+    await Promise.all([first, next]);
+    assert.deepEqual(JSON.parse(fs.readFileSync(path, "utf8")), { version: 2 });
+
+    const append = persistence.openAppend(path, "snapshot");
+    try {
+      assert.throws(() => persistence.openAppend(path, "snapshot"), /already has a writer/);
+      await assert.rejects(persistence.replace(path, "snapshot", "{}"), /already has an append writer/);
+    } finally {
+      await append.close();
+    }
+  } finally {
+    cleanup();
+  }
+});

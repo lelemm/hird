@@ -903,6 +903,11 @@ event it records time from sending to receiving the event and to issuing a frame
 frame is built on the UI thread. For WPF and Android it is the controller's view update.
 Each process measures its durations on its own clock.
 
+The daemon's ordered persistence service groups writes for one file behind that file's data
+barrier. It handles short writes at known byte offsets, publishes authoritative replacements in
+order, and fences a file after an uncertain write or sync failure. The stores determine which
+effects can follow a completed barrier. The daemon keeps ownership through the final drain.
+
 ## Footprint budget
 
 Targets to hold ourselves to, measured from the first milestone onward. These are goals, not

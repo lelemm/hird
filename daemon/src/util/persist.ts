@@ -1,0 +1,330 @@
+// Ordered, bounded persistence. Each append file publishes a completed prefix only after its
+// own fsync. A failure fences that file until restart, so later writes cannot acknowledge an
+// uncertain earlier prefix or accidentally repeat an external operation.
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { randomBytes } from "node:crypto";
+import { recordCount, recordTime } from "./load.js";
+
+const MAX_PENDING_BYTES = 64 * 1024 * 1024;
+const MAX_RUNNING = 2;
+const WRITE_OVERHEAD = 128;
+
+function append(fd: number, bytes: Buffer): Promise<number> {
+  return new Promise((resolve, reject) => {
+    fs.write(fd, bytes, 0, bytes.length, null, (error, written) => {
+      if (error) reject(error);
+      else resolve(written);
+    });
+  });
+}
+
+async function fsync(fd: number): Promise<void> {
+  await new Promise<void>((resolve, reject) => {
+    fs.fsync(fd, (error) => error ? reject(error) : resolve());
+  });
+}
+
+/** Injection points for correctness tests at write and fsync boundaries. */
+export interface AppendIo {
+  append(fd: number, bytes: Buffer): Promise<number>;
+  sync(fd: number): Promise<void>;
+}
+
+const fileIo: AppendIo = { append, sync: fsync };
+
+interface Task {
+  run: () => Promise<void>;
+}
+
+interface AppendOptions {
+  /** An existing replayable prefix may still be in the previous process's page cache. */
+  recoverExisting?: boolean;
+  /** Any newly created ancestor directories a receipt will depend on. */
+  ancestorDirectories?: readonly string[];
+}
+
+/** One dispatcher for this daemon's persistence jobs, leaving room for ordinary libuv I/O. */
+export class Persistence {
+  private bytes = 0;
+  private active = 0;
+  private pending: Task[] = [];
+  private replacements = new Map<string, Promise<void>>();
+  private failures = new Map<string, unknown>();
+  private logs = new Map<string, DurableLog>();
+  private stopping = false;
+  private closed?: Promise<boolean>;
+
+  constructor(
+    private readonly log: (line: string) => void,
+    private readonly io: AppendIo = fileIo,
+    private readonly maxPendingBytes = MAX_PENDING_BYTES,
+  ) {}
+
+  openAppend(file: string, kind: string, options: AppendOptions = {}): DurableLog {
+    file = path.resolve(file);
+    if (this.stopping) throw new Error(`${kind}: persistence is stopping`);
+    if (this.logs.has(file) || this.replacements.has(file)) throw new Error(`${kind}: file already has a writer`);
+    if (this.failures.has(file)) throw this.failures.get(file);
+    const found = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (found && !found.isFile()) throw new Error(`${kind}: expected a regular file at ${file}`);
+    const append = fs.constants.O_WRONLY | fs.constants.O_APPEND;
+    const fd = fs.openSync(file, found ? append : append | fs.constants.O_CREAT | fs.constants.O_EXCL, 0o600);
+    const directories = [path.dirname(file), ...(options.ancestorDirectories ?? [])];
+    const log = new DurableLog(fd, file, kind, this, this.io, found === undefined || options.recoverExisting ? directories : [],
+      found !== undefined && options.recoverExisting === true, () => this.logs.delete(file));
+    this.logs.set(file, log);
+    return log;
+  }
+
+  reserve(bytes: number): boolean {
+    if (this.stopping || this.bytes + bytes + WRITE_OVERHEAD > this.maxPendingBytes) return false;
+    this.bytes += bytes + WRITE_OVERHEAD;
+    return true;
+  }
+
+  release(bytes: number): void {
+    this.bytes -= bytes + WRITE_OVERHEAD;
+  }
+
+  perform<T>(run: () => Promise<T>): Promise<T> {
+    return new Promise((resolve, reject) => {
+      this.pending.push({ run: async () => {
+        try {
+          resolve(await run());
+        } catch (error) {
+          reject(error);
+        }
+      } });
+      this.pump();
+    });
+  }
+
+  private pump(): void {
+    while (this.active < MAX_RUNNING) {
+      const task = this.pending.shift();
+      if (!task) return;
+      this.active++;
+      void task.run().finally(() => {
+        this.active--;
+        this.pump();
+      });
+    }
+  }
+
+  failed(kind: string, error: unknown, file?: string): void {
+    if (file !== undefined) this.failures.set(file, error);
+    recordCount(`storage failure ${kind}`);
+    try {
+      this.log(`storage: ${kind}: ${(error as Error)?.message ?? error}`);
+    } catch {
+      // Reporting a failed disk must never prevent rejection of the affected waiters.
+    }
+  }
+
+  /** Replacements of the same path finish in submission order, even when other files write. */
+  replace(file: string, kind: string, data: string, durable = true): Promise<void> {
+    file = path.resolve(file);
+    if (this.logs.has(file)) return Promise.reject(new Error(`${kind}: file already has an append writer`));
+    if (this.failures.has(file)) return Promise.reject(this.failures.get(file));
+    const bytes = Buffer.byteLength(data);
+    if (!this.reserve(bytes)) return this.queueFull(kind);
+    const previous = this.replacements.get(file) ?? Promise.resolve();
+    const done = previous.catch(() => {}).then(() => this.perform(async () => {
+      if (this.failures.has(file)) throw this.failures.get(file);
+      const started = performance.now();
+      const dir = path.dirname(file);
+      const temp = `${file}.tmp-${process.pid}-${randomBytes(4).toString("hex")}`;
+      try {
+        const handle = await fs.promises.open(temp, "wx", 0o600);
+        try {
+          await completeWrite(Buffer.from(data), (bytes) => handle.write(bytes).then(({ bytesWritten }) => bytesWritten), file);
+          if (durable) await measuredSync(kind, () => handle.sync());
+        } finally {
+          await handle.close();
+        }
+        await renameReplacing(temp, file);
+        if (durable) await syncDir(dir);
+      } catch (error) {
+        this.failed(kind, error, durable ? file : undefined);
+        throw error;
+      } finally {
+        await fs.promises.rm(temp, { force: true }).catch(() => {});
+        recordTime(`async replace ${kind}`, started);
+      }
+    })).finally(() => {
+      this.release(bytes);
+      if (this.replacements.get(file) === done) this.replacements.delete(file);
+    });
+    this.replacements.set(file, done);
+    return done;
+  }
+
+  queueFull(kind: string): Promise<never> {
+    recordCount(`storage queue rejected ${kind}`);
+    return Promise.reject(new Error(`${kind}: persistence queue is full or stopping`));
+  }
+
+  close(): Promise<boolean> {
+    this.stopping = true;
+    return this.closed ??= (async () => {
+      const logs = Promise.all([...this.logs.values()].map((log) => log.close()));
+      const replacements = Promise.allSettled(this.replacements.values());
+      const [sealed] = await Promise.all([logs, replacements]);
+      return sealed.every(Boolean) && this.failures.size === 0;
+    })();
+  }
+}
+
+interface Write {
+  bytes: Buffer;
+  queuedAt: number;
+  resolve(): void;
+  reject(error: unknown): void;
+}
+
+export class DurableLog {
+  private pending: Write[] = [];
+  private scheduled = false;
+  private busy = false;
+  private closing = false;
+  private failure?: { error: unknown };
+  private drained?: () => void;
+  private closed?: Promise<boolean>;
+  readonly ready: Promise<void>;
+
+  constructor(
+    private readonly fd: number,
+    private readonly file: string,
+    private readonly kind: string,
+    private readonly owner: Persistence,
+    private readonly io: AppendIo,
+    private directories: readonly string[],
+    recoverExisting: boolean,
+    private readonly onClose: () => void,
+  ) {
+    this.ready = recoverExisting ? owner.perform(() => this.barrier()).catch((error: unknown) => {
+      this.fence(error);
+      throw error;
+    }) : Promise.resolve();
+    void this.ready.catch(() => {});
+  }
+
+  append(data: string): Promise<void> {
+    if (this.failure) return Promise.reject(this.failure.error);
+    if (this.closing) return Promise.reject(new Error(`${this.kind}: log is closed`));
+    const bytes = Buffer.from(data);
+    if (!this.owner.reserve(bytes.length)) return this.owner.queueFull(this.kind);
+    return new Promise((resolve, reject) => {
+      this.pending.push({ bytes, resolve, reject, queuedAt: performance.now() });
+      this.schedule();
+    });
+  }
+
+  private schedule(): void {
+    if (this.scheduled || this.busy) return;
+    this.scheduled = true;
+    setImmediate(() => {
+      this.scheduled = false;
+      void this.flush();
+    });
+  }
+
+  private async flush(): Promise<void> {
+    this.busy = true;
+    const batch = this.pending;
+    this.pending = [];
+    try {
+      await this.ready;
+      await this.owner.perform(async () => {
+        recordTime(`persist queue ${this.kind}`, batch[0]!.queuedAt);
+        const bytes = batch.length === 1 ? batch[0]!.bytes : Buffer.concat(batch.map((write) => write.bytes));
+        await completeWrite(bytes, (rest) => this.io.append(this.fd, rest), this.file);
+        await this.barrier();
+      });
+      for (const write of batch) {
+        this.owner.release(write.bytes.length);
+        write.resolve();
+      }
+    } catch (error) {
+      this.fence(error);
+      for (const write of [...batch, ...this.pending]) {
+        this.owner.release(write.bytes.length);
+        write.reject(error);
+      }
+      this.pending = [];
+    } finally {
+      this.busy = false;
+      if (this.pending.length) this.schedule();
+      else this.drained?.();
+    }
+  }
+
+  private async barrier(): Promise<void> {
+    await measuredSync(this.kind, () => this.io.sync(this.fd));
+    for (const dir of this.directories) await syncDir(dir);
+    this.directories = [];
+  }
+
+  private fence(error: unknown): void {
+    if (this.failure) return;
+    this.failure = { error };
+    this.owner.failed(this.kind, error, this.file);
+  }
+
+  close(): Promise<boolean> {
+    this.closing = true;
+    return this.closed ??= this.ready.catch(() => {}).then(() => new Promise<void>((resolve) => {
+      if (this.busy || this.scheduled) this.drained = resolve;
+      else resolve();
+    })).then(() => new Promise<boolean>((resolve) => {
+      fs.close(this.fd, (error) => {
+        if (error) this.fence(error);
+        this.onClose();
+        resolve(!this.failure);
+      });
+    }));
+  }
+}
+
+async function completeWrite(bytes: Buffer, write: (remaining: Buffer) => Promise<number>, file: string): Promise<void> {
+  let offset = 0;
+  while (offset < bytes.length) {
+    const written = await write(bytes.subarray(offset));
+    if (written <= 0 || written > bytes.length - offset) throw new Error(`write to ${file} made invalid progress at byte ${offset}`);
+    offset += written;
+  }
+}
+
+async function measuredSync(kind: string, sync: () => Promise<void>): Promise<void> {
+  const started = performance.now();
+  try {
+    await sync();
+  } finally {
+    recordTime(`async fsync ${kind}`, started);
+  }
+}
+
+async function syncDir(dir: string): Promise<void> {
+  if (process.platform === "win32") return; // Node cannot open a Windows directory for fsync.
+  const handle = await fs.promises.open(dir, "r");
+  try {
+    await measuredSync("directory", () => handle.sync());
+  } finally {
+    await handle.close();
+  }
+}
+
+async function renameReplacing(from: string, to: string): Promise<void> {
+  const waits = [10, 20, 40, 80];
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await fs.promises.rename(from, to);
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if ((code !== "EPERM" && code !== "EBUSY" && code !== "EACCES") || attempt === waits.length) throw error;
+      await new Promise((resolve) => setTimeout(resolve, waits[attempt]));
+    }
+  }
+}

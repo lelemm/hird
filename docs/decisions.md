@@ -222,6 +222,8 @@ All dated entries are from 2026-11-20.
 - Before the owner's 300-worker run, verify that target startup refuses uncertain recovery,
   receipts require the complete record in a durably named file, and shutdown keeps exclusive
   ownership until the final write.
+- Run the owner's 300-worker test after 0c. Before an existing format-1 mesh store migrates,
+  verify available space and preserve a complete, durably published format-1 copy for recovery.
 
 **Proposed.** The hub checks for changed transcript cursors every five seconds and when a
 window unsubscribes or detaches. The store worker verifies these cursors after an SQLite WAL
@@ -252,6 +254,12 @@ targets. This keeps the attach and target messages unchanged.
 **Proposed.** Use existing operation and confirmation identifiers to measure Stop and approval
 phases on each process's local clock. Report bounded timing summaries for the window, hub,
 and target along with SQLite commit and rewrite measurements. The diagnostics keep no payloads.
+
+**Proposed.** Give each authoritative file one ordered writer in the daemon persistence
+service. Entries selected together share that file's asynchronous sync. New append names and
+authoritative replacements cross a directory barrier where supported. An uncertain failure
+fences that path until recovery. Bound outstanding writes and leave room in the I/O pool for
+unrelated work.
 
 **Proposed.** Include local window pump and frame aggregates in the existing Troubleshoot
 report.
