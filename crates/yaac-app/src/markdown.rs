@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 
-use egui::{self, Color32, FontId, text::LayoutJob, vec2};
+use egui::{self, Color32, FontId, text::LayoutJob};
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 use yaac_protocol::ItemId;
 
@@ -521,45 +521,84 @@ pub(crate) fn show(ui: &mut egui::Ui, sc: &mut SelCx<'_>, blocks: &[&Block], p: 
     }
 }
 
-/// A markdown table: a grid with a bold header row and a hairline under it, no other rules
-/// (the visual direction: no boxes). Columns share the width; a long cell wraps within its
-/// column. Every cell is its own selectable part (see [`plain_parts`]).
+/// A markdown table (the table ruling, both renderers): every column but the last as wide as
+/// its content (header or widest cell), capped at an equal share of the table's width (then
+/// its cells wrap); the last column takes the remaining width and wraps there. Cells 8 x 12:
+/// the first column flush on the column's left edge, 12 between columns and on the right,
+/// 16 between rows. The header bold, one hairline under it across the table, no other lines.
+/// Every cell is its own selectable part, in reading order (see [`plain_parts`]).
 #[allow(clippy::too_many_arguments, reason = "the drawing context of one block")]
-fn table(ui: &mut egui::Ui, sc: &mut SelCx<'_>, head: &[Vec<Span>], rows: &[Vec<Vec<Span>>], p: &Palette, color: Color32, font: &FontId, width: f32, n: usize) {
+fn table(ui: &mut egui::Ui, sc: &mut SelCx<'_>, head: &[Vec<Span>], rows: &[Vec<Vec<Span>>], p: &Palette, color: Color32, font: &FontId, width: f32, _n: usize) {
+    use yaac_core::design::{line, space};
+    const GAP: f32 = space::M;
+    const ROW_PAD: f32 = space::S;
     let cols = head.len().max(rows.iter().map(Vec::len).max().unwrap_or(0)).max(1);
-    // Cells 8 x 12 (the table ruling): 12 between columns, the first flush on the column's
-    // edge, 16 between rows; one hairline under the header across the table.
-    const GAP: f32 = yaac_core::design::space::M;
-    #[allow(clippy::cast_precision_loss, reason = "a handful of columns")]
-    let col_w = ((width - GAP * (cols - 1) as f32) / cols as f32).max(60.0);
     let bold = theme::bold(font.size);
-    let header_rect = std::cell::Cell::new(None::<egui::Rect>);
-    egui::Grid::new(ui.scope_id().with(("md-table", n))).num_columns(cols).spacing(vec2(GAP, yaac_core::design::space::L)).max_col_width(col_w).show(ui, |ui| {
+    fn cell(row: &[Vec<Span>], c: usize) -> &[Span] {
+        row.get(c).map_or(&[][..], Vec::as_slice)
+    }
+    let header_job = |spans: &[Span], w: f32| {
+        let mut job = job_for(spans, &bold, color, p, w);
+        for sec in &mut job.sections {
+            if !sec.format.font_id.family.eq(&egui::FontFamily::Monospace) {
+                sec.format.font_id = bold.clone();
+            }
+        }
+        job
+    };
+    // Column widths: content-sized, capped at an equal share; the last takes what remains.
+    #[allow(clippy::cast_precision_loss, reason = "a handful of columns")]
+    let share = ((width - GAP * cols as f32) / cols as f32).max(space::XXL);
+    let natural = |c: usize| -> f32 {
+        let mut w = 0.0_f32;
         if !head.is_empty() {
-            for c in 0..cols {
-                let cell = head.get(c).map_or(&[][..], Vec::as_slice);
-                let mut job = job_for(cell, &bold, color, p, col_w);
-                for sec in &mut job.sections {
-                    if !sec.format.font_id.family.eq(&egui::FontFamily::Monospace) {
-                        sec.format.font_id = bold.clone();
-                    }
-                }
-                let r = sc.job(ui, job, color);
-                header_rect.set(Some(header_rect.get().map_or(r.rect, |h| h.union(r.rect))));
-            }
-            ui.end_row();
+            w = w.max(ui.fonts_mut(|f| f.layout_job(header_job(cell(head, c), f32::INFINITY))).size().x);
         }
-        for row in rows {
-            for c in 0..cols {
-                let cell = row.get(c).map_or(&[][..], Vec::as_slice);
-                sc.job(ui, job_for(cell, font, color, p, col_w), color);
-            }
-            ui.end_row();
+        for r in rows {
+            w = w.max(ui.fonts_mut(|f| f.layout_job(job_for(cell(r, c), font, color, p, f32::INFINITY))).size().x);
         }
-    });
-    if let Some(h) = header_rect.get() {
-        let y = h.bottom() + yaac_core::design::space::S;
-        ui.painter().hline(h.left()..=(h.left() + width).min(ui.max_rect().right()), y, egui::Stroke::new(yaac_core::design::line::HAIRLINE, p.border));
+        w.ceil()
+    };
+    let mut widths: Vec<f32> = (0..cols.saturating_sub(1)).map(|c| natural(c).min(share)).collect();
+    #[allow(clippy::cast_precision_loss, reason = "a handful of columns")]
+    let used: f32 = widths.iter().sum::<f32>() + GAP * cols as f32;
+    widths.push((width - used).max(space::XXL));
+    // Lay every row out, then allocate the table and paint it.
+    let lay_row = |ui: &egui::Ui, row: &[Vec<Span>], header: bool| -> Vec<std::sync::Arc<egui::Galley>> {
+        (0..cols)
+            .map(|c| {
+                let job = if header { header_job(cell(row, c), widths[c]) } else { job_for(cell(row, c), font, color, p, widths[c]) };
+                ui.fonts_mut(|f| f.layout_job(job))
+            })
+            .collect()
+    };
+    let mut laid: Vec<(Vec<std::sync::Arc<egui::Galley>>, bool)> = Vec::new();
+    if !head.is_empty() {
+        laid.push((lay_row(ui, head, true), true));
+    }
+    for r in rows {
+        laid.push((lay_row(ui, r, false), false));
+    }
+    let heights: Vec<f32> = laid.iter().map(|(gs, _)| gs.iter().map(|g| g.size().y).fold(0.0_f32, f32::max)).collect();
+    #[allow(clippy::cast_precision_loss, reason = "a table's rows")]
+    let total = heights.iter().sum::<f32>() + 2.0 * ROW_PAD * heights.len().saturating_sub(1) as f32;
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, total), egui::Sense::hover());
+    resp.on_hover_cursor(egui::CursorIcon::Text);
+    let mut y = rect.top();
+    for (n, ((gs, header), h)) in laid.into_iter().zip(&heights).enumerate() {
+        let mut x = rect.left();
+        for (c, g) in gs.into_iter().enumerate() {
+            sc.paint(ui, egui::pos2(x, y), g, color);
+            x += widths[c] + GAP;
+        }
+        y += h;
+        if header {
+            // The hairline in the middle of the 16 under the header, across the table.
+            ui.painter().hline(rect.x_range(), y + ROW_PAD, egui::Stroke::new(line::HAIRLINE, p.border));
+        }
+        if n + 1 < heights.len() {
+            y += 2.0 * ROW_PAD;
+        }
     }
 }
 

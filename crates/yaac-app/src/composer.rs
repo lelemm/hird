@@ -164,6 +164,11 @@ fn text_box(ui: &mut egui::Ui, text: &mut String, id: egui::Id, placeholder: &st
         .max_height(row_h * compose::MAX_ROWS as f32)
         .auto_shrink([false, true])
         .show(ui, |ui| ui.add(te));
+    // Exactly the rows' height (the scroll area can come out a little short of it).
+    let short = row_h * rows as f32 - out.inner_rect.height();
+    if short > 0.0 {
+        ui.add_space(short);
+    }
     ui.data_mut(|d| {
         d.insert_temp(id.with("scroll-offset"), out.state.clamped_offset().y);
         d.insert_temp(id.with("file-picker-anchor"), out.inner.rect);
@@ -697,8 +702,8 @@ pub(crate) fn bottom(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, k
                             *submit = Submit::Send;
                         }
                     }
-                    ui.add_space(space::XS);
-                    // Attachments can be prepared while a turn runs.
+                    // Attachments can be prepared while a turn runs (4 from the primary: the
+                    // row's own spacing).
                     #[cfg(feature = "desktop")]
                     if call {
                         call_click = crate::desktop_call::phone(ui, app, key, !dimmed);
@@ -1760,7 +1765,6 @@ pub(crate) fn draft_view(ui: &mut egui::Ui, app: &mut YaacApp, id: u64, actions:
                             send = Submit::Send;
                         }
                     }
-                    ui.add_space(space::XS);
                     voice_button(ui, app, &dref, &mut voice_click);
                     attach_button(ui, app, &dref, actions);
                     crate::anchors::record(ui.ctx(), "composer.actions", crate::anchors::Anchor { visual: ui.min_rect(), hit: None, text: None });
