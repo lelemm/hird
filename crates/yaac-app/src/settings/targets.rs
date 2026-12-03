@@ -638,10 +638,6 @@ fn distro_choice(
         response.scroll_to_me(None);
     }
     if response.clicked() {
-        ui.input_mut(|input| {
-            input.consume_key(egui::Modifiers::NONE, egui::Key::Enter);
-            input.consume_key(egui::Modifiers::NONE, egui::Key::Space);
-        });
         app.ui.toggle_menu(Menu::WslDistro);
     }
     let mut open = app.ui.menu == Some(Menu::WslDistro);

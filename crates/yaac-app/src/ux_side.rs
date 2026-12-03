@@ -945,7 +945,11 @@ pub(crate) fn menu_keys(ui: &mut Ui, id: egui::Id, enabled: &[bool], checked: Op
     let (mut cur, last) = stored.unwrap_or((None, 0));
     let live: Vec<usize> = enabled.iter().enumerate().filter(|(_, e)| **e).map(|(i, _)| i).collect();
     let mut by_keys = ui.data(|d| d.get_temp::<bool>(id.with("by-keys"))).unwrap_or(false);
-    if stored.is_none() || last + 1 < pass {
+    let opening = stored.is_none() || last + 1 < pass;
+    let opened_by_activation = opening && ui.ctx().read_response(trigger).is_some_and(|response| {
+        response.clicked() && !response.clicked_by(egui::PointerButton::Primary)
+    });
+    if opening {
         // Just opened: on the checked row, else the first; the keyboard's if the last input
         // was a key (Enter, Space or Shift+F10 on its trigger).
         cur = checked.or_else(|| live.first().copied());
@@ -984,7 +988,9 @@ pub(crate) fn menu_keys(ui: &mut Ui, id: egui::Id, enabled: &[bool], checked: Op
         if end {
             cur = Some(live[last_i]);
         }
-        if choose {
+        // The key that activated the opener only opens the menu. A separate key press
+        // chooses its cursor row.
+        if choose && !opened_by_activation {
             chosen = cur;
         }
         if esc {
@@ -1400,6 +1406,38 @@ mod tests {
     /// The cursor row always has the fill; the focus ring only while the keyboard put it
     /// there: a pointer-opened menu has none, a navigation key turns it on, moving the pointer
     /// over the rows turns it off again.
+    #[test]
+    fn activating_the_trigger_does_not_also_choose_a_menu_row() {
+        for activation in [egui::Key::Enter, egui::Key::Space] {
+            let ctx = egui::Context::default();
+            let trigger = egui::Id::unique("menu-activation-trigger");
+            let menu = egui::Id::unique("menu-activation-menu");
+            let entries = vec![Entry::Item(MenuRow::new("First")), Entry::Item(MenuRow::new("Second"))];
+            let mut open = false;
+            let mut frame = |events, focus| {
+                let mut picked = None;
+                let _ = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+                    let (rect, _) = ui.allocate_exact_size(vec2(200.0, row::ONE), egui::Sense::hover());
+                    let opener = ui.interact(rect, trigger, egui::Sense::click());
+                    if focus {
+                        opener.request_focus();
+                    }
+                    open |= opener.clicked();
+                    if open {
+                        picked = menu_body(ui, &Palette::DARK, menu, &entries, 200.0, trigger);
+                    }
+                });
+                picked
+            };
+            assert_eq!(frame(vec![], true), None);
+            assert_eq!(frame(vec![key(activation)], false), None);
+            assert_eq!(frame(vec![key(egui::Key::ArrowDown)], false), None);
+            let release = egui::Event::Key { key: activation, physical_key: None, pressed: false, repeat: false, modifiers: egui::Modifiers::NONE };
+            assert_eq!(frame(vec![release], false), None);
+            assert_eq!(frame(vec![key(activation)], false), Some(1));
+        }
+    }
+
     #[test]
     fn the_focus_ring_follows_the_keyboard_and_leaves_with_the_pointer() {
         let entries = vec![Entry::Header("Order".into()), Entry::Item(MenuRow::new("Last message")), Entry::Item(MenuRow::new("A → Z"))];
