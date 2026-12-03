@@ -90,7 +90,7 @@ pub(crate) fn fork(ctx: &egui::Context, app: &mut YaacApp, actions: &mut Vec<Act
                 keep = false;
             }
             Event::Action(_) => keep = false,
-            Event::Icon(..) => {}
+            Event::Press(..) => {}
         }
     }
     if keep {
@@ -124,7 +124,7 @@ pub(crate) fn mute(ctx: &egui::Context, app: &mut YaacApp, actions: &mut Vec<Act
                 }
                 _ => d.time = text,
             },
-            Event::Icon(..) => d.toggle_calendar(),
+            Event::Press(..) => d.toggle_calendar(),
             Event::Action(a) if a == "mute" => {
                 if let yaac_core::mute::MuteOutcome::Mute(until) = d.outcome_in(now, zone) {
                     actions.push(if d.many.is_empty() { Action::MuteUntil(d.key.clone(), until) } else { Action::MuteMany(d.many.clone(), until) });

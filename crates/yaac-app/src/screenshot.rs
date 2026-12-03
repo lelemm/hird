@@ -66,6 +66,7 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("27", "agents-pill"),
     ("28", "agents-card"),
     ("29", "create-project"),
+    ("29@browse", "create-project-browse"),
     ("30", "bypass-confirm"),
     ("30a", "worker-mode-confirm"),
     ("31", "history-list"),
@@ -461,6 +462,7 @@ fn setup(app: &mut YaacApp, id: &str) {
         "02@dock-menu" => "02",
         "28@card-menu" => "28",
         "36@usage" | "36@usage-hover" => "36",
+        "29@browse" => "29",
         "131h" => "131",
         "41@keyboard" => "41",
         other => other,
@@ -505,6 +507,16 @@ fn setup(app: &mut YaacApp, id: &str) {
         }
         // The Usage and hub popover open.
         "36@usage" => app.ui.limits_tip_force = Some("usage".into()),
+        // Create project with its folder browser open at the home folder.
+        "29@browse" => {
+            if let Some(cp) = app.ui.create_project.as_mut() {
+                let start = "/home/dev".to_owned();
+                cp.browse = Some(start.clone());
+                let target = cp.target.clone();
+                app.apply(vec![crate::app::Action::FsList(target, start)]);
+                app.pump_demo();
+            }
+        }
         // The same with a row under the pointer: the raised hover fill on the popover.
         "36@usage-hover" => {
             app.ui.limits_tip_force = Some("usage".into());

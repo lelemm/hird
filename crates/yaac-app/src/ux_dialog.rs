@@ -49,8 +49,9 @@ pub(crate) enum Event {
     Choose(String, String),
     /// A disclosure was opened or closed.
     Disclose(String),
-    /// An icon action was pressed, with its box (a calendar opens under it).
-    Icon(String, Rect),
+    /// A control that is not an action was pressed (an icon action, Browse…, a button in the
+    /// body, a list's own action), with its box (a calendar opens under it).
+    Press(String, Rect),
 }
 
 /// Which states a sheet forces on the parts of a dialog (by part: `action.cancel`), beyond
@@ -95,7 +96,7 @@ fn controls_h(controls: &[Control]) -> (f32, bool) {
                 error |= e.is_some();
                 field_h(*lines)
             }
-            Control::Selector(_) | Control::Icon { .. } => control::HEIGHT,
+            Control::Selector(_) | Control::Icon { .. } | Control::Button { .. } => control::HEIGHT,
         });
     }
     (h, error)
@@ -142,7 +143,16 @@ fn block_h(ui: &Ui, b: &Block, w: f32) -> f32 {
         Block::Disclosure { is_open, body, waiting, .. } => {
             control::HEIGHT_SMALL + if *is_open { space::S + reveal_h(ui, body.as_deref(), waiting, w) } else { 0.0 }
         }
+        Block::Button { .. } => control::HEIGHT_SMALL,
+        Block::List(l) => row::ONE + list_h(l),
     }
+}
+
+/// A list's surface: its rows (and note) inside the menu's padding, never taller than the
+/// revealed block's max height.
+fn list_h(l: &yaac_core::dialog_view::ListView) -> f32 {
+    let rows = l.items.len() + usize::from(l.note.is_some());
+    (rows.max(1) as f32 * row::ONE + yaac_core::design::menu::PAD * 2.0).min(depth::DIALOG_REVEAL)
 }
 
 /// The gap above block `i` (none above the first): 12 between two paragraphs, else 16.
@@ -451,7 +461,127 @@ fn block(ui: &mut Ui, cx: &mut Ctx<'_>, b: &Block, rect: Rect) {
                 reveal(ui, cx, block, body.as_deref(), waiting, name);
             }
         }
+        Block::Button { name, label, caption } => {
+            let size = ux_side::small_size(ui, label);
+            let r = Rect::from_min_size(pos2(rect.left() - control::PAD_X_SMALL, rect.top()), size);
+            let part = format!("field.{name}");
+            let resp = ui.interact(r, cx.id(&part), Sense::click());
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+            keep_in_view(ui, &resp, r);
+            let st = cx.state(&resp, &part);
+            let painted = ux_side::small_button(ui, p, r, st, label);
+            cx.record(ui, &part, painted);
+            if let Some(c) = caption {
+                let x = r.right() + space::XS;
+                let g = ux_side::elided(ui, c, &ux::mono(), p.text2, rect.right() - x);
+                ux_side::put(ui.painter(), g, x, r.top(), r.height(), p.text2);
+            }
+            if resp.clicked() {
+                cx.events.push(Event::Press(name.clone(), r));
+            }
+        }
+        Block::List(l) => list(ui, cx, l, rect),
     }
+}
+
+/// A list inside the dialog: its header line (where it is, mono; its action as a small button
+/// at the end), then its rows on a code surface that scrolls. One Tab stop: with the focus on
+/// it, Up and Down move its cursor (the hover fill and the ring), Enter chooses the row.
+fn list(ui: &mut Ui, cx: &mut Ctx<'_>, l: &yaac_core::dialog_view::ListView, rect: Rect) {
+    use yaac_core::design::menu;
+    let p = cx.p;
+    let head = Rect::from_min_size(rect.min, vec2(rect.width(), row::ONE));
+    let mut right = head.right();
+    if let Some((name, label)) = &l.action {
+        let size = ux_side::small_size(ui, label);
+        let r = Rect::from_min_size(pos2(head.right() - size.x + control::PAD_X_SMALL, head.center().y - size.y / 2.0), size);
+        let part = format!("field.{name}");
+        let resp = ui.interact(r, cx.id(&part), Sense::click());
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+        keep_in_view(ui, &resp, r);
+        let st = cx.state(&resp, &part);
+        let painted = ux_side::small_button(ui, p, r, st, label);
+        cx.record(ui, &part, painted);
+        if resp.clicked() {
+            cx.events.push(Event::Press(name.clone(), r));
+        }
+        right = r.left() - space::S;
+    }
+    let g = ux_side::elided(ui, &l.header, &ux::mono(), p.text, right - head.left());
+    ux_side::put(ui.painter(), g, head.left(), head.top(), head.height(), p.text);
+    // The surface and its rows.
+    let surface = Rect::from_min_max(pos2(rect.left(), head.bottom()), rect.max);
+    ui.painter().rect_filled(surface, radius::CARD, p.code_bg);
+    let part = format!("field.{}", l.name);
+    let focus = ui.interact(surface, cx.id(&part), Sense::focusable_noninteractive());
+    focus.widget_info(|| egui::WidgetInfo::labeled(egui::Role::List, true, &l.header));
+    let cursor_id = cx.id(&part).with("cursor");
+    let mut cursor: Option<usize> = ui.data(|d| d.get_temp(cursor_id)).filter(|c: &usize| *c < l.items.len());
+    let mut chosen = None;
+    if focus.has_focus() && !l.items.is_empty() {
+        let (up, down, enter) = ui.input_mut(|i| {
+            (i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp), i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown), i.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
+        });
+        if up || down {
+            // egui's own focus move for the arrow: the list has it.
+            ui.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+            let n = l.items.len();
+            cursor = Some(match cursor {
+                None => 0,
+                Some(c) if down => (c + 1) % n,
+                Some(c) => (c + n - 1) % n,
+            });
+        }
+        if enter {
+            chosen = cursor.or(Some(0));
+        }
+    }
+    let inner = surface.shrink(menu::PAD);
+    let anchor = cx.anchor(&format!("{part}.scroll"));
+    let mut sa = egui::ScrollArea::vertical()
+        .id_salt(cx.id(&anchor))
+        .max_height(inner.height())
+        .auto_shrink([false, false])
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
+    if let Some(y) = ux_side::take_scroll(ui.ctx(), &anchor) {
+        sa = sa.vertical_scroll_offset(y);
+    }
+    let rows = l.items.len() + usize::from(l.note.is_some());
+    let out = ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
+        sa.show(ui, |ui| {
+            let (area, _) = ui.allocate_exact_size(vec2(inner.width(), rows.max(1) as f32 * row::ONE), Sense::hover());
+            for (i, (id, label)) in l.items.iter().enumerate() {
+                let r = Rect::from_min_size(pos2(area.left(), area.top() + row::ONE * i as f32), vec2(area.width(), row::ONE));
+                let resp = ui.interact(r, cx.id(&format!("{part}.{id}")), Sense::click());
+                if resp.hovered() {
+                    cursor = Some(i);
+                }
+                let st = Interaction { hovered: resp.hovered() || cursor == Some(i), pressed: resp.is_pointer_button_down_on(), focused: focus.has_focus() && cursor == Some(i), ..Interaction::default() };
+                ux::line_row(ui, p, r, st, &ux::LineRow { lead: ux::Lead::None, label, trailing: None, depth: 0 });
+                if cursor == Some(i) && focus.has_focus() {
+                    ui.scroll_to_rect_animation(r, None, egui::style::ScrollAnimation::none());
+                }
+                if resp.clicked() {
+                    chosen = Some(i);
+                }
+            }
+            if let Some(note) = &l.note {
+                let r = Rect::from_min_size(pos2(area.left(), area.top() + row::ONE * l.items.len() as f32), vec2(area.width(), row::ONE));
+                let g = ux_side::elided(ui, note, &font(text::UI), p.text2, r.width() - row::PAD_X * 2.0);
+                ux_side::put(ui.painter(), g, r.left() + row::PAD_X, r.top(), r.height(), p.text2);
+            }
+        })
+    });
+    if out.inner.content_size.y > inner.height() + 0.5 {
+        let area = Rect::from_min_max(inner.min, pos2(surface.right(), inner.bottom()));
+        ux_side::scrollbar(ui, p, area, &out.inner, &anchor);
+    }
+    ui.data_mut(|d| d.insert_temp(cursor_id, cursor.unwrap_or(usize::MAX)));
+    if let Some(i) = chosen {
+        cx.events.push(Event::Choose(l.name.clone(), l.items[i].0.clone()));
+        ui.data_mut(|d| d.remove::<usize>(cursor_id));
+    }
+    cx.record(ui, &part, Painted { visual: surface, hit: surface, text: None });
 }
 
 /// Status text stays primary. A secondary detail is aligned with the text, beyond the glyph.
@@ -552,6 +682,7 @@ fn controls_line(ui: &mut Ui, cx: &mut Ctx<'_>, controls: &[Control], rect: Rect
             Control::Field { width: None, .. } => 0.0,
             Control::Selector(s) => ux::selector_size(ui, &s.label, &s.value).x,
             Control::Icon { .. } => row::ICON_HIT,
+            Control::Button { label, .. } => ux_side::quiet_size(ui, label).x,
         })
         .sum();
     let flexible = controls.iter().filter(|c| matches!(c, Control::Field { width: None, .. })).count().max(1);
@@ -582,9 +713,24 @@ fn controls_line(ui: &mut Ui, cx: &mut Ctx<'_>, controls: &[Control], rect: Rect
                 let painted = ux_side::icon_action(ui.painter(), cx.p, r, st, *code);
                 cx.record(ui, &part, painted);
                 if resp.on_hover_text(tip).clicked() {
-                    cx.events.push(Event::Icon(name.clone(), r));
+                    cx.events.push(Event::Press(name.clone(), r));
                 }
                 x += row::ICON_HIT;
+            }
+            Control::Button { name, label } => {
+                let size = ux_side::quiet_size(ui, label);
+                let r = Rect::from_min_size(pos2(x, rect.top()), size);
+                let part = format!("field.{name}");
+                let resp = ui.interact(r, cx.id(&part), Sense::click());
+                resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+                keep_in_view(ui, &resp, r);
+                let st = cx.state(&resp, &part);
+                let painted = ux_side::quiet(ui, cx.p, r, st, label);
+                cx.record(ui, &part, painted);
+                if resp.clicked() {
+                    cx.events.push(Event::Press(name.clone(), r));
+                }
+                x += size.x;
             }
         }
         x += space::S;
