@@ -64,6 +64,7 @@ pub mod shell_block;
 pub mod selection;
 pub mod sending;
 pub mod sidebar;
+pub mod sidebar_menus;
 pub mod skills;
 pub mod permission;
 pub mod projects;
