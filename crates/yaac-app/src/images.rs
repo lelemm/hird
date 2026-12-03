@@ -209,14 +209,14 @@ impl Images {
                 });
                 let size = texture.size_vec2();
                 let scale = (ui.available_width() / size.x).min(1.0);
-                return ui
+                let response = ui
                     .add(egui::Image::new((texture.id(), size * scale)).sense(egui::Sense::click()))
-                    .on_hover_text(format!("Open {name}"))
-                    .clicked();
+                    .on_hover_text(format!("Open {name}"));
+                return crate::ux::scroll_control(ui, response).clicked();
             }
-            return ui.button(format!("Open {name}")).clicked();
         }
-        ui.button(format!("Open {name}")).clicked()
+        let response = ui.button(format!("Open {name}"));
+        crate::ux::scroll_control(ui, response).clicked()
     }
 
     pub(crate) fn pump(&mut self, client: &mut Client) {

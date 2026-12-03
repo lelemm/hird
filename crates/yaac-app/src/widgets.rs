@@ -22,7 +22,7 @@ pub(crate) fn disclosure_row(ui: &mut Ui, p: &Palette, label: &str, open: bool, 
     let g = ui.fonts_mut(|f| f.layout_no_wrap(label.to_owned(), font, p.text2));
     let w = g.size().x + control::PAD_X_SMALL * 2.0;
     let (rect, _) = ui.allocate_exact_size(vec2(w, control::HEIGHT_SMALL), Sense::hover());
-    let resp = ui.interact(rect, id, Sense::click());
+    let resp = crate::ux::interact(ui, rect, id, Sense::click());
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, open, label));
     let st = crate::ux::interaction(&resp);
     let fill = if st.pressed { Some(p.pressed) } else if st.hovered { Some(p.hover) } else { None };

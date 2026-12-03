@@ -990,6 +990,9 @@ fn edit_text_inner(ui: &mut Ui, p: &Palette, rect: Rect, id: Id, value: &mut Str
         out.inner
     };
     let visible = ui.clip_rect().expand(0.05).contains_rect(rect);
+    if resp.enabled() {
+        crate::thread::protect_from_jump(ui, rect.intersect(ui.clip_rect()));
+    }
     if !visible && (resp.gained_focus() || ux_side::last_input_was_key(ui.ctx())) {
         ux::reveal_focus(ui, resp.id, rect);
     }

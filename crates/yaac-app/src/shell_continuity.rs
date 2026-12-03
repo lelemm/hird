@@ -2492,9 +2492,10 @@ fn shell_focused_question_choice_clears_the_jump_button_in_the_narrow_split() {
     let mut app = narrow_fixture(&ctx, "05@choices");
     let snapshot = anchors::snapshot(&ctx);
     let option = snapshot["transcript.card.r-q1.question.approach.option.2"];
-    let jump = snapshot["transcript.jump"];
-    assert!(!jump.visual.contains(option.hit.unwrap().center()));
-    assert!(!jump.visual.intersect(option.text.unwrap()).is_positive());
+    if let Some(jump) = snapshot.get("transcript.jump") {
+        assert!(!jump.visual.intersect(option.hit.unwrap()).is_positive());
+        assert!(!jump.visual.intersect(option.text.unwrap()).is_positive());
+    }
     let draft = (threads::fix(), "r-q1".into());
     assert_eq!(app.ui.questions[&draft].selected["approach"], ["Rewrite the reader".to_owned()].into_iter().collect());
     let pos = option.hit.unwrap().center();
@@ -2599,7 +2600,7 @@ fn shell_wide_split_permission_origin_link_opens_its_exact_worker_item() {
     }
     let worker = threads::index();
     assert_eq!(app.client.state.selected_thread(), Some(&threads::orchestrator()));
-    // Leave the end with ordinary scrolling so the link and the jump button are both active.
+    // Leave the end with ordinary scrolling and keep the origin link actionable.
     let viewport = anchors::snapshot(&ctx)["thread.transcript"].visual;
     frame(&ctx, &mut app, vec![Event::PointerMoved(viewport.center())]);
     frame(&ctx, &mut app, vec![Event::MouseWheel {
@@ -2609,7 +2610,8 @@ fn shell_wide_split_permission_origin_link_opens_its_exact_worker_item() {
     settle(&ctx, &mut app);
     let snapshot = anchors::snapshot(&ctx);
     let origin = snapshot["transcript.card.r-index.originLink"].hit.unwrap();
-    assert!(!origin.intersect(snapshot["transcript.jump"].visual).is_positive());
+    assert_ne!(app.ui.at_end.as_ref(), Some(&threads::orchestrator()));
+    assert!(snapshot.get("transcript.jump").is_none_or(|jump| !origin.intersect(jump.visual).is_positive()));
     let before = app.ui.applied.len();
     click(&ctx, &mut app, origin.center(), PointerButton::Primary);
     assert_eq!(app.client.state.selected_thread(), Some(&worker));
@@ -2734,7 +2736,7 @@ fn shell_strip_move_and_archive_notices_leave_the_editors_centre_reachable() {
 }
 
 #[test]
-fn shell_jump_button_uses_a_separate_band_after_a_user_scroll() {
+fn shell_jump_button_keeps_the_transcript_and_rail_stable_after_a_user_scroll() {
     let ctx = egui::Context::default();
     let mut app = narrow_fixture(&ctx, "25@budget");
     app.client.state.transcripts.get_mut(&threads::orchestrator()).unwrap().prompts = Some(
@@ -2746,7 +2748,7 @@ fn shell_jump_button_uses_a_separate_band_after_a_user_scroll() {
     narrow_frame(&ctx, &mut app, vec![]);
     let initial = anchors::snapshot(&ctx);
     let band = initial["transcript.jump"].hit.unwrap();
-    assert!(initial["thread.transcript"].visual.bottom() < band.top());
+    assert!(initial["thread.transcript"].visual.contains_rect(band));
     assert!(!app.ui.at_end.as_ref().is_some_and(|key| key == &threads::orchestrator()));
     let hub = app.demo.clone().unwrap();
     let before = hub.requests().len();
@@ -2777,11 +2779,55 @@ fn shell_jump_button_uses_a_separate_band_after_a_user_scroll() {
         }
         let frame = anchors::snapshot(&ctx);
         if delta > 0.0 {
-            assert!(frame["thread.transcript"].visual.bottom() < frame["transcript.jump"].visual.top());
+            assert_eq!(frame["thread.transcript"].visual, viewport);
+            assert!(viewport.contains_rect(frame["transcript.jump"].visual));
             assert!(!rail.intersects(frame["transcript.jump"].hit.unwrap()));
         } else {
             assert!(!frame.contains_key("transcript.jump"));
         }
     }
     assert!(hub.requests()[before..].iter().all(|(_, method, _)| method != "request/respond"));
+}
+
+#[test]
+fn shell_jump_paints_transcript_on_both_sides_of_the_button() {
+    for width in [720, 960, 1280] {
+        for running in [false, true] {
+            let ctx = egui::Context::default();
+            let mut app = app(&ctx);
+            let case = if running { "running" } else { "reading" };
+            crate::screenshot::setup(&mut app, &format!("feedback-{width}-jump-{case}"));
+            let thread = app.client.state.selected_thread().unwrap().clone();
+            let transcript = app.client.state.transcripts.get_mut(&thread).unwrap();
+            let mut item = transcript.item(&"jump-prose".into()).unwrap().clone();
+            let yaac_protocol::ItemBody::AgentMessage(message) = &mut item.body else { unreachable!() };
+            // Make the text dense at all three widths so every test has ink beside the pill.
+            message.text = "Read the current integration notes before adding the next change. ".repeat(160);
+            transcript.upsert(item, transcript.revision + 1);
+            for _ in 0..6 { narrow_frame(&ctx, &mut app, vec![]); }
+            let size = app.ui.layout_size.unwrap();
+            let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)), ..Default::default() };
+            let mut frame = eframe::Frame::_new_kittest();
+            let mut output = ctx.run_ui(input, |ui| eframe::App::ui(&mut app, ui, &mut frame));
+            output.textures_delta.clear();
+            let controls = anchors::snapshot(&ctx);
+            let jump = controls["transcript.jump"].hit.unwrap();
+            let viewport = controls["thread.transcript"].visual;
+            assert!(viewport.contains_rect(jump), "{width} {case}");
+            let sides = [
+                Rect::from_min_max(Pos2::new(viewport.left(), jump.top()), jump.left_bottom()),
+                Rect::from_min_max(jump.right_top(), Pos2::new(viewport.right(), jump.bottom())),
+            ];
+            for side in sides {
+                assert!(output.shapes.iter().any(|shape| {
+                    let egui::Shape::Text(text) = &shape.shape else { return false };
+                    text.galley.text().contains("Read the current integration notes")
+                        && text.visual_bounding_rect().intersect(shape.clip_rect).intersect(side).is_positive()
+                }), "{width} {case}: the transcript must paint behind the pill in {side:?}");
+            }
+            if running {
+                assert!(controls["composer.commands.toggle"].visual.top() >= jump.bottom(), "{width}");
+            }
+        }
+    }
 }

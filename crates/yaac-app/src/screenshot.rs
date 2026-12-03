@@ -90,6 +90,12 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("feedback-1920-jump", "chat-width"),
     ("feedback-2560-jump", "chat-width"),
     ("feedback-960-request", "chat-width"),
+    ("feedback-720-jump-reading", "jump-over-transcript"),
+    ("feedback-960-jump-reading", "jump-over-transcript"),
+    ("feedback-1280-jump-reading", "jump-over-transcript"),
+    ("feedback-720-jump-running", "jump-with-running-commands"),
+    ("feedback-960-jump-running", "jump-with-running-commands"),
+    ("feedback-1280-jump-running", "jump-with-running-commands"),
     ("feedback-960-dock", "dock-divider"),
     ("feedback-1920-dock", "dock-divider"),
     ("feedback-960-pane", "pane-divider"),
@@ -1121,6 +1127,24 @@ pub(crate) fn setup(app: &mut YaacApp, id: &str) {
         return;
     }
     if let Some((_, case)) = id.strip_prefix("feedback-").and_then(|scene| scene.split_once('-')) {
+        if matches!(case, "jump-reading" | "jump-running") {
+            setup(app, if case == "jump-running" { "143@process" } else { "03" });
+            let key = app.client.state.selected_thread().cloned().expect("jump fixture thread");
+            let transcript = app.client.state.transcripts.get_mut(&key).unwrap();
+            let lines = (1..=120).map(|line| format!("{line:02}. Read the current integration notes before adding the next change.  \n")).collect::<String>();
+            let item = yaac_protocol::Item {
+                id: "jump-prose".into(), turn_id: "jump-prose".into(), status: yaac_protocol::ItemStatus::Completed,
+                started_at: None, completed_at: None,
+                body: yaac_protocol::ItemBody::AgentMessage(yaac_protocol::AgentMessageItem { text: lines }),
+            };
+            transcript.replace_all(vec![item], transcript.revision + 1);
+            transcript.prompts = None;
+            app.ui.scroll_to = None;
+            app.ui.scroll_end = false;
+            app.ui.timeline.force_inset = Some(yaac_core::history::Anchor { item: "jump-prose".into(), offset: 137.0 });
+            app.ui.layout_size = scene_size(id).map(Into::into);
+            return;
+        }
         let base = match case {
             "request" => "25@budget",
             "markup" => "76",

@@ -871,8 +871,8 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
     // egui's bars are hidden: the transcript's scrollbar is painted below (spec-shell §1, the
     // 12 gutter at the region's right end, reserved always).
     use yaac_core::design::{control, space};
-    // Jump to bottom owns its own band above the composer. The scrolling transcript,
-    // including its pointer hits, stops above that band at every width.
+    // Keep context above the jump control when navigating, but paint and hit-test the
+    // transcript down to the composer. The control finds a clear spot over that view.
     let available = ui.available_height();
     if app.ui.focus_card.is_some() && ui.rect_contains_pointer(ui.available_rect_before_wrap())
         && ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::MouseWheel { delta, .. } if delta.y != 0.0)))
@@ -1031,13 +1031,17 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
             geom.drawn_offset = view.top();
         }
         ui.set_height(total);
-        // The footer shortens the interactive clip, while the scroll extent stays stable.
-        // Removing it at the newest item must not move content against the wheel.
         let clip = ui.clip_rect();
-        // The rail is fixed to the chat body. Only transcript content and its scrollbar
-        // yield room to the jump button.
+        // The rail and transcript keep their full extent as the jump control appears.
         rail_area = clip;
-        area = clip.with_max_y((clip.bottom() - jump_band).max(clip.top()));
+        area = clip;
+        if jump_band > 0.0 {
+            ui.data_mut(|data| data.insert_temp(jump_targets_id(), Some(JumpTargets {
+                band: clip.with_min_y(clip.bottom() - jump_band),
+                layer: ui.layer_id(),
+                hits: Vec::new(),
+            })));
+        }
         // Row plates may outdent into the side margins. Their paint and interactions stop
         // at the timeline rail on the left and the scroll track on the right.
         let right_inset = if column_margin(ui.ctx()) == yaac_core::design::shell::PILL_GUTTER {
@@ -1189,6 +1193,7 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
         });
         ui.data_mut(|d| d.remove::<egui::Id>(transcript_scroll_id()));
     });
+    let jump_targets = ui.data_mut(|d| d.remove_temp::<Option<JumpTargets>>(jump_targets_id())).flatten();
     if repositioning {
         ui.spacing_mut().scroll.kinetic = kinetic;
     }
@@ -1208,7 +1213,8 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
     let view_rect = out.inner_rect.intersect(area);
     let scroll_range = (out.content_size.y - out.inner_rect.height()).max(0.0);
     if let Some(target) = reveal {
-        let delta = if target.top() < view_rect.top() { target.top() - view_rect.top() } else { (target.bottom() - view_rect.bottom()).max(0.0) };
+        let reveal_bottom = view_rect.bottom() - jump_band;
+        let delta = if target.top() < view_rect.top() { target.top() - view_rect.top() } else { (target.bottom() - reveal_bottom).max(0.0) };
         let next = (view_top + delta).clamp(0.0, scroll_range);
         if (next - view_top).abs() > 0.5 {
             ui.ctx().data_mut(|d| d.insert_temp(drag_id, next));
@@ -1316,6 +1322,7 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
     } else if !app.ui.away_from_end.as_ref().is_some_and(|(k, _)| k == key) {
         app.ui.away_from_end = Some((key.clone(), messages));
     }
+    let mut jump_hit = None;
     if !at_end && can_show_jump && jump_band == 0.0 {
         // A wheel notch can leave the end after layout was chosen. Register the jump
         // button on the next pass, once its band is available.
@@ -1333,44 +1340,49 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
         // above the composer (spec-shell §4).
         use yaac_core::design::{depth, text as tx};
         let font = theme::ui(tx::CAPTION.size);
-        let label = ui.fonts_mut(|f| f.layout_no_wrap(text.clone(), font.clone(), p.text));
-        let hint = (!binding.is_empty()).then(|| ui.fonts_mut(|f| f.layout_no_wrap(binding.clone(), font, p.text2)));
+        let budget = (width - control::PAD_X * 2.0).max(0.0);
+        let label = crate::ux_side::elided(ui, &text, &font, p.text, budget);
+        let hint = (!binding.is_empty()).then(|| ui.fonts_mut(|f| f.layout_no_wrap(binding.clone(), font, p.text2)))
+            .filter(|g| g.size().x + space::S + label.size().x <= budget);
         let width_hint = hint.as_ref().map_or(0.0, |g| g.size().x + space::S);
         let size = vec2(label.size().x + width_hint + control::PAD_X * 2.0, control::HEIGHT_SMALL);
-        let r = Rect::from_center_size(pos2(x0 + width / 2.0, viewport_top + available + space::S - space::M - size.y / 2.0), size);
-        let resp = ui.interact(r, ui.scope_id().with(("jump-to-bottom", key.to_string())), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-        let st = crate::ux::interaction(&resp);
-        let d = depth::MENU;
-        let alpha = if p.dark { d.dark } else { d.light };
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "small positive token values")]
-        let shadow = egui::epaint::Shadow { offset: [0, d.y as i8], blur: d.blur as u8, spread: 0, color: egui::Color32::from_black_alpha((alpha * 255.0) as u8) };
-        ui.painter().add(shadow.as_shape(r, egui::CornerRadius::from(size.y / 2.0)));
-        let raised = p.on_raised();
-        let fill = if st.pressed { raised.pressed } else if st.hovered { raised.hover } else { raised.raised };
-        ui.painter().rect_filled(r, size.y / 2.0, fill);
-        let left = r.left() + control::PAD_X;
-        let name = crate::ux_side::put(ui.painter(), label, left, r.top(), r.height(), p.text);
-        let line = hint.map_or(name, |g| name.union(crate::ux_side::put(ui.painter(), g, name.right() + space::S, r.top(), r.height(), p.text2)));
-        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &text));
-        #[cfg(feature = "desktop")]
-        if !binding.is_empty() {
-            ui.ctx().accesskit_node_builder(resp.id, |node| node.set_keyboard_shortcut(binding));
-        }
-        if st.focused {
-            crate::ux::focus_ring(ui.painter(), r, p.focus);
-        }
-        crate::anchors::surface(ui.ctx(), ui.layer_id(), "transcript.jump", "chat", r, crate::anchors::OverlayPolicy::Clear);
-        crate::anchors::record(ui.ctx(), "transcript.jump", crate::anchors::Anchor { visual: r, hit: Some(r), text: Some(line) });
-        if resp.clicked() {
-            actions.push(if t.history_away {
-                Action::LatestHistory(key.clone())
-            } else {
-                Action::JumpToEnd(key.clone())
-            });
-            ui.ctx().request_repaint();
+        let desired = Rect::from_center_size(pos2(x0 + width / 2.0, viewport_top + available + space::S - space::M - size.y / 2.0), size);
+        if let Some(r) = jump_targets.as_ref().and_then(|targets| targets.place(desired, x0, x0 + width)) {
+            jump_hit = Some(r);
+            let resp = ui.interact(r, ui.scope_id().with(("jump-to-bottom", key.to_string())), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            let st = crate::ux::interaction(&resp);
+            let d = depth::MENU;
+            let alpha = if p.dark { d.dark } else { d.light };
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "small positive token values")]
+            let shadow = egui::epaint::Shadow { offset: [0, d.y as i8], blur: d.blur as u8, spread: 0, color: egui::Color32::from_black_alpha((alpha * 255.0) as u8) };
+            ui.painter().add(shadow.as_shape(r, egui::CornerRadius::from(size.y / 2.0)));
+            let raised = p.on_raised();
+            let fill = if st.pressed { raised.pressed } else if st.hovered { raised.hover } else { raised.raised };
+            ui.painter().rect_filled(r, size.y / 2.0, fill);
+            let left = r.left() + control::PAD_X;
+            let name = crate::ux_side::put(ui.painter(), label, left, r.top(), r.height(), p.text);
+            let line = hint.map_or(name, |g| name.union(crate::ux_side::put(ui.painter(), g, name.right() + space::S, r.top(), r.height(), p.text2)));
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &text));
+            #[cfg(feature = "desktop")]
+            if !binding.is_empty() {
+                ui.ctx().accesskit_node_builder(resp.id, |node| node.set_keyboard_shortcut(binding));
+            }
+            if st.focused {
+                crate::ux::focus_ring(ui.painter(), r, p.focus);
+            }
+            crate::anchors::surface(ui.ctx(), ui.layer_id(), "transcript.jump", "chat", r, crate::anchors::OverlayPolicy::Clear);
+            crate::anchors::record(ui.ctx(), "transcript.jump", crate::anchors::Anchor { visual: r, hit: Some(r), text: Some(line) });
+            if resp.clicked() {
+                actions.push(if t.history_away {
+                    Action::LatestHistory(key.clone())
+                } else {
+                    Action::JumpToEnd(key.clone())
+                });
+                ui.ctx().request_repaint();
+            }
         }
     }
-    if app.ui.textsel.end(ui, area, |n| item_units(&bl, t, n)) {
+    if app.ui.textsel.end(ui, area, jump_hit, |n| item_units(&bl, t, n)) {
         ui.ctx().request_repaint();
     }
     if let Some(url) = app.ui.textsel.take_opened_link() {
@@ -1422,6 +1434,51 @@ fn reveal_control_id() -> egui::Id {
 
 fn transcript_scroll_id() -> egui::Id {
     egui::Id::unique("transcript-scroll-scope")
+}
+
+#[derive(Clone)]
+struct JumpTargets {
+    band: Rect,
+    layer: egui::LayerId,
+    hits: Vec<Rect>,
+}
+
+impl JumpTargets {
+    /// Stay centred when clear, otherwise use the nearest opening on the same line.
+    /// A busy viewport keeps all its controls and the jump shortcut still works.
+    fn place(&self, desired: Rect, left: f32, right: f32) -> Option<Rect> {
+        use yaac_core::design::space;
+        let max_left = right - desired.width();
+        if max_left < left {
+            return None;
+        }
+        let candidates = std::iter::once(desired.left()).chain(self.hits.iter().flat_map(|hit| [
+            hit.left() - desired.width() - space::XS,
+            hit.right() + space::XS,
+        ]));
+        candidates.map(|x| x.clamp(left, max_left))
+            .map(|x| desired.translate(vec2(x - desired.left(), 0.0)))
+            .filter(|r| self.hits.iter().all(|hit| !hit.intersect(*r).is_positive()))
+            .min_by(|a, b| (a.left() - desired.left()).abs().total_cmp(&(b.left() - desired.left()).abs()))
+    }
+}
+
+fn jump_targets_id() -> egui::Id {
+    egui::Id::unique("transcript-jump-targets")
+}
+
+/// Record real controls from the shared interaction path during transcript layout.
+pub(crate) fn protect_from_jump(ui: &egui::Ui, rect: Rect) {
+    ui.data_mut(|d| {
+        if let Some(targets) = d.get_temp_mut_or_default::<Option<JumpTargets>>(jump_targets_id())
+            && targets.layer == ui.layer_id()
+        {
+            let hit = rect.intersect(targets.band);
+            if hit.is_positive() {
+                targets.hits.push(hit);
+            }
+        }
+    });
 }
 
 pub(crate) fn owns_scroll(ctx: &egui::Context, scope: egui::Id) -> bool {
@@ -1652,7 +1709,8 @@ fn render_block(ui: &mut egui::Ui, mut v: View<'_>, key: &ThreadKey, t: &Transcr
                             let name = name.cloned().unwrap_or_else(|| upload_name(up.as_str()));
                             if image && !gone {
                                 let source = crate::images::ImageSource::Target(key.target.clone(), up.clone());
-                                if ui.button(&name).on_hover_text("Open image").clicked() {
+                                let response = ui.button(&name).on_hover_text("Open image");
+                                if crate::ux::scroll_control(ui, response).clicked() {
                                     actions.push(Action::OpenImage(source, name));
                                 }
                             } else {
@@ -2853,6 +2911,21 @@ fn bounded(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn jump_placement_yields_to_interactive_content() {
+        let band = Rect::from_min_max(pos2(0.0, 100.0), pos2(400.0, 136.0));
+        let desired = Rect::from_center_size(pos2(200.0, 118.0), vec2(140.0, 24.0));
+        let mut targets = JumpTargets { band, layer: egui::LayerId::background(), hits: Vec::new() };
+        assert_eq!(targets.place(desired, 0.0, 400.0), Some(desired));
+        let control = Rect::from_center_size(desired.center(), vec2(32.0, 32.0));
+        targets.hits.push(control);
+        let moved = targets.place(desired, 0.0, 400.0).unwrap();
+        assert!(band.contains_rect(moved));
+        assert!(!moved.intersect(control).is_positive());
+        targets.hits.push(band);
+        assert!(targets.place(desired, 0.0, 400.0).is_none());
+    }
     use yaac_core::demo::{Scene, threads};
 
     #[test]
@@ -3236,7 +3309,17 @@ mod tests {
         crate::screenshot::setup(&mut app, "101");
         let key = app.client.state.selected_thread().cloned().unwrap();
         app.ui.scroll_end = false;
-        app.client.state.transcripts.get_mut(&key).unwrap().history_away = true;
+        let t = app.client.state.transcripts.get_mut(&key).unwrap();
+        // Isolate the viewport-height threshold from the independent collision rule.
+        t.replace_all(vec![yaac_protocol::Item {
+            id: "long-prose".into(), turn_id: "long-prose".into(), status: yaac_protocol::ItemStatus::Completed,
+            started_at: None, completed_at: None,
+            body: ItemBody::AgentMessage(yaac_protocol::AgentMessageItem { text: "A paragraph in the timeline.\n\n".repeat(30) }),
+        }], t.revision + 1);
+        t.prompts = Some((0..5).map(|i| yaac_protocol::TimelinePrompt {
+            item_id: format!("earlier-{i}").into(), title: format!("Earlier prompt {i}"), at: None,
+        }).collect());
+        t.history_away = true;
         let mut previous: Option<Rect> = None;
         for (available, jump) in [(67.0, false), (68.0, true), (67.0, false)] {
             let height = available + yaac_core::timeline::MARGIN;
