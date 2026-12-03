@@ -1909,7 +1909,10 @@ mod tests {
     fn installed_key_remove_choices_dispatch_exactly_one_effect_to_the_displayed_target() {
         for choice in [ActionId::Close, ActionId::RemoveOnly, ActionId::RevokeFirst] {
             let mut keys = Keyboard::new(SshScript::Happy);
+            assert!(keys.app.ui.set.target_confirmation.is_none());
+            keys.app.ui.applied.clear();
             keys.activate(REMOVE_DEVBOX);
+            assert!(keys.app.ui.set.target_confirmation.is_some());
             let anchor = if choice == ActionId::Close {
                 "cancel"
             } else {
@@ -2004,16 +2007,22 @@ mod tests {
     fn closing_ssh_steps_returns_focus_to_the_opener_or_first_remaining_row_action() {
         let mut keys = Keyboard::new(SshScript::Happy);
         keys.activate(ADD_SSH);
-        keys.activate("settings.flow.form.action.close");
+        keys.tab_to(Id::unique("settings.flow.form.action.close"));
+        assert!(!keys.focused(ADD_SSH));
+        keys.key(Key::Enter);
         assert!(keys.focused(ADD_SSH));
 
         keys.enter_ssh_form();
         keys.activate("settings.flow.confirmHost.action.confirmHost");
+        keys.tab_to(Id::unique("settings.flow.signIn.field.password"));
+        assert!(!keys.focused(ADD_SSH));
         keys.key(Key::Escape);
         assert!(keys.focused(ADD_SSH));
 
         keys.enter_new_server();
-        keys.activate("settings.flow.ready.action.done");
+        keys.tab_to(Id::unique("settings.flow.ready.action.done"));
+        assert!(!keys.focused(ADD_SSH));
+        keys.key(Key::Enter);
         assert!(keys.focused(ADD_SSH));
 
         keys.activate(SET_UP_LEGACY);
@@ -2022,7 +2031,6 @@ mod tests {
         keys.tab_to(Id::unique("settings.flow.signIn.field.password"));
         keys.type_text("scripted value");
         keys.activate("settings.flow.signIn.action.connect");
-        keys.activate("settings.flow.ready.action.done");
         let expected = model::targets_page(&keys.app.client.state, false, None, None)
             .sections
             .into_iter()
@@ -2031,6 +2039,12 @@ mod tests {
             .unwrap()
             .actions[0]
             .id;
+        keys.tab_to(Id::unique("settings.flow.ready.action.done"));
+        assert!(!keys.focused(&format!(
+            "settings.row.ssh:legacy.action.{}",
+            expected.as_str()
+        )));
+        keys.key(Key::Enter);
         assert!(keys.focused(&format!(
             "settings.row.ssh:legacy.action.{}",
             expected.as_str()
@@ -2039,13 +2053,16 @@ mod tests {
         let mut keys = Keyboard::new(SshScript::Unreachable);
         keys.activate("settings.row.ssh:devbox.action.revoke");
         keys.dialog_action(ActionId::Revoke);
-        keys.activate("settings.flow.couldNotRevoke.action.close");
+        keys.tab_to(Id::unique("settings.flow.couldNotRevoke.action.close"));
+        assert!(!keys.focused("settings.row.ssh:devbox.action.revoke"));
+        keys.key(Key::Enter);
         assert!(keys.focused("settings.row.ssh:devbox.action.revoke"));
     }
 
     #[test]
     fn target_retry_import_existing_setup_and_key_file_reach_their_bindings() {
         let mut keys = Keyboard::new(SshScript::Happy);
+        keys.app.ui.applied.clear();
         keys.activate("settings.row.ssh:staging.action.retry");
         let retries = keys
             .app
@@ -2059,6 +2076,7 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(retries, ["staging"]);
 
+        assert!(keys.app.ui.set.ssh.is_none());
         keys.app.ui.set.ssh_config_hosts = Some(vec!["review-alias".into()]);
         keys.frame(Vec::new());
         keys.activate("settings.flow.import.action.importHost.review-alias");
@@ -2088,6 +2106,9 @@ mod tests {
         keys.activate("settings.flow.signIn.action.keyFile");
         keys.tab_to(Id::unique("settings.flow.signIn.field.keyPath"));
         keys.type_text("/fixture/key.pem");
+        keys.app.ui.applied.clear();
+        assert!(keys.calls.borrow().key_paths.is_empty());
+        assert_eq!(keys.step(), Some(Step::SignIn));
         keys.activate("settings.flow.signIn.action.connect");
         assert_eq!(keys.calls.borrow().key_paths, ["/fixture/key.pem"]);
         assert_eq!(keys.step(), Some(Step::Ready));
@@ -2118,6 +2139,7 @@ mod tests {
         keys.enter_new_server();
         let draft = keys.app.ui.set.ssh.as_ref().unwrap();
         let leftover = draft.setup.leftover().unwrap().line.clone();
+        keys.clipboard.clear();
         keys.activate("settings.flow.failed.action.copy");
         assert_eq!(keys.clipboard, [leftover]);
     }
@@ -2127,6 +2149,8 @@ mod tests {
         let mut keys = Keyboard::new(SshScript::Happy);
         keys.app.host_windows = true;
         keys.frame(Vec::new());
+        assert!(!keys.app.client.state.wsl_on);
+        keys.app.ui.applied.clear();
         keys.activate("settings.row.wsl.toggle");
         assert!(keys.app.client.state.wsl_on);
         assert_eq!(
@@ -2139,6 +2163,7 @@ mod tests {
             1
         );
         keys.activate("settings.section.wsl.action.openDistro");
+        keys.app.ui.applied.clear();
         keys.activate("settings.flow.addDistro.action.refresh");
         assert_eq!(
             keys.app
@@ -2202,6 +2227,8 @@ mod tests {
         keys.click("settings.flow.confirmHost.action.confirmHost");
         keys.click("settings.flow.signIn.field.password");
         keys.type_text("fixture-password");
+        assert_eq!(keys.step(), Some(Step::SignIn));
+        keys.app.ui.applied.clear();
         keys.click("settings.flow.signIn.action.connect");
         assert_eq!(keys.step(), Some(Step::Ready));
         keys.click("settings.flow.ready.action.done");
@@ -2228,6 +2255,10 @@ mod tests {
         keys.activate("settings.flow.confirmHost.action.confirmHost");
         keys.tab_to(Id::unique("settings.flow.signIn.field.password"));
         keys.type_text(keys.canaries[0]);
+        assert_eq!(
+            keys.app.ui.set.ssh.as_ref().unwrap().password.expose(),
+            keys.canaries[0]
+        );
         for visible in [true, false] {
             keys.activate("settings.flow.signIn.action.reveal");
             assert_eq!(keys.app.ui.set.ssh.as_ref().unwrap().show, visible);
@@ -2235,6 +2266,10 @@ mod tests {
         keys.activate("settings.flow.signIn.action.keyFile");
         keys.tab_to(Id::unique("settings.flow.signIn.field.passphrase"));
         keys.type_text(keys.canaries[1]);
+        assert_eq!(
+            keys.app.ui.set.ssh.as_ref().unwrap().passphrase.expose(),
+            keys.canaries[1]
+        );
         for visible in [true, false] {
             keys.activate("settings.flow.signIn.action.reveal");
             assert_eq!(
@@ -2310,11 +2345,17 @@ mod tests {
         let view = flow_view(&keys.app).unwrap();
         assert_eq!(view.step, Step::CouldNotRevoke);
         assert_eq!(view.code.unwrap().text, expected);
+        keys.clipboard.clear();
+        keys.activate("settings.flow.couldNotRevoke.action.copy");
+        assert_eq!(keys.clipboard, [expected]);
+        assert_eq!(keys.calls.borrow().revocations.len(), 1);
         keys.tab_to(Id::unique(
             "settings.flow.couldNotRevoke.action.retryRevoke",
         ));
         keys.key(Key::Space);
         assert_eq!(keys.step(), Some(Step::CouldNotRevoke));
+        assert_eq!(keys.calls.borrow().revocations.len(), 2);
+        keys.app.ui.applied.clear();
         keys.tab_to(Id::unique(
             "settings.flow.couldNotRevoke.action.removedByHand",
         ));
@@ -2351,6 +2392,7 @@ mod tests {
             if enabled {
                 keys.pointer_hit(id);
                 // Release outside so checking one control leaves the fixture intact for the next.
+                keys.frame(vec![Event::PointerMoved(egui::Pos2::ZERO)]);
                 keys.pointer_button(egui::Pos2::ZERO, false);
                 keys.frame(Vec::new());
             }
@@ -2407,7 +2449,11 @@ mod tests {
         keys.app.host_windows = true;
         keys.app.apply(vec![Action::WslOn(true)]);
         keys.frame(Vec::new());
+        let devbox = TargetId::new("devbox");
+        assert!(keys.app.client.state.target(&devbox).unwrap().entry.enabled);
+        keys.app.ui.applied.clear();
         keys.activate("settings.row.ssh:devbox.toggle");
+        assert!(!keys.app.client.state.target(&devbox).unwrap().entry.enabled);
         assert!(keys.app.ui.applied.iter().any(|action| matches!(action,
             Action::TargetEnabled(id, false) if id.as_str() == "devbox")));
         keys.activate("settings.section.wsl.action.openDistro");
@@ -2425,6 +2471,7 @@ mod tests {
             .expect("picked a distro");
         keys.tab_to(Id::unique("settings.flow.addDistro.field.user"));
         keys.type_text("deploy");
+        keys.app.ui.applied.clear();
         keys.activate("settings.flow.addDistro.action.addDistro");
         assert!(keys.app.ui.applied.iter().any(|action| matches!(action,
             Action::AddTarget(_, TargetTransport::Wsl(transport))
