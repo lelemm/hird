@@ -20,9 +20,27 @@ use crate::seltext::SelCx;
 use crate::theme::{self, Palette, size};
 use crate::widgets;
 
+/// The content column's width in a region `viewport` wide (spec-shell §1): the user's width
+/// (the grip beside the composer) up to `shell.columnMax`, leaving `space.chatGutter` on each
+/// side, never under `shell.columnMin` while the region has it.
 fn chat_width(viewport: f32, preferred: f32) -> f32 {
-    let max = viewport.max(0.0) * 0.95;
-    preferred.clamp(360.0_f32.min(max), max)
+    use yaac_core::design::{shell, space};
+    let room = (viewport - 2.0 * space::CHAT_GUTTER).max(0.0);
+    preferred.min(shell::COLUMN_MAX).min(room).max(shell::COLUMN_MIN.min(viewport.max(0.0)))
+}
+
+/// The content column in `region`: centred, [`chat_width`] wide. Title, subtitle, transcript,
+/// cards, composer and control row share its left and right edges.
+pub(crate) fn column(region: Rect, preferred: f32) -> Rect {
+    let width = chat_width(region.width(), preferred);
+    let x0 = region.left() + (region.width() - width) / 2.0;
+    Rect::from_min_max(pos2(x0, region.top()), pos2(x0 + width, region.bottom()))
+}
+
+/// Where this frame's content column is, for the title row drawn in the window's title bar
+/// before the thread view (its last known place: a resize moves it one frame late).
+fn column_memory() -> egui::Id {
+    egui::Id::unique("thread-content-column")
 }
 
 pub(crate) fn composer_column(ui: &mut egui::Ui, preferred: f32, p: &Palette, contents: impl FnOnce(&mut egui::Ui)) -> Option<f32> {
@@ -40,7 +58,10 @@ pub(crate) fn composer_column(ui: &mut egui::Ui, preferred: f32, p: &Palette, co
     let edge = pos2(row.response.rect.left() + spacing + width, row.inner.center().y);
     let grip = ui.interact(Rect::from_center_size(edge, vec2(10.0, 32.0)), ui.scope_id().with("chat-width-grip"), Sense::drag())
         .on_hover_cursor(egui::CursorIcon::ResizeHorizontal).on_hover_text("Resize chat and composer");
-    ui.painter().vline(edge.x, (edge.y - 10.0)..=(edge.y + 10.0), egui::Stroke::new(2.0, if grip.hovered() || grip.dragged() { p.text2 } else { p.border }));
+    // A hover-only handle: no line at rest (the border policy).
+    if grip.hovered() || grip.dragged() {
+        ui.painter().vline(edge.x, (edge.y - 10.0)..=(edge.y + 10.0), egui::Stroke::new(yaac_core::design::line::FOCUS, p.text2));
+    }
     let resized = chat_width(viewport, width + grip.drag_delta().x * 2.0);
     if resized != width {
         ui.ctx().request_repaint();
@@ -52,11 +73,23 @@ pub(crate) fn composer_column(ui: &mut egui::Ui, preferred: f32, p: &Palette, co
 
 pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, key: &ThreadKey, header: Option<&HeaderView>, now: i64, actions: &mut Vec<Action>) -> bool {
     let p = app.p;
+    let chat_pref = app.ui.chat_width;
     if let Some(header) = header {
         Panel::top("thread-header")
             .show_separator_line(false)
-            .frame(egui::Frame::NONE.fill(p.bg).inner_margin(Margin { left: 28, right: 28, top: 0, bottom: 6 }))
-            .show(ui, |ui| header_view(ui, &p, key, header, actions));
+            .frame(egui::Frame::NONE.fill(p.bg).inner_margin(Margin { left: 0, right: 0, top: 0, bottom: yaac_core::design::space::L as i8 }))
+            .show(ui, |ui| {
+                // The header's lines in the transcript's column (the pane, the dock and the
+                // pill's gutter narrow the region the same way below).
+                let region = match app.browsers.areas.contains_key(key) {
+                    true => app.ui.chat_column.unwrap_or(ui.max_rect()),
+                    false => ui.max_rect(),
+                };
+                let col = column(pill_gutter(app, region), chat_pref);
+                let col = Rect::from_min_max(pos2(col.left(), ui.max_rect().top()), pos2(col.right(), ui.max_rect().bottom()));
+                ui.ctx().data_mut(|d| d.insert_temp(column_memory(), (col.left(), col.right())));
+                ui.scope_builder(UiBuilder::new().max_rect(col), |ui| header_view(ui, &p, key, header, actions));
+            });
     }
     if app.browsers.areas.contains_key(key) {
         if let Some(chat) = crate::preview_ui::layout(ui, app, map, key) {
@@ -190,76 +223,74 @@ fn tone_color(p: &Palette, t: Tone) -> egui::Color32 {
     }
 }
 
-pub(crate) fn title_row(ui: &mut egui::Ui, p: &Palette, h: &HeaderView, actions: &mut Vec<Action>) {
+/// The thread's first row, in the window's title bar (spec-shell §3): the state mark hanging
+/// in the gutter (its right edge 8 left of the column), the title (20/28 bold) on the column's
+/// left edge, cut before the caption buttons — `ui` ends where they begin.
+pub(crate) fn title_row(ui: &mut egui::Ui, p: &Palette, h: &HeaderView, _actions: &mut Vec<Action>) {
+    use yaac_core::design::{row, text};
+    let bar = ui.max_rect();
+    let (left, _) = ui.ctx().data(|d| d.get_temp::<(f32, f32)>(column_memory())).unwrap_or((bar.left() + row::SLOT + row::GAP, bar.right()));
+    let left = left.max(bar.left());
+    let painter = ui.painter();
+    let mark_c = pos2((left - row::GAP - row::SLOT / 2.0).max(bar.left() + row::SLOT / 2.0), bar.center().y);
+    ux_mark(painter, p, mark_c, &h.display);
+    let mark_hit = Rect::from_center_size(mark_c, egui::Vec2::splat(row::SLOT));
+    if let Some(tip) = &h.mark_tip {
+        ui.interact(mark_hit, ui.scope_id().with("thread-mark"), Sense::hover()).on_hover_text(tip);
+    }
+    let font = crate::ux::font(text::TITLE);
+    let g = widgets::elided(ui, &h.title, &font, p.text, (bar.right() - left).max(1.0));
+    let r = Rect::from_min_size(pos2(left, bar.center().y - g.size().y / 2.0), g.size());
+    ui.painter().galley(r.min, g, p.text);
+    crate::anchors::record(ui.ctx(), "thread.title", crate::anchors::Anchor { visual: r, hit: None, text: Some(r) });
+}
+
+/// A thread's state mark: a glyph of the icon table, or the spinner.
+fn ux_mark(painter: &egui::Painter, p: &Palette, c: egui::Pos2, d: &yaac_core::attention::ThreadDisplay) {
+    crate::ux::paint_mark(painter, p, c, d.mark, Some(d));
+}
+
+/// The header's caption lines (spec-shell §3), on the column's left edge: the state word in
+/// its colour then the breadcrumb (`Running · local · api · main`), with the budget note and
+/// its **Continue**; then, when the thread has a parent or a source, its line; then banners.
+fn header_view(ui: &mut egui::Ui, p: &Palette, key: &ThreadKey, h: &HeaderView, actions: &mut Vec<Action>) {
     const BUDGET: &str = "Agent budget reached";
-    const CONTINUE: &str = "Continue";
-    const TAG_PADDING: i8 = 7;
-    ui.horizontal_centered(|ui| {
-        let gap = ui.spacing().item_spacing.x;
-        let mark = widgets::icon(ui, 22.0, |pa, c, d| icons::thread_mark(pa, c, d * 0.95, &h.display, p));
-        if let Some(tip) = &h.mark_tip {
-            mark.on_hover_text(tip);
+    ui.spacing_mut().item_spacing.y = 0.0;
+    let line = h.state_line();
+    let caption = theme::ui(yaac_core::design::text::CAPTION.size);
+    let sub = ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        ui.set_min_height(yaac_core::design::text::CAPTION.line);
+        if let Some((word, tone)) = &line.state {
+            ui.add(egui::Label::new(egui::RichText::new(word).font(caption.clone()).color(tone_color(p, *tone))).selectable(false));
         }
-        if h.display.read_only {
-            widgets::icon(ui, 18.0, |pa, c, d| icons::lock(pa, c, d, p.text2));
-        }
-        ui.add_space(2.0);
-        let font = theme::ui(size::SMALL);
-        let tag_width = h.tag.as_ref().map_or(0.0, |(tag, _)| {
-            widgets::text_size(ui, tag, &font).x + 2.0 * f32::from(TAG_PADDING) + gap
-        });
-        let budget_width = if h.budget.is_some() {
-            widgets::text_size(ui, BUDGET, &font).x
-                + widgets::text_size(ui, CONTINUE, &theme::bold(size::SMALL)).x + 2.0 * gap
-        } else {
-            0.0
-        };
-        ui.scope(|ui| {
-            ui.set_max_width((ui.available_width() - tag_width - budget_width).max(0.0));
-            // Not selectable: the title is part of the title row, which drags the window.
-            ui.add(egui::Label::new(egui::RichText::new(&h.title).font(theme::bold(size::TITLE))).truncate().selectable(false));
-        });
-        if let Some((tag, tone)) = &h.tag {
-            let c = tone_color(p, *tone);
-            egui::Frame::NONE.fill(p.wash(c)).corner_radius(4).inner_margin(Margin::symmetric(TAG_PADDING, 2)).show(ui, |ui| {
-                ui.add(egui::Label::new(egui::RichText::new(tag).font(font).color(c)).extend().selectable(false));
-            });
-        }
-        // The budget never hides what the thread does (D164): a quiet note beside its state.
+        ui.add(egui::Label::new(egui::RichText::new(&line.rest).font(caption.clone()).color(p.text2)).truncate().selectable(false));
+        // The budget never hides what the thread does (D164): a quiet note on the state line.
         if let Some(root) = &h.budget {
-            ui.add(egui::Label::new(widgets::secondary(BUDGET, p)).extend().selectable(false))
+            ui.add(egui::Label::new(egui::RichText::new(format!(" · {BUDGET} · ")).font(caption.clone()).color(p.text2)).selectable(false))
                 .on_hover_text("Agents working for this chat have used their budget: what they start is held back until you choose Continue. Your own turns are not affected.");
-            if widgets::link(ui, p, CONTINUE, theme::ui(size::SMALL)).clicked() {
+            if widgets::link(ui, p, "Continue", caption.clone()).clicked() {
                 actions.push(Action::ContinueBudget(root.clone()));
             }
         }
     });
-}
-
-fn header_view(ui: &mut egui::Ui, p: &Palette, key: &ThreadKey, h: &HeaderView, actions: &mut Vec<Action>) {
-    ui.horizontal(|ui| {
-        ui.add_space(32.0);
-        ui.label(widgets::secondary(h.breadcrumb.join(" · "), p));
-    });
+    crate::anchors::record(ui.ctx(), "thread.subtitle", crate::anchors::Anchor { visual: sub.response.rect, hit: None, text: Some(sub.response.rect) });
     match &h.links {
         LinkLine::None => {}
         LinkLine::SpawnedBy { parent, target } => {
             ui.horizontal(|ui| {
-                ui.add_space(32.0);
                 ui.spacing_mut().item_spacing.x = 4.0;
                 ui.label(widgets::secondary("Spawned by", p));
                 link_part(ui, p, &parent.title, parent.key.as_ref(), actions);
-                widgets::icon(ui, 12.0, |pa, c, d| icons::arrow_out(pa, c, d, p.text2));
                 ui.label(widgets::secondary(format!("on {target}"), p));
             });
         }
         LinkLine::Ancestry(parts) => {
             ui.horizontal(|ui| {
-                ui.add_space(32.0);
                 ui.spacing_mut().item_spacing.x = 4.0;
                 for (i, part) in parts.iter().enumerate() {
                     if i > 0 {
-                        widgets::icon(ui, 10.0, |pa, c, d| icons::chevron(pa, c, d, false, p.text2));
+                        ui.label(widgets::secondary("/", p));
                     }
                     match &part.key {
                         Some(_) => link_part(ui, p, &part.title, part.key.as_ref(), actions),
@@ -272,12 +303,10 @@ fn header_view(ui: &mut egui::Ui, p: &Palette, key: &ThreadKey, h: &HeaderView, 
         }
         LinkLine::ForkedFrom { source, detail } => {
             ui.horizontal(|ui| {
-                ui.add_space(32.0);
                 ui.spacing_mut().item_spacing.x = 4.0;
                 ui.label(widgets::secondary("Forked from", p));
                 link_part(ui, p, &source.title, source.key.as_ref(), actions);
-                widgets::icon(ui, 12.0, |pa, c, d| icons::arrow_out(pa, c, d, p.text2));
-                ui.label(widgets::secondary(detail.clone(), p));
+                ui.label(widgets::secondary(format!("· {detail}"), p));
             });
         }
     }
@@ -532,7 +561,7 @@ fn guess(cache: &mut std::collections::HashMap<u64, (u64, f32, f32)>, ident: u64
     let lines = |n: usize| n as f32;
     let index = match b {
         Block::Run { lines: run } => {
-            let mut height = lines(run.len()) * 22.0;
+            let mut height = lines(run.len()) * yaac_core::design::row::ACTIVITY;
             for line in run.iter().filter(|line| !flat && line.expanded && line.mark == LineMark::Thought) {
                 let Some(thought) = thought_text(&t.items()[line.index]) else { continue };
                 let rev = t.item_rev(line.index);
@@ -547,8 +576,7 @@ fn guess(cache: &mut std::collections::HashMap<u64, (u64, f32, f32)>, ident: u64
             }
             return height;
         }
-        Block::Folded { .. } | Block::TurnChanges { .. } => return 22.0,
-        Block::Worked { .. } => return crate::messages::WORKED_LINE,
+        Block::Folded { .. } | Block::TurnChanges { .. } | Block::Worked { .. } => return yaac_core::design::row::ACTIVITY,
         Block::Copy { .. } => return 60.0,
         _ if flat => return 60.0,
         Block::User { index } | Block::Task { index } | Block::Prose { index } | Block::Handoff { index } | Block::Card { index } => *index,
@@ -634,14 +662,14 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
     }
     let width = chat_width(avail, app.ui.chat_width);
     let x0 = ui.max_rect().left() + (avail - width) * 0.5;
-    const GAP: f32 = 14.0;
+    const GAP: f32 = yaac_core::design::space::L;
     // Positions from measured heights. A block whose content changed since (a streaming
     // reply) keeps its last height until it is drawn and measured again, never a guess (D152);
     // only a block never drawn is guessed at.
     let idents: Vec<u64> = bl.iter().map(|b| block_ident(b, t)).collect();
     let mut heights = Vec::with_capacity(bl.len());
     let mut tops = Vec::with_capacity(bl.len());
-    let mut y = 12.0;
+    let mut y = 0.0;
     let metrics = Metrics::of(ui, width);
     for (i, b) in bl.iter().enumerate() {
         tops.push(y);
@@ -658,8 +686,10 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
             }
         };
         heights.push(h);
-        // A message keeps a line under it for its time (D154).
-        y += h + GAP + crate::messages::stamp_space(b);
+        // The rhythm (spec-shell §4): the larger of the two rules, never their sum; a message
+        // keeps a line under it for its time (D154) inside that space.
+        let gap = bl.get(i + 1).map_or(GAP, |next| rhythm(b, next));
+        y += h + gap.max(crate::messages::stamp_space(b));
     }
     // The same room under the last block whatever it is, so the newest line does not move
     // when a message (with its time line, D154) gives way to an activity line.
@@ -677,8 +707,18 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
     }).collect();
     for top in &mut tops[insertion..] { *top += card_y - start; }
     let total = y + (card_y - start) + 20.0 + bl.last().map_or(0.0, |b| crate::messages::STAMP_LINE - crate::messages::stamp_space(b));
-    let mut sa = egui::ScrollArea::vertical().id_salt(("transcript", key.to_string())).auto_shrink([false, false]).stick_to_bottom(!t.history_away);
-    if preview {
+    // egui's bars are hidden: the transcript's scrollbar is painted below (spec-shell §1, the
+    // 12 gutter at the region's right end, reserved always).
+    let mut sa = egui::ScrollArea::vertical()
+        .id_salt(("transcript", key.to_string()))
+        .auto_shrink([false, false])
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+        .stick_to_bottom(!t.history_away);
+    let drag_id = egui::Id::unique(("transcript-scroll-drag", key.to_string()));
+    let dragged_to = ui.ctx().data_mut(|d| d.remove_temp::<f32>(drag_id));
+    if let Some(offset) = dragged_to {
+        sa = sa.vertical_scroll_offset(offset).stick_to_bottom(false);
+    } else if preview {
         sa = sa.vertical_scroll_offset((total - ui.available_height()).max(0.0));
     } else if let Some(a) = app.ui.restore.take() {
         // Back or forward: the same lines the user was reading, even if items arrived since.
@@ -737,6 +777,7 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
     let mut reading = None;
     #[cfg(test)]
     let mut geom = Geom::default();
+    crate::anchors::forget(ui.ctx(), "transcript.");
     let out = sa.show_viewport(ui, |ui, view| {
         #[cfg(test)]
         {
@@ -787,6 +828,12 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
                 render_block(ui, View { p, state: &app.client.state, ui: &mut app.ui, md: &mut app.md, images: &mut app.images }, key, t, b, unit, now, &mut actions_local);
             });
             let h = r.response.rect.height();
+            if let Block::User { index } | Block::Task { index } | Block::Prose { index } | Block::Handoff { index } = b
+                && let Some(item) = t.items().get(*index)
+            {
+                let drawn = r.response.rect;
+                crate::anchors::record_visible(ui.ctx(), ui.clip_rect(), format!("transcript.row.{}", item.id), crate::anchors::Anchor { visual: drawn, hit: None, text: Some(drawn) });
+            }
             // Its time, while it is hovered, in the line kept free under it (D154).
             let space = crate::messages::stamp_space(b);
             if space > 0.0 {
@@ -878,6 +925,26 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
     }
     let view_top = out.state.clamped_offset().y;
     let view_bottom = view_top + out.inner_rect.height();
+    // The scrollbar, painted in the gutter; dragging its thumb sets the next frame's offset.
+    {
+        use crate::ux::Axis;
+        let gutter = crate::ux::gutter(out.inner_rect, Axis::Vertical);
+        let bar = ui.interact(gutter, ui.scope_id().with(("transcript-scrollbar", key.to_string())), Sense::drag());
+        let content = out.content_size.y;
+        let view = out.inner_rect.height();
+        let range = (content - view).max(0.0);
+        let st = yaac_core::design::Interaction { hovered: bar.hovered() || bar.dragged(), pressed: bar.dragged(), ..Default::default() };
+        let frac = if range > 0.0 { view_top / range } else { 0.0 };
+        let thumb = crate::ux::paint_scrollbar(ui.painter(), &p, out.inner_rect, Axis::Vertical, view, content, frac, st);
+        if bar.dragged() && range > 0.0 {
+            let track = (gutter.height() - thumb.visual.height()).max(1.0);
+            let next = (view_top + bar.drag_delta().y * range / track).clamp(0.0, range);
+            ui.ctx().data_mut(|d| d.insert_temp(drag_id, next));
+            app.ui.scroll_end = false;
+            ui.ctx().request_repaint();
+        }
+        crate::anchors::record(ui.ctx(), "thread.transcript", crate::anchors::Anchor { visual: out.inner_rect, hit: Some(gutter), text: None });
+    }
     // Prefetch the adjacent page before the reader reaches either edge of the window.
     if t.is_loaded() && !t.loading_older && !t.loading_newer && app.ui.timeline.go_to.is_none() {
         let remaining = (total - view_bottom).max(0.0);
@@ -961,15 +1028,26 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
         };
         // "3 new messages (Ctrl+End)", with the key as bound now (D131).
         let label = crate::commander::tip(app, &text, yaac_core::commands::Cmd::JumpToBottom);
-        let font = theme::ui(size::SMALL);
-        let g = ui.fonts_mut(|f| f.layout_no_wrap(label, font, p.text));
-        let size = g.size() + vec2(28.0, 12.0);
-        let r = Rect::from_center_size(pos2(area.center().x, area.bottom() - 14.0 - size.y / 2.0), size);
+        // A quiet pill (popup fill, menu shadow) centred over the transcript's bottom edge, 12
+        // above the composer (spec-shell §4).
+        use yaac_core::design::{control, depth, space, text as tx};
+        let g = ui.fonts_mut(|f| f.layout_no_wrap(label, theme::ui(tx::CAPTION.size), p.text));
+        let size = vec2(g.size().x + control::PAD_X * 2.0, control::HEIGHT_SMALL);
+        let r = Rect::from_center_size(pos2(x0 + width / 2.0, area.bottom() - space::M - size.y / 2.0), size);
         let resp = ui.interact(r, ui.scope_id().with(("jump-to-bottom", key.to_string())), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-        let fill = if resp.hovered() { p.selected } else { p.raised };
-        ui.painter().rect_filled(r.expand(1.0), size.y / 2.0, p.bg.gamma_multiply(0.3));
+        let st = crate::ux::interaction(&resp);
+        let d = depth::MENU;
+        let alpha = if p.dark { d.dark } else { d.light };
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "small positive token values")]
+        let shadow = egui::epaint::Shadow { offset: [0, d.y as i8], blur: d.blur as u8, spread: 0, color: egui::Color32::from_black_alpha((alpha * 255.0) as u8) };
+        ui.painter().add(shadow.as_shape(r, egui::CornerRadius::from(size.y / 2.0)));
+        let fill = if st.pressed { p.pressed } else if st.hovered { p.hover } else { p.raised };
         ui.painter().rect_filled(r, size.y / 2.0, fill);
         ui.painter().galley(r.center() - g.size() / 2.0, g, p.text);
+        if st.focused {
+            crate::ux::focus_ring(ui.painter(), r, p.focus);
+        }
+        crate::anchors::record(ui.ctx(), "transcript.jump", crate::anchors::Anchor { visual: r, hit: Some(r), text: None });
         if resp.clicked() {
             if t.history_away {
                 actions.push(Action::LatestHistory(key.clone()));
@@ -991,6 +1069,22 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
             app.ui.timeline.go_to = Some(item);
         }
         _ => {}
+    }
+}
+
+/// The space between two transcript blocks (spec-shell §4): 24 around a user message, 16
+/// between agent items, 0 between the rows of one activity block (an open worked line and
+/// its steps, consecutive runs).
+fn rhythm(prev: &Block, next: &Block) -> f32 {
+    use yaac_core::design::space;
+    let user = |b: &Block| matches!(b, Block::User { .. });
+    let rows = |b: &Block| matches!(b, Block::Run { .. } | Block::Folded { .. } | Block::TurnChanges { .. });
+    if user(prev) || user(next) {
+        space::XL
+    } else if rows(next) && (rows(prev) || matches!(prev, Block::Worked { expanded: true, .. })) {
+        0.0
+    } else {
+        space::L
     }
 }
 
@@ -1184,7 +1278,8 @@ fn render_block(ui: &mut egui::Ui, mut v: View<'_>, key: &ThreadKey, t: &Transcr
             }
         }
         Block::Folded { first, text, failed, .. } => {
-            let resp = line_row(ui, &mut v.sel(unit), &p, Row { state_mark: if *failed { Some(Mark::Failed) } else { None }, mark: LineMark::Other, text, highlighted: false, folded: true, counts: None, trailer: None, open: None });
+            let resp = line_row(ui, &mut v.sel(unit), &p, Row { state_mark: if *failed { Some(Mark::Failed) } else { None }, mark: LineMark::Other, text, highlighted: false, folded: true, counts: None, trailer: None, open: None, label: None, running: false });
+            crate::anchors::record_visible(ui.ctx(), ui.clip_rect(), format!("transcript.row.~folded:{first}"), crate::anchors::Anchor { visual: resp.rect, hit: Some(resp.rect), text: None });
             if resp.clicked() {
                 v.ui.expansion.toggle_run(key, first);
             }
@@ -1203,14 +1298,18 @@ fn render_block(ui: &mut egui::Ui, mut v: View<'_>, key: &ThreadKey, t: &Transcr
                     counts: Some((totals.added, totals.removed)),
                     trailer: Some(if *expanded { "hide all" } else { "show all" }),
                     open: None,
+                    label: None,
+                    running: false,
                 },
             );
+            crate::anchors::record_visible(ui.ctx(), ui.clip_rect(), format!("transcript.row.~changes:{turn}"), crate::anchors::Anchor { visual: resp.rect, hit: Some(resp.rect), text: None });
             if resp.clicked() {
                 v.ui.expansion.toggle_turn(key, turn, items);
             }
         }
-        Block::Worked { turn, text, failed, error, expanded, .. } => {
-            if crate::messages::worked_line(ui, &p, text, *failed, error.as_deref(), *expanded).clicked() {
+        Block::Worked { turn, text, failed, error, expanded, steps } => {
+            let label = yaac_core::turns::worked_label(text, *steps);
+            if crate::messages::worked_line(ui, &p, &label, *failed, error.as_deref(), *expanded, turn.as_str()).clicked() {
                 v.ui.worked.toggle(key, turn);
                 // Closing a turn whose "show all" is open closes that too, or it would stay open.
                 if *expanded && v.ui.expansion.turns.contains(&(key.clone(), turn.clone())) {
@@ -1480,68 +1579,57 @@ struct Row<'a> {
     counts: Option<(u32, u32)>,
     /// A quiet word at the end ("show all").
     trailer: Option<&'a str>,
-    /// The line opens to show more: `Some(true)` while it is open (D158). An open line shows
-    /// a down chevron and a faint fill, so it is clear where to click to close it.
+    /// The line opens to show more: `Some(true)` while it is open (D158). It then ends in
+    /// `Hide`; closed, in what it holds (`label`).
     open: Option<bool>,
+    /// What it holds (`14 lines`, `reasoning`, `diff`, `Details`).
+    label: Option<&'a str>,
+    /// A step under way: the spinner in its slot.
+    running: bool,
 }
 
-/// An activity line: one muted row. Its text is selectable (a drag selects; a click still
+/// An activity row's rect in the column `ui` lays out: its fill reaches 8 beyond the column on
+/// each side, so its text sits on the column's edge (spec-shell §4).
+fn activity_rect(ui: &mut egui::Ui) -> Rect {
+    use yaac_core::design::{row as drow, space};
+    let (alloc, _) = ui.allocate_exact_size(vec2(ui.available_width(), drow::ACTIVITY), Sense::hover());
+    alloc.expand2(vec2(space::S, 0.0))
+}
+
+/// An activity line: one quiet row (the `ux` step line). No chevron, no dot: the slot holds a
+/// semantic mark only (failure, a running spinner, a mesh direction); a line that opens ends in
+/// what it holds, `Hide` while open. Its text is selectable (a drag selects; a click still
 /// expands it).
 fn line_row(ui: &mut egui::Ui, sc: &mut SelCx<'_>, p: &Palette, row: Row<'_>) -> egui::Response {
-    let width = ui.available_width();
     let clickable = row.folded || row.open.is_some();
-    let sense = if clickable { Sense::click() } else { Sense::hover() };
-    let (rect, resp) = ui.allocate_exact_size(vec2(width, 22.0), sense);
-    if row.highlighted {
-        ui.painter().rect_filled(rect, 4.0, p.selected);
-    } else if clickable && resp.hovered() || row.open == Some(true) {
-        ui.painter().rect_filled(rect, 4.0, p.faint);
+    let rect = activity_rect(ui);
+    let id = ui.auto_id_with(("activity-line", row.text));
+    let resp = ui.interact(rect, id, if clickable { Sense::click() } else { Sense::hover() });
+    let mut st = if clickable { crate::ux::interaction(&resp) } else { yaac_core::design::Interaction::default() };
+    st.selected = row.highlighted;
+    let mark = match (row.state_mark, row.mark) {
+        (Some(Mark::Failed), _) => crate::ux::StepMark::Failed,
+        _ if row.running => crate::ux::StepMark::Running,
+        (_, LineMark::Sent) => crate::ux::StepMark::Out,
+        (_, LineMark::Received) => crate::ux::StepMark::In,
+        _ => crate::ux::StepMark::None,
+    };
+    let counts = row.counts.map(|(a, r)| yaac_core::diff::counts(a, r));
+    let label = match row.open {
+        Some(open) => row.label.map(|l| yaac_core::activity::step_label(l, open)),
+        None => row.trailer.or(row.label),
+    };
+    crate::ux::step_line(ui, p, rect, st, mark, row.text, counts, label, &mut |ui, at, g, c| sc.paint(ui, at, g, c));
+    if clickable {
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, row.open == Some(true), row.text));
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        resp
     }
-    let color = p.text2;
-    let c = pos2(rect.left() + 9.0, rect.center().y);
-    let pa = ui.painter();
-    match (row.state_mark, row.mark) {
-        (Some(m), _) => icons::mark(pa, c, 12.0, m, p),
-        (None, LineMark::Sent) => icons::arrow_out(pa, c, 12.0, color),
-        (None, LineMark::Received) => icons::arrow_in(pa, c, 12.0, color),
-        (None, LineMark::Workers) => icons::people(pa, c, 12.0, color),
-        (None, LineMark::Waiting) => icons::hourglass(pa, c, 11.0, color),
-        (None, LineMark::Notice) => icons::info(pa, c, 11.0, color),
-        (None, LineMark::Interrupted) => icons::stop_square(pa, c, 14.0, color),
-        (None, _) if row.folded => icons::chevron(pa, c, 11.0, false, color),
-        // Open: a down chevron. Closed: the quiet dot, a right chevron under the pointer.
-        (None, _) if row.open == Some(true) => icons::chevron(pa, c, 11.0, true, color),
-        (None, _) if row.open == Some(false) && resp.hovered() => icons::chevron(pa, c, 11.0, false, color),
-        (None, _) => {
-            pa.circle_filled(c, 2.0, color);
-        }
-    }
-    let font = theme::ui(size::SMALL + 0.5);
-    // The counts and the trailer take what they need; the text gets the rest.
-    let extra: Vec<(String, egui::Color32)> = row
-        .counts
-        .map(|(a, r)| {
-            let (a, r) = yaac_core::diff::counts(a, r);
-            vec![(a, p.git_added), (r, p.git_deleted)]
-        })
-        .unwrap_or_default()
-        .into_iter()
-        .chain(row.trailer.map(|t| (format!("· {t}"), p.text2)))
-        .collect();
-    let extra_g: Vec<_> = extra.iter().map(|(s, c)| ui.fonts_mut(|f| f.layout_no_wrap(s.clone(), font.clone(), *c))).collect();
-    let extra_w: f32 = extra_g.iter().map(|g| g.size().x + 8.0).sum();
-    let g = crate::widgets::elided(ui, row.text, &font, color, width - 28.0 - extra_w);
-    let gw = g.size().x;
-    let y = rect.center().y - g.size().y / 2.0;
-    sc.paint(ui, pos2(rect.left() + 22.0, y), g, color);
-    let mut x = rect.left() + 22.0 + gw + 10.0;
-    for (g, (_, c)) in extra_g.into_iter().zip(&extra) {
-        let w = g.size().x;
-        ui.painter().galley(pos2(x, y), g, *c);
-        x += w + 6.0;
-    }
-    if clickable { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp }
 }
+
+/// An open step's body: under the step's text (the column's edge + 24), 8 below the line.
+const BODY_MARGIN: Margin = Margin { left: 24, right: 0, top: 0, bottom: 8 };
 
 #[allow(clippy::too_many_arguments)]
 fn activity_line(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, t: &Transcript, l: &ActivityLine, now: i64, prose_gap: f32, actions: &mut Vec<Action>) {
@@ -1550,6 +1638,7 @@ fn activity_line(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, t: &Trans
     let thought = thought_text(item);
     let unit = Unit::new(l.index, l.diff.map_or(0, |d| d.file));
     let state_mark = if l.failed { Some(Mark::Failed) } else { None };
+    let holds = yaac_core::activity::holds(item, l);
     let resp = match &l.call {
         Some(call) => {
             let lead = if l.failed && let ItemBody::ToolCall(tc) = &item.body {
@@ -1557,15 +1646,31 @@ fn activity_line(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, t: &Trans
             } else {
                 &call.lead
             };
-            call_row(ui, &mut v.sel(unit), &p, l, call, lead, actions)
+            call_row(ui, &mut v.sel(unit), &p, l, call, lead, holds.as_deref(), actions)
         }
         None => line_row(
             ui,
             &mut v.sel(unit),
             &p,
-            Row { state_mark, mark: l.mark, text: &l.text, highlighted: l.highlighted, folded: false, counts: l.diff.map(|d| (d.added, d.removed)), trailer: None, open: (l.mark != LineMark::Thought || thought.is_some()).then_some(l.expanded) },
+            Row {
+                state_mark,
+                mark: l.mark,
+                text: &l.text,
+                highlighted: l.highlighted,
+                folded: false,
+                counts: l.diff.map(|d| (d.added, d.removed)),
+                trailer: None,
+                open: holds.as_ref().map(|_| l.expanded),
+                label: holds.as_deref(),
+                running: l.in_progress,
+            },
         ),
     };
+    let anchor = match l.diff {
+        Some(d) => format!("transcript.row.{}#{}", l.id, d.file),
+        None => format!("transcript.row.{}", l.id),
+    };
+    crate::anchors::record_visible(ui.ctx(), ui.clip_rect(), anchor, crate::anchors::Anchor { visual: resp.rect, hit: Some(resp.rect), text: None });
     if resp.clicked() {
         match l.diff {
             Some(d) => v.ui.expansion.toggle_file(key, &l.id, d.file),
@@ -1596,7 +1701,7 @@ fn activity_line(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, t: &Trans
     {
         let raw_open = v.ui.expansion.raw.contains(&(key.clone(), l.id.clone()));
         let mut toggle_raw = false;
-        egui::Frame::NONE.fill(fill).corner_radius(4).inner_margin(Margin { left: 22, right: 8, top: 2, bottom: 8 }).show(ui, |ui| {
+        egui::Frame::NONE.fill(fill).corner_radius(4).inner_margin(BODY_MARGIN).show(ui, |ui| {
             ui.set_width(ui.available_width());
             toggle_raw = call_detail(ui, v, unit, t, item, tc, ac, call, raw_open, actions);
             tool_images(ui, v.images, key, &tc.images, actions);
@@ -1606,7 +1711,7 @@ fn activity_line(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, t: &Trans
         }
         return;
     }
-    let body = egui::Frame::NONE.fill(fill).corner_radius(4).inner_margin(Margin { left: 22, right: 8, top: 2, bottom: 8 }).show(ui, |ui| {
+    let body = egui::Frame::NONE.fill(fill).corner_radius(4).inner_margin(BODY_MARGIN).show(ui, |ui| {
         ui.set_width(ui.available_width());
         if let Some(text) = thought {
             ui.spacing_mut().item_spacing.y = prose_gap;
@@ -1724,13 +1829,13 @@ fn activity_line(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, t: &Trans
             _ => {}
         }
     });
-    // A guide down the open body, under the line's chevron: clicking it (or the line) closes
-    // it, so the way back is in reach however long the output is (D158).
+    // A guide down the open body, 12 left of its text: clicking it (or the line) closes it,
+    // so the way back is in reach however long the output is (D158).
     let r = body.response.rect;
-    let x = r.left() + 9.0;
-    let guide = egui::Rect::from_min_max(pos2(r.left(), r.top()), pos2(r.left() + 18.0, r.bottom() - 4.0));
+    let x = r.left() + f32::from(BODY_MARGIN.left) - yaac_core::design::space::M;
+    let guide = egui::Rect::from_min_max(pos2(x - yaac_core::design::space::S, r.top()), pos2(x + yaac_core::design::space::S, r.bottom() - 4.0));
     let g = ui.interact(guide, ui.scope_id().with(("collapse-guide", &l.id)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Collapse");
-    let stroke = egui::Stroke::new(if g.hovered() { 2.0 } else { 1.0 }, if g.hovered() { p.text2 } else { p.border });
+    let stroke = egui::Stroke::new(if g.hovered() { yaac_core::design::line::FOCUS } else { yaac_core::design::line::HAIRLINE }, if g.hovered() { p.text2 } else { p.border });
     ui.painter().vline(x, (r.top() + 2.0)..=(r.bottom() - 6.0), stroke);
     if g.clicked() {
         if thought.is_some() {
@@ -1789,37 +1894,32 @@ fn draw_pill(ui: &mut egui::Ui, sc: &mut SelCx<'_>, p: &Palette, pill: &Pill, x:
 /// An agent call's line: its mark, what it did, the other agents as pills, the message as a
 /// quoted preview, and a quiet status at the end. A click on the row (outside a pill) expands
 /// it; a pill opens its thread.
-fn call_row(ui: &mut egui::Ui, sc: &mut SelCx<'_>, p: &Palette, l: &ActivityLine, call: &CallLine, lead: &str, actions: &mut Vec<Action>) -> egui::Response {
-    let width = ui.available_width();
-    let (rect, resp) = ui.allocate_exact_size(vec2(width, 24.0), Sense::click());
+#[allow(clippy::too_many_arguments, reason = "an agent call's line: its parts, pills and label")]
+fn call_row(ui: &mut egui::Ui, sc: &mut SelCx<'_>, p: &Palette, l: &ActivityLine, call: &CallLine, lead: &str, holds: Option<&str>, actions: &mut Vec<Action>) -> egui::Response {
+    use yaac_core::design::{space, text};
+    let rect = activity_rect(ui);
+    let resp = ui.interact(rect, ui.auto_id_with(("call-row", &l.id)), Sense::click());
     let mut row = ui.new_child(UiBuilder::new().max_rect(rect).id_salt(("call-row", &l.id)));
     row.set_clip_rect(ui.clip_rect().intersect(rect));
     let ui = &mut row;
-    if l.highlighted {
-        ui.painter().rect_filled(rect, 4.0, p.selected);
-    } else if resp.hovered() {
-        ui.painter().rect_filled(rect, 4.0, p.faint);
-    }
+    let mut st = crate::ux::interaction(&resp);
+    st.selected = l.highlighted;
+    let mark = match l.mark {
+        _ if l.failed => crate::ux::StepMark::Failed,
+        _ if l.in_progress => crate::ux::StepMark::Running,
+        LineMark::Sent => crate::ux::StepMark::Out,
+        LineMark::Received => crate::ux::StepMark::In,
+        _ => crate::ux::StepMark::None,
+    };
+    // The row's fill and slot from the step line, then its own parts over it.
+    crate::ux::step_line(ui, p, rect, st, mark, "", None, None, &mut |_, _, _, _| {});
     let color = p.text2;
-    let c = pos2(rect.left() + 9.0, rect.center().y);
-    {
-        let pa = ui.painter();
-        match l.mark {
-            _ if l.failed => icons::mark(pa, c, 12.0, Mark::Failed, p),
-            LineMark::Sent => icons::arrow_out(pa, c, 12.0, color),
-            LineMark::Received => icons::arrow_in(pa, c, 12.0, color),
-            LineMark::Spawn => icons::branch(pa, c, 12.0, color),
-            LineMark::Waiting => icons::hourglass(pa, c, 11.0, color),
-            LineMark::Resumed => icons::refresh(pa, c, 11.0, color),
-            _ => {
-                pa.circle_filled(c, 2.0, color);
-            }
-        }
-    }
-    let font = theme::ui(size::SMALL + 0.5);
+    let font = theme::ui(text::UI.size);
     let cy = rect.center().y;
-    let right = rect.right() - 8.0;
-    let mut x = rect.left() + 22.0;
+    let label = holds.map(|h| yaac_core::activity::step_label(h, l.expanded));
+    let label_g = label.map(|t| ui.fonts_mut(|f| f.layout_no_wrap(t.to_owned(), theme::ui(text::CAPTION.size), if st.hovered { p.text } else { p.text2 })));
+    let right = rect.right() - space::S - label_g.as_ref().map_or(0.0, |g| g.size().x + space::M);
+    let mut x = crate::ux::step_text_x(rect);
     let text_at = |ui: &mut egui::Ui, sc: &mut SelCx<'_>, x: &mut f32, s: &str, col: egui::Color32, limit: f32| {
         let max = limit - *x;
         if s.is_empty() || max < 10.0 {
@@ -1860,7 +1960,13 @@ fn call_row(ui: &mut egui::Ui, sc: &mut SelCx<'_>, p: &Palette, l: &ActivityLine
     }
     if let Some(g) = tail_g {
         let gy = cy - g.size().y / 2.0;
+        let w = g.size().x;
         sc.paint(ui, pos2(x, gy), g, color);
+        x += w + 6.0;
+    }
+    if let Some(g) = label_g {
+        let c = if st.hovered { p.text } else { p.text2 };
+        ui.painter().galley(pos2(x - 6.0 + space::M, cy - g.size().y / 2.0), g, c);
     }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }

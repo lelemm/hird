@@ -203,7 +203,7 @@ pub(crate) fn mark_glyph(m: yaac_core::attention::Mark) -> Option<char> {
 }
 
 /// A state mark centred at `c`: a glyph of the icon table at 16, or the spinner.
-fn paint_mark(painter: &Painter, p: &Palette, c: Pos2, m: yaac_core::attention::Mark, thread: Option<&yaac_core::attention::ThreadDisplay>) {
+pub(crate) fn paint_mark(painter: &Painter, p: &Palette, c: Pos2, m: yaac_core::attention::Mark, thread: Option<&yaac_core::attention::ThreadDisplay>) {
     match (mark_glyph(m), thread) {
         (Some(g), _) => {
             glyph(painter, c, row::ICON, g, p.mark(m));
@@ -984,10 +984,15 @@ fn activity_line_top(line: Rect) -> f32 {
 /// The worked line, `Worked for 3m 18s · 3 steps`: one string, one style, 8 inside its rect
 /// (`row::ACTIVITY` high). The whole line is the toggle; open, no fill — only under the pointer.
 pub(crate) fn worked_line(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, label: &str) -> Painted {
+    worked_line_in(ui, p, rect, st, label, ink2(p, st))
+}
+
+/// As [`worked_line`], in `color` (a failed turn's line keeps the failed colour).
+pub(crate) fn worked_line_in(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, label: &str, color: Color32) -> Painted {
     let painter = ui.painter();
     row_back(painter, p, rect, Interaction { selected: false, ..st });
     let x = activity_text_x(rect);
-    let tr = put(painter, elided(ui, label, &font(text::UI), ink2(p, st), rect.right() - space::S - x), x, activity_line_top(rect), text::UI.line, ink2(p, st));
+    let tr = put(painter, elided(ui, label, &font(text::UI), color, rect.right() - space::S - x), x, activity_line_top(rect), text::UI.line, color);
     if st.focused {
         focus_ring(painter, rect, p.focus);
     }
@@ -1009,6 +1014,82 @@ pub(crate) struct Step<'a> {
     pub hide: &'a str,
     pub body: &'a [String],
     pub mono: bool,
+}
+
+/// What leads a step: only semantic marks (failure, a running spinner, a mesh direction).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StepMark {
+    None,
+    Failed,
+    Running,
+    Out,
+    In,
+}
+
+/// One activity row's line (`row::ACTIVITY` high), for production: its fill under the pointer
+/// (or `selected` for a highlighted line), the slot with its semantic mark, the text, then
+/// inline diff counts (8 after it) and the label (12 after: what it holds, `Hide` while open,
+/// a verb) — the text is cut first, the counts and the label never. The label turns primary
+/// under the pointer. Returns the line and the text's box; the body, when open, starts at
+/// [`step_text_x`].
+pub(crate) fn step_line(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, mark: StepMark, label_text: &str, counts: Option<(String, String)>, label: Option<&str>, paint: &mut dyn FnMut(&Ui, Pos2, Arc<Galley>, Color32)) -> Painted {
+    let painter = ui.painter();
+    row_back(painter, p, rect, st);
+    let slot = Rect::from_min_size(pos2(activity_text_x(rect), rect.center().y - row::SLOT / 2.0), Vec2::splat(row::SLOT));
+    match mark {
+        StepMark::None => {}
+        StepMark::Failed => {
+            glyph(painter, slot.center(), row::ICON, icon::FAILED, p.failed);
+        }
+        StepMark::Running => icons::spinner(painter, slot.center(), SPINNER, p.running),
+        StepMark::Out => {
+            glyph(painter, slot.center(), row::ICON, icon::MESH_OUT, p.text2);
+        }
+        StepMark::In => {
+            glyph(painter, slot.center(), row::ICON, icon::MESH_IN, p.text2);
+        }
+    }
+    let top = activity_line_top(rect);
+    let lh = text::UI.line;
+    let x = slot.right() + row::GAP;
+    let cap = font(text::CAPTION);
+    let count_g = counts.map(|(a, r)| (galley(ui, &a, cap.clone(), p.git_added), galley(ui, &r, cap.clone(), p.git_deleted)));
+    let label_c = if st.hovered && !st.disabled { p.text } else { p.text2 };
+    let label_g = label.map(|l| galley(ui, l, cap.clone(), label_c));
+    let mut tail = 0.0;
+    if let Some((a, r)) = &count_g {
+        tail += space::S + a.size().x + space::XS + r.size().x;
+    }
+    if let Some(l) = &label_g {
+        tail += space::M + l.size().x;
+    }
+    let ink = if mark == StepMark::Failed { p.failed } else { ink2(p, st) };
+    let g = elided(ui, label_text, &font(text::UI), ink, (rect.right() - space::S - tail - x).max(row::SLOT));
+    let tr = Rect::from_min_size(pos2(x, top + (lh - g.size().y) / 2.0), g.size());
+    paint(ui, tr.min, g, ink);
+    let mut cx = tr.right();
+    if let Some((a, r)) = count_g {
+        let ar = put(painter, a, cx + space::S, top, lh, p.git_added);
+        let rr = put(painter, r, ar.right() + space::XS, top, lh, p.git_deleted);
+        cx = rr.right();
+    }
+    if let Some(l) = label_g {
+        put(painter, l, cx + space::M, top, lh, label_c);
+    }
+    if st.focused && !st.disabled {
+        focus_ring(painter, rect, p.focus);
+    }
+    Painted { visual: rect, hit: rect, text: Some(tr) }
+}
+
+/// Where an activity row's text starts: 8 inside, a 16 slot, 8.
+pub(crate) fn step_text_x(rect: Rect) -> f32 {
+    activity_text_x(rect) + row::SLOT + row::GAP
+}
+
+/// The guide beside an open step's body (D158): 12 left of the text.
+pub(crate) fn step_guide_x(rect: Rect) -> f32 {
+    step_text_x(rect) - space::M
 }
 
 pub(crate) fn activity_step(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, s: &Step<'_>) -> Painted {
@@ -1035,7 +1116,7 @@ pub(crate) fn activity_step(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, s
     if st.open && !s.body.is_empty() {
         let btop = line_rect.bottom() + space::S;
         let bottom = btop + text::UI.line * s.body.len() as f32;
-        let gx = slot.center().x;
+        let gx = step_guide_x(rect);
         painter.line_segment([pos2(gx, btop), pos2(gx, bottom)], Stroke::new(line::HAIRLINE, p.border));
         let f = if s.mono { mono() } else { font(text::UI) };
         for (i, l) in s.body.iter().enumerate() {
