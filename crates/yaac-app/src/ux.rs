@@ -799,9 +799,11 @@ pub(crate) struct ActionGroup {
 /// Wraps the buttons as one action group and moves the small auxiliary action below it
 /// when it cannot keep its own trailing slot.
 pub(crate) fn action_group(ui: &mut Ui, p: &Palette, buttons: &[GroupButton<'_>], pair: Option<(usize, usize)>, helper: Option<&str>) -> ActionGroup {
-    let widths: Vec<_> = buttons.iter().map(|b| button_size(ui, &b.text).x).collect();
+    let room = ui.available_width();
+    let measured: Vec<_> = buttons.iter().map(|b| button_in(ui, &b.text, room)).collect();
+    let widths: Vec<_> = measured.iter().map(|(size, _)| size.x).collect();
     let small = helper.map(|label| (width(ui, label, font(text::CAPTION)) + control::PAD_X_SMALL * 2.0).ceil());
-    let plan = yaac_core::shell_layout::action_rows(ui.available_width(), &widths, pair, small);
+    let plan = yaac_core::shell_layout::action_rows(room, &widths, pair, small);
     let mut out = ActionGroup { decisions: Vec::with_capacity(buttons.len()), helper: None };
     let row_gap = (space::S - ui.spacing().item_spacing.y).max(0.0);
     for (n, row) in plan.rows.into_iter().enumerate() {
@@ -812,7 +814,7 @@ pub(crate) fn action_group(ui: &mut Ui, p: &Palette, buttons: &[GroupButton<'_>]
             ui.spacing_mut().item_spacing.x = space::XS;
             for i in row {
                 let b = buttons[i];
-                let resp = button_with_id(ui, p, &b.text, b.enabled, b.id);
+                let resp = measured_button(ui, p, &b.text, b.enabled, b.id, measured[i]);
                 resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, b.enabled, b.text.label));
                 out.decisions.push((i, resp));
             }

@@ -218,19 +218,24 @@ struct Flow {
 }
 
 fn flow(sizes: &[Vec2], w: f32) -> Flow {
+    let widths: Vec<_> = sizes.iter().map(|s| s.x).collect();
+    let rows = yaac_core::shell_layout::wrap_rows(w, &widths, space::S, 0..sizes.len());
     let mut places = Vec::with_capacity(sizes.len());
     let (mut x, mut y, mut row_h) = (0.0_f32, 0.0_f32, 0.0_f32);
-    for s in sizes {
-        if x > 0.0 && x + s.x > w {
-            x = 0.0;
+    for (n, row) in rows.into_iter().enumerate() {
+        if n > 0 {
             y += row_h + space::S;
+            x = 0.0;
             row_h = 0.0;
         }
-        places.push(vec2(x, y));
-        x += s.x + space::S;
-        row_h = row_h.max(s.y);
+        for i in row {
+            let s = sizes[i];
+            places.push(vec2(x, y));
+            x += s.x + space::S;
+            row_h = row_h.max(s.y);
+        }
     }
-    Flow { places, height: if sizes.is_empty() { 0.0 } else { y + row_h }, last_y: y, last_h: row_h, end_x: x }
+    Flow { places, height: y + row_h, last_y: y, last_h: row_h, end_x: x }
 }
 
 fn actions_layout(ui: &Ui, v: &DialogView, w: f32) -> ActionsLayout {

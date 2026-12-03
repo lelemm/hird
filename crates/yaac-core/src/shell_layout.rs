@@ -24,22 +24,27 @@ pub fn action_rows(room: f32, widths: &[f32], decision_pair: Option<(usize, usiz
         order.splice(..0, [allow, deny]);
     }
 
+    ActionRows { rows: wrap_rows(room, widths, space::XS, order), helper_trailing }
+}
+
+/// Wrap measured controls in the requested order with the surface's horizontal gap.
+pub fn wrap_rows(room: f32, widths: &[f32], gap: f32, order: impl IntoIterator<Item = usize>) -> Vec<Vec<usize>> {
     let mut rows = Vec::new();
     let mut row = Vec::new();
     let mut used = 0.;
     for i in order {
         let width = widths[i].min(room);
-        if !row.is_empty() && used + space::XS + width > room {
+        if !row.is_empty() && used + gap + width > room {
             rows.push(std::mem::take(&mut row));
             used = 0.;
         }
-        used += if row.is_empty() { width } else { space::XS + width };
+        used += if row.is_empty() { width } else { gap + width };
         row.push(i);
     }
     if !row.is_empty() {
         rows.push(row);
     }
-    ActionRows { rows, helper_trailing }
+    rows
 }
 
 #[cfg(test)]
