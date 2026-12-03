@@ -3579,6 +3579,7 @@ pub(crate) fn refused_client(message: String, hub_build: Option<String>, remote:
 
 #[cfg(test)]
 pub(crate) mod tests {
+    mod perf_probe;
     mod input_traces;
 
     use yaac_core::demo::threads;

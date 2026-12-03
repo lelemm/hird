@@ -108,6 +108,8 @@ pub(crate) struct InputQueue {
     /// This pass delivered input; and an ownership change among it.
     delivered: bool,
     owner_change: bool,
+    /// This pass was due input but held it so the last one's effects could settle.
+    settling: bool,
     /// What the last pass delivered: its effects (a dialog closed, the focus given back, a
     /// row selected) show in what the next pass draws and focuses, not in what that pass drew.
     unsettled: Settle,
@@ -460,7 +462,8 @@ impl egui::Plugin for Deliver {
         // A frame's first pass takes the next segment, later passes only when catching up —
         // and never right after a pass whose effects have not shown yet: that pass settles.
         let may = std::mem::take(&mut q.advance) || first;
-        let delivered = if may && !q.must_settle() { q.next(ctx, now) } else { None };
+        q.settling = may && q.must_settle();
+        let delivered = if may && !q.settling { q.next(ctx, now) } else { None };
         // While input waits, egui keeps the window size that input was made in.
         if !q.items.is_empty() || delivered.is_some() {
             if let Some(r) = q.size_now() {
@@ -524,12 +527,15 @@ impl egui::Plugin for Deliver {
         let more = ctx.current_pass_index() + 1 < passes;
         if q.must_settle() {
             // One pass without input, so the next segment meets what this one did.
-            if more {
+            if more && in_budget {
+                q.advance = true;
                 ctx.request_discard("input: the window settles before the next input");
             } else {
                 ctx.request_repaint();
             }
-        } else if behind && in_budget && more {
+        } else if in_budget && (q.settling || behind) && more {
+            // A settling pass is followed at once by the input it held (it only had to let
+            // the last input's effects show); past the catch-up age, the queue continues.
             q.advance = true;
             ctx.request_discard("input: catching up on the queue");
         } else {
