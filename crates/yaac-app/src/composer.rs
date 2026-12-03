@@ -688,7 +688,8 @@ pub(crate) fn bottom(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, k
                             actions.push(Action::Stop(key.clone()));
                         }
                         if let Some(what) = send_now {
-                            let r = composer_button(ui, &p, false, yaac_core::queue::SEND_NOW, None, true).on_hover_text(format!("{what} ({now_key})"));
+                            // Quiet, and disabled while there is nothing to send (like Send and Queue).
+                            let r = composer_button(ui, &p, false, yaac_core::queue::SEND_NOW, None, has && blocked.is_none()).on_hover_text(format!("{what} ({now_key})"));
                             if r.clicked() && has && blocked.is_none() {
                                 *submit = Submit::SendNow;
                             }
@@ -754,7 +755,12 @@ pub(crate) fn bottom(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, k
                 _ if compact_command => actions.push(Action::Compact(key.clone())),
                 // Saving an edit, sending, or (while a turn runs) queueing.
                 Submit::Send => actions.push(Action::Send(key.clone())),
-                Submit::SendNow if running && !editing && send_now.is_some() && shell.is_none() => actions.push(Action::SendNow(key.clone())),
+                // Send now with nothing to send does nothing (its button is disabled).
+                Submit::SendNow if running && !editing && send_now.is_some() && shell.is_none() => {
+                    if app.client.state.drafts.get(key).is_some_and(|x| !x.text.trim().is_empty() || !x.attachments.is_empty()) {
+                        actions.push(Action::SendNow(key.clone()));
+                    }
+                }
                 // Not offered (no turn, or a request waits): an ordinary send, or a queue.
                 Submit::SendNow => actions.push(Action::Send(key.clone())),
             }

@@ -224,14 +224,20 @@ pub(crate) fn mark_glyph(m: yaac_core::attention::Mark) -> Option<char> {
     }
 }
 
-/// A state mark centred at `c`: a glyph of the icon table at 16, or the spinner.
+/// A state mark centred at `c`: a glyph of the icon table at 16, or the spinner at the row's
+/// mark size.
 pub(crate) fn paint_mark(painter: &Painter, p: &Palette, c: Pos2, m: yaac_core::attention::Mark, thread: Option<&yaac_core::attention::ThreadDisplay>) {
+    paint_mark_sized(painter, p, c, m, thread, SPINNER);
+}
+
+/// [`paint_mark`] with the spinner at `size` (the header's gutter: `mark::HEADER`).
+pub(crate) fn paint_mark_sized(painter: &Painter, p: &Palette, c: Pos2, m: yaac_core::attention::Mark, thread: Option<&yaac_core::attention::ThreadDisplay>, size: f32) {
     match (mark_glyph(m), thread) {
         (Some(g), _) => {
             glyph(painter, c, row::ICON, g, p.mark(m));
         }
-        (None, Some(d)) => icons::thread_mark(painter, c, SPINNER, d, p),
-        (None, None) => icons::mark(painter, c, SPINNER, m, p),
+        (None, Some(d)) => icons::thread_mark(painter, c, size, d, p),
+        (None, None) => icons::mark(painter, c, size, m, p),
     }
 }
 
@@ -265,7 +271,7 @@ pub(crate) enum Lead<'a> {
 
 /// The running spinner's size in the leading slot (the glyphs are 16; the spinner's ring
 /// matches their ink).
-const SPINNER: f32 = text::CAPTION.size;
+const SPINNER: f32 = yaac_core::design::mark::ROW;
 
 fn paint_lead(painter: &Painter, p: &Palette, slot: Rect, lead: Lead<'_>, st: Interaction) {
     let c = slot.center();

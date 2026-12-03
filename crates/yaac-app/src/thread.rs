@@ -285,7 +285,8 @@ pub(crate) fn title_row(ui: &mut egui::Ui, p: &Palette, h: &HeaderView, column: 
 
 /// A thread's state mark: a glyph of the icon table, or the spinner.
 fn ux_mark(painter: &egui::Painter, p: &Palette, c: egui::Pos2, d: &yaac_core::attention::ThreadDisplay) {
-    crate::ux::paint_mark(painter, p, c, d.mark, Some(d));
+    // In the header's gutter: the header's mark size (16).
+    crate::ux::paint_mark_sized(painter, p, c, d.mark, Some(d), yaac_core::design::mark::HEADER);
 }
 
 /// The header's caption lines (spec-shell §3), on the column's left edge: the state word in
@@ -1547,7 +1548,7 @@ fn command_block(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, t: &Trans
                             actions.push(Action::Stop(key.clone()));
                         }
                         ui.label(widgets::secondary("running", &p));
-                        widgets::icon(ui, 13.0, |pa, c, d| icons::spinner(pa, c, d, p.running));
+                        widgets::icon(ui, yaac_core::design::mark::ROW, |pa, c, d| icons::spinner(pa, c, d, p.running));
                     } else {
                         if let Some(badge) = cb.badge() {
                             let color = if cb.ok() == Some(false) { p.failed } else { p.text2 };

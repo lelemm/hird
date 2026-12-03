@@ -173,6 +173,13 @@ pub mod depth {
 }
 
 /// Controls.
+/// A state mark's size: the box a mark is drawn into (the spinner's face; its ring is
+/// `drawn::spinner` of it). 12 inside a row's 16 slot, 16 in the thread header's gutter.
+pub mod mark {
+    pub const ROW: f32 = 12.0;
+    pub const HEADER: f32 = 16.0;
+}
+
 pub mod control {
     /// Height of a button and of a one-line input: a one-line row's.
     pub const HEIGHT: f32 = 32.0;
@@ -285,6 +292,7 @@ pub fn metrics() -> Value {
             "inputPadY": control::INPUT_PAD_Y, "toggleW": control::TOGGLE_W, "toggleH": control::TOGGLE_H,
             "check": control::CHECK, "checkRadius": control::CHECK_RADIUS, "disabledOpacity": control::DISABLED_OPACITY, "meterW": control::METER_W, "meterH": control::METER_H,
         },
+        "mark": { "row": mark::ROW, "header": mark::HEADER },
         "drawn": drawn::metrics(),
         "icons": icon::TABLE.iter().map(|(name, code, _)| ((*name).to_owned(), json!(u32::from(*code)))).collect::<serde_json::Map<String, Value>>(),
         "shell": { "titlebar": shell::TITLEBAR, "columnMax": shell::COLUMN_MAX, "columnMin": shell::COLUMN_MIN, "pillGutter": shell::PILL_GUTTER },

@@ -453,3 +453,37 @@ fn the_pill_hands_the_keyboard_to_its_card() {
     assert!(since(&app, n).iter().any(|a| matches!(a, Action::Panel(PanelInput::Dock))), "{:?}", since(&app, n));
     assert_eq!(app.ui.panel, PanelMode::Docked);
 }
+
+/// While a turn runs, an empty draft's Send now is disabled too (muted, no plate of its own as
+/// a quiet button): a click dispatches nothing and Ctrl+Enter sends nothing now.
+#[test]
+fn an_empty_drafts_send_now_is_disabled() {
+    let ctx = egui::Context::default();
+    let mut app = app(&ctx);
+    let billing = threads::billing();
+    app.apply(vec![Action::Open(billing.clone())]);
+    app.pump_demo();
+    let hub = app.demo.clone().unwrap();
+    hub.play(Scene::QueueWhileRunning);
+    app.pump_demo();
+    assert!(yaac_core::queue::running(&app.client.state, &billing));
+    app.client.state.drafts.entry(billing.clone()).or_default().text.clear();
+    settle(&ctx, &mut app);
+    let mut wf = eframe::Frame::_new_kittest();
+    let mut out = ctx.run_ui(RawInput { screen_rect: screen(), ..Default::default() }, |ui| eframe::App::ui(&mut app, ui, &mut wf));
+    out.textures_delta.clear();
+    // The composer's own (the queued messages above it have one each).
+    let composer = hit(&ctx, "composer");
+    let label = out.shapes.iter().find_map(|s| match &s.shape {
+        egui::Shape::Text(t) if t.galley.text() == yaac_core::queue::SEND_NOW && composer.contains(t.pos) => Some((t.galley.rect.translate(t.pos.to_vec2()), t.fallback_color)),
+        _ => None,
+    });
+    let (rect, color) = label.expect("Send now is offered in the composer while the turn runs");
+    assert_eq!(color, app.p.unavailable, "its label muted");
+    let n = app.ui.applied.len();
+    click(&ctx, &mut app, rect.center(), PointerButton::Primary);
+    app.ui.focus_composer = true;
+    settle(&ctx, &mut app);
+    key(&ctx, &mut app, Key::Enter, Modifiers { ctrl: true, command: true, ..Modifiers::NONE });
+    assert!(!since(&app, n).iter().any(|a| matches!(a, Action::SendNow(_))), "{:?}", since(&app, n));
+}

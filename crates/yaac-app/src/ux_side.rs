@@ -202,8 +202,8 @@ fn ink2(p: &Palette, st: Interaction) -> Color32 {
 /// The meta lines' glyph size.
 const META_GLYPH: f32 = text::CAPTION.size;
 
-/// The spinner in a 16 slot (its ring matches the glyphs' ink).
-const SPINNER: f32 = text::CAPTION.size;
+/// The spinner in a row's 16 slot: the row's mark size.
+const SPINNER: f32 = yaac_core::design::mark::ROW;
 
 /// A thread's state mark in a 16 slot centred at `c`: a glyph of the icon table, or the
 /// spinner (in its speed's colour).
