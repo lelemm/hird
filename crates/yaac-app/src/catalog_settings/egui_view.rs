@@ -339,7 +339,7 @@ fn editor(ui: &mut Ui, app: &mut YaacApp, disabled: Option<&str>) {
                 text::CAPTION,
             );
             let disabled =
-                disabled.or(model::validate_catalog_description(draft.description.trim()).err());
+                disabled.or(model::description_error(draft.description.trim()));
             let removable = existing && !draft.bundled;
             ui.add_space(space::XL);
             ui.horizontal(|ui| {
@@ -423,7 +423,7 @@ fn field(
     state.focused |= ui.memory(|memory| memory.has_focus(widget));
     let description = id == "description";
     let error = description
-        .then(|| model::validate_catalog_description(value.trim()).err())
+        .then(|| model::description_error(value.trim()))
         .flatten();
     state.invalid = error.is_some() && !value.is_empty();
     let response = ui
