@@ -501,7 +501,10 @@ fn setup(app: &mut YaacApp, id: &str) {
                                 role: None, label: None,
                             }),
                         ],
-                        yaac_protocol::ItemBody::AgentMessage(message) => message.text = "Both workers have finished the migration checks.".into(),
+                        yaac_protocol::ItemBody::AgentMessage(message) => {
+                            message.text = if scene == "blocked" { "The billing review is waiting for approval." }
+                                else { "Both workers have finished the migration checks." }.into();
+                        }
                         _ => {}
                     }
                     item.status = yaac_protocol::ItemStatus::Completed;
