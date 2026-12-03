@@ -89,6 +89,78 @@ pub(crate) fn put_right(painter: &Painter, g: Arc<Galley>, right: f32, top: f32,
     put(painter, g, x, top, h, c)
 }
 
+/// Symbols the bundled UI face (Ubuntu Sans) lacks, drawn from the icon table instead: an
+/// OS fallback font would draw them differently on every platform.
+fn symbol_glyph(c: char) -> Option<char> {
+    match c {
+        '←' => Some(icon::BACK),
+        '→' => Some(icon::FORWARD),
+        '↑' => Some(icon::AHEAD),
+        '↓' => Some(icon::BEHIND),
+        '⇄' => Some(icon::MESH_BOTH),
+        '⋯' => Some(icon::MORE),
+        _ => None,
+    }
+}
+
+/// Splits `s` into runs of text and symbols ([`symbol_glyph`]).
+fn runs(s: &str) -> Vec<Result<String, char>> {
+    let mut out: Vec<Result<String, char>> = Vec::new();
+    for ch in s.chars() {
+        match symbol_glyph(ch) {
+            Some(g) => out.push(Err(g)),
+            None => match out.last_mut() {
+                Some(Ok(t)) => t.push(ch),
+                _ => out.push(Ok(ch.to_string())),
+            },
+        }
+    }
+    out
+}
+
+/// A symbol glyph's advance: its size, and 2 before what follows it directly (`↑3`).
+fn symbol_advance(size: f32, next: Option<&Result<String, char>>) -> f32 {
+    let tight = matches!(next, Some(Ok(t)) if !t.starts_with(' '));
+    size + if tight { space::HAIR } else { 0.0 }
+}
+
+/// The width of `s` as [`put_symbols`] draws it.
+pub(crate) fn symbols_width(ui: &Ui, s: &str, f: &egui::FontId) -> f32 {
+    let r = runs(s);
+    r.iter()
+        .enumerate()
+        .map(|(i, run)| match run {
+            Ok(t) => width(ui, t, f.clone()),
+            Err(_) => symbol_advance(f.size, r.get(i + 1)),
+        })
+        .sum()
+}
+
+/// Draws `s` from `x` in the line box at `top`, `h` high, with every symbol the UI face lacks
+/// drawn from the icon table at the text's size. Returns the ink box.
+#[allow(clippy::too_many_arguments, reason = "a text's place and style")]
+pub(crate) fn put_symbols(ui: &Ui, s: &str, f: &egui::FontId, c: Color32, x: f32, top: f32, h: f32) -> Rect {
+    let painter = ui.painter();
+    let r = runs(s);
+    let mut cx = x;
+    let mut ink = Rect::from_min_size(pos2(x, top + (h - f.size) / 2.0), vec2(0.0, f.size));
+    for (i, run) in r.iter().enumerate() {
+        match run {
+            Ok(t) => {
+                let b = put(painter, galley(ui, t, f.clone(), c), cx, top, h, c);
+                ink = ink.union(b);
+                cx = b.right();
+            }
+            Err(g) => {
+                let b = ux::glyph(painter, pos2(cx + f.size / 2.0, top + h / 2.0), f.size, *g, c);
+                ink = ink.union(b);
+                cx += symbol_advance(f.size, r.get(i + 1));
+            }
+        }
+    }
+    ink
+}
+
 const BOLD_CAPTION: yaac_core::design::Type = yaac_core::design::Type { bold: true, ..text::CAPTION };
 
 fn ink(p: &Palette, st: Interaction) -> Color32 {
@@ -231,7 +303,7 @@ fn meta_width(ui: &Ui, it: &MetaItem) -> f32 {
     match &it.kind {
         MetaKind::Provider { .. } => META_GLYPH,
         MetaKind::Branch { name } => META_GLYPH + space::XS + width(ui, name, f),
-        MetaKind::Git { parts } => parts.iter().map(|g| width(ui, &g.text, f.clone())).sum::<f32>() + space::XS * parts.len().saturating_sub(1) as f32,
+        MetaKind::Git { parts } => parts.iter().map(|g| symbols_width(ui, &g.text, &f)).sum::<f32>() + space::XS * parts.len().saturating_sub(1) as f32,
         MetaKind::Workers { count } => META_GLYPH + space::XS + width(ui, &count.to_string(), f),
         MetaKind::Pr(pr) => width(ui, &pr.text, font(BOLD_CAPTION)),
         MetaKind::PrState { text: t } | MetaKind::Model { name: t } | MetaKind::Target { name: t } => width(ui, t, f),
@@ -275,8 +347,8 @@ fn meta_item(ui: &Ui, p: &Palette, x: f32, top: f32, it: &MetaItem, room: Option
                     cx += space::XS;
                 }
                 let c = if st.disabled { p.unavailable } else { git_color(p, g.kind) };
-                let b = put(painter, galley(ui, &g.text, f.clone(), c), cx, top, h, c);
-                cx = b.right();
+                let b = put_symbols(ui, &g.text, &f, c, cx, top, h);
+                cx += symbols_width(ui, &g.text, &f);
                 r = r.union(b);
             }
             r
@@ -616,7 +688,7 @@ pub(crate) fn menu_size(ui: &Ui, entries: &[Entry], min_w: f32) -> Vec2 {
                 let lead = if checks { row::SLOT + row::GAP } else { 0.0 };
                 let t = r.trailing.as_ref().map_or(0.0, |t| row::GAP * 2.0 + width(ui, t, font(text::CAPTION)));
                 let d = r.detail.as_ref().map_or(0.0, |d| width(ui, d, font(text::CAPTION)));
-                row::PAD_X * 2.0 + lead + width(ui, &r.label, font(text::UI)).max(d) + t
+                row::PAD_X * 2.0 + lead + symbols_width(ui, &r.label, &font(text::UI)).max(d) + t
             }
         })
         .fold(min_w, f32::max);
@@ -748,7 +820,11 @@ pub(crate) fn menu_row(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, m: &Me
         p.text
     };
     let top = if m.detail.is_some() { a.line_top } else { rect.center().y - lh / 2.0 };
-    let t = put(painter, elided(ui, &m.label, &font(text::UI), c, end - a.text_x), a.text_x, top, lh, c);
+    let t = if m.label.chars().any(|ch| symbol_glyph(ch).is_some()) {
+        put_symbols(ui, &m.label, &font(text::UI), c, a.text_x, top, lh)
+    } else {
+        put(painter, elided(ui, &m.label, &font(text::UI), c, end - a.text_x), a.text_x, top, lh, c)
+    };
     if let Some(d) = &m.detail {
         put(painter, elided(ui, d, &font(text::CAPTION), ink2(p, st), a.right - a.text_x), a.text_x, top + lh, text::CAPTION.line, ink2(p, st));
     }
@@ -902,7 +978,7 @@ fn plan_items(ui: &Ui, usage: &[Usage<'_>], hub: Hub, room: f32) -> Plan {
         }
         p.shown[i] = true;
     }
-    let sync_w: f32 = sync_text(hub).iter().map(|s| usage::GLYPH_GAP + width(ui, s, cap.clone())).sum();
+    let sync_w: f32 = sync_text(hub).iter().map(|s| usage::GLYPH_GAP + symbols_width(ui, s, &cap)).sum();
     p.sync = try_add(&mut p, sync_w);
     p
 }
@@ -941,7 +1017,8 @@ pub(crate) fn usage_cluster(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, u
     x += usage::GLYPH;
     if plan.sync {
         for s in sync_text(hub) {
-            x = put(painter, galley(ui, &s, cap.clone(), p.text2), x + usage::GLYPH_GAP, cy - lh / 2.0, lh, p.text2).right();
+            put_symbols(ui, &s, &cap, p.text2, x + usage::GLYPH_GAP, cy - lh / 2.0, lh);
+            x += usage::GLYPH_GAP + symbols_width(ui, &s, &cap);
         }
     }
     if st.focused {

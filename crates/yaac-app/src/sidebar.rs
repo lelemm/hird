@@ -684,7 +684,9 @@ pub(crate) fn status_popover(ui: &mut egui::Ui, app: &YaacApp, panel: &yaac_core
     ux::glyph(ui.painter(), a.lead.center(), row::ICON, if f.reachable { icon::CONNECTED } else { icon::DISCONNECTED }, if f.reachable { p.text2 } else { p.failed });
     let hub = if f.reachable { "Hub running" } else { "The hub cannot be reached" };
     ux_side::put(ui.painter(), ux_side::galley(ui, hub, ux::font(text::UI), p.text), a.text_x, a.line_top, text::UI.line, p.text);
-    ux_side::put_right(ui.painter(), ux_side::galley(ui, &format!("↑{} ↓{}", f.up, f.down), ux::font(text::CAPTION), p.text2), a.right, a.line_top, text::UI.line, p.text2);
+    let sync = format!("↑{} ↓{}", f.up, f.down);
+    let cap = ux::font(text::CAPTION);
+    ux_side::put_symbols(ui, &sync, &cap, p.text2, a.right - ux_side::symbols_width(ui, &sync, &cap), a.line_top, text::UI.line);
     for t in app.client.state.targets.iter().filter(|t| t.entry.enabled) {
         let word = if t.connected() { "connected" } else { "not connected" };
         line(ui, &format!("{} · {word}", t.entry.name), p.text2);
