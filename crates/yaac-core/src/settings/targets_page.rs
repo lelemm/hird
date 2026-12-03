@@ -649,7 +649,7 @@ pub fn targets_page(
             toggle: Some(state.wsl_on),
             actions: vec![],
         }];
-        let note = if state.wsl_on {
+        if state.wsl_on {
             rows.extend(view.wsl.into_iter().map(|row| {
                 let target = state.target(&row.id);
                 let name = target.map_or(row.distro, |target| target.entry.name.to_string());
@@ -670,10 +670,7 @@ pub fn targets_page(
                 }
             }));
             add_distro = distro.map(|input| distro_controls(state, input));
-            None
-        } else {
-            Some("Off. Turn it on to run agents inside a Linux distro on this PC.".into())
-        };
+        }
         sections.push(Section {
             id: SectionId::Wsl,
             title: "WSL".into(),
@@ -683,7 +680,7 @@ pub fn targets_page(
             } else {
                 vec![]
             },
-            note,
+            note: None,
         });
     }
 

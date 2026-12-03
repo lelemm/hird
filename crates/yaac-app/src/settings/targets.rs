@@ -351,15 +351,13 @@ fn target_row(
     } else {
         text::ROW_TITLE
     };
-    let name = ux_dialog::wrapped(ui, &row.name, name_font, p.text, name_width);
     let caption_height = row.caption.as_ref().map_or(0.0, |_| text::CAPTION.line);
-    let name_height = name.rows.len().max(1) as f32 * text::UI.line;
-    let name_row = (if row.caption.is_some() {
+    let name_height = text::UI.line;
+    let name_row = if row.caption.is_some() {
         row::TWO
     } else {
         row::ONE
-    }) + name_height
-        - text::UI.line;
+    };
     let controls_row = if columns.stacked { row::ONE } else { 0.0 };
     let (full, _) = ui.allocate_exact_size(vec2(width, name_row + controls_row), Sense::hover());
     let toggle_left = full.left() + toggle_x;
@@ -373,8 +371,13 @@ fn target_row(
             name_row
         }) / 2.0;
     let name_top = full.top() + (name_row - name_height - caption_height) / 2.0;
-    let label = Rect::from_min_size(pos2(full.left(), name_top), name.size());
-    ui.painter().galley(label.min, name, p.text);
+    let name_rect = Rect::from_min_size(pos2(full.left(), name_top), vec2(name_width, name_height));
+    let label = single_line(ui, name_rect, &row.name, name_font, p.text, false);
+    let name = ui.interact(name_rect, Id::unique((&id, "name")), Sense::hover());
+    name.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &row.name));
+    if ux_side::width(ui, &row.name, ux::font(name_font)) > name_width {
+        name.on_hover_text(&row.name);
+    }
     if let Some(caption) = &row.caption {
         let caption_width = if columns.stacked {
             full.width()
@@ -645,9 +648,15 @@ fn distro_form(
     paragraph(ui, p, &view.note, text::CAPTION);
     ui.add_space(depth::DIALOG_ACTIONS_GAP);
     let reason = view
-        .actions
-        .iter()
-        .find_map(|action| action.reason.as_deref());
+        .user
+        .invalid
+        .is_none()
+        .then(|| {
+            view.actions
+                .iter()
+                .find_map(|action| action.reason.as_deref())
+        })
+        .flatten();
     let buttons_width = view
         .actions
         .iter()

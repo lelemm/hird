@@ -46,6 +46,8 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("13t", "settings-toggle-focus"),
     ("13i", "settings-distro-invalid"),
     ("13n", "settings-window-min"),
+    ("13l", "settings-long-alias"),
+    ("13l@min", "settings-long-alias-window-min"),
     ("13c", "settings-column-min"),
     ("14", "ssh-confirm"),
     ("15", "ssh-ready"),
@@ -311,7 +313,7 @@ impl Shots {
                     crop(&img, SHEET_SIZE[0] * SHEET_ZOOM, SHEET_SIZE[1] * SHEET_ZOOM)
                 } else if id == "21" {
                     crop(&img, NARROW_SIZE[0] * zoom(), NARROW_SIZE[1] * zoom())
-                } else if id == "13n" {
+                } else if matches!(id, "13n" | "13l@min") {
                     let [w, h] = crate::DESKTOP_MIN_INNER_SIZE;
                     crop(&img, w * zoom(), h * zoom())
                 } else if id == "13c" {
@@ -387,7 +389,7 @@ impl Shots {
                 Some(egui::vec2(SHEET_SIZE[0], SHEET_SIZE[1]))
             } else if id == "21" {
                 Some(egui::vec2(NARROW_SIZE[0], NARROW_SIZE[1]))
-            } else if id == "13n" {
+            } else if matches!(id, "13n" | "13l@min") {
                 Some(egui::Vec2::from(crate::DESKTOP_MIN_INNER_SIZE))
             } else if id == "13c" {
                 Some(egui::Vec2::from(SETTINGS_NARROW_SIZE))
@@ -700,7 +702,7 @@ git diff --check
                 app.open(&k, None);
             }
         }
-        "13" | "13d" | "13d@menu" | "13d@hover" | "13h" | "13f" | "13r" | "13t" | "13i" | "13n" | "13c" | "34s" => {
+        "13" | "13d" | "13d@menu" | "13d@hover" | "13h" | "13f" | "13r" | "13t" | "13i" | "13n" | "13c" | "13l" | "13l@min" | "34s" => {
             play(app, Scene::WslConnections);
             app.host_windows = true;
             app.client.state.wsl_on = id != "34s";
@@ -709,6 +711,11 @@ git diff --check
             app.ui.set.wsl_add_open = matches!(id, "13d" | "13d@menu" | "13d@hover" | "13i");
             app.client.load_wsl_distros();
             app.pump_demo();
+            if matches!(id, "13l" | "13l@min")
+                && let Some(target) = app.client.state.targets.iter_mut().find(|t| t.entry.id.as_str() == "devbox")
+            {
+                target.entry.name = "build-cluster-west-".repeat(9).replace('-', "_").into();
+            }
             if id == "13d@menu" {
                 // The distro dropdown open: Ubuntu, the default, already has a connection, so
                 // nothing is chosen.
