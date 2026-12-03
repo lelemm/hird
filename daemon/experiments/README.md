@@ -23,3 +23,11 @@ provider, shown separately as `store.json` in the per-file breakdown.
 and the workers have finished their turns. A separate process samples ping during each phase.
 
 These scripts are on demand and have no CI thresholds.
+
+The clean-home journal probe takes the compiled test tree and a revision label. It seeds
+1,803 verified journals by default and times readiness and clean stop with providers disabled.
+It uses a temporary home and opens no transport listener.
+
+```sh
+node --no-turbofan experiments/journal-start.mjs "$PWD/dist/test-build" current 1803
+```

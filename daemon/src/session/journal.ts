@@ -83,6 +83,8 @@ export interface JournalOptions {
   uncleanStartAt?: number;
   /** This platform cannot sync directory entries and needs a fresh epoch on open. */
   fenceEpochOnOpen?: boolean;
+  /** A verified clean primary can remain closed for append until the first new event. */
+  deferCleanWriters?: boolean;
   /** After a rewrite fails, the next one is not tried for this long. */
   rewriteRetryMs?: number;
   /** Where a failed rewrite is reported (once until one succeeds again). */
@@ -130,6 +132,7 @@ export class Journal {
   private readonly unsyncedFiles = new Set<string>();
   private unpublishedName = false;
   private appendFailure: { error: unknown } | undefined;
+  private checkpointDirty = true;
   private pending: PendingEntry[] = [];
   private syncTask?: Promise<void>;
   private writes = 0;
@@ -174,10 +177,12 @@ export class Journal {
     if (!primary && !fallback && meta.headSeq > 0) throw new RecoveryError(eventsFile, "both journal data files are missing");
     const shutdownAcks = meta.acks;
     delete meta.acks;
+    const previousMetadata = JSON.stringify(meta);
     const j = new Journal(dir, opts, meta);
     j.unpublishedName = created;
     try {
-      const gap = j.load(primary, fallback);
+      const verifiedCheckpoint = !created && shutdownAcks !== undefined && opts.uncleanStartAt === undefined && !opts.fenceEpochOnOpen;
+      const gap = j.load(primary, fallback, verifiedCheckpoint && opts.deferCleanWriters === true);
       if (created) syncDirectory(path.dirname(dir));
       if (!gap && opts.uncleanStartAt === undefined) j.loadAcks(shutdownAcks);
       if (gap || (!fresh && (opts.uncleanStartAt !== undefined || opts.fenceEpochOnOpen))) {
@@ -185,6 +190,7 @@ export class Journal {
         // surviving entries in a new epoch and fence uncheckpointed retention leases.
         j.fenceEpoch(gap ? opts.uncleanStartAt ?? Date.now() : opts.uncleanStartAt);
       }
+      j.checkpointDirty = !verifiedCheckpoint || gap || JSON.stringify(meta) !== previousMetadata;
       return j;
     } catch (error) {
       j.abandon();
@@ -207,7 +213,7 @@ export class Journal {
     this.syncNames();
   }
 
-  private load(primary: Buffer | undefined, fallback: Buffer | undefined): boolean {
+  private load(primary: Buffer | undefined, fallback: Buffer | undefined, deferWriter: boolean): boolean {
     const primaryCut = this.loadEntries(this.eventsFile, primary);
     const fallbackCut = this.loadEntries(this.fallbackFile, fallback);
     if (primaryCut !== undefined) fs.truncateSync(this.eventsFile, primaryCut);
@@ -221,8 +227,14 @@ export class Journal {
     this.meta.trimmedThrough = this.list[0] ? this.list[0].seq - 1 : this.meta.headSeq;
     if (this.meta.trimmedThrough > 0) this.meta.complete = false;
     const newGap = this.inspectCoverage();
+    if (deferWriter && !newGap && primary !== undefined && fallback === undefined && !this.unsyncedFiles.size) return false;
+    this.openReplayWriter(fallback !== undefined);
+    return newGap;
+  }
+
+  private openReplayWriter(fallback: boolean): { file: string; fd: number } {
     try {
-      if (fallback !== undefined) {
+      if (fallback) {
         // The fallback may contain events beyond the primary file, even after a failed swap.
         this.writer = this.openWriter(this.fallbackFile);
         this.scheduleAppendRecovery();
@@ -231,11 +243,11 @@ export class Journal {
       }
     } catch (e) {
       const code = (e as NodeJS.ErrnoException).code;
-      if (fallback !== undefined || (code !== "EPERM" && code !== "EACCES" && code !== "EBUSY")) throw e;
+      if (fallback || (code !== "EPERM" && code !== "EACCES" && code !== "EBUSY")) throw e;
       this.writer = this.openWriter(this.fallbackFile);
       this.scheduleAppendRecovery();
     }
-    return newGap;
+    return this.writer;
   }
 
   private inspectCoverage(): boolean {
@@ -319,6 +331,10 @@ export class Journal {
     return this.meta.headSeq;
   }
 
+  get appendOpen(): boolean {
+    return this.writer !== null;
+  }
+
   /** Events at or below this have been dropped; a position below it gets a reset. */
   get trimmedThrough(): number {
     return this.meta.trimmedThrough;
@@ -374,8 +390,8 @@ export class Journal {
     if (meta) entry.meta = meta;
     const line = `${JSON.stringify(entry)}\n`;
     if (this.appendFailure) throw this.appendFailure.error;
-    const writer = this.writer;
-    if (!writer || this.closed) throw new Error("journal is closed");
+    if (this.closed) throw new Error("journal is closed");
+    const writer = this.writer ?? this.openReplayWriter(false);
     const bytes = Buffer.byteLength(line, "utf8");
     const queued = deferred !== undefined || this.pending.length > 0;
     if (queued && !this.opts.persistence!.reserve(bytes)) throw new Error("journal persistence queue is full or stopping");
@@ -403,6 +419,7 @@ export class Journal {
   }
 
   private publish(records: readonly PendingEntry[]): void {
+    this.checkpointDirty = true;
     for (const { entry, bytes } of records) {
       this.meta.headSeq = entry.seq;
       this.list.push(entry);
@@ -565,10 +582,12 @@ export class Journal {
     const prev = this.acks[client];
     const next = Math.min(Math.max(seq, prev?.seq ?? 0), this.meta.headSeq);
     if (prev?.seq === next) {
+      if (prev.at !== now) this.checkpointDirty = true;
       prev.at = now;
       return;
     }
     this.acks[client] = { seq: next, at: now };
+    this.checkpointDirty = true;
     this.ackDirty = true;
     this.scheduleAckCheckpoint();
   }
@@ -576,7 +595,10 @@ export class Journal {
   /** Marks a client as seen, without moving its position. */
   touch(client: string, now = Date.now()): void {
     const prev = this.acks[client];
-    if (prev) prev.at = now;
+    if (prev && prev.at !== now) {
+      prev.at = now;
+      this.checkpointDirty = true;
+    }
   }
 
   private loadAcks(atShutdown: AckPositions | undefined): void {
@@ -669,6 +691,7 @@ export class Journal {
     if (through <= this.trimmedThrough) return;
     this.meta.trimmedThrough = through;
     this.meta.complete = false;
+    this.checkpointDirty = true;
   }
 
   private enforceCeiling(): void {
@@ -793,6 +816,7 @@ export class Journal {
   writeMeta(): void {
     writeJsonAtomic(this.metaFile, this.meta);
     this.unpublishedName = true;
+    this.checkpointDirty = true;
   }
 
   private sealData(): void {
@@ -819,6 +843,7 @@ export class Journal {
     clearTimeout(this.retryAppend);
     clearTimeout(this.ackTimer);
     try {
+      if (!this.checkpointDirty && !this.appendFailure && !this.unsyncedFiles.size && !this.unpublishedName) return true;
       this.sealData();
       writeJsonAtomic(this.metaFile, { ...this.meta, acks: this.cursorsForClose(Date.now()) });
       this.unpublishedName = true;

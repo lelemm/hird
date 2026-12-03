@@ -94,6 +94,42 @@ afterEach(() => {
   Object.assign(fsio, real);
 });
 
+test("a verified unchanged journal keeps its append writer closed and reuses its seal", (t) => {
+  const dir = path.join(tmpHome(), "journal");
+  t.after(() => fs.rmSync(path.dirname(dir), { recursive: true, force: true }));
+  const opts = { ...DEFAULT_JOURNAL_OPTIONS, deferCleanWriters: true };
+  const original = Journal.open(dir, opts, true);
+  fill(original);
+  const now = Date.now();
+  original.ack("slow", original.epoch, 1, now - 1000);
+  assert.equal(original.close(), true);
+
+  let directorySyncs = 0;
+  fsio.syncJournalDirectory = (directory) => {
+    directorySyncs++;
+    real.syncJournalDirectory(directory);
+  };
+  const unchanged = Journal.open(dir, opts, false);
+  assert.equal(unchanged.appendOpen, false);
+  assert.equal(unchanged.entries().length, 6);
+  assert.equal(unchanged.close(), true);
+  assert.equal(directorySyncs, 0);
+
+  const renewed = Journal.open(dir, opts, false);
+  renewed.touch("slow", now);
+  assert.equal(renewed.appendOpen, false);
+  assert.equal(renewed.close(), true);
+  const marker = JSON.parse(fs.readFileSync(path.join(dir, "meta.json"), "utf8"));
+  assert.deepEqual(marker.acks.slow, { seq: 1, at: now });
+  assert.equal(directorySyncs, 1);
+
+  const reopened = Journal.open(dir, opts, false);
+  assert.equal(reopened.appendOpen, false);
+  reopened.append({ type: "itemDelta", itemId: "target", field: "text", delta: "new write" });
+  assert.equal(reopened.appendOpen, true);
+  assert.equal(reopened.close(), true);
+});
+
 function eperm(from: string, to: string): Error {
   return Object.assign(new Error(`EPERM: operation not permitted, rename '${from}' -> '${to}'`), { code: "EPERM", errno: -4048, syscall: "rename" });
 }

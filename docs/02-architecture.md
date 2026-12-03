@@ -931,6 +931,11 @@ Failed initialization closes input sources and the persistence owner before rele
 same claim. A late cache result still belongs to the closed owner and cannot publish through
 it after a successor takes over.
 
+Startup verifies existing journal replay data. A verified clean primary opens for append
+when it first receives an event. At shutdown an unchanged prior seal can be reused. Changes
+to positions, leases, replay coverage, recovered data or file names still require their own
+barriers before a clean marker.
+
 ## Footprint budget
 
 Targets to hold ourselves to, measured from the first milestone onward. These are goals, not

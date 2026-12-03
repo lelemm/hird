@@ -276,6 +276,10 @@ Leave new approvals pending while stopping. Seal the stores after their sources 
 Apply the same admission and publication fence when initialization fails. Disposable
 background work may finish later and its closed persistence owner refuses its writes.
 
+**Proposed.** Open a verified clean journal's append descriptor when first needed. Reuse its
+prior clean checkpoint while its replay inodes, name publication, position and leases remain
+unchanged. Preserve startup validation and turn reconciliation.
+
 **Proposed.** A journal can allocate a durable entry before its per-file barrier completes.
 Its committed position and listeners advance in sequence after the barrier. Replay maintenance
 must leave the active inode in place while the barrier is pending.

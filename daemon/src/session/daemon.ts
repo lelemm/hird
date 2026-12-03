@@ -207,6 +207,7 @@ export class Daemon implements FrozenCoreHost {
         // whenever the durability of the previous process's published names cannot be proved.
         ...(!cleanStart ? { uncleanStartAt: this.startedAt } : {}),
         fenceEpochOnOpen: process.platform === "win32",
+        deferCleanWriters: true,
       },
       cleanStart,
       ...(config.tempDir ? { tempDir: config.tempDir } : {}),
@@ -461,7 +462,7 @@ export class Daemon implements FrozenCoreHost {
     let acknowledgedBytes = 0;
     for (const { journal } of this.core.allThreads()) {
       if (journal) {
-        openJournals++;
+        if (journal.appendOpen) openJournals++;
         journalBytes += journal.sizeBytes;
         acknowledgedBytes += journal.acknowledgedBytes;
       }
