@@ -8,6 +8,7 @@ import * as path from "node:path";
 import * as tls from "node:tls";
 import { randomBytes } from "node:crypto";
 import { sha256Hex, writeAtomic, writeJsonAtomic } from "../util/fsx.js";
+import { inspectProcessPresence } from "../util/process-inspection.js";
 import { recoveryBytes, RecoveryError, recoveryJson, recoveryObject } from "../util/recovery.js";
 import { BRIDGE_MAGIC } from "../mesh/link.js";
 import { ensurePrivateDir } from "./uploads.js";
@@ -134,17 +135,6 @@ export class WriterBusy extends Error {}
 /** How long a starting daemon waits for the previous one (named by the pid file) to exit. */
 export const PREVIOUS_EXIT_WAIT_MS = 8000;
 
-function alive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === "ESRCH") return false;
-    if ((e as NodeJS.ErrnoException).code === "EPERM") return true;
-    throw e;
-  }
-}
-
 function pidIdentity(pidFile: string): string {
   const info = fs.lstatSync(pidFile, { bigint: true });
   return `${info.dev}/${info.ino}/${info.mtimeNs}/${info.ctimeNs}`;
@@ -175,7 +165,10 @@ async function waitForLegacyWriter(runDir: string, deadline: number): Promise<vo
   // Holding the claim proves that the previous claim-aware process has released its
   // ownership, even if Windows or Linux has already assigned its PID to someone else.
   if (owner?.pid === pid && owner.identity === pidIdentity(pidFile)) return;
-  while (alive(pid)) {
+  for (;;) {
+    const presence = inspectProcessPresence(pid);
+    if (presence.state === "gone") return;
+    if (presence.state === "unknown") throw new WriterBusy(`cannot verify whether previous yaacd PID ${pid} released ${path.dirname(runDir)}: ${presence.error}`);
     // Legacy writers remove the PID after their final write. Their process may linger.
     if (!recoveryBytes(pidFile)) return;
     if (Date.now() >= deadline) throw new WriterBusy(`yaacd PID ${pid} still owns ${path.dirname(runDir)} and has not finished stopping`);

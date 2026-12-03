@@ -926,6 +926,9 @@ A mismatched or unreachable backend leaves the original turn and pending request
 Recovery treats a missing file as first use or an absent optional snapshot. Uncertain reads
 of authoritative files stop recovery before serving or rewriting them. Claude also requires
 verified process-exit or PID-reuse evidence before removing a child from its ledger.
+An inspection failure leaves the last verified ownership and turn in place. The orphan
+poller reports the failure and backs off, and Stop withholds signals until it can verify
+the PID. A legacy daemon whose PID cannot be inspected prevents a successor from serving.
 
 On shutdown the daemon closes admission, stops scheduling new deliveries and drains accepted
 operations through their outcome. It keeps provider listeners and journals active through

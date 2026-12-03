@@ -126,7 +126,7 @@ async function tryOpen(plan: EndpointPlan, bin: string | null): Promise<CodexCon
         }
       } catch (e) {
         const code = (e as NodeJS.ErrnoException).code;
-        if (code === "ENOENT" || code === "ENOTDIR") return new ConnectError("absent", (e as Error).message);
+        if (code === "ENOENT") return new ConnectError("absent", (e as Error).message);
         if (code === "EACCES" || code === "EPERM") return new ConnectError("accessDenied", (e as Error).message);
         throw e;
       }
@@ -145,7 +145,7 @@ async function tryOpen(plan: EndpointPlan, bin: string | null): Promise<CodexCon
         });
       } catch (e) {
         const detail = lastLine(stderr);
-        if (/\(os error (?:2|3|10050|10061)\)$/.test(detail)) return new ConnectError("absent", detail);
+        if (/\(os error (?:2|3|10061)\)$/.test(detail)) return new ConnectError("absent", detail);
         if (/\(os error (?:5|10013)\)$/.test(detail)) return new ConnectError("accessDenied", detail);
         if (detail && e instanceof ConnectError) return new ConnectError(e.reason, detail);
         throw e;
@@ -169,7 +169,9 @@ export async function connectBackend(plan: EndpointPlan, opts: ConnectOptions): 
     return { ok: false, status: "accessDenied", message: `access to the Codex daemon socket was denied: ${first.message}` };
   }
   if (plan.explicit) {
-    return { ok: false, status: "unreachable", message: `nothing is listening on the configured Codex socket ${plan.socket} (an instance with an explicit socket is connect-only)` };
+    return { ok: false, status: "unreachable", message: first.reason === "absent"
+      ? `nothing is listening on the configured Codex socket ${plan.socket} (an instance with an explicit socket is connect-only)`
+      : `could not verify the configured Codex socket: ${first.message}` };
   }
   if (first.reason !== "absent") {
     return { ok: false, status: "unreachable", message: `could not talk to the Codex daemon: ${first.message}` };

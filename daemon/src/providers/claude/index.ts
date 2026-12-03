@@ -81,7 +81,7 @@ import { CLAUDE_VOICE_FORMAT, ClaudeDictationHost } from "./dictation.js";
 import { ClaudeVoiceStream, type VoiceStreamOptions } from "./voice-stream.js";
 import { claudeAccessToken } from "./oauth.js";
 import type { Dictation, DictationEvents, DictationOptions } from "../../voice/types.js";
-import { ChildrenFile, systemProcesses, type ChildEntry, type ProcessTable } from "./children.js";
+import { ChildrenFile, inspectIdentity, systemProcesses, type ChildEntry, type ProcessTable } from "./children.js";
 import type { RateLimitReport } from "../ratelimits.js";
 import type { StoreToolImage } from "../tool-images.js";
 
@@ -451,6 +451,7 @@ interface Orphan {
   /** The user asked to stop it. */
   stopping: boolean;
   noticed: boolean;
+  inspectionFailures: number;
   /** The session's last write, as last imported. */
   lastModified: number | null;
   /** What was imported, by item id (serialised): only changes are emitted again. */
@@ -1159,7 +1160,10 @@ export class ClaudeProvider implements HarnessProvider {
         if (typeof r?.pid === "number") {
           live.pid = r.pid;
           this.ownPids.set(r.pid, Number.POSITIVE_INFINITY);
-          if (!this.disposing && !live.ended) this.children.add(r.pid, native, live.turn?.turnId ?? null);
+          if (!this.disposing && !live.ended) {
+            const identity = this.children.add(r.pid, native, live.turn?.turnId ?? null);
+            if (identity.state === "unknown") this.log(`cannot verify Claude Code PID ${r.pid} at launch: ${identity.error}`);
+          }
         }
       })
       .catch(() => {});
@@ -2174,13 +2178,13 @@ export class ClaudeProvider implements HarnessProvider {
   private adoptOrphan(entry: ChildEntry): void {
     let markExited!: () => void;
     const exited = new Promise<void>((r) => (markExited = r));
-    const o: Orphan = { entry, turnId: entry.turnId, timer: null, polling: false, stopping: false, noticed: false, lastModified: null, emitted: new Map(), exited, markExited };
+    const o: Orphan = { entry, turnId: entry.turnId, timer: null, polling: false, stopping: false, noticed: false, inspectionFailures: 0, lastModified: null, emitted: new Map(), exited, markExited };
     this.orphans.set(entry.native, o);
     this.log(`Claude Code process ${entry.pid} of ${entry.native} outlived the previous yaacd (${entry.turnId ? `running turn ${entry.turnId}` : "idle"}); adopted`);
     this.scheduleOrphan(o, 0);
   }
 
-  private scheduleOrphan(o: Orphan, ms = this.options.orphanPollMs ?? 3000): void {
+  private scheduleOrphan(o: Orphan, ms = Math.min(30_000, (this.options.orphanPollMs ?? 3000) * 2 ** o.inspectionFailures)): void {
     if (this.disposing) return;
     if (o.timer) clearTimeout(o.timer);
     o.timer = setTimeout(() => {
@@ -2188,11 +2192,6 @@ export class ClaudeProvider implements HarnessProvider {
       void this.pollOrphan(o);
     }, ms);
     o.timer.unref();
-  }
-
-  private isOrphanPid(pid: number): boolean {
-    for (const o of this.orphans.values()) if (o.entry.pid === pid) return true;
-    return false;
   }
 
   private orphanCurrent(o: Orphan): boolean {
@@ -2204,20 +2203,36 @@ export class ClaudeProvider implements HarnessProvider {
     if (!this.orphanCurrent(o) || o.polling) return;
     o.polling = true;
     try {
-      const alive = this.children.alive(o.entry.pid);
       const native = o.entry.native;
+      const identity = this.children.inspect(o.entry.pid);
+      if (identity.state === "unknown") {
+        o.inspectionFailures = Math.min(16, o.inspectionFailures + 1);
+        if (o.inspectionFailures === 1 || o.inspectionFailures === 3) {
+          this.log(`Claude thread ${native} remains open: cannot verify process ${o.entry.pid}: ${identity.error}`);
+        }
+        return;
+      }
       if (o.turnId && !o.noticed) {
         o.noticed = true;
         const item = { id: `notice:orphan:${o.turnId}`, turnId: o.turnId, status: "completed", kind: "notice", noticeKind: "info", text: ORPHAN_NOTICE } as Item;
         this.emit({ type: "itemStarted", thread: native, item });
         this.emit({ type: "itemCompleted", thread: native, item });
       }
-      if (o.turnId) await this.importOrphan(o, !alive).catch((e) => this.log(`could not read the session of ${native}: ${(e as Error).message}`));
-      if (!this.orphanCurrent(o) || alive) return;
+      if (o.turnId) {
+        try {
+          await this.importOrphan(o, identity.state === "gone");
+        } catch (error) {
+          o.inspectionFailures = Math.min(16, o.inspectionFailures + 1);
+          if (o.inspectionFailures === 1 || o.inspectionFailures === 3) this.log(`Claude thread ${native} remains open: cannot read its session: ${error}`);
+          return;
+        }
+      }
+      o.inspectionFailures = 0;
+      if (!this.orphanCurrent(o) || identity.state === "alive") return;
       // It has exited: what it saved is imported; the thread is ours again.
       this.orphans.delete(native);
       this.children.remove(o.entry.pid);
-      this.ownPids.set(o.entry.pid, Date.now()); // its registry entry can linger
+      if (identity.reason === "absent") this.ownPids.set(o.entry.pid, Date.now()); // its registry entry can linger
       this.agentsCache = null;
       this.log(`the Claude Code process ${o.entry.pid} of ${native} from before the restart has ended`);
       if (o.turnId) {
@@ -2243,12 +2258,12 @@ export class ClaudeProvider implements HarnessProvider {
     if (!this.orphanCurrent(o)) return;
     const modified = typeof info?.lastModified === "number" ? info.lastModified : null;
     if (!final && modified !== null && modified === o.lastModified) return;
-    o.lastModified = modified;
     const messages = await sdk.getSessionMessages(native);
     if (!this.orphanCurrent(o)) return;
     const translated = historyItems(messages, this.settings[native]?.cwd ?? null, { storeImage: this.options.storeToolImage });
     const items = await workflowHistory(this.configDir, native, translated, undefined, !final);
     if (!this.orphanCurrent(o)) return;
+    o.lastModified = modified;
     const first = items.findIndex((i) => i.turnId === o.turnId);
     if (first < 0) return;
     for (const raw of items.slice(first)) {
@@ -2263,7 +2278,9 @@ export class ClaudeProvider implements HarnessProvider {
 
   /** Stop on an orphan's turn: the user's explicit action, never automatic. */
   private async stopOrphan(o: Orphan): Promise<void> {
-    if (this.children.alive(o.entry.pid)) {
+    const identity = this.children.inspect(o.entry.pid);
+    if (identity.state === "unknown") throw new Error(`cannot verify the Claude Code process for this turn: ${identity.error}`);
+    if (identity.state === "alive") {
       o.stopping = true;
       try {
         (this.options.processes ?? systemProcesses).kill(o.entry.pid, "SIGTERM");
@@ -2321,8 +2338,22 @@ export class ClaudeProvider implements HarnessProvider {
         continue;
       }
       if (e.sessionId !== thread) continue;
-      if (typeof e.pid === "number" && this.ownPids.has(e.pid)) continue; // a process yaacd runs
-      if (typeof e.pid === "number" && this.isOrphanPid(e.pid)) continue; // one a previous yaacd ran (P385)
+      const orphan = this.orphans.get(thread);
+      if (typeof e.pid === "number" && (live?.pid === e.pid || orphan?.entry.pid === e.pid)) {
+        const identity = this.children.inspect(e.pid);
+        if (identity.state === "alive" || (identity.state === "gone" && identity.reason === "absent")) continue;
+        if (identity.state === "unknown") {
+          uncertain = true;
+          continue;
+        }
+      } else if (typeof e.pid === "number" && this.ownPids.has(e.pid)) {
+        const identity = inspectIdentity(this.options.processes ?? systemProcesses, e.pid);
+        if (identity.state === "gone") continue; // a stale agent registry entry
+        if (identity.state === "unknown") {
+          uncertain = true;
+          continue;
+        }
+      }
       if (live && live.pid === null && typeof e.pid === "number") {
         uncertain = true; // ours, probably, but not shown to be
         continue;
@@ -2362,7 +2393,11 @@ export class ClaudeProvider implements HarnessProvider {
         await this.cli.stop(h.id);
         this.log(`stopped the Claude Code background session ${h.id} of ${thread} (the user's Interrupt and take over)`);
       } else if (h.status === "busy" && typeof h.pid === "number") {
-        (this.options.processes ?? systemProcesses).kill(h.pid, "SIGINT");
+        const processes = this.options.processes ?? systemProcesses;
+        const identity = inspectIdentity(processes, h.pid);
+        if (identity.state === "unknown") throw new Error(`cannot verify Claude Code PID ${h.pid}: ${identity.error}`);
+        if (identity.state === "gone") continue;
+        processes.kill(h.pid, "SIGINT");
         this.log(`interrupted Claude Code process ${h.pid} of ${thread} (the user's Interrupt and take over)`);
       }
     }
@@ -2471,8 +2506,9 @@ export class ClaudeProvider implements HarnessProvider {
     const pid = live.pid;
     if (pid === null) throw new Error("Claude Code did not report its process ID");
     const processes = this.options.processes ?? systemProcesses;
-    const child = this.children.get(pid);
-    if (!child || this.children.alive(pid)) {
+    const identity = this.children.inspect(pid);
+    if (identity.state === "unknown") throw new Error(`cannot verify the Claude Code process for this turn: ${identity.error}`);
+    if (identity.state === "alive") {
       // Keep tracking the query until its stream actually ends, even if the signal throws.
       processes.kill(pid, "SIGKILL");
     }

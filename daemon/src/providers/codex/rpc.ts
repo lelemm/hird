@@ -80,7 +80,7 @@ export class CodexConnection {
         }
         const code = e.code ?? "";
         const reason: ConnectFailure =
-          code === "ENOENT" || code === "ECONNREFUSED" || code === "ENOTSOCK" ? "absent" : code === "EACCES" || code === "EPERM" ? "accessDenied" : "other";
+          code === "ENOENT" || code === "ECONNREFUSED" ? "absent" : code === "EACCES" || code === "EPERM" ? "accessDenied" : "other";
         reject(new ConnectError(reason, `${socketPath}: ${e.message}`));
       };
       // The Windows stdio proxy is a Duplex without a native socket timeout.

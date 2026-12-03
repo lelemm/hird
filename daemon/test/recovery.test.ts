@@ -4,7 +4,7 @@ import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 import { test } from "node:test";
 import { MeshStore, type MessageRecord } from "../src/mesh/store.js";
-import { ChildrenFile } from "../src/providers/claude/children.js";
+import { ChildrenFile, inspectIdentity, systemProcesses, systemStartTime } from "../src/providers/claude/children.js";
 import { ClaudeProvider } from "../src/providers/claude/index.js";
 import { CodexProvider } from "../src/providers/codex/index.js";
 import { readLoadReport } from "../src/session/daemon.js";
@@ -319,6 +319,33 @@ test("an unreadable Claude child ledger is never replaced by an empty ledger", a
   }
   fs.writeFileSync(file, original);
   assert.deepEqual(read(), [record]);
+  const uncertain = new ChildrenFile(file, { ...procs, startTime: () => { throw Object.assign(new Error("process table EIO"), { code: "EIO" }); } });
+  assert.throws(() => uncertain.load(), /could not verify Claude child PID 17/);
+  assert.equal(fs.readFileSync(file, "utf8"), original);
+});
+
+test("Linux process inspection distinguishes an uncertain read from PID reuse", { skip: process.platform !== "linux" }, () => {
+  const file = `/proc/${process.pid}/stat`;
+  const start = systemStartTime(process.pid)!;
+  const read = fs.readFileSync;
+  for (const fault of ["EIO", "ENOENT", "EACCES", "short"] as const) {
+    fs.readFileSync = ((name: fs.PathOrFileDescriptor, ...args: []) => {
+      if (name === file) {
+        if (fault === "short") return `${process.pid} (node) Z `;
+        throw Object.assign(new Error(fault), { code: fault });
+      }
+      return read(name, ...args);
+    }) as typeof fs.readFileSync;
+    syncBuiltinESMExports();
+    try {
+      assert.equal(inspectIdentity(systemProcesses, process.pid, start).state, "unknown", fault);
+    } finally {
+      fs.readFileSync = read;
+      syncBuiltinESMExports();
+    }
+  }
+  assert.equal(inspectIdentity(systemProcesses, process.pid, start).state, "alive");
+  assert.deepEqual(inspectIdentity(systemProcesses, process.pid, "different token"), { state: "gone", reason: "reused" });
 });
 
 test("provider and upload recovery withhold unreadable metadata", async (t) => {
@@ -632,5 +659,27 @@ test("a closed transport still holds the home until the writer releases it", asy
   } finally {
     await new Promise<void>((resolve) => next.server.close(() => resolve()));
     await next.release();
+  }
+});
+
+test("an uncertain legacy PID inspection refuses the home without touching its owner", async (t) => {
+  const home = tmpHome();
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const run = path.join(home, "run");
+  fs.mkdirSync(run);
+  const pid = path.join(run, "yaacd.pid");
+  fs.writeFileSync(pid, `${process.pid}\n`);
+  const endpoint = socketPathFor(home, {});
+  const kill = process.kill;
+  process.kill = ((n: number, signal?: number | NodeJS.Signals) => {
+    if (n === process.pid && signal === 0) throw Object.assign(new Error("legacy PID inspection EIO"), { code: "EIO" });
+    return kill(n, signal);
+  }) as typeof process.kill;
+  try {
+    await assert.rejects(listenExclusive(endpoint, run, (socket) => socket.destroy(), 0), /cannot verify.*legacy PID inspection EIO/);
+    assert.equal(fs.readFileSync(pid, "utf8"), `${process.pid}\n`);
+    assert.equal(fs.existsSync(path.join(run, "owner.json")), false);
+  } finally {
+    process.kill = kill;
   }
 });

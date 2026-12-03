@@ -12,6 +12,7 @@ import { ThreadInUseError } from "../src/providers/codex/provider.js";
 import { acceptedKinds, serverVersion } from "../src/providers/codex/provider.js";
 import { mapItem } from "../src/providers/codex/mapping.js";
 import type { Exec } from "../src/providers/codex/backend.js";
+import { CodexConnection, ConnectError } from "../src/providers/codex/rpc.js";
 import { InputOutcomeUnknown, type ProviderEvent, type ProviderInput } from "../src/providers/types.js";
 import { FakeCodex, fixture, rpcError, type Step } from "./fixtures/codex/fake-codex.js";
 
@@ -884,6 +885,18 @@ test("codex backend: an explicit socket is connect-only; distinct failure reason
     const r0 = await p0.probe();
     assert.equal(r0.status, "unreachable");
     await p0.dispose();
+
+    const open = CodexConnection.open;
+    CodexConnection.open = async () => { throw new ConnectError("other", "endpoint inspection EIO"); };
+    const unknown = homeProvider(dir, failExec);
+    try {
+      const status = await unknown.probe();
+      assert.equal(status.status, "unreachable");
+      assert.match(status.statusMessage ?? "", /endpoint inspection EIO/);
+    } finally {
+      CodexConnection.open = open;
+      await unknown.dispose();
+    }
 
     const cases: Array<[Record<string, Awaited<ReturnType<Exec>>>, string]> = [
       [{ "--version": { code: null, stdout: "", stderr: "", spawnError: "ENOENT" } }, "notInstalled"],
