@@ -415,7 +415,7 @@ fn render(app: &YaacApp, map: &AttentionMap, key: &ThreadKey, transcript: &Trans
                 _ if line.failed => "×",
                 _ => "ⓘ",
             };
-            json!({ "kind": "activity", "mark": mark, "lead": line.text, "detail": n.body,
+            json!({ "kind": "activity", "mark": mark, "lead": line.text, "detail": activity::notice_detail(n),
                 "tone": if line.failed { "error" } else { "muted" },
                 "disclosureName": "notice", "copyText": line.text })
         }
@@ -629,6 +629,7 @@ impl Projection<'_> {
                     return;
                 };
                 if let Some(line) = line
+                    && activity::holds(item, line).is_some()
                     && (row["parts"].as_array().is_some_and(|parts| !parts.is_empty())
                         || row["pills"].as_array().is_some_and(|pills| !pills.is_empty())
                         || ["detail", "message", "result", "receipt"].iter()
@@ -675,6 +676,7 @@ impl Projection<'_> {
             },
             Block::Task { index } | Block::Prose { index }
             | Block::Card { index } | Block::Handoff { index } => self.render(index, None, None),
+            Block::Compaction { index, summary } => self.render(index, summary.as_ref(), None),
             Block::Run { lines } => {
                 let mut open_run: Option<(String, usize)> = None;
                 for line in lines {

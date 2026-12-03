@@ -154,6 +154,8 @@ pub struct Overflow {
     pub hidden: usize,
     /// Of them, alive (needs you, running, waiting): only when alive agents alone pass the cap.
     pub alive: usize,
+    /// Hidden agents with a running turn.
+    pub running: usize,
     /// Of them, blocked on the user (the item then carries the needs-you mark).
     pub needs_you: usize,
 }
@@ -202,6 +204,7 @@ pub fn pill(panel: &AgentsPanel, cap: usize) -> PillLayout<'_> {
         more.hidden += 1;
         let l = Liveness::of(r);
         more.alive += usize::from(l.alive());
+        more.running += usize::from(l == Liveness::Running);
         more.needs_you += usize::from(l == Liveness::NeedsYou);
     }
     let clusters = all
@@ -216,6 +219,23 @@ pub fn pill(panel: &AgentsPanel, cap: usize) -> PillLayout<'_> {
 /// alive agents are among the hidden.
 pub fn more_label(more: &Overflow) -> String {
     if more.alive > 0 { format!("more ({} · {} alive)", more.hidden, more.alive) } else { format!("more ({})", more.hidden) }
+}
+
+pub fn more_activity(more: &Overflow) -> Option<String> {
+    if more.running > 0 {
+        Some(format!("{} running", more.running))
+    } else if more.alive > 0 {
+        Some(format!("{} alive", more.alive))
+    } else {
+        None
+    }
+}
+
+/// A running pill icon combines its running outline with the stored unread state. Other
+/// surfaces keep their existing precedence for the unread mark.
+pub fn pill_unseen(state: &AppState, row: &AgentRow) -> bool {
+    row.display.unseen || (row.display.mark == Mark::Running
+        && row.key.as_ref().is_some_and(|key| state.is_unseen(key)))
 }
 
 /// How a related agent stands to the open thread (D118): the three groups every state of
@@ -482,6 +502,14 @@ pub struct TimeLimitMenu {
     pub unavailable: Option<&'static str>,
 }
 
+pub const CONTINUE_TURNS: &str = "Continue (+100 turns)";
+pub const REVIEW_WORKERS: &str = "Review workers";
+pub const CHANGE_BUDGETS: &str = "Change budgets";
+pub const CONTINUE: &str = "Continue";
+pub const CONTINUE_HINT: &str = "Another allowance, and the clock starts again";
+pub const ADD_HOURS: &str = "Add hours";
+pub const HOURS: &str = "Hours";
+
 /// The hours the duration's menu offers to add (P352).
 pub const TIME_LIMIT_STEPS: [u32; 4] = [1, 4, 12, 24];
 
@@ -586,6 +614,25 @@ impl BudgetLine {
 pub struct Rail {
     /// Relationships.
     pub count: usize,
+}
+
+pub const RELATED_AGENTS: &str = "Related agents";
+
+/// The single header button when the related agents pill would take the text gutter.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CompactTrigger {
+    pub count: usize,
+    pub label: String,
+    pub attention: bool,
+}
+
+pub fn compact_trigger(panel: &AgentsPanel) -> CompactTrigger {
+    let count = panel.rail.count;
+    CompactTrigger {
+        count,
+        label: format!("{RELATED_AGENTS} ({count})"),
+        attention: panel.budget.as_ref().is_some_and(|b| b.exhausted) || panel.all().any(|r| r.display.attention.is_some()),
+    }
 }
 
 /// The panel.

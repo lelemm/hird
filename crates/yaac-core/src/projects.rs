@@ -45,6 +45,7 @@ pub struct Project {
 pub const DISABLE_DISCOVERY: &str = "Disable thread discovery for this project";
 /// The project header's item that turns it back on.
 pub const RESUME_DISCOVERY: &str = "Resume thread discovery for this project";
+pub const DISCOVERY_PAUSED: &str = "Discovery paused";
 
 impl Project {
     /// The project header's discovery item (P428): its label and the value it sets, or `None`
@@ -133,6 +134,71 @@ pub fn project_for<'a>(projects: &'a [Project], loc: &Location) -> Option<&'a Pr
 /// The last folder name, for prefilling "Name" in Create project.
 pub fn suggested_name(folder: &str) -> String {
     components(folder).last().map_or_else(|| folder.to_owned(), |s| (*s).to_owned())
+}
+
+/// What the Create project dialog shows of its folder browser.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Browse {
+    /// The folder shown.
+    pub path: String,
+    /// Its parent, to go up.
+    pub parent: Option<String>,
+    /// Its subfolders: path and name.
+    pub folders: Vec<(String, String)>,
+    /// Still reading it, or why it could not be read.
+    pub note: Option<String>,
+    /// Only the first entries came back.
+    pub truncated: bool,
+}
+
+/// The id of the browser row that goes up a folder.
+pub const BROWSE_PARENT: &str = "browse.parent";
+
+/// Create project (screen 29) on the dialog host: the machine as a fact; the folder (`folder`)
+/// with Browse… (`browse`) and, when open, the folder browser (`folders`: its rows choose a
+/// subfolder, "Use this folder" (`use`) takes the one shown); "Use the repository root"
+/// (`root`) when the folder is inside one; the name (`name`); how many threads move into it;
+/// Create project (Enter, unavailable until both are given) and Cancel.
+#[allow(clippy::too_many_arguments, reason = "the dialog's draft, given as plain values")]
+pub fn create_dialog(machine: &str, folder: &str, name: &str, repo_root: Option<&str>, moving: usize, browse: Option<&Browse>) -> crate::dialog_view::DialogView {
+    use crate::dialog_view::{Action, Block, Control, DialogView, DialogWidth, ListView, Value};
+    let mut v = DialogView::new("create-project", "Create project", DialogWidth::Form);
+    v.body.push(Block::fact("Machine", machine));
+    v.body.push(Block::Group {
+        label: "Folder".into(),
+        value: Value::Controls {
+            controls: vec![
+                Control::Field { name: "folder".into(), value: folder.into(), placeholder: "/home/dev/project".into(), lines: 1, width: None, error: None },
+                Control::Button { name: "browse".into(), label: "Browse…".into() },
+            ],
+        },
+        caption: Some("Prefilled from the thread's folder. Shorten it if the project is a parent folder.".into()),
+    });
+    if let Some(b) = browse {
+        let mut items: Vec<(String, String)> = Vec::new();
+        if b.parent.is_some() {
+            items.push((BROWSE_PARENT.into(), "Parent folder".into()));
+        }
+        items.extend(b.folders.iter().map(|(path, name)| (format!("browse.{path}"), name.clone())));
+        let note = b.note.clone().or_else(|| b.truncated.then(|| "Only the first entries are shown.".to_owned()));
+        let action = b.note.is_none().then(|| ("use".to_owned(), "Use this folder".to_owned()));
+        v.body.push(Block::List(ListView { name: "folders".into(), header: b.path.clone(), action, items, note }));
+    }
+    if let Some(root) = repo_root.filter(|r| *r != folder) {
+        v.body.push(Block::Button { name: "root".into(), label: "Use the repository root".into(), caption: Some(root.to_owned()) });
+    }
+    v.body.push(Block::field("Name", "name", name, "billing-service"));
+    let noun = if moving == 1 { "thread" } else { "threads" };
+    v.body.push(Block::info(format!("{moving} {noun} in this folder will move into the project.")));
+    let why = if folder.trim().is_empty() {
+        Some("Choose a folder")
+    } else if name.trim().is_empty() {
+        Some("Name the project")
+    } else {
+        None
+    };
+    v.actions = vec![Action::primary("create", "Create project").disabled(why), Action::cancel()];
+    v
 }
 
 #[cfg(test)]

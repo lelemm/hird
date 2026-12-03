@@ -23,6 +23,8 @@ struct ArtifactSnapshot {
 pub(crate) struct BrowserTab {
     pub(crate) id: u64,
     pub(crate) kind: TabKind,
+    /// A responsive presentation of an existing bottom-panel session.
+    panel_session: bool,
     pub(crate) document: Option<Arc<Document>>,
     pub(crate) work: Option<Work>,
     pub(crate) generation: u64,
@@ -74,6 +76,10 @@ pub(crate) struct BrowserArea {
     pub(crate) active: u64,
     pub(crate) ratio: f32,
     pub(crate) full_screen: bool,
+    /// The window cannot fit both minimum-width columns. The saved split remains intact.
+    pub(crate) fitted_tabs: bool,
+    pub(crate) one_view: bool,
+    last_pane: Option<u64>,
     /// In full screen, the pinned **Chat** tab is shown instead of `active`, which stays the
     /// last non-chat tab for Restore (docs/12-files.md#tab-strip). False outside full screen.
     pub(crate) chat: bool,
@@ -91,6 +97,19 @@ pub(crate) struct BrowserArea {
     polling: bool,
 }
 
+impl BrowserArea {
+    pub(crate) fn tabs_full_screen(&self) -> bool {
+        self.full_screen || self.fitted_tabs
+    }
+
+    pub(crate) fn fit_tabs(&mut self, fitted: bool) {
+        if self.fitted_tabs != fitted && !self.full_screen {
+            self.chat = fitted;
+        }
+        self.fitted_tabs = fitted;
+    }
+}
+
 impl Default for BrowserArea {
     fn default() -> Self {
         Self {
@@ -98,6 +117,9 @@ impl Default for BrowserArea {
             active: 0,
             ratio: 0.5,
             full_screen: false,
+            fitted_tabs: false,
+            one_view: false,
+            last_pane: None,
             chat: false,
             chat_seen: None,
             tree: FileTree::default(),
@@ -137,11 +159,21 @@ pub(crate) struct Browsers {
     /// Terminal sessions: side-pane Terminal tabs and the panel under the composer.
     pub(crate) terms: crate::terminal::Terminals,
     tab_switch: Option<(ThreadKey, usize)>,
+    pub(crate) one_view: bool,
+    panel_tab_ids: HashMap<u64, u64>,
     next: u64,
     #[cfg(feature = "preview")]
     host: yaac_preview::BrowserHost,
     /// The embedder's own browser host (Android, P380), when it has one.
     pub(crate) external: Option<crate::external_host::Host>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum ViewFocus {
+    #[default]
+    Conversation,
+    Pane,
+    TerminalPanel(u64),
 }
 
 pub(crate) fn address(input: &str) -> Result<Url, String> {
@@ -186,15 +218,7 @@ fn target_local(url: &Url) -> bool {
     }
 }
 
-/// URL of the listener as reached from the target.
-pub(crate) fn listener_url(port: &PreviewPort) -> String {
-    let host = match port.host.as_str() {
-        "::" | "::1" => "[::1]",
-        "0.0.0.0" | "127.0.0.1" => "localhost",
-        host => host,
-    };
-    format!("http://{host}:{}/", port.port)
-}
+pub(crate) use yaac_core::pane_view::listener_url;
 
 fn chat_fingerprint(t: &yaac_core::transcript::Transcript) -> (usize, u64) {
     let n = t.items().len();
@@ -284,8 +308,71 @@ impl Browsers {
             ..Default::default()
         });
         area.active = self.next;
+        area.last_pane = Some(self.next);
         area.chat = false;
+        if self.one_view {
+            area.one_view = true;
+            area.fitted_tabs = true;
+        }
         self.next
+    }
+
+    /// Reuse the tab strip on small windows. Panel tabs are presentations of the same
+    /// terminal sessions, and dropping a presentation has no terminal side effects.
+    pub(crate) fn fit_window(&mut self, key: &ThreadKey, one_view: bool, previous: ViewFocus) {
+        self.one_view = one_view;
+        self.panel_tab_ids.retain(|session, _| self.terms.get(*session).is_some());
+        let panel = self.terms.panel(key).filter(|panel| one_view && panel.open);
+        let tabs: Vec<_> = panel.into_iter().flat_map(|panel| &panel.tabs).copied()
+            .filter(|session| !self.terms.closing.contains(session)).collect();
+        if tabs.is_empty() && !self.areas.contains_key(key) {
+            return;
+        }
+        let area = self.areas.entry(key.clone()).or_default();
+        let was_one_view = area.one_view;
+        let old_active = area.active;
+        area.tabs.retain(|tab| !tab.panel_session || matches!(tab.kind, TabKind::Terminal(session) if tabs.contains(&session)));
+        for session in tabs {
+            let id = *self.panel_tab_ids.entry(session).or_insert_with(|| {
+                self.next += 1;
+                self.next
+            });
+            if area.tabs.iter().all(|tab| tab.id != id) {
+                area.tabs.push(BrowserTab { id, kind: TabKind::Terminal(session), panel_session: true, ..Default::default() });
+            }
+        }
+        let active = |id| area.tabs.iter().any(|tab| tab.id == id);
+        if !active(old_active) {
+            area.active = area.last_pane.filter(|id| active(*id)).or_else(|| area.tabs.first().map(|tab| tab.id)).unwrap_or(0);
+            if was_one_view {
+                area.chat = true;
+            }
+        }
+        area.one_view = one_view;
+        if !one_view {
+            if was_one_view {
+                area.fit_tabs(false);
+            }
+        } else {
+            let to_panel = self.terms.focus.and_then(|sid| self.panel_tab_ids.get(&sid).copied())
+                .filter(|id| active(*id));
+            let match_view = match previous {
+                ViewFocus::TerminalPanel(session) => self.panel_tab_ids.get(&session).copied().filter(|id| active(*id)),
+                ViewFocus::Pane => area.tabs.iter().find(|tab| tab.id == old_active && !tab.panel_session)
+                    .map(|tab| tab.id).or_else(|| area.last_pane.filter(|id| active(*id))),
+                ViewFocus::Conversation => None,
+            };
+            if let Some(id) = to_panel.or_else(|| (!was_one_view && !area.full_screen).then_some(match_view).flatten()) {
+                area.active = id;
+                area.chat = false;
+            } else if !was_one_view && !area.full_screen {
+                area.chat = true;
+            }
+            area.fitted_tabs = true;
+        }
+        if area.tabs.is_empty() {
+            self.areas.remove(key);
+        }
     }
 
     /// **+ → Terminal** in the side pane: a Terminal tab with a new session (the default shell
@@ -313,7 +400,7 @@ impl Browsers {
     }
 
     fn show_chat_for_panel(&mut self, key: &ThreadKey) {
-        if self.areas.get(key).is_some_and(|a| a.full_screen && !a.chat) {
+        if self.areas.get(key).is_some_and(|a| a.tabs_full_screen() && !a.chat) {
             self.select_chat(key);
         }
     }
@@ -333,11 +420,12 @@ impl Browsers {
             return Err(reason);
         }
         address(input)?;
-        let active = self.areas.get(key).filter(|a| !a.tabs.is_empty()).map(|a| (a.active, a.chat));
+        let active = self.areas.get(key).filter(|a| !a.tabs.is_empty()).map(|a| (a.active, a.last_pane, a.chat));
         let id = self.insert(key);
-        if let Some((active, chat)) = active {
+        if let Some((active, last_pane, chat)) = active {
             let area = self.areas.get_mut(key).expect("area just used");
             area.active = active;
+            area.last_pane = last_pane;
             area.chat = chat;
         }
         if let Err(e) = self.navigate(client, key, id, input) {
@@ -375,7 +463,7 @@ impl Browsers {
         self.finish_tab_switch(key, false);
         if let Some(area) = self.areas.get_mut(key) {
             area.full_screen = on;
-            area.chat = false;
+            area.chat = !on && area.fitted_tabs;
         }
     }
 
@@ -386,6 +474,14 @@ impl Browsers {
             && area.tabs.iter().any(|t| t.id == id)
         {
             area.active = id;
+            if let Some(tab) = area.tabs.iter().find(|tab| tab.id == id) {
+                if tab.panel_session && let TabKind::Terminal(session) = tab.kind {
+                    self.terms.panel_select(key, session);
+                }
+                if !tab.panel_session {
+                    area.last_pane = Some(id);
+                }
+            }
             area.chat = false;
         }
     }
@@ -393,17 +489,17 @@ impl Browsers {
     /// Show the pinned Chat tab; only in full screen (in the split the chat is always shown).
     pub(crate) fn select_chat(&mut self, key: &ThreadKey) {
         self.finish_tab_switch(key, false);
-        if let Some(area) = self.areas.get_mut(key).filter(|a| a.full_screen) {
+        if let Some(area) = self.areas.get_mut(key).filter(|a| a.tabs_full_screen()) {
             area.chat = true;
         }
     }
 
     pub(crate) fn can_switch_tabs(&self, key: &ThreadKey) -> bool {
-        self.areas.get(key).is_some_and(|a| a.full_screen && !a.tabs.is_empty())
+        self.areas.get(key).is_some_and(|a| a.tabs_full_screen() && !a.tabs.is_empty())
     }
 
     pub(crate) fn cycle_tab(&mut self, key: &ThreadKey) -> bool {
-        let Some(area) = self.areas.get(key).filter(|a| a.full_screen && !a.tabs.is_empty()) else { return false };
+        let Some(area) = self.areas.get(key).filter(|a| a.tabs_full_screen() && !a.tabs.is_empty()) else { return false };
         let current = self.switch_tab_index(key).unwrap_or_else(|| {
             if area.chat { 0 } else { area.tabs.iter().position(|tab| tab.id == area.active).map_or(0, |i| i + 1) }
         });
@@ -435,7 +531,7 @@ impl Browsers {
 
     /// Whether the thread's chat is on screen: no pane, the split, or the Chat tab.
     pub(crate) fn chat_visible(&self, key: &ThreadKey) -> bool {
-        self.areas.get(key).is_none_or(|a| !a.full_screen || a.chat)
+        self.areas.get(key).is_none_or(|a| !a.tabs_full_screen() || a.chat)
     }
 
     /// The Chat tab's attention mark: while another tab is shown in full screen, the thread
@@ -761,7 +857,7 @@ impl Browsers {
             area.chat_seen = client.state.transcripts.get(key).map(chat_fingerprint);
         }
         // The Chat tab hides the pane's tab: no tree or port polling while it is shown.
-        let visible = visible.filter(|k| self.areas.get(k).is_none_or(|a| !(a.full_screen && a.chat)));
+        let visible = visible.filter(|k| self.areas.get(k).is_none_or(|a| !(a.tabs_full_screen() && a.chat)));
         if let Some(key) = visible && self.areas.get(key).and_then(|a| self.tab(key,a.active)).is_some_and(|t| t.kind != TabKind::Browser) {
             return self.tick_files(client,key,now);
         }
@@ -1044,7 +1140,7 @@ mod tests {
                 },
                 |ui| {
                     let map = yaac_core::attention::AttentionMap::compute(&app.client.state);
-                    chat = crate::preview_ui::layout(ui, app, &map, &key);
+                    chat = crate::preview_ui::layout(ui, app, &map, &key, None, None);
                 },
             );
             output.textures_delta.clear();

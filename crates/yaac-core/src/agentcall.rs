@@ -38,6 +38,53 @@ pub struct Pill {
     pub at: Option<ItemId>,
 }
 
+/// The identity and live state shown beside a named agent in the transcript.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct InlineAgent {
+    pub kind: Option<String>,
+    pub provider: Option<String>,
+    pub finished: bool,
+}
+
+impl InlineAgent {
+    pub fn thread(state: &AppState, map: &AttentionMap, key: &ThreadKey) -> Self {
+        let provider = state.provider_of(key);
+        Self {
+            kind: provider.map(|p| p.kind.to_string()),
+            provider: provider.map(|p| p.display_name.clone()),
+            finished: display(state, map, key).mark == Mark::Done,
+        }
+    }
+
+    pub fn peer(state: &AppState, map: &AttentionMap, peer: &yaac_protocol::MeshPeer) -> Self {
+        let mut identity = state.key_of(&peer.address).as_ref().map_or_else(Self::default, |key| Self::thread(state, map, key));
+        if identity.provider.is_none() {
+            identity.provider.clone_from(&peer.provider);
+        }
+        identity
+    }
+
+    pub fn pill(state: &AppState, map: &AttentionMap, pill: &Pill) -> Self {
+        let mut identity = pill.key.as_ref().map_or_else(Self::default, |key| Self::thread(state, map, key));
+        if identity.kind.is_none() {
+            identity.kind.clone_from(&pill.kind);
+        }
+        identity
+    }
+}
+
+/// A named span in a row. An unresolved peer still has an icon and a label.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InlineName {
+    pub range: std::ops::Range<usize>,
+    pub agent: InlineAgent,
+    pub key: Option<ThreadKey>,
+    pub at: Option<ItemId>,
+}
+
+/// An agent's name inside a line (a byte range) and its thread, when YAAC knows it: a link.
+pub type NameLink = (std::ops::Range<usize>, Option<ThreadKey>);
+
 /// What an agent-call line shows, in reading order:
 /// `[mark] lead [pill] [pill] after  "preview"  meta · status`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -58,6 +105,61 @@ pub struct CallLine {
 }
 
 impl CallLine {
+    /// The row as every renderer shows it (spec-shell §4, one row grammar for "an agent did
+    /// something"): one quiet line — `[lead ]name[ and N more][ after] · status` — and the
+    /// first agent's name inside it as a byte range with its thread (the link). The machine,
+    /// the model and effort, and the message itself belong to the open body ([`Self::body`]).
+    pub fn one_line(&self) -> (String, Option<NameLink>) {
+        let (text, names) = self.one_line_names();
+        let first = names.into_iter().next().map(|(range, pill)| (range, pill.key.clone()));
+        (text, first)
+    }
+
+    /// The flat line and every visible agent's range, in reading order.
+    pub fn one_line_names(&self) -> (String, Vec<(std::ops::Range<usize>, &Pill)>) {
+        let mut text = self.lead.trim_start().to_owned();
+        let mut names = Vec::new();
+        if let Some(first) = self.pills.first() {
+            if !text.is_empty() {
+                text.push(' ');
+            }
+            let start = text.len();
+            text.push_str(&first.label);
+            names.push((start..text.len(), first));
+            match self.pills.as_slice() {
+                [_] => {}
+                [_, second] => {
+                    text.push_str(" and ");
+                    let start = text.len();
+                    text.push_str(&second.label);
+                    names.push((start..text.len(), second));
+                }
+                pills => text.push_str(&format!(" and {} more", pills.len() - 1)),
+            }
+        }
+        if !self.after.is_empty() {
+            if !self.after.starts_with('…') {
+                text.push(' ');
+            }
+            text.push_str(&self.after);
+        }
+        // A failure's reason is the open body's (one error summary); the line says "failed".
+        if let Some(s) = self.status.as_ref().filter(|s| !s.is_empty()) {
+            text.push_str(" · ");
+            text.push_str(if s.starts_with("failed") { "failed" } else { s });
+        }
+        (text.trim_end().to_owned(), names)
+    }
+
+    /// What the open row shows under it beside the call's own detail: every agent with its
+    /// machine, the model and effort, and the message, one per line.
+    pub fn body(&self) -> Vec<String> {
+        let mut out: Vec<String> = self.pills.iter().map(Pill::plain).collect();
+        out.extend(self.meta.clone());
+        out.extend(self.preview.as_ref().map(|p| format!("\u{201c}{p}\u{201d}")));
+        out
+    }
+
     /// The line as plain text (copy, fold summaries, tests).
     pub fn plain(&self) -> String {
         let mut parts: Vec<String> = Vec::new();
@@ -464,5 +566,36 @@ impl Echoes {
             ItemBody::MeshWait(_) => self.waits.contains(&item.turn_id),
             _ => false,
         }
+    }
+}
+
+#[cfg(test)]
+mod one_line_tests {
+    use super::{CallLine, Pill};
+
+    fn pill(label: &str) -> Pill {
+        Pill { label: label.into(), kind: None, machine: Some("devbox".into()), key: None, at: None }
+    }
+
+    #[test]
+    fn a_call_reads_as_one_line_with_its_agent_as_the_link() {
+        let l = CallLine { lead: "Started".into(), pills: vec![pill("users-service")], after: String::new(), preview: None, meta: Some("opus-5.5".into()), status: Some("running".into()) };
+        let (text, link) = l.one_line();
+        assert_eq!(text, "Started users-service · running");
+        assert_eq!(&text[link.expect("link").0], "users-service");
+        let l = CallLine {
+            lead: String::new(),
+            pills: vec![pill("billing-service"), pill("search-service"), pill("index")],
+            after: String::new(),
+            preview: Some("billing is merged".into()),
+            meta: None,
+            status: Some("delivered".into()),
+        };
+        assert_eq!(l.one_line().0, "billing-service and 2 more · delivered");
+        assert_eq!(l.body(), ["billing-service · devbox", "search-service · devbox", "index · devbox", "\u{201c}billing is merged\u{201d}"]);
+        let l = CallLine { lead: "Waiting for".into(), pills: vec![pill("search-service")], after: "…".into(), preview: None, meta: None, status: None };
+        assert_eq!(l.one_line().0, "Waiting for search-service…");
+        let l = CallLine { lead: String::new(), pills: vec![pill("billing-service")], after: String::new(), preview: None, meta: None, status: Some("failed · thread not found".into()) };
+        assert_eq!(l.one_line().0, "billing-service · failed");
     }
 }

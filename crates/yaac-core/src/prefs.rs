@@ -62,6 +62,7 @@ pub struct UiPrefs {
     pub grouping: Grouping,
     /// Sidebar group IDs whose fold differs from its default. Unresolved-parent groups default closed.
     pub collapsed_groups: BTreeSet<String>,
+    pub sidebar_discovery: crate::sidebar_discovery::Prefs,
     /// The sidebar's ordering inside each group (D116).
     pub ordering: Ordering,
     /// The agents panel is docked.
@@ -140,7 +141,7 @@ pub fn agents_width(to: f32) -> f32 {
 
 impl Default for UiPrefs {
     fn default() -> Self {
-        Self { diff_side_by_side: false, grouping: Grouping::default(), collapsed_groups: BTreeSet::new(), ordering: Ordering::default(), docked: false, theme: ThemePref::System, themes: Default::default(), muted_open: false, font_size: 13.5, fonts: FontPrefs::default(), send_key: SendKey::Enter, sidebar: crate::strip::SidebarSize::default(), agents_width: AGENTS_DEFAULT_WIDTH, pill_position: 0.5, tray_on_close: true, bindings: crate::keys::Overrides::default(), terminal_commands: std::collections::BTreeMap::new(), recent: Vec::new(), composer_history: Default::default(), dismissed_artifacts: BTreeSet::new(), desktop_call_consent: false, voice_language: String::new(), terminal: TerminalPrefs::default() }
+        Self { diff_side_by_side: false, grouping: Grouping::default(), collapsed_groups: BTreeSet::new(), sidebar_discovery: Default::default(), ordering: Ordering::default(), docked: false, theme: ThemePref::System, themes: Default::default(), muted_open: false, font_size: 13.5, fonts: FontPrefs::default(), send_key: SendKey::Enter, sidebar: crate::strip::SidebarSize::default(), agents_width: AGENTS_DEFAULT_WIDTH, pill_position: 0.5, tray_on_close: true, bindings: crate::keys::Overrides::default(), terminal_commands: std::collections::BTreeMap::new(), recent: Vec::new(), composer_history: Default::default(), dismissed_artifacts: BTreeSet::new(), desktop_call_consent: false, voice_language: String::new(), terminal: TerminalPrefs::default() }
     }
 }
 
@@ -156,6 +157,7 @@ pub mod keys {
     pub const COLLAPSED: &str = "collapsed";
     /// Collapsed sidebar groups.
     pub const COLLAPSED_GROUPS: &str = "collapsedGroups";
+    pub const SIDEBAR_DISCOVERY: &str = "sidebarDiscovery";
     /// Font size.
     pub const FONTS: &str = "fonts";
     pub const FONT_SIZE: &str = "fontSize";
@@ -190,7 +192,7 @@ pub mod keys {
     /// Commands whose "Works in the terminal" differs from the default (P338).
     pub const TERMINAL_COMMANDS: &str = "terminalCommands";
     /// Every key.
-    pub const ALL: [&str; 22] = [GROUPING, AGENTS_DOCKED, THEME, COLLAPSED, COLLAPSED_GROUPS, FONT_SIZE, SEND_KEY, SIDEBAR, AGENTS_WIDTH, PILL_POSITION, ORDERING, TRAY_ON_CLOSE, KEY_BINDINGS, COMMANDER_RECENT, DIFF_SIDE_BY_SIDE, TERMINAL, TERMINAL_COMMANDS, COMPOSER_HISTORY, DISMISSED_ARTIFACTS, FONTS, DESKTOP_CALL_CONSENT, VOICE_LANGUAGE];
+    pub const ALL: [&str; 23] = [GROUPING, AGENTS_DOCKED, THEME, COLLAPSED, COLLAPSED_GROUPS, SIDEBAR_DISCOVERY, FONT_SIZE, SEND_KEY, SIDEBAR, AGENTS_WIDTH, PILL_POSITION, ORDERING, TRAY_ON_CLOSE, KEY_BINDINGS, COMMANDER_RECENT, DIFF_SIDE_BY_SIDE, TERMINAL, TERMINAL_COMMANDS, COMPOSER_HISTORY, DISMISSED_ARTIFACTS, FONTS, DESKTOP_CALL_CONSENT, VOICE_LANGUAGE];
 }
 
 impl UiPrefs {
@@ -218,6 +220,7 @@ impl UiPrefs {
             keys::THEME => json!(self.theme.id()),
             keys::COLLAPSED => json!({ "muted": !self.muted_open }),
             keys::COLLAPSED_GROUPS => json!(self.collapsed_groups),
+            keys::SIDEBAR_DISCOVERY => json!(self.sidebar_discovery),
             keys::FONT_SIZE => json!(self.font_size),
             keys::FONTS => json!(self.fonts),
             keys::SIDEBAR => json!({ "width": self.sidebar.width, "collapsed": self.sidebar.collapsed }),
@@ -333,6 +336,12 @@ impl UiPrefs {
             keys::COLLAPSED_GROUPS => {
                 if let Ok(groups) = serde_json::from_value(v.clone()) {
                     self.collapsed_groups = groups;
+                }
+            }
+            keys::SIDEBAR_DISCOVERY => {
+                if let Ok(mut discovery) = serde_json::from_value::<crate::sidebar_discovery::Prefs>(v.clone()) {
+                    discovery.migrate_project_keys();
+                    self.sidebar_discovery = discovery;
                 }
             }
             #[allow(clippy::cast_possible_truncation, reason = "font sizes are small")]

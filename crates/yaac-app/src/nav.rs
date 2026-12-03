@@ -4,74 +4,67 @@
 //! once. A button with nowhere to go is drawn in the unavailable colour, does nothing, and has
 //! no list.
 
-use egui::{self, Sense, pos2, vec2};
+use egui::{self, Sense};
+use yaac_core::design::icon;
 use yaac_core::history::{Entry, Place};
 
 use crate::app::{Action, YaacApp};
-use crate::icons;
-use crate::theme::{self, Palette, size};
+use crate::theme::Palette;
+
+/// The list's width.
+const MENU_W: f32 = 260.0;
 
 /// Hold this long to open the list.
 const HOLD: f64 = 0.4;
 
-/// The two buttons, side by side; `compact` makes them narrower (the collapsed sidebar strip).
-pub(crate) fn buttons(ui: &mut egui::Ui, app: &mut YaacApp, actions: &mut Vec<Action>, compact: bool) {
+/// One of the two buttons in `rect` (an icon action: the shaft arrow of the icon table).
+pub(crate) fn button(ui: &mut egui::Ui, app: &mut YaacApp, rect: egui::Rect, forward: bool, actions: &mut Vec<Action>) {
     let p = app.p;
     let exists = |pl: &Place| app.place_exists(pl);
-    let can = [app.ui.history.can_back(&exists), app.ui.history.can_forward(&exists)];
-    let mut draw = |ui: &mut egui::Ui, forward: bool| {
-        let enabled = can[usize::from(forward)];
-        let side = if compact { 20.0 } else { 24.0 };
-        let (rect, resp) = ui.allocate_exact_size(vec2(side, 24.0), if enabled { Sense::click() } else { Sense::hover() });
-        let tip = if forward { crate::commander::tip(app, "Forward", yaac_core::commands::Cmd::Forward) } else { crate::commander::tip(app, "Back", yaac_core::commands::Cmd::Back) } + " · hold for the list";
-        let resp = if enabled { resp.on_hover_text(tip) } else { resp };
-        if enabled && (resp.hovered() || resp.has_focus() || app.ui.nav_menu == Some(forward)) {
-            ui.painter().rect_filled(rect, 5.0, p.faint);
-        }
-        let color = if enabled { p.text } else { p.unavailable };
-        icons::nav(ui.painter(), rect.center(), if compact { 15.0 } else { 16.0 }, forward, color);
-        if resp.has_focus() {
-            crate::widgets::focus_ring(ui, rect, &p);
-        }
-        if !enabled {
-            return;
-        }
-        // Hold to open the list.
-        if resp.is_pointer_button_down_on() {
-            let now = ui.input(|i| i.time);
-            let held = ui.input(|i| i.pointer.press_start_time()).map_or(0.0, |s| now - s);
-            if held >= HOLD {
-                if app.ui.nav_menu != Some(forward) {
-                    app.ui.nav_menu = Some(forward);
-                    app.ui.nav_sel = 0;
-                    app.ui.nav_held = true;
-                }
-            } else {
-                // One wake-up when the hold would open the list; not a running loop.
-                ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(HOLD - held));
+    let enabled = if forward { app.ui.history.can_forward(&exists) } else { app.ui.history.can_back(&exists) };
+    let name = if forward { "forward" } else { "back" };
+    let resp = ui.interact(rect, egui::Id::unique(("nav", name)), if enabled { Sense::click() } else { Sense::hover() });
+    let tip = if forward { crate::commander::tip(app, "Forward", yaac_core::commands::Cmd::Forward) } else { crate::commander::tip(app, "Back", yaac_core::commands::Cmd::Back) } + " · hold for the list";
+    let resp = if enabled { resp.on_hover_text(tip) } else { resp };
+    let anchor = format!("sidebar.bar.{name}");
+    let mut st = crate::ux_side::state(&resp, &anchor);
+    st.disabled = !enabled;
+    st.open = app.ui.nav_menu == Some(forward);
+    let painted = crate::ux_side::icon_action(ui.painter(), &p, rect, st, if forward { icon::FORWARD } else { icon::BACK });
+    crate::anchors::record(ui.ctx(), anchor, painted);
+    if !enabled {
+        return;
+    }
+    // Hold to open the list.
+    if resp.is_pointer_button_down_on() {
+        let now = ui.input(|i| i.time);
+        let held = ui.input(|i| i.pointer.press_start_time()).map_or(0.0, |s| now - s);
+        if held >= HOLD {
+            if app.ui.nav_menu != Some(forward) {
+                app.ui.nav_menu = Some(forward);
+                app.ui.nav_sel = 0;
+                app.ui.nav_held = true;
             }
+        } else {
+            // One wake-up when the hold would open the list; not a running loop.
+            ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(HOLD - held));
         }
-        if resp.secondary_clicked() {
-            app.ui.nav_menu = Some(forward);
-            app.ui.nav_sel = 0;
+    }
+    let shift_f10 = resp.has_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::F10));
+    if resp.secondary_clicked() || shift_f10 {
+        app.ui.nav_menu = Some(forward);
+        app.ui.nav_sel = 0;
+    }
+    if resp.clicked() {
+        if app.ui.nav_held {
+            app.ui.nav_held = false;
+        } else {
+            actions.push(Action::Nav(if forward { 1 } else { -1 }));
         }
-        if resp.clicked() {
-            if app.ui.nav_held {
-                app.ui.nav_held = false;
-            } else {
-                actions.push(Action::Nav(if forward { 1 } else { -1 }));
-            }
-        }
-        if app.ui.nav_menu == Some(forward) {
-            menu(ui, app, rect, forward, actions);
-        }
-    };
-    // Side by side, also in the strip (D103), where they are narrower.
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = if compact { 0.0 } else { 2.0 };
-        draw(ui, false);
-        draw(ui, true);
-    });
+    }
+    if app.ui.nav_menu == Some(forward) {
+        menu(ui, app, rect, forward, actions);
+    }
 }
 
 /// How an entry reads in the list: a thread's title with its machine; Settings and drafts by
@@ -90,8 +83,8 @@ pub(crate) fn label(app: &YaacApp, e: &Entry) -> (String, Option<String>) {
 }
 
 /// The list under a button: nearest first, at most ten; arrows and Enter choose, Escape or a
-/// click elsewhere closes. No outline: a raised surface with a soft shadow, rows with a faint
-/// fill under the pointer or the keyboard.
+/// click elsewhere closes. A flat menu: the popup surface, two-line rows (title, machine), the
+/// keyboard's place in the hover fill.
 fn menu(ui: &mut egui::Ui, app: &mut YaacApp, button: egui::Rect, forward: bool, actions: &mut Vec<Action>) {
     let p: Palette = app.p;
     let exists = |pl: &Place| app.place_exists(pl);
@@ -100,64 +93,65 @@ fn menu(ui: &mut egui::Ui, app: &mut YaacApp, button: egui::Rect, forward: bool,
             let (t, m) = label(app, e);
             (n, t, m)
         }).collect();
-    if rows.is_empty() {
+    // Empty, or a dialog opened over it (a dialog owns the keyboard): it closes.
+    if rows.is_empty() || crate::ux_dialog::any_open(ui.ctx()) {
         app.ui.nav_menu = None;
         return;
     }
     let ctx = ui.ctx().clone();
-    let (down, up, enter, esc) = ctx.input_mut(|i| {
+    // The menus' keyboard (ruling D7): Up and Down wrap, Home and End, Enter or Space opens
+    // the place under the cursor, Esc closes and gives the button the focus back.
+    let (down, up, home, end, enter, esc) = ctx.input_mut(|i| {
+        let n = egui::Modifiers::NONE;
         (
-            i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
-            i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
-            i.consume_key(egui::Modifiers::NONE, egui::Key::Enter),
-            i.consume_key(egui::Modifiers::NONE, egui::Key::Escape),
+            i.consume_key(n, egui::Key::ArrowDown),
+            i.consume_key(n, egui::Key::ArrowUp),
+            i.consume_key(n, egui::Key::Home),
+            i.consume_key(n, egui::Key::End),
+            i.consume_key(n, egui::Key::Enter) | i.consume_key(n, egui::Key::Space),
+            i.consume_key(n, egui::Key::Escape),
         )
     });
+    let last = rows.len() - 1;
+    let at = app.ui.nav_sel.min(last);
     if down {
-        app.ui.nav_sel = (app.ui.nav_sel + 1).min(rows.len() - 1);
+        app.ui.nav_sel = if at == last { 0 } else { at + 1 };
     }
     if up {
-        app.ui.nav_sel = app.ui.nav_sel.saturating_sub(1);
+        app.ui.nav_sel = if at == 0 { last } else { at - 1 };
+    }
+    if home {
+        app.ui.nav_sel = 0;
+    }
+    if end {
+        app.ui.nav_sel = last;
     }
     if esc {
         app.ui.nav_menu = None;
+        ctx.memory_mut(|m| m.request_focus(egui::Id::unique(("nav", if forward { "forward" } else { "back" }))));
         return;
     }
     if enter {
-        actions.push(Action::Nav(rows[app.ui.nav_sel.min(rows.len() - 1)].0));
+        actions.push(Action::Nav(rows[app.ui.nav_sel.min(last)].0));
         app.ui.nav_menu = None;
         return;
     }
+    let entries: Vec<crate::ux_side::Entry> = rows
+        .iter()
+        .enumerate()
+        .map(|(i, (_, title, machine))| crate::ux_side::Entry::Item(crate::ux_side::MenuRow { detail: machine.clone(), cursor: i == app.ui.nav_sel, ..crate::ux_side::MenuRow::new(title.clone()).id(format!("history.{i}")) }))
+        .collect();
+    let size = crate::ux_side::menu_size(ui, &entries, MENU_W);
     let area = egui::Area::new(egui::Id::unique(("nav-menu", forward)))
         .order(egui::Order::Foreground)
-        .fixed_pos(pos2(button.left(), button.bottom() + 4.0))
+        .fixed_pos(crate::ux_side::place(ctx.content_rect(), button, size))
         .show(&ctx, |ui| {
-            egui::Frame::popup(ui.style()).fill(p.raised).corner_radius(8).inner_margin(egui::Margin::same(6)).show(ui, |ui| {
-                ui.set_width(260.0);
-                ui.spacing_mut().item_spacing.y = 0.0;
-                for (i, (n, title, machine)) in rows.iter().enumerate() {
-                    let h = if machine.is_some() { 40.0 } else { 30.0 };
-                    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click());
-                    if resp.hovered() {
-                        app.ui.nav_sel = i;
-                    }
-                    if i == app.ui.nav_sel {
-                        ui.painter().rect_filled(r, 5.0, p.faint);
-                    }
-                    let w = r.width() - 20.0;
-                    let g = crate::widgets::elided(ui, title, &theme::ui(size::UI), p.text, w);
-                    let top = if machine.is_some() { r.top() + 4.0 } else { r.center().y - g.size().y / 2.0 };
-                    ui.painter().galley(pos2(r.left() + 10.0, top), g, p.text);
-                    if let Some(m) = machine {
-                        let g = crate::widgets::elided(ui, m, &theme::ui(size::SMALL), p.text2, w);
-                        ui.painter().galley(pos2(r.left() + 10.0, r.top() + 22.0), g, p.text2);
-                    }
-                    if resp.clicked() {
-                        actions.push(Action::Nav(*n));
-                    }
-                }
-            });
+            if let Some(i) = crate::ux_side::menu_body(ui, &p, egui::Id::unique(("nav-menu-rows", forward)), &entries, MENU_W, egui::Id::unique(("nav", if forward { "forward" } else { "back" }))) {
+                actions.push(Action::Nav(rows[i].0));
+            }
         });
+    crate::anchors::surface(&ctx, area.response.layer_id, if forward { "navigation.forward" } else { "navigation.back" },
+        "titlebar", area.response.rect, crate::anchors::OverlayPolicy::Transient);
     let pressed_outside = ctx.input(|i| i.pointer.any_pressed())
         && ctx.pointer_interact_pos().is_some_and(|pos| !area.response.rect.contains(pos) && !button.contains(pos));
     if pressed_outside || actions.iter().any(|a| matches!(a, Action::Nav(_))) {

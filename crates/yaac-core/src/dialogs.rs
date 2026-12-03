@@ -278,22 +278,34 @@ fn range_text(min: Option<&Number>, max: Option<&Number>) -> String {
     }
 }
 
-/// The answer for pressing `button`, or the problems to show (by input id, `""` for the
-/// dialog). A submit button checks every enabled required input; any button checks its own
-/// `requires` and every value entered. An enabled required part this build does not know makes
-/// a submitting button unusable here.
-pub fn answer(layout: &DialogNode, draft: &DialogDraft, button: &str) -> Result<DialogAnswer, BTreeMap<String, String>> {
-    let mut problems = BTreeMap::new();
+/// Why pressing a button would not answer: one input (by id) is required and empty, or holds
+/// a value that is not valid; or the dialog as a whole cannot be answered by it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Problem {
+    Missing(String),
+    Invalid(String, String),
+    Whole(String),
+}
+
+/// The answer for pressing `button`, or its problems in the layout's reading order.
+fn check(layout: &DialogNode, draft: &DialogDraft, button: &str) -> Result<DialogAnswer, Vec<Problem>> {
     let Some(b) = buttons(layout).into_iter().find(|b| b.id == button) else {
-        problems.insert(String::new(), "This button is not in the dialog".to_owned());
-        return Err(problems);
+        return Err(vec![Problem::Whole("This button is not in the dialog".to_owned())]);
     };
     let submit = b.submit != Some(false);
     let requires: BTreeSet<&str> = b.requires.iter().flatten().map(String::as_str).collect();
+    let mut problems = Vec::new();
     let mut values = Map::new();
     for node in dialog_tree::nodes(layout) {
-        if dialog_tree::unknown_required(node) && node_enabled(node) && submit {
-            problems.insert(String::new(), format!("{NEWER_YAAC} to be answered"));
+        // A part this build cannot read: required by the dialog (for a submit) or by this
+        // button's own `requires`, it cannot be answered here.
+        let unknown_id = match node {
+            DialogNode::Unknown(u) => u.fields.get("id").and_then(Value::as_str),
+            _ => None,
+        };
+        let required_here = (dialog_tree::unknown_required(node) && submit) || unknown_id.is_some_and(|id| requires.contains(id));
+        if required_here && node_enabled(node) {
+            problems.push(Problem::Whole(format!("{NEWER_YAAC} to be answered")));
             continue;
         }
         let Some(i) = input(node) else { continue };
@@ -301,13 +313,11 @@ pub fn answer(layout: &DialogNode, draft: &DialogDraft, button: &str) -> Result<
             continue;
         }
         match wire_value(node, draft) {
-            Err(p) => {
-                problems.insert(i.id.clone(), p);
-            }
+            Err(p) => problems.push(Problem::Invalid(i.id.clone(), p)),
             Ok(v) => {
                 let needed = (submit && i.required == Some(true)) || requires.contains(i.id.as_str());
                 if needed && !v.as_ref().is_some_and(present) {
-                    problems.insert(i.id.clone(), format!("{} is required", label_of(node)));
+                    problems.push(Problem::Missing(i.id.clone()));
                 }
                 if let Some(v) = v {
                     values.insert(i.id.clone(), v);
@@ -316,6 +326,88 @@ pub fn answer(layout: &DialogNode, draft: &DialogDraft, button: &str) -> Result<
         }
     }
     if problems.is_empty() { Ok(DialogAnswer { action: Some(b.id.clone()), values, cancelled: false }) } else { Err(problems) }
+}
+
+/// The answer for pressing `button`, or the problems to show (by input id, `""` for the
+/// dialog). A submit button checks every enabled required input; any button checks its own
+/// `requires` and every value entered. An enabled required part this build does not know makes
+/// a submitting button unusable here.
+pub fn answer(layout: &DialogNode, draft: &DialogDraft, button: &str) -> Result<DialogAnswer, BTreeMap<String, String>> {
+    check(layout, draft, button).map_err(|problems| {
+        let mut out = BTreeMap::new();
+        for p in problems {
+            match p {
+                Problem::Missing(id) => {
+                    let label = dialog_tree::nodes(layout).into_iter().find(|n| input(n).is_some_and(|i| i.id == id)).map(label_of).unwrap_or_else(|| id.clone());
+                    out.insert(id, format!("{label} is required"));
+                }
+                Problem::Invalid(id, p) => {
+                    out.insert(id, p);
+                }
+                Problem::Whole(p) => {
+                    out.insert(String::new(), p);
+                }
+            }
+        }
+        out
+    })
+}
+
+/// Why `button` cannot be pressed now, naming the first input in the way (`Choose an
+/// environment`, `Port: Between 1 and 65535`); `None` when pressing it would answer. The
+/// renderers show the button disabled with this reason, so a press never fails silently.
+pub fn blocked(layout: &DialogNode, draft: &DialogDraft, button: &str) -> Option<String> {
+    let problems = check(layout, draft, button).err()?;
+    let node_of = |id: &str| dialog_tree::nodes(layout).into_iter().find(|n| input(n).is_some_and(|i| i.id == id));
+    problems.into_iter().next().map(|p| match p {
+        Problem::Missing(id) => node_of(&id).map_or_else(|| format!("Fill in {id}"), missing),
+        Problem::Invalid(id, p) => format!("{}: {p}", node_of(&id).map_or(id, label_of)),
+        Problem::Whole(p) => p,
+    })
+}
+
+/// The values entered that are not valid as they stand (by input id): shown under their
+/// inputs while they are edited, whatever button is pressed.
+pub fn value_problems(layout: &DialogNode, draft: &DialogDraft) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    for node in dialog_tree::nodes(layout) {
+        let Some(i) = input(node) else { continue };
+        if i.disabled == Some(true) {
+            continue;
+        }
+        if let Err(p) = wire_value(node, draft) {
+            out.insert(i.id.clone(), p);
+        }
+    }
+    out
+}
+
+/// What to do about a required input left empty: `Choose an environment`, `Enter a note`.
+fn missing(node: &DialogNode) -> String {
+    let verb = match node {
+        DialogNode::Select(_) | DialogNode::Radio(_) | DialogNode::MultiSelect(_) => "Choose",
+        _ => "Enter",
+    };
+    format!("{verb} {}", with_article(&label_of(node)))
+}
+
+/// A label as a noun after a verb: `an environment`, `a release date`, `an API key` (an acronym
+/// keeps its case and takes the article of its first letter's name; a name with capitals of its
+/// own keeps its case).
+fn with_article(label: &str) -> String {
+    let first = label.split_whitespace().next().unwrap_or("");
+    let acronym = first.chars().count() > 1 && first.chars().all(|c| !c.is_lowercase());
+    // A name with capitals of its own (`GitHub token`) keeps its case.
+    let named = first.chars().skip(1).any(char::is_uppercase);
+    let noun = if acronym || named {
+        label.to_owned()
+    } else {
+        let mut c = label.chars();
+        c.next().map(|f| f.to_lowercase().chain(c).collect()).unwrap_or_default()
+    };
+    let lead = noun.chars().next().map(|c| c.to_ascii_lowercase());
+    let vowel = if acronym { matches!(lead, Some('a' | 'e' | 'f' | 'h' | 'i' | 'l' | 'm' | 'n' | 'o' | 'r' | 's' | 'x')) } else { matches!(lead, Some('a' | 'e' | 'i' | 'o' | 'u')) };
+    format!("{} {noun}", if vowel { "an" } else { "a" })
 }
 
 fn node_enabled(node: &DialogNode) -> bool {
@@ -531,6 +623,31 @@ mod tests {
         assert!(!s.contains("hunter2"));
     }
 
+    /// Review 2, round 3, item 1: each button says why it cannot be pressed now, naming the
+    /// first input in its way; a button that does not submit stays usable.
+    #[test]
+    fn a_blocked_button_names_what_is_in_its_way() {
+        let l = layout();
+        let mut d = DialogDraft::new(&l);
+        assert_eq!(blocked(&l, &d, "go").as_deref(), Some("Choose a region"));
+        assert_eq!(blocked(&l, &d, "later"), None, "it does not submit");
+        d.set("region", DraftValue::Choice(Some("eu".into())));
+        d.set("count", DraftValue::Text("9".into()));
+        assert_eq!(blocked(&l, &d, "go").as_deref(), Some("Count: Between 1 and 5"));
+        assert_eq!(value_problems(&l, &d).get("count").map(String::as_str), Some("Between 1 and 5"), "shown under it while it is edited");
+        assert!(!value_problems(&l, &d).contains_key("region"));
+        d.set("count", DraftValue::Text("3".into()));
+        assert_eq!(blocked(&l, &d, "go"), None);
+        assert!(value_problems(&l, &d).is_empty());
+        for (label, kind, said) in [("Environment", "select", "Choose an environment"), ("Note", "textInput", "Enter a note"), ("API key", "textInput", "Enter an API key"),
+            ("GitHub token", "textInput", "Enter a GitHub token"), ("URL", "textInput", "Enter a URL"), ("Release date", "date", "Enter a release date")] {
+            let l: DialogNode = serde_json::from_value(json!({ "type": "column", "children": [
+                { "type": kind, "id": "x", "label": label, "required": true, "options": [] },
+                { "type": "button", "id": "go", "label": "Go" } ] })).unwrap();
+            assert_eq!(blocked(&l, &DialogDraft::new(&l), "go").as_deref(), Some(said));
+        }
+    }
+
     #[test]
     fn a_non_submit_button_skips_requirements() {
         let l = layout();
@@ -548,6 +665,22 @@ mod tests {
         .unwrap();
         let d = DialogDraft::new(&l);
         assert!(answer(&l, &d, "go").unwrap_err().contains_key(""));
+        assert!(answer(&l, &d, "skip").is_ok());
+    }
+
+    /// Review 2, round 4, item 3: an optional unknown part that one button requires by its own
+    /// `requires` makes that button unusable here (with the newer-YAAC reason); the others stay.
+    #[test]
+    fn an_unknown_part_a_button_requires_blocks_that_button() {
+        let l: DialogNode = serde_json::from_value(json!({ "type": "column", "children": [
+            { "type": "sparkles", "id": "cluster" },
+            { "type": "button", "id": "pick", "label": "Pick", "submit": false, "requires": ["cluster"] },
+            { "type": "button", "id": "skip", "label": "Skip", "submit": false },
+        ]}))
+        .unwrap();
+        let d = DialogDraft::new(&l);
+        assert!(answer(&l, &d, "pick").unwrap_err().contains_key(""));
+        assert_eq!(blocked(&l, &d, "pick").as_deref(), Some("This part of the dialog needs a newer YAAC to be answered"));
         assert!(answer(&l, &d, "skip").is_ok());
     }
 

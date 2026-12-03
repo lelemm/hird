@@ -264,6 +264,24 @@ pub fn header(state: &AppState, worker: &ThreadKey) -> CopyHeader {
     CopyHeader { title, rest }
 }
 
+/// A copy's origin line, the same copy in every renderer: one caption run (`From
+/// index-rebuild · Claude on gpu-box`) whose worker name is the link that opens the worker's
+/// thread, the shape of [`crate::activity::MeshLine`]'s `text` and `link`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OriginLine {
+    /// The whole line.
+    pub text: String,
+    /// The worker's name inside `text` (a byte range) and the thread it opens.
+    pub link: (std::ops::Range<usize>, ThreadKey),
+}
+
+/// The origin line of a copy of `worker`'s request.
+pub fn origin(state: &AppState, worker: &ThreadKey) -> OriginLine {
+    let h = header(state, worker);
+    let start = "From ".len();
+    OriginLine { text: h.text(), link: (start..start + h.title.len(), worker.clone()) }
+}
+
 /// Where the user answered a request in this window, said on a card in `viewing` (a copy or
 /// the worker's own card): "Answered here", "Answered in search-service". `None` when this
 /// window did not answer it (the card's own text says where it was answered then), or when
@@ -293,7 +311,7 @@ fn block_time(b: &Block, t: &Transcript) -> Option<i64> {
     let of = |i: usize| t.items().get(i).and_then(|x| x.started_at.as_ref().or(x.completed_at.as_ref())).and_then(millis);
     let of_turn = |turn: &yaac_protocol::TurnId| t.items().iter().position(|i| &i.turn_id == turn).and_then(of);
     match b {
-        Block::User { index } | Block::Task { index } | Block::Prose { index } | Block::Card { index } | Block::Handoff { index } => of(*index),
+        Block::User { index } | Block::Task { index } | Block::Prose { index } | Block::Card { index } | Block::Handoff { index } | Block::Compaction { index, .. } => of(*index),
         Block::Run { lines } => lines.first().and_then(|l| of(l.index)),
         Block::Folded { first, .. } => t.index_of(first).and_then(of),
         Block::TurnChanges { turn, .. } | Block::Worked { turn, .. } => of_turn(turn),

@@ -7,18 +7,15 @@ use yaac_core::time::Zone;
 use yaac_core::transcript::Transcript;
 use yaac_protocol::{Item, ItemBody};
 
-use crate::icons;
 use crate::theme::{self, Palette, size};
 
 /// The widest a user's bubble gets, as a share of the column. It sits at the column's right
 /// edge and hugs a short message.
-pub(crate) const BUBBLE_SHARE: f32 = 0.8;
-/// The bubble's inner margins.
-pub(crate) const BUBBLE_MARGIN: Margin = Margin::symmetric(14, 10);
+pub(crate) const BUBBLE_SHARE: f32 = 0.75;
+/// The bubble's inner margins: 8 × 12 (spec-shell §4).
+pub(crate) const BUBBLE_MARGIN: Margin = Margin::symmetric(12, 8);
 /// The line kept free under every message for its time, so showing it moves nothing.
-pub(crate) const STAMP_LINE: f32 = 18.0;
-/// The "Worked for" line's height.
-pub(crate) const WORKED_LINE: f32 = 24.0;
+pub(crate) const STAMP_LINE: f32 = yaac_core::design::text::CAPTION.line;
 
 /// The space a block keeps under itself for its time.
 pub(crate) fn stamp_space(b: &Block) -> f32 {
@@ -81,25 +78,26 @@ pub(crate) fn stamp(ui: &egui::Ui, p: &Palette, drawn: Rect, at: i64, now: i64, 
     r
 }
 
-/// "Worked for 26s ›": the folded work of a finished turn, a quiet line that opens it. A
-/// failed turn's line is in the failed colour and its error stays under it.
-pub(crate) fn worked_line(ui: &mut egui::Ui, p: &Palette, text: &str, failed: bool, error: Option<&str>, expanded: bool) -> egui::Response {
-    let font = theme::ui(size::SMALL + 0.5);
+/// `Worked for 3m 18s · 3 steps`: the folded work of a finished turn, a 28-high row whose text
+/// sits on the column's edge (its fill reaches 8 beyond it); the whole row is the toggle, no
+/// glyph. A failed turn's line is in the failed colour and its error stays under it.
+#[allow(clippy::too_many_arguments, reason = "the folded turn's facts")]
+pub(crate) fn worked_line(ui: &mut egui::Ui, p: &Palette, text: &str, steps: usize, failed: bool, error: Option<&str>, expanded: bool, key: &str) -> egui::Response {
+    use yaac_core::design::{row, space};
+    let (alloc, _) = ui.allocate_exact_size(vec2(ui.available_width(), row::ACTIVITY), Sense::hover());
+    let rect = alloc.expand2(vec2(space::S, 0.0));
+    let resp = crate::ux::interact(ui, crate::ux::trim_hit_width(ui, rect), ui.scope_id().with(("worked", key)), Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let st = crate::ux::with_forced(ui.ctx(), &format!("transcript.row.~worked:{key}"), crate::ux::interaction(&resp));
+    // The accessible name keeps what it holds; the line shows the generic part on hover only.
+    let full = yaac_core::turns::worked_label(text, steps);
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, expanded, &full));
+    let label = yaac_core::turns::worked_label_at(text, steps, st.hovered || st.focused);
     let color = if failed { p.failed } else { p.text2 };
-    let g = ui.fonts_mut(|f| f.layout_no_wrap(text.to_owned(), font.clone(), color));
-    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), WORKED_LINE), Sense::hover());
-    let hit = Rect::from_min_size(row.min, vec2(g.size().x + 24.0, row.height()));
-    let resp = ui.interact(hit, ui.scope_id().with(("worked", text)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-    let ink = if resp.hovered() && !failed { p.text } else { color };
-    let y = row.center().y - g.size().y / 2.0;
-    let gw = g.size().x;
-    ui.painter().galley_with_override_text_color(pos2(row.left(), y), g, ink);
-    icons::chevron(ui.painter(), pos2(row.left() + gw + 10.0, row.center().y), 11.0, expanded, ink);
-    if resp.has_focus() {
-        crate::widgets::focus_ring(ui, hit, p);
-    }
+    let painted = crate::ux::worked_line_in(ui, p, rect, st, &label, color);
+    crate::anchors::record_visible(ui.ctx(), ui.clip_rect(), format!("transcript.row.~worked:{key}"), painted);
     if let Some(e) = error {
-        ui.label(egui::RichText::new(e).font(theme::ui(size::SMALL + 0.5)).color(p.failed));
+        ui.label(egui::RichText::new(e).font(theme::ui(yaac_core::design::text::UI.size)).color(p.failed));
     }
     resp
 }

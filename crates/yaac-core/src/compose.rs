@@ -1,13 +1,15 @@
 //! The composer's height and its Enter key (decision D89).
 //!
-//! Empty, the composer is two lines tall. It grows one line at a time with its text — wrapped
+//! Empty, the composer is three lines tall. It grows one line at a time with its text — wrapped
 //! lines count as the lines they occupy — up to five; past five it stops growing and the text
 //! scrolls inside it. Attachment chips and any strip above the text are not counted.
 
 use crate::prefs::SendKey;
 
+pub const REMOVE_EXCERPT: &str = "Remove selection";
+
 /// The fewest lines the composer shows.
-pub const MIN_ROWS: usize = 2;
+pub const MIN_ROWS: usize = 3;
 /// The most lines it grows to.
 pub const MAX_ROWS: usize = 5;
 
@@ -326,7 +328,7 @@ mod tests {
 
     #[test]
     fn height_table() {
-        for (lines, want) in [(0, (2, false)), (1, (2, false)), (2, (2, false)), (3, (3, false)), (4, (4, false)), (5, (5, false)), (6, (5, true)), (40, (5, true))] {
+        for (lines, want) in [(0, (3, false)), (1, (3, false)), (2, (3, false)), (3, (3, false)), (4, (4, false)), (5, (5, false)), (6, (5, true)), (40, (5, true))] {
             assert_eq!(rows(lines), want, "{lines} lines");
         }
     }

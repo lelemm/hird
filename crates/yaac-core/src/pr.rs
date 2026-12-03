@@ -451,6 +451,64 @@ impl CreatePr {
         None
     }
 
+    /// The modal (screen 63, D120) on the dialog host: where it comes from, the target branch
+    /// as an S1 selector (`base`: "Into"), the title (`title`) and description (`body`),
+    /// Draft (`draft`), "Ask the agent to write it" (`ask`) with what the agent is doing, the
+    /// push-first notice and the uncommitted-changes warning as status rows, an error, Create
+    /// (Enter; unavailable with why) and Cancel — which, and Esc, wait while it is creating.
+    pub fn view(&self, state: &AppState) -> crate::dialog_view::DialogView {
+        use crate::dialog_view::{Action, Block, Control, DialogView, DialogWidth, MenuEntry, Selector, Tone, Value};
+        let mut v = DialogView::new("create-pr", "Create pull request", DialogWidth::Form);
+        let from = self.ready().and_then(|r| r.branch.clone()).unwrap_or_default();
+        let repo = self.ready().and_then(|r| r.access.repo.as_ref()).map(|r| r.slug.clone()).unwrap_or_default();
+        let title_of = state.summary(&self.key).map(|s| s.title.clone()).unwrap_or_default();
+        v.body.push(Block::fact("From", if from.is_empty() { title_of } else { format!("{from} · {repo}") }));
+        if let Prepare::Failed(e) = &self.prepare {
+            v.body.push(Block::Status { tone: Tone::Error, text: e.clone() });
+        }
+        let default = self.ready().and_then(|r| r.default_branch.clone());
+        let open = self.ready().is_some() && !self.creating;
+        let menu = if open {
+            self.branches()
+                .into_iter()
+                .map(|b| MenuEntry::Item { id: format!("pr.base.{b}"), checked: b == self.base, trailing: (Some(&b) == default.as_ref()).then(|| "default".to_owned()), label: b, detail: None, disabled: None })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let value = if self.base.is_empty() { "Choose a branch".to_owned() } else { self.base.clone() };
+        let reason = (!open).then(|| if self.creating { "Creating…".to_owned() } else { "Reading the branch…".to_owned() });
+        v.body.push(Block::Selector(Selector { name: "base".into(), label: "Into".into(), value, reason, menu, caption: None }));
+        let field = |name: &str, value: &str, placeholder: &str, lines: u32| Control::Field { name: name.into(), value: value.into(), placeholder: placeholder.into(), lines, width: None, error: None };
+        v.body.push(Block::Group { label: "Title".into(), value: Value::Controls { controls: vec![field("title", &self.title, "What this pull request does", 1)] }, caption: None });
+        v.body.push(Block::Group { label: "Description".into(), value: Value::Controls { controls: vec![field("body", &self.body, "Why, and what changed (markdown)", 8)] }, caption: None });
+        v.body.push(Block::Check { name: "draft".into(), label: "Draft".into(), checked: self.draft, tip: None });
+        match &self.agent {
+            Some(AgentDraft::Sending | AgentDraft::Writing(_)) => v.body.push(Block::info("The agent is writing the title and the description…")),
+            Some(AgentDraft::Failed(e)) => v.body.push(Block::Status { tone: Tone::Error, text: e.clone() }),
+            None => {}
+        }
+        if self.ask_blocked(state).is_none() {
+            v.body.push(Block::Button {
+                name: "ask".into(),
+                label: "Ask the agent to write it".into(),
+                caption: Some("It costs a turn; the reply fills them in.".into()),
+            });
+        }
+        if let Some(n) = self.push_notice() {
+            v.body.push(Block::info(n));
+        }
+        if let Some(w) = self.uncommitted_warning() {
+            v.body.push(Block::warning(w));
+        }
+        if let Some(e) = &self.error {
+            v.body.push(Block::Status { tone: Tone::Error, text: e.clone() });
+        }
+        v.actions = vec![Action::primary("create", if self.creating { "Creating…" } else { "Create" }).disabled(self.create_blocked()), Action::cancel().disabled(self.creating.then_some("Creating…"))];
+        v.keeps_on_esc = self.creating;
+        v
+    }
+
     /// Why "Ask the agent to write it" cannot be used now.
     pub fn ask_blocked(&self, state: &AppState) -> Option<String> {
         if self.ready().is_none() {

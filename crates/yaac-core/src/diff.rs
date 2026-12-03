@@ -305,6 +305,10 @@ impl TurnTotals {
 /// A long diff shows its first hunks up to this many lines, then "show the rest".
 pub const FOLD_LINES: usize = 40;
 
+pub fn show_rest(hidden: usize) -> String {
+    format!("Show the rest ({hidden} more lines)")
+}
+
 /// How many hunks to show, and how many lines are behind "show the rest". At least one hunk
 /// is always shown, whole.
 pub fn fold(file: &FileDiff, rest_open: bool) -> (usize, usize) {

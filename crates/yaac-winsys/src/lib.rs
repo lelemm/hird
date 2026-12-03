@@ -26,3 +26,8 @@ pub use win::*;
 mod toast;
 #[cfg(windows)]
 pub use toast::{RequestToast, ToastSound, request_toast};
+
+#[cfg(windows)]
+mod window;
+#[cfg(windows)]
+pub use window::{WindowGeometry, WindowRect};

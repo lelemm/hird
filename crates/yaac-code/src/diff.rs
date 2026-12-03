@@ -72,6 +72,8 @@ pub struct DiffView {
     pub rows: Vec<DiffRow>,
     /// First row of each consecutive change, measured in the folded layout.
     pub change_indices: Vec<usize>,
+    /// Fold rows, so the renderer can map a scroll offset without scanning the document.
+    pub fold_indices: Vec<usize>,
 }
 
 pub(crate) fn build(input: DiffInput, cancelled: &AtomicBool) -> Option<DiffResult> {
@@ -155,8 +157,10 @@ impl Diff {
                 new_start: new.start,
                 count: old.len(),
             };
-            self.unified.rows.push(fold);
-            self.side_by_side.rows.push(fold);
+            for view in [&mut self.unified, &mut self.side_by_side] {
+                view.fold_indices.push(view.rows.len());
+                view.rows.push(fold);
+            }
         } else {
             for (old, new) in old.zip(new) {
                 let row = DiffRow::Line {

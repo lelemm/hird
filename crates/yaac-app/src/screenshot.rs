@@ -1,6 +1,7 @@
 //! `yaac --demo --screenshots <dir>`: render the main-shell screens in both themes through
 //! the real window (eframe's own viewport screenshot), one PNG each, then exit.
 
+use std::borrow::Cow;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -18,11 +19,148 @@ use crate::app::{ForkDialog, Menu, STORY_NOW, YaacApp};
 use crate::settings::{RevokePanel, SshPanel};
 use crate::theme::ThemeChoice;
 
+mod discovery;
+
 /// The screens, by brief number and file name.
 pub(crate) const SCREENS: &[(&str, &str)] = &[
+    ("narrow-720x1280-chat", "conversation-tall"),
+    ("narrow-720x600-chat", "conversation"),
+    ("narrow-864x600-files", "files-tab"),
+    ("narrow-959x600-browser", "browser-tab"),
+    ("narrow-960x600-browser", "browser-split"),
+    ("narrow-720x600-terminal", "terminal-tab"),
+    ("narrow-720x600-settings-pages", "settings-page-menu"),
+    ("narrow-720x480-settings-keys", "settings-keyboard"),
+    ("narrow-720x480-notices", "stopped-target-notices"),
+    ("narrow-540x480-attachments", "attachment-reflow"),
+    ("narrow-360x480-attachments", "attachment-reflow"),
+    ("narrow-360x480-settings-targets", "settings-targets"),
+    ("narrow-540x600-question", "question-card"),
+    ("narrow-720x480-dialog", "dialog-reflow"),
+    ("narrow-720x600-drawer", "sidebar-drawer"),
+    ("narrow-720x600-browser-update", "browser-caption-update"),
+    ("narrow-720x600-settings-update", "settings-caption-update"),
+    ("narrow-720x600-many-tabs", "pane-tab-scroll"),
+    ("narrow-720x600-takeover", "read-only"),
+    ("narrow-720x600-providers", "settings-providers"),
+    ("narrow-720x600-usage", "usage-popover"),
+    ("narrow-720x600-commander", "commander"),
+    ("narrow-540x600-large-paste", "attachment-paste"),
+    ("narrow-360x600-budget", "budget-header"),
+    ("narrow-360x600-details", "thread-details"),
+    ("narrow-540x600-command", "command-output"),
+    ("narrow-999-strip", "forced-strip"),
+    ("narrow-999-drawer", "sidebar-drawer"),
+    ("narrow-1000-inline", "inline-sidebar"),
+    ("narrow-960-update", "caption-update"),
+    ("narrow-960-progress", "caption-progress"),
+    ("narrow-960-ready", "caption-restart"),
+    ("narrow-960-settings-update", "settings-update"),
+    ("narrow-960-welcome-update", "welcome-update"),
+    ("narrow-720-update", "caption-update"),
+    ("narrow-540-update", "caption-update"),
+    ("narrow-360-update", "caption-update"),
+    ("narrow-135-caption", "caption-wrap"),
+    ("narrow-135x480-update", "caption-wrap-short"),
+    ("narrow-240x600-update", "agents-strip"),
+    ("narrow-256x600-update", "agents-caption"),
+    ("narrow-135x480-agents", "agents-open"),
+    ("narrow-135x480-attachments", "attachment-actions"),
+    ("narrow-135x480-approval", "approval-actions"),
+    ("feedback-1280-compaction", "context-compaction"),
+    ("feedback-960-compaction", "context-compaction"),
+    ("feedback-960-compaction@hover", "context-compaction"),
+    ("feedback-960-compaction@steps", "context-compaction"),
+    ("feedback-1280-send-ready", "composer-send-ready"),
+    ("feedback-720-composer-fence", "composer-fence"),
+    ("feedback-960-composer-fence", "composer-fence"),
+    ("feedback-1280-composer-fence", "composer-fence"),
+    ("feedback-1280-composer-fence-long", "composer-fence-scrolled"),
+    ("feedback-1280-code-prose", "user-code-prose"),
+    ("feedback-1280-code-languages", "agent-code-languages"),
+    ("feedback-1280-live-pill", "worker-states"),
+    ("feedback-1920-request", "chat-width"),
+    ("feedback-2560-request", "chat-width"),
+    ("feedback-1920-markup", "chat-width"),
+    ("feedback-2560-markup", "chat-width"),
+    ("feedback-1920-jump", "chat-width"),
+    ("feedback-2560-jump", "chat-width"),
+    ("feedback-960-request", "chat-width"),
+    ("feedback-960-dock", "dock-divider"),
+    ("feedback-1920-dock", "dock-divider"),
+    ("feedback-960-pane", "pane-divider"),
+    ("feedback-1920-pane", "pane-divider"),
+    ("05@elsewhere", "answered-elsewhere"),
+    ("05@pending", "question-pending"),
+    ("05@submitted", "question-submitted"),
+    ("05@answered", "question-answered"),
+    ("05@expired", "approval-expired"),
+    ("05@unknown", "question-unknown"),
+    ("05@choices", "question-choices"),
+    ("05@choices@e-min", "question-choices"),
+    ("05@choices@e-pane", "question-choices"),
+    ("25@actions", "permission-actions"),
+    ("25@actions@e-min", "permission-actions"),
+    ("25@actions@e-pane", "permission-actions"),
+    ("25@budget", "permission-budget"),
+    ("25@budget@e-min", "permission-budget"),
+    ("25@budget@e-pane", "permission-budget"),
+    ("07@e-min", "first-run"),
+    ("10@e-min", "in-use"),
+    ("10@e-pane", "in-use"),
+    ("19@e-min", "notices"),
+    ("19@e-pane", "notices"),
+    ("20@e-min", "budget"),
+    ("20@e-pane", "budget"),
+    ("74@e-min", "take-over-blocked"),
+    ("74@e-pane", "take-over-blocked"),
+    ("75@e-min", "taken-over"),
+    ("75@e-pane", "taken-over"),
+    ("01@e-min", "approval"),
+    ("01@e-pane", "approval"),
+    ("01e@e-min", "approval-expanded"),
+    ("01e@e-pane", "approval-expanded"),
+    ("02@compact", "compact-agents"),
+    ("02@compact-open", "compact-agents-open"),
+    ("02@fit-tabs", "conversation-tab-at-narrow-split"),
+    ("73@e-min", "bulk-archive-report"),
+    ("02@e-min", "orchestrator"),
+    ("02@e-pane", "orchestrator"),
+    ("02f@e-min", "orchestrator-card-focus"),
+    ("02f@e-pane", "orchestrator-card-focus"),
+    ("03@e-min", "worker-side"),
+    ("03@e-pane", "worker-side"),
+    ("04@e-min", "blocked-worker"),
+    ("04@e-pane", "blocked-worker"),
+    ("05@e-min", "request-states"),
+    ("05@e-pane", "request-states"),
+    ("23@e-min", "queued-arrives"),
+    ("23@e-pane", "queued-arrives"),
+    ("24@e-min", "destination"),
+    ("24@e-pane", "destination"),
+    ("25@e-min", "permission"),
+    ("25@e-pane", "permission"),
+    ("44@e-min", "unseen"),
+    ("44@e-pane", "unseen"),
+    ("05@elsewhere@e-min", "answered-elsewhere"),
+    ("05@elsewhere@e-pane", "answered-elsewhere"),
+    ("05@pending@e-min", "question-pending"),
+    ("05@pending@e-pane", "question-pending"),
+    ("05@submitted@e-min", "question-submitted"),
+    ("05@submitted@e-pane", "question-submitted"),
+    ("05@answered@e-min", "question-answered"),
+    ("05@answered@e-pane", "question-answered"),
+    ("05@expired@e-min", "approval-expired"),
+    ("05@expired@e-pane", "approval-expired"),
+    ("05@unknown@e-min", "question-unknown"),
+    ("05@unknown@e-pane", "question-unknown"),
     ("01", "approval"),
     ("01e", "approval-expanded"),
     ("02", "orchestrator"),
+    // 02 with one sidebar row hovered and another keyboard-focused (forced, as the state
+    // sheets force them).
+    ("02h", "orchestrator-states"),
+    ("03@from", "worker-sender"),
     ("03", "worker-side"),
     ("04", "blocked-worker"),
     ("05", "request-states"),
@@ -34,15 +172,33 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("11n", "fork-native"),
     ("12", "forked-thread"),
     ("13", "settings-targets"),
-    ("13d", "settings-wsl-distros"),
+    ("13d", "settings-wsl-add"),
+    ("13d@menu", "settings-wsl-distros"),
+    ("13d@hover", "settings-wsl-refresh-hover"),
+    ("13h", "settings-navigation-hover"),
+    ("13f", "settings-action-focus"),
+    ("13r", "settings-disabled-reason"),
+    ("13t", "settings-toggle-focus"),
+    ("13i", "settings-distro-invalid"),
+    ("13n", "settings-window-min"),
+    ("13l", "settings-long-alias"),
+    ("13l@min", "settings-long-alias-window-min"),
+    ("13c", "settings-column-min"),
     ("14", "ssh-confirm"),
     ("15", "ssh-ready"),
     ("16", "ssh-fail-revoke"),
+    ("16f", "ssh-setup-failed"),
     ("17", "settings-providers"),
+    ("17@min", "settings-providers"),
+    ("17@add", "settings-providers"),
+    ("17@models", "settings-providers"),
+    ("17@target", "settings-providers"),
+    ("17@offline", "settings-providers"),
     ("19", "notices"),
     ("20", "budget"),
     ("21", "narrow"),
     ("22", "ssh-sign-in"),
+    ("22k", "ssh-key-file"),
     ("23", "queued-arrives"),
     ("24", "destination"),
     ("25", "permission"),
@@ -50,19 +206,66 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("27", "agents-pill"),
     ("28", "agents-card"),
     ("29", "create-project"),
+    ("29@browse", "create-project-browse"),
     ("30", "bypass-confirm"),
     ("30a", "worker-mode-confirm"),
     ("31", "history-list"),
     ("32", "ssh-form"),
+    ("32i", "ssh-form-invalid"),
+    ("32p", "ssh-setup-progress"),
     ("33", "mute-dialog"),
     ("34", "wsl-stopped"),
+    ("34s", "settings-wsl-off"),
     ("35", "sidebar-strip"),
     ("36", "sidebar-wide"),
+    ("discovery-baseline", "sidebar"),
+    ("discovery-baseline@folders", "sidebar"),
+    ("discovery-baseline@temp-actions", "sidebar"),
+    ("discovery-baseline@paused", "sidebar"),
+    ("discovery-baseline@legacy", "sidebar"),
+    ("discovery-baseline@strip", "sidebar"),
+    ("discovery-baseline@no-project", "sidebar"),
+    ("discovery-baseline@min", "sidebar"),
+    ("discovery-baseline@min-no-project", "sidebar"),
+    ("discovery-baseline@control", "sidebar"),
+    ("discovery-baseline@control-strip", "sidebar"),
+    ("discovery-baseline@control-min", "sidebar"),
+    ("discovery-baseline@control-no-project", "sidebar"),
+    ("discovery", "sidebar"),
+    ("discovery@projects", "sidebar"),
+    ("discovery@sessions", "sidebar"),
+    ("discovery@hover", "sidebar"),
+    ("discovery@focus", "sidebar"),
+    ("discovery@pressed", "sidebar"),
+    ("discovery@more", "sidebar"),
+    ("discovery@paused-menu", "sidebar"),
+    ("discovery@one-of-forty", "sidebar"),
+    ("discovery@long", "sidebar"),
+    ("discovery@long-min-sidebar", "sidebar"),
+    ("discovery@older", "sidebar"),
+    ("discovery@older-error", "sidebar"),
+    ("discovery@no-project", "sidebar"),
+    ("discovery@ungrouped", "sidebar"),
+    ("discovery@strip", "sidebar"),
+    ("discovery@min", "sidebar"),
+    ("discovery@min-aggregate-focus", "sidebar"),
+    ("discovery@min-no-project", "sidebar"),
     ("37", "attach-uploading"),
+    ("37@e-min", "attach-uploading"),
+    ("37@e-pane", "attach-uploading"),
     ("38", "attach-unsupported"),
+    ("38@attachment-scroll", "attachment-scroll"),
+    ("38@e-min", "attach-unsupported"),
+    ("38@e-pane", "attach-unsupported"),
     ("39", "attach-unknown"),
+    ("39@large-paste", "attach-large-paste"),
+    ("39@e-min", "attach-unknown"),
+    ("39@e-pane", "attach-unknown"),
     ("40", "attach-drop"),
+    ("40@e-min", "attach-drop"),
+    ("40@e-pane", "attach-drop"),
     ("41", "context-menu"),
+    ("41@keyboard", "context-menu-keyboard"),
     ("42", "delete-confirm"),
     ("43", "archive-confirm"),
     ("44", "unseen"),
@@ -71,34 +274,150 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("47", "pill-workers"),
     ("48", "docked-narrow"),
     ("60", "pr-badges"),
+    ("60@e-min", "pr-badges"),
+    ("60@e-pane", "pr-badges"),
     ("61", "pr-more"),
+    ("61@e-min", "pr-more"),
+    ("61@e-pane", "pr-more"),
     ("62", "pr-menu"),
+    ("62@e-min", "pr-menu"),
+    ("62@e-pane", "pr-menu"),
     ("63", "pr-create"),
     ("49", "settings-window"),
+    ("49@min", "settings-window"),
+    ("49@hover", "settings-window"),
+    ("49@focus", "settings-window"),
+    ("49@renderer", "settings-window"),
+    ("49@language", "settings-window"),
+    ("49@min-language", "settings-window"),
+    ("49@fallback", "settings-window"),
+    ("49@stale", "settings-window"),
     ("50", "fast-mode"),
     ("64", "commander"),
+    ("64@min", "commander"),
+    ("64@keyboard", "commander"),
+    ("64@hover", "commander"),
+    ("64@scrolled", "commander"),
     ("65", "commander-filtered"),
+    ("65@empty", "commander-filtered"),
     ("66", "commander-model"),
+    ("66@back-hover", "commander-model"),
+    ("66@disabled", "commander-model"),
     ("67", "settings-keyboard"),
+    ("67@min", "settings-keyboard"),
+    ("67@column", "settings-keyboard"),
+    ("67@capture", "settings-keyboard"),
+    ("67@unbound", "settings-keyboard"),
     ("68", "settings-about"),
+    ("68@min", "settings-about"),
+    ("68@report", "settings-about"),
+    ("68@offer", "settings-about"),
+    ("68@ready", "settings-about"),
+    ("68@retry", "settings-about"),
+    ("68@pc-update", "settings-about"),
+    ("68@diagnosis-error", "settings-about"),
+    ("settings-skills", "settings-skills"),
+    ("settings-skills@min", "settings-skills"),
+    ("settings-skills@new", "settings-skills"),
+    ("settings-skills@editor", "settings-skills"),
+    ("settings-skills@long", "settings-skills"),
+    ("settings-skills@remove", "settings-skills"),
+    ("settings-skills@name-hover", "settings-skills"),
+    ("settings-approvals", "settings-approvals"),
+    ("settings-approvals@min", "settings-approvals"),
+    ("settings-approvals@menu", "settings-approvals"),
+    ("settings-approvals@focus", "settings-approvals"),
+    ("settings-approvals@selected", "settings-approvals"),
+    ("settings-approvals@stale", "settings-approvals"),
+    ("settings-appearance", "settings-appearance"),
+    ("settings-appearance@min", "settings-appearance"),
+    ("settings-appearance@custom", "settings-appearance"),
+    ("settings-appearance@theme-menu", "settings-appearance"),
+    ("settings-appearance@font-menu", "settings-appearance"),
+    ("settings-appearance@step-focus", "settings-appearance"),
+    ("settings-appearance@limits", "settings-appearance"),
+    ("settings-android", "settings-android"),
+    ("settings-android@min", "settings-android"),
+    ("settings-android@listening", "settings-android"),
+    ("settings-android@focus", "settings-android"),
+    ("settings-keyboard", "settings-keyboard-default"),
+    ("settings-terminal", "settings-terminal"),
+    ("settings-terminal@min", "settings-terminal"),
+    ("settings-terminal@hover", "settings-terminal"),
+    ("settings-terminal@focus", "settings-terminal"),
+    ("settings-terminal@changed", "settings-terminal"),
+    ("settings-notifications", "settings-notifications"),
+    ("settings-notifications@min", "settings-notifications"),
+    ("settings-notifications@hover", "settings-notifications"),
+    ("settings-notifications@focus", "settings-notifications"),
+    ("settings-notifications@menu", "settings-notifications"),
+    ("settings-notifications@off", "settings-notifications"),
+    ("settings-hubs", "settings-hubs"),
+    ("settings-hubs@min", "settings-hubs"),
+    ("settings-hubs@rename", "settings-hubs"),
+    ("settings-hubs@remove", "settings-hubs"),
+    ("settings-hubs@retire", "settings-hubs"),
+    ("settings-hubs@retire-blocked", "settings-hubs"),
+    ("settings-hubs@add", "settings-hubs"),
+    ("settings-advanced", "settings-advanced"),
+    ("settings-advanced@min", "settings-advanced"),
+    ("settings-advanced@send", "settings-advanced"),
+    ("settings-advanced@target", "settings-advanced"),
+    ("settings-advanced@transfer", "settings-advanced"),
+    ("settings-advanced@clear-cache", "settings-clear-cache"),
+    ("settings-advanced@offer", "settings-advanced"),
+    ("settings-advanced@ready", "settings-advanced"),
+    ("settings-advanced@retry", "settings-advanced"),
+    ("settings-advanced@wsl-error", "settings-advanced"),
     ("69", "rows-selected"),
     ("70", "selection-menu"),
     ("71", "bulk-archive-confirm"),
+    // The window's own confirmations on the dialog host (stage 3 B).
+    ("d-quit", "quit-confirm"),
+    ("d-update-now", "update-now-confirm"),
+    ("d-update-notice", "update-not-installed"),
+    ("d-paste", "terminal-paste"),
+    ("d-open-address", "open-in-browser"),
+    ("d-ultrafast", "ultrafast-consent"),
+    ("d-page-alert", "page-alert"),
+    ("d-page-confirm", "page-confirm"),
+    ("d-page-prompt", "page-prompt"),
+    ("d-rename", "rename"),
+    // An integrator's dialog from a target's inbox (docs/16): its layout on the dialog host.
+    ("d-inbox-table", "integrator-table"),
+    ("d-inbox-inputs", "integrator-inputs"),
+    ("d-inbox-image", "integrator-image"),
+    ("d-inbox-nested", "integrator-nested"),
+    ("d-inbox-many", "integrator-many-actions"),
+    ("d-inbox-many@min", "integrator-many-actions-min"),
+    ("d-inbox-many28", "integrator-28-actions"),
+    ("d-inbox-many28@min", "integrator-28-actions-min"),
+    ("d-inbox-long", "integrator-long-label"),
+    ("d-inbox-long@min", "integrator-long-label-min"),
     ("72", "group-header-menu"),
     ("73", "bulk-archive-report"),
     ("74", "take-over-blocked"),
     ("75", "taken-over"),
     ("76", "message-markup"),
+    ("76@e-min", "message-markup"),
+    ("76@e-pane", "message-markup"),
     ("77", "message-markup-open"),
+    ("77@e-min", "message-markup-open"),
+    ("77@e-pane", "message-markup-open"),
     ("78", "move-dialog"),
     ("79", "move-dialog-placement"),
     ("80", "move-drag-valid"),
     ("81", "move-drag-other-machine"),
     ("82", "move-undo"),
+    ("82@e-min", "move-undo"),
+    ("82@e-pane", "move-undo"),
     ("83", "markdown-table"),
     ("84", "tool-open"),
     ("85", "silent-reasoning"),
+    ("86@agent-ref", "inline-agent-reference"),
     ("86", "markdown-parity"),
+    ("86@link-hover", "markdown-link-hover"),
+    ("86@link-keyboard", "markdown-link-keyboard"),
     ("90", "agent-calls"),
     ("91", "agent-calls-open"),
     ("92", "subagents"),
@@ -106,39 +425,104 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("95", "harness-subagents"),
     ("96", "subagent-open"),
     ("100", "timeline"),
+    ("100@e-min", "timeline"),
+    ("100@e-pane", "timeline"),
+    ("100@keyboard", "timeline"),
+    ("100@group", "timeline"),
+    ("100@group@e-min", "timeline"),
+    ("100@group@e-pane", "timeline"),
     ("101", "worked-collapsed"),
     ("102", "worked-expanded"),
+    // Hover and keyboard focus in a real scene, forced through the sheets' Interaction:
+    // 102 with one step hovered and one focused; 02 with the card's primary focused; 08 with
+    // the project menu open (the draft's caption selectors).
+    ("102h", "worked-expanded-hover-focus"),
+    ("02f", "orchestrator-card-focus"),
+    // Menus open (forced), with WPF's ids: the id is the file name's prefix.
+    ("08@project", "new-thread-project-menu"),
+    ("08@effort", "new-thread-effort-menu"),
+    ("08@mode", "new-thread-mode-menu"),
+    ("101@agents", "worked-agents-menu"),
+    ("02@dock-menu", "orchestrator-dock-menu"),
+    ("28@card-menu", "agents-card-menu"),
+    ("36@usage", "sidebar-wide-usage"),
+    ("36@usage-hover", "sidebar-wide-usage-hover"),
     ("103", "message-time"),
+    ("103@e-min", "message-time"),
+    ("103@e-pane", "message-time"),
     ("104", "worked-failed"),
     ("110", "rate-limits"),
     ("111", "rate-limits-tooltip"),
     ("112", "rate-limits-strip"),
     ("120", "running-queue"),
+    ("120@e-min", "running-queue"),
+    ("120@e-pane", "running-queue"),
     // `!command` in the composer and its block in the transcript (P344, P346).
     ("140", "bang-composer"),
+    ("140@e-min", "bang-composer"),
+    ("140@e-pane", "bang-composer"),
     ("141", "bang-composer-running"),
+    ("141@e-min", "bang-composer-running"),
+    ("141@e-pane", "bang-composer-running"),
     ("142", "bang-left"),
+    ("142@e-min", "bang-left"),
+    ("142@e-pane", "bang-left"),
     ("143", "bang-block-running"),
+    ("143@e-min", "bang-block-running"),
+    ("143@e-pane", "bang-block-running"),
+    ("143@process", "running-process"),
     ("144", "bang-block-done"),
+    ("144@e-min", "bang-block-done"),
+    ("144@e-pane", "bang-block-done"),
     ("130", "many-agents-pill"),
     ("131", "many-agents-card"),
     ("132", "many-agents-docked"),
+    // 132 with one dock row hovered (forced).
+    ("131h", "many-agents-card-hover"),
+    ("132h", "many-agents-docked-hover"),
     ("133", "many-agents-alive-overflow"),
     // The budget line (P351, P352): both limits, which ran out, the time-limit menu.
     ("150", "budget-unlimited"),
+    ("150@e-min", "budget-unlimited"),
+    ("150@e-pane", "budget-unlimited"),
     ("151", "budget-limited"),
+    ("151@e-min", "budget-limited"),
+    ("151@e-pane", "budget-limited"),
     ("152", "budget-out-of-time"),
+    ("152@e-min", "budget-out-of-time"),
+    ("152@e-pane", "budget-out-of-time"),
     ("153", "budget-out-of-turns"),
+    ("153@e-min", "budget-out-of-turns"),
+    ("153@e-pane", "budget-out-of-turns"),
     ("154", "budget-menu-extend"),
+    ("154@e-min", "budget-menu-extend"),
+    ("154@e-pane", "budget-menu-extend"),
     ("155", "budget-menu-set"),
+    ("155@e-min", "budget-menu-set"),
+    ("155@e-pane", "budget-menu-set"),
     ("156", "budget-docked-out-of-time"),
+    ("156@e-min", "budget-docked-out-of-time"),
+    ("156@e-pane", "budget-docked-out-of-time"),
     // The side pane (docs/12-files.md#visual-design-of-the-side-pane), with the WPF
     // renderer's fixture: written as <theme>-<width>-<scene>.png.
     ("pane-wide-browser", "pane"),
+    ("pane-wide-browser@hover", "pane"),
+    ("pane-wide-browser@keyboard", "pane"),
     ("pane-wide-servers", "pane"),
+    ("pane-wide-servers@hover", "pane"),
+    ("pane-wide-servers@add", "pane"),
+    ("pane-narrow-browser@overflow", "pane"),
     ("pane-wide-empty", "pane"),
     ("pane-wide-files", "pane"),
+    ("pane-wide-files@selected", "pane"),
+    ("pane-wide-files@keyboard", "pane"),
+    ("pane-wide-files@git-hover", "pane"),
     ("pane-wide-diff", "pane"),
+    ("pane-wide-diff@fold", "pane"),
+    ("pane-wide-diff@expanded", "pane"),
+    ("pane-wide-diff@side", "pane"),
+    ("pane-wide-diff@menu-empty", "pane"),
+    ("pane-wide-diff@menu-selection", "pane"),
     ("pane-wide-many-tabs", "pane"),
     ("pane-wide-full-chat", "pane"),
     ("pane-wide-full-browser", "pane"),
@@ -148,6 +532,8 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("pane-narrow-files", "pane"),
     ("pane-narrow-diff", "pane"),
     ("pane-narrow-many-tabs", "pane"),
+    ("pane-narrow-many-tabs@scroll", "pane"),
+    ("pane-narrow-many-tabs@scroll-hover", "pane"),
     ("pane-narrow-full-chat", "pane"),
     ("pane-narrow-full-browser", "pane"),
     ("pane-docked-split", "pane"),
@@ -165,6 +551,9 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("term-htop-full", "term"),
     // The terminal panel under the composer (P338).
     ("term-panel-open", "term"),
+    ("term-panel-open@hover", "term"),
+    ("term-panel-open@search", "term"),
+    ("term-panel-open@paste", "term"),
     ("term-panel-maximised", "term"),
     ("term-panel-fullchat", "term"),
     ("term-panel-rename", "term"),
@@ -172,7 +561,19 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("worker-unfolded", "unresolved-workers"),
     ("worker-protected", "pending-worker"),
     ("worker-legacy", "review-counts"),
+    // The state sheets (the UX plan's `ux-states`): the fixture of yaac_core::design::sheet
+    // at 1280 × 800 points and 100 %, with anchors; written as ux-states-<page>-<theme>.png.
+    ("ux-states-rows", "ux-states"),
+    ("ux-states-dock", "ux-states"),
+    ("ux-states-controls", "ux-states"),
+    ("ux-states-disclosure", "ux-states"),
+    ("ux-states-icons", "ux-states"),
+    ("ux-states-dialog", "ux-states"),
 ];
+
+/// The state sheets' size and zoom.
+const SHEET_SIZE: [f32; 2] = yaac_core::design::sheet::SIZE;
+const SHEET_ZOOM: f32 = 1.0;
 
 /// Screen 21 is drawn at the smallest supported window: 960 × 720 points.
 const NARROW_SIZE: [f32; 2] = [960.0, 720.0];
@@ -191,19 +592,104 @@ fn crop(img: &ColorImage, w: f32, h: f32) -> ColorImage {
 const PANE_SIZE: [f32; 2] = [960.0, 587.0];
 const PANE_ZOOM: f32 = 1.5;
 /// The docked Related agents panel needs a window wider than [`crate::shell::NARROW`].
+const SETTINGS_NARROW_SIZE: [f32; 2] = [{
+    use yaac_core::design::{settings, shell, space};
+    settings::NAV_WIDTH + 2.0 * space::XL + shell::COLUMN_MIN
+}, 800.0];
 const DOCKED_SIZE: [f32; 2] = [1280.0, 800.0];
+
+const DEFAULT_ZOOM: f32 = 1.25;
+
+/// Zero denotes an omitted `--zoom` so each fixture can retain its default scale.
+static ZOOM: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+pub(crate) fn set_zoom(z: f32) {
+    ZOOM.store(z.to_bits(), std::sync::atomic::Ordering::Relaxed);
+}
+
+fn zoom_or(default: f32) -> f32 {
+    match ZOOM.load(std::sync::atomic::Ordering::Relaxed) {
+        0 => default,
+        bits => f32::from_bits(bits),
+    }
+}
+
+fn pane_fixture(id: &str) -> bool {
+    (id.starts_with("pane-") && !id.starts_with("pane-docked")) || id.starts_with("term-")
+}
+
+fn scene_zoom(id: &str) -> f32 {
+    if id.starts_with("ux-states-") {
+        SHEET_ZOOM
+    } else if pane_fixture(id) {
+        zoom_or(PANE_ZOOM)
+    } else {
+        zoom_or(DEFAULT_ZOOM)
+    }
+}
+
+fn shell_e_min(id: &str) -> bool {
+    id.ends_with("@e-min") || id.ends_with("@e-pane")
+}
+
+fn scene_size(id: &str) -> Option<[f32; 2]> {
+    if let Some(size) = id.strip_prefix("narrow-").and_then(|rest| rest.split('-').next()) {
+        if let Some((width, height)) = size.split_once('x') {
+            return Some([width.parse().ok()?, height.parse().ok()?]);
+        }
+        return Some([size.parse().ok()?, yaac_core::design::shell::WINDOW_MIN_HEIGHT]);
+    }
+    if let Some((width, _)) = id.strip_prefix("feedback-").and_then(|id| id.split_once('-')) {
+        let width: f32 = width.parse().ok()?;
+        return Some([width, if width <= 960.0 { 600.0 } else { 900.0 }]);
+    }
+    if id.starts_with("ux-states-") {
+        Some(SHEET_SIZE)
+    } else if shell_e_min(id) || discovery::at_min(id) || id.ends_with("@min") || matches!(id, "49@min-language" | "13n" | "settings-skills@long") {
+        Some(crate::DESKTOP_SPLIT_FIXTURE_SIZE)
+    } else if matches!(id, "02@compact" | "02@compact-open" | "02@fit-tabs") {
+        Some([crate::shell::NARROW, crate::DESKTOP_SPLIT_FIXTURE_SIZE[1]])
+    } else if matches!(id, "13c" | "67@column") {
+        Some(SETTINGS_NARROW_SIZE)
+    } else if id == "21" {
+        Some(NARROW_SIZE)
+    } else if id.starts_with("pane-docked") {
+        Some(DOCKED_SIZE)
+    } else if pane_fixture(id) {
+        Some(PANE_SIZE)
+    } else {
+        None
+    }
+}
+
+fn waiting_for_diff(app: &YaacApp, id: &str) -> bool {
+    id.starts_with("pane-")
+        && app.client.state.selected_thread()
+            .and_then(|key| app.browsers.areas.get(key))
+            .and_then(|area| area.tabs.iter().find(|tab| tab.id == area.active))
+            .is_some_and(|tab| matches!(tab.work, Some(crate::file_pane::Work::Diff(_))))
+}
+
+/// The offscreen window's size in pixels: 1280 × 800 points at the shell's scale.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a small positive pixel size")]
+pub(crate) fn window_px() -> [u32; 2] {
+    let zoom = zoom_or(DEFAULT_ZOOM);
+    [(DOCKED_SIZE[0] * zoom).round() as u32, (DOCKED_SIZE[1] * zoom).round() as u32]
+}
 
 const SETTLE_FRAMES: u32 = 14;
 
 /// The run.
 pub(crate) struct Shots {
     dir: PathBuf,
-    jobs: Vec<(&'static str, &'static str, bool)>,
+    jobs: Vec<(Cow<'static, str>, &'static str, bool)>,
     cur: usize,
     frame: u32,
     started: f64,
     waiting: bool,
     image: Arc<Mutex<Option<Arc<ColorImage>>>>,
+    display_before_fixture: Option<crate::display::DisplayState>,
+    theme: Option<yaac_core::themes::Theme>,
     /// Files written.
     pub written: Vec<PathBuf>,
 }
@@ -221,10 +707,45 @@ impl Shots {
             if only.as_ref().is_some_and(|o| !o.iter().any(|x| x == id)) {
                 continue;
             }
-            jobs.push((*id, *name, true));
-            jobs.push((*id, *name, false));
+            jobs.push((Cow::Borrowed(*id), *name, true));
+            jobs.push((Cow::Borrowed(*id), *name, false));
         }
-        Self { dir, jobs, cur: 0, frame: 0, started: 0.0, waiting: false, image: Arc::default(), written: Vec::new() }
+        for id in only.into_iter().flatten() {
+            if SCREENS.iter().any(|(known, _)| *known == id) {
+                continue;
+            }
+            let base = id.strip_suffix("@e-min").or_else(|| id.strip_suffix("@e-pane")).or_else(|| id.strip_suffix("@e-wide-pane"));
+            if let Some((_, name)) = base.and_then(|base| SCREENS.iter().find(|(known, _)| *known == base)) {
+                jobs.push((Cow::Owned(id.clone()), *name, true));
+                jobs.push((Cow::Owned(id.clone()), *name, false));
+            }
+        }
+        crate::anchors::enable(true);
+        Self { dir, jobs, cur: 0, frame: 0, started: 0.0, waiting: false, image: Arc::default(), display_before_fixture: None, theme: None, written: Vec::new() }
+    }
+
+    pub(crate) fn with_theme(mut self, theme: yaac_core::themes::Theme) -> Self {
+        self.jobs.retain(|(_, _, dark)| *dark);
+        self.theme = Some(theme);
+        self
+    }
+
+    #[cfg(feature = "wgpu")]
+    pub(crate) fn offscreen_pixels(&self) -> [u32; 2] {
+        let base = window_px();
+        self.jobs.iter().filter(|(id, _, _)| id.starts_with("feedback-") || id.starts_with("narrow-"))
+            .filter_map(|(id, _, _)| scene_size(id).map(|size| (id, size)))
+            .fold(base, |target, (id, size)| {
+                let scale = scene_zoom(id);
+                [target[0].max((size[0] * scale).ceil() as u32), target[1].max((size[1] * scale).ceil() as u32)]
+            })
+    }
+
+    #[cfg(feature = "wgpu")]
+    pub(crate) fn viewport_override(&self) -> Option<egui::Vec2> {
+        let id = self.jobs.get(self.cur)?.0.as_ref();
+        (id.starts_with("pane-") || id.starts_with("term-") || id.starts_with("narrow-") || id.starts_with("feedback-") || matches!(id, "64@min" | "49@min-language" | "d-inbox-many@min" | "d-inbox-many28@min" | "d-inbox-long@min") || shell_e_min(id) || discovery::at_min(id))
+            .then(|| scene_size(id).map(egui::Vec2::from)).flatten()
     }
 
     /// Advance; returns true when every screen is written.
@@ -232,30 +753,44 @@ impl Shots {
         if self.cur >= self.jobs.len() {
             return true;
         }
-        let (id, name, dark) = self.jobs[self.cur];
+        let (id, name, dark) = &self.jobs[self.cur];
+        let (id, name, dark) = (id.as_ref(), *name, *dark);
         if self.waiting {
             let img = self.image.lock().ok().and_then(|mut g| g.take());
             if let Some(img) = img {
-                let theme = if dark { "dark" } else { "light" };
+                let theme = if self.theme.is_some() { "custom" } else if dark { "dark" } else { "light" };
+                let sheet = id.starts_with("ux-states-");
                 let file = match id.strip_prefix("pane-").or_else(|| id.strip_prefix("term-")) {
                     Some(scene) => self.dir.join(format!("{theme}-{scene}.png")),
+                    None if sheet => self.dir.join(format!("{id}-{theme}.png")),
                     None => self.dir.join(format!("{id}-{name}-{theme}.png")),
                 };
-                let img = if id == "21" {
-                    crop(&img, NARROW_SIZE[0] * 1.25, NARROW_SIZE[1] * 1.25)
-                } else if id.starts_with("pane-docked") {
-                    crop(&img, DOCKED_SIZE[0] * 1.25, DOCKED_SIZE[1] * 1.25)
-                } else if id.starts_with("pane-") || id.starts_with("term-") {
-                    crop(&img, PANE_SIZE[0] * PANE_ZOOM, PANE_SIZE[1] * PANE_ZOOM)
+                let img = if let Some([w, h]) = scene_size(id) {
+                    let zoom = scene_zoom(id);
+                    crop(&img, w * zoom, h * zoom)
                 } else {
                     (*img).clone()
                 };
                 match write_png(&file, &img) {
                     Ok(()) => {
                         eprintln!("wrote {} ({}x{})", file.display(), img.size[0], img.size[1]);
-                        self.written.push(file);
+                        self.written.push(file.clone());
                     }
                     Err(e) => eprintln!("could not write {}: {e}", file.display()),
+                }
+                // The anchors painted in the captured frame, beside the picture.
+                let found = crate::anchors::snapshot(ctx);
+                if !found.is_empty() {
+                    let viewport = match app.ui.layout_size {
+                        Some(sz) => [sz.x, sz.y],
+                        None => [ctx.content_rect().width(), ctx.content_rect().height()],
+                    };
+                    let json = crate::anchors::to_json(id, theme, viewport, egui::Pos2::ZERO, &found, &crate::anchors::regions(ctx), &crate::anchors::foreground(ctx));
+                    let path = file.with_extension("anchors.json");
+                    match serde_json::to_string_pretty(&json).map_err(|e| e.to_string()).and_then(|t| std::fs::write(&path, t).map_err(|e| e.to_string())) {
+                        Ok(()) => eprintln!("wrote {} ({} anchors)", path.display(), found.len()),
+                        Err(e) => eprintln!("could not write {}: {e}", path.display()),
+                    }
                 }
                 self.cur += 1;
                 self.frame = 0;
@@ -273,34 +808,49 @@ impl Shots {
                     ctx.input(|i| i.viewport().monitor_size)
                 );
             }
-            ctx.set_zoom_factor(if (id.starts_with("pane-") && !id.starts_with("pane-docked")) || id.starts_with("term-") { PANE_ZOOM } else { 1.25 });
+            ctx.set_zoom_factor(scene_zoom(id));
             // Each screen starts from fresh widget memory (scroll positions from the screen
             // before must not carry over).
             ctx.data_mut(egui::util::IdTypeMap::clear);
+            crate::anchors::clear(ctx);
             // Code blocks show their copy button as on hover.
             ctx.data_mut(|d| d.insert_temp(egui::Id::unique(crate::markdown::FORCE_COPY_BUTTONS), true));
             // Scenes may depend on the theme (a terminal replays vim's light or dark colours).
             app.ui.theme = if dark { ThemeChoice::Dark } else { ThemeChoice::Light };
+            if let Some(display) = self.display_before_fixture.take() {
+                app.display = display;
+            }
+            if matches!(id, "49@fallback" | "49@stale") {
+                self.display_before_fixture = Some(app.display.clone());
+            }
             setup(app, id);
-            if id == "01e" { ctx.data_mut(|d| d.insert_temp(egui::Id::unique(("approval-command", "f5")), true)); }
+            // At 480 points only one decision row fits. Capture that row at the same
+            // offset in both themes. The live keyboard fixtures let focus drive scrolling.
+            if id == "narrow-720x480-notices" {
+                app.ui.timeline.force_inset = Some(yaac_core::history::Anchor { item: "f5".into(), offset: 258.0 });
+            }
+            // Forced hover and focus (scene variants) reach the painters through the context.
+            let forced = app.ui.forced.clone();
+            ctx.data_mut(|d| d.insert_temp(egui::Id::unique(crate::ux::FORCED), forced));
+            if matches!(id, "01e" | "01e@e-min" | "01e@e-pane") { ctx.data_mut(|d| d.insert_temp(egui::Id::unique(("approval-command", "f5")), true)); }
             // This display cannot resize the window reliably, so screen 21 lays the shell out in
             // 960 × 720 points and the picture is cropped to it.
-            app.ui.layout_size = if id == "21" {
-                Some(egui::vec2(NARROW_SIZE[0], NARROW_SIZE[1]))
-            } else if id.starts_with("pane-docked") {
-                Some(egui::vec2(DOCKED_SIZE[0], DOCKED_SIZE[1]))
-            } else if id.starts_with("pane-") || id.starts_with("term-") {
-                Some(egui::vec2(PANE_SIZE[0], PANE_SIZE[1]))
-            } else {
-                None
-            };
+            app.ui.layout_size = scene_size(id).filter(|_| !matches!(id, "64@min" | "49@min-language" | "d-inbox-many@min" | "d-inbox-many28@min" | "d-inbox-long@min") && !shell_e_min(id) && !discovery::at_min(id)).map(egui::Vec2::from);
             app.ui.theme = if dark { ThemeChoice::Dark } else { ThemeChoice::Light };
+            if let Some(theme) = &self.theme {
+                let themes = Arc::make_mut(&mut app.ui.themes);
+                themes.selected = theme.name.clone();
+                themes.entries.insert(theme.name.clone(), theme.clone());
+                app.ui.theme = ThemeChoice::Custom;
+            } else if id == "settings-appearance@custom" {
+                app.ui.theme = ThemeChoice::Custom;
+            }
             app.applied = None;
             self.started = ctx.input(|i| i.time);
         }
         self.frame += 1;
         // Wait for layout to settle and for popups and dialogs to finish fading in.
-        if self.frame >= SETTLE_FRAMES && ctx.input(|i| i.time) - self.started > 0.6 {
+        if self.frame >= SETTLE_FRAMES && ctx.input(|i| i.time) - self.started > 0.6 && !waiting_for_diff(app, id) {
             let slot = self.image.clone();
             ctx.request_screenshot(move |img| {
                 if let Ok(mut g) = slot.lock() {
@@ -398,9 +948,618 @@ pub(crate) fn worker_cascade_demo(app: &mut YaacApp, scene: &str) {
     }
 }
 
-fn setup(app: &mut YaacApp, id: &str) {
+fn compaction_fixture(app: &mut YaacApp, scene: &str) {
+    use serde_json::json;
+    use yaac_protocol::{AgentMessageItem, InputPart, Item, ItemBody, ItemStatus, UserMessageItem};
+
+    setup(app, "03");
+    let key = threads::billing();
+    let make = |id: &str, turn: &str, body| Item {
+        id: id.into(), turn_id: turn.into(), status: ItemStatus::Completed,
+        started_at: None, completed_at: None, body,
+    };
+    let user = |text| ItemBody::UserMessage(UserMessageItem { parts: vec![InputPart::text(text)], op_id: None });
+    let prose = |text: &str| ItemBody::AgentMessage(AgentMessageItem { text: text.into() });
+    let wire = |value| serde_json::from_value(value).expect("fixture item body");
+    let boundary = || wire(json!({"kind":"notice","noticeKind":"compaction","text":"Context compacted"}));
+    let mut between = make("compact-between", "c1", boundary());
+    between.completed_at = Some(yaac_core::time::timestamp(STORY_NOW - 120));
+    let mut items = vec![
+        make("c-prompt-1", "c1", user("Check whether billing retries preserve the request ID.")),
+        make("c-status", "c1", wire(json!({"kind":"notice","noticeKind":"info","text":"Switched to review mode"}))),
+        make("c-empty", "c1", wire(json!({"kind":"toolCall","tool":"mcp","title":"Checked billing configuration"}))),
+        make("c-answer-1", "c1", prose("The existing retry keeps the same request ID.")),
+        between,
+        make("c-prompt-2", "c2", user("Add a test that exercises the second attempt.")),
+        make("c-output", "c2", wire(json!({"kind":"toolCall","tool":"command","title":"cargo test billing_retry","output":"1 passed"}))),
+        make("compact-mid", "c2", boundary()),
+        make("c-output-2", "c2", wire(json!({"kind":"toolCall","tool":"command","title":"cargo fmt --check","output":"Formatting is clean"}))),
+        make("c-answer-2", "c2", prose("The test exercises both attempts and confirms the same request ID.")),
+    ];
+    if scene.ends_with("@steps") {
+        items.truncate(5);
+    }
+    if scene.starts_with("feedback-1280") || scene.ends_with("@steps") {
+        app.ui.worked.toggle(&key, &"c1".into());
+    }
+    let transcript = app.client.state.transcripts.get_mut(&key).expect("billing fixture");
+    transcript.replace_all(items, transcript.revision + 1);
+    transcript.prompts = None;
+    for id in ["c-status", "c-empty", "compact-between", "compact-mid"] {
+        app.ui.expansion.lines.insert((key.clone(), id.into()));
+    }
+    app.ui.scroll_to = None;
+    app.ui.scroll_end = true;
+    app.ui.layout_size = scene_size(scene).map(Into::into);
+    app.ui.timeline.force_hover = scene.ends_with("@hover").then_some(1);
+}
+
+pub(crate) fn setup(app: &mut YaacApp, id: &str) {
+    if let Some((_, variant)) = id.strip_prefix("narrow-").and_then(|rest| rest.split_once('-')) {
+        let base = match variant {
+            "browser" | "browser-update" => "pane-wide-browser",
+            "files" | "chat" => "pane-wide-files",
+            "many-tabs" => "pane-narrow-many-tabs",
+            "large-paste" => "39@large-paste",
+            "approval" => "01",
+            "takeover" => "74",
+            "providers" => "17",
+            "usage" => "111@e-min",
+            "commander" => "64",
+            "budget" | "details" => "20",
+            "command" => "144",
+            "terminal" => "term-panel-open",
+            "attachments" => "38@attachment-scroll",
+            "notices" => "19",
+            "question" => "05@choices",
+            "dialog" => "d-inbox-long",
+            "settings-keys" => "67",
+            "settings-targets" => "13",
+            "settings-pages" | "settings-update" => "49",
+            "welcome-update" => "07",
+            _ => "02",
+        };
+        setup(app, base);
+        app.ui.layout_size = scene_size(id).map(Into::into);
+        if variant == "settings-pages" {
+            app.ui.menu = Some(Menu::SettingsPages);
+        }
+        if let Some(key) = app.client.state.selected_thread().cloned() {
+            if variant == "agents" {
+                app.ui.compact_agents_open = Some(key.clone());
+            }
+            let narrow = app.ui.layout_size.is_some_and(|size| yaac_core::shell_layout::one_view(size.x));
+            if matches!(variant, "browser" | "browser-update" | "files" | "many-tabs") {
+                app.browsers.fit_window(&key, narrow, crate::preview_controller::ViewFocus::Pane);
+            } else if matches!(variant, "budget" | "details") {
+                if variant == "details" {
+                    app.ui.forced.insert("thread.details".into(), yaac_core::design::Interaction { open: true, ..Default::default() });
+                }
+                if let Some(budget) = app.client.state.budgets.get_mut(&key.address()) {
+                    budget.held = Some(0);
+                }
+                if let Some(thread) = app.client.state.threads.get_mut(&key) {
+                    thread.summary.worktree = None;
+                    thread.summary.branch = Some("feature/orchestration-budget-review".into());
+                }
+            } else if variant == "terminal" && let Some(panel) = app.browsers.terms.panel(&key) {
+                app.browsers.terms.focus = Some(panel.active);
+            }
+        }
+        if id.ends_with("-drawer") {
+            let ctx = app.ctx.clone();
+            crate::sidebar::search(app, &ctx, None);
+        } else if ["-update", "-progress", "-ready", "-caption"].iter().any(|suffix| id.ends_with(suffix)) {
+            // An offered app update in these scenes is independent of the demo hub's build.
+            app.client.state.hub.build = None;
+            demo_update_caption(app, if id.ends_with("-ready") { "@ready" } else { "" });
+            if id.ends_with("-progress")
+                && let crate::updater::Phase::Available(found) = app.updater.phase.clone()
+            {
+                app.updater.phase = crate::updater::Phase::Downloading {
+                    source: crate::updater::DownloadSource::Latest(found), done: 35, total: 100,
+                };
+            }
+        }
+        return;
+    }
+    if id == "03@from" {
+        setup(app, "03");
+        let worker = threads::billing();
+        app.ui.expansion.toggle_file(&worker, &"b3".into(), 0);
+        app.ui.scroll_to = Some("b1".into());
+        app.ui.scroll_end = false;
+        return;
+    }
+
+    if id == "86@agent-ref" {
+        setup(app, "86");
+        let worker = threads::billing();
+        let named = yaac_core::ThreadKey::new(worker.target.clone(), "yaac-01234567-89ab-cdef-0123-456789abcdef");
+        if let Some(mut summary) = app.client.state.summary(&worker).cloned() {
+            summary.id = named.thread.clone();
+            app.client.state.upsert_summary(&named.target, summary);
+        }
+        let item_id = yaac_protocol::ItemId::from("u5");
+        if let Some(transcript) = app.client.state.transcripts.get_mut(&threads::users())
+            && let Some(mut item) = transcript.item(&item_id).cloned()
+            && let yaac_protocol::ItemBody::AgentMessage(message) = &mut item.body
+        {
+            message.text = format!("Check {} for the migration results.
+
+{}", named.address(), message.text);
+            transcript.upsert(item, transcript.revision + 1);
+        }
+        return;
+    }
+
+    if matches!(id, "feedback-1280-code-prose" | "feedback-1280-code-languages") {
+        use yaac_protocol::{AgentMessageItem, InputPart, Item, ItemBody, ItemStatus, UserMessageItem};
+        setup(app, "03");
+        let key = threads::billing();
+        let body = if id.ends_with("prose") {
+            ItemBody::UserMessage(UserMessageItem { parts: vec![InputPart::text(concat!(
+                "```quote\nAções do aviso de budget (Edit budget, Review turn usage, padrão em Settings)\n",
+                "Construção\nNão iniciou (spec aprovada)\nDesktop aceitar hub mais velho\n",
+                "Construção\nNão iniciou (spec aprovada)\nÍcones de projeto + Settings → Projects\n",
+                "Construção\nNão iniciou (spec aprovada)\nAba Housekeeping\nConstrução\nNão iniciou (spec aprovada)\n```",
+            ))], op_id: None })
+        } else {
+            ItemBody::AgentMessage(AgentMessageItem { text: concat!(
+                "```rust\nlet Ações = \"construção\";\n```\n\n",
+                "```ts\nconst Construção = 'Ações';\n```\n\n",
+                "```bash\necho \"Não iniciou\" # revisão\n```\n\n",
+                "```\nAções Construção Não\n```",
+            ).into() })
+        };
+        let transcript = app.client.state.transcripts.get_mut(&key).expect("billing fixture");
+        transcript.replace_all(vec![Item {
+            id: "feedback-code".into(), turn_id: "feedback-code".into(), status: ItemStatus::Completed,
+            started_at: None, completed_at: None, body,
+        }], transcript.revision + 1);
+        transcript.prompts = None;
+        app.ui.scroll_to = None;
+        app.ui.scroll_end = true;
+        app.ui.layout_size = scene_size(id).map(Into::into);
+        return;
+    }
+    if id.contains("-composer-fence") {
+        setup(app, "03");
+        let key = threads::billing();
+        let text = if id.ends_with("-long") {
+            "```txt\nOne\nTwo\nThree\nFour\nFive\nSix\nSeven\n```"
+        } else {
+            "```\n\nisso pode ficar para outra entrega"
+        };
+        app.client.state.drafts.entry(key).or_default().text = text.into();
+        app.ui.focus_composer = true;
+        app.ui.layout_size = scene_size(id).map(Into::into);
+        return;
+    }
+    if id == "feedback-1280-send-ready" {
+        setup(app, "03");
+        let key = threads::billing();
+        app.ui.scroll_to = None;
+        app.ui.scroll_end = true;
+        app.client.state.drafts.entry(key).or_default().text = "Run the billing integration tests.".into();
+        app.ui.layout_size = scene_size(id).map(Into::into);
+        return;
+    }
+    if id == "feedback-1280-live-pill" {
+        setup(app, "02");
+        live_pill_notifications(app);
+        app.ui.layout_size = scene_size(id).map(Into::into);
+        return;
+    }
+    if matches!(id, "feedback-960-compaction" | "feedback-1280-compaction" | "feedback-960-compaction@hover" | "feedback-960-compaction@steps") {
+        compaction_fixture(app, id);
+        return;
+    }
+    if let Some((_, case)) = id.strip_prefix("feedback-").and_then(|scene| scene.split_once('-')) {
+        let base = match case {
+            "request" => "25@budget",
+            "markup" => "76",
+            "jump" => "90",
+            "dock" => "02",
+            "pane" => "02@e-pane",
+            _ => unreachable!("feedback fixture {case}"),
+        };
+        setup(app, base);
+        app.ui.layout_size = scene_size(id).map(Into::into);
+        if case == "dock" {
+            app.ui.panel = PanelMode::Docked;
+        } else if case != "pane" {
+            app.ui.panel = PanelMode::Pill;
+            app.ui.chat_width = yaac_core::shell_layout::ChatWidth::Full;
+        }
+        return;
+    }
+    let pane = id.ends_with("@e-pane") || id.ends_with("@e-wide-pane");
+    let variant = id.strip_suffix("@e-min").or_else(|| id.strip_suffix("@e-pane")).or_else(|| id.strip_suffix("@e-wide-pane")).unwrap_or(id);
+    let item = match variant {
+        "05@elsewhere" => Some("f5"),
+        "05@pending" => Some("q1"),
+        "05@submitted" => Some("q2"),
+        "05@answered" => Some("q3"),
+        "05@expired" => Some("q4"),
+        "05@unknown" => Some("q5"),
+        "25@budget" | "25@actions" => Some("p2"),
+        "05@choices" => Some("q1"),
+        _ => None,
+    };
+    if id == "38@attachment-scroll" {
+        setup(app, "38");
+        let draft = app.client.state.drafts.get_mut(&threads::billing()).expect("attachment fixture");
+        draft.attachments = (1..=6).map(|i| {
+            let name = format!("build-cache-from-the-integration-run-{i}.tar");
+            DemoHub::failed(i, &name, "The archive is larger than 512 MiB.")
+        }).collect();
+        return;
+    }
+    if id == "39@large-paste" {
+        setup(app, "39");
+        let draft = yaac_core::attachments::DraftRef::Thread(threads::billing());
+        app.files.large_paste = Some(crate::files::LargePaste { draft, text: "Log from the failing run.\n".repeat(500) });
+        return;
+    }
+    if id == "143@process" {
+        setup(app, "143");
+        if let Some(key) = app.client.state.selected_thread().cloned() {
+            if let Some(target) = app.client.state.targets.iter_mut().find(|t| t.entry.id == key.target) {
+                target.commands_current = true;
+            }
+            if let Some(record) = app.client.state.threads.get_mut(&key) {
+                record.summary.running_commands = Some(vec![yaac_protocol::RunningCommand {
+                    id: "build-check".into(),
+                    command: "cargo test -p users -- --nocapture".into(),
+                    observed_at: yaac_core::time::timestamp(app.demo.as_ref().unwrap().now() - 18),
+                    can_stop: true,
+                    controller: None,
+                }]);
+            }
+        }
+        return;
+    }
+    if matches!(id, "86@link-hover" | "86@link-keyboard") {
+        setup(app, "86");
+        let focused = id == "86@link-keyboard";
+        app.ui.forced.insert("transcript.link.0".into(), yaac_core::design::Interaction {
+            hovered: !focused, focused, ..Default::default()
+        });
+        return;
+    }
+    if matches!(id, "02@compact" | "02@compact-open" | "02@fit-tabs") {
+        setup(app, "02@e-pane");
+        app.ui.sidebar.width = if id == "02@fit-tabs" { 380.0 } else { 280.0 };
+        if id == "02@compact-open" {
+            app.ui.compact_agents_open = Some(threads::orchestrator());
+        }
+        return;
+    }
+    if matches!(id, "100@keyboard" | "100@group") {
+        setup(app, "100");
+        app.ui.timeline.force_hover = None;
+        if id == "100@keyboard" { app.ui.timeline.force_cursor = Some(9); }
+        if id == "100@group" { app.ui.timeline.force_group = Some(9); }
+        return;
+    }
+    if pane || item.is_some() || shell_e_min(id) {
+        setup(app, if matches!(variant, "25@budget" | "25@actions") { "25" } else if item.is_some() { "05" } else { variant });
+        if let Some(item) = item {
+            if item == "f5" {
+                app.ui.worked.toggle(&threads::fix(), &"f-t1".into());
+            }
+            if variant == "25@budget" {
+                app.ui.scroll_to = Some(item.into());
+                app.ui.focus_card = Some(item.into());
+            } else if variant == "25@actions" {
+                app.ui.timeline.force_inset = Some(yaac_core::history::Anchor {
+                    item: item.into(),
+                    offset: yaac_core::design::space::XL * 8.0,
+                });
+                app.ui.focus_card = Some(item.into());
+            } else {
+                app.ui.scroll_to = Some(item.into());
+            }
+            app.ui.scroll_end = false;
+        }
+        if variant == "05@choices" {
+            let draft = app.ui.questions.entry((threads::fix(), "r-q1".into())).or_default();
+            draft.selected.insert("approach".into(), ["Rewrite the reader".to_owned()].into_iter().collect());
+            draft.selected.insert("scope".into(), ["yaac-core".to_owned()].into_iter().collect());
+            app.ui.focus_card = Some("q1".into());
+            crate::ux_side::set_last_input_keys(&app.ctx, true);
+        }
+        if id == "25@e-wide-pane" {
+            // The mirrored request's origin link, reached through the normal item jump.
+            app.ui.scroll_to = Some(yaac_core::copies::copy_id(&threads::index(), &"i3".into()));
+            app.ui.focus_card = None;
+            app.ui.scroll_end = false;
+        }
+        if pane && let Some(key) = app.client.state.selected_thread().cloned() {
+            let b = &mut app.browsers;
+            let id = b.insert(&key);
+            if let Some(tab) = b.tab_mut(&key, id) {
+                tab.url = "http://localhost:5173/".into();
+                tab.title = "Project documentation".into();
+            }
+            b.areas.get_mut(&key).expect("pane just inserted").ratio = 0.32;
+            b.hold_requests(&app.client, &key);
+            app.preview_ui.demo_page = true;
+        }
+        return;
+    }
+    let id = match id {
+        "102h" => "102",
+        "02f" => "02",
+        "08@project" | "08@effort" | "08@mode" => "08",
+        "101@agents" => "101",
+        "02@dock-menu" => "02",
+        "28@card-menu" => "28",
+        "36@usage" | "36@usage-hover" => "36",
+        "29@browse" => "29",
+        "131h" => "131",
+        "41@keyboard" => "41",
+        _ if id.starts_with("pane-") || id.starts_with("term-") => id.split_once('@').map_or(id, |(base, _)| base),
+        other => other,
+    };
+    // Menus open as from the pointer, except where a scene says the keyboard opened them.
+    crate::ux_side::set_last_input_keys(&app.ctx, variant == "41@keyboard");
+    app.ui.forced.clear();
+    setup_scene(app, id);
+    // Every scene shows the pull requests the demo forge has for its threads, fetched here
+    // before the first frame — the same data in every renderer, not what a renderer happens
+    // to ask for while it draws.
+    if app.ui.ux_sheet.is_none() {
+        let keys: Vec<_> = app.client.state.threads.keys().cloned().collect();
+        app.client.forge_visible(&keys, STORY_NOW);
+        if let Some(h) = app.demo.clone() {
+            h.drain();
+        }
+        app.pump_demo();
+    }
+    match variant {
+        "102h" => {
+            use yaac_core::design::Interaction;
+            app.ui.forced.insert("transcript.row.pl30-t1".into(), Interaction { hovered: true, ..Interaction::default() });
+            app.ui.forced.insert("transcript.row.pl30-t2".into(), Interaction { focused: true, ..Interaction::default() });
+        }
+        "02f" => {
+            // The worker's approval mirrored here: its first decision has the keyboard focus.
+            let worker = threads::index();
+            let item = app.client.state.transcripts.get(&worker).and_then(|t| {
+                t.items().iter().find(|i| matches!(i.body, yaac_protocol::ItemBody::Request(_))).map(|i| i.id.clone())
+            });
+            app.ui.focus_card = item.map(|i| yaac_core::copies::copy_id(&worker, &i));
+        }
+        "08@project" => app.ui.menu = Some(Menu::Project),
+        "08@effort" => app.ui.menu = Some(Menu::Effort),
+        "08@mode" => app.ui.menu = Some(Menu::Mode),
+        "101@agents" => app.ui.menu = Some(Menu::Agents),
+        // CI integration's row menu in the docked panel and in the floating card.
+        "02@dock-menu" | "28@card-menu" => {
+            crate::ux_side::set_menu_owner(Some(if variant == "02@dock-menu" { "dock" } else { "card" }));
+            app.ui.menu = Some(Menu::Context(threads::ci()));
+        }
+        // The Usage and hub popover open.
+        "36@usage" => app.ui.limits_tip_force = Some("usage".into()),
+        // Create project with its folder browser open at the home folder.
+        "29@browse" => {
+            if let Some(cp) = app.ui.create_project.as_mut() {
+                let start = "/home/dev".to_owned();
+                cp.browse = Some(start.clone());
+                let target = cp.target.clone();
+                app.apply(vec![crate::app::Action::FsList(target, start)]);
+                app.pump_demo();
+            }
+        }
+        // The same with a row under the pointer: the raised hover fill on the popover.
+        "36@usage-hover" => {
+            app.ui.limits_tip_force = Some("usage".into());
+            crate::ux_side::set_forced(vec![("menu.item.shell.story".into(), yaac_core::design::Interaction { hovered: true, ..Default::default() })]);
+        }
+        // The card with a row and Dock under the pointer: the raised hover fill on the card.
+        "131h" => {
+            let hover = yaac_core::design::Interaction { hovered: true, ..Default::default() };
+            crate::ux_side::set_forced(vec![(format!("agents.row.{}", threads::billing()), hover), ("agents.dock-button".into(), hover)]);
+        }
+        // The same row menu opened with Shift+F10: the cursor on its first row with the focus
+        // ring as well as the fill.
+        "41@keyboard" => {}
+        "pane-wide-browser@hover" | "pane-wide-browser@keyboard" => {
+            let key = threads::orchestrator();
+            let tab = &app.browsers.areas[&key].tabs[1];
+            let anchor = yaac_core::pane_view::TabId::Tab(tab.id).anchor(yaac_core::pane_view::TabScope::Pane);
+            let hovered = variant.ends_with("@hover");
+            let state = yaac_core::design::Interaction { hovered, focused: !hovered, ..Default::default() };
+            crate::ux_side::set_forced(vec![(anchor, state)]);
+        }
+        "pane-wide-servers@hover" | "pane-wide-servers@add" | "pane-narrow-browser@overflow" => {
+            let open = !variant.ends_with("@hover");
+            let anchor = if variant.ends_with("@add") { "pane.add".to_owned() } else if open { "pane.browser.more".to_owned() } else {
+                let ports = &app.browsers.areas[&threads::orchestrator()].ports;
+                yaac_core::pane_view::ServerView::new(&ports[0], None).anchor()
+            };
+            let state = yaac_core::design::Interaction { hovered: !open, open, ..Default::default() };
+            crate::ux_side::set_forced(vec![(anchor, state)]);
+        }
+        "pane-wide-diff@menu-empty" | "pane-wide-diff@menu-selection" => {
+            let state = yaac_core::design::Interaction {
+                open: true,
+                selected: variant.ends_with("@menu-selection"),
+                ..Default::default()
+            };
+            crate::ux_side::set_forced(vec![(yaac_core::pane_view::DOCUMENT_MENU.to_owned(), state)]);
+        }
+        "pane-wide-diff@fold" | "pane-wide-diff@expanded" | "pane-wide-diff@side" => {
+            let key = threads::orchestrator();
+            let area = app.browsers.areas.get_mut(&key).unwrap();
+            let tab = area.tabs.iter_mut().find(|t| t.id == area.active).unwrap();
+            let head = "use crate::Session;\n\npub fn expires_in(session: &Session) -> u64 {\n    let timeout = 60;\n";
+            let middle = (0..12).map(|i| format!("    let retry_{i} = timeout + {i};\n")).collect::<String>();
+            let tail = "    let activity = \"waiting for the authentication service to finish startup\";\n    session.created_at + timeout\n}\n";
+            let old = format!("{head}{middle}{tail}");
+            let input = yaac_code::DiffInput {
+                path: "src/app.rs".into(), old_path: None, notice: None,
+                new: Some(old.replace("= 60;", "= 300;").replace("waiting for", "connected to")), old: Some(old),
+            };
+            tab.work = yaac_code::spawn_diff(input, || {}).ok().map(crate::file_pane::Work::Diff);
+            tab.loading = true;
+            app.browsers.side_by_side = variant.ends_with("@side");
+            let fold = yaac_core::pane_view::DiffFold {
+                id: yaac_core::pane_view::DiffFoldId { old_start: 4, new_start: 4 },
+                count: 12, expanded: false,
+            };
+            let state = yaac_core::design::Interaction { open: variant.ends_with("@expanded"), focused: !variant.ends_with("@side"), ..Default::default() };
+            crate::ux_side::set_forced(vec![(fold.anchor(), state)]);
+        }
+        "pane-wide-files@selected" | "pane-wide-files@keyboard" | "pane-wide-files@git-hover" => {
+            let anchor = match variant {
+                "pane-wide-files@keyboard" => "pane.files.row.src",
+                "pane-wide-files@git-hover" => "pane.files.row.src/app.rs.git",
+                _ => "pane.files.row.src/app.rs",
+            };
+            let state = yaac_core::design::Interaction {
+                selected: variant.ends_with("@selected"),
+                focused: variant.ends_with("@keyboard"),
+                hovered: variant.ends_with("@git-hover"),
+                ..Default::default()
+            };
+            crate::ux_side::set_forced(vec![(anchor.to_owned(), state)]);
+        }
+        "term-panel-open@paste" => {
+            let key = threads::orchestrator();
+            let id = app.browsers.terms.panels[&key].active;
+            app.browsers.terms.get_mut(id).unwrap().paste_confirm = Some("one\ntwo\nthree".into());
+        }
+        "term-panel-open@search" => {
+            let key = threads::orchestrator();
+            let id = app.browsers.terms.panels[&key].active;
+            if let Some(session) = app.browsers.terms.get_mut(id) {
+                session.search = Some("cargo".into());
+                session.term.search("cargo");
+            }
+        }
+        "pane-narrow-many-tabs@scroll" | "pane-narrow-many-tabs@scroll-hover" | "term-panel-open@hover" => {
+            let anchor = if variant.starts_with("pane-") { "pane.tabs.scroll" } else { "terminal.panel.add" };
+            let state = yaac_core::design::Interaction { hovered: variant.ends_with("hover"), selected: variant.ends_with("@scroll"), ..Default::default() };
+            crate::ux_side::set_forced(vec![(anchor.to_owned(), state)]);
+        }
+        _ => {}
+    }
+}
+
+/// A connected target delivering its index changes and view state over the hub link.
+/// Worker transcripts are deliberately absent, as they are when opening a live root.
+pub(crate) fn live_pill_notifications(app: &mut YaacApp) {
+    use std::collections::VecDeque;
+    use yaac_protocol::{Control, RunningCommand, SyncToken, ThreadState, ThreadUpdatedParams};
+    use yaac_protocol::attach::{RoutedNotification, names};
+    use yaac_protocol::rpc::Message;
+    use yaac_core::link::HubLink;
+    use serde_json::json;
+
+    struct Replay(VecDeque<Message>);
+    impl HubLink for Replay {
+        fn send(&mut self, _: Message) {}
+        fn poll(&mut self) -> Option<Message> { self.0.pop_front() }
+    }
+
+    let root = threads::orchestrator();
+    let parent = app.client.state.summary(&root).expect("live fixture parent").clone();
+    let rows = [
+        ("unseen", ThreadState::Done),
+        ("approval", ThreadState::NeedsAttention),
+        ("waiting", ThreadState::Waiting),
+        ("background", ThreadState::Idle),
+        ("running", ThreadState::Running),
+        ("finished", ThreadState::Done),
+    ];
+    let time = yaac_core::time::timestamp(app.now());
+    let mut stream = VecDeque::new();
+    for (label, state) in rows {
+        let mut summary = parent.clone();
+        summary.id = yaac_protocol::ThreadId::new(format!("live-{label}"));
+        summary.title = format!("Live {label} worker");
+        summary.created_at = time.clone();
+        summary.updated_at = time.clone();
+        summary.control = Control::Mine;
+        summary.spawned_by = Some(root.address());
+        summary.root = Some(root.address());
+        summary.linked_children = None;
+        summary.children = 0;
+        summary.peers = 0;
+        summary.state = state;
+        summary.turn_active = Some(label == "approval" || label == "running");
+        summary.running_commands = (label == "background").then(|| vec![RunningCommand {
+            id: "background-fixture".into(), command: "npm run dev".into(),
+            observed_at: time.clone(), can_stop: true, controller: None,
+        }]);
+        let change = ThreadUpdatedParams { thread: summary, token: SyncToken::new(format!("live-{label}")) };
+        let note = RoutedNotification {
+            target: root.target.clone(),
+            method: yaac_protocol::methods::names::THREAD_UPDATED.to_owned(),
+            params: serde_json::to_value(change).unwrap(),
+        };
+        stream.push_back(Message::notification(names::NOTIFICATION, serde_json::to_value(note).unwrap()));
+    }
+    stream.push_back(Message::notification(yaac_core::client::hub_names::VIEW_CHANGED, json!({
+        "threads": [{ "target": root.target, "threadId": "live-unseen", "unseen": true }]
+    })));
+    let mut state = std::mem::take(&mut app.client.state);
+    state.threads.retain(|key, _| key == &root);
+    state.transcripts.clear();
+    state.hints.clear();
+    state.view.clear();
+    state.budgets.clear();
+    if let Some(target) = state.targets.iter_mut().find(|target| target.entry.id == root.target) {
+        // A live index refresh already completed on this connection.
+        target.commands_current = true;
+    }
+    app.client = yaac_core::client::Client::new(Box::new(Replay(stream)), crate::BUILD, yaac_protocol::ClientId::new("live-pill-review"));
+    app.client.state = state;
+    app.pump_demo();
+    app.ui.panel = PanelMode::Pill;
+}
+
+fn demo_update_offer(app: &mut YaacApp, id: &str) {
+    let hub = app.demo.clone().unwrap();
+    app.client = yaac_core::client::Client::new(Box::new(hub), "0.1.0+1075", yaac_protocol::ClientId::new("update-review"));
+    app.pump_demo();
+    demo_update_caption(app, id);
+}
+
+fn demo_update_caption(app: &mut YaacApp, id: &str) {
+    use crate::updater::{DownloadSource, Found, Phase};
+    use yaac_core::update::{Manifest, Pending};
+    let found = Found {
+        manifest: Manifest { schema: 1, version: "0.1.0".into(), build: 1076,
+            tag: String::new(), released_at: String::new(), artifacts: vec![] },
+        installer_url: String::new(),
+    };
+    app.updater.phase = if id.ends_with("@ready") {
+        Phase::Ready(Pending { build: 1076, version: "0.1.0+1076".into(), path: "unused".into(),
+            sha256: String::new(), size: 0, attempted: false })
+    } else if id.ends_with("@retry") {
+        Phase::Failed { source: DownloadSource::Latest(found),
+            message: "The update worker lost its connection while downloading.".into() }
+    } else {
+        Phase::Available(found)
+    };
+}
+
+fn setup_scene(app: &mut YaacApp, id: &str) {
     let scenario = if matches!(id, "07" | "08" | "09") { Scenario::Fresh } else { Scenario::Fleet };
     app.reset_demo(scenario);
+    app.files.large_paste = None;
+    app.files.notice = None;
+    app.updater.phase = crate::updater::Phase::Idle;
+    app.updater.notice = None;
+    #[cfg(feature = "hub")]
+    {
+        app.desk_hubs = None;
+    }
+    app.troubleshoot = Default::default();
     app.ui.timeline = crate::timeline::TimelineUi::default();
     app.ui.worked = yaac_core::turns::Opened::default();
     app.host_windows = false;
@@ -412,7 +1571,13 @@ fn setup(app: &mut YaacApp, id: &str) {
         }
         app.pump_demo();
     };
-    let docked = matches!(id, "02" | "03" | "04" | "20" | "21" | "23" | "24" | "44" | "48" | "50" | "60" | "95");
+    crate::ux_side::set_forced(Vec::new());
+    crate::ux_side::set_menu_owner(None);
+    app.ui.ux_sheet = id.strip_prefix("ux-states-").map(str::to_owned);
+    if app.ui.ux_sheet.is_some() {
+        return;
+    }
+    let docked = matches!(id, "02" | "02h" | "03" | "04" | "20" | "21" | "23" | "24" | "44" | "48" | "50" | "60" | "61" | "62" | "95");
     app.ui.panel = if docked { PanelMode::Docked } else { PanelMode::Pill };
     if let Some(scene) = id.strip_prefix("pane-") {
         pane(app, scene);
@@ -431,12 +1596,19 @@ fn setup(app: &mut YaacApp, id: &str) {
             let k = if id != "10" { threads::fix() } else { threads::handshake() };
             app.open(&k, None);
         }
-        "02" | "27" | "28" => {
+        "02" | "02h" | "27" | "28" => {
             let k = threads::orchestrator();
             // Came here from the frame decoder: Back is available, Forward is not.
             app.open(&threads::fix(), None);
             app.open(&k, None);
-            if id == "02" {
+            if id == "02h" {
+                use yaac_core::design::Interaction;
+                crate::ux_side::set_forced(vec![
+                    (format!("sidebar.row.{}", threads::ci()), Interaction { hovered: true, ..Interaction::default() }),
+                    (format!("sidebar.row.{}", threads::notes()), Interaction { focused: true, ..Interaction::default() }),
+                ]);
+            }
+            if matches!(id, "02" | "02h") {
                 // A three-line message being written: the composer has grown to three lines.
                 app.client.state.drafts.entry(k.clone()).or_default().text =
                     "When search-service finishes:\n- merge it behind the flag\n- then tell CI to run the full suite".into();
@@ -611,21 +1783,44 @@ git diff --check
                 app.open(&k, None);
             }
         }
-        "13" | "13d" => {
+        "13" | "13d" | "13d@menu" | "13d@hover" | "13h" | "13f" | "13r" | "13t" | "13i" | "13n" | "13c" | "13l" | "13l@min" | "34s" => {
             play(app, Scene::WslConnections);
             app.host_windows = true;
-            app.client.state.wsl_on = true;
+            app.client.state.wsl_on = id != "34s";
             app.ui.settings = true;
             app.ui.settings_page = Page::Targets;
+            app.ui.set.wsl_add_open = matches!(id, "13d" | "13d@menu" | "13d@hover" | "13i");
             app.client.load_wsl_distros();
             app.pump_demo();
-            if id == "13d" {
+            if matches!(id, "13l" | "13l@min")
+                && let Some(target) = app.client.state.targets.iter_mut().find(|t| t.entry.id.as_str() == "devbox")
+            {
+                target.entry.name = "build-cluster-west-".repeat(9).replace('-', "_").into();
+            }
+            if id == "13d@menu" {
                 // The distro dropdown open: Ubuntu, the default, already has a connection, so
                 // nothing is chosen.
                 app.ui.menu = Some(Menu::WslDistro);
             }
+            if id == "13i" {
+                app.client.choose_wsl_distro(Some("Ubuntu".into()));
+                app.ui.set.wsl_user = "deploy\0".into();
+            }
+            use yaac_core::design::Interaction;
+            let hovered = Interaction { hovered: true, ..Default::default() };
+            let focused = Interaction { focused: true, ..Default::default() };
+            let forced = match id {
+                "13h" => vec![("settings.nav.providers", hovered)],
+                "13d@hover" => vec![("settings.flow.addDistro.action.refresh", hovered)],
+                "13f" => vec![("settings.row.ssh:devbox.action.revoke", hovered),
+                              ("settings.row.ssh:staging.action.retry", focused)],
+                "13r" => vec![("settings.row.ssh:gpu-box.action.revoke", focused)],
+                "13t" => vec![("settings.row.ssh:devbox.toggle", focused)],
+                _ => vec![],
+            };
+            crate::ux_side::set_forced(forced.into_iter().map(|(anchor, interaction)| (anchor.into(), interaction)).collect());
         }
-        "14" | "22" | "15" => {
+        "14" | "22" | "22k" | "15" => {
             app.ui.settings = true;
             app.ui.settings_page = Page::Targets;
             let mut panel = SshPanel::new(STORY_NOW, None);
@@ -646,6 +1841,9 @@ git diff --check
                     panel.password.push(c);
                 }
             }
+            if id == "22k" {
+                panel.method = yaac_core::ssh_setup::SignInMethod::KeyFile;
+            }
             if id == "15" {
                 let mut secret = yaac_core::ssh_setup::Secret::new();
                 for c in "correct horse".chars() {
@@ -657,26 +1855,29 @@ git diff --check
             app.ui.set.ssh = Some(panel);
             // Keep the legacy row (it is the server being set up) off the list's "Not set up".
         }
-        "16" => {
+        "16" | "16f" => {
             app.ui.settings = true;
             app.ui.settings_page = Page::Targets;
-            // "Could not finish": the server accepts passwords, not keys.
-            app.ssh = Box::new(ScriptedSsh::new(SshScript::KeysRefused));
-            let mut panel = SshPanel::new(STORY_NOW, None);
-            panel.name = "legacy".into();
-            panel.host = "legacy.example.com".into();
-            panel.user = "deploy".into();
-            panel.setup = SshSetup::new(SshConn { name: "legacy".into(), host: "legacy.example.com".into(), port: 22, user: "deploy".into() }, STORY_NOW);
-            let b = app.ssh.as_mut();
-            panel.setup.start(b);
-            panel.setup.pump(b);
-            panel.setup.confirm_host(b);
-            panel.setup.pump(b);
-            let mut secret = yaac_core::ssh_setup::Secret::new();
-            secret.push('x');
-            panel.setup.sign_in(b, yaac_core::ssh_setup::Credential::Password(secret));
-            panel.setup.pump(b);
-            app.ui.set.ssh = Some(panel);
+            if id == "16f" {
+                // "Could not finish": the server accepts passwords, not keys.
+                app.ssh = Box::new(ScriptedSsh::new(SshScript::KeysRefused));
+                let mut panel = SshPanel::new(STORY_NOW, None);
+                panel.name = "legacy".into();
+                panel.host = "legacy.example.com".into();
+                panel.user = "deploy".into();
+                panel.setup = SshSetup::new(SshConn { name: "legacy".into(), host: "legacy.example.com".into(), port: 22, user: "deploy".into() }, STORY_NOW);
+                let b = app.ssh.as_mut();
+                panel.setup.start(b);
+                panel.setup.pump(b);
+                panel.setup.confirm_host(b);
+                panel.setup.pump(b);
+                let mut secret = yaac_core::ssh_setup::Secret::new();
+                secret.push('x');
+                panel.setup.sign_in(b, yaac_core::ssh_setup::Credential::Password(secret));
+                panel.setup.pump(b);
+                app.ui.set.ssh = Some(panel);
+                return;
+            }
             // "Revoked": devbox's key was removed today.
             app.client.state.ssh_records.insert("devbox".into(), SetupRecord::Revoked { date: "2026-11-20".into() });
             // "Could not revoke": staging cannot be reached.
@@ -687,13 +1888,28 @@ git diff --check
             revoke.pump(app.ssh.as_mut());
             app.ui.set.revoke = Some(RevokePanel { target: "staging".into(), revoke });
         }
-        "17" => {
+        "17" | "17@min" | "17@add" | "17@models" | "17@target" | "17@offline" => {
+            use yaac_core::settings::preferences::SettingId;
             play(app, Scene::LocalSignedOut);
             app.client.list_instances(&"devbox".into());
             app.pump_demo();
             app.ui.set.providers_target = Some("devbox".into());
             app.ui.settings = true;
             app.ui.settings_page = Page::Providers;
+            match id {
+                "17@add" => app.ui.set.providers_add_open = true,
+                "17@models" => {
+                    let target: yaac_protocol::TargetId = "devbox".into();
+                    if let Some(view) = yaac_core::settings::providers_view(&app.client.state, &target)
+                        && let Some(instance) = view.rows.into_iter().find(|row| !row.model_guidance.is_empty())
+                    {
+                        app.ui.set.model_guidance_panel = Some((target, instance.instance));
+                    }
+                }
+                "17@target" => app.ui.menu = Some(crate::app::Menu::Preference(SettingId::ProviderTarget)),
+                "17@offline" => app.ui.set.providers_target = Some("staging".into()),
+                _ => {}
+            }
         }
         "19" => {
             play(app, Scene::Notices);
@@ -735,7 +1951,7 @@ git diff --check
             // The end of the list: Muted open (a timed mute shows when it ends), Archived
             // collapsed to its header beneath it.
             app.ui.sidebar_to_end = true;
-            app.ui.menu = Some(Menu::Context(threads::billing()));
+            app.ui.menu = Some(Menu::Context(threads::ci()));
         }
         "29" => {
             app.open(&threads::fix(), None);
@@ -755,13 +1971,15 @@ git diff --check
             app.ui.menu = Some(Menu::Mode);
             app.client.choose_mode(ModeTarget::Thread(fix), "bypass".into());
         }
+        id if id.starts_with("discovery") => discovery::setup(app, id),
         "35" => {
             // The sidebar collapsed to the strip, the card of one thread open as on hover.
             app.open(&threads::orchestrator(), None);
             app.ui.sidebar.collapsed = true;
-            app.ui.strip_hover_key = Some((threads::billing(), egui::Rect::NOTHING));
-            // users-service finished unseen: the ring around its logo (D114).
-            app.client.set_view(&threads::users(), yaac_core::state::ViewPatch { unseen: Some(true), ..Default::default() });
+            // CI integration: workers with a parent are not listed in the sidebar.
+            app.ui.strip_hover_key = Some((threads::ci(), egui::Rect::NOTHING));
+            // Release notes finished unseen (D114).
+            app.client.set_view(&threads::notes(), yaac_core::state::ViewPatch { unseen: Some(true), ..Default::default() });
             app.pump_demo();
         }
         "37" | "38" | "39" | "40" => {
@@ -808,7 +2026,7 @@ git diff --check
             // A sidebar row's right-click menu (D109); the row keeps its hover colour (D108).
             app.open(&threads::fix(), None);
             app.ui.focus_card = None;
-            app.ui.menu = Some(Menu::Context(threads::billing()));
+            app.ui.menu = Some(Menu::Context(threads::ci()));
         }
         "110" | "111" | "112" => {
             // The rate-limit panel (D161): one Claude account used on local and devbox (5h
@@ -865,10 +2083,11 @@ git diff --check
             app.apply(vec![crate::app::Action::OpenArchive(threads::billing())]);
         }
         "44" | "46" => {
-            // Turns that ended while nobody looked (D114): billing-service and users-service
-            // carry the cornflower outline in the sidebar, the docked panel, and the pill.
+            // Turns that ended while nobody looked (D114): Release notes and Explain the
+            // handshake, both listed in the sidebar (workers with a parent are not); Release
+            // notes is also in the docked panel and the pill.
             app.open(&threads::orchestrator(), None);
-            for k in [threads::billing(), threads::users()] {
+            for k in [threads::notes(), threads::handshake()] {
                 app.client.set_view(&k, yaac_core::state::ViewPatch { unseen: Some(true), ..Default::default() });
             }
             app.pump_demo();
@@ -883,7 +2102,7 @@ git diff --check
             // The ordering menu (D116) over a list whose groups float what needs the user
             // and what finished unseen to the top.
             app.open(&threads::orchestrator(), None);
-            app.client.set_view(&threads::billing(), yaac_core::state::ViewPatch { unseen: Some(true), ..Default::default() });
+            app.client.set_view(&threads::notes(), yaac_core::state::ViewPatch { unseen: Some(true), ..Default::default() });
             app.pump_demo();
             app.ui.ordering.order = yaac_core::sidebar::Order::AToZ;
             app.ui.menu = Some(Menu::Ordering);
@@ -909,7 +2128,7 @@ git diff --check
             app.ui.panel = if id == "156" { PanelMode::Docked } else { PanelMode::Card };
             app.ui.open_budget_menu = matches!(id, "154" | "155");
         }
-        "130" | "131" | "132" | "133" => {
+        "130" | "131" | "132" | "132h" | "133" => {
             // An orchestrator with 30 related agents (D168), 7 of them alive. 130: the pill —
             // the alive ones, then "more (23)". 131: the card opened from "more", scrolled to
             // the hidden ones. 132: docked, the finished folded under "17 inactive". 133: two
@@ -921,9 +2140,12 @@ git diff --check
                     app.ui.panel = PanelMode::Card;
                     app.ui.card_to_hidden = true;
                 }
-                "132" => {
+                "132" | "132h" => {
                     app.ui.panel = PanelMode::Docked;
                     app.ui.dock_to_fold = true;
+                    if id == "132h" {
+                        crate::ux_side::set_forced(vec![(format!("agents.row.{}", threads::search()), yaac_core::design::Interaction { hovered: true, ..Default::default() })]);
+                    }
                 }
                 "133" => {
                     for t in ["t-many-cx01", "t-many-cx02"] {
@@ -984,18 +2206,18 @@ git diff --check
             }
         }
         "69" | "70" => {
-            // Several rows selected (D138): users-service, billing-service and search-service
+            // Several rows selected (D138): CI integration, Fix frame decoder and Release notes
             // (Ctrl+click, across three groups) with Fix frame decoder open; the bar under the
-            // list. 70: the selection's menu, right-clicked on billing-service.
+            // list. 70: the selection's menu, right-clicked on CI integration.
             use yaac_core::bulk::Click;
             app.open(&threads::fix(), None);
             let order = crate::commander::sidebar_order(app);
-            for k in [threads::users(), threads::billing(), threads::search()] {
+            for k in [threads::ci(), threads::fix(), threads::notes()] {
                 app.ui.list_sel.click(&order, &k, Click::Toggle, None);
             }
             app.ui.list_order = order;
             if id == "70" {
-                app.ui.menu = Some(Menu::Selection(threads::billing()));
+                app.ui.menu = Some(Menu::Selection(threads::ci()));
             }
         }
         "90" | "91" | "92" | "93" => {
@@ -1042,6 +2264,121 @@ git diff --check
             app.ui.scroll_to = Some("um1".into());
             app.ui.scroll_end = false;
         }
+        "d-paste" => {
+            // The terminal panel open, a three-line paste waiting for the user.
+            terminal(app, "panel-open");
+            let key = app.client.state.selected_thread().cloned();
+            if let Some(id) = key.and_then(|k| app.browsers.terms.panels.get(&k).map(|p| p.active))
+                && let Some(s) = app.browsers.terms.get_mut(id)
+            {
+                s.paste_confirm = Some("cargo build\ncargo test -p auth\nrm -rf target/tmp\n".into());
+            }
+        }
+        // Production descriptors whose triggers the demo lacks (an Ultrafast offer, a page's
+        // engine), shown on the production host.
+        "d-ultrafast" | "d-page-alert" | "d-page-confirm" | "d-page-prompt" => {
+            app.open(&threads::fix(), None);
+            let origin = "preview-1042.staging.internal.acme-platform.example.com:5173";
+            app.ui.scene_dialog = Some(match id {
+                "d-ultrafast" => yaac_core::dialog_view::ultrafast_consent(),
+                "d-page-alert" => yaac_core::dialog_view::page_dialog(0, "localhost:5173", "Your changes were saved.", ""),
+                "d-page-confirm" => yaac_core::dialog_view::page_dialog(1, origin, "You have unsaved changes in the migration editor. Leave this page and discard them? The draft on the server is kept for 24 hours.", ""),
+                _ => yaac_core::dialog_view::page_dialog(2, origin, "Name the snapshot. It appears in the history panel and in the export file name.", "before-split-sessions"),
+            });
+        }
+        "d-rename" => {
+            app.open(&threads::fix(), None);
+            app.ui.rename = Some((threads::parser(), "Try the new parser".into()));
+        }
+        "d-open-address" => {
+            app.open(&threads::fix(), None);
+            app.ui.open_address = Some((threads::fix(), "5173".into(), None));
+        }
+        "d-inbox-table" | "d-inbox-inputs" | "d-inbox-image" | "d-inbox-nested" | "d-inbox-many" | "d-inbox-many@min" | "d-inbox-many28" | "d-inbox-many28@min" | "d-inbox-long" | "d-inbox-long@min" => {
+            app.open(&threads::fix(), None);
+            let layout = match id {
+                "d-inbox-table" => serde_json::json!({ "type": "column", "children": [
+                    { "type": "text", "text": "Three migrations are waiting for staging." },
+                    { "type": "table", "columns": ["Migration", "Tables", "Estimate"], "rows": [
+                        ["0042_split_sessions", "sessions, tokens", "4 min"],
+                        ["0043_drop_legacy_auth", "auth_legacy", "under a minute"],
+                        ["0044_backfill_refresh_tokens", "tokens", "about 20 min on the full table"] ] },
+                    { "type": "text", "text": "The backfill locks tokens while it runs.", "tone": "warning" },
+                    { "type": "button", "id": "run", "label": "Run all three", "kind": "primary" },
+                    { "type": "button", "id": "first", "label": "Run the first two" } ] }),
+                "d-inbox-inputs" => serde_json::json!({ "type": "column", "children": [
+                    { "type": "select", "id": "env", "label": "Environment", "required": true,
+                      "options": [{ "value": "staging", "label": "Staging" }, { "value": "prod", "label": "Production" }] },
+                    { "type": "number", "id": "replicas", "label": "Replicas", "default": 3, "help": "Between 1 and 12." },
+                    { "type": "slider", "id": "canary", "label": "Canary share", "min": 0, "max": 100, "step": 5, "default": 10 },
+                    { "type": "toggle", "id": "notify", "label": "Tell the release channel" },
+                    { "type": "progress", "value": 0.4 },
+                    { "type": "button", "id": "go", "label": "Deploy", "kind": "primary" } ] }),
+                "d-inbox-image" => serde_json::json!({ "type": "column", "children": [
+                    { "type": "text", "text": "The visual diff found one change on the login page." },
+                    { "type": "image", "src": "https://ci.example.com/diffs/login-1042.png", "alt": "Login page · before and after" },
+                    { "type": "radio", "id": "verdict", "label": "Is it intended?", "options": [
+                        { "value": "yes", "label": "Yes, accept the new baseline" },
+                        { "value": "no", "label": "No, fail the build", "detail": "The pull request is marked failing." } ] },
+                    { "type": "button", "id": "send", "label": "Send", "kind": "primary" },
+                    { "type": "button", "id": "reject", "label": "Fail the build", "kind": "danger" } ] }),
+                "d-inbox-many28" | "d-inbox-many28@min" => {
+                    let mut children = vec![serde_json::json!({ "type": "text", "text": "The release candidate passed staging. Choose how to roll it out." })];
+                    for n in 1..=28 {
+                        children.push(serde_json::json!({ "type": "button", "id": format!("a{n}"), "label": format!("Rollout plan {n}"), "kind": if n == 1 { "primary" } else { "normal" } }));
+                    }
+                    serde_json::json!({ "type": "column", "children": children })
+                }
+                "d-inbox-long" | "d-inbox-long@min" => serde_json::json!({ "type": "column", "children": [
+                    { "type": "text", "text": "The release candidate passed staging. What next?" },
+                    { "type": "button", "id": "ship", "kind": "primary",
+                      "label": "Ship to production now, then announce it in every release channel and page the on-call owner for each affected service" },
+                    { "type": "button", "id": "hold", "label": "Hold" } ] }),
+                "d-inbox-many" | "d-inbox-many@min" => serde_json::json!({ "type": "column", "children": [
+                    { "type": "text", "text": "The release candidate passed staging. What next?" },
+                    { "type": "button", "id": "ship", "label": "Ship to production now", "kind": "primary" },
+                    { "type": "button", "id": "canary", "label": "Start a 10% canary" },
+                    { "type": "button", "id": "hold", "label": "Hold until tomorrow morning" },
+                    { "type": "button", "id": "notes", "label": "Write the release notes first" },
+                    { "type": "button", "id": "abort", "label": "Abort the release", "kind": "danger" } ] }),
+                _ => serde_json::json!({ "type": "column", "children": [
+                    { "type": "group", "label": "Source", "children": [
+                        { "type": "textInput", "id": "repo", "label": "Repository", "default": "acme/platform" },
+                        { "type": "row", "children": [
+                            { "type": "checkbox", "id": "tags", "label": "Include tags" },
+                            { "type": "checkbox", "id": "lfs", "label": "Fetch LFS objects" } ] } ] },
+                    { "type": "group", "label": "Credentials", "children": [
+                        { "type": "textInput", "id": "token", "label": "Token", "secret": true, "required": true },
+                        { "type": "text", "text": "Kept only until the mirror is set up.", "style": "caption" } ] },
+                    { "type": "multiSelect", "id": "branches", "label": "Branches", "options": [
+                        { "value": "main", "label": "main" }, { "value": "release", "label": "release/*" } ] },
+                    { "type": "button", "id": "mirror", "label": "Set up the mirror", "kind": "primary" } ] }),
+            };
+            let target = app.client.state.targets[0].entry.id.clone();
+            let title = match id { "d-inbox-table" => "Run the staging migrations?", "d-inbox-inputs" => "Deploy billing-service", "d-inbox-image" => "Review a visual change", "d-inbox-many" | "d-inbox-many@min" | "d-inbox-many28" | "d-inbox-many28@min" | "d-inbox-long" | "d-inbox-long@min" => "Release 2.14", _ => "Mirror a repository" };
+            let request = serde_json::json!({ "requestId": "d1", "state": "pending", "requestKind": "dialog", "title": title,
+                "source": { "channelId": "c1", "name": "deployer" }, "channelOpen": true, "layout": layout });
+            if let Ok(inbox) = serde_json::from_value(serde_json::json!({ "target": target, "requests": [request], "channels": [{ "channelId": "c1", "name": "deployer", "connected": true }] })) {
+                app.client.state.inbox.replace(inbox);
+                app.ui.inbox_dialog = Some((target, "d1".into()));
+            }
+        }
+        "d-quit" => {
+            app.open(&threads::fix(), None);
+            app.ui.quit_confirm = true;
+        }
+        "d-update-now" => {
+            app.open(&threads::fix(), None);
+            app.ui.update_now = Some(yaac_core::components::UpdateNowDialog {
+                target: threads::fix().target.clone(),
+                title: "Update yaacd on devbox now?".into(),
+                body: "2 turns running there are interrupted while it restarts; they continue when it is back.".into(),
+            });
+        }
+        "d-update-notice" => {
+            app.open(&threads::fix(), None);
+            app.updater.notice = Some("The installer ran, but this is still build 1064. Run it again from Settings → About.".into());
+        }
         "71" => {
             // The bulk Archive confirmation (D111, D138): five chosen, two can be archived;
             // two are running and one is in use in a terminal.
@@ -1050,9 +2387,10 @@ git diff --check
             app.ui.bulk_archive = Some(yaac_core::bulk::BulkArchiveDialog::new(&app.client.state, &keys, STORY_NOW));
         }
         "72" => {
-            // A group header's menu (D138): "api · devbox", opened from its dots.
+            // A group header's menu (D138): "api · devbox" (CI integration's), opened from its
+            // dots.
             app.open(&threads::fix(), None);
-            if let Some(id) = yaac_core::sidebar::section_of(&app.client.state, app.ui.grouping, &threads::billing()) {
+            if let Some(id) = yaac_core::sidebar::section_of(&app.client.state, app.ui.grouping, &threads::ci()) {
                 app.ui.menu = Some(Menu::Header(id));
             }
         }
@@ -1104,40 +2442,344 @@ git diff --check
             let keys = [threads::billing(), threads::users()];
             app.client.move_notice = Some(yaac_core::moving::notice(&app.client.state, &keys, "yaac"));
         }
-        "68" => {
+        "68" | "68@min" | "68@report" | "68@offer" | "68@ready" | "68@retry" | "68@pc-update" | "68@diagnosis-error" => {
             // Settings → About: version, build, links, components (D137).
             app.ui.settings = true;
             app.ui.settings_page = Page::About;
+            match id {
+                "68@offer" | "68@ready" | "68@retry" => demo_update_offer(app, id),
+                "68@pc-update" => {
+                    let hub = app.demo.clone().unwrap();
+                    hub.set_hello_fixture("0.1.0+1074", "lab-hub", "Lab");
+                    app.client = yaac_core::client::Client::new(Box::new(hub), "0.1.0+1075", yaac_protocol::ClientId::new("about-review"));
+                    app.pump_demo();
+                }
+                "68@diagnosis-error" => {
+                    app.troubleshoot.open = true;
+                    app.troubleshoot.error = Some("The diagnosis timed out. Check the target connection and try again.".into());
+                    crate::ux_side::request_scroll(&app.ctx, "settings.scroll", 470.0);
+                }
+                _ => {}
+            }
+            if id == "68@report" {
+                app.troubleshoot.open = true;
+                app.troubleshoot.symptom = "The target list continues to show an offline server.".into();
+                app.troubleshoot.report = "Source revision demo
+
+The target is offline. The hub retains its last provider list until the target reconnects.".into();
+                crate::ux_side::request_scroll(&app.ctx, "settings.scroll", 470.0);
+            }
         }
-        "49" => {
-            // Settings → Window: the tray option and the renderer, with the line about the
-            // renderer this very window runs on (D127, D128).
+        "49" | "49@min" | "49@hover" | "49@focus" | "49@renderer" | "49@language" | "49@min-language" | "49@fallback" | "49@stale" => {
+            use yaac_core::design::Interaction;
+            use yaac_core::display::Renderer;
+            use yaac_core::settings::preferences::SettingId;
             app.ui.settings = true;
             app.ui.settings_page = Page::Window;
+            match id {
+                "49@hover" => crate::ux_side::set_forced(vec![(
+                    "settings.row.renderer.choice".into(),
+                    Interaction { hovered: true, ..Default::default() },
+                )]),
+                "49@focus" => crate::ux_side::set_forced(vec![(
+                    "settings.row.tray.toggle".into(),
+                    Interaction { focused: true, ..Default::default() },
+                )]),
+                "49@renderer" => app.ui.menu = Some(Menu::Preference(SettingId::Renderer)),
+                "49@language" | "49@min-language" => app.ui.menu = Some(Menu::Preference(SettingId::VoiceLanguage)),
+                "49@fallback" => {
+                    app.display.file.renderer = Renderer::Vulkan;
+                    app.display.started_with = Renderer::Vulkan;
+                    app.display.file.crashed = Some(Renderer::Vulkan);
+                    app.display.in_use.renderer = Renderer::Software;
+                    app.display.in_use.software = true;
+                    app.display.in_use.backend = Some("OpenGL".into());
+                    app.display.in_use.fell_back = Some("Vulkan did not finish starting".into());
+                }
+                "49@stale" => {
+                    app.display.file.renderer = Renderer::WindowsWpf;
+                    app.ui.voice_language = "eo".into();
+                }
+                _ => {}
+            }
         }
-        "64" | "65" | "66" => {
+        "settings-keyboard" => {
+            app.ui.settings = true;
+            app.ui.settings_page = Page::Keyboard;
+        }
+        "settings-android" | "settings-android@min" | "settings-android@listening" | "settings-android@focus" => {
+            app.ui.settings = true;
+            app.ui.settings_page = Page::Android;
+            if id != "settings-android" {
+                app.client.state.hub.tailscale_attach = Some(true);
+                app.client.state.hub.tailscale_status = Some("Listening on the PC’s Tailscale addresses.".into());
+            }
+            if id == "settings-android@focus" {
+                crate::ux_side::set_forced(vec![(
+                    "settings.row.tailscaleAttach.toggle".into(),
+                    yaac_core::design::Interaction { focused: true, ..Default::default() },
+                )]);
+            }
+        }
+        "settings-hubs" | "settings-hubs@min" | "settings-hubs@rename" | "settings-hubs@remove" | "settings-hubs@add" | "settings-hubs@retire" | "settings-hubs@retire-blocked" => {
+            app.ui.settings = true;
+            app.ui.settings_page = Page::Hubs;
+            #[cfg(feature = "hub")]
+            {
+                use crate::app::{DeskHubs, hubs::{SavedHub, SavedHubs}};
+                let remote = SavedHub {
+                    address: Some("workstation.example.test:9876".into()),
+                    label: Some("Workstation".into()),
+                    host_name: Some("workstation".into()),
+                    ..Default::default()
+                };
+                let key = remote.key();
+                app.desk_hubs = Some(DeskHubs::for_test(SavedHubs::in_memory(vec![
+                    SavedHub::default(),
+                    remote,
+                    SavedHub { address: Some("lab.example.test:9876".into()), label: Some("Lab".into()), ..Default::default() },
+                ], 0)));
+                app.ui.set.hub_add_open = id == "settings-hubs@add";
+                app.ui.hub_remove_confirm = (id == "settings-hubs@remove").then(|| key.clone());
+                app.ui.hub_rename = (id == "settings-hubs@rename").then(|| (key.clone(), "Workstation".into()));
+                if matches!(id, "settings-hubs@retire" | "settings-hubs@retire-blocked") {
+                    app.ui.remove_local = Some(crate::app::local_choice::RemoveLocal { switch_to: Some(1) });
+                    app.ui.set.retire_hub_key = (id == "settings-hubs@retire-blocked").then(|| "missing.example.test:9876".into());
+                }
+            }
+        }
+        "settings-advanced" | "settings-advanced@min" | "settings-advanced@send"
+        | "settings-advanced@target" | "settings-advanced@transfer" | "settings-advanced@clear-cache"
+        | "settings-advanced@offer" | "settings-advanced@ready" | "settings-advanced@retry" | "settings-advanced@wsl-error" => {
+            use yaac_core::settings::preferences::SettingId;
+            app.ui.settings = true;
+            app.ui.settings_page = Page::Advanced;
+            app.client.state.hub.always = Some(true);
+            app.client.state.hub.transfer_candidates = Some(Ok(vec![
+                yaac_protocol::attach::HubTransferCandidate {
+                    target_id: "devbox".into(), label: "devbox".into(), eligible: true, reason: None, warning: None,
+                },
+                yaac_protocol::attach::HubTransferCandidate {
+                    target_id: "staging".into(), label: "staging".into(), eligible: false, reason: Some("This target is offline.".into()), warning: None,
+                },
+            ]));
+            app.ui.transfer_target = Some("devbox".into());
+            match id {
+                "settings-advanced@send" => app.ui.menu = Some(Menu::Preference(SettingId::SendKey)),
+                "settings-advanced@target" => {
+                    app.ui.menu = Some(Menu::Preference(SettingId::DiagnosticTarget));
+                    crate::ux_side::request_scroll(&app.ctx, "settings.scroll", 405.0);
+                }
+                "settings-advanced@transfer" => app.ui.transfer_confirm = Some("devbox".into()),
+                "settings-advanced@clear-cache" => app.ui.set.clear_cache_confirm = true,
+                "settings-advanced@offer" | "settings-advanced@ready" | "settings-advanced@retry" => demo_update_offer(app, id),
+                #[cfg(feature = "hub")]
+                "settings-advanced@wsl-error" => app.demo_failed_wsl_update(),
+                _ => {}
+            }
+        }
+        "settings-skills" | "settings-skills@min" | "settings-skills@new" | "settings-skills@editor"
+        | "settings-skills@remove" | "settings-skills@name-hover" | "settings-skills@long" => {
+            use yaac_core::design::Interaction;
+            app.ui.settings = true;
+            app.ui.settings_page = Page::Skills;
+            crate::catalog_settings::seed_demo_catalog(app);
+            match id {
+                "settings-skills@new" => crate::catalog_settings::open_demo_editor(app, false, false),
+                "settings-skills@editor" => crate::catalog_settings::open_demo_editor(app, true, false),
+                "settings-skills@long" => {
+                    crate::catalog_settings::open_demo_editor(app, true, false);
+                    crate::catalog_settings::demo_long_editor(app);
+                    crate::ux_side::request_scroll(&app.ctx, "settings.scroll", 395.0);
+                }
+                "settings-skills@remove" => crate::catalog_settings::open_demo_editor(app, true, true),
+                "settings-skills@name-hover" => crate::ux_side::set_forced(vec![(
+                    "settings.row.skill.yaac.release-notes".into(),
+                    Interaction { hovered: true, ..Default::default() },
+                )]),
+                _ => {}
+            }
+        }
+        "settings-appearance" | "settings-appearance@min" | "settings-appearance@custom"
+        | "settings-appearance@theme-menu" | "settings-appearance@font-menu"
+        | "settings-appearance@step-focus" | "settings-appearance@limits" => {
+            use yaac_core::design::Interaction;
+            use yaac_core::settings::preferences::SettingId;
+            app.ui.settings = true;
+            app.ui.settings_page = Page::Appearance;
+            let base = if app.ui.theme == ThemeChoice::Light { "light" } else { "dark" };
+            let samples: &[(&str, &str, &str)] = if id == "settings-appearance@custom" {
+                &[
+                    ("Harbour Blue", "dark", "#5387C4"),
+                    ("Harbour Mist", "light", "#3969A4"),
+                ]
+            } else {
+                &[("Harbour Blue", base, "#5387C4")]
+            };
+            let catalog = std::sync::Arc::make_mut(&mut app.ui.themes);
+            for &(name, theme_base, primary) in samples {
+                let theme = serde_json::to_vec(&serde_json::json!({
+                    "name": name, "base": theme_base, "colors": { "primary": primary }
+                })).unwrap();
+                catalog.import(yaac_core::themes::Theme::parse(&theme).unwrap(), false).unwrap();
+                if theme_base == base {
+                    catalog.selected = name.into();
+                }
+            }
+            match id {
+                "settings-appearance@theme-menu" => app.ui.menu = Some(Menu::Preference(SettingId::ThemeMode)),
+                "settings-appearance@font-menu" => app.ui.menu = Some(Menu::Preference(SettingId::NormalFont)),
+                "settings-appearance@step-focus" => crate::ux_side::set_forced(vec![(
+                    "settings.row.fontSize.action.larger".into(),
+                    Interaction { focused: true, ..Default::default() },
+                )]),
+                "settings-appearance@limits" => {
+                    app.ui.font_size = yaac_core::settings::appearance::FONT_SIZE_MAX;
+                    crate::ux_side::set_forced(vec![(
+                        "settings.row.fontSize.action.larger".into(),
+                        Interaction { focused: true, ..Default::default() },
+                    )]);
+                }
+                _ => {}
+            }
+        }
+        "settings-approvals" | "settings-approvals@min" | "settings-approvals@menu"
+        | "settings-approvals@focus" | "settings-approvals@selected" | "settings-approvals@stale" => {
+            use yaac_core::design::Interaction;
+            use yaac_core::settings::{explanation_choices, preferences::SettingId};
+            app.ui.settings = true;
+            app.ui.settings_page = Page::Approvals;
+            let connected: Vec<_> = app.client.state.targets.iter().filter(|target| target.connected())
+                .map(|target| target.entry.id.clone()).collect();
+            for target in &connected {
+                app.client.list_instances(target);
+            }
+            app.pump_demo();
+            let choices = explanation_choices(&app.client.state);
+            match id {
+                "settings-approvals@menu" => app.ui.menu = Some(Menu::Preference(SettingId::ApprovalMain)),
+                "settings-approvals@focus" => crate::ux_side::set_forced(vec![(
+                    "settings.row.approvalFallback.choice".into(),
+                    Interaction { focused: true, ..Default::default() },
+                )]),
+                "settings-approvals@selected" | "settings-approvals@stale" => {
+                    app.client.state.hub.explanations.main = choices.first().map(|(model, _)| model.clone());
+                    app.client.state.hub.explanations.fallback = choices.get(1).map(|(model, _)| model.clone());
+                    if id.ends_with("@stale") && let Some((chosen, _)) = choices.first() {
+                        for provider in app.client.state.targets.iter_mut().flat_map(|target| &mut target.providers) {
+                            if provider.instance == chosen.instance {
+                                for model in &mut provider.models {
+                                    if model.id == chosen.model { model.hidden = true; }
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        "settings-notifications" | "settings-notifications@min" | "settings-notifications@hover"
+        | "settings-notifications@focus" | "settings-notifications@menu" | "settings-notifications@off" => {
+            use yaac_core::design::Interaction;
+            use yaac_core::settings::preferences::SettingId;
+            app.ui.settings = true;
+            app.ui.settings_page = Page::Notifications;
+            match id {
+                "settings-notifications@hover" => crate::ux_side::set_forced(vec![(
+                    "settings.row.notificationSound.choice".into(),
+                    Interaction { hovered: true, ..Default::default() },
+                )]),
+                "settings-notifications@focus" => crate::ux_side::set_forced(vec![(
+                    "settings.row.includeQuestions.toggle".into(),
+                    Interaction { focused: true, ..Default::default() },
+                )]),
+                "settings-notifications@menu" => app.ui.menu = Some(Menu::Preference(SettingId::NotificationSound)),
+                "settings-notifications@off" => app.client.state.hub.notifications.enabled = false,
+                _ => {}
+            }
+        }
+        "settings-terminal" | "settings-terminal@min" | "settings-terminal@hover"
+        | "settings-terminal@focus" | "settings-terminal@changed" => {
+            use yaac_core::design::Interaction;
+            app.ui.settings = true;
+            app.ui.settings_page = Page::Terminal;
+            match id {
+                "settings-terminal@hover" => crate::ux_side::set_forced(vec![(
+                    "settings.row.copyOnSelect.toggle".into(),
+                    Interaction { hovered: true, ..Default::default() },
+                )]),
+                "settings-terminal@focus" => crate::ux_side::set_forced(vec![(
+                    "settings.row.confirmMultilinePaste.toggle".into(),
+                    Interaction { focused: true, ..Default::default() },
+                )]),
+                "settings-terminal@changed" => {
+                    app.ui.terminal.copy_on_select = true;
+                    app.ui.terminal.ctrl_v_to_shell = true;
+                    app.ui.terminal.confirm_multiline_paste = false;
+                }
+                _ => {}
+            }
+        }
+        "64" | "64@min" | "64@keyboard" | "64@hover" | "64@scrolled" | "65" | "65@empty" | "66" | "66@back-hover" | "66@disabled" => {
             // The Commander (D130): over the orchestrator, every group (64); typed "agent" (65);
             // Change model… continuing inside it as the model list (66).
-            use yaac_core::commands::{Cmd, StepKind};
+            use crate::commander::{self, CommanderUi, Row};
+            use yaac_core::commands::{COMMANDS, Cmd, Group, StepKind};
+            use yaac_core::design::{Interaction, menu, row};
             app.open(&threads::orchestrator(), None);
-            let mut c = crate::commander::CommanderUi::at(if id == "66" { Some((Cmd::Model, StepKind::Model)) } else { None }, None);
-            if id == "65" {
-                c.query = "agent".into();
-            }
-            if id == "64" {
-                // Used a moment ago, so they lead under Recent.
+            let mut c = CommanderUi::at(id.starts_with("66").then_some((Cmd::Model, StepKind::Model)), None);
+            if id.starts_with("64") {
                 app.ui.recent = vec!["running-only".into(), "fork".into()];
+            }
+            match id {
+                "64@keyboard" => c.scene_cursor(Cmd::Fork, true),
+                "64@hover" => {
+                    c.scene_cursor(Cmd::Fork, false);
+                    crate::ux_side::set_forced(vec![("menu.item.fork".to_owned(), Interaction { hovered: true, ..Interaction::default() })]);
+                }
+                "64@scrolled" => {
+                    c.scene_cursor(Cmd::Renderer, false);
+                    let list_height = menu::HEADER * (Group::ALL.len() + 1) as f32 + row::TWO * COMMANDS.len() as f32;
+                    crate::ux_side::request_scroll(&app.ctx, commander::SCROLL_ID, list_height);
+                    crate::ux_side::set_forced(vec![(commander::SCROLL_ID.to_owned(), Interaction { hovered: true, ..Interaction::default() })]);
+                }
+                "65" => c.query = "agent".into(),
+                "65@empty" => c.query = "zzzzxxxxx".into(),
+                "66@back-hover" => {
+                    crate::ux_side::set_forced(vec![("commander.back".to_owned(), Interaction { hovered: true, ..Interaction::default() })]);
+                }
+                "66@disabled" => {
+                    c.query = commander::rows(app, &c).into_iter().find_map(|row| match row {
+                        Row::Step(item) if item.reason.is_some() => Some(item.label),
+                        _ => None,
+                    }).expect("the demo model picker includes a disabled provider");
+                    let rows = commander::rows(app, &c);
+                    let view = yaac_core::commander::view(Some(Cmd::Model), &rows, &app.ui.bindings, true);
+                    if let Some(yaac_core::commander::Entry::Item { id, .. }) = view.entries.first() {
+                        crate::ux_side::set_forced(vec![(format!("menu.item.{id}"), Interaction { hovered: true, ..Interaction::default() })]);
+                    }
+                }
+                _ => {}
             }
             app.ui.commander = Some(c);
         }
-        "67" => {
-            // Settings → Keyboard (D131): Ctrl+K was pressed for the Commander, which Search
-            // threads has; the row asks to replace or cancel. Rename was moved to F6.
+        "67" | "67@min" | "67@column" | "67@capture" | "67@unbound" => {
             use yaac_core::commands::Cmd;
+            use yaac_core::keys::Chord;
             app.ui.settings = true;
             app.ui.settings_page = Page::Keyboard;
-            app.ui.bindings.assign(Cmd::Rename, yaac_core::keys::Chord::parse("F6").unwrap_or_else(|| yaac_core::keys::Chord::key(false, false, false, "F6")), false);
-            app.ui.set.keys.conflict = Some((Cmd::Commander, yaac_core::keys::Chord::key(true, false, false, "K"), Cmd::SearchThreads));
+            match id {
+                "67" => {
+                    app.ui.bindings.assign(Cmd::Rename, Chord::key(false, false, false, "F6"), false);
+                    app.ui.set.keys.conflict = Some((Cmd::Commander, Chord::key(true, false, false, "K"), Cmd::SearchThreads));
+                }
+                "67@capture" => app.ui.set.keys.recording = Some(Cmd::Commander),
+                "67@unbound" => {
+                    app.ui.bindings.clear(Cmd::Commander);
+                    app.ui.bindings.set_in_terminal(Cmd::SearchThreads, true);
+                }
+                _ => {}
+            }
         }
         "50" => {
             // Fast mode (D125): a worker running in it. The lightning toggle under the
@@ -1149,7 +2791,7 @@ git diff --check
             app.open(&threads::orchestrator(), None);
             app.ui.agents_width = yaac_core::prefs::AGENTS_MIN_WIDTH;
         }
-        "32" => {
+        "32" | "32i" | "32p" => {
             // The Add SSH server form with realistic long values: every field usable.
             app.ui.settings = true;
             app.ui.settings_page = Page::Targets;
@@ -1158,6 +2800,17 @@ git diff --check
             panel.host = "build-runner-07.eu-west.example.org".into();
             panel.user = "deploy".into();
             panel.port = "2222".into();
+            if id == "32i" {
+                panel.port = "70000".into();
+            } else if id == "32p" {
+                let mut scripted = ScriptedSsh::new(SshScript::Happy);
+                panel.setup = SshSetup::new(panel.conn(), STORY_NOW);
+                panel.setup.start(&mut scripted);
+                panel.setup.pump(&mut scripted);
+                panel.setup.confirm_host(&mut scripted);
+                // The probe is in flight. The demo app's backend has no queued response,
+                // so this frame settles without progressing to the password step.
+            }
             app.ui.set.ssh = Some(panel);
         }
         "31" => {
@@ -1256,7 +2909,7 @@ fn bang(app: &mut YaacApp, id: &str, play: &dyn Fn(&mut YaacApp, Scene)) {
 
 /// The side pane on Migrate auth module · orchestrator: New tab, Files, the app.rs diff and
 /// a page; `scene` is `<wide|narrow>-<browser|servers|empty|files|diff|many-tabs|full-chat|full-browser>`.
-fn pane(app: &mut YaacApp, scene: &str) {
+pub(crate) fn pane(app: &mut YaacApp, scene: &str) {
     use crate::file_pane::TabKind;
     use yaac_protocol::{FsTreeEntry, FsTreeEntryKind, FsTreeResult, GitFileStatus, PreviewPort};
     let (width, name) = scene.split_once('-').unwrap_or((scene, ""));
@@ -1384,7 +3037,7 @@ fn pane(app: &mut YaacApp, scene: &str) {
 
 /// A terminal scene: a session fed one of yaac-term's recorded fixtures (the same bytes the WPF
 /// renderer replays), pinned to the fixture's 69 × 28 grid.
-fn terminal(app: &mut YaacApp, scene: &str) {
+pub(crate) fn terminal(app: &mut YaacApp, scene: &str) {
     use crate::terminal::SessionState;
     let key = threads::orchestrator();
     app.open(&key, None);

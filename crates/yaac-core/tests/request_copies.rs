@@ -142,3 +142,18 @@ fn an_evicted_transcript_lets_go_of_its_subscription() {
     assert!(unsubscribed.contains(&keys[0].thread.as_str().to_owned()), "and let go: {unsubscribed:?}");
     assert!(!unsubscribed.contains(&keys[3].thread.as_str().to_owned()), "the open one is kept");
 }
+
+/// A copy's origin line is one run whose worker name is the link to the worker's thread.
+#[test]
+fn a_copys_origin_line_links_the_workers_name() {
+    let hub = DemoHub::new(Scenario::Fleet, NOW);
+    let mut client = Client::new(Box::new(hub.clone()), "origin", ClientId::new(DEMO_CLIENT));
+    settle(&mut client, &hub);
+    let worker = threads::index();
+    let line = copies::origin(&client.state, &worker);
+    let header = copies::header(&client.state, &worker);
+    assert_eq!(line.text, header.text());
+    assert!(line.text.starts_with("From "));
+    assert_eq!(&line.text[line.link.0.clone()], header.title);
+    assert_eq!(line.link.1, worker);
+}
