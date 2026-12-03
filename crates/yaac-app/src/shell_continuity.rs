@@ -312,3 +312,43 @@ fn the_hub_badge_switches_hub() {
     let got = tap(&mut app, row.center());
     assert!(got.iter().any(|a| matches!(a, Action::SelectHub(1))), "{got:?}");
 }
+
+/// An empty draft's Send is the disabled primary (the pressed plate, a muted label: ruling
+/// D1) and does nothing on a click or on Enter, as before the refresh.
+#[test]
+fn an_empty_drafts_send_is_the_disabled_primary() {
+    let ctx = egui::Context::default();
+    let mut app = app(&ctx);
+    let thread = threads::parser();
+    app.apply(vec![Action::Open(thread.clone())]);
+    app.client.state.drafts.entry(thread).or_default().text.clear();
+    settle(&ctx, &mut app);
+    // Find Send's label and the plate under it in what is painted.
+    let mut wf = eframe::Frame::_new_kittest();
+    let mut out = ctx.run_ui(RawInput { screen_rect: screen(), ..Default::default() }, |ui| eframe::App::ui(&mut app, ui, &mut wf));
+    out.textures_delta.clear();
+    let p = app.p;
+    let shapes: Vec<egui::Shape> = out.shapes.into_iter().map(|s| s.shape).collect();
+    let label = shapes.iter().find_map(|s| match s {
+        egui::Shape::Text(t) if t.galley.text() == "Send" => Some((t.pos, t.galley.rect.translate(t.pos.to_vec2()), t.fallback_color)),
+        _ => None,
+    }).expect("Send is drawn");
+    let (_, rect, color) = label;
+    let plate = shapes.iter().find_map(|s| match s {
+        egui::Shape::Rect(r) if r.rect.contains_rect(rect) && r.rect.height() <= 40.0 => Some(r.fill),
+        _ => None,
+    });
+    assert_eq!(plate, Some(p.pressed), "the disabled primary's plate");
+    assert_eq!(color, p.unavailable, "its label muted");
+    let n = app.ui.applied.len();
+    click(&ctx, &mut app, rect.center(), PointerButton::Primary);
+    assert!(!since(&app, n).iter().any(|a| matches!(a, Action::Send(_) | Action::SendNow(_))), "a click on it does nothing: {:?}", since(&app, n));
+    // Enter in the empty composer: nothing reaches the hub (an empty draft is not sent).
+    let starts = |app: &YaacApp| app.demo.as_ref().unwrap().requests().iter().filter(|(_, m, _)| m == "turn/start").count();
+    let before = starts(&app);
+    app.ui.focus_composer = true;
+    settle(&ctx, &mut app);
+    key(&ctx, &mut app, Key::Enter, Modifiers::NONE);
+    app.pump_demo();
+    assert_eq!(starts(&app), before, "Enter sends nothing");
+}

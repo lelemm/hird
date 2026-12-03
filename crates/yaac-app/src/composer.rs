@@ -649,7 +649,7 @@ pub(crate) fn bottom(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, k
                     }
                     if editing {
                         let can = app.client.state.queue_edits.get(key).is_some_and(|e| e.input().is_some());
-                        if composer_button(ui, &p, can, "Save", Some(queue_key), true).clicked() && can {
+                        if composer_button(ui, &p, true, "Save", Some(queue_key), can).clicked() && can {
                             actions.push(Action::Send(key.clone()));
                         }
                         if composer_button(ui, &p, false, "Cancel edit", None, true).on_hover_text("Leave it as it was (Esc)").clicked() {
@@ -663,7 +663,7 @@ pub(crate) fn bottom(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, k
                         if running && stop && composer_button(ui, &p, false, "Stop", None, true).on_hover_text("Stop the running turn; nothing is sent (Esc)").clicked() {
                             actions.push(Action::Stop(key.clone()));
                         }
-                        if composer_button(ui, &p, sh.ready, sh.run_label, Some(queue_key), true).on_hover_text(tip).clicked() && sh.ready {
+                        if composer_button(ui, &p, true, sh.run_label, Some(queue_key), sh.ready).on_hover_text(tip).clicked() && sh.ready {
                             *submit = Submit::Send;
                         }
                         return;
@@ -673,7 +673,7 @@ pub(crate) fn bottom(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, k
                         if sending {
                             composer_button(ui, &p, false, "Sending…", None, false);
                         } else {
-                            let r = composer_button(ui, &p, has && blocked.is_none(), "Send", Some("Enter"), true);
+                            let r = composer_button(ui, &p, true, "Send", Some("Enter"), has && blocked.is_none());
                             let r = match blocked.as_deref() {
                                 Some(why) if has => r.on_hover_text(why),
                                 _ => r,
@@ -693,7 +693,7 @@ pub(crate) fn bottom(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, k
                             }
                         }
                         let tip = "Delivered when the running turn ends";
-                        let r = composer_button(ui, &p, has && blocked.is_none(), "Queue", Some(queue_key), true);
+                        let r = composer_button(ui, &p, true, "Queue", Some(queue_key), has && blocked.is_none());
                         let r = match blocked.as_deref() {
                             Some(why) if has => r.on_hover_text(why),
                             _ => r.on_hover_text(tip),
@@ -1783,7 +1783,7 @@ pub(crate) fn draft_view(ui: &mut egui::Ui, app: &mut YaacApp, id: u64, actions:
                     if starting {
                         composer_button(ui, &p, false, "Starting…", None, false);
                     } else {
-                        let r = composer_button(ui, &p, has && why.is_none(), "Send", Some("Enter"), true);
+                        let r = composer_button(ui, &p, true, "Send", Some("Enter"), has && why.is_none());
                         let r = match why {
                             Some(w) if has => r.on_hover_text(w),
                             _ => r,
