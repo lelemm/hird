@@ -5,8 +5,9 @@
 //! A row's meta line is an ordered list of typed [`MetaItem`]s, each with its drop priority:
 //! while the line does not fit, the item with the lowest `drop` leaves first (whole items only;
 //! `None` never leaves); after the last droppable item has gone, the branch — the one
-//! free-text item — ellipsizes, and the title is cut only after that. Zero counts are never
-//! listed.
+//! free-text item — ellipsizes, never below [`BRANCH_MIN_CHARS`] characters and `…`; below
+//! that it leaves too, glyph and all (a glyph is never drawn with no text after it). Zero
+//! counts are never listed. [`fit`] does all of this from the renderer's widths.
 
 use serde::Serialize;
 
@@ -147,6 +148,9 @@ impl PrItem {
     }
 }
 
+/// The fewest characters of a branch shown before its `…`.
+pub const BRANCH_MIN_CHARS: usize = 6;
+
 /// What a meta item is.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase", tag = "type")]
@@ -159,7 +163,10 @@ pub enum MetaKind {
     Git { parts: Vec<GitPart> },
     /// The people glyph and the count.
     Workers { count: u32 },
+    /// The link (`#33290`); its state words are the next item.
     Pr(PrItem),
+    /// A pull request's state words after its link: `merged`, `draft · checks running`, `+1`.
+    PrState { text: String },
     Model { name: String },
     Target { name: String },
 }
@@ -220,7 +227,8 @@ pub struct RowView {
 
 /// A sidebar thread row of `section`. Meta line: provider glyph · branch · git summary · the
 /// pull request; the worker count at its end, under the trailing text. Narrow, the pull
-/// request leaves first, then the git summary; then the branch ellipsizes.
+/// request's state words leave first, then its number, then the git summary; then the branch
+/// ellipsizes.
 pub fn sidebar_row(state: &AppState, section: &Section, row: &ThreadRow) -> RowView {
     let trailing = match &row.right {
         RowRight::Age(a) => a.clone(),
@@ -237,10 +245,15 @@ pub fn sidebar_row(state: &AppState, section: &Section, row: &ThreadRow) -> RowV
             }
             let parts = git_parts(l);
             if !parts.is_empty() {
-                m.push(item(MetaKind::Git { parts }, Some(1)));
+                m.push(item(MetaKind::Git { parts }, Some(2)));
             }
             if let Some(pr) = pr {
-                m.push(item(MetaKind::Pr(pr), Some(0)));
+                // The pull request leaves first: its state words, then its number.
+                let tail = pr.tail();
+                m.push(item(MetaKind::Pr(pr), Some(1)));
+                if !tail.is_empty() {
+                    m.push(item(MetaKind::PrState { text: tail }, Some(0)));
+                }
             }
             (m, (l.workers > 0).then(|| item(MetaKind::Workers { count: l.workers }, None)))
         }
@@ -280,8 +293,8 @@ pub fn doing(row: &AgentRow) -> String {
 
 /// A Related-agents row at `now`. Line 1: title · state word + age; line 2: [`doing`]; meta
 /// line: provider glyph · branch · git summary · workers · the pull request · model · target.
-/// Narrow, the target leaves first, then the model, then the workers; then the branch
-/// ellipsizes; the title last.
+/// Narrow, the target leaves first, then the model, the workers, the pull request's state
+/// words (its number stays), the git summary; then the branch ellipsizes; the title last.
 pub fn agent_row(state: &AppState, row: &AgentRow, now: i64) -> RowView {
     let mut meta = vec![item(MetaKind::Provider { kind: row.kind.clone(), name: row.provider.clone() }, None)];
     if let Some(l) = &row.git {
@@ -290,14 +303,18 @@ pub fn agent_row(state: &AppState, row: &AgentRow, now: i64) -> RowView {
         }
         let parts = git_parts(l);
         if !parts.is_empty() {
-            meta.push(item(MetaKind::Git { parts }, None));
+            meta.push(item(MetaKind::Git { parts }, Some(4)));
         }
         if l.workers > 0 {
             meta.push(item(MetaKind::Workers { count: l.workers }, Some(2)));
         }
     }
     if let Some(pr) = row.open_key().and_then(|k| crate::pr::badge_of(state, k)).as_ref().and_then(PrItem::of) {
+        let tail = pr.tail();
         meta.push(item(MetaKind::Pr(pr), None));
+        if !tail.is_empty() {
+            meta.push(item(MetaKind::PrState { text: tail }, Some(3)));
+        }
     }
     if let Some(m) = row.model.as_ref().filter(|m| !m.is_empty()) {
         meta.push(item(MetaKind::Model { name: m.clone() }, Some(1)));
@@ -376,10 +393,19 @@ pub fn header(section: &Section, toggles: bool) -> Option<HeaderView> {
     })
 }
 
-/// The meta items kept in a line `room` wide, given each item's width (`width(item)`) and the
-/// gap between items: whole items leave by their drop priority, lowest first, while the line
-/// is too wide. The caller ellipsizes the branch with what is still over.
-pub fn fit(items: &[MetaItem], room: f32, gap: f32, width: impl Fn(&MetaItem) -> f32) -> Vec<bool> {
+/// How a meta line fits: the items kept, and how much the branch gives up.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Fit {
+    pub keep: Vec<bool>,
+    /// Width the branch's name gives up (it ellipsizes); 0 when it fits.
+    pub branch_cut: f32,
+}
+
+/// Fits a meta line `room` wide, given each item's width (`width(item)`), the gap between
+/// items, and the narrowest the branch may become (`branch_min`: its glyph, the gap, six
+/// characters and `…`). Whole items leave by their drop priority, lowest first, while the line
+/// is too wide; then the branch ellipsizes, down to `branch_min`; below that it leaves too.
+pub fn fit(items: &[MetaItem], room: f32, gap: f32, width: impl Fn(&MetaItem) -> f32, branch_min: f32) -> Fit {
     let mut keep = vec![true; items.len()];
     let total = |keep: &[bool]| -> f32 {
         let ws: Vec<f32> = items.iter().zip(keep).filter(|(_, k)| **k).map(|(it, _)| width(it)).collect();
@@ -393,7 +419,46 @@ pub fn fit(items: &[MetaItem], room: f32, gap: f32, width: impl Fn(&MetaItem) ->
         }
         keep[i] = false;
     }
-    keep
+    let mut branch_cut = 0.0;
+    let over = total(&keep) - room;
+    if over > 0.0
+        && let Some(b) = items.iter().position(|it| matches!(it.kind, MetaKind::Branch { .. }))
+        && keep[b]
+    {
+        let w = width(&items[b]);
+        if w - over >= branch_min.min(w) {
+            branch_cut = over;
+        } else {
+            keep[b] = false;
+        }
+    }
+    Fit { keep, branch_cut }
+}
+
+/// The first line of the dock's *Spawned by* section, one caption row: `Spawned by you`, or
+/// `Spawned by` and the parent as a link.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpawnedByView {
+    /// `Spawned by you`, or `Spawned by` before the link.
+    pub text: String,
+    /// The parent agent: its title (the link) and the thread it opens.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
+    #[serde(skip)]
+    pub key: Option<ThreadKey>,
+    /// `root: …` when the orchestration's root is not the parent (a second caption line).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub root: Option<String>,
+}
+
+/// The *Spawned by* line of a panel.
+pub fn spawned_by(panel: &crate::agents::AgentsPanel) -> SpawnedByView {
+    let root = panel.root.as_ref().map(|(t, _)| format!("root: {t}"));
+    match &panel.spawned_by {
+        crate::agents::SpawnedBy::You => SpawnedByView { text: "Spawned by you".into(), link: None, key: None, root },
+        crate::agents::SpawnedBy::Agent(p) => SpawnedByView { text: "Spawned by".into(), link: Some(p.title.clone()), key: p.open_key().cloned(), root },
+    }
 }
 
 #[cfg(test)]
@@ -417,12 +482,18 @@ mod tests {
             item(MetaKind::Model { name: "m".into() }, Some(1)),
             item(MetaKind::Target { name: "t".into() }, Some(0)),
         ];
-        assert_eq!(fit(&items, 1000.0, 8.0, widths), vec![true; 5]);
+        assert_eq!(fit(&items, 1000.0, 8.0, widths, 30.0).keep, vec![true; 5]);
         // A little too narrow: the target leaves.
         let all: f32 = items.iter().map(widths).sum::<f32>() + 8.0 * 4.0;
-        assert_eq!(fit(&items, all - 1.0, 8.0, widths), vec![true, true, true, true, false]);
-        // Very narrow: every droppable item leaves; the glyph and the branch stay.
-        assert_eq!(fit(&items, 10.0, 8.0, widths), vec![true, true, false, false, false]);
+        assert_eq!(fit(&items, all - 1.0, 8.0, widths, 30.0).keep, vec![true, true, true, true, false]);
+        // Narrower than the droppable items: they leave, then the branch ellipsizes (main is
+        // 40 wide: 12 + 8 + 40 = 60; at 55 it gives up 5).
+        let f = fit(&items, 55.0, 8.0, widths, 30.0);
+        assert_eq!(f.keep, vec![true, true, false, false, false]);
+        assert_eq!(f.branch_cut, 5.0);
+        // Narrower than the branch's minimum: it leaves, glyph and all.
+        let f = fit(&items, 30.0, 8.0, widths, 30.0);
+        assert_eq!(f.keep, vec![true, false, false, false, false]);
     }
 
     #[test]

@@ -2,7 +2,7 @@
 //! row, a Related-agents row and a group header.
 mod common;
 
-use common::{NOW, boot};
+use common::{NOW, boot, settle};
 use yaac_core::attention::{AttentionMap, Mark};
 use yaac_core::demo::threads;
 use yaac_core::row_view::{MetaKind, StateWord, agent_row, header, sidebar_row};
@@ -20,14 +20,17 @@ fn the_sidebar_row_puts_workers_at_the_end_and_drops_the_pull_request_and_git_fi
     assert!(v.meta.iter().all(|m| !matches!(m.kind, MetaKind::Workers { .. })), "workers are not inline in the sidebar");
     assert!(matches!(v.meta_trailing.as_ref().map(|m| &m.kind), Some(MetaKind::Workers { count: 3 })));
     let git = v.meta.iter().find(|m| matches!(m.kind, MetaKind::Git { .. })).expect("the orchestrator has changes");
-    assert_eq!(git.drop, Some(1));
+    assert_eq!(git.drop, Some(2));
     assert!(v.meta.iter().any(|m| matches!(m.kind, MetaKind::Branch { .. }) && m.drop.is_none()), "the branch ellipsizes, it never leaves");
     assert_eq!(v.state, None, "the sidebar has no state word");
 }
 
 #[test]
 fn an_agent_waiting_on_the_user_says_so_in_a_sentence_and_its_state_takes_its_tone() {
-    let (c, _) = boot();
+    let (mut c, hub) = boot();
+    let keys: Vec<_> = c.state.threads.keys().cloned().collect();
+    c.forge_visible(&keys, NOW);
+    settle(&mut c, &hub);
     let map = AttentionMap::compute(&c.state);
     let panel = yaac_core::agents::agents_panel(&c.state, &map, &threads::orchestrator()).expect("a panel");
     let row = panel.all().find(|r| r.key.as_ref() == Some(&threads::index())).expect("index-rebuild");
@@ -49,6 +52,10 @@ fn an_agent_waiting_on_the_user_says_so_in_a_sentence_and_its_state_takes_its_to
         })
         .collect();
     assert!(drops.contains(&("target".into(), Some(0))) && drops.contains(&("model".into(), Some(1))), "{drops:?}");
+    let pr = v.meta.iter().position(|m| matches!(m.kind, MetaKind::Pr(_))).expect("search-service's pull request");
+    assert_eq!(v.meta[pr].drop, None, "the number stays");
+    assert!(matches!(&v.meta[pr + 1].kind, MetaKind::PrState { text } if text == "merged") && v.meta[pr + 1].drop == Some(3));
+    assert!(v.meta.iter().any(|m| matches!(m.kind, MetaKind::Git { .. }) && m.drop == Some(4)));
     let json = serde_json::to_value(&v).expect("serializes");
     assert_eq!(json["lead"]["mark"], "running");
 }
@@ -66,4 +73,17 @@ fn a_header_says_its_count_only_while_folded_and_an_offline_target_offers_retry(
     assert!(offline.target.ends_with(" · offline"), "{}", offline.target);
     let json = serde_json::to_value(&h).expect("serializes");
     assert_eq!(json["name"], "Muted");
+}
+
+#[test]
+fn spawned_by_is_one_line() {
+    let (c, _) = boot();
+    let map = AttentionMap::compute(&c.state);
+    let p = yaac_core::agents::agents_panel(&c.state, &map, &threads::orchestrator()).expect("a panel");
+    let v = yaac_core::row_view::spawned_by(&p);
+    assert_eq!((v.text.as_str(), v.link.as_deref()), ("Spawned by you", None));
+    let p = yaac_core::agents::agents_panel(&c.state, &map, &threads::billing()).expect("a panel");
+    let v = yaac_core::row_view::spawned_by(&p);
+    assert_eq!((v.text.as_str(), v.link.as_deref()), ("Spawned by", Some("Migrate auth module · orchestrator")));
+    assert_eq!(v.key, Some(threads::orchestrator()));
 }
