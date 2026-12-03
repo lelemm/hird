@@ -1437,7 +1437,7 @@ mod tests {
             key(egui::Key::Escape),
             egui::Event::PointerMoved(pos2(10.0, 10.0)),
             egui::Event::Text("a".into()),
-            egui::Event::Ime(egui::ImeEvent::Preedit("k".into())),
+            egui::Event::Ime(egui::ImeEvent::Commit("k".into())),
             egui::Event::Copy,
             egui::Event::Paste("p".into()),
             egui::Event::PasteImage(image),
