@@ -95,25 +95,24 @@ pub(crate) fn poll_dock_hover(app: &mut YaacApp, ctx: &egui::Context) {
     }
 }
 
-/// A pill member: its provider's glyph; its state on the glyph's corner (needs you, waiting,
-/// background); the unread dot (U2) at its top right.
+/// A pill member: its provider glyph, the unseen outline, and one state badge.
 fn harness_icon(painter: &egui::Painter, c: egui::Pos2, d: f32, row: &AgentRow, p: &Palette) {
-    harness_mark(painter, c, d, row.kind.as_deref(), row.provider.as_deref(), row.finished, p);
     if row.display.unseen {
-        painter.circle_filled(c + vec2(d * 0.5, -d * 0.5), yaac_core::design::row::UNREAD_DOT / 2.0, p.unseen);
+        painter.circle_stroke(c, d * 0.62, Stroke::new(1.6, p.unseen));
     }
+    harness_mark(painter, c, d, row.kind.as_deref(), row.provider.as_deref(), row.finished, p);
     let corner_glyph = if row.display.attention.is_some() {
         Some((icon::NEEDS_YOU, p.failed))
     } else if row.display.mark == Mark::Background {
-        Some((icon::BACKGROUND, p.mark(Mark::Background)))
+        Some((icon::BACKGROUND, p.text))
     } else if row.display.mark == Mark::Waiting {
-        Some((icon::WAITING, p.mark(Mark::Waiting)))
+        Some((icon::WAITING, p.text))
     } else {
         None
     };
     if let Some((g, col)) = corner_glyph {
-        let corner = c + vec2(d * 0.38, d * 0.32);
-        let size = yaac_core::design::text::CAPTION.size;
+        let corner = c + vec2(d * 0.34, d * 0.34);
+        let size = text::UI.size;
         painter.circle_filled(corner, size / 2.0 + yaac_core::design::space::HAIR, p.raised);
         crate::ux::glyph(painter, corner, size, g, col);
     }
@@ -431,6 +430,16 @@ fn floating_at(ctx: &egui::Context, app: &mut YaacApp, thread: Rect, panel: &Age
                         for row in &c.rows {
                             let (_, r) = ui.allocate_space(vec2(32.0, PILL_ROW));
                             let resp = ui.interact(r, pill_row_id(icon), Sense::click());
+                            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, row.key.is_some(), &row.title));
+                            #[cfg(feature = "desktop")]
+                            ui.ctx().accesskit_node_builder(resp.id, |node| {
+                                let description = if row.display.unseen {
+                                    format!("{} · Unseen activity", row.display.mark.word())
+                                } else {
+                                    row.display.mark.word().to_owned()
+                                };
+                                node.set_description(description);
+                            });
                             if app.ui.pill_focus == Some(icon) {
                                 app.ui.pill_focus = None;
                                 resp.request_focus();
@@ -1176,6 +1185,67 @@ mod tests {
         out.textures_delta.clear();
         app.apply(actions);
         (app.ui.panel, out.viewport_output[&ViewportId::ROOT].repaint_delay)
+    }
+
+    #[test]
+    fn floating_pill_draws_the_marks_from_live_index_and_view_notifications() {
+        crate::anchors::enable(true);
+        let ctx = egui::Context::default();
+        let mut app = app(&ctx);
+        crate::screenshot::live_pill_notifications(&mut app);
+        let map = AttentionMap::compute(&app.client.state);
+        let root = app.client.state.selected_thread().unwrap();
+        let panel = agents_panel(&app.client.state, &map, root).unwrap();
+        let thread = Rect::from_min_max(pos2(280.0, 40.0), pos2(1280.0, 900.0));
+        let groups = docked_clusters(&panel);
+        let docked: Vec<_> = groups.iter().flat_map(|cluster| &cluster.rows).copied().collect();
+        let layout = pill(&panel, pill_cap_for(thread));
+        let rows: Vec<_> = layout.clusters.iter().flat_map(|cluster| &cluster.rows).copied().collect();
+        let expectations = [
+            ("live-unseen", Mark::Done, true, None),
+            ("live-approval", Mark::NeedsYou, false, Some(icon::NEEDS_YOU)),
+            ("live-waiting", Mark::Waiting, false, Some(icon::WAITING)),
+            ("live-background", Mark::Background, false, Some(icon::BACKGROUND)),
+            ("live-running", Mark::Running, false, None),
+            ("live-finished", Mark::Done, false, None),
+        ];
+        assert_eq!((rows.len(), docked.len()), (6, 6));
+        let mut frame = |time| ctx.run_ui(RawInput {
+            screen_rect: Some(Rect::from_min_max(Pos2::ZERO, thread.max)), time: Some(time), ..Default::default()
+        }, |ui| {
+            crate::anchors::clear(ui.ctx());
+            floating(ui.ctx(), &mut app, thread, &panel, &mut Vec::new());
+        });
+        for i in 0..8 {
+            frame(f64::from(i) * 0.1).textures_delta.clear();
+        }
+        let mut paint = frame(0.9);
+        paint.textures_delta.clear();
+        let anchors = crate::anchors::snapshot(&ctx);
+        let pill_layer = anchors["agents.floating.pill"].visual;
+        let p = app.p;
+        for (name, mark, unseen, corner) in expectations {
+            let index = rows.iter().position(|row| row.key.as_ref().unwrap().thread.as_str() == name).unwrap();
+            let row = rows[index];
+            assert_eq!((row.display.mark, row.display.unseen), (mark, unseen), "{name}");
+            assert_eq!(docked.iter().find(|r| r.key == row.key).unwrap().display, row.display);
+            let hit = anchors[&format!("agents.pill.row.{index}")].hit.unwrap();
+            assert!(pill_layer.contains_rect(hit));
+            let ring = paint.shapes.iter().any(|shape| match &shape.shape {
+                egui::Shape::Circle(circle) => circle.center == hit.center() && circle.stroke.color == p.unseen
+                    && circle.stroke.width > 0.0 && shape.clip_rect.contains_rect(circle.visual_bounding_rect()),
+                _ => false,
+            });
+            assert_eq!(ring, unseen, "{name} unseen outline at {hit:?}");
+            if let Some(corner) = corner {
+                assert!(paint.shapes.iter().any(|shape| match &shape.shape {
+                    egui::Shape::Text(text) => text.galley.text() == corner.to_string()
+                        && hit.contains(text.visual_bounding_rect().center())
+                        && shape.clip_rect.contains_rect(text.visual_bounding_rect()),
+                    _ => false,
+                }), "{name} visible corner glyph");
+            }
+        }
     }
 
     #[test]

@@ -23,6 +23,7 @@ mod discovery;
 
 /// The screens, by brief number and file name.
 pub(crate) const SCREENS: &[(&str, &str)] = &[
+    ("feedback-1280-live-pill", "worker-states"),
     ("feedback-1920-request", "chat-width"),
     ("feedback-2560-request", "chat-width"),
     ("feedback-1920-markup", "chat-width"),
@@ -621,6 +622,7 @@ pub(crate) struct Shots {
     waiting: bool,
     image: Arc<Mutex<Option<Arc<ColorImage>>>>,
     display_before_fixture: Option<crate::display::DisplayState>,
+    theme: Option<yaac_core::themes::Theme>,
     /// Files written.
     pub written: Vec<PathBuf>,
 }
@@ -652,7 +654,13 @@ impl Shots {
             }
         }
         crate::anchors::enable(true);
-        Self { dir, jobs, cur: 0, frame: 0, started: 0.0, waiting: false, image: Arc::default(), display_before_fixture: None, written: Vec::new() }
+        Self { dir, jobs, cur: 0, frame: 0, started: 0.0, waiting: false, image: Arc::default(), display_before_fixture: None, theme: None, written: Vec::new() }
+    }
+
+    pub(crate) fn with_theme(mut self, theme: yaac_core::themes::Theme) -> Self {
+        self.jobs.retain(|(_, _, dark)| *dark);
+        self.theme = Some(theme);
+        self
     }
 
     #[cfg(feature = "wgpu")]
@@ -683,7 +691,7 @@ impl Shots {
         if self.waiting {
             let img = self.image.lock().ok().and_then(|mut g| g.take());
             if let Some(img) = img {
-                let theme = if dark { "dark" } else { "light" };
+                let theme = if self.theme.is_some() { "custom" } else if dark { "dark" } else { "light" };
                 let sheet = id.starts_with("ux-states-");
                 let file = match id.strip_prefix("pane-").or_else(|| id.strip_prefix("term-")) {
                     Some(scene) => self.dir.join(format!("{theme}-{scene}.png")),
@@ -757,7 +765,12 @@ impl Shots {
             // 960 × 720 points and the picture is cropped to it.
             app.ui.layout_size = scene_size(id).filter(|_| !matches!(id, "64@min" | "49@min-language" | "d-inbox-many@min" | "d-inbox-many28@min" | "d-inbox-long@min") && !shell_e_min(id) && !discovery::at_min(id)).map(egui::Vec2::from);
             app.ui.theme = if dark { ThemeChoice::Dark } else { ThemeChoice::Light };
-            if id == "settings-appearance@custom" {
+            if let Some(theme) = &self.theme {
+                let themes = Arc::make_mut(&mut app.ui.themes);
+                themes.selected = theme.name.clone();
+                themes.entries.insert(theme.name.clone(), theme.clone());
+                app.ui.theme = ThemeChoice::Custom;
+            } else if id == "settings-appearance@custom" {
                 app.ui.theme = ThemeChoice::Custom;
             }
             app.applied = None;
@@ -780,6 +793,12 @@ impl Shots {
 }
 
 pub(crate) fn setup(app: &mut YaacApp, id: &str) {
+    if id == "feedback-1280-live-pill" {
+        setup(app, "02");
+        live_pill_notifications(app);
+        app.ui.layout_size = scene_size(id).map(Into::into);
+        return;
+    }
     if let Some((_, case)) = id.strip_prefix("feedback-").and_then(|scene| scene.split_once('-')) {
         let base = match case {
             "request" => "25@budget",
@@ -1072,6 +1091,79 @@ pub(crate) fn setup(app: &mut YaacApp, id: &str) {
         }
         _ => {}
     }
+}
+
+/// A connected target delivering its index changes and view state over the hub link.
+/// Worker transcripts are deliberately absent, as they are when opening a live root.
+pub(crate) fn live_pill_notifications(app: &mut YaacApp) {
+    use std::collections::VecDeque;
+    use yaac_protocol::{Control, RunningCommand, SyncToken, ThreadState, ThreadUpdatedParams};
+    use yaac_protocol::attach::{RoutedNotification, names};
+    use yaac_protocol::rpc::Message;
+    use yaac_core::link::HubLink;
+    use serde_json::json;
+
+    struct Replay(VecDeque<Message>);
+    impl HubLink for Replay {
+        fn send(&mut self, _: Message) {}
+        fn poll(&mut self) -> Option<Message> { self.0.pop_front() }
+    }
+
+    let root = threads::orchestrator();
+    let parent = app.client.state.summary(&root).expect("live fixture parent").clone();
+    let rows = [
+        ("unseen", ThreadState::Done),
+        ("approval", ThreadState::NeedsAttention),
+        ("waiting", ThreadState::Waiting),
+        ("background", ThreadState::Idle),
+        ("running", ThreadState::Running),
+        ("finished", ThreadState::Done),
+    ];
+    let time = yaac_core::time::timestamp(app.now());
+    let mut stream = VecDeque::new();
+    for (label, state) in rows {
+        let mut summary = parent.clone();
+        summary.id = yaac_protocol::ThreadId::new(format!("live-{label}"));
+        summary.title = format!("Live {label} worker");
+        summary.created_at = time.clone();
+        summary.updated_at = time.clone();
+        summary.control = Control::Mine;
+        summary.spawned_by = Some(root.address());
+        summary.root = Some(root.address());
+        summary.linked_children = None;
+        summary.children = 0;
+        summary.peers = 0;
+        summary.state = state;
+        summary.turn_active = Some(label == "approval" || label == "running");
+        summary.running_commands = (label == "background").then(|| vec![RunningCommand {
+            id: "background-fixture".into(), command: "npm run dev".into(),
+            observed_at: time.clone(), can_stop: true, controller: None,
+        }]);
+        let change = ThreadUpdatedParams { thread: summary, token: SyncToken::new(format!("live-{label}")) };
+        let note = RoutedNotification {
+            target: root.target.clone(),
+            method: yaac_protocol::methods::names::THREAD_UPDATED.to_owned(),
+            params: serde_json::to_value(change).unwrap(),
+        };
+        stream.push_back(Message::notification(names::NOTIFICATION, serde_json::to_value(note).unwrap()));
+    }
+    stream.push_back(Message::notification(yaac_core::client::hub_names::VIEW_CHANGED, json!({
+        "threads": [{ "target": root.target, "threadId": "live-unseen", "unseen": true }]
+    })));
+    let mut state = std::mem::take(&mut app.client.state);
+    state.threads.retain(|key, _| key == &root);
+    state.transcripts.clear();
+    state.hints.clear();
+    state.view.clear();
+    state.budgets.clear();
+    if let Some(target) = state.targets.iter_mut().find(|target| target.entry.id == root.target) {
+        // A live index refresh already completed on this connection.
+        target.commands_current = true;
+    }
+    app.client = yaac_core::client::Client::new(Box::new(Replay(stream)), crate::BUILD, yaac_protocol::ClientId::new("live-pill-review"));
+    app.client.state = state;
+    app.pump_demo();
+    app.ui.panel = PanelMode::Pill;
 }
 
 fn demo_update_offer(app: &mut YaacApp, id: &str) {

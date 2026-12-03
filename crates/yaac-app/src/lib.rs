@@ -294,9 +294,23 @@ fn run_window(args: &[String]) -> ExitCode {
             &output, theme_file.as_deref(), theme, renderer_arg.as_deref(),
         );
     }
+    let screenshot_theme = match theme_file.as_deref().filter(|_| shots_dir.is_some()) {
+        Some(path) => match std::fs::read(path).map_err(|error| error.to_string()).and_then(|bytes| yaac_core::themes::Theme::parse(&bytes)) {
+            Ok(theme) => Some(theme),
+            Err(error) => {
+                eprintln!("YAAC: screenshot theme {}: {error}", path.display());
+                return ExitCode::FAILURE;
+            }
+        },
+        None => None,
+    };
     let shots = shots_dir.map(|d| {
         let _ = std::fs::create_dir_all(&d);
-        screenshot::Shots::new(d, only.as_deref())
+        let shots = screenshot::Shots::new(d, only.as_deref());
+        match screenshot_theme {
+            Some(theme) => shots.with_theme(theme),
+            None => shots,
+        }
     });
     if shots.is_some() && demo.is_none() {
         demo = Some(Scenario::Fleet);
