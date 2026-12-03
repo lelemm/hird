@@ -822,7 +822,10 @@ fn flow_view(app: &YaacApp) -> Option<Flow> {
                 host: &panel.host,
                 port: &panel.port,
                 method: panel.method,
-                password_revealed: panel.show,
+                credential_revealed: match panel.method {
+                    SignInMethod::Password => panel.show,
+                    SignInMethod::KeyFile => panel.show_passphrase,
+                },
                 local_key_picker: local_key_picker(app),
             },
         ));
@@ -1149,9 +1152,15 @@ fn flow_fields<'a>(
             FieldId::Password => {
                 secret_field(ui, p, prefix, f, width, &mut panel.password, panel.show)
             }
-            FieldId::Passphrase => {
-                secret_field(ui, p, prefix, f, width, &mut panel.passphrase, false)
-            }
+            FieldId::Passphrase => secret_field(
+                ui,
+                p,
+                prefix,
+                f,
+                width,
+                &mut panel.passphrase,
+                panel.show_passphrase,
+            ),
             FieldId::Distro => unreachable!("SSH fields do not bind the distro"),
         };
         if *focus {
@@ -1182,7 +1191,8 @@ fn flow_fields<'a>(
             if let Some(action) = flow.actions.iter().find(|a| {
                 matches!(
                     (f.id, a.id),
-                    (FieldId::Password, ActionId::Reveal) | (FieldId::KeyPath, ActionId::Browse)
+                    (FieldId::Password | FieldId::Passphrase, ActionId::Reveal)
+                        | (FieldId::KeyPath, ActionId::Browse)
                 )
             }) {
                 let action_width = ux::button_size(ui, &button_text(action)).x;
@@ -1472,7 +1482,10 @@ fn apply_flow(
                 A::ConfirmHost => panel.setup.confirm_host(app.ssh.as_mut()),
                 A::Password => panel.method = SignInMethod::Password,
                 A::KeyFile => panel.method = SignInMethod::KeyFile,
-                A::Reveal => panel.show = !panel.show,
+                A::Reveal => match panel.method {
+                    SignInMethod::Password => panel.show = !panel.show,
+                    SignInMethod::KeyFile => panel.show_passphrase = !panel.show_passphrase,
+                },
                 A::Browse if panel.key_picker.is_none() => {
                     let (tx, rx) = mpsc::channel();
                     panel.key_picker = Some(rx);
@@ -1495,6 +1508,7 @@ fn apply_flow(
                         },
                     };
                     panel.show = false;
+                    panel.show_passphrase = false;
                     panel.setup.sign_in(app.ssh.as_mut(), credential);
                 }
                 A::TryAgain => panel.setup.try_again(),

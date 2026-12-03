@@ -28,6 +28,7 @@ pub(crate) struct SshPanel {
     pub method: SignInMethod,
     pub password: Secret,
     pub show: bool,
+    show_passphrase: bool,
     pub key_path: String,
     pub passphrase: Secret,
     /// Set up again an existing connection (its row's "Set up…").
@@ -60,6 +61,7 @@ impl SshPanel {
             method: SignInMethod::Password,
             password: Secret::new(),
             show: false,
+            show_passphrase: false,
             key_path: String::new(),
             passphrase: Secret::new(),
             existing: id,

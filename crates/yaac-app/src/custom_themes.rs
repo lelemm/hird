@@ -55,9 +55,7 @@ impl Palette {
         let raised = self.on_raised();
         let rgb = |c: Color32| u32::from_be_bytes([0, c.r(), c.g(), c.b()]);
         let mut v = json!({"dark":self.dark,"YaacCanvas":rgb(self.bg),"YaacPanel":rgb(self.panel),"YaacCard":rgb(self.raised),
-        "YaacRaised":rgb(self.raised),"YaacInput":rgb(self.faint),"YaacCode":rgb(self.code_bg),
-        "YaacPanelInput":rgb(panel.faint),"YaacPanelCode":rgb(panel.code_bg),
-        "YaacRaisedInput":rgb(raised.faint),"YaacRaisedCode":rgb(raised.code_bg),"YaacRule":rgb(self.border),"YaacText":rgb(self.text),
+        "YaacRaised":rgb(self.raised),"YaacInput":rgb(self.faint),"YaacRule":rgb(self.border),"YaacText":rgb(self.text),
         "YaacMuted":rgb(self.text2),"YaacUnavailable":rgb(self.unavailable),"YaacAccent":rgb(self.primary),"YaacOnAccent":rgb(self.on_primary),"YaacLink":rgb(self.text),
         "YaacSelected":rgb(self.selected),"YaacHover":rgb(self.hover),"YaacPressed":rgb(self.pressed),"YaacSelectedHover":rgb(self.selected_hover),"YaacAccentHover":rgb(self.primary_hover),"YaacAccentPressed":rgb(self.primary_pressed),"YaacMulti":rgb(self.multi),"YaacFocus":rgb(self.focus),"YaacUnseen":rgb(self.unseen),"YaacWarning":rgb(self.needs),"YaacFailure":rgb(self.failed),
         "YaacSuccess":rgb(self.done),"YaacUser":rgb(self.user_bg),"YaacFast":rgb(self.fast),"YaacUltrafast":rgb(self.ultrafast),"YaacShell":rgb(self.shell),
@@ -68,6 +66,13 @@ impl Palette {
         // The filled danger button's fill states and ink.
         for (k, c) in [("YaacFailureHover", self.failed_hover), ("YaacFailurePressed", self.failed_pressed), ("YaacOnFailure", self.on_failed), ("YaacRaisedHover", self.raised_hover), ("YaacRaisedPressed", self.raised_pressed)] {
             v[k] = json!(rgb(c));
+        }
+        for (name, fill) in [
+            ("YaacCode", self.code_bg),
+            ("YaacPanelInput", panel.faint), ("YaacPanelCode", panel.code_bg),
+            ("YaacRaisedInput", raised.faint), ("YaacRaisedCode", raised.code_bg),
+        ] {
+            v[name] = json!(rgb(fill));
         }
         v
     }

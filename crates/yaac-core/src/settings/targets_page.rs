@@ -835,7 +835,7 @@ pub struct SetupInput<'a> {
     pub host: &'a str,
     pub port: &'a str,
     pub method: SignInMethod,
-    pub password_revealed: bool,
+    pub credential_revealed: bool,
     pub local_key_picker: bool,
 }
 
@@ -901,7 +901,7 @@ pub fn setup_flow(setup: &SshSetup, input: SetupInput<'_>) -> Flow {
                     flow.fields = vec![field];
                     flow.actions.push(ActionView::new(
                         A::Reveal,
-                        if input.password_revealed {
+                        if input.credential_revealed {
                             "Hide"
                         } else {
                             "Show"
@@ -921,6 +921,14 @@ pub fn setup_flow(setup: &SshSetup, input: SetupInput<'_>) -> Flow {
                         "YAAC uses the file and passphrase once to install its own key.".into(),
                     );
                     flow.fields = vec![key, passphrase];
+                    flow.actions.push(ActionView::new(
+                        A::Reveal,
+                        if input.credential_revealed {
+                            "Hide"
+                        } else {
+                            "Show"
+                        },
+                    ));
                 }
             }
             if let Some(error) = error {
@@ -1125,7 +1133,7 @@ mod tests {
             host: "dev.example",
             port: "0",
             method: SignInMethod::Password,
-            password_revealed: false,
+            credential_revealed: false,
             local_key_picker: false,
         };
         let form = setup_flow(&setup, input());
@@ -1160,7 +1168,7 @@ mod tests {
             host: "dev.example",
             port: "22",
             method: SignInMethod::Password,
-            password_revealed: false,
+            credential_revealed: false,
             local_key_picker: false,
         };
         assert_eq!(setup_flow(&setup, input()).step, Step::Progress);
