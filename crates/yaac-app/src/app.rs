@@ -4614,7 +4614,7 @@ pub(crate) mod tests {
     }
 
     /// A sidebar row's menu, opened by a right-click at the click point, is driven by the keys
-    /// (the shared menu keyboard): Down twice from the top is Rename, Enter opens it; Esc on a
+    /// (the shared menu keyboard): it opens on its first row, Down is Rename, Enter opens it; Esc on a
     /// menu closes it without acting.
     #[test]
     fn a_row_menu_opened_by_right_click_runs_rename_from_the_keyboard() {
@@ -4632,7 +4632,7 @@ pub(crate) mod tests {
         assert_eq!(app.ui.menu, None, "Esc closes the menu");
         assert!(app.ui.rename.is_none());
         click_row(&ctx, &mut app, &ci, egui::PointerButton::Secondary, Modifiers::NONE);
-        keys(&ctx, &mut app, vec![press(Key::ArrowDown, Modifiers::NONE)]);
+        // It opens with the cursor on its first row (Copy thread ID): Down is Rename.
         keys(&ctx, &mut app, vec![press(Key::ArrowDown, Modifiers::NONE)]);
         keys(&ctx, &mut app, vec![press(Key::Enter, Modifiers::NONE)]);
         assert_eq!(app.ui.rename.as_ref().map(|(k, _)| k), Some(&ci), "Rename for CI integration");

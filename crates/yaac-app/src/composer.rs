@@ -148,7 +148,8 @@ fn text_box(ui: &mut egui::Ui, text: &mut String, id: egui::Id, placeholder: &st
     let te = egui::TextEdit::multiline(text)
         .id(id)
         .frame(egui::Frame::NONE)
-        .hint_text(placeholder)
+        // The placeholder in the text's own role (message 15/22), secondary.
+        .hint_text(egui::RichText::new(placeholder).font(font.clone()).color(p.text2))
         .font(font)
         .desired_rows(rows)
         .min_size(egui::vec2(0.0, row_h * rows as f32))
