@@ -674,9 +674,20 @@ pub fn holds(item: &Item, line: &ActivityLine) -> Option<String> {
     Some("Details".to_owned())
 }
 
+/// What a step holds when nothing more specific can be said.
+pub const GENERIC_HOLDS: &str = "Details";
+
 /// The label at the end of a step: what it holds while closed, `Hide` while open.
 pub fn step_label(holds: &str, open: bool) -> &str {
     if open { "Hide" } else { holds }
+}
+
+/// The label a step shows now: as [`step_label`], except that the generic `Details` shows
+/// only while the row is under the pointer or has keyboard focus (`active`); its width stays
+/// reserved, so nothing moves. A named label (`14 lines`, `reasoning`, `diff`) and `Hide`
+/// always show.
+pub fn step_label_at(holds: &str, open: bool, active: bool) -> Option<&str> {
+    if !open && holds == GENERIC_HOLDS && !active { None } else { Some(step_label(holds, open)) }
 }
 
 /// The original Markdown of a thought with text.
@@ -811,6 +822,10 @@ mod tests {
         assert_eq!(holds(&item(ItemBody::ToolCall(tc)), &line(LineMark::Tool, None)).as_deref(), Some("Details"));
         assert_eq!(step_label("14 lines", false), "14 lines");
         assert_eq!(step_label("14 lines", true), "Hide");
+        assert_eq!(step_label_at("Details", false, false), None);
+        assert_eq!(step_label_at("Details", false, true), Some("Details"));
+        assert_eq!(step_label_at("Details", true, false), Some("Hide"));
+        assert_eq!(step_label_at("14 lines", false, false), Some("14 lines"));
     }
 
     #[test]

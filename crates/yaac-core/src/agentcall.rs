@@ -84,9 +84,10 @@ impl CallLine {
             }
             text.push_str(&self.after);
         }
+        // A failure's reason is the open body's (one error summary); the line says "failed".
         if let Some(s) = self.status.as_ref().filter(|s| !s.is_empty()) {
             text.push_str(" · ");
-            text.push_str(s);
+            text.push_str(if s.starts_with("failed") { "failed" } else { s });
         }
         (text.trim().to_owned(), link)
     }
@@ -498,5 +499,7 @@ mod one_line_tests {
         assert_eq!(l.body(), ["billing-service · devbox", "search-service · devbox", "index · devbox", "\u{201c}billing is merged\u{201d}"]);
         let l = CallLine { lead: "Waiting for".into(), pills: vec![pill("search-service")], after: "…".into(), preview: None, meta: None, status: None };
         assert_eq!(l.one_line().0, "Waiting for search-service…");
+        let l = CallLine { lead: String::new(), pills: vec![pill("billing-service")], after: String::new(), preview: None, meta: None, status: Some("failed · thread not found".into()) };
+        assert_eq!(l.one_line().0, "billing-service · failed");
     }
 }
