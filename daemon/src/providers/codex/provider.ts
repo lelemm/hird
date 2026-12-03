@@ -247,6 +247,8 @@ interface ThreadState {
   nativeEnded?: TurnId;
   /** This subscription has not recovered the native history ahead of its ending. */
   historyPending?: boolean;
+  historyPage?: { connection: CodexConnection; turn: TurnId; cursor: string };
+  historyRead?: { connection: CodexConnection; turn: TurnId; work: Promise<boolean> };
   /** A running history page carried provisional items that need a final reread. */
   recoveredWhileActive?: TurnId;
   /** Another client drove this thread; cleared only when Codex unloads it. */
@@ -690,10 +692,46 @@ export class CodexProvider implements HarnessProvider {
   }
 
   /** Re-read authoritative items before releasing a retained terminal observation. */
-  private async recoverTurnHistory(conn: CodexConnection, st: ThreadState, turnId: TurnId): Promise<boolean> {
-    const page = (await conn.request("thread/turns/list", { threadId: st.native, limit: 5, sortDirection: "desc", itemsView: "full" })) as Paged<Turn>;
-    this.connectionStore(conn);
-    const turn = page.data.find((item) => item.id === turnId);
+  private recoverTurnHistory(conn: CodexConnection, st: ThreadState, turnId: TurnId): Promise<boolean> {
+    const current = st.historyRead;
+    if (current?.connection === conn && current.turn === turnId) return current.work;
+    const work = this.readRetainedTurn(conn, st, turnId).finally(() => {
+      if (st.historyRead?.work === work) delete st.historyRead;
+    });
+    st.historyRead = { connection: conn, turn: turnId, work };
+    return work;
+  }
+
+  private async readRetainedTurn(conn: CodexConnection, st: ThreadState, turnId: TurnId): Promise<boolean> {
+    const store = this.connectionStore(conn);
+    const verify = () => {
+      this.connectionStore(conn, store ?? undefined);
+      if (this.threads.get(st.native) !== st || (st.ownTurn ?? st.foreignTurn) !== turnId) {
+        throw new Error("the Codex turn changed during history recovery");
+      }
+    };
+    const checkpoint = st.historyPage;
+    let cursor = checkpoint?.connection === conn && checkpoint.turn === turnId ? checkpoint.cursor : null;
+    delete st.historyPage;
+    let turn: Turn | undefined;
+    for (let remaining = 4; remaining > 0; remaining -= 1) {
+      verify();
+      const page = (await conn.request("thread/turns/list", {
+        threadId: st.native, limit: 5, sortDirection: "desc", itemsView: "full",
+        ...(cursor ? { cursor } : {}),
+      }, 4000)) as Paged<Turn>;
+      verify();
+      turn = page.data.find((item) => item.id === turnId);
+      if (turn || !page.nextCursor || page.nextCursor === cursor) {
+        cursor = null;
+        break;
+      }
+      cursor = page.nextCursor;
+    }
+    if (!turn && cursor) {
+      st.historyPage = { connection: conn, turn: turnId, cursor };
+      return false;
+    }
     if (!turn || ((st.nativeEnded === turnId || !this.isActive(st.status)) && turn.status === "inProgress")) {
       this.ctx.log(`could not verify the retained history of Codex turn ${turnId}`);
       return false;
@@ -701,7 +739,7 @@ export class CodexProvider implements HarnessProvider {
     const ended = turn.status !== "inProgress";
     for (const raw of turn.items ?? []) {
       if (raw.type === "userMessage" || isYaacPeerOutput(raw)) continue;
-      this.connectionStore(conn);
+      verify();
       let resolve!: (ok: boolean) => void;
       const journaled = new Promise<boolean>((done) => { resolve = done; });
       const event = {
@@ -711,7 +749,7 @@ export class CodexProvider implements HarnessProvider {
       } as const;
       if (!this.emit(event) || (this.ctx.persistence && !await journaled)) return false;
     }
-    this.connectionStore(conn);
+    verify();
     st.historyPending = false;
     if (ended) {
       if (st.recoveredWhileActive === turnId) delete st.recoveredWhileActive;
@@ -1626,7 +1664,15 @@ export class CodexProvider implements HarnessProvider {
         recovery.ownTurn = recorded;
         recovery.nativeEnded = recorded;
         recovery.historyPending = true;
-        if (!await this.recoverTurnHistory(conn, recovery, recorded)) throw new Error("the Codex turn's completed history could not be recovered");
+        try {
+          if (!await this.recoverTurnHistory(conn, recovery, recorded)) {
+            throw new Error("the Codex turn's completed history could not be recovered");
+          }
+        } catch (error) {
+          this.resubscribe.add(thread);
+          this.scheduleReconnect();
+          throw error;
+        }
         const ending = recovery.finishing.get(recorded);
         if (ending && !await ending) throw new Error("the Codex turn's ending could not be recorded");
         // The history recovery commits the ending before clearing retained ownership.

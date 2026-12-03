@@ -346,7 +346,7 @@ test("a Codex peer follow-on waits for the previous turn's journal ending", asyn
 });
 
 test("refusing each Codex event boundary recovers the same final journal state", async () => {
-  const boundaries = ["turn start", "item start", "delta", "request raised", "request resolved", "item completion", "turn ending", "history read", "history unavailable", "stop before history"] as const;
+  const boundaries = ["turn start", "item start", "delta", "request raised", "request resolved", "item completion", "turn ending", "history read", "history unavailable", "history pagination", "stop before history", "cold history unavailable"] as const;
   type Boundary = typeof boundaries[number];
   async function run(pressure?: Boundary) {
     const home = tmpHome("cx-boundary-");
@@ -380,14 +380,22 @@ test("refusing each Codex event boundary recovers the same final journal state",
       };
       let holdNativeRead = pressure === "history read";
       let unavailable = pressure === "history unavailable";
-      fake.handlers.set("thread/turns/list", () => {
+      let unavailableReads = 0;
+      const cursors: (string | null)[] = [];
+      fake.handlers.set("thread/turns/list", (params) => {
+        const cursor = (params as { cursor?: string }).cursor ?? null;
+        cursors.push(cursor);
         if (holdNativeRead) {
           holdNativeRead = false;
           fill();
         }
         if (unavailable) {
           unavailable = false;
+          unavailableReads++;
           return { data: [], nextCursor: null };
+        }
+        if (pressure === "history pagination" && !active && cursor === null) {
+          return { data: [{ id: "other-turn", status: "completed", items: [] }], nextCursor: "later-page" };
         }
         return { data: [{ id: turn, status: active ? "inProgress" : "completed", items: itemPresent ? [item()] : [] }], nextCursor: null };
       });
@@ -406,14 +414,16 @@ test("refusing each Codex event boundary recovers the same final journal state",
       let journal = rt.journal!;
 
       const notify = (method: string, params: Record<string, unknown>) => fake.push({ method, params: { threadId: native, turnId: turn, ...params } });
+      const cold = pressure === "stop before history" || pressure === "cold history unavailable";
+      const recoverEnding = cold || pressure === "history read" || pressure === "history unavailable" || pressure === "history pagination";
       const emit = async (boundary: Boundary, action: () => void) => {
-        const refused = pressure === boundary || ((pressure === "history read" || pressure === "history unavailable" || pressure === "stop before history") && boundary === "turn ending");
+        const refused = pressure === boundary || (recoverEnding && boundary === "turn ending");
         const refusals = storage.inputLoad.refusals;
         if (refused) fill();
         action();
         if (!refused) return;
         await until(() => storage.inputLoad.refusals > refusals, `${boundary} to reach the capacity gate`);
-        if (pressure === "stop before history") return;
+        if (cold) return;
         release();
         if (pressure === "history read") {
           await until(() => storage.inputLoad.refusals > refusals + 1, "the first recovered item to reach the capacity gate");
@@ -444,7 +454,7 @@ test("refusing each Codex event boundary recovers the same final journal state",
         notify("serverRequest/resolved", { requestId: 81 });
       });
       await until(() => request.state === "resolved", "the confirmed request");
-      if (pressure !== "history read" && pressure !== "history unavailable" && pressure !== "stop before history") {
+      if (!recoverEnding) {
         const beforeCompletion = journal.headSeq;
         await emit("item completion", () => notify("item/completed", { item: item() }));
         await until(() => journal.headSeq > beforeCompletion, "the accepted item completion or recovered update");
@@ -453,11 +463,12 @@ test("refusing each Codex event boundary recovers the same final journal state",
         active = false;
         notify("turn/completed", { turn: { id: turn, status: "completed", items: [] } });
       });
-      if (pressure === "stop before history") {
+      if (cold) {
         await c.close();
         await d.stop("unrecovered native history");
         assert.equal(JSON.parse(fs.readFileSync(path.join(home, "state.json"), "utf8")).clean, false);
         release();
+        unavailable = pressure === "cold history unavailable";
         d = await startDaemon(home, options);
         c = await client(d);
         rt = d.core.thread(threadId)!;
@@ -465,6 +476,8 @@ test("refusing each Codex event boundary recovers the same final journal state",
       }
       await until(() => !rt.activeTurn, "the finished turn");
       if (pressure === "history unavailable") assert.equal(fake.requests("thread/resume").length - resumesBeforeStart, 1);
+      if (pressure === "history pagination") assert.ok(cursors.includes("later-page"));
+      if (pressure === "cold history unavailable") assert.equal(unavailableReads, 1);
       assert.equal(fake.requests("turn/start").length, 1);
       assert.equal(fake.replies.size, 0);
       const opening = journal.entries().filter(({ event }) => event.type === "turnStarted" && event.turnId === turn);

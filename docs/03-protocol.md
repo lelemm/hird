@@ -655,6 +655,10 @@ a client is attached. A journal position is a pair:
   prevents further appends to that journal until recovery. Operation records and durable
   thread snapshots likewise require the full bytes before their fsync can support a reply.
 
+When a Codex turn needs recovery, the daemon reads from the thread’s verified provider store.
+It can read more pages or retry an unavailable page in the background. The original turn
+stays open until the daemon can journal its recovered items and ending in order.
+
 ```
 UI:     thread/subscribe { threadId, epoch: 3, afterSeq: 398 }
 yaacd:  { mode: "replay", epoch: 3, fromSeq: 399, headSeq: 431, control: "free" }

@@ -229,6 +229,11 @@ All dated entries are from 2026-11-20.
   marker. A subsequent start changes journal epochs, and `yaacd load` shows whether the
   fence is pending or applied. Automatic detection of restores that preserve the inode
   identities is a later stage. **Confirmed (owner, 2026-12-03).**
+- **P556.** When a provider can have dropped events upstream during a sustained storage
+  outage, show “History may be incomplete since ‹time›” for the affected thread or provider
+  subscriptions, and offer to reread the history the provider still holds. Keep turns
+  running. Any questions or approvals the provider reissues still go through the normal
+  request and journal barriers. **Confirmed (owner, 2026-12-03).**
 
 **Proposed.** The hub checks for changed transcript cursors every five seconds and when a
 window unsubscribes or detaches. The store worker verifies these cursors after an SQLite WAL
