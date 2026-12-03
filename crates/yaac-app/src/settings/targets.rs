@@ -556,8 +556,8 @@ fn add_distro(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>, view: &
             focus
         });
     let focused = focus_before_escape(ui);
-    let panel = inline_plate(ui, &p, prefix, &view.title, |ui| {
-        distro_form(ui, &p, app, actions, view, prefix)
+    let panel = inline_plate(ui, &p, prefix, &view.title, |ui, p| {
+        distro_form(ui, p, app, actions, view, prefix)
     });
     let rect = panel.response.rect;
     let submitted = panel.inner;
@@ -944,7 +944,7 @@ fn inline_plate<R>(
     p: &Palette,
     id: &str,
     title: &str,
-    body: impl FnOnce(&mut Ui) -> R,
+    body: impl FnOnce(&mut Ui, &Palette) -> R,
 ) -> egui::InnerResponse<R> {
     let frame = egui::Frame::NONE
         .fill(p.panel)
@@ -952,7 +952,7 @@ fn inline_plate<R>(
         .inner_margin(egui::Margin::same(space::L as i8))
         .show(ui, |ui| {
             heading(ui, p, title, text::SECTION, &format!("{id}.title"));
-            body(ui)
+            body(ui, &p.on_panel())
         });
     ux_side::record_visible(
         ui,
@@ -988,15 +988,15 @@ fn inline_flow(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>, flow: 
     });
     let focused = focus_before_escape(ui);
     let mut activated = None;
-    let frame = inline_plate(ui, &p, &id, &flow.title, |ui| {
+    let frame = inline_plate(ui, p, &id, &flow.title, |ui, p| {
         if let Some(summary) = &flow.summary {
-            paragraph(ui, &p, summary, text::CAPTION);
+            paragraph(ui, p, summary, text::CAPTION);
         }
         let mut focus = focus_new && app.ui.set.target_confirmation.is_none();
         if !flow.statuses.is_empty() {
             ui.add_space(depth::DIALOG_GROUP_GAP);
             for status in &flow.statuses {
-                status_row(ui, &p, status);
+                status_row(ui, p, status);
             }
         }
         if !flow.choices.is_empty() {
@@ -1013,7 +1013,7 @@ fn inline_flow(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>, flow: 
                     if flow.selected == Some(choice.id) {
                         ui.painter().rect_filled(rect, radius::CONTROL, p.selected);
                     }
-                    let response = action_at(ui, &p, choice, &action_id, rect);
+                    let response = action_at(ui, p, choice, &action_id, rect);
                     if focus && flow.fields.is_empty() {
                         response.request_focus();
                         focus = false;
@@ -1027,7 +1027,7 @@ fn inline_flow(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>, flow: 
         if !flow.fields.is_empty() {
             ui.add_space(depth::DIALOG_GROUP_GAP);
             if let Some(panel) = &mut app.ui.set.ssh {
-                let enter = flow_fields(ui, &p, panel, flow, &id, &mut focus, &mut activated);
+                let enter = flow_fields(ui, p, panel, flow, &id, &mut focus, &mut activated);
                 if enter
                     && let Some(primary) = flow
                         .actions
@@ -1040,14 +1040,14 @@ fn inline_flow(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>, flow: 
         }
         if let Some(code) = &flow.code {
             ui.add_space(depth::DIALOG_GROUP_GAP);
-            paragraph(ui, &p, &code.label, text::CAPTION);
+            paragraph(ui, p, &code.label, text::CAPTION);
             ui.add_space(space::LABEL_GAP);
             let action = code.action.as_ref().filter(|action| action.enabled);
             let copy_id = action.map(|action| format!("{id}.action.{}", action.id.as_str()));
             let copy = action
                 .zip(copy_id.as_deref())
                 .map(|(action, anchor)| (anchor, action.label.as_str()));
-            let response = ux_dialog::wrapped_code(ui, &p, &format!("{id}.code"), &code.text, copy);
+            let response = ux_dialog::wrapped_code(ui, p, &format!("{id}.code"), &code.text, copy);
             if let (Some(action), Some(response)) = (action, response)
                 && response.clicked()
             {
@@ -1056,7 +1056,7 @@ fn inline_flow(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>, flow: 
         }
         if let Some(note) = &flow.note {
             ui.add_space(depth::DIALOG_GROUP_GAP);
-            paragraph(ui, &p, note, text::CAPTION);
+            paragraph(ui, p, note, text::CAPTION);
         }
         if flow
             .actions
@@ -1070,7 +1070,7 @@ fn inline_flow(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>, flow: 
                     .iter()
                     .filter(|action| !matches!(action.id, ActionId::Reveal | ActionId::Browse))
                 {
-                    let response = action_button(ui, &p, action, &id);
+                    let response = action_button(ui, p, action, &id);
                     if focus {
                         response.request_focus();
                         focus = false;
