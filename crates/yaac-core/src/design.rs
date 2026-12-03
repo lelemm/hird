@@ -170,6 +170,14 @@ pub mod depth {
     /// Inside a dialog: between groups of fields, and above the action row.
     pub const DIALOG_GROUP_GAP: f32 = 16.0;
     pub const DIALOG_ACTIONS_GAP: f32 = 24.0;
+    /// Between the paragraphs of a confirmation's prose.
+    pub const DIALOG_PROSE_GAP: f32 = 12.0;
+    /// A dialog card keeps this far from the window's edges (its max height is the window's
+    /// less twice this); beyond that its body scrolls.
+    pub const DIALOG_MARGIN: f32 = 24.0;
+    /// The most a dialog's revealed block (a transcript preview) is tall, padding included:
+    /// 8 mono lines; beyond that it scrolls.
+    pub const DIALOG_REVEAL: f32 = 184.0;
 }
 
 /// Controls.
@@ -286,6 +294,7 @@ pub fn metrics() -> Value {
             "scrimDark": depth::SCRIM.0, "scrimLight": depth::SCRIM.1, "dialogPad": depth::DIALOG_PAD,
             "dialogConfirm": depth::DIALOG_CONFIRM, "dialogForm": depth::DIALOG_FORM,
             "dialogGroupGap": depth::DIALOG_GROUP_GAP, "dialogActionsGap": depth::DIALOG_ACTIONS_GAP,
+            "dialogProseGap": depth::DIALOG_PROSE_GAP, "dialogMargin": depth::DIALOG_MARGIN, "dialogReveal": depth::DIALOG_REVEAL,
         },
         "control": {
             "height": control::HEIGHT, "padX": control::PAD_X, "heightSmall": control::HEIGHT_SMALL, "padXSmall": control::PAD_X_SMALL, "inputPadX": control::INPUT_PAD_X,
