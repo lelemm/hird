@@ -804,7 +804,13 @@ fn shell_unknown_request_check_latest_refreshes_the_thread_without_answering() {
     }).collect();
     assert_eq!(refreshed, [&thread]);
     app.pump_demo();
-    assert!(app.demo.as_ref().unwrap().requests().iter().skip(requests).all(|(_, method, _)| method != "request/respond"));
+    let calls = app.demo.as_ref().unwrap().requests();
+    let calls = &calls[requests..];
+    assert_eq!(calls.iter().filter(|(target, method, params)| {
+        method == "thread/subscribe" && target.as_ref() == Some(&thread.target)
+            && params["threadId"] == thread.thread.as_str()
+    }).count(), 1);
+    assert!(calls.iter().all(|(_, method, _)| method != "request/respond"));
 }
 
 #[test]
