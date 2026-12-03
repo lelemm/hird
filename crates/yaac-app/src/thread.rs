@@ -465,7 +465,7 @@ fn block_ident(b: &Block, t: &Transcript) -> u64 {
         other => other.map(|(id, _)| id).hash(h),
     };
     match b {
-        Block::User { index } | Block::Task { index } | Block::Prose { index } | Block::Card { index } | Block::Handoff { index } => id(*index, &mut h),
+        Block::User { index } | Block::Task { index } | Block::Prose { index } | Block::Card { index } | Block::Handoff { index } | Block::Compaction { index, .. } => id(*index, &mut h),
         Block::Run { lines } => {
             if let Some(l) = lines.first() {
                 l.id.hash(&mut h);
@@ -482,7 +482,7 @@ fn block_ident(b: &Block, t: &Transcript) -> u64 {
 
 fn block_items(b: &Block) -> Vec<usize> {
     match b {
-        Block::User { index } | Block::Task { index } | Block::Prose { index } | Block::Card { index } | Block::Handoff { index } => vec![*index],
+        Block::User { index } | Block::Task { index } | Block::Prose { index } | Block::Card { index } | Block::Handoff { index } | Block::Compaction { index, .. } => vec![*index],
         Block::Run { lines } => lines.iter().map(|l| l.index).collect(),
         Block::Copy { .. } | Block::Folded { .. } | Block::TurnChanges { .. } | Block::Worked { .. } => vec![],
     }
@@ -491,7 +491,7 @@ fn block_items(b: &Block) -> Vec<usize> {
 /// The unit a block's text belongs to, in reading order.
 fn block_unit(b: &Block, t: &Transcript) -> Unit {
     match b {
-        Block::User { index } | Block::Task { index } | Block::Prose { index } | Block::Card { index } | Block::Handoff { index } => Unit::new(*index, 0),
+        Block::User { index } | Block::Task { index } | Block::Prose { index } | Block::Card { index } | Block::Handoff { index } | Block::Compaction { index, .. } => Unit::new(*index, 0),
         Block::Run { lines } => lines.first().map_or(Unit::new(0, 0), |l| Unit::new(l.index, l.diff.map_or(0, |d| d.file))),
         Block::Copy { .. } => Unit::new(t.items().len(), 0),
         Block::Folded { first, .. } => Unit::new(t.index_of(first).unwrap_or(0), 0),
@@ -551,6 +551,20 @@ fn item_units(blocks: &[Block], t: &Transcript, index: usize) -> Vec<(Unit, Vec<
                     _ => Vec::new(),
                 };
                 out.push((Unit::new(index, 0), text));
+            }
+            Block::Compaction { index: i, summary } if *i == index => {
+                if let Some((label, _, _)) = yaac_core::activity::compaction(item) {
+                    let mut parts = vec![label.to_owned()];
+                    if let Some(line) = summary {
+                        parts.push(line.text.clone());
+                        if line.expanded && let ItemBody::Notice(notice) = &item.body
+                            && let Some(detail) = yaac_core::activity::notice_detail(notice)
+                        {
+                            parts.push(bounded(detail));
+                        }
+                    }
+                    out.push((Unit::new(index, 0), parts));
+                }
             }
             Block::Run { lines } => {
                 for l in lines.iter().filter(|l| l.index == index) {
@@ -620,6 +634,8 @@ fn guess(cache: &mut std::collections::HashMap<u64, (u64, f32, f32)>, ident: u64
         }
         Block::Folded { .. } | Block::TurnChanges { .. } | Block::Worked { .. } => return yaac_core::design::row::ACTIVITY,
         Block::Copy { .. } => return 60.0,
+        Block::Compaction { summary, .. } => return yaac_core::design::row::TWO
+            + summary.as_ref().map_or(0.0, |_| yaac_core::design::row::ACTIVITY),
         _ if flat => return 60.0,
         Block::User { index } | Block::Task { index } | Block::Prose { index } | Block::Handoff { index } | Block::Card { index } => *index,
     };
@@ -970,7 +986,7 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
                     Block::Worked { turn, .. } => step_counts.get(turn).copied().unwrap_or_default(),
                     _ => 0,
                 };
-                render_block(ui, View { p, state: &app.client.state, attention: map, ui: &mut app.ui, md: &mut app.md, images: &mut app.images }, key, t, b, unit, now, steps, &mut actions_local);
+                render_block(ui, View { p, state: &app.client.state, attention: map, ui: &mut app.ui, md: &mut app.md, images: &mut app.images }, key, t, b, unit, now, app.zone, steps, &mut actions_local);
             });
             let h = r.response.rect.height();
             if let Block::User { index } | Block::Task { index } | Block::Prose { index } | Block::Handoff { index } = b
@@ -1140,7 +1156,8 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
         } else {
             visible
         };
-        if let Some(item) = crate::timeline::show(ui, &mut app.ui.timeline, &p, key, rail_area, &entries, index, highlight, now, app.zone) {
+        let markers = timeline::markers(t, &entries, &bl);
+        if let Some(item) = crate::timeline::show(ui, &mut app.ui.timeline, &p, key, rail_area, &markers, highlight, now, app.zone) {
             if t.item(&item).is_none() {
                 actions.push(Action::FocusHistory(key.clone(), item.clone()));
             }
@@ -1441,7 +1458,7 @@ impl View<'_> {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn render_block(ui: &mut egui::Ui, mut v: View<'_>, key: &ThreadKey, t: &Transcript, b: &Block, unit: Unit, now: i64, steps: usize, actions: &mut Vec<Action>) {
+fn render_block(ui: &mut egui::Ui, mut v: View<'_>, key: &ThreadKey, t: &Transcript, b: &Block, unit: Unit, now: i64, zone: yaac_core::time::Zone, steps: usize, actions: &mut Vec<Action>) {
     let p = v.p;
     match b {
         Block::User { index } => {
@@ -1599,6 +1616,33 @@ fn render_block(ui: &mut egui::Ui, mut v: View<'_>, key: &ThreadKey, t: &Transcr
             ui.painter().hline(r.left()..=gx - 10.0, r.center().y, egui::Stroke::new(1.0, p.border));
             ui.painter().hline(gx + g.size().x + 10.0..=r.right(), r.center().y, egui::Stroke::new(1.0, p.border));
             ui.painter().galley(pos2(gx, r.center().y - g.size().y / 2.0), g, p.text2);
+        }
+        Block::Compaction { index, summary } => {
+            use yaac_core::design::{line, row, space, text};
+            let item = &t.items()[*index];
+            let Some((label, at, complete)) = yaac_core::activity::compaction(item) else { return };
+            let label = at.map_or_else(|| label.to_owned(), |at| format!("{label} · {}", yaac_core::time::message_time(now, at, zone)));
+            let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), row::TWO), Sense::hover());
+            let mut job = egui::text::LayoutJob::simple(label, theme::ui(text::CAPTION.size), p.text2, (rect.width() - 2.0 * space::M).max(0.0));
+            job.wrap.max_rows = 1;
+            let galley = ui.fonts_mut(|f| f.layout_job(job));
+            let text_rect = Rect::from_center_size(rect.center(), galley.size());
+            if complete {
+                let stroke = egui::Stroke::new(line::HAIRLINE, p.border);
+                for (left, right) in [(rect.left(), text_rect.left() - space::M), (text_rect.right() + space::M, rect.right())] {
+                    if left < right {
+                        ui.painter().hline(left..=right, rect.center().y, stroke);
+                    }
+                }
+            }
+            v.sel(unit).paint(ui, text_rect.min, galley, p.text2);
+            crate::ux_side::record_visible(ui, format!("transcript.compaction.{}", item.id), crate::anchors::Anchor {
+                visual: rect, hit: None, text: Some(text_rect),
+            });
+            if let Some(summary) = summary {
+                let gap = ui.spacing().item_spacing.y;
+                activity_line(ui, &mut v, key, t, summary, now, gap, actions);
+            }
         }
         Block::Run { lines } => {
             let prose_gap = ui.spacing().item_spacing.y;
@@ -2137,7 +2181,7 @@ fn activity_line(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, t: &Trans
         },
         actions,
     );
-    crate::anchors::record_visible(ui.ctx(), ui.clip_rect(), anchor, crate::anchors::Anchor { visual: resp.rect, hit: Some(resp.rect), text: None });
+    crate::anchors::record_visible(ui.ctx(), ui.clip_rect(), anchor, crate::anchors::Anchor { visual: resp.rect, hit: holds.as_ref().map(|_| resp.rect), text: None });
     // An item being gone to: where its row is inside its block (the first, for a diff's files).
     if ui.ctx().data(|d| d.get_temp::<yaac_protocol::ItemId>(pin_watch_id())).is_some_and(|w| w == l.id) {
         ui.ctx().data_mut(|d| {
@@ -2204,16 +2248,15 @@ fn activity_line(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, t: &Trans
         let mut sc = SelCx { ts: &mut v.ui.textsel, unit };
         match &item.body {
             ItemBody::ToolCall(tc) => {
-                // The line above already says it; repeat the title only when it says more.
-                if tc.title.replace('`', "").trim() != l.text.replace('`', "").trim() {
-                    markdown::show_inline(ui, &mut sc, &tc.title, &small, p.text2, false);
+                if let Some(command) = yaac_core::activity::command_detail(tc) {
+                    code_surface(ui, &mut sc, &p, &bounded(command), command, ui.scope_id().with(("in-copy", &item.id)));
                 }
                 if let Some(cwd) = &tc.cwd {
                     sc.text(ui, cwd.as_str(), small.clone(), p.text2);
                 }
-                if !tc.output.is_empty() {
-                    let out = bounded(&tc.output);
-                    code_surface(ui, &mut sc, &p, &out, &tc.output, ui.scope_id().with(("out-copy", &item.id)));
+                if let Some(output) = yaac_core::activity::tool_output_detail(tc) {
+                    let out = bounded(output);
+                    code_surface(ui, &mut sc, &p, &out, output, ui.scope_id().with(("out-copy", &item.id)));
                 }
                 if tc.output_truncated {
                     sc.text(ui, &format!("Output is longer ({} bytes); the rest is on the target.", tc.output_bytes.unwrap_or(0)), small.clone(), p.text2);
@@ -2302,9 +2345,14 @@ fn activity_line(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, t: &Trans
                 });
             }
             ItemBody::Notice(n) => {
-                sc.text(ui, &bounded(n.body.as_deref().unwrap_or(&n.text)), small.clone(), p.text2);
+                if let Some(detail) = yaac_core::activity::notice_detail(n) {
+                    sc.text(ui, &bounded(detail), small.clone(), p.text2);
+                }
             }
             ItemBody::Plan(pl) => {
+                if let Some(explanation) = &pl.explanation {
+                    sc.text(ui, explanation, small.clone(), p.text2);
+                }
                 for s in &pl.steps {
                     ui.horizontal(|ui| {
                         let m = if s.state == yaac_protocol::PlanStepState::Completed { Mark::Done } else { Mark::Idle };
@@ -2676,7 +2724,7 @@ mod tests {
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
             let view = View { p: Palette::DARK, state: &app.client.state, attention: &AttentionMap::compute(&app.client.state), ui: &mut app.ui, md: &mut app.md, images: &mut app.images };
             render_block(ui, view, &root, &app.client.state.transcripts[&root],
-                &Block::Copy { worker: worker.clone(), item: "i3".into() }, Unit::new(0, 0), 0, 0, &mut Vec::new());
+                &Block::Copy { worker: worker.clone(), item: "i3".into() }, Unit::new(0, 0), 0, app.zone, 0, &mut Vec::new());
         });
         output.textures_delta.clear();
         // The origin line, one run in three parts: the worker's name between them is its link.
@@ -2750,7 +2798,7 @@ mod tests {
                 ui.scope_builder(UiBuilder::new().max_rect(column), |ui| {
                     ui.set_width(column.width());
                     let view = View { p: Palette::DARK, state: &app.client.state, attention: &AttentionMap::compute(&app.client.state), ui: &mut app.ui, md: &mut app.md, images: &mut app.images };
-                    render_block(ui, view, &key, &app.client.state.transcripts[&key], &Block::Card { index }, Unit::new(0, 0), 0, 0, &mut Vec::new());
+                    render_block(ui, view, &key, &app.client.state.transcripts[&key], &Block::Card { index }, Unit::new(0, 0), 0, app.zone, 0, &mut Vec::new());
                     card = ui.min_rect();
                 });
             });
@@ -2795,7 +2843,7 @@ mod tests {
         let mut app = crate::app::tests::demo_app(&ctx);
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
             let view = View { p: Palette::DARK, state: &app.client.state, attention: &AttentionMap::compute(&app.client.state), ui: &mut app.ui, md: &mut app.md, images: &mut app.images };
-            render_block(ui, view, &threads::users(), &transcript, &Block::User { index: 0 }, Unit::new(0, 0), 0, 0, &mut Vec::new());
+            render_block(ui, view, &threads::users(), &transcript, &Block::User { index: 0 }, Unit::new(0, 0), 0, app.zone, 0, &mut Vec::new());
         });
         output.textures_delta.clear();
         assert!(output.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(line)

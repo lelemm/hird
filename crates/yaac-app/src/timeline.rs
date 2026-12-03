@@ -10,8 +10,8 @@ use crate::anchors::PopupSurface as _;
 use egui::{self, Rect, Sense, pos2, vec2};
 use yaac_core::ThreadKey;
 use yaac_core::time::Zone;
-use yaac_core::timeline::{self as tl, Entry};
-use yaac_protocol::{ItemId, TimelinePrompt};
+use yaac_core::timeline::{self as tl, Marker};
+use yaac_protocol::ItemId;
 
 use crate::app::YaacApp;
 use crate::theme::Palette;
@@ -76,27 +76,21 @@ pub(crate) fn go(app: &mut YaacApp, key: &ThreadKey, forward: bool) {
 /// Draw the column at the left of `area` (the transcript's visible rectangle). `tops` are the
 /// prompts' tops in the transcript; `view` its visible range. Returns the prompt clicked.
 #[allow(clippy::too_many_arguments, reason = "the drawing context of one column")]
-pub(crate) fn show(ui: &mut egui::Ui, state: &mut TimelineUi, p: &Palette, key: &ThreadKey, area: Rect, entries: &[Entry], index: Option<&[TimelinePrompt]>, in_view: std::ops::Range<usize>, now: i64, zone: Zone) -> Option<ItemId> {
+pub(crate) fn show(ui: &mut egui::Ui, state: &mut TimelineUi, p: &Palette, key: &ThreadKey, area: Rect, markers: &[Marker<'_>], in_view: std::ops::Range<usize>, now: i64, zone: Zone) -> Option<ItemId> {
     use crate::{ux, ux_side};
     use yaac_core::design::{menu, row, space};
     use egui::Key;
 
     state.dashes.clear();
     let col = Rect::from_min_max(pos2(area.left(), area.top() + tl::END_INSET), pos2(area.left() + tl::COLUMN, area.bottom() - tl::END_INSET));
-    let len = index.map_or(entries.len(), <[TimelinePrompt]>::len);
-    let layout = tl::layout(len, col.height());
+    let len = markers.len();
+    let layout = tl::marker_layout(markers, col.height());
     if layout.dashes.is_empty() {
         state.group = None;
         return None;
     }
-    let prompt = |i: usize| {
-        if let Some(index) = index {
-            index.get(i).map(|p| (&p.item_id, p.title.as_str(), p.at.as_ref().and_then(yaac_core::time::secs)))
-        } else {
-            entries.get(i).map(|e| (&e.item, e.title.as_str(), e.at))
-        }
-    };
-    let index_of = |id: &ItemId| (0..len).find(|&i| prompt(i).is_some_and(|(item, _, _)| item == id));
+    let prompt = |i: usize| markers.get(i).map(|e| (e.item, e.title, e.at));
+    let index_of = |id: &ItemId| markers.iter().position(|marker| marker.item == id);
     let id = egui::Id::unique(("thread-timeline", key));
     let resp = ui.interact(col, id, Sense::click());
     let cells = tl::cells(&layout, col.height());
@@ -112,7 +106,8 @@ pub(crate) fn show(ui: &mut egui::Ui, state: &mut TimelineUi, p: &Palette, key: 
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     let focus = state.cursor.as_ref().filter(|(k, _)| k == key).and_then(|(_, item)| index_of(item));
-    let mut cursor = state.force_cursor.or(focus).unwrap_or(in_view.start).min(len - 1);
+    let visible = markers.iter().position(|entry| entry.prompt == Some(in_view.start));
+    let mut cursor = state.force_cursor.or(focus).or(visible).unwrap_or(0).min(len - 1);
     let mut chosen = None;
     if resp.has_focus() && state.group.is_none() {
         ui.memory_mut(|m| m.set_focus_lock_filter(id, egui::EventFilter { vertical_arrows: true, ..Default::default() }));
@@ -144,20 +139,37 @@ pub(crate) fn show(ui: &mut egui::Ui, state: &mut TimelineUi, p: &Palette, key: 
     let keyboard_focus = state.force_cursor.is_some() || (resp.has_focus() && ux_side::last_input_was_key(ui.ctx()));
     let painter = ui.painter_at(col);
     let x = col.left() + space::S;
+    let has_prompt = |d: &tl::Dash| markers[d.first..=d.last].iter().any(|marker| marker.prompt.is_some());
+    let boundary_x = |d: &tl::Dash| x + if has_prompt(d) { tl::DASH_LIT + space::XS } else { 0.0 };
     for (i, d) in layout.dashes.iter().enumerate() {
         let active = keyboard_focus && (d.first..=d.last).contains(&cursor);
         let hot = hovered == Some(i);
-        let lit = tl::lit(d, &in_view);
-        let (length, color, width) = if active {
-            (tl::DASH_LIT, p.focus, yaac_core::design::line::FOCUS)
-        } else if hot || lit {
-            (tl::DASH_LIT, p.text, space::HAIR * 1.5)
-        } else {
-            (tl::DASH, p.text2.gamma_multiply(0.55), space::HAIR * 1.5)
-        };
         let y = col.top() + d.y;
-        painter.hline(x..=x + length, y, egui::Stroke::new(width, color));
-        state.dashes.push(Rect::from_center_size(pos2(x + tl::DASH_LIT / 2.0, y), vec2(tl::DASH_LIT + space::XS, layout.pitch)));
+        if has_prompt(d) {
+            let lit = markers[d.first..=d.last].iter().any(|marker| marker.prompt.is_some_and(|i| in_view.contains(&i)));
+            let (length, color, width) = if active {
+                (tl::DASH_LIT, p.focus, yaac_core::design::line::FOCUS)
+            } else if hot || lit {
+                (tl::DASH_LIT, p.text, space::HAIR * 1.5)
+            } else {
+                (tl::DASH, p.text2.gamma_multiply(0.55), space::HAIR * 1.5)
+            };
+            painter.hline(x..=x + length, y, egui::Stroke::new(width, color));
+        }
+        let mut mark = Rect::from_center_size(pos2(x + tl::DASH_LIT / 2.0, y), vec2(tl::DASH_LIT + space::XS, layout.pitch));
+        let mut boundaries = markers[d.first..=d.last].iter().filter(|entry| entry.prompt.is_none()).peekable();
+        if boundaries.peek().is_some() {
+            let hollow = Rect::from_min_size(pos2(boundary_x(d), y - tl::BOUNDARY_HEIGHT / 2.0), vec2(tl::BOUNDARY_WIDTH, tl::BOUNDARY_HEIGHT));
+            let color = p.text2.gamma_multiply(0.45);
+            painter.rect_stroke(hollow, 0.0, egui::Stroke::new(yaac_core::design::line::HAIRLINE, color), egui::StrokeKind::Inside);
+            mark = if has_prompt(d) { mark.union(hollow) } else { hollow };
+            // The hollow mark itself is passive. Its shared 32-point cell owns the hit.
+            for entry in boundaries {
+                ux_side::record_visible(ui, format!("timeline.compaction.{}", entry.item),
+                    crate::anchors::Anchor { visual: hollow, hit: None, text: None });
+            }
+        }
+        state.dashes.push(mark);
     }
     for cell in &cells {
         let r = cell_rect(cell);
@@ -192,7 +204,8 @@ pub(crate) fn show(ui: &mut egui::Ui, state: &mut TimelineUi, p: &Palette, key: 
     if let Some(i) = group {
         let range = cells.iter().find(|cell| cell.prompts.contains(&i)).map_or(i..i + 1, |cell| cell.prompts.clone());
         let anchor = cells.iter().find(|cell| cell.prompts.contains(&i)).map(cell_rect).unwrap_or(col);
-        let mut entries = vec![ux_side::Entry::Section { id: "prompts".into(), label: tl::GROUP_TITLE.into() }];
+        let title = if range.clone().any(|i| markers[i].prompt.is_none()) { tl::MIXED_GROUP_TITLE } else { tl::GROUP_TITLE };
+        let mut entries = vec![ux_side::Entry::Section { id: "prompts".into(), label: title.into() }];
         entries.extend(range.clone().filter_map(|i| prompt(i).map(|(item, title, at)| {
             let mut row = ux_side::MenuRow::new(title).id(format!("timeline.prompt.{item}"));
             row.trailing = at.map(|at| yaac_core::time::message_time(now, at, zone));
@@ -221,10 +234,14 @@ pub(crate) fn show(ui: &mut egui::Ui, state: &mut TimelineUi, p: &Palette, key: 
         state.group = None;
         if let Some(i) = hovered
             && let Some(dash) = layout.dashes.get(i)
-            && let Some((_, title, at)) = prompt(dash.first)
         {
+            let candidate = if resp.hover_pos().is_some_and(|pos| pos.x >= boundary_x(dash)) {
+                markers[dash.first..=dash.last].iter().find(|entry| entry.prompt.is_none())
+            } else {
+                None
+            }.unwrap_or(&markers[dash.first]);
             let more = hovered_cell.and_then(|i| cells.get(i)).map_or(dash.last - dash.first, |cell| cell.prompts.len().saturating_sub(1));
-            card(ui, p, pos2(col.right() + space::S, col.top() + dash.y), title, at, more, now, zone);
+            card(ui, p, pos2(col.right() + space::S, col.top() + dash.y), candidate.title, candidate.at, more, now, zone);
         }
     }
     chosen

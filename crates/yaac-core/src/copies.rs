@@ -311,7 +311,7 @@ fn block_time(b: &Block, t: &Transcript) -> Option<i64> {
     let of = |i: usize| t.items().get(i).and_then(|x| x.started_at.as_ref().or(x.completed_at.as_ref())).and_then(millis);
     let of_turn = |turn: &yaac_protocol::TurnId| t.items().iter().position(|i| &i.turn_id == turn).and_then(of);
     match b {
-        Block::User { index } | Block::Task { index } | Block::Prose { index } | Block::Card { index } | Block::Handoff { index } => of(*index),
+        Block::User { index } | Block::Task { index } | Block::Prose { index } | Block::Card { index } | Block::Handoff { index } | Block::Compaction { index, .. } => of(*index),
         Block::Run { lines } => lines.first().and_then(|l| of(l.index)),
         Block::Folded { first, .. } => t.index_of(first).and_then(of),
         Block::TurnChanges { turn, .. } | Block::Worked { turn, .. } => of_turn(turn),

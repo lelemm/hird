@@ -8,7 +8,7 @@
 
 use std::ops::Range;
 
-use yaac_protocol::{ItemBody, ItemId};
+use yaac_protocol::{ItemBody, ItemId, TimelinePrompt};
 
 use crate::activity::Block;
 use crate::transcript::Transcript;
@@ -80,6 +80,54 @@ pub fn entries(t: &Transcript, blocks: &[Block]) -> Vec<Entry> {
     out
 }
 
+/// One marker on the rail. Only prompts participate in previous / next message navigation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Marker<'a> {
+    pub item: &'a ItemId,
+    pub title: &'a str,
+    pub at: Option<i64>,
+    pub prompt: Option<usize>,
+}
+
+/// Merge completed boundaries into the rail without altering the full prompt index. The
+/// boundary is local to loaded items and follows its preceding loaded prompt (or precedes
+/// its next loaded prompt). Use its timestamp if the page has no indexed prompt.
+pub fn markers<'a>(transcript: &'a Transcript, prompts: &'a [Entry], blocks: &[Block]) -> Vec<Marker<'a>> {
+    let index = transcript.prompts.as_deref();
+    let local = |(i, p): (usize, &'a Entry)| Marker { item: &p.item, title: &p.title, at: p.at, prompt: Some(i) };
+    let indexed = |(i, p): (usize, &'a TimelinePrompt)| Marker {
+        item: &p.item_id, title: &p.title, at: p.at.as_ref().and_then(crate::time::secs), prompt: Some(i),
+    };
+    let rail: Vec<_> = match index {
+        Some(index) => index.iter().enumerate().map(indexed).collect(),
+        None => prompts.iter().enumerate().map(local).collect(),
+    };
+    let boundaries = blocks.iter().filter_map(|block| {
+        let Block::Compaction { index, .. } = block else { return None };
+        let item = transcript.items().get(*index)?;
+        let (title, at, complete) = crate::activity::compaction(item)?;
+        complete.then_some((*index, Marker { item: &item.id, title, at, prompt: None }))
+    }).collect::<Vec<_>>();
+    if boundaries.is_empty() {
+        return rail;
+    }
+    let order: std::collections::BTreeMap<_, _> = rail.iter().enumerate().map(|(i, p)| (p.item, i)).collect();
+    let mut after = Vec::with_capacity(rail.len() + boundaries.len());
+    let mut next = 0;
+    for (index, boundary) in boundaries {
+        let split = prompts.partition_point(|p| p.index < index);
+        let insert = prompts[..split].iter().rev().find_map(|p| order.get(&p.item).map(|i| i + 1))
+            .or_else(|| prompts[split..].iter().find_map(|p| order.get(&p.item).copied()))
+            .or_else(|| boundary.at.and_then(|at| rail.iter().position(|p| p.at.is_some_and(|p_at| p_at > at))))
+            .unwrap_or(rail.len()).max(next);
+        after.extend_from_slice(&rail[next..insert]);
+        after.push(boundary);
+        next = insert;
+    }
+    after.extend_from_slice(&rail[next..]);
+    after
+}
+
 /// One dash: the prompts `first..=last` (one, unless the column is too short for all).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Dash {
@@ -104,7 +152,16 @@ pub struct Layout {
 /// when they do not fit, and — below [`MIN_PITCH`] — neighbours merged so each dash stands for
 /// an equal share. The dashes sit centred in the column. Fewer than [`MIN_ENTRIES`]: none.
 pub fn layout(n: usize, height: f32) -> Layout {
-    if n < MIN_ENTRIES || height <= 0.0 {
+    layout_with_minimum(n, height, MIN_ENTRIES)
+}
+
+pub fn marker_layout(markers: &[Marker<'_>], height: f32) -> Layout {
+    let minimum = if markers.iter().any(|marker| marker.prompt.is_none()) { 1 } else { MIN_ENTRIES };
+    layout_with_minimum(markers.len(), height, minimum)
+}
+
+fn layout_with_minimum(n: usize, height: f32, minimum: usize) -> Layout {
+    if n < minimum || height <= 0.0 {
         return Layout::default();
     }
     #[allow(clippy::cast_precision_loss, reason = "counts of prompts are far below 2^24")]
@@ -132,10 +189,13 @@ pub fn layout(n: usize, height: f32) -> Layout {
 
 pub const LABEL: &str = "Message timeline";
 pub const GROUP_TITLE: &str = "Prompts";
+pub const MIXED_GROUP_TITLE: &str = "Timeline";
 pub const COLUMN: f32 = crate::design::row::ICON_HIT;
 pub const END_INSET: f32 = crate::design::row::ACTIVITY;
 pub const DASH: f32 = 7.0;
 pub const DASH_LIT: f32 = 12.0;
+pub const BOUNDARY_WIDTH: f32 = 5.0;
+pub const BOUNDARY_HEIGHT: f32 = 3.0;
 
 /// A focusable pointer cell contains one or more adjacent dashes.
 #[derive(Clone, Debug, PartialEq)]
@@ -220,6 +280,34 @@ mod tests {
     use super::*;
     use crate::demo::build::{agent, done, message, received, user};
     use yaac_protocol::{Address, InputPart, MeshMessageKind, MeshPeer, TargetId, TextRole, ThreadId, UserMessageItem};
+
+    #[test]
+    fn completed_boundaries_join_the_rail_without_changing_prompt_ordinals() {
+        use crate::demo::build::notice;
+        use yaac_protocol::{ItemStatus, NoticeKind};
+        let mut transcript = Transcript::new();
+        let mut running = done("in-progress", "second", notice(NoticeKind::Compaction, "Compacting context…", None));
+        running.status = ItemStatus::InProgress;
+        transcript.replace_all(vec![
+            done("first", "first", user("First question", &[], &[])),
+            done("between", "first", notice(NoticeKind::Compaction, "Context compacted", None)),
+            done("second", "second", user("Second question", &[], &[])),
+            running,
+            done("mid-turn", "second", notice(NoticeKind::Compaction, "Context compacted", None)),
+        ], 1);
+        let blocks = vec![Block::User { index: 0 }, Block::Compaction { index: 1, summary: None },
+            Block::User { index: 2 }, Block::Compaction { index: 3, summary: None }, Block::Compaction { index: 4, summary: None }];
+        let prompts = entries(&transcript, &blocks);
+        let ids = |markers: Vec<Marker<'_>>| markers.into_iter().map(|marker| (marker.item.as_str().to_owned(), marker.prompt)).collect::<Vec<_>>();
+        let expected = [("first", Some(0)), ("between", None), ("second", Some(1)), ("mid-turn", None)];
+        assert_eq!(ids(markers(&transcript, &prompts, &blocks)), expected.map(|(id, n)| (id.to_owned(), n)));
+        transcript.prompts = Some(["earlier", "first", "second", "later"].into_iter().map(|id| TimelinePrompt {
+            item_id: id.into(), title: id.into(), at: None,
+        }).collect());
+        let expected = [("earlier", Some(0)), ("first", Some(1)), ("between", None), ("second", Some(2)), ("mid-turn", None), ("later", Some(3))];
+        assert_eq!(ids(markers(&transcript, &prompts, &blocks)), expected.map(|(id, n)| (id.to_owned(), n)));
+        assert_eq!(prompts.len(), 2);
+    }
 
     #[test]
     fn one_dash_per_prompt_evenly_spaced_and_centred() {

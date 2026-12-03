@@ -229,6 +229,13 @@ pub enum Block {
         /// Item index.
         index: usize,
     },
+    /// A context boundary (or an in-progress compaction) and its optional archived summary.
+    Compaction {
+        /// Item index.
+        index: usize,
+        /// Archived summary when it adds information beyond the boundary.
+        summary: Option<ActivityLine>,
+    },
     /// A run of activity lines, sitting tight together.
     Run {
         /// The lines.
@@ -630,6 +637,14 @@ pub fn blocks(state: &AppState, map: &AttentionMap, key: &ThreadKey, expansion: 
             ItemBody::Request(_) => Some(Block::Card { index }),
             ItemBody::ToolCall(_) if crate::workflow::card(state, key, item).is_some() => Some(Block::Card { index }),
             ItemBody::Notice(n) if n.notice_kind == NoticeKind::BudgetExhausted => Some(Block::Card { index }),
+            ItemBody::Notice(n) if n.notice_kind == NoticeKind::Compaction => {
+                let summary = notice_detail(n).and_then(|_| line_of(state, map, key, index, item)).map(|mut line| {
+                    line.text = COMPACTION_SUMMARY.into();
+                    line.expanded = expansion.lines.contains(&(key.clone(), item.id.clone()));
+                    line
+                });
+                Some(Block::Compaction { index, summary })
+            }
             ItemBody::Handoff(_) => Some(Block::Handoff { index }),
             _ => None,
         };
@@ -670,7 +685,7 @@ pub fn blocks(state: &AppState, map: &AttentionMap, key: &ThreadKey, expansion: 
                     line.expanded = if line.mark == LineMark::Thought {
                         thought_text(item).is_some() && !expansion.collapsed_thoughts.contains(&entry)
                     } else {
-                        line.highlighted || expansion.lines.contains(&entry)
+                        holds(item, &line).is_some() && (line.highlighted || expansion.lines.contains(&entry))
                     };
                     run.push(line);
                 }
@@ -682,25 +697,83 @@ pub fn blocks(state: &AppState, map: &AttentionMap, key: &ThreadKey, expansion: 
     out
 }
 
-/// What an activity step shows when it opens, the label that ends its line (plan §4, A2):
-/// `diff` for a file of a change, `reasoning` for a thought with text, `14 lines` (`1 line`)
-/// for a command's output, `Details` for anything else that opens. `None`: the line does not
-/// open (a silent thought).
+/// Caption at a completed context boundary.
+pub const COMPACTED: &str = "Context compacted";
+const COMPACTION_SUMMARY: &str = "Compaction summary";
+
+/// The boundary's label and time. An unfinished event is a status rather than a boundary.
+pub fn compaction(item: &Item) -> Option<(&str, Option<i64>, bool)> {
+    let ItemBody::Notice(notice) = &item.body else { return None };
+    if notice.notice_kind != NoticeKind::Compaction {
+        return None;
+    }
+    let label = match item.status {
+        ItemStatus::Completed => COMPACTED,
+        ItemStatus::InProgress => "Compacting context…",
+        ItemStatus::Failed => "Context compaction failed",
+        ItemStatus::Declined => "Context compaction declined",
+        ItemStatus::Unknown(_) => &notice.text,
+    };
+    let at = item.completed_at.as_ref().or(item.started_at.as_ref()).and_then(crate::time::secs);
+    Some((label, at, item.status == ItemStatus::Completed))
+}
+
+/// The notice body only when it adds something to the text that is already shown.
+pub fn notice_detail(notice: &yaac_protocol::NoticeItem) -> Option<&str> {
+    let detail = notice.body.as_deref()?;
+    let normalized = normalized_detail(detail);
+    (!normalized.is_empty() && normalized != normalized_detail(&notice.text)).then_some(detail)
+}
+
+fn normalized_detail(text: &str) -> String {
+    plain(text).split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// A recorded shell command that conveys more than the tool's title.
+pub fn command_detail(tool: &yaac_protocol::ToolCallItem) -> Option<&str> {
+    let command = tool.input.as_ref()?.get("command")?.as_str()?;
+    let title = tool.title.trim();
+    let title = title.strip_prefix("Ran ").or_else(|| title.strip_prefix("Running ")).unwrap_or(title);
+    let title = title.strip_prefix('`').and_then(|title| title.strip_suffix('`')).unwrap_or(title);
+    (tool.tool == ToolKind::Command && !command.trim().is_empty() && command.trim() != title).then_some(command)
+}
+
+/// Output to show below an ordinary tool row.
+pub fn tool_output_detail(tool: &yaac_protocol::ToolCallItem) -> Option<&str> {
+    let text = tool.output.trim();
+    (!text.is_empty() && text != tool.title.trim()).then_some(tool.output.as_str())
+}
+
+/// The disclosure label, only for steps with content beyond the collapsed row.
 pub fn holds(item: &Item, line: &ActivityLine) -> Option<String> {
     if line.diff.is_some() {
-        return Some("diff".to_owned());
+        return Some("diff".into());
     }
     if line.mark == LineMark::Thought {
-        return thought_text(item).map(|_| "reasoning".to_owned());
+        return thought_text(item).map(|_| "reasoning".into());
     }
-    if let ItemBody::ToolCall(tc) = &item.body
-        && line.call.is_none()
-        && !tc.output.trim().is_empty()
-    {
-        let n = tc.output.trim_end_matches('\n').lines().count();
-        return Some(if n == 1 { "1 line".to_owned() } else { format!("{n} lines") });
-    }
-    Some("Details".to_owned())
+    let has_details = match &item.body {
+        ItemBody::ToolCall(tc) if line.call.is_some() => {
+            // Agent calls expose the receipt and the raw call, including its input.
+            tc.agent_call.is_some()
+        }
+        ItemBody::ToolCall(tc) => {
+            if let Some(output) = tool_output_detail(tc) {
+                let n = output.trim_end().lines().count();
+                return Some(if n == 1 { "1 line".into() } else { format!("{n} lines") });
+            }
+            command_detail(tc).is_some() || tc.cwd.as_ref().is_some_and(|cwd| !cwd.as_str().trim().is_empty())
+                || tc.output_truncated || !tc.images.is_empty()
+        }
+        ItemBody::Notice(n) => notice_detail(n).is_some(),
+        // Sent and received messages also show direction, peer details and receipt or time.
+        ItemBody::MeshSent(_) | ItemBody::MeshReceived(_) => true,
+        ItemBody::MeshSpawn(spawn) => !spawn.threads.is_empty(),
+        ItemBody::MeshWait(wait) => wait.for_messages,
+        ItemBody::Plan(plan) => !plan.steps.is_empty() || plan.explanation.as_ref().is_some_and(|text| !text.trim().is_empty()),
+        _ => false,
+    };
+    has_details.then(|| GENERIC_HOLDS.into())
 }
 
 /// What a step holds when nothing more specific can be said.
@@ -763,11 +836,20 @@ pub fn expand_all(state: &AppState, map: &AttentionMap, key: &ThreadKey, expansi
             expansion.runs.insert((key.clone(), first));
         }
     }
+    let Some(t) = state.transcripts.get(key) else { return };
     for b in blocks(state, map, key, expansion) {
-        if let Block::Run { lines } = b {
-            for l in lines.into_iter().filter(|l| l.diff.is_none() && l.mark != LineMark::Thought) {
-                expansion.lines.insert((key.clone(), l.id));
+        match b {
+            Block::Run { lines } => {
+                for l in lines.into_iter().filter(|l| l.diff.is_none() && l.mark != LineMark::Thought
+                    && holds(&t.items()[l.index], l).is_some())
+                {
+                    expansion.lines.insert((key.clone(), l.id));
+                }
             }
+            Block::Compaction { summary: Some(line), .. } => {
+                expansion.lines.insert((key.clone(), line.id));
+            }
+            _ => {}
         }
     }
 }
@@ -875,13 +957,56 @@ mod tests {
         let diff = Some(DiffPart { file: 0, added: 1, removed: 1 });
         assert_eq!(holds(&run, &line(LineMark::Tool, diff)).as_deref(), Some("diff"));
         tc.output.clear();
-        assert_eq!(holds(&item(ItemBody::ToolCall(tc)), &line(LineMark::Tool, None)).as_deref(), Some("Details"));
+        assert_eq!(holds(&item(ItemBody::ToolCall(tc)), &line(LineMark::Tool, None)), None);
         assert_eq!(step_label("14 lines", false), "14 lines");
         assert_eq!(step_label("14 lines", true), "Hide");
         assert_eq!(step_label_at("Details", false, false), None);
         assert_eq!(step_label_at("Details", false, true), Some("Details"));
         assert_eq!(step_label_at("Details", true, false), Some("Hide"));
         assert_eq!(step_label_at("14 lines", false, false), Some("14 lines"));
+    }
+
+    #[test]
+    fn only_new_painted_detail_enables_activity_disclosure() {
+        use serde_json::json;
+        let state = AppState::default();
+        let key = ThreadKey::new(TargetId::new("local"), ThreadId::new("t"));
+        let map = AttentionMap::compute(&state);
+        let notice = |kind, text, body| json!({"kind": "notice", "noticeKind": kind, "text": text, "body": body});
+        let cases = [
+            (notice("info", "Entered review mode", None), None),
+            (notice("modelRerouted", "Model changed", Some("  Model changed  ")), None),
+            (notice("interrupted", "Interrupted", Some(" ")), None),
+            (notice("warning", "Retry failed", Some("The worker is offline")), Some("Details")),
+            (json!({"kind": "toolCall", "tool": "command", "title": "Ran `true`","input": {"command": "true"}, "exitCode": 0}), None),
+            (json!({"kind": "toolCall", "tool": "command", "title": "Ran a shell script", "input": {"command": "make verify"}}), Some("Details")),
+            (json!({"kind": "toolCall", "tool": "command", "title": "Checked", "cwd": "/tmp"}), Some("Details")),
+            (json!({"kind": "toolCall", "tool": "mcp", "title": "Checked", "output": " "}), None),
+            (json!({"kind": "toolCall", "tool": "mcp", "title": "Checked", "output": "Checked\n"}), None),
+            (json!({"kind": "toolCall", "tool": "mcp", "title": "Read log", "outputTruncated": true}), Some("Details")),
+            (json!({"kind": "plan", "steps": []}), None),
+            (json!({"kind": "plan", "steps": [], "explanation": "Still deciding"}), Some("Details")),
+            (json!({"kind": "futureStatus"}), None),
+        ];
+        for (wire, want) in cases {
+            let it = item(serde_json::from_value(wire.clone()).unwrap());
+            let row = line_of(&state, &map, &key, 0, &it).unwrap();
+            assert_eq!(holds(&it, &row).as_deref(), want, "{wire}");
+        }
+
+        let mut state = state;
+        let mut transcript = crate::transcript::Transcript::new();
+        let entry = (key.clone(), ItemId::new("i"));
+        transcript.upsert(item(serde_json::from_value(notice("info", "Entered review mode", None)).unwrap()), 1);
+        state.transcripts.insert(key.clone(), transcript);
+        let mut expansion = Expansion::default();
+        expansion.lines.insert(entry.clone());
+        state.focus_item = Some(entry.clone());
+        let visible = blocks(&state, &map, &key, &expansion);
+        assert!(matches!(&visible[..], [Block::Run { lines }] if lines[0].highlighted && !lines[0].expanded));
+        expansion.lines.clear();
+        expand_all(&state, &map, &key, &mut expansion);
+        assert!(!expansion.lines.contains(&entry));
     }
 
     #[test]

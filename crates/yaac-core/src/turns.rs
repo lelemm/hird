@@ -204,7 +204,7 @@ pub fn finished(t: &Transcript, turn: &TurnId) -> Option<Finished> {
 pub fn block_turn<'a>(b: &Block, t: &'a Transcript) -> Option<&'a TurnId> {
     let of = |i: usize| t.items().get(i).map(|x| &x.turn_id);
     match b {
-        Block::User { index } | Block::Task { index } | Block::Prose { index } | Block::Card { index } => of(*index),
+        Block::User { index } | Block::Task { index } | Block::Prose { index } | Block::Card { index } | Block::Compaction { index, .. } => of(*index),
         Block::Handoff { .. } | Block::Copy { .. } => None,
         Block::Run { lines } => lines.first().and_then(|l| of(l.index)),
         Block::Folded { first, .. } => t.index_of(first).and_then(of),
@@ -216,7 +216,7 @@ pub fn block_turn<'a>(b: &Block, t: &'a Transcript) -> Option<&'a TurnId> {
 /// The items a block shows.
 fn block_ids<'a>(b: &'a Block, t: &'a Transcript) -> Vec<&'a ItemId> {
     match b {
-        Block::User { index } | Block::Task { index } | Block::Prose { index } | Block::Card { index } | Block::Handoff { index } => {
+        Block::User { index } | Block::Task { index } | Block::Prose { index } | Block::Card { index } | Block::Handoff { index } | Block::Compaction { index, .. } => {
             t.items().get(*index).map(|i| &i.id).into_iter().collect()
         }
         Block::Run { lines } => lines.iter().map(|l| &l.id).collect(),
@@ -230,7 +230,7 @@ fn block_ids<'a>(b: &'a Block, t: &'a Transcript) -> Vec<&'a ItemId> {
 /// summary of the files it changed, and any failed tool call.
 fn always_shown(b: &Block, t: &Transcript) -> bool {
     match b {
-        Block::User { .. } | Block::Task { .. } | Block::Handoff { .. } | Block::TurnChanges { .. } => true,
+        Block::User { .. } | Block::Task { .. } | Block::Handoff { .. } | Block::Compaction { .. } | Block::TurnChanges { .. } => true,
         Block::Run { lines } => match lines.as_slice() {
             [line] => t.items().get(line.index).is_some_and(|item| line.is_failed_tool_call(item)),
             _ => false,
@@ -392,9 +392,27 @@ mod tests {
                 Block::Folded { .. } => "folded".to_owned(),
                 Block::Task { .. } => "task".to_owned(),
                 Block::Handoff { .. } => "handoff".to_owned(),
+                Block::Compaction { .. } => "compaction".to_owned(),
                 Block::Copy { .. } => "copy".to_owned(),
             })
             .collect()
+    }
+
+    #[test]
+    fn compaction_splits_activity_runs_and_stays_visible_outside_worked_fold() {
+        let mut items = worked_turn();
+        items.insert(2, item("compact", "t1", ItemStatus::Completed,
+            notice(NoticeKind::Compaction, "Context compacted", None), None));
+        let t = transcript(items);
+        let mut opened = Opened::default();
+        let closed = shown(&t, &opened);
+        assert!(matches!(&closed[..], [Block::User { .. }, Block::Worked { expanded: false, .. },
+            Block::Compaction { index: 2, summary: None }, Block::Prose { .. }]));
+        opened.toggle(&key(), &"t1".into());
+        let expanded = shown(&t, &opened);
+        let separator = expanded.iter().position(|b| matches!(b, Block::Compaction { index: 2, .. })).unwrap();
+        assert!(matches!(&expanded[separator - 1], Block::Run { lines } if lines.last().unwrap().index == 1));
+        assert!(matches!(&expanded[separator + 1], Block::Run { lines } if lines.first().unwrap().index == 3));
     }
 
     fn worked_turn() -> Vec<Item> {

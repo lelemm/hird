@@ -23,6 +23,10 @@ mod discovery;
 
 /// The screens, by brief number and file name.
 pub(crate) const SCREENS: &[(&str, &str)] = &[
+    ("feedback-1280-compaction", "context-compaction"),
+    ("feedback-960-compaction", "context-compaction"),
+    ("feedback-960-compaction@hover", "context-compaction"),
+    ("feedback-960-compaction@steps", "context-compaction"),
     ("feedback-1280-send-ready", "composer-send-ready"),
     ("feedback-1280-live-pill", "worker-states"),
     ("feedback-1920-request", "chat-width"),
@@ -795,6 +799,52 @@ impl Shots {
     }
 }
 
+fn compaction_fixture(app: &mut YaacApp, scene: &str) {
+    use serde_json::json;
+    use yaac_protocol::{AgentMessageItem, InputPart, Item, ItemBody, ItemStatus, UserMessageItem};
+
+    setup(app, "03");
+    let key = threads::billing();
+    let make = |id: &str, turn: &str, body| Item {
+        id: id.into(), turn_id: turn.into(), status: ItemStatus::Completed,
+        started_at: None, completed_at: None, body,
+    };
+    let user = |text| ItemBody::UserMessage(UserMessageItem { parts: vec![InputPart::text(text)], op_id: None });
+    let prose = |text: &str| ItemBody::AgentMessage(AgentMessageItem { text: text.into() });
+    let wire = |value| serde_json::from_value(value).expect("fixture item body");
+    let boundary = || wire(json!({"kind":"notice","noticeKind":"compaction","text":"Context compacted"}));
+    let mut between = make("compact-between", "c1", boundary());
+    between.completed_at = Some(yaac_core::time::timestamp(STORY_NOW - 120));
+    let mut items = vec![
+        make("c-prompt-1", "c1", user("Check whether billing retries preserve the request ID.")),
+        make("c-status", "c1", wire(json!({"kind":"notice","noticeKind":"info","text":"Switched to review mode"}))),
+        make("c-empty", "c1", wire(json!({"kind":"toolCall","tool":"mcp","title":"Checked billing configuration"}))),
+        make("c-answer-1", "c1", prose("The existing retry keeps the same request ID.")),
+        between,
+        make("c-prompt-2", "c2", user("Add a test that exercises the second attempt.")),
+        make("c-output", "c2", wire(json!({"kind":"toolCall","tool":"command","title":"cargo test billing_retry","output":"1 passed"}))),
+        make("compact-mid", "c2", boundary()),
+        make("c-output-2", "c2", wire(json!({"kind":"toolCall","tool":"command","title":"cargo fmt --check","output":"Formatting is clean"}))),
+        make("c-answer-2", "c2", prose("The test exercises both attempts and confirms the same request ID.")),
+    ];
+    if scene.ends_with("@steps") {
+        items.truncate(5);
+    }
+    if scene.starts_with("feedback-1280") || scene.ends_with("@steps") {
+        app.ui.worked.toggle(&key, &"c1".into());
+    }
+    let transcript = app.client.state.transcripts.get_mut(&key).expect("billing fixture");
+    transcript.replace_all(items, transcript.revision + 1);
+    transcript.prompts = None;
+    for id in ["c-status", "c-empty", "compact-between", "compact-mid"] {
+        app.ui.expansion.lines.insert((key.clone(), id.into()));
+    }
+    app.ui.scroll_to = None;
+    app.ui.scroll_end = true;
+    app.ui.layout_size = scene_size(scene).map(Into::into);
+    app.ui.timeline.force_hover = scene.ends_with("@hover").then_some(1);
+}
+
 pub(crate) fn setup(app: &mut YaacApp, id: &str) {
     if id == "03@from" {
         setup(app, "03");
@@ -839,6 +889,10 @@ pub(crate) fn setup(app: &mut YaacApp, id: &str) {
         setup(app, "02");
         live_pill_notifications(app);
         app.ui.layout_size = scene_size(id).map(Into::into);
+        return;
+    }
+    if matches!(id, "feedback-960-compaction" | "feedback-1280-compaction" | "feedback-960-compaction@hover" | "feedback-960-compaction@steps") {
+        compaction_fixture(app, id);
         return;
     }
     if let Some((_, case)) = id.strip_prefix("feedback-").and_then(|scene| scene.split_once('-')) {
