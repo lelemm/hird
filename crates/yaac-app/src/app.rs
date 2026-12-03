@@ -2182,6 +2182,11 @@ impl YaacApp {
                         match d.saved.add(&address, &label, first_hub) {
                             Ok(_) => {
                                 d.add_error = None;
+                                if std::mem::take(&mut self.ui.set.hub_add_open) {
+                                    self.ctx.memory_mut(|memory| {
+                                        memory.request_focus(egui::Id::unique("settings.section.savedHubs.action.add"));
+                                    });
+                                }
                                 if first_hub {
                                     self.attach_selected_hub();
                                 }

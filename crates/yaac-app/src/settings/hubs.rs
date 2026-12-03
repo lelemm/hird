@@ -565,6 +565,9 @@ pub(super) fn form_actions(
 }
 
 fn focus(ui: &Ui, id: &str) {
+    ui.input_mut(|input| {
+        input.consume_key(Modifiers::NONE, Key::Enter);
+    });
     ui.memory_mut(|m| m.request_focus(Id::unique(id)));
 }
 

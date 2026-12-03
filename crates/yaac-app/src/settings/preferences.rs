@@ -721,6 +721,41 @@ mod tests {
 
     #[cfg(feature = "hub")]
     #[test]
+    fn hubs_add_saves_the_address_and_label_and_returns_focus_to_the_opener() {
+        use crate::app::{
+            DeskHubs,
+            hubs::{SavedHub, SavedHubs},
+        };
+        let mut screen = Screen::open(Page::Hubs);
+        screen.app.desk_hubs = Some(DeskHubs::for_test(SavedHubs::in_memory(
+            vec![SavedHub::default()],
+            0,
+        )));
+        screen.frame(vec![]);
+        let opener = Id::unique("settings.section.savedHubs.action.add");
+        let address = Id::unique("settings.flow.addHub.field.address");
+        let label = Id::unique("settings.flow.addHub.field.label");
+        screen.tab_to(opener);
+        screen.key(Key::Enter);
+        assert!(screen.ctx.memory(|memory| memory.has_focus(address)));
+        screen.frame(vec![Event::Text("workstation.example.test:9876".into())]);
+        screen.tab_to(label);
+        screen.frame(vec![Event::Text("Workstation".into())]);
+        let submit = Id::unique("settings.flow.addHub.action.submit");
+        screen.tab_to(submit);
+        assert!(screen.ctx.memory(|memory| memory.has_focus(submit)));
+        assert_eq!(screen.app.hub_rows().len(), 1);
+        screen.key(Key::Space);
+        assert!(!screen.app.ui.set.hub_add_open);
+        assert!(screen.ctx.memory(|memory| memory.has_focus(opener)));
+        let hubs = screen.app.hub_rows();
+        assert_eq!(hubs.len(), 2);
+        assert_eq!(hubs[1].key, "workstation.example.test:9876");
+        assert_eq!(hubs[1].name, "Workstation");
+    }
+
+    #[cfg(feature = "hub")]
+    #[test]
     fn hubs_saved_remove_opens_on_cancel_and_removes_only_the_displayed_hub() {
         use crate::app::{
             DeskHubs,

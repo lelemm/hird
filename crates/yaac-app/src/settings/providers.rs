@@ -145,9 +145,7 @@ pub(super) fn show(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
             .then_some("This target has not reported a harness kind."),
         || {
             app.ui.set.providers_add_open = true;
-            ctx.memory_mut(|memory| {
-                memory.request_focus(Id::unique("settings.row.providerKind.choice"))
-            });
+            request_focus(&ctx, "settings.row.providerKind.choice");
         },
     );
     if app.ui.set.providers_add_open {
@@ -991,7 +989,14 @@ fn field_id(form: &str, id: &str) -> String {
 }
 
 fn request_field(ctx: &egui::Context, form: &str, field: &str) {
-    ctx.memory_mut(|memory| memory.request_focus(Id::unique(field_id(form, field))));
+    request_focus(ctx, &field_id(form, field));
+}
+
+fn request_focus(ctx: &egui::Context, id: &str) {
+    ctx.input_mut(|input| {
+        input.consume_key(egui::Modifiers::NONE, egui::Key::Enter);
+    });
+    ctx.memory_mut(|memory| memory.request_focus(Id::unique(id)));
 }
 
 fn field(
