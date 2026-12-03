@@ -278,6 +278,8 @@ pub(crate) struct UiState {
     pub layout_size: Option<egui::Vec2>,
     /// Screenshots only: draw this state sheet (`yaac_core::design::sheet`) instead of the shell.
     pub ux_sheet: Option<String>,
+    /// Screenshots only: interaction states forced on painters, by anchor id.
+    pub forced: std::collections::HashMap<String, yaac_core::design::Interaction>,
     /// With a side pane open, the docked Related agents panel sits inside the chat column
     /// (docs/12-files.md#where-the-pane-sits): its width, set by the shell before the thread
     /// is drawn, and the rectangles the thread view left for it and for the floating pill.
@@ -446,6 +448,7 @@ impl UiState {
             shot_pointer: None,
             layout_size: None,
             ux_sheet: None,
+            forced: std::collections::HashMap::new(),
             chat_dock_width: None,
             chat_dock: None,
             chat_gutter: false,

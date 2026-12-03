@@ -137,7 +137,7 @@ impl Git {
         [
             (GitPart::Added, self.added, "+"),
             (GitPart::Modified, self.modified, "~"),
-            (GitPart::Deleted, self.deleted, "-"),
+            (GitPart::Deleted, self.deleted, "\u{2212}"),
             (GitPart::Ahead, self.ahead, "↑"),
             (GitPart::Behind, self.behind, "↓"),
         ]

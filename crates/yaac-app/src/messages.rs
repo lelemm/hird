@@ -87,7 +87,7 @@ pub(crate) fn worked_line(ui: &mut egui::Ui, p: &Palette, text: &str, steps: usi
     let (alloc, _) = ui.allocate_exact_size(vec2(ui.available_width(), row::ACTIVITY), Sense::hover());
     let rect = alloc.expand2(vec2(space::S, 0.0));
     let resp = ui.interact(rect, ui.scope_id().with(("worked", key)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-    let st = crate::ux::interaction(&resp);
+    let st = crate::ux::with_forced(ui.ctx(), &format!("transcript.row.~worked:{key}"), crate::ux::interaction(&resp));
     // The accessible name keeps what it holds; the line shows the generic part on hover only.
     let full = yaac_core::turns::worked_label(text, steps);
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, expanded, &full));

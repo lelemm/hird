@@ -61,6 +61,28 @@ pub(crate) fn interaction(r: &Response) -> Interaction {
     }
 }
 
+/// Where screenshot scenes put the states they force on painters (by anchor id).
+pub(crate) const FORCED: &str = "ux-forced-states";
+
+/// The state forced on the painter of `anchor` (screenshot variants), merged into `st`.
+pub(crate) fn with_forced(ctx: &egui::Context, anchor: &str, st: Interaction) -> Interaction {
+    let forced = ctx.data(|d| d.get_temp::<std::collections::HashMap<String, Interaction>>(egui::Id::unique(FORCED))).and_then(|m| m.get(anchor).copied());
+    match forced {
+        Some(f) => Interaction {
+            hovered: st.hovered || f.hovered,
+            pressed: st.pressed || f.pressed,
+            selected: st.selected || f.selected,
+            focused: st.focused || f.focused,
+            disabled: st.disabled || f.disabled,
+            multi: st.multi || f.multi,
+            unread: st.unread || f.unread,
+            open: st.open || f.open,
+            invalid: st.invalid || f.invalid,
+        },
+        None => st,
+    }
+}
+
 /// The font of a text role.
 pub(crate) fn font(t: Type) -> FontId {
     if t.bold { FontId::new(t.size, FontFamily::Name("bold".into())) } else { FontId::proportional(t.size) }
@@ -335,7 +357,7 @@ fn paint_meta(ui: &Ui, p: &Palette, x0: f32, right: f32, top: f32, items: &[Item
         match it {
             Item::Glyph(_) => glyph_w,
             Item::Branch(b) => glyph_w + space::XS + width(ui, b, f.clone()),
-            Item::Git(parts) => parts.iter().map(|(_, s)| width(ui, s, f.clone())).sum::<f32>() + space::XS * parts.len().saturating_sub(1) as f32,
+            Item::Git(parts) => parts.iter().map(|(part, s)| git_part_width(ui, *part, s, &f)).sum::<f32>() + space::XS * parts.len().saturating_sub(1) as f32,
             Item::Workers(n) => glyph_w + space::XS + width(ui, &n.to_string(), f.clone()),
             Item::Link(s) => width(ui, s, font(BOLD_CAPTION)),
             Item::Text(s) => width(ui, s, f.clone()),
@@ -383,6 +405,17 @@ fn paint_meta(ui: &Ui, p: &Palette, x0: f32, right: f32, top: f32, items: &[Item
                         x += space::XS;
                     }
                     let c = if st.disabled { p.unavailable } else { git_color(p, *part) };
+                    // Ahead and behind: the arrow glyph of the icon table (12 wide), 2, the count;
+                    // the bundled text face has no arrows.
+                    if let Some(g) = git_arrow(*part) {
+                        self::glyph(painter, pos2(x + glyph_w / 2.0, mid), glyph_w, g, c);
+                        x += glyph_w + space::HAIR;
+                        let digits = s.trim_start_matches(['↑', '↓']);
+                        let r = put(painter, galley(ui, digits, f.clone(), c), x, top, h, c);
+                        ink_box = ink_box.union(r);
+                        x = r.right();
+                        continue;
+                    }
                     let r = put(painter, galley(ui, s, f.clone(), c), x, top, h, c);
                     ink_box = ink_box.union(r);
                     x = r.right();
@@ -410,6 +443,23 @@ fn paint_meta(ui: &Ui, p: &Palette, x0: f32, right: f32, top: f32, items: &[Item
         x += space::S;
     }
     ink_box
+}
+
+/// The glyph of a git part drawn as an arrow (ahead, behind).
+fn git_arrow(part: GitPart) -> Option<char> {
+    match part {
+        GitPart::Ahead => Some(icon::AHEAD),
+        GitPart::Behind => Some(icon::BEHIND),
+        _ => None,
+    }
+}
+
+/// A git part's width: an arrow part is its 12 glyph, 2, and its count.
+fn git_part_width(ui: &Ui, part: GitPart, s: &str, f: &FontId) -> f32 {
+    match git_arrow(part) {
+        Some(_) => text::CAPTION.size + space::HAIR + width(ui, s.trim_start_matches(['↑', '↓']), f.clone()),
+        None => width(ui, s, f.clone()),
+    }
 }
 
 /// A row title: UI 14, regular; bold only while the thread is unseen (the title's weight
@@ -581,7 +631,8 @@ pub(crate) fn button_size(ui: &Ui, b: &ButtonText<'_>) -> Vec2 {
     if let Some(h) = b.hint {
         w += row::GAP + if h == RETURN { text::CAPTION.size } else { width(ui, h, font(text::CAPTION)) };
     }
-    vec2(w, control::HEIGHT)
+    // Whole units, as in every renderer.
+    vec2(w.ceil(), control::HEIGHT)
 }
 
 /// Paints a button in `rect` (its size from [`button_size`]).

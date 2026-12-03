@@ -73,6 +73,14 @@ pub struct Choice<T> {
     pub warn: bool,
 }
 
+impl<T> Choice<T> {
+    /// The selector's two tones (S1): its name, secondary, and its value, primary —
+    /// ("effort", "high") from "effort: high". A label without a name is all value.
+    pub fn parts(&self) -> (&str, &str) {
+        self.label.split_once(": ").unwrap_or(("", self.label.as_str()))
+    }
+}
+
 /// The row.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct ControlRow {
@@ -547,4 +555,14 @@ pub fn draft_row_of(state: &crate::state::AppState, id: u64) -> Option<ControlRo
     let target = d.target.as_ref()?;
     let providers = state.target(target).map(|t| t.providers.as_slice()).unwrap_or_default();
     Some(draft_row(providers, &state.target_name(target), d))
+}
+
+#[cfg(test)]
+mod parts_tests {
+    use super::{AgentsPolicy, agents_choice};
+
+    #[test]
+    fn a_selector_has_a_name_and_a_value() {
+        assert_eq!(agents_choice(AgentsPolicy::Ask).parts(), ("agents", "ask"));
+    }
 }

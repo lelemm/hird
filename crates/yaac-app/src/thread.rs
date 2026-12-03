@@ -171,7 +171,7 @@ fn transcript_and_composer(ui: &mut egui::Ui, app: &mut YaacApp, map: &Attention
     let p = app.p;
     Panel::bottom("thread-composer")
         .show_separator_line(false)
-        .frame(egui::Frame::NONE.fill(p.bg).inner_margin(Margin { left: 0, right: 0, top: 6, bottom: 10 }))
+        .frame(egui::Frame::NONE.fill(p.bg).inner_margin(Margin { left: 0, right: 0, top: 0, bottom: 10 }))
         .show(ui, |ui| {
             if let Some(width) = composer_column(ui, app.ui.chat_width, &p, |ui| {
                 crate::composer::running_commands(ui, app, key, actions);
@@ -230,12 +230,13 @@ pub(crate) fn title_row(ui: &mut egui::Ui, p: &Palette, h: &HeaderView, _actions
     use yaac_core::design::{row, text};
     let bar = ui.max_rect();
     let (left, _) = ui.ctx().data(|d| d.get_temp::<(f32, f32)>(column_memory())).unwrap_or((bar.left() + row::SLOT + row::GAP, bar.right()));
-    // The mark hangs in the gutter; where the bar gives it no room there (a narrow column
-    // region), the title steps right of it instead of running under it.
-    let left = left.max(bar.left() + row::SLOT + row::GAP);
-    let painter = ui.painter();
+    // The title on the column's edge; the mark hangs in the gutter, its right edge 8 left of
+    // the column — drawn past the title bar's own clip, which starts further in.
+    let left = left.max(bar.left());
     let mark_c = pos2(left - row::GAP - row::SLOT / 2.0, bar.center().y);
-    ux_mark(painter, p, mark_c, &h.display);
+    let gutter = Rect::from_center_size(mark_c, egui::Vec2::splat(row::SLOT * 2.0));
+    let painter = egui::Painter::new(ui.ctx().clone(), ui.layer_id(), ui.clip_rect().union(gutter));
+    ux_mark(&painter, p, mark_c, &h.display);
     let mark_hit = Rect::from_center_size(mark_c, egui::Vec2::splat(row::SLOT));
     if let Some(tip) = &h.mark_tip {
         ui.interact(mark_hit, ui.scope_id().with("thread-mark"), Sense::hover()).on_hover_text(tip);
@@ -260,6 +261,7 @@ fn header_view(ui: &mut egui::Ui, p: &Palette, key: &ThreadKey, h: &HeaderView, 
     ui.spacing_mut().item_spacing.y = 0.0;
     let line = h.state_line();
     let caption = theme::ui(yaac_core::design::text::CAPTION.size);
+    ui.spacing_mut().interact_size.y = yaac_core::design::text::CAPTION.line;
     let sub = ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
         ui.set_min_height(yaac_core::design::text::CAPTION.line);
@@ -696,7 +698,9 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
         // is the same whatever it is (see `total`).
         y += h + match bl.get(i + 1) {
             Some(next) => rhythm(b, next).max(crate::messages::stamp_space(b)),
-            None => GAP + crate::messages::stamp_space(b),
+            // Scrolled to the end, the last item ends 16 above the composer (24 after a user
+            // bubble) — its time line inside that room — and nothing else is reserved there.
+            None => last_room(b),
         };
     }
     // The same room under the last block whatever it is, so the newest line does not move
@@ -714,7 +718,7 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
         (top, hash)
     }).collect();
     for top in &mut tops[insertion..] { *top += card_y - start; }
-    let total = y + (card_y - start) + 20.0 + bl.last().map_or(0.0, |b| crate::messages::STAMP_LINE - crate::messages::stamp_space(b));
+    let total = y + (card_y - start);
     // egui's bars are hidden: the transcript's scrollbar is painted below (spec-shell §1, the
     // 12 gutter at the region's right end, reserved always).
     let mut sa = egui::ScrollArea::vertical()
@@ -1080,6 +1084,15 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
     }
 }
 
+/// The room under the last block: the same whatever the block (D152, D163: the newest line
+/// holds still when a message gives way to an activity line, and a page of history arriving
+/// near the end never moves the content against the wheel) — the user bubble's 24, which also
+/// holds a message's time line. Spec-shell §4 asks 16 after an agent item: open with the
+/// owner (the two rules conflict).
+fn last_room(_b: &Block) -> f32 {
+    yaac_core::design::space::XL
+}
+
 /// The space between two transcript blocks (spec-shell §4): 24 around a user message, 16
 /// between agent items, 0 between the rows of one activity block (an open worked line and
 /// its steps, consecutive runs).
@@ -1252,6 +1265,7 @@ fn render_block(ui: &mut egui::Ui, mut v: View<'_>, key: &ThreadKey, t: &Transcr
         Block::Copy { worker, item } => {
             let Some(source) = v.state.transcripts.get(worker) else { return };
             let Some(index) = source.index_of(item) else { return };
+            // A request is anchored as its card only (transcript.card.<request id>).
             ui.push_id((worker, item), |ui| crate::cards::show(ui, &mut v, key, worker, source, index, now, actions));
         }
         Block::Card { index } => {
@@ -1286,7 +1300,7 @@ fn render_block(ui: &mut egui::Ui, mut v: View<'_>, key: &ThreadKey, t: &Transcr
             }
         }
         Block::Folded { first, text, failed, .. } => {
-            let resp = line_row(ui, &mut v.sel(unit), &p, Row { state_mark: if *failed { Some(Mark::Failed) } else { None }, mark: LineMark::Other, text, highlighted: false, folded: true, counts: None, trailer: None, open: None, label: None, running: false, link: None }, actions);
+            let resp = line_row(ui, &mut v.sel(unit), &p, Row { state_mark: if *failed { Some(Mark::Failed) } else { None }, mark: LineMark::Other, text, highlighted: false, folded: true, counts: None, trailer: None, open: None, label: None, running: false, anchor: None, link: None }, actions);
             crate::anchors::record_visible(ui.ctx(), ui.clip_rect(), format!("transcript.row.~folded:{first}"), crate::anchors::Anchor { visual: resp.rect, hit: Some(resp.rect), text: None });
             if resp.clicked() {
                 v.ui.expansion.toggle_run(key, first);
@@ -1308,6 +1322,7 @@ fn render_block(ui: &mut egui::Ui, mut v: View<'_>, key: &ThreadKey, t: &Transcr
                     open: None,
                     label: None,
                     running: false,
+                    anchor: None,
                     link: None,
                 },
                 actions,
@@ -1595,6 +1610,8 @@ struct Row<'a> {
     label: Option<&'a str>,
     /// A step under way: the spinner in its slot.
     running: bool,
+    /// Its anchor id (forced states in screenshot variants find it by this).
+    anchor: Option<&'a str>,
     /// The agent named in `text` (a byte range) and its thread: drawn and followed as a link.
     link: Option<(std::ops::Range<usize>, Option<ThreadKey>, Option<yaac_protocol::ItemId>)>,
 }
@@ -1618,6 +1635,9 @@ fn line_row(ui: &mut egui::Ui, sc: &mut SelCx<'_>, p: &Palette, row: Row<'_>, ac
     let resp = ui.interact(rect, id, if clickable { Sense::click() } else { Sense::hover() });
     let mut st = if clickable { crate::ux::interaction(&resp) } else { yaac_core::design::Interaction::default() };
     st.selected = row.highlighted;
+    if let Some(a) = row.anchor {
+        st = crate::ux::with_forced(ui.ctx(), a, st);
+    }
     let mark = match (row.state_mark, row.mark) {
         (Some(Mark::Failed), _) => crate::ux::StepMark::Failed,
         _ if row.running => crate::ux::StepMark::Running,
@@ -1700,11 +1720,16 @@ fn activity_line(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, t: &Trans
         }
         None => (l.text.clone(), None),
     };
+    let anchor = match l.diff {
+        Some(d) => format!("transcript.row.{}#{}", l.id, d.file),
+        None => format!("transcript.row.{}", l.id),
+    };
     let resp = line_row(
         ui,
         &mut v.sel(unit),
         &p,
         Row {
+            anchor: Some(&anchor),
             state_mark,
             mark: l.mark,
             text: &text,
@@ -1719,10 +1744,6 @@ fn activity_line(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, t: &Trans
         },
         actions,
     );
-    let anchor = match l.diff {
-        Some(d) => format!("transcript.row.{}#{}", l.id, d.file),
-        None => format!("transcript.row.{}", l.id),
-    };
     crate::anchors::record_visible(ui.ctx(), ui.clip_rect(), anchor, crate::anchors::Anchor { visual: resp.rect, hit: Some(resp.rect), text: None });
     if resp.clicked() {
         match l.diff {

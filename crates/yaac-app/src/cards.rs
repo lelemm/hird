@@ -145,7 +145,9 @@ fn request(ui: &mut egui::Ui, v: &mut View<'_>, viewing: &ThreadKey, key: &Threa
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = yaac_core::design::space::S;
                 ui.label(widgets::secondary(header.text(), &p));
-                if crate::ux::quiet_link(ui, &p, "Open", yaac_core::design::text::CAPTION.size).on_hover_text("Open worker thread").clicked() {
+                let open = crate::ux::quiet_link(ui, &p, "Open", yaac_core::design::text::CAPTION.size).on_hover_text("Open worker thread");
+                crate::anchors::record_visible(ui.ctx(), ui.clip_rect(), format!("transcript.card.{}.openWorker", r.request_id), crate::anchors::Anchor { visual: open.rect, hit: Some(open.rect), text: Some(open.rect) });
+                if open.clicked() {
                     actions.push(Action::OpenAt(key.clone(), Some(item.id.clone())));
                 }
             });
@@ -176,8 +178,7 @@ fn request(ui: &mut egui::Ui, v: &mut View<'_>, viewing: &ThreadKey, key: &Threa
                     };
                     let (slot, _) = ui.allocate_exact_size(egui::Vec2::splat(row::SLOT), egui::Sense::hover());
                     crate::ux::glyph(ui.painter(), slot.center(), row::ICON, glyph, p.text2);
-                    let t = ui.label(egui::RichText::new(&title).font(crate::ux::font(text::ROW_TITLE)).color(p.text));
-                    crate::anchors::record_visible(ui.ctx(), ui.clip_rect(), format!("transcript.card.{}.title", r.request_id), crate::anchors::Anchor { visual: t.rect, hit: None, text: Some(t.rect) });
+                    ui.label(egui::RichText::new(&title).font(crate::ux::font(text::ROW_TITLE)).color(p.text));
                 });
                 if let RequestBody::Dialog(d) = &r.body {
                     crate::dialog_ui::source(ui, &p, d, &target);
@@ -428,7 +429,7 @@ fn approval_buttons(
             let label = d.label.as_str();
             let variant = if keys[i] == Some("Enter") { yaac_core::design::sheet::ButtonVariant::Primary } else { yaac_core::design::sheet::ButtonVariant::Quiet };
             let resp = crate::ux::button(ui, &p, &crate::ux::ButtonText { variant, label, hint: keys[i] }, true);
-            crate::anchors::record_visible(ui.ctx(), ui.clip_rect(), format!("transcript.card.{}.{}", r.request_id, d.id), crate::anchors::Anchor { visual: resp.rect, hit: Some(resp.rect), text: None });
+            crate::anchors::record_visible(ui.ctx(), ui.clip_rect(), format!("transcript.card.{}.approval:{}", r.request_id, d.id), crate::anchors::Anchor { visual: resp.rect, hit: Some(resp.rect), text: None });
             if i == 0 && v.ui.focus_card.as_ref() == Some(&item.id) {
                 resp.request_focus();
                 v.ui.focus_card = None;
@@ -442,7 +443,9 @@ fn approval_buttons(
         }
         if helper {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if crate::ux::quiet_link(ui, &p, requests::CHOOSE_EXPLANATION, yaac_core::design::text::CAPTION.size).clicked() {
+                let choose = crate::ux::quiet_link(ui, &p, requests::CHOOSE_EXPLANATION, yaac_core::design::text::CAPTION.size);
+                crate::anchors::record_visible(ui.ctx(), ui.clip_rect(), format!("transcript.card.{}.chooseExplanation", r.request_id), crate::anchors::Anchor { visual: choose.rect, hit: Some(choose.rect), text: Some(choose.rect) });
+                if choose.clicked() {
                     actions.push(Action::SettingsPage(yaac_core::settings::Page::Approvals));
                 }
             });
