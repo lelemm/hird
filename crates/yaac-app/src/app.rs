@@ -2305,6 +2305,7 @@ impl YaacApp {
                         if as_file {
                             self.files.text_as_file(lp.draft, lp.text);
                         } else {
+                            self.ctx.memory_mut(|m| m.request_focus(crate::composer::composer_id(&lp.draft)));
                             self.files.paste_events.push(egui::Event::Paste(lp.text));
                             self.ctx.request_repaint();
                         }
@@ -4790,6 +4791,59 @@ pub(crate) mod tests {
                 frame(&mut app, vec![egui::Event::PointerMoved(pos), egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE }]);
             }
             assert_eq!(chips(&app), vec![(5, None)]);
+        }
+    }
+
+    #[test]
+    fn shell_large_paste_routes_text_or_file_to_the_draft_and_can_be_cancelled() {
+        use egui::{Key, PointerButton};
+        use yaac_core::attachments::DraftRef;
+
+        for act in ["text", "file", "cancel", "esc"] {
+            let ctx = egui::Context::default();
+            let mut app = demo_app(&ctx);
+            let key = threads::billing();
+            let draft = DraftRef::Thread(key.clone());
+            app.open(&key, None);
+            for _ in 0..6 { app.pump_demo(); }
+            let body = "The decoded input belongs in the billing draft.\n".repeat(500);
+            app.files.large_paste = Some(crate::files::LargePaste { draft: draft.clone(), text: body.clone() });
+            app.client.state.drafts.entry(key.clone()).or_default().text.clear();
+            let frame = |app: &mut YaacApp, events| {
+                let mut input = egui::RawInput { screen_rect: screen(), events, ..Default::default() };
+                eframe::App::raw_input_hook(app, &ctx, &mut input);
+                window_frame(&ctx, app, input);
+            };
+            crate::anchors::enable(true);
+            for _ in 0..4 { frame(&mut app, vec![]); }
+            assert!(app.client.state.drafts[&key].text.is_empty());
+            assert!(app.client.state.drafts[&key].attachments.is_empty());
+            if act == "esc" {
+                ctx.memory_mut(|m| m.request_focus(crate::composer::composer_id(&draft)));
+                frame(&mut app, vec![]);
+                frame(&mut app, vec![press(Key::Escape, Modifiers::NONE)]);
+            } else {
+                let id = format!("composer.paste.large.{act}");
+                let at = crate::anchors::snapshot(&ctx)[&id].hit.unwrap().center();
+                click_at(&ctx, &mut app, at, PointerButton::Primary, Modifiers::NONE);
+            }
+            assert!(app.files.large_paste.is_none());
+            frame(&mut app, vec![]);
+            if act == "file" {
+                let start = std::time::Instant::now();
+                while app.client.state.drafts[&key].attachments.is_empty() && start.elapsed().as_secs() < 2 {
+                    app.pump_files();
+                    std::thread::yield_now();
+                }
+                let chips = &app.client.state.drafts[&key].attachments;
+                assert_eq!(chips.len(), 1);
+                assert_eq!(chips[0].name, "pasted-text.txt");
+                assert_eq!(chips[0].size, Some(body.len() as u64));
+                assert!(app.client.state.drafts[&key].text.is_empty());
+            } else {
+                assert!(app.client.state.drafts[&key].attachments.is_empty());
+                assert_eq!(app.client.state.drafts[&key].text, if act == "text" { body.as_str() } else { "" });
+            }
         }
     }
 

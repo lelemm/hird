@@ -316,6 +316,9 @@ pub const CANNOT_SEE_IMAGE: &str = "This model cannot see images. It will be sen
 pub const SEND_AS_IMAGE: &str = "Send as image";
 pub const SEND_AS_FILE: &str = "Send as file";
 pub const DROP_TO_ATTACH: &str = "Drop to attach";
+pub const LARGE_PASTE_FILE: &str = "Attach as a file";
+pub const LARGE_PASTE_TEXT: &str = "Paste as text";
+pub const LARGE_PASTE_CANCEL: &str = "Cancel paste";
 
 /// One attachment chip.
 #[derive(Clone, Debug, PartialEq)]

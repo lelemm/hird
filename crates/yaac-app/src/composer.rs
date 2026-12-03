@@ -359,19 +359,38 @@ pub(crate) fn composer_id(d: &DraftRef) -> egui::Id {
 /// progress or error, the image routing, and a remove control.
 fn chips(ui: &mut egui::Ui, app: &mut YaacApp, d: &DraftRef, chips: &[ChipView], actions: &mut Vec<Action>) {
     let p = app.p;
-    // A long text paste waiting for a choice, and anything the clipboard could not give.
-    if app.files.large_paste.as_ref().is_some_and(|lp| &lp.draft == d) {
-        let len = app.files.large_paste.as_ref().map_or(0, |lp| lp.text.len());
-        ui.horizontal_wrapped(|ui| {
-            ui.label(widgets::secondary(format!("The pasted text is long ({}).", human_size(len as u64)), &p));
-            if widgets::plain(ui, &p, "Attach as a file", None).clicked() {
-                actions.push(Action::LargePaste(true));
+    // The choice belongs to the draft which received the clipboard data.
+    if let Some(lp) = app.files.large_paste.as_ref().filter(|lp| &lp.draft == d) {
+        use crate::{ux, ux_side};
+        use yaac_core::design::{space, sheet::ButtonVariant::Quiet};
+        let field = composer_id(d);
+        let len = lp.text.len();
+        ui.label(widgets::secondary(format!("The pasted text is long ({}).", human_size(len as u64)), &p));
+        let options = [attachments::LARGE_PASTE_FILE, attachments::LARGE_PASTE_TEXT, attachments::LARGE_PASTE_CANCEL];
+        let ids = ["file", "text", "cancel"];
+        let buttons = options.map(|label| ux::GroupButton::new(Quiet, label, None));
+        let from_field = ui.memory(|m| m.has_focus(field) || (m.focused().is_none() && m.had_focus_last_frame(field)));
+        let mut inside = from_field;
+        let mut cancel = false;
+        for (i, button) in ux::action_group(ui, &p, &buttons, None, None).decisions {
+            ux_side::record_visible(ui, format!("composer.paste.large.{}", ids[i]), ux::Painted::same(button.rect));
+            if button.has_focus() {
+                inside = true;
+                ui.memory_mut(|m| m.set_focus_lock_filter(button.id, egui::EventFilter { escape: true, ..Default::default() }));
             }
-            if widgets::plain(ui, &p, "Paste as text", None).clicked() {
-                actions.push(Action::LargePaste(false));
+            if button.clicked() {
+                if i < 2 {
+                    actions.push(Action::LargePaste(i == 0));
+                } else {
+                    cancel = true;
+                }
             }
-        });
-        ui.add_space(4.0);
+        }
+        if cancel || (inside && !crate::ux_dialog::any_open(ui.ctx()) && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))) {
+            app.files.large_paste = None;
+            ui.memory_mut(|m| m.request_focus(field));
+        }
+        ui.add_space(space::XS);
     }
     if let Some(n) = app.files.notice.clone() {
         ui.horizontal(|ui| {

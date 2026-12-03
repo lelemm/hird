@@ -150,6 +150,7 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("38@e-min", "attach-unsupported"),
     ("38@e-pane", "attach-unsupported"),
     ("39", "attach-unknown"),
+    ("39@large-paste", "attach-large-paste"),
     ("39@e-min", "attach-unknown"),
     ("39@e-pane", "attach-unknown"),
     ("40", "attach-drop"),
@@ -650,6 +651,12 @@ pub(crate) fn setup(app: &mut YaacApp, id: &str) {
         "05@choices" => Some("q1"),
         _ => None,
     };
+    if id == "39@large-paste" {
+        setup(app, "39");
+        let draft = yaac_core::attachments::DraftRef::Thread(threads::billing());
+        app.files.large_paste = Some(crate::files::LargePaste { draft, text: "Log from the failing run.\n".repeat(500) });
+        return;
+    }
     if matches!(id, "02@compact" | "02@compact-open" | "02@fit-tabs") {
         setup(app, "02@e-pane");
         app.ui.sidebar.width = if id == "02@fit-tabs" { 380.0 } else { 280.0 };
