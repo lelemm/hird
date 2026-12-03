@@ -661,6 +661,8 @@ pub(crate) fn group_head(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, h: &
 pub(crate) enum Entry {
     /// A group's caption header.
     Header(String),
+    /// A caption header with its own semantic section id.
+    Section { id: String, label: String },
     /// Between two groups with no header: space, never a rule.
     Gap,
     Item(MenuRow),
@@ -683,6 +685,8 @@ pub(crate) struct MenuRow {
     pub reason: Option<String>,
     /// A two-line row: a caption under the label (a machine, an address).
     pub detail: Option<String>,
+    /// Use the two-line row height even when this entry has only a title.
+    pub two_lines: bool,
     /// Drawn with the hover fill: the keyboard's place in the list.
     pub cursor: bool,
     /// It can be checked: the menu reserves the leading check slot.
@@ -715,10 +719,10 @@ impl MenuRow {
 
 fn entry_h(e: &Entry) -> f32 {
     match e {
-        Entry::Header(_) => menu::HEADER,
+        Entry::Header(_) | Entry::Section { .. } => menu::HEADER,
         Entry::Gap => space::S,
         Entry::Scope(_) | Entry::Width(_) => 0.0,
-        Entry::Item(r) if r.detail.is_some() => row::TWO,
+        Entry::Item(r) if r.two_lines || r.detail.is_some() => row::TWO,
         Entry::Item(_) => row::ONE,
     }
 }
@@ -736,11 +740,11 @@ pub(crate) fn menu_size(ui: &Ui, entries: &[Entry], min_w: f32) -> Vec2 {
     let w = entries
         .iter()
         .map(|e| match e {
-            Entry::Header(t) => row::PAD_X * 2.0 + width(ui, t, font(text::CAPTION)),
+            Entry::Header(t) | Entry::Section { label: t, .. } => row::PAD_X * 2.0 + width(ui, t, font(text::CAPTION)),
             Entry::Gap | Entry::Scope(_) | Entry::Width(_) => 0.0,
             Entry::Item(r) => {
                 let lead = if checks { row::SLOT + row::GAP } else { 0.0 };
-                let t = r.trailing.as_ref().map_or(0.0, |t| row::GAP * 2.0 + symbols_width(ui, t, &font(text::CAPTION)));
+                let t = r.trailing.as_ref().map_or(0.0, |t| row::GAP + menu_caption(ui, t, Color32::WHITE).size().x);
                 let d = r.detail.as_ref().map_or(0.0, |d| width(ui, d, font(text::CAPTION)));
                 row::PAD_X * 2.0 + lead + symbols_width(ui, &r.label, &font(text::UI)).max(d) + t
             }
@@ -825,23 +829,69 @@ pub(crate) fn menu_list(ui: &mut Ui, p: &Palette, id: egui::Id, entries: &[Entry
     menu_rows(ui, p, id, entries, rect, trigger)
 }
 
-/// The rows of a flat menu and its keyboard (ruling D7, the same in every renderer): it opens
-/// with the cursor on the checked row (if any); Up and Down move it (wrapping), Home and End go
-/// to the first and last row; Enter or Space chooses the row under it; Esc closes the menu and
-/// returns the focus to `trigger`. The pointer moves the cursor too. A menu whose caller keeps
-/// its own cursor (a row with `cursor` set) handles its own keys.
-fn menu_rows(ui: &mut Ui, p: &Palette, id: egui::Id, entries: &[Entry], inner: Rect, trigger: egui::Id) -> Option<usize> {
-    let checks = reserves_check(entries);
-    let scope = scope_of(entries).map(str::to_owned);
-    let headers = entries.iter().filter(|e| matches!(e, Entry::Header(_))).count();
-    let external = entries.iter().any(|e| matches!(e, Entry::Item(r) if r.cursor));
-    let enabled: Vec<bool> = entries.iter().map(|e| matches!(e, Entry::Item(r) if !r.disabled)).collect();
+/// Draw a searchable menu whose caller owns the query and consumes the navigation keys
+/// before the text field. Menu entry indices include headers.
+pub(crate) fn query_menu_rows(
+    ui: &mut Ui, p: &Palette, id: egui::Id, entries: &[Entry], width: f32, keys: &mut MenuKeys, reveal: bool,
+) -> Option<usize> {
+    let (rect, _) = ui.allocate_exact_size(vec2(width, menu_rows_height(entries)), egui::Sense::hover());
+    paint_menu_rows(ui, p, id, entries, rect, keys, MenuCursor::Query { reveal })
+}
+
+pub(crate) fn menu_rows_height(entries: &[Entry]) -> f32 {
+    entries.iter().map(entry_h).sum()
+}
+
+pub(crate) fn menu_choices(entries: &[Entry]) -> (Vec<bool>, Option<usize>) {
+    let enabled = entries.iter().map(|e| matches!(e, Entry::Item(r) if !r.disabled)).collect();
     let checked = entries.iter().position(|e| matches!(e, Entry::Item(r) if r.checked && !r.disabled));
-    let MenuKeys { mut cursor, chosen, by_keys } = if external { MenuKeys::default() } else { menu_keys(ui, id, &enabled, checked, trigger) };
-    let mut cur = cursor.take();
-    let mut by_keys = by_keys;
+    (enabled, checked)
+}
+
+/// A menu's rows, with a cursor managed here unless a caller already marks its own rows.
+fn menu_rows(ui: &mut Ui, p: &Palette, id: egui::Id, entries: &[Entry], inner: Rect, trigger: egui::Id) -> Option<usize> {
+    let external = entries.iter().any(|e| matches!(e, Entry::Item(r) if r.cursor));
+    let (enabled, checked) = menu_choices(entries);
+    let mut keys = if external { MenuKeys::default() } else { menu_keys(ui, id, &enabled, checked, trigger) };
+    let mode = if external { MenuCursor::External } else { MenuCursor::Menu };
+    let picked = paint_menu_rows(ui, p, id, entries, inner, &mut keys, mode);
+    menu_cursor_store(ui, id, keys.cursor);
+    if !external {
+        ui.data_mut(|d| d.insert_temp(id.with("by-keys"), keys.by_keys));
+    }
+    picked
+}
+
+enum MenuCursor {
+    Menu,
+    External,
+    Query { reveal: bool },
+}
+
+fn paint_menu_rows(
+    ui: &mut Ui, p: &Palette, id: egui::Id, entries: &[Entry], inner: Rect, keys: &mut MenuKeys, mode: MenuCursor,
+) -> Option<usize> {
+    let checks = reserves_check(entries);
+    let scope = scope_of(entries);
+    let headers = entries.iter().filter(|e| matches!(e, Entry::Header(_))).count();
+    let query = matches!(mode, MenuCursor::Query { .. });
+    let reveal = matches!(mode, MenuCursor::Query { reveal: true });
+    let external = matches!(mode, MenuCursor::External);
     let pointer_moved = ui.input(|i| i.pointer.delta() != Vec2::ZERO);
-    let mut picked = chosen;
+    if query && pointer_moved {
+        let mut top = inner.top();
+        for (i, entry) in entries.iter().enumerate() {
+            let h = entry_h(entry);
+            let rect = Rect::from_min_size(pos2(inner.left(), top), vec2(inner.width(), h));
+            if matches!(entry, Entry::Item(m) if !m.disabled) && ui.rect_contains_pointer(rect) {
+                keys.cursor = Some(i);
+                keys.by_keys = false;
+                break;
+            }
+            top += h;
+        }
+    }
+    let mut picked = keys.chosen;
     let mut y = inner.top();
     for (i, e) in entries.iter().enumerate() {
         let h = entry_h(e);
@@ -849,47 +899,67 @@ fn menu_rows(ui: &mut Ui, p: &Palette, id: egui::Id, entries: &[Entry], inner: R
         y += h;
         match e {
             Entry::Gap | Entry::Scope(_) | Entry::Width(_) => {}
-            Entry::Header(t) => {
+            Entry::Header(t) | Entry::Section { label: t, .. } => {
                 let tr = put(ui.painter(), galley(ui, t, font(text::CAPTION), p.text2), r.left() + row::PAD_X, r.top(), r.height(), p.text2);
-                if let Some(scope) = &scope {
-                    // One heading: `menu.header.<scope>`; several: `.<section>` after it.
-                    let id = if headers > 1 { format!("menu.header.{scope}.{}", t.to_lowercase().replace(' ', "-")) } else { format!("menu.header.{scope}") };
-                    crate::anchors::record(ui.ctx(), id, crate::anchors::Anchor { visual: r, hit: None, text: Some(tr) });
+                if let Some(scope) = scope {
+                    let anchor = match e {
+                        Entry::Section { id, .. } => format!("menu.header.{scope}.{id}"),
+                        _ if headers > 1 => format!("menu.header.{scope}.{}", t.to_lowercase().replace(' ', "-")),
+                        _ => format!("menu.header.{scope}"),
+                    };
+                    let bounds = crate::anchors::Anchor { visual: r, hit: None, text: Some(tr) };
+                    if query {
+                        record_visible(ui, anchor, bounds);
+                    } else {
+                        crate::anchors::record(ui.ctx(), anchor, bounds);
+                    }
                 }
             }
             Entry::Item(m) => {
-                let sense = if m.disabled { egui::Sense::hover() } else { egui::Sense::click() };
-                let mut resp = ui.interact(r, id.with(i), sense);
-                if resp.hovered() && !m.disabled && (pointer_moved || cur.is_none()) {
-                    // The pointer moved the cursor: no longer the keyboard's.
-                    if cur != Some(i) || pointer_moved {
-                        by_keys = false;
-                    }
-                    cur = Some(i);
+                if reveal && keys.cursor == Some(i) && !ui.clip_rect().contains_rect(r) {
+                    ui.scroll_to_rect(r, None);
                 }
+                let sense = if m.disabled { egui::Sense::hover() } else { egui::Sense::click() };
+                let anchor = m.anchor.as_ref().map(|a| format!("menu.item.{a}"));
+                let resp = ui.interact(r, id.with(i), sense);
                 let mut st = ux::interaction(&resp);
+                if !query && st.hovered && !m.disabled && (pointer_moved || keys.cursor.is_none()) {
+                    keys.cursor = Some(i);
+                    keys.by_keys = false;
+                }
                 st.disabled = m.disabled;
-                // The cursor row always has the hover fill; the focus ring only when the
-                // keyboard put the cursor there.
-                st.hovered |= m.cursor || (!external && cur == Some(i));
-                st.focused = !external && by_keys && cur == Some(i);
-                let painted = menu_row(ui, p, r, st, m, checks);
-                if let Some(a) = &m.anchor {
-                    // A disabled row is still a control: its bounds are its hit.
-                    crate::anchors::record(ui.ctx(), format!("menu.item.{a}"), crate::anchors::Anchor { visual: r, hit: Some(r), text: painted.text });
+                st.hovered = (!query && st.hovered) || m.cursor || (!external && keys.cursor == Some(i));
+                st.focused = !external && keys.by_keys && keys.cursor == Some(i);
+                if let Some(anchor) = &anchor {
+                    st = or(st, forced(anchor));
+                }
+                if query {
+                    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::MenuItem, !st.disabled, &m.label));
+                    #[cfg(feature = "desktop")]
+                    if let Some(detail) = &m.detail {
+                        ui.ctx().accesskit_node_builder(resp.id, |node| node.set_description(detail.clone()));
+                    }
+                }
+                let (painted, trailing) = menu_row_text(ui, p, r, st, m, checks);
+                if let Some(anchor) = anchor {
+                    let bounds = crate::anchors::Anchor { visual: r, hit: Some(r), text: painted.text };
+                    if query {
+                        if let Some(text) = trailing {
+                            record_visible(ui, format!("{anchor}.shortcut"), crate::anchors::Anchor { visual: text, hit: None, text: Some(text) });
+                        }
+                        record_visible(ui, anchor, bounds);
+                    } else {
+                        crate::anchors::record(ui.ctx(), anchor, bounds);
+                    }
+                }
+                if resp.clicked() && !st.disabled {
+                    picked = Some(i);
                 }
                 if let Some(why) = &m.reason {
-                    resp = resp.on_hover_text(why);
-                }
-                if resp.clicked() {
-                    picked = Some(i);
+                    resp.on_hover_text(why);
                 }
             }
         }
-    }
-    menu_cursor_store(ui, id, cur);
-    if !external {
-        ui.data_mut(|d| d.insert_temp(id.with("by-keys"), by_keys));
     }
     picked
 }
@@ -902,6 +972,63 @@ pub(crate) struct MenuKeys {
     /// The keyboard put the cursor where it is: the menu was opened from the keyboard, or a
     /// navigation key was pressed since. Its row gets the focus ring as well as the fill.
     pub by_keys: bool,
+}
+
+/// Navigation consumed by either a flat menu or the dispatcher of a searchable menu.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct MenuNav {
+    down: bool,
+    up: bool,
+    home: bool,
+    end: bool,
+    choose: bool,
+}
+
+impl MenuNav {
+    pub(crate) fn take(input: &mut egui::InputState, space_chooses: bool) -> Self {
+        let n = egui::Modifiers::NONE;
+        Self {
+            down: input.consume_key(n, egui::Key::ArrowDown),
+            up: input.consume_key(n, egui::Key::ArrowUp),
+            home: input.consume_key(n, egui::Key::Home),
+            end: input.consume_key(n, egui::Key::End),
+            choose: input.consume_key(n, egui::Key::Enter) | (space_chooses && input.consume_key(n, egui::Key::Space)),
+        }
+    }
+
+    /// Move over enabled rows and report whether to reveal the cursor.
+    pub(crate) fn apply(self, keys: &mut MenuKeys, enabled: &[bool]) -> bool {
+        let live: Vec<usize> = enabled.iter().enumerate().filter(|(_, e)| **e).map(|(i, _)| i).collect();
+        keys.chosen = None;
+        let Some(last) = live.len().checked_sub(1) else {
+            keys.cursor = None;
+            return false;
+        };
+        let at = keys.cursor.and_then(|c| live.iter().position(|&i| i == c));
+        keys.cursor = Some(live[at.unwrap_or(0)]);
+        if self.down {
+            keys.cursor = Some(live[at.map_or(0, |a| (a + 1) % live.len())]);
+        }
+        if self.up {
+            keys.cursor = Some(live[at.map_or(last, |a| if a == 0 { last } else { a - 1 })]);
+        }
+        if self.home {
+            keys.cursor = Some(live[0]);
+        }
+        if self.end {
+            keys.cursor = Some(live[last]);
+        }
+        if self.choose {
+            keys.chosen = keys.cursor;
+        }
+        let moved = self.down || self.up || self.home || self.end;
+        keys.by_keys |= moved;
+        moved
+    }
+}
+
+pub(crate) fn last_input_was_key(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<bool>(last_input_id())).unwrap_or(false)
 }
 
 /// Notes this pass's input for the menus: whether the last thing the user did was a key
@@ -943,58 +1070,25 @@ pub(crate) fn menu_keys(ui: &mut Ui, id: egui::Id, enabled: &[bool], checked: Op
     let pass = ui.ctx().cumulative_pass_nr();
     let stored: Option<(Option<usize>, u64)> = ui.data(|d| d.get_temp(key));
     let (mut cur, last) = stored.unwrap_or((None, 0));
-    let live: Vec<usize> = enabled.iter().enumerate().filter(|(_, e)| **e).map(|(i, _)| i).collect();
     let mut by_keys = ui.data(|d| d.get_temp::<bool>(id.with("by-keys"))).unwrap_or(false);
     if stored.is_none() || last + 1 < pass {
-        // Just opened: on the checked row, else the first; the keyboard's if the last input
-        // was a key (Enter, Space or Shift+F10 on its trigger).
-        cur = checked.or_else(|| live.first().copied());
-        by_keys = ui.ctx().data(|d| d.get_temp::<bool>(last_input_id())).unwrap_or(false);
-        // The keys are the menu's now: its trigger lets the focus go, or Enter on a row would
-        // also press the trigger (and close the menu it opened). Esc gives it back.
+        // Let go of the trigger so Enter presses only the row. Esc gives it back.
+        cur = checked.or_else(|| enabled.iter().position(|e| *e));
+        by_keys = last_input_was_key(ui.ctx());
         ui.memory_mut(|m| m.surrender_focus(trigger));
     }
-    let mut chosen = None;
-    if !live.is_empty() && !ui.ctx().text_edit_focused() {
-        let (down, up, home, end, choose, esc) = ui.input_mut(|i| {
-            let n = egui::Modifiers::NONE;
-            (
-                i.consume_key(n, egui::Key::ArrowDown),
-                i.consume_key(n, egui::Key::ArrowUp),
-                i.consume_key(n, egui::Key::Home),
-                i.consume_key(n, egui::Key::End),
-                i.consume_key(n, egui::Key::Enter) | i.consume_key(n, egui::Key::Space),
-                i.consume_key(n, egui::Key::Escape),
-            )
-        });
-        let at = cur.and_then(|c| live.iter().position(|&i| i == c));
-        let last_i = live.len() - 1;
-        if down || up || home || end {
-            by_keys = true;
-        }
-        if down {
-            cur = Some(live[at.map_or(0, |a| if a == last_i { 0 } else { a + 1 })]);
-        }
-        if up {
-            cur = Some(live[at.map_or(last_i, |a| if a == 0 { last_i } else { a - 1 })]);
-        }
-        if home {
-            cur = Some(live[0]);
-        }
-        if end {
-            cur = Some(live[last_i]);
-        }
-        if choose {
-            chosen = cur;
-        }
+    let mut keys = MenuKeys { cursor: cur, by_keys, chosen: None };
+    if enabled.iter().any(|e| *e) && !ui.ctx().text_edit_focused() {
+        let (nav, esc) = ui.input_mut(|i| (MenuNav::take(i, true), i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)));
+        nav.apply(&mut keys, enabled);
         if esc {
             ui.close();
             ui.memory_mut(|m| m.request_focus(trigger));
         }
     }
-    menu_cursor_store(ui, id, cur);
-    ui.data_mut(|d| d.insert_temp(id.with("by-keys"), by_keys));
-    MenuKeys { cursor: cur, chosen, by_keys }
+    menu_cursor_store(ui, id, keys.cursor);
+    ui.data_mut(|d| d.insert_temp(id.with("by-keys"), keys.by_keys));
+    keys
 }
 
 /// Keeps a menu's cursor for the next frame.
@@ -1006,21 +1100,51 @@ pub(crate) fn menu_cursor_store(ui: &Ui, id: egui::Id, cur: Option<usize>) {
 /// A menu row: a check in the leading slot when chosen (the slot only when some row of the
 /// menu can be checked), the label (danger in the failed colour), a caption at the end.
 pub(crate) fn menu_row(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, m: &MenuRow, checks: bool) -> Painted {
+    menu_row_text(ui, p, rect, st, m, checks).0
+}
+
+/// The menu's trailing caption as one line, with full arrow glyphs in the icon face.
+fn menu_caption(ui: &Ui, label: &str, color: Color32) -> Arc<Galley> {
+    let caption = font(text::CAPTION);
+    if !label.contains(['←', '→', '↑', '↓']) {
+        return galley(ui, label, caption, color);
+    }
+    let mut job = egui::text::LayoutJob::default();
+    let mut start = 0;
+    for (at, ch) in label.char_indices() {
+        let glyph = match ch {
+            '←' => icon::BACK,
+            '→' => icon::FORWARD,
+            '↑' => icon::UP,
+            '↓' => icon::DOWN,
+            _ => continue,
+        };
+        if start < at {
+            job.append(&label[start..at], 0.0, egui::TextFormat::simple(caption.clone(), color));
+        }
+        let icon_font = ux::icon_font(caption.size);
+        let glyph = glyph.to_string();
+        let bearing = galley(ui, &glyph, icon_font.clone(), color).mesh_bounds.left();
+        job.append(&glyph, -bearing, egui::TextFormat::simple(icon_font, color));
+        start = at + ch.len_utf8();
+    }
+    if start < label.len() {
+        job.append(&label[start..], 0.0, egui::TextFormat::simple(caption, color));
+    }
+    ui.fonts_mut(|fonts| fonts.layout_job(job))
+}
+
+fn menu_row_text(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, m: &MenuRow, checks: bool) -> (Painted, Option<Rect>) {
     let painter = ui.painter();
     ux::row_back(painter, p, rect, st);
     let a = ux::anatomy(rect, checks, 0);
-    if m.checked {
-        ux::glyph(painter, a.lead.center(), row::ICON, icon::CHECK, ink(p, st));
-    }
     let lh = text::UI.line;
-    let mut end = a.right;
-    if let Some(t) = &m.trailing {
-        // A shortcut can hold a key the UI face lacks (Alt+←): drawn from the icon table.
-        let cf = font(text::CAPTION);
-        let tw = symbols_width(ui, t, &cf);
-        put_symbols(ui, t, &cf, ink2(p, st), a.right - tw, a.line_top, lh);
-        end = a.right - tw - row::GAP * 2.0;
+    let top = if m.detail.is_some() { a.line_top } else { rect.center().y - lh / 2.0 };
+    if m.checked {
+        ux::glyph(painter, pos2(a.lead.center().x, top + lh / 2.0), row::ICON, icon::CHECK, ink(p, st));
     }
+    let trailing = m.trailing.as_ref().map(|label| put_right(painter, menu_caption(ui, label, ink2(p, st)), a.right, top, lh, ink2(p, st)));
+    let end = trailing.map_or(a.right, |bounds| bounds.left() - row::GAP);
     let c = if st.disabled {
         p.unavailable
     } else if m.danger {
@@ -1028,7 +1152,6 @@ pub(crate) fn menu_row(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, m: &Me
     } else {
         p.text
     };
-    let top = if m.detail.is_some() { a.line_top } else { rect.center().y - lh / 2.0 };
     let t = if m.label.chars().any(|ch| symbol_glyph(ch).is_some()) {
         put_symbols(ui, &m.label, &font(text::UI), c, a.text_x, top, lh)
     } else {
@@ -1040,7 +1163,7 @@ pub(crate) fn menu_row(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, m: &Me
     if st.focused && !st.disabled {
         ux::focus_ring(painter, rect, p.focus);
     }
-    painted(rect, rect, Some(t))
+    (painted(rect, rect, Some(t)), trailing)
 }
 
 /// A popup with no frame of its own: [`menu_body`] paints the surface and its shadow.
@@ -1288,7 +1411,6 @@ pub(crate) fn usage_cluster(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, u
 /// dragged; dragging it scrolls (the offset wanted is kept under `key` for the area's next
 /// frame: [`take_scroll`]). Nothing while the content fits.
 pub(crate) fn scrollbar<R>(ui: &mut Ui, p: &Palette, area: Rect, out: &egui::scroll_area::ScrollAreaOutput<R>, anchor: &str) {
-    let key = egui::Id::unique(("ux-scroll-want", anchor));
     let view = out.inner_rect.height();
     let content = out.content_size.y;
     if content <= view + 0.5 {
@@ -1302,8 +1424,7 @@ pub(crate) fn scrollbar<R>(ui: &mut Ui, p: &Palette, area: Rect, out: &egui::scr
     {
         let len = (gutter.height() * view / content).max(yaac_core::design::scroll::THUMB_MIN).min(gutter.height());
         let frac = ((pt.y - gutter.top() - len / 2.0) / (gutter.height() - len).max(1.0)).clamp(0.0, 1.0);
-        ui.ctx().data_mut(|d| d.insert_temp(key, frac * max));
-        ui.ctx().request_repaint();
+        request_scroll(ui.ctx(), anchor, frac * max);
     }
     let mut st = state(&resp, anchor);
     st.hovered |= resp.contains_pointer();
@@ -1311,6 +1432,12 @@ pub(crate) fn scrollbar<R>(ui: &mut Ui, p: &Palette, area: Rect, out: &egui::scr
     let offset = if max > 0.0 { out.state.clamped_offset().y / max } else { 0.0 };
     let painted = ux::paint_scrollbar(ui.painter(), p, area, ux::Axis::Vertical, view, content, offset, st);
     crate::anchors::record(ui.ctx(), anchor.to_owned(), painted);
+}
+
+/// Apply a scrollbar's requested offset when its area is next drawn.
+pub(crate) fn request_scroll(ctx: &egui::Context, anchor: &str, offset: f32) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique(("ux-scroll-want", anchor)), offset));
+    ctx.request_repaint();
 }
 
 /// The offset the scrollbar `anchor` was dragged to, once: the scroll area applies it with

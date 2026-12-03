@@ -13,17 +13,21 @@
 //! take an argument continue in it as a sub-list. It draws only when a frame happens anyway and
 //! asks for none of its own, so it costs nothing while it sits open.
 
-use egui::{self, Event, Key, Modifiers, Sense, pos2, vec2};
+use egui::{self, Event, Key, Modifiers, Rect, Sense, pos2, vec2};
 use yaac_core::ThreadKey;
-use yaac_core::commands::{self as cmds, Avail, Cmd, Ctx, StepKind, StepValue};
+pub(crate) use yaac_core::commander::Row;
+use yaac_core::commander::{self as view, Entry};
+use yaac_core::commands::{self as cmds, Cmd, Ctx, StepKind, StepValue};
+use yaac_core::design::{commander as metric, control, line, menu, radius, row, scroll, space, text};
 use yaac_core::history::Place;
 use yaac_core::keys::{Chord, MouseButton};
 use yaac_core::state::Selection;
 use yaac_protocol::ItemId;
 
 use crate::app::{Action, YaacApp};
-use crate::theme::{self, size};
-use crate::widgets;
+use crate::theme::size;
+use crate::{ux, ux_side};
+use crate::ux_side::{MenuKeys, MenuNav};
 
 /// The smallest and largest interface size (points of body text), as in Appearance.
 pub(crate) const ZOOM_MIN: f32 = 11.0;
@@ -35,16 +39,20 @@ const ZOOM_STEP: f32 = 0.5;
 pub(crate) struct CommanderUi {
     /// What is typed.
     pub query: String,
-    /// The highlighted row.
-    pub sel: usize,
+    /// The highlighted entry, including section headers in the index.
+    menu: MenuKeys,
+    /// The catalogue state to return to when this step was entered from a result.
+    root: Option<(String, Cmd, bool)>,
+    /// A command to reveal by id when restoring the root's selection.
+    cursor_at: Option<Cmd>,
+    /// The widget that owned the keyboard when the palette opened.
+    opener: Option<egui::Id>,
     /// The command whose choice is being made, and which.
     pub step: Option<(Cmd, StepKind)>,
     /// The request card that had focus when it opened (Allow and Deny act on it only).
     card: Option<(ThreadKey, ItemId)>,
-    /// Put the caret in the field on the next frame.
-    pub focus: bool,
     /// Scroll the highlighted row into view on the next frame.
-    pub reveal: bool,
+    reveal: bool,
     /// The keys it took this frame, before anything else could (Settings and the composer
     /// also listen for Esc and Enter).
     keys: Keys,
@@ -53,16 +61,14 @@ pub(crate) struct CommanderUi {
 /// Arrows, Enter, Esc and Backspace-on-empty, taken by the dispatcher.
 #[derive(Clone, Copy, Debug, Default)]
 struct Keys {
-    down: bool,
-    up: bool,
-    enter: bool,
+    nav: MenuNav,
     esc: bool,
     back: bool,
 }
 
 impl CommanderUi {
     pub(crate) fn at(step: Option<(Cmd, StepKind)>, card: Option<(ThreadKey, ItemId)>) -> Self {
-        Self { query: String::new(), sel: 0, step, card, focus: true, reveal: true, keys: Keys::default() }
+        Self { step, card, reveal: true, ..Self::default() }
     }
 
     pub(crate) fn card(&self, app: &YaacApp) -> Option<&ItemId> {
@@ -72,8 +78,36 @@ impl CommanderUi {
             .then_some(item)
     }
 
-    pub(crate) fn back(self) -> Self {
-        Self::at(None, self.card)
+    pub(crate) fn back(mut self) -> Self {
+        let mut root = Self::at(None, self.card);
+        root.opener = self.opener;
+        if let Some((query, cmd, by_keys)) = self.root.take() {
+            root.query = query;
+            root.cursor_at = Some(cmd);
+            root.menu.by_keys = by_keys;
+        }
+        root
+    }
+
+    fn open(step: Option<(Cmd, StepKind)>, card: Option<(ThreadKey, ItemId)>, ctx: &egui::Context) -> Self {
+        let mut palette = Self::at(step, card);
+        palette.opener = ctx.memory(|m| m.focused());
+        palette.menu.by_keys = ux_side::last_input_was_key(ctx);
+        palette
+    }
+
+    pub(crate) fn scene_cursor(&mut self, command: Cmd, by_keys: bool) {
+        self.cursor_at = Some(command);
+        self.menu.by_keys = by_keys;
+    }
+
+    fn return_focus(&self, ctx: &egui::Context) {
+        ctx.memory_mut(|m| {
+            m.surrender_focus(query_id());
+            if let Some(id) = self.opener {
+                m.request_focus(id);
+            }
+        });
     }
 }
 
@@ -162,12 +196,15 @@ pub(crate) fn dispatch(app: &mut YaacApp, ctx: &egui::Context, actions: &mut Vec
     let in_text = ctx.text_edit_focused();
     if let Some(c) = &mut app.ui.commander {
         let empty_step = c.query.is_empty() && c.step.is_some();
-        c.keys = ctx.input_mut(|i| Keys {
-            down: i.consume_key(Modifiers::NONE, Key::ArrowDown),
-            up: i.consume_key(Modifiers::NONE, Key::ArrowUp),
-            enter: i.consume_key(Modifiers::NONE, Key::Enter),
-            esc: i.consume_key(Modifiers::NONE, Key::Escape),
-            back: empty_step && i.consume_key(Modifiers::NONE, Key::Backspace),
+        c.keys = ctx.input_mut(|i| {
+            // The search keeps the caret while the menu owns navigation.
+            i.consume_key(Modifiers::NONE, Key::Tab);
+            i.consume_key(Modifiers::SHIFT, Key::Tab);
+            Keys {
+                nav: MenuNav::take(i, false),
+                esc: i.consume_key(Modifiers::NONE, Key::Escape),
+                back: empty_step && i.consume_key(Modifiers::NONE, Key::Backspace),
+            }
         });
     }
     let commander_open = app.ui.commander.is_some();
@@ -210,8 +247,8 @@ pub(crate) fn dispatch(app: &mut YaacApp, ctx: &egui::Context, actions: &mut Vec
         });
     });
     for (cmd, type_after) in hits {
-        if cmd == Cmd::Commander && app.ui.commander.is_some() {
-            app.ui.commander = None;
+        if cmd == Cmd::Commander && let Some(palette) = app.ui.commander.take() {
+            palette.return_focus(ctx);
             continue;
         }
         let card = card.clone();
@@ -241,13 +278,13 @@ pub(crate) fn run(app: &mut YaacApp, ctx: &egui::Context, cmd: Cmd, card: Option
     if let Some(step) = d.step
         && !(cmd == Cmd::Mute && muted)
     {
-        app.ui.commander = Some(CommanderUi::at(Some((cmd, step)), thread.zip(card)));
+        app.ui.commander = Some(CommanderUi::open(Some((cmd, step)), thread.zip(card), ctx));
         return;
     }
     app.ui.menu = None;
     let st = &app.client.state;
     match cmd {
-        Cmd::Commander => app.ui.commander = Some(CommanderUi::at(None, thread.zip(card))),
+        Cmd::Commander => app.ui.commander = Some(CommanderUi::open(None, thread.zip(card), ctx)),
         Cmd::SearchThreads => {
             if app.ui.sidebar.collapsed {
                 app.ui.sidebar.toggle();
@@ -624,21 +661,6 @@ pub(crate) fn run_step(app: &mut YaacApp, cmd: Cmd, value: StepValue, actions: &
     let _ = cmd;
 }
 
-/// One row of what the Commander shows.
-pub(crate) enum Row {
-    Cmd(cmds::ListRow),
-    Step(cmds::StepItem),
-}
-
-impl Row {
-    fn enabled(&self) -> bool {
-        match self {
-            Row::Cmd(r) => r.avail.enabled(),
-            Row::Step(s) => s.reason.is_none(),
-        }
-    }
-}
-
 pub(crate) fn rows(app: &YaacApp, c: &CommanderUi) -> Vec<Row> {
     match c.step {
         None => with_ctx(app, c.card(app), |x| cmds::list(x, &c.query, &app.ui.recent)).into_iter().map(Row::Cmd).collect(),
@@ -649,8 +671,7 @@ pub(crate) fn rows(app: &YaacApp, c: &CommanderUi) -> Vec<Row> {
                 for forward in [false, true] {
                     for (n, e) in app.ui.history.menu(forward, &exists) {
                         let (t, m) = crate::nav::label(app, e);
-                        let dir = if forward { "Forward" } else { "Back" };
-                        history.push((n, t, Some(m.map_or_else(|| dir.to_owned(), |m| format!("{dir} · {m}")))));
+                        history.push((n, t, Some(view::history_detail(forward, m.as_deref()))));
                     }
                 }
             }
@@ -660,187 +681,291 @@ pub(crate) fn rows(app: &YaacApp, c: &CommanderUi) -> Vec<Row> {
     }
 }
 
+fn query_id() -> egui::Id {
+    egui::Id::unique("commander.query")
+}
+
+pub(crate) const SCROLL_ID: &str = "commander.scroll";
+
 /// The overlay, drawn after everything else.
 pub(crate) fn show(ctx: &egui::Context, app: &mut YaacApp, actions: &mut Vec<Action>) {
     let Some(mut c) = app.ui.commander.take() else { return };
-    let p = app.p;
-    let list = rows(app, &c);
-    // The keys the dispatcher took for it, so neither the field nor the page saw them.
-    let Keys { down, up, enter, esc, back } = std::mem::take(&mut c.keys);
-    if down && !list.is_empty() {
-        c.sel = (c.sel + 1).min(list.len() - 1);
-        c.reveal = true;
-    }
-    if up {
-        c.sel = c.sel.saturating_sub(1);
-        c.reveal = true;
-    }
+    let Keys { nav, esc, back } = std::mem::take(&mut c.keys);
     if esc || back {
-        // Esc in a step goes back to the list; on the list it closes.
         if c.step.is_some() {
             app.ui.commander = Some(c.back());
+        } else {
+            c.return_focus(ctx);
         }
         return;
     }
-    c.sel = c.sel.min(list.len().saturating_sub(1));
-    let mut chosen: Option<usize> = if enter && list.get(c.sel).is_some_and(Row::enabled) { Some(c.sel) } else { None };
+
+    let p = app.p;
     let screen = ctx.content_rect();
-    let width = 600.0_f32.min(screen.width() - 32.0);
-    crate::dialogs::scrim(ctx, &p, "commander");
-    let title = c.step.map(|(cmd, _)| cmds::def_of(cmd).name.trim_end_matches('…').to_owned());
-    let mut close = false;
-    let area = egui::Area::new(egui::Id::unique("commander"))
+    let width = metric::WIDTH.min(screen.width() - space::L * 2.0);
+    let top = screen.top() + metric::TOP;
+    let max_list_height = (screen.bottom() - top - metric::BOTTOM - metric::QUERY - menu::PAD * 2.0).max(0.0);
+    let id = egui::Id::unique("commander");
+    let area = egui::Area::new(id)
+        .kind(egui::UiKind::Modal)
         .order(egui::Order::Foreground)
-        .fixed_pos(pos2(screen.center().x - width / 2.0, screen.top() + (screen.height() * 0.14).max(48.0)))
+        .fixed_pos(pos2(screen.center().x - width / 2.0, top))
+        .default_width(width)
+        .constrain(false);
+    let modal = egui::Modal::new(id)
+        .area(area)
+        .backdrop_color(p.scrim)
+        .frame(ux::dialog_frame(&p))
         .show(ctx, |ui| {
-            egui::Frame::popup(ui.style()).fill(p.raised).stroke(egui::Stroke::new(1.0, p.border)).corner_radius(10).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
-                ui.set_width(width - 16.0);
-                ui.spacing_mut().item_spacing.y = 0.0;
-                // A steady caret: a blinking one would repaint the idle window twice a second.
-                ui.visuals_mut().text_cursor.blink = false;
-                // The field, with the step's name before it.
-                ui.allocate_ui_with_layout(vec2(ui.available_width(), 38.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    ui.add_space(6.0);
-                    if let Some(t) = &title {
-                        egui::Frame::NONE.fill(p.faint).corner_radius(4).inner_margin(egui::Margin::symmetric(7, 3)).show(ui, |ui| {
-                            ui.label(egui::RichText::new(t).font(theme::ui(size::SMALL)).color(p.text));
-                        });
-                    }
-                    let hint = if c.step.is_some() { "Choose…" } else { "Type a command…" };
-                    let field = egui::TextEdit::singleline(&mut c.query)
-                        .id(egui::Id::unique("commander-field"))
-                        .hint_text(widgets::secondary(hint, &p))
-                        .font(theme::ui(size::SECTION))
-                        .frame(egui::Frame::NONE)
-                        .margin(egui::Margin::symmetric(4, 8))
-                        .desired_width(f32::INFINITY);
-                    let r = ui.add(field);
-                    if c.focus {
-                        r.request_focus();
-                        c.focus = false;
-                    }
-                    if r.changed() {
-                        c.sel = 0;
-                        c.reveal = true;
-                    }
-                });
-                ui.add_space(4.0);
-                ui.painter().hline(ui.max_rect().x_range(), ui.cursor().top(), egui::Stroke::new(1.0, p.border));
-                ui.add_space(5.0);
-                if list.is_empty() {
-                    ui.add_space(10.0);
-                    ui.horizontal(|ui| {
-                        ui.add_space(10.0);
-                        ui.label(widgets::secondary(if c.step.is_some() { "Nothing to choose here." } else { "No command matches." }, &p));
-                    });
-                    ui.add_space(12.0);
-                    return;
-                }
-                let max_h = (screen.height() * 0.6).clamp(200.0, 520.0);
-                egui::ScrollArea::vertical().max_height(max_h).auto_shrink([false, true]).show(ui, |ui| {
-                    for (i, row) in list.iter().enumerate() {
-                        if let Row::Cmd(r) = row
-                            && let Some(h) = r.heading
-                        {
-                            ui.add_space(if i == 0 { 2.0 } else { 8.0 });
-                            ui.horizontal(|ui| {
-                                ui.add_space(10.0);
-                                ui.label(egui::RichText::new(h).font(theme::bold(size::SMALL)).color(p.text2));
-                            });
-                            ui.add_space(3.0);
-                        }
-                        let selected = i == c.sel;
-                        let resp = draw_row(ui, app, row, selected);
-                        if selected && c.reveal {
-                            resp.scroll_to_me(None);
-                        }
-                        if resp.hovered() && ui.input(|i| i.pointer.delta() != egui::Vec2::ZERO) {
-                            c.sel = i;
-                        }
-                        if resp.clicked() && row.enabled() {
-                            chosen = Some(i);
-                        }
-                    }
-                });
-                c.reveal = false;
-            });
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.set_width(width);
+            let step = c.step.map(|(cmd, _)| cmd);
+            let heading = view::view(step, &[], &app.ui.bindings);
+            let changed = paint_query(ui, &p, &mut c, &heading);
+            // Filter after the edit so the results and Enter both see this frame's query.
+            let rows = rows(app, &c);
+            let view = view::view(step, &rows, &app.ui.bindings);
+            let entries = menu_entries(&view);
+            let (enabled, checked) = ux_side::menu_choices(&entries);
+            if let Some(cmd) = c.cursor_at.take() {
+                let id = cmds::def_of(cmd).id;
+                c.menu.cursor = entries.iter().enumerate().position(|(i, _)| ux_side::chosen_id(&entries, i) == Some(id));
+            }
+            if changed || c.menu.cursor.is_none() {
+                let current = checked.filter(|_| c.step.is_some() && c.query.is_empty());
+                c.menu.cursor = current.or_else(|| enabled.iter().position(|e| *e));
+                c.menu.by_keys |= changed && ux_side::last_input_was_key(ctx);
+                c.reveal = true;
+            }
+            c.reveal |= nav.apply(&mut c.menu, &enabled);
+            ui.add_space(menu::PAD);
+            let picked = if rows.is_empty() {
+                let (rect, _) = ui.allocate_exact_size(vec2(width, row::ONE), Sense::hover());
+                let g = ux_side::galley(ui, &view.empty, ux::font(text::UI), p.text2);
+                ux_side::put(ui.painter(), g, rect.left() + metric::QUERY_PAD, rect.top(), rect.height(), p.text2);
+                None
+            } else {
+                paint_results(ui, &p, id, &mut c, &entries, max_list_height, changed)
+            };
+            ui.add_space(menu::PAD);
+            c.reveal = false;
+            (rows, picked.and_then(|i| result_index(&view, i)))
         });
-    // A click outside closes it.
-    if ctx.input(|i| i.pointer.any_pressed()) && ctx.pointer_interact_pos().is_some_and(|pos| !area.response.rect.contains(pos)) {
-        close = true;
-    }
-    if let Some(i) = chosen {
-        match &list[i] {
-            Row::Cmd(r) => {
-                let cmd = r.cmd;
-                cmds::note_recent(&mut app.ui.recent, cmds::def_of(cmd).id);
-                let card = c.card(app).cloned();
-                // Runs with the Commander closed; a command with a step opens it again there.
-                run(app, ctx, cmd, card, true, actions);
-                return;
-            }
-            Row::Step(s) => {
-                let (cmd, kind) = c.step.unwrap_or((Cmd::Commander, StepKind::Page));
-                let value = s.value.clone();
-                run_step(app, cmd, value, actions);
-                // Grouping toggles several at once: the list stays open on it.
-                if kind == StepKind::Grouping {
-                    app.ui.commander = Some(c);
-                }
-                return;
-            }
-        }
-    }
-    if !close {
+    let (rows, picked) = modal.inner;
+    crate::anchors::record(ctx, "commander", crate::anchors::Anchor { visual: modal.response.rect, hit: None, text: None });
+    if modal.backdrop_response.clicked() {
+        c.return_focus(ctx);
+    } else if let Some(index) = picked {
+        activate(app, ctx, c, &rows[index], actions);
+    } else {
         app.ui.commander = Some(c);
     }
 }
 
-/// One row: the name (and a tick for a toggle or the current choice), the explanation — or
-/// why it cannot run — in the secondary colour, the key on the right.
-fn draw_row(ui: &mut egui::Ui, app: &YaacApp, row: &Row, selected: bool) -> egui::Response {
-    let p = app.p;
-    let (name, detail, key, tick, enabled) = match row {
-        Row::Cmd(r) => {
-            let d = cmds::def_of(r.cmd);
-            let detail = match &r.avail {
-                Avail::Disabled(why) => why.clone(),
-                _ => d.explain.to_owned(),
-            };
-            (r.name.clone(), Some(detail), app.ui.bindings.label(r.cmd), r.checked, r.avail.enabled())
+fn menu_entries(view: &view::View) -> Vec<ux_side::Entry> {
+    let mut entries = vec![ux_side::Entry::Scope("commander".to_owned())];
+    entries.extend(view.entries.iter().map(|entry| match entry {
+        Entry::Section { id, label } => ux_side::Entry::Section { id: id.clone(), label: label.clone() },
+        Entry::Item { id, label, detail, trailing, checked, reason, .. } => ux_side::Entry::Item(ux_side::MenuRow {
+            trailing: trailing.clone(),
+            detail: detail.clone(),
+            two_lines: true,
+            reason: reason.clone(),
+            disabled: reason.is_some(),
+            checked: *checked == Some(true),
+            checkable: checked.is_some(),
+            ..ux_side::MenuRow::new(label.clone()).id(id.clone())
+        }),
+    }));
+    entries
+}
+
+fn result_index(view: &view::View, entry_index: usize) -> Option<usize> {
+    // The first menu entry records its anchor scope and has no source row.
+    match view.entries.get(entry_index.checked_sub(1)?) {
+        Some(Entry::Item { index, .. }) => Some(*index),
+        _ => None,
+    }
+}
+
+fn paint_query(ui: &mut egui::Ui, p: &crate::theme::Palette, c: &mut CommanderUi, view: &view::View) -> bool {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), metric::QUERY), Sense::hover());
+    let mut x = rect.left() + metric::QUERY_PAD;
+    if let Some(chip) = &view.chip {
+        let g = ux_side::galley(ui, chip, ux::font(text::CAPTION), p.text2);
+        let width = g.size().x + space::S * 2.0;
+        let plate = Rect::from_min_size(pos2(x, rect.center().y - control::HEIGHT_SMALL / 2.0), vec2(width, control::HEIGHT_SMALL));
+        ui.painter().rect_filled(plate, radius::CONTROL, p.faint);
+        ux_side::put(ui.painter(), g, x + space::S, plate.top(), plate.height(), p.text2);
+        x = plate.right() + space::S;
+    }
+
+    let field = Rect::from_min_max(pos2(x, rect.top()), pos2(rect.right() - metric::QUERY_PAD, rect.bottom()));
+    ui.visuals_mut().text_cursor.blink = false;
+    let edit = egui::TextEdit::singleline(&mut c.query)
+        .id(query_id())
+        .hint_text(egui::RichText::new(view.placeholder.as_str()).font(ux::font(text::UI)))
+        .font(ux::font(text::UI))
+        .text_color(p.text)
+        .align(egui::Align2::LEFT_CENTER)
+        .event_filter(egui::EventFilter { horizontal_arrows: true, vertical_arrows: true, escape: true, tab: true })
+        .frame(egui::Frame::NONE)
+        .margin(egui::Margin::ZERO)
+        .min_size(field.size())
+        .desired_width(field.width());
+    let mut query_ui = ui.new_child(egui::UiBuilder::new().max_rect(field));
+    ui.memory_mut(|m| {
+        if !m.has_focus(query_id()) {
+            m.request_focus(query_id());
         }
-        Row::Step(s) => (s.label.clone(), s.reason.clone().or_else(|| s.detail.clone()), String::new(), s.current.then_some(true), s.reason.is_none()),
-    };
-    let h = if detail.is_some() { 42.0 } else { 30.0 };
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click());
-    if selected {
-        ui.painter().rect_filled(rect, 5.0, if enabled { p.selected } else { p.faint });
-    } else if resp.hovered() && enabled {
-        ui.painter().rect_filled(rect, 5.0, p.faint);
+    });
+    let output = edit.show(&mut query_ui);
+    if !output.response.has_focus() {
+        // The first pass of an Area only measures it. Keep the caret for its visible pass.
+        output.response.request_focus();
     }
-    let left = rect.left() + 30.0;
-    if tick == Some(true) {
-        crate::icons::check(ui.painter(), pos2(rect.left() + 15.0, rect.top() + if detail.is_some() { 13.0 } else { h / 2.0 }), 12.0, if enabled { p.text } else { p.unavailable });
-    }
-    let key_w = if key.is_empty() {
-        0.0
+    let bounds = if c.query.is_empty() {
+        // TextEdit paints its hint separately from the editable galley.
+        let hint = ux_side::galley(ui, &view.placeholder, ux::font(text::UI), p.text2);
+        Rect::from_min_size(pos2(field.left(), field.center().y - hint.size().y / 2.0), hint.size())
     } else {
-        let g = ui.fonts_mut(|f| f.layout_no_wrap(key.clone(), theme::ui(size::SMALL), p.text2));
-        let w = g.size().x;
-        let y = if detail.is_some() { rect.top() + 13.0 } else { rect.center().y };
-        let kr = egui::Rect::from_center_size(pos2(rect.right() - 12.0 - w / 2.0, y), vec2(w + 10.0, 18.0));
-        ui.painter().rect_stroke(kr, 4.0, egui::Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
-        ui.painter().galley(pos2(kr.left() + 5.0, y - g.size().y / 2.0), g, p.text2);
-        w + 30.0
+        Rect::from_min_size(output.galley_pos, output.galley.size())
     };
-    let text_w = rect.right() - left - key_w - 8.0;
-    let color = if enabled { p.text } else { p.unavailable };
-    let g = widgets::elided(ui, &name, &theme::ui(size::UI), color, text_w);
-    let top = if detail.is_some() { rect.top() + 5.0 } else { rect.center().y - g.size().y / 2.0 };
-    ui.painter().galley(pos2(left, top), g, color);
-    if let Some(d) = detail {
-        let g = widgets::elided(ui, &d, &theme::ui(size::SMALL), p.text2, text_w);
-        ui.painter().galley(pos2(left, rect.top() + 23.0), g, p.text2);
+    ux_side::record_visible(ui, "commander.query", crate::anchors::Anchor { visual: field, hit: Some(field), text: Some(bounds.intersect(field)) });
+    ui.painter().hline(rect.x_range(), rect.bottom() - line::HAIRLINE / 2.0, egui::Stroke::new(line::HAIRLINE, p.border));
+    output.response.changed()
+}
+
+fn paint_results(
+    ui: &mut egui::Ui, p: &crate::theme::Palette, id: egui::Id, c: &mut CommanderUi, entries: &[ux_side::Entry],
+    max_height: f32, query_changed: bool,
+) -> Option<usize> {
+    let height = ux_side::menu_rows_height(entries).min(max_height);
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+    let area = rect.shrink2(vec2(menu::PAD, 0.0));
+    let list = area.with_max_x(area.right() - scroll::GUTTER);
+    let mut scroll = egui::ScrollArea::vertical()
+        .id_salt((id, c.step.map(|(cmd, _)| cmd)))
+        .max_height(height)
+        .min_scrolled_height(0.0)
+        .animated(false)
+        .auto_shrink([false, false])
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
+    if let Some(offset) = ux_side::take_scroll(ui.ctx(), SCROLL_ID).or(query_changed.then_some(0.0)) {
+        scroll = scroll.vertical_scroll_offset(offset);
     }
-    resp
+    let mut list_ui = ui.new_child(egui::UiBuilder::new().max_rect(list));
+    list_ui.set_clip_rect(ui.clip_rect().intersect(list));
+    list_ui.spacing_mut().scroll.fade.strength = 0.0;
+    let out = scroll.show(&mut list_ui, |ui| ux_side::query_menu_rows(ui, p, id, entries, list.width(), &mut c.menu, c.reveal));
+    ux_side::scrollbar(ui, p, area, &out, SCROLL_ID);
+    out.inner
+}
+
+fn activate(app: &mut YaacApp, ctx: &egui::Context, c: CommanderUi, row: &Row, actions: &mut Vec<Action>) {
+    match row {
+        Row::Cmd(r) if r.avail.enabled() => {
+            let cmd = r.cmd;
+            let card = c.card(app).cloned();
+            cmds::note_recent(&mut app.ui.recent, cmds::def_of(cmd).id);
+            c.return_focus(ctx);
+            run(app, ctx, cmd, card, true, actions);
+            if let Some(next) = &mut app.ui.commander {
+                next.opener = c.opener;
+                next.root = next.step.is_some().then_some((c.query, cmd, c.menu.by_keys));
+            }
+        }
+        Row::Step(s) if s.reason.is_none() => {
+            let (cmd, kind) = c.step.expect("choices appear only in a step");
+            run_step(app, cmd, s.value.clone(), actions);
+            if kind == StepKind::Grouping {
+                // Grouping toggles several at once: the list stays open on it.
+                app.ui.commander = Some(c);
+            } else {
+                c.return_focus(ctx);
+            }
+        }
+        _ => app.ui.commander = Some(c),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[cfg(feature = "desktop")]
+    fn a_disabled_provider_exposes_its_reason_and_enter_does_not_choose_it() {
+        use crate::app::tests::demo_app;
+        use yaac_core::demo::threads;
+
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = demo_app(&ctx);
+        app.apply(vec![Action::Open(threads::orchestrator())]);
+        let mut palette = CommanderUi::at(Some((Cmd::Model, StepKind::Model)), None);
+        let (label, reason) = rows(&app, &palette).into_iter().find_map(|row| match row {
+            Row::Step(item) => item.reason.map(|reason| (item.label, reason)),
+            _ => None,
+        }).expect("demo includes another provider");
+        palette.query = label.clone();
+        app.ui.commander = Some(palette);
+
+        let mut announced = false;
+        for events in [Vec::new(), Vec::new(), vec![Event::Key {
+            key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE,
+        }]] {
+            let screen_rect = Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 800.0)));
+            let mut output = ctx.run_ui(egui::RawInput { screen_rect, events, ..egui::RawInput::default() }, |ui| {
+                let mut actions = Vec::new();
+                dispatch(&mut app, ui.ctx(), &mut actions);
+                show(ui.ctx(), &mut app, &mut actions);
+                assert!(actions.is_empty());
+            });
+            if let Some(update) = &output.platform_output.accesskit_update {
+                announced |= update.nodes.iter().any(|(_, node)| {
+                    node.label() == Some(label.as_str()) && node.description() == Some(reason.as_str()) && node.is_disabled()
+                });
+            }
+            output.textures_delta.clear();
+        }
+        assert!(announced, "the disabled row exposes its displayed reason");
+        assert_eq!(app.ui.commander.as_ref().and_then(|palette| palette.step), Some((Cmd::Model, StepKind::Model)));
+    }
+
+    #[test]
+    fn every_catalogue_entry_uses_its_command_dispatch() {
+        // Fixture all routes as enabled here. The real catalogue is context-dependent:
+        // a thread cannot be writable, read-only and waiting for approval simultaneously.
+        let rows: Vec<_> = cmds::COMMANDS.iter().scan(None, |group, def| {
+            let heading = (*group != Some(def.group)).then(|| def.group.label());
+            *group = Some(def.group);
+            Some(Row::Cmd(cmds::ListRow {
+                cmd: def.cmd, name: def.name.to_owned(), heading, avail: cmds::Avail::Enabled, checked: None,
+            }))
+        }).collect();
+        let view = view::view(None, &rows, &cmds::Bindings::default());
+        let entries = menu_entries(&view);
+        let (enabled, _) = ux_side::menu_choices(&entries);
+        let ctx = egui::Context::default();
+        let mut menu = MenuKeys { cursor: enabled.iter().position(|enabled| *enabled), ..MenuKeys::default() };
+        let event = |key| Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+        for (i, def) in cmds::COMMANDS.iter().enumerate() {
+            let mut events = vec![event(Key::Enter)];
+            if i > 0 {
+                events.push(event(Key::ArrowDown));
+            }
+            let mut app = crate::app::tests::demo_app(&ctx);
+            let mut run = ctx.run_ui(egui::RawInput { events, ..egui::RawInput::default() }, |ui| {
+                let nav = ui.input_mut(|input| MenuNav::take(input, false));
+                nav.apply(&mut menu, &enabled);
+                let entry = menu.chosen.expect("Enter picked a command");
+                assert_eq!(ux_side::chosen_id(&entries, entry), Some(def.id));
+                let result = result_index(&view, entry).expect("the menu item maps to a command");
+                activate(&mut app, ui.ctx(), CommanderUi::default(), &rows[result], &mut Vec::new());
+                assert_eq!(app.ui.recent.first().map(String::as_str), Some(def.id));
+            });
+            run.textures_delta.clear();
+        }
+    }
 }

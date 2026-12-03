@@ -81,8 +81,13 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("49", "settings-window"),
     ("50", "fast-mode"),
     ("64", "commander"),
+    ("64@keyboard", "commander"),
+    ("64@hover", "commander"),
+    ("64@scrolled", "commander"),
     ("65", "commander-filtered"),
+    ("65@empty", "commander-filtered"),
     ("66", "commander-model"),
+    ("66@disabled", "commander-model"),
     ("67", "settings-keyboard"),
     ("68", "settings-about"),
     ("69", "rows-selected"),
@@ -1182,18 +1187,43 @@ git diff --check
             app.ui.settings = true;
             app.ui.settings_page = Page::Window;
         }
-        "64" | "65" | "66" => {
+        "64" | "64@keyboard" | "64@hover" | "64@scrolled" | "65" | "65@empty" | "66" | "66@disabled" => {
             // The Commander (D130): over the orchestrator, every group (64); typed "agent" (65);
             // Change model… continuing inside it as the model list (66).
-            use yaac_core::commands::{Cmd, StepKind};
+            use crate::commander::{self, CommanderUi, Row};
+            use yaac_core::commands::{COMMANDS, Cmd, Group, StepKind};
+            use yaac_core::design::{Interaction, menu, row};
             app.open(&threads::orchestrator(), None);
-            let mut c = crate::commander::CommanderUi::at(if id == "66" { Some((Cmd::Model, StepKind::Model)) } else { None }, None);
-            if id == "65" {
-                c.query = "agent".into();
-            }
-            if id == "64" {
-                // Used a moment ago, so they lead under Recent.
+            let mut c = CommanderUi::at(id.starts_with("66").then_some((Cmd::Model, StepKind::Model)), None);
+            if id.starts_with("64") {
                 app.ui.recent = vec!["running-only".into(), "fork".into()];
+            }
+            match id {
+                "64@keyboard" => c.scene_cursor(Cmd::Fork, true),
+                "64@hover" => {
+                    c.scene_cursor(Cmd::Fork, false);
+                    crate::ux_side::set_forced(vec![("menu.item.fork".to_owned(), Interaction { hovered: true, ..Interaction::default() })]);
+                }
+                "64@scrolled" => {
+                    c.scene_cursor(Cmd::Renderer, false);
+                    let list_height = menu::HEADER * (Group::ALL.len() + 1) as f32 + row::TWO * COMMANDS.len() as f32;
+                    crate::ux_side::request_scroll(&app.ctx, commander::SCROLL_ID, list_height);
+                    crate::ux_side::set_forced(vec![(commander::SCROLL_ID.to_owned(), Interaction { hovered: true, ..Interaction::default() })]);
+                }
+                "65" => c.query = "agent".into(),
+                "65@empty" => c.query = "zzzzxxxxx".into(),
+                "66@disabled" => {
+                    c.query = commander::rows(app, &c).into_iter().find_map(|row| match row {
+                        Row::Step(item) if item.reason.is_some() => Some(item.label),
+                        _ => None,
+                    }).expect("the demo model picker includes a disabled provider");
+                    let rows = commander::rows(app, &c);
+                    let view = yaac_core::commander::view(Some(Cmd::Model), &rows, &app.ui.bindings);
+                    if let Some(yaac_core::commander::Entry::Item { id, .. }) = view.entries.first() {
+                        crate::ux_side::set_forced(vec![(format!("menu.item.{id}"), Interaction { hovered: true, ..Interaction::default() })]);
+                    }
+                }
+                _ => {}
             }
             app.ui.commander = Some(c);
         }

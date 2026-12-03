@@ -1373,13 +1373,20 @@ pub(crate) fn control_row(ui: &Ui, p: &Palette, rect: Rect, r: &sheet::ControlRo
     out
 }
 
-/// A floating surface: the menu shadow, the popup fill, a hairline edge.
-pub(crate) fn popup_surface(painter: &Painter, p: &Palette, rect: Rect) {
-    let d = depth::MENU;
+fn shadow(p: &Palette, d: yaac_core::design::Shadow) -> egui::epaint::Shadow {
     let alpha = if p.dark { d.dark } else { d.light };
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "small positive token values")]
-    let shadow = egui::epaint::Shadow { offset: [0, d.y as i8], blur: d.blur as u8, spread: 0, color: Color32::from_black_alpha((alpha * 255.0) as u8) };
-    painter.add(shadow.as_shape(rect, egui::CornerRadius::from(radius::CARD)));
+    egui::epaint::Shadow { offset: [0, d.y as i8], blur: d.blur as u8, spread: 0, color: Color32::from_black_alpha((alpha * 255.0) as u8) }
+}
+
+/// Frame of an in-window dialog surface, with its popup fill and modal shadow.
+pub(crate) fn dialog_frame(p: &Palette) -> egui::Frame {
+    egui::Frame::NONE.fill(p.raised).corner_radius(radius::MODAL).shadow(shadow(p, depth::DIALOG))
+}
+
+/// A floating surface: the menu shadow, the popup fill, a hairline edge.
+pub(crate) fn popup_surface(painter: &Painter, p: &Palette, rect: Rect) {
+    painter.add(shadow(p, depth::MENU).as_shape(rect, egui::CornerRadius::from(radius::CARD)));
     painter.rect_filled(rect, radius::CARD, p.raised);
     painter.rect_stroke(rect, radius::CARD, Stroke::new(line::HAIRLINE, p.border), StrokeKind::Inside);
 }
