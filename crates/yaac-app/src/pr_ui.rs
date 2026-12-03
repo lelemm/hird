@@ -6,7 +6,7 @@
 //! The link is bare: `#33290` in bold caption text, no box (the border policy); its state
 //! words after it in the secondary colour (`draft · checks running`, `merged`, `+1`).
 
-use egui::{self, Align2, Margin, Pos2, Rect, RichText, Sense, Stroke, pos2, vec2};
+use egui::{self, Align2, Margin, Rect, RichText, Sense, Stroke, pos2, vec2};
 use yaac_core::ThreadKey;
 use yaac_core::pr::{AgentDraft, BadgeAction, BadgeClick, PrBadge, Prepare, badge_menu, click, describe};
 
@@ -51,7 +51,14 @@ pub(crate) fn link(ui: &mut egui::Ui, app: &mut YaacApp, key: &ThreadKey, b: &Pr
         let items = badge_menu(b);
         let entries: Vec<crate::ux_side::Entry> = items
             .iter()
-            .map(|item| crate::ux_side::Entry::Item(crate::ux_side::MenuRow { disabled: !item.enabled, reason: item.reason.clone(), ..crate::ux_side::MenuRow::new(item.label) }))
+            .map(|item| {
+                let id = match item.action {
+                    BadgeAction::Create => "pr.create",
+                    BadgeAction::CopyLink => "pr.copyLink",
+                };
+                crate::ux_side::Entry::Item(crate::ux_side::MenuRow { disabled: !item.enabled, reason: item.reason.clone(), ..crate::ux_side::MenuRow::new(item.label).id(id) })
+            })
+            .chain(std::iter::once(crate::ux_side::Entry::Scope("pr.badge".into())))
             .collect();
         let mut picked = None;
         crate::ux_side::placed(crate::ux_side::popup(egui::Popup::from_response(&resp)), crate::ux_side::menu_anchor(ui.ctx(), rect))
@@ -81,7 +88,7 @@ pub(crate) fn link(ui: &mut egui::Ui, app: &mut YaacApp, key: &ThreadKey, b: &Pr
         let over_list = app.ui.pr_more.as_ref().is_some_and(|(s, r)| *s == slot && pointer.is_some_and(|pt| r.expand(4.0).contains(pt)));
         let forced = app.ui.pr_more_force.as_ref() == Some(key);
         if resp.hovered() || over_list || forced {
-            let r = more_list(ui.ctx(), &p, &b.others, Pos2::new(rect.left(), rect.bottom() + 3.0), &salt_id(key, salt), actions);
+            let r = more_list(ui.ctx(), &p, &b.others, rect, &salt_id(key, salt), actions);
             app.ui.pr_more = Some((slot, r));
         } else if app.ui.pr_more.as_ref().is_some_and(|(s, _)| *s == slot) {
             app.ui.pr_more = None;
@@ -95,26 +102,26 @@ fn salt_id(key: &ThreadKey, salt: &str) -> String {
 
 /// The `+N` list: one row per other pull request, `#n · state · checks — title`; clicking
 /// opens it. Returns the list's rectangle.
-fn more_list(ctx: &egui::Context, p: &Palette, others: &[yaac_protocol::PrSummary], top_left: Pos2, id: &str, actions: &mut Vec<Action>) -> Rect {
-    let area = egui::Area::new(egui::Id::unique(("pr-more", id)))
-        .order(egui::Order::Foreground)
-        .pivot(Align2::LEFT_TOP)
-        .fixed_pos(top_left)
-        .show(ctx, |ui| {
-            egui::Frame::popup(&ctx.global_style()).fill(p.raised).inner_margin(Margin::same(4)).show(ui, |ui| {
-                ui.set_max_width(360.0);
-                ui.label(widgets::secondary("Also from this branch", p));
-                for pr in others {
-                    let (r, rect) = widgets::menu_row(ui, p, false, true);
-                    let text = format!("{} · {}", describe(pr), pr.title);
-                    let g = widgets::elided(ui, &text, &theme::ui(size::SMALL), p.text, rect.width() - 16.0);
-                    ui.painter().galley(pos2(rect.left() + 8.0, rect.center().y - g.size().y / 2.0), g, p.text);
-                    if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                        actions.push(Action::OpenUrl(pr.url.clone()));
-                    }
-                }
-            });
-        });
+fn more_list(ctx: &egui::Context, p: &Palette, others: &[yaac_protocol::PrSummary], link: Rect, id: &str, actions: &mut Vec<Action>) -> Rect {
+    use crate::ux_side::{Entry, MenuRow};
+    use yaac_core::design::{menu, row};
+    // A flat menu 280 wide (the model picker's): each title cut with "…", whole in its tooltip.
+    let mut entries = vec![Entry::Header("Also from this branch".into())];
+    entries.extend(others.iter().map(|pr| {
+        let text = format!("{} · {}", describe(pr), pr.title);
+        Entry::Item(MenuRow { reason: Some(text.clone()), ..MenuRow::new(text).id(format!("pr.openOther.{}", pr.number)) })
+    }));
+    entries.push(Entry::Width(menu::WIDTH));
+    entries.push(Entry::Scope("pr.others".into()));
+    let size = egui::vec2(menu::WIDTH, menu::HEADER + row::ONE * others.len() as f32 + menu::PAD * 2.0);
+    let at = crate::ux_side::place(ctx.content_rect(), link, size);
+    let area = egui::Area::new(egui::Id::unique(("pr-more", id))).order(egui::Order::Foreground).fixed_pos(at).show(ctx, |ui| {
+        if let Some(i) = crate::ux_side::menu_body(ui, p, egui::Id::unique(("pr-more-rows", id)), &entries, menu::WIDTH, egui::Id::unique(("pr-link-more", id))) {
+            if let Some(pr) = others.get(i - 1) {
+                actions.push(Action::OpenUrl(pr.url.clone()));
+            }
+        }
+    });
     area.response.rect
 }
 

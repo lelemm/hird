@@ -5,7 +5,7 @@ use egui::{self, Rect, Sense, pos2, vec2};
 use yaac_core::attention::{AttentionMap, Mark};
 use yaac_core::commands::Cmd;
 use yaac_core::design::{Interaction, control, icon, radius, row, space, text};
-use yaac_core::sidebar::{NeedsCycle, Order, Section, SectionKind, hub_footer, needs_you, sections};
+use yaac_core::sidebar::{NeedsCycle, Section, SectionKind, hub_footer, needs_you, sections};
 use yaac_core::thread_menu::{MenuAction, MenuEntry, thread_menu};
 use yaac_core::state::Selection;
 
@@ -122,10 +122,11 @@ fn hub_switcher(ui: &mut egui::Ui, app: &mut YaacApp, rect: Rect, actions: &mut 
     let mut open = app.ui.hubs_menu;
     let mut entries: Vec<Entry> = rows
         .iter()
-        .map(|h| Entry::Item(MenuRow { detail: Some(format!("{} · {}", h.detail, h.status)), ..MenuRow::new(h.name.clone()).checked(h.selected) }))
+        .map(|h| Entry::Item(MenuRow { detail: Some(format!("{} · {}", h.detail, h.status)), ..MenuRow::new(h.name.clone()).checked(h.selected).id(format!("hub.{}", h.index)) }))
         .collect();
     entries.push(Entry::Gap);
-    entries.push(Entry::Item(MenuRow::new("Hubs…")));
+    entries.push(Entry::Item(MenuRow::new("Hubs…").id("hub.settings")));
+    entries.push(Entry::Scope("sidebar.hub".into()));
     ux_side::placed(ux_side::popup(egui::Popup::from_response(&resp)), resp.rect).kind(egui::PopupKind::Menu).open_bool(&mut open).close_behavior(egui::PopupCloseBehavior::CloseOnClick).show(|ui| {
         match ux_side::menu_body(ui, &p, egui::Id::unique("hub-switcher-menu"), &entries, 280.0, resp.id) {
             Some(i) if i < rows.len() => {
@@ -254,9 +255,10 @@ fn overflow(ui: &mut egui::Ui, app: &mut YaacApp, rect: Rect, needs: usize, acti
     let (back, fwd) = (app.ui.history.can_back(&exists), app.ui.history.can_forward(&exists));
     let key = |c: Cmd| app.ui.bindings.label(c);
     let entries = vec![
-        Entry::Item(MenuRow { disabled: !back, ..MenuRow::new("Back").trailing(key(Cmd::Back)) }),
-        Entry::Item(MenuRow { disabled: !fwd, ..MenuRow::new("Forward").trailing(key(Cmd::Forward)) }),
-        Entry::Item(MenuRow { disabled: needs == 0, ..MenuRow::new(NeedsCycle::tooltip(needs.max(1))).trailing(key(Cmd::NeedsNext)) }),
+        Entry::Item(MenuRow { disabled: !back, ..MenuRow::new("Back").trailing(key(Cmd::Back)).id("nav.back") }),
+        Entry::Item(MenuRow { disabled: !fwd, ..MenuRow::new("Forward").trailing(key(Cmd::Forward)).id("nav.forward") }),
+        Entry::Item(MenuRow { disabled: needs == 0, ..MenuRow::new(NeedsCycle::tooltip(needs.max(1))).trailing(key(Cmd::NeedsNext)).id("nav.needsNext") }),
+        Entry::Scope("sidebar.overflow".into()),
     ];
     ux_side::placed(ux_side::popup(egui::Popup::menu(&resp)), resp.rect).show(|ui| match ux_side::menu_body(ui, &p, egui::Id::unique("sidebar-overflow-menu"), &entries, 220.0, resp.id) {
         Some(0) => actions.push(Action::Nav(-1)),
@@ -491,12 +493,21 @@ pub(crate) fn thread_menu_entries(entries: &[MenuEntry]) -> (Vec<Entry>, Vec<Opt
                 acts.push(None);
             }
             MenuEntry::Item(i) => {
-                out.push(Entry::Item(MenuRow { disabled: !i.enabled, danger: i.danger, reason: i.reason.map(str::to_owned), ..MenuRow::new(i.label) }));
+                out.push(Entry::Item(MenuRow { disabled: !i.enabled, danger: i.danger, reason: i.reason.map(str::to_owned), ..MenuRow::new(i.label).id(menu_action_id(i.action)) }));
                 acts.push(Some(i.action));
             }
         }
     }
+    out.push(Entry::Scope("sidebar.thread".into()));
+    acts.push(None);
     (out, acts)
+}
+
+/// A thread-menu action's stable id: its name in camelCase (`copyId`, `takeOver`, `createPr`).
+pub(crate) fn menu_action_id(a: MenuAction) -> String {
+    let name = format!("{a:?}");
+    let mut c = name.chars();
+    c.next().map_or_else(String::new, |f| f.to_lowercase().chain(c).collect())
 }
 
 /// A row's context menu, attached to `resp`: opened by a right-click, Shift+F10 on the focused
@@ -697,11 +708,11 @@ pub(crate) fn status_popover(ui: &mut egui::Ui, app: &YaacApp, panel: &yaac_core
     let mut entries = Vec::new();
     let mut what = Vec::new();
     if n > 0 {
-        entries.push(Entry::Item(MenuRow { reason: Some("Some of YAAC's components are older than this build. Show them".into()), ..MenuRow::new(format!("{n} to update")) }));
+        entries.push(Entry::Item(MenuRow { reason: Some("Some of YAAC's components are older than this build. Show them".into()), ..MenuRow::new(format!("{n} to update")).id("status.components") }));
         what.push(true);
     }
     if app.demo.is_some() {
-        entries.push(Entry::Item(MenuRow::new("Play the story")));
+        entries.push(Entry::Item(MenuRow::new("Play the story").id("status.playStory")));
         what.push(false);
     }
     let mut demo = false;
@@ -796,23 +807,11 @@ fn search_field(ui: &mut egui::Ui, app: &mut YaacApp, rect: Rect, enabled: bool)
         app.ui.toggle_menu(Menu::Grouping);
     }
     let mut open = app.ui.menu == Some(Menu::Grouping);
-    let g = app.ui.grouping;
-    let entries = vec![
-        Entry::Header("Group by".into()),
-        Entry::Item(MenuRow::new("Machine").checked(g.machine)),
-        Entry::Item(MenuRow::new("Project").checked(g.project)),
-        Entry::Item(MenuRow::new("Worktree").checked(g.worktree)),
-        Entry::Gap,
-        Entry::Item(MenuRow::new("Show dismissed").checked(g.show_dismissed)),
-    ];
+    // The menu's copy, order and ids come from core (yaac_core::sidebar_menus).
+    let entries = ux_side::entries_from(&yaac_core::sidebar_menus::group_menu(&app.ui.grouping));
     ux_side::placed(ux_side::popup(egui::Popup::from_response(&resp)), resp.rect).kind(egui::PopupKind::Menu).open_bool(&mut open).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-        let g = &mut app.ui.grouping;
-        match ux_side::menu_body(ui, &p, egui::Id::unique("grouping-menu"), &entries, 200.0, resp.id) {
-            Some(1) => g.machine = !g.machine,
-            Some(2) => g.project = !g.project,
-            Some(3) => g.worktree = !g.worktree,
-            Some(5) => g.show_dismissed = !g.show_dismissed,
-            _ => {}
+        if let Some(id) = ux_side::menu_body(ui, &p, egui::Id::unique("grouping-menu"), &entries, 200.0, resp.id).and_then(|i| ux_side::chosen_id(&entries, i)) {
+            yaac_core::sidebar_menus::apply_group(&mut app.ui.grouping, id);
         }
     });
     if !open && app.ui.menu == Some(Menu::Grouping) {
@@ -828,23 +827,10 @@ fn search_field(ui: &mut egui::Ui, app: &mut YaacApp, rect: Rect, enabled: bool)
         app.ui.toggle_menu(Menu::Ordering);
     }
     let mut open = app.ui.menu == Some(Menu::Ordering);
-    let o = app.ui.ordering;
-    let mut entries = vec![Entry::Header("Order".into())];
-    entries.extend(Order::ALL.iter().map(|c| Entry::Item(MenuRow::new(c.label()).checked(o.order == *c))));
-    entries.push(Entry::Gap);
-    entries.push(Entry::Item(MenuRow::new("Keep unseen finished threads at the top").checked(o.unseen_first)));
-    entries.push(Entry::Item(MenuRow::new("Keep threads that need you at the top").checked(o.needs_first)));
-    entries.push(Entry::Gap);
-    entries.push(Entry::Item(MenuRow::new("Show only running").checked(o.running_only).trailing(app.ui.bindings.label(Cmd::RunningOnly))));
-    let n = Order::ALL.len();
+    let entries = ux_side::entries_from(&yaac_core::sidebar_menus::order_menu(&app.ui.ordering, &app.ui.bindings.label(Cmd::RunningOnly)));
     ux_side::placed(ux_side::popup(egui::Popup::from_response(&resp)), resp.rect).kind(egui::PopupKind::Menu).open_bool(&mut open).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-        let o = &mut app.ui.ordering;
-        match ux_side::menu_body(ui, &p, egui::Id::unique("ordering-menu"), &entries, 290.0, resp.id) {
-            Some(i) if (1..=n).contains(&i) => o.order = Order::ALL[i - 1],
-            Some(i) if i == n + 2 => o.unseen_first = !o.unseen_first,
-            Some(i) if i == n + 3 => o.needs_first = !o.needs_first,
-            Some(i) if i == n + 5 => o.running_only = !o.running_only,
-            _ => {}
+        if let Some(id) = ux_side::menu_body(ui, &p, egui::Id::unique("ordering-menu"), &entries, 290.0, resp.id).and_then(|i| ux_side::chosen_id(&entries, i)) {
+            yaac_core::sidebar_menus::apply_order(&mut app.ui.ordering, id);
         }
     });
     if !open && app.ui.menu == Some(Menu::Ordering) {
@@ -966,27 +952,28 @@ fn header_menu(app: &mut YaacApp, s: &Section, h: &yaac_core::sidebar::Header, r
         does.push(d);
     };
     if new_thread.is_some() {
-        push(Entry::Item(MenuRow::new("New Thread")), Some(Do::New));
+        push(Entry::Item(MenuRow::new("New Thread").id("section.newThread")), Some(Do::New));
     }
     if h.temporary {
-        push(Entry::Item(MenuRow::new("Create project…")), Some(Do::Create));
+        push(Entry::Item(MenuRow::new("Create project…").id("section.createProject")), Some(Do::Create));
         // Hide every thread of this folder in the window ("Show dismissed" lists them again).
-        push(Entry::Item(MenuRow::new("Dismiss all")), Some(Do::Dismiss));
+        push(Entry::Item(MenuRow::new("Dismiss all").id("section.dismissAll")), Some(Do::Dismiss));
         if !keys.is_empty() {
             push(Entry::Gap, None);
         }
     }
     if !keys.is_empty() {
-        push(Entry::Item(MenuRow::new(format!("Archive all ({})…", keys.len()))), Some(Do::Archive));
-        push(Entry::Item(MenuRow::new("Mute all…")), Some(Do::Mute));
+        push(Entry::Item(MenuRow::new(format!("Archive all ({})…", keys.len())).id("section.archiveAll")), Some(Do::Archive));
+        push(Entry::Item(MenuRow::new("Mute all…").id("section.muteAll")), Some(Do::Mute));
     }
     // A user project's thread discovery (P428), last.
     if let Some((label, _, _)) = &discovery {
         if !keys.is_empty() || new_thread.is_some() {
             push(Entry::Gap, None);
         }
-        push(Entry::Item(MenuRow::new(*label)), Some(Do::Discovery));
+        push(Entry::Item(MenuRow::new(*label).id("section.discovery")), Some(Do::Discovery));
     }
+    push(Entry::Scope("sidebar.group-context".into()), None);
     let mut picked = None;
     ux_side::placed(ux_side::popup(egui::Popup::from_response(resp)), crate::ux_side::menu_anchor(&resp.ctx, resp.rect))
         .kind(egui::PopupKind::Menu)
@@ -1304,13 +1291,14 @@ fn selection_menu(ui: &egui::Ui, app: &mut YaacApp, key: &yaac_core::ThreadKey, 
     let keys = app.ui.list_sel.in_order(&app.ui.list_order);
     let n = keys.len();
     let any_muted = keys.iter().any(|k| app.client.state.is_muted(k, now));
-    let mut entries = vec![Entry::Item(MenuRow::new(format!("Archive selected ({n})…"))), Entry::Item(MenuRow::new(format!("Mute selected ({n})…")))];
+    let mut entries = vec![Entry::Item(MenuRow::new(format!("Archive selected ({n})…")).id("bulk.archive")), Entry::Item(MenuRow::new(format!("Mute selected ({n})…")).id("bulk.mute"))];
     if any_muted {
-        entries.push(Entry::Item(MenuRow::new("Unmute selected")));
+        entries.push(Entry::Item(MenuRow::new("Unmute selected").id("bulk.unmute")));
     }
-    entries.push(Entry::Item(MenuRow::new(format!("Move selected ({n})…"))));
+    entries.push(Entry::Item(MenuRow::new(format!("Move selected ({n})…")).id("bulk.move")));
     entries.push(Entry::Gap);
-    entries.push(Entry::Item(MenuRow::new("Clear selection").trailing("Esc")));
+    entries.push(Entry::Item(MenuRow::new("Clear selection").trailing("Esc").id("bulk.clear")));
+    entries.push(Entry::Scope("sidebar.bulk".into()));
     let mut picked = None;
     ux_side::placed(ux_side::popup(egui::Popup::from_response(resp)), ux_side::menu_anchor(ui.ctx(), resp.rect))
         .kind(egui::PopupKind::Menu)
@@ -1342,10 +1330,11 @@ pub(crate) fn demo_menu(_ui: &mut egui::Ui, app: &mut YaacApp, resp: &egui::Resp
     }
     let p = app.p;
     let mut entries = vec![Entry::Header("Play the next moment of the story".into())];
-    entries.extend(yaac_core::demo::Scene::ALL.iter().map(|s| Entry::Item(MenuRow::new(s.label()))));
+    entries.extend(yaac_core::demo::Scene::ALL.iter().enumerate().map(|(i, s)| Entry::Item(MenuRow::new(s.label()).id(format!("demo.scene.{i}")))));
     entries.push(Entry::Gap);
-    entries.push(Entry::Item(MenuRow::new("Stream a reply in this thread")));
-    entries.push(Entry::Item(MenuRow::new("Start the story again")));
+    entries.push(Entry::Item(MenuRow::new("Stream a reply in this thread").id("demo.stream")));
+    entries.push(Entry::Item(MenuRow::new("Start the story again").id("demo.reset")));
+    entries.push(Entry::Scope("sidebar.demo".into()));
     let n = yaac_core::demo::Scene::ALL.len();
     ux_side::placed(ux_side::popup(egui::Popup::from_response(resp)), resp.rect)
         .kind(egui::PopupKind::Menu)

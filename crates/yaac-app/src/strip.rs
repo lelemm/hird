@@ -206,7 +206,7 @@ fn label(ui: &mut egui::Ui, app: &mut YaacApp, s: &Section, width: f32, actions:
     if !open {
         return;
     }
-    let entries = [Entry::Item(MenuRow::new("New Thread"))];
+    let entries = [Entry::Item(MenuRow::new("New Thread").id("section.newThread")), Entry::Scope("sidebar.group-context".into())];
     let mut picked = false;
     ux_side::placed(ux_side::popup(egui::Popup::from_response(&resp)), ux_side::menu_anchor(ui.ctx(), resp.rect))
         .kind(egui::PopupKind::Menu)

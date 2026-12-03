@@ -138,7 +138,7 @@ fn menu(ui: &mut egui::Ui, app: &mut YaacApp, button: egui::Rect, forward: bool,
     let entries: Vec<crate::ux_side::Entry> = rows
         .iter()
         .enumerate()
-        .map(|(i, (_, title, machine))| crate::ux_side::Entry::Item(crate::ux_side::MenuRow { detail: machine.clone(), cursor: i == app.ui.nav_sel, ..crate::ux_side::MenuRow::new(title.clone()) }))
+        .map(|(i, (_, title, machine))| crate::ux_side::Entry::Item(crate::ux_side::MenuRow { detail: machine.clone(), cursor: i == app.ui.nav_sel, ..crate::ux_side::MenuRow::new(title.clone()).id(format!("history.{i}")) }))
         .collect();
     let size = crate::ux_side::menu_size(ui, &entries, MENU_W);
     let area = egui::Area::new(egui::Id::unique(("nav-menu", forward)))

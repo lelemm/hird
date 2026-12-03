@@ -633,6 +633,11 @@ pub(crate) enum Entry {
     /// Between two groups with no header: space, never a rule.
     Gap,
     Item(MenuRow),
+    /// The menu's anchor scope (`sidebar.order`): `menu.surface.<scope>`,
+    /// `menu.header.<scope>[.<section>]`. No row of its own.
+    Scope(String),
+    /// The menu's fixed width (a list whose labels are cut to it). No row of its own.
+    Width(f32),
 }
 
 #[derive(Clone, Debug, Default)]
@@ -649,6 +654,10 @@ pub(crate) struct MenuRow {
     pub detail: Option<String>,
     /// Drawn with the hover fill: the keyboard's place in the list.
     pub cursor: bool,
+    /// It can be checked: the menu reserves the leading check slot.
+    pub checkable: bool,
+    /// Its stable action id: anchored as `menu.item.<anchor>`.
+    pub anchor: Option<String>,
 }
 
 impl MenuRow {
@@ -663,6 +672,12 @@ impl MenuRow {
 
     pub(crate) fn checked(mut self, on: bool) -> Self {
         self.checked = on;
+        self.checkable = true;
+        self
+    }
+
+    pub(crate) fn id(mut self, anchor: impl Into<String>) -> Self {
+        self.anchor = Some(anchor.into());
         self
     }
 }
@@ -671,6 +686,7 @@ fn entry_h(e: &Entry) -> f32 {
     match e {
         Entry::Header(_) => menu::HEADER,
         Entry::Gap => space::S,
+        Entry::Scope(_) | Entry::Width(_) => 0.0,
         Entry::Item(r) if r.detail.is_some() => row::TWO,
         Entry::Item(_) => row::ONE,
     }
@@ -678,12 +694,19 @@ fn entry_h(e: &Entry) -> f32 {
 
 /// The menu's size for these entries, at least `min_w` wide.
 pub(crate) fn menu_size(ui: &Ui, entries: &[Entry], min_w: f32) -> Vec2 {
-    let checks = entries.iter().any(|e| matches!(e, Entry::Item(r) if r.checked));
+    let checks = reserves_check(entries);
+    if let Some(w) = entries.iter().find_map(|e| match e {
+        Entry::Width(w) => Some(*w),
+        _ => None,
+    }) {
+        let h: f32 = entries.iter().map(entry_h).sum();
+        return vec2(w, h + menu::PAD * 2.0);
+    }
     let w = entries
         .iter()
         .map(|e| match e {
             Entry::Header(t) => row::PAD_X * 2.0 + width(ui, t, font(text::CAPTION)),
-            Entry::Gap => 0.0,
+            Entry::Gap | Entry::Scope(_) | Entry::Width(_) => 0.0,
             Entry::Item(r) => {
                 let lead = if checks { row::SLOT + row::GAP } else { 0.0 };
                 let t = r.trailing.as_ref().map_or(0.0, |t| row::GAP * 2.0 + symbols_width(ui, t, &font(text::CAPTION)));
@@ -694,6 +717,43 @@ pub(crate) fn menu_size(ui: &Ui, entries: &[Entry], min_w: f32) -> Vec2 {
         .fold(min_w, f32::max);
     let h: f32 = entries.iter().map(entry_h).sum();
     vec2(w + menu::PAD * 2.0, h + menu::PAD * 2.0)
+}
+
+/// A core menu descriptor ([`yaac_core::sidebar_menus::MenuView`]) as entries: its scope,
+/// headers, checkable rows with their action ids (and their detail as the tooltip), gaps.
+pub(crate) fn entries_from(view: &yaac_core::sidebar_menus::MenuView) -> Vec<Entry> {
+    use yaac_core::sidebar_menus::MenuEntry as E;
+    let mut out = vec![Entry::Scope(view.scope.to_owned())];
+    out.extend(view.entries.iter().map(|e| match e {
+        E::Header { label } => Entry::Header(label.clone()),
+        E::Gap => Entry::Gap,
+        E::Item { id, label, checked, trailing, detail } => Entry::Item(MenuRow {
+            trailing: trailing.clone(),
+            reason: detail.clone(),
+            ..MenuRow::new(label.clone()).checked(*checked).id(id.clone())
+        }),
+    }));
+    out
+}
+
+/// The action id of the row `i` chose (from [`entries_from`]).
+pub(crate) fn chosen_id(entries: &[Entry], i: usize) -> Option<&str> {
+    match entries.get(i) {
+        Some(Entry::Item(r)) => r.anchor.as_deref(),
+        _ => None,
+    }
+}
+
+/// The menu reserves the leading check slot only when some row can be checked.
+fn reserves_check(entries: &[Entry]) -> bool {
+    entries.iter().any(|e| matches!(e, Entry::Item(r) if r.checked || r.checkable))
+}
+
+fn scope_of(entries: &[Entry]) -> Option<&str> {
+    entries.iter().find_map(|e| match e {
+        Entry::Scope(s) => Some(s.as_str()),
+        _ => None,
+    })
 }
 
 /// A flat menu laid out in `ui` (an empty frame): the popup surface, its headers and rows,
@@ -721,6 +781,9 @@ pub(crate) fn menu_body(ui: &mut Ui, p: &Palette, id: egui::Id, entries: &[Entry
     }
     let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
     ux::popup_surface(ui.painter(), p, rect);
+    if let Some(scope) = scope_of(entries) {
+        crate::anchors::record(ui.ctx(), format!("menu.surface.{scope}"), crate::anchors::Anchor { visual: rect, hit: None, text: None });
+    }
     menu_rows(ui, p, id, entries, rect.shrink(menu::PAD), trigger)
 }
 
@@ -737,7 +800,9 @@ pub(crate) fn menu_list(ui: &mut Ui, p: &Palette, id: egui::Id, entries: &[Entry
 /// returns the focus to `trigger`. The pointer moves the cursor too. A menu whose caller keeps
 /// its own cursor (a row with `cursor` set) handles its own keys.
 fn menu_rows(ui: &mut Ui, p: &Palette, id: egui::Id, entries: &[Entry], inner: Rect, trigger: egui::Id) -> Option<usize> {
-    let checks = entries.iter().any(|e| matches!(e, Entry::Item(r) if r.checked));
+    let checks = reserves_check(entries);
+    let scope = scope_of(entries).map(str::to_owned);
+    let headers = entries.iter().filter(|e| matches!(e, Entry::Header(_))).count();
     let external = entries.iter().any(|e| matches!(e, Entry::Item(r) if r.cursor));
     let enabled: Vec<bool> = entries.iter().map(|e| matches!(e, Entry::Item(r) if !r.disabled)).collect();
     let checked = entries.iter().position(|e| matches!(e, Entry::Item(r) if r.checked && !r.disabled));
@@ -750,9 +815,14 @@ fn menu_rows(ui: &mut Ui, p: &Palette, id: egui::Id, entries: &[Entry], inner: R
         let r = Rect::from_min_size(pos2(inner.left(), y), vec2(inner.width(), h));
         y += h;
         match e {
-            Entry::Gap => {}
+            Entry::Gap | Entry::Scope(_) | Entry::Width(_) => {}
             Entry::Header(t) => {
-                put(ui.painter(), galley(ui, t, font(text::CAPTION), p.text2), r.left() + row::PAD_X, r.top(), r.height(), p.text2);
+                let tr = put(ui.painter(), galley(ui, t, font(text::CAPTION), p.text2), r.left() + row::PAD_X, r.top(), r.height(), p.text2);
+                if let Some(scope) = &scope {
+                    // One heading: `menu.header.<scope>`; several: `.<section>` after it.
+                    let id = if headers > 1 { format!("menu.header.{scope}.{}", t.to_lowercase().replace(' ', "-")) } else { format!("menu.header.{scope}") };
+                    crate::anchors::record(ui.ctx(), id, crate::anchors::Anchor { visual: r, hit: None, text: Some(tr) });
+                }
             }
             Entry::Item(m) => {
                 let sense = if m.disabled { egui::Sense::hover() } else { egui::Sense::click() };
@@ -763,7 +833,11 @@ fn menu_rows(ui: &mut Ui, p: &Palette, id: egui::Id, entries: &[Entry], inner: R
                 let mut st = ux::interaction(&resp);
                 st.disabled = m.disabled;
                 st.hovered |= m.cursor || (!external && cur == Some(i));
-                menu_row(ui, p, r, st, m, checks);
+                let painted = menu_row(ui, p, r, st, m, checks);
+                if let Some(a) = &m.anchor {
+                    let hit = (!m.disabled).then_some(r);
+                    crate::anchors::record(ui.ctx(), format!("menu.item.{a}"), crate::anchors::Anchor { visual: r, hit, text: painted.text });
+                }
                 if let Some(why) = &m.reason {
                     resp = resp.on_hover_text(why);
                 }
