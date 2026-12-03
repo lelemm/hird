@@ -7,15 +7,27 @@
 //! and corners resize it.
 
 use egui::{self, Rect, Sense, ViewportCommand, pos2, vec2};
+use yaac_core::design::{Interaction, icon, row, shell, space};
 
-use crate::icons;
 use crate::theme::Palette;
+use crate::ux_side;
 
-/// The title row's height.
-pub(crate) const HEIGHT: f32 = 42.0;
-const BUTTON_W: f32 = 44.0;
-/// The panes button and the three window controls next to it.
-pub(crate) const THREAD_CONTROLS_WIDTH: f32 = 4.0 * BUTTON_W;
+/// The title row's height (`shell.titlebar`).
+pub(crate) const HEIGHT: f32 = shell::TITLEBAR;
+/// A caption button's hit area: an icon action's.
+const BUTTON_W: f32 = row::ICON_HIT;
+/// From the last caption button to the window's right edge.
+const CAPTION_PAD: f32 = space::S;
+/// The caption chrome's fixed width at the window's right end, in every layout: add pane,
+/// minimise, maximise, close, and the pad after them. The title truncates before it and the
+/// drag zone ends at it.
+pub(crate) const THREAD_CONTROLS_WIDTH: f32 = 4.0 * BUTTON_W + CAPTION_PAD;
+
+/// The `i`-th caption button from the right (0 = close).
+fn caption_rect(full: Rect, i: usize) -> Rect {
+    let right = full.right() - CAPTION_PAD - BUTTON_W * i as f32;
+    Rect::from_min_size(pos2(right - BUTTON_W, full.top() + (HEIGHT - BUTTON_W) / 2.0), vec2(BUTTON_W, BUTTON_W))
+}
 /// How far in from the window's edge a drag resizes it.
 const GRIP: f32 = 5.0;
 
@@ -40,36 +52,28 @@ pub(crate) fn drag_area(ui: &mut egui::Ui, full: Rect) {
     }
 }
 
-/// The three buttons at the top right, and the resize edges.
+/// The three window buttons at the top right (glyphs of the icon table, 32 hit areas), and
+/// the resize edges.
 pub(crate) fn buttons(ui: &mut egui::Ui, full: Rect, p: &Palette) {
     let ctx = ui.ctx().clone();
     let maximized = ui.input(|i| i.viewport().maximized.unwrap_or(false));
-    let mut x = full.right();
-    let mut button = |id: &str, tip: &str, close: bool, draw: &dyn Fn(&egui::Painter, egui::Pos2, egui::Color32)| -> bool {
-        x -= BUTTON_W;
-        let r = Rect::from_min_size(pos2(x, full.top()), vec2(BUTTON_W, HEIGHT));
+    let button = |i: usize, id: &str, tip: &str, glyph: char| -> bool {
+        let r = caption_rect(full, i);
         let resp = ui.interact(r, egui::Id::unique(("title-button", id)), Sense::click()).on_hover_text(tip);
-        let hot = resp.hovered() || resp.has_focus();
-        let ink = if close && hot {
-            ui.painter().rect_filled(r, 0.0, p.failed);
-            egui::Color32::WHITE
-        } else {
-            if hot {
-                ui.painter().rect_filled(r, 0.0, p.faint);
-            }
-            if hot { p.text } else { p.text2 }
-        };
-        draw(ui.painter(), r.center(), ink);
+        let anchor = format!("titlebar.{id}");
+        let st = ux_side::state(&resp, &anchor);
+        let painted = ux_side::icon_action(ui.painter(), p, r, st, glyph);
+        crate::anchors::record(ui.ctx(), anchor, painted);
         resp.clicked()
     };
-    if button("close", "Close", true, &|pa, c, ink| icons::close(pa, c, 16.0, ink)) {
+    if button(0, "close", "Close", icon::CLOSE) {
         ctx.send_viewport_cmd(ViewportCommand::Close);
     }
     let tip = if maximized { "Restore" } else { "Maximize" };
-    if button("max", tip, false, &|pa, c, ink| icons::maximize(pa, c, 15.0, ink, maximized)) {
+    if button(1, "maximize", tip, if maximized { icon::RESTORE } else { icon::MAXIMIZE }) {
         ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized));
     }
-    if button("min", "Minimize", false, &|pa, c, ink| icons::minimize(pa, c, 15.0, ink)) {
+    if button(2, "minimize", "Minimize", icon::MINIMIZE) {
         ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
     }
     if !maximized {
@@ -107,18 +111,22 @@ pub(crate) fn update(ui: &mut egui::Ui, full: Rect, p: &Palette, u: &crate::upda
     use crate::updater::CaptionAction;
     let caption = u.caption()?;
     let w = u.title_width();
-    let r = Rect::from_min_size(pos2(full.right() - THREAD_CONTROLS_WIDTH - w, full.top()), vec2(w, HEIGHT));
+    let r = Rect::from_min_size(pos2(full.right() - THREAD_CONTROLS_WIDTH - w, full.top() + (HEIGHT - BUTTON_W) / 2.0), vec2(w, BUTTON_W));
     let clickable = caption.action.is_some();
     let resp = ui.interact(r, egui::Id::unique("title-update"), if clickable { Sense::click() } else { Sense::hover() }).on_hover_text(caption.tooltip);
     let hot = clickable && (resp.hovered() || resp.has_focus());
     if hot {
-        ui.painter().rect_filled(r, 0.0, p.faint);
+        ui.painter().rect_filled(r, yaac_core::design::radius::CONTROL, p.hover);
     }
     let ink = if hot { p.text } else { p.text2 };
     let c = r.center();
     match caption.action {
-        Some(CaptionAction::Download) => icons::download(ui.painter(), c, 16.0, ink),
-        Some(CaptionAction::Install) => icons::refresh(ui.painter(), c, 16.0, ink),
+        Some(CaptionAction::Download) => {
+            crate::ux::glyph(ui.painter(), c, row::ICON, icon::DOWNLOAD, ink);
+        }
+        Some(CaptionAction::Install) => {
+            crate::ux::glyph(ui.painter(), c, row::ICON, icon::REFRESH, ink);
+        }
         None => {
             let track = Rect::from_center_size(c, vec2(w - 16.0, 4.0));
             ui.painter().rect_filled(track, 2.0, p.border);
@@ -138,13 +146,12 @@ pub(crate) fn panes(ui: &mut egui::Ui, full: Rect, app: &mut crate::app::YaacApp
     if app.client.state.selected_thread().is_none() || app.ui.settings {
         return;
     }
-    let rect = Rect::from_min_size(pos2(full.right() - THREAD_CONTROLS_WIDTH, full.top()), vec2(BUTTON_W, HEIGHT));
+    let rect = caption_rect(full, 3);
     let plus = ui.interact(rect, egui::Id::unique("title-panes"), Sense::click()).on_hover_text("Add a side pane tab");
-    let hot = plus.hovered() || plus.has_focus();
-    if hot {
-        ui.painter().rect_filled(rect, 0.0, app.p.faint);
-    }
-    icons::plus(ui.painter(), rect.center(), 16.0, if hot { app.p.text } else { app.p.text2 });
+    let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&plus));
+    let st = ux_side::or(ux_side::state(&plus, "titlebar.add-pane"), Interaction { open, ..Interaction::default() });
+    let painted = ux_side::icon_action(ui.painter(), &app.p, rect, st, icon::ADD);
+    crate::anchors::record(ui.ctx(), "titlebar.add-pane", painted);
     crate::widgets::menu_popup(egui::Popup::menu(&plus), &app.p).show(|ui| {
         let key = app.client.state.selected_thread().filter(|_| !app.ui.settings).cloned();
         let reason = app.browsers.reason(&app.client, key.as_ref());
