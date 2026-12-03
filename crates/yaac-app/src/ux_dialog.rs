@@ -473,7 +473,7 @@ fn block(ui: &mut Ui, cx: &mut Ctx<'_>, b: &Block, rect: Rect) {
             cx.record(ui, &part, painted);
             if let Some(c) = caption {
                 let x = r.right() + space::XS;
-                let g = ux_side::elided(ui, c, &ux::mono(), p.text2, rect.right() - x);
+                let g = ux_side::elided(ui, c, &font(text::CAPTION), p.text2, rect.right() - x);
                 ux_side::put(ui.painter(), g, x, r.top(), r.height(), p.text2);
             }
             if resp.clicked() {
