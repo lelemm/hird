@@ -1,19 +1,22 @@
 //! Settings: a full-window page with its own navigation (Targets, Providers, Appearance,
 //! Window, Advanced) and "Back to threads". No thread list, no agents panel, no composer.
 
-use egui::{self, Margin, RichText, pos2, vec2};
+use egui::{self, Margin, Rect, Response, RichText, Sense, Ui, pos2, vec2};
 use yaac_core::attention::Mark;
 use yaac_core::components::ComponentStatus;
-use yaac_core::design::{control, line, row, scroll, settings as metrics, shell, space, text};
+use yaac_core::design::{control, line, row, scroll, settings as metrics, shell, space, text, Type};
 use yaac_core::settings::{Page, diagnostics, kind_label, providers_view};
 use yaac_core::ssh_setup::{Revoke, RevokePhase, Secret, SetupRecord, SignInMethod, SshConn, SshSetup, SshSetupBackend};
 use yaac_protocol::attach::SshTransport;
 use yaac_protocol::{InstanceId, ModelId, TargetId};
 
 use crate::app::{Action, Menu, YaacApp};
-use crate::theme::{self, ThemeChoice, size};
+use crate::theme::{self, Palette, ThemeChoice, size};
 use crate::{ux, ux_side, widgets};
 
+use crate::anchors::Anchor;
+
+mod preferences;
 mod targets;
 
 /// The "Add SSH server" panel (screens 14, 22, 15, 16). It owns the password: a zeroised
@@ -254,20 +257,7 @@ pub(crate) fn show(ui: &mut egui::Ui, full: egui::Rect, app: &mut YaacApp, actio
                         }
                         if models != app.client.state.hub.explanations { app.client.set_explanations(models); }
                     }
-                    Page::Notifications => {
-                        use yaac_protocol::attach::NotificationSound;
-                        title_row(ui, "Notifications", |_| {});
-                        let mut prefs = app.client.state.hub.notifications;
-                        ui.checkbox(&mut prefs.enabled, "Show desktop request notifications");
-                        ui.checkbox(&mut prefs.include_questions, "Include questions");
-                        ui.checkbox(&mut prefs.sound, "Play a sound");
-                        ui.horizontal(|ui| {
-                            ui.label("Sound");
-                            ui.radio_value(&mut prefs.sound_choice, NotificationSound::Reminder, "Reminder");
-                            ui.radio_value(&mut prefs.sound_choice, NotificationSound::Default, "Default");
-                        });
-                        if prefs != app.client.state.hub.notifications { app.client.set_notifications(prefs); }
-                    }
+                    Page::Notifications => preferences::notifications(ui, app),
                     Page::Hubs => hubs_page(ui, app, actions),
                     Page::Advanced => advanced(ui, app, actions),
                     Page::About => about(ui, app, actions),
@@ -280,6 +270,92 @@ pub(crate) fn show(ui: &mut egui::Ui, full: egui::Rect, app: &mut YaacApp, actio
         || app.ui.set.keys.conflict.is_some() || app.ui.commander.is_some();
     if !busy && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
         actions.push(Action::Settings(false));
+    }
+}
+
+fn heading(ui: &mut Ui, p: &Palette, value: &str, font: Type, id: &str) {
+    let width = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(vec2(width, font.line), Sense::hover());
+    let painted = single_line(ui, rect, value, font, p.text, false);
+    ux_side::record_visible(
+        ui,
+        id,
+        Anchor {
+            visual: rect,
+            hit: None,
+            text: Some(painted),
+        },
+    );
+}
+
+fn single_line(
+    ui: &Ui,
+    rect: Rect,
+    value: &str,
+    font: Type,
+    color: egui::Color32,
+    right: bool,
+) -> Rect {
+    let line = ux_side::elided(ui, value, &ux::font(font), color, rect.width().max(1.0));
+    if right {
+        ux_side::put_right(
+            ui.painter(),
+            line,
+            rect.right(),
+            rect.top(),
+            rect.height(),
+            color,
+        )
+    } else {
+        ux_side::put(
+            ui.painter(),
+            line,
+            rect.left(),
+            rect.top(),
+            rect.height(),
+            color,
+        )
+    }
+}
+
+fn paragraph(ui: &mut Ui, p: &Palette, value: &str, font: Type) -> Response {
+    ui.add(
+        egui::Label::new(egui::RichText::new(value).font(ux::font(font)).color(
+            if font == text::CAPTION {
+                p.text2
+            } else {
+                p.text
+            },
+        ))
+        .wrap(),
+    )
+}
+
+fn tip(ui: &Ui, p: &Palette, response: &Response, id: &str, reason: &str, show: bool) {
+    if !ui.clip_rect().intersects(response.rect) {
+        return;
+    }
+    if show {
+        egui::Tooltip::always_open(
+            ui.ctx().clone(),
+            ui.layer_id(),
+            ui.make_persistent_id((id, "reason")),
+            response.rect,
+        )
+        .show(|ui| {
+            let response = paragraph(ui, p, reason, text::CAPTION);
+            ux_side::record_visible(
+                ui,
+                format!("{id}.reason"),
+                Anchor {
+                    visual: response.rect,
+                    hit: None,
+                    text: Some(response.rect),
+                },
+            );
+        });
+    } else {
+        response.clone().on_hover_text(reason);
     }
 }
 

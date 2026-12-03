@@ -270,7 +270,10 @@ pub(crate) fn dispatch(app: &mut YaacApp, ctx: &egui::Context, actions: &mut Vec
             run(app, ctx, cmd, card, type_after, actions);
         }
     }
-    if app.ui.menu.is_some() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+    // Preference selectors dismiss Esc themselves so they can restore their opener's focus.
+    if matches!(app.ui.menu, Some(ref menu) if !matches!(menu, crate::app::Menu::Preference(_)))
+        && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
+    {
         app.ui.menu = None;
     }
 }

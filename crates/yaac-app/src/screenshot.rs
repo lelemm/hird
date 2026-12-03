@@ -115,6 +115,11 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("settings-keyboard", "settings-keyboard-default"),
     ("settings-terminal", "settings-terminal"),
     ("settings-notifications", "settings-notifications"),
+    ("settings-notifications@min", "settings-notifications"),
+    ("settings-notifications@hover", "settings-notifications"),
+    ("settings-notifications@focus", "settings-notifications"),
+    ("settings-notifications@menu", "settings-notifications"),
+    ("settings-notifications@off", "settings-notifications"),
     ("settings-hubs", "settings-hubs"),
     ("settings-advanced", "settings-advanced"),
     ("69", "rows-selected"),
@@ -337,7 +342,7 @@ impl Shots {
                     crop(&img, w * zoom(), h * zoom())
                 } else if id == "21" {
                     crop(&img, NARROW_SIZE[0] * zoom(), NARROW_SIZE[1] * zoom())
-                } else if matches!(id, "13n" | "13l@min") {
+                } else if matches!(id, "13n" | "13l@min" | "settings-notifications@min") {
                     let [w, h] = crate::DESKTOP_MIN_INNER_SIZE;
                     crop(&img, w * zoom(), h * zoom())
                 } else if id == "13c" {
@@ -413,7 +418,7 @@ impl Shots {
                 Some(egui::vec2(SHEET_SIZE[0], SHEET_SIZE[1]))
             } else if id == "21" {
                 Some(egui::vec2(NARROW_SIZE[0], NARROW_SIZE[1]))
-            } else if matches!(id, "13n" | "13l@min") {
+            } else if matches!(id, "13n" | "13l@min" | "settings-notifications@min") {
                 Some(egui::Vec2::from(crate::DESKTOP_MIN_INNER_SIZE))
             } else if id == "13c" {
                 Some(egui::Vec2::from(SETTINGS_NARROW_SIZE))
@@ -1266,7 +1271,7 @@ git diff --check
             app.ui.settings_page = Page::Window;
         }
         "settings-skills" | "settings-approvals" | "settings-appearance" | "settings-android"
-        | "settings-keyboard" | "settings-terminal" | "settings-notifications" | "settings-hubs"
+        | "settings-keyboard" | "settings-terminal" | "settings-hubs"
         | "settings-advanced" => {
             app.ui.settings = true;
             app.ui.settings_page = match id {
@@ -1276,10 +1281,29 @@ git diff --check
                 "settings-android" => Page::Android,
                 "settings-keyboard" => Page::Keyboard,
                 "settings-terminal" => Page::Terminal,
-                "settings-notifications" => Page::Notifications,
                 "settings-hubs" => Page::Hubs,
                 _ => Page::Advanced,
             };
+        }
+        "settings-notifications" | "settings-notifications@min" | "settings-notifications@hover"
+        | "settings-notifications@focus" | "settings-notifications@menu" | "settings-notifications@off" => {
+            use yaac_core::design::Interaction;
+            use yaac_core::settings::preferences::SettingId;
+            app.ui.settings = true;
+            app.ui.settings_page = Page::Notifications;
+            match id {
+                "settings-notifications@hover" => crate::ux_side::set_forced(vec![(
+                    "settings.row.notificationSound.choice".into(),
+                    Interaction { hovered: true, ..Default::default() },
+                )]),
+                "settings-notifications@focus" => crate::ux_side::set_forced(vec![(
+                    "settings.row.includeQuestions.toggle".into(),
+                    Interaction { focused: true, ..Default::default() },
+                )]),
+                "settings-notifications@menu" => app.ui.menu = Some(Menu::Preference(SettingId::NotificationSound)),
+                "settings-notifications@off" => app.client.state.hub.notifications.enabled = false,
+                _ => {}
+            }
         }
         "64" | "64@min" | "64@keyboard" | "64@hover" | "64@scrolled" | "65" | "65@empty" | "66" | "66@back-hover" | "66@disabled" => {
             // The Commander (D130): over the orchestrator, every group (64); typed "agent" (65);

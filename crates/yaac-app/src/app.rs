@@ -62,6 +62,8 @@ pub(crate) enum Menu {
     /// The WSL distro dropdown of Settings → Targets.
     WslDistro,
     InstanceKind,
+    /// A selector on a Settings preference row.
+    Preference(yaac_core::settings::preferences::SettingId),
     /// The renderer dropdown (D128).
     Renderer,
     Demo,

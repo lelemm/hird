@@ -32,7 +32,10 @@ pub struct ChoiceOption {
 
 impl ChoiceOption {
     pub fn new(id: impl Into<String>, label: impl Into<String>) -> Self {
-        Self { id: id.into(), label: label.into() }
+        Self {
+            id: id.into(),
+            label: label.into(),
+        }
     }
 }
 
@@ -45,15 +48,26 @@ pub struct Choice {
 }
 
 impl Choice {
-    fn new(selected: impl Into<String>, label: impl Into<String>, options: Vec<ChoiceOption>) -> Self {
-        Self { selected: selected.into(), label: label.into(), options }
+    fn new(
+        selected: impl Into<String>,
+        label: impl Into<String>,
+        options: Vec<ChoiceOption>,
+    ) -> Self {
+        Self {
+            selected: selected.into(),
+            label: label.into(),
+            options,
+        }
     }
 }
 
 #[derive(Debug, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Control {
-    Toggle { on: bool, disabled: Option<&'static str> },
+    Toggle {
+        on: bool,
+        disabled: Option<&'static str>,
+    },
     Choice(Choice),
 }
 
@@ -68,11 +82,21 @@ pub struct Row {
 
 impl Row {
     fn toggle(id: SettingId, name: &'static str, on: bool) -> Self {
-        Self { id, name, caption: None, control: Control::Toggle { on, disabled: None } }
+        Self {
+            id,
+            name,
+            caption: None,
+            control: Control::Toggle { on, disabled: None },
+        }
     }
 
     fn choice(id: SettingId, name: &'static str, choice: Choice) -> Self {
-        Self { id, name, caption: None, control: Control::Choice(choice) }
+        Self {
+            id,
+            name,
+            caption: None,
+            control: Control::Choice(choice),
+        }
     }
 }
 
@@ -96,18 +120,30 @@ pub fn notifications(prefs: NotificationSettings) -> PreferencesPage {
         NotificationSound::Reminder => ("reminder", "Reminder"),
         NotificationSound::Default => ("default", "Default"),
     };
-    let sound = Choice::new(selected, label, vec![
-        ChoiceOption::new("reminder", "Reminder"),
-        ChoiceOption::new("default", "Default"),
-    ]);
+    let sound = Choice::new(
+        selected,
+        label,
+        vec![
+            ChoiceOption::new("reminder", "Reminder"),
+            ChoiceOption::new("default", "Default"),
+        ],
+    );
     PreferencesPage {
         title: "Notifications",
         sections: vec![Section {
             id: "desktopRequests",
             title: "Desktop requests",
             rows: vec![
-                Row::toggle(SettingId::DesktopRequests, "Show desktop request notifications", prefs.enabled),
-                Row::toggle(SettingId::IncludeQuestions, "Include questions", prefs.include_questions),
+                Row::toggle(
+                    SettingId::DesktopRequests,
+                    "Show desktop request notifications",
+                    prefs.enabled,
+                ),
+                Row::toggle(
+                    SettingId::IncludeQuestions,
+                    "Include questions",
+                    prefs.include_questions,
+                ),
                 Row::toggle(SettingId::PlaySound, "Play a sound", prefs.sound),
                 Row::choice(SettingId::NotificationSound, "Sound", sound),
             ],
@@ -129,7 +165,10 @@ mod tests {
         });
         let json = serde_json::to_value(page).unwrap();
         let rows = json["sections"][0]["rows"].as_array().unwrap();
-        assert_eq!(rows[0]["control"], serde_json::json!({"kind": "toggle", "on": false, "disabled": null}));
+        assert_eq!(
+            rows[0]["control"],
+            serde_json::json!({"kind": "toggle", "on": false, "disabled": null})
+        );
         assert_eq!(rows[1]["control"]["on"], true);
         assert_eq!(rows[1]["control"]["disabled"], serde_json::Value::Null);
         assert_eq!(rows[2]["control"]["on"], false);
