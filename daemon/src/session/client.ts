@@ -1,3 +1,4 @@
+import { recordTime } from "../util/load.js";
 // One attached client: request handling and its live event stream.
 //
 // Events are pulled from each subscribed thread's journal as the connection can take them,
@@ -72,6 +73,10 @@ export class ClientSession implements SessionHandler, ClientLink {
   private waitingWritable = false;
   private closed = false;
   private closeListeners: Array<() => void> = [];
+
+  get subscriptionCount(): number {
+    return this.subs.size;
+  }
 
   constructor(
     private readonly core: Core,
@@ -202,7 +207,9 @@ export class ClientSession implements SessionHandler, ClientLink {
       case METHODS.THREAD_ACK: {
         const threadId = str(p, "threadId");
         if (typeof p.epoch !== "number" || typeof p.seq !== "number") throw new RpcError("invalid_params", "epoch and seq are required");
+        const started = performance.now();
         core.ack(this, threadId, p.epoch, p.seq);
+        recordTime("journal ack dispatch", started);
         return {};
       }
       case METHODS.THREAD_FORK:

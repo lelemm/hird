@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { createHash, randomBytes } from "node:crypto";
+import { recordBytes, recordCount, recordTime } from "./load.js";
 
 /**
  * The file operations the journal's swap goes through, so tests can stand in for a
@@ -47,15 +48,40 @@ export function removeQuietly(file: string): void {
   }
 }
 
+const TRACKED_STORES = new Set([
+  "meta.json", "index.json", "thread.json", "runtime.json", "requests.json", "queue.json",
+  "instances.json", "store.json", "projects.json", "git-status.json", "keep.json", "forgotten.json",
+]);
+
+function storeKind(file: string): string {
+  const name = path.basename(file);
+  if (name === "state.json") return path.basename(path.dirname(file)) === "mesh" ? "mesh/state.json" : "state.json";
+  return TRACKED_STORES.has(name) ? name : "other";
+}
+
+export function fsyncMeasuredSync(fd: number, kind: string): void {
+  const started = performance.now();
+  try {
+    fs.fsyncSync(fd);
+  } catch (error) {
+    recordCount(`fsync failure ${kind}`);
+    throw error;
+  } finally {
+    recordTime(`sync fsync ${kind}`, started);
+  }
+}
+
 /** Writes a file atomically: temp file, fsync, rename. A failed rename leaves no temp file behind. */
 export function writeAtomic(file: string, data: string | Buffer, mode = 0o600): void {
+  const started = performance.now();
+  const kind = storeKind(file);
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   const tmp = `${file}.tmp-${process.pid}-${randomBytes(4).toString("hex")}`;
   const fd = fs.openSync(tmp, "w", mode);
   try {
     if (typeof data === "string") fs.writeSync(fd, data);
     else fs.writeSync(fd, data);
-    fs.fsyncSync(fd);
+    fsyncMeasuredSync(fd, kind);
   } finally {
     fs.closeSync(fd);
   }
@@ -64,6 +90,9 @@ export function writeAtomic(file: string, data: string | Buffer, mode = 0o600): 
   } catch (e) {
     removeQuietly(tmp);
     throw e;
+  } finally {
+    recordTime(`sync replace ${kind}`, started);
+    recordBytes(`replace ${kind}`, typeof data === "string" ? Buffer.byteLength(data) : data.length);
   }
 }
 

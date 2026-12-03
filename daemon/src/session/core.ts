@@ -1,3 +1,4 @@
+import { recordTime } from "../util/load.js";
 import { Troubleshooter } from "./troubleshoot.js";
 import { chooseWorkerMode, exceeds, neverAsks } from "../mesh/modes.js";
 import { BRIDGE_DISCONNECTED } from "../mesh/link.js";
@@ -3800,13 +3801,21 @@ export class Core {
   // ── Turn control ───────────────────────────────────────────────────────────────────────
 
   async turnInterrupt(client: ClientLink, p: TurnInterruptParams): Promise<void> {
+    const received = performance.now();
     const rt = this.requireThread(p.threadId);
     if (!rt.activeTurn || rt.activeTurn !== p.turnId) {
       throw rpc("turn_mismatch", `turn ${String(p.turnId)} is not the running turn`, rt.activeTurn ? { activeTurn: rt.activeTurn } : undefined);
     }
     this.checkWriter(rt, client, false);
     if (p.hold === true && !rt.record.hold) this.setHold(rt, { label: "the user", at: nowIso() });
-    await this.provider(rt).interrupt(rt.record.native, p.turnId);
+    const provider = this.provider(rt);
+    recordTime("stop dispatch to provider invocation", received);
+    const invoked = performance.now();
+    try {
+      await provider.interrupt(rt.record.native, p.turnId);
+    } finally {
+      recordTime("stop provider invocation to RPC outcome", invoked);
+    }
     if (rt.activeTurn === p.turnId) void this.endIfLost(rt, p.turnId);
   }
 

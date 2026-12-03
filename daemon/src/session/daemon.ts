@@ -1,3 +1,4 @@
+import { monitorLoad } from "../util/load.js";
 import { terminalUnavailableReason } from "./terminals.js";
 // `yaacd serve`: the persistent per-user daemon (docs/02-architecture.md#daemon-lifecycle).
 //
@@ -115,6 +116,8 @@ export class Daemon implements FrozenCoreHost {
   private stopping: Promise<void> | null = null;
   private readonly logFile: string;
   private readonly startedAt = Date.now();
+  private readonly load: ReturnType<typeof monitorLoad>;
+  private loadDumpPending = false;
   private readonly clientOptions: ClientOptions;
   private readonly hubHost?: HubHost;
   private markReady!: () => void;
@@ -130,6 +133,7 @@ export class Daemon implements FrozenCoreHost {
     ensureDir(config.home);
     ensureDir(path.join(config.home, "logs"));
     this.logFile = path.join(config.home, "logs", "yaacd.log");
+    this.load = monitorLoad((line) => this.log(line), (lines) => this.dumpLoad(lines));
     this.socketPath = config.socketPath ?? socketPathFor(config.home, config.env);
     this.clientOptions = { ...DEFAULT_CLIENT_OPTIONS, ...config.client };
     this.core = new Core({
@@ -334,7 +338,50 @@ export class Daemon implements FrozenCoreHost {
           `hand-over scheduled: ${this.handoverPending ? "yes" : "no"}`,
         ],
       },
+      {
+        title: "load",
+        lines: [...this.loadContext(), ...this.load.lines()],
+      },
     ];
+  }
+
+  private loadContext(): string[] {
+    const b = this.busy();
+    let openJournals = 0;
+    let journalBytes = 0;
+    let acknowledgedBytes = 0;
+    for (const { journal } of this.core.allThreads()) {
+      if (journal) {
+        openJournals++;
+        journalBytes += journal.sizeBytes;
+        acknowledgedBytes += journal.acknowledgedBytes;
+      }
+    }
+    return [
+      `running turns=${b.runningTurns} pending requests=${b.pendingRequests} open journals=${openJournals} journal bytes=${journalBytes} acknowledged bytes retained=${acknowledgedBytes} mesh records=${this.mesh.store.size}`,
+      ...[...this.hosts].slice(0, 32).map((host, i) => `connection ${i + 1}: ${JSON.stringify(host.transportLoad())}`),
+    ];
+  }
+
+  private dumpLoad(lines: string[]): void {
+    if (this.loadDumpPending || this.stopping) return;
+    this.loadDumpPending = true;
+    const dump = path.join(this.config.home, "logs", "yaacd-load.txt");
+    const index = path.join(this.config.home, "index.json");
+    const context = this.loadContext();
+    const tmp = `${dump}.${process.pid}.tmp`;
+    void (async () => {
+      try {
+        const size = await fs.promises.stat(index).then((stat) => stat.size, () => 0);
+        const body = [new Date().toISOString(), ...context, `index bytes=${size}`, ...lines, ""].join("\n");
+        await fs.promises.writeFile(tmp, body, { mode: 0o600 });
+        await fs.promises.rename(tmp, dump);
+      } catch {
+        await fs.promises.rm(tmp, { force: true }).catch(() => {});
+      } finally {
+        this.loadDumpPending = false;
+      }
+    })();
   }
 
   // ── Idle and stopping ──────────────────────────────────────────────────────────────────
@@ -417,6 +464,7 @@ export class Daemon implements FrozenCoreHost {
           fs.rmSync(path.join(this.config.home, "run", "yaacd.pid"), { force: true });
         }
       }
+      this.load.stop();
       this.config.onExit?.(reason);
     })();
     return this.stopping;

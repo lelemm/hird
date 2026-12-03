@@ -614,6 +614,9 @@ Live updates arrive as `thread/event` notifications:
 size threshold — so a fast-talking model does not become thousands of tiny frames, and every
 client sees the same numbering.
 
+The existing `diagnostics/get` response includes a `load` section with aggregate measurements.
+See [load diagnostics](02-architecture.md#load-diagnostics).
+
 ## Journal and replay
 
 **Decided:** nothing a thread produces is lost because the host was away.

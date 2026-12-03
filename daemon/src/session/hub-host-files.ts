@@ -1,3 +1,4 @@
+import { fsyncMeasuredSync } from "../util/fsx.js";
 // Files staged by a hub transfer are private and promoted only after hand-over.
 
 import * as fs from "node:fs";
@@ -88,7 +89,7 @@ export class StagedFile {
     if (this.received !== this.size) throw new Error(`received ${this.received} bytes, expected ${this.size}`);
     if (this.hash.digest("hex") !== this.sha256) throw new Error("the file does not match the declared SHA-256");
     if (this.name === HUB_BINARY) fs.fchmodSync(this.fd, 0o700);
-    fs.fsyncSync(this.fd);
+    fsyncMeasuredSync(this.fd, "hub transfer upload");
     this.close();
     fs.renameSync(this.temp, this.path);
   }

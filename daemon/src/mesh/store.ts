@@ -14,7 +14,8 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { Address, MeshBudget, MeshLimits, MeshMessage, MeshPeer, Receipt, RosterEntry, SpawnedThread, ThreadState, TurnId } from "../protocol/generated/types.js";
-import { ensureDir, readJson, removeQuietly, renameReplacing, writeJsonAtomic } from "../util/fsx.js";
+import { recordBytes, recordTime } from "../util/load.js";
+import { ensureDir, fsyncMeasuredSync, readJson, removeQuietly, renameReplacing, writeJsonAtomic } from "../util/fsx.js";
 
 /** A message's life on this target. */
 export interface MessageRecord {
@@ -243,8 +244,12 @@ export class MeshStore {
   }
 
   private append(line: LogLine): void {
-    fs.writeSync(this.fd, `${JSON.stringify(line)}\n`);
-    fs.fsyncSync(this.fd);
+    const started = performance.now();
+    const data = `${JSON.stringify(line)}\n`;
+    fs.writeSync(this.fd, data);
+    fsyncMeasuredSync(this.fd, "mesh/messages.jsonl");
+    recordBytes(`mesh ${line.op}`, Buffer.byteLength(data));
+    recordTime(`mesh ${line.op}`, started);
     this.lines++;
   }
 
@@ -254,7 +259,7 @@ export class MeshStore {
     const body = [...this.records.values()].map((rec) => JSON.stringify({ op: "put", rec } satisfies LogLine)).join("\n");
     fs.writeFileSync(tmp, body ? `${body}\n` : "", { mode: 0o600 });
     const fd = fs.openSync(tmp, "r");
-    fs.fsyncSync(fd);
+    fsyncMeasuredSync(fd, "mesh/compact");
     fs.closeSync(fd);
     // Windows does not replace a file that has an open handle: ours is closed for the swap.
     fs.closeSync(this.fd);
@@ -286,6 +291,10 @@ export class MeshStore {
     this.append({ op: "upd", id, patch });
     Object.assign(r, patch);
     return r;
+  }
+
+  get size(): number {
+    return this.records.size;
   }
 
   all(): MessageRecord[] {

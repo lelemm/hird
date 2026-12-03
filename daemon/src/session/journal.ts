@@ -15,7 +15,8 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import type { Item, ThreadEvent } from "../protocol/generated/types.js";
 import { applyDelta, clone, eventItemId } from "./items.js";
-import { ensureDir, fsio, randomId, readJson, removeQuietly, renameReplacing, writeJsonAtomic } from "../util/fsx.js";
+import { recordBytes, recordTime } from "../util/load.js";
+import { ensureDir, fsio, fsyncMeasuredSync, randomId, readJson, removeQuietly, renameReplacing, writeJsonAtomic } from "../util/fsx.js";
 
 /** Who the event concerns for per-client rendering (control is relative to the receiver). */
 export interface EntryMeta {
@@ -233,6 +234,13 @@ export class Journal {
     return this.bytes;
   }
 
+  get acknowledgedBytes(): number {
+    const end = this.indexAfter(this.lowestAck(Date.now()));
+    let bytes = 0;
+    for (let i = 0; i < end; i++) bytes += this.sizes[i]!;
+    return bytes;
+  }
+
   entries(): readonly JournalEntry[] {
     return this.list;
   }
@@ -252,10 +260,11 @@ export class Journal {
     const line = `${JSON.stringify(entry)}\n`;
     if (this.fd === null) throw new Error("journal is closed");
     fs.writeFileSync(this.fd, line);
-    if (durable || this.usingFallback) fs.fsyncSync(this.fd);
+    if (durable || this.usingFallback) fsyncMeasuredSync(this.fd, "journal/events.jsonl");
     this.meta.headSeq = entry.seq;
     this.list.push(entry);
     const size = Buffer.byteLength(line, "utf8");
+    recordBytes(`journal ${"item" in event ? event.item.kind : event.type}`, size);
     this.sizes.push(size);
     this.bytes += size;
     if (!this.usingFallback && this.bytes > this.opts.ceilingBytes) this.enforceCeiling();
@@ -399,6 +408,7 @@ export class Journal {
   }
 
   private async checkpointAcks(): Promise<void> {
+    const started = performance.now();
     this.ackDirty = false;
     this.ackWriting = true;
     const tmp = path.join(this.dir, randomId("acks.json.tmp-"));
@@ -414,6 +424,7 @@ export class Journal {
     } finally {
       await fs.promises.rm(tmp, { force: true }).catch(() => {});
       this.ackWriting = false;
+      recordTime("journal ack checkpoint", started);
       this.scheduleAckCheckpoint();
     }
   }
@@ -462,7 +473,7 @@ export class Journal {
       const fd = fsio.openSync(tmp, "w", 0o600);
       try {
         fs.writeFileSync(fd, lines.join(""));
-        fs.fsyncSync(fd);
+        fsyncMeasuredSync(fd, "journal/rewrite");
       } finally {
         fsio.closeSync(fd);
       }

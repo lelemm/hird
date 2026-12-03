@@ -1,3 +1,4 @@
+import { fsyncMeasuredSync } from "../util/fsx.js";
 // Operation ids (docs/03-protocol.md#idempotency).
 //
 // Every state-changing request carries a client-generated `opId`. The record is written to
@@ -89,7 +90,7 @@ export class OpLog {
 
   private write(line: Line): void {
     fs.writeSync(this.fd, `${JSON.stringify(line)}\n`);
-    fs.fsyncSync(this.fd);
+    fsyncMeasuredSync(this.fd, "ops.jsonl");
   }
 
   /** Whether an operation id has been seen. */

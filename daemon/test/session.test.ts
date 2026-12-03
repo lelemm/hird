@@ -552,3 +552,25 @@ test("a very large tool output is bounded: a head, its true size, the rest on di
   await c.close();
   await daemon.stop("test");
 });
+
+test("load diagnostics include measured journal traffic without message content", async () => {
+  const home = tmpHome();
+  const daemon = await startDaemon(home);
+  const c = await client(daemon);
+  try {
+    const marker = "private-payload-for-diagnostics-test";
+    const { threadId, turnId } = await startThread(c, `/fake say ${marker}`);
+    await c.request("thread/subscribe", { threadId, epoch: 1, afterSeq: 0 });
+    await waitTurnDone(c, threadId, turnId);
+    const { sections } = await c.request("diagnostics/get", {});
+    const report = sections.find((section: { title: string }) => section.title === "load").lines.join("\n");
+    assert.match(report, /journal agentMessage: count=\d+ bytes=\d+/);
+    assert.match(report, /outbound thread\/event: count=\d+ bytes=\d+/);
+    assert.match(report, /sync fsync journal\/events.jsonl: count=\d+/);
+    assert.doesNotMatch(report, new RegExp(marker));
+  } finally {
+    await c.close();
+    await daemon.stop("test");
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});

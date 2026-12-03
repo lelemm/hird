@@ -863,6 +863,16 @@ object on Windows, a distro shutdown on WSL. Each is specified and tested on its
   Removing a target from settings deletes that target's cached data, and "clear cache" removes
   all of it. Diagnostic logs never contain message content.
 
+## Load diagnostics
+
+Settings → Advanced → Diagnostics shows connection information. The load measurements
+are also available from the target's existing `diagnostics/get` method, in its `load` section,
+and in `logs/yaacd-load.txt` beneath its daemon state directory. The target replaces the file
+every ten seconds. It logs the heaviest synchronous disk stores in a window where the
+maximum observed event-loop delay exceeded 100 ms. The `load` section combines 10-second
+event-loop and CPU samples with process-lifetime timing histograms, counters, and current
+journal and transport sizes. The interval can lag when the loop is blocked.
+
 ## Footprint budget
 
 Targets to hold ourselves to, measured from the first milestone onward. These are goals, not

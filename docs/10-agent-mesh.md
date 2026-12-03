@@ -722,6 +722,9 @@ acknowledged a message, the hub is the only place it exists. So:
 - The **destination target is offline**: messages wait in the hub.
 - The **recipient cannot take it yet**: messages wait in its mailbox.
 
+The target load report includes mailbox record count, time spent admitting local sends, and
+message log write sizes and fsync times. See [load diagnostics](02-architecture.md#load-diagnostics).
+
 A message that has waited longer than a limit produces a notice to its sender instead of
 waiting silently forever.
 

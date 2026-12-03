@@ -1,3 +1,4 @@
+import { recordTime } from "../util/load.js";
 // The agent mesh inside yaacd (docs/10-agent-mesh.md): the `yaac` tools, identity, the
 // mailbox and outbox, delivery through the session layer's dispatcher, spawning, waiting,
 // permission and budgets, and the daemon's side of the hub's relay.
@@ -1814,6 +1815,7 @@ export class Mesh implements CoreMeshHooks {
 
   /** Stores and routes one message from a thread on this target (or about it, for notices). */
   private send(p: { id?: string; sentTurn?: TurnId; reportReminder?: boolean; fallbackNotice?: string; from: Address; fromRt: ThreadRuntime | null; to: Address; kind: MeshMessage["kind"]; text: string; inReplyTo?: string | null; root?: Address | null; sentItem: boolean; now?: boolean; senderSkipsApprovals?: boolean }): { id: string; receipt: Receipt } {
+    const started = performance.now();
     const known = p.id && this.store.get(p.id);
     if (known) {
       this.publishReportNotice(known);
@@ -1851,6 +1853,7 @@ export class Mesh implements CoreMeshHooks {
     if (recipient) {
       if (!p.now) this.kick(recipient.id);
     } else if (rec.outState === "relayPending") void this.relay(rec);
+    recordTime("mesh send admission", started);
     return { id: message.id, receipt: rec.receipt! };
   }
 

@@ -1,3 +1,4 @@
+import { recordBytes, recordTime } from "../util/load.js";
 // One host connection, server role: framing, the frozen core, `initialize`, the dialect, and
 // priority scheduling. The session layer above sees only domain values: it never
 // learns the negotiated version (docs/09-compatibility.md#the-three-rules).
@@ -38,6 +39,7 @@ export interface FrozenCoreHost {
 
 /** What a negotiated connection hands its requests to. */
 export interface SessionHandler {
+  readonly subscriptionCount?: number;
   /** A request (never a frozen-core one). Return the domain result or throw RpcError. */
   handle(method: string, params: unknown): Promise<unknown> | unknown;
   /** A data frame on a stream this side receives. */
@@ -78,6 +80,11 @@ const LOW_WATER = 64 * 1024;
 
 function info(method: string): MethodInfo | undefined {
   return (METHOD_INFO as Record<string, MethodInfo>)[method];
+}
+
+function metricMethod(method?: string): string {
+  if (!method) return "unmatched response";
+  return Object.hasOwn(METHOD_INFO, method) || Object.hasOwn(NOTIFICATION_INFO, method) ? method : "other method";
 }
 
 export class ServerConnection implements ConnectionView {
@@ -161,6 +168,7 @@ export class ServerConnection implements ConnectionView {
 
   private onBytes(chunk: Buffer): void {
     if (this.closed) return;
+    const queuedAt = performance.now();
     let frames: Frame[];
     try {
       frames = this.decoder.decode(chunk);
@@ -182,6 +190,8 @@ export class ServerConnection implements ConnectionView {
       }
       if (!frame) continue;
       if (frame.kind === "data") {
+        recordTime("inbound queue data", queuedAt);
+        recordBytes("inbound data", frame.bytes.length);
         if (this.session?.onData) {
           try {
             this.session.onData(frame.stream, frame.bytes);
@@ -201,6 +211,10 @@ export class ServerConnection implements ConnectionView {
         this.reply({ type: "error", id: err.id, error: { code: err.code, message: err.message } }, "control");
         continue;
       }
+      const method = message.type === "request" || message.type === "notification"
+        ? message.method : typeof message.id === "number" ? this.outgoing.get(message.id)?.method : undefined;
+      recordBytes(`inbound ${metricMethod(method)}`, frame.payload.length);
+      recordTime("inbound queue message", queuedAt);
       this.onMessage(message);
     }
   }
@@ -278,7 +292,7 @@ export class ServerConnection implements ConnectionView {
       const domain = this.dialect.decodeParams(method, params ?? {});
       const result = await this.session.handle(method, domain);
       if (this.closed) return;
-      this.reply({ type: "response", id, result: this.dialect.encodeResult(method, result ?? {}) }, this.responseClass(method));
+      this.reply({ type: "response", id, result: this.dialect.encodeResult(method, result ?? {}) }, this.responseClass(method), method);
     } catch (e) {
       if (this.closed) return;
       const error =
@@ -286,7 +300,7 @@ export class ServerConnection implements ConnectionView {
           ? e.toObject()
           : { code: "internal_error" as const, message: (e as Error)?.message ?? String(e) };
       if (!(e instanceof RpcError)) this.log(`internal error in ${method}: ${(e as Error)?.stack ?? e}`);
-      this.reply({ type: "error", id, error }, "control");
+      this.reply({ type: "error", id, error }, "control", method);
     }
   }
 
@@ -371,7 +385,7 @@ export class ServerConnection implements ConnectionView {
 
   // ── Outbound ───────────────────────────────────────────────────────────────────────────
 
-  private reply(message: Message, cls: TrafficClass): boolean {
+  private reply(message: Message, cls: TrafficClass, replyTo?: string): boolean {
     if (this.closed) return false;
     let frames: Buffer[];
     try {
@@ -391,7 +405,13 @@ export class ServerConnection implements ConnectionView {
       }
       frames = [encodeMessageFrame(payload)];
     }
-    for (const frame of frames) this.scheduler.pushFrame(cls, frame);
+    const method = message.type === "request" || message.type === "notification" ? message.method : replyTo;
+    let bytes = 0;
+    for (const frame of frames) {
+      bytes += frame.length;
+      this.scheduler.pushFrame(cls, frame);
+    }
+    recordBytes(`outbound ${metricMethod(method)}`, bytes);
     this.flush();
     return true;
   }
@@ -425,6 +445,10 @@ export class ServerConnection implements ConnectionView {
 
   backlogBytes(): number {
     return this.scheduler.pendingControlBytes() + this.scheduler.pendingBulkBytes() + (this.transport.writableLength ?? 0);
+  }
+
+  transportLoad() {
+    return { subscriptions: this.session?.subscriptionCount ?? 0, scheduler: this.scheduler.backlog(), writableBytes: this.transport.writableLength };
   }
 
   /** Writes frames while the transport takes them. Bulk frames go one at a time. */
