@@ -95,6 +95,8 @@ struct Glyph {
 #[derive(Default)]
 struct Atlas {
     key: Option<(u32, [usize; 2], u64)>,
+    // Keep the last galley alive so a rebuilt atlas cannot reuse its address.
+    probe: Option<Arc<egui::Galley>>,
     metrics: Option<Metrics>,
     glyphs: HashMap<char, Option<Arc<Glyph>>>,
 }
@@ -138,11 +140,12 @@ impl Atlas {
         // means every cached quad points at stale texels.
         let (size, probe) = ui.fonts_mut(|f| {
             let g = f.layout_no_wrap("M".into(), font.clone(), Color32::WHITE);
-            (f.font_image_size(), Arc::as_ptr(&g) as usize as u64)
+            (f.font_image_size(), g)
         });
-        let key = (ppp.to_bits(), size, probe);
+        let key = (ppp.to_bits(), size, Arc::as_ptr(&probe) as usize as u64);
         if self.key != Some(key) || self.metrics.is_none() {
             self.key = Some(key);
+            self.probe = Some(probe);
             self.glyphs.clear();
             let (cw, row_h, galley) = ui.fonts_mut(|f| {
                 let width = (' '..='~').map(|ch| f.glyph_width(&font, ch)).fold(0.0, f32::max);
@@ -1335,7 +1338,23 @@ pub(crate) fn session_view(ui: &mut egui::Ui, app: &mut YaacApp, session: u64, a
         });
     }
     exited_banner(ui, app, session, area);
-    paste_dialog(ui.ctx(), app, session);
+    if app.browsers.terms.get(session).is_some_and(|s| s.paste_confirm.is_some()) {
+        let pass = ui.ctx().cumulative_pass_nr();
+        ui.data_mut(|d| d.insert_temp(paste_overlay_slot(), (session, pass)));
+    }
+}
+
+fn paste_overlay_slot() -> egui::Id {
+    egui::Id::unique("terminal-paste-overlay")
+}
+
+/// Render after the shell, alongside the other window dialogs, so the scrim also covers
+/// floating shell chrome. A hidden terminal's pending decision stays with the session.
+pub(crate) fn show_paste_dialog(ctx: &egui::Context, app: &mut YaacApp) {
+    let pass = ctx.cumulative_pass_nr();
+    if let Some((session, _)) = ctx.data(|d| d.get_temp::<(u64, u64)>(paste_overlay_slot())).filter(|(_, at)| *at == pass) {
+        paste_dialog(ctx, app, session);
+    }
 }
 
 /// A side-pane Terminal tab: its controls and the shell's grid.
@@ -1545,6 +1564,79 @@ mod tests {
             let r = r.lock().unwrap();
             (r.rows_built, r.assembled)
         }
+    }
+
+    #[test]
+    fn pane_terminal_panel_keys_select_rename_close_and_resize_tabs() {
+        let mut rig = Rig::new();
+        let first = rig.id;
+        let thread = rig.session().key.clone();
+        let second = rig.app.browsers.terms.insert(&thread, None, "/another".into());
+        rig.app.browsers.terms.detach_demo(second);
+        rig.app.browsers.terms.panels.insert(thread.clone(), crate::terminal::Panel {
+            tabs: vec![first, second], active: first, open: true, maximised: false,
+        });
+        let ctx = rig.ctx.clone();
+        let button = |id| ("tab", crate::preview_ui::Entry::Tab(id));
+        let frame = |rig: &mut Rig, events, focus: Option<egui::Id>| -> egui::Id {
+            let mut id = egui::Id::NULL;
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(AREA), events, ..Default::default() }, |ui| {
+                id = ui.scope_id().with(egui::IdSalt::new(("terminal-panel-strip", &thread)));
+                if let Some(focus) = focus {
+                    ui.memory_mut(|m| m.request_focus(focus));
+                }
+                ux_side::note_input(ui.ctx());
+                if rig.app.browsers.terms.panel_open(&thread) {
+                    panel(ui, &mut rig.app, &thread, AREA);
+                }
+            });
+            out.textures_delta.clear();
+            id
+        };
+        let key = |key| [true, false].into_iter().map(|pressed| egui::Event::Key {
+            key, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE,
+        }).collect();
+        let scope = frame(&mut rig, vec![], None);
+        let first_button = scope.with(button(first));
+        let second_button = scope.with(button(second));
+
+        frame(&mut rig, key(egui::Key::ArrowRight), Some(first_button));
+        assert_eq!(rig.app.browsers.terms.panels[&thread].active, first);
+        assert!(ctx.memory(|m| m.has_focus(second_button)));
+        frame(&mut rig, key(egui::Key::Enter), None);
+        assert_eq!(rig.app.browsers.terms.panels[&thread].active, second);
+
+        assert!(rig.app.browsers.terms.get(second).unwrap().name.is_none());
+        frame(&mut rig, key(egui::Key::F2), Some(second_button));
+        assert_eq!(rig.app.browsers.terms.renaming.as_ref().unwrap().session, second);
+        frame(&mut rig, vec![], None);
+        frame(&mut rig, vec![egui::Event::Text("cancelled name".into())], None);
+        frame(&mut rig, key(egui::Key::Escape), None);
+        assert!(rig.app.browsers.terms.renaming.is_none());
+        assert!(rig.app.browsers.terms.get(second).unwrap().name.is_none());
+        assert!(ctx.memory(|m| m.has_focus(second_button)));
+
+        frame(&mut rig, key(egui::Key::F2), None);
+        frame(&mut rig, vec![], None);
+        frame(&mut rig, vec![egui::Event::Text("build watch".into())], None);
+        frame(&mut rig, key(egui::Key::Enter), None);
+        assert_eq!(rig.app.browsers.terms.get(second).unwrap().name.as_deref(), Some("build watch"));
+
+        let maximise = scope.with(Tool::MaximiseTerminalPanel.view().0);
+        assert!(!rig.app.browsers.terms.panels[&thread].maximised);
+        frame(&mut rig, key(egui::Key::Enter), Some(maximise));
+        assert!(rig.app.browsers.terms.panels[&thread].maximised);
+        frame(&mut rig, key(egui::Key::Enter), Some(maximise));
+        assert!(!rig.app.browsers.terms.panels[&thread].maximised);
+
+        assert!(rig.app.browsers.terms.get(second).is_some());
+        frame(&mut rig, key(egui::Key::Enter), Some(second_button.with("close")));
+        assert!(rig.app.browsers.terms.get(second).is_none());
+        assert_eq!(rig.app.browsers.terms.panels[&thread].active, first);
+        assert!(rig.app.browsers.terms.panel_open(&thread));
+        frame(&mut rig, key(egui::Key::Enter), Some(scope.with(Tool::CloseTerminalPanel.view().0)));
+        assert!(!rig.app.browsers.terms.panel_open(&thread));
+        assert!(rig.app.browsers.terms.get(first).is_some(), "hiding a panel leaves its terminal running");
     }
 
     #[test]

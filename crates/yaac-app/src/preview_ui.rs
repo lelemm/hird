@@ -792,7 +792,7 @@ pub(crate) fn tab_strip(
                 || tab_forced.hovered || tab_forced.focused || close_forced.hovered || close_forced.focused);
             let title_hit = if show_close { rect.with_max_x(close_rect.left()) } else { rect };
             let resp = ui.interact(title_hit.intersect(tab_area), id, egui::Sense::click());
-            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, tab.id == current, &tab.title));
+            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, tab.id == current, &tab.title));
             let close = show_close.then(|| ui.interact(close_rect.intersect(tab_area), id.with("close"), egui::Sense::click()));
             let mut st = ux::interaction(&resp);
             st.selected = selected;
@@ -929,7 +929,8 @@ fn rename_tab(
         rename.fresh = false;
         ui.memory_mut(|m| m.request_focus(id));
     }
-    let (enter, esc) = if ui.memory(|m| m.has_focus(id)) {
+    let owns_keyboard = ui.memory(|m| m.has_focus(id) || (m.focused().is_none() && m.had_focus_last_frame(id)));
+    let (enter, esc) = if owns_keyboard {
         ui.input_mut(|i| (
             i.consume_key(egui::Modifiers::NONE, egui::Key::Enter),
             i.consume_key(egui::Modifiers::NONE, egui::Key::Escape),
@@ -942,6 +943,11 @@ fn rename_tab(
     });
     if fresh {
         select_text(ui.ctx(), id, rename.text.chars().count());
+    }
+    if resp.response.has_focus() {
+        ui.memory_mut(|m| m.set_focus_lock_filter(id, egui::EventFilter {
+            horizontal_arrows: true, escape: true, ..Default::default()
+        }));
     }
     let done = if enter || esc {
         ui.memory_mut(|m| m.request_focus(tab));

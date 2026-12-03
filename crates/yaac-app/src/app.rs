@@ -3271,6 +3271,7 @@ impl YaacApp {
             }
             None => {}
         }
+        crate::terminal_ui::show_paste_dialog(ui.ctx(), self);
         crate::dialogs::update_notice(ui.ctx(), self);
         crate::dialogs::update_now(ui.ctx(), self, &mut actions);
         crate::dialogs::mode_confirm(ui.ctx(), self, &mut actions);
