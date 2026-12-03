@@ -648,11 +648,9 @@ fn list(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, now: i64, area
                 if ly + h < view.top() || *ly > view.bottom() {
                     continue;
                 }
-                if let Line::Head(s) = line
-                    && *ly < view.top()
-                    && (s.discovery.as_ref().is_some_and(|d| d.count > 0)
-                        || matches!(s.kind, SectionKind::DiscoveredProjects | SectionKind::DiscoveredSessions))
-                {
+                // The sticky painter owns the header once its natural top is above the clip.
+                // One widget keeps the same keyboard focus while its visible position changes.
+                if matches!(line, Line::Head(_)) && *ly < view.top() {
                     continue;
                 }
                 let rect = Rect::from_min_size(pos2(left, origin + ly), vec2(width, *h));
@@ -690,6 +688,12 @@ fn list(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, now: i64, area
                     let top = view.top().min(next - HEAD);
                     let rect = Rect::from_min_size(pos2(left, origin + top), vec2(width, HEAD));
                     ui.painter().rect_filled(Rect::from_min_max(pos2(left - INSET, rect.top()), pos2(left + width + INSET, rect.bottom())), 0.0, p.panel);
+                    app.ui.list_heads.push((s.id.clone(), rect));
+                    if let Some((_, zone)) = app.ui.drop_zones.iter_mut().find(|(id, _)| *id == s.id) {
+                        *zone = zone.union(rect);
+                    } else {
+                        app.ui.drop_zones.insert(0, (s.id.clone(), rect));
+                    }
                     header(ui, app, s, rect, actions);
                 }
             }
@@ -1324,9 +1328,9 @@ fn header(ui: &mut egui::Ui, app: &mut YaacApp, s: &Section, rect: Rect, actions
     let id = if eye.is_some() || matches!(s.kind, SectionKind::DiscoveredProjects | SectionKind::DiscoveredSessions) {
         egui::Id::unique(("header-disclosure", s.id.as_str()))
     } else {
-        egui::Id::unique(("header", s.id.as_str(), rect.top().to_bits()))
+        egui::Id::unique(("header", s.id.as_str()))
     };
-    let resp = ui.interact(group_hit, id, if has_menu || can_toggle { Sense::click() } else { Sense::hover() });
+    let resp = ux::interact(ui, group_hit, id, if has_menu || can_toggle { Sense::click() } else { Sense::hover() });
     let mut st = ux_side::state(&resp, &anchor);
     st.open |= app.ui.menu == Some(menu.clone());
     let eye_anchor = format!("{anchor}.discovered");
@@ -1339,7 +1343,7 @@ fn header(ui: &mut egui::Ui, app: &mut YaacApp, s: &Section, rect: Rect, actions
     let mut painted = ux_side::group_head_with_eye(ui, &p, rect, st, &g, eye, more_hot);
     painted.whole.hit = group_hit;
     if let Some((hit, sessions)) = eye.zip(view.sessions.as_ref()) {
-        let response = ui.interact(hit, eye_id, Sense::click()).on_hover_text(&sessions.accessible_name);
+        let response = ux::interact(ui, hit, eye_id, Sense::click()).on_hover_text(&sessions.accessible_name);
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &sessions.accessible_name));
         #[cfg(feature = "desktop")]
         ui.ctx().accesskit_node_builder(eye_id, |node| node.set_expanded(sessions.revealed));
@@ -1376,7 +1380,7 @@ fn header(ui: &mut egui::Ui, app: &mut YaacApp, s: &Section, rect: Rect, actions
         }
     }
     let more = more_hit.map(|hit| {
-        ui.interact(hit, more_id, Sense::click()).on_hover_text("More actions")
+        ux::interact(ui, hit, more_id, Sense::click()).on_hover_text("More actions")
     });
     if let Some(response) = &more {
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "More actions"));
@@ -1388,7 +1392,7 @@ fn header(ui: &mut egui::Ui, app: &mut YaacApp, s: &Section, rect: Rect, actions
         }
     }
     if let Some(r) = painted.retry {
-        let rr = ui.interact(r, id.with("retry"), Sense::click()).on_hover_text("Connect again");
+        let rr = ux::interact(ui, r, id.with("retry"), Sense::click()).on_hover_text("Connect again");
         if rr.has_focus() {
             ux::focus_ring(ui.painter(), r, p.focus);
         }

@@ -706,7 +706,8 @@ fn shell_keyboard_sweep_keeps_tab_stops_inside_their_clips() {
         "narrow-960x600-browser,narrow-720x600-terminal,narrow-720x600-settings-pages,narrow-720x480-settings-keys,",
         "narrow-720x480-notices,narrow-540x480-attachments,narrow-360x480-attachments,",
         "narrow-360x480-settings-targets,narrow-540x600-question,narrow-720x480-dialog,",
-        "narrow-720x600-providers,narrow-540x600-large-paste,narrow-360x600-budget,narrow-540x600-command",
+        "narrow-720x600-providers,narrow-540x600-large-paste,narrow-360x600-budget,narrow-540x600-command,",
+        "narrow-720x600-drawer,narrow-999-drawer,narrow-1000-inline",
     );
     let scenes = std::env::var("YAAC_KEYBOARD_SWEEP").unwrap_or_else(|_| default.to_owned());
     let mut clipped = Vec::new();
