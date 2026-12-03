@@ -125,7 +125,7 @@ fn block_h(ui: &Ui, b: &Block, w: f32) -> f32 {
             }
             h
         }
-        Block::Selector(_) => control::HEIGHT,
+        Block::Selector(s) => control::HEIGHT + s.caption.as_ref().map_or(0.0, |c| space::XS + lines_h(&wrapped(ui, c, text::CAPTION, Color32::WHITE, w), text::CAPTION)),
         Block::Status { text: t, .. } => lines_h(&wrapped(ui, t, text::UI, Color32::WHITE, w - row::SLOT - row::GAP), text::UI),
         Block::Check { .. } => CHECK_H,
         Block::Disclosure { is_open, body, .. } => {
@@ -339,6 +339,10 @@ fn block(ui: &mut Ui, cx: &mut Ctx<'_>, b: &Block, rect: Rect) {
             let size = ux::selector_size(ui, &s.label, &s.value);
             let r = Rect::from_min_size(pos2(rect.left() - space::S, rect.top()), vec2(size.x.min(rect.width() + space::S), size.y));
             selector(ui, cx, s, r);
+            if let Some(c) = &s.caption {
+                let g = wrapped(ui, c, text::CAPTION, p.text2, rect.width());
+                ui.painter().galley(pos2(rect.left(), r.bottom() + space::XS), g, p.text2);
+            }
         }
         Block::Status { tone, text: t } => {
             let (code, c) = match tone {

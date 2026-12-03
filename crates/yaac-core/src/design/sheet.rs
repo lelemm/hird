@@ -1168,6 +1168,7 @@ fn dialog() -> Page {
                 MenuEntry::Header { label: s("Claude Code · handoff") },
                 model("claude.opus", "claude-opus", true, true),
             ],
+            caption: None,
         }),
         Block::Group {
             label: s("Name"),
@@ -1209,7 +1210,7 @@ fn dialog() -> Page {
     let form_h = SIZE[1] - MARGIN - top;
     b.captioned(
         "form",
-        "Form · a field focused, one invalid, a disclosure open, the primary disabled with its reason",
+        "Form · selector hovered, a field focused, one invalid, a disclosure open, the primary disabled with its reason",
         [form_x, top, depth::DIALOG_FORM, form_h],
         Interaction::default(),
         Component::Dialog(DialogCell { view: form, parts: vec![part("field.name", focus), part("field.dest", Interaction { hovered: true, ..Interaction::default() })] }),

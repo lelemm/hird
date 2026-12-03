@@ -151,6 +151,19 @@ pub struct Selector {
     pub reason: Option<String>,
     /// The flat menu it opens; empty: it does not open (`reason` says why).
     pub menu: Vec<MenuEntry>,
+    /// A caption line 4 under it (a selector on its own line only).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub caption: Option<String>,
+}
+
+impl Selector {
+    /// The item ids of its menu, in order.
+    pub fn ids(&self) -> impl Iterator<Item = &str> {
+        self.menu.iter().filter_map(|e| match e {
+            MenuEntry::Item { id, .. } => Some(id.as_str()),
+            MenuEntry::Header { .. } => None,
+        })
+    }
 }
 
 /// One entry of a selector's flat menu.
