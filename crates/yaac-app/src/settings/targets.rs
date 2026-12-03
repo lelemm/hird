@@ -227,7 +227,11 @@ fn action_at(ui: &Ui, p: &Palette, action: &ActionView, id: &str, rect: Rect) ->
     } else {
         Sense::focusable_noninteractive()
     };
-    let response = ui.interact(rect, Id::unique(id), sense);
+    let widget = Id::unique(id);
+    if action.destructive && ui.memory(|mem| mem.has_focus(widget)) {
+        ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+    }
+    let response = ui.interact(rect, widget, sense);
     response.widget_info(|| {
         let mut info = egui::WidgetInfo::labeled(egui::Role::Button, action.enabled, &action.label);
         info.hint_text.clone_from(&action.reason);
@@ -1491,6 +1495,7 @@ fn confirmation(ui: &Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
     let Some(pending) = app.ui.set.target_confirmation.take() else {
         return;
     };
+    let busy = ssh_busy(app);
     let view = dialog::DialogView {
         id: "settingsTarget".into(),
         title: pending.view.title.clone(),
@@ -1508,7 +1513,8 @@ fn confirmation(ui: &Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
                     (ActionStyle::Primary, _) => dialog::Action::primary(name, &action.label),
                     _ => dialog::Action::quiet(name, &action.label),
                 }
-                .disabled(action.reason.as_deref())
+                .explicit(action.destructive)
+                .disabled(action.disabled_reason(busy))
             })
             .collect(),
         keeps_on_esc: false,
@@ -1521,15 +1527,15 @@ fn confirmation(ui: &Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
             if let Some(target) = pending.target {
                 actions.push(Action::RemoveTarget(target));
             }
-        } else if [
-            ActionId::Revoke,
-            ActionId::RevokeReady,
-            ActionId::RevokeFirst,
-        ]
-        .iter()
-        .any(|id| id.as_str() == name)
-            && !ssh_busy(app)
+        } else if pending
+            .view
+            .actions
+            .iter()
+            .any(|action| action.id.as_str() == name && action.id.starts_revoke())
         {
+            if ssh_busy(app) {
+                continue;
+            }
             start_revoke(app, pending.target.as_ref());
         }
         ui.ctx().request_repaint();
@@ -1702,9 +1708,15 @@ mod tests {
         let view = flow_view(&keys.app).unwrap();
         assert_eq!(view.step, Step::CouldNotRevoke);
         assert_eq!(view.code.unwrap().text, expected);
-        keys.activate("settings.flow.couldNotRevoke.action.retryRevoke");
+        keys.tab_to(Id::unique(
+            "settings.flow.couldNotRevoke.action.retryRevoke",
+        ));
+        keys.key(Key::Space);
         assert_eq!(keys.step(), Some(Step::CouldNotRevoke));
-        keys.activate("settings.flow.couldNotRevoke.action.removedByHand");
+        keys.tab_to(Id::unique(
+            "settings.flow.couldNotRevoke.action.removedByHand",
+        ));
+        keys.key(Key::Space);
         assert!(keys.app.ui.applied.iter().any(|action| matches!(action,
             Action::SetRecord(target, SetupRecord::RemovedByHand { .. }) if target == &id)));
     }

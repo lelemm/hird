@@ -43,6 +43,46 @@ pub enum ActionId {
 }
 
 impl ActionId {
+    /// Whether dispatch removes a key or configuration, independent of the control's style.
+    pub fn destructive(self) -> bool {
+        match self {
+            Self::RemoveOnly
+            | Self::RevokeFirst
+            | Self::Revoke
+            | Self::RevokeReady
+            | Self::RetryRevoke
+            | Self::RemovedByHand => true,
+            Self::AddSsh
+            | Self::Import
+            | Self::ImportHost
+            | Self::Retry
+            | Self::UpdateDaemon
+            | Self::SetUp
+            | Self::Remove
+            | Self::Refresh
+            | Self::OpenDistro
+            | Self::AddDistro
+            | Self::Probe
+            | Self::ConfirmHost
+            | Self::Password
+            | Self::KeyFile
+            | Self::Reveal
+            | Self::Browse
+            | Self::Connect
+            | Self::Done
+            | Self::TryAgain
+            | Self::Copy
+            | Self::Close => false,
+        }
+    }
+
+    pub fn starts_revoke(self) -> bool {
+        matches!(
+            self,
+            Self::Revoke | Self::RevokeReady | Self::RevokeFirst | Self::RetryRevoke
+        )
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::AddSsh => "addSsh",
@@ -102,6 +142,7 @@ pub struct ActionView {
     pub reason: Option<String>,
     pub confirm: Option<Box<Confirmation>>,
     pub style: ActionStyle,
+    pub destructive: bool,
     pub key_hint: Option<String>,
     /// The selected SSH config alias for ImportHost.
     pub argument: Option<String>,
@@ -116,6 +157,7 @@ impl ActionView {
             reason: None,
             confirm: None,
             style: ActionStyle::Quiet,
+            destructive: id.destructive(),
             key_hint: None,
             argument: None,
         }
@@ -133,11 +175,21 @@ impl ActionView {
     }
 
     fn key(mut self, key: &str) -> Self {
-        self.key_hint = Some(key.into());
+        if !self.destructive {
+            self.key_hint = Some(key.into());
+        }
         self
     }
 
+    /// Show the current reason even when a confirmation opened before the operation started.
+    pub fn disabled_reason(&self, ssh_busy: bool) -> Option<&str> {
+        self.reason
+            .as_deref()
+            .or_else(|| (ssh_busy && self.id.starts_revoke()).then_some(SSH_BUSY))
+    }
+
     fn confirm(mut self, title: &str, body: String, actions: Vec<Self>) -> Self {
+        self.destructive = false;
         self.confirm = Some(Box::new(Confirmation {
             title: title.into(),
             body,
@@ -146,6 +198,8 @@ impl ActionView {
         self
     }
 }
+
+pub const SSH_BUSY: &str = "Wait for the current SSH operation to finish.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -540,7 +594,7 @@ pub fn targets_page(
                 .into_iter()
                 .map(|action: ActionView| {
                     if ssh_busy && matches!(action.id, A::Revoke | A::SetUp) && action.enabled {
-                        action.unavailable("Wait for the current SSH operation to finish.")
+                        action.unavailable(SSH_BUSY)
                     } else {
                         action
                     }
@@ -572,7 +626,7 @@ pub fn targets_page(
     if ssh_busy {
         ssh_actions = ssh_actions
             .into_iter()
-            .map(|a| a.unavailable("Wait for the current SSH operation to finish."))
+            .map(|a| a.unavailable(SSH_BUSY))
             .collect();
     }
     sections.push(Section {
@@ -1001,6 +1055,65 @@ pub fn revoke_flow(revoke: &Revoke, record: Option<&SetupRecord>) -> Flow {
 mod tests {
     use super::*;
     use crate::ssh_setup::SshConn;
+
+    #[test]
+    fn every_action_id_declares_its_destructive_effect_separately_from_style() {
+        use ActionId::*;
+        let nondestructive = [
+            AddSsh,
+            Import,
+            ImportHost,
+            Retry,
+            UpdateDaemon,
+            SetUp,
+            Remove,
+            Refresh,
+            OpenDistro,
+            AddDistro,
+            Probe,
+            ConfirmHost,
+            Password,
+            KeyFile,
+            Reveal,
+            Browse,
+            Connect,
+            Done,
+            TryAgain,
+            Copy,
+            Close,
+        ];
+        let destructive = [
+            RemoveOnly,
+            RevokeFirst,
+            Revoke,
+            RevokeReady,
+            RetryRevoke,
+            RemovedByHand,
+        ];
+        for id in nondestructive {
+            assert!(
+                !ActionView::new(id, "")
+                    .styled(ActionStyle::Danger)
+                    .destructive,
+                "{id:?}"
+            );
+        }
+        for id in destructive {
+            let view = ActionView::new(id, "").key("Enter");
+            assert!(view.destructive, "{id:?}");
+            assert!(view.key_hint.is_none());
+            assert_eq!(serde_json::to_value(&view).unwrap()["destructive"], true);
+        }
+        let confirm = remove_action("example", true).confirm.unwrap();
+        let alternate = confirm
+            .actions
+            .iter()
+            .find(|a| a.id == RevokeFirst)
+            .unwrap();
+        assert_eq!(alternate.style, ActionStyle::Quiet);
+        assert_eq!(alternate.disabled_reason(true), Some(SSH_BUSY));
+        assert!(!revoke_action(Revoke, "example").destructive);
+    }
 
     #[test]
     fn form_and_sign_in_serialize_bindings_without_credential_values() {

@@ -205,6 +205,9 @@ pub struct Action {
     pub name: String,
     pub label: String,
     pub kind: ActionKind,
+    /// Activation must be explicit, including on a quiet alternate choice.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub destructive: bool,
     /// The key hint inside the button: `Enter` on a non-destructive primary, `Esc` on Cancel.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hint: Option<String>,
@@ -235,32 +238,41 @@ pub const ESC: &str = "Esc";
 impl Action {
     /// The filled primary, `Enter` as its hint.
     pub fn primary(name: &str, label: impl Into<String>) -> Self {
-        Self { name: name.into(), label: label.into(), kind: ActionKind::Primary, hint: Some(ENTER.into()), disabled: None }
+        Self { name: name.into(), label: label.into(), kind: ActionKind::Primary, destructive: false, hint: Some(ENTER.into()), disabled: None }
     }
 
     /// The filled danger primary: no key.
     pub fn destructive(name: &str, label: impl Into<String>) -> Self {
-        Self { name: name.into(), label: label.into(), kind: ActionKind::Destructive, hint: None, disabled: None }
+        Self { name: name.into(), label: label.into(), kind: ActionKind::Destructive, destructive: true, hint: None, disabled: None }
     }
 
     pub fn quiet(name: &str, label: impl Into<String>) -> Self {
-        Self { name: name.into(), label: label.into(), kind: ActionKind::Quiet, hint: None, disabled: None }
+        Self { name: name.into(), label: label.into(), kind: ActionKind::Quiet, destructive: false, hint: None, disabled: None }
     }
 
     /// `Cancel` with `Esc`.
     pub fn cancel() -> Self {
-        Self { name: "cancel".into(), label: "Cancel".into(), kind: ActionKind::Cancel, hint: Some(ESC.into()), disabled: None }
+        Self { name: "cancel".into(), label: "Cancel".into(), kind: ActionKind::Cancel, destructive: false, hint: Some(ESC.into()), disabled: None }
     }
 
     /// The only action of a dialog with nothing to do: `Close`, which Esc presses too.
     pub fn close() -> Self {
-        Self { name: "close".into(), label: "Close".into(), kind: ActionKind::Cancel, hint: Some(ESC.into()), disabled: None }
+        Self { name: "close".into(), label: "Close".into(), kind: ActionKind::Cancel, destructive: false, hint: Some(ESC.into()), disabled: None }
     }
 
     /// Unavailable now, for `why`.
     #[must_use]
     pub fn disabled(mut self, why: Option<impl Into<String>>) -> Self {
         self.disabled = why.map(Into::into);
+        self
+    }
+
+    /// Require explicit activation while preserving visual style.
+    pub fn explicit(mut self, destructive: bool) -> Self {
+        self.destructive |= destructive;
+        if self.destructive && self.hint.as_deref() == Some(ENTER) {
+            self.hint = None;
+        }
         self
     }
 
@@ -337,13 +349,13 @@ impl DialogView {
 
     /// Whether its primary is the filled danger button.
     pub fn destructive(&self) -> bool {
-        self.actions.iter().any(|a| a.kind == ActionKind::Destructive)
+        self.actions.iter().any(|a| a.destructive)
     }
 
     /// What bare Enter presses: the first primary, when it is not destructive and can be
     /// pressed. A destructive action is never bound to bare Enter.
     pub fn enter_action(&self) -> Option<&str> {
-        self.actions.iter().find(|a| a.kind == ActionKind::Primary && a.enabled() && a.hint.as_deref() == Some(ENTER)).map(|a| a.name.as_str())
+        self.actions.iter().find(|a| a.kind == ActionKind::Primary && !a.destructive && a.enabled() && a.hint.as_deref() == Some(ENTER)).map(|a| a.name.as_str())
     }
 
     /// What Esc presses: Cancel (or Close) — never while an agent's request is pending.
@@ -370,7 +382,7 @@ impl DialogView {
         if let Some(f) = field {
             return Some(format!("field.{f}"));
         }
-        self.actions.iter().find(|a| a.kind == ActionKind::Primary && a.enabled()).or_else(|| self.actions.first()).map(|a| format!("action.{}", a.name))
+        self.actions.iter().find(|a| a.kind == ActionKind::Primary && !a.destructive && a.enabled()).or_else(|| self.actions.first()).map(|a| format!("action.{}", a.name))
     }
 
     /// The anchor id of one of its parts (`title`, `field.<name>`, `action.<name>`).

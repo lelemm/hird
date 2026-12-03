@@ -809,7 +809,7 @@ pub(crate) fn show(ctx: &egui::Context, p: &Palette, v: &DialogView) -> Vec<Even
     // a new line, or another button has the focus (Enter presses that one). Never a destructive
     // action, focused or not.
     if !menu_open && ctx.input(|i| i.key_pressed(egui::Key::Enter) && i.modifiers.is_none()) {
-        let destructive_focused = v.actions.iter().any(|a| a.kind == ActionKind::Destructive && is(format!("action.{}", a.name)));
+        let destructive_focused = v.actions.iter().any(|a| a.destructive && is(format!("action.{}", a.name)));
         let multiline = v.body.iter().any(|b| match b {
             Block::Group { value: Value::Controls { controls }, .. } => controls.iter().any(|c| matches!(c, Control::Field { name, lines, .. } if *lines > 1 && is(format!("field.{name}")))),
             _ => false,
