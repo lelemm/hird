@@ -116,7 +116,7 @@ impl MuteDialog {
         let later = time::local(now + 3600, zone);
         Self {
             key,
-            title: format!("Mute {title}"),
+            title: format!("Mute {}", crate::dialog_view::quoted(title)),
             choice: MuteChoice::Forever,
             amount: "2".into(),
             unit: DurationUnit::Hours,
@@ -239,6 +239,83 @@ impl MuteDialog {
     }
 }
 
+/// The ids of the Mute selector's choices.
+pub const KIND_FOREVER: &str = "mute.forever";
+pub const KIND_FOR: &str = "mute.for";
+pub const KIND_UNTIL: &str = "mute.until";
+
+impl MuteDialog {
+    /// The dialog (screen 33) on the dialog host, as one form: a `Mute` selector (`kind`: Until I
+    /// unmute it, For a while, Until a date and time) revealing its fields — an amount
+    /// (`amount`) and its unit (`unit`) with the moment it comes to, or a date (`date`), its
+    /// calendar (`calendar`) and a time (`time`) — what muting does, `mute` (Enter, unavailable
+    /// with its reason for a moment in the past) and Cancel.
+    pub fn view(&self, now: i64, zone: Zone) -> crate::dialog_view::DialogView {
+        use crate::dialog_view::{Action, Block, Control, DialogView, DialogWidth, MenuEntry, Selector, Value};
+        let mut v = DialogView::new("mute", self.title.clone(), DialogWidth::Confirm);
+        let kinds = [
+            (KIND_FOREVER, "Until I unmute it", MuteChoice::Forever),
+            (KIND_FOR, "For a while", MuteChoice::For),
+            (KIND_UNTIL, "Until a date and time", MuteChoice::Until),
+        ];
+        let value = kinds.iter().find(|k| k.2 == self.choice).map_or("", |k| k.1);
+        let menu = kinds.iter().map(|(id, label, c)| MenuEntry::Item { id: (*id).into(), label: (*label).into(), checked: *c == self.choice, trailing: None, detail: None, disabled: None }).collect();
+        v.body.push(Block::Selector(Selector { name: "kind".into(), label: "Mute".into(), value: value.into(), reason: None, menu, caption: None }));
+        let field = |name: &str, value: &str, placeholder: &str, width: f32| Control::Field { name: name.into(), value: value.into(), placeholder: placeholder.into(), lines: 1, width: Some(width), error: None };
+        match self.choice {
+            MuteChoice::Forever => {}
+            MuteChoice::For => {
+                let units = DurationUnit::ALL
+                    .iter()
+                    .map(|u| MenuEntry::Item { id: format!("mute.unit.{}", u.label()), label: u.label().into(), checked: *u == self.unit, trailing: None, detail: None, disabled: None })
+                    .collect();
+                v.body.push(Block::Group {
+                    label: "For".into(),
+                    value: Value::Controls {
+                        controls: vec![field("amount", &self.amount, "2", 64.0), Control::Selector(Selector { name: "unit".into(), label: String::new(), value: self.unit.label().into(), reason: None, menu: units, caption: None })],
+                    },
+                    caption: self.for_preview(now, zone),
+                });
+            }
+            MuteChoice::Until => {
+                v.body.push(Block::Group {
+                    label: "Until".into(),
+                    value: Value::Controls {
+                        controls: vec![
+                            field("date", &self.date_text, "2026-11-21", 120.0),
+                            Control::Icon { name: "calendar".into(), icon: crate::design::icon::CALENDAR, tip: "Choose a date".into() },
+                            field("time", &self.time, "14:30", 72.0),
+                        ],
+                    },
+                    caption: Some("Your local time".into()),
+                });
+            }
+        }
+        v.body.push(Block::info("The agent keeps working. If it gets blocked it still comes to the top of its group."));
+        let why = match self.outcome_in(now, zone) {
+            MuteOutcome::Mute(_) => None,
+            MuteOutcome::Unavailable(why) => Some(why),
+        };
+        v.actions = vec![Action::primary("mute", "Mute").disabled(why), Action::cancel()];
+        v
+    }
+
+    /// Applies a choice of the `kind` or `unit` selector.
+    pub fn choose(&mut self, selector: &str, item: &str) {
+        match (selector, item) {
+            ("kind", KIND_FOREVER) => self.choice = MuteChoice::Forever,
+            ("kind", KIND_FOR) => self.choice = MuteChoice::For,
+            ("kind", KIND_UNTIL) => self.choice = MuteChoice::Until,
+            ("unit", id) => {
+                if let Some(u) = DurationUnit::ALL.into_iter().find(|u| id == format!("mute.unit.{}", u.label())) {
+                    self.unit = u;
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use yaac_protocol::{TargetId, ThreadId};
@@ -255,7 +332,7 @@ mod tests {
         // Fri 20 Nov 2026, 11:00 local.
         let now = time::from_local(2026, 11, 20, 11, 0, zone);
         let base = MuteDialog::new(key(), "billing-service", now, zone);
-        assert_eq!(base.title, "Mute billing-service");
+        assert_eq!(base.title, "Mute “billing-service”");
         let with = |f: &dyn Fn(&mut MuteDialog)| {
             let mut d = base.clone();
             f(&mut d);

@@ -129,8 +129,14 @@ pub struct ConfirmView {
     /// "In **bypass permissions** mode the agent runs commands and changes files without asking
     /// you first." — split around the mode name.
     pub body: (String, String),
-    /// "Thread: Fix frame decoder", "Machine: devbox", "Folder: /home/dev/yaac".
+    /// "Thread: Fix frame decoder", "Machine: devbox", "Folder: /home/dev/yaac", then the
+    /// workers' sentences.
     pub lines: Vec<String>,
+    /// The same facts as label and value: ("Thread", "Fix frame decoder"), ("Machine", …),
+    /// ("Folder", …).
+    pub facts: Vec<(String, String)>,
+    /// The workers' sentences ("3 workers under this thread (all levels)", who is interrupted).
+    pub notes: Vec<String>,
     /// "This applies to this thread only. You can switch back at any time."
     pub footer: String,
     /// The filled button, in the failed colour: the mode's name, capitalised.
@@ -190,10 +196,11 @@ pub fn view(state: &AppState, pending: &PendingModeConfirm) -> ConfirmView {
             )
         }
     };
-    let mut lines = vec![format!("Thread: {thread}"), format!("Machine: {}", state.target_name(&target))];
+    let mut facts = vec![("Thread".to_owned(), thread.clone()), ("Machine".to_owned(), state.target_name(&target))];
     if let Some(f) = folder {
-        lines.push(format!("Folder: {f}"));
+        facts.push(("Folder".to_owned(), f));
     }
+    let mut lines: Vec<String> = facts.iter().map(|(l, v)| format!("{l}: {v}")).collect();
     if !pending.workers.is_empty() {
         let skips = chosen.is_some_and(ModeInfo::never_asks);
         lines.push(format!("{} workers under this thread (all levels)", pending.workers.len()));
@@ -205,7 +212,8 @@ pub fn view(state: &AppState, pending: &PendingModeConfirm) -> ConfirmView {
                 if count == 1 { "worker" } else { "workers" }));
         }
         if pending.interrupt_root { lines.push("This thread will also be interrupted and resumed.".to_owned()); }
-        return ConfirmView { title: format!("Change mode for {thread}?"), mode_name,
+        let notes = lines[facts.len()..].to_vec();
+        return ConfirmView { title: format!("Change mode for {}?", crate::dialog_view::quoted(&thread)), mode_name, facts, notes,
             body: ("In ".into(), if skips { " mode the agent runs commands and changes files without asking you first." } else { " mode the harness applies its approval rules." }.into()),
             confirm_label: "Only this thread".into(), lines, footer: "Apply this mode to the workers as well?".into() };
     }
@@ -215,6 +223,8 @@ pub fn view(state: &AppState, pending: &PendingModeConfirm) -> ConfirmView {
         confirm_label: capitalise(&mode_name),
         mode_name,
         lines,
+        facts,
+        notes: Vec::new(),
         footer: "This applies to this thread only. You can switch back at any time.".to_owned(),
     }
 }
@@ -227,6 +237,42 @@ pub fn still_relevant(state: &AppState, pending: &PendingModeConfirm) -> bool {
         (ModeTarget::Draft(d), Selection::NewThread(s)) => d == s,
         _ => false,
     }
+}
+
+/// The confirmation (screens 30, 30a) on the dialog host. For one thread: the mode's sentence
+/// (its name in bold), the thread, machine and folder as facts, the footer, the filled danger
+/// button named for the mode (`confirm`) and Cancel — it opens on Cancel and Enter never
+/// confirms. With workers under the thread: the workers' sentences, a disclosure listing them
+/// (`workers`), the footer's question, `confirm` ("Only this thread", Enter), `all`
+/// ("Apply to all") and Cancel.
+pub fn dialog(v: &ConfirmView, pending: &PendingModeConfirm, workers_open: bool) -> crate::dialog_view::DialogView {
+    use crate::dialog_view::{Action, Block, DialogView, DialogWidth, Span};
+    let mut out = DialogView::new("mode", v.title.clone(), DialogWidth::Confirm);
+    out.body.push(Block::Prose {
+        spans: vec![
+            Span { text: v.body.0.clone(), bold: false },
+            Span { text: v.mode_name.clone(), bold: true },
+            Span { text: v.body.1.clone(), bold: false },
+        ],
+    });
+    out.body.extend(v.facts.iter().map(|(l, val)| Block::fact(l.clone(), val.clone())));
+    out.body.extend(v.notes.iter().map(|n| Block::info(n.clone())));
+    if !pending.workers.is_empty() {
+        out.body.push(Block::Disclosure {
+            name: "workers".into(),
+            closed: "Show workers".into(),
+            open: "Hide workers".into(),
+            is_open: workers_open,
+            body: Some(pending.workers.iter().map(|w| w.label.clone()).collect::<Vec<_>>().join("\n")),
+            waiting: String::new(),
+        });
+        out.body.push(Block::prose(v.footer.clone()));
+        out.actions = vec![Action::primary("confirm", v.confirm_label.clone()), Action::quiet("all", "Apply to all"), Action::cancel()];
+    } else {
+        out.body.push(Block::prose(v.footer.clone()));
+        out.actions = vec![Action::destructive("confirm", v.confirm_label.clone()), Action::cancel()];
+    }
+    out
 }
 
 #[cfg(test)]
