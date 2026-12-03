@@ -93,6 +93,7 @@ fn offset(a: At, dx: f32, dy: f32) -> At {
 
 type AppStep = Rc<dyn Fn(&mut YaacApp)>;
 type Size = Rc<dyn Fn(&egui::Context, &YaacApp) -> egui::Vec2>;
+type Cond = Rc<dyn Fn(&mut YaacApp) -> bool>;
 
 /// One step of a trace.
 #[derive(Clone)]
@@ -116,12 +117,18 @@ enum Step {
     TouchEnd(At),
     TouchCancel(At),
     Resize(Size),
+    /// Remembers where `At` is now, under a name (`marked`): a target the user saw before an
+    /// earlier step changed the window.
+    Mark(&'static str, At),
     /// The clipboard worker answers the oldest paste request with this text — once there is
     /// one (a reply never precedes its request).
     Answer(&'static str),
     /// Something that happens to the app, not through input: a clipboard worker's reply, a
     /// hub update. Applied before the frame that follows it.
     App(AppStep),
+    /// Something the app does once a condition holds (tried before every frame from its time
+    /// on, until it returns true): an opening that follows another's closing.
+    When(Cond),
 }
 
 struct Trace {
@@ -139,6 +146,7 @@ enum Concrete {
     App(AppStep),
     Resize(egui::Vec2),
     Answer(&'static str),
+    When(Cond),
 }
 
 /// What a run leaves behind.
@@ -265,6 +273,8 @@ struct Window {
     skip: usize,
     /// Clipboard answers waiting for their request.
     answers: std::collections::VecDeque<&'static str>,
+    /// Conditions waiting to hold.
+    whens: Vec<Cond>,
 }
 
 impl Window {
@@ -286,12 +296,14 @@ impl Window {
         // The setup's own clicks are not the trace's.
         clicked.lock().expect("recorder").clear();
         let skip = app.demo.as_ref().map_or(0, |d| d.requests().len());
-        Self { ctx, app, size: egui::vec2(1400.0, 900.0), pending: None, clicked, skip, answers: Default::default() }
+        Self { ctx, app, size: egui::vec2(1400.0, 900.0), pending: None, clicked, skip, answers: Default::default(), whens: Vec::new() }
     }
 
     /// One frame as eframe runs it: the input carried from hidden frames first, the app's
     /// hook, then `logic` and `ui` (or `logic` alone while hidden, keeping the input).
     fn frame(&mut self, time: f64, events: Vec<egui::Event>, visible: bool) {
+        let app = &mut self.app;
+        self.whens.retain(|w| !w(app));
         if !self.answers.is_empty() && self.app.files.held_pastes.as_ref().is_some_and(|h| !h.is_empty()) {
             let text = self.answers.pop_front().expect("an answer");
             self.app.files.complete_held_paste(crate::files::Clip::Text(text.into()));
@@ -359,8 +371,14 @@ fn resolve(step: &Step, w: &Window, mods: &mut Modifiers) -> Concrete {
         Step::TouchEnd(a) => vec![touch(a, egui::TouchPhase::End), button(a, egui::PointerButton::Primary, false, *mods), egui::Event::PointerGone],
         Step::TouchCancel(a) => vec![touch(a, egui::TouchPhase::Cancel), egui::Event::PointerGone],
         Step::Resize(f) => return Concrete::Resize(f(&w.ctx, &w.app)),
+        Step::Mark(name, a) => {
+            let at = pos(a);
+            w.ctx.data_mut(|d| d.insert_temp(egui::Id::unique(*name), at));
+            return Concrete::Events(Vec::new());
+        }
         Step::App(f) => return Concrete::App(f.clone()),
         Step::Answer(t) => return Concrete::Answer(t),
+        Step::When(f) => return Concrete::When(f.clone()),
     })
 }
 
@@ -396,6 +414,10 @@ fn truth(trace: &Trace) -> (Run, Vec<(f64, Concrete)>) {
             }
             Concrete::Answer(a) => {
                 w.answers.push_back(a);
+                w.frame(time, Vec::new(), true);
+            }
+            Concrete::When(f) => {
+                w.whens.push(f.clone());
                 w.frame(time, Vec::new(), true);
             }
         }
@@ -444,6 +466,10 @@ fn truth_of(trace: &Trace, resolved: &[(f64, Concrete)]) -> Run {
             }
             Concrete::Answer(a) => {
                 w.answers.push_back(a);
+                w.frame(time, Vec::new(), true);
+            }
+            Concrete::When(f) => {
+                w.whens.push(f.clone());
                 w.frame(time, Vec::new(), true);
             }
         }
@@ -529,6 +555,7 @@ fn replay(trace: &Trace, resolved: &[(f64, Concrete)], schedule: Schedule) -> Ru
                 Concrete::App(f) => f(&mut w.app),
                 Concrete::Resize(s) => w.size = *s,
                 Concrete::Answer(a) => w.answers.push_back(a),
+                Concrete::When(f) => w.whens.push(f.clone()),
             }
             next += 1;
         }
@@ -841,6 +868,11 @@ fn commander_first() -> At {
     })
 }
 
+/// Where a `Step::Mark` remembered.
+fn marked(name: &'static str) -> At {
+    at(move |ctx, _| ctx.data(|d| d.get_temp::<egui::Pos2>(egui::Id::unique(name))).unwrap_or_else(|| panic!("{name} was marked")))
+}
+
 /// Where the pointer is now.
 fn here() -> At {
     at(|ctx, _| ctx.input(|i| i.pointer.latest_pos()).expect("the pointer"))
@@ -988,7 +1020,7 @@ fn library() -> Vec<Trace> {
         t("r17 click Delete, move onto Cancel", delete_open, cat(vec![whole(0.0, part("delete", "action.delete")), vec![(6.0, Step::Move(part("delete", "action.cancel")))]])),
         t("r17 assistive Cancel then double-click Cancel", delete_open, cat(vec![vec![(0.0, Step::Assist(node("delete", "cancel")))], whole(2.0, part("delete", "action.cancel")), whole(8.0, part("delete", "action.cancel"))])),
         t("r17 double-click Cancel then assistive Cancel", delete_open, cat(vec![whole(0.0, part("delete", "action.cancel")), whole(6.0, part("delete", "action.cancel")), vec![(12.0, Step::Assist(node("delete", "cancel")))]])),
-        t("r17 click Deny, move onto Allow once", fix_open, cat(vec![whole(0.0, approval("deny")), vec![(6.0, Step::Move(approval("allow")))]])),
+        t("r17 click Deny, move onto Allow once", fix_open, cat(vec![vec![(0.0, Step::Mark("allow", approval("allow")))], whole(1.0, approval("deny")), vec![(7.0, Step::Move(marked("allow")))]])),
         // Round 18: Allow once slides under a held, stationary pointer.
         t("r18 press below Allow, wheel, release", fix_open, cat(vec![
             vec![(0.0, Step::Move(offset(approval("allow"), 0.0, 24.0))), (1.0, Step::Down(offset(approval("allow"), 0.0, 24.0)))],
@@ -1020,7 +1052,7 @@ fn library() -> Vec<Trace> {
         ])),
         // Round 18: the Commander filtered to Allow once: a click below it, then a move onto it.
         t("r18 Commander Allow once: click below, move onto it", commander_filtered_allow, cat(vec![
-            whole(0.0, offset(commander_first(), 0.0, 80.0)), vec![(6.0, Step::Move(commander_first()))],
+            vec![(0.0, Step::Mark("row", commander_first()))], whole(1.0, offset(marked("row"), 0.0, 80.0)), vec![(7.0, Step::Move(marked("row")))],
         ])),
         // Round 18: the Take over banner: a click below the button, then a move onto it.
         t("r18 Take over: click below, move onto it", handshake_banner, cat(vec![whole(0.0, offset(take_over(), 0.0, 44.0)), vec![(6.0, Step::Move(take_over()))]])),
@@ -1060,6 +1092,24 @@ fn library() -> Vec<Trace> {
         t("r19 Quit over Rename: Cancel click, then a fresh Enter", quit_over_rename, cat(vec![whole(0.0, part("quit", "action.cancel")), tap(500.0, Key::Enter, none)])),
         t("r19 terminal paste: Cancel click and Enter in one batch", shell_line_under_paste_question, cat(vec![whole(0.0, part("paste", "action.cancel")), tap(6.0, Key::Enter, none)])),
         t("r19 terminal paste: Cancel click, then a fresh Enter", shell_line_under_paste_question, cat(vec![whole(0.0, part("paste", "action.cancel")), tap(500.0, Key::Enter, none)])),
+        // Review 2, round 20: a physical key belongs to the opening under its first down until
+        // its key-up — the OS's repeats (a raw down with no key-up between) never act on what
+        // the first down revealed; a fresh press does.
+        t("r20 held Enter: dismisses the notice, its repeat never answers", notice_over_allow_once, vec![(0.0, Step::Key(Key::Enter, none, true)), (550.0, Step::Key(Key::Enter, none, true)), (700.0, Step::Key(Key::Enter, none, false))]),
+        t("r20 Enter dismisses the notice, then a fresh Enter answers", notice_over_allow_once, cat(vec![tap(0.0, Key::Enter, none), tap(550.0, Key::Enter, none)])),
+        t("r20 OK click with Enter held: its repeat never answers", notice_over_allow_once, cat(vec![whole(0.0, part("update-notice", "action.ok")), vec![(6.0, Step::Key(Key::Enter, none, true)), (550.0, Step::Key(Key::Enter, none, true)), (700.0, Step::Key(Key::Enter, none, false))]])),
+        t("r20 terminal paste: Cancel with Enter held, its repeat never submits", shell_line_under_paste_question, cat(vec![whole(0.0, part("paste", "action.cancel")), vec![(6.0, Step::Key(Key::Enter, none, true)), (550.0, Step::Key(Key::Enter, none, true)), (700.0, Step::Key(Key::Enter, none, false))]])),
+        // Review 2, round 20: editing input belongs to the dialog opening it was typed into, not
+        // to a widget id — another opening of the same dialog (same field id) never gets it.
+        Trace { name: "r20 Rename text never reaches the next Rename's same field", setup: rename_with_title, steps: vec![
+            (0.0, Step::Key(Key::Escape, none, true)), (1.0, Step::Key(Key::Escape, none, false)), (2.0, Step::Raw(egui::Event::PointerGone)), (3.0, Step::Text("OLD-ONLY")),
+            (5.0, Step::When(Rc::new(|app: &mut YaacApp| app.ui.rename.is_none() && { app.ui.rename = Some((threads::parser(), "Second draft".into())); true }))),
+        ], passes: Some(1) },
+        Trace { name: "r20 fresh text reaches the next Rename", setup: rename_with_title, steps: vec![
+            (0.0, Step::Key(Key::Escape, none, true)), (1.0, Step::Key(Key::Escape, none, false)),
+            (5.0, Step::When(Rc::new(|app: &mut YaacApp| app.ui.rename.is_none() && { app.ui.rename = Some((threads::parser(), "Second draft".into())); true }))),
+            (600.0, Step::Text("NEW")),
+        ], passes: Some(1) },
         // A burst of clicks and typing: under a stall it waits, then drains in a few frames.
         t("a burst of clicks and typing", fix_open, cat(vec![
             whole(0.0, composer()), vec![(6.0, Step::Text("1"))], whole(20.0, search()), vec![(26.0, Step::Text("2"))],
@@ -1288,6 +1338,12 @@ fn expectation(name: &str, r: &Run, truth: bool) -> Vec<String> {
         "r19 Quit over Rename: Cancel click, then a fresh Enter" => want(&[(sent(r, "thread/rename") == 1, "a fresh Enter renames once")]),
         "r19 terminal paste: Cancel click and Enter in one batch" if !truth => want(&[(terminal(0).1 == "echo held" && !terminal(0).2, "the shell line is not submitted; the question is gone")]),
         "r19 terminal paste: Cancel click, then a fresh Enter" => want(&[(terminal(0).1 == "echo held\r", "a fresh Enter submits the line once")]),
+        "r20 held Enter: dismisses the notice, its repeat never answers" => want(&[(sent(r, "request/respond") == 0, "the held Enter's repeat authorizes nothing"), (!open(r, "update notice"), "the notice closed")]),
+        "r20 OK click with Enter held: its repeat never answers" if !truth => want(&[(sent(r, "request/respond") == 0, "the held Enter's repeat authorizes nothing"), (!open(r, "update notice"), "the notice closed")]),
+        "r20 Enter dismisses the notice, then a fresh Enter answers" => want(&[(sent(r, "request/respond") == 1, "a fresh press answers once")]),
+        "r20 terminal paste: Cancel with Enter held, its repeat never submits" if !truth => want(&[(terminal(0).1 == "echo held" && !terminal(0).2, "the held Enter's repeat submits nothing")]),
+        "r20 Rename text never reaches the next Rename's same field" => want(&[(r.obs.dialogs.iter().any(|d| d.contains("t-parser") && d.contains("\"Second draft\"")), "parser's Rename keeps its draft")]),
+        "r20 fresh text reaches the next Rename" => want(&[(r.obs.dialogs.iter().any(|d| d.contains("t-parser") && d.contains("NEW") && !d.contains("OLD")), "fresh text lands in parser's Rename")]),
         "IME commit, then a click in Search" => want(&[(draft(r, "t-fix") == "日本", "the commit landed in the composer")]),
         _ => Vec::new(),
     }

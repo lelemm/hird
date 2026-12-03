@@ -1131,6 +1131,8 @@ struct OpenDialog {
     /// What had the focus inside it last pass (egui drops the focus on any Esc; one the
     /// dialog does not act on leaves it where it was).
     held: Option<Id>,
+    /// The window no longer asks for it (its state closed): drawn again, it is a new opening.
+    ended: bool,
 }
 
 type Open = Vec<OpenDialog>;
@@ -1215,12 +1217,12 @@ pub(crate) fn show_with(ctx: &egui::Context, p: &Palette, v: &DialogView, mut em
     let want = ctx.data_mut(|d| {
         let open = d.get_temp_mut_or_default::<Open>(open_key());
         let i = match open.iter().position(|o| o.id == v.id) {
-            Some(i) if open[i].last + 1 >= pass => i,
+            Some(i) if open[i].last + 1 >= pass && !open[i].ended => i,
             found => {
                 if let Some(i) = found {
                     open.remove(i);
                 }
-                open.push(OpenDialog { id: v.id.clone(), instance: next_instance, opener: trigger.or(focused), last: pass, opening: true, cancel: None, want: None, held: None });
+                open.push(OpenDialog { id: v.id.clone(), instance: next_instance, opener: trigger.or(focused), last: pass, opening: true, cancel: None, want: None, held: None, ended: false });
                 fresh = true;
                 open.len() - 1
             }
@@ -1415,7 +1417,7 @@ fn settle(v: &DialogView, events: Vec<Event>) -> Vec<Event> {
 pub(crate) fn is_top(ctx: &egui::Context, id: &str) -> bool {
     let pass = ctx.cumulative_pass_nr();
     ctx.data(|d| d.get_temp::<Open>(open_key())).is_none_or(|o| {
-        let live: Vec<&OpenDialog> = o.iter().filter(|o| o.last + 1 >= pass).collect();
+        let live: Vec<&OpenDialog> = o.iter().filter(|o| o.last + 1 >= pass && !o.ended).collect();
         match live.iter().find(|o| o.id == id) {
             None => true,
             Some(me) => live.iter().all(|o| o.instance <= me.instance),
@@ -1440,7 +1442,19 @@ pub(crate) fn any_open(ctx: &egui::Context) -> bool {
 /// identity of this opening.
 pub(crate) fn top_open(ctx: &egui::Context) -> Option<(String, u64)> {
     let pass = ctx.cumulative_pass_nr();
-    ctx.data(|d| d.get_temp::<Open>(open_key())).and_then(|o| o.iter().rev().find(|o| o.last + 1 >= pass).map(|o| (o.id.clone(), o.instance)))
+    ctx.data(|d| d.get_temp::<Open>(open_key())).and_then(|o| o.iter().rev().find(|o| o.last + 1 >= pass && !o.ended).map(|o| (o.id.clone(), o.instance)))
+}
+
+/// Once the window has applied a pass's actions: the dialogs it still asks for. An opening it
+/// no longer asks for has ended — closed in this pass even if it was drawn in it — so the same
+/// dialog drawn again is a new opening (a new instance, its own opening focus), and nothing
+/// captured for the old one reaches it.
+pub(crate) fn note_requested(ctx: &egui::Context, requested: &[String]) {
+    ctx.data_mut(|d| {
+        for o in d.get_temp_mut_or_default::<Open>(open_key()).iter_mut().filter(|o| !requested.contains(&o.id)) {
+            o.ended = true;
+        }
+    });
 }
 
 /// Whether a dialog was painted in this pass.

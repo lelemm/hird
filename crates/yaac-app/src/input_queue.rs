@@ -44,7 +44,10 @@
 //! the focus: nothing captured over a dialog acts on what its closing reveals (an approval
 //! behind an update notice, a Rename under Quit, the shell line under the paste question). A
 //! key captured once the revealed surface has been on screen acts; a pointer release keeps its
-//! chronology.
+//! chronology. A physical key belongs to the opening under its first down until its key-up:
+//! the platform's repeats inherit it (review 2, round 20). Editing belongs to the opening it
+//! was typed into, never to another opening's field with the same id; typed with no dialog up,
+//! to the widget that had the focus.
 //!
 //! Two rules ride on top. **The exit guard** (owner, 2026-12-03): a dialog closed by the
 //! pointer swallows the next press within the double-click window inside its former card, so
@@ -96,6 +99,8 @@ pub(crate) struct InputQueue {
     /// against the layout the user saw).
     batches: u64,
     sizes: VecDeque<(u64, Rect)>,
+    /// The keys down, each with the opening under its first down.
+    held_keys: std::collections::HashMap<Key, Option<(String, u64)>>,
     /// The window size egui is given while input waits.
     size: Option<Rect>,
     /// The frame and pass this plugin last served.
@@ -191,6 +196,21 @@ impl InputQueue {
         self.batches += 1;
         let batch = self.batches;
         for (event, target) in events {
+            // A physical key belongs to the opening under its first down until its key-up: the
+            // platform's repeats (a further down, its `repeat` not always set) inherit it.
+            let opening = match &event {
+                Event::Key { key, pressed: true, .. } => Some(self.held_keys.entry(*key).or_insert_with(|| opening.cloned()).clone()),
+                Event::Key { key, pressed: false, .. } => {
+                    self.held_keys.remove(key);
+                    None
+                }
+                Event::WindowFocused(false) => {
+                    self.held_keys.clear();
+                    None
+                }
+                _ => None,
+            }
+            .unwrap_or_else(|| opening.cloned());
             #[cfg(test)]
             let nth = match self.seen.iter_mut().find(|(e, _)| *e == event) {
                 Some((_, n)) => {
@@ -208,7 +228,7 @@ impl InputQueue {
                 at,
                 focus,
                 batch,
-                opening: opening.cloned(),
+                opening,
                 #[cfg(test)]
                 nth,
             });
@@ -330,6 +350,7 @@ fn requested_key() -> Id {
 /// The dialogs the window asks for once a frame's actions are applied (a guard is live once
 /// its dialog is not among them).
 pub(crate) fn note_dialogs(ctx: &egui::Context, requested: Vec<String>) {
+    crate::ux_dialog::note_requested(ctx, &requested);
     ctx.data_mut(|d| d.insert_temp(requested_key(), requested));
 }
 
@@ -446,20 +467,26 @@ impl InputQueue {
                 }
             }
             // A clipboard reply goes only to the destination that asked, checked now.
-            // Input captured while a dialog was on top belongs to that opening: once it is no
-            // longer on top, what could act (an activation key, an assistive action) expires,
-            // and typing goes on only to the widget it was typed into, if that still has the
-            // focus — nothing captured over a dialog acts on what its closing reveals.
+            // Input belongs to the opening it was captured under (a held key: its first
+            // down's), no dialog being one: once another is on top, what could act (an
+            // activation key, an assistive action) expires; editing goes on only where it was
+            // typed — never into another opening, even through the same widget id — so nothing
+            // captured over one surface acts on what replaced it.
             let top = crate::ux_dialog::top_open(ctx);
             let focus = ctx.memory(|m| m.focused());
-            let (seg, stale): (Vec<Queued>, Vec<Queued>) = seg.into_iter().partition(|q| match &q.opening {
-                Some(o) if top.as_ref() != Some(o) => match &q.event {
+            let (seg, stale): (Vec<Queued>, Vec<Queued>) = seg.into_iter().partition(|q| {
+                if q.opening == top {
+                    return true;
+                }
+                match &q.event {
                     Event::Key { key, pressed: true, modifiers, .. } if activation_key(*key, *modifiers) => false,
                     Event::AccessKitActionRequest(_) => false,
-                    Event::Text(_) | Event::Ime(_) | Event::Key { pressed: true, .. } | Event::Copy | Event::Cut => q.focus == focus,
+                    // Editing belongs to the opening it was typed into, not to a widget id
+                    // (another opening of the same dialog reuses its fields' ids); typed with
+                    // no dialog up, to the widget that had the focus.
+                    Event::Text(_) | Event::Ime(_) | Event::Key { pressed: true, .. } | Event::Copy | Event::Cut => q.opening.is_none() && q.focus == focus,
                     _ => true,
-                },
-                _ => true,
+                }
             });
             #[cfg(test)]
             self.expired.extend(stale.iter().map(|q| (q.event.clone(), q.nth)));
@@ -581,6 +608,12 @@ impl egui::Plugin for Deliver {
             (true, true) => Settle::Owner,
         };
         if q.items.is_empty() {
+            // An ownership change is presented settled (the dialog a click opened, the focus a
+            // closing gave back) — so a key pressed after this frame is captured under what it
+            // did, not under what it replaced.
+            if q.unsettled == Settle::Owner && ctx.current_pass_index() + 1 < ctx.options(|o| o.max_passes.get()) {
+                ctx.request_discard("input: the window settles what the input did");
+            }
             return;
         }
         let behind = match (q.wall, q.items.front().and_then(|i| i.at)) {
