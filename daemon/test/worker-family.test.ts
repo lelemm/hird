@@ -5,7 +5,28 @@ import * as path from "node:path";
 import type { HousekeepingStatusResult, ThreadFamilyApplyResult, ThreadFamilyForecastResult, ThreadOlderResult, ThreadSyncResult } from "../src/protocol/generated/types.js";
 import { fsio } from "../src/util/fsx.js";
 import { RetentionJournal } from "../src/session/retention.js";
+import { archiveReserveFloor, assertArchiveSpace, guestVolumePath } from "../src/session/retention-space.js";
 import { client, fakeOf, FAKE, opId, startDaemon, startThread, TestClient, tmpHome, until, waitTurnDone, readAll } from "./helpers.js";
+
+test("WSL retention samples only guest volumes and uses the larger reserve with an explicit notice", () => {
+  const mounts = [
+    "1 0 8:1 / / rw - ext4 /dev/sda rw",
+    "2 1 0:2 / /mnt/c rw - 9p C:\\ rw",
+    "3 1 8:2 / /srv/guest\\040data rw - ext4 /dev/sdb rw",
+    "4 1 0:4 / /another rw - drvfs D:\\ rw",
+  ].join("\n");
+  assert.equal(guestVolumePath("/srv/guest data/store", mounts), "/srv/guest data/store");
+  for (const directory of ["/mnt/c/fixture", "/another/fixture"]) assert.equal(guestVolumePath(directory, mounts), "/");
+  const gib = 1024 ** 3;
+  assert.equal(archiveReserveFloor(100 * gib, true), 4 * gib);
+  assert.equal(archiveReserveFloor(100 * gib, false), 2 * gib);
+  assert.equal(archiveReserveFloor(4 * gib, true), gib);
+  assert.equal(archiveReserveFloor(1024 * gib, true), 8 * gib);
+  const sample = { directory: "/mnt/c/fixture", device: "windows", measuredDirectory: "/", spaceDevice: "guest",
+    guestOnly: true, allocated: 0, perMember: 0, capacity: 100 * gib, available: 3 * gib };
+  assert.throws(() => assertArchiveSpace(sample, 1024), /Windows host disk not measured/);
+  assert.doesNotThrow(() => assertArchiveSpace({ ...sample, available: 5 * gib }, 1024));
+});
 
 test("local-only parent deletion preserves native subagent ancestry and history across restart", async (t) => {
   const home = tmpHome("yf-");

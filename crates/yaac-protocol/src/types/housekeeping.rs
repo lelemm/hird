@@ -44,6 +44,9 @@ pub struct ThreadFamilyForecastResult {
     pub remote_branches: Vec<ThreadFamilyEdge>,
     /// Reasons this participant could not account for the full scope.
     pub blockers: Vec<ThreadFamilyBlocker>,
+    /// This WSL target observes its guest volumes only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub windows_host_disk_unmeasured: Option<bool>,
 }
 
 /// Verified parent-to-worker edge for a family forecast.
@@ -222,12 +225,15 @@ pub struct HousekeepingStatusResult {
     /// Highest observed storage growth above the batch baseline.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub store_growth_bytes: Option<u64>,
+    /// One or more WSL participants omitted the Windows backing volume.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub windows_host_disk_unmeasured: Option<bool>,
 }
 
 impl HousekeepingStatusResult {
     /// A status without settled member results yet.
     pub fn new(status: ThreadFamilyStatus) -> Self {
-        Self { status, members: Vec::new(), stop_reason: None, store_growth_bytes: None }
+        Self { status, members: Vec::new(), stop_reason: None, store_growth_bytes: None, windows_host_disk_unmeasured: None }
     }
 }
 

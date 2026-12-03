@@ -296,6 +296,14 @@ After a call it checks both the step and cumulative store growth against the
 allowances. Nonempty results report
 store growth and explain that the native files may need compaction to shrink.
 
+P552 and P553 are **Confirmed (owner, 2026-12-03)**. On WSL, the guard checks
+guest volumes only. If a store is on a Windows-mounted or unidentified
+filesystem, the guest root supplies the space measurement. YAAC never queries
+the mounted Windows disk or launches a Windows command for this check. It says
+**Windows host disk not measured** and uses a guest floor of
+`max(1 GiB, min(8 GiB, 4% of guest capacity))` plus the usual write allowances.
+The missing Windows measurement alone does not block the operation.
+
 P548 applies the same observable protections before each native Delete, with
 durable admission closure and one member at a time where the harness allows it.
 The confirmation explains that a session opened outside YAAC cannot always be

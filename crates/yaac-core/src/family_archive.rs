@@ -100,6 +100,13 @@ impl FamilyArchiveReview {
         if review.digest.is_some() {
             lines.push("YAAC checks for pending work and open views. It cannot always detect sessions opened outside YAAC.".into());
         }
+        if review.windows_host_disk_unmeasured == Some(true)
+            && (self.bulk || review.members.len() > 1)
+        {
+            lines.push(
+                "Windows host disk not measured. YAAC uses a larger WSL guest reserve.".into(),
+            );
+        }
         ReviewDialog {
             title,
             body: lines.join("\n"),
@@ -110,9 +117,14 @@ impl FamilyArchiveReview {
 
 impl FamilyArchiveReport {
     pub fn can_check_status(&self) -> bool {
-        self.error.is_some() || self.result.as_ref().is_some_and(|result| {
-            matches!(result.status, yaac_protocol::ThreadFamilyStatus::NeedsReconciliation | yaac_protocol::ThreadFamilyStatus::Unknown)
-        })
+        self.error.is_some()
+            || self.result.as_ref().is_some_and(|result| {
+                matches!(
+                    result.status,
+                    yaac_protocol::ThreadFamilyStatus::NeedsReconciliation
+                        | yaac_protocol::ThreadFamilyStatus::Unknown
+                )
+            })
     }
 
     pub fn body(&self) -> String {
@@ -165,6 +177,9 @@ impl FamilyArchiveReport {
                 "The checked stores grew by {} KiB. Native files may need compaction to shrink.",
                 bytes.div_ceil(1024)
             ));
+        }
+        if result.windows_host_disk_unmeasured == Some(true) {
+            lines.push("Windows host disk not measured.".into());
         }
         if lines.is_empty() {
             lines.push("Checking the reservation and applying the reviewed changes…".into());

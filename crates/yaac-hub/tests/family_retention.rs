@@ -49,6 +49,7 @@ fn an_unreachable_remote_worker_blocks_the_whole_family_before_reserve() {
             worker: child.clone(),
         }],
         blockers: vec![],
+        windows_host_disk_unmeasured: None,
     });
     let review = window
         .call(
@@ -108,6 +109,7 @@ fn routed_bulk_archive_reviews_the_family_once_and_skips_an_independent_blocked_
             members,
             remote_branches: vec![],
             blockers: vec![],
+            windows_host_disk_unmeasured: None,
         });
     }
     let review = window
@@ -155,6 +157,7 @@ fn an_unknown_native_result_reads_the_original_command_status_without_repeating_
         members: vec![member(root.clone(), None, "Root")],
         remote_branches: vec![],
         blockers: vec![],
+        windows_host_disk_unmeasured: Some(true),
     });
     for method in [
         daemon::HOUSEKEEPING_RESERVE,
@@ -220,7 +223,36 @@ fn an_unknown_native_result_reads_the_original_command_status_without_repeating_
         hello["latestFamilyRetention"]["result"]["status"],
         "complete"
     );
+    assert_eq!(
+        hello["latestFamilyRetention"]["result"]["windowsHostDiskUnmeasured"],
+        true
+    );
     drop(reopened);
     drop(window);
     hub.shutdown();
+
+    let restarted = home.start();
+    let from_disk = restarted.client();
+    let hello = from_disk
+        .call(names::HELLO, json!({ "build": support::BUILD }))
+        .unwrap();
+    assert_eq!(hello["latestFamilyRetention"]["cleanupId"], cleanup);
+    assert_eq!(
+        hello["latestFamilyRetention"]["result"]["members"][0]["address"],
+        root.as_str()
+    );
+    assert_eq!(
+        hello["latestFamilyRetention"]["result"]["windowsHostDiskUnmeasured"],
+        true
+    );
+    assert_eq!(
+        local
+            .family_mutations()
+            .iter()
+            .filter(|method| method.as_str() == daemon::THREAD_FAMILY_APPLY)
+            .count(),
+        1
+    );
+    drop(from_disk);
+    restarted.shutdown();
 }

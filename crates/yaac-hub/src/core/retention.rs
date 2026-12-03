@@ -222,6 +222,7 @@ impl Core {
         };
         let operation = ArchiveOperation {
             guard_headroom: review.bulk || review.view.members.len() != 1,
+            windows_host_disk_unmeasured: review.view.windows_host_disk_unmeasured,
             request,
             branches: review.branches,
         };
@@ -320,9 +321,7 @@ impl Core {
                 self.reply(
                     client,
                     reply,
-                    Ok(to_value(&HousekeepingStatusResult::new(
-                        ThreadFamilyStatus::Running,
-                    ))),
+                    Ok(to_value(&operation.status(ThreadFamilyStatus::Running))),
                 );
                 let tx = self.tx.clone();
                 let data = self.cfg.paths.data_dir.clone();
@@ -334,7 +333,7 @@ impl Core {
                     .insert(operation.request.cleanup_id.clone(), operation.clone());
                 self.retention.latest = Some(yaac_protocol::attach::HubThreadFamilyUpdate {
                     cleanup_id: operation.request.cleanup_id.clone(),
-                    result: HousekeepingStatusResult::new(ThreadFamilyStatus::Running),
+                    result: operation.status(ThreadFamilyStatus::Running),
                     members: operation
                         .branches
                         .iter()
@@ -791,7 +790,7 @@ async fn reconcile_family(
     commands: Vec<RecordedCommand>,
 ) -> Result<(), ErrorObject> {
     let cleanup = &op.request.cleanup_id;
-    let mut report = HousekeepingStatusResult::new(ThreadFamilyStatus::Stopped);
+    let mut report = op.status(ThreadFamilyStatus::Stopped);
     let mut reservations = BTreeMap::new();
     let mut observed_members = BTreeSet::new();
     for command in commands {
@@ -928,18 +927,71 @@ async fn reconcile_family(
     .await
 }
 
+fn hub_in_wsl() -> bool {
+    cfg!(target_os = "linux")
+        && (crate::transfer::running_in_wsl()
+            || std::fs::read_to_string("/proc/sys/kernel/osrelease")
+                .is_ok_and(|release| release.to_ascii_lowercase().contains("microsoft")))
+}
+
+fn guest_measurement_path<'a>(directory: &'a Path, mounts: &str) -> &'a Path {
+    let mut nearest = (0, false);
+    for line in mounts.lines() {
+        let Some((fields, source)) = line.split_once(" - ") else {
+            continue;
+        };
+        let Some(point) = fields.split_ascii_whitespace().nth(4) else {
+            continue;
+        };
+        let point = point
+            .replace("\\040", " ")
+            .replace("\\011", "\t")
+            .replace("\\012", "\n")
+            .replace("\\134", "\\");
+        if point.len() > nearest.0 && directory.starts_with(&point) {
+            let guest = matches!(
+                source.split_ascii_whitespace().next(),
+                Some(
+                    "ext2" | "ext3" | "ext4" | "xfs" | "btrfs" | "f2fs" | "tmpfs" | "ramfs" | "zfs"
+                )
+            );
+            nearest = (point.len(), guest);
+        }
+    }
+    if nearest.1 { directory } else { Path::new("/") }
+}
+
+fn reserve_floor(capacity: u64, guest_only: bool) -> u64 {
+    if guest_only {
+        (1024 * 1024 * 1024).max(capacity.div_ceil(25).min(8 * 1024 * 1024 * 1024))
+    } else {
+        (512 * 1024 * 1024).max(capacity.div_ceil(50).min(4 * 1024 * 1024 * 1024))
+    }
+}
+
 fn hub_space(dir: &Path, count: u32) -> Result<u64, ErrorObject> {
-    let stats = fs4::statvfs(dir)
+    let on_wsl = hub_in_wsl();
+    let directory = dir
+        .canonicalize()
+        .map_err(|error| super::hub_err("volume_unavailable", error.to_string()))?;
+    let measured = if on_wsl {
+        let mounts = std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
+        guest_measurement_path(&directory, &mounts)
+    } else {
+        &directory
+    };
+    let stats = fs4::statvfs(measured)
         .map_err(|error| super::hub_err("volume_unavailable", error.to_string()))?;
     let journal_allowance = 64 * 1024 * u64::from(count);
-    let minimum = |capacity: u64| {
-        (512 * 1024 * 1024).max((capacity / 50).min(4 * 1024 * 1024 * 1024)) + journal_allowance
-    };
-    if stats.total_space() == 0 || stats.available_space() < minimum(stats.total_space()) {
-        return Err(super::hub_err(
-            "retention_headroom",
-            "The hub journal's volume is below the retention reserve.",
-        ));
+    if stats.total_space() == 0
+        || stats.available_space() < reserve_floor(stats.total_space(), on_wsl) + journal_allowance
+    {
+        let reason = if on_wsl {
+            "The hub journal's WSL guest volume is below the retention reserve. Windows host disk not measured."
+        } else {
+            "The hub journal's volume is below the retention reserve."
+        };
+        return Err(super::hub_err("retention_headroom", reason));
     }
     let mut observed = 0_u64;
     for name in [
@@ -983,7 +1035,7 @@ async fn check_hub_space(data: &Path, guard: bool, count: u32) -> Result<u64, Er
 
 async fn run_family(tx: mpsc::UnboundedSender<CoreEvent>, data: PathBuf, op: ArchiveOperation) {
     let cleanup = &op.request.cleanup_id;
-    let mut status = HousekeepingStatusResult::new(ThreadFamilyStatus::Running);
+    let mut status = op.status(ThreadFamilyStatus::Running);
     let mut reserved = Vec::<TargetId>::new();
     let mut by_target = BTreeMap::<TargetId, Vec<ThreadFamilyForecastResult>>::new();
     let members: Vec<_> = op.branches.iter().flat_map(|b| b.members.iter()).collect();
@@ -1280,6 +1332,11 @@ impl Forecast {
         let digest = (blockers.is_empty()
             && !members.iter().any(|member| !member.blockers.is_empty()))
         .then(|| digest(&self.selection, &members));
+        let windows_host_disk_unmeasured = self
+            .branches
+            .iter()
+            .any(|branch| branch.windows_host_disk_unmeasured == Some(true))
+            .then_some(true);
         Review {
             expires: now + REVIEW_TTL,
             branches: self.branches,
@@ -1288,6 +1345,7 @@ impl Forecast {
                 members,
                 blockers,
                 digest,
+                windows_host_disk_unmeasured,
             },
             bulk: false,
         }
@@ -1569,7 +1627,10 @@ impl Core {
         }
     }
 
-    fn remember_family_review(&mut self, client: ClientKey, reply: RpcId, review: Review) {
+    fn remember_family_review(&mut self, client: ClientKey, reply: RpcId, mut review: Review) {
+        if hub_in_wsl() {
+            review.view.windows_host_disk_unmeasured = Some(true);
+        }
         let result = to_value(&review.view);
         if let Some(digest) = &review.view.digest {
             self.retention
@@ -1724,6 +1785,10 @@ fn merge_bulk_reviews(reviews: Vec<Review>, now: Instant) -> Review {
     }
     let members: Vec<_> = members.into_values().collect();
     let digest = (!members.is_empty()).then(|| digest(&selection, &members));
+    let windows_host_disk_unmeasured = branches
+        .iter()
+        .any(|branch| branch.windows_host_disk_unmeasured == Some(true))
+        .then_some(true);
     Review {
         expires: now + REVIEW_TTL,
         branches,
@@ -1733,6 +1798,7 @@ fn merge_bulk_reviews(reviews: Vec<Review>, now: Instant) -> Review {
             members,
             blockers,
             digest,
+            windows_host_disk_unmeasured,
         },
     }
 }
@@ -1741,6 +1807,36 @@ fn merge_bulk_reviews(reviews: Vec<Review>, now: Instant) -> Review {
 mod tests {
     use super::*;
     use yaac_protocol::{InstanceId, ThreadFamilyAction, ThreadFamilyEdge};
+
+    #[test]
+    fn the_wsl_guard_measures_guest_mounts_only_and_reserves_more() {
+        let mounts = "1 0 8:1 / / rw - ext4 /dev/sda rw\n\
+                      2 1 0:2 / /mnt/c rw - 9p C:\\ rw\n\
+                      3 1 8:2 / /srv/guest\\040data rw - ext4 /dev/sdb rw";
+        let guest = Path::new("/srv/guest data/archive");
+        assert_eq!(guest_measurement_path(guest, mounts), guest);
+        assert_eq!(
+            guest_measurement_path(Path::new("/mnt/c/archive"), mounts),
+            Path::new("/")
+        );
+        assert_eq!(
+            guest_measurement_path(Path::new("/mnt/c/archive"), ""),
+            Path::new("/")
+        );
+        assert_eq!(reserve_floor(4 * 1024_u64.pow(3), true), 1024_u64.pow(3));
+        assert_eq!(
+            reserve_floor(100 * 1024_u64.pow(3), true),
+            4 * 1024_u64.pow(3)
+        );
+        assert_eq!(
+            reserve_floor(100 * 1024_u64.pow(3), false),
+            2 * 1024_u64.pow(3)
+        );
+        assert_eq!(
+            reserve_floor(1024 * 1024_u64.pow(3), true),
+            8 * 1024_u64.pow(3)
+        );
+    }
 
     fn member(raw: &str, parent: Option<&str>) -> ThreadFamilyMember {
         let address = Address(raw.into());
@@ -1766,6 +1862,7 @@ mod tests {
             members: vec![member(root, parent)],
             remote_branches: vec![],
             blockers: vec![],
+            windows_host_disk_unmeasured: None,
         }
     }
 

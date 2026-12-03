@@ -123,10 +123,12 @@ function checkArchiveStorage(
     const initial = baseline[index]!;
     const before = step?.before[index];
     if (sample.directory !== initial.directory || sample.device !== initial.device || sample.perMember !== initial.perMember
-      || (step && (!before || sample.device !== before.device || sample.directory !== before.directory))) {
+      || sample.spaceDevice !== initial.spaceDevice || sample.measuredDirectory !== initial.measuredDirectory
+      || (step && (!before || sample.device !== before.device || sample.directory !== before.directory
+        || sample.spaceDevice !== before.spaceDevice || sample.measuredDirectory !== before.measuredDirectory))) {
       throw new RpcError("volume_unavailable", `The archive volume changed for ${sample.directory}.`);
     }
-    const volume = byDevice.get(sample.device) ?? { initial: 0, before: 0, now: 0, budget: 0, pending: 0, step: 0, sample };
+    const volume = byDevice.get(sample.spaceDevice) ?? { initial: 0, before: 0, now: 0, budget: 0, pending: 0, step: 0, sample };
     if (sample.available < volume.sample.available) volume.sample = sample;
     volume.initial += initial.allocated;
     volume.before += before?.allocated ?? 0;
@@ -136,7 +138,7 @@ function checkArchiveStorage(
       else volume.pending += sample.perMember;
       if (step?.members.has(member)) volume.step += sample.perMember;
     }
-    byDevice.set(sample.device, volume);
+    byDevice.set(sample.spaceDevice, volume);
   }
   let growth = 0;
   for (const volume of byDevice.values()) {

@@ -36,6 +36,17 @@ pub(crate) struct ArchiveOperation {
     pub(crate) request: HubThreadFamilyApplyParams,
     pub(crate) branches: Vec<ThreadFamilyForecastResult>,
     pub(crate) guard_headroom: bool,
+    #[serde(default)]
+    pub(crate) windows_host_disk_unmeasured: Option<bool>,
+}
+
+impl ArchiveOperation {
+    pub(crate) fn status(&self, stage: ThreadFamilyStatus) -> HousekeepingStatusResult {
+        HousekeepingStatusResult {
+            windows_host_disk_unmeasured: self.windows_host_disk_unmeasured,
+            ..HousekeepingStatusResult::new(stage)
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -81,7 +92,7 @@ impl RetentionJournal {
         if let Some(result) = self.replay_acceptance(request)? {
             return Ok(Acceptance::Recorded(result));
         }
-        let status = HousekeepingStatusResult::new(ThreadFamilyStatus::Running);
+        let status = operation.status(ThreadFamilyStatus::Running);
         self.db.execute(
             "INSERT INTO family_operations(cleanup_id, accepting_op, plan, result) VALUES (?1, ?2, ?3, ?4)",
             params![request.cleanup_id, request.op_id.as_str(), serde_json::to_string(operation)?, serde_json::to_string(&status)?],

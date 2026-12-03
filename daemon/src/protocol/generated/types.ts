@@ -2502,6 +2502,10 @@ export interface HousekeepingStatusResult {
    * Highest observed storage growth above the batch baseline.
    */
   storeGrowthBytes?: number | null;
+  /**
+   * One or more WSL participants omitted the Windows backing volume.
+   */
+  windowsHostDiskUnmeasured?: boolean | null;
 }
 
 /**
@@ -6488,6 +6492,10 @@ export interface ThreadFamilyForecastResult {
    * The root of this participant's branch.
    */
   root: Address;
+  /**
+   * This WSL target observes its guest volumes only.
+   */
+  windowsHostDiskUnmeasured?: boolean | null;
 }
 
 /**

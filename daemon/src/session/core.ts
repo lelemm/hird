@@ -11,6 +11,7 @@ import { Channels } from "./channels.js";
 import { RetentionJournal } from "./retention.js";
 import type { HousekeepingCommandRef, HousekeepingReserveParams, HousekeepingStatusParams, HousekeepingStatusResult, ThreadFamilyApplyParams, ThreadFamilyApplyResult } from "../protocol/generated/types.js";
 import { applyFamilyArchive, familyArchiveStatus, renewFamilyArchive, reserveFamilyArchive, type FamilyArchiveHooks } from "./retention-run.js";
+import { windowsHostDiskUnmeasured } from "./retention-space.js";
 import type { ConnectionView } from "../protocol/connection.js";
 // The session core: threads, journals, requests, control, the dispatcher, and the index —
 // everything between the providers and the connected clients. It knows no protocol version
@@ -4391,7 +4392,8 @@ export class Core {
       return id && mesh.addressOf!(id) === address ? id : null;
     };
     if (!local(p.root)) throw rpc("invalid_params", "the family branch is not on this target");
-    const result: ThreadFamilyForecastResult = { root: p.root, action: p.action, members: [], remoteBranches: [], blockers: [] };
+    const result: ThreadFamilyForecastResult = { root: p.root, action: p.action, members: [], remoteBranches: [], blockers: [],
+      ...(windowsHostDiskUnmeasured() ? { windowsHostDiskUnmeasured: true } : {}) };
     const blockers = result.blockers;
     const block = (address: string, code: string, detail: string) => blockers.push({ address, code, detail });
     const members = new Map<string, ThreadFamilyMember>();

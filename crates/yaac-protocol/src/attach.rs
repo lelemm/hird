@@ -1004,6 +1004,9 @@ pub struct HubThreadFamilyForecastResult {
     /// Present only when the reviewed operation is eligible to start.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub digest: Option<crate::Sha256Hex>,
+    /// A WSL participant or coordinator can measure guest space only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub windows_host_disk_unmeasured: Option<bool>,
 }
 
 /// Roots selected for a bulk Archive review.

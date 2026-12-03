@@ -430,6 +430,7 @@ pub(crate) fn family_archive_demo(app: &mut YaacApp, blocked: bool) {
         request_id: 0, selection: selection.clone(), root_title: label.into(), bulk: false,
         result: Some(Ok(HubThreadFamilyForecastResult {
             selection, members, blockers: vec![], digest: (!blocked).then(|| Sha256Hex::new("demo")),
+            windows_host_disk_unmeasured: (!blocked).then_some(true),
         })),
     });
 }
@@ -461,17 +462,49 @@ fn setup(app: &mut YaacApp, id: &str) {
     if let Some(scene) = id.strip_prefix("worker-archive-") {
         family_archive_demo(app, scene == "blocked");
         let root = threads::orchestrator();
+        let root_address = root.address();
         app.pump_demo();
+        let billing = threads::billing();
+        let ci = threads::ci();
+        for (key, row) in &mut app.client.state.threads {
+            if row.summary.spawned_by.as_ref() == Some(&root_address) && key != &billing && key != &ci {
+                row.summary.spawned_by = None;
+            }
+        }
+        for (key, title) in [(&billing, "Review billing retries"), (&ci, "Clean up the CI job")] {
+            if let Some(row) = app.client.state.threads.get_mut(key) {
+                row.summary.title = title.into();
+                row.summary.spawned_by = Some(root_address.clone());
+                row.summary.state = if scene == "blocked" && key == &billing {
+                    yaac_protocol::ThreadState::NeedsAttention
+                } else { yaac_protocol::ThreadState::Idle };
+                row.summary.archived = key == &ci || scene == "restore";
+            }
+            app.client.state.hints.remove(key);
+        }
         if let Some(row) = app.client.state.threads.get_mut(&root) {
             row.summary.title = "Migration coordinator".into();
             row.summary.state = yaac_protocol::ThreadState::Idle;
-            row.summary.archived = scene == "restore";
+            row.summary.archived = matches!(scene, "restore" | "result");
         }
         if let Some(view) = app.client.state.transcripts.get_mut(&root) {
             view.active_turn = None;
-            let settled = view.items().iter().filter(|item|
-                !matches!(item.status, yaac_protocol::ItemStatus::InProgress)
-                    && !matches!(item.body, yaac_protocol::ItemBody::Request(_))).cloned().collect();
+            let settled = view.items().iter().filter(|item| matches!(item.body,
+                yaac_protocol::ItemBody::UserMessage(_) | yaac_protocol::ItemBody::AgentMessage(_)))
+                .take(2).cloned().map(|mut item| {
+                    match &mut item.body {
+                        yaac_protocol::ItemBody::UserMessage(message) => message.parts = vec![
+                            yaac_protocol::InputPart::Text(yaac_protocol::TextPart {
+                                text: "Review billing retries and clean up the CI job.".into(),
+                                role: None, label: None,
+                            }),
+                        ],
+                        yaac_protocol::ItemBody::AgentMessage(message) => message.text = "Both workers have finished the migration checks.".into(),
+                        _ => {}
+                    }
+                    item.status = yaac_protocol::ItemStatus::Completed;
+                    item
+                }).collect();
             view.replace_all(settled, view.revision.saturating_add(1));
         }
         let review = app.client.family_archive_review.as_mut().expect("family review fixture");
@@ -486,6 +519,7 @@ fn setup(app: &mut YaacApp, id: &str) {
             let review = app.client.family_archive_review.take().expect("family review fixture");
             let reviewed = review.result.expect("fixture result").expect("valid fixture");
             let mut result = HousekeepingStatusResult::new(ThreadFamilyStatus::Stopped);
+            result.windows_host_disk_unmeasured = Some(true);
             result.members = reviewed.members.iter().enumerate().map(|(i, member)| ThreadFamilyMemberResult {
                 address: member.address.clone(), was_archived: member.archived,
                 archived: if i == 1 { None } else { Some(true) },
