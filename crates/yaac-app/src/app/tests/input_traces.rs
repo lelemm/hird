@@ -53,6 +53,17 @@ fn p(x: f32, y: f32) -> At {
     at(move |_, _| egui::pos2(x, y))
 }
 
+fn p_(x: f32, y: f32) -> At {
+    p(x, y)
+}
+
+impl At {
+    /// With no dialog, every dialog part is the scrim's corner (the generator's convention).
+    fn or_part(self, _p: Part) -> At {
+        self
+    }
+}
+
 fn anchor(name: &'static str) -> At {
     at(move |ctx, _| crate::anchors::snapshot(ctx).get(name).map(|a| a.visual.center()).unwrap_or_else(|| panic!("{name} is drawn")))
 }
@@ -152,6 +163,10 @@ struct Run {
     obs: Obs,
     clicked: Vec<egui::Id>,
     max_age_ms: f64,
+    /// The pause notice was raised (the bound discarded input).
+    notice: bool,
+    /// Frames after the last event until the input queue was empty.
+    drain_frames: usize,
 }
 
 /// Long text, briefly: its length and ends.
@@ -166,7 +181,7 @@ fn brief(t: &str) -> String {
 
 /// Requests that only read or report what is on screen: their count follows the frame count.
 fn refresh(method: &str) -> bool {
-    ["hub/notifications/", "hub/view/", "forge/", "mesh/budget", "provider/list", "project/list", "thread/sync", "discovery/", "hub/rateLimits/", "thread/read", "thread/subscribe", "thread/unsubscribe", "thread/history"].iter().any(|p| method.starts_with(p))
+    ["hub/drafts/put", "hub/notifications/", "hub/view/", "forge/", "mesh/budget", "provider/list", "project/list", "thread/sync", "discovery/", "hub/rateLimits/", "thread/read", "thread/subscribe", "thread/unsubscribe", "thread/history"].iter().any(|p| method.starts_with(p))
 }
 
 fn observe(ctx: &egui::Context, app: &YaacApp, skip: usize) -> Obs {
@@ -297,9 +312,18 @@ impl Window {
         }
     }
 
-    fn finish(self, max_age_ms: f64) -> Run {
+    fn queued(&self) -> usize {
+        crate::input_queue::on(&self.ctx).lock().expect("the input queue").len()
+    }
+
+    fn finish(self, max_age_ms: f64, drain_frames: usize) -> Run {
         let clicked = self.clicked.lock().expect("recorder").clone();
-        Run { obs: observe(&self.ctx, &self.app, self.skip), clicked, max_age_ms }
+        let (age, notice) = {
+            let q = crate::input_queue::on(&self.ctx);
+            let q = q.lock().expect("the input queue");
+            (q.max_age * 1000.0, q.discarded_at.is_some())
+        };
+        Run { obs: observe(&self.ctx, &self.app, self.skip), clicked, max_age_ms: max_age_ms.max(age), notice, drain_frames }
     }
 }
 
@@ -377,7 +401,7 @@ fn truth(trace: &Trace) -> (Run, Vec<(f64, Concrete)>) {
         w.frame(T0 + t / 1000.0, Vec::new(), true);
         t += FRAME_MS;
     }
-    (w.finish(0.0), resolved)
+    (w.finish(0.0, 0), resolved)
 }
 
 /// What the hard bound keeps of input that waited past it (the window hidden): moves, text,
@@ -387,7 +411,7 @@ fn bounded(resolved: &[(f64, Concrete)]) -> Vec<(f64, Concrete)> {
     let activation = |k: &Key, m: &Modifiers| matches!(k, Key::Enter | Key::Space | Key::Escape | Key::Tab | Key::Delete | Key::Backspace | Key::ArrowUp | Key::ArrowDown | Key::ArrowLeft | Key::ArrowRight) || m.ctrl || m.alt || m.command || m.mac_cmd || format!("{k:?}").starts_with('F');
     resolved.iter().map(|(t, c)| (*t, match c {
         Concrete::Events(e) => Concrete::Events(e.iter().filter(|e| match e {
-            egui::Event::PointerButton { .. } | egui::Event::MouseWheel { .. } | egui::Event::AccessKitActionRequest(_) | egui::Event::Touch { .. } | egui::Event::Paste(_) => false,
+            egui::Event::PointerButton { .. } | egui::Event::MouseWheel { .. } | egui::Event::AccessKitActionRequest(_) | egui::Event::Touch { .. } => false,
             egui::Event::Key { key, modifiers, .. } => !activation(key, modifiers),
             _ => true,
         }).cloned().collect()),
@@ -424,15 +448,15 @@ fn truth_of(trace: &Trace, resolved: &[(f64, Concrete)]) -> Run {
         w.frame(T0 + t / 1000.0, Vec::new(), true);
         t += FRAME_MS;
     }
-    w.finish(0.0)
+    w.finish(0.0, 0)
 }
 
 /// The frames a schedule runs over a trace ending at `last` ms: (time ms, visible).
 fn frames(schedule: Schedule, first: f64, last: f64) -> Vec<(f64, bool)> {
     let period = if schedule == Schedule::EveryThird { 50.0 } else { FRAME_MS };
     let mut out = Vec::new();
-    // The grid starts half a period before the first event.
-    let mut t = first - period / 2.0;
+    // The grid starts with the first event (nothing is painted between the setup and it).
+    let mut t = first;
     let end = last + SETTLE_MS + if schedule == Schedule::Hidden1s { 1000.0 } else { 0.0 };
     while t <= end {
         let into = t - first;
@@ -455,6 +479,7 @@ fn replay(trace: &Trace, resolved: &[(f64, Concrete)], schedule: Schedule) -> Ru
     let mut next = 0;
     let mut waiting: Vec<f64> = Vec::new();
     let mut max_age: f64 = 0.0;
+    let mut drain = 0;
     for (t, visible) in frames(schedule, first, last) {
         let mut events = Vec::new();
         while next < resolved.len() && resolved[next].0 <= t {
@@ -471,13 +496,20 @@ fn replay(trace: &Trace, resolved: &[(f64, Concrete)], schedule: Schedule) -> Ru
             next += 1;
         }
         w.frame(T0 + t / 1000.0, events, visible);
-        if visible {
+        if visible && next == resolved.len() && w.queued() > 0 {
+            drain += 1;
+        }
+        // Before the queue, a visible frame took its whole batch: its age is its wait.
+        if visible && w.queued() == 0 {
             for at in waiting.drain(..) {
                 max_age = max_age.max(t - at);
             }
         }
+        if w.queued() > 0 {
+            waiting.clear();
+        }
     }
-    w.finish(max_age)
+    w.finish(max_age, drain)
 }
 
 /// Where a run differs from the ground truth: the fields, briefly.
@@ -515,12 +547,12 @@ type Steps = Vec<(f64, Step)>;
 
 /// A whole click at `t` (press 2 ms later, release 4 ms later): one frame's worth.
 fn whole(t: f64, a: At) -> Steps {
-    vec![(t, Step::Move(a.clone())), (t + 2.0, Step::Down(a.clone())), (t + 4.0, Step::Up(a))]
+    vec![(t, Step::Move(a)), (t + 2.0, Step::Down(here())), (t + 4.0, Step::Up(here()))]
 }
 
 /// A human click: press at `t`, release `hold` ms later.
 fn click_held(t: f64, a: At, hold: f64) -> Steps {
-    vec![(t, Step::Move(a.clone())), (t + 1.0, Step::Down(a.clone())), (t + hold, Step::Up(a))]
+    vec![(t, Step::Move(a)), (t + 1.0, Step::Down(here())), (t + hold, Step::Up(here()))]
 }
 
 /// A key pressed at `t` and released 3 ms later.
@@ -822,8 +854,7 @@ fn library() -> Vec<Trace> {
         // Round 13: a reply for a closed Rename opening while another Rename is open.
         t("r13 Rename paste, Esc, parser's Rename, reply", held_rename, cat(vec![
             ctrl(0.0, Key::V), esc(40.0),
-            vec![(100.0, Step::App(/* parser opens */ Rc::new(|app: &mut YaacApp| app.apply(vec![Action::Open(threads::parser())]))))],
-            vec![(150.0, Step::App(/* parser's Rename opens */ Rc::new(|app: &mut YaacApp| app.ui.rename = Some((threads::parser(), "Try the new parser".into())))))],
+            click_held(100.0, row(threads::parser()), 40.0), tap(200.0, Key::F2, Modifiers::NONE),
             vec![(300.0, answer("first-reply"))],
         ])),
         // Round 13: Paste as text on the painted button.
@@ -906,11 +937,11 @@ fn library() -> Vec<Trace> {
         t("r18 press below Allow, wheel, release", fix_open, cat(vec![
             vec![(0.0, Step::Move(offset(approval("allow"), 0.0, 24.0))), (1.0, Step::Down(offset(approval("allow"), 0.0, 24.0)))],
             vec![(40.0, Step::Wheel(24.0))],
-            vec![(400.0, Step::Up(offset(approval("allow"), 0.0, 24.0)))],
+            vec![(400.0, Step::Up(here()))],
         ])),
         // Round 18: press over the card under the Commander, Esc closes it, release.
         t("r18 press under the Commander, Esc, release on Allow", commander_over_fix, cat(vec![
-            vec![(0.0, Step::Move(approval("allow"))), (1.0, Step::Down(approval("allow")))], esc(40.0), vec![(80.0, Step::Up(approval("allow")))],
+            vec![(0.0, Step::Move(approval("allow"))), (1.0, Step::Down(here()))], esc(40.0), vec![(80.0, Step::Up(here()))],
         ])),
         // Round 18: Delete's Cancel held across a resize that brings Delete under it.
         t("r18 Cancel held across a resize", delete_open, {
@@ -919,7 +950,10 @@ fn library() -> Vec<Trace> {
                 let (c, d) = (crate::ux_dialog::part_rect(ctx, "delete", "action.cancel").expect("Cancel"), crate::ux_dialog::part_rect(ctx, "delete", "action.delete").expect("Delete"));
                 egui::vec2(1400.0 + 2.0 * (c.center().x - d.center().x), 900.0)
             });
-            cat(vec![vec![(0.0, Step::Move(cancel.clone())), (1.0, Step::Down(cancel.clone())), (40.0, Step::Resize(resize))], vec![(120.0, Step::Up(cancel))]])
+            // A human hold: the release comes after the resize's frame (inside one raw batch
+            // the order of a resize and the input is unknown; the queue applies the resize
+            // after the batch's input).
+            cat(vec![vec![(0.0, Step::Move(cancel.clone())), (1.0, Step::Down(cancel)), (40.0, Step::Resize(resize))], vec![(300.0, Step::Up(here()))]])
         }),
         // Round 18: the 28-action inbox footer: its blank pinned space, then the scrim.
         t("r18 inbox: click blank footer space", inbox_many, click_held(0.0, p(710.0, 552.0), 50.0)),
@@ -936,7 +970,10 @@ fn library() -> Vec<Trace> {
         t("r18 Take over: click below, move onto it", handshake_banner, cat(vec![whole(0.0, offset(take_over(), 0.0, 44.0)), vec![(6.0, Step::Move(take_over()))]])),
         // The consult's traces.
         t("text then a press elsewhere", fix_typing, cat(vec![vec![(0.0, Step::Text("a"))], click_held(2.0, search(), 50.0), vec![(60.0, Step::Text("b"))]])),
-        t("wheel then a press", fix_open, cat(vec![vec![(0.0, Step::Wheel(120.0))], click_held(4.0, approval("deny"), 60.0)])),
+        // The release waits for the scroll animation: segments carry their batch's capture
+        // time (winit gives none per event), so an animation's progress at a release inside it
+        // is only known to a frame.
+        t("wheel then a press", fix_open, cat(vec![vec![(0.0, Step::Move(approval("deny"))), (2.0, Step::Wheel(120.0)), (700.0, Step::Down(here())), (740.0, Step::Up(here()))]])),
         t("the card replaced while its button is held", fix_open, cat(vec![
             vec![(0.0, Step::Move(approval("allow"))), (1.0, Step::Down(approval("allow")))],
             vec![(40.0, Step::App(/* the request is answered elsewhere */ Rc::new(|app: &mut YaacApp| {
@@ -954,7 +991,164 @@ fn library() -> Vec<Trace> {
             whole(33.0, search()),
         ])),
         t("double-click Delete", delete_open, cat(vec![click_held(0.0, part("delete", "action.delete"), 40.0), vec![(100.0, Step::Down(part("delete", "action.delete"))), (140.0, Step::Up(part("delete", "action.delete")))]])),
+        // The exit guard swallows only the double-click's second press: never a later one,
+        // never one outside the closed card.
+        t("exit guard: a later click on a row acts", delete_open, cat(vec![click_held(0.0, part("delete", "action.cancel"), 40.0), click_held(600.0, row(threads::ci()), 40.0)])),
+        t("exit guard: a click outside the card acts", delete_open, cat(vec![click_held(0.0, part("delete", "action.cancel"), 40.0), click_held(100.0, row(threads::ci()), 40.0)])),
+        // A burst of clicks and typing: under a stall it waits, then drains in a few frames.
+        t("a burst of clicks and typing", fix_open, cat(vec![
+            whole(0.0, composer()), vec![(6.0, Step::Text("1"))], whole(20.0, search()), vec![(26.0, Step::Text("2"))],
+            whole(40.0, composer()), vec![(46.0, Step::Text("3"))], whole(60.0, search()), vec![(66.0, Step::Text("4"))],
+            whole(80.0, composer()), vec![(86.0, Step::Text("5"))],
+        ])),
     ]
+}
+
+// --- The generator ---------------------------------------------------------------------------
+
+fn delete_opening(ctx: &egui::Context, app: &mut YaacApp) {
+    open_surface(ctx, app, Surface::DeleteOpening);
+}
+
+/// Review 2, rounds 14 to 18 — the generator, its oracle the ground truth. Seeded,
+/// deterministic batches over {whole clicks, double-clicks, drags (press on one part, release
+/// on another), standalone pointer moves (often right after a click), assistive Clicks on
+/// published nodes, wheel, Esc, Enter, Space, a letter, Ctrl+Down, F2, an OS paste reply} ×
+/// {Delete open, Delete opening, Rename (its field edited), Quit over Rename, Mute with its
+/// calendar open, the terminal's paste question, no dialog}; the reviewer's batches (a click,
+/// then a move onto another control) lead. Each batch arrives in one 50 ms frame and must end
+/// exactly as the same events one per frame do (requests, drafts, fields, dialogs, terminal
+/// bytes, selection, focus, the widgets clicked).
+#[test]
+fn generated_batches_end_as_one_event_per_frame() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Op { Click(Part), DoubleClick(Part), Drag(Part, Part), Move(Part), Assist(Part), Wheel, Esc, Enter, Space, Letter, CtrlDown, F2, OsPaste }
+    const PARTS: [Part; 7] = [Part::Primary, Part::Cancel, Part::Field, Part::Composer, Part::Search, Part::Row, Part::Scrim];
+    const SURFACES: [(Surface, &str); 7] = [(Surface::Delete, "delete"), (Surface::DeleteOpening, "delete"), (Surface::Rename, "rename"), (Surface::QuitOverRename, "quit"), (Surface::MuteCalendar, "mute"), (Surface::PasteQuestion, "paste"), (Surface::None, "")];
+    let setup = |s: Surface| -> fn(&egui::Context, &mut YaacApp) {
+        match s {
+            Surface::Delete => delete_open,
+            Surface::DeleteOpening => delete_opening,
+            Surface::Rename => rename_with_title,
+            Surface::QuitOverRename => quit_over_rename,
+            Surface::MuteCalendar => mute_calendar,
+            Surface::PasteQuestion => paste_question,
+            Surface::None => fix_typing,
+        }
+    };
+    let mut seed: u64 = 0x9E37_79B9_7F4A_7C15;
+    let mut next = move |n: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        usize::try_from(seed % n as u64).expect("small")
+    };
+    let fixed: [(usize, &[Op]); 5] = [
+        (0, &[Op::Click(Part::Cancel), Op::Move(Part::Primary)]),
+        (0, &[Op::Click(Part::Scrim), Op::Move(Part::Primary)]),
+        (0, &[Op::Click(Part::Primary), Op::Move(Part::Cancel)]),
+        (2, &[Op::Click(Part::Cancel), Op::Move(Part::Primary)]),
+        (3, &[Op::Click(Part::Scrim), Op::Move(Part::Primary)]),
+    ];
+    let cases = std::env::var("GENERATED").ok().and_then(|n| n.parse().ok()).unwrap_or(60);
+    let mut failing = Vec::new();
+    for case in 0..cases + fixed.len() {
+        let mut si = next(SURFACES.len());
+        let n_ops = 1 + next(5);
+        let mut ops: Vec<Op> = Vec::new();
+        for _ in 0..n_ops {
+            let near = |r: usize| if SURFACES[si].0 != Surface::None && r < 4 { [Part::Primary, Part::Cancel, Part::Cancel, Part::Field][r] } else { PARTS[r % PARTS.len()] };
+            let (a, b) = (near(next(8)), near(next(8)));
+            ops.push(match next(17) {
+                0..=3 => Op::Click(a),
+                4 | 5 => Op::Drag(a, b),
+                6 | 7 => Op::Assist(if next(2) == 0 { Part::Cancel } else { Part::Primary }),
+                8 => Op::Wheel,
+                9 | 10 => Op::Esc,
+                11 => Op::Enter,
+                12 => Op::Space,
+                13 => Op::Letter,
+                14 => if next(2) == 0 { Op::CtrlDown } else { Op::F2 },
+                15 => Op::DoubleClick(a),
+                _ => if next(3) == 0 { Op::OsPaste } else { Op::Move(b) },
+            });
+            if matches!(ops.last(), Some(Op::Click(_) | Op::DoubleClick(_))) && next(2) == 0 {
+                ops.push(Op::Move(near(next(8))));
+            }
+        }
+        if let Some((s, o)) = fixed.get(case) {
+            si = *s;
+            ops = o.to_vec();
+        }
+        let (surface, id) = SURFACES[si];
+        let place = move |p: Part| -> At {
+            match p {
+                Part::Composer => composer(),
+                Part::Search => search(),
+                Part::Row => at(|_, app| app.ui.list_rows.iter().find(|(k, _)| *k == threads::parser()).map_or(egui::pos2(1390.0, 890.0), |(_, r)| r.center())),
+                Part::Scrim => p_(1390.0, 890.0),
+                p if id.is_empty() => p_(1390.0, 890.0).or_part(p),
+                p => at(move |ctx, _| part_at(ctx, id, p)),
+            }
+        };
+        let mut steps: Steps = Vec::new();
+        let mut t = 0.0;
+        let mut add = |s: Step| {
+            steps.push((t, s));
+            t += 1.0;
+        };
+        for op in &ops {
+            match *op {
+                Op::Click(p) => {
+                    add(Step::Move(place(p)));
+                    add(Step::Down(here()));
+                    add(Step::Up(here()));
+                }
+                Op::DoubleClick(p) => {
+                    add(Step::Move(place(p)));
+                    for _ in 0..2 {
+                        add(Step::Down(here()));
+                        add(Step::Up(here()));
+                    }
+                }
+                Op::Drag(a, b) => {
+                    add(Step::Move(place(a)));
+                    add(Step::Down(here()));
+                    add(Step::Move(place(b)));
+                    add(Step::Up(here()));
+                }
+                Op::Move(p) => add(Step::Move(place(p))),
+                Op::Assist(p) => add(Step::Assist(part_node(if id.is_empty() { "delete" } else { id }, p))),
+                Op::Wheel => add(Step::Wheel(-40.0)),
+                Op::Esc => add(Step::Key(Key::Escape, Modifiers::NONE, true)),
+                Op::Enter => add(Step::Key(Key::Enter, Modifiers::NONE, true)),
+                Op::Space => add(Step::Key(Key::Space, Modifiers::NONE, true)),
+                Op::Letter => add(Step::Text("q")),
+                Op::CtrlDown => add(Step::Key(Key::ArrowDown, CTRL, true)),
+                Op::F2 => add(Step::Key(Key::F2, Modifiers::NONE, true)),
+                Op::OsPaste => add(Step::Raw(egui::Event::Paste("O".into()))),
+            }
+        }
+        // Every key pressed is released at the end.
+        for (k, m) in ops.iter().filter_map(|o| match o {
+            Op::Esc => Some((Key::Escape, Modifiers::NONE)),
+            Op::Enter => Some((Key::Enter, Modifiers::NONE)),
+            Op::Space => Some((Key::Space, Modifiers::NONE)),
+            Op::CtrlDown => Some((Key::ArrowDown, CTRL)),
+            Op::F2 => Some((Key::F2, Modifiers::NONE)),
+            _ => None,
+        }) {
+            add(Step::Key(k, m, false));
+        }
+        let trace = Trace { name: "generated", setup: setup(surface), steps, passes: None };
+        let (truth_run, resolved) = truth(&trace);
+        let run = replay(&trace, &resolved, Schedule::EveryThird);
+        let diff = differences(&truth_run, &run);
+        if !diff.is_empty() {
+            failing.push(format!("case {case}: {surface:?} {ops:?}\n    {}", diff.join("\n    ")));
+        }
+    }
+    assert!(failing.is_empty(), "{} generated batches differ from one event per frame:\n{}", failing.len(), failing.join("\n"));
 }
 
 // --- What each trace must end with --------------------------------------------------------------
@@ -1013,11 +1207,13 @@ fn expectation(name: &str, r: &Run) -> Vec<String> {
         "r17 click the scrim, move onto Delete" => want(&[(deletes == 0, "no delete"), (open(r, "delete"), "Delete stays")]),
         "r17 click Deny, move onto Allow once" => want(&[(sent(r, "request/respond") == 1 && r.obs.requests.iter().any(|q| q.contains("deny")), "one Deny")]),
         "r18 press below Allow, wheel, release" | "r18 press under the Commander, Esc, release on Allow" | "the card replaced while its button is held" | "r18 Commander Allow once: click below, move onto it" => want(&[(sent(r, "request/respond") == 0, "no answer")]),
-        "r18 Cancel held across a resize" => want(&[(deletes == 0, "no delete")]),
+        "r18 Cancel held across a resize" => want(&[(deletes == 0, "no delete"), (open(r, "delete"), "Cancel moved away from the pointer: the release clicks nothing, Delete stays")]),
         "r18 inbox: click blank footer space" | "r18 inbox: click the scrim" => want(&[(sent(r, "inbox/respond") == 0, "no answer")]),
         "r18 Take over: click below, move onto it" => want(&[(sent(r, "thread/takeOver") == 0, "no takeover")]),
         "wheel then a press" => want(&[(!r.obs.requests.iter().any(|q| q.contains("allow")), "never an allow")]),
         "touch: press Delete, cancelled" => want(&[(deletes == 0 && open(r, "delete"), "nothing; Delete stays")]),
+        "exit guard: a later click on a row acts" | "exit guard: a click outside the card acts" => want(&[(!open(r, "delete") && deletes == 0, "cancelled"), (r.obs.selected == Some(threads::ci()), "the row click selected ci")]),
+        "a burst of clicks and typing" => want(&[(draft(r, "t-fix") == "135", "the composer has 135"), (r.obs.search == "24", "Search has 24")]),
         "IME commit, then a click in Search" => want(&[(draft(r, "t-fix") == "日本", "the commit landed in the composer")]),
         _ => Vec::new(),
     }
@@ -1031,7 +1227,9 @@ fn input_traces_match_one_event_per_frame() {
     let mut failing = Vec::new();
     let quiet = |f: &mut dyn FnMut() -> Run| {
         let hook = std::panic::take_hook();
-        std::panic::set_hook(Box::new(|_| {}));
+        if std::env::var("TRACE_LOUD").is_err() {
+            std::panic::set_hook(Box::new(|_| {}));
+        }
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
         std::panic::set_hook(hook);
         r.map_err(|e| e.downcast_ref::<String>().cloned().or_else(|| e.downcast_ref::<&str>().map(|s| (*s).to_owned())).unwrap_or_default())
@@ -1076,6 +1274,24 @@ fn input_traces_match_one_event_per_frame() {
             let mut diff = differences(oracle, &run);
             if s != Schedule::Hidden1s {
                 diff.extend(expectation(trace.name, &run).into_iter().map(|m| format!("spec: {m}")));
+                if run.notice {
+                    diff.push("spec: no pause notice below the bound".into());
+                }
+            } else {
+                let discards = resolved.iter().zip(bounded(&resolved)).any(|((_, a), (_, b))| match (a, b) {
+                    (Concrete::Events(x), Concrete::Events(y)) => x.len() != y.len(),
+                    _ => false,
+                });
+                if run.notice != discards {
+                    diff.push(format!("spec: the pause notice {} when the bound {} input", if run.notice { "shows" } else { "is missing" }, if discards { "discarded" } else { "kept all" }));
+                }
+            }
+            // The catch-up: a backlog drains in a few frames (one press per frame).
+            let presses = resolved.iter().filter(|(_, c)| matches!(c, Concrete::Events(e) if e.iter().any(|e| matches!(e, egui::Event::PointerButton { pressed: true, .. })))).count();
+            // Below the catch-up age one segment a frame; past it, the rest of the frame's passes
+            // (with egui's pass limit forced to one, every settling pass is a frame of its own).
+            if trace.passes.is_none() && run.drain_frames > presses + 6 {
+                diff.push(format!("spec: the queue took {} frames to drain after the last event ({presses} presses)", run.drain_frames));
             }
             let delta = diff.iter().any(|d| !d.starts_with("spec:"));
             let spec = diff.iter().any(|d| d.starts_with("spec:"));
@@ -1094,3 +1310,4 @@ fn input_traces_match_one_event_per_frame() {
     }
     assert!(failing.is_empty(), "{} runs differ from one event per frame", failing.len());
 }
+

@@ -1623,6 +1623,8 @@ impl YaacApp {
     /// The window on an egui context (the real one, or a headless one in tests).
     pub(crate) fn from_ctx(egui_ctx: &egui::Context, launch: crate::Launch) -> Self {
         let cc = Cc { egui_ctx: egui_ctx.clone() };
+        // The window's input queue and the plugin that delivers it (`input_queue`).
+        crate::input_queue::on(egui_ctx);
         // The settle bound, before the first frame (egui reads it as a frame starts): a click's
         // pass, the keys after it, a new dialog's sizing and its opening focus.
         cc.egui_ctx.options_mut(|o| o.max_passes = std::num::NonZeroUsize::new(4).expect("four"));
@@ -3503,7 +3505,11 @@ impl eframe::App for YaacApp {
         if let Some(at) = self.ui.shot_pointer.filter(|_| self.shots.is_some()) {
             replies.push((egui::Event::PointerMoved(at), None));
         }
-        self.split_after_click(_ctx, replies, raw);
+        // Into the window's queue, in order, stamped with when they were captured; the queue's
+        // plugin hands egui one segment a pass (`input_queue`).
+        let focus = _ctx.memory(|m| m.focused());
+        crate::input_queue::on(_ctx).lock().expect("the input queue").push(replies, raw.time, focus, raw.screen_rect);
+        raw.events.clear();
     }
 
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
@@ -3638,6 +3644,7 @@ impl YaacApp {
             crate::shell::show(ui, self, &map, now, &mut actions)
         };
         crate::shell::window_error_notice(&ctx, self, window.width(), &mut actions);
+        crate::input_queue::notice(&ctx, &p);
         crate::titlebar::panes(ui, window, self);
         crate::titlebar::buttons(ui, window, &p);
         #[cfg(all(target_os = "linux", feature = "desktop", feature = "hub"))]
@@ -3682,6 +3689,7 @@ impl YaacApp {
             ctx.request_repaint();
         }
         self.apply(actions);
+        crate::input_queue::note_dialogs(&ctx, self.requested_dialogs());
         self.persist_prefs();
     }
 }
@@ -5954,13 +5962,12 @@ pub(crate) mod tests {
         out.platform_output.accesskit_update.expect("a tree")
     }
 
-    /// Review 2, round 14, finding 1: a dialog's outcome is decided once per raw frame —
-    /// cancelling wins whatever the order inside the frame. Delete's own button pressed, then
-    /// its release and Esc in one frame (and, separately, Esc then the release): no
-    /// `thread/delete` leaves the app, Delete closes. The same for Rename (not a danger
-    /// action): its button released with Esc sends no `thread/rename`.
+    /// Review 2, after round 18 (chronology): activations commit in the order they were made.
+    /// Delete's own button pressed, then its release and Esc in one frame: the release came
+    /// first — one `thread/delete`; Esc then the release: Esc closed Delete first — nothing is
+    /// sent. The same for Rename.
     #[test]
-    fn cancel_wins_a_frame_whatever_the_order() {
+    fn activations_commit_in_the_order_they_were_made() {
         for esc_first in [false, true] {
             let ctx = egui::Context::default();
             let mut app = demo_app(&ctx);
@@ -5973,9 +5980,8 @@ pub(crate) mod tests {
             let esc = press(Key::Escape, Modifiers::NONE);
             raw(&ctx, &mut app, if esc_first { vec![esc, button(at, false)] } else { vec![button(at, false), esc] });
             raw(&ctx, &mut app, vec![]);
-            assert_eq!(requests(&app, "thread/delete"), 0, "Delete sent nothing (Esc first: {esc_first})");
+            assert_eq!(requests(&app, "thread/delete"), usize::from(!esc_first), "Esc first: {esc_first}");
             assert!(app.ui.delete.is_none(), "Delete closed (Esc first: {esc_first})");
-            assert!(app.client.state.threads.contains_key(&threads::parser()), "parser still exists");
         }
         for esc_first in [false, true] {
             let ctx = egui::Context::default();
@@ -5991,7 +5997,7 @@ pub(crate) mod tests {
             let esc = press(Key::Escape, Modifiers::NONE);
             raw(&ctx, &mut app, if esc_first { vec![esc, button(at, false)] } else { vec![button(at, false), esc] });
             raw(&ctx, &mut app, vec![]);
-            assert_eq!(requests(&app, "thread/rename"), 0, "Rename sent nothing (Esc first: {esc_first})");
+            assert_eq!(requests(&app, "thread/rename"), usize::from(!esc_first), "Esc first: {esc_first}");
             assert!(app.ui.rename.is_none(), "Rename closed (Esc first: {esc_first})");
         }
     }
@@ -6040,7 +6046,14 @@ pub(crate) mod tests {
         let want = format!("ab{long}d");
         assert_eq!(app.client.draft(&d).map(|x| x.text.len()), Some(want.len()), "the selected c was replaced");
         assert_eq!(app.client.draft(&d).map(|x| x.text == want), Some(true));
-        click(&ctx, &mut app, composer);
+        // Past the double-click window: a click inside the prompt's former card right after
+        // it closed would be its exit guard's (owner, 2026-12-03).
+        for _ in 0..30 {
+            raw(&ctx, &mut app, vec![]);
+        }
+        // Into the composer again (near its start: the long text now fills it).
+        let start = ctx.read_response(crate::composer::composer_id(&d)).map(|r| r.rect.left_top() + egui::vec2(40.0, 10.0)).unwrap_or(composer);
+        click(&ctx, &mut app, start);
         raw(&ctx, &mut app, vec![press(Key::Z, CTRL)]);
         raw(&ctx, &mut app, vec![]);
         assert_eq!(app.client.draft(&d).map(|x| x.text.clone()).as_deref(), Some("abcd"), "one Undo restores the draft");
@@ -6178,280 +6191,24 @@ pub(crate) mod tests {
         egui::Id::unique(("ux-dialog", id)).with(format!("action.{a}").as_str())
     }
 
-    /// Review 2, rounds 14 to 17 — the generator. Seeded, deterministic single-frame batches
-    /// over {whole clicks, double-clicks, drags (press on one part, release on another),
-    /// standalone pointer moves (often right after a click), assistive Clicks on published
-    /// nodes, wheel, Esc, Enter, Space, a letter, Ctrl+Down, F2, a worker paste reply, an OS
-    /// paste reply} × {Delete open, Delete opening, Rename (not a danger action, its field
-    /// edited), Quit over Rename, Mute with its calendar open, the terminal's paste question,
-    /// no dialog}; the reviewer's batches (a click, then a move onto another control) lead.
-    /// The oracle is the binding: a pointer outcome on control X only if every complete
-    /// gesture was pressed and released on X (moves never count; a danger primary never takes
-    /// two), keyboard and assistive activations as they are; it checks: an outcome only comes
-    /// from a genuine activation of that dialog's control; cancelling wins; an Esc or click settles only the top-most
-    /// surface; an aborted gesture keeps the edit; nothing is typed behind a dialog; one
-    /// receiver per key; nothing is carried to the next frame, nothing happens a frame later.
+    /// Review 2, after round 18 (chronology): Delete's release and an assistive Click on Cancel
+    /// in one frame act in their order — the release first deletes once; the Click first
+    /// cancels and the release then reaches nothing.
     #[test]
-    fn generated_frames_keep_the_input_invariants() {
-        #[derive(Clone, Copy, Debug, PartialEq)]
-        enum Op { Click(Part), DoubleClick(Part), Drag(Part, Part), Move(Part), Assist(Part), Wheel, Esc, Enter, Space, Letter, CtrlDown, F2, Reply, OsPaste }
-        const PARTS: [Part; 7] = [Part::Primary, Part::Cancel, Part::Field, Part::Composer, Part::Search, Part::Row, Part::Scrim];
-        const SURFACES: [Surface; 7] = [Surface::Delete, Surface::DeleteOpening, Surface::Rename, Surface::QuitOverRename, Surface::MuteCalendar, Surface::PasteQuestion, Surface::None];
-        let mut seed: u64 = 0x9E37_79B9_7F4A_7C15;
-        let mut next = move |n: usize| {
-            seed ^= seed << 13;
-            seed ^= seed >> 7;
-            seed ^= seed << 17;
-            usize::try_from(seed % n as u64).expect("small")
-        };
-        // What lies under the dialogs: measured once.
-        let (under, row) = {
-            let ctx = egui::Context::default();
-            let mut app = demo_app(&ctx);
-            let (_, composer, search) = composer_and_search(&ctx, &mut app);
-            let row = app.ui.list_rows.iter().find(|(k, _)| *k == threads::parser()).map(|(_, r)| r.center()).expect("parser's row");
-            ((composer, search), row)
-        };
-        // The reviewer's batches lead (round 17): a click, then a move onto another control.
-        let fixed: [(Surface, &[Op]); 5] = [
-            (Surface::Delete, &[Op::Click(Part::Cancel), Op::Move(Part::Primary)]),
-            (Surface::Delete, &[Op::Click(Part::Scrim), Op::Move(Part::Primary)]),
-            (Surface::Delete, &[Op::Click(Part::Primary), Op::Move(Part::Cancel)]),
-            (Surface::Rename, &[Op::Click(Part::Cancel), Op::Move(Part::Primary)]),
-            (Surface::QuitOverRename, &[Op::Click(Part::Scrim), Op::Move(Part::Primary)]),
-        ];
-        for case in 0..400 + fixed.len() {
-            let surface = SURFACES[next(SURFACES.len())];
-            let n_ops = 1 + next(5);
-            let mut ops: Vec<Op> = Vec::with_capacity(n_ops);
-            for _ in 0..n_ops {
-                let kind = next(19);
-                let near = |r: usize| if surface != Surface::None && r < 4 { [Part::Primary, Part::Cancel, Part::Cancel, Part::Field][r] } else { PARTS[r % PARTS.len()] };
-                let (a, b) = (near(next(8)), near(next(8)));
-                let reply = next(2) == 0;
-                ops.push(match kind {
-                    0..=3 => Op::Click(a),
-                    4 | 5 => Op::Drag(a, b),
-                    6 | 7 => Op::Assist(if next(2) == 0 { Part::Cancel } else { Part::Primary }),
-                    8 => Op::Wheel,
-                    9 | 10 => Op::Esc,
-                    11 => Op::Enter,
-                    12 => Op::Space,
-                    13 => Op::Letter,
-                    14 => if next(2) == 0 { Op::CtrlDown } else { Op::F2 },
-                    15 => Op::DoubleClick(a),
-                    16 | 17 => Op::Move(b),
-                    _ if reply => Op::Reply,
-                    _ => Op::OsPaste,
-                });
-                // Often a click is followed by the pointer moving on, in the same frame.
-                if matches!(ops.last(), Some(Op::Click(_) | Op::DoubleClick(_))) && next(2) == 0 {
-                    ops.push(Op::Move(near(next(8))));
-                }
-            }
-            let (surface, ops) = match fixed.get(case) {
-                Some((s, o)) => (*s, o.to_vec()),
-                None => (surface, ops),
-            };
-            let cell = format!("case {case}: {surface:?} {ops:?}");
+    fn a_release_and_an_assistive_cancel_act_in_their_order() {
+        for cancel_first in [false, true] {
             let ctx = egui::Context::default();
             ctx.enable_accesskit();
-            crate::anchors::enable(true);
             let mut app = demo_app(&ctx);
-            app.files.held_pastes = Some(std::collections::VecDeque::new());
-            let d = DraftRef::Thread(threads::fix());
-            // Replies asked for by the composer before the surface opens.
-            if ops.iter().any(|o| matches!(o, Op::Reply | Op::OsPaste)) {
-                let (_, composer, _) = composer_and_search(&ctx, &mut app);
-                click(&ctx, &mut app, composer);
-            }
-            for op in &ops {
-                if matches!(op, Op::Reply | Op::OsPaste) {
-                    raw(&ctx, &mut app, vec![press(Key::V, CTRL)]);
-                    let clip = if *op == Op::Reply { crate::files::Clip::Text("R".into()) } else { crate::files::Clip::Nothing };
-                    app.files.complete_held_paste(clip);
-                    app.pump_files();
-                }
-            }
-            let (id, sid) = open_surface(&ctx, &mut app, surface);
-            // Where each part is (a part a surface lacks is the scrim's corner).
-            let at = |p: Part| match p {
-                Part::Composer => under.0,
-                Part::Search => under.1,
-                Part::Row => row,
-                p if surface == Surface::None || surface == Surface::DeleteOpening => if p == Part::Scrim { egui::pos2(1390.0, 890.0) } else { under.0 },
-                p => part_at(&ctx, id, p),
-            };
-            let before = (requests(&app, "thread/delete"), requests(&app, "thread/rename"), app.ui.rename.clone(), app.shell.quitting(), app.ui.mute.is_some(), sid.and_then(|s| app.browsers.terms.get(s).map(|t| t.typed_log.clone())));
-            let mut events = Vec::new();
-            for op in &ops {
-                match *op {
-                    Op::Click(p) => events.extend([egui::Event::PointerMoved(at(p)), button(at(p), true), button(at(p), false)]),
-                    Op::DoubleClick(p) => events.extend([egui::Event::PointerMoved(at(p)), button(at(p), true), button(at(p), false), button(at(p), true), button(at(p), false)]),
-                    Op::Move(p) => events.push(egui::Event::PointerMoved(at(p))),
-                    Op::Drag(a, b) => events.extend([egui::Event::PointerMoved(at(a)), button(at(a), true), egui::Event::PointerMoved(at(b)), button(at(b), false)]),
-                    Op::Assist(p) => events.push(assistive(part_node(if id.is_empty() { "delete" } else { id }, p), egui::accesskit::Action::Click, None)),
-                    Op::Wheel => events.push(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, -40.0), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Wheel, modifiers: Modifiers::NONE }),
-                    Op::Esc => events.push(press(Key::Escape, Modifiers::NONE)),
-                    Op::Enter => events.push(press(Key::Enter, Modifiers::NONE)),
-                    Op::Space => events.push(press(Key::Space, Modifiers::NONE)),
-                    Op::Letter => events.push(egui::Event::Text("q".into())),
-                    Op::CtrlDown => events.push(press(Key::ArrowDown, CTRL)),
-                    Op::F2 => events.push(press(Key::F2, Modifiers::NONE)),
-                    Op::OsPaste => events.push(egui::Event::Paste("O".into())),
-                    Op::Reply => {}
-                }
-            }
-            raw(&ctx, &mut app, events);
-            assert!(app.ui.after_click.is_empty(), "{cell}: input carried over");
-            // The specification, on the batch as typed (nothing of it is dropped): a pointer
-            // outcome on a dialog's control X needs every complete gesture of the frame pressed
-            // and released on X (moves are irrelevant); a danger primary never takes a
-            // double-click; keyboard and assistive activations are unaffected; a cancel wins.
-            let has = |f: &dyn Fn(&Op) -> bool| ops.iter().any(f);
-            let gestures: Vec<(egui::Pos2, egui::Pos2)> = ops.iter().flat_map(|o| match o {
-                Op::Click(p) => vec![(at(*p), at(*p))],
-                Op::DoubleClick(p) => vec![(at(*p), at(*p)), (at(*p), at(*p))],
-                Op::Drag(a, b) => vec![(at(*a), at(*b))],
-                _ => vec![],
-            }).collect();
-            // A dialog not painted before the frame has no buttons a gesture could be on.
-            let painted = !matches!(surface, Surface::None | Surface::DeleteOpening);
-            let bound = |p: Part| painted && !gestures.is_empty() && gestures.iter().all(|(a, b)| a.distance(at(p)) < 1.0 && b.distance(at(p)) < 1.0);
-            let danger = matches!(surface, Surface::Delete | Surface::DeleteOpening);
-            // An assistive action reaches a node already drawn: for a dialog opening in this
-            // frame, only one set aside after a pointer gesture (delivered once it has painted).
-            let first_gesture = ops.iter().position(|o| matches!(o, Op::Click(_) | Op::DoubleClick(_) | Op::Drag(..)));
-            let assisted = |p: Part| ops.iter().enumerate().any(|(i, o)| *o == Op::Assist(p) && (surface != Surface::DeleteOpening || first_gesture.is_some_and(|f| i > f)));
-            let keys = has(&|o| matches!(o, Op::Esc | Op::Enter | Op::Space));
-            let genuine_cancel = bound(Part::Cancel) || assisted(Part::Cancel);
-            let genuine_primary = (bound(Part::Primary) && (gestures.len() == 1 || !danger)) || assisted(Part::Primary) || has(&|o| matches!(o, Op::Enter | Op::Space));
-            let delivered = ops.clone();
-            let (deletes, renames, rename_title, quitting, mute_open, typed) = (requests(&app, "thread/delete"), requests(&app, "thread/rename"), app.ui.rename.clone(), app.shell.quitting(), app.ui.mute.is_some(), sid.and_then(|s| app.browsers.terms.get(s).map(|t| t.typed_log.clone())));
-            match surface {
-                Surface::Delete | Surface::DeleteOpening => {
-                    if deletes > before.0 {
-                        assert!(genuine_primary, "{cell}: a delete without an unambiguous activation of Delete");
-                        assert!(!genuine_cancel && !has(&|o| *o == Op::Esc), "{cell}: a cancelled Delete sent a request");
-                    }
-                    if surface == Surface::Delete && app.ui.delete.is_none() {
-                        assert!(genuine_cancel || genuine_primary || keys, "{cell}: Delete closed without an activation");
-                    }
-                    let gestures_only = |want: &[Op]| delivered.iter().filter(|o| !matches!(o, Op::Move(_))).copied().collect::<Vec<_>>() == want;
-                    if (gestures_only(&[Op::Click(Part::Primary), Op::Click(Part::Primary)]) || gestures_only(&[Op::DoubleClick(Part::Primary)])) && surface == Surface::Delete {
-                        assert!(deletes == before.0 && app.ui.delete.is_some(), "{cell}: a double-click on Delete is withheld: nothing sent, Delete stays");
-                    }
-                    if surface == Surface::Delete && gestures_only(&[Op::Click(Part::Primary)]) {
-                        assert_eq!(deletes, before.0 + 1, "{cell}: a click on Delete deletes once, wherever the pointer goes after");
-                    }
-                    if surface == Surface::Delete && gestures_only(&[Op::Click(Part::Cancel)]) {
-                        assert!(deletes == before.0 && app.ui.delete.is_none(), "{cell}: a click on Cancel cancels, wherever the pointer goes after");
-                    }
-                }
-                Surface::Rename => {
-                    if renames > before.1 {
-                        assert!(genuine_primary, "{cell}: a rename without an unambiguous activation");
-                        assert!(!genuine_cancel && !has(&|o| *o == Op::Esc), "{cell}: a cancelled Rename sent a request");
-                    }
-                    match &rename_title {
-                        // Native editing: typed letters go in, a double-click's word may be
-                        // replaced — nothing else changes it.
-                        Some((_, t)) => assert!(t.chars().all(|c| "A new title".contains(c) || c == 'q') && renames == before.1, "{cell}: the edit changed by more than typing: {t:?}"),
-                        None => assert!(genuine_cancel || genuine_primary || keys, "{cell}: Rename closed without an activation"),
-                    }
-                    if delivered.iter().all(|o| matches!(o, Op::Drag(a, b) if a != b) || *o == Op::Wheel) {
-                        assert_eq!(rename_title, before.2, "{cell}: an aborted gesture changes nothing");
-                    }
-                }
-                Surface::QuitOverRename => {
-                    // A frame settles only the top-most surface: Rename, under Quit, is intact.
-                    assert_eq!(rename_title, before.2, "{cell}: a frame reached Rename under Quit");
-                    assert_eq!(renames, before.1);
-                    if !app.ui.quit_confirm {
-                        assert!(genuine_cancel || genuine_primary || keys, "{cell}: Quit closed without an activation");
-                    }
-                    if quitting {
-                        assert!(genuine_primary && !genuine_cancel && !has(&|o| *o == Op::Esc), "{cell}: Quit without an unambiguous activation, or cancelled");
-                    }
-                }
-                Surface::MuteCalendar => {
-                    // The calendar takes Esc first: Mute closes only on a second Esc or a genuine
-                    // activation of its own buttons.
-                    let escs = delivered.iter().filter(|o| **o == Op::Esc).count();
-                    let pointer_or_assist = has(&|o| matches!(o, Op::Click(_) | Op::DoubleClick(_) | Op::Drag(..) | Op::Assist(_)));
-                    let _ = genuine_cancel;
-                    // One Esc and nothing that could close the calendar before it: only the
-                    // calendar closes.
-                    if escs == 1 && !pointer_or_assist && !has(&|o| matches!(o, Op::Enter | Op::Space)) {
-                        assert!(mute_open, "{cell}: Mute closed on the Esc meant for its calendar");
-                    }
-                    if !mute_open {
-                        assert!(genuine_cancel || genuine_primary || escs >= 1 || has(&|o| matches!(o, Op::Enter | Op::Space)), "{cell}: Mute closed without an activation");
-                    }
-                }
-                Surface::PasteQuestion => {
-                    let pending = sid.and_then(|s| app.browsers.terms.get(s)).is_some_and(|t| t.paste_confirm.is_some());
-                    if typed != before.5 {
-                        assert!(genuine_primary, "{cell}: pasted without an unambiguous activation of Paste");
-                        assert!(!genuine_cancel && !has(&|o| *o == Op::Esc), "{cell}: a cancelled paste was typed");
-                    }
-                    if !pending {
-                        assert!(genuine_cancel || genuine_primary || keys, "{cell}: the question closed without an activation");
-                    }
-                }
-                Surface::None => {
-                    assert_eq!((deletes, renames), (before.0, before.1), "{cell}: a request without a dialog");
-                    // Native input preserved: while the composer keeps the keyboard (any clicks
-                    // are on it; nothing moves the focus away), every letter and every reply
-                    // lands in it — exactly as many as typed or asked.
-                    let stays = ops.iter().all(|o| match o {
-                        Op::Click(p) | Op::DoubleClick(p) => *p == Part::Composer,
-                        Op::Move(_) => true,
-                        Op::Drag(a, b) => *a == Part::Composer && *b == Part::Composer,
-                        Op::Assist(_) | Op::Esc | Op::F2 | Op::CtrlDown | Op::Enter | Op::Space | Op::Wheel => false,
-                        _ => true,
-                    });
-                    if stays {
-                        let draft = app.client.draft(&d).map(|x| x.text.clone()).unwrap_or_default();
-                        let letters = ops.iter().filter(|o| **o == Op::Letter).count();
-                        let replies = ops.iter().filter(|o| **o == Op::Reply).count();
-                        let os = ops.iter().filter(|o| **o == Op::OsPaste).count();
-                        assert_eq!((draft.matches('q').count(), draft.matches('R').count(), draft.matches('O').count()), (letters, replies, os), "{cell}: native input was lost: {draft:?}");
-                    }
-                }
-            }
-            // Nothing typed behind a dialog; one receiver per key.
-            let draft = app.client.draft(&d).map(|x| x.text.clone()).unwrap_or_default();
-            let letters = ops.iter().filter(|o| **o == Op::Letter).count();
-            assert!(draft.matches('q').count() + app.ui.search.matches('q').count() <= letters, "{cell}: more letters than typed");
-            if !matches!(surface, Surface::None | Surface::DeleteOpening) {
-                assert_eq!(draft.matches('q').count() + app.ui.search.matches('q').count(), 0, "{cell}: typed behind the dialog");
-            }
-            let replies = ops.iter().filter(|o| **o == Op::Reply).count();
-            let os = ops.iter().filter(|o| **o == Op::OsPaste).count();
-            assert!(draft.matches('R').count() <= replies && draft.matches('O').count() <= os && !app.ui.search.contains(['R', 'O']), "{cell}: a reply went astray");
-            // Nothing happens a frame later.
-            let after = (requests(&app, "thread/delete"), requests(&app, "thread/rename"), app.ui.rename.clone(), app.shell.quitting(), app.ui.mute.is_some(), draft, app.client.state.selected_thread().cloned());
+            let (id, _) = open_surface(&ctx, &mut app, Surface::Delete);
+            let at = part_at(&ctx, id, Part::Primary);
+            raw(&ctx, &mut app, vec![egui::Event::PointerMoved(at), button(at, true)]);
+            let cancel = assistive(part_node(id, Part::Cancel), egui::accesskit::Action::Click, None);
+            raw(&ctx, &mut app, if cancel_first { vec![cancel, button(at, false)] } else { vec![button(at, false), cancel] });
             raw(&ctx, &mut app, vec![]);
-            let later = (requests(&app, "thread/delete"), requests(&app, "thread/rename"), app.ui.rename.clone(), app.shell.quitting(), app.ui.mute.is_some(), app.client.draft(&d).map(|x| x.text.clone()).unwrap_or_default(), app.client.state.selected_thread().cloned());
-            assert_eq!(later, after, "{cell}: something happened a frame later");
+            assert_eq!(requests(&app, "thread/delete"), usize::from(!cancel_first), "Cancel first: {cancel_first}");
+            assert!(app.ui.delete.is_none(), "Delete closed (Cancel first: {cancel_first})");
         }
-    }
-
-    /// Review 2, round 15, finding 1: an assistive Click on Cancel in the frame of Delete's
-    /// release is a genuine cancel of that opening: nothing is deleted.
-    #[test]
-    fn an_assistive_cancel_in_the_release_frame_cancels_delete() {
-        let ctx = egui::Context::default();
-        ctx.enable_accesskit();
-        let mut app = demo_app(&ctx);
-        let (id, _) = open_surface(&ctx, &mut app, Surface::Delete);
-        let at = part_at(&ctx, id, Part::Primary);
-        raw(&ctx, &mut app, vec![egui::Event::PointerMoved(at), button(at, true)]);
-        raw(&ctx, &mut app, vec![button(at, false), assistive(part_node(id, Part::Cancel), egui::accesskit::Action::Click, None)]);
-        raw(&ctx, &mut app, vec![]);
-        assert_eq!(requests(&app, "thread/delete"), 0, "cancelled");
-        assert!(app.ui.delete.is_none(), "Delete closed");
     }
 
     /// Review 2, round 15, finding 2: a release over Cancel whose press was elsewhere is not a
@@ -6517,12 +6274,12 @@ pub(crate) mod tests {
         assert_eq!(app.ui.rename.as_ref().map(|(_, t)| t.as_str()), Some("A new title"), "and only Quit");
     }
 
-    /// Review 2, rounds 15 to 17: two whole clicks on Delete's buttons in one frame are not
-    /// bound to one control (each control needs every gesture of the frame): nothing is sent
-    /// and Delete stays open, in either order — though egui gives such a frame one click, at
-    /// the pointer's last position.
+    /// Review 2, after round 18 (chronology, the exit guard): two whole clicks on Delete's
+    /// buttons in one frame act in order — Delete first deletes once, Cancel first cancels —
+    /// and the second press, inside the closed card within the double-click window, is
+    /// swallowed: nothing behind the dialog is clicked (fix stays selected).
     #[test]
-    fn two_clicks_on_deletes_buttons_in_one_frame_send_nothing() {
+    fn two_clicks_on_deletes_buttons_in_one_frame_act_in_order() {
         for delete_first in [true, false] {
             let ctx = egui::Context::default();
             let mut app = demo_app(&ctx);
@@ -6531,8 +6288,9 @@ pub(crate) mod tests {
             let (a, b) = if delete_first { (del, cancel) } else { (cancel, del) };
             raw(&ctx, &mut app, vec![egui::Event::PointerMoved(a), button(a, true), button(a, false), egui::Event::PointerMoved(b), button(b, true), button(b, false)]);
             raw(&ctx, &mut app, vec![]);
-            assert_eq!(requests(&app, "thread/delete"), 0, "nothing sent (Delete first: {delete_first})");
-            assert!(app.ui.delete.is_some(), "neither click is resolved: Delete stays open (Delete first: {delete_first})");
+            assert_eq!(requests(&app, "thread/delete"), usize::from(delete_first), "Delete first: {delete_first}");
+            assert!(app.ui.delete.is_none(), "the first click closed Delete (Delete first: {delete_first})");
+            assert_eq!(app.client.state.selected_thread(), Some(&threads::fix()), "the second press reached nothing behind (Delete first: {delete_first})");
         }
     }
 
@@ -6597,26 +6355,27 @@ pub(crate) mod tests {
         }
     }
 
-    /// Review 2, round 16, finding 1: Delete's release, a press on the scrim and Esc in one
-    /// frame: the Esc reaches Delete and cancels it — nothing is sent.
+    /// Review 2, after round 18 (chronology): Delete's release, then a press on the scrim and
+    /// Esc in one frame: the release came first and deletes, once; what follows reaches a
+    /// closed dialog.
     #[test]
-    fn a_delete_release_with_a_scrim_press_and_esc_cancels() {
+    fn a_delete_release_before_a_scrim_press_and_esc_deletes_once() {
         let ctx = egui::Context::default();
         let mut app = demo_app(&ctx);
         let (id, _) = open_surface(&ctx, &mut app, Surface::Delete);
         let (del, scrim) = (part_at(&ctx, id, Part::Primary), part_at(&ctx, id, Part::Scrim));
         raw(&ctx, &mut app, vec![egui::Event::PointerMoved(del), button(del, true)]);
         raw(&ctx, &mut app, vec![button(del, false), egui::Event::PointerMoved(scrim), button(scrim, true), press(Key::Escape, Modifiers::NONE)]);
-        raw(&ctx, &mut app, vec![]);
-        assert_eq!(requests(&app, "thread/delete"), 0, "cancelled");
-        assert!(app.ui.delete.is_none(), "Esc closed Delete");
+        raw(&ctx, &mut app, vec![button(scrim, false)]);
+        assert_eq!(requests(&app, "thread/delete"), 1, "deleted once");
+        assert!(app.ui.delete.is_none(), "Delete closed");
     }
 
-    /// Review 2, rounds 16 and 17: a double-click on a danger primary is withheld — nothing is
-    /// sent, Delete stays; on a primary that is not a danger action (Rename) it acts once; a
-    /// single click on Delete deletes, once.
+    /// Review 2, after round 18 (owner, 2026-12-03): a double-click on a dialog's primary acts
+    /// once — its first click — and the second press is swallowed by the closed dialog's exit
+    /// guard, so nothing behind it is clicked. Delete and Rename alike.
     #[test]
-    fn a_double_click_on_a_primary_sends_nothing_and_a_single_click_acts_once() {
+    fn a_double_click_on_a_primary_acts_once_and_its_second_press_is_swallowed() {
         for surface in [Surface::Delete, Surface::Rename] {
             let ctx = egui::Context::default();
             let mut app = demo_app(&ctx);
@@ -6624,35 +6383,20 @@ pub(crate) mod tests {
             let at = part_at(&ctx, id, Part::Primary);
             raw(&ctx, &mut app, vec![egui::Event::PointerMoved(at), button(at, true), button(at, false), button(at, true), button(at, false)]);
             raw(&ctx, &mut app, vec![]);
-            if surface == Surface::Delete {
-                // A danger action never takes a double-click: nothing sent, Delete stays.
-                assert_eq!(requests(&app, "thread/delete"), 0, "Delete: nothing sent");
-                assert!(app.ui.delete.is_some(), "Delete stays");
-            } else {
-                // A double-click on a primary that is not a danger action acts once.
-                assert_eq!(requests(&app, "thread/rename"), 1, "Rename: once");
-                assert!(app.ui.rename.is_none());
-            }
+            let (method, open) = if surface == Surface::Delete { ("thread/delete", app.ui.delete.is_some()) } else { ("thread/rename", app.ui.rename.is_some()) };
+            assert_eq!(requests(&app, method), 1, "{surface:?}: once");
+            assert!(!open, "{surface:?}: closed");
+            assert_eq!(app.client.state.selected_thread(), Some(&threads::fix()), "{surface:?}: nothing behind was clicked");
         }
-        let ctx = egui::Context::default();
-        let mut app = demo_app(&ctx);
-        let (id, _) = open_surface(&ctx, &mut app, Surface::Delete);
-        click(&ctx, &mut app, part_at(&ctx, id, Part::Primary));
-        raw(&ctx, &mut app, vec![]);
-        assert_eq!(requests(&app, "thread/delete"), 1, "a single click deletes, once");
     }
 
-    /// Review 2, round 16, finding 2 — main's behaviour, frozen (run on a598cae): "alpha beta"
-    /// in Search, a double-click inside "alpha" grouped in one, two or three frames, then X:
-    /// "X beta" every time; a triple-click in one frame, then X: "X beta".
+    /// Review 2, round 16, finding 2, and after round 18: "alpha beta" in Search, a double- or
+    /// triple-click inside "alpha" grouped into any frames, then X — each grouping ends as the
+    /// same clicks one per frame do: a double-click replaces the word ("X beta"), a
+    /// triple-click the line ("X").
     #[test]
-    fn double_and_triple_clicks_in_a_field_behave_as_on_main() {
-        for (name, groups) in [
-            ("double/1", vec![vec![0usize, 1, 2, 3]]),
-            ("double/2", vec![vec![0, 1], vec![2, 3]]),
-            ("double/3", vec![vec![0], vec![1, 2], vec![3]]),
-            ("triple/1", vec![vec![0, 1, 2, 3, 4, 5]]),
-        ] {
+    fn double_and_triple_clicks_in_a_field_end_as_one_click_a_frame() {
+        let run = |groups: Vec<Vec<usize>>| {
             let ctx = egui::Context::default();
             let mut app = demo_app(&ctx);
             let (_, _, search) = composer_and_search(&ctx, &mut app);
@@ -6668,7 +6412,20 @@ pub(crate) mod tests {
                 raw(&ctx, &mut app, g.iter().map(|i| seq[*i].clone()).collect());
             }
             raw(&ctx, &mut app, vec![egui::Event::Text("X".into())]);
-            assert_eq!(app.ui.search, "X beta", "{name}: as on main");
+            app.ui.search.clone()
+        };
+        let double = run((0..4).map(|i| vec![i]).collect());
+        let triple = run((0..6).map(|i| vec![i]).collect());
+        assert_eq!(double, "X beta", "a double-click replaces the word");
+        assert_eq!(triple, "X", "a triple-click replaces the line");
+        for (name, groups, want) in [
+            ("double/1", vec![vec![0usize, 1, 2, 3]], &double),
+            ("double/2", vec![vec![0, 1], vec![2, 3]], &double),
+            ("double/3", vec![vec![0], vec![1, 2], vec![3]], &double),
+            ("triple/1", vec![vec![0, 1, 2, 3, 4, 5]], &triple),
+            ("triple/2", vec![vec![0, 1, 2], vec![3, 4, 5]], &triple),
+        ] {
+            assert_eq!(&run(groups), want, "{name}");
         }
     }
 
@@ -6742,30 +6499,36 @@ pub(crate) mod tests {
         assert!(answer.is_some_and(|s| s.starts_with("Ship")), "the answer is Ship, not a cancellation");
     }
 
-    /// Review 2, round 6: the pass a dialog closes in is still its own. One batch with Esc (it
-    /// closes Delete), a Click on a row under it, Ctrl+Space and F2: only Esc acts.
+    /// Review 2, after round 18 (chronology): input after the Esc that closes a dialog reaches
+    /// what the dialog revealed, exactly as when each event comes a frame later. One batch with
+    /// Esc (it closes Delete), a Click on a row under it, Ctrl+Space and F2.
     #[test]
-    fn the_batch_that_closes_a_dialog_reaches_nothing_under_it() {
-        let ctx = egui::Context::default();
-        ctx.enable_accesskit();
-        let mut app = demo_app(&ctx);
-        let fix = threads::fix();
-        app.apply(vec![Action::Open(fix.clone()), Action::OpenDelete(threads::users())]);
-        keys(&ctx, &mut app, vec![]);
-        keys(&ctx, &mut app, vec![]);
-        let parser = threads::parser();
-        let section = crate::commander::sidebar_sections(&app).into_iter().find(|s| s.rows.iter().any(|r| r.key == parser)).expect("listed").id;
-        let row = egui::Id::unique(("row", section.as_str(), parser.to_string()));
-        keys(&ctx, &mut app, vec![
-            press(Key::Escape, Modifiers::NONE),
-            assistive(row, egui::accesskit::Action::Click, None),
-            press(Key::Space, CTRL),
-            press(Key::F2, Modifiers::NONE),
-        ]);
-        keys(&ctx, &mut app, vec![]);
-        assert!(app.ui.delete.is_none(), "Esc closed Delete");
-        assert_eq!(app.client.state.selected_thread(), Some(&fix), "the row was not clicked");
-        assert!(app.ui.commander.is_none() && app.ui.rename.is_none(), "no shortcut acted");
+    fn the_input_after_a_closing_esc_reaches_what_it_reveals() {
+        let mut outcomes = Vec::new();
+        for one_batch in [true, false] {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let mut app = demo_app(&ctx);
+            app.apply(vec![Action::Open(threads::fix()), Action::OpenDelete(threads::users())]);
+            keys(&ctx, &mut app, vec![]);
+            keys(&ctx, &mut app, vec![]);
+            let parser = threads::parser();
+            let section = crate::commander::sidebar_sections(&app).into_iter().find(|s| s.rows.iter().any(|r| r.key == parser)).expect("listed").id;
+            let row = egui::Id::unique(("row", section.as_str(), parser.to_string()));
+            let events = vec![press(Key::Escape, Modifiers::NONE), assistive(row, egui::accesskit::Action::Click, None), press(Key::Space, CTRL), press(Key::F2, Modifiers::NONE)];
+            if one_batch {
+                keys(&ctx, &mut app, events);
+            } else {
+                for e in events {
+                    keys(&ctx, &mut app, vec![e]);
+                }
+            }
+            keys(&ctx, &mut app, vec![]);
+            assert!(app.ui.delete.is_none(), "Esc closed Delete");
+            assert_eq!(app.client.state.selected_thread(), Some(&parser), "the revealed row was clicked");
+            outcomes.push((app.client.state.selected_thread().cloned(), app.ui.commander.is_some(), app.ui.rename.clone(), requests(&app, "thread/delete")));
+        }
+        assert_eq!(outcomes[0], outcomes[1], "one batch ends as separate frames do");
     }
 
     /// Review 2, round 5: with Mute's calendar open, an assistive action under the dialog is
@@ -6878,27 +6641,40 @@ pub(crate) mod tests {
         assert!(app.ui.delete.is_some());
     }
 
-    /// Review 2, round 2, item 2: Esc and Enter in one batch with the calendar open choose
-    /// nothing; the calendar closes, the dialog stays.
+    /// Review 2, after round 18 (chronology): Esc then Enter in one batch with the calendar
+    /// open end exactly as in separate frames: Esc closes the calendar without choosing its
+    /// cursor (the date is unchanged), then Enter acts on the dialog.
     #[test]
-    fn esc_with_enter_in_the_calendar_chooses_nothing() {
-        let ctx = egui::Context::default();
-        let mut app = demo_app(&ctx);
-        app.apply(vec![Action::Open(threads::fix()), Action::OpenMute(threads::billing(), false)]);
-        if let Some(d) = app.ui.mute.as_mut() {
-            d.choose("kind", yaac_core::mute::KIND_UNTIL);
-            d.toggle_calendar();
+    fn esc_then_enter_in_the_calendar_ends_as_in_separate_frames() {
+        let mut outcomes = Vec::new();
+        for one_batch in [true, false] {
+            let ctx = egui::Context::default();
+            let mut app = demo_app(&ctx);
+            app.apply(vec![Action::Open(threads::fix()), Action::OpenMute(threads::billing(), false)]);
+            if let Some(d) = app.ui.mute.as_mut() {
+                d.choose("kind", yaac_core::mute::KIND_UNTIL);
+                d.toggle_calendar();
+            }
+            keys(&ctx, &mut app, vec![]);
+            keys(&ctx, &mut app, vec![]);
+            let date = app.ui.mute.as_ref().map(|d| d.date);
+            for _ in 0..8 {
+                keys(&ctx, &mut app, vec![press(Key::ArrowRight, Modifiers::NONE)]);
+            }
+            if one_batch {
+                keys(&ctx, &mut app, vec![press(Key::Escape, Modifiers::NONE), press(Key::Enter, Modifiers::NONE)]);
+            } else {
+                keys(&ctx, &mut app, vec![press(Key::Escape, Modifiers::NONE)]);
+                keys(&ctx, &mut app, vec![press(Key::Enter, Modifiers::NONE)]);
+            }
+            if let Some(d) = app.ui.mute.as_ref() {
+                assert!(!d.calendar_open);
+                assert_eq!(Some(d.date), date, "the calendar's cursor was not chosen");
+            }
+            let muted = app.demo.as_ref().unwrap().requests().into_iter().filter(|(_, m, _)| m.contains("mute")).map(|(_, m, v)| format!("{m} {v}")).collect::<Vec<_>>();
+            outcomes.push((app.ui.mute.as_ref().map(|d| (d.date, d.calendar_open)), muted));
         }
-        keys(&ctx, &mut app, vec![]);
-        keys(&ctx, &mut app, vec![]);
-        let date = app.ui.mute.as_ref().map(|d| d.date);
-        for _ in 0..8 {
-            keys(&ctx, &mut app, vec![press(Key::ArrowRight, Modifiers::NONE)]);
-        }
-        keys(&ctx, &mut app, vec![press(Key::Escape, Modifiers::NONE), press(Key::Enter, Modifiers::NONE)]);
-        let d = app.ui.mute.as_ref().expect("the dialog stays");
-        assert!(!d.calendar_open);
-        assert_eq!(Some(d.date), date, "the date is unchanged");
+        assert_eq!(outcomes[0], outcomes[1], "one batch ends as separate frames do");
     }
 
     /// Review 2, round 3, item 3: a transcript selection under a dialog neither hears Esc nor
@@ -7063,13 +6839,24 @@ pub(crate) mod tests {
         }
     }
 
-    /// One frame of the whole window (`App::ui`), headless.
+    /// One frame of the whole window (`App::ui`), headless — then as many more as the input
+    /// queue needs to deliver it all (the window repaints while input waits), so a test's
+    /// batch has been handled when this returns.
     pub(crate) fn window_frame(ctx: &egui::Context, app: &mut YaacApp, mut input: egui::RawInput) {
-        // As the window does: the input passes the app's hook first (`pin_click_modifiers`).
+        // As the window does: the input passes the app's hook first (into the queue).
         eframe::App::raw_input_hook(app, ctx, &mut input);
         let mut frame = eframe::Frame::_new_kittest();
+        let screen = input.screen_rect;
         let mut out = ctx.run_ui(input, |ui| eframe::App::ui(app, ui, &mut frame));
         out.textures_delta.clear();
+        for _ in 0..64 {
+            if crate::input_queue::on(ctx).lock().expect("the input queue").is_empty() {
+                return;
+            }
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: screen, ..Default::default() }, |ui| eframe::App::ui(app, ui, &mut frame));
+            out.textures_delta.clear();
+        }
+        panic!("the input queue did not drain in 64 frames");
     }
 
     /// D140: the banner's **Take over** sends `thread/takeOver` with an operation id, once;

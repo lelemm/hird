@@ -1774,6 +1774,19 @@ pub(crate) fn end_pass(ctx: &egui::Context) {
             debug_assert!(g.requested.contains(id), "dialog {id:?} is painted but crate::app::Modal did not request it at the gate");
         }
     }
+    // The exit guard (owner, 2026-12-03): a pointer release on a dialog shown this pass arms
+    // its card; if the dialog has closed when the next press comes, within the double-click
+    // window, that press (and its release) is swallowed — a double-click's second click never
+    // lands on what was behind the dialog (`input_queue`).
+    if ctx.input(|i| i.pointer.primary_released()) {
+        let (t, window) = (ctx.input(|i| i.time), ctx.options(|o| o.input_options.max_double_click_delay));
+        let shown: Vec<String> = ctx.data(|d| d.get_temp::<Open>(open_key())).unwrap_or_default().into_iter().filter(|o| o.last == pass).map(|o| o.id).collect();
+        for id in shown {
+            if let Some(card) = part_rect(ctx, &id, "card") {
+                crate::input_queue::arm(ctx, id, card, t + window);
+            }
+        }
+    }
     let closed: Vec<Option<Id>> = ctx.data_mut(|d| {
         let open = d.get_temp_mut_or_default::<Open>(open_key());
         let (gone, kept): (Vec<_>, Vec<_>) = std::mem::take(open).into_iter().partition(|o| o.last < pass);
