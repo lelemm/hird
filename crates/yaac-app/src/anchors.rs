@@ -47,7 +47,7 @@ pub(crate) fn enabled() -> bool {
     ON.load(Ordering::Relaxed)
 }
 
-/// Forgets every anchor (a new scene).
+/// Starts a new frame or scene with no anchors from earlier painting.
 pub(crate) fn clear(ctx: &Context) {
     if enabled() {
         ctx.data_mut(|d| d.remove::<Map>(key()));
@@ -70,13 +70,17 @@ pub(crate) fn record_visible(ctx: &Context, view: Rect, id: impl Into<String>, a
     if !enabled() {
         return;
     }
-    let a = a.into();
-    if a.visual.intersects(view) {
-        // A row the scroll area cuts: only the painted part.
-        let clip = |r: Rect| Some(r.intersect(view)).filter(|r| r.width() > 0.0 && r.height() > 0.0);
-        let visual = a.visual.intersect(view);
-        record(ctx, id, Anchor { visual, hit: a.hit.and_then(clip), text: a.text.and_then(clip) });
+    if let Some(anchor) = clipped(a.into(), view) {
+        record(ctx, id, anchor);
     }
+}
+
+fn clipped(a: Anchor, view: Rect) -> Option<Anchor> {
+    let clip = |r: Rect| {
+        let visible = r.intersect(view);
+        (visible.is_positive() && visible.is_finite()).then_some(visible)
+    };
+    Some(Anchor { visual: clip(a.visual)?, hit: a.hit.and_then(clip), text: a.text.and_then(clip) })
 }
 
 /// Forgets every anchor whose id starts with `prefix` (a list redrawn this frame).
@@ -102,9 +106,11 @@ fn r(v: Rect, origin: egui::Pos2) -> Value {
 /// The file's content: `{scene, theme, viewport: [w, h], anchors: {id: {visual, hit?, text?}}}`,
 /// boxes `[x, y, w, h]` from `origin`.
 pub(crate) fn to_json(scene: &str, theme: &str, viewport: [f32; 2], origin: egui::Pos2, map: &BTreeMap<String, Anchor>) -> Value {
+    let clip = Rect::from_min_size(origin, egui::vec2(viewport[0], viewport[1]));
     let anchors: serde_json::Map<String, Value> = map
         .iter()
-        .map(|(id, a)| {
+        .filter_map(|(id, a)| {
+            let a = clipped(*a, clip)?;
             let mut o = serde_json::Map::new();
             o.insert("visual".into(), r(a.visual, origin));
             if let Some(h) = a.hit {
@@ -113,7 +119,7 @@ pub(crate) fn to_json(scene: &str, theme: &str, viewport: [f32; 2], origin: egui
             if let Some(t) = a.text {
                 o.insert("text".into(), r(t, origin));
             }
-            (id.clone(), Value::Object(o))
+            Some((id.clone(), Value::Object(o)))
         })
         .collect();
     json!({ "scene": scene, "theme": theme, "viewport": viewport, "anchors": anchors })
@@ -123,6 +129,29 @@ pub(crate) fn to_json(scene: &str, theme: &str, viewport: [f32; 2], origin: egui
 mod tests {
     use super::*;
     use egui::{pos2, vec2};
+
+    #[test]
+    fn fresh_frame_anchors_exclude_previous_widgets_and_zero_intersections() {
+        let ctx = Context::default();
+        enable(true);
+        let view = Rect::from_min_size(pos2(0.0, 0.0), vec2(50.0, 50.0));
+        let anchor = |left, width| Anchor {
+            visual: Rect::from_min_size(pos2(left, 0.0), vec2(width, 20.0)),
+            hit: None,
+            text: None,
+        };
+        record(&ctx, "stale", anchor(0.0, 20.0));
+        clear(&ctx);
+        record_visible(&ctx, view, "edge", anchor(50.0, 10.0));
+        record(&ctx, "outside-capture", anchor(75.0, 10.0));
+        record_visible(&ctx, view, "clipped", anchor(45.0, 20.0));
+        let snapshot = snapshot(&ctx);
+        assert!(!snapshot.contains_key("stale"));
+        assert!(!snapshot.contains_key("edge"));
+        let json = to_json("test", "light", [50.0, 50.0], view.min, &snapshot);
+        assert_eq!(json["anchors"].as_object().unwrap().len(), 1);
+        assert_eq!(json["anchors"]["clipped"]["visual"], serde_json::json!([45.0, 0.0, 5.0, 20.0]));
+    }
 
     #[test]
     fn the_file_keeps_ids_and_boxes_from_the_origin() {

@@ -1330,12 +1330,7 @@ pub(crate) fn take_scroll(ctx: &egui::Context, anchor: &str) -> Option<f32> {
 /// Records the part of `id`'s anchor inside `ui`'s clip rect: what a scroll area has scrolled
 /// out of view is not on screen (no anchor), and a row cut by its edge records what is painted.
 pub(crate) fn record_visible(ui: &Ui, id: impl Into<String>, a: impl Into<crate::anchors::Anchor>) {
-    let a = a.into();
-    let clip = ui.clip_rect();
-    if clip.intersects(a.visual) {
-        let text = a.text.map(|t| t.intersect(clip)).filter(|t| t.is_positive());
-        crate::anchors::record(ui.ctx(), id, crate::anchors::Anchor { visual: a.visual.intersect(clip), hit: a.hit.map(|h| h.intersect(clip)), text });
-    }
+    crate::anchors::record_visible(ui.ctx(), ui.clip_rect(), id, a);
 }
 
 /// A passive label's or panel's anchor: no `hit` (only interactive regions record one).
