@@ -61,6 +61,10 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("narrow-540-update", "caption-update"),
     ("narrow-360-update", "caption-update"),
     ("narrow-135-caption", "caption-wrap"),
+    ("feedback-1280-compaction", "context-compaction"),
+    ("feedback-960-compaction", "context-compaction"),
+    ("feedback-960-compaction@hover", "context-compaction"),
+    ("feedback-960-compaction@steps", "context-compaction"),
     ("feedback-1280-send-ready", "composer-send-ready"),
     ("feedback-1280-live-pill", "worker-states"),
     ("feedback-1920-request", "chat-width"),
@@ -144,6 +148,7 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     // 02 with one sidebar row hovered and another keyboard-focused (forced, as the state
     // sheets force them).
     ("02h", "orchestrator-states"),
+    ("03@from", "worker-sender"),
     ("03", "worker-side"),
     ("04", "blocked-worker"),
     ("05", "request-states"),
@@ -397,6 +402,7 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("83", "markdown-table"),
     ("84", "tool-open"),
     ("85", "silent-reasoning"),
+    ("86@agent-ref", "inline-agent-reference"),
     ("86", "markdown-parity"),
     ("86@link-hover", "markdown-link-hover"),
     ("86@link-keyboard", "markdown-link-keyboard"),
@@ -842,6 +848,52 @@ impl Shots {
     }
 }
 
+fn compaction_fixture(app: &mut YaacApp, scene: &str) {
+    use serde_json::json;
+    use yaac_protocol::{AgentMessageItem, InputPart, Item, ItemBody, ItemStatus, UserMessageItem};
+
+    setup(app, "03");
+    let key = threads::billing();
+    let make = |id: &str, turn: &str, body| Item {
+        id: id.into(), turn_id: turn.into(), status: ItemStatus::Completed,
+        started_at: None, completed_at: None, body,
+    };
+    let user = |text| ItemBody::UserMessage(UserMessageItem { parts: vec![InputPart::text(text)], op_id: None });
+    let prose = |text: &str| ItemBody::AgentMessage(AgentMessageItem { text: text.into() });
+    let wire = |value| serde_json::from_value(value).expect("fixture item body");
+    let boundary = || wire(json!({"kind":"notice","noticeKind":"compaction","text":"Context compacted"}));
+    let mut between = make("compact-between", "c1", boundary());
+    between.completed_at = Some(yaac_core::time::timestamp(STORY_NOW - 120));
+    let mut items = vec![
+        make("c-prompt-1", "c1", user("Check whether billing retries preserve the request ID.")),
+        make("c-status", "c1", wire(json!({"kind":"notice","noticeKind":"info","text":"Switched to review mode"}))),
+        make("c-empty", "c1", wire(json!({"kind":"toolCall","tool":"mcp","title":"Checked billing configuration"}))),
+        make("c-answer-1", "c1", prose("The existing retry keeps the same request ID.")),
+        between,
+        make("c-prompt-2", "c2", user("Add a test that exercises the second attempt.")),
+        make("c-output", "c2", wire(json!({"kind":"toolCall","tool":"command","title":"cargo test billing_retry","output":"1 passed"}))),
+        make("compact-mid", "c2", boundary()),
+        make("c-output-2", "c2", wire(json!({"kind":"toolCall","tool":"command","title":"cargo fmt --check","output":"Formatting is clean"}))),
+        make("c-answer-2", "c2", prose("The test exercises both attempts and confirms the same request ID.")),
+    ];
+    if scene.ends_with("@steps") {
+        items.truncate(5);
+    }
+    if scene.starts_with("feedback-1280") || scene.ends_with("@steps") {
+        app.ui.worked.toggle(&key, &"c1".into());
+    }
+    let transcript = app.client.state.transcripts.get_mut(&key).expect("billing fixture");
+    transcript.replace_all(items, transcript.revision + 1);
+    transcript.prompts = None;
+    for id in ["c-status", "c-empty", "compact-between", "compact-mid"] {
+        app.ui.expansion.lines.insert((key.clone(), id.into()));
+    }
+    app.ui.scroll_to = None;
+    app.ui.scroll_end = true;
+    app.ui.layout_size = scene_size(scene).map(Into::into);
+    app.ui.timeline.force_hover = scene.ends_with("@hover").then_some(1);
+}
+
 pub(crate) fn setup(app: &mut YaacApp, id: &str) {
     if let Some((_, variant)) = id.strip_prefix("narrow-").and_then(|rest| rest.split_once('-')) {
         let base = match variant {
@@ -907,6 +959,36 @@ pub(crate) fn setup(app: &mut YaacApp, id: &str) {
         }
         return;
     }
+    if id == "03@from" {
+        setup(app, "03");
+        let worker = threads::billing();
+        app.ui.expansion.toggle_file(&worker, &"b3".into(), 0);
+        app.ui.scroll_to = Some("b1".into());
+        app.ui.scroll_end = false;
+        return;
+    }
+
+    if id == "86@agent-ref" {
+        setup(app, "86");
+        let worker = threads::billing();
+        let named = yaac_core::ThreadKey::new(worker.target.clone(), "yaac-01234567-89ab-cdef-0123-456789abcdef");
+        if let Some(mut summary) = app.client.state.summary(&worker).cloned() {
+            summary.id = named.thread.clone();
+            app.client.state.upsert_summary(&named.target, summary);
+        }
+        let item_id = yaac_protocol::ItemId::from("u5");
+        if let Some(transcript) = app.client.state.transcripts.get_mut(&threads::users())
+            && let Some(mut item) = transcript.item(&item_id).cloned()
+            && let yaac_protocol::ItemBody::AgentMessage(message) = &mut item.body
+        {
+            message.text = format!("Check {} for the migration results.
+
+{}", named.address(), message.text);
+            transcript.upsert(item, transcript.revision + 1);
+        }
+        return;
+    }
+
     if id == "feedback-1280-send-ready" {
         setup(app, "03");
         let key = threads::billing();
@@ -920,6 +1002,10 @@ pub(crate) fn setup(app: &mut YaacApp, id: &str) {
         setup(app, "02");
         live_pill_notifications(app);
         app.ui.layout_size = scene_size(id).map(Into::into);
+        return;
+    }
+    if matches!(id, "feedback-960-compaction" | "feedback-1280-compaction" | "feedback-960-compaction@hover" | "feedback-960-compaction@steps") {
+        compaction_fixture(app, id);
         return;
     }
     if let Some((_, case)) = id.strip_prefix("feedback-").and_then(|scene| scene.split_once('-')) {

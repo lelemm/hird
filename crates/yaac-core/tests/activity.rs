@@ -34,6 +34,7 @@ fn shape(c: &yaac_core::client::Client, key: &ThreadKey, e: &Expansion) -> Vec<S
                 format!("changes[{} +{} −{}{}]", totals.text(), totals.added, totals.removed, if expanded { " open" } else { "" })
             }
             Block::Copy { worker, item } => format!("copy[{worker}/{item}]"),
+            Block::Compaction { .. } => "compaction".to_owned(),
             Block::Worked { text, .. } => format!("worked[{text}]"),
         })
         .collect()

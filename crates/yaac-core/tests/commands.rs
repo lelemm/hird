@@ -333,7 +333,11 @@ fn expand_and_collapse_all_tool_lines() {
     let blocks = yaac_core::activity::blocks(&c.state, &map, &k, &e);
     assert!(!blocks.iter().any(|b| matches!(b, yaac_core::activity::Block::Folded { .. })));
     let lines: Vec<_> = blocks.iter().filter_map(|b| if let yaac_core::activity::Block::Run { lines } = b { Some(lines) } else { None }).flatten().filter(|l| l.diff.is_none()).collect();
-    assert!(!lines.is_empty() && lines.iter().all(|l| l.expanded));
+    let transcript = &c.state.transcripts[&k];
+    let (can_open, passive): (Vec<_>, Vec<_>) = lines.into_iter().partition(|line|
+        yaac_core::activity::holds(&transcript.items()[line.index], line).is_some());
+    assert!(!can_open.is_empty() && can_open.iter().all(|line| line.expanded));
+    assert!(!passive.is_empty() && passive.iter().all(|line| !line.expanded));
     yaac_core::activity::collapse_all(&c.state, &k, &mut e);
     assert_eq!(e, yaac_core::activity::Expansion::default());
 }

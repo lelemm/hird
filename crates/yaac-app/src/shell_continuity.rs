@@ -707,7 +707,8 @@ fn shell_keyboard_sweep_keeps_tab_stops_inside_their_clips() {
         "narrow-720x480-notices,narrow-540x480-attachments,narrow-360x480-attachments,",
         "narrow-360x480-settings-targets,narrow-540x600-question,narrow-720x480-dialog,",
         "narrow-720x600-providers,narrow-540x600-large-paste,narrow-360x600-budget,narrow-540x600-command,",
-        "narrow-720x600-drawer,narrow-999-drawer,narrow-1000-inline",
+        "narrow-720x600-drawer,narrow-999-drawer,narrow-1000-inline,",
+        "feedback-960-compaction@steps,feedback-960-compaction",
     );
     let scenes = std::env::var("YAAC_KEYBOARD_SWEEP").unwrap_or_else(|_| default.to_owned());
     let mut clipped = Vec::new();
@@ -1154,6 +1155,48 @@ fn narrow_attachment_scroll_reaches_the_last_row_without_moving_the_composer_edi
 }
 
 #[test]
+fn shell_inline_agent_names_have_a_logo_at_the_start_of_the_same_hit() {
+    let cases: &[(&str, &[&str])] = &[
+        ("02", &["transcript.row.o3.agent.0", "transcript.agent.o4.from", "transcript.card.r-index.originLink"]),
+        ("03@from", &["transcript.agent.b1.from"]),
+        ("25", &["transcript.card.r-index.originLink"]),
+        ("86@agent-ref", &["transcript.agent.prose.4.0.0.0.6"]),
+        ("90", &["transcript.row.ac3.agent.0", "transcript.row.ac7.agent.0", "transcript.row.ac7.agent.1"]),
+        ("91", &["transcript.agent.ac4.call.0", "transcript.agent.ac5.call.0"]),
+        ("93", &["transcript.row.ua3.agent.0", "transcript.agent.ua3.call.0"]),
+    ];
+    for theme in [crate::theme::ThemeChoice::Dark, crate::theme::ThemeChoice::Light] {
+        for (scene, required) in cases {
+            let ctx = egui::Context::default();
+            let mut app = app(&ctx);
+            crate::screenshot::setup(&mut app, scene);
+            app.ui.theme = theme;
+            for _ in 0..8 {
+                app.pump_demo();
+                settle(&ctx, &mut app);
+            }
+            let snapshot = anchors::snapshot(&ctx);
+            for id in *required {
+                assert!(snapshot.contains_key(*id), "{scene} did not paint {id}");
+            }
+            for (id, name) in snapshot.iter().filter(|(id, _)| {
+                (id.starts_with("transcript.agent.") || id.starts_with("transcript.row.") && id.contains(".agent.") || id.ends_with(".originLink"))
+                    && !id.ends_with(".logo")
+            }) {
+                let logo = snapshot.get(&format!("{id}.logo")).expect("each inline identity has a logo").visual;
+                let ink = name.text.expect("text of the agent's name");
+                assert_eq!(logo.width(), yaac_core::design::text::UI.size);
+                assert!(ink.left() - logo.right() >= yaac_core::design::space::XS - 0.05, "{scene} {id}");
+                assert!(name.visual.contains_rect(logo), "{id} logo outside the name plate");
+                if let Some(hit) = name.hit {
+                    assert!(hit.contains_rect(logo), "{id} logo outside its link");
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn narrow_pane_cards_notices_and_attachments_stay_in_their_own_regions() {
     const SCENES: &[&str] = &[
         "01", "01e", "02", "02f", "04", "05", "05@answered", "05@choices", "05@elsewhere",
@@ -1347,6 +1390,89 @@ fn narrow_header_details_keep_budget_continue_reachable() {
     assert_eq!(since(&app, before).iter().filter(|action| {
         matches!(action, Action::ContinueBudget(address) if address == &root)
     }).count(), 1);
+}
+
+#[test]
+fn shell_compaction_boundaries_are_passive_and_status_rows_have_no_tab_stop() {
+    let ctx = egui::Context::default();
+    let mut app = app(&ctx);
+    crate::screenshot::setup(&mut app, "feedback-960-compaction@steps");
+    for _ in 0..8 { narrow_frame(&ctx, &mut app, vec![]); }
+    let passive = ["transcript.row.c-status", "transcript.row.c-empty", "transcript.compaction.compact-between"];
+    let snapshot = anchors::snapshot(&ctx);
+    let rects: Vec<Rect> = passive.iter().map(|id| {
+        let anchor = &snapshot[*id];
+        assert!(anchor.hit.is_none(), "{id} offers a hit");
+        anchor.visual
+    }).collect();
+    let divider = &snapshot[passive[2]];
+    let caption = divider.text.expect("divider caption");
+    assert_eq!(divider.visual.height(), 48.0);
+    assert!((caption.center().x - divider.visual.center().x).abs() < 0.05);
+    assert!((caption.center().y - divider.visual.center().y).abs() < 0.05);
+    assert!(snapshot.contains_key("timeline.compaction.compact-between"));
+    let mut seen = std::collections::HashSet::new();
+    for _ in 0..160 {
+        narrow_key(&ctx, &mut app, Key::Tab, Modifiers::NONE);
+        let Some(id) = ctx.memory(|m| m.focused()) else { continue };
+        if !seen.insert(id) { break; }
+        let response = ctx.read_response(id).expect("the focused control");
+        assert!(rects.iter().all(|rect| rect.center().distance(response.rect.center()) > 1.0),
+            "keyboard focused a passive row: {response:?}");
+    }
+    assert!(seen.len() > 6);
+}
+
+#[test]
+fn shell_compaction_markers_show_the_boundary_tooltip_and_jump_to_the_exact_item() {
+    let ctx = egui::Context::default();
+    let mut app = app(&ctx);
+    crate::screenshot::setup(&mut app, "feedback-960-compaction");
+    let key = threads::billing();
+    let t = app.client.state.transcripts.get_mut(&key).unwrap();
+    let mut last = t.item(&"c-answer-2".into()).unwrap().clone();
+    let yaac_protocol::ItemBody::AgentMessage(message) = &mut last.body else { unreachable!() };
+    message.text = (1..=30).map(|i| format!("Paragraph {i} beneath the compaction.\n\n")).collect::<String>();
+    t.upsert(last, t.revision + 1);
+    for _ in 0..12 { narrow_frame(&ctx, &mut app, vec![]); }
+    let target = "transcript.compaction.compact-between";
+    let marker = "timeline.compaction.compact-between";
+    let snapshot = anchors::snapshot(&ctx);
+    assert!(!snapshot.contains_key(target), "boundary starts above the viewport");
+    assert!(!snapshot.contains_key("timeline.tooltip"));
+    assert_eq!(snapshot[marker].visual.size(), vec2(5.0, 3.0));
+    let at = snapshot[marker].visual.center();
+    let mut input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, crate::DESKTOP_MIN_INNER_SIZE.into())),
+        events: vec![Event::PointerMoved(at)], ..Default::default() };
+    eframe::App::raw_input_hook(&mut app, &ctx, &mut input);
+    let mut frame = eframe::Frame::_new_kittest();
+    let mut hovered = ctx.run_ui(input, |ui| eframe::App::ui(&mut app, ui, &mut frame));
+    hovered.textures_delta.clear();
+    let hover = anchors::snapshot(&ctx);
+    let tooltip = hover["timeline.tooltip"].visual;
+    assert!(hovered.shapes.iter().any(|shape| matches!(&shape.shape, egui::epaint::Shape::Text(text)
+        if text.galley.text() == "Context compacted" && tooltip.contains(text.visual_bounding_rect().center()))));
+    assert!(hover["timeline.tooltip"].hit.is_none());
+    assert!(anchors::foreground(&ctx).unregistered.is_empty());
+
+    narrow_click(&ctx, &mut app, at);
+    let option = "menu.item.timeline.prompt.compact-between";
+    if drawn(&ctx, option) {
+        assert!(!drawn(&ctx, target), "opening a dense cell does not navigate");
+        narrow_click(&ctx, &mut app, hit(&ctx, option).center());
+    }
+    for _ in 0..10 { narrow_frame(&ctx, &mut app, vec![]); }
+    let after = anchors::snapshot(&ctx);
+    let boundary = after[target].visual;
+    assert_eq!(boundary.height(), 48.0, "the entire boundary was revealed");
+    let caption = after[target].text.expect("the boundary's caption");
+    assert_eq!(boundary.center(), caption.center());
+    assert!(anchors::regions(&ctx)["chat"].contains_rect(boundary));
+    assert!(after["timeline.compaction.compact-mid"].visual.top() > after[marker].visual.top());
+
+    // Alt+PageDown continues to the next prompt; boundaries do not enter the turn index.
+    crate::timeline::go(&mut app, &key, true);
+    assert_eq!(app.ui.timeline.go_to, Some("c-prompt-2".into()));
 }
 
 #[test]
