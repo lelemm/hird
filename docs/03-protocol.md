@@ -614,6 +614,24 @@ Live updates arrive as `thread/event` notifications:
 size threshold — so a fast-talking model does not become thousands of tiny frames, and every
 client sees the same numbering.
 
+### Family archive and restore
+
+The optional `threadFamilyRetention` capability covers Archive and Restore.
+`thread/familyForecast` reads verified local membership, the native scope of each
+member, blockers, and remote edges for the hub to verify. It does not publish
+hidden or memoized threads. The hub assembles and retains a digest of the review.
+The window uses `hub/thread/familyForecast` or `hub/thread/familyBulkForecast`, then
+`hub/thread/familyApply` with the digest and a unique acceptance id. The window may
+read `hub/housekeeping/status`. Updates and the most recent retained result are
+also delivered through `hub/housekeeping/result` and `hub/hello`.
+
+The coordinator journals reserve, renew, native apply and release commands with
+distinct operation ids. These commands are hub-to-daemon only. The daemon keeps
+its reservation and native intent in its state home and reads back the exact scope
+after `thread/familyApply`. If the reply is lost, `housekeeping/status` can reconcile
+an existing command by operation id. A missing record or reply does not establish
+success. Neither peer repeats a native call to settle uncertainty.
+
 ## Journal and replay
 
 **Decided:** nothing a thread produces is lost because the host was away.

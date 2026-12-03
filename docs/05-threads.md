@@ -257,8 +257,9 @@ when the mark arrives. A thread gone from its target loses it. It is not *Needs 
 
 ### Archive and delete follow the family
 
-P498 is **Confirmed (owner, 2026-12-03)**. The family-wide actions and confirmations
-are pending implementation. The rule covers the parent and all verified descendants,
+P498 is **Confirmed (owner, 2026-12-03)**. Archive and Restore review and apply
+the family when the hub and all its targets support the operation. Coordinated
+Delete is a later cut. The rule covers the parent and all verified descendants,
 including harness subagents. The confirmation names the worker count. A running or
 waiting member, or a question or approval that needs the user, blocks the family.
 A reference in a fork is not an ownership edge. Restoring the parent restores the
@@ -278,13 +279,22 @@ and observable outside opens immediately before each archive or restore call.
 Read back identity, ancestry and archive state for each member afterwards. An
 unexpected or uncertain observation stops the family and leaves its journaled
 partial result. A terminal or another app can still open a session outside
-YAAC's reservation between the check and the call.
+YAAC's reservation between the check and the call. The hub finishes the operation
+if the confirming window closes. A later window can see the latest durable result,
+including a stopped or unresolved operation. Checking its status never repeats a
+native action.
 
 For **P549** (Proposed), a loaded Codex session that reports idle is eligible
 after YAAC releases its own subscription and fences its views and work. An
 active or unknown state blocks. The supported native loaded-session listing
 does not distinguish a cached session with no subscriber from an idle session
 another native client has subscribed to.
+
+A family or bulk archive checks the store and journal volumes before each native
+step. A direct action on a verified singleton uses the single-thread allowance.
+After a call it checks both the step and cumulative store growth against the
+allowances. Nonempty results report
+store growth and explain that the native files may need compaction to shrink.
 
 P548 applies the same observable protections before each native Delete, with
 durable admission closure and one member at a time where the harness allows it.

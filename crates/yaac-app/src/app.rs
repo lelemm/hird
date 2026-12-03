@@ -648,6 +648,7 @@ pub(crate) enum Action {
     /// Open the Mute dialog (`true`: "Change…", prefilled with the current mute).
     OpenMute(ThreadKey, bool),
     Unarchive(ThreadKey),
+    ConfirmFamilyArchive,
     /// Ask before archiving (D111).
     OpenArchive(ThreadKey),
     /// Ask before deleting (D110).
@@ -1922,10 +1923,22 @@ impl YaacApp {
                     });
                     self.ui.menu = None;
                 }
-                Action::Unarchive(k) => self.client.unarchive(&k),
-                Action::OpenArchive(k) => {
-                    self.ui.archive = yaac_core::thread_menu::ArchiveDialog::new(&self.client.state, &k);
+                Action::Unarchive(k) => {
+                    if !self.client.review_family_archive(&k, yaac_protocol::ThreadFamilyAction::Restore) {
+                        self.client.unarchive(&k);
+                    }
                     self.ui.menu = None;
+                }
+                Action::OpenArchive(k) => {
+                    if !self.client.review_family_archive(&k, yaac_protocol::ThreadFamilyAction::Archive) {
+                        self.ui.archive = yaac_core::thread_menu::ArchiveDialog::new(&self.client.state, &k);
+                    }
+                    self.ui.menu = None;
+                }
+                Action::ConfirmFamilyArchive => {
+                    let bulk = self.client.family_archive_review.as_ref().is_some_and(|review| review.bulk);
+                    self.client.confirm_family_archive();
+                    if bulk && self.client.family_archive_review.is_none() { self.ui.list_sel.clear(); }
                 }
                 Action::OpenDelete(k) => {
                     self.ui.delete = yaac_core::thread_menu::DeleteDialog::new(&self.client.state, &k);
@@ -1958,8 +1971,10 @@ impl YaacApp {
                     self.ui.archive = None;
                 }
                 Action::OpenBulkArchive(keys) => {
-                    let now = self.now();
-                    self.ui.bulk_archive = Some(yaac_core::bulk::BulkArchiveDialog::new(&self.client.state, &keys, now));
+                    if !self.client.review_bulk_family_archive(&keys) {
+                        let now = self.now();
+                        self.ui.bulk_archive = Some(yaac_core::bulk::BulkArchiveDialog::new(&self.client.state, &keys, now));
+                    }
                     self.ui.menu = None;
                 }
                 Action::BulkArchive(keys) => {
@@ -3169,7 +3184,8 @@ impl YaacApp {
             }
         }
         let mut actions = Vec::new();
-        if self.ui.ultrafast_confirm.is_some() {
+        let family_dialog = self.client.family_archive_review.is_some() || self.client.family_archive_report.is_some();
+        if !family_dialog && self.ui.ultrafast_confirm.is_some() {
             let escape = ctx.input_mut(|i| {
                 i.consume_key(egui::Modifiers::NONE, Key::Enter);
                 i.consume_key(egui::Modifiers::CTRL, Key::Enter);
@@ -3178,7 +3194,7 @@ impl YaacApp {
             if escape {
                 self.ui.ultrafast_confirm = None;
             }
-        } else if !self.images.is_open() {
+        } else if !family_dialog && !self.images.is_open() {
             self.keyboard(&ctx, &mut actions);
         }
         let map = AttentionMap::compute(&self.client.state);
@@ -3264,6 +3280,10 @@ impl YaacApp {
         }
         if self.client.poll_create_pr() {
             ctx.request_repaint();
+        }
+        if family_dialog {
+            actions.clear();
+            crate::dialogs::family_archive(&ctx, self, &mut actions);
         }
         self.apply(actions);
         self.persist_prefs();
@@ -4474,6 +4494,43 @@ pub(crate) mod tests {
         let n = hub.requests().len();
         keys(&ctx, &mut app, vec![]);
         assert!(hub.requests()[n..].iter().all(|(_, m, _)| m != "thread/archive"));
+    }
+
+    #[test]
+    fn the_family_archive_dialog_names_the_count_and_only_its_focused_primary_submits_the_review() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        let hub = app.demo.clone().unwrap();
+        let applies = || hub.requests().into_iter().filter(|(_, method, _)|
+            method == yaac_protocol::attach::names::THREAD_FAMILY_APPLY).map(|(_, _, params)| params).collect::<Vec<_>>();
+        let root = threads::orchestrator();
+        app.client.state.hub.thread_family_retention = true;
+        app.apply(vec![Action::OpenArchive(root.clone())]);
+        assert!(hub.requests().into_iter().any(|(_, method, params)|
+            method == yaac_protocol::attach::names::THREAD_FAMILY_FORECAST
+            && params["root"] == root.address().as_str() && params["action"] == "archive"));
+        assert!(applies().is_empty());
+        crate::screenshot::family_archive_demo(&mut app, true);
+        let review = app.client.family_archive_review.as_ref().unwrap().dialog(|_| "Fixture target".into());
+        assert_eq!(review.title, "Archive “Migration coordinator” and its 2 workers?");
+        assert!(review.body.contains("This worker has an approval waiting for you."));
+        assert_eq!(review.confirm, None);
+        keys(&ctx, &mut app, vec![]);
+        keys(&ctx, &mut app, vec![press(Key::Enter, Modifiers::NONE)]);
+        assert!(applies().is_empty());
+        assert!(hub.requests().into_iter().all(|(_, method, _)| method != "request/respond"));
+        crate::screenshot::family_archive_demo(&mut app, false);
+        keys(&ctx, &mut app, vec![]);
+        keys(&ctx, &mut app, vec![press(Key::Enter, Modifiers::NONE)]);
+        assert!(applies().is_empty());
+        crate::screenshot::family_archive_demo(&mut app, false);
+        keys(&ctx, &mut app, vec![]);
+        keys(&ctx, &mut app, vec![press(Key::Tab, Modifiers::NONE)]);
+        keys(&ctx, &mut app, vec![press(Key::Space, Modifiers::NONE)]);
+        let sent = applies();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0]["planDigest"], "demo");
+        assert!(sent[0]["opId"].is_string() && sent[0]["cleanupId"].is_string());
     }
 
     /// Press on `from`, move in steps to `to`, release there: one frame per event.

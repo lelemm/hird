@@ -149,6 +149,8 @@ enum Call {
     Fork { target: TargetId },
     /// `thread/delete`.
     Delete(ThreadKey),
+    FamilyArchiveReview(i64),
+    FamilyArchiveStatus(String),
     /// `thread/takeOver` (D140).
     TakeOver(ThreadKey),
     Compact { key: ThreadKey, command: Option<String> },
@@ -314,6 +316,9 @@ pub struct Client {
     warm: Vec<ThreadKey>,
     /// Errors that have not been dismissed.
     pub errors: Vec<ClientError>,
+    pub family_archive_review: Option<crate::family_archive::FamilyArchiveReview>,
+    pub family_archive_report: Option<crate::family_archive::FamilyArchiveReport>,
+    dismissed_family_archive: Option<String>,
     next_error: u64,
     /// The composer’s most recent file lookup.
     pub composer_files: Option<ComposerFiles>,
@@ -439,6 +444,9 @@ impl Client {
             next_error: 0,
             mode_results: HashMap::new(),
             composer_files: None,
+            family_archive_review: None,
+            family_archive_report: None,
+            dismissed_family_archive: None,
             image_previews: Vec::new(),
             image_preview_supported: true,
             image_chunks: Vec::new(),
@@ -1186,6 +1194,12 @@ impl Client {
 
     fn on_result(&mut self, call: Call, result: Value) {
         match call {
+            Call::FamilyArchiveReview(request_id) => {
+                if let Some(review) = self.family_archive_review.as_mut().filter(|r| r.request_id == request_id) {
+                    review.result = Some(serde_json::from_value(result).map_err(|_| "The hub returned an invalid family review.".into()));
+                }
+            }
+            Call::FamilyArchiveStatus(cleanup_id) => self.finish_family_archive_status(&cleanup_id, result),
             Call::ImportTheme(_) | Call::ImportBlobBegin { .. } | Call::ImportBlobStep(_) | Call::ImportBlobEnd { .. }
             | Call::ImportFont(_) | Call::FontsList | Call::FontRead { .. } => self.on_import_result(call, result),
             Call::Hello => {
@@ -1208,6 +1222,17 @@ impl Client {
                 }
                 let resumed = std::mem::take(&mut self.state.hub.reconnecting);
                 self.state.hub.attached = true;
+                self.state.hub.thread_family_retention = hello.thread_family_retention == Some(true);
+                if self.family_archive_report.is_none()
+                    && let Some(pending) = hello.latest_family_retention
+                    && self.dismissed_family_archive.as_ref() != Some(&pending.cleanup_id) {
+                    self.family_archive_report = Some(crate::family_archive::FamilyArchiveReport {
+                        cleanup_id: pending.cleanup_id, members: pending.members, result: Some(pending.result), error: None,
+                    });
+                }
+                if let Some(report) = &self.family_archive_report {
+                    self.check_family_archive(report.cleanup_id.clone());
+                }
                 if let Some(device) = self.browser_device {
                     self.browser_host_update(attach::BrowserHostUpdate::Register { device });
                 }
@@ -1766,6 +1791,16 @@ impl Client {
             self.state.hub.index_pending.remove(target);
         }
         match call {
+            Call::FamilyArchiveReview(request_id) => {
+                if let Some(review) = self.family_archive_review.as_mut().filter(|r| r.request_id == request_id) {
+                    review.result = Some(Err(error.message.clone()));
+                }
+            }
+            Call::FamilyArchiveStatus(cleanup_id) => {
+                if let Some(report) = self.family_archive_report.as_mut().filter(|r| r.cleanup_id == cleanup_id) {
+                    report.error = Some(error.message.clone());
+                }
+            }
             Call::ImportTheme(_) | Call::ImportBlobBegin { .. } | Call::ImportBlobStep(_) | Call::ImportBlobEnd { .. }
             | Call::ImportFont(_) | Call::FontsList | Call::FontRead { .. } => self.on_import_error(call, error),
             Call::HistoryTail { read, .. } => self.on_error(*read, error),
@@ -2102,6 +2137,12 @@ impl Client {
     }
 
     fn on_notification(&mut self, method: &str, params: Value) {
+        if method == attach::names::HOUSEKEEPING_RESULT {
+            if let Ok(update) = serde_json::from_value::<attach::HubThreadFamilyUpdate>(params) {
+                self.apply_family_archive_status(&update.cleanup_id, update.result);
+            }
+            return;
+        }
         if method == "hub/modeChange/result" {
             if let (Some(target), Some(thread), Some(error)) = (params["target"].as_str(), params["thread"].as_str(), params["error"].as_str()) {
                 self.error(None, format!("Mode change for {target}/{thread}: {error}"));
@@ -3062,6 +3103,79 @@ impl Client {
     /// Mute until a moment (seconds since the epoch); `None` for no end.
     pub fn mute_until(&mut self, key: &ThreadKey, until: Option<i64>) {
         self.set_view(key, crate::state::ViewPatch { muted: Some(true), muted_until: Some(until), ..Default::default() });
+    }
+
+    /// Request a read-only family review from the current coordinating hub.
+    pub fn review_family_archive(&mut self, key: &ThreadKey, action: yaac_protocol::ThreadFamilyAction) -> bool {
+        if !self.state.hub.thread_family_retention { return false }
+        let Some(summary) = self.state.summary(key) else { return false };
+        let selection = yaac_protocol::ThreadFamilyForecastParams { root: key.address(), action };
+        let request_id = self.next_id;
+        self.family_archive_review = Some(crate::family_archive::FamilyArchiveReview {
+            request_id, selection: selection.clone(), root_title: summary.title.clone(), bulk: false, result: None,
+        });
+        let params = serde_json::to_value(&selection).unwrap_or_default();
+        self.request(attach::names::THREAD_FAMILY_FORECAST, params, Call::FamilyArchiveReview(request_id));
+        true
+    }
+
+    /// Review a bulk archive as one guarded operation.
+    pub fn review_bulk_family_archive(&mut self, keys: &[ThreadKey]) -> bool {
+        if !self.state.hub.thread_family_retention { return false }
+        let roots: BTreeSet<_> = keys.iter().map(ThreadKey::address).collect();
+        let Some(root) = roots.first().cloned() else { return true };
+        let selection = yaac_protocol::ThreadFamilyForecastParams { root, action: yaac_protocol::ThreadFamilyAction::Archive };
+        let request_id = self.next_id;
+        self.family_archive_review = Some(crate::family_archive::FamilyArchiveReview {
+            request_id, selection, root_title: String::new(), bulk: true, result: None,
+        });
+        self.request(attach::names::THREAD_FAMILY_BULK_FORECAST, json!({ "roots": roots }), Call::FamilyArchiveReview(request_id));
+        true
+    }
+
+    /// Accept only the plan whose exact scope was displayed and approved.
+    pub fn confirm_family_archive(&mut self) {
+        let Some(review) = self.family_archive_review.as_ref() else { return };
+        let Some(Ok(forecast)) = review.result.as_ref() else { return };
+        let Some(digest) = forecast.digest.clone() else { return };
+        let members = forecast.members.clone();
+        let cleanup_id = self.op_id().to_string();
+        let params = attach::HubThreadFamilyApplyParams { op_id: self.op_id(), cleanup_id: cleanup_id.clone(), plan_digest: digest };
+        self.family_archive_review = None;
+        self.family_archive_report = Some(crate::family_archive::FamilyArchiveReport {
+            cleanup_id: cleanup_id.clone(), members, result: None, error: None,
+        });
+        self.request(attach::names::THREAD_FAMILY_APPLY, serde_json::to_value(params).unwrap_or_default(), Call::FamilyArchiveStatus(cleanup_id));
+    }
+
+    /// Read an operation's current status. This never submits a mutation again.
+    pub fn check_family_archive(&mut self, cleanup_id: String) {
+        self.request(attach::names::HOUSEKEEPING_STATUS, json!({ "cleanupId": cleanup_id }), Call::FamilyArchiveStatus(cleanup_id));
+    }
+
+    pub fn close_family_archive_report(&mut self) {
+        if let Some(report) = self.family_archive_report.take() {
+            self.dismissed_family_archive = Some(report.cleanup_id);
+        }
+    }
+
+    fn finish_family_archive_status(&mut self, cleanup_id: &str, result: Value) {
+        if let Ok(result) = serde_json::from_value::<yaac_protocol::HousekeepingStatusResult>(result) {
+            self.apply_family_archive_status(cleanup_id, result);
+        }
+    }
+
+    fn apply_family_archive_status(&mut self, cleanup_id: &str, result: yaac_protocol::HousekeepingStatusResult) {
+        if let Some(report) = self.family_archive_report.as_mut().filter(|r| r.cleanup_id == cleanup_id) {
+            if report.result.as_ref().is_some_and(|old| matches!(old.status,
+                yaac_protocol::ThreadFamilyStatus::Complete | yaac_protocol::ThreadFamilyStatus::Stopped))
+                && result.status == yaac_protocol::ThreadFamilyStatus::Running
+            {
+                return;
+            }
+            report.result = Some(result);
+            report.error = None;
+        }
     }
 
     /// Archive a thread (`thread/archive`, under `threadArchive`). An archived thread is

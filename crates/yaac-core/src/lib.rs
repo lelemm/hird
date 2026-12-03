@@ -78,6 +78,7 @@ pub mod voice;
 pub mod voice_call;
 pub mod voice_language;
 pub mod worker_family;
+pub mod family_archive;
 pub mod workflow;
 
 pub use key::ThreadKey;

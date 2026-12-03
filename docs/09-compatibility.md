@@ -55,6 +55,15 @@ Still once per connection, in the handshake, and never on packets.
   hash of each build's whole current schema, because two builds that speak the same version
   may legitimately differ by an optional field one of them added later.
 
+`threadFamilyRetention` is an optional negotiated feature for family Archive and
+Restore. A new hub never sends family methods to a daemon that omitted it. Its
+review names an unverified participant and keeps that family unchanged. An older
+hub can still send the legacy single-thread archive and unarchive methods to a
+new daemon. The new daemon verifies that those calls cannot change other family
+members and refuses a multi-member or ambiguous scope. No build or provider kind
+substitutes for either verification. Hub and window support for the review is
+advertised separately on `hub/hello`.
+
 ### The frozen core
 
 A small part of the protocol can never change, because it is what makes negotiation and upgrade
