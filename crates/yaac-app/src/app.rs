@@ -4598,6 +4598,31 @@ pub(crate) mod tests {
         assert_eq!(app.client.state.selected_thread(), Some(&threads::users()));
     }
 
+    /// A sidebar row's menu, opened by a right-click at the click point, is driven by the keys
+    /// (the shared menu keyboard): Down twice from the top is Rename, Enter opens it; Esc on a
+    /// menu closes it without acting.
+    #[test]
+    fn a_row_menu_opened_by_right_click_runs_rename_from_the_keyboard() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        app.apply(vec![Action::Open(threads::fix())]);
+        for _ in 0..3 {
+            keys(&ctx, &mut app, vec![]);
+        }
+        let ci = threads::ci();
+        click_row(&ctx, &mut app, &ci, egui::PointerButton::Secondary, Modifiers::NONE);
+        assert_eq!(app.ui.menu, Some(Menu::Context(ci.clone())));
+        keys(&ctx, &mut app, vec![press(Key::Escape, Modifiers::NONE)]);
+        keys(&ctx, &mut app, vec![]);
+        assert_eq!(app.ui.menu, None, "Esc closes the menu");
+        assert!(app.ui.rename.is_none());
+        click_row(&ctx, &mut app, &ci, egui::PointerButton::Secondary, Modifiers::NONE);
+        keys(&ctx, &mut app, vec![press(Key::ArrowDown, Modifiers::NONE)]);
+        keys(&ctx, &mut app, vec![press(Key::ArrowDown, Modifiers::NONE)]);
+        keys(&ctx, &mut app, vec![press(Key::Enter, Modifiers::NONE)]);
+        assert_eq!(app.ui.rename.as_ref().map(|(k, _)| k), Some(&ci), "Rename for CI integration");
+    }
+
     #[test]
     fn settings_keyboard_records_flags_a_conflict_and_replaces() {
         use yaac_core::commands::Cmd;
