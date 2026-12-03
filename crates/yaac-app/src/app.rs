@@ -6282,6 +6282,35 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn discovery_aggregate_is_keyboard_operable_in_the_minimum_strip() {
+        let ctx = egui::Context::default();
+        let mut app = discovery_scene(&ctx);
+        let frame = |app: &mut YaacApp, events| {
+            full_pass(&ctx, app, egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, crate::DESKTOP_MIN_INNER_SIZE.into())),
+                events, ..Default::default()
+            });
+        };
+        frame(&mut app, vec![]);
+        crate::ux_side::request_scroll(&ctx, "strip.scroll", 560.0);
+        frame(&mut app, vec![]);
+        frame(&mut app, vec![]);
+        let anchor = "sidebar.group.discovered-projects";
+        let hit = discovery_hit(&ctx, anchor);
+        assert_eq!(hit.width(), 32.0);
+        assert_eq!(hit.height(), 32.0);
+        assert_eq!(hit.left(), 8.0);
+        let hidden = ThreadKey::new("devbox", "scratch-idle-0");
+        assert!(!app.ui.sidebar_discovery.projects_open);
+        assert!(!crate::commander::sidebar_order(&app).contains(&hidden));
+        ctx.memory_mut(|memory| memory.request_focus(egui::Id::unique(anchor)));
+        frame(&mut app, vec![press(Key::Space, Modifiers::NONE)]);
+        frame(&mut app, vec![]);
+        assert!(app.ui.sidebar_discovery.projects_open);
+        assert!(crate::commander::sidebar_order(&app).contains(&hidden));
+    }
+
+    #[test]
     fn discovery_strip_project_menu_opens_an_older_result_at_the_window_minimum() {
         use egui::{Event, PointerButton};
         let ctx = egui::Context::default();

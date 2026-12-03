@@ -269,8 +269,11 @@ pub(super) fn setup(app: &mut YaacApp, id: &str) {
     }
     app.ui.grouping.project = !id.ends_with("no-project");
     match id {
-        "discovery@projects" | "discovery@strip" | "discovery@min" => {
+        "discovery@projects" => app.ui.sidebar_discovery.projects_open = true,
+        "discovery@strip" => crate::ux_side::request_scroll(&app.ctx, "strip.scroll", 420.0),
+        "discovery@min" => {
             app.ui.sidebar_discovery.projects_open = true;
+            crate::ux_side::request_scroll(&app.ctx, "strip.scroll", 560.0);
         }
         "discovery@ungrouped" => {
             app.ui.grouping.project = false;
