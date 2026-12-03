@@ -269,7 +269,10 @@ fn paint_lead(painter: &Painter, p: &Palette, slot: Rect, lead: Lead<'_>, st: In
                 TreeNode::FolderClosed => icon::FOLDER,
                 TreeNode::File => icon::FILE,
             };
-            glyph(painter, c, row::ICON, g, ink2(p, st));
+            // Open, the folder's glyph is in the primary ink, closed in the secondary: with no
+            // chevron, the glyph is the expanded state.
+            let ink = if n == TreeNode::FolderOpen { ink(p, st) } else { ink2(p, st) };
+            glyph(painter, c, row::ICON, g, ink);
         }
     }
 }
@@ -498,7 +501,7 @@ pub(crate) fn dock_row(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, r: &Do
     let lh = text::ROW_TITLE.line;
     // Right-aligned together: the state word, 8, the age (or `⋯` in its place).
     let slot = trailing(ui, p, a.right, a.line_top, lh, r.age, true, st);
-    let status_r = put_right(painter, galley(ui, r.status, font(text::UI), ink2(p, st)), slot.left() - row::GAP, a.line_top, lh, ink2(p, st));
+    let status_r = put_right(painter, galley(ui, r.status, font(text::CAPTION), ink2(p, st)), slot.left() - row::GAP, a.line_top, lh, ink2(p, st));
     let title_r = put(painter, elided(ui, r.title, &title_font(st), ink(p, st), status_r.left() - row::GAP - a.text_x), a.text_x, a.line_top, lh, ink(p, st));
     let l2 = a.line_top + lh;
     put(painter, elided(ui, r.doing, &font(text::UI), ink2(p, st), a.right - a.text_x), a.text_x, l2, text::UI.line, ink2(p, st));
@@ -1036,7 +1039,8 @@ pub(crate) fn activity_step(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, s
         painter.line_segment([pos2(gx, btop), pos2(gx, bottom)], Stroke::new(line::HAIRLINE, p.border));
         let f = if s.mono { mono() } else { font(text::UI) };
         for (i, l) in s.body.iter().enumerate() {
-            put(painter, galley(ui, l, f.clone(), p.text2), text_x, btop + text::UI.line * i as f32, text::UI.line, p.text2);
+            // The body is primary text: prose 14/20, output mono 13/20.
+            put(painter, galley(ui, l, f.clone(), p.text), text_x, btop + text::UI.line * i as f32, text::UI.line, p.text);
         }
     }
     if st.focused {
