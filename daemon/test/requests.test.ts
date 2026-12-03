@@ -7,7 +7,8 @@ import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import * as path from "node:path";
 import { client, fakeOf, opId, readAll, sleep, startDaemon, startThread, tmpHome, until, waitTurnDone, RpcFailure, text } from "./helpers.js";
-import type { Item } from "../src/protocol/generated/types.js";
+import type { Item, ThreadLookupResult, ThreadSubscribeResult, ThreadSyncResult } from "../src/protocol/generated/types.js";
+import { Persistence } from "../src/util/persist.js";
 
 function requests(items: Item[]): any[] {
   return items.filter((i) => i.kind === "request");
@@ -95,6 +96,89 @@ test("a raised request crosses both files before it is visible or answerable", a
   } finally {
     await retry.close();
     await recovered.stop("test cleanup");
+  }
+});
+
+test("lookup, sync, subscription and mesh observers share the head behind a manual answer barrier", async (t) => {
+  const home = tmpHome();
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const d = await startDaemon(home);
+  const c = await client(d);
+  const other = await client(d, "c_observer");
+  const sync = Persistence.prototype.syncOpenFile;
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  let enter!: () => void;
+  const entered = new Promise<void>((resolve) => { enter = resolve; });
+  try {
+    const { threadId, turnId } = await startThread(c, "/fake say previous preview");
+    const rt = d.core.thread(threadId)!;
+    await until(() => !rt.activeTurn);
+    const fake = fakeOf(d);
+    const native = rt.record.native;
+    const journal = rt.journal!;
+    const log = path.join(journal.dir, "events.jsonl");
+    const owner = fs.statSync(log);
+    const requestId = "held-answer";
+    fake.respond = async () => {};
+    fake.events.emit({ type: "requestRaised", thread: native, turnId, requestId,
+      request: { requestKind: "question", questions: [{ id: "q", text: "Continue?", options: [] }] } });
+    await until(() => rt.requests.has(requestId));
+    const head = journal.headSeq;
+    const before = d.core.summaryOf(rt);
+    const beforeContext = rt.context;
+    await c.request("thread/subscribe", { threadId, epoch: journal.epoch, afterSeq: head });
+    let intercepted = false;
+    Persistence.prototype.syncOpenFile = async function(fd, kind, directory) {
+      const opened = fs.fstatSync(fd);
+      if (!intercepted && opened.ino === owner.ino && opened.dev === owner.dev &&
+          fs.readFileSync(log, "utf8").includes(`"requestId":"${requestId}","state":"submitted"`)) {
+        intercepted = true;
+        enter();
+        await held;
+      }
+      return sync.call(this, fd, kind, directory);
+    };
+    const answer = c.request("request/respond", { opId: opId(), threadId, requestId,
+      response: { requestKind: "question", answers: {} } });
+    await entered;
+    const future = "ordinary item following the held answer";
+    const observeItem = d.mesh.itemCompleted.bind(d.mesh);
+    let meshSawItem = false;
+    d.mesh.itemCompleted = (thread, item) => {
+      if (item.id === "future-message") meshSawItem = true;
+      observeItem(thread, item);
+    };
+    fake.events.emit({ type: "itemCompleted", thread: native,
+      item: { id: "future-message", turnId, status: "completed", kind: "agentMessage", text: future } });
+    fake.events.emit({ type: "runningCommands", thread: native,
+      commands: [{ id: "future-command", command: "fixture", observedAt: new Date().toISOString(), canStop: false }] });
+    fake.events.emit({ type: "usageUpdated", thread: native, context: { used: 123, window: 456 } });
+    const roster = await other.request<ThreadSyncResult>("thread/sync", {});
+    const listed = roster.changed?.find((row) => row.id === threadId);
+    const lookedUp = await other.request<ThreadLookupResult>("thread/lookup", { id: threadId });
+    const subscribed = await other.request<ThreadSubscribeResult>("thread/subscribe", { threadId, epoch: journal.epoch, afterSeq: head });
+    assert.ok(listed);
+    assert.equal(listed.preview, before.preview);
+    assert.equal(listed.state, "needsAttention");
+    assert.equal(listed.runningCommands, undefined);
+    assert.equal(lookedUp.threads?.[0]?.preview, before.preview);
+    assert.deepEqual(subscribed.context ?? null, beforeContext);
+    assert.equal(subscribed.headSeq, head);
+    assert.equal(meshSawItem, false);
+    assert.ok(!c.events(threadId).some(({ event }) => event.type === "itemCompleted" && event.item.id === "future-message"));
+    release();
+    await answer;
+    await until(() => meshSawItem && d.core.index.get(threadId)?.summary.preview === future, "committed preview and mesh item");
+    const snapshot = await other.request("thread/read", { threadId });
+    assert.equal(snapshot.context.used, 123);
+    assert.ok(snapshot.items.some((item: Item) => item.id === "future-message"));
+  } finally {
+    release();
+    Persistence.prototype.syncOpenFile = sync;
+    await c.close();
+    await other.close();
+    await d.stop("test cleanup");
   }
 });
 

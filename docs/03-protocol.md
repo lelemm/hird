@@ -675,6 +675,9 @@ yaacd:  { mode: "replay", epoch: 3, fromSeq: 399, headSeq: 431, control: "free" 
   Replay and subscribers end at the first pending durability barrier, including when an ordinary
   event follows a durable request. A shared sync applies to one file. Tool output previews
   reference a synced spool revision. Trimming keeps those revisions' references for `item/read`.
+  Sidebar sync, lookup and subscription details keep the last published view while a thread's
+  barrier is pending. Preview, waiting state, usage and the mesh's completed-item notification
+  advance with their journal entries.
 - **The client commits atomically.** The host cache stores a thread's items and its position
   in one transaction, so a crash cannot leave "data at 410, position at 398" or the reverse.
 - `thread/ack { threadId, epoch, seq }` tells `yaacd` how far this client has durably got.

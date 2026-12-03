@@ -397,6 +397,10 @@ export class Journal {
     return !this.closed && (this.checkpointDirty || !!this.appendFailure || this.unsyncedFiles.size > 0 || this.unpublishedName);
   }
 
+  get hasUncommittedEntries(): boolean {
+    return this.pending.length !== 0 || this.appendFailure !== undefined;
+  }
+
   /** Events at or below this have been dropped; a position below it gets a reset. */
   get trimmedThrough(): number {
     return this.meta.trimmedThrough;

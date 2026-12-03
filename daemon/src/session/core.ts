@@ -181,6 +181,15 @@ interface Snapshot {
   at: number;
 }
 
+interface CommittedThreadView {
+  summary: ThreadSummary;
+  holder: Holder;
+  activeTurn: TurnId | null;
+  takeOverBlocked?: string;
+  effective: ThreadEffective | null;
+  queued: QueuedMessage[];
+}
+
 // ── Agent mesh wiring (WP7) ──────────────────────────────────────────────────────────────
 /**
  * What the agent mesh (`../mesh/`) hears from the session core. Every call site is guarded
@@ -391,6 +400,9 @@ export class Core {
   private readonly providerEvents = new Set<Promise<void>>();
   private readonly providerTails = new Map<string, Promise<void>>();
   private readonly attachedJournals = new WeakSet<ThreadRuntime>();
+  private readonly threadViews = new WeakMap<ThreadRuntime, CommittedThreadView>();
+  private readonly deferredIndex = new WeakSet<ThreadRuntime>();
+  private readonly scheduledIndex = new WeakSet<ThreadRuntime>();
   private readonly turnBegins = new WeakMap<ThreadRuntime, { turnId: TurnId; committed: Promise<void>; settled: boolean; published: boolean }>();
   private readonly requestWrites = new WeakMap<ThreadRuntime, Promise<unknown>>();
   private readonly requestConfirmations = new WeakMap<RequestRecord, Promise<void>>();
@@ -1014,7 +1026,7 @@ export class Core {
       this.bringIn(rt);
       out.push(rt);
     }
-    return { threads: out.map((rt) => this.renderSummary(this.summaryOf(rt), this.holderOf(rt), client.key)) };
+    return { threads: out.map((rt) => this.summaryFor(rt, client.key)) };
   }
 
   /**
@@ -1056,13 +1068,13 @@ export class Core {
             rt.record.repo = await this.repoOf(info.cwd);
             rt.record.repoResolved = true;
           }
-          const summary = this.summaryOf(rt);
+          const { summary, holder } = this.committedThreadView(rt);
           if (folder && summary.project?.path !== folder) continue;
           if (out.length >= limit) {
             next = { i, c: cursor, s: k };
             break outer;
           }
-          out.push(this.renderSummary(summary, this.holderOf(rt), client.key));
+          out.push(this.renderSummary(summary, holder, client.key));
           if (!known) this.rememberOlder(rt.id, inst.config.id, info);
         }
         skip = 0;
@@ -1351,7 +1363,7 @@ export class Core {
       if (typeof p.agents === "string") rt.record.agents = p.agents;
       rt.saveRecord();
       this.updateIndex(rt);
-      return { thread: this.renderSummary(this.summaryOf(rt), this.holderOf(rt), client.key) };
+      return { thread: this.summaryFor(rt, client.key) };
     });
   }
 
@@ -1382,7 +1394,7 @@ export class Core {
           const back = this.summaryOf(rt).project?.displayName ?? rt.record.cwd;
           this.noticeItem(rt, "moved", `Moved back to ${back} in YAAC · working directory unchanged`);
         }
-        return { thread: this.renderSummary(this.summaryOf(rt), this.holderOf(rt), client.key) };
+        return { thread: this.summaryFor(rt, client.key) };
       }
       const project = this.projects.get(p.project);
       if (!project) throw notActed("invalid_params", `no project ${String(p.project)} on this target`);
@@ -1441,7 +1453,7 @@ export class Core {
       // The agent works in a project's folder from its next turn: that folder, like a new thread's.
       const inst = this.registry.get(rt.record.instance);
       if (workingDirectory && inst) this.trustNotice(rt, await this.trustProjectFolder(inst, workingDirectory));
-      const thread = this.renderSummary(this.summaryOf(rt), this.holderOf(rt), client.key);
+      const thread = this.summaryFor(rt, client.key);
       return workingDirectory ? { thread, workingDirectory } : { thread };
     });
   }
@@ -1487,11 +1499,14 @@ export class Core {
         r.repoResolved = false;
       }
       if (!r.repoResolved) void this.resolveProject(rt);
-      r.title = info.title ?? r.title ?? null;
-      r.preview = info.preview ?? r.preview ?? null;
+      // Discovery can read ahead of notifications still being written to this journal.
+      if (!rt.journal?.hasUncommittedEntries) {
+        r.title = info.title ?? r.title ?? null;
+        r.preview = info.preview ?? r.preview ?? null;
+        if (info.updatedAt > r.updatedAt) r.updatedAt = info.updatedAt;
+      }
       r.model = info.model ?? r.model ?? null;
       r.archived = info.archived ?? r.archived ?? false;
-      if (info.updatedAt > r.updatedAt) r.updatedAt = info.updatedAt;
       rt.saveRecord();
     }
     // A harness sub-agent (D151): filed under its parent, which now counts it.
@@ -1557,7 +1572,7 @@ export class Core {
     for (const id of kids) {
       const k = this.threads.get(id);
       if (!k || k.deleted || k === rt) continue;
-      const st = this.stateOf(k, depth + 1);
+      const st = k.journal?.hasUncommittedEntries ? this.threadViews.get(k)?.summary.state : this.stateOf(k, depth + 1);
       if (st === "running" || st === "waiting" || st === "needsAttention") return true;
     }
     return false;
@@ -1565,6 +1580,23 @@ export class Core {
 
   /** The sidebar summary of a thread, with `control: "free"` (applied per client). */
   summaryOf(rt: ThreadRuntime): ThreadSummary {
+    return this.committedThreadView(rt).summary;
+  }
+
+  private committedThreadView(rt: ThreadRuntime): CommittedThreadView {
+    const previous = this.threadViews.get(rt);
+    if (previous && rt.journal?.hasUncommittedEntries) return previous;
+    return {
+      summary: this.makeSummary(rt),
+      holder: this.runtimeHolder(rt),
+      activeTurn: this.publishedTurn(rt),
+      takeOverBlocked: rt.record.metadataPending ? METADATA_PENDING : rt.external.takeOverBlocked ?? undefined,
+      effective: rt.effective,
+      queued: this.queuedOf(rt),
+    };
+  }
+
+  private makeSummary(rt: ThreadRuntime): ThreadSummary {
     const r = rt.record;
     const state = this.stateOf(rt);
     const s: ThreadSummary = {
@@ -1684,10 +1716,19 @@ export class Core {
   }
 
   holderOf(rt: ThreadRuntime): Holder {
+    return this.committedThreadView(rt).holder;
+  }
+
+  private runtimeHolder(rt: ThreadRuntime): Holder {
     // Read-only ownership requires positive evidence of an external writer.
     const ext = rt.external.external ? rt.external.holder ?? "another program" : null;
     const driver = (this.publishedTurn(rt) ? rt.driver : null) ?? rt.compactDriver;
     return { driver: driver?.key ?? null, driverHost: driver?.host ?? null, external: ext };
+  }
+
+  private summaryFor(rt: ThreadRuntime, key: string): ThreadSummary {
+    const { summary, holder } = this.committedThreadView(rt);
+    return this.renderSummary(summary, holder, key);
   }
 
   renderSummary(summary: ThreadSummary, holder: Holder, clientKey: string): ThreadSummary {
@@ -1700,6 +1741,11 @@ export class Core {
 
   updateIndex(rt: ThreadRuntime): void {
     if (rt.deleted) return;
+    if (rt.journal?.hasUncommittedEntries) {
+      this.deferredIndex.add(rt);
+      return;
+    }
+    this.deferredIndex.delete(rt);
     // Active again: it is among the most recent now.
     if (rt.record.capped && rt.activeTurn) {
       rt.record.capped = false;
@@ -1714,8 +1760,9 @@ export class Core {
       }
       return;
     }
-    const summary = this.summaryOf(rt);
-    const holder = this.holderOf(rt);
+    const view = this.committedThreadView(rt);
+    this.threadViews.set(rt, view);
+    const { summary, holder } = view;
     if (!this.index.upsert(summary, holder)) return;
     const token = this.index.token;
     for (const c of this.clients) c.notify("thread/updated", { thread: this.renderSummary(summary, holder, c.key), token });
@@ -1751,11 +1798,45 @@ export class Core {
     if (!this.attachedJournals.has(rt)) {
       journal.onAppend(({ event }) => {
         rt.projection?.apply(event);
+        this.applyJournalView(rt, event);
         for (const client of this.clients) client.wake(rt.id);
+        if (!journal.hasUncommittedEntries && this.deferredIndex.has(rt) && !this.scheduledIndex.has(rt)) {
+          // Settle runtime state that belongs to the just-published batch before indexing.
+          this.scheduledIndex.add(rt);
+          setImmediate(() => {
+            this.scheduledIndex.delete(rt);
+            if (this.deferredIndex.has(rt) && !this.closing) this.updateIndex(rt);
+          });
+        }
       });
       this.attachedJournals.add(rt);
     }
     return journal;
+  }
+
+  private applyJournalView(rt: ThreadRuntime, event: ThreadEvent): void {
+    switch (event.type) {
+      case "itemStarted":
+      case "itemUpdated":
+      case "itemCompleted": {
+        const { item } = event;
+        const wasWaiting = rt.waiting.size > 0;
+        if (item.kind === "meshWait" && item.status === "inProgress" && event.type !== "itemCompleted") rt.waiting.add(item.id);
+        else rt.waiting.delete(item.id);
+        if (wasWaiting !== (rt.waiting.size > 0)) this.deferredIndex.add(rt);
+        if (event.type !== "itemCompleted") break;
+        if (item.kind === "agentMessage" && item.text) {
+          rt.record.preview = item.text.slice(0, 120);
+          this.deferredIndex.add(rt);
+        }
+        this.mesh?.itemCompleted(rt, item);
+        break;
+      }
+      case "usageUpdated":
+        if (event.tokens) rt.tokens = event.tokens;
+        if (event.context) rt.context = event.context;
+        break;
+    }
   }
 
   /** Folds completed items' delta runs; a failure is logged, never thrown. */
@@ -1774,7 +1855,9 @@ export class Core {
 
   private appendDurable(rt: ThreadRuntime, event: ThreadEvent, prerequisite?: Promise<void>, meta?: JournalEntry["meta"]): Promise<JournalEntry> {
     this.flushDeltas(rt);
-    return this.journalOf(rt).appendDurable(event, meta, prerequisite);
+    const journal = this.journalOf(rt);
+    if (!this.threadViews.has(rt)) this.threadViews.set(rt, this.committedThreadView(rt));
+    return journal.appendDurable(event, meta, prerequisite);
   }
 
   private async waitForProjection(rt: ThreadRuntime): Promise<void> {
@@ -1788,7 +1871,7 @@ export class Core {
     const ev: ControlChangedEvent & { type: "controlChanged" } = { type: "controlChanged", control: "free" };
     if (rt.activeTurn) ev.activeTurn = rt.activeTurn;
     const driver = rt.driver ?? rt.compactDriver;
-    const external = this.holderOf(rt).external;
+    const external = this.runtimeHolder(rt).external;
     const holder = external ?? driver?.host ?? null;
     if (holder) ev.holder = holder;
     const blocked = rt.record.metadataPending ? METADATA_PENDING : rt.external.takeOverBlocked;
@@ -2160,20 +2243,18 @@ export class Core {
     this.flushDeltas(rt);
     const journal = this.journalOf(rt);
     journal.touch(client.key);
-    const holder = this.holderOf(rt);
-    const c = controlFor(holder, client.key);
-    const blocked = rt.record.metadataPending ? METADATA_PENDING : rt.external.takeOverBlocked;
-    const publishedTurn = this.publishedTurn(rt);
+    const view = this.committedThreadView(rt);
+    const c = controlFor(view.holder, client.key);
     const common = {
       control: c.control,
       ...(c.controlHolder ? { controlHolder: c.controlHolder } : {}),
-      ...(c.control === "external" && blocked ? { takeOverBlocked: blocked } : {}),
-      ...(publishedTurn ? { activeTurn: publishedTurn } : {}),
-      effective,
+      ...(c.control === "external" && view.takeOverBlocked ? { takeOverBlocked: view.takeOverBlocked } : {}),
+      ...(view.activeTurn ? { activeTurn: view.activeTurn } : {}),
+      effective: view.effective ?? effective,
       ...(rt.context ? { context: rt.context } : {}),
       ...(rt.tokens ? { tokens: rt.tokens } : {}),
-      ...(rt.userQueue.length > 0 ? { queued: this.queuedOf(rt) } : {}),
-      ...(rt.record.hold ? { hold: rt.record.hold } : {}),
+      ...(view.queued.length > 0 ? { queued: view.queued } : {}),
+      ...(view.summary.hold ? { hold: view.summary.hold } : {}),
     };
     // Someone is watching this thread: make sure its checkout's git status is known.
     if (!rt.record.repoResolved || !rt.record.repo) void this.resolveProject(rt, true);
@@ -2689,6 +2770,7 @@ export class Core {
     const began = this.turnBegins.get(rt);
     if (began?.turnId === turnId) return began.committed;
     if (rt.activeTurn === turnId) return;
+    this.threadViews.set(rt, this.committedThreadView(rt));
     rt.expectTurn = null;
     rt.activeTurn = turnId;
     rt.turnOrigin = origin;
@@ -2783,11 +2865,10 @@ export class Core {
         rt.record.selectedMode = mode.id;
         rt.record.modeSelectionId = p.opId;
         rt.saveRecord();
-        effective.applied = { ...effective.applied, mode: mode.id };
-        rt.effective = effective;
-        this.updateIndex(rt);
-        this.append(rt, { type: "settingsChanged", effective });
+        rt.effective = { ...effective, applied: { ...effective.applied, mode: mode.id } };
+        this.append(rt, { type: "settingsChanged", effective: rt.effective });
         this.append(rt, { type: "itemCompleted", item: notice(`Mode changed to ${mode.displayName} from ${p.sourceTitle} by you`, turn ?? "", "changed") });
+        this.updateIndex(rt);
         if (resume) {
           const text = "[YAAC notice] Your permission mode changed. Continue where you left off.";
           rt.claimed = ownsClaim = false;
@@ -2971,6 +3052,7 @@ export class Core {
       driver,
       ...(opId ? { opId } : {}),
     };
+    this.threadViews.set(rt, this.committedThreadView(rt));
     if (firstId) rt.userQueue.unshift(entry);
     else rt.userQueue.push(entry);
     rt.saveQueue();
@@ -3298,6 +3380,7 @@ export class Core {
   // ── Stop and hold (docs/10-agent-mesh.md#stopping-workers) ─────────────────────────────
 
   async setHold(rt: ThreadRuntime, hold: ThreadHold): Promise<void> {
+    this.threadViews.set(rt, this.committedThreadView(rt));
     rt.record.hold = hold;
     rt.saveRecord();
     await this.appendDurable(rt, { type: "holdChanged", hold });
@@ -3308,6 +3391,7 @@ export class Core {
   /** Releases a hold; `dispatch`: and lets queued input go now. */
   async releaseHold(rt: ThreadRuntime, dispatch = true): Promise<void> {
     if (!rt.record.hold) return;
+    this.threadViews.set(rt, this.committedThreadView(rt));
     rt.record.hold = null;
     rt.saveRecord();
     await this.appendDurable(rt, { type: "holdChanged" });
@@ -4741,22 +4825,13 @@ export class Core {
         const durable = (item.kind === "toolCall" && (item.workflow !== undefined || !!item.images?.length)) ||
           (item.kind === "notice" && item.id.startsWith("notice:command:")) ||
           (ev.type === "itemCompleted" && item.kind === "agentMessage" && !!rt.record.spawnedBy);
-        const publish = () => {
-          if (item.kind === "agentMessage" && ev.type === "itemCompleted" && item.text) rt.record.preview = item.text.slice(0, 120);
-          const wasWaiting = rt.waiting.size > 0;
-          if (item.kind === "meshWait" && item.status === "inProgress" && ev.type !== "itemCompleted") rt.waiting.add(item.id);
-          else rt.waiting.delete(item.id);
-          if (wasWaiting !== rt.waiting.size > 0) this.updateIndex(rt);
-          if (ev.type === "itemCompleted") this.mesh?.itemCompleted(rt, item);
-        };
         const record = (outputVersion?: string) => {
           this.stampItem(rt, item, ev.type === "itemCompleted");
           const meta = outputVersion && item.kind === "toolCall" ? { output: { version: outputVersion, bytes: item.outputBytes! } } : undefined;
           if (durable || meta) {
-            return this.appendDurable(rt, { type: ev.type, item }, undefined, meta).then(publish);
+            return this.appendDurable(rt, { type: ev.type, item }, undefined, meta).then(() => {});
           }
           this.append(rt, { type: ev.type, item });
-          publish();
         };
         if (item.kind === "toolCall") return this.boundToolOutput(rt, item, ev.type === "itemCompleted").then(record);
         return record();
@@ -4824,8 +4899,8 @@ export class Core {
       }
       case "usageUpdated": {
         const u: ThreadEvent = { type: "usageUpdated" };
-        if (ev.tokens) u.tokens = rt.tokens = ev.tokens;
-        if (ev.context) u.context = rt.context = ev.context;
+        if (ev.tokens) u.tokens = ev.tokens;
+        if (ev.context) u.context = ev.context;
         this.append(rt, u);
         return;
       }
