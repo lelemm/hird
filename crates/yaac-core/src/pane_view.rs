@@ -8,7 +8,7 @@ use std::ops::Range;
 use serde::{Deserialize, Serialize};
 use yaac_protocol::{FsTreeEntryKind, FsTreeResult, GitFileStatus, PreviewPort};
 
-use crate::design::icon;
+use crate::design::{icon, pane, row, space};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -72,6 +72,12 @@ impl TabView {
     pub fn closable(&self) -> bool {
         self.id != TabId::Chat
     }
+
+    /// Width of a selected tab, given the measured width of its title in the selected font.
+    pub fn natural_width(&self, title_width: f32) -> f32 {
+        let trailing = if self.closable() { row::ICON_HIT + space::S } else { row::PAD_X };
+        row::PAD_X + row::SLOT + row::GAP + title_width + trailing
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -80,6 +86,32 @@ pub struct TabStripView {
     pub scope: TabScope,
     pub tabs: Vec<TabView>,
     pub active: TabId,
+}
+
+/// The selected tab gets its natural width first. A minimum-size share may overflow the
+/// viewport, in which case the renderer scrolls the strip.
+pub fn tab_widths(room: f32, count: usize, active: Option<(usize, f32)>) -> Vec<f32> {
+    let active = active.filter(|(i, _)| *i < count).map(|(i, w)| (i, w.clamp(pane::TAB_MIN, pane::TAB_MAX)));
+    let rest = count - usize::from(active.is_some());
+    let remaining = room - active.map_or(0., |(_, w)| w);
+    let share = (remaining / rest.max(1) as f32).clamp(pane::TAB_MIN, pane::TAB_MAX);
+    let mut widths = vec![share; count];
+    if let Some((i, w)) = active {
+        widths[i] = w;
+    }
+    widths
+}
+
+#[cfg(test)]
+#[test]
+fn pane_tab_widths_reserve_the_active_title_before_sharing_space() {
+    for (natural, selected) in [(170., 170.), (240., pane::TAB_MAX)] {
+        let widths = tab_widths(470., 4, Some((1, natural)));
+        assert_eq!(widths, [pane::TAB_MIN, selected, pane::TAB_MIN, pane::TAB_MIN]);
+        assert!(widths.iter().sum::<f32>() > 470.);
+    }
+    assert_eq!(tab_widths(620., 4, Some((1, 170.))), [150., 170., 150., 150.]);
+    assert_eq!(tab_widths(800., 4, Some((1, 90.))), [pane::TAB_MAX, pane::TAB_MIN, pane::TAB_MAX, pane::TAB_MAX]);
 }
 
 pub const NEW_TAB: &str = "New tab";

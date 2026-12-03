@@ -677,6 +677,14 @@ fn tab_focus(ui: &Ui, tabs: &[TabView], renaming: bool) -> Option<usize> {
     Some(next.unwrap_or(current))
 }
 
+#[derive(Clone, Copy, Default)]
+struct StripScroll {
+    offset: f32,
+    selected: Option<(Entry, f32, f32)>,
+    focused: Option<usize>,
+    viewport: f32,
+}
+
 /// Shared by the side pane and the terminal panel.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn tab_strip(
@@ -718,8 +726,12 @@ pub(crate) fn tab_strip(
     let left = strip.left() + space::S;
     let room = (right_edge - row::ICON_HIT - space::XS - left).max(0.);
     let active = tabs.iter().position(|tab| tab.id == current);
-    let share = (room / tabs.len().max(1) as f32).clamp(pane::TAB_MIN, pane::TAB_MAX);
-    let widths = vec![share; tabs.len()];
+    let measured = active.map(|i| {
+        let tab = &tabs[i];
+        let title = ux_side::elided(ui, &tab.title, &ux::font(text::ROW_TITLE), p.text, f32::INFINITY);
+        (i, tab.natural_width(title.size().x.ceil()))
+    });
+    let widths = pane_view::tab_widths(room, tabs.len(), measured);
     let mut total = 0.;
     let starts: Vec<_> = widths.iter().map(|&w| {
         let x = total;
@@ -729,7 +741,8 @@ pub(crate) fn tab_strip(
     let view_w = total.min(room);
     let tab_area = egui::Rect::from_min_size(egui::pos2(left, strip.top()), egui::vec2(view_w, STRIP_H));
     let state_id = scope.with("tab-scroll");
-    let (mut offset, seen, last_focus): (f32, Option<Entry>, Option<usize>) = ui.data(|d| d.get_temp(state_id)).unwrap_or_default();
+    let previous: StripScroll = ui.data(|d| d.get_temp(state_id)).unwrap_or_default();
+    let mut offset = previous.offset;
     let max_off = (total - view_w).max(0.);
     let focused = tab_focus(ui, tabs, renaming.is_some());
     let now = ui.input(|input| input.time);
@@ -743,7 +756,9 @@ pub(crate) fn tab_strip(
             ui.input_mut(|input| input.smooth_scroll_delta = egui::Vec2::ZERO);
         }
     }
-    let reveal = focused.filter(|_| focused != last_focus).or_else(|| active.filter(|_| seen != Some(current)));
+    let selected = active.map(|i| (current, starts[i], widths[i]));
+    let reveal = active.filter(|_| selected != previous.selected || view_w != previous.viewport)
+        .or_else(|| focused.filter(|_| focused != previous.focused));
     if let Some(i) = reveal {
         let (a, b) = (starts[i], starts[i] + widths[i]);
         if a < offset || widths[i] >= view_w {
@@ -771,7 +786,7 @@ pub(crate) fn tab_strip(
         ui.data_mut(|d| d.insert_temp(scroll_time, now));
     }
     offset = offset.clamp(0., max_off);
-    ui.data_mut(|d| d.insert_temp(state_id, (offset, Some(current), focused)));
+    ui.data_mut(|d| d.insert_temp(state_id, StripScroll { offset, selected, focused, viewport: view_w }));
 
     ui.scope_builder(egui::UiBuilder::new().max_rect(tab_area), |ui| {
         ui.set_clip_rect(ui.clip_rect().intersect(tab_area));
