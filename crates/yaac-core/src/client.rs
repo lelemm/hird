@@ -2022,6 +2022,14 @@ impl Client {
                     self.error(Some(key), format!("Could not load this page of messages: {}", error.message));
                 }
             }
+            Call::Subscribe(key) if error.code.as_str() == "retention_journal_unavailable" => {
+                // The hub cannot promise a durable live view. Its history is still readable.
+                if let Some(t) = self.state.transcripts.get_mut(&key) {
+                    t.begin_reset();
+                }
+                self.error(Some(key.clone()), format!("Live view unavailable: {}", error.message));
+                self.read_page(&key, None);
+            }
             Call::Subscribe(key) | Call::Read(key) | Call::ReadAround(key, _) => {
                 let rev = self.state.next_stamp();
                 if let Some(t) = self.state.transcripts.get_mut(&key) {
@@ -2691,6 +2699,38 @@ impl Client {
         self.state.transcripts.get(key).is_some_and(|t| t.position.is_none() && t.loading.is_none())
             && !self.pending.values().any(|call| matches!(call,
                 Call::Subscribe(k) | Call::Read(k) | Call::ReadAround(k, _) if k == key))
+    }
+
+    /// Explicitly close this client's views before exiting. A transport loss alone
+    /// never closes a view. A hub that never acknowledges keeps the claim protected.
+    pub fn release_views_on_exit(&mut self, timeout: std::time::Duration) -> bool {
+        if self.state.hub.reconnecting {
+            return false;
+        }
+        let keys = self.state.transcripts.keys().cloned().collect::<Vec<_>>();
+        let mut closing = HashSet::new();
+        for key in keys {
+            let envelope = RoutedRequest {
+                target: key.target,
+                method: m::THREAD_UNSUBSCRIBE.to_owned(),
+                params: json!({ "threadId": key.thread }),
+            };
+            let id = self.request(attach::names::REQUEST, json!(envelope), Call::Ignore);
+            closing.insert(id);
+        }
+        let deadline = std::time::Instant::now() + timeout;
+        let mut acknowledged = true;
+        while !closing.is_empty() && std::time::Instant::now() < deadline {
+            match self.link.poll() {
+                Some(Message::Response { id, .. }) => { closing.remove(&id); }
+                Some(Message::Error { id: Some(id), .. }) if closing.remove(&id) => {
+                    acknowledged = false;
+                }
+                Some(_) => {}
+                None => std::thread::sleep(std::time::Duration::from_millis(5)),
+            }
+        }
+        acknowledged && closing.is_empty()
     }
 
     /// Re-subscribe from the current position to learn the latest state of everything —
@@ -4476,6 +4516,53 @@ mod voice_tests {
         fn send_data(&mut self, stream: StreamId, bytes: Vec<u8>) {
             self.0.borrow_mut().data.push((stream, bytes));
         }
+    }
+
+    #[test]
+    fn deliberate_exit_waits_for_an_acknowledgement_of_each_transcript_release() {
+        let wire = Rc::new(RefCell::new(Wire::default()));
+        let mut client = Client::new_for_run(Box::new(Recording(wire.clone())), "test", ClientId::new("window"), "owned".into());
+        for (target, thread) in [("pc", "selected"), ("remote", "cached")] {
+            let key = ThreadKey::new(TargetId::new(target), ThreadId::new(thread));
+            client.state.transcripts.insert(key, crate::transcript::Transcript::new());
+        }
+        assert_eq!(wire.borrow().sent.len(), 1);
+        for id in [3, 2] {
+            wire.borrow_mut().inbox.push_back(Message::Response { id: RpcId::Number(id), result: json!({}) });
+        }
+        assert!(client.release_views_on_exit(std::time::Duration::from_millis(100)));
+        let wire = wire.borrow();
+        let mut routed = wire.sent.iter().skip(1).map(|m| match m {
+            Message::Request { method, params, .. } => {
+                assert_eq!(method, attach::names::REQUEST);
+                assert_eq!(params["method"], "thread/unsubscribe");
+                (params["target"].as_str().unwrap(), params["params"]["threadId"].as_str().unwrap())
+            }
+            other => panic!("expected a routed release, got {other:?}"),
+        }).collect::<Vec<_>>();
+        routed.sort();
+        assert_eq!(routed, [("pc", "selected"), ("remote", "cached")]);
+        assert!(wire.inbox.is_empty());
+    }
+
+    #[test]
+    fn a_live_view_refused_by_the_view_journal_can_still_read_history() {
+        let wire = Rc::new(RefCell::new(Wire::default()));
+        let mut client = Client::new(Box::new(Recording(wire.clone())), "test", ClientId::new("window"));
+        let key = ThreadKey::new(TargetId::new("pc"), ThreadId::new("history"));
+        client.state.transcripts.insert(key.clone(), crate::transcript::Transcript::new());
+        client.subscribe(&key);
+        client.on_error(Call::Subscribe(key.clone()), &ErrorObject::new(
+            ErrorCode::Unknown("retention_journal_unavailable".into()),
+            "The hub could not verify this view's protection.",
+        ));
+        let sent = &wire.borrow().sent;
+        assert_eq!(sent.len(), 3);
+        let Message::Request { params, .. } = &sent[2] else { panic!("expected a history read") };
+        assert_eq!(params["target"], "pc");
+        assert_eq!(params["method"], "thread/read");
+        assert_eq!(params["params"]["threadId"], "history");
+        assert!(client.pending.values().any(|call| matches!(call, Call::Read(k) if k == &key)));
     }
 
     /// A descriptor whose instance transcribes (`ready`) or has a voice surface that is not ready.

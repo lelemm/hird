@@ -20,7 +20,7 @@ use yaac_protocol::{
 
 use super::{ClientKey, Core, CoreEvent, Key, Pending, err, to_value};
 use crate::retention_journal::{
-    Acceptance, ArchiveOperation, Error as JournalError, RecordedCommand,
+    Acceptance, ArchiveOperation, Error as JournalError, RecordedCommand, StoredViewer,
 };
 use crate::settings::new_id;
 
@@ -28,14 +28,6 @@ const REVIEW_TTL: Duration = Duration::from_secs(5 * 60);
 const FORECAST_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_BRANCHES: usize = 256;
 const MAX_MEMBERS: usize = 10_000;
-const VIEW_RECONNECT_LEASE: Duration = Duration::from_secs(120);
-
-#[derive(Debug)]
-struct LostViewer {
-    owner: Option<String>,
-    remote: bool,
-    expires: Instant,
-}
 
 /// Observations from one older daemon connection. A reconnect needs a complete
 /// index before a single legacy write can use them.
@@ -75,7 +67,8 @@ pub(super) struct Retention {
     reviews: BTreeMap<(ClientKey, Sha256Hex), Review>,
     fenced: BTreeMap<Key, String>,
     suspended_views: BTreeMap<Key, ClientKey>,
-    disconnected_viewers: BTreeMap<Key, Vec<LostViewer>>,
+    disconnected_viewers: BTreeMap<Key, Vec<StoredViewer>>,
+    releasing_views: BTreeMap<Key, usize>,
     running: BTreeSet<String>,
     recovery: BTreeSet<String>,
     interrupted: BTreeMap<String, ArchiveOperation>,
@@ -145,6 +138,7 @@ impl Retention {
     pub(super) fn recover(
         operations: Vec<ArchiveOperation>,
         report: Option<yaac_protocol::attach::HubThreadFamilyUpdate>,
+        viewers: Vec<StoredViewer>,
         problem: Option<String>,
     ) -> Self {
         let mut retention = Self {
@@ -152,6 +146,9 @@ impl Retention {
             problem,
             ..Self::default()
         };
+        for viewer in viewers {
+            retention.remember_disconnected_view(viewer);
+        }
         for op in operations {
             for key in family_keys(&op) {
                 retention.fenced.insert(key, op.request.cleanup_id.clone());
@@ -198,48 +195,63 @@ impl Retention {
         }
     }
 
-    pub(super) fn remember_disconnected_view(
-        &mut self,
-        key: Key,
-        owner: Option<String>,
-        remote: bool,
-        now: Instant,
-    ) {
-        let viewers = self.disconnected_viewers.entry(key).or_default();
-        let expires = now + VIEW_RECONNECT_LEASE;
-        if let Some(claim) = viewers
-            .iter_mut()
-            .find(|viewer| viewer.owner == owner && viewer.remote == remote)
-        {
-            claim.expires = expires;
-        } else {
-            viewers.push(LostViewer {
-                owner,
-                remote,
-                expires,
-            });
-        }
+    pub(super) fn take_suspended_views(&mut self, client: ClientKey) -> Vec<Key> {
+        let mut closed = Vec::new();
+        self.suspended_views.retain(|key, holder| {
+            if *holder != client {
+                return true;
+            }
+            closed.push(key.clone());
+            false
+        });
+        closed
     }
 
-    pub(super) fn release_disconnected_view(&mut self, key: &Key, owner: &str, remote: bool) {
-        if let Some(viewers) = self.disconnected_viewers.get_mut(key) {
-            viewers
-                .retain(|viewer| viewer.remote != remote || viewer.owner.as_deref() != Some(owner));
-            if viewers.is_empty() {
-                self.disconnected_viewers.remove(key);
+    pub(super) fn begin_view_release(&mut self, key: Key) {
+        *self.releasing_views.entry(key).or_default() += 1;
+    }
+
+    pub(super) fn finish_view_release(&mut self, key: &Key) {
+        if let Some(pending) = self.releasing_views.get_mut(key) {
+            *pending -= 1;
+            if *pending == 0 {
+                self.releasing_views.remove(key);
             }
         }
     }
 
-    fn disconnected_view(&self, key: &Key, now: Instant) -> Option<&'static str> {
-        self.disconnected_viewers.get(key)?.iter().find(|viewer| viewer.expires > now).map(|viewer| {
+    pub(super) fn remember_disconnected_view(&mut self, viewer: StoredViewer) {
+        let key = (viewer.target.clone(), viewer.thread.clone());
+        self.disconnected_viewers
+            .entry(key)
+            .or_default()
+            .push(viewer);
+    }
+
+    pub(super) fn reconcile_view(&mut self, viewer: &StoredViewer, keep_current: bool) {
+        let key = (viewer.target.clone(), viewer.thread.clone());
+        if let Some(viewers) = self.disconnected_viewers.get_mut(&key) {
+            viewers.retain(|old| {
+                if old.connection == viewer.connection {
+                    return keep_current;
+                }
+                viewer.owner.is_none() || old.owner != viewer.owner
+            });
+            if viewers.is_empty() {
+                self.disconnected_viewers.remove(&key);
+            }
+        }
+    }
+
+    fn disconnected_view(&self, key: &Key) -> Option<&'static str> {
+        self.disconnected_viewers.get(key)?.first().map(|viewer| {
             if viewer.remote { "Another device lost its connection while viewing this thread. Its view is still protected." }
             else { "Another window lost its connection while viewing this thread. Its view is still protected." }
         })
     }
 
-    pub(super) fn waiting_for_viewer(&self) -> bool {
-        !self.disconnected_viewers.is_empty()
+    pub(super) fn viewer_store_failed(&mut self, reason: String) {
+        self.problem.get_or_insert(reason);
     }
 
     pub(super) fn active(&self) -> bool {
@@ -281,11 +293,43 @@ fn journal_error(error: JournalError) -> ErrorObject {
 }
 
 impl Core {
+    fn viewer_blocker(&self, key: &Key, initiator: ClientKey) -> Option<&'static str> {
+        if self.retention.releasing_views.contains_key(key) {
+            return Some("The hub is still recording a view release.");
+        }
+        if let Some(reason) = self.retention.disconnected_view(key) {
+            return Some(reason);
+        }
+        if self
+            .clients
+            .values()
+            .any(|viewer| viewer.pending_views.contains_key(key))
+        {
+            return Some("The hub is still recording an open view for this thread.");
+        }
+        let other = self
+            .open
+            .get(key)?
+            .iter()
+            .filter(|other| **other != initiator)
+            .find_map(|other| self.clients.get(other))?;
+        Some(if other.remote {
+            "This thread is open on another device."
+        } else {
+            "This thread is open in another window."
+        })
+    }
+
     pub(super) fn check_legacy_retention(
         &self,
+        client: ClientKey,
         target: &TargetId,
         thread: &yaac_protocol::ThreadId,
     ) -> Result<(), ErrorObject> {
+        let key = (target.clone(), thread.clone());
+        if let Some(reason) = self.viewer_blocker(&key, client) {
+            return Err(super::hub_err("open_view", reason));
+        }
         let Some(conn) = self
             .targets
             .get(target)
@@ -312,7 +356,6 @@ impl Core {
                 "The hub could not verify the thread's current state.".into(),
             ));
         };
-        let key = (target.clone(), thread.clone());
         let (code, detail) = match self.thread_states.get(&key) {
             Some(yaac_protocol::ThreadState::NeedsAttention) => (
                 "awaiting_user",
@@ -423,23 +466,13 @@ impl Core {
         }
         let keys = family_keys(&operation);
         for key in &keys {
-            if let Some(reason) = self.retention.disconnected_view(key, Instant::now()) {
+            if let Some(reason) = self.viewer_blocker(key, client) {
                 return Some(Err(super::hub_err("open_view", reason)));
             }
             if self.retention.contains(key) {
                 return Some(Err(super::hub_err(
                     "family_reserved",
                     "A member is reserved by another family operation.",
-                )));
-            }
-            if self
-                .open
-                .get(key)
-                .is_some_and(|owners| owners.iter().any(|owner| *owner != client))
-            {
-                return Some(Err(super::hub_err(
-                    "thread_in_use",
-                    "A member is now open in another window or on another device.",
                 )));
             }
         }
@@ -1797,7 +1830,7 @@ impl Core {
                 .and_then(|target| target.conn.as_ref())
                 .is_some_and(|conn| conn.ready && conn.legacy_retention.is_some())
         {
-            let check = self.check_legacy_retention(&target, &thread);
+            let check = self.check_legacy_retention(client, &target, &thread);
             let legacy_write = check.is_ok().then_some(true);
             let blockers = check
                 .err()
@@ -1965,27 +1998,11 @@ impl Core {
             .keys()
             .filter_map(|address| {
                 let key = (address.target()?, address.thread()?);
-                if let Some(reason) = self.retention.disconnected_view(&key, Instant::now()) {
-                    return Some(ThreadFamilyBlocker {
-                        address: address.clone(),
-                        code: "open_view".into(),
-                        detail: reason.into(),
-                    });
-                }
-                let others = self.open.get(&key)?;
-                let holder = others
-                    .iter()
-                    .filter(|other| **other != client)
-                    .find_map(|other| self.clients.get(other))?;
+                let detail = self.viewer_blocker(&key, client)?;
                 Some(ThreadFamilyBlocker {
                     address: address.clone(),
                     code: "open_view".into(),
-                    detail: if holder.remote {
-                        "This thread is open on another device."
-                    } else {
-                        "This thread is open in another window."
-                    }
-                    .into(),
+                    detail: detail.into(),
                 })
             })
             .collect();
@@ -2047,10 +2064,6 @@ impl Core {
     }
 
     pub(super) fn expire_family_forecasts(&mut self, now: Instant) {
-        self.retention.disconnected_viewers.retain(|_, viewers| {
-            viewers.retain(|viewer| viewer.expires > now);
-            !viewers.is_empty()
-        });
         let expired: Vec<_> = self
             .retention
             .forecasts

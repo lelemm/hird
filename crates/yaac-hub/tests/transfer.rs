@@ -247,7 +247,13 @@ fn a_development_build_cannot_move() {
 
 #[test]
 fn the_hub_moves_and_lets_go_of_every_target_first() {
+    use yaac_protocol::{Address, InstanceId, Sha256Hex, ThreadFamilyAction, ThreadFamilyForecastResult, ThreadFamilyMember, ThreadId};
+
     let s = setup();
+    s.x.set_features(vec![Capability::HubHost, Capability::ThreadFamilyRetention]);
+    for worker in ["phone-worker", "desktop-worker"] {
+        s.x.add_thread(worker);
+    }
     let hub = s.home.start_with(config(&s, HUB));
     let c = client(&hub, HUB);
     let (x, y, here, _w) = targets(&c);
@@ -264,7 +270,41 @@ fn the_hub_moves_and_lets_go_of_every_target_first() {
         remote_address.is_some()
     });
     let remote = Client { link: HubClient::connect_tcp(remote_address.unwrap(), || {}).unwrap() };
-    remote.call(attach::names::HELLO, json!({ "build": HUB })).unwrap();
+    let signed_in = |socket: &std::path::Path, lease: &str| {
+        let window = Client { link: HubClient::connect(socket).unwrap() };
+        window.call(attach::names::HELLO, json!({ "build": HUB, "viewLease": lease })).unwrap();
+        window
+    };
+    remote.call(attach::names::HELLO, json!({ "build": HUB, "viewLease": "moved-phone" })).unwrap();
+    let desktop = signed_in(&hub.socket, "moved-desktop");
+    let address_of = |thread: &str| Address::new(&x, &ThreadId::new(thread));
+    let root = address_of("root");
+    let member = |thread: &str, parent: Option<Address>| ThreadFamilyMember {
+        address: address_of(thread), title: thread.into(), parent, instance: InstanceId::new("fixture"),
+        store_key: "fixture".into(), native_id: thread.into(), incarnation: "fixture".into(),
+        revision: Sha256Hex::new("fixture"), archived: false, native_scope: address_of(thread), blockers: vec![],
+    };
+    s.x.set_family_forecast(ThreadFamilyForecastResult {
+        root: root.clone(), action: ThreadFamilyAction::Archive,
+        members: vec![member("root", None), member("phone-worker", Some(root.clone())), member("desktop-worker", Some(root.clone()))],
+        remote_branches: vec![], blockers: vec![], windows_host_disk_unmeasured: None,
+    });
+    let review = |c: &Client| c.call(attach::names::THREAD_FAMILY_FORECAST, json!({ "root": root, "action": "archive" })).unwrap();
+    assert!(review(&c)["digest"].is_string());
+    remote.subscribe(&x, "phone-worker");
+    desktop.subscribe(&x, "desktop-worker");
+    let blocked_rows = |review: Value| {
+        assert!(review["digest"].is_null(), "{review}");
+        let mut addresses = review["blockers"].as_array().unwrap().iter().map(|b| {
+            assert_eq!(b["code"], "open_view", "{b}");
+            b["address"].as_str().unwrap().to_owned()
+        }).collect::<Vec<_>>();
+        addresses.sort();
+        addresses
+    };
+    let expected = [address_of("desktop-worker").to_string(), address_of("phone-worker").to_string()];
+    assert_eq!(blocked_rows(review(&c)), expected);
+    drop(desktop);
     c.call(ext::DRAFTS_PUT, json!({ "key": "k1", "target": here, "threadId": "t1", "text": "half a thought" })).unwrap();
     c.call(ext::UI_STATE_SET, json!({ "key": "collapsed", "value": ["g1"] })).unwrap();
     s.x.hub_host(|h| h.hold_start = true);
@@ -358,6 +398,42 @@ fn the_hub_moves_and_lets_go_of_every_target_first() {
     assert!(!s.y.connected() && !s.here.connected());
     assert!(!calls(&s.x).contains(&names::HUB_HOST_ABORT.to_owned()));
     assert!(!s.home.paths().data_dir.join("transfer-op-1").exists(), "the local staging is gone");
+
+    // Start the receiving hub with the real staged settings and databases.
+    // The still-open phone and disconnected second window are both protected.
+    let receiver = Home::new();
+    receiver.fakes.add(&s.x);
+    receiver.fakes.add(&s.y);
+    let paths = receiver.paths();
+    for (name, bytes) in &staged {
+        let file = match name.as_str() {
+            "config/hub.json" => paths.settings_file(),
+            path if path.starts_with("data/") => paths.data_dir.join(&path[5..]),
+            _ => continue,
+        };
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, bytes).unwrap();
+    }
+    let mut received_config = receiver.config();
+    received_config.build = HUB.to_owned();
+    received_config.host_name = "x".into();
+    received_config.tailnet = Arc::new(FakeTailnet);
+    received_config.tailscale_port = 0;
+    let received = receiver.start_with(received_config);
+    let review_window = client(&received, HUB);
+    review_window.wait_status(&x, attach::ConnectionStatus::Connected);
+    assert_eq!(blocked_rows(review(&review_window)), expected);
+    let close = |viewer: &Client, thread: &str| {
+        viewer.routed(&x, names::THREAD_UNSUBSCRIBE, json!({ "threadId": thread })).unwrap();
+    };
+    close(&review_window, "phone-worker");
+    assert_eq!(blocked_rows(review(&review_window)), expected);
+    close(&signed_in(&received.socket, "moved-phone"), "phone-worker");
+    assert_eq!(blocked_rows(review(&review_window)), [expected[0].clone()]);
+    close(&signed_in(&received.socket, "moved-desktop"), "desktop-worker");
+    assert!(review(&review_window)["digest"].is_string());
+    assert!(s.x.family_mutations().is_empty());
+    received.shutdown();
 
     // The hub does not start here again until the tombstone is removed.
     match yaac_hub::run_hub(config(&s, HUB)) {

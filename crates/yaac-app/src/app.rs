@@ -1067,29 +1067,35 @@ impl DeskHubs {
     }
 }
 
-/// A connection to the hub `config` names, and a client and SSH setup backend on it.
+/// Start the shared attach link and its SSH setup backend.
 #[cfg(feature = "hub")]
-fn connect_hub(config: AttachConfig, ctx: &egui::Context) -> (HubConn, Client, crate::ssh_hub::HubSsh) {
-    let remote = config.is_remote();
-    let link = if remote {
+fn hub_connection(config: AttachConfig, ctx: &egui::Context) -> (HubConn, crate::ssh_hub::HubSsh) {
+    let link = if config.is_remote() {
         HubAttach::start_with_drafts(config.clone(), waker(ctx))
     } else {
         HubAttach::start(config.clone(), waker(ctx))
     };
     let attach = Arc::new(Mutex::new(link));
-    let mut c = hub_client(&attach, remote);
-    c.expect_hub(config.expected_hub_id.clone());
-    // Remote drafts stay on this device, even while the store is being read (P393).
-    if remote {
-        c.keep_drafts_on_device(Vec::new());
-    }
     let ssh = std::rc::Rc::new(std::cell::RefCell::new(crate::ssh_hub::SshBridge::new(ctx.clone())));
     let backend = crate::ssh_hub::HubSsh(ssh.clone());
     let conn = HubConn {
         attach, config, shutdown_sent: false, restarted: false, prefs_loaded: false, prefs_asked: false,
         next_reattach: None, reattach_delay: REATTACH_FIRST, ssh, device_drafts: None, moved_followed: false, lost_since: None, follow_probe: None,
     };
-    (conn, c, backend)
+    (conn, backend)
+}
+
+/// A new client on the hub `config` names.
+#[cfg(feature = "hub")]
+fn connect_hub(config: AttachConfig, ctx: &egui::Context) -> (HubConn, Client, crate::ssh_hub::HubSsh) {
+    let (conn, backend) = hub_connection(config, ctx);
+    let mut client = hub_client(&conn.attach, conn.config.is_remote());
+    client.expect_hub(conn.config.expected_hub_id.clone());
+    // Remote drafts stay on this device, even while the store is being read (P393).
+    if conn.config.is_remote() {
+        client.keep_drafts_on_device(Vec::new());
+    }
+    (conn, client, backend)
 }
 
 /// The SSH setup backend of a window attached to no hub (or built without one): SSH setup is
@@ -1756,6 +1762,15 @@ impl YaacApp {
         })
     }
 
+    pub(crate) fn close_thread_views(&mut self) {
+        #[cfg(feature = "hub")]
+        if self.hub.as_ref().is_some_and(|hub| {
+            hub.attach.lock().is_ok_and(|attach| attach.status() == LinkStatus::Connected)
+        }) {
+            self.client.release_views_on_exit(std::time::Duration::from_millis(500));
+        }
+    }
+
     pub(crate) fn quit_window(&mut self) {
         self.shell.quit(&self.ctx);
     }
@@ -2250,7 +2265,7 @@ impl YaacApp {
                     #[cfg(feature = "hub")]
                     if self.retry_wsl_update() {
                     } else if self.desk_hubs.is_some() {
-                        self.attach_selected_hub();
+                        self.attach_hub(self.hub.is_some());
                     } else if let Some(h) = &mut self.hub {
                         h.next_reattach = Some(std::time::Instant::now());
                     }
@@ -2383,12 +2398,31 @@ impl YaacApp {
     /// new connection, as a window started on that hub would have.
     #[cfg(feature = "hub")]
     pub(crate) fn attach_selected_hub(&mut self) {
+        self.attach_hub(false);
+    }
+
+    #[cfg(feature = "hub")]
+    fn attach_hub(&mut self, reconnecting: bool) {
         let Some(desk) = self.desk_hubs.as_ref().filter(|d| !d.saved.needs_choice()) else { return };
         let config = desk.config();
         self.client.flush_drafts();
         self.keep_device_drafts(true);
-        let (conn, client, backend) = connect_hub(config, &self.ctx);
-        self.client = client;
+        let (conn, backend) = if reconnecting {
+            self.client.state.hub.moved = None;
+            let remote = config.is_remote();
+            self.client.expect_hub(config.expected_hub_id.clone());
+            let (conn, backend) = hub_connection(config, &self.ctx);
+            if remote {
+                self.client.state.transcript_capacity = 3;
+            }
+            self.client.rebind(Box::new(SharedAttach(conn.attach.clone())));
+            (conn, backend)
+        } else {
+            self.close_thread_views();
+            let (conn, client, backend) = connect_hub(config, &self.ctx);
+            self.client = client;
+            (conn, backend)
+        };
         self.hub = Some(conn);
         self.ssh = Box::new(backend);
         self.browsers = Default::default();
@@ -2548,7 +2582,7 @@ impl YaacApp {
                         let written = yaac_hub::paths::moved_tombstone(&d.local.paths).ok().flatten().filter(|t| t.hub_id == m.hub_id);
                         d.moved_here = Some(written.unwrap_or(yaac_hub::paths::MovedTombstone { hub_id: m.hub_id, address: m.address, host_name: m.host_name, at_ms, wsl_distro: None, via: m.via }));
                     }
-                    self.attach_selected_hub();
+                    self.attach_hub(true);
                     self.client.notice(format!("{old} moved to {destination}; switched"));
                     return;
                 }
@@ -2561,7 +2595,7 @@ impl YaacApp {
                             && d.saved.accept_candidate(&key, &hello) =>
                         {
                             let destination = d.saved.current().own_name();
-                            self.attach_selected_hub();
+                            self.attach_hub(true);
                             self.client.notice(format!("{old} moved to {destination}; switched"));
                             return;
                         }
@@ -2653,8 +2687,8 @@ impl YaacApp {
                     self.browsers = Default::default();
                     self.preview_ui = Default::default();
                     self.browser_agent = Default::default();
-                    self.client = hub_client(&attach, false);
                     self.client.expect_hub(h.config.expected_hub_id.clone());
+                    self.client.rebind(Box::new(SharedAttach(attach)));
                 }
             }
             HelloOutcome::HubOutdated { hub_build } => {
@@ -3138,6 +3172,16 @@ impl eframe::App for YaacApp {
         if let Some(delay) = next {
             ctx.request_repaint_after(delay);
         }
+    }
+
+    #[cfg(feature = "glow")]
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.close_thread_views();
+    }
+
+    #[cfg(not(feature = "glow"))]
+    fn on_exit(&mut self) {
+        self.close_thread_views();
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {

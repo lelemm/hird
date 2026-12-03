@@ -10,8 +10,9 @@ mod notifications;
 mod limits;
 mod preview;
 mod retention;
-mod terminal;
+mod retention_views;
 mod ssh;
+mod terminal;
 mod transfer;
 mod upload_preview;
 mod uploads;
@@ -98,8 +99,18 @@ pub(crate) enum CoreEvent {
     FamilyStarted(Box<retention::StartResult>),
     FamilyFinished { cleanup: String, release: bool },
     FamilyProgress(yaac_protocol::attach::HubThreadFamilyUpdate),
-    RetentionUpdate { update: retention::JournalUpdate, reply: retention::TargetReply },
-    RetentionTarget { target: TargetId, method: &'static str, input: Value, reply: retention::TargetReply },
+    RetentionView(retention_views::Event),
+    RetentionViewError(String),
+    RetentionUpdate {
+        update: retention::JournalUpdate,
+        reply: retention::TargetReply,
+    },
+    RetentionTarget {
+        target: TargetId,
+        method: &'static str,
+        input: Value,
+        reply: retention::TargetReply,
+    },
     /// A catalog reply, with an optional notice for the other windows.
     CatalogWindow { client: ClientKey, id: RpcId, outcome: Result<Value, ErrorObject>, changed: bool },
     /// A reply that, when it succeeded, every attached client hears about too (an import, P445).
@@ -207,6 +218,9 @@ struct Client {
     /// Attached over Tailscale (admitted as this host's login), not the local socket.
     remote: bool,
     view_lease: Option<String>,
+    viewer_connection: String,
+    next_view_request: u64,
+    pending_views: HashMap<Key, retention_views::PendingView>,
     subs: HashSet<Key>,
     /// What the window shows (`hub/view/showing`, D114).
     showing: HashSet<Key>,
@@ -589,6 +603,7 @@ impl std::fmt::Debug for Core {
 pub(crate) struct Loaded {
     pub(crate) interrupted: Vec<crate::retention_journal::ArchiveOperation>,
     pub(crate) latest_family_retention: Option<yaac_protocol::attach::HubThreadFamilyUpdate>,
+    pub(crate) retention_viewers: Vec<crate::retention_journal::StoredViewer>,
     pub(crate) retention_problem: Option<String>,
     pub(crate) positions: Vec<(TargetId, ThreadId, JournalPosition)>,
     pub(crate) tokens: Vec<(TargetId, SyncToken)>,
@@ -645,7 +660,12 @@ impl Core {
             finder: Pager::default(),
             lookups: HashMap::new(),
             next_lookup: 0,
-            retention: retention::Retention::recover(loaded.interrupted, loaded.latest_family_retention, loaded.retention_problem),
+            retention: retention::Retention::recover(
+                loaded.interrupted,
+                loaded.latest_family_retention,
+                loaded.retention_viewers,
+                loaded.retention_problem,
+            ),
             steps: HashMap::new(),
             kept: HashMap::new(),
             unseen: loaded.unseen.into_iter().collect(),
@@ -718,12 +738,31 @@ impl Core {
                 if release { self.family_finished(&cleanup); }
             }
             CoreEvent::FamilyProgress(notice) => self.family_progress(notice),
+            CoreEvent::RetentionView(event) => self.on_retention_view(event),
+            CoreEvent::RetentionViewError(reason) => self.retention.viewer_store_failed(reason),
             CoreEvent::RetentionUpdate { update, reply } => self.retention_update(update, reply),
             CoreEvent::RetentionTarget { target, method, input, reply } => self.retention_target_call(target, method, input, reply),
             CoreEvent::NotificationAction(group, action) => self.notification_action(group, &action),
             CoreEvent::NotificationDestination(open, lineage) => self.show_notification_destination(open, &lineage),
             CoreEvent::Attached { client, tx, remote } => {
-                self.clients.insert(client, Client { tx, hello: Hello::None, remote, view_lease: None, subs: HashSet::new(), showing: HashSet::new(), visible_requests: None, feed: false, browser_device: None, browser_watch: None });
+                self.clients.insert(
+                    client,
+                    Client {
+                        tx,
+                        hello: Hello::None,
+                        remote,
+                        view_lease: None,
+                        viewer_connection: new_id("view"),
+                        next_view_request: 0,
+                        pending_views: HashMap::new(),
+                        subs: HashSet::new(),
+                        showing: HashSet::new(),
+                        visible_requests: None,
+                        feed: false,
+                        browser_device: None,
+                        browser_watch: None,
+                    },
+                );
             }
             CoreEvent::ClientData { client, stream, bytes } => {
                 if !self.attach_tunnel_input(client, stream, bytes.clone()) && !self.voice_input(client, stream, bytes.clone()) {
@@ -894,18 +933,23 @@ impl Core {
     }
 
     fn on_detached(&mut self, client: ClientKey) {
-        let Some(c) = self.clients.remove(&client) else { return };
-        if c.visible_requests.is_some_and(|cards| !cards.is_empty()) { self.notifications.reconsider(Instant::now()); }
+        let Some(c) = self.clients.remove(&client) else {
+            return;
+        };
+        if c.visible_requests
+            .as_ref()
+            .is_some_and(|cards| !cards.is_empty())
+        {
+            self.notifications.reconsider(Instant::now());
+        }
         self.terminal_window_closed(client);
         self.voice_window_closed(client);
         self.voice_call_window_closed(client);
         self.attach_tunnels_client_gone(client);
         self.browser_window_closed(client);
         self.cancel_preview_reads(client);
+        self.detach_views(client, &c);
         for key in c.subs {
-            if c.hello == Hello::Attached {
-                self.retention.remember_disconnected_view(key.clone(), c.view_lease.clone(), c.remote, Instant::now());
-            }
             self.release(client, &key);
         }
     }
@@ -3078,15 +3122,43 @@ impl Core {
             Err(e) => return Some(Err(e)),
         };
         let key = (target.clone(), request.thread_id.clone());
-        let connected = self.targets.get(target).is_some_and(|t| t.conn.as_ref().is_some_and(|c| c.ready));
+        let connected = self
+            .targets
+            .get(target)
+            .is_some_and(|t| t.conn.as_ref().is_some_and(|c| c.ready));
+        if !connected && !self.committed.contains_key(&key) {
+            return Some(Err(err(
+                ErrorCode::TargetOffline,
+                "the target is not connected and the thread is not cached",
+            )));
+        }
+        self.claim_view(client, key, rid.clone(), request)
+    }
+
+    fn subscribe_held_view(
+        &mut self,
+        client: ClientKey,
+        rid: &RpcId,
+        key: &Key,
+        request: ThreadSubscribeParams,
+    ) -> Option<Result<Value, ErrorObject>> {
+        let target = &key.0;
+        let connected = self
+            .targets
+            .get(target)
+            .is_some_and(|t| t.conn.as_ref().is_some_and(|c| c.ready));
         if !connected {
             // Offline: answer from the cache if the thread is there; it is resubscribed
             // upstream when the target connects.
-            let Some(position) = self.committed.get(&key).copied() else {
-                return Some(Err(err(ErrorCode::TargetOffline, "the target is not connected and the thread is not cached")));
+            let Some(position) = self.committed.get(key).copied() else {
+                return Some(Err(err(
+                    ErrorCode::TargetOffline,
+                    "the target is not connected and the thread is not cached",
+                )));
             };
-            self.hold(client, &key);
+            self.hold(client, key);
             let rid = rid.clone();
+            let key = key.clone();
             self.worker.submit(move |s| {
                 let live = s.cache.thread(&key.0, &key.1).ok().flatten().map(|t| t.live).unwrap_or_default();
                 let result = ThreadSubscribeResult {
@@ -3106,7 +3178,7 @@ impl Core {
             });
             return None;
         }
-        self.hold(client, &key);
+        self.hold(client, key);
         let touch = key.clone();
         self.worker.submit(move |s| s.cache.touch(&touch.0, &touch.1).err().map(|e| CoreEvent::StoreError(e.to_string())));
         let has_sub = self.sub_mut(target, &request.thread_id).is_some();
@@ -3125,7 +3197,6 @@ impl Core {
     fn hold(&mut self, client: ClientKey, key: &Key) {
         self.open.entry(key.clone()).or_default().insert(client);
         if let Some(c) = self.clients.get_mut(&client) {
-            if let Some(owner) = &c.view_lease { self.retention.release_disconnected_view(key, owner, c.remote); }
             c.subs.insert(key.clone());
         }
     }
@@ -3134,7 +3205,6 @@ impl Core {
     fn release(&mut self, client: ClientKey, key: &Key) {
         self.retention.release_window_view(client, key);
         if let Some(c) = self.clients.get_mut(&client) {
-            if let Some(owner) = &c.view_lease { self.retention.release_disconnected_view(key, owner, c.remote); }
             c.subs.remove(key);
         }
         let Some(holders) = self.open.get_mut(key) else { return };
@@ -3166,9 +3236,23 @@ impl Core {
             return Some(Err(err(ErrorCode::TargetUnknown, format!("no target {target}"))));
         }
         let method = request.method.as_str();
-        let thread = request.params.get("threadId").or_else(|| request.params.get("source")).and_then(Value::as_str);
-        if thread.is_some() && methods::request_info(method).is_some_and(|info| info.state_changing)
-            && let Err(error) = self.retention.verify_admission() {
+        if self.transfer_quiesced()
+            && matches!(method, names::THREAD_SUBSCRIBE | names::THREAD_UNSUBSCRIBE)
+        {
+            return Some(Err(hub_err(
+                attach::hub_transfer::codes::MOVING,
+                "Reconnect to the new hub before changing views.",
+            )));
+        }
+        let thread = request
+            .params
+            .get("threadId")
+            .or_else(|| request.params.get("source"))
+            .and_then(Value::as_str);
+        if thread.is_some()
+            && methods::request_info(method).is_some_and(|info| info.state_changing)
+            && let Err(error) = self.retention.verify_admission()
+        {
             return Some(Err(error));
         }
         if let Some(thread) = thread
@@ -3180,7 +3264,9 @@ impl Core {
         match method {
             names::THREAD_ARCHIVE | names::THREAD_UNARCHIVE | names::THREAD_DELETE => {
                 if let Some(thread) = thread
-                    && let Err(error) = self.check_legacy_retention(&target, &ThreadId::new(thread)) {
+                    && let Err(error) =
+                        self.check_legacy_retention(client, &target, &ThreadId::new(thread))
+                {
                     return Some(Err(error));
                 }
             }
@@ -3209,8 +3295,8 @@ impl Core {
                 let Ok(p) = parse::<ThreadUnsubscribeParams>(request.params) else {
                     return Some(Err(err(ErrorCode::InvalidParams, "threadId missing")));
                 };
-                self.release(client, &(target, p.thread_id));
-                return Some(Ok(json!({})));
+                self.close_view(client, &(target, p.thread_id), rid.clone());
+                return None;
             }
             names::THREAD_ACK => return Some(Ok(json!({}))), // the hub acknowledges what it committed
             _ => {}
@@ -3889,7 +3975,11 @@ impl Core {
         // Lifecycle.
         let busy = self.busy();
         let idle = busy == BusyReasons::default();
-        if self.settings.hub.always || !idle || self.wsl_update_running() || self.retention.executing() || self.retention.waiting_for_viewer() {
+        if self.settings.hub.always
+            || !idle
+            || self.wsl_update_running()
+            || self.retention.executing()
+        {
             self.idle_since = None;
             return;
         }

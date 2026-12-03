@@ -342,6 +342,10 @@ test("only the armed connection's close promotes files, preserves backups and st
   assert.equal((await put(client, opId, "bin/yaac", exe)).params.message, undefined);
   assert.equal((await put(client, opId, "data/ssh/keys/me@server_22-222/id_ed25519", Buffer.from("key"))).params.message, undefined);
   assert.equal((await put(client, opId, "data/ssh/known_hosts", Buffer.from("host key"))).params.message, undefined);
+  const retention = Buffer.from("new retention coordinator data");
+  assert.equal((await put(client, opId, "data/housekeeping.sqlite", retention)).params.message, undefined);
+  fs.writeFileSync(path.join(data, "housekeeping.sqlite"), "old retention");
+  fs.writeFileSync(path.join(data, "housekeeping.sqlite-wal"), "old retention WAL");
   fs.mkdirSync(settings, { recursive: true });
   fs.writeFileSync(path.join(settings, "hub.json"), "old");
   fs.writeFileSync(path.join(data, "moved.json"), "old tombstone");
@@ -365,6 +369,11 @@ test("only the armed connection's close promotes files, preserves backups and st
   assert.equal(fs.readFileSync(path.join(data, "transfer-start", "replaced", "config", "hub.json"), "utf8"), "old");
   assert.equal(fs.readFileSync(path.join(data, "transfer-start", "replaced", "data", "moved.json"), "utf8"), "old tombstone");
   assert.equal(fs.existsSync(path.join(data, "moved.json")), false);
+  const replaced = path.join(data, "transfer-start", "replaced", "data");
+  assert.deepEqual(fs.readFileSync(path.join(data, "housekeeping.sqlite")), retention);
+  assert.equal(fs.readFileSync(path.join(replaced, "housekeeping.sqlite"), "utf8"), "old retention");
+  assert.equal(fs.readFileSync(path.join(replaced, "housekeeping.sqlite-wal"), "utf8"), "old retention WAL");
+  assert.equal(fs.existsSync(path.join(data, "housekeeping.sqlite-wal")), false);
 });
 
 test("a large database stream replenishes credit and verifies a replacement", linuxTest, async (t) => {

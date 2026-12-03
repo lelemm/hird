@@ -205,19 +205,25 @@ fn run(config: HubConfig, only_if_wanted: bool) -> Result<HubExit, HubError> {
         Err(error) => Some(Err(error.to_string())),
     };
     let recovered = match &retention {
-        None => Ok((Vec::new(), None)),
-        Some(Ok(journal)) => journal.interrupted().map_err(|error| error.to_string()).and_then(|operations| {
-            journal.latest_report().map(|report| (operations, report)).map_err(|error| error.to_string())
-        }),
+        None => Ok((Vec::new(), None, Vec::new())),
+        Some(Ok(journal)) => (|| {
+            Ok((
+                journal.interrupted()?,
+                journal.latest_report()?,
+                journal.recover_viewers()?,
+            ))
+        })()
+        .map_err(|error: retention_journal::Error| error.to_string()),
         Some(Err(error)) => Err(error.clone()),
     };
-    let (interrupted, latest_family_retention, retention_problem) = match recovered {
-        Ok((operations, report)) => (operations, report, None),
-        Err(error) => {
-            eprintln!("family retention journal could not be checked: {error}");
-            (Vec::new(), None, Some(error))
-        }
-    };
+    let (interrupted, latest_family_retention, retention_viewers, retention_problem) =
+        match recovered {
+            Ok((operations, report, viewers)) => (operations, report, viewers, None),
+            Err(error) => {
+                eprintln!("family retention journal could not be checked: {error}");
+                (Vec::new(), None, Vec::new(), Some(error))
+            }
+        };
     // Operations that were in flight when the previous hub stopped have an unknown outcome.
     drafts.mark_all_uncertain()?;
     // Rows of targets that no longer exist (removed while the cache was being written).
@@ -232,6 +238,7 @@ fn run(config: HubConfig, only_if_wanted: bool) -> Result<HubExit, HubError> {
         rate_limits: limits::RateLimitBook::from_stored(cache.ui_state(limits::STORE_KEY).ok().flatten()).only(&known),
         interrupted,
         latest_family_retention,
+        retention_viewers,
         retention_problem,
     };
     let _ = cache.checkpoint();

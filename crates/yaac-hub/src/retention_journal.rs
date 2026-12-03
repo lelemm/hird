@@ -8,12 +8,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use yaac_protocol::attach::HubThreadFamilyApplyParams;
 use yaac_protocol::{
-    HousekeepingStatusResult, TargetId, ThreadFamilyForecastResult, ThreadFamilyStatus,
+    HousekeepingStatusResult, TargetId, ThreadFamilyForecastResult, ThreadFamilyStatus, ThreadId,
 };
 
 use crate::migrate::{self, MigrateError};
 
-const MIGRATIONS: &[&str] = &[r"
+const MIGRATIONS: &[&str] = &[
+    r"
   CREATE TABLE family_operations (
     cleanup_id TEXT PRIMARY KEY,
     accepting_op TEXT UNIQUE NOT NULL,
@@ -29,7 +30,29 @@ const MIGRATIONS: &[&str] = &[r"
     outcome TEXT
   );
   CREATE INDEX family_commands_cleanup ON family_commands(cleanup_id);
-"];
+",
+    r"
+  CREATE TABLE retention_views (
+    connection TEXT NOT NULL,
+    target TEXT NOT NULL,
+    thread TEXT NOT NULL,
+    owner TEXT,
+    remote INTEGER NOT NULL CHECK (remote IN (0, 1)),
+    detached INTEGER NOT NULL CHECK (detached IN (0, 1)),
+    PRIMARY KEY (connection, target, thread)
+  );
+  CREATE INDEX retention_views_owner ON retention_views(target, thread, owner);
+",
+];
+
+#[derive(Clone, Debug)]
+pub(crate) struct StoredViewer {
+    pub connection: String,
+    pub target: TargetId,
+    pub thread: ThreadId,
+    pub owner: Option<String>,
+    pub remote: bool,
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct ArchiveOperation {
@@ -85,6 +108,90 @@ impl RetentionJournal {
     pub(crate) fn open(path: &Path) -> Result<Self, Error> {
         let db = migrate::open(path, "housekeeping", MIGRATIONS)?;
         Ok(Self { db })
+    }
+
+    /// A live view stays on disk even if neither peer gets to process the
+    /// disconnect. Recovered live claims require their owner to reconcile them.
+    pub(crate) fn recover_viewers(&self) -> Result<Vec<StoredViewer>, Error> {
+        let transaction = self.db.unchecked_transaction()?;
+        transaction.execute(
+            "UPDATE retention_views SET detached = 1 WHERE detached = 0",
+            [],
+        )?;
+        let views = {
+            let mut query = transaction
+                .prepare("SELECT connection, target, thread, owner, remote FROM retention_views")?;
+            query
+                .query_map([], |row| {
+                    Ok(StoredViewer {
+                        connection: row.get(0)?,
+                        target: TargetId::new(row.get::<_, String>(1)?),
+                        thread: ThreadId::new(row.get::<_, String>(2)?),
+                        owner: row.get(3)?,
+                        remote: row.get(4)?,
+                    })
+                })?
+                .collect::<Result<Vec<_>, _>>()?
+        };
+        transaction.commit()?;
+        Ok(views)
+    }
+
+    pub(crate) fn hold_view(&self, viewer: &StoredViewer) -> Result<(), Error> {
+        let transaction = self.db.unchecked_transaction()?;
+        // After a transfer an old local window may reconnect as remote. The
+        // window-run identity, rather than the transport, owns the claim.
+        transaction.execute(
+            "DELETE FROM retention_views WHERE target = ?1 AND thread = ?2 AND owner = ?3 AND detached = 1",
+            params![viewer.target.as_str(), viewer.thread.as_str(), viewer.owner],
+        )?;
+        transaction.execute(
+            "INSERT INTO retention_views(connection, target, thread, owner, remote, detached)
+             VALUES (?1, ?2, ?3, ?4, ?5, 0)
+             ON CONFLICT(connection, target, thread) DO UPDATE SET detached = 0",
+            params![
+                viewer.connection,
+                viewer.target.as_str(),
+                viewer.thread.as_str(),
+                viewer.owner,
+                viewer.remote
+            ],
+        )?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    pub(crate) fn release_view(&self, viewer: &StoredViewer) -> Result<(), Error> {
+        self.db.execute(
+            "DELETE FROM retention_views WHERE target = ?1 AND thread = ?2
+             AND (connection = ?3 OR (owner = ?4 AND detached = 1))",
+            params![
+                viewer.target.as_str(),
+                viewer.thread.as_str(),
+                viewer.connection,
+                viewer.owner
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn detach_viewer(&self, connection: &str) -> Result<(), Error> {
+        let transaction = self.db.unchecked_transaction()?;
+        // A replacement connection may have restored the view while the old
+        // socket still looked live. Its durable claim then covers this key.
+        transaction.execute(
+            "DELETE FROM retention_views AS old WHERE old.connection = ?1 AND EXISTS
+             (SELECT 1 FROM retention_views AS other
+              WHERE other.connection <> old.connection AND other.target = old.target
+                AND other.thread = old.thread AND other.owner = old.owner AND other.detached = 0)",
+            [connection],
+        )?;
+        transaction.execute(
+            "UPDATE retention_views SET detached = 1 WHERE connection = ?1",
+            [connection],
+        )?;
+        transaction.commit()?;
+        Ok(())
     }
 
     pub(crate) fn accept(&self, operation: &ArchiveOperation) -> Result<Acceptance, Error> {
