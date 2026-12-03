@@ -2086,7 +2086,7 @@ export class Core {
           if (inJournal.has(item.id)) continue;
           const copy = clone(item);
           if (copy.kind === "toolCall") {
-            const version = await this.boundToolOutput(rt, copy, false);
+            const version = await this.boundToolOutput(rt, copy);
             if (version) rt.nativeOutputVersions.set(copy.id, version);
           }
           p.upsert(copy);
@@ -4983,18 +4983,27 @@ export class Core {
       case "itemUpdated":
       case "itemCompleted": {
         const item = clone(ev.item);
+        const final = ev.type === "itemCompleted";
         const durable = (item.kind === "toolCall" && (item.workflow !== undefined || !!item.images?.length)) ||
           (item.kind === "notice" && item.id.startsWith("notice:command:")) ||
-          (ev.type === "itemCompleted" && item.kind === "agentMessage" && !!rt.record.spawnedBy);
+          (final && item.kind === "agentMessage" && !!rt.record.spawnedBy);
+        const writer = item.kind === "toolCall" ? rt.outputs.get(item.id) : undefined;
+        const suppliedOutput = item.kind === "toolCall" && typeof item.output === "string";
         const record = (outputVersion?: string) => {
-          this.stampItem(rt, item, ev.type === "itemCompleted");
+          this.stampItem(rt, item, final);
           const meta = outputVersion && item.kind === "toolCall" ? { output: { version: outputVersion, bytes: item.outputBytes! } } : undefined;
-          if (durable || meta) {
-            return this.appendDurable(rt, { type: ev.type, item }, undefined, meta, undefined, admission).then(() => {});
+          const closeWriter = writer && (final || (suppliedOutput && outputVersion !== writer.version));
+          if (durable || meta || closeWriter) {
+            return this.appendDurable(rt, { type: ev.type, item }, undefined, meta, undefined, admission).then(() => {
+              if (closeWriter && rt.outputs.get(item.id) === writer) {
+                rt.outputs.delete(item.id);
+                this.scheduleOutputSweep(rt);
+              }
+            });
           }
           return this.appendObserved(rt, { type: ev.type, item }, admission);
         };
-        if (item.kind === "toolCall") return this.boundToolOutput(rt, item, ev.type === "itemCompleted").then(record);
+        if (item.kind === "toolCall") return this.boundToolOutput(rt, item).then(record);
         return record();
       }
       case "itemDelta": {
@@ -5310,29 +5319,34 @@ export class Core {
         ensureDir(path.dirname(file));
         const fd = fs.openSync(file, "wx", 0o600);
         try {
-          if (confirmed) {
-            const source = this.outputFile(rt, itemId, confirmed.version);
-            const input = this.openOutput(source, confirmed.bytes, "r");
+          const last = confirmed ? undefined : journal.itemStateAt(itemId, journal.headSeq);
+          const tool = last?.kind === "toolCall" ? last : undefined;
+          const legacyFile = this.outputFile(rt, itemId);
+          const legacy = tool?.outputTruncated ? fs.lstatSync(legacyFile, { throwIfNoEntry: false }) : undefined;
+          if (tool?.outputTruncated && !legacy && tool.outputBytes !== undefined) {
+            throw new Error(`cannot continue missing legacy tool output ${legacyFile}`);
+          }
+          const source = confirmed ? { file: this.outputFile(rt, itemId, confirmed.version), bytes: confirmed.bytes }
+            : legacy ? { file: legacyFile, bytes: tool?.outputBytes ?? legacy.size } : undefined;
+          if (source) {
+            const input = this.openOutput(source.file, source.bytes, "r");
             try {
               const block = Buffer.allocUnsafe(64 * 1024);
-              for (let left = confirmed.bytes; left > 0;) {
+              for (let left = source.bytes; left > 0;) {
                 const count = Math.min(left, block.length);
                 const read = fs.readSync(input, block, 0, count, null);
-                if (read !== count) throw new Error(`short read while continuing tool output ${source}`);
+                if (read !== count) throw new Error(`short read while continuing tool output ${source.file}`);
                 writeCompleteSync(fd, block.subarray(0, read), file);
                 left -= read;
               }
             } finally {
               fs.closeSync(input);
             }
-            track.bytes = confirmed.bytes;
-          } else {
-            const last = journal.itemStateAt(itemId, journal.headSeq);
-            if (last?.kind === "toolCall" && last.output) {
-              const prefix = Buffer.from(last.output);
-              writeCompleteSync(fd, prefix, file);
-              track.bytes = prefix.length;
-            }
+            track.bytes = source.bytes;
+          } else if (tool?.output) {
+            const prefix = Buffer.from(tool.output);
+            writeCompleteSync(fd, prefix, file);
+            track.bytes = prefix.length;
           }
         } finally {
           fs.closeSync(fd);
@@ -5363,7 +5377,7 @@ export class Core {
   }
 
   /** Bounds a tool call's output: a head, its true size, and the rest kept for reading on demand. */
-  private async boundToolOutput(rt: ThreadRuntime, item: Extract<Item, { kind: "toolCall" }>, final: boolean): Promise<string | undefined> {
+  private async boundToolOutput(rt: ThreadRuntime, item: Extract<Item, { kind: "toolCall" }>): Promise<string | undefined> {
     const track = rt.outputs.get(item.id);
     const full = typeof item.output === "string" ? item.output : null;
     const size = full !== null ? Buffer.byteLength(full) : track?.bytes ?? 0;
@@ -5417,13 +5431,6 @@ export class Core {
     if (!version && item.outputTruncated) {
       const prior = rt.journal?.outputReference(item.id);
       if (prior && prior.bytes === item.outputBytes) version = prior.version;
-    }
-    if (final) {
-      rt.outputs.delete(item.id);
-      if (track && track.sealedBytes === 0) {
-        this.opts.persistence.assertWritable("tool output spool cleanup");
-        fs.rmSync(track.file, { force: true });
-      }
     }
     return version;
   }

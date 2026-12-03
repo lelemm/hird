@@ -315,6 +315,8 @@ Serialize mesh permission decisions per root. A prepared request snapshot carrie
 for recovery, and the journal resolution authorizes applying its root update once.
 Keep complete tool-output revisions until the published journal and its trim checkpoint no
 longer reference them and no publication or reader can still use them.
+Retire the previous streaming writer only after a replacement body's journal event is durable.
+Pick up the next delta from that committed body, including from a legacy unversioned spool.
 Use separate allowances under one persistence owner for incoming work and scheduled writes.
 Pause pull-based providers before the input allowance fills. Detach and resubscribe Codex if
 the daemon cannot admit a received frame. An admitted provider event transfers its reservation
