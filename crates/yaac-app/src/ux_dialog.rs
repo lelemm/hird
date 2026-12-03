@@ -1037,21 +1037,8 @@ fn action_button(ui: &mut Ui, cx: &mut Ctx<'_, '_>, v: &DialogView, a: &yaac_cor
     if let Some(why) = &a.disabled {
         resp = resp.on_hover_text(why);
     }
-    if a.enabled() && resp.clicked() {
+    if a.enabled() && activated(ui.ctx(), &resp, r, ui.ctx().data(|d| d.get_temp::<(String, u64)>(current_opening_key())), a.kind == ActionKind::Danger) {
         cx.events.push(Event::Action(a.name.clone()));
-        // A pointer's click (not a keyboard or assistive activation): in a frame whose pointer
-        // input is ambiguous, egui may have given it to this button by the pointer's last place.
-        if resp.clicked_by(egui::PointerButton::Primary) {
-            let frame = ui.ctx().cumulative_frame_nr();
-            ui.ctx().data_mut(|d| {
-                let marks = d.get_temp_mut_or_default::<std::collections::HashMap<Id, (u64, Vec<String>)>>(pointer_marks_key());
-                let m = marks.entry(cx.base).or_insert((frame, Vec::new()));
-                if m.0 != frame {
-                    *m = (frame, Vec::new());
-                }
-                m.1.push(a.name.clone());
-            });
-        }
     }
 }
 
@@ -1272,6 +1259,8 @@ pub(crate) fn show_with(ctx: &egui::Context, p: &Palette, v: &DialogView, mut em
     if fresh {
         ctx.data_mut(|d| d.insert_temp(Id::unique("ux-dialog-instances"), next_instance));
     }
+    // The opening this card is drawn for (its buttons bind a pointer click to it).
+    ctx.data_mut(|d| d.insert_temp(current_opening_key(), (v.id.clone(), instance)));
     if continued {
         ctx.data_mut(|d| {
             let c = d.get_temp_mut_or_default::<(u64, Vec<String>)>(continued_key());
@@ -1427,59 +1416,96 @@ fn settle(ctx: &egui::Context, v: &DialogView, instance: u64, events: Vec<Event>
     });
     let mut out: Vec<Event> = events.into_iter().filter(|e| !matches!(e, Event::Action(_))).collect();
     if let Some(names) = collected {
-        // A frame whose pointer input cannot be resolved to one of its controls produces no
-        // outcome but a cancel — and not one from the pointer either: egui gives such a frame's
-        // click to whatever is under the pointer's last place. Esc, an assistive Cancel, or a
-        // keyboard activation of a focused Cancel still cancel; with none, the dialog stays open
-        // and nothing is sent.
-        let ambiguous = pointer_ambiguous(ctx);
-        let base = Id::unique(("ux-dialog", v.id.as_str()));
-        let mut by_pointer = ctx.data(|d| d.get_temp::<std::collections::HashMap<Id, (u64, Vec<String>)>>(pointer_marks_key()))
-            .and_then(|m| m.get(&base).filter(|(f, _)| *f == frame).map(|(_, n)| n.clone()))
-            .unwrap_or_default();
-        let names: Vec<&str> = names
-            .iter()
-            .filter(|a| {
-                if !ambiguous {
-                    return true;
-                }
-                // Each pointer click withholds one activation of its control.
-                if let Some(i) = by_pointer.iter().position(|p| p == *a) {
-                    by_pointer.remove(i);
-                    return false;
-                }
-                is_cancel(v, a)
-            })
-            .map(String::as_str)
-            .collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
         out.extend(v.settle(&names).map(|a| Event::Action(a.to_owned())));
     }
     out
 }
 
-/// Whether `action` cancels `v`: its Esc action, or an action of the Cancel kind.
-fn is_cancel(v: &DialogView, action: &str) -> bool {
-    v.esc_action() == Some(action) || v.actions.iter().any(|a| a.name == action && a.kind == yaac_core::dialog_view::ActionKind::Cancel)
+/// One complete primary gesture of the frame, from its raw input: where it was pressed and
+/// released, and the dialog opening on top when it was pressed.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Gesture {
+    pub press: Pos2,
+    pub release: Pos2,
+    pub opening: Option<(String, u64)>,
 }
 
-fn pointer_marks_key() -> Id {
-    Id::unique("ux-dialog-pointer-marks")
+fn gestures_key() -> Id {
+    Id::unique("ux-dialog-gestures")
 }
 
-fn pointer_ambiguous_key() -> Id {
-    Id::unique("ux-dialog-pointer-ambiguous")
-}
-
-/// Notes, as a frame starts, whether its pointer input is ambiguous for a dialog's outcome
-/// (more than one gesture, or a drag): every non-cancel outcome of a dialog settling in this
-/// frame is withheld (`settle`).
-pub(crate) fn note_pointer_ambiguous(ctx: &egui::Context, ambiguous: bool) {
+/// Notes, as a frame starts, its complete primary gestures (`pointer_bound`).
+pub(crate) fn note_gestures(ctx: &egui::Context, gestures: Vec<Gesture>) {
     let frame = ctx.cumulative_frame_nr();
-    ctx.data_mut(|d| d.insert_temp(pointer_ambiguous_key(), (frame, ambiguous)));
+    ctx.data_mut(|d| d.insert_temp(gestures_key(), (frame, gestures)));
 }
 
-fn pointer_ambiguous(ctx: &egui::Context) -> bool {
-    ctx.data(|d| d.get_temp::<(u64, bool)>(pointer_ambiguous_key())).is_some_and(|(f, a)| f == ctx.cumulative_frame_nr() && a)
+/// **A pointer click is accepted only where it was made.** egui reports a frame's click on
+/// the widget under the pointer's *final* position, so a click on Cancel followed by a move
+/// onto Delete reaches Delete. A control that dispatches something takes a pointer click
+/// only if **every** complete gesture of the frame was pressed **and** released inside its hit
+/// rect, while `opening` (its dialog's opening, or none) was on top at the press. Returns how
+/// many gestures that is (a double-click: two), or `None` — the click is withheld.
+pub(crate) fn pointer_bound(ctx: &egui::Context, rect: Rect, opening: Option<(String, u64)>) -> Option<usize> {
+    let frame = ctx.cumulative_frame_nr();
+    let gestures = ctx.data(|d| d.get_temp::<(u64, Vec<Gesture>)>(gestures_key())).filter(|(f, _)| *f == frame).map(|(_, g)| g).unwrap_or_default();
+    (!gestures.is_empty() && gestures.iter().all(|g| rect.contains(g.press) && rect.contains(g.release) && g.opening == opening)).then_some(gestures.len())
+}
+
+/// Whether a control that dispatches something was activated this pass. A keyboard or
+/// assistive activation is egui's (a "fake" primary click on the focused or addressed widget).
+/// A pointer activation is the frame's own gestures, not egui's attribution (egui gives a
+/// frame's click to the widget under the pointer's final position): egui registered a primary
+/// click, and every complete gesture was pressed and released inside `rect` under `opening`
+/// ([`pointer_bound`]) — the click the user made, where it was made. `refuse_double`: a
+/// danger action never takes more than one gesture.
+pub(crate) fn activated(ctx: &egui::Context, resp: &egui::Response, rect: Rect, opening: Option<(String, u64)>, refuse_double: bool) -> bool {
+    let by_key_or_assist = resp.clicked() && !resp.clicked_by(egui::PointerButton::Primary);
+    let pointer = ctx.input(|i| i.pointer.button_clicked(egui::PointerButton::Primary))
+        && resp.enabled()
+        && resp.sense.senses_click()
+        && pointer_bound(ctx, rect, opening).is_some_and(|n| n == 1 || !refuse_double)
+        && on_its_layer(ctx, resp.layer_id)
+        && first_pointer_activation(ctx, resp.id);
+    // Without a gesture record (a harness driving a control directly), egui's own click.
+    let unrecorded = !has_gesture_record(ctx) && resp.clicked_by(egui::PointerButton::Primary);
+    by_key_or_assist || pointer || unrecorded
+}
+
+/// Every gesture of the frame was pressed and released over `layer` — no menu, popup or other
+/// area on top of the control took it.
+fn on_its_layer(ctx: &egui::Context, layer: egui::LayerId) -> bool {
+    let frame = ctx.cumulative_frame_nr();
+    let gestures = ctx.data(|d| d.get_temp::<(u64, Vec<Gesture>)>(gestures_key())).filter(|(f, _)| *f == frame).map(|(_, g)| g).unwrap_or_default();
+    gestures.iter().all(|g| ctx.layer_id_at(g.press) == Some(layer) && ctx.layer_id_at(g.release) == Some(layer))
+}
+
+/// A control takes one pointer activation per frame, whichever pass registers the click (a
+/// double-click whose second click is delivered in the next pass acts once).
+fn first_pointer_activation(ctx: &egui::Context, id: Id) -> bool {
+    let frame = ctx.cumulative_frame_nr();
+    let key = id.with("ux-pointer-activated");
+    ctx.data_mut(|d| {
+        let first = d.get_temp::<u64>(key) != Some(frame);
+        d.insert_temp(key, frame);
+        first
+    })
+}
+
+/// A control outside any dialog that dispatches something (an approval's Allow or Deny, a
+/// question's Submit, Remove, Stop) was activated ([`activated`], no dialog on top).
+pub(crate) fn genuine_click(resp: &egui::Response) -> bool {
+    activated(&resp.ctx, resp, resp.interact_rect, None, false)
+}
+
+fn has_gesture_record(ctx: &egui::Context) -> bool {
+    let frame = ctx.cumulative_frame_nr();
+    ctx.data(|d| d.get_temp::<(u64, Vec<Gesture>)>(gestures_key())).is_some_and(|(f, _)| f == frame)
+}
+
+fn current_opening_key() -> Id {
+    Id::unique("ux-dialog-current-opening")
 }
 
 fn collected_key() -> Id {

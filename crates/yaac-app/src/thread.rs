@@ -1544,7 +1544,7 @@ fn command_block(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, t: &Trans
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     if cb.running {
-                        if can_stop && widgets::plain(ui, &p, "Stop", None).on_hover_text("Stop the command and its turn").clicked() {
+                        if can_stop && crate::ux_dialog::genuine_click(&widgets::plain(ui, &p, "Stop", None).on_hover_text("Stop the command and its turn")) {
                             actions.push(Action::Stop(key.clone()));
                         }
                         ui.label(widgets::secondary("running", &p));

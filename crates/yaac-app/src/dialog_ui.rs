@@ -335,7 +335,7 @@ fn node(ui: &mut Ui, w: &mut Walk<'_>, n: &DialogNode, draft: &mut DialogDraft) 
             };
             let r = ux::button(ui, p, &ux::ButtonText { variant, label: &b.label, hint: None }, w.enabled);
             w.note(ui, &r, EmbedKind::Other, "", None);
-            if r.clicked() {
+            if crate::ux_dialog::genuine_click(&r) {
                 w.pressed = Some(b.id.clone());
             }
         }

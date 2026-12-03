@@ -503,7 +503,7 @@ fn chips(ui: &mut egui::Ui, app: &mut YaacApp, d: &DraftRef, chips: &[ChipView],
                         },
                     }
                     let tip = if c.status.pending() { "Remove (cancels the upload)" } else { "Remove" };
-                    if widgets::icon_button(ui, &p, 12.0, tip, icons::close).clicked() {
+                    if crate::ux_dialog::genuine_click(&widgets::icon_button(ui, &p, 12.0, tip, icons::close)) {
                         actions.push(Action::RemoveAttachment(d.clone(), c.id));
                     }
                 });
@@ -672,7 +672,7 @@ pub(crate) fn bottom(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, k
                     if let Some(sh) = &shell {
                         // Run (Queue run while a turn runs); no Send now, no attachments.
                         let tip = if running { "Runs when the running turn ends, then the agent answers" } else { "Run it here, then the agent answers" };
-                        if running && stop && composer_button(ui, &p, false, "Stop", None, true).on_hover_text("Stop the running turn; nothing is sent (Esc)").clicked() {
+                        if running && stop && crate::ux_dialog::genuine_click(&composer_button(ui, &p, false, "Stop", None, true).on_hover_text("Stop the running turn; nothing is sent (Esc)")) {
                             actions.push(Action::Stop(key.clone()));
                         }
                         if composer_button(ui, &p, true, sh.run_label, Some(queue_key), sh.ready).on_hover_text(tip).clicked() && sh.ready {
@@ -695,7 +695,7 @@ pub(crate) fn bottom(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, k
                             }
                         }
                     } else {
-                        if stop && composer_button(ui, &p, false, "Stop", None, true).on_hover_text("Stop the running turn; nothing is sent (Esc)").clicked() {
+                        if stop && crate::ux_dialog::genuine_click(&composer_button(ui, &p, false, "Stop", None, true).on_hover_text("Stop the running turn; nothing is sent (Esc)")) {
                             actions.push(Action::Stop(key.clone()));
                         }
                         if let Some(what) = send_now {
@@ -1110,7 +1110,7 @@ pub(crate) fn running_commands(ui: &mut egui::Ui, app: &mut YaacApp, key: &Threa
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if row.can_stop {
                             let waiting = app.client.stopping_command(&row.key());
-                            if ui.add_enabled(!waiting, egui::Button::new(if waiting { "Stopping…" } else { "Stop" })).clicked() {
+                            if crate::ux_dialog::genuine_click(&ui.add_enabled(!waiting, egui::Button::new(if waiting { "Stopping…" } else { "Stop" }))) {
                                 actions.push(Action::CommandStop(key.clone(), row.command.id.clone()));
                             }
                         }
@@ -1176,7 +1176,7 @@ fn queue_strip(ui: &mut egui::Ui, app: &YaacApp, key: &ThreadKey, send_now: Opti
                         ui.painter().rect_filled(rect, 4.0, p.faint);
                     }
                     icons::close(ui.painter(), rect.center(), 12.0, if cancel.hovered() { p.text } else { p.text2 });
-                    if cancel.on_hover_text("Cancel: it will not be sent").clicked() && free {
+                    if crate::ux_dialog::genuine_click(&cancel.on_hover_text("Cancel: it will not be sent")) && free {
                         actions.push(Action::QueueCancel(key.clone(), r.queue_id.clone()));
                     }
                     if r.editing {
@@ -1185,9 +1185,7 @@ fn queue_strip(ui: &mut egui::Ui, app: &YaacApp, key: &ThreadKey, send_now: Opti
                         actions.push(Action::QueueEdit(key.clone(), r.queue_id.clone()));
                     }
                     if let Some(what) = send_now
-                        && strip_button(ui, &p, yaac_core::queue::SEND_NOW, strip_button_id("now", &r.queue_id), free)
-                            .on_hover_text(what)
-                            .clicked()
+                        && crate::ux_dialog::genuine_click(&strip_button(ui, &p, yaac_core::queue::SEND_NOW, strip_button_id("now", &r.queue_id), free).on_hover_text(what))
                         && free
                     {
                         actions.push(Action::QueuePromote(key.clone(), r.queue_id.clone()));
