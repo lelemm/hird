@@ -264,6 +264,10 @@ pub(crate) fn floating_compact(ctx: &egui::Context, app: &mut YaacApp, thread: R
     }
 }
 
+fn pill_row_id(index: usize) -> egui::Id {
+    egui::Id::unique(("agents-pill-row", index))
+}
+
 fn floating_at(ctx: &egui::Context, app: &mut YaacApp, thread: Rect, panel: &AgentsPanel, compact: Option<&egui::Response>, actions: &mut Vec<Action>) {
     if compact.is_none() && app.ui.open_budget_menu && panel.budget.is_some() {
         app.ui.floating_agents_open = true;
@@ -324,6 +328,10 @@ fn floating_at(ctx: &egui::Context, app: &mut YaacApp, thread: Rect, panel: &Age
             ui.set_width(width - pad * 2.0);
             ui.spacing_mut().item_spacing.y = 0.0;
             if card {
+                if let Some(index) = app.ui.pill_keys {
+                    // Keep the opener's keyboard focus until it is handed to a card control.
+                    ui.interact(Rect::NOTHING, pill_row_id(index), Sense::focusable_noninteractive());
+                }
                 ui.set_min_height(card_rect.height() - pad * 2.0);
                 ui.set_max_height(card_rect.height() - pad * 2.0);
                 ui.horizontal(|ui| {
@@ -420,7 +428,8 @@ fn floating_at(ctx: &egui::Context, app: &mut YaacApp, thread: Rect, panel: &Age
                         relation_glyph(ui.painter(), r.center(), c.relation, &p);
                         resp.on_hover_text(c.relation.heading());
                         for row in &c.rows {
-                            let (r, resp) = ui.allocate_exact_size(vec2(32.0, PILL_ROW), Sense::click());
+                            let (_, r) = ui.allocate_space(vec2(32.0, PILL_ROW));
+                            let resp = ui.interact(r, pill_row_id(icon), Sense::click());
                             if app.ui.pill_focus == Some(icon) {
                                 app.ui.pill_focus = None;
                                 resp.request_focus();
@@ -438,6 +447,7 @@ fn floating_at(ctx: &egui::Context, app: &mut YaacApp, thread: Rect, panel: &Age
                                     app.ui.card_focus_dock = true;
                                 }
                             }
+                            ux_side::record_visible(ui, format!("agents.pill.row.{icon}"), Painted { visual: r, hit: r, text: None });
                             icon += 1;
                             harness_icon(ui.painter(), r.center(), 22.0, row, &p);
                             if let Some(f) = row.flow {
@@ -500,6 +510,7 @@ fn floating_at(ctx: &egui::Context, app: &mut YaacApp, thread: Rect, panel: &Age
                 actions.push(Action::Panel(PanelInput::Leave));
             }
             if escape {
+                app.ui.hover.close();
                 app.ui.pill_focus = Some(0);
                 app.ui.pill_quiet = Some(0);
             }
@@ -509,7 +520,8 @@ fn floating_at(ctx: &egui::Context, app: &mut YaacApp, thread: Rect, panel: &Age
     }
     if card {
         // From the pill by keyboard: the card holds the keys until a control in it has them.
-        let focused_elsewhere = !any_focus && ctx.memory(|m| m.focused()).is_some();
+        let opener = app.ui.pill_keys.map(pill_row_id);
+        let focused_elsewhere = !any_focus && ctx.memory(|m| m.focused().is_some_and(|id| Some(id) != opener));
         if any_focus || focused_elsewhere {
             if any_focus && let Some(i) = app.ui.pill_keys.take() {
                 app.ui.card_keys = Some(i);

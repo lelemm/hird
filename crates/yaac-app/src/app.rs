@@ -5201,7 +5201,7 @@ pub(crate) mod tests {
             crate::screenshot::setup(&mut app, "05@pending");
             crate::anchors::enable(true);
             let frame = |app: &mut YaacApp, events| {
-                full_pass(&ctx, app, egui::RawInput {
+                window_frame(&ctx, app, egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280., 900.))),
                     events, ..Default::default()
                 });
@@ -5215,10 +5215,27 @@ pub(crate) mod tests {
                     frame(app, vec![Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }]);
                 }
             };
-            let key = |app: &mut YaacApp, key| {
-                frame(app, [true, false].into_iter().map(|pressed| Event::Key {
-                    key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE,
-                }).collect());
+            let press_key = |app: &mut YaacApp, key, modifiers| {
+                frame(app, vec![Event::ModifiersChanged(modifiers), Event::Key {
+                    key, physical_key: None, pressed: true, repeat: false, modifiers,
+                }]);
+                frame(app, vec![Event::Key {
+                    key, physical_key: None, pressed: false, repeat: false, modifiers,
+                }, Event::ModifiersChanged(Modifiers::NONE)]);
+            };
+            let key = |app: &mut YaacApp, key| press_key(app, key, Modifiers::NONE);
+            let tab_to = |app: &mut YaacApp, part: &str, reverse: bool| {
+                let id = format!("transcript.card.r-q1.question.{part}");
+                for _ in 0..16 {
+                    if let Some(anchor) = crate::anchors::snapshot(&ctx).get(&id)
+                        && ctx.memory(|m| m.focused()).and_then(|id| ctx.read_response(id))
+                            .is_some_and(|focused| focused.rect.center().distance(anchor.visual.center()) < 1.0)
+                    {
+                        return;
+                    }
+                    press_key(app, Key::Tab, if reverse { Modifiers::SHIFT } else { Modifiers::NONE });
+                }
+                panic!("Tab never reached {part}");
             };
             let sent = |app: &YaacApp| {
                 app.demo.as_ref().unwrap().requests().into_iter().filter(|(_, method, params)| {
@@ -5246,13 +5263,29 @@ pub(crate) mod tests {
             assert_eq!(app.ui.questions[&draft_key].selected[&QuestionId::new("approach")], ["Rewrite the reader".to_owned()].into_iter().collect());
             assert!(submit().is_none(), "Scope still needs an answer");
             assert!(sent(&app).is_empty());
-            click(&mut app, "scope.option.2");
-            click(&mut app, "scope.option.0");
+            for part in ["scope.option.2", "scope.option.0"] {
+                if by_keys {
+                    tab_to(&mut app, part, part == "scope.option.0");
+                    key(&mut app, Key::Space);
+                } else {
+                    click(&mut app, part);
+                }
+            }
             assert!(submit().is_some());
             assert!(sent(&app).is_empty(), "editing selections does not submit");
-            click(&mut app, "ownWords");
+            if by_keys {
+                tab_to(&mut app, "ownWords", false);
+                key(&mut app, Key::Enter);
+            } else {
+                click(&mut app, "ownWords");
+            }
             frame(&mut app, vec![Event::Text("Keep the length check".into())]);
-            click(&mut app, "submit");
+            if by_keys {
+                tab_to(&mut app, "submit", false);
+                key(&mut app, Key::Enter);
+            } else {
+                click(&mut app, "submit");
+            }
             let calls = sent(&app);
             assert_eq!(calls.len(), 1);
             let answers = &calls[0].2["response"]["answers"];
@@ -6161,10 +6194,14 @@ pub(crate) mod tests {
         assert_eq!(snap()["agents.compact"].hit.unwrap().size(), egui::Vec2::splat(32.0));
         assert!(app.ui.compact_agents_open.is_none());
         let trigger = egui::Id::unique(("agents-compact", &thread));
-        ctx.memory_mut(|m| m.request_focus(trigger));
         let keys = |key| [true, false].into_iter().map(|pressed| Event::Key {
             key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE,
         }).collect();
+        for _ in 0..64 {
+            if ctx.memory(|m| m.has_focus(trigger)) { break; }
+            frame(&mut app, 1000.0, keys(Key::Tab));
+        }
+        assert!(ctx.memory(|m| m.has_focus(trigger)), "the compact trigger is reachable by Tab");
         frame(&mut app, 1000.0, keys(Key::Enter));
         frame(&mut app, 1000.0, vec![]);
         assert_eq!(app.ui.compact_agents_open, Some(thread.clone()));
@@ -6179,11 +6216,12 @@ pub(crate) mod tests {
         frame(&mut app, 1280.0, vec![]);
         assert!(app.ui.compact_agents_open.is_none());
         assert!(app.ui.floating_agents_open);
-        assert!(snap().contains_key("agents.dock-button"));
+        let focused = || ctx.memory(|m| m.focused()).and_then(|id| ctx.read_response(id)).expect("a widget has focus").rect;
+        assert_eq!(focused(), snap()["agents.dock-button"].hit.unwrap());
         frame(&mut app, 1280.0, keys(Key::Escape));
         frame(&mut app, 1280.0, vec![]);
         assert!(!app.ui.floating_agents_open);
-        assert!(app.ui.pill_quiet.is_some(), "the visible pill receives the returned focus");
+        assert_eq!(focused(), snap()["agents.pill.row.0"].hit.unwrap(), "Esc focuses the visible pill");
         app.ui.sidebar.width = 380.0;
         frame(&mut app, 1000.0, vec![]);
         assert!(app.browsers.areas[&thread].fitted_tabs);
