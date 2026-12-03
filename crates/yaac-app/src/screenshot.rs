@@ -127,6 +127,11 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("d-update-notice", "update-not-installed"),
     ("d-paste", "terminal-paste"),
     ("d-open-address", "open-in-browser"),
+    ("d-ultrafast", "ultrafast-consent"),
+    ("d-page-alert", "page-alert"),
+    ("d-page-confirm", "page-confirm"),
+    ("d-page-prompt", "page-prompt"),
+    ("d-rename", "rename"),
     // An integrator's dialog from a target's inbox (docs/16): its layout on the dialog host.
     ("d-inbox-table", "integrator-table"),
     ("d-inbox-inputs", "integrator-inputs"),
@@ -1236,6 +1241,22 @@ git diff --check
             {
                 s.paste_confirm = Some("cargo build\ncargo test -p auth\nrm -rf target/tmp\n".into());
             }
+        }
+        // Production descriptors whose triggers the demo lacks (an Ultrafast offer, a page's
+        // engine), shown on the production host.
+        "d-ultrafast" | "d-page-alert" | "d-page-confirm" | "d-page-prompt" => {
+            app.open(&threads::fix(), None);
+            let origin = "preview-1042.staging.internal.acme-platform.example.com:5173";
+            app.ui.scene_dialog = Some(match id {
+                "d-ultrafast" => yaac_core::dialog_view::ultrafast_consent(),
+                "d-page-alert" => yaac_core::dialog_view::page_dialog(0, "localhost:5173", "Your changes were saved.", ""),
+                "d-page-confirm" => yaac_core::dialog_view::page_dialog(1, origin, "You have unsaved changes in the migration editor. Leave this page and discard them? The draft on the server is kept for 24 hours.", ""),
+                _ => yaac_core::dialog_view::page_dialog(2, origin, "Name the snapshot. It appears in the history panel and in the export file name.", "before-split-sessions"),
+            });
+        }
+        "d-rename" => {
+            app.open(&threads::fix(), None);
+            app.ui.rename = Some((threads::parser(), "Try the new parser".into()));
         }
         "d-open-address" => {
             app.open(&threads::fix(), None);

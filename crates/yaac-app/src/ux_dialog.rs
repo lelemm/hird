@@ -1430,4 +1430,32 @@ mod tests {
         assert_eq!(part_rect(&ctx, "t-scroll", "title"), title);
     }
 
+
+    /// A page's dialogs on the host: an alert's OK by Enter or Esc; a confirm's Esc cancels and
+    /// its Enter accepts; a prompt's edit comes before its OK in the same batch.
+    #[test]
+    fn page_dialogs_answer_ok_or_cancel() {
+        use yaac_core::dialog_view::page_dialog;
+        for (k, want) in [(egui::Key::Enter, "ok"), (egui::Key::Escape, "ok")] {
+            let ctx = egui::Context::default();
+            let v = page_dialog(0, "localhost:5173", "Saved.", "");
+            pass(&ctx, Some(&v), vec![]);
+            pass(&ctx, Some(&v), vec![]);
+            assert_eq!(pass(&ctx, Some(&v), vec![key(k)]), vec![Event::Action(want.into())], "alert, {k:?}");
+        }
+        for (k, want) in [(egui::Key::Escape, "cancel"), (egui::Key::Enter, "ok")] {
+            let ctx = egui::Context::default();
+            let v = page_dialog(1, "localhost:5173", "Leave?", "");
+            pass(&ctx, Some(&v), vec![]);
+            pass(&ctx, Some(&v), vec![]);
+            assert_eq!(pass(&ctx, Some(&v), vec![key(k)]), vec![Event::Action(want.into())], "confirm, {k:?}");
+        }
+        let ctx = egui::Context::default();
+        let v = page_dialog(2, "localhost:5173", "Your name?", "An");
+        pass(&ctx, Some(&v), vec![]);
+        pass(&ctx, Some(&v), vec![]);
+        let ev = pass(&ctx, Some(&v), vec![key(egui::Key::End), egui::Event::Text("a".into()), key(egui::Key::Enter)]);
+        assert_eq!(ev, vec![Event::Edit("answer".into(), "Ana".into()), Event::Action("ok".into())], "the edit first, then OK");
+    }
+
 }

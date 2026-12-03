@@ -176,6 +176,9 @@ pub(crate) struct UiState {
     pub mode_workers_open: bool,
     /// "Open in browser…": the thread, the address typed, and why it could not open.
     pub open_address: Option<(ThreadKey, String, Option<String>)>,
+    /// Screenshots only: a production dialog view shown on the host as it is (one whose real
+    /// trigger needs what the demo has not: a browser engine, an Ultrafast offer).
+    pub scene_dialog: Option<yaac_core::dialog_view::DialogView>,
     /// The Archive confirmation (D111).
     pub archive: Option<yaac_core::thread_menu::ArchiveDialog>,
     /// **Update now**'s confirmation, while turns would be interrupted.
@@ -408,6 +411,7 @@ impl UiState {
             delete: None,
             mode_workers_open: false,
             open_address: None,
+            scene_dialog: None,
             archive: None,
             update_now: None,
             bulk_archive: None,
@@ -3274,6 +3278,9 @@ impl YaacApp {
         crate::pr_ui::create_dialog(ui.ctx(), self, &mut actions);
         crate::dialogs::quit(ui.ctx(), self);
         crate::dialogs::open_address(ui.ctx(), self);
+        if let Some(v) = &self.ui.scene_dialog {
+            let _ = crate::ux_dialog::show(ui.ctx(), &self.p, v);
+        }
         // A dialog that closed this pass gives the focus back to what opened it.
         crate::ux_dialog::end_pass(ui.ctx());
         crate::commander::show(ui.ctx(), self, &mut actions);
