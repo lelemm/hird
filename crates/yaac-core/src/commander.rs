@@ -94,7 +94,12 @@ pub fn view(step: Option<Cmd>, rows: &[Row], bindings: &Bindings) -> View {
                     label: row.label.clone(),
                     detail: row.reason.clone().or_else(|| row.detail.clone()),
                     trailing: row.trailing.clone(),
-                    checked: Some(row.current),
+                    checked: match row.value {
+                        StepValue::Model(..) | StepValue::Effort(_) | StepValue::Mode(_) | StepValue::Agents(_)
+                        | StepValue::MoveTo(_) | StepValue::Order(_) | StepValue::Grouping(_) | StepValue::Theme(_)
+                        | StepValue::TargetEnabled(..) => Some(row.current),
+                        _ => None,
+                    },
                     reason: row.reason.clone(),
                 });
             }
