@@ -1,0 +1,177 @@
+//! Settings facts and simple controls that are shared by the desktop renderers.
+
+use serde::Serialize;
+use yaac_protocol::TargetId;
+
+use crate::components::{self, ComponentStatus};
+use crate::prefs::SendKey;
+use crate::state::AppState;
+use crate::update::ReleaseCheck;
+
+use super::preferences::{Choice, ChoiceOption};
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Toggle {
+    pub name: &'static str,
+    pub caption: &'static str,
+    pub on: bool,
+    pub disabled: Option<&'static str>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AndroidView {
+    pub tailscale: Toggle,
+    pub status: Option<String>,
+}
+
+pub fn android(state: &AppState) -> AndroidView {
+    AndroidView {
+        tailscale: Toggle {
+            name: "Allow the Android client over Tailscale",
+            caption: "Phones signed in to the same Tailscale account can attach to this hub.",
+            on: state.hub.tailscale_attach.unwrap_or(false),
+            disabled: state
+                .hub
+                .tailscale_attach
+                .is_none()
+                .then_some("The hub has not reported this setting."),
+        },
+        status: state.hub.tailscale_status.clone(),
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AdvancedView {
+    pub send_key: Choice,
+    pub always: Toggle,
+    pub last_error: Option<String>,
+    pub diagnostic_target: Option<Choice>,
+    pub diagnostics: Vec<Fact>,
+}
+
+pub fn advanced(
+    state: &AppState,
+    send: SendKey,
+    remote: bool,
+    target: Option<&TargetId>,
+) -> AdvancedView {
+    let selected = target
+        .and_then(|id| state.target(id))
+        .or_else(|| state.targets.first());
+    let send_options = vec![
+        ChoiceOption::new("enter", "Enter"),
+        ChoiceOption::new("ctrlEnter", "Ctrl+Enter"),
+    ];
+    let send = &send_options[usize::from(send == SendKey::CtrlEnter)];
+    AdvancedView {
+        send_key: Choice::new(send.id.clone(), send.label.clone(), send_options),
+        always: Toggle {
+            name: "Start the hub at login and keep it running",
+            caption: "When off, the hub exits after the last window closes and its work finishes.",
+            on: state.hub.always.unwrap_or(true),
+            disabled: remote.then_some("Change this setting on the PC running the hub."),
+        },
+        last_error: state.hub.last_error.clone(),
+        diagnostic_target: selected.map(|row| Choice {
+            selected: row.entry.id.to_string(),
+            label: row.entry.name.to_string(),
+            options: state
+                .targets
+                .iter()
+                .map(|row| ChoiceOption::new(row.entry.id.to_string(), row.entry.name.to_string()))
+                .collect(),
+        }),
+        diagnostics: selected
+            .map(|row| {
+                super::diagnostics(state, &row.entry.id)
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, (name, value))| Fact {
+                        id: format!("diagnostic.{index}"),
+                        name,
+                        value,
+                        detail: None,
+                        needs_attention: false,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Fact {
+    pub id: String,
+    pub name: String,
+    pub value: String,
+    pub detail: Option<String>,
+    pub needs_attention: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AboutView {
+    pub version: String,
+    pub build: String,
+    pub components: Vec<Fact>,
+}
+
+pub fn about(
+    state: &AppState,
+    build: &str,
+    check: &ReleaseCheck,
+    release_status: Option<String>,
+) -> AboutView {
+    let (version, _) = build.split_once('+').unwrap_or((build, ""));
+    let rows = components::components(state, build)
+        .into_iter()
+        .chain([components::release(check, build)]);
+    let components = rows
+        .enumerate()
+        .map(|(i, item)| {
+            let release = item.name == "YAAC (latest release)";
+            let (mut detail, needs_attention) = match item.status {
+                ComponentStatus::Current => ("Up to date".into(), false),
+                ComponentStatus::Unknown(reason) => (reason, false),
+                ComponentStatus::Outdated(reason) => (reason, true),
+            };
+            if release && let Some(status) = &release_status {
+                detail = format!("{detail} · {status}");
+            }
+            Fact {
+                id: format!("component.{i}"),
+                name: item.name,
+                value: item.build.unwrap_or_else(|| "—".into()),
+                detail: Some(detail),
+                needs_attention,
+            }
+        })
+        .collect();
+    AboutView {
+        version: version.into(),
+        build: build.into(),
+        components,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn android_preserves_reported_status_and_gates_unknown_support() {
+        let mut state = AppState::default();
+        assert!(android(&state).tailscale.disabled.is_some());
+        state.hub.tailscale_attach = Some(false);
+        assert!(!android(&state).tailscale.on);
+        state.hub.tailscale_attach = Some(true);
+        state.hub.tailscale_status = Some("Listening".into());
+        let view = android(&state);
+        assert!(view.tailscale.on);
+        assert_eq!(view.status.as_deref(), Some("Listening"));
+    }
+}

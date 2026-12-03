@@ -30,6 +30,10 @@ pub enum SettingId {
     SkillActivation,
     ProviderTarget,
     ProviderKind,
+    TransferTarget,
+    RetireHubDestination,
+    SendKey,
+    DiagnosticTarget,
 }
 
 impl SettingId {
@@ -55,6 +59,10 @@ impl SettingId {
             Self::SkillActivation => "skillActivation",
             Self::ProviderTarget => "providerTarget",
             Self::ProviderKind => "providerKind",
+            Self::TransferTarget => "transferTarget",
+            Self::RetireHubDestination => "retireHubDestination",
+            Self::SendKey => "sendKey",
+            Self::DiagnosticTarget => "diagnosticTarget",
         }
     }
 }
@@ -67,6 +75,8 @@ pub struct ChoiceOption {
     /// The native label for accessibility and type-ahead.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native_label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub disabled: Option<String>,
 }
 
 impl ChoiceOption {
@@ -75,6 +85,7 @@ impl ChoiceOption {
             id: id.into(),
             label: label.into(),
             native_label: None,
+            disabled: None,
         }
     }
 }
@@ -269,6 +280,7 @@ pub fn window(input: WindowInput<'_>) -> PreferencesPage {
                 id: tag.into(),
                 label: label.into(),
                 native_label: Some(native.to_owned()),
+                disabled: None,
             }),
     );
     let language = input.voice_language;
