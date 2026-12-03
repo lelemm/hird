@@ -2,6 +2,7 @@
 
 use serde::Serialize;
 use yaac_protocol::CatalogSkillInfo;
+pub use yaac_protocol::validate_catalog_description;
 
 use crate::dialog_view::{Action, Block, DialogView, DialogWidth, Span};
 

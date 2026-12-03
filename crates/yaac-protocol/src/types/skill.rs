@@ -77,6 +77,17 @@ pub struct CatalogSkillInfo {
     pub bundled: bool,
 }
 
+/// Validate a catalogue description without rewriting stored metadata.
+pub fn validate_catalog_description(description: &str) -> Result<(), &'static str> {
+    if description.trim().is_empty() || description.len() > 240
+        || description.chars().any(char::is_control)
+    {
+        Err("Enter a description of 1–240 bytes on one line.")
+    } else {
+        Ok(())
+    }
+}
+
 /// A regular file of a catalog skill, relative to the root of the bundle.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
