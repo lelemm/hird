@@ -1,0 +1,102 @@
+using System.Globalization;
+using System.IO;
+using System.Text.Json;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Media;
+
+namespace Yaac.WpfPreview;
+
+public partial class MainWindow
+{
+    private void SaveCommanderAnchors(FrameworkElement root, string file, Size size)
+    {
+        if (CommanderOverlay.Visibility != Visibility.Visible) return;
+        var anchors = new Dictionary<string, object>();
+        void Record(string id, Rect visual, bool hit = false, Rect? text = null)
+        {
+            if (visual.IsEmpty || visual.Width <= 0 || visual.Height <= 0) return;
+            var fields = new Dictionary<string, double[]> { ["visual"] = RectValues(visual) };
+            if (hit) fields["hit"] = RectValues(visual);
+            if (text is Rect bounds && !bounds.IsEmpty) fields["text"] = RectValues(bounds);
+            anchors[id] = fields;
+        }
+
+        Record("commander", BoundsIn(CommanderCard, root));
+        var query = BoundsIn(CommanderQuery, root);
+        var queryText = CommanderQuery.Text.Length > 0
+            ? MeasureCaptureText(CommanderQuery, CommanderQuery.Text, query)
+            : TextBounds(CommanderPlaceholder, root);
+        Record("commander.query", query, true, queryText);
+        if (CommanderBack.Visibility == Visibility.Visible)
+            Record("commander.back", BoundsIn(CommanderBack, root), true);
+
+        var scroll = CommanderRows.Template.FindName("ResultsViewport", CommanderRows) as ScrollViewer;
+        if (scroll?.Template.FindName("PART_ScrollContentPresenter", scroll) is ScrollContentPresenter viewport)
+        {
+            var clip = BoundsIn(viewport, root);
+            foreach (var item in CommanderRows.Items.OfType<ListBoxItem>())
+            {
+                var id = AutomationProperties.GetAutomationId(item);
+                var visible = Rect.Intersect(BoundsIn(item, root), clip);
+                if (visible.IsEmpty || visible.Height <= 0) continue;
+                var label = CaptureDescendant<TextBlock>(item, "Title");
+                var text = label is null ? Rect.Empty : Rect.Intersect(visible, TextBounds(label, root));
+                Record(id, id == "commander.empty" ? text : visible, item.Tag is string, text);
+                if (CaptureDescendant<TextBlock>(item, "Trailing") is { } trailing)
+                {
+                    var ink = Rect.Intersect(visible, TextBounds(trailing, root));
+                    Record(id + ".shortcut", ink, text: ink);
+                }
+            }
+            if (scroll.Template.FindName("PART_VerticalScrollBar", scroll) is ScrollBar { Visibility: Visibility.Visible } bar
+                && bar.Template.FindName("PART_Track", bar) is Track track
+                && CaptureDescendant<Border>(track.Thumb, "Grip") is { } grip)
+            {
+                anchors["commander.scroll"] = new
+                {
+                    visual = RectValues(BoundsIn(grip, root)),
+                    hit = RectValues(BoundsIn(bar, root)),
+                };
+            }
+        }
+
+        File.WriteAllText(Path.ChangeExtension(file, ".anchors.json"), JsonSerializer.Serialize(new
+        {
+            viewport = new[] { size.Width, size.Height }, anchors,
+        }, new JsonSerializerOptions { WriteIndented = true }));
+    }
+
+    private static Rect BoundsIn(FrameworkElement control, Visual root) =>
+        control.TransformToAncestor(root).TransformBounds(new Rect(control.RenderSize));
+
+    private static Rect TextBounds(TextBlock text, Visual root) =>
+        MeasureCaptureText(text, text.Text, BoundsIn(text, root));
+
+    private static Rect MeasureCaptureText(FrameworkElement owner, string text, Rect bounds)
+    {
+        var style = owner is TextBlock label
+            ? new Typeface(label.FontFamily, label.FontStyle, label.FontWeight, label.FontStretch)
+            : new Typeface(((Control)owner).FontFamily, FontStyles.Normal, FontWeights.Normal, FontStretches.Normal);
+        double size = owner is TextBlock block ? block.FontSize : ((Control)owner).FontSize;
+        var format = new FormattedText(text, CultureInfo.CurrentUICulture, owner.FlowDirection,
+            style, size, Brushes.Black, VisualTreeHelper.GetDpi(owner).PixelsPerDip);
+        return new Rect(bounds.Left, bounds.Top + (bounds.Height - format.Height) / 2,
+            Math.Min(format.Width, bounds.Width), format.Height);
+    }
+
+    private static double[] RectValues(Rect rect) => [rect.X, rect.Y, rect.Width, rect.Height];
+
+    private static T? CaptureDescendant<T>(DependencyObject root, string name) where T : FrameworkElement
+    {
+        for (int i = 0; i < VisualTreeHelper.GetChildrenCount(root); ++i)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            if (child is T element && element.Name == name) return element;
+            if (CaptureDescendant<T>(child, name) is { } match) return match;
+        }
+        return null;
+    }
+}

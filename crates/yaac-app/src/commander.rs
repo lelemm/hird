@@ -717,7 +717,7 @@ pub(crate) fn rows(app: &YaacApp, c: &CommanderUi) -> Vec<Row> {
     level_rows(app, c).0
 }
 
-fn level_rows(app: &YaacApp, c: &CommanderUi) -> (Vec<Row>, bool) {
+pub(crate) fn level_rows(app: &YaacApp, c: &CommanderUi) -> (Vec<Row>, bool) {
     match c.step {
         None => with_ctx(app, c.card(app), |x| {
             let checkable = view::catalogue_checks(x);
@@ -958,7 +958,7 @@ fn paint_results(
     out.inner
 }
 
-fn activate(app: &mut YaacApp, ctx: &egui::Context, c: CommanderUi, row: &Row, actions: &mut Vec<Action>) {
+pub(crate) fn activate(app: &mut YaacApp, ctx: &egui::Context, c: CommanderUi, row: &Row, actions: &mut Vec<Action>) {
     match row {
         Row::Cmd(r) if r.avail.enabled() => {
             let cmd = r.cmd;

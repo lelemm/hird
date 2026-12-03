@@ -6,22 +6,12 @@ pub(super) fn command_view(app: &YaacApp) -> Value {
     let Some(ui) = &app.ui.commander else {
         return Value::Null;
     };
-    let rows = commander::rows(app, ui).into_iter().enumerate().map(|(index, row)| match row {
-        Row::Cmd(row) => {
-            let detail = match row.avail { Avail::Disabled(ref why) => Some(why), _ => None };
-            json!({
-                "id": commands::def_of(row.cmd).id, "label": row.name, "detail": detail,
-                "enabled": row.avail.enabled(), "checked": row.checked,
-                "heading": row.heading, "key": app.ui.bindings.label(row.cmd),
-            })
-        }
-        Row::Step(row) => json!({
-            "id": index.to_string(), "label": row.label, "detail": row.reason.as_ref().or(row.detail.as_ref()),
-            "enabled": row.reason.is_none(), "checked": row.current,
-        }),
-    }).collect::<Vec<_>>();
+    let (rows, leading_check) = commander::level_rows(app, ui);
+    let step = ui.step.map(|(cmd, _)| cmd);
     json!({
-        "rows": rows, "query": ui.query, "step": ui.step.map(|(cmd, _)| commands::def_of(cmd).id),
+        "view": yaac_core::commander::view(step, &rows, &app.ui.bindings, leading_check),
+        "query": ui.query,
+        "step": step.map(|cmd| commands::def_of(cmd).id),
     })
 }
 
@@ -30,7 +20,7 @@ pub(super) fn command(
     ctx: &egui::Context,
     cmd: &str,
     payload: &Value,
-) -> Result<(), String> {
+) -> Result<Option<&'static str>, String> {
     match cmd {
         "commander.open" => {
             if app.ui.commander.is_none() {
@@ -47,27 +37,31 @@ pub(super) fn command(
         }
         "commander.pick" => {
             let Some(ui) = app.ui.commander.take() else {
-                return Ok(());
+                return Ok(None);
             };
             let id = string(payload, "id");
-            let mut actions = Vec::new();
             let rows = commander::rows(app, &ui);
-            let found = if let Some((cmd, _)) = ui.step {
-                if let Ok(index) = id.parse::<usize>()
-                    && let Some(Row::Step(row)) = rows.into_iter().nth(index)
-                    && row.reason.is_none()
+            let view = yaac_core::commander::view(ui.step.map(|(cmd, _)| cmd), &rows, &app.ui.bindings, false);
+            let choice = view.entries.iter().find_map(|entry| match entry {
+                yaac_core::commander::Entry::Item { id: key, index, reason: None, .. } if key == id => Some(*index),
+                _ => None,
+            });
+            let mut actions = Vec::new();
+            let row = choice.filter(|_| string(payload, "query") == ui.query)
+                .and_then(|index| rows.into_iter().nth(index));
+            if let Some(row) = row {
+                if payload["request"].is_u64() && let Row::Cmd(row) = &row
+                    && matches!(row.cmd, commands::Cmd::PrevMessage | commands::Cmd::NextMessage | commands::Cmd::CopySelection)
                 {
-                    if string(payload, "query") != ui.query { app.ui.commander = Some(ui); return Ok(()); }
-                    commander::run_step(app, cmd, row.value, &mut actions);
-                    true
-                } else { false }
-            } else if let Some(Row::Cmd(row)) = rows.into_iter().find(|row| matches!(row, Row::Cmd(row) if commands::def_of(row.cmd).id == id && row.avail.enabled())) {
-                let card = ui.card(app).cloned();
-                commander::run(app, ctx, row.cmd, card, true, &mut actions);
-                commands::note_recent(&mut app.ui.recent, id);
-                true
-            } else { false };
-            if found {
+                    if selected_thread(app).map(|key| key.address()).as_ref().map_or("", |address| address.as_str()) != string(payload, "threadId") {
+                        app.ui.commander = Some(ui);
+                        return Ok(None);
+                    }
+                    let id = commands::def_of(row.cmd).id;
+                    commands::note_recent(&mut app.ui.recent, id);
+                    return Ok(Some(id));
+                }
+                commander::activate(app, ctx, ui, &row, &mut actions);
                 app.apply(actions);
             } else {
                 app.ui.commander = Some(ui);
@@ -75,7 +69,7 @@ pub(super) fn command(
         }
         _ => return Err(format!("Unknown Commander action {cmd}")),
     }
-    Ok(())
+    Ok(None)
 }
 
 fn focused_card(app: &YaacApp, payload: &Value) -> Option<(ThreadKey, ItemId)> {
@@ -169,8 +163,8 @@ mod tests {
         app.apply(vec![Action::Open(fix.clone())]);
 
         let enabled = |app: &YaacApp, id: &str| {
-            command_view(app)["rows"].as_array().unwrap().iter()
-                .any(|row| row["id"] == id && row["enabled"] == true)
+            command_view(app)["view"]["entries"].as_array().unwrap().iter()
+                .any(|row| row["kind"] == "item" && row["id"] == id && row["reason"].is_null())
         };
         for payload in [json!({}), json!({ "card": item_id, "threadId": index.address() })] {
             command(&mut app, &ctx, "commander.open", &payload).unwrap();

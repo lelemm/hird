@@ -628,7 +628,7 @@ fn shell_e_min(id: &str) -> bool {
     id.ends_with("@e-min") || id.ends_with("@e-pane")
 }
 
-fn scene_size(id: &str) -> Option<[f32; 2]> {
+pub(crate) fn scene_size(id: &str) -> Option<[f32; 2]> {
     if let Some(size) = id.strip_prefix("narrow-").and_then(|rest| rest.split('-').next()) {
         if let Some((width, height)) = size.split_once('x') {
             return Some([width.parse().ok()?, height.parse().ok()?]);

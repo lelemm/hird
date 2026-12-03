@@ -47,6 +47,7 @@ internal static class Palette
     private static string requested = "dark";
 
     internal static Brush Brush(string name) => Brushes[name].Brush;
+    internal static bool IsDark { get; private set; }
     internal static bool FollowsSystem => requested == "system";
 
     private static JsonElement custom;
@@ -70,6 +71,7 @@ internal static class Palette
         var light = requested == "light" || requested == "system"
             && app.TryFindResource("ApplicationBackgroundBrush") is SolidColorBrush background
             && background.Color.R + background.Color.G + background.Color.B > 381;
+        IsDark = !light;
         foreach (var (name, darkValue, lightValue) in Colors)
         {
             var value = light ? lightValue : darkValue;

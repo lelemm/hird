@@ -131,7 +131,7 @@ impl Frontend {
     }
 }
 
-pub(super) fn controller_main(scenario: Option<&str>, theme: Option<&str>) -> ExitCode {
+pub(super) fn controller_main(scenario: Option<&str>, theme: Option<&str>, scene: Option<&str>) -> ExitCode {
     let scenario = match scenario {
         Some("fleet") => Scenario::Fleet,
         Some("fresh") => Scenario::Fresh,
@@ -147,7 +147,7 @@ pub(super) fn controller_main(scenario: Option<&str>, theme: Option<&str>) -> Ex
     };
     let launch = demo_launch(scenario, theme);
     let commands = Connection::new(io::BufReader::new(io::stdin()));
-    match serve(launch, commands, io::stdout().lock(), None) {
+    match serve_scene(launch, commands, io::stdout().lock(), None, scene) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) if error.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
         Err(error) => {
@@ -227,7 +227,11 @@ pub(super) fn capture(theme: crate::theme_capture::ThemeInput, output: &std::pat
 
 /// Runs the window controller until the input closes or the window quits. Each view frame is
 /// written to `stdout` as one line of JSON and flushed.
-pub(crate) fn serve(launch: crate::Launch, commands: Connection, mut stdout: impl Write, capture_theme: Option<crate::theme_capture::ThemeInput>) -> io::Result<()> {
+pub(crate) fn serve(launch: crate::Launch, commands: Connection, stdout: impl Write, capture_theme: Option<crate::theme_capture::ThemeInput>) -> io::Result<()> {
+    serve_scene(launch, commands, stdout, capture_theme, None)
+}
+
+fn serve_scene(launch: crate::Launch, commands: Connection, mut stdout: impl Write, capture_theme: Option<crate::theme_capture::ThemeInput>, scene: Option<&str>) -> io::Result<()> {
     let Connection { sender, receiver } = commands;
     let browser_dirty = Arc::new(AtomicBool::new(false));
     let wake_browser = {
@@ -255,9 +259,13 @@ pub(crate) fn serve(launch: crate::Launch, commands: Connection, mut stdout: imp
     if let Some(theme) = capture_theme {
         theme.apply(&mut app);
     }
+    if let Some(scene) = scene {
+        crate::screenshot::setup(&mut app, scene);
+    }
     app.display.first_frame();
     app.images.use_wpf();
     let mut previous = Map::new();
+    let mut commander_reply = None;
     let mut composer_history: Option<Arc<[String]>> = None;
     let mut composer_history_loading = false;
     let mut selected_settings_target = None;
@@ -421,8 +429,18 @@ pub(crate) fn serve(launch: crate::Launch, commands: Connection, mut stdout: imp
             {
                 transcript::diff(old, view);
             }
-            if !changes.is_empty() {
-                write_frame(&mut stdout, &json!({ "views": changes }))?;
+            if !changes.is_empty() || commander_reply.is_some() {
+                let mut frame = json!({ "views": changes });
+                if previous.is_empty() {
+                    frame["designMetrics"] = yaac_core::design::metrics();
+                    if let Some(scene) = scene {
+                        frame["captureSize"] = json!(crate::screenshot::scene_size(scene).unwrap_or([1280.0, 800.0]));
+                    }
+                }
+                if let Some(reply) = commander_reply.take() {
+                    frame["commanderReply"] = reply;
+                }
+                write_frame(&mut stdout, &frame)?;
                 previous = current;
             }
         }
@@ -456,6 +474,12 @@ pub(crate) fn serve(launch: crate::Launch, commands: Connection, mut stdout: imp
             Ok(Input::Command(frame)) => {
                 let command = string(&frame, "command");
                 let payload = &frame["payload"];
+                if command == "commander.pick" && let Some(request) = payload["request"].as_u64() {
+                    let action = navigation::command(&mut app, &ctx, command, payload).map_err(io::Error::other)?;
+                    commander_reply = Some(json!({ "request": request, "action": action }));
+                    once = true;
+                    continue;
+                }
                 if command == "shell.browserInteraction" {
                     let id = optional_string(payload, "threadId");
                     let key = id.and_then(|id| key(&app, id));
@@ -880,7 +904,7 @@ fn dispatch(
             app.ui.focus_search = true;
             None
         }
-        cmd if cmd.starts_with("commander.") => return navigation::command(app, ctx, cmd, payload),
+        cmd if cmd.starts_with("commander.") => return navigation::command(app, ctx, cmd, payload).map(|_| ()),
         "shell.needs" => Some(Action::NeedsNext),
         "shell.stream" => Some(Action::StreamReply),
         "updates.daemonNow" => {

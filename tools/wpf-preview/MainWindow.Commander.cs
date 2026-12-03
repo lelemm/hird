@@ -1,0 +1,345 @@
+using System.Text.Json;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using Yaac.WpfPreview.Views;
+
+namespace Yaac.WpfPreview;
+
+public partial class MainWindow
+{
+    public static readonly DependencyProperty CommanderKeyboardCursorProperty =
+        DependencyProperty.RegisterAttached("CommanderKeyboardCursor", typeof(bool), typeof(MainWindow));
+    public static bool GetCommanderKeyboardCursor(DependencyObject element) =>
+        (bool)element.GetValue(CommanderKeyboardCursorProperty);
+
+    private IInputElement? commanderPreviousFocus;
+    private bool renderingCommander;
+    private string? commanderStep;
+    private string? commanderRootCursor;
+    private string commanderRenderedQuery = "";
+    private string? commanderSignature;
+    private ListBoxItem? commanderPressedRow;
+    private ulong commanderSerial;
+    private (ulong Serial, string Id, string Thread, IInputElement? Opener)? commanderPick;
+    private string commanderSourceThread = "";
+
+    private void OpenCommander()
+    {
+        if (CommanderOverlay.Visibility == Visibility.Visible)
+        {
+            Send("commander.close");
+            return;
+        }
+        commanderPreviousFocus = Keyboard.FocusedElement;
+        commanderSourceThread = headerKey;
+        var approval = TranscriptPane.FocusedApproval;
+        Send("commander.open", new { card = approval?.ActionId, threadId = approval?.ThreadId });
+    }
+
+    private void RenderCommander(JsonElement data)
+    {
+        if (data.ValueKind != JsonValueKind.Object || data.Value("view").ValueKind != JsonValueKind.Object)
+        {
+            if (CommanderOverlay.Visibility != Visibility.Visible) return;
+            CommanderOverlay.Visibility = Visibility.Collapsed;
+            if (commanderPreviousFocus is UIElement { IsVisible: true, IsEnabled: true } opener)
+                Keyboard.Focus(opener);
+            commanderPreviousFocus = null;
+            commanderPressedRow = null;
+            return;
+        }
+
+        var opening = CommanderOverlay.Visibility != Visibility.Visible;
+        var step = Text(data, "step");
+        var query = Text(data, "query");
+        var view = data.Value("view");
+        var pageChanged = opening || commanderStep != step;
+        var queryChanged = query != commanderRenderedQuery;
+        var signature = view.GetRawText();
+        renderingCommander = true;
+        try
+        {
+            var dark = Palette.IsDark;
+            var theme = dark ? "dark" : "light";
+            var alpha = DesignResources.Number(dark ? "depth.scrimDark" : "depth.scrimLight");
+            CommanderScrim.Background = new SolidColorBrush(Color.FromArgb((byte)Math.Round(alpha * 255), 0, 0, 0));
+            CommanderShadow.ShadowDepth = DesignResources.Number("depth.dialog.y");
+            CommanderShadow.BlurRadius = DesignResources.Number("depth.dialog.blur");
+            CommanderShadow.Opacity = DesignResources.Number("depth.dialog." + theme);
+            if (opening)
+            {
+                commanderPreviousFocus ??= Keyboard.FocusedElement;
+                commanderRootCursor = null;
+                AgentsPane.DismissFloatingCard();
+                CommanderOverlay.Visibility = Visibility.Visible;
+                CommanderOverlay.SizeChanged -= ResizeCommander;
+                CommanderOverlay.SizeChanged += ResizeCommander;
+            }
+            if (pageChanged)
+            {
+                commanderStep = step;
+                var chip = Text(view, "chip");
+                var back = new StackPanel { Orientation = Orientation.Horizontal };
+                var arrow = CommanderText("", caption: true);
+                arrow.FontFamily = YaacFonts.Mono;
+                arrow.SetResourceReference(FrameworkElement.WidthProperty, "Design.row.icon");
+                arrow.SetResourceReference(FrameworkElement.MarginProperty, "Design.space.xs.right");
+                arrow.SetResourceReference(TextBlock.TextProperty, "Design.icons.back");
+                back.Children.Add(arrow);
+                back.Children.Add(CommanderText(chip, caption: true));
+                CommanderBack.Content = back;
+                CommanderBack.Visibility = chip.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+                CommanderQuery.Text = query;
+                CommanderQuery.CaretIndex = query.Length;
+                CommanderQuery.Focus();
+            }
+            CommanderPlaceholder.Text = Text(view, "placeholder");
+            CommanderPlaceholder.Visibility = CommanderQuery.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+            if (!pageChanged && !queryChanged && signature == commanderSignature) return;
+
+            commanderRenderedQuery = query;
+            commanderSignature = signature;
+            var selected = CommanderRows.SelectedItem as ListBoxItem;
+            var keyed = selected is not null && GetCommanderKeyboardCursor(selected);
+            var previous = step.Length == 0 && pageChanged ? commanderRootCursor
+                : !pageChanged && !queryChanged ? selected?.Tag as string : null;
+            CommanderRows.Items.Clear();
+            var leading = Flag(view, "leadingCheck");
+            foreach (var row in view.GetProperty("entries").EnumerateArray())
+            {
+                if (Text(row, "kind") == "section")
+                {
+                    AddCommanderCaption(Text(row, "label"), "menu.header.commander." + Text(row, "id"),
+                        "menu.header", caption: true);
+                    continue;
+                }
+                CommanderRows.Items.Add(CommanderRow(row, leading));
+            }
+            if (CommanderRows.Items.Count == 0)
+                AddCommanderCaption(Text(view, "empty"), "commander.empty", "row.one", caption: false);
+            var choices = CommanderChoices();
+            var cursor = choices.Find(row => Equals(row.Tag, previous));
+            if (cursor is null && step.Length > 0 && query.Length == 0)
+                cursor = choices.Find(row => AutomationProperties.GetItemStatus(row) == "Current");
+            SelectCommand(cursor ?? choices.FirstOrDefault(), !opening && (keyed || queryChanged && !pageChanged));
+        }
+        finally
+        {
+            renderingCommander = false;
+        }
+    }
+
+    private void ResizeCommander(object sender, SizeChangedEventArgs args)
+    {
+        var top = DesignResources.Number("commander.top");
+        var bottom = DesignResources.Number("commander.bottom");
+        var sides = DesignResources.Number("space.l");
+        CommanderCard.Margin = new Thickness(sides, top, sides, bottom);
+        CommanderCard.Width = Math.Max(0, Math.Min(DesignResources.Number("commander.width"), args.NewSize.Width - 2 * sides));
+        CommanderCard.MaxHeight = Math.Max(0, args.NewSize.Height - top - bottom);
+    }
+
+    private void AddCommanderCaption(string text, string id, string height, bool caption)
+    {
+        var label = CommanderText(text, caption);
+        label.Name = "Title";
+        label.SetResourceReference(FrameworkElement.MarginProperty, "Design.row.padX.horizontal");
+        label.SetResourceReference(TextBlock.ForegroundProperty, "YaacMuted");
+        var item = new ListBoxItem { Content = label, IsEnabled = false };
+        item.SetResourceReference(FrameworkElement.HeightProperty, "Design." + height);
+        AutomationProperties.SetAutomationId(item, id);
+        CommanderRows.Items.Add(item);
+    }
+
+    private static ListBoxItem CommanderRow(JsonElement row, bool leading)
+    {
+        var name = Text(row, "label");
+        var detail = Text(row, "detail");
+        var trailing = Text(row, "trailing");
+        var reason = Text(row, "reason");
+        var current = Flag(row, "checked");
+        var title = CommanderText(name);
+        title.Name = "Title";
+        var face = new DockPanel();
+        face.SetResourceReference(FrameworkElement.MarginProperty, "Design.row.padX.horizontal");
+        if (leading)
+        {
+            var check = CommanderText("");
+            check.VerticalAlignment = VerticalAlignment.Top;
+            DockPanel.SetDock(check, Dock.Left);
+            check.SetResourceReference(FrameworkElement.WidthProperty, "Design.row.slot");
+            if (current)
+            {
+                check.FontFamily = YaacFonts.Mono;
+                check.SetResourceReference(TextBlock.TextProperty, "Design.icons.check");
+            }
+            var slot = new Border { Child = check, VerticalAlignment = VerticalAlignment.Top };
+            slot.SetResourceReference(FrameworkElement.MarginProperty, "Design.row.padY.top");
+            check.SetResourceReference(FrameworkElement.MarginProperty, "Design.row.gap.right");
+            face.Children.Add(slot);
+        }
+        var headline = new DockPanel();
+        if (trailing.Length > 0)
+        {
+            var suffix = CommanderText(trailing, caption: true);
+            suffix.Name = "Trailing";
+            DockPanel.SetDock(suffix, Dock.Right);
+            headline.Children.Add(suffix);
+        }
+        headline.Children.Add(title);
+        var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        text.Children.Add(headline);
+        if (detail.Length > 0)
+            text.Children.Add(CommanderText(detail, caption: true));
+        face.Children.Add(text);
+        var item = new ListBoxItem { Content = face, Tag = Text(row, "id"), IsEnabled = reason.Length == 0 };
+        item.SetResourceReference(FrameworkElement.HeightProperty, "Design.row.two");
+        AutomationProperties.SetAutomationId(item, "menu.item." + item.Tag);
+        AutomationProperties.SetName(item, name);
+        AutomationProperties.SetHelpText(item, detail);
+        if (current) AutomationProperties.SetItemStatus(item, "Current");
+        if (reason.Length > 0)
+        {
+            item.ToolTip = reason;
+            ToolTipService.SetShowOnDisabled(item, true);
+        }
+        return item;
+    }
+
+    private static TextBlock CommanderText(string text, bool caption = false)
+    {
+        var label = new TextBlock { Text = text, VerticalAlignment = VerticalAlignment.Center,
+            TextTrimming = TextTrimming.CharacterEllipsis };
+        var style = caption ? "caption" : "ui";
+        label.SetResourceReference(TextBlock.FontSizeProperty, $"Design.type.{style}.size");
+        label.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
+        label.SetResourceReference(TextBlock.LineHeightProperty, $"Design.type.{style}.line");
+        if (caption) label.SetResourceReference(TextBlock.ForegroundProperty, "YaacMuted");
+        return label;
+    }
+
+    private List<ListBoxItem> CommanderChoices() =>
+        CommanderRows.Items.OfType<ListBoxItem>().Where(item => item.IsEnabled).ToList();
+
+    private void SelectCommand(ListBoxItem? row, bool keyed)
+    {
+        if (CommanderRows.SelectedItem is ListBoxItem previous)
+            previous.SetValue(CommanderKeyboardCursorProperty, false);
+        CommanderRows.SelectedItem = row;
+        if (row is null) return;
+        row.SetValue(CommanderKeyboardCursorProperty, keyed);
+        CommanderRows.ScrollIntoView(row);
+    }
+
+    private void CommanderQueryChanged(object sender, TextChangedEventArgs args)
+    {
+        CommanderPlaceholder.Visibility = CommanderQuery.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (!renderingCommander && CommanderOverlay.Visibility == Visibility.Visible)
+            Send("commander.query", new { text = CommanderQuery.Text });
+    }
+
+    private void CommanderOutsideClicked(object sender, MouseButtonEventArgs args)
+    {
+        Send("commander.close");
+        args.Handled = true;
+    }
+
+    private void CommanderBackClicked(object sender, RoutedEventArgs args) => Send("commander.back");
+
+    private void CommanderKeyDown(object sender, KeyEventArgs args)
+    {
+        if (args.IsRepeat && args.Key is Key.Escape or Key.Enter)
+        {
+            args.Handled = true;
+            return;
+        }
+        switch (args.Key)
+        {
+            case Key.Escape:
+                Send(string.IsNullOrEmpty(commanderStep) ? "commander.close" : "commander.back");
+                break;
+            case Key.Enter when !CommanderBack.IsKeyboardFocused:
+                PickCommand();
+                break;
+            case Key.Back when CommanderQuery.Text.Length == 0 && !string.IsNullOrEmpty(commanderStep):
+                Send("commander.back");
+                break;
+            case Key.Down:
+            case Key.Up:
+            case Key.Home:
+            case Key.End:
+                if (Keyboard.Modifiers != ModifierKeys.None) return;
+                var choices = CommanderChoices();
+                if (choices.Count == 0) break;
+                var current = CommanderRows.SelectedItem is ListBoxItem selected ? choices.IndexOf(selected) : -1;
+                var index = args.Key switch
+                {
+                    Key.Home => 0,
+                    Key.End => choices.Count - 1,
+                    Key.Up => Math.Max(0, current - 1),
+                    _ => Math.Min(choices.Count - 1, current + 1),
+                };
+                SelectCommand(choices[index], keyed: true);
+                break;
+            default:
+                return;
+        }
+        args.Handled = true;
+    }
+
+    private ListBoxItem? CommanderRowAt(object source) => source is DependencyObject element
+        ? ItemsControl.ContainerFromElement(CommanderRows, element) as ListBoxItem : null;
+
+    private void CommanderRowPressed(object sender, MouseButtonEventArgs args)
+    {
+        commanderPressedRow = CommanderRowAt(args.OriginalSource);
+        if (commanderPressedRow is { IsEnabled: true } row)
+        {
+            SelectCommand(row, keyed: false);
+            args.Handled = true;
+        }
+    }
+
+    private void CommanderRowClicked(object sender, MouseButtonEventArgs args)
+    {
+        var row = CommanderRowAt(args.OriginalSource);
+        var pick = row is { IsEnabled: true } && ReferenceEquals(row, commanderPressedRow);
+        commanderPressedRow = null;
+        if (!pick) return;
+        PickCommand();
+        args.Handled = true;
+    }
+
+    private void PickCommand()
+    {
+        if (commanderPick is not null || CommanderQuery.Text != commanderRenderedQuery
+            || CommanderRows.SelectedItem is not ListBoxItem { IsEnabled: true, Tag: string id }) return;
+        if (string.IsNullOrEmpty(commanderStep)) commanderRootCursor = id;
+        commanderPick = (++commanderSerial, id, commanderSourceThread, commanderPreviousFocus);
+        Send("commander.pick", new { id, request = commanderSerial, query = commanderRenderedQuery, threadId = commanderSourceThread });
+    }
+
+    private void ApplyCommanderReply(JsonElement reply)
+    {
+        if (commanderPick is not { } pending || !reply.GetProperty("request").TryGetUInt64(out var serial)
+            || serial != pending.Serial) return;
+        commanderPick = null;
+        if (CommanderOverlay.Visibility == Visibility.Visible || headerKey != pending.Thread || Text(reply, "action") != pending.Id) return;
+        switch (pending.Id)
+        {
+            case "prev-message":
+                TranscriptPane.NavigatePrompt(-1);
+                break;
+            case "next-message":
+                TranscriptPane.NavigatePrompt(1);
+                break;
+            case "copy-selection" when pending.Opener is UIElement { IsVisible: true, IsEnabled: true } opener:
+                if (ApplicationCommands.Copy.CanExecute(null, opener))
+                    ApplicationCommands.Copy.Execute(null, opener);
+                break;
+        }
+    }
+}

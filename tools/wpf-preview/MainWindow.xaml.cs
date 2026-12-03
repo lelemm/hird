@@ -176,6 +176,8 @@ public partial class MainWindow : Window
             FailCapture("The controller closed before returning a demo frame.");
     }
 
+    private Size captureSize = new(1280, 800);
+
     private void SaveDemoCapture()
     {
         try
@@ -184,19 +186,20 @@ public partial class MainWindow : Window
             // The ordinary window's template supplies this backing brush.
             if (root is Panel panel)
                 panel.Background = Background;
-            var dimensions = new Size(1280, 800);
+            var dimensions = captureSize;
             root.Measure(dimensions);
             root.Arrange(new Rect(dimensions));
             root.UpdateLayout();
             // The workspace's responsive layout also reacts to its first arranged size.
             UpdatePaneLayout();
             root.UpdateLayout();
-            var bitmap = new RenderTargetBitmap(1280, 800, 96, 96, PixelFormats.Pbgra32);
+            var bitmap = new RenderTargetBitmap((int)dimensions.Width, (int)dimensions.Height, 96, 96, PixelFormats.Pbgra32);
             bitmap.Render(root);
             var png = new PngBitmapEncoder();
             png.Frames.Add(BitmapFrame.Create(bitmap));
             using (var file = System.IO.File.Create(captureFile!))
                 png.Save(file);
+            SaveCommanderAnchors(root, captureFile!, dimensions);
             Application.Current.Shutdown();
         }
         catch (Exception error)
@@ -315,6 +318,9 @@ public partial class MainWindow : Window
             else SetLocalStatus(error.GetString());
         }
         if (frame.TryGetProperty("copy", out var copy)) Send("shell.copy", copy.GetString());
+        DesignResources.Apply(frame.Value("designMetrics"));
+        if (captureFile is not null && frame.Value("captureSize") is { ValueKind: JsonValueKind.Array } size)
+            captureSize = new Size(size[0].GetDouble(), size[1].GetDouble());
         if (!frame.TryGetProperty("views", out var views)) return;
         if (views.TryGetProperty("paneSizing", out var panes)) RenderPaneSizing(panes);
         bool hasShell = views.TryGetProperty("shell", out var shell);
@@ -363,6 +369,7 @@ public partial class MainWindow : Window
             }
             Send("shell.focusSearchDone");
         }
+        if (frame.TryGetProperty("commanderReply", out var reply)) ApplyCommanderReply(reply);
         if (captureFile is not null && !captureQueued && hasShell && views.TryGetProperty("transcript", out _))
         {
             captureQueued = true;
@@ -398,8 +405,8 @@ public partial class MainWindow : Window
         controllerStatus = Text(status, "text");
         RenderStatusNotice();
         if (shell.TryGetProperty("stoppedWsl", out var stoppedWsl)) RenderWslNotifications(stoppedWsl);
-        if (shell.TryGetProperty("commander", out var commands)) RenderCommander(commands);
         Palette.SetTheme(Text(shell, "theme"), shell.Value("customPalette"));
+        if (shell.TryGetProperty("commander", out var commands)) RenderCommander(commands);
         RenderHistory(SidebarPane.BackButton, shell, "back");
         RenderHistory(SidebarPane.ForwardButton, shell, "forward");
         RenderHistory(RailBack, shell, "back");
@@ -719,6 +726,17 @@ public partial class MainWindow : Window
                 args.Handled = true;
             return;
         }
+        if (CommanderOverlay.IsVisible)
+        {
+            var commanderKey = Views.SettingsView.CanonicalKey(key, Keyboard.Modifiers) ?? key.ToString();
+            if (!args.IsRepeat && shortcuts.TryGetValue((commanderKey, Keyboard.Modifiers), out var shortcut)
+                && shortcut.Id == "commander")
+            {
+                OpenCommander();
+                args.Handled = true;
+            }
+            return;
+        }
         if (BrowserPane.IsRenamingTerminal || panelTabs?.IsRenamingTerminal == true) return;
         var logical = Views.SettingsView.CanonicalKey(key, Keyboard.Modifiers) ?? key.ToString();
         if (CycleFullscreenTabs(logical, Keyboard.Modifiers, args.IsRepeat))
@@ -740,16 +758,6 @@ public partial class MainWindow : Window
         }
         if (SettingsPane.IsRecordingShortcut || BrowserPane.OwnsKeyboard ||
             (key == Key.F12 && BrowserPane.IsKeyboardFocusWithin && !TerminalFocused)) return;
-        if (CommanderOverlay.IsVisible)
-        {
-            if (!args.IsRepeat && shortcuts.TryGetValue((logical, Keyboard.Modifiers), out var shortcut)
-                && shortcut.Id == "commander")
-            {
-                OpenCommander();
-                args.Handled = true;
-            }
-            return;
-        }
         if (key == Key.Escape && Keyboard.Modifiers == ModifierKeys.None &&
             narrowSidebarOpen && SidebarPane.IsKeyboardFocusWithin && !SidebarPane.SearchHasText)
         {

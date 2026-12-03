@@ -43,7 +43,7 @@
     <Grid ClipToBounds="True" Background="{TemplateBinding Background}">
       <Grid.ColumnDefinitions>
         <ColumnDefinition Width="*" />
-        <ColumnDefinition Width="Auto" />
+        <ColumnDefinition x:Name="ScrollColumn" Width="Auto" />
       </Grid.ColumnDefinitions>
       <ScrollContentPresenter x:Name="PART_ScrollContentPresenter"
                               CanContentScroll="{TemplateBinding CanContentScroll}"
@@ -74,6 +74,13 @@
         </ScrollBar.Template>
       </ScrollBar>
     </Grid>
+    <ControlTemplate.Triggers>
+      <Trigger Property="Tag" Value="commander">
+        <Setter TargetName="ScrollColumn" Property="Width" Value="{DynamicResource Design.scroll.gutter.grid}" />
+        <Setter TargetName="PART_VerticalScrollBar" Property="MinWidth" Value="0" />
+        <Setter TargetName="PART_VerticalScrollBar" Property="Width" Value="{DynamicResource Design.scroll.gutter}" />
+      </Trigger>
+    </ControlTemplate.Triggers>
   </ControlTemplate>
 
   <Style x:Key="YaacVerticalList" TargetType="ListBox">

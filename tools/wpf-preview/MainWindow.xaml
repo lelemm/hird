@@ -315,22 +315,97 @@
     </Border>
     <Grid x:Name="CommanderOverlay" Panel.ZIndex="5" Visibility="Collapsed"
           PreviewKeyDown="CommanderKeyDown" shell:WindowChrome.IsHitTestVisibleInChrome="True">
-      <Border Background="#50000000" MouseLeftButtonDown="CommanderOutsideClicked"
+      <Border x:Name="CommanderScrim" MouseLeftButtonDown="CommanderOutsideClicked"
               MouseRightButtonDown="CommanderOutsideClicked" />
-      <Border HorizontalAlignment="Center" VerticalAlignment="Center" Margin="24"
-              Width="620" MaxHeight="500" Padding="12" CornerRadius="8"
-              Background="{DynamicResource YaacPanel}" KeyboardNavigation.TabNavigation="Cycle">
+      <Border x:Name="CommanderCard" HorizontalAlignment="Center" VerticalAlignment="Top"
+              Width="{DynamicResource Design.commander.width}" CornerRadius="{DynamicResource Design.radius.modal.corners}"
+              Background="{DynamicResource YaacRaised}" KeyboardNavigation.TabNavigation="Cycle">
+        <Border.Effect>
+          <DropShadowEffect x:Name="CommanderShadow" Color="Black" Direction="270" />
+        </Border.Effect>
         <Grid>
           <Grid.RowDefinitions>
-            <RowDefinition Height="Auto" />
+            <RowDefinition Height="{DynamicResource Design.commander.query.grid}" />
             <RowDefinition Height="*" />
           </Grid.RowDefinitions>
-          <TextBox x:Name="CommanderQuery" Margin="0,0,0,8" TextChanged="CommanderQueryChanged"
-                   AutomationProperties.Name="Search commands" />
-          <ListBox x:Name="CommanderRows" Grid.Row="1" Background="Transparent" BorderThickness="0"
-                   ItemContainerStyle="{StaticResource YaacNavigationItem}"
+          <Grid>
+            <Border BorderBrush="{DynamicResource YaacRule}" BorderThickness="0,0,0,1" />
+            <DockPanel Margin="{DynamicResource Design.commander.queryPad.horizontal}">
+              <Button x:Name="CommanderBack" DockPanel.Dock="Left" Click="CommanderBackClicked"
+                      Style="{StaticResource YaacQuietButton}" Height="{DynamicResource Design.control.heightSmall}"
+                      VerticalAlignment="Center" Visibility="Collapsed"
+                      Margin="{DynamicResource Design.space.s.right}"
+                      Padding="{DynamicResource Design.control.padXSmall.horizontal}"
+                      FontSize="{DynamicResource Design.type.caption.size}" />
+              <Grid>
+                <TextBlock x:Name="CommanderPlaceholder" VerticalAlignment="Center" IsHitTestVisible="False"
+                           Foreground="{DynamicResource YaacMuted}" FontSize="{DynamicResource Design.type.ui.size}" />
+                <TextBox x:Name="CommanderQuery" BorderThickness="0" Padding="0" Background="Transparent"
+                         VerticalContentAlignment="Center" FontSize="{DynamicResource Design.type.ui.size}"
+                         TextChanged="CommanderQueryChanged" AutomationProperties.Name="Search commands"
+                         AutomationProperties.AutomationId="commander.query">
+                  <TextBox.Template>
+                    <ControlTemplate TargetType="TextBox">
+                      <ScrollViewer x:Name="PART_ContentHost" Focusable="False" VerticalAlignment="Center"
+                                    HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Hidden" />
+                    </ControlTemplate>
+                  </TextBox.Template>
+                </TextBox>
+              </Grid>
+            </DockPanel>
+          </Grid>
+          <ListBox x:Name="CommanderRows" Grid.Row="1" Background="Transparent" BorderThickness="0" Padding="0"
+                   Margin="{DynamicResource Design.menu.pad.thickness}" Focusable="False"
                    ScrollViewer.HorizontalScrollBarVisibility="Disabled"
-                   AutomationProperties.Name="Commands" PreviewMouseLeftButtonUp="CommanderRowClicked" />
+                   ScrollViewer.VerticalScrollBarVisibility="Auto"
+                   AutomationProperties.Name="Commands" PreviewMouseLeftButtonDown="CommanderRowPressed"
+                   PreviewMouseLeftButtonUp="CommanderRowClicked">
+            <ListBox.Template>
+              <ControlTemplate TargetType="ListBox">
+                <ScrollViewer x:Name="ResultsViewport" Focusable="False" CanContentScroll="False"
+                              HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto"
+                              Tag="commander" Template="{StaticResource YaacVerticalViewport}">
+                  <ItemsPresenter />
+                </ScrollViewer>
+              </ControlTemplate>
+            </ListBox.Template>
+            <ListBox.ItemContainerStyle>
+              <Style TargetType="ListBoxItem">
+                <Setter Property="Focusable" Value="False" />
+                <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                <Setter Property="Foreground" Value="{DynamicResource YaacText}" />
+                <Setter Property="Template">
+                  <Setter.Value>
+                    <ControlTemplate TargetType="ListBoxItem">
+                      <Border x:Name="Face" Background="Transparent" CornerRadius="{DynamicResource Design.radius.control.corners}">
+                        <Grid>
+                          <ContentPresenter />
+                          <Border x:Name="CursorRing" IsHitTestVisible="False"
+                                  CornerRadius="{DynamicResource Design.radius.control.corners}" />
+                        </Grid>
+                      </Border>
+                      <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                          <Setter TargetName="Face" Property="Background" Value="{DynamicResource YaacHover}" />
+                        </Trigger>
+                        <Trigger Property="IsSelected" Value="True">
+                          <Setter TargetName="Face" Property="Background" Value="{DynamicResource YaacHover}" />
+                        </Trigger>
+                        <DataTrigger Binding="{Binding (preview:MainWindow.CommanderKeyboardCursor), RelativeSource={RelativeSource TemplatedParent}}" Value="True">
+                          <Setter TargetName="CursorRing" Property="BorderThickness" Value="{DynamicResource Design.line.focus.thickness}" />
+                          <Setter TargetName="CursorRing" Property="BorderBrush" Value="{DynamicResource YaacAccent}" />
+                        </DataTrigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                          <Setter TargetName="Face" Property="Background" Value="Transparent" />
+                          <Setter Property="Foreground" Value="{DynamicResource YaacMuted}" />
+                        </Trigger>
+                      </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                  </Setter.Value>
+                </Setter>
+              </Style>
+            </ListBox.ItemContainerStyle>
+          </ListBox>
         </Grid>
       </Border>
     </Grid>

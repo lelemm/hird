@@ -199,7 +199,7 @@ pub fn run(args: &[String]) -> ExitCode {
 #[cfg(feature = "desktop")]
 fn run_window(args: &[String]) -> ExitCode {
     if args.first().is_some_and(|a| a == "--wpf-controller") {
-        return wpf::controller_main(args.get(1).map(String::as_str), args.get(2).map(String::as_str));
+        return wpf::controller_main(args.get(1).map(String::as_str), args.get(2).map(String::as_str), args.get(3).map(String::as_str));
     }
     let mut demo = None;
     let mut theme = theme::ThemeChoice::System;
