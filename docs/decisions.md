@@ -602,3 +602,10 @@ only learns a thread's id after its first turn starts.
 **Not adopted:** requiring Node.js on targets (superseded by D17); starting a private Codex
 app-server instead of the shared daemon (superseded by D20); replacing an older daemon with
 an exact-match protocol check (superseded by D32).
+
+### Preview F4 — running indicator in the Related agents pill
+
+**Proposed form (2026-12-03).** A running worker has a turning arc on its provider icon's
+unseen-outline radius. The arc uses the unseen ink when both conditions apply. Hidden running
+workers are counted in the overflow item's activity line. The owner confirmed the need for an
+indicator on the icon.

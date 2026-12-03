@@ -96,9 +96,13 @@ pub(crate) fn poll_dock_hover(app: &mut YaacApp, ctx: &egui::Context) {
 }
 
 /// A pill member: its provider glyph, the unseen outline, and one state badge.
-fn harness_icon(painter: &egui::Painter, c: egui::Pos2, d: f32, row: &AgentRow, p: &Palette) {
-    if row.display.unseen {
-        painter.circle_stroke(c, d * 0.62, Stroke::new(1.6, p.unseen));
+fn harness_icon(painter: &egui::Painter, c: egui::Pos2, d: f32, row: &AgentRow, unseen: bool, p: &Palette) {
+    let radius = d * 0.62;
+    let stroke = 1.6;
+    if row.display.mark == Mark::Running {
+        crate::icons::spinner_arc(painter, c, radius, stroke, if unseen { p.unseen } else { p.text2 });
+    } else if unseen {
+        painter.circle_stroke(c, radius, Stroke::new(stroke, p.unseen));
     }
     harness_mark(painter, c, d, row.kind.as_deref(), row.provider.as_deref(), row.finished, p);
     let corner_glyph = if row.display.attention.is_some() {
@@ -202,8 +206,8 @@ fn more_item(painter: &egui::Painter, r: Rect, m: &Overflow, p: &Palette) {
     };
     line("more".to_owned(), theme::ui(size::SMALL - 1.0), p.text2);
     line(format!("({})", m.hidden), theme::bold(size::SMALL), p.text);
-    if m.alive > 0 {
-        line(format!("{} alive", m.alive), theme::ui(size::SMALL - 2.0), p.text2);
+    if let Some(activity) = yaac_core::agents::more_activity(m) {
+        line(activity, theme::ui(size::SMALL - 2.0), p.text2);
     }
     if m.needs_you > 0 {
         let corner = pos2(r.right() - 3.0, r.top() + 5.0);
@@ -431,9 +435,10 @@ fn floating_at(ctx: &egui::Context, app: &mut YaacApp, thread: Rect, panel: &Age
                             let (_, r) = ui.allocate_space(vec2(32.0, PILL_ROW));
                             let resp = ui.interact(r, pill_row_id(icon), Sense::click());
                             resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, row.key.is_some(), &row.title));
+                            let unseen = yaac_core::agents::pill_unseen(&app.client.state, row);
                             #[cfg(feature = "desktop")]
                             ui.ctx().accesskit_node_builder(resp.id, |node| {
-                                let description = if row.display.unseen {
+                                let description = if unseen {
                                     format!("{} · Unseen activity", row.display.mark.word())
                                 } else {
                                     row.display.mark.word().to_owned()
@@ -459,7 +464,7 @@ fn floating_at(ctx: &egui::Context, app: &mut YaacApp, thread: Rect, panel: &Age
                             }
                             ux_side::record_visible(ui, format!("agents.pill.row.{icon}"), Painted { visual: r, hit: r, text: None });
                             icon += 1;
-                            harness_icon(ui.painter(), r.center(), 22.0, row, &p);
+                            harness_icon(ui.painter(), r.center(), 22.0, row, unseen, &p);
                             if let Some(f) = row.flow {
                                 arrow(ui.painter(), pos2(r.right() - 1.0, r.top() + 8.0), f, &p);
                             }
@@ -1237,6 +1242,13 @@ mod tests {
                 _ => false,
             });
             assert_eq!(ring, unseen, "{name} unseen outline at {hit:?}");
+            let running = paint.shapes.iter().any(|shape| match &shape.shape {
+                egui::Shape::Path(path) if path.points.len() > 2 => path.points.iter().all(|point| {
+                    ((point.distance(hit.center()) - 22.0 * 0.62).abs() < 0.1) && shape.clip_rect.contains(*point)
+                }),
+                _ => false,
+            });
+            assert_eq!(running, mark == Mark::Running, "{name} running arc");
             if let Some(corner) = corner {
                 assert!(paint.shapes.iter().any(|shape| match &shape.shape {
                     egui::Shape::Text(text) => text.galley.text() == corner.to_string()
