@@ -242,7 +242,12 @@ impl Confirmation {
                 bold: false,
             }],
         });
-        view.actions.push(Action::destructive("confirm", action));
+        view.actions.push(match self {
+            Self::RemoveSaved => Action::destructive("confirm", action),
+            Self::Reclaim | Self::Transfer | Self::UpdatePc => {
+                Action::primary("confirm", action).explicit(true)
+            }
+        });
         view.actions.push(Action::cancel());
         view
     }
@@ -251,6 +256,7 @@ impl Confirmation {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dialog_view::ActionKind;
 
     #[test]
     fn every_high_impact_hub_dialog_defaults_to_cancel() {
@@ -264,6 +270,14 @@ mod tests {
             assert!(dialog.destructive());
             assert_eq!(dialog.initial_focus().as_deref(), Some("action.cancel"));
             assert!(dialog.actions[0].destructive);
+            assert!(dialog.enter_action().is_none());
+            assert_eq!(
+                dialog.actions[0].kind,
+                match operation {
+                    Confirmation::RemoveSaved => ActionKind::Destructive,
+                    _ => ActionKind::Primary,
+                }
+            );
         }
     }
 }

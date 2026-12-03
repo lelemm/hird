@@ -121,7 +121,8 @@ pub fn conflict(command: Cmd, chord: &Chord, other: Cmd) -> DialogView {
         }],
     });
     if scope_reason(other).is_none() {
-        view.actions.push(Action::destructive("replace", "Replace"));
+        view.actions
+            .push(Action::primary("replace", "Replace").explicit(true));
     }
     view.actions.push(Action::cancel());
     view

@@ -20,7 +20,7 @@ pub fn clear_cache_confirmation() -> DialogView {
     ));
     dialog
         .actions
-        .push(Action::destructive("confirm", CLEAR_CACHE));
+        .push(Action::primary("confirm", CLEAR_CACHE).explicit(true));
     dialog.actions.push(Action::cancel());
     dialog
 }
