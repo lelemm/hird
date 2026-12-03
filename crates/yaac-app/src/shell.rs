@@ -51,6 +51,7 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, full: egui::Rect, capti
         }
     }
     let full_browser = selected.as_ref().is_some_and(|k| !app.browsers.chat_visible(k));
+    let pane_divider = (pane && !full_browser && split.right() < center.right()).then_some(split.right());
     let panel = panel.filter(|_| !full_browser);
     let mut text_region = split;
     let dock_room = split.width() - regular_min;
@@ -173,7 +174,11 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, full: egui::Rect, capti
         crate::agents_ui::dock_hover(app, ui.ctx(), inside, hovered);
     };
     if docked && !pane && let Some(panel) = &panel {
-        draw_dock(ui, app, panel, below(right), below(right), actions);
+        draw_dock(ui, app, panel, right, below(right), actions);
+    }
+    if let Some(edge) = pane_divider {
+        let pane_header = full.with_min_x(edge).with_max_y(full.top() + crate::titlebar::HEIGHT);
+        ui.painter().rect_filled(pane_header, 0.0, p.panel);
     }
     let header = selected.as_ref().and_then(|key| yaac_core::header::header(&app.client.state, map, key));
     let margin = if app.ui.chat_gutter { shell::PILL_GUTTER.max(space::CHAT_GUTTER) } else { space::CHAT_GUTTER };
@@ -184,8 +189,17 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, full: egui::Rect, capti
         let center_y = full.top() + crate::titlebar::HEIGHT / 2.0;
         egui::Rect::from_center_size(egui::pos2(right - row::ICON_HIT / 2.0, center_y), egui::Vec2::splat(row::ICON_HIT))
     });
+    let title_limit = compact_rect.map_or(title_limit, |r| r.left() - space::S)
+        .min(if let Some(dock) = chat_dock {
+            dock.left() - space::S
+        } else if docked && !pane {
+            right.left() - space::S
+        } else if let Some(edge) = pane_divider {
+            edge - space::S
+        } else {
+            full.right()
+        });
     if let Some(header) = &header && title_limit > column.left().max(center.left()) {
-        let title_limit = compact_rect.map_or(title_limit, |r| r.left() - space::S);
         let caption = egui::Rect::from_min_max(
             egui::pos2(column.left().max(center.left()), center.top()),
             egui::pos2(title_limit, full.top() + crate::titlebar::HEIGHT),
@@ -241,7 +255,7 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, full: egui::Rect, capti
     // With a side pane, the docked panel goes where the thread view left room for it.
     let dock = app.ui.chat_dock.filter(|_| docked && pane);
     if let (Some(panel), Some(dock)) = (&panel, dock) {
-        draw_dock(ui, app, panel, dock, dock, actions);
+        draw_dock(ui, app, panel, dock.with_min_y(full.top()), dock, actions);
     }
     let browser = selected.as_ref().and_then(|k| app.browsers.areas.get(k));
     let chat = match app.ui.chat_column {
@@ -252,17 +266,27 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, full: egui::Rect, capti
         || ui.input(|i| i.pointer.hover_pos().is_some_and(|p| chat.contains(p)))) {
         drop_target(ui, app, chat, actions);
     }
-    // The hairlines, painted after the thread view (whose panels fill their own background)
-    // and snapped to one pixel column, so each is one unbroken line the full height.
-    let snap = |x: f32| ui.painter().round_to_pixel_center(x);
-    ui.painter().vline(snap(side.right()), full.y_range(), hair);
+    // Paint one continuous boundary after the panel surfaces. Resize hits stay beneath
+    // the caption, where they cannot intercept the window's drag or caption buttons.
+    let divider = |edge: f32, name: &str| {
+        let x = ui.painter().round_to_pixel_center(edge);
+        ui.painter().vline(x, full.y_range(), hair);
+        let rect = egui::Rect::from_min_size(egui::pos2(x - hair.width / 2.0, full.top()), vec2(hair.width, full.height()));
+        crate::anchors::record(ui.ctx(), format!("shell.divider.{name}"), crate::anchors::Anchor { visual: rect, hit: None, text: None });
+    };
+    divider(side.right(), "sidebar");
+    if let Some(edge) = pane_divider {
+        divider(edge, "pane");
+    }
     if docked && !pane {
-        ui.painter().vline(snap(right.left()), below(right).y_range(), hair);
-        agents_edge(ui, app, below(right));
+        divider(right.left(), "agents");
     }
     if let Some(dock) = dock {
-        let x = ui.painter().round_to_pixel_center(dock.left());
-        ui.painter().vline(x, dock.y_range(), hair);
+        divider(dock.left(), "agents");
+    }
+    if docked && !pane {
+        agents_edge(ui, app, below(right));
+    } else if let Some(dock) = dock {
         agents_edge(ui, app, dock);
     }
     if !narrow {

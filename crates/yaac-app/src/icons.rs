@@ -114,9 +114,16 @@ pub(crate) fn spinner(p: &Painter, c: Pos2, d: f32, col: Color32) {
 
 /// The spinner, turning once every `turn` seconds.
 pub(crate) fn spinner_turning(p: &Painter, c: Pos2, d: f32, col: Color32, turn: f64) {
+    spinner_arc_turning(p, c, d * spin::RADIUS, (d * spin::STROKE).max(spin::STROKE_MIN), col, turn);
+}
+
+/// A spinner around an existing mark, using the same visibility gate and repaint budget.
+pub(crate) fn spinner_arc(p: &Painter, c: Pos2, radius: f32, width: f32, color: Color32) {
+    spinner_arc_turning(p, c, radius, width, color, SPINNER_TURN);
+}
+
+fn spinner_arc_turning(p: &Painter, c: Pos2, r: f32, w: f32, col: Color32, turn: f64) {
     let p = &soft(p);
-    let r = d * spin::RADIUS;
-    let w = (d * spin::STROKE).max(spin::STROKE_MIN);
     let ctx = p.ctx();
     let tray_hidden = ctx.data(|data| data.get_temp(spinner_visibility_id())).unwrap_or(false);
     let (t, window_visible) = ctx.input(|i| (i.time, spinner_window_visible(i.viewport(), tray_hidden)));

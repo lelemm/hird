@@ -52,6 +52,7 @@ pub(crate) struct Palette {
     /// A row in the sidebar's multi-selection (D138): a neutral tint at least as strong as
     /// `selected`, with a bar in the primary text colour at its left edge.
     pub multi: Color32,
+    pub selection_bg: Color32,
     /// The 2 px focus ring.
     pub focus: Color32,
     /// Running: no hue, the primary text colour.
@@ -119,6 +120,12 @@ const SCRIM_DARK: u8 = (yaac_core::design::depth::SCRIM.0 * 255.0 + 0.5) as u8;
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a token between 0 and 1")]
 const SCRIM_LIGHT: u8 = (yaac_core::design::depth::SCRIM.1 * 255.0 + 0.5) as u8;
 
+fn sorted_channels(color: Color32) -> [u8; 3] {
+    let mut channels = [color.r(), color.g(), color.b()];
+    channels.sort_unstable();
+    channels
+}
+
 const fn hex(rgb: u32) -> Color32 {
     let [_, r, g, b] = rgb.to_be_bytes();
     Color32::from_rgb(r, g, b)
@@ -149,6 +156,7 @@ impl Palette {
         raised_pressed: Color32::TRANSPARENT,
         selected: hex(0x2A2E37),
         multi: hex(0x30353F),
+        selection_bg: hex(0x3D4451),
         focus: hex(0xC9CED6),
         running: hex(0xE6E8EC),
         needs: hex(0xF2B24C),
@@ -200,6 +208,7 @@ impl Palette {
         raised_pressed: Color32::TRANSPARENT,
         selected: hex(0xE6E8EC),
         multi: hex(0xE6E8EC),
+        selection_bg: hex(0xCBD0D9),
         focus: hex(0x3A4050),
         running: hex(0x1A1D23),
         needs: hex(0x8F5600),
@@ -226,6 +235,83 @@ impl Palette {
         diff_del_word: hex(0xF6BEC5),
     }
     .derived();
+
+    /// Build an independent palette. The base selects the lightness of an unspecified
+    /// canvas and text, while the theme's own colours supply the hue of each fallback.
+    pub(crate) fn custom(theme: &yaac_core::themes::Theme) -> Self {
+        use yaac_core::themes::Base;
+        let dark = theme.base == Base::Dark;
+        let supplied = |key| theme.colors.get(key).and_then(|text| {
+            let rgb = u32::from_str_radix(text.strip_prefix('#')?, 16).ok()?;
+            Some(hex(rgb))
+        });
+        let seed = ["bg", "panel", "primary", "text"].into_iter().find_map(supplied)
+            .or_else(|| theme.colors.keys().find_map(|key| supplied(key))).unwrap_or(Color32::GRAY);
+        let tinted = |gray| mix(Color32::from_gray(gray), seed, 12, 100);
+        let bg = supplied("bg").unwrap_or_else(|| tinted(if dark { 22 } else { 250 }));
+        let text = supplied("text").unwrap_or_else(|| tinted(if dark { 242 } else { 22 }));
+        let tint = |step| mix(bg, text, step, 100);
+        let color = |key, derived| supplied(key).unwrap_or(derived);
+        let panel = color("panel", tint(4));
+        let raised = color("raised", tint(8));
+        let faint = color("faint", tint(6));
+        let text2 = color("text2", tint(66));
+        let primary = color("primary", text);
+        let primary_dark = (u16::from(primary.r()) * 2 + u16::from(primary.g()) * 7 + u16::from(primary.b())) < 1280;
+        let on_primary = color("on_primary", tinted(if primary_dark { 255 } else { 0 }));
+        let selected = color("selected", tint(12));
+        let pressed = mix(selected, text, 6, 100);
+        let unavailable = [18, 12, 6].into_iter().map(|step| mix(text2, pressed, step, 100))
+            .find(|ink| contrast(*ink, pressed) >= 4.5).unwrap_or(text2);
+        let needs = color("needs", mix(text, primary, 1, 3));
+        let done = color("done", text2);
+        let failed = color("failed", text);
+        let fast = color("fast", needs);
+        let ultrafast = color("ultrafast", primary);
+        let shell = color("shell", mix(text2, done, 1, 2));
+        // Retain the theme's saturation and brightness while preserving the conventional
+        // green and red cues if its status inks use another hue.
+        let [low, mid, high] = sorted_channels(done);
+        let git_added = if done.g() == high { done } else { mix(done, Color32::from_rgb(mid, high, low), 3, 4) };
+        let [low, mid, high] = sorted_channels(failed);
+        let git_deleted = if failed.r() == high && failed.g() == low { failed } else {
+            mix(failed, Color32::from_rgb(high, low, mid), 3, 4)
+        };
+        let shade = mix(bg, Color32::BLACK, 2, 3);
+        let scrim = Color32::from_rgba_unmultiplied(shade.r(), shade.g(), shade.b(), if dark { SCRIM_DARK } else { SCRIM_LIGHT });
+        Self {
+            dark, bg, panel, raised, faint, text, text2, primary, on_primary, selected, pressed,
+            needs, done, failed, git_added, git_deleted, fast, ultrafast, shell, scrim,
+            border: color("border", tint(22)),
+            hover: mix(bg, selected, 7, 10),
+            unavailable,
+            multi: mix(selected, text, 6, 100),
+            selection_bg: mix(selected, text, 12, 100),
+            focus: text,
+            running: text,
+            git_modified: needs,
+            unseen: mix(primary, text, 1, 3),
+            code_bg: faint,
+            user_bg: color("user_bg", mix(faint, primary, 1, 8)),
+            code_keyword: mix(text, primary, 3, 5),
+            code_string: mix(text, done, 3, 5),
+            code_comment: text2,
+            code_number: mix(text, needs, 3, 5),
+            code_type: mix(text, ultrafast, 3, 5),
+            diff_added: mix(bg, git_added, 13, 100),
+            diff_removed: mix(bg, git_deleted, 13, 100),
+            diff_add_word: mix(bg, git_added, 30, 100),
+            diff_del_word: mix(bg, git_deleted, 30, 100),
+            selected_hover: Color32::TRANSPARENT,
+            primary_hover: Color32::TRANSPARENT,
+            primary_pressed: Color32::TRANSPARENT,
+            failed_hover: Color32::TRANSPARENT,
+            failed_pressed: Color32::TRANSPARENT,
+            on_failed: Color32::TRANSPARENT,
+            raised_hover: Color32::TRANSPARENT,
+            raised_pressed: Color32::TRANSPARENT,
+        }.derived()
+    }
 
     /// The palette with its derived state colours computed from the others.
     pub(crate) const fn derived(mut self) -> Self {
@@ -283,7 +369,7 @@ impl Palette {
     /// Selected text's background: the neutral selected-row tint, a step stronger so a
     /// selection over a faint fill (a user message, code) still reads.
     pub(crate) fn text_selection(&self) -> Color32 {
-        if self.dark { hex(0x3D4451) } else { hex(0xCBD0D9) }
+        self.selection_bg
     }
 
     /// A faint ground for an added (green) or removed (red) diff line.
@@ -293,14 +379,25 @@ impl Palette {
         Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), a)
     }
 
-    /// Every token, for tests.
+    /// Every token, for tests. Destructuring makes adding an unchecked role a compile error.
     #[cfg(test)]
-    fn all(&self) -> Vec<Color32> {
-        vec![
-            self.bg, self.panel, self.raised, self.faint, self.border, self.text, self.text2, self.unavailable, self.primary,
-            self.on_primary, self.hover, self.pressed, self.selected, self.multi, self.focus, self.running, self.needs, self.failed, self.done, self.git_added,
-            self.git_modified, self.git_deleted, self.unseen, self.fast, self.code_bg, self.user_bg, self.shell, self.text_selection(),
-        ]
+    fn roles(&self) -> Vec<(&'static str, Color32)> {
+        macro_rules! colors {
+            ($($role:ident),+ $(,)?) => {{
+                let Self { dark: _, $($role,)+ } = *self;
+                vec![$((stringify!($role), $role)),+]
+            }};
+        }
+        colors!(
+            bg, panel, raised, faint, border, text,
+            text2, unavailable, primary, on_primary, hover, pressed,
+            selected_hover, primary_hover, primary_pressed, failed_hover, failed_pressed, on_failed,
+            raised_hover, raised_pressed, selected, multi, selection_bg, focus,
+            running, needs, failed, done, git_added, git_modified,
+            git_deleted, unseen, fast, ultrafast, scrim, code_bg,
+            user_bg, shell, code_keyword, code_string, code_comment, code_number,
+            code_type, diff_added, diff_removed, diff_add_word, diff_del_word,
+        )
     }
 
     /// The faint tint behind a `!`-mode field (P346).
@@ -462,10 +559,18 @@ pub(crate) fn base_fonts() -> egui::FontDefinitions {
     fonts
 }
 
-/// WCAG contrast ratio (tests).
-#[cfg(test)]
+/// WCAG contrast ratio.
 pub(crate) fn contrast(a: Color32, b: Color32) -> f64 {
-    tests::contrast(a, b)
+    fn lum(c: Color32) -> f64 {
+        let f = |v: u8| {
+            let v = f64::from(v) / 255.0;
+            if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+        };
+        0.2126 * f(c.r()) + 0.7152 * f(c.g()) + 0.0722 * f(c.b())
+    }
+
+    let (x, y) = (lum(a), lum(b));
+    (x.max(y) + 0.05) / (x.min(y) + 0.05)
 }
 
 #[cfg(test)]
@@ -542,24 +647,11 @@ mod tests {
         output.textures_delta.clear();
     }
 
-    fn lum(c: Color32) -> f64 {
-        let f = |v: u8| {
-            let v = f64::from(v) / 255.0;
-            if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
-        };
-        0.2126 * f(c.r()) + 0.7152 * f(c.g()) + 0.0722 * f(c.b())
-    }
-
     /// `fg` drawn at opacity `a` over `bg`.
     fn blend(fg: Color32, bg: Color32, a: f32) -> Color32 {
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a channel in 0..=255")]
         let mix = |f: u8, b: u8| (f32::from(f) * a + f32::from(b) * (1.0 - a)).round() as u8;
         Color32::from_rgb(mix(fg.r(), bg.r()), mix(fg.g(), bg.g()), mix(fg.b(), bg.b()))
-    }
-
-    pub(crate) fn contrast(a: Color32, b: Color32) -> f64 {
-        let (x, y) = (lum(a), lum(b));
-        (x.max(y) + 0.05) / (x.min(y) + 0.05)
     }
 
     /// The old blue accents, as RGB bytes (written in decimal so this file never contains
@@ -577,6 +669,37 @@ mod tests {
 
     fn is_old_blue(c: Color32) -> bool {
         OLD_BLUES.iter().any(|b| c.r() == b[0] && c.g() == b[1] && c.b() == b[2])
+    }
+
+    #[test]
+    fn a_custom_theme_derives_every_palette_role_without_base_hues() {
+        use yaac_core::themes::{Base, Theme};
+        let colors = [
+            ("bg", "#251912"), ("panel", "#2D1E15"), ("raised", "#3D291D"), ("faint", "#332218"),
+            ("border", "#63462F"), ("text", "#F9E7D2"), ("text2", "#DEC2A3"), ("primary", "#E5A867"),
+            ("on_primary", "#281A10"), ("selected", "#503623"), ("needs", "#F0B877"), ("done", "#D8A679"),
+            ("failed", "#DE936C"), ("user_bg", "#4A3222"), ("fast", "#F3B46F"), ("ultrafast", "#F7CCA0"),
+            ("shell", "#DDB48B"),
+        ];
+        for (base, built_in) in [(Base::Dark, Palette::DARK), (Base::Light, Palette::LIGHT)] {
+            for supplied in [colors.as_slice(), &colors[..1]] {
+                let theme = Theme { name: "Warm role test".into(), base,
+                    colors: supplied.iter().map(|(key, value)| (key.to_string(), value.to_string())).collect() };
+                let custom = Palette::custom(&theme);
+                for ((role, custom), (_, builtin)) in custom.roles().into_iter().zip(built_in.roles()) {
+                    if custom == builtin {
+                        assert!(theme.colors.contains_key(role), "{base:?} inherited the built-in {role}");
+                    }
+                }
+            }
+        }
+        let warm = Palette::custom(&Theme { name: "Warm role test".into(), base: Base::Dark,
+            colors: colors.into_iter().map(|(key, value)| (key.into(), value.into())).collect() });
+        assert!(contrast(warm.unavailable, warm.pressed) >= 4.5);
+        assert!(contrast(warm.on_primary, warm.primary) >= 4.5);
+        assert!(warm.git_added.g() > warm.git_added.r());
+        assert!(warm.git_deleted.r() > warm.git_deleted.g());
+        assert_ne!(warm.diff_added, warm.diff_removed);
     }
 
     #[test]
@@ -689,7 +812,7 @@ mod tests {
     #[test]
     fn no_old_blue_in_the_tokens_or_egui_visuals() {
         for p in [Palette::DARK, Palette::LIGHT] {
-            for c in p.all() {
+            for (_, c) in p.roles() {
                 assert!(!is_old_blue(c), "{c:?} in the palette");
             }
             let v = visuals(&p);

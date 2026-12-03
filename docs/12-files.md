@@ -43,6 +43,9 @@ column — pill or docked panel included — fills the pane.
   the divider cannot go past either. A docked panel gives way first, and when the column cannot
   hold 360 px of chat beside the panel's minimum width, the panel shows as the floating pill.
 
+The split divider reaches the top of the window through the caption. Resize it below the
+caption. Add pane and the window controls stay at the right over the pane.
+
 ### Tab strip
 
 In full screen, hold Ctrl and press Tab to cycle through Chat and the open tabs. Release Ctrl

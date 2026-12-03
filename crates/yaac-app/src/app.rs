@@ -109,7 +109,7 @@ pub(crate) struct UiState {
     pub search: String,
     pub muted_open: bool,
     pub commands_collapsed: BTreeSet<ThreadKey>,
-    pub chat_width: f32,
+    pub chat_width: yaac_core::shell_layout::ChatWidth,
     pub pill_position: f32,
     pub pill_drag: Option<f32>,
     pub pill_wait_for_exit: bool,
@@ -379,7 +379,7 @@ impl UiState {
             search: String::new(),
             muted_open: false,
             commands_collapsed: BTreeSet::new(),
-            chat_width: 860.0,
+            chat_width: Default::default(),
             pill_position: 0.5,
             pill_drag: None,
             pill_wait_for_exit: false,
@@ -5843,6 +5843,50 @@ pub(crate) mod tests {
             let requests = calls(&app);
             assert_eq!(requests.len(), 1);
             assert_eq!(requests[0].2, json!({"id":"devbox"}));
+        }
+    }
+
+    #[test]
+    fn shell_docked_dividers_reach_the_caption_and_leave_its_controls_active() {
+        crate::anchors::enable(true);
+        for (scene, size, divider) in [
+            ("feedback-1920-dock", egui::vec2(1920.0, 900.0), Some("agents")),
+            ("feedback-1920-pane", egui::vec2(1920.0, 900.0), Some("pane")),
+            ("feedback-960-pane", egui::vec2(960.0, 600.0), Some("pane")),
+            ("feedback-960-dock", egui::vec2(960.0, 600.0), None),
+        ] {
+            let ctx = egui::Context::default();
+            let mut app = demo_app(&ctx);
+            crate::screenshot::setup(&mut app, scene);
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+            let input = |events| egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
+            for _ in 0..4 {
+                window_frame(&ctx, &mut app, input(vec![]));
+            }
+            let anchors = crate::anchors::snapshot(&ctx);
+            if let Some(name) = divider {
+                let divider = anchors[&format!("shell.divider.{name}")];
+                assert_eq!((divider.visual.top(), divider.visual.bottom()), (0.0, size.y));
+                assert!(divider.hit.is_none());
+                assert!(anchors["thread.title"].visual.right() < divider.visual.left());
+                assert!(anchors["titlebar.add-pane"].hit.unwrap().left() > divider.visual.right());
+            } else {
+                assert!(!anchors.contains_key("shell.divider.agents"));
+                assert!(anchors.contains_key("agents.floating.pill"));
+            }
+            let point = |pos, pressed| egui::Event::PointerButton {
+                pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE,
+            };
+            let close = anchors["titlebar.close"].hit.unwrap().center();
+            assert!(!full_pass(&ctx, &mut app, input(vec![egui::Event::PointerMoved(close)])).contains(&egui::ViewportCommand::Close));
+            assert!(!full_pass(&ctx, &mut app, input(vec![point(close, true)])).contains(&egui::ViewportCommand::Close));
+            assert!(full_pass(&ctx, &mut app, input(vec![point(close, false)])).contains(&egui::ViewportCommand::Close));
+            let plus = anchors["titlebar.add-pane"].hit.unwrap().center();
+            assert!(!egui::Popup::is_any_open(&ctx));
+            window_frame(&ctx, &mut app, input(vec![egui::Event::PointerMoved(plus)]));
+            window_frame(&ctx, &mut app, input(vec![point(plus, true)]));
+            window_frame(&ctx, &mut app, input(vec![point(plus, false)]));
+            assert!(egui::Popup::is_any_open(&ctx));
         }
     }
 

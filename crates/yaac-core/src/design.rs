@@ -244,8 +244,10 @@ pub mod shell {
     pub const SIDEBAR_DRAWER_WIDTH: f32 = 280.0;
     /// The window's own title strip.
     pub const TITLEBAR: f32 = 40.0;
-    /// The content column's widest and narrowest.
+    /// The maximum width for fixed reading layouts, such as Settings.
     pub const COLUMN_MAX: f32 = 800.0;
+    /// The initial reading width for the resizable conversation column.
+    pub const CHAT_DEFAULT_WIDTH: f32 = 800.0;
     pub const COLUMN_MIN: f32 = 320.0;
     pub const PANE_MIN: f32 = 280.0;
     /// While the agents pill floats over the content region, the column's side margin on
@@ -358,7 +360,7 @@ pub fn metrics() -> Value {
         "mark": { "row": mark::ROW, "header": mark::HEADER },
         "drawn": drawn::metrics(),
         "icons": icon::TABLE.iter().map(|(name, code, _)| ((*name).to_owned(), json!(u32::from(*code)))).collect::<serde_json::Map<String, Value>>(),
-        "shell": { "titlebar": shell::TITLEBAR, "columnMax": shell::COLUMN_MAX, "columnMin": shell::COLUMN_MIN, "paneMin": shell::PANE_MIN, "pillGutter": shell::PILL_GUTTER },
+        "shell": { "titlebar": shell::TITLEBAR, "columnMax": shell::COLUMN_MAX, "chatDefaultWidth": shell::CHAT_DEFAULT_WIDTH, "columnMin": shell::COLUMN_MIN, "paneMin": shell::PANE_MIN, "pillGutter": shell::PILL_GUTTER },
         "pane": { "menuWidth": pane::MENU_W, "tabMin": pane::TAB_MIN, "tabMax": pane::TAB_MAX, "addressMin": pane::ADDRESS_MIN, "terminalSearchWidth": pane::TERMINAL_SEARCH_W },
         "commander": {
             "width": commander::WIDTH, "top": commander::TOP, "query": commander::QUERY,

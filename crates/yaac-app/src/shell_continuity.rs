@@ -1717,6 +1717,13 @@ fn shell_strip_move_and_archive_notices_leave_the_editors_centre_reachable() {
 fn shell_jump_button_uses_a_separate_band_after_a_user_scroll() {
     let ctx = egui::Context::default();
     let mut app = narrow_fixture(&ctx, "25@budget");
+    app.client.state.transcripts.get_mut(&threads::orchestrator()).unwrap().prompts = Some(
+        (0..10).map(|i| yaac_protocol::TimelinePrompt {
+            item_id: yaac_protocol::ItemId::new(format!("earlier-prompt-{i}")),
+            title: format!("Earlier prompt {i}"), at: None,
+        }).collect(),
+    );
+    narrow_frame(&ctx, &mut app, vec![]);
     let initial = anchors::snapshot(&ctx);
     let band = initial["transcript.jump"].hit.unwrap();
     assert!(initial["thread.transcript"].visual.bottom() < band.top());
@@ -1726,14 +1733,35 @@ fn shell_jump_button_uses_a_separate_band_after_a_user_scroll() {
     narrow_click(&ctx, &mut app, band.center());
     assert_eq!(app.ui.at_end.as_ref(), Some(&threads::orchestrator()));
     assert!(!drawn(&ctx, "transcript.jump"));
-    let viewport = anchors::snapshot(&ctx)["thread.transcript"].visual;
-    narrow_frame(&ctx, &mut app, vec![Event::PointerMoved(viewport.center())]);
-    narrow_frame(&ctx, &mut app, vec![Event::MouseWheel {
-        unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, 192.0), modifiers: Modifiers::NONE,
+    let bottom = anchors::snapshot(&ctx);
+    let viewport = bottom["thread.transcript"].visual;
+    let rail = bottom["timeline"].visual;
+    let dashes = app.ui.timeline.dashes.clone();
+    let fixed: Vec<_> = ["thread.title", "composer", "agents.floating.pill", "wsl.notices", "sidebar.notice"]
+        .into_iter().filter_map(|id| bottom.get(id).map(|anchor| (id, anchor.visual))).collect();
+    let wheel = |delta| Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, delta), modifiers: Modifiers::NONE,
         phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Wheel,
-    }]);
-    for _ in 0..6 { narrow_frame(&ctx, &mut app, vec![]); }
-    let snapshot = anchors::snapshot(&ctx);
-    assert!(snapshot["thread.transcript"].visual.bottom() < snapshot["transcript.jump"].visual.top());
+    };
+    narrow_frame(&ctx, &mut app, vec![Event::PointerMoved(viewport.center())]);
+    for delta in [192.0, -192.0] {
+        let events = [vec![wheel(delta)]].into_iter().chain((0..12).map(|_| vec![]));
+        for events in events {
+            narrow_frame(&ctx, &mut app, events);
+            let frame = anchors::snapshot(&ctx);
+            assert_eq!(frame["timeline"].visual, rail, "wheel {delta}: timeline rail");
+            assert_eq!(app.ui.timeline.dashes, dashes, "wheel {delta}: dash positions");
+            for (id, bounds) in &fixed {
+                assert_eq!(frame[*id].visual, *bounds, "wheel {delta}: {id}");
+            }
+        }
+        let frame = anchors::snapshot(&ctx);
+        if delta > 0.0 {
+            assert!(frame["thread.transcript"].visual.bottom() < frame["transcript.jump"].visual.top());
+            assert!(!rail.intersects(frame["transcript.jump"].hit.unwrap()));
+        } else {
+            assert!(!frame.contains_key("transcript.jump"));
+        }
+    }
     assert!(hub.requests()[before..].iter().all(|(_, method, _)| method != "request/respond"));
 }
