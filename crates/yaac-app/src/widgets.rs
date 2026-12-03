@@ -195,20 +195,27 @@ pub(crate) fn faint_frame(p: &Palette) -> egui::Frame {
     egui::Frame::NONE.fill(p.faint).corner_radius(6).inner_margin(egui::Margin::symmetric(10, 6))
 }
 
-/// A card that needs the user: a faint fill and a 3 px coloured left edge. No outline.
+/// A card that needs the user (spec-shell §4): the popup fill, radius 8, a 2 px left accent in
+/// the attention colour, padding 16. No outline.
 pub(crate) fn card<R>(ui: &mut Ui, p: &Palette, edge: Color32, add: impl FnOnce(&mut Ui) -> R) -> R {
+    use yaac_core::design::{line, radius, space};
+    #[allow(clippy::cast_possible_truncation, reason = "a token")]
+    let pad = space::L as i8;
     let inner = egui::Frame::NONE
         .fill(p.raised)
-        .corner_radius(6)
-        .inner_margin(egui::Margin { left: 16, right: 14, top: 12, bottom: 12 })
+        .corner_radius(radius::CARD)
+        .inner_margin(egui::Margin::same(pad))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = space::XS;
             add(ui)
         });
     let r = inner.response.rect;
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a token")]
+    let rr = radius::CARD as u8;
     ui.painter().rect_filled(
-        Rect::from_min_max(r.left_top(), pos2(r.left() + 3.0, r.bottom())),
-        CornerRadius { nw: 6, sw: 6, ne: 0, se: 0 },
+        Rect::from_min_max(r.left_top(), pos2(r.left() + line::ACCENT, r.bottom())),
+        CornerRadius { nw: rr, sw: rr, ne: 0, se: 0 },
         edge,
     );
     inner.inner

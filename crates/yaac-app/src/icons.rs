@@ -270,22 +270,6 @@ pub(crate) fn info(p: &Painter, c: Pos2, d: f32, col: Color32) {
     p.circle_filled(pos2(c.x, c.y - r * 0.42), w * 0.7, col);
 }
 
-pub(crate) fn question(p: &Painter, c: Pos2, d: f32, col: Color32) {
-    let p = &soft(p);
-    let r = d * 0.45;
-    let w = (d * 0.1).max(1.2);
-    p.circle_stroke(c, r, stroke(col, w));
-    let pts: Vec<Pos2> = (0..=8)
-        .map(|k| {
-            let a = -std::f32::consts::PI + k as f32 / 8.0 * (std::f32::consts::PI * 1.4);
-            pos2(c.x + a.cos() * r * 0.35, c.y - r * 0.2 + a.sin() * r * 0.3)
-        })
-        .collect();
-    p.line(pts, stroke(col, w));
-    p.line_segment([pos2(c.x, c.y + r * 0.05), pos2(c.x, c.y + r * 0.25)], stroke(col, w));
-    p.circle_filled(pos2(c.x, c.y + r * 0.55), w * 0.6, col);
-}
-
 /// Fast mode's lightning bolt (D125), `d` tall: filled when on, an outline when off — the
 /// two read apart in greyscale; the colour is the caller's (the fast yellow when on).
 pub(crate) fn bolt(p: &Painter, c: Pos2, d: f32, filled: bool, col: Color32) {
@@ -370,17 +354,6 @@ pub(crate) fn people(p: &Painter, c: Pos2, d: f32, col: Color32) {
     p.circle_stroke(pos2(c.x + d * 0.22, c.y - d * 0.18), d * 0.12, stroke(col, w));
 }
 
-
-pub(crate) fn terminal(p: &Painter, c: Pos2, d: f32, col: Color32) {
-    let p = &soft(p);
-    let w = (d * 0.08).max(1.1);
-    let r = Rect::from_center_size(c, vec2(d * 0.8, d * 0.62));
-    p.rect_stroke(r, 2.0, stroke(col, w), egui::StrokeKind::Middle);
-    let s = d * 0.12;
-    let a = pos2(r.left() + d * 0.14, r.center().y - s);
-    p.line(vec![a, pos2(a.x + s, a.y + s), pos2(a.x, a.y + 2.0 * s)], stroke(col, w));
-    p.line_segment([pos2(c.x, r.center().y + s), pos2(c.x + d * 0.2, r.center().y + s)], stroke(col, w));
-}
 
 /// A shell prompt, `>_` (terminal tabs and the composer row's Terminal button). The same path
 /// as WPF's: M2 4 L6 8 L2 12 M8 12 H14 in a 16 × 16 box.

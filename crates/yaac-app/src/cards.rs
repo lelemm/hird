@@ -1,6 +1,7 @@
 //! The cards that need the user — approval, question, permission, form — in every request
-//! state, and the budget notice. A faint fill and a 3 px coloured left edge; no outline.
-//! Keys act only while the card has focus.
+//! state, and the budget notice (spec-shell §4): the popup fill, a 2 px accent in the attention
+//! colour, padding 16; origin, title, the command, one caption line, actions. Never amber
+//! text. Keys act only while the card has focus.
 
 use egui::{self, Key, Modifiers};
 use yaac_core::ThreadKey;
@@ -63,14 +64,14 @@ fn workflow(ui: &mut egui::Ui, v: &View<'_>, key: &ThreadKey, item: &yaac_protoc
             if v.ui.workflow_stop_confirm.as_ref().is_some_and(|(thread, id)| thread == key && id == &item.id) {
                 ui.label("Stop this workflow and its running agents?");
                 ui.horizontal_wrapped(|ui| {
-                    if widgets::primary(ui, &p, "Stop workflow", None).clicked() {
+                    if card_button(ui, &p, true, "Stop workflow", None).clicked() {
                         actions.push(Action::WorkflowStop(key.clone(), item.id.clone()));
                     }
-                    if widgets::plain(ui, &p, "Cancel", None).clicked() {
+                    if card_button(ui, &p, false, "Cancel", None).clicked() {
                         actions.push(Action::WorkflowStopCancel(key.clone(), item.id.clone()));
                     }
                 });
-            } else if widgets::plain(ui, &p, "Stop workflow", None).clicked() {
+            } else if card_button(ui, &p, false, "Stop workflow", None).clicked() {
                 actions.push(Action::WorkflowStopAsk(key.clone(), item.id.clone()));
             }
         }
@@ -99,7 +100,7 @@ fn budget(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, text: &str, item
                 }
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    let c = widgets::primary(ui, &p, "Continue (+100 turns)", Some("Enter"));
+                    let c = card_button(ui, &p, true, "Continue (+100 turns)", Some("Enter"));
                     if focus {
                         c.request_focus();
                         v.ui.focus_card = None;
@@ -109,7 +110,7 @@ fn budget(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, text: &str, item
                     {
                         actions.push(Action::ContinueBudget(r.clone()));
                     }
-                    if widgets::plain(ui, &p, "Review workers", None).clicked() {
+                    if card_button(ui, &p, false, "Review workers", None).clicked() {
                         actions.push(Action::Panel(yaac_core::agents::PanelInput::Dock));
                     }
                     widgets::link(ui, &p, "Change budgets", theme::ui(size::UI));
@@ -142,8 +143,9 @@ fn request(ui: &mut egui::Ui, v: &mut View<'_>, viewing: &ThreadKey, key: &Threa
         let item = if viewing != key {
             let header = yaac_core::copies::header(v.state, key);
             ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = yaac_core::design::space::S;
                 ui.label(widgets::secondary(header.text(), &p));
-                if ui.link("Open").on_hover_text("Open worker thread").clicked() {
+                if widgets::link(ui, &p, "Open", theme::ui(yaac_core::design::text::CAPTION.size)).on_hover_text("Open worker thread").clicked() {
                     actions.push(Action::OpenAt(key.clone(), Some(item.id.clone())));
                 }
             });
@@ -164,17 +166,22 @@ fn request(ui: &mut egui::Ui, v: &mut View<'_>, viewing: &ThreadKey, key: &Threa
         };
         match &st {
             CardState::Pending { actionable } => {
+                // The title: row title 14 bold, the request's kind as a glyph in a 16 slot.
                 ui.horizontal_wrapped(|ui| {
-                    widgets::icon(ui, 18.0, |pa, c, d| match &r.body {
-                        RequestBody::Approval(_) => icons::terminal(pa, c, d, p.text2),
-                        _ => icons::warning(pa, c, d * 0.9, p.needs, p.raised),
-                    });
-                    ui.label(egui::RichText::new(&title).font(theme::bold(size::SECTION)));
+                    use yaac_core::design::{icon, row, text};
+                    ui.spacing_mut().item_spacing.x = row::GAP;
+                    let glyph = match &r.body {
+                        RequestBody::Approval(_) => icon::TERMINAL,
+                        _ => icon::QUESTION,
+                    };
+                    let (slot, _) = ui.allocate_exact_size(egui::Vec2::splat(row::SLOT), egui::Sense::hover());
+                    crate::ux::glyph(ui.painter(), slot.center(), row::ICON, glyph, p.text2);
+                    let t = ui.label(egui::RichText::new(&title).font(crate::ux::font(text::ROW_TITLE)).color(p.text));
+                    crate::anchors::record_visible(ui.ctx(), ui.clip_rect(), format!("transcript.card.{}.title", r.request_id), crate::anchors::Anchor { visual: t.rect, hit: None, text: Some(t.rect) });
                 });
                 if let RequestBody::Dialog(d) = &r.body {
                     crate::dialog_ui::source(ui, &p, d, &target);
                 }
-                ui.add_space(6.0);
                 if !actionable {
                     body_summary(ui, v, r, perm.as_ref());
                     ui.add_space(4.0);
@@ -187,20 +194,12 @@ fn request(ui: &mut egui::Ui, v: &mut View<'_>, viewing: &ThreadKey, key: &Threa
                 match (&r.body, &perm) {
                     (_, Some(pr)) => permission_body(ui, v, viewing, key, r, pr, item, actions),
                     (RequestBody::Approval(a), _) => {
-                        if a.command_explanation.is_none() && requests::explanation_input(a).is_some() {
-                            if v.state.hub.explanations.main.is_none() {
-                                if ui.link(requests::CHOOSE_EXPLANATION).clicked() { actions.push(Action::SettingsPage(yaac_core::settings::Page::Approvals)); }
-                            } else if t.explanations.get(&r.request_id) != Some(&false) { ui.label("Explaining…"); }
-                        }
                         command_details(ui, v, a, item.id.as_str(), v.state.project_of(key).map(|p| p.folder.as_str()));
-                        if let Some(cwd) = &a.cwd {
-                            ui.horizontal_wrapped(|ui| {
-                                widgets::icon(ui, 14.0, |pa, c, d| icons::folder(pa, c, d, p.text2));
-                                ui.label(egui::RichText::new(cwd.as_str()).font(theme::mono(size::MONO)).color(p.text2));
-                            });
+                        if a.command_explanation.is_none() && requests::explanation_input(a).is_some() && v.state.hub.explanations.main.is_some() && t.explanations.get(&r.request_id) != Some(&false) {
+                            ui.label(widgets::secondary("Explaining…", &p));
                         }
                         for ch in &a.changes {
-                            ui.label(egui::RichText::new(format!("{} {}", ch.change, ch.path)).font(theme::mono(size::MONO)).color(p.text2));
+                            ui.label(egui::RichText::new(format!("{} {}", ch.change, ch.path)).font(theme::mono(yaac_core::design::text::MONO.size)).color(p.text2));
                         }
                         if let Some(reason) = requests::approval_reason(a) {
                             ui.label(widgets::secondary(reason, &p));
@@ -208,11 +207,26 @@ fn request(ui: &mut egui::Ui, v: &mut View<'_>, viewing: &ThreadKey, key: &Threa
                         if let Some(scope) = &a.scope {
                             ui.label(widgets::secondary(scope, &p));
                         }
-                        if started_by_agent(t, &item.turn_id) {
-                            ui.label(widgets::secondary("Started by an agent, not by you", &p));
+                        // One caption line: the folder and who started it.
+                        let agent = started_by_agent(t, &item.turn_id);
+                        if a.cwd.is_some() || agent {
+                            ui.horizontal_wrapped(|ui| {
+                                use yaac_core::design::{icon, text};
+                                ui.spacing_mut().item_spacing.x = yaac_core::design::space::XS;
+                                if let Some(cwd) = &a.cwd {
+                                    let (slot, _) = ui.allocate_exact_size(egui::Vec2::splat(text::CAPTION.line), egui::Sense::hover());
+                                    crate::ux::glyph(ui.painter(), slot.center(), text::CAPTION.size, icon::FOLDER, p.text2);
+                                    ui.label(widgets::secondary(cwd.as_str(), &p));
+                                }
+                                if agent {
+                                    ui.label(widgets::secondary(if a.cwd.is_some() { "· Started by an agent, not by you" } else { "Started by an agent, not by you" }, &p));
+                                }
+                            });
                         }
-                        ui.add_space(8.0);
-                        approval_buttons(ui, v, viewing, key, r, &a.decisions, item, actions);
+                        ui.add_space(yaac_core::design::space::M - yaac_core::design::space::XS);
+                        // The helper link at the actions' right end, when no model explains commands.
+                        let helper = a.command_explanation.is_none() && requests::explanation_input(a).is_some() && v.state.hub.explanations.main.is_none();
+                        approval_buttons(ui, v, viewing, key, r, &a.decisions, item, helper, actions);
                     }
                     (RequestBody::Question(q), _) => question_body(ui, v, viewing, key, r, q, item, actions),
                     (RequestBody::Dialog(d), _) => dialog_body(ui, v, viewing, key, r, d, actions),
@@ -259,12 +273,12 @@ fn request(ui: &mut egui::Ui, v: &mut View<'_>, viewing: &ThreadKey, key: &Threa
             }
             CardState::OutcomeUnknown => {
                 ui.horizontal(|ui| {
-                    widgets::icon(ui, 18.0, |pa, c, d| icons::question(pa, c, d, p.needs));
-                    ui.label(egui::RichText::new("Outcome unknown").font(theme::bold(size::SECTION)));
+                    widgets::icon(ui, yaac_core::design::row::SLOT, |pa, c, d| { crate::ux::glyph(pa, c, d, yaac_core::design::icon::QUESTION, p.text2); });
+                    ui.label(egui::RichText::new("Outcome unknown").font(crate::ux::font(yaac_core::design::text::ROW_TITLE)));
                 });
                 ui.label("YAAC lost contact while sending your answer. It may or may not have arrived.");
                 ui.add_space(4.0);
-                if widgets::plain(ui, &p, "Check latest status", None).clicked() {
+                if crate::ux::button(ui, &p, &crate::ux::ButtonText { variant: yaac_core::design::sheet::ButtonVariant::Quiet, label: "Check latest status", hint: None }, true).clicked() {
                     actions.push(Action::CheckLatest(key.clone()));
                 }
                 ui.label(widgets::secondary("Your answer will not be sent again.", &p));
@@ -277,6 +291,7 @@ fn request(ui: &mut egui::Ui, v: &mut View<'_>, viewing: &ThreadKey, key: &Threa
         }
     });
     let rect = egui::Rect::from_min_max(top, egui::pos2(ui.max_rect().right(), ui.min_rect().bottom()));
+    crate::anchors::record_visible(ui.ctx(), ui.clip_rect(), format!("transcript.card.{}", r.request_id), crate::anchors::Anchor { visual: rect, hit: None, text: None });
     if r.state == yaac_protocol::RequestState::Pending && ui.is_rect_visible(rect) {
         v.ui.visible_requests.push(yaac_protocol::attach::RequestLocation {
             target: key.target.clone(), thread_id: key.thread.clone(), request_id: r.request_id.clone(),
@@ -311,28 +326,62 @@ fn header_line(ui: &mut egui::Ui, p: &crate::theme::Palette, text: &str, mark: O
         if let Some(m) = mark {
             widgets::mark(ui, p, m, 16.0);
         }
-        ui.label(egui::RichText::new(text).font(theme::bold(size::UI + 0.5)));
+        ui.label(egui::RichText::new(text).font(crate::ux::font(yaac_core::design::text::ROW_TITLE)));
     });
 }
 
+/// An approval's command on a code surface (radius 6, 8 x 12): always visible up to 3 lines,
+/// wrapping rather than clipping; a longer one shows 3 lines and `Show all N lines`, and
+/// `Copy` at its top right. A destructive warning above it (the glyph in the attention colour,
+/// the words in primary text), the model's explanation under it.
 fn command_details(ui: &mut egui::Ui, v: &View<'_>, approval: &yaac_protocol::ApprovalRequest, id: &str, project: Option<&str>) {
-    if let Some(explanation) = &approval.command_explanation {
-        ui.label(widgets::secondary(requests::EXPLANATION_LABEL, &v.p));
-        ui.label(explanation);
-    }
+    use yaac_core::design::{control, icon, radius, row, space, text};
+    let p = v.p;
     if let Some(command) = &approval.command {
-        let (first, label) = requests::command_preview(command);
         if let Some(warning) = requests::command_warning(command, approval.cwd.as_ref().map(|p| p.as_str()), project) {
-            ui.label(egui::RichText::new(format!("⚠ {warning}")).color(v.p.needs));
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = space::XS;
+                let (slot, _) = ui.allocate_exact_size(egui::Vec2::splat(row::SLOT), egui::Sense::hover());
+                crate::ux::glyph(ui.painter(), slot.center(), text::CAPTION.size, icon::WARNING, p.needs);
+                ui.label(egui::RichText::new(warning).font(theme::ui(text::CAPTION.size)).color(p.text));
+            });
         }
-        let id = egui::Id::unique(("approval-command", id));
-        let mut open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
-        if widgets::disclosure_row(ui, &v.p, if open { "Hide command" } else { &label }, open, id) {
-            open = !open;
-            ui.data_mut(|d| d.insert_temp(id, open));
-        }
-        let text = egui::RichText::new(if open { command } else { first }).font(theme::mono(size::MONO));
-        if open { ui.label(text); } else { ui.add(egui::Label::new(text).truncate()); }
+        let lines: Vec<&str> = command.lines().collect();
+        let long = lines.len() > 3;
+        let toggle = egui::Id::unique(("approval-command", id));
+        let open = ui.data(|d| d.get_temp::<bool>(toggle)).unwrap_or(false);
+        let shown = if long && !open { lines[..3].join("\n") } else { command.clone() };
+        #[allow(clippy::cast_possible_truncation, reason = "tokens")]
+        let margin = egui::Margin { left: space::M as i8, right: (space::M + crate::markdown::copy_width(ui) + space::S) as i8, top: space::S as i8, bottom: space::S as i8 };
+        let fr = egui::Frame::NONE.fill(p.code_bg).corner_radius(radius::CONTROL).inner_margin(margin).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.add(egui::Label::new(egui::RichText::new(shown).font(theme::mono(text::MONO.size)).color(p.text)).wrap());
+            if long {
+                let label = if open { "Show fewer lines".to_owned() } else { format!("Show all {} lines", lines.len()) };
+                let b = crate::ux::ButtonText { variant: yaac_core::design::sheet::ButtonVariant::Quiet, label: &label, hint: None };
+                let size = egui::vec2(crate::ux::button_size(ui, &b).x, control::HEIGHT_SMALL);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                    let (r, resp) = ui.allocate_exact_size(size, egui::Sense::click());
+                    let st = crate::ux::interaction(&resp);
+                    if st.hovered || st.pressed {
+                        ui.painter().rect_filled(r, radius::CONTROL, if st.pressed { p.pressed } else { p.hover });
+                    }
+                    let g = ui.fonts_mut(|f| f.layout_no_wrap(label.clone(), theme::ui(text::CAPTION.size), p.text2));
+                    ui.painter().galley(egui::pos2(r.center().x - g.size().x / 2.0, r.center().y - g.size().y / 2.0), g, p.text2);
+                    if st.focused {
+                        crate::ux::focus_ring(ui.painter(), r, p.focus);
+                    }
+                    if resp.clicked() {
+                        ui.data_mut(|d| d.insert_temp(toggle, !open));
+                    }
+                });
+            }
+        });
+        crate::markdown::copy_button(ui, &p, fr.response.rect, command, egui::Id::unique(("approval-copy", id)));
+    }
+    if let Some(explanation) = &approval.command_explanation {
+        ui.label(widgets::secondary(requests::EXPLANATION_LABEL, &p));
+        ui.label(egui::RichText::new(explanation).font(theme::ui(text::UI.size)).color(p.text));
     }
 }
 
@@ -366,6 +415,7 @@ fn approval_buttons(
     r: &RequestItem,
     decisions: &[yaac_protocol::ApprovalDecision],
     item: &yaac_protocol::Item,
+    helper: bool,
     actions: &mut Vec<Action>,
 ) {
     let p = v.p;
@@ -376,11 +426,9 @@ fn approval_buttons(
     ui.horizontal_wrapped(|ui| {
         for (i, d) in decisions.iter().enumerate() {
             let label = d.label.as_str();
-            let resp = if keys[i] == Some("Enter") {
-                widgets::primary(ui, &p, label, keys[i])
-            } else {
-                widgets::plain(ui, &p, label, keys[i])
-            };
+            let variant = if keys[i] == Some("Enter") { yaac_core::design::sheet::ButtonVariant::Primary } else { yaac_core::design::sheet::ButtonVariant::Quiet };
+            let resp = crate::ux::button(ui, &p, &crate::ux::ButtonText { variant, label, hint: keys[i] }, true);
+            crate::anchors::record_visible(ui.ctx(), ui.clip_rect(), format!("transcript.card.{}.{}", r.request_id, d.id), crate::anchors::Anchor { visual: resp.rect, hit: Some(resp.rect), text: None });
             if i == 0 && v.ui.focus_card.as_ref() == Some(&item.id) {
                 resp.request_focus();
                 v.ui.focus_card = None;
@@ -391,6 +439,13 @@ fn approval_buttons(
                 // The Commander's Allow and Deny act on this card only (D130).
                 v.ui.card_focus = Some(item.id.clone());
             }
+        }
+        if helper {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if widgets::link(ui, &p, requests::CHOOSE_EXPLANATION, theme::ui(yaac_core::design::text::CAPTION.size)).clicked() {
+                    actions.push(Action::SettingsPage(yaac_core::settings::Page::Approvals));
+                }
+            });
         }
     });
     // Esc denies only while this card has focus; Enter acts on the focused button (the first
@@ -473,7 +528,7 @@ fn question_body(
         ui.add_space(6.0);
     }
     ui.horizontal(|ui| {
-        let send = widgets::primary(ui, &p, "Send answers", Some("Enter"));
+        let send = card_button(ui, &p, true, "Send answers", Some("Enter"));
         if v.ui.focus_card.as_ref() == Some(&item.id) {
             send.request_focus();
             v.ui.focus_card = None;
@@ -538,7 +593,7 @@ fn permission_body(
     let mut decision = None;
     let mut focused = false;
     ui.horizontal(|ui| {
-        let allow = widgets::primary(ui, &p, "Allow", Some("Enter"));
+        let allow = card_button(ui, &p, true, "Allow", Some("Enter"));
         if v.ui.focus_card.as_ref() == Some(&item.id) {
             allow.request_focus();
             v.ui.focus_card = None;
@@ -547,7 +602,7 @@ fn permission_body(
         if allow.clicked() {
             decision = Some(PermissionDecision::Allow);
         }
-        let deny = widgets::plain(ui, &p, "Deny", Some("Esc"));
+        let deny = card_button(ui, &p, false, "Deny", Some("Esc"));
         focused |= deny.has_focus();
         if deny.clicked() {
             decision = Some(PermissionDecision::Deny);
@@ -597,4 +652,11 @@ fn dialog_body(
         let summary = yaac_core::dialogs::summary(d, &a);
         actions.push(Action::Respond { viewing: viewing.clone(), key: key.clone(), request: r.request_id.clone(), response: yaac_core::dialogs::response(a), summary });
     }
+}
+
+/// A card's button: the primary (filled) or a quiet one, the `ux` painter (32 high, key hint as
+/// caption text, Enter as the return glyph).
+fn card_button(ui: &mut egui::Ui, p: &crate::theme::Palette, primary: bool, label: &str, hint: Option<&str>) -> egui::Response {
+    let variant = if primary { yaac_core::design::sheet::ButtonVariant::Primary } else { yaac_core::design::sheet::ButtonVariant::Quiet };
+    crate::ux::button(ui, p, &crate::ux::ButtonText { variant, label, hint }, true)
 }
