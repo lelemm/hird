@@ -1482,8 +1482,19 @@ pub(crate) fn paint_selector_with_warning(ui: &Ui, p: &Palette, rect: Rect, styl
     let lh = text::UI.line;
     let top = rect.center().y - lh / 2.0;
     let f = font(text::UI);
-    let lr = put(painter, galley(ui, label, f.clone(), ink2(p, st)), rect.left() + space::S, top, lh, ink2(p, st));
-    let vr = put(painter, galley(ui, value, f, ink(p, st)), lr.right() + if label.is_empty() { 0.0 } else { space::XS }, top, lh, ink(p, st));
+    let left = rect.left() + space::S;
+    let right = rect.right() - space::S;
+    let gap = if label.is_empty() { 0.0 } else { space::XS };
+    let warning_room = if warning { row::ICON + space::XS } else { 0.0 };
+    let minimum_value = width(ui, value, f.clone()).min(width(ui, "mmm", f.clone()));
+    let label_room = (right - left - gap - warning_room - minimum_value).max(0.0);
+    let lr = put(painter, elided(ui, label, &f, ink2(p, st), label_room), left, top, lh, ink2(p, st));
+    let mut value_x = lr.right() + gap;
+    if warning {
+        glyph(painter, pos2(value_x + row::ICON / 2.0, rect.center().y), row::ICON, icon::WARNING, if st.disabled { p.unavailable } else { p.needs });
+        value_x += row::ICON + space::XS;
+    }
+    let vr = put(painter, elided(ui, value, &f, ink(p, st), (right - value_x).max(0.0)), value_x, top, lh, ink(p, st));
     Painted::same(rect).with_text(lr.union(vr))
 }
 

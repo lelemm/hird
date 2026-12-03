@@ -1612,7 +1612,7 @@ fn render_block(ui: &mut egui::Ui, mut v: View<'_>, key: &ThreadKey, t: &Transcr
         Block::TurnChanges { turn, totals, expanded, items } => {
             let resp = line_row(
                 ui,
-                Some(&mut v.sel(unit)),
+                &mut v.sel(unit),
                 &p,
                 Row {
                     state_mark: None,

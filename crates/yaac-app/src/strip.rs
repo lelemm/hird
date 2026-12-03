@@ -9,7 +9,6 @@
 //! shows a card with everything its full row shows, with the agents card's no-flicker rule
 //! (`yaac_core::hover`).
 
-use crate::anchors::PopupSurface as _;
 use egui::{self, Rect, Sense, pos2, vec2};
 use yaac_core::attention::{AttentionMap, Mark};
 use yaac_core::commands::Cmd;

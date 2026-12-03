@@ -110,7 +110,7 @@ pub(crate) struct SettingsUi {
     pub(crate) providers_add_open: bool,
     pub(crate) hub_add_open: bool,
     #[cfg(feature = "hub")]
-    retire_hub_key: Option<String>,
+    pub(crate) retire_hub_key: Option<String>,
     pub(crate) clear_cache_confirm: bool,
     pub add_name: String,
     pub add_socket: String,

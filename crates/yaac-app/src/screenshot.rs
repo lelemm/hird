@@ -2042,8 +2042,8 @@ The target is offline. The hub retains its last provider list until the target r
                 app.ui.hub_remove_confirm = (id == "settings-hubs@remove").then(|| key.clone());
                 app.ui.hub_rename = (id == "settings-hubs@rename").then(|| (key.clone(), "Workstation".into()));
                 if matches!(id, "settings-hubs@retire" | "settings-hubs@retire-blocked") {
-                    let destination = if id == "settings-hubs@retire-blocked" { "missing.example.test:9876".into() } else { key };
-                    app.ui.remove_local = Some(crate::app::local_choice::RemoveLocal { switch_to: Some(destination) });
+                    app.ui.remove_local = Some(crate::app::local_choice::RemoveLocal { switch_to: Some(1) });
+                    app.ui.set.retire_hub_key = (id == "settings-hubs@retire-blocked").then(|| "missing.example.test:9876".into());
                 }
             }
         }
