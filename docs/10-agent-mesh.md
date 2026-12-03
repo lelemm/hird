@@ -988,9 +988,10 @@ to the later coordinated operation. [Worker presentation and the pending family 
 Changing a thread's permission mode **to or from a never-ask mode** (the Full access tier, P437:
 Claude Code bypass, Codex full access) while it has workers asks whether to apply the change to every thread
 under it. The dialog names the thread, says how many workers (all levels, on every target) the
-change would reach, and lists them; **Apply to all** and **Only this thread** (default **Only
-this thread**). It merges with the existing confirmation for a mode that bypasses approvals, so
-the user answers once. **The dialog says up front which running workers will be briefly
+change would reach, lists them and offers **Apply to all** and **Only this thread**.
+In egui a mode that never asks, or a mode with unknown effects, starts on **Cancel** and
+requires a click or Space on either scope. A mode that keeps asking defaults to **Only this
+thread**. The scope choice is part of the same confirmation. **The dialog says up front which running workers will be briefly
 interrupted** — those whose harness cannot change the mode of a running turn — e.g. "3 running
 workers will be interrupted for a moment and resumed in the new mode", and marks them in the
 list; workers that change in place or are idle are listed without the mark.

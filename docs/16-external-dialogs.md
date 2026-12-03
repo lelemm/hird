@@ -109,7 +109,8 @@ Every input carries `id`, `label?`, `help?`, `required?`, and `disabled?`. Optio
 `value`, `label`, and optional `detail`. A submit button validates enabled required inputs.
 A button with `submit: false` skips those requirements. Both validate any supplied values and
 the button's own `requires` list. Unknown nodes render a muted “This part of the dialog needs
-a newer YAAC” line. An enabled unknown required input prevents submission. Secret inputs
+a newer YAAC” line. An enabled unknown required input prevents submission, and a button
+that names an unknown input in `requires` is unavailable with that reason. Secret inputs
 cannot have defaults and their answers stay out of journals and caches.
 
 A layout can have at most 500 nodes across 12 levels. Dialog content and answers each have a
@@ -141,8 +142,9 @@ within the protocol's message limit.
   Both clear when answered, dismissed or withdrawn.
 - **The UIs** build the dialog at runtime from its layout tree (docs/07-ui.md#external-dialogs),
   with one shared controller for validation and the answer, plus a notification on the phone like
-  any request; tapping it opens the dialog. Secret values are never cached on the host (as secret
-  questions today).
+  any request; tapping it opens the dialog. The egui inbox places the integrator's actions
+  above pinned **Dismiss** and **Later**, and validates the draft again on activation.
+  A pending dialog stays open on Esc. Secret values stay out of the host cache.
 - **One decision per request.** Answers carry an operation ID. The first accepted answer
   records the final decision. A later answer gets `request_not_pending`. A dropped hub
   connection can leave the UI unsure whether its operation took effect, so it never retries

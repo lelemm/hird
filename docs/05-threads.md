@@ -805,8 +805,15 @@ in a linked checkout. A new thread in the project's own checkout uses its regist
 #### Temporary projects
 
 A discovered thread that matches no project is not hidden and not dumped in an "Other" pile.
-It is listed under a **temporary project** named after its folder, drawn so it is plainly not
-a real project yet — italic, with a dashed mark, and the folder path as its name.
+It is listed under a **temporary project** named after its folder. In egui idle temporary
+folders collect under **Discovered projects**. An eye and count reveal additional discovered
+sessions within their section. Both disclosures start folded and are remembered for the selected
+hub. Search sees indexed sessions across the folds. Opening a hidden session reveals it while
+selected, and pinning it or moving it into a project gives it a lasting placement.
+
+**Show older** uses the selected project header's target and folder through the existing
+`thread/older` read. It keeps its own results and cursor, separate from indexed Search and
+from disclosure counts. An exact lookup can temporarily surface the session it found.
 
 Right-clicking a temporary project offers **Create project…**. That opens the ordinary
 create-project flow with the folder already filled in — and editable, because the thread's
@@ -821,6 +828,11 @@ Name     abc                                  ← prefilled from the last folder
 A folder entered as `~` opens the browser at the selected target user's home directory.
 Navigating to a folder inserts its absolute path. Saving with `~` stores the absolute home path
 on the target.
+
+In egui **Create project…** shows the machine, folder, name and number of affected threads.
+The inline folder browser supports arrow keys, Enter and **Use this folder**, and **Use the
+repository root** can fill the folder. The create action explains which required value is
+missing before it can activate.
 
 Once created, every thread whose folder falls inside it moves under the new project at once —
 including the ones that were sitting in other temporary projects beneath that folder.

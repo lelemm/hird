@@ -631,3 +631,34 @@ an exact-match protocol check (superseded by D32).
 unseen-outline radius. The arc uses the unseen ink when both conditions apply. Hidden running
 workers are counted in the overflow item's activity line. The owner confirmed the need for an
 indicator on the icon.
+
+
+### Egui dialog and disclosure review (2026-12-03)
+
+- **Confirmed — pause notice.** When the input bound skips stale input, the window shows and
+  announces **Some input was skipped during the pause** once without changing focus.
+- **Confirmed — dialog exit on a double-click.** The first click acts. The next press within
+  the toolkit's double-click interval and the former dialog rectangle is swallowed. This
+  applies to every dialog closed by the pointer.
+- **Confirmed — explicit actions and colour.** The danger fill is reserved for irreversible
+  actions. Explicit actions open on Cancel and require a pointer click or Space on the action.
+  Replace shortcut, Clear cache, Reclaim, Transfer and the remote-PC update keep the regular
+  primary fill. The integrator inbox uses the shared dialog host with Dismiss and Later.
+- **Confirmed — discovered projects.** Temporary folders appear under **Discovered projects**.
+  A counted eye reveals discovered sessions in a section. Opening one reveals it temporarily.
+  Pinning it or moving it to a project gives it lasting placement.
+- **Proposed — dialog ownership.** The visible dialog owns keys and assistive actions. Its
+  menu or calendar takes focus while open and returns it to its trigger. Closing the dialog
+  restores focus to its opener. The dialog exposes its title, content and unavailable reasons.
+  Actions wrap and keep Cancel, Close, Dismiss and Later within reach.
+- **Proposed — ordered input.** Activation uses the opening painted in the last frame
+  returned for display. The first activation finishes the dialog, and later input addressed
+  to a closed opening expires. A press and release must reach the same control. Edits and
+  clipboard replies keep their original destination. The queue settles layout after ownership
+  changes and bounds catch-up as specified in [Input order](07-ui.md#input-order).
+- **Proposed — discovery state.** Save both disclosures per hub view, keep protected sessions
+  visible, and use the project menu or Commander to reveal indexed sessions. **Show older**
+  uses a separate page and cursor. Exact lookup can surface its result until that lookup ends.
+- **Proposed — floating controls.** The agents pill hands focus to the card with Enter or
+  Down and restores it on Esc. Menus take focus from their trigger while open and return it
+  on Esc.
