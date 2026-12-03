@@ -973,7 +973,8 @@ fn disclosure() -> Page {
     }
     y += LINE_GAP + CAPTION;
     let open_leaf = &leaves[1];
-    let body_h = space::S * 2.0 + text::UI.line * open_leaf.body.len() as f32;
+    // An open step's body: 4 above it, 8 below it (the ruling for both renderers).
+    let body_h = space::XS + text::UI.line * open_leaf.body.len() as f32 + space::S;
     b.captioned("leaf.open", "Step · open", [left, y, half, act + body_h], open, Component::ActivityLeaf(open_leaf.clone()));
     y += act + body_h + GROUP_GAP + CAPTION;
     let section = Reveal { closed: s("Show transcript preview"), open: s("Hide preview") };

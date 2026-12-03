@@ -290,9 +290,10 @@ impl Cache {
 fn job_for(spans: &[Span], font: &FontId, color: Color32, p: &Palette, wrap: f32) -> LayoutJob {
     let mut job = LayoutJob::default();
     job.wrap.max_width = wrap;
+    let line = role_line(font.size);
     for s in spans {
         let font_id = if s.code {
-            theme::mono(font.size * 0.9)
+            theme::mono(code_size(font.size))
         } else if s.bold || s.link.is_some() {
             theme::bold(font.size)
         } else {
@@ -302,7 +303,8 @@ fn job_for(spans: &[Span], font: &FontId, color: Color32, p: &Palette, wrap: f32
             font_id,
             color,
             italics: s.italic,
-            line_height: Some(font.size * 1.45),
+            // The surrounding text's line governs, inline code's too.
+            line_height: Some(line),
             ..Default::default()
         };
         if s.code {
@@ -312,6 +314,22 @@ fn job_for(spans: &[Span], font: &FontId, color: Color32, p: &Palette, wrap: f32
         job.append(&s.text, 0.0, fmt);
     }
     job
+}
+
+/// The line height of the type role at `size` (message 15/22, UI 14/20, caption 12/16, …).
+fn role_line(size: f32) -> f32 {
+    use yaac_core::design::text::{CAPTION, MESSAGE, MONO, SECTION, TITLE, UI};
+    [CAPTION, UI, MESSAGE, SECTION, TITLE, MONO]
+        .into_iter()
+        .find(|t| (t.size - size).abs() < 0.01)
+        .map_or((size * 1.45).round(), |t| t.line)
+}
+
+/// Inline code's size in text of `size`: the mono role (13), never larger than the text
+/// around it and never under 12 (12 in caption text).
+fn code_size(size: f32) -> f32 {
+    use yaac_core::design::text::{CAPTION, MONO};
+    MONO.size.min(size).max(CAPTION.size)
 }
 
 /// Inline markdown in a single string (tool titles, message bodies).

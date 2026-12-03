@@ -105,23 +105,23 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, key
     let chat_pref = app.ui.chat_width;
     set_column_margin(ui.ctx(), app.ui.chat_gutter);
     if let Some(header) = header {
-        Panel::top("thread-header")
-            .show_separator_line(false)
-            .frame(egui::Frame::NONE.fill(p.bg).inner_margin(Margin { left: 0, right: 0, top: 0, bottom: 0 }))
-            .show(ui, |ui| {
-                // The header's lines in the transcript's column (the pane, the dock and the
-                // pill's gutter narrow the region the same way below).
-                let region = match app.browsers.areas.contains_key(key) {
-                    true => app.ui.chat_column.unwrap_or(ui.max_rect()),
-                    false => ui.max_rect(),
-                };
-                let col = column_with(region, chat_pref, column_margin(ui.ctx()));
-                let col = Rect::from_min_max(pos2(col.left(), ui.max_rect().top()), pos2(col.right(), ui.max_rect().bottom()));
-                // The scroll region starts right under the header's last line.
-                ui.spacing_mut().item_spacing.y = 0.0;
-                ui.scope_builder(UiBuilder::new().max_rect(col), |ui| header_view(ui, &p, key, header, actions));
-            });
-        // No item spacing between the header and the scroll region under it.
+        // The header's lines, exactly as tall as they are: a panel would keep the height it
+        // had and put the scroll region off by its item spacing when a line comes or goes.
+        let avail = ui.available_rect_before_wrap();
+        // The header's lines in the transcript's column (the pane, the dock and the pill's
+        // gutter narrow the region the same way below).
+        let region = match app.browsers.areas.contains_key(key) {
+            true => app.ui.chat_column.unwrap_or(avail),
+            false => avail,
+        };
+        let col = column_with(region, chat_pref, column_margin(ui.ctx()));
+        let col = Rect::from_min_max(pos2(col.left(), avail.top()), pos2(col.right(), avail.bottom()));
+        let lines = ui.scope_builder(UiBuilder::new().max_rect(col), |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            header_view(ui, &p, key, header, actions);
+        });
+        // The scroll region starts right under the header's last line, across the region.
+        ui.advance_cursor_after_rect(Rect::from_min_max(avail.min, pos2(avail.right(), lines.response.rect.bottom())));
         ui.add_space(-ui.spacing().item_spacing.y);
     }
     if app.browsers.areas.contains_key(key) {
@@ -318,6 +318,9 @@ fn header_view(ui: &mut egui::Ui, p: &Palette, key: &ThreadKey, h: &HeaderView, 
         LinkLine::None => {}
         LinkLine::SpawnedBy { parent, target } => {
             ui.horizontal(|ui| {
+                // A caption line is a 16 row.
+                ui.set_min_height(yaac_core::design::text::CAPTION.line);
+                ui.set_max_height(yaac_core::design::text::CAPTION.line);
                 ui.spacing_mut().item_spacing.x = 4.0;
                 ui.label(widgets::secondary("Spawned by", p));
                 link_part(ui, p, &parent.title, parent.key.as_ref(), actions);
@@ -326,6 +329,9 @@ fn header_view(ui: &mut egui::Ui, p: &Palette, key: &ThreadKey, h: &HeaderView, 
         }
         LinkLine::Ancestry(parts) => {
             ui.horizontal(|ui| {
+                // A caption line is a 16 row.
+                ui.set_min_height(yaac_core::design::text::CAPTION.line);
+                ui.set_max_height(yaac_core::design::text::CAPTION.line);
                 ui.spacing_mut().item_spacing.x = 4.0;
                 for (i, part) in parts.iter().enumerate() {
                     if i > 0 {
@@ -342,6 +348,9 @@ fn header_view(ui: &mut egui::Ui, p: &Palette, key: &ThreadKey, h: &HeaderView, 
         }
         LinkLine::ForkedFrom { source, detail } => {
             ui.horizontal(|ui| {
+                // A caption line is a 16 row.
+                ui.set_min_height(yaac_core::design::text::CAPTION.line);
+                ui.set_max_height(yaac_core::design::text::CAPTION.line);
                 ui.spacing_mut().item_spacing.x = 4.0;
                 ui.label(widgets::secondary("Forked from", p));
                 link_part(ui, p, &source.title, source.key.as_ref(), actions);
@@ -763,7 +772,7 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
         .stick_to_bottom(!t.history_away);
     let drag_id = egui::Id::unique(("transcript-scroll-drag", key.to_string()));
     // An item gone to, kept in place while the heights around it are measured.
-    let mut pinned: Option<yaac_protocol::ItemId> = None;
+    let mut pinned: Option<(yaac_protocol::ItemId, usize, f32, f32)> = None;
     let dragged_to = ui.ctx().data_mut(|d| d.remove_temp::<f32>(drag_id));
     if let Some(offset) = dragged_to {
         sa = sa.vertical_scroll_offset(offset).stick_to_bottom(false);
@@ -797,9 +806,15 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
             Block::Copy { worker, item: source } => yaac_core::copies::copy_id(worker, source) == item,
             _ => t.index_of(&item).is_some_and(|i| block_items(b).contains(&i)),
         }) {
-            // Its top ITEM_MARGIN below the view's top; the bottom does not pull it away.
-            sa = sa.vertical_scroll_offset(yaac_core::timeline::item_target(tops[bi])).stick_to_bottom(false);
-            pinned = Some(item);
+            // Its own row's top ITEM_MARGIN below the view's top, not its block's: an item
+            // inside a run of tool lines sits below the run's top by as much as was measured
+            // when it was last drawn. The bottom does not pull it away.
+            let inner = ui.ctx().data(|d| d.get_temp::<(yaac_protocol::ItemId, f32)>(pin_inner_id(key))).filter(|(i, _)| *i == item).map_or(0.0, |(_, y)| y);
+            // Clamped to the extent here, not by egui, which would spring back from beyond it.
+            let aim = yaac_core::timeline::item_target(tops[bi] + inner).min((total - ui.available_height()).max(0.0));
+            sa = sa.vertical_scroll_offset(aim).stick_to_bottom(false);
+            ui.ctx().data_mut(|d| d.insert_temp(pin_watch_id(), item.clone()));
+            pinned = Some((item, bi, inner, aim));
         } else if !t.is_loaded() || t.loading_older {
             app.ui.scroll_to = Some(item);
         }
@@ -1124,7 +1139,18 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
     // An item gone to stays pinned while heights around it change (measured blocks, a late
     // mirrored request, streamed content): aim again, a few changing frames at most.
     let pin_id = egui::Id::unique(("transcript-scroll-pin", key.to_string()));
-    match pinned {
+    // Where its row was drawn inside its block; a move there aims again too.
+    if let Some((item, bi, inner, aim)) = &pinned {
+        ui.ctx().data_mut(|d| d.remove_temp::<yaac_protocol::ItemId>(pin_watch_id()));
+        if let Some(row) = ui.ctx().data_mut(|d| d.remove_temp::<f32>(pin_row_id())) {
+            let drawn = row - (out.inner_rect.top() + tops[*bi] - aim);
+            if (drawn - inner).abs() > 0.5 {
+                ui.ctx().data_mut(|d| d.insert_temp(pin_inner_id(key), (item.clone(), drawn)));
+                changed = true;
+            }
+        }
+    }
+    match pinned.map(|(item, ..)| item) {
         Some(item) if changed => {
             let left = ui.ctx().data(|d| d.get_temp::<u32>(pin_id)).unwrap_or(PIN_FRAMES);
             if left > 0 {
@@ -1153,6 +1179,21 @@ const COMPOSER_GAP: i8 = yaac_core::design::space::S as i8;
 
 /// How many changing frames an item gone to is aimed at again.
 const PIN_FRAMES: u32 = 12;
+
+/// The item being gone to, whose row records where it was drawn.
+fn pin_watch_id() -> egui::Id {
+    egui::Id::unique("transcript-scroll-pin-watch")
+}
+
+/// Where the watched item's row was drawn, on screen.
+fn pin_row_id() -> egui::Id {
+    egui::Id::unique("transcript-scroll-pin-row")
+}
+
+/// The watched item's row, this far below its block's top.
+fn pin_inner_id(key: &ThreadKey) -> egui::Id {
+    egui::Id::unique(("transcript-scroll-pin-inner", key.to_string()))
+}
 
 /// The room under the last block: 24 whatever the block (the owner's ruling; D152, D163: the
 /// newest line holds still when a message gives way to an activity line, and a page of history
@@ -1649,7 +1690,7 @@ fn peer_link(
     let key = state.key_of(&peer.address);
     match key.filter(|_| !gone) {
         Some(k) => {
-            if crate::ux::quiet_link(ui, p, &title, size::SMALL + 0.5).clicked() {
+            if crate::ux::quiet_link(ui, p, &title, yaac_core::design::text::UI.size).clicked() {
                 // Land on the matching item at the other end, when it is loaded.
                 let target_item = message.and_then(|mid| {
                     state.transcripts.get(&k).and_then(|t| {
@@ -1664,7 +1705,7 @@ fn peer_link(
             }
         }
         None => {
-            ui.label(egui::RichText::new(title).font(theme::ui(size::SMALL + 0.5)).color(p.text));
+            ui.label(egui::RichText::new(title).font(theme::ui(yaac_core::design::text::UI.size)).color(p.text));
         }
     }
 }
@@ -1754,7 +1795,9 @@ fn line_row(ui: &mut egui::Ui, sc: &mut SelCx<'_>, p: &Palette, row: Row<'_>, ac
 }
 
 /// An open step's body: under the step's text (the column's edge + 24), 8 below the line.
-const BODY_MARGIN: Margin = Margin { left: 24, right: 0, top: 0, bottom: 8 };
+/// An open step's body: 4 above it, 8 below it (the ruling for both renderers), its text 24
+/// in (the step's slot and gap).
+const BODY_MARGIN: Margin = Margin { left: 24, right: 0, top: 4, bottom: 8 };
 
 #[allow(clippy::too_many_arguments)]
 fn activity_line(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, t: &Transcript, l: &ActivityLine, now: i64, prose_gap: f32, actions: &mut Vec<Action>) {
@@ -1824,6 +1867,14 @@ fn activity_line(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, t: &Trans
         actions,
     );
     crate::anchors::record_visible(ui.ctx(), ui.clip_rect(), anchor, crate::anchors::Anchor { visual: resp.rect, hit: Some(resp.rect), text: None });
+    // An item being gone to: where its row is inside its block (the first, for a diff's files).
+    if ui.ctx().data(|d| d.get_temp::<yaac_protocol::ItemId>(pin_watch_id())).is_some_and(|w| w == l.id) {
+        ui.ctx().data_mut(|d| {
+            if d.get_temp::<f32>(pin_row_id()).is_none() {
+                d.insert_temp(pin_row_id(), resp.rect.top());
+            }
+        });
+    }
     if resp.clicked() {
         match l.diff {
             Some(d) => v.ui.expansion.toggle_file(key, &l.id, d.file),
@@ -1840,11 +1891,11 @@ fn activity_line(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, t: &Trans
         let rest = v.ui.expansion.rest.contains(&(key.clone(), l.id.clone(), d.file));
         let files = v.ui.diffs.get(&l.id, &tc.output);
         if let Some(f) = files.get(d.file) {
-            ui.add_space(2.0);
+            ui.add_space(yaac_core::design::space::XS);
             if diff_view(ui, &mut v.sel(unit), &p, f, rest, ui.scope_id().with(("diff", &l.id, d.file))) {
                 v.ui.expansion.open_rest(key, &l.id, d.file);
             }
-            ui.add_space(6.0);
+            ui.add_space(yaac_core::design::space::S);
         }
         return;
     }
@@ -1873,6 +1924,8 @@ fn activity_line(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, t: &Trans
         }
         ui.spacing_mut().item_spacing.y = 3.0;
         let small = theme::ui(size::SMALL + 0.5);
+        let ui_font = theme::ui(yaac_core::design::text::UI.size);
+        let caption = theme::ui(yaac_core::design::text::CAPTION.size);
         let mut sc = SelCx { ts: &mut v.ui.textsel, unit };
         match &item.body {
             ItemBody::ToolCall(tc) => {
@@ -1905,15 +1958,17 @@ fn activity_line(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, t: &Trans
                 tool_images(ui, v.images, key, &tc.images, actions);
             }
             ItemBody::MeshSent(s) => {
+                // A message's body: the peer line and the message in UI 14/20, then its
+                // receipt in a caption 12/16 line; nothing between them.
+                ui.spacing_mut().item_spacing.y = 0.0;
                 let gone = s.receipt.status == ReceiptStatus::Failed
                     && matches!(s.receipt.reason, Some(ReceiptReason::ThreadDeleted | ReceiptReason::UnknownAddress));
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    sc.text(ui, "To", small.clone(), p.text2);
+                body_line(ui, yaac_core::design::text::UI.line, |ui| {
+                    sc.text(ui, "To", ui_font.clone(), p.text2);
                     peer_link(ui, &p, v.state, &s.to, Some(&s.message.id), gone, actions);
-                    sc.text(ui, &peer_rest(&s.to), small.clone(), p.text2);
+                    sc.text(ui, &peer_rest(&s.to), ui_font.clone(), p.text2);
                 });
-                sc.job(ui, markdown::inline_job(&s.message.text, &small, p.text2, &p, ui.available_width()), p.text2);
+                sc.job(ui, markdown::inline_job(&s.message.text, &ui_font, p.text, &p, ui.available_width()), p.text);
                 let target = s.to.target_name.clone().unwrap_or_default();
                 let mut receipt = yaac_core::header::receipt_text(&s.receipt.status, s.receipt.reason.as_ref(), s.receipt.detail.as_deref(), &target);
                 if s.receipt.status == ReceiptStatus::Delivered
@@ -1923,26 +1978,28 @@ fn activity_line(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, t: &Trans
                     receipt.push_str(&format!(" · {ago}"));
                 }
                 let c = if s.receipt.status == ReceiptStatus::Failed { p.failed } else { p.text2 };
-                ui.horizontal(|ui| {
+                body_line(ui, yaac_core::design::text::CAPTION.line, |ui| {
                     let m = match s.receipt.status {
                         ReceiptStatus::Delivered => Mark::Done,
                         ReceiptStatus::Failed => Mark::Failed,
                         _ => Mark::Waiting,
                     };
                     widgets::mark(ui, &p, m, 12.0);
-                    sc.text(ui, &receipt, small.clone(), c);
+                    sc.text(ui, &receipt, caption.clone(), c);
                 });
             }
             ItemBody::MeshReceived(r) => {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    sc.text(ui, "From", small.clone(), p.text2);
+                ui.spacing_mut().item_spacing.y = 0.0;
+                body_line(ui, yaac_core::design::text::UI.line, |ui| {
+                    sc.text(ui, "From", ui_font.clone(), p.text2);
                     peer_link(ui, &p, v.state, &r.from, Some(&r.message.id), false, actions);
-                    sc.text(ui, &peer_rest(&r.from), small.clone(), p.text2);
+                    sc.text(ui, &peer_rest(&r.from), ui_font.clone(), p.text2);
                 });
-                sc.job(ui, markdown::inline_job(&r.message.text, &small, p.text2, &p, ui.available_width()), p.text2);
+                sc.job(ui, markdown::inline_job(&r.message.text, &ui_font, p.text, &p, ui.available_width()), p.text);
                 if let Some(ago) = yaac_core::time::ago(now, &r.message.sent_at) {
-                    sc.text(ui, &format!("Sent {ago}"), small.clone(), p.text2);
+                    body_line(ui, yaac_core::design::text::CAPTION.line, |ui| {
+                        sc.text(ui, &format!("Sent {ago}"), caption.clone(), p.text2);
+                    });
                 }
             }
             ItemBody::MeshSpawn(sp) => {
@@ -2000,6 +2057,18 @@ fn activity_line(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, t: &Trans
             v.ui.expansion.toggle_line(key, &l.id);
         }
     }
+}
+
+/// One line of an open body, `h` tall (its role's line), its parts centred on it and a word
+/// space apart.
+fn body_line(ui: &mut egui::Ui, h: f32, add: impl FnOnce(&mut egui::Ui)) {
+    let w = ui.available_width();
+    ui.allocate_ui_with_layout(vec2(w, h), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+        ui.set_min_height(h);
+        ui.set_max_height(h);
+        ui.spacing_mut().item_spacing.x = 4.0;
+        add(ui);
+    });
 }
 
 // ── Agent calls (D150) ──────────────────────────────────────────────────────────────────
@@ -2307,8 +2376,12 @@ mod tests {
                 &Block::Copy { worker: worker.clone(), item: "i3".into() }, Unit::new(0, 0), 0, &mut Vec::new());
         });
         output.textures_delta.clear();
-        let header = yaac_core::copies::header(&app.client.state, &worker).text();
-        assert!(output.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(line) if line.galley.text() == header)));
+        // The origin line, one run in three parts: the worker's name between them is its link.
+        let origin = yaac_core::copies::origin(&app.client.state, &worker);
+        let (range, _) = &origin.link;
+        for part in [&origin.text[..range.start], &origin.text[range.clone()], &origin.text[range.end..]] {
+            assert!(output.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(line) if line.galley.text() == part)), "{part}");
+        }
         assert!(app.ui.visible_requests.iter().any(|r| r.target == worker.target && r.thread_id == worker.thread));
     }
 

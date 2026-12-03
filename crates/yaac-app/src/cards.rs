@@ -141,14 +141,26 @@ fn request(ui: &mut egui::Ui, v: &mut View<'_>, viewing: &ThreadKey, key: &Threa
     widgets::card(ui, &p, edge, |ui| {
         let mut view_item;
         let item = if viewing != key {
-            let header = yaac_core::copies::header(v.state, key);
+            let origin = yaac_core::copies::origin(v.state, key);
             // A wrapped row takes its height from interact_size when it is created: the small
             // button's 24.
             let interact = ui.spacing().interact_size.y;
             ui.spacing_mut().interact_size.y = yaac_core::design::control::HEIGHT_SMALL;
             ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = yaac_core::design::space::S;
-                ui.label(widgets::secondary(header.text(), &p));
+                // One caption run, its words a space apart, the worker's name the link to its
+                // thread (spec-shell §4); then 8, then Open.
+                ui.spacing_mut().item_spacing.x = 0.0;
+                let (range, worker) = &origin.link;
+                let before = ui.label(widgets::secondary(&origin.text[..range.start], &p));
+                let name = crate::ux::quiet_link(ui, &p, &origin.text[range.clone()], yaac_core::design::text::CAPTION.size).on_hover_text("Open worker thread");
+                let after = ui.label(widgets::secondary(&origin.text[range.end..], &p));
+                let run = before.rect.union(name.rect).union(after.rect);
+                crate::anchors::record_visible(ui.ctx(), ui.clip_rect(), format!("transcript.card.{}.origin", r.request_id), crate::anchors::Anchor { visual: run, hit: None, text: Some(run) });
+                crate::anchors::record_visible(ui.ctx(), ui.clip_rect(), format!("transcript.card.{}.originLink", r.request_id), crate::anchors::Anchor { visual: name.rect, hit: Some(name.rect), text: Some(name.rect) });
+                if name.clicked() {
+                    actions.push(Action::OpenAt(worker.clone(), Some(item.id.clone())));
+                }
+                ui.add_space(yaac_core::design::space::S);
                 // A small button (24 high, caption, 8 each side), like the card's other helper.
                 let open = crate::ux::small_button(ui, &p, "Open").on_hover_text("Open worker thread");
                 let rect = open.rect;
@@ -190,11 +202,20 @@ fn request(ui: &mut egui::Ui, v: &mut View<'_>, viewing: &ThreadKey, key: &Threa
                     };
                     let (slot, _) = ui.allocate_exact_size(egui::Vec2::splat(row::SLOT), egui::Sense::hover());
                     crate::ux::glyph(ui.painter(), slot.center(), row::ICON, glyph, p.text2);
-                    // Exactly one 20 line (a label would take the 26 interact height).
-                    let g = widgets::elided(ui, &title, &crate::ux::font(text::ROW_TITLE), p.text, ui.available_width());
-                    let (line, _) = ui.allocate_exact_size(egui::vec2(g.size().x, text::ROW_TITLE.line), egui::Sense::hover());
-                    let ink = egui::Rect::from_min_size(egui::pos2(line.left(), line.center().y - g.size().y / 2.0), g.size());
-                    ui.painter().galley(ink.min, g, p.text);
+                    // 20 lines (a label would take the 26 interact height); a long title wraps.
+                    let mut job = egui::text::LayoutJob::simple(title.clone(), crate::ux::font(text::ROW_TITLE), p.text, ui.available_width());
+                    if let Some(sec) = job.sections.first_mut() {
+                        sec.format.line_height = Some(text::ROW_TITLE.line);
+                    }
+                    let g = ui.fonts_mut(|f| f.layout_job(job));
+                    let lines = g.rows.len().max(1) as f32;
+                    let (line, _) = ui.allocate_exact_size(egui::vec2(g.size().x, text::ROW_TITLE.line * lines), egui::Sense::hover());
+                    // The ink box: the font's row height on each 20 line (its text, not the line).
+                    let row_h = ui.fonts_mut(|f| f.row_height(&crate::ux::font(text::ROW_TITLE)));
+                    let ink_h = row_h + text::ROW_TITLE.line * (lines - 1.0);
+                    let ink = egui::Rect::from_min_size(egui::pos2(line.left(), line.center().y - ink_h / 2.0), egui::vec2(g.size().x, ink_h));
+                    let glyphs_at = egui::pos2(line.left(), line.top());
+                    ui.painter().galley(glyphs_at, g, p.text);
                     crate::anchors::record_visible(ui.ctx(), ui.clip_rect(), format!("transcript.card.{}.title", r.request_id), crate::anchors::Anchor { visual: ink, hit: None, text: Some(ink) });
                 });
                 ui.spacing_mut().interact_size.y = interact;
@@ -229,6 +250,9 @@ fn request(ui: &mut egui::Ui, v: &mut View<'_>, viewing: &ThreadKey, key: &Threa
                         // One caption line: the folder and who started it.
                         let agent = started_by_agent(t, &item.turn_id);
                         if a.cwd.is_some() || agent {
+                            // One 16 line: a wrapped row's height comes from interact_size.
+                            let interact = ui.spacing().interact_size.y;
+                            ui.spacing_mut().interact_size.y = yaac_core::design::text::CAPTION.line;
                             ui.horizontal_wrapped(|ui| {
                                 use yaac_core::design::{icon, text};
                                 ui.spacing_mut().item_spacing.x = yaac_core::design::space::XS;
@@ -241,6 +265,7 @@ fn request(ui: &mut egui::Ui, v: &mut View<'_>, viewing: &ThreadKey, key: &Threa
                                     ui.label(widgets::secondary(if a.cwd.is_some() { "· Started by an agent, not by you" } else { "Started by an agent, not by you" }, &p));
                                 }
                             });
+                            ui.spacing_mut().interact_size.y = interact;
                         }
                         ui.add_space(yaac_core::design::space::M - yaac_core::design::space::XS);
                         // The helper link at the actions' right end, when no model explains commands.
@@ -374,7 +399,9 @@ fn command_details(ui: &mut egui::Ui, v: &View<'_>, approval: &yaac_protocol::Ap
         let margin = egui::Margin { left: space::M as i8, right: (space::M + crate::markdown::copy_width(ui) + space::S) as i8, top: space::S as i8, bottom: space::S as i8 };
         let fr = egui::Frame::NONE.fill(p.code_bg).corner_radius(radius::CONTROL).inner_margin(margin).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.add(egui::Label::new(egui::RichText::new(shown).font(theme::mono(text::MONO.size)).color(p.text)).wrap());
+            // Mono 13 on 20 lines: 8 + 20 + 8 for a one-line command.
+            let job = egui::text::LayoutJob::single_section(shown, egui::TextFormat { font_id: theme::mono(text::MONO.size), color: p.text, line_height: Some(text::MONO.line), ..Default::default() });
+            ui.add(egui::Label::new(job).wrap());
             if long {
                 let label = if open { "Show fewer lines".to_owned() } else { format!("Show all {} lines", lines.len()) };
                 let b = crate::ux::ButtonText { variant: yaac_core::design::sheet::ButtonVariant::Quiet, label: &label, hint: None };

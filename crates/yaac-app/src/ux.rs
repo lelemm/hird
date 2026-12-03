@@ -1281,7 +1281,8 @@ pub(crate) fn activity_step(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, s
         put(painter, eg, tr.right() + space::M, top, lh, p.text2);
     }
     if st.open && !s.body.is_empty() {
-        let btop = line_rect.bottom() + space::S;
+        // An open step's body: 4 above it, 8 below it.
+        let btop = line_rect.bottom() + space::XS;
         let bottom = btop + text::UI.line * s.body.len() as f32;
         let gx = step_guide_x(rect);
         painter.line_segment([pos2(gx, btop), pos2(gx, bottom)], Stroke::new(line::HAIRLINE, p.border));
