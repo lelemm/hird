@@ -26,6 +26,7 @@ use crate::{ux, ux_dialog, ux_side};
 pub(super) struct PendingConfirmation {
     view: Confirmation,
     target: Option<TargetId>,
+    opener: Id,
 }
 
 pub(super) fn show(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
@@ -168,17 +169,15 @@ fn section_header(ui: &mut Ui, app: &mut YaacApp, section: &Section) {
         for action in &section.actions {
             let size = ux::button_size(ui, &button_text(action));
             let hit = Rect::from_min_size(pos2(x, rect.top()), size);
-            if action_at(
+            let response = action_at(
                 ui,
                 &p,
                 action,
                 &format!("{id}.action.{}", action.id.as_str()),
                 hit,
-            )
-            .clicked()
-                && action.enabled
-            {
-                open_header_action(ui, app, action.id);
+            );
+            if response.clicked() && action.enabled {
+                open_header_action(ui, app, action.id, response.id);
             }
             x += size.x + space::S;
         }
@@ -194,8 +193,9 @@ fn section_header(ui: &mut Ui, app: &mut YaacApp, section: &Section) {
                     rect
                 };
                 let anchor = format!("{id}.action.{}", action.id.as_str());
-                if action_at(ui, &p, action, &anchor, hit).clicked() && action.enabled {
-                    open_header_action(ui, app, action.id);
+                let response = action_at(ui, &p, action, &anchor, hit);
+                if response.clicked() && action.enabled {
+                    open_header_action(ui, app, action.id, response.id);
                 }
             }
         });
@@ -494,6 +494,7 @@ fn target_action(
         app.ui.set.target_confirmation = Some(PendingConfirmation {
             view: (**confirm).clone(),
             target: Some(target.clone()),
+            opener,
         });
         return;
     }
@@ -504,6 +505,7 @@ fn target_action(
             if let Some(entry) = app.client.state.target(target)
                 && let TargetTransport::Ssh(transport) = &entry.entry.transport
             {
+                app.ui.set.ssh_opener = Some(opener);
                 app.ui.set.ssh = Some(SshPanel::new(
                     app.now(),
                     Some((target.clone(), transport, entry.entry.name.as_str())),
@@ -870,20 +872,21 @@ fn ssh_busy(app: &YaacApp) -> bool {
             .is_some_and(|panel| panel.revoke.phase == RevokePhase::Working)
 }
 
-fn open_header_action(ui: &Ui, app: &mut YaacApp, action: ActionId) {
+fn open_header_action(ui: &Ui, app: &mut YaacApp, action: ActionId, opener: Id) {
     if action == ActionId::OpenDistro {
         app.ui.set.wsl_add_open = true;
         ui.ctx().request_repaint();
     } else {
-        open_ssh_flow(ui, app, action);
+        open_ssh_flow(ui, app, action, opener);
         ui.ctx().request_repaint();
     }
 }
 
-fn open_ssh_flow(ui: &Ui, app: &mut YaacApp, action: ActionId) {
+fn open_ssh_flow(ui: &Ui, app: &mut YaacApp, action: ActionId, opener: Id) {
     if ssh_busy(app) {
         return;
     }
+    app.ui.set.ssh_opener = Some(opener);
     app.ui.set.ssh = None;
     app.ui.set.revoke = None;
     app.ui.set.ssh_config_hosts = None;
@@ -1101,6 +1104,7 @@ fn inline_flow(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>, flow: 
             app.ui.set.target_confirmation = Some(PendingConfirmation {
                 view: (**confirm).clone(),
                 target: None,
+                opener,
             });
         } else {
             apply_flow(ui, app, actions, flow, action);
@@ -1353,6 +1357,55 @@ fn status_row(ui: &mut Ui, p: &Palette, status: &Status) {
     ui.allocate_space(vec2(rect.width(), height));
 }
 
+fn restore_ssh_focus(ui: &Ui, app: &mut YaacApp) {
+    let opener = app.ui.set.ssh_opener.take();
+    let target = app
+        .ui
+        .set
+        .revoke
+        .as_ref()
+        .map(|p| &p.target)
+        .or_else(|| app.ui.set.ssh.as_ref().and_then(|p| p.existing.as_ref()));
+    let page = model::targets_page(&app.client.state, app.host_windows, None, None);
+    let ssh = page
+        .sections
+        .iter()
+        .find(|s| s.id == SectionId::Ssh)
+        .expect("Targets has an SSH section");
+    let header = |id: ActionId| Id::unique(format!("settings.section.ssh.action.{}", id.as_str()));
+    let row_controls = ssh
+        .rows
+        .iter()
+        .find(|row| row.target.as_ref() == target)
+        .into_iter()
+        .flat_map(|row| {
+            row.actions
+                .iter()
+                .filter(|action| action.enabled)
+                .map(|action| {
+                    Id::unique(format!(
+                        "settings.row.{}.action.{}",
+                        row.id,
+                        action.id.as_str()
+                    ))
+                })
+                .chain(
+                    row.toggle
+                        .map(|_| Id::unique(format!("settings.row.{}.toggle", row.id))),
+                )
+        })
+        .collect::<Vec<_>>();
+    let focus = opener
+        .filter(|id| {
+            *id == header(ActionId::AddSsh)
+                || *id == header(ActionId::Import)
+                || row_controls.contains(id)
+        })
+        .or_else(|| row_controls.first().copied())
+        .unwrap_or_else(|| header(ActionId::AddSsh));
+    ui.memory_mut(|mem| mem.request_focus(focus));
+}
+
 fn apply_flow(
     ui: &Ui,
     app: &mut YaacApp,
@@ -1372,6 +1425,7 @@ fn apply_flow(
             }
         }
         A::Close | A::Done => {
+            restore_ssh_focus(ui, app);
             app.ui.set.ssh = None;
             app.ui.set.revoke = None;
             app.ui.set.ssh_import = None;
@@ -1535,6 +1589,9 @@ fn confirmation(ui: &Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
         {
             if ssh_busy(app) {
                 continue;
+            }
+            if pending.target.is_some() {
+                app.ui.set.ssh_opener = Some(pending.opener);
             }
             start_revoke(app, pending.target.as_ref());
         }

@@ -85,6 +85,7 @@ pub(crate) struct RevokePanel {
 #[derive(Debug, Default)]
 pub(crate) struct SettingsUi {
     pub ssh: Option<SshPanel>,
+    ssh_opener: Option<egui::Id>,
     pub revoke: Option<RevokePanel>,
     /// Remove was pressed on a connection YAAC set up: offer Revoke first.
     #[allow(dead_code, reason = "used by the WPF controller")]
