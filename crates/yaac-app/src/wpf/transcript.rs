@@ -627,7 +627,7 @@ impl Projection<'_> {
                     self.push(row, &items[index].turn_id);
                 }
             }
-            Block::Worked { turn, text, failed, error, expanded } => {
+            Block::Worked { turn, text, failed, error, expanded, .. } => {
                 if let Some(first) = items.iter().find(|item| item.turn_id == turn) {
                     self.push(json!({ "id": format!("~worked:{turn}"), "actionId": first.id, "kind": "worked",
                         "mark": "›", "tone": if failed { "error" } else { "muted" }, "lead": text,

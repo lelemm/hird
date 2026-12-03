@@ -262,7 +262,8 @@ pub fn collapse(t: &Transcript, key: &ThreadKey, blocks: &[Block], opened: &Open
             || expansion.turns.contains(&(key.clone(), turn.clone()))
             || focus.is_some_and(|f| work.iter().any(|&n| block_ids(&group[n], t).contains(&f)));
         out.extend(group[..lead].iter().cloned());
-        out.push(Block::Worked { text: worked_text(&fin), failed: fin.outcome == Outcome::Failed, error: fin.error.clone(), expanded: open, turn });
+        let steps = work.iter().filter(|&&n| !matches!(group[n], Block::Prose { .. })).count();
+        out.push(Block::Worked { text: worked_text(&fin), failed: fin.outcome == Outcome::Failed, error: fin.error.clone(), expanded: open, steps, turn });
         for (n, b) in group.iter().enumerate().skip(lead) {
             if open || !work.contains(&n) {
                 out.push(b.clone());
@@ -393,6 +394,14 @@ mod tests {
         assert_eq!(kinds(&shown(&t, &Opened::default())), ["user", "Worked for 26s", "prose"]);
         let Block::Prose { index } = shown(&t, &Opened::default())[2] else { panic!() };
         assert_eq!(t.items()[index].id.as_str(), "m2", "the final message, not an interim one");
+    }
+
+    #[test]
+    fn the_line_counts_the_activity_rows_it_folds() {
+        let t = transcript(worked_turn());
+        // Two runs and an interim message are folded: the message is not a step.
+        let Block::Worked { steps, .. } = shown(&t, &Opened::default())[1] else { panic!() };
+        assert_eq!(steps, 2);
     }
 
     #[test]

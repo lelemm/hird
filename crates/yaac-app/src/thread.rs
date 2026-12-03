@@ -1209,7 +1209,7 @@ fn render_block(ui: &mut egui::Ui, mut v: View<'_>, key: &ThreadKey, t: &Transcr
                 v.ui.expansion.toggle_turn(key, turn, items);
             }
         }
-        Block::Worked { turn, text, failed, error, expanded } => {
+        Block::Worked { turn, text, failed, error, expanded, .. } => {
             if crate::messages::worked_line(ui, &p, text, *failed, error.as_deref(), *expanded).clicked() {
                 v.ui.worked.toggle(key, turn);
                 // Closing a turn whose "show all" is open closes that too, or it would stay open.

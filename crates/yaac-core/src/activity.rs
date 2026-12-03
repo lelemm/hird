@@ -264,6 +264,9 @@ pub enum Block {
         error: Option<String>,
         /// The work is shown under it.
         expanded: bool,
+        /// How many activity rows opening the line reveals (a grouped run is one row; the
+        /// turn's intermediate messages are not counted). The folded line says so: "3 steps".
+        steps: usize,
     },
 }
 
