@@ -776,8 +776,8 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
     let was_away = app.ui.away_from_end.as_ref().is_some_and(|(thread, _)| thread == key);
     let away = t.history_away || jumping || (!at_end && was_away);
     let band_height = control::HEIGHT_SMALL + space::M;
-    let can_show_jump = available >= band_height + control::HEIGHT;
-    let jump_band = if !preview && can_show_jump && away && (t.history_away || total > available) {
+    let can_show_jump = available >= band_height + control::HEIGHT && (t.history_away || total > available);
+    let jump_band = if !preview && can_show_jump && away {
         band_height
     } else {
         0.0
@@ -785,7 +785,7 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
     let viewport_height = (available - jump_band).max(0.0);
     let mut sa = egui::ScrollArea::vertical()
         .id_salt(("transcript", key.to_string()))
-        .max_height(viewport_height)
+        .max_height(available)
         .min_scrolled_height(0.0)
         .animated(false)
         .auto_shrink([false, false])
@@ -848,7 +848,7 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
             } else {
                 yaac_core::timeline::item_target(target)
             };
-            let aim = aimed.min((total - viewport_height).max(0.0));
+            let aim = aimed.min((total - available).max(0.0));
             sa = sa.vertical_scroll_offset(aim).stick_to_bottom(false);
             ui.ctx().data_mut(|d| d.insert_temp(pin_watch_id(), item.clone()));
             pinned = Some((item, bi, inner, aim));
@@ -861,7 +861,7 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
         // late, below the view. A jump to the end goes to the end itself, not past it.
         let was_at_end = app.ui.at_end.as_ref() == Some(key);
         if (t.is_loaded() && std::mem::take(&mut app.ui.scroll_end)) || was_at_end {
-            sa = sa.vertical_scroll_offset((total - viewport_height).max(0.0));
+            sa = sa.vertical_scroll_offset((total - available).max(0.0));
         } else if let Some((_, id, off)) = app.ui.scroll_anchor.as_ref().filter(|(k, ..)| k == key)
             && let Some(i) = idents.iter().position(|x| x == id)
         {
@@ -897,7 +897,10 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
             geom.drawn_offset = view.top();
         }
         ui.set_height(total);
-        area = ui.clip_rect();
+        // The footer shortens the interactive clip, while the scroll extent stays stable.
+        // Removing it at the newest item must not move content against the wheel.
+        let clip = ui.clip_rect();
+        area = clip.with_max_y((clip.bottom() - jump_band).max(clip.top()));
         // Row plates may outdent into the side margins. Their paint and interactions stop
         // at the timeline rail on the left and the scroll track on the right.
         let safe = area.with_min_x((area.left() + yaac_core::timeline::COLUMN).min(x0))
@@ -1041,7 +1044,6 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
     if repositioning {
         ui.spacing_mut().scroll.kinetic = kinetic;
     }
-    ui.add_space(jump_band);
     // Re-measure changed blocks before showing the frame.
     if changed {
         ui.ctx().request_discard("a transcript block changed height");
@@ -1055,10 +1057,11 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
         return;
     }
     let view_top = out.state.clamped_offset().y;
+    let view_rect = out.inner_rect.intersect(area);
+    let scroll_range = (out.content_size.y - out.inner_rect.height()).max(0.0);
     if let Some(target) = reveal {
-        let view = out.inner_rect;
-        let delta = if target.top() < view.top() { target.top() - view.top() } else { (target.bottom() - view.bottom()).max(0.0) };
-        let next = (view_top + delta).clamp(0.0, (out.content_size.y - view.height()).max(0.0));
+        let delta = if target.top() < view_rect.top() { target.top() - view_rect.top() } else { (target.bottom() - view_rect.bottom()).max(0.0) };
+        let next = (view_top + delta).clamp(0.0, scroll_range);
         if (next - view_top).abs() > 0.5 {
             ui.ctx().data_mut(|d| d.insert_temp(drag_id, next));
             // The control's rect is measured. Prefer it over another estimated item jump.
@@ -1067,18 +1070,18 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
             ui.ctx().request_repaint();
         }
     }
-    let view_bottom = view_top + out.inner_rect.height();
+    let view_bottom = view_top + view_rect.height();
     // The scrollbar, painted in the gutter; dragging its thumb sets the next frame's offset.
     {
         use crate::ux::Axis;
-        let gutter = crate::ux::gutter(out.inner_rect, Axis::Vertical);
+        let gutter = crate::ux::gutter(view_rect, Axis::Vertical);
         let bar = ui.interact(gutter, ui.scope_id().with(("transcript-scrollbar", key.to_string())), Sense::drag());
         let content = out.content_size.y;
-        let view = out.inner_rect.height();
-        let range = (content - view).max(0.0);
+        let view = view_rect.height();
+        let range = scroll_range;
         let st = yaac_core::design::Interaction { hovered: bar.hovered() || bar.dragged(), pressed: bar.dragged(), ..Default::default() };
         let frac = if range > 0.0 { view_top / range } else { 0.0 };
-        let thumb = crate::ux::paint_scrollbar(ui.painter(), &p, out.inner_rect, Axis::Vertical, view, content, frac, st);
+        let thumb = crate::ux::paint_scrollbar(ui.painter(), &p, view_rect, Axis::Vertical, view, content, frac, st);
         if bar.dragged() && range > 0.0 {
             let track = (gutter.height() - thumb.visual.height()).max(1.0);
             let next = (view_top + bar.drag_delta().y * range / track).clamp(0.0, range);
@@ -1086,7 +1089,7 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
             app.ui.scroll_end = false;
             ui.ctx().request_repaint();
         }
-        crate::anchors::record(ui.ctx(), "thread.transcript", crate::anchors::Anchor { visual: out.inner_rect, hit: Some(gutter), text: None });
+        crate::anchors::record(ui.ctx(), "thread.transcript", crate::anchors::Anchor { visual: view_rect, hit: Some(gutter), text: None });
     }
     // Prefetch the adjacent page before the reader reaches either edge of the window.
     if t.is_loaded() && !t.loading_older && !t.loading_newer && app.ui.timeline.go_to.is_none() {
@@ -1206,11 +1209,11 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
         }
         crate::anchors::record(ui.ctx(), "transcript.jump", crate::anchors::Anchor { visual: r, hit: Some(r), text: Some(line) });
         if resp.clicked() {
-            if t.history_away {
-                actions.push(Action::LatestHistory(key.clone()));
+            actions.push(if t.history_away {
+                Action::LatestHistory(key.clone())
             } else {
-                app.ui.scroll_end = true;
-            }
+                Action::JumpToEnd(key.clone())
+            });
             ui.ctx().request_repaint();
         }
     }

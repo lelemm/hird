@@ -1218,6 +1218,7 @@ fn shell_permission_actions_take_their_own_centres_in_the_split() {
         let mut app = narrow_fixture(&ctx, scene);
         let hub = app.demo.clone().unwrap();
         let before = hub.requests().len();
+        let action_count = app.ui.applied.len();
         let target = format!("transcript.card.r-perm.permission:{button}");
         let hit = narrow_hit(&ctx, &target);
         assert_eq!(hit.height(), yaac_core::design::control::HEIGHT, "{scene}: {button}");
@@ -1231,7 +1232,7 @@ fn shell_permission_actions_take_their_own_centres_in_the_split() {
         assert_eq!(reply["requestId"], "r-perm");
         assert_eq!(reply["response"]["decision"], decision);
         assert_eq!(reply["response"]["alwaysAllow"], always);
-        assert!(app.ui.away_from_end.is_some(), "answering should not jump to the newest item");
+        assert!(!since(&app, action_count).iter().any(|action| matches!(action, Action::JumpToEnd(_) | Action::LatestHistory(_))));
     }
 }
 

@@ -607,6 +607,8 @@ pub(crate) enum Action {
     NewerHistory(ThreadKey),
     FocusHistory(ThreadKey, ItemId),
     LatestHistory(ThreadKey),
+    /// Scroll to the newest item already loaded for this transcript.
+    JumpToEnd(ThreadKey),
     Open(ThreadKey),
     /// After the Commander or a key opened a thread: the caret goes to its composer when the
     /// user can type there (D149).
@@ -1992,6 +1994,11 @@ impl YaacApp {
                     self.ui.scroll_anchor = None;
                     self.ui.scroll_to = None;
                     self.ui.restore = None;
+                }
+                Action::JumpToEnd(k) => {
+                    if self.client.state.selected_thread() == Some(&k) {
+                        self.ui.scroll_end = true;
+                    }
                 }
                 Action::Open(k) => {
                     self.client.browser_interaction(Some(&k));
