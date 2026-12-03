@@ -95,6 +95,11 @@ pub(crate) enum CoreEvent {
     Rebuilt { target: TargetId, thread: ThreadId, position: JournalPosition },
     /// Answer a window's request.
     Reply { client: ClientKey, id: RpcId, outcome: Result<Value, ErrorObject> },
+    FamilyStarted(Box<retention::StartResult>),
+    FamilyFinished { cleanup: String, release: bool },
+    FamilyProgress(yaac_protocol::attach::HubThreadFamilyUpdate),
+    RetentionUpdate { update: retention::JournalUpdate, reply: retention::TargetReply },
+    RetentionTarget { target: TargetId, method: &'static str, input: Value, reply: retention::TargetReply },
     /// A catalog reply, with an optional notice for the other windows.
     CatalogWindow { client: ClientKey, id: RpcId, outcome: Result<Value, ErrorObject>, changed: bool },
     /// A reply that, when it succeeded, every attached client hears about too (an import, P445).
@@ -232,6 +237,7 @@ enum Pending {
     /// One target's answer to a `thread/lookup` the hub fans out.
     Lookup { lookup: u64, deadline: Option<Instant> },
     FamilyForecast { serial: u64, root: yaac_protocol::Address, parent: Option<yaac_protocol::Address> },
+    RetentionCall { reply: retention::TargetReply },
     Deliver { message_id: MessageId },
     Receipt { message_id: MessageId, receipt: Receipt },
     UploadBegin { handle: String },
@@ -579,6 +585,8 @@ impl std::fmt::Debug for Core {
 /// What the core is started with (loaded from the stores before the runtime starts).
 #[derive(Debug, Default)]
 pub(crate) struct Loaded {
+    pub(crate) interrupted: Vec<crate::retention_journal::ArchiveOperation>,
+    pub(crate) latest_family_retention: Option<yaac_protocol::attach::HubThreadFamilyUpdate>,
     pub(crate) positions: Vec<(TargetId, ThreadId, JournalPosition)>,
     pub(crate) tokens: Vec<(TargetId, SyncToken)>,
     pub(crate) states: Vec<(TargetId, ThreadId, ThreadState, Option<yaac_protocol::Address>)>,
@@ -634,7 +642,7 @@ impl Core {
             finder: Pager::default(),
             lookups: HashMap::new(),
             next_lookup: 0,
-            retention: Default::default(),
+            retention: retention::Retention::recover(loaded.interrupted, loaded.latest_family_retention),
             steps: HashMap::new(),
             kept: HashMap::new(),
             unseen: loaded.unseen.into_iter().collect(),
@@ -701,6 +709,14 @@ impl Core {
 
     pub(crate) fn handle(&mut self, event: CoreEvent) {
         match event {
+            CoreEvent::FamilyStarted(start) => self.family_started(*start),
+            CoreEvent::FamilyFinished { cleanup, release } => {
+                self.retention.execution_finished(&cleanup, release);
+                if release { self.family_finished(&cleanup); }
+            }
+            CoreEvent::FamilyProgress(notice) => self.family_progress(notice),
+            CoreEvent::RetentionUpdate { update, reply } => self.retention_update(update, reply),
+            CoreEvent::RetentionTarget { target, method, input, reply } => self.retention_target_call(target, method, input, reply),
             CoreEvent::NotificationAction(group, action) => self.notification_action(group, &action),
             CoreEvent::NotificationDestination(open, lineage) => self.show_notification_destination(open, &lineage),
             CoreEvent::Attached { client, tx, remote } => {
@@ -1033,6 +1049,21 @@ impl Core {
             },
             attach::names::THREAD_FAMILY_FORECAST => match parse(params) {
                 Ok(selection) => self.start_family_forecast(client, id, selection),
+                Err(error) => Some(Err(error)),
+            },
+            attach::names::THREAD_FAMILY_BULK_FORECAST => match parse(params) {
+                Ok(selection) => self.start_bulk_family_forecast(client, id, selection),
+                Err(error) => Some(Err(error)),
+            },
+            attach::names::THREAD_FAMILY_APPLY => match parse(params) {
+                Ok(selection) => self.start_family_apply(client, id, selection),
+                Err(error) => Some(Err(error)),
+            },
+            attach::names::HOUSEKEEPING_STATUS => match parse(params) {
+                Ok(selection) => {
+                    self.family_status(client, id, selection);
+                    None
+                }
                 Err(error) => Some(Err(error)),
             },
             ext::names::TARGETS_RECONNECT => Some(parse::<TargetRef>(params).and_then(|p| {
@@ -1488,6 +1519,8 @@ impl Core {
             host_name: Some(self.cfg.host_name.clone()).filter(|n| !n.is_empty()),
             moved_from: self.settings.moved_from.clone(),
             hub_kind: self.cfg.hub_kind,
+            thread_family_retention: Some(true),
+            latest_family_retention: self.retention.latest_report().cloned(),
         }))
     }
 
@@ -1612,6 +1645,12 @@ impl Core {
     // ── View preferences (D92) ───────────────────────────────────────────────────────────
 
     fn set_views(&mut self, patches: Vec<ext::ViewSetParams>, reply: Option<(ClientKey, RpcId, bool)>) {
+        if let Some((client, id, _)) = &reply
+            && patches.iter().any(|p| self.retention.contains(&(p.target.clone(), p.thread_id.clone())))
+        {
+            self.reply(*client, id.clone(), Err(hub_err("family_reserved", "This thread is reserved for a family action.")));
+            return;
+        }
         if let Some(bad) = patches.iter().find(|p| !self.targets.contains_key(&p.target)) {
             if let Some((client, id, _)) = reply {
                 self.reply(client, id, Err(err(ErrorCode::TargetUnknown, format!("no target {}", bad.target))));
@@ -2086,6 +2125,9 @@ impl Core {
                 Pending::FamilyForecast { serial, root, parent } => self.family_forecast_answered(
                     serial, root, parent, Err(err(ErrorCode::TargetOffline, "This family participant disconnected.")),
                 ),
+                Pending::RetentionCall { reply } => {
+                    let _ = reply.send(Err(err(ErrorCode::OutcomeUnknown, "The participant disconnected before the retention command settled.")));
+                }
                 Pending::Handover { reply: Some((client, rid)) } => {
                     // Never asked again: the update shows how it went once the target is back.
                     let e = err(ErrorCode::OutcomeUnknown, "the connection dropped before yaacd answered; it may be handing over");
@@ -2222,6 +2264,7 @@ impl Core {
         self.refresh_target(id);
         self.inbox_on_ready(id);
         self.send_rosters();
+        self.reconcile_interrupted_families();
         // The relay: deliver what waited for this target, and hand back receipts owed to it.
         let target = id.clone();
         self.worker.submit(move |s| {
@@ -2425,6 +2468,7 @@ impl Core {
             Pending::FamilyForecast { serial, root, parent } => {
                 self.family_forecast_answered(serial, root, parent, outcome);
             }
+            Pending::RetentionCall { reply } => { let _ = reply.send(outcome); }
             Pending::Routed { client, id: rid, method: m, op } => {
                 let outcome = outcome.and_then(|wire| self.decode_current(id, m, wire));
                 if let Some(op) = op {
@@ -3064,6 +3108,7 @@ impl Core {
 
     /// A window lets go of a thread; the last one to let go ends the upstream subscription.
     fn release(&mut self, client: ClientKey, key: &Key) {
+        self.retention.release_window_view(client, key);
         if let Some(c) = self.clients.get_mut(&client) {
             c.subs.remove(key);
         }
@@ -3096,6 +3141,13 @@ impl Core {
             return Some(Err(err(ErrorCode::TargetUnknown, format!("no target {target}"))));
         }
         let method = request.method.as_str();
+        let thread = request.params.get("threadId").or_else(|| request.params.get("source")).and_then(Value::as_str);
+        if let Some(thread) = thread
+            && (method == names::THREAD_SUBSCRIBE || methods::request_info(method).is_some_and(|info| info.state_changing))
+            && self.retention.contains(&(target.clone(), ThreadId::new(thread)))
+        {
+            return Some(Err(hub_err("family_reserved", "This thread is reserved for a family action.")));
+        }
         match method {
             name if name.starts_with("terminal/") => return Some(Err(hub_err(ext::codes::NOT_ROUTABLE, "use the hub terminal methods"))),
             name if name.starts_with("voice/") => return Some(Err(hub_err(ext::codes::NOT_ROUTABLE, "use the hub voice methods"))),
@@ -3299,6 +3351,9 @@ impl Core {
     }
 
     fn deliver(&mut self, dest: &TargetId, message: MeshMessage) {
+        if message.to.thread().is_some_and(|thread| self.retention.contains(&(dest.clone(), thread))) {
+            return; // Leave already accepted work in the durable relay until release.
+        }
         let Some(conn) = self.targets.get_mut(dest).and_then(Target::ready_conn) else { return };
         if !conn.delivering.insert(message.id.clone()) {
             return; // already on its way on this connection
@@ -3794,7 +3849,7 @@ impl Core {
         // Lifecycle.
         let busy = self.busy();
         let idle = busy == BusyReasons::default();
-        if self.settings.hub.always || !idle || self.wsl_update_running() {
+        if self.settings.hub.always || !idle || self.wsl_update_running() || self.retention.executing() {
             self.idle_since = None;
             return;
         }

@@ -489,6 +489,9 @@ impl Core {
     // ── hub/transfer/start ──────────────────────────────────────────────────────────────
 
     pub(super) fn transfer_start(&mut self, client: ClientKey, id: &RpcId, params: Value) -> Option<Result<Value, ErrorObject>> {
+        if self.retention.active() {
+            return Some(Err(hub_err(codes::NOT_ELIGIBLE, "Settle the current family action before transferring this hub.")));
+        }
         let p: HubTransferStartParams = match parse(params) {
             Ok(p) => p,
             Err(e) => return Some(Err(e)),
@@ -1110,6 +1113,7 @@ impl Core {
             v.push(b'\n');
             v
         });
+        let retention_file = self.cfg.paths.retention_file();
         self.worker.submit(move |stores| {
             let result = (|| {
                 let json = json.map_err(|e| e.to_string())?;
@@ -1129,6 +1133,15 @@ impl Core {
                     staged("data/drafts.sqlite", fin.join("drafts.sqlite"))?,
                     staged("data/cache.sqlite", fin.join("cache.sqlite"))?,
                 ];
+                match retention_file.try_exists() {
+                    Ok(true) => {
+                        let dest = fin.join("housekeeping.sqlite");
+                        snapshot_file(&retention_file, &dest)?;
+                        out.push(staged("data/housekeeping.sqlite", dest)?);
+                    }
+                    Ok(false) => {}
+                    Err(error) => return Err(format!("cannot read the family retention journal: {error}")),
+                }
                 for f in files {
                     out.push(staged(&f.name, f.path)?);
                 }
