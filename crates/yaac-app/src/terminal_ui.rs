@@ -1337,7 +1337,9 @@ pub(crate) fn session_view(ui: &mut egui::Ui, app: &mut YaacApp, session: u64, a
         });
     }
     exited_banner(ui, app, session, area);
-    paste_question(ui.ctx(), app, session);
+    if crate::preview_ui::terminal_on_screen(app, session) {
+        paste_question(ui.ctx(), app, session);
+    }
 }
 
 /// A side-pane Terminal tab: its controls and the shell's grid.

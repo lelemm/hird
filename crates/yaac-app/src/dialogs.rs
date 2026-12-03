@@ -108,6 +108,9 @@ pub(crate) fn mute(ctx: &egui::Context, app: &mut YaacApp, actions: &mut Vec<Act
     if d.calendar_open {
         calendar_keys(ctx, &mut d, now, zone);
     }
+    // An assistive action on the dialog outside the calendar is what a click there is: it acts
+    // on its target and closes the calendar (read before the dialog consumes it).
+    let acted_out = d.calendar_open && assistive_action_outside(ctx, egui::LayerId::new(egui::Order::Tooltip, cal_id));
     let mut keep = true;
     for e in ux_dialog::show(ctx, &p, &d.view(now, zone)) {
         match e {
@@ -142,7 +145,7 @@ pub(crate) fn mute(ctx: &egui::Context, app: &mut YaacApp, actions: &mut Vec<Act
             month_grid(ui, &rp, rect, &mut d, now, zone);
         });
         let clicked_out = ctx.input(|i| i.pointer.any_click()) && ctx.pointer_interact_pos().is_some_and(|pt| !shown.response.rect.contains(pt) && !at.contains(pt));
-        if clicked_out {
+        if clicked_out || acted_out {
             d.calendar_open = false;
         }
     }
@@ -213,6 +216,22 @@ fn calendar_keys(ctx: &egui::Context, d: &mut yaac_core::mute::MuteDialog, now: 
     if esc {
         d.calendar_open = false;
     }
+}
+
+/// Whether this pass has an assistive action (a click, a value, a step — not a focus or a
+/// scroll) addressed to a widget that is not on `layer`.
+fn assistive_action_outside(ctx: &egui::Context, layer: egui::LayerId) -> bool {
+    use egui::accesskit::Action as A;
+    let targets: Vec<egui::accesskit::NodeId> = ctx.input(|i| {
+        i.events
+            .iter()
+            .filter_map(|e| match e {
+                egui::Event::AccessKitActionRequest(r) if !matches!(r.action, A::Focus | A::Blur | A::ScrollIntoView | A::ScrollToPoint | A::SetScrollOffset | A::ShowTooltip | A::HideTooltip) => Some(r.target_node),
+                _ => None,
+            })
+            .collect()
+    });
+    targets.into_iter().any(|n| ux_dialog::node_layer(ctx, n) != Some(layer))
 }
 
 /// The calendar's own focus target (its grid): while it is open the keys are its.

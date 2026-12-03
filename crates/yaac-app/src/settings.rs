@@ -141,6 +141,11 @@ pub(crate) fn valid_model_guidance(text: &str) -> bool {
 }
 
 impl SettingsUi {
+    /// Whether a target confirmation (its dialog) is pending.
+    pub(crate) fn confirming(&self) -> bool {
+        self.target_confirmation.is_some()
+    }
+
     /// Apply what the SSH backend reported. Returns whether anything changed.
     pub(crate) fn pump_ssh(&mut self, backend: &mut dyn SshSetupBackend) -> bool {
         let mut any = false;

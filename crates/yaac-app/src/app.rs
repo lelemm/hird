@@ -179,6 +179,9 @@ pub(crate) struct UiState {
     /// Screenshots only: a production dialog view shown on the host as it is (one whose real
     /// trigger needs what the demo has not: a browser engine, an Ultrafast offer).
     pub scene_dialog: Option<yaac_core::dialog_view::DialogView>,
+    /// The part of last frame's input that followed a pointer button: delivered first this
+    /// frame, once the click has taken effect ([`YaacApp::order_input`]).
+    pub deferred_input: Vec<egui::Event>,
     /// The Archive confirmation (D111).
     pub archive: Option<yaac_core::thread_menu::ArchiveDialog>,
     /// **Update now**'s confirmation, while turns would be interrupted.
@@ -412,6 +415,7 @@ impl UiState {
             mode_workers_open: false,
             open_address: None,
             scene_dialog: None,
+            deferred_input: Vec::new(),
             archive: None,
             update_now: None,
             bulk_archive: None,
@@ -1294,6 +1298,192 @@ pub(crate) fn window_run() -> String {
     }
     s.reverse();
     String::from_utf8(s).unwrap_or_default()
+}
+
+/// Every dialog the window paints on the dialog host, named by the state that opens it. The
+/// keyboard gate asks [`YaacApp::dialog_requested`] — over all of them — so a dialog owns the
+/// input from the pass its opening takes effect, before it is first painted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Modal {
+    UltrafastConsent,
+    ModeConfirm,
+    Fork,
+    Delete,
+    Archive,
+    BulkArchive,
+    Move,
+    Mute,
+    Rename,
+    CreateProject,
+    CreatePr,
+    UpdateNow,
+    UpdateNotice,
+    Quit,
+    OpenAddress,
+    Inbox,
+    TargetConfirmation,
+    TerminalPaste,
+    PageDialog,
+    Scene,
+}
+
+/// Whether `e` is the pointer's (it never waits for a click to take effect).
+fn pointer_event(e: &egui::Event) -> bool {
+    matches!(
+        e,
+        egui::Event::PointerMoved(_)
+            | egui::Event::MouseMoved(_)
+            | egui::Event::PointerButton { .. }
+            | egui::Event::PointerGone
+            | egui::Event::Zoom(_)
+            | egui::Event::Rotate(_)
+            | egui::Event::Touch { .. }
+            | egui::Event::MouseWheel { .. }
+    )
+}
+
+impl YaacApp {
+    /// **A click takes effect before the input after it.** A pointer press or release can
+    /// change who owns the keyboard (it opens a dialog, or brings one on screen) only as the
+    /// frame is drawn — after the window's shortcuts have run. So when a frame's input has a
+    /// pointer button followed by other input, everything from the first non-pointer event
+    /// after the button waits one frame: it is delivered first next frame, in order, where the
+    /// keyboard gate decides with the click's effect applied. Nothing is dropped or reordered;
+    /// at most one frame of latency on what was typed in the same frame as a click; the part
+    /// before it is never held, so input always moves on.
+    pub(crate) fn order_input(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        let mut events = std::mem::take(&mut self.ui.deferred_input);
+        events.append(&mut raw.events);
+        let split = events
+            .iter()
+            .position(|e| matches!(e, egui::Event::PointerButton { .. }))
+            .and_then(|b| events[b + 1..].iter().position(|e| !pointer_event(e)).map(|k| b + 1 + k));
+        if let Some(k) = split {
+            self.ui.deferred_input = events.split_off(k);
+            ctx.request_repaint();
+        }
+        raw.events = events;
+    }
+}
+
+impl Modal {
+    pub(crate) const ALL: [Self; 20] = [
+        Self::UltrafastConsent,
+        Self::ModeConfirm,
+        Self::Fork,
+        Self::Delete,
+        Self::Archive,
+        Self::BulkArchive,
+        Self::Move,
+        Self::Mute,
+        Self::Rename,
+        Self::CreateProject,
+        Self::CreatePr,
+        Self::UpdateNow,
+        Self::UpdateNotice,
+        Self::Quit,
+        Self::OpenAddress,
+        Self::Inbox,
+        Self::TargetConfirmation,
+        Self::TerminalPaste,
+        Self::PageDialog,
+        Self::Scene,
+    ];
+}
+
+/// What the window shows under its title strip this pass — the one rule `ui` draws by, asked
+/// again by the keyboard gate ([`Modal`]): the shell's dialogs paint only with the shell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Surface {
+    ChooseHub,
+    Outdated,
+    Settings,
+    Shell,
+}
+
+impl YaacApp {
+    pub(crate) fn surface(&self) -> Surface {
+        #[cfg(feature = "hub")]
+        if self.choosing_hub() && !self.ui.settings {
+            return Surface::ChooseHub;
+        }
+        if matches!(self.client.state.hub.outcome, HelloOutcome::WindowOutdated { .. } | HelloOutcome::HubOutdated { .. }) && !self.ui.settings {
+            Surface::Outdated
+        } else if self.ui.settings {
+            Surface::Settings
+        } else {
+            Surface::Shell
+        }
+    }
+
+    /// Whether dialog `m` paints this pass: the state that opens it is set **and** the
+    /// condition its painter draws by holds now (the same function the painter asks) — most
+    /// dialogs paint wherever the window is; the shell's with the shell; a terminal's paste
+    /// question and a page's own dialog only while their pane is on screen.
+    pub(crate) fn modal_requested(&self, m: Modal) -> bool {
+        let ui = &self.ui;
+        let state = &self.client.state;
+        let shell = self.surface() == Surface::Shell;
+        match m {
+            Modal::UltrafastConsent => ui.ultrafast_confirm.is_some(),
+            Modal::ModeConfirm => state.mode_confirm.as_ref().is_some_and(|p| yaac_core::mode_confirm::still_relevant(state, p)),
+            Modal::Fork => shell && ui.fork.as_ref().is_some_and(|d| yaac_core::fork::view(state, &d.key, &d.choice).is_some()),
+            Modal::Delete => shell && ui.delete.is_some(),
+            Modal::Archive => shell && ui.archive.is_some(),
+            Modal::BulkArchive => shell && ui.bulk_archive.is_some(),
+            Modal::Move => shell && ui.move_dialog.is_some(),
+            Modal::Mute => ui.mute.is_some(),
+            Modal::Rename => shell && ui.rename.is_some(),
+            Modal::CreateProject => shell && ui.create_project.is_some(),
+            Modal::CreatePr => state.create_pr.is_some(),
+            Modal::UpdateNow => ui.update_now.is_some(),
+            Modal::UpdateNotice => self.updater.notice.is_some(),
+            Modal::Quit => ui.quit_confirm,
+            Modal::OpenAddress => ui.open_address.is_some(),
+            Modal::Inbox => shell && ui.inbox_dialog.as_ref().is_some_and(|(t, r)| state.inbox.request(t, r).is_some_and(|q| yaac_core::dialogs::of(&q).is_some())),
+            Modal::TargetConfirmation => self.surface() == Surface::Settings && ui.settings_page == Page::Targets && ui.set.confirming(),
+            Modal::TerminalPaste => {
+                let on = crate::preview_ui::on_screen(self);
+                on.panel.into_iter().chain(on.tab.and_then(|(_, t)| t)).any(|sid| self.browsers.terms.asks_paste(sid))
+            }
+            Modal::PageDialog => crate::preview_ui::on_screen(self).tab.is_some_and(|(id, terminal)| terminal.is_none() && self.preview_ui.page_dialog(id)),
+            Modal::Scene => ui.scene_dialog.is_some(),
+        }
+    }
+
+    /// The dialog host's id for `m` (its `DialogView::id`): what the gate's debug check matches
+    /// a painted dialog against.
+    pub(crate) fn modal_id(&self, m: Modal) -> String {
+        match m {
+            Modal::UltrafastConsent => "ultrafast",
+            Modal::ModeConfirm => "mode",
+            Modal::Fork => "fork",
+            Modal::Delete => "delete",
+            Modal::Archive => "archive",
+            Modal::BulkArchive => "bulk-archive",
+            Modal::Move => "move",
+            Modal::Mute => "mute",
+            Modal::Rename => "rename",
+            Modal::CreateProject => "create-project",
+            Modal::CreatePr => "create-pr",
+            Modal::UpdateNow => "update-now",
+            Modal::UpdateNotice => "update-notice",
+            Modal::Quit => "quit",
+            Modal::OpenAddress => "open-address",
+            Modal::Inbox => "inbox",
+            Modal::TargetConfirmation => "settingsTarget",
+            Modal::TerminalPaste => "paste",
+            Modal::PageDialog => "page",
+            Modal::Scene => return self.ui.scene_dialog.as_ref().map(|v| v.id.clone()).unwrap_or_default(),
+        }
+        .to_owned()
+    }
+
+    /// The dialogs that paint this pass ([`Modal`]), by their host ids: the keyboard gate's
+    /// question.
+    pub(crate) fn requested_dialogs(&self) -> Vec<String> {
+        Modal::ALL.iter().filter(|m| self.modal_requested(**m)).map(|m| self.modal_id(*m)).collect()
+    }
 }
 
 impl YaacApp {
@@ -3125,6 +3315,7 @@ impl eframe::App for YaacApp {
         if let Some(at) = self.ui.shot_pointer.filter(|_| self.shots.is_some()) {
             raw.events.push(egui::Event::PointerMoved(at));
         }
+        self.order_input(_ctx, raw);
     }
 
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
@@ -3204,12 +3395,15 @@ impl YaacApp {
             return;
         }
         // The keyboard gate: while a dialog is open, nothing but the dialog gets the keyboard.
-        crate::ux_dialog::hold_keys(&ctx);
+        crate::ux_dialog::hold_keys(&ctx, &self.requested_dialogs());
         crate::ux_side::note_input(&ctx);
         let mut actions = Vec::new();
         // The Ultrafast consent is on the dialog host, which owns its keys.
         if !self.images.is_open() {
             self.keyboard(&ctx, &mut actions);
+            // A shortcut may have brought a dialog on screen (a terminal panel whose paste is
+            // pending): from here the rest of the input is that dialog's.
+            crate::ux_dialog::hold_keys(&ctx, &self.requested_dialogs());
         }
         let map = AttentionMap::compute(&self.client.state);
         let now = self.now();
@@ -3220,20 +3414,15 @@ impl YaacApp {
             None => ui.max_rect(),
         };
         crate::titlebar::drag_area(ui, window);
-        #[cfg(feature = "hub")]
-        let choosing_hub = self.choosing_hub() && !self.ui.settings;
-        #[cfg(not(feature = "hub"))]
-        let choosing_hub = false;
+        let surface = self.surface();
         let rest = egui::Rect::from_min_max(egui::pos2(window.left(), window.top() + crate::titlebar::HEIGHT), window.max);
         let mut card_update = None;
-        let previewing = if choosing_hub {
+        let previewing = if surface == Surface::ChooseHub {
             ui.painter().rect_filled(window, 0.0, p.bg);
             #[cfg(feature = "hub")]
             ui.scope_builder(egui::UiBuilder::new().max_rect(rest), |ui| crate::first_run::choose_hub(ui, self, &mut actions));
             false
-        } else if matches!(self.client.state.hub.outcome, HelloOutcome::WindowOutdated { .. } | HelloOutcome::HubOutdated { .. })
-            && !self.ui.settings
-        {
+        } else if surface == Surface::Outdated {
             ui.painter().rect_filled(window, 0.0, p.bg);
             let message = match &self.client.state.hub.outcome {
                 HelloOutcome::WindowOutdated { message } => message.clone(),
@@ -3244,7 +3433,7 @@ impl YaacApp {
                 card_update = crate::first_run::update_needed(ui, self, &message, caption.as_ref(), &mut actions);
             });
             false
-        } else if self.ui.settings {
+        } else if surface == Surface::Settings {
             if ctx.input(|i| i.focused && i.events.iter().any(|event| {
                 crate::shell::browser_keyboard_input(event) || matches!(
                     event, egui::Event::PointerButton { pressed: true, .. } | egui::Event::MouseWheel { .. }
@@ -4280,6 +4469,406 @@ pub(crate) mod tests {
         }
     }
 
+    /// An assistive-technology action on the widget `id`.
+    fn assistive(id: egui::Id, action: egui::accesskit::Action, value: Option<&str>) -> egui::Event {
+        egui::Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
+            action,
+            target_tree: egui::accesskit::TreeId::ROOT,
+            target_node: id.accesskit_id(),
+            data: value.map(|v| egui::accesskit::ActionData::Value(v.into())),
+        })
+    }
+
+    /// Review 2, round 5: assistive actions are scoped to the open dialog, as the pointer is.
+    /// Under Delete, a Click on a sidebar row and a SetValue on the sidebar search change
+    /// nothing (the thread stays, the search stays empty, the dialog stays open), and those
+    /// widgets are hidden from the tree; a Click on the dialog's Cancel closes it.
+    #[test]
+    fn assistive_actions_under_a_dialog_reach_nothing_under_it() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = demo_app(&ctx);
+        app.apply(vec![Action::Open(threads::fix())]);
+        keys(&ctx, &mut app, vec![]);
+        let parser = threads::parser();
+        let section = crate::commander::sidebar_sections(&app).into_iter().find(|s| s.rows.iter().any(|r| r.key == parser)).expect("listed").id;
+        let row = egui::Id::unique(("row", section.as_str(), parser.to_string()));
+        let search = crate::sidebar::search_field_id();
+        // Without a dialog the same actions reach them (the test addresses the right nodes).
+        keys(&ctx, &mut app, vec![assistive(search, egui::accesskit::Action::SetValue, Some("bill"))]);
+        assert_eq!(app.ui.search, "bill", "SetValue reaches the search without a dialog");
+        app.ui.search.clear();
+        keys(&ctx, &mut app, vec![]);
+        // No warm-up: the first input after the opening already belongs to the dialog.
+        let selected = app.client.state.selected_thread().cloned();
+        app.apply(vec![Action::OpenDelete(threads::users())]);
+        keys(&ctx, &mut app, vec![assistive(row, egui::accesskit::Action::Click, None)]);
+        keys(&ctx, &mut app, vec![assistive(search, egui::accesskit::Action::SetValue, Some("parser"))]);
+        keys(&ctx, &mut app, vec![]);
+        assert_eq!(app.client.state.selected_thread().cloned(), selected, "the thread is unchanged");
+        assert!(app.ui.search.is_empty(), "the search is empty");
+        assert!(app.ui.delete.is_some(), "Delete is still open");
+        let tree = accesskit_frame(&ctx, &mut app);
+        let node = |id: egui::Id| tree.nodes.iter().find(|(n, _)| *n == id.accesskit_id()).map(|(_, n)| n.clone());
+        assert!(node(row).is_some_and(|n| n.is_hidden()), "the row is not offered under the dialog");
+        let cancel = egui::Id::unique(("ux-dialog", "delete")).with("action.cancel");
+        assert!(node(cancel).is_some_and(|n| !n.is_hidden()), "the dialog's own controls are");
+        keys(&ctx, &mut app, vec![assistive(cancel, egui::accesskit::Action::Click, None)]);
+        keys(&ctx, &mut app, vec![]);
+        assert!(app.ui.delete.is_none(), "Click on Cancel closes it");
+    }
+
+    /// Review 2, round 6: a dialog owns the input from the pass its opening takes effect, not
+    /// from its first paint. Delete opened from its row menu (Shift+F10, End, Enter); the very
+    /// next input carries a Click on another row, a SetValue on the composer and F2: the
+    /// thread, the draft and the dialog are unchanged.
+    #[test]
+    fn the_input_after_the_opening_is_the_dialogs() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = demo_app(&ctx);
+        let fix = threads::fix();
+        app.apply(vec![Action::Open(fix.clone())]);
+        keys(&ctx, &mut app, vec![]);
+        let d = DraftRef::Thread(fix.clone());
+        let composer = crate::composer::composer_id(&d);
+        ctx.memory_mut(|m| m.request_focus(composer));
+        keys(&ctx, &mut app, vec![]);
+        keys(&ctx, &mut app, vec![egui::Event::Text("Original unsent draft".into())]);
+        let draft = app.client.draft(&d).map(|x| x.text.clone());
+        assert_eq!(draft.as_deref(), Some("Original unsent draft"));
+        let parser = threads::parser();
+        let section = crate::commander::sidebar_sections(&app).into_iter().find(|s| s.rows.iter().any(|r| r.key == parser)).expect("listed").id;
+        let row = egui::Id::unique(("row", section.as_str(), parser.to_string()));
+        ctx.memory_mut(|m| m.request_focus(row));
+        keys(&ctx, &mut app, vec![]);
+        keys(&ctx, &mut app, vec![press(Key::F10, Modifiers::SHIFT)]);
+        keys(&ctx, &mut app, vec![press(Key::End, Modifiers::NONE)]);
+        keys(&ctx, &mut app, vec![press(Key::Enter, Modifiers::NONE)]);
+        assert!(app.ui.delete.is_some(), "Delete is open (not yet painted)");
+        let handshake = threads::handshake();
+        let other = crate::commander::sidebar_sections(&app).into_iter().find(|s| s.rows.iter().any(|r| r.key == handshake)).expect("listed").id;
+        let other_row = egui::Id::unique(("row", other.as_str(), handshake.to_string()));
+        keys(&ctx, &mut app, vec![
+            assistive(other_row, egui::accesskit::Action::Click, None),
+            assistive(composer, egui::accesskit::Action::SetValue, Some("Late value")),
+            press(Key::F2, Modifiers::NONE),
+        ]);
+        keys(&ctx, &mut app, vec![]);
+        assert_eq!(app.client.state.selected_thread(), Some(&fix), "the thread is unchanged");
+        assert_eq!(app.client.draft(&d).map(|x| x.text.clone()), draft, "the draft is unchanged");
+        assert!(app.ui.delete.is_some() && app.ui.rename.is_none(), "Delete open, nothing else");
+    }
+
+    /// A terminal session on `key` with a multi-line paste waiting for its question.
+    fn pending_paste(app: &mut YaacApp, key: &ThreadKey) -> u64 {
+        let sid = app.browsers.terms.insert(key, None, "/work".into());
+        app.browsers.terms.detach_demo(sid);
+        app.browsers.terms.get_mut(sid).unwrap().paste_confirm = Some("ls\nrm -rf build\n".into());
+        sid
+    }
+
+    /// Review 2, round 7: a pending dialog off screen does not weaken another's opening pass.
+    /// A terminal tab on the parser thread waits on its paste question while fix is selected;
+    /// Delete opens from its row menu, and the very next input carries a Click on another
+    /// row, a SetValue on the composer and F2: nothing changes, and the paste stays pending.
+    #[test]
+    fn a_hidden_pending_dialog_does_not_weaken_an_opening() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = demo_app(&ctx);
+        let fix = threads::fix();
+        let parser = threads::parser();
+        let sid = pending_paste(&mut app, &parser);
+        let tab = app.browsers.insert(&parser);
+        app.browsers.tab_mut(&parser, tab).unwrap().kind = crate::file_pane::TabKind::Terminal(sid);
+        app.apply(vec![Action::Open(fix.clone())]);
+        keys(&ctx, &mut app, vec![]);
+        let d = DraftRef::Thread(fix.clone());
+        let composer = crate::composer::composer_id(&d);
+        ctx.memory_mut(|m| m.request_focus(composer));
+        keys(&ctx, &mut app, vec![]);
+        keys(&ctx, &mut app, vec![egui::Event::Text("Original unsent draft".into())]);
+        let draft = app.client.draft(&d).map(|x| x.text.clone());
+        assert_eq!(draft.as_deref(), Some("Original unsent draft"), "the hidden question leaves the keyboard to the window");
+        let section = crate::commander::sidebar_sections(&app).into_iter().find(|s| s.rows.iter().any(|r| r.key == parser)).expect("listed").id;
+        let row = egui::Id::unique(("row", section.as_str(), parser.to_string()));
+        ctx.memory_mut(|m| m.request_focus(row));
+        keys(&ctx, &mut app, vec![]);
+        keys(&ctx, &mut app, vec![press(Key::F10, Modifiers::SHIFT)]);
+        keys(&ctx, &mut app, vec![press(Key::End, Modifiers::NONE)]);
+        keys(&ctx, &mut app, vec![press(Key::Enter, Modifiers::NONE)]);
+        assert!(app.ui.delete.is_some(), "Delete is open (not yet painted)");
+        let handshake = threads::handshake();
+        let other = crate::commander::sidebar_sections(&app).into_iter().find(|s| s.rows.iter().any(|r| r.key == handshake)).expect("listed").id;
+        let other_row = egui::Id::unique(("row", other.as_str(), handshake.to_string()));
+        keys(&ctx, &mut app, vec![
+            assistive(other_row, egui::accesskit::Action::Click, None),
+            assistive(composer, egui::accesskit::Action::SetValue, Some("Late value")),
+            press(Key::F2, Modifiers::NONE),
+        ]);
+        keys(&ctx, &mut app, vec![]);
+        assert_eq!(app.client.state.selected_thread(), Some(&fix), "the thread is unchanged");
+        assert_eq!(app.client.draft(&d).map(|x| x.text.clone()), draft, "the draft is unchanged");
+        assert!(app.ui.delete.is_some() && app.ui.rename.is_none(), "Delete open, nothing else");
+        assert!(app.browsers.terms.asks_paste(sid), "the hidden paste is still pending");
+    }
+
+    /// Review 2, round 7: a pending dialog off screen leaves the window its keyboard. The
+    /// parser thread's terminal tab waits on its paste question while fix is selected: typing
+    /// reaches the composer, Ctrl+Space opens the Commander, and an assistive SetValue reaches
+    /// the sidebar search.
+    #[test]
+    fn a_hidden_pending_dialog_leaves_the_keyboard_to_the_window() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = demo_app(&ctx);
+        let fix = threads::fix();
+        let parser = threads::parser();
+        let sid = pending_paste(&mut app, &parser);
+        let tab = app.browsers.insert(&parser);
+        app.browsers.tab_mut(&parser, tab).unwrap().kind = crate::file_pane::TabKind::Terminal(sid);
+        app.apply(vec![Action::Open(fix.clone())]);
+        keys(&ctx, &mut app, vec![]);
+        let d = DraftRef::Thread(fix);
+        ctx.memory_mut(|m| m.request_focus(crate::composer::composer_id(&d)));
+        keys(&ctx, &mut app, vec![]);
+        keys(&ctx, &mut app, vec![egui::Event::Text("typed".into())]);
+        assert_eq!(app.client.draft(&d).map(|x| x.text.clone()).as_deref(), Some("typed"), "the composer has the keys");
+        keys(&ctx, &mut app, vec![assistive(crate::sidebar::search_field_id(), egui::accesskit::Action::SetValue, Some("bill"))]);
+        assert_eq!(app.ui.search, "bill", "assistive actions reach the window");
+        keys(&ctx, &mut app, vec![press(Key::Space, CTRL)]);
+        assert!(app.ui.commander.is_some(), "and its shortcuts");
+        assert!(app.browsers.terms.asks_paste(sid), "the paste still waits, off screen");
+    }
+
+    /// Review 2, round 7: a pending dialog that comes on screen owns the input from the pass
+    /// its pane appears in. Fix's terminal panel is closed with a paste waiting; one batch
+    /// opens the panel (Ctrl+`) and types "x": the shell gets nothing, the composer nothing,
+    /// and the paste question is shown.
+    #[test]
+    fn a_pending_dialog_owns_the_input_from_the_pass_its_pane_appears() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        let fix = threads::fix();
+        let sid = pending_paste(&mut app, &fix);
+        with_terminals(&mut app, &fix);
+        app.browsers.terms.panels.insert(fix.clone(), crate::terminal::Panel { tabs: vec![sid], active: sid, open: false, maximised: false });
+        app.apply(vec![Action::Open(fix.clone())]);
+        keys(&ctx, &mut app, vec![]);
+        let d = DraftRef::Thread(fix.clone());
+        let composer = crate::composer::composer_id(&d);
+        ctx.memory_mut(|m| m.request_focus(composer));
+        keys(&ctx, &mut app, vec![]);
+        // Hidden, it leaves the keyboard to the window.
+        keys(&ctx, &mut app, vec![egui::Event::Text("ok".into())]);
+        assert_eq!(app.client.draft(&d).map(|x| x.text.clone()).as_deref(), Some("ok"));
+        let typed_before = app.browsers.terms.get(sid).unwrap().last_key;
+        keys(&ctx, &mut app, vec![press(Key::Backtick, CTRL), egui::Event::Text("x".into())]);
+        keys(&ctx, &mut app, vec![]);
+        assert!(app.browsers.terms.panel_open(&fix), "the panel is open");
+        assert_eq!(app.browsers.terms.get(sid).unwrap().last_key, typed_before, "the shell got no key");
+        assert_eq!(app.client.draft(&d).map(|x| x.text.clone()).as_deref(), Some("ok"), "nor the composer");
+        assert!(app.browsers.terms.asks_paste(sid), "the paste still waits on its question");
+        assert!(crate::ux_dialog::part_rect(&ctx, "paste", "title").is_some(), "the question is shown");
+        assert!(ctx.memory(|m| m.focused()).is_some_and(|f| f == egui::Id::unique(("ux-dialog", "paste")).with("action.cancel")), "and has the focus");
+    }
+
+    /// The machine of `key` offers terminals (the terminal toggle's own condition).
+    fn with_terminals(app: &mut YaacApp, key: &ThreadKey) {
+        for t in app.client.state.targets.iter_mut().filter(|t| t.entry.id == key.target) {
+            t.entry.state.daemon = Some(yaac_protocol::attach::DaemonSummary {
+                build: "test".into(),
+                older: false,
+                schema_hash_matches: true,
+                can_update: false,
+                port_forward: false,
+                file_view: false,
+                terminal: true,
+                budget_time_limit: false,
+                terminal_unavailable_reason: None,
+            });
+        }
+    }
+
+    /// One frame of raw `events` through the window (and its input hook).
+    fn raw(ctx: &egui::Context, app: &mut YaacApp, events: Vec<egui::Event>) {
+        window_frame(ctx, app, egui::RawInput { screen_rect: screen(), events, ..Default::default() });
+    }
+
+    fn button(at: egui::Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE }
+    }
+
+    /// Fix selected with its terminal panel closed and a paste waiting on its question; the
+    /// composer holds "ok". Returns the session and where the composer's terminal button is.
+    fn hidden_paste_on_fix(ctx: &egui::Context, app: &mut YaacApp) -> (u64, egui::Pos2) {
+        crate::anchors::enable(true);
+        let fix = threads::fix();
+        with_terminals(app, &fix);
+        let sid = pending_paste(app, &fix);
+        app.browsers.terms.panels.insert(fix.clone(), crate::terminal::Panel { tabs: vec![sid], active: sid, open: false, maximised: false });
+        app.apply(vec![Action::Open(fix.clone())]);
+        keys(ctx, app, vec![]);
+        let d = DraftRef::Thread(fix);
+        ctx.memory_mut(|m| m.request_focus(crate::composer::composer_id(&d)));
+        keys(ctx, app, vec![]);
+        keys(ctx, app, vec![egui::Event::Text("ok".into())]);
+        keys(ctx, app, vec![]);
+        let at = crate::anchors::snapshot(ctx).get("composer.controls.terminal").map(|a| a.visual.center()).expect("the terminal button is drawn");
+        (sid, at)
+    }
+
+    fn paste_cancel_focused(ctx: &egui::Context) -> bool {
+        ctx.memory(|m| m.focused()) == Some(egui::Id::unique(("ux-dialog", "paste")).with("action.cancel"))
+    }
+
+    /// Review 2, round 8: a click takes effect before the input after it in the same batch.
+    /// With a paste pending on fix's closed panel, the composer's terminal button is pressed;
+    /// its release comes with Ctrl+Down (then, separately, with Ctrl+Space) in one batch. The
+    /// panel opens on fix, the thread stays, no Commander opens, and the question has Cancel.
+    #[test]
+    fn a_shortcut_after_a_revealing_click_is_the_dialogs() {
+        for chord in [press(Key::ArrowDown, CTRL), press(Key::Space, CTRL)] {
+            let ctx = egui::Context::default();
+            let mut app = demo_app(&ctx);
+            let (sid, at) = hidden_paste_on_fix(&ctx, &mut app);
+            let fix = threads::fix();
+            raw(&ctx, &mut app, vec![egui::Event::PointerMoved(at), button(at, true)]);
+            raw(&ctx, &mut app, vec![button(at, false), chord.clone()]);
+            raw(&ctx, &mut app, vec![]);
+            assert!(app.browsers.terms.panel_open(&fix), "the panel opened on fix");
+            assert_eq!(app.client.state.selected_thread(), Some(&fix), "the thread stays ({chord:?})");
+            assert!(app.ui.commander.is_none(), "no Commander ({chord:?})");
+            assert!(app.browsers.terms.asks_paste(sid) && paste_cancel_focused(&ctx), "the question has Cancel ({chord:?})");
+        }
+    }
+
+    /// Review 2, round 8: the release with a plain "x" in one batch: neither the composer nor
+    /// the shell gets it, and the question's first paint already has Cancel focused.
+    #[test]
+    fn a_key_after_a_revealing_click_reaches_neither_composer_nor_shell() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        let (sid, at) = hidden_paste_on_fix(&ctx, &mut app);
+        let fix = threads::fix();
+        let d = DraftRef::Thread(fix.clone());
+        let typed_before = app.browsers.terms.get(sid).unwrap().last_key;
+        raw(&ctx, &mut app, vec![egui::Event::PointerMoved(at), button(at, true)]);
+        raw(&ctx, &mut app, vec![button(at, false), egui::Event::Text("x".into())]);
+        assert!(app.browsers.terms.panel_open(&fix), "the click opened the panel");
+        // The next frame: the question's first paint.
+        assert!(crate::ux_dialog::part_rect(&ctx, "paste", "title").is_none(), "not painted yet");
+        raw(&ctx, &mut app, vec![]);
+        assert!(crate::ux_dialog::part_rect(&ctx, "paste", "title").is_some(), "painted");
+        assert!(paste_cancel_focused(&ctx), "with Cancel focused on its first paint");
+        assert_eq!(app.client.draft(&d).map(|x| x.text.clone()).as_deref(), Some("ok"), "the composer got nothing");
+        assert_eq!(app.browsers.terms.get(sid).unwrap().last_key, typed_before, "nor the shell");
+    }
+
+    /// Review 2, round 8: a dialog opened by a pointer (the row menu's Delete…, clicked) owns
+    /// the key that came with the click's release: Ctrl+Down does not switch the thread.
+    #[test]
+    fn a_key_after_a_click_that_opens_a_dialog_is_the_dialogs() {
+        let ctx = egui::Context::default();
+        crate::anchors::enable(true);
+        let mut app = demo_app(&ctx);
+        let fix = threads::fix();
+        app.apply(vec![Action::Open(fix.clone())]);
+        keys(&ctx, &mut app, vec![]);
+        let parser = threads::parser();
+        click_row(&ctx, &mut app, &parser, egui::PointerButton::Secondary, Modifiers::NONE);
+        raw(&ctx, &mut app, vec![]);
+        let at = crate::anchors::snapshot(&ctx).get("menu.item.delete").map(|a| a.visual.center()).expect("the row menu's Delete…");
+        raw(&ctx, &mut app, vec![egui::Event::PointerMoved(at), button(at, true)]);
+        raw(&ctx, &mut app, vec![button(at, false), press(Key::ArrowDown, CTRL), press(Key::F2, Modifiers::NONE)]);
+        raw(&ctx, &mut app, vec![]);
+        assert!(app.ui.delete.is_some(), "Delete… opened its confirmation");
+        assert_eq!(app.client.state.selected_thread(), Some(&fix), "the thread stays");
+        assert!(app.ui.rename.is_none(), "F2 did nothing under it");
+        assert!(dialog_focus(&ctx, "delete", "action.cancel"), "Delete has Cancel");
+    }
+
+    /// Review 2, round 8: ordinary typing after a click in the same batch still reaches its
+    /// field — one frame later, in order.
+    #[test]
+    fn typing_after_a_click_in_one_batch_reaches_its_field_in_order() {
+        let ctx = egui::Context::default();
+        crate::anchors::enable(true);
+        let mut app = demo_app(&ctx);
+        let fix = threads::fix();
+        app.apply(vec![Action::Open(fix.clone())]);
+        keys(&ctx, &mut app, vec![]);
+        keys(&ctx, &mut app, vec![]);
+        let d = DraftRef::Thread(fix);
+        let at = ctx.read_response(crate::composer::composer_id(&d)).map(|r| r.rect.center()).expect("the composer");
+        raw(&ctx, &mut app, vec![egui::Event::PointerMoved(at), button(at, true)]);
+        raw(&ctx, &mut app, vec![button(at, false), egui::Event::Text("a".into()), egui::Event::Text("b".into()), egui::Event::Text("c".into())]);
+        assert!(app.client.draft(&d).is_none_or(|x| x.text.is_empty()), "not yet: the click takes effect first");
+        raw(&ctx, &mut app, vec![egui::Event::Text("d".into())]);
+        assert_eq!(app.client.draft(&d).map(|x| x.text.clone()).as_deref(), Some("abcd"), "one frame later, in order");
+    }
+
+    /// Review 2, round 6: the pass a dialog closes in is still its own. One batch with Esc (it
+    /// closes Delete), a Click on a row under it, Ctrl+Space and F2: only Esc acts.
+    #[test]
+    fn the_batch_that_closes_a_dialog_reaches_nothing_under_it() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = demo_app(&ctx);
+        let fix = threads::fix();
+        app.apply(vec![Action::Open(fix.clone()), Action::OpenDelete(threads::users())]);
+        keys(&ctx, &mut app, vec![]);
+        keys(&ctx, &mut app, vec![]);
+        let parser = threads::parser();
+        let section = crate::commander::sidebar_sections(&app).into_iter().find(|s| s.rows.iter().any(|r| r.key == parser)).expect("listed").id;
+        let row = egui::Id::unique(("row", section.as_str(), parser.to_string()));
+        keys(&ctx, &mut app, vec![
+            press(Key::Escape, Modifiers::NONE),
+            assistive(row, egui::accesskit::Action::Click, None),
+            press(Key::Space, CTRL),
+            press(Key::F2, Modifiers::NONE),
+        ]);
+        keys(&ctx, &mut app, vec![]);
+        assert!(app.ui.delete.is_none(), "Esc closed Delete");
+        assert_eq!(app.client.state.selected_thread(), Some(&fix), "the row was not clicked");
+        assert!(app.ui.commander.is_none() && app.ui.rename.is_none(), "no shortcut acted");
+    }
+
+    /// Review 2, round 5: with Mute's calendar open, an assistive action under the dialog is
+    /// dropped (the calendar stays open); one on a dialog control outside the calendar does
+    /// what a click there does — it acts on the control and closes the calendar.
+    #[test]
+    fn assistive_actions_with_the_calendar_open_follow_the_pointer() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = demo_app(&ctx);
+        app.apply(vec![Action::Open(threads::fix()), Action::OpenMute(threads::billing(), false)]);
+        if let Some(d) = app.ui.mute.as_mut() {
+            d.choose("kind", yaac_core::mute::KIND_UNTIL);
+            d.toggle_calendar();
+        }
+        for _ in 0..3 {
+            keys(&ctx, &mut app, vec![]);
+        }
+        assert!(app.ui.mute.as_ref().is_some_and(|d| d.calendar_open));
+        let parser = threads::parser();
+        let section = crate::commander::sidebar_sections(&app).into_iter().find(|s| s.rows.iter().any(|r| r.key == parser)).expect("listed").id;
+        let row = egui::Id::unique(("row", section.as_str(), parser.to_string()));
+        let selected = app.client.state.selected_thread().cloned();
+        keys(&ctx, &mut app, vec![assistive(row, egui::accesskit::Action::Click, None)]);
+        keys(&ctx, &mut app, vec![]);
+        assert_eq!(app.client.state.selected_thread().cloned(), selected, "under the dialog: dropped");
+        assert!(app.ui.mute.as_ref().is_some_and(|d| d.calendar_open), "the calendar stays open");
+        // The time field, outside the calendar: it takes the value, the calendar closes.
+        let time = egui::Id::unique(("ux-dialog", "mute")).with("field.time");
+        keys(&ctx, &mut app, vec![assistive(time, egui::accesskit::Action::SetValue, Some("09:15"))]);
+        keys(&ctx, &mut app, vec![]);
+        let d = app.ui.mute.as_ref().expect("the dialog stays open");
+        assert!(!d.calendar_open, "the calendar closed");
+        assert_eq!(d.time, "09:15", "the field took the value");
+    }
+
     /// Review 2, round 3, item 2: an integrator dialog with five buttons of its own wraps its
     /// footer — rows 8 apart, in order (primary first, Dismiss and Later last), every button
     /// whole inside the card and as wide as its text — in the usual window and at the smallest.
@@ -4539,7 +5128,9 @@ pub(crate) mod tests {
     }
 
     /// One frame of the whole window (`App::ui`), headless.
-    pub(crate) fn window_frame(ctx: &egui::Context, app: &mut YaacApp, input: egui::RawInput) {
+    pub(crate) fn window_frame(ctx: &egui::Context, app: &mut YaacApp, mut input: egui::RawInput) {
+        // As the window does: the input passes the app's hook first (`order_input`).
+        eframe::App::raw_input_hook(app, ctx, &mut input);
         let mut frame = eframe::Frame::_new_kittest();
         let mut out = ctx.run_ui(input, |ui| eframe::App::ui(app, ui, &mut frame));
         out.textures_delta.clear();

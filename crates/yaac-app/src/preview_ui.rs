@@ -30,6 +30,17 @@ pub(crate) struct Renderer {
 }
 
 impl Renderer {
+    /// Whether the page of tab `id` asks one of its own dialogs (alert, confirm, prompt).
+    pub(crate) fn page_dialog(&self, id: u64) -> bool {
+        #[cfg(feature = "preview")]
+        return self.pages.get(&id).is_some_and(|p| p.dialog().is_some());
+        #[cfg(not(feature = "preview"))]
+        {
+            let _ = id;
+            false
+        }
+    }
+
     pub(crate) fn sync(&mut self, browsers: &Browsers, visible: Option<&ThreadKey>) {
         let keep = |id: &u64| {
             browsers
@@ -222,6 +233,49 @@ fn tab_switch_overlay(ctx: &egui::Context, app: &YaacApp, key: &ThreadKey) {
                 });
             });
         });
+}
+
+/// What of the selected thread's panes is drawn this pass — the one rule [`layout`] and
+/// `thread::show` lay them out by, asked again by the painters of the panes' own dialogs and
+/// by the keyboard gate (`crate::app::Modal`), so the gate owns the input exactly when one of
+/// those dialogs paints.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct OnScreen {
+    /// The side pane's active tab (its id and whether it is a page or a terminal), unless a
+    /// full-screen chat covers the pane.
+    pub tab: Option<(u64, Option<u64>)>,
+    /// The terminal panel's active session, when the thread body (and the panel) is drawn.
+    pub panel: Option<u64>,
+}
+
+pub(crate) fn on_screen(app: &YaacApp) -> OnScreen {
+    let yaac_core::state::Selection::Thread(key) = &app.client.state.selection else { return OnScreen::default() };
+    if app.surface() != crate::app::Surface::Shell {
+        return OnScreen::default();
+    }
+    let area = app.browsers.areas.get(key);
+    // The pane: not while the chat is shown full screen over it.
+    let tab = area.filter(|a| !(a.tabs_full_screen() && a.chat)).and_then(|a| a.tabs.iter().find(|t| t.id == a.active)).map(|t| {
+        let terminal = if let TabKind::Terminal(sid) = t.kind { Some(sid) } else { None };
+        (t.id, terminal)
+    });
+    // The thread body (with the panel under the composer): no pane, or a pane beside the chat,
+    // or the chat full screen — not a full-screen pane.
+    let body = area.is_none_or(|a| !a.tabs_full_screen() || a.chat);
+    let panel = body.then(|| app.browsers.terms.panel(key).filter(|p| p.open && !p.tabs.is_empty()).map(|p| p.active)).flatten();
+    OnScreen { tab, panel }
+}
+
+/// Whether terminal `session` is drawn this pass ([`on_screen`]).
+pub(crate) fn terminal_on_screen(app: &YaacApp, session: u64) -> bool {
+    let s = on_screen(app);
+    s.panel == Some(session) || s.tab.is_some_and(|(_, t)| t == Some(session))
+}
+
+/// Whether the page of tab `id` is drawn this pass ([`on_screen`]).
+#[cfg_attr(not(feature = "preview"), allow(dead_code, reason = "the page painter is the preview feature's"))]
+pub(crate) fn page_on_screen(app: &YaacApp, id: u64) -> bool {
+    on_screen(app).tab.is_some_and(|(t, terminal)| t == id && terminal.is_none())
 }
 
 /// Draw the side pane and return the chat rectangle: the left of the split, the area under
@@ -1452,6 +1506,8 @@ fn page_ui(ui: &mut egui::Ui, app: &mut YaacApp, key: &ThreadKey, id: u64) {
             yaac_preview::Preview::from_tab(handle, &tab.url, ui.ctx()),
         );
     }
+    // The page's dialog paints by the rule the keyboard gate asks (`page_on_screen`).
+    let on = page_on_screen(app, id);
     if let Some(p) = app.preview_ui.pages.get_mut(&id) {
         p.devtools_title = format!(
             "DevTools · {} · {}",
@@ -1462,7 +1518,7 @@ fn page_ui(ui: &mut egui::Ui, app: &mut YaacApp, key: &ThreadKey, id: u64) {
         let frame = p.ui(ui);
         app.preview_ui.page_focus = Some(frame.id);
         // The page's own dialog (alert, confirm, prompt) on the window's dialog host.
-        if let Some((kind, message, text)) = p.dialog() {
+        if let Some((kind, message, text)) = p.dialog().filter(|_| on) {
             let origin = p.state.url.split("://").nth(1).and_then(|r| r.split('/').next()).unwrap_or_default().to_owned();
             let view = yaac_core::dialog_view::page_dialog(kind, &origin, message, text);
             for e in crate::ux_dialog::show(ui.ctx(), &app.p, &view) {

@@ -1197,6 +1197,7 @@ pub(crate) fn show_with(ctx: &egui::Context, p: &Palette, v: &DialogView, mut em
     // Opened from a menu's row (gone with the menu): the menu's trigger is the opener.
     let trigger = ctx.data(|d| d.get_temp::<(Id, u64)>(menu_trigger_key())).filter(|(_, at)| at + 2 >= pass).map(|(t, _)| t);
     let opening = opening_focus(ctx, v, base);
+    let mut continued = false;
     // An embedded region tells its controls once it has drawn: until then the opening focus is
     // not settled (it may be one of them).
     let measured = v.body.iter().all(|b| match b {
@@ -1218,6 +1219,7 @@ pub(crate) fn show_with(ctx: &egui::Context, p: &Palette, v: &DialogView, mut em
             }
         };
         let o = &mut open[i];
+        continued = !fresh && o.last + 1 == pass;
         o.last = pass;
         // Still opening: the target may have moved (an embedded region told its controls).
         if o.want.is_some() && !tabbed {
@@ -1236,12 +1238,24 @@ pub(crate) fn show_with(ctx: &egui::Context, p: &Palette, v: &DialogView, mut em
         }
         o.want
     });
+    if continued {
+        ctx.data_mut(|d| {
+            let c = d.get_temp_mut_or_default::<(u64, Vec<String>)>(continued_key());
+            if c.0 != pass {
+                *c = (pass, Vec::new());
+            }
+            c.1.push(v.id.clone());
+        });
+    }
     if let Some(w) = want {
         ctx.memory_mut(|m| m.request_focus(w));
     }
     if fresh {
         // A menu left open behind it closes (it would draw over the scrim).
         egui::Popup::close_all(ctx);
+        // egui sizes a new area invisibly: draw the frame again at once, so the dialog's
+        // first paint already has its opening focus.
+        ctx.request_discard("a dialog opened: its first paint has its focus");
     }
     // Tab and Shift+Tab move through the dialog's parts in the descriptor's order (the same in
     // every renderer), wrapping at both ends; nothing behind the dialog takes the focus.
@@ -1407,6 +1421,22 @@ fn gated(e: &egui::Event) -> bool {
     }
 }
 
+/// The layer of the widget assistive technology addresses as `node`, as laid out in the last
+/// pass (or this one so far): `None` for a node no widget has now — one published earlier.
+pub(crate) fn node_layer(ctx: &egui::Context, node: egui::accesskit::NodeId) -> Option<egui::LayerId> {
+    ctx.viewport(|v| {
+        [&v.prev_pass.widgets, &v.this_pass.widgets]
+            .into_iter()
+            .find_map(|w| w.layers().find_map(|(layer, rects)| rects.iter().any(|r| r.id.accesskit_id() == node).then_some(*layer)))
+    })
+}
+
+/// Whether an assistive action on `node` reaches it while a dialog is open: by the pointer's
+/// rule, only on the modal layer or above it (the dialog, a menu or the calendar it opened).
+fn reaches(ctx: &egui::Context, node: egui::accesskit::NodeId) -> bool {
+    node_layer(ctx, node).is_some_and(|layer| ctx.memory(|m| m.is_above_modal_layer(layer)))
+}
+
 /// The gate's allow-list: the paste chord still reaches the window's paste dispatcher, which
 /// reads the clipboard for a dialog's field only (it attaches nothing to a composer while a
 /// dialog is open); the text comes back as a paste event — held, and given to the dialog.
@@ -1416,6 +1446,36 @@ fn is_paste_chord(e: &egui::Event) -> bool {
         || matches!(e, egui::Event::Key { key: egui::Key::Insert, modifiers, .. } if modifiers.shift)
 }
 
+/// The window's widgets under an open dialog are hidden from assistive technology this pass:
+/// the dialog (and what it opens above it) is the only part offered. The pass's own dialog
+/// node marks the modality; this takes the rest out of the tree.
+fn hide_under(ctx: &egui::Context) {
+    let under: Vec<Id> = ctx.viewport(|v| {
+        v.this_pass.widgets.layers().flat_map(|(_, rects)| rects.iter().map(|r| (r.id, r.layer_id))).collect::<Vec<_>>()
+    })
+    .into_iter()
+    .filter(|(id, layer)| ctx.has_accesskit_node(*id) && !ctx.memory(|m| m.is_above_modal_layer(*layer)))
+    .map(|(id, _)| id)
+    .collect();
+    for id in under {
+        ctx.accesskit_node_builder(id, egui::accesskit::Node::set_hidden);
+    }
+}
+
+/// What the gate decided in a pass: the dialogs that paint in it (by host id, from the app's
+/// dialog state and each one's paint condition, [`crate::app::Modal`]) and whether it held
+/// the input.
+#[derive(Clone, Default)]
+struct Gate {
+    pass: u64,
+    requested: Vec<String>,
+    open: bool,
+}
+
+fn gate_key() -> Id {
+    Id::unique("ux-dialog-gate")
+}
+
 /// What the gate held, for the pass that held it: each event with its place in the input.
 #[derive(Clone, Default)]
 struct Held {
@@ -1423,18 +1483,42 @@ struct Held {
     events: Vec<(usize, egui::Event)>,
 }
 
-/// **The one gate for the keyboard while a dialog is open.** Called once, first thing in the
-/// window's frame: if a dialog is open, every input event that is not the pointer's leaves the
-/// input ([`gated`]), held for the dialog. Nothing drawn before or around the dialog can read
+/// **The one gate for the keyboard while a dialog is open.** Called first thing in the
+/// window's frame with the dialogs that paint in it (`requested`, by host id): when there is
+/// one, every input event that is not the pointer's leaves the input ([`gated`]), held for the
+/// dialog — from the pass its opening takes effect, before its first paint, to the pass it
+/// closes in. Called again after the window's shortcuts (one may bring a dialog on screen):
+/// from there the rest of the pass's input is held. Nothing drawn before or around the dialog can read
 /// or consume one it never sees — no shortcut, no selection, no shell handler, whether or not
 /// it checks for a dialog. The dialog drawn in this pass takes them back ([`claim_keys`]).
 /// Held events belong to this pass: what no dialog claims is dropped at its end
 /// ([`end_pass`]) — never replayed into a later pass or a later dialog.
-pub(crate) fn hold_keys(ctx: &egui::Context) {
+pub(crate) fn hold_keys(ctx: &egui::Context, requested: &[String]) {
     let pass = ctx.cumulative_pass_nr();
-    ctx.data_mut(|d| d.remove::<Held>(held_key()));
-    if !any_open(ctx) {
+    let prior = ctx.data(|d| d.get_temp::<Gate>(gate_key())).filter(|g| g.pass == pass);
+    if prior.is_none() {
+        ctx.data_mut(|d| d.remove::<Held>(held_key()));
+    }
+    let mut all = prior.as_ref().map(|g| g.requested.clone()).unwrap_or_default();
+    all.extend(requested.iter().filter(|r| !all.contains(r)).cloned().collect::<Vec<_>>());
+    let held_already = prior.as_ref().is_some_and(|g| g.open);
+    // A dialog owns the input exactly while one paints: no memory of earlier passes — a hidden
+    // pending dialog neither takes the window's keyboard nor delays another's opening.
+    let open = !all.is_empty();
+    ctx.data_mut(|d| d.insert_temp(gate_key(), Gate { pass, requested: all, open }));
+    if !open || held_already {
         return;
+    }
+    // Assistive actions are scoped to the dialog, as the pointer is: one addressed to a node
+    // under it — or to a node no widget has any more — is dropped. In the pass a dialog opens
+    // nothing of it is drawn yet: every one is dropped.
+    let modal_known = ctx.memory(|m| m.top_modal_layer().is_some());
+    let targets: Vec<egui::accesskit::NodeId> = ctx.input(|i| {
+        i.events.iter().filter_map(|e| if let egui::Event::AccessKitActionRequest(r) = e { Some(r.target_node) } else { None }).collect()
+    });
+    let refused: Vec<egui::accesskit::NodeId> = targets.into_iter().filter(|n| !modal_known || !reaches(ctx, *n)).collect();
+    if !refused.is_empty() {
+        ctx.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::AccessKitActionRequest(r) if refused.contains(&r.target_node))));
     }
     let events: Vec<(usize, egui::Event)> = ctx.input_mut(|i| {
         let mut held = Vec::new();
@@ -1483,6 +1567,10 @@ pub(crate) fn note_menu_choice(ctx: &egui::Context, trigger: Id) {
     ctx.data_mut(|d| d.insert_temp(menu_trigger_key(), (trigger, pass)));
 }
 
+fn continued_key() -> Id {
+    Id::unique("ux-dialog-continued")
+}
+
 fn menu_trigger_key() -> Id {
     Id::unique("ux-dialog-menu-trigger")
 }
@@ -1494,6 +1582,24 @@ pub(crate) fn end_pass(ctx: &egui::Context) {
     let pass = ctx.cumulative_pass_nr();
     // What the gate held and no dialog claimed is dropped: it belonged to this pass.
     ctx.data_mut(|d| d.remove::<Held>(held_key()));
+    let shown = ctx.data(|d| d.get_temp::<Open>(open_key())).is_some_and(|o| o.iter().any(|o| o.last == pass));
+    let gate = ctx.data(|d| d.get_temp::<Gate>(gate_key())).filter(|g| g.pass == pass);
+    if shown || gate.as_ref().is_some_and(|g| g.open) {
+        // The input the dialog had (also a batch that closed it) is its own: nothing drawn
+        // after it this pass reads it.
+        ctx.input_mut(|i| i.events.retain(|e| !gated(e) && !matches!(e, egui::Event::AccessKitActionRequest(_))));
+    }
+    if shown {
+        hide_under(ctx);
+    }
+    // A dialog painted in this pass and the one before was open at this pass's start: the
+    // gate must have known it — a dialog `Modal` does not name would get no opening frame.
+    let continued = ctx.data(|d| d.get_temp::<(u64, Vec<String>)>(continued_key())).filter(|c| c.0 == pass).map(|c| c.1).unwrap_or_default();
+    if let Some(g) = &gate {
+        for id in &continued {
+            debug_assert!(g.requested.contains(id), "dialog {id:?} is painted but crate::app::Modal did not request it at the gate");
+        }
+    }
     let closed: Vec<Option<Id>> = ctx.data_mut(|d| {
         let open = d.get_temp_mut_or_default::<Open>(open_key());
         let (gone, kept): (Vec<_>, Vec<_>) = std::mem::take(open).into_iter().partition(|o| o.last < pass);
@@ -1541,12 +1647,12 @@ mod tests {
             egui::Event::Paste("p".into()),
             egui::Event::PasteImage(image),
             egui::Event::MiddleClickPaste { pos: pos2(10.0, 10.0), text: "m".into() },
-            chord.clone(),
+            chord,
         ];
         let kind = |e: &egui::Event| format!("{e:?}").chars().take_while(|c| c.is_alphanumeric()).collect::<String>();
         let (mut seen, mut back) = (Vec::new(), Vec::new());
         ctx.run_ui(input(events.clone()), |ui| {
-            hold_keys(ui.ctx());
+            hold_keys(ui.ctx(), &["gate".to_owned()]);
             seen = ui.input(|i| i.events.iter().map(kind).collect::<Vec<_>>());
             claim_keys(ui.ctx());
             back = ui.input(|i| i.events.iter().map(kind).collect::<Vec<_>>());
@@ -1558,11 +1664,11 @@ mod tests {
         // Held and not claimed in its pass: dropped, not given to the next pass's dialog.
         let mut later = Vec::new();
         ctx.run_ui(input(vec![key(egui::Key::Enter)]), |ui| {
-            hold_keys(ui.ctx());
+            hold_keys(ui.ctx(), &["gate".to_owned()]);
             end_pass(ui.ctx());
         }).textures_delta.clear();
         ctx.run_ui(input(vec![]), |ui| {
-            hold_keys(ui.ctx());
+            hold_keys(ui.ctx(), &[]);
             claim_keys(ui.ctx());
             later = ui.input(|i| i.events.iter().map(kind).collect::<Vec<_>>());
         }).textures_delta.clear();
