@@ -208,6 +208,26 @@ pub mod shell {
     pub const COLUMN_MIN: f32 = 320.0;
 }
 
+/// The footer's Usage and hub button (and the strip's foot): per provider its glyph and one
+/// bar of its tightest limit, the bar's text from 80 % consumed, then the hub mark.
+pub mod usage {
+    /// The provider glyph and the hub mark.
+    pub const GLYPH: f32 = 12.0;
+    /// The bar: five square segments with a gap between them, 24 wide all in.
+    pub const SEGMENTS: u32 = 5;
+    pub const SEGMENT: f32 = 4.0;
+    pub const SEGMENT_GAP: f32 = 1.0;
+    pub const BAR_W: f32 = 24.0;
+    /// Glyph → bar, bar → text, text (or bar) → the next provider or the hub mark.
+    pub const GLYPH_GAP: f32 = 4.0;
+    pub const TEXT_GAP: f32 = 6.0;
+    pub const ITEM_GAP: f32 = 8.0;
+    /// The share consumed from which a bar has its text beside it.
+    pub const TEXT_FROM: u32 = 80;
+    /// The button's padding on each side.
+    pub const PAD: f32 = 4.0;
+}
+
 /// Menus: flat, grouped by section headers, rows of `row::ONE`.
 pub mod menu {
     /// Between the menu's edge and its rows.
@@ -266,6 +286,11 @@ pub fn metrics() -> Value {
         "icons": icon::TABLE.iter().map(|(name, code, _)| ((*name).to_owned(), json!(u32::from(*code)))).collect::<serde_json::Map<String, Value>>(),
         "shell": { "titlebar": shell::TITLEBAR, "columnMax": shell::COLUMN_MAX, "columnMin": shell::COLUMN_MIN },
         "menu": { "pad": menu::PAD, "header": menu::HEADER, "width": menu::WIDTH },
+        "usage": {
+            "glyph": usage::GLYPH, "segments": usage::SEGMENTS, "segment": usage::SEGMENT, "segmentGap": usage::SEGMENT_GAP,
+            "barW": usage::BAR_W, "glyphGap": usage::GLYPH_GAP, "textGap": usage::TEXT_GAP, "itemGap": usage::ITEM_GAP,
+            "textFrom": usage::TEXT_FROM, "pad": usage::PAD,
+        },
     })
 }
 
@@ -292,9 +317,14 @@ mod tests {
     }
 
     #[test]
+    fn the_usage_bar_adds_up() {
+        assert_eq!(usage::BAR_W, usage::SEGMENT * usage::SEGMENTS as f32 + usage::SEGMENT_GAP * (usage::SEGMENTS - 1) as f32);
+    }
+
+    #[test]
     fn the_table_names_every_group() {
         let m = metrics();
-        for key in ["space", "type", "radius", "row", "line", "scroll", "depth", "control", "menu", "shell", "icons", "drawn"] {
+        for key in ["space", "type", "radius", "row", "line", "scroll", "depth", "control", "menu", "shell", "icons", "drawn", "usage"] {
             assert!(m[key].is_object(), "{key}");
         }
         assert_eq!(m["type"]["title"]["size"], 20.0);
