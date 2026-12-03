@@ -14,9 +14,9 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use yaac_core::client::{HubFont, ImportOutcome};
 use yaac_core::prefs::FontPrefs;
 
-pub(crate) const SAMPLE: &str = "Aa Bb · Rotação · 0123";
-pub(crate) const CODE_SAMPLE: &str = "let count = 42;  0 O  1 l";
-pub(crate) const NERD_SAMPLE: &str = "\u{f09b}  \u{e0a0}  \u{f07b}  \u{f120}";
+pub(crate) use yaac_core::settings::appearance::{
+    CODE_SAMPLE, NORMAL_SAMPLE as SAMPLE, SYMBOL_SAMPLE as NERD_SAMPLE,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Role {

@@ -1,4 +1,4 @@
-//! The same miniature chat is drawn in both Appearance grids and in a tool preview.
+//! Custom palettes, import, and the native and tool theme previews.
 use super::{
     app::YaacApp,
     theme::{Palette, ThemeChoice},
@@ -80,7 +80,6 @@ impl Palette {
 
 struct Cached {
     capture: Capture,
-    texture: Option<egui::TextureHandle>,
 }
 
 type Completed = Result<Cached, String>;
@@ -152,16 +151,7 @@ impl Import {
                 result => {
                     let completed = result
                         .unwrap_or_else(|_| Err("Preview renderer stopped.".into()))
-                        .map(|capture| {
-                            let texture = name.starts_with("egui:").then(|| {
-                                ctx.load_texture(
-                                    "theme screenshot",
-                                    capture.image.clone(),
-                                    egui::TextureOptions::LINEAR,
-                                )
-                            });
-                            Cached { capture, texture }
-                        });
+                        .map(|capture| Cached { capture });
                     self.cache.push_back((name, completed));
                 }
             }
@@ -193,41 +183,6 @@ impl Import {
         };
         self.cache.retain(|(name, _)| keep(name));
         self.queued.retain(|(name, _, _)| keep(name));
-    }
-
-    pub(crate) fn card(&self, ui: &mut egui::Ui, theme: &Theme) -> egui::Response {
-        let key = key(&ThemeInput::Custom(theme.clone()), false);
-        let (rect, response) =
-            ui.allocate_exact_size(egui::vec2(264.0, 144.0), egui::Sense::click());
-        if let Some(Ok(cached)) = self.cached(&key)
-            && let Some(texture) = &cached.texture
-        {
-            ui.painter().image(
-                texture.id(),
-                rect,
-                egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
-                Color32::WHITE,
-            );
-        } else {
-            let pending = self.cached(&key).is_none();
-            ui.painter()
-                .rect_filled(rect, 4.0, ui.visuals().faint_bg_color);
-            ui.painter().text(
-                rect.center(),
-                egui::Align2::CENTER_CENTER,
-                if pending {
-                    "Rendering preview…"
-                } else {
-                    "Preview unavailable"
-                },
-                egui::FontId::proportional(13.0),
-                ui.visuals().weak_text_color(),
-            );
-            if let Some(Err(error)) = self.cached(&key) {
-                return response.on_hover_text(error);
-            }
-        }
-        response
     }
 
     pub(crate) fn wpf_card(&self, theme: &Theme, selected: bool) -> Value {
@@ -412,7 +367,7 @@ impl YaacApp {
         }
         let wpf = self.display.in_use.renderer == Renderer::WindowsWpf;
         self.theme_import.prune(&self.ui.themes, wpf);
-        if self.ui.settings && self.ui.settings_page == Page::Appearance {
+        if wpf && self.ui.settings && self.ui.settings_page == Page::Appearance {
             for theme in self.ui.themes.entries.values() {
                 self.theme_import
                     .schedule(ThemeInput::Custom(theme.clone()), wpf, false);

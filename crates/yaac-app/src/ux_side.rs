@@ -1189,6 +1189,11 @@ pub(crate) fn menu_keys(ui: &mut Ui, id: egui::Id, enabled: &[bool], checked: Op
     keys
 }
 
+/// The active row of an open flat menu, including its non-interactive entries.
+pub(crate) fn menu_cursor_index(ctx: &egui::Context, id: egui::Id) -> Option<usize> {
+    ctx.data(|data| data.get_temp::<(Option<usize>, u64)>(id.with("cursor"))).and_then(|(index, _)| index)
+}
+
 /// Keeps a menu's cursor for the next frame.
 pub(crate) fn menu_cursor_store(ui: &Ui, id: egui::Id, cur: Option<usize>) {
     let pass = ui.ctx().cumulative_pass_nr();
@@ -1196,7 +1201,7 @@ pub(crate) fn menu_cursor_store(ui: &Ui, id: egui::Id, cur: Option<usize>) {
 }
 
 /// A single line with symbols in the bundled icon face and the same width limit as text.
-fn menu_text(ui: &Ui, label: &str, font: egui::FontId, color: Color32, max_width: f32) -> Arc<Galley> {
+pub(crate) fn menu_text(ui: &Ui, label: &str, font: egui::FontId, color: Color32, max_width: f32) -> Arc<Galley> {
     let label = if label.chars().any(char::is_control) { yaac_core::message::one_line(label) } else { label.to_owned() };
     let mut job = egui::text::LayoutJob::default();
     job.wrap = egui::text::TextWrapping { max_width: max_width.max(0.0), max_rows: 1, break_anywhere: true, overflow_character: Some('…') };

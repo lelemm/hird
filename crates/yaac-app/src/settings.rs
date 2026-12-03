@@ -11,13 +11,16 @@ use yaac_protocol::attach::SshTransport;
 use yaac_protocol::{InstanceId, ModelId, TargetId};
 
 use crate::app::{Action, Menu, YaacApp};
-use crate::theme::{self, Palette, ThemeChoice, size};
+use crate::theme::{self, Palette, size};
 use crate::{ux, ux_side, widgets};
 
 use crate::anchors::Anchor;
 
+mod appearance;
 mod preferences;
 mod targets;
+
+pub(crate) use preferences::toggle as preference_toggle;
 
 /// The "Add SSH server" panel (screens 14, 22, 15, 16). It owns the password: a zeroised
 /// buffer handed to the backend once, on Connect.
@@ -238,7 +241,7 @@ pub(crate) fn show(ui: &mut egui::Ui, full: egui::Rect, app: &mut YaacApp, actio
                     Page::Targets => targets::show(ui, app, actions),
                     Page::Providers => providers(ui, app, actions),
                     Page::Skills => crate::catalog_settings::show(ui, app),
-                    Page::Appearance => appearance(ui, app, actions),
+                    Page::Appearance => appearance::show(ui, app, actions),
                     Page::Window => preferences::window(ui, app),
                     Page::Android => android(ui, app),
                     Page::Keyboard => crate::keyboard::page(ui, app),
@@ -260,7 +263,7 @@ pub(crate) fn show(ui: &mut egui::Ui, full: egui::Rect, app: &mut YaacApp, actio
     }
 }
 
-fn heading(ui: &mut Ui, p: &Palette, value: &str, font: Type, id: &str) {
+pub(crate) fn heading(ui: &mut Ui, p: &Palette, value: &str, font: Type, id: &str) {
     let width = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(vec2(width, font.line), Sense::hover());
     let painted = single_line(ui, rect, value, font, p.text, false);
@@ -275,7 +278,7 @@ fn heading(ui: &mut Ui, p: &Palette, value: &str, font: Type, id: &str) {
     );
 }
 
-fn single_line(
+pub(crate) fn single_line(
     ui: &Ui,
     rect: Rect,
     value: &str,
@@ -305,7 +308,7 @@ fn single_line(
     }
 }
 
-fn paragraph(ui: &mut Ui, p: &Palette, value: &str, font: Type) -> Response {
+pub(crate) fn paragraph(ui: &mut Ui, p: &Palette, value: &str, font: Type) -> Response {
     ui.add(
         egui::Label::new(egui::RichText::new(value).font(ux::font(font)).color(
             if font == text::CAPTION {
@@ -318,7 +321,7 @@ fn paragraph(ui: &mut Ui, p: &Palette, value: &str, font: Type) -> Response {
     )
 }
 
-fn tip(ui: &Ui, p: &Palette, response: &Response, id: &str, reason: &str, show: bool) {
+pub(crate) fn tip(ui: &Ui, p: &Palette, response: &Response, id: &str, reason: &str, show: bool) {
     if !ui.clip_rect().intersects(response.rect) {
         return;
     }
@@ -728,98 +731,6 @@ fn harness_home(ui: &mut egui::Ui, app: &mut YaacApp, target: &TargetId, row: &y
             }
         });
     }
-}
-
-// ── Appearance and Advanced ─────────────────────────────────────────────────────────────
-
-fn appearance(ui: &mut egui::Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
-    let p = app.p;
-    title_row(ui, "Appearance", |_| {});
-    widgets::heading(ui, "Theme");
-    for (choice, label) in [(ThemeChoice::System, "Follow the system"), (ThemeChoice::Dark, "Dark"), (ThemeChoice::Light, "Light"), (ThemeChoice::Custom, "Custom")] {
-        if ui.radio(app.ui.theme == choice, label).clicked() {
-            actions.push(Action::Theme(choice));
-        }
-    }
-    widgets::heading(ui, "Font size");
-    ui.horizontal(|ui| {
-        if widgets::plain(ui, &p, "Smaller", None).clicked() {
-            app.ui.font_size = (app.ui.font_size - 0.5).max(11.0);
-        }
-        ui.label(format!("{:.1} pt", app.ui.font_size));
-        if widgets::plain(ui, &p, "Larger", None).clicked() {
-            app.ui.font_size = (app.ui.font_size + 0.5).min(18.0);
-        }
-        if (app.ui.font_size - size::UI).abs() > 0.01 && widgets::plain(ui, &p, "Reset", None).clicked() {
-            app.ui.font_size = size::UI;
-        }
-    });
-    ui.label(widgets::secondary("Scales the whole window; agent prose stays the largest text.", &p));
-    widgets::heading(ui, "Fonts");
-    if !app.fonts.catalog_ready {
-        ui.label(widgets::secondary("Loading installed fonts…", &p));
-    }
-    use crate::fonts::{Role, SAMPLE, CODE_SAMPLE, NERD_SAMPLE};
-    for (role, id, label, sample, font) in [
-        (Role::Normal, "normal-font", "Normal font", SAMPLE, theme::ui(size::UI)),
-        (Role::Code, "code-font", "Code font", CODE_SAMPLE, theme::mono(size::MONO)),
-    ] {
-        let current = role.get(&app.ui.fonts);
-        let selected = app.fonts.choices.iter().find(|choice| choice.id == current);
-        ui.label(label);
-        let (choice, import, hover) = ui.horizontal(|ui| {
-            let mut choice = current.to_owned();
-            let mut hover = None;
-            egui::ComboBox::from_id_salt(id).width(235.0).selected_text(selected.map_or("YAAC default", |choice| &choice.label))
-                .show_ui(ui, |ui| {
-                    let mut option = |ui: &mut egui::Ui, key: &str, label: &str| {
-                        let response = ui.selectable_value(&mut choice, key.to_owned(), label);
-                        if response.hovered() {
-                            hover = Some(key.to_owned());
-                            if let Some(preview) = app.fonts.preview_font(role, key, font.size) {
-                                response.on_hover_ui(|ui| {
-                                    ui.label(egui::RichText::new(format!("{sample}\n{NERD_SAMPLE}")).font(preview));
-                                });
-                            }
-                        }
-                    };
-                    option(ui, "", "YAAC default");
-                    for item in &app.fonts.choices { option(ui, &item.id, &item.label); }
-                });
-            (choice, ui.add_enabled(!app.fonts.importing(), egui::Button::new("Import font…")).clicked(), hover)
-        }).inner;
-        if choice != current {
-            role.set(&mut app.ui.fonts, choice);
-            ui.ctx().request_repaint();
-        }
-        if import { app.import_font(role); }
-        if let Some(key) = hover { app.fonts.preview(role, &key, ui.ctx()); }
-        egui::Frame::group(ui.style()).show(ui, |ui| {
-            ui.label(egui::RichText::new(format!("{sample}\n{NERD_SAMPLE}")).font(font));
-        });
-    }
-    if let Some(error) = &app.fonts.error {
-        ui.label(egui::RichText::new(error).color(p.failed));
-    }
-
-    widgets::heading(ui, "Custom themes");
-    if ui.button("Import JSON…").clicked() { app.import_theme(); }
-    if let Some(error) = &app.theme_import.error { ui.colored_label(p.failed,error); }
-    let mut picked = None;
-    ui.horizontal_wrapped(|ui| {
-        for theme in app.ui.themes.entries.values() {
-            ui.allocate_ui_with_layout(egui::vec2(264.0, 170.0), egui::Layout::top_down(egui::Align::Min), |ui| {
-                let selected = app.ui.theme == ThemeChoice::Custom && app.ui.themes.selected == theme.name;
-                let preview = app.theme_import.card(ui, theme);
-                let label = ui.selectable_label(selected, &theme.name);
-                if preview.clicked() || label.clicked() {
-                    picked = Some(theme.name.clone());
-                }
-            });
-        }
-    });
-    if let Some(name) = picked { let _ = app.select_theme(&name); }
-
 }
 
 // ── Android: the Android client over Tailscale (P377) ──────────────────────────────────

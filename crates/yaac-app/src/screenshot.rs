@@ -124,6 +124,12 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("settings-approvals@selected", "settings-approvals"),
     ("settings-approvals@stale", "settings-approvals"),
     ("settings-appearance", "settings-appearance"),
+    ("settings-appearance@min", "settings-appearance"),
+    ("settings-appearance@custom", "settings-appearance"),
+    ("settings-appearance@theme-menu", "settings-appearance"),
+    ("settings-appearance@font-menu", "settings-appearance"),
+    ("settings-appearance@step-focus", "settings-appearance"),
+    ("settings-appearance@limits", "settings-appearance"),
     ("settings-android", "settings-android"),
     ("settings-keyboard", "settings-keyboard-default"),
     ("settings-terminal", "settings-terminal"),
@@ -362,7 +368,7 @@ impl Shots {
                     crop(&img, w * zoom(), h * zoom())
                 } else if id == "21" {
                     crop(&img, NARROW_SIZE[0] * zoom(), NARROW_SIZE[1] * zoom())
-                } else if matches!(id, "13n" | "13l@min" | "settings-notifications@min" | "49@min" | "49@min-language" | "settings-terminal@min" | "settings-approvals@min") {
+                } else if matches!(id, "13n" | "13l@min" | "settings-notifications@min" | "49@min" | "49@min-language" | "settings-terminal@min" | "settings-approvals@min" | "settings-appearance@min") {
                     let [w, h] = crate::DESKTOP_MIN_INNER_SIZE;
                     crop(&img, w * zoom(), h * zoom())
                 } else if id == "13c" {
@@ -444,7 +450,7 @@ impl Shots {
                 Some(egui::vec2(SHEET_SIZE[0], SHEET_SIZE[1]))
             } else if id == "21" {
                 Some(egui::vec2(NARROW_SIZE[0], NARROW_SIZE[1]))
-            } else if matches!(id, "13n" | "13l@min" | "settings-notifications@min" | "49@min" | "49@min-language" | "settings-terminal@min" | "settings-approvals@min") {
+            } else if matches!(id, "13n" | "13l@min" | "settings-notifications@min" | "49@min" | "49@min-language" | "settings-terminal@min" | "settings-approvals@min" | "settings-appearance@min") {
                 Some(egui::Vec2::from(crate::DESKTOP_MIN_INNER_SIZE))
             } else if id == "13c" {
                 Some(egui::Vec2::from(SETTINGS_NARROW_SIZE))
@@ -456,6 +462,9 @@ impl Shots {
                 None
             };
             app.ui.theme = if dark { ThemeChoice::Dark } else { ThemeChoice::Light };
+            if id == "settings-appearance@custom" {
+                app.ui.theme = ThemeChoice::Custom;
+            }
             app.applied = None;
             self.started = ctx.input(|i| i.time);
         }
@@ -1334,18 +1343,48 @@ git diff --check
                 _ => {}
             }
         }
-        "settings-skills" | "settings-appearance" | "settings-android"
+        "settings-skills" | "settings-android"
         | "settings-keyboard" | "settings-hubs"
         | "settings-advanced" => {
             app.ui.settings = true;
             app.ui.settings_page = match id {
                 "settings-skills" => Page::Skills,
-                "settings-appearance" => Page::Appearance,
                 "settings-android" => Page::Android,
                 "settings-keyboard" => Page::Keyboard,
                 "settings-hubs" => Page::Hubs,
                 _ => Page::Advanced,
             };
+        }
+        "settings-appearance" | "settings-appearance@min" | "settings-appearance@custom"
+        | "settings-appearance@theme-menu" | "settings-appearance@font-menu"
+        | "settings-appearance@step-focus" | "settings-appearance@limits" => {
+            use yaac_core::design::Interaction;
+            use yaac_core::settings::preferences::SettingId;
+            app.ui.settings = true;
+            app.ui.settings_page = Page::Appearance;
+            let base = if app.ui.theme == ThemeChoice::Light { "light" } else { "dark" };
+            let theme = serde_json::to_vec(&serde_json::json!({
+                "name": "Harbour Blue", "base": base,
+                "colors": { "primary": "#5387C4" }
+            })).unwrap();
+            let theme = yaac_core::themes::Theme::parse(&theme).unwrap();
+            std::sync::Arc::make_mut(&mut app.ui.themes).import(theme, false).unwrap();
+            match id {
+                "settings-appearance@theme-menu" => app.ui.menu = Some(Menu::Preference(SettingId::ThemeMode)),
+                "settings-appearance@font-menu" => app.ui.menu = Some(Menu::Preference(SettingId::NormalFont)),
+                "settings-appearance@step-focus" => crate::ux_side::set_forced(vec![(
+                    "settings.row.fontSize.action.larger".into(),
+                    Interaction { focused: true, ..Default::default() },
+                )]),
+                "settings-appearance@limits" => {
+                    app.ui.font_size = yaac_core::settings::appearance::FONT_SIZE_MAX;
+                    crate::ux_side::set_forced(vec![(
+                        "settings.row.fontSize.action.larger".into(),
+                        Interaction { focused: true, ..Default::default() },
+                    )]);
+                }
+                _ => {}
+            }
         }
         "settings-approvals" | "settings-approvals@min" | "settings-approvals@menu"
         | "settings-approvals@focus" | "settings-approvals@selected" | "settings-approvals@stale" => {

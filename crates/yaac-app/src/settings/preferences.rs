@@ -318,7 +318,7 @@ fn paint_row(
     }
 }
 
-fn toggle(
+pub(crate) fn toggle(
     ui: &Ui,
     p: &Palette,
     name: &str,
@@ -359,7 +359,7 @@ fn toggle(
     response
 }
 
-fn selector(
+pub(super) fn selector(
     ui: &mut Ui,
     app: &mut YaacApp,
     setting: SettingId,
@@ -812,6 +812,106 @@ mod tests {
             assert_eq!(screen.app.ui.prefs().tray_on_close, supported);
         }
     }
+    #[test]
+    fn appearance_stepper_and_runtime_font_choices_update_the_persisted_preferences() {
+        use yaac_core::settings::appearance::FONT_SIZE_DEFAULT;
+
+        let mut screen = Screen::open(Page::Appearance);
+        assert_eq!(screen.app.ui.font_size, FONT_SIZE_DEFAULT);
+        screen.click(Id::unique("settings.row.fontSize.action.larger"));
+        assert_eq!(screen.app.ui.prefs().font_size, FONT_SIZE_DEFAULT + 0.5);
+        screen.frame(vec![]);
+        screen.frame(vec![]);
+        screen.click(Id::unique("settings.row.fontSize.action.smaller"));
+        assert_eq!(screen.app.ui.prefs().font_size, FONT_SIZE_DEFAULT);
+        screen.frame(vec![]);
+        screen.frame(vec![]);
+        screen.click(Id::unique("settings.row.fontSize.action.smaller"));
+        assert_eq!(screen.app.ui.prefs().font_size, FONT_SIZE_DEFAULT - 0.5);
+        screen.frame(vec![]);
+        screen.frame(vec![]);
+        screen.click(Id::unique("settings.row.fontSize.action.reset"));
+        assert_eq!(screen.app.ui.prefs().font_size, FONT_SIZE_DEFAULT);
+
+        screen.app.fonts.choices = vec![crate::fonts::Choice {
+            id: "system:Fixture Sans".into(),
+            label: "Fixture Sans".into(),
+            native: Default::default(),
+        }];
+        screen.app.fonts.catalog_ready = true;
+        screen.frame(vec![]);
+        for (role, id, key) in [
+            (
+                crate::fonts::Role::Normal,
+                "settings.row.normalFont.choice",
+                SettingId::NormalFont,
+            ),
+            (
+                crate::fonts::Role::Code,
+                "settings.row.codeFont.choice",
+                SettingId::CodeFont,
+            ),
+        ] {
+            let trigger = Id::unique(id);
+            assert!(role.get(&screen.app.ui.fonts).is_empty());
+            screen.tab_to(trigger);
+            screen.key(Key::Enter);
+            assert_eq!(screen.app.ui.menu, Some(Menu::Preference(key)));
+            screen.key(Key::ArrowDown);
+            assert!(
+                role.get(&screen.app.ui.fonts).is_empty(),
+                "preview does not apply the font"
+            );
+            screen.key(Key::Enter);
+            assert_eq!(
+                role.get(&screen.app.ui.prefs().fonts),
+                "system:Fixture Sans"
+            );
+        }
+    }
+
+    #[test]
+    fn appearance_theme_mode_and_imported_rows_apply_the_selected_theme() {
+        let mut screen = Screen::open(Page::Appearance);
+        let theme = yaac_core::themes::Theme::parse(
+            br##"{"name":"Fixture palette","colors":{"primary":"#558899"}}"##,
+        )
+        .unwrap();
+        std::sync::Arc::make_mut(&mut screen.app.ui.themes)
+            .import(theme, false)
+            .unwrap();
+        screen.app.ui.theme = yaac_core::prefs::ThemePref::System;
+        screen.frame(vec![]);
+        assert_eq!(screen.app.ui.theme, yaac_core::prefs::ThemePref::System);
+        let mode = Id::unique("settings.row.themeMode.choice");
+        screen.tab_to(mode);
+        screen.key(Key::Enter);
+        screen.key(Key::ArrowDown);
+        screen.key(Key::Enter);
+        assert_eq!(
+            screen.app.ui.prefs().theme,
+            yaac_core::prefs::ThemePref::Light
+        );
+        assert!(
+            screen
+                .ctx
+                .read_response(Id::unique("settings.action.importTheme"))
+                .is_some()
+        );
+        screen.click(Id::unique("settings.row.theme.Fixture palette"));
+        assert_eq!(
+            screen.app.ui.prefs().theme,
+            yaac_core::prefs::ThemePref::Custom
+        );
+        assert_eq!(screen.app.ui.prefs().themes.selected, "Fixture palette");
+        assert!(
+            screen
+                .ctx
+                .read_response(Id::unique("settings.action.importTheme"))
+                .is_some()
+        );
+    }
+
     #[test]
     fn terminal_clipboard_controls_update_the_persisted_flags_at_the_minimum_window() {
         let mut screen = Screen::open(Page::Terminal);
