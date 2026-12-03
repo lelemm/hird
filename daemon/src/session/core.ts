@@ -89,7 +89,7 @@ import { CommandExplanations } from "./command-explanations.js";
 import { lastSeqOf, type JournalEntry, type JournalOptions } from "./journal.js";
 import { NotActed, OpLog } from "./ops.js";
 import { ThreadIndex, type Holder } from "./thread-index.js";
-import { ThreadRuntime, threadDirName, type Driver, type MeshPermissionDecision, type PlacementRecord, type QueuedEntry, type RequestRecord, type ThreadRecord, type Work } from "./thread.js";
+import { ThreadRuntime, threadDirName, type Driver, type MeshPermissionDecision, type OutputTrack, type PlacementRecord, type QueuedEntry, type RequestRecord, type ThreadRecord, type Work } from "./thread.js";
 import { UploadStore } from "./uploads.js";
 import { HANDOFF_ITEM_BYTES, boundTranscript, cutoffTurn, itemsThrough, preamble, previewOf, renderTranscript, type AttachmentLookup, type RenderedTranscript } from "./handoff.js";
 import { normaliseRemote } from "./fsinfo.js";
@@ -5075,18 +5075,11 @@ export class Core {
   /** Records streamed output; returns the part that still fits the inline head. */
   private trackOutput(rt: ThreadRuntime, itemId: string, delta: string): string {
     this.opts.persistence.assertWritable("tool output spool");
-    let t = rt.outputs.get(itemId);
-    if (!t) {
-      const version = randomId("output_", 12);
-      const file = this.outputFile(rt, itemId, version);
-      ensureDir(path.dirname(file));
-      t = { file, version, bytes: 0, sealedBytes: 0, headBytes: 0, truncated: false };
-      rt.outputs.set(itemId, t);
-    }
+    const t = rt.outputs.get(itemId) ?? this.resumeOutput(rt, itemId);
     if (t.failure) throw t.failure.error;
     const bytes = Buffer.from(delta);
     try {
-      const fd = fs.openSync(t.file, "a", 0o600);
+      const fd = fs.openSync(t.file, fs.constants.O_WRONLY | fs.constants.O_APPEND);
       try {
         writeCompleteSync(fd, bytes, t.file);
       } finally {
@@ -5106,6 +5099,82 @@ export class Core {
     t.headBytes += Buffer.byteLength(kept);
     if (kept.length < delta.length) t.truncated = true;
     return kept;
+  }
+
+  private resumeOutput(rt: ThreadRuntime, itemId: string): OutputTrack {
+    const journal = this.journalOf(rt);
+    const confirmed = journal.outputReference(itemId);
+    const continuing = confirmed?.version.startsWith("output_") === true;
+    const version = continuing ? confirmed!.version : randomId("output_", 12);
+    const file = this.outputFile(rt, itemId, version);
+    const track: OutputTrack = { file, version, bytes: 0, sealedBytes: 0, headBytes: 0, truncated: false };
+    rt.outputs.set(itemId, track);
+    try {
+      if (continuing) {
+        const bytes = confirmed!.bytes;
+        const fd = this.openOutput(file, bytes, "r+");
+        try {
+          // Surviving unadvertised bytes can be the same callback the harness replays.
+          // Keep exactly the confirmed prefix before continuing this stream.
+          if (fs.fstatSync(fd).size > bytes) fs.ftruncateSync(fd, bytes);
+        } finally {
+          fs.closeSync(fd);
+        }
+        track.bytes = track.sealedBytes = bytes;
+      } else {
+        ensureDir(path.dirname(file));
+        const fd = fs.openSync(file, "wx", 0o600);
+        try {
+          if (confirmed) {
+            const source = this.outputFile(rt, itemId, confirmed.version);
+            const input = this.openOutput(source, confirmed.bytes, "r");
+            try {
+              const block = Buffer.allocUnsafe(64 * 1024);
+              for (let left = confirmed.bytes; left > 0;) {
+                const count = Math.min(left, block.length);
+                const read = fs.readSync(input, block, 0, count, null);
+                if (read !== count) throw new Error(`short read while continuing tool output ${source}`);
+                writeCompleteSync(fd, block.subarray(0, read), file);
+                left -= read;
+              }
+            } finally {
+              fs.closeSync(input);
+            }
+            track.bytes = confirmed.bytes;
+          } else {
+            const last = journal.itemStateAt(itemId, journal.headSeq);
+            if (last?.kind === "toolCall" && last.output) {
+              const prefix = Buffer.from(last.output);
+              writeCompleteSync(fd, prefix, file);
+              track.bytes = prefix.length;
+            }
+          }
+        } finally {
+          fs.closeSync(fd);
+        }
+      }
+      track.headBytes = Math.min(track.bytes, OUTPUT_HEAD_BYTES);
+      track.truncated = track.bytes > OUTPUT_HEAD_BYTES;
+      return track;
+    } catch (error) {
+      track.failure = { error };
+      this.opts.persistence.failed("tool output spool recovery", error, file);
+      throw error;
+    }
+  }
+
+  private openOutput(file: string, required: number, mode: "r" | "r+"): number {
+    const found = fs.lstatSync(file);
+    if (!found.isFile() || found.size < required) throw new Error(`cannot read committed tool output ${file}`);
+    const fd = fs.openSync(file, mode);
+    try {
+      const opened = fs.fstatSync(fd);
+      if (opened.dev === found.dev && opened.ino === found.ino && opened.size >= required) return fd;
+      throw new Error(`committed tool output ${file} changed during open`);
+    } catch (error) {
+      fs.closeSync(fd);
+      throw error;
+    }
   }
 
   /** Bounds a tool call's output: a head, its true size, and the rest kept for reading on demand. */
@@ -5129,21 +5198,22 @@ export class Core {
       item.outputBytes = size;
     } else if (full === null && track) {
       if (track.failure) throw track.failure.error;
-      const file = await fs.promises.open(track.file, "r");
-      try {
-        const buf = Buffer.alloc(Math.min(track.bytes, OUTPUT_HEAD_BYTES + 4));
-        const { bytesRead } = await file.read(buf, 0, buf.length, 0);
-        if (bytesRead !== buf.length) throw new Error("tool output spool ended during read");
-        item.output = utf8Head(buf.toString("utf8"), OUTPUT_HEAD_BYTES);
-      } finally {
-        await file.close();
-      }
+      item.output = await this.toolOutputHead(track.file, track.bytes);
       item.outputTruncated = track.truncated;
       item.outputBytes = track.bytes;
+    } else if (full === null) {
+      const confirmed = rt.journal?.outputReference(item.id);
+      if (confirmed) {
+        version = confirmed.version;
+        item.output = await this.toolOutputHead(this.outputFile(rt, item.id, version), confirmed.bytes);
+        item.outputTruncated = true;
+        item.outputBytes = confirmed.bytes;
+      }
     } else if (full !== null && track && track.truncated) {
       // The final item carries less than was streamed: keep what was streamed.
+      item.output = await this.toolOutputHead(track.file, track.bytes);
       item.outputTruncated = true;
-      item.outputBytes = Math.max(size, track.bytes);
+      item.outputBytes = track.bytes;
     }
     if (!version && track && item.outputTruncated) {
       if (track.failure) throw track.failure.error;
@@ -5171,6 +5241,18 @@ export class Core {
       }
     }
     return version;
+  }
+
+  private async toolOutputHead(name: string, bytes: number): Promise<string> {
+    const file = await fs.promises.open(name, "r");
+    try {
+      const buffer = Buffer.alloc(Math.min(bytes, OUTPUT_HEAD_BYTES + 4));
+      const { bytesRead } = await file.read(buffer, 0, buffer.length, 0);
+      if (bytesRead !== buffer.length) throw new Error(`tool output spool ${name} ended during read`);
+      return utf8Head(buffer.toString("utf8"), OUTPUT_HEAD_BYTES);
+    } finally {
+      await file.close();
+    }
   }
 
   // ── Hand-over and shutdown ─────────────────────────────────────────────────────────────

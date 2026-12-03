@@ -120,6 +120,72 @@ test("tool output references wait for the spool and survive trimming and recover
   }
 });
 
+for (const dirty of [false, true]) {
+  test(`a tool stream resumes from the committed length after a ${dirty ? "dirty" : "clean"} restart`, async (t) => {
+    const home = tmpHome();
+    t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+    let d = await startDaemon(home);
+    let c = await client(d);
+    const enter = gate();
+    const release = gate();
+    const sync = Persistence.prototype.syncOpenFile;
+    try {
+      const { threadId, turnId } = await startThread(c, "/fake say ready");
+      const rt = () => d.core.thread(threadId)!;
+      await until(() => !rt().activeTurn);
+      const tool = { id: "resumed-spool", kind: "toolCall", tool: "command", title: "fixture", turnId, status: "inProgress" } as const;
+      const start = () => fakeOf(d).events.emit({ type: "itemStarted", thread: rt().record.native, item: tool });
+      const update = () => fakeOf(d).events.emit({ type: "itemUpdated", thread: rt().record.native, item: tool });
+      const delta = (text: string) => fakeOf(d).events.emit({ type: "itemDelta", thread: rt().record.native, itemId: tool.id, field: "output", delta: text });
+      const read = (offset: number) => c.request("item/read", { threadId, itemId: tool.id, offset, maxBytes: 6 });
+      start();
+      delta("A".repeat(40000));
+      update();
+      await until(() => rt().journal?.outputReference(tool.id)?.bytes === 40000, "original stream to commit");
+      const dir = path.join(rt().dir, "outputs");
+      const [spool] = fs.readdirSync(dir);
+      if (dirty) rt().journal!.trimThrough(rt().journal!.headSeq);
+      await c.close();
+      await d.stop("pause tool stream");
+      if (dirty) {
+        // Model an interrupted append that survived without a journal reference.
+        fs.appendFileSync(path.join(dir, spool!), "unconfirmed tail");
+        const marker = path.join(home, "state.json");
+        fs.writeFileSync(marker, JSON.stringify({ ...JSON.parse(fs.readFileSync(marker, "utf8")), clean: false }));
+      }
+      d = await startDaemon(home);
+      c = await client(d);
+      assert.equal((await read(39998)).data, "AA");
+      Persistence.prototype.syncOpenFile = async function(fd, kind, directory) {
+        if (kind === "tool output spool") {
+          enter.resolve();
+          await release.promise;
+        }
+        return sync.call(this, fd, kind, directory);
+      };
+      delta("B".repeat(33000));
+      fakeOf(d).events.emit({ type: "itemCompleted", thread: rt().record.native, item: { ...tool, status: "completed" } });
+      await enter.promise;
+      const old = await read(39998);
+      assert.equal(old.totalBytes, 40000);
+      assert.equal(old.data, "AA");
+      release.resolve();
+      await until(() => rt().journal?.outputReference(tool.id)?.bytes === 73000, "resumed stream to commit");
+      const next = await read(39998);
+      assert.equal(next.totalBytes, 73000);
+      assert.equal(next.data, "AABBBB");
+      assert.equal(fs.statSync(path.join(dir, spool!)).size, 73000);
+      const page = await c.request("thread/read", { threadId });
+      assert.ok(page.items.find((item: { id: string; output?: string }) => item.id === tool.id)?.output?.startsWith("AAAAAA"));
+    } finally {
+      release.resolve();
+      Persistence.prototype.syncOpenFile = sync;
+      await c.close();
+      await d.stop("test cleanup");
+    }
+  });
+}
+
 test("a reused image must match its durable blob before returning an upload reference", (t) => {
   const dir = tmpHome();
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
