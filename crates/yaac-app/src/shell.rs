@@ -696,11 +696,11 @@ mod tests {
         pass(&ctx, &mut app, &[(Key::Tab, N)]);
         assert!(at(&ctx, "field.browse"));
         let actions = pass(&ctx, &mut app, &[(Key::Space, N)]);
-        assert!(matches!(actions.as_slice(), [Action::FsList(t, path)] if *t == target && path == "/home/dev/scratch"), "{actions:?}");
+        assert!(matches!(actions.as_slice(), [Action::FsList(t, path)] if *t == target && path == "/home/dev/scratch/"), "{actions:?}");
         app.apply(actions);
         app.pump_demo();
         pass(&ctx, &mut app, &[]);
-        assert_eq!(app.ui.create_project.as_ref().unwrap().browse.as_deref(), Some("/home/dev/scratch"));
+        assert_eq!(app.ui.create_project.as_ref().unwrap().browse.as_deref(), Some("/home/dev/scratch/"));
 
         pass(&ctx, &mut app, &[(Key::Tab, N)]);
         pass(&ctx, &mut app, &[(Key::Tab, N)]);
@@ -713,7 +713,7 @@ mod tests {
         pass(&ctx, &mut app, &[]);
         let current = app.ui.create_project.as_ref().unwrap();
         assert_eq!(current.browse.as_deref(), Some("/home/dev"));
-        assert_eq!(current.folder, "/home/dev/scratch/");
+        assert_eq!(current.folder, "/home/dev", "navigation updates the folder field as in the release");
 
         pass(&ctx, &mut app, &[(Key::Tab, egui::Modifiers::SHIFT)]);
         assert!(at(&ctx, "field.use"));
