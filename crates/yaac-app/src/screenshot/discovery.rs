@@ -15,8 +15,10 @@ use crate::app::{Menu, STORY_NOW, YaacApp};
 pub(super) fn at_min(id: &str) -> bool {
     matches!(
         id,
-        "discovery-baseline@min" | "discovery-baseline@min-no-project"
-            | "discovery@min" | "discovery@min-no-project"
+        "discovery-baseline@control-min" | "discovery-baseline@min"
+            | "discovery-baseline@min-no-project"
+            | "discovery@min"
+            | "discovery@min-no-project"
     )
 }
 
@@ -151,8 +153,12 @@ pub(super) fn setup(app: &mut YaacApp, id: &str) {
     if id == "discovery@one-of-forty" {
         for n in 5..40 {
             let thread = session(
-                state, &focused.target, format!("scratch-active-{n}"),
-                &format!("Review experiment {n}"), temp_folder, 650 + n * 40,
+                state,
+                &focused.target,
+                format!("scratch-active-{n}"),
+                &format!("Review experiment {n}"),
+                temp_folder,
+                650 + n * 40,
             );
             state.upsert_summary(&focused.target, thread);
         }
@@ -223,20 +229,44 @@ pub(super) fn setup(app: &mut YaacApp, id: &str) {
     if matches!(id, "discovery@older" | "discovery@older-error") {
         use yaac_core::sidebar_discovery::{Older, OlderScope};
         let older = if id.ends_with("-error") {
-            Older { error: Some("This daemon does not support thread/older.".into()), ..Default::default() }
+            Older {
+                error: Some(yaac_core::sidebar_discovery::OLDER_UNSUPPORTED.into()),
+                ..Default::default()
+            }
         } else {
             Older {
-                rows: vec![session(state, &focused.target, "old-warehouse-run".into(),
-                    "Validate the original import", paused.folder.as_str(), 9_000)],
+                rows: vec![session(
+                    state,
+                    &focused.target,
+                    "old-warehouse-run".into(),
+                    "Validate the original import",
+                    paused.folder.as_str(),
+                    9_000,
+                )],
                 cursor: Some("next-older-page".into()),
                 ..Default::default()
             }
         };
-        state.sidebar_older.insert(OlderScope {
-            target: focused.target.clone(), folder: paused.folder.to_string(),
-        }, older);
+        state.sidebar_older.insert(
+            OlderScope {
+                target: focused.target.clone(),
+                folder: paused.folder.to_string(),
+            },
+            older,
+        );
+    }
+    if id.starts_with("discovery-baseline@control") {
+        for record in state.threads.values_mut() {
+            record.summary.origin_kind = OriginKind::Yaac;
+        }
+        for project in &mut state.projects {
+            project.discovery = None;
+        }
     }
     app.ui.sidebar.collapsed = id.ends_with("@strip");
+    if id == "discovery-baseline@control-strip" {
+        app.ui.sidebar.collapsed = true;
+    }
     app.ui.grouping.project = !id.ends_with("no-project");
     match id {
         "discovery@projects" | "discovery@strip" | "discovery@min" => {
@@ -250,11 +280,20 @@ pub(super) fn setup(app: &mut YaacApp, id: &str) {
         "discovery@sessions" | "discovery@hover" | "discovery@focus" | "discovery@pressed" => {
             let attention = AttentionMap::compute(&app.client.state);
             let sections = crate::sidebar::sections_for_query(app, &attention, STORY_NOW, "");
-            let section = sections.iter()
-                .find(|section| section.header.as_ref().is_some_and(|header| header.left == api.name))
+            let section = sections
+                .iter()
+                .find(|section| {
+                    section
+                        .header
+                        .as_ref()
+                        .is_some_and(|header| header.left == api.name)
+                })
                 .expect("the API fixture has a sidebar section");
             if id.ends_with("@sessions") {
-                app.ui.sidebar_discovery.revealed_sections.insert(section.id.clone());
+                app.ui
+                    .sidebar_discovery
+                    .revealed_sections
+                    .insert(section.id.clone());
             } else {
                 let state = Interaction {
                     hovered: id.ends_with("@hover"),
@@ -262,7 +301,10 @@ pub(super) fn setup(app: &mut YaacApp, id: &str) {
                     pressed: id.ends_with("@pressed"),
                     ..Default::default()
                 };
-                crate::ux_side::set_forced(vec![(format!("sidebar.group.{}.discovered", section.id), state)]);
+                crate::ux_side::set_forced(vec![(
+                    format!("sidebar.group.{}.discovered", section.id),
+                    state,
+                )]);
             }
         }
         "discovery-baseline@folders" => show_section(app, false, |header| header.temporary),

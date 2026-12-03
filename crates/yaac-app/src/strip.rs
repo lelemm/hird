@@ -18,7 +18,7 @@ use yaac_core::sidebar::{Section, SectionKind, needs_you};
 
 use crate::app::{Action, Menu, YaacApp};
 use crate::ux;
-use crate::ux_side::{self, Entry, MenuRow};
+use crate::ux_side;
 
 /// A cell: an icon action's hit square.
 const CELL: f32 = row::ICON_HIT;
@@ -185,7 +185,7 @@ fn label(ui: &mut egui::Ui, app: &mut YaacApp, s: &Section, width: f32, actions:
     }
     let name = h.left.split(" · ").next().unwrap_or(&h.left).to_owned();
     let toggles = crate::sidebar::can_toggle_section(app, s)
-        && (s.count > 0 || s.discovery.as_ref().is_some_and(|d| d.count > 0));
+        && (s.count > 0 || !s.visible_rows().is_empty());
     let sense = Sense::click();
     let (outer, resp) = if s.kind == SectionKind::Pinned {
         ui.allocate_exact_size(vec2(width, CELL), sense)
@@ -222,43 +222,17 @@ fn label(ui: &mut egui::Ui, app: &mut YaacApp, s: &Section, width: f32, actions:
         crate::sidebar::toggle_section(app, s);
         ui.ctx().request_repaint();
     }
-    if h.temporary || h.project.is_some() || s.discovery.as_ref().is_some_and(|d| d.count > 0)
-        || app.client.state.header_discovery(h).is_some_and(|(_, enable, _)| enable)
-    {
-        let menu = Menu::Header(s.id.clone());
-        let keyboard = resp.has_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::F10));
-        if resp.secondary_clicked() || keyboard {
-            ux_side::set_menu_anchor(ui.ctx(), ux_side::opened_at(&resp));
-            app.ui.menu = Some(menu);
-        }
-        crate::sidebar::header_menu(app, s, h, &resp, actions);
+    let discovery = crate::sidebar::strip_has_discovery_actions(app, s, h);
+    if !discovery && h.project.is_none() && crate::sidebar::new_thread_in_section(app, s).is_none() {
         return;
     }
-    // New thread for the section's checkout (plan §8.6: a strip group offers it).
-    let Some(new) = crate::sidebar::new_thread_in_section(app, s) else { return };
     let menu = Menu::Header(format!("strip:{}", s.id));
-    let shift_f10 = resp.has_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::F10));
-    if resp.secondary_clicked() || shift_f10 {
+    let keyboard = resp.has_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::F10));
+    if resp.secondary_clicked() || keyboard {
         ux_side::set_menu_anchor(ui.ctx(), ux_side::opened_at(&resp));
-        app.ui.menu = Some(menu.clone());
+        app.ui.menu = Some(menu);
     }
-    let mut open = app.ui.menu == Some(menu.clone());
-    if !open {
-        return;
-    }
-    let entries = [Entry::Item(MenuRow::new("New Thread").id("section.newThread")), Entry::Scope("sidebar.group-context".into())];
-    let mut picked = false;
-    ux_side::placed(ux_side::popup(egui::Popup::from_response(&resp)), ux_side::menu_anchor(ui.ctx(), resp.rect))
-        .kind(egui::PopupKind::Menu)
-        .open_bool(&mut open)
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
-        .show(|ui| picked = ux_side::menu_body(ui, &p, egui::Id::unique(("strip-group-menu", s.id.as_str())), &entries, 180.0, resp.id).is_some());
-    if picked {
-        actions.push(new);
-    }
-    if !open && app.ui.menu == Some(menu) {
-        app.ui.menu = None;
-    }
+    crate::sidebar::header_menu(app, s, h, &resp, true, actions);
 }
 
 /// The foot's Usage and hub button: one bar per provider (its glyph over it), then the hub

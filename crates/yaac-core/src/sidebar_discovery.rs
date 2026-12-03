@@ -4,7 +4,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
-use yaac_protocol::{Address, OriginKind, PageCursor, TargetId, ThreadOlderResult, ThreadState, ThreadSummary};
+use yaac_protocol::{
+    Address, OriginKind, PageCursor, TargetId, ThreadOlderResult, ThreadState, ThreadSummary,
+};
 
 use crate::attention::{AttentionMap, Mark, display};
 use crate::key::ThreadKey;
@@ -70,10 +72,16 @@ pub struct OlderScope {
 impl OlderScope {
     pub fn from_header(state: &AppState, header: &Header) -> Option<Self> {
         if let Some((target, folder)) = &header.folder {
-            return Some(Self { target: target.clone(), folder: folder.to_string() });
+            return Some(Self {
+                target: target.clone(),
+                folder: folder.to_string(),
+            });
         }
         let project = state.project(header.project.as_deref()?)?;
-        Some(Self { target: project.target.clone(), folder: project.folder.clone() })
+        Some(Self {
+            target: project.target.clone(),
+            folder: project.folder.clone(),
+        })
     }
 }
 
@@ -93,7 +101,11 @@ impl Older {
         match result {
             Ok(page) => {
                 let mut known: BTreeSet<_> = self.rows.iter().map(|row| row.id.clone()).collect();
-                self.rows.extend(page.threads.into_iter().filter(|row| known.insert(row.id.clone())));
+                self.rows.extend(
+                    page.threads
+                        .into_iter()
+                        .filter(|row| known.insert(row.id.clone())),
+                );
                 self.cursor = page.cursor;
                 self.error = None;
             }
@@ -102,8 +114,18 @@ impl Older {
     }
 }
 
+pub const SHOW_OLDER: &str = "Show older";
+pub const MORE_OLDER: &str = "Load more older sessions";
+pub const LOADING_OLDER: &str = "Loading older sessions…";
+pub const NO_OLDER: &str = "No older sessions";
+pub const OLDER_FAILED: &str = "Could not load older sessions";
+pub const OLDER_UNSUPPORTED: &str = "This daemon cannot list older sessions.";
+
 pub fn older_unavailable(state: &AppState, scope: &OlderScope) -> Option<&'static str> {
-    if !state.target(&scope.target).is_some_and(|target| target.connected()) {
+    if !state
+        .target(&scope.target)
+        .is_some_and(|target| target.connected())
+    {
         Some("This machine is offline.")
     } else {
         None
@@ -243,7 +265,7 @@ fn split_group(
             .then_some(section.rows.len());
     section.discovery = Some(Sessions {
         count: hidden.len(),
-        revealed: reveal,
+        revealed: reveal && !section.collapsed,
         caption_at,
         keeps_rows_when_folded: keep_while_folded,
         action_keys,
@@ -286,10 +308,17 @@ pub fn project(
     // one needs promotion the folder belongs to the normal side only, with no idle siblings
     // leaking into the aggregate. Coalesce its sections by target and folder first.
     if grouping.project && grouping.worktree {
-        let folders: BTreeSet<_> = sections.iter().filter_map(|section| {
-            section.rows.iter().any(|row| visibility.external(row))
-                .then_some(section.header.as_ref()?.folder.as_ref()?).cloned()
-        }).collect();
+        let folders: BTreeSet<_> = sections
+            .iter()
+            .filter_map(|section| {
+                section
+                    .rows
+                    .iter()
+                    .any(|row| visibility.external(row))
+                    .then_some(section.header.as_ref()?.folder.as_ref()?)
+                    .cloned()
+            })
+            .collect();
         let mut by_folder = BTreeMap::new();
         let mut merged: Vec<Section> = Vec::new();
         for mut section in sections {
@@ -313,7 +342,9 @@ pub fn project(
             merged.push(section);
         }
         for at in by_folder.into_values() {
-            merged[at].rows.sort_by(|a, b| crate::sidebar::row_order(state, attention, ordering, &a.key, &b.key));
+            merged[at].rows.sort_by(|a, b| {
+                crate::sidebar::row_order(state, attention, ordering, &a.key, &b.key)
+            });
         }
         sections = merged;
     }

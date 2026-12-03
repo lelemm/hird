@@ -81,7 +81,16 @@ fn draw(
         0,
         time::Zone::UTC,
     );
-    sidebar_discovery::project(base, s, &map, grouping, Ordering::default(), prefs, folded, false)
+    sidebar_discovery::project(
+        base,
+        s,
+        &map,
+        grouping,
+        Ordering::default(),
+        prefs,
+        folded,
+        false,
+    )
 }
 
 fn shown(sections: &[Section]) -> Vec<&str> {
@@ -204,6 +213,62 @@ fn counts_and_actions_use_independent_partitions_and_opening_is_temporary() {
     assert_eq!(api.rows[2].key, found);
     assert!(shown(&sections).contains(&"dormant"));
     assert!(!shown(&sections).contains(&"legacy-idle"));
+}
+
+#[test]
+fn a_user_lookup_protects_only_its_exact_match_for_the_lookup_lifetime() {
+    use yaac_core::state::FindState;
+
+    let mut s = state();
+    let key = ThreadKey::new("lab", "api-external");
+    s.threads.get_mut(&key).unwrap().summary.native_id = Some("harness-id-42".into());
+    let grouping = Grouping::default();
+    let prefs = Prefs::default();
+    let folded = BTreeSet::from(["g|p:lab/api|m:lab".into()]);
+    let visible =
+        |state: &AppState| shown(&draw(state, grouping, &prefs, &folded)).contains(&"api-external");
+    assert!(
+        !visible(&s),
+        "a cached summary alone does not promote a thread"
+    );
+    s.find = Some(FindState {
+        query: "api".into(),
+        results: vec![key.clone()],
+        ..Default::default()
+    });
+    assert!(!visible(&s), "a title search does not promote a thread");
+    s.find.as_mut().unwrap().query = "harness-id-42".into();
+    assert!(
+        visible(&s),
+        "the exact native ID promotes it through the closed G1"
+    );
+    s.find = None;
+    assert!(
+        !visible(&s),
+        "ending the lookup restores the saved disclosures"
+    );
+}
+
+#[test]
+fn a_project_with_only_discovery_rows_has_no_regular_count_or_caption() {
+    let s = state();
+    let grouping = Grouping::default();
+    let id = "g|p:lab/legacy|m:lab";
+    let mut prefs = Prefs::default();
+    let folded = BTreeSet::from([id.into()]);
+    let closed = draw(&s, grouping, &prefs, &folded);
+    let section = closed.iter().find(|section| section.id == id).unwrap();
+    let header = yaac_core::row_view::header(section, true).unwrap();
+    assert_eq!(header.name, "Legacy");
+    assert_eq!(header.count, 0);
+    assert_eq!(header.sessions.unwrap().count, 1);
+    assert!(section.visible_rows().is_empty());
+
+    prefs.toggle_sessions(id);
+    let open = draw(&s, grouping, &prefs, &BTreeSet::new());
+    let section = open.iter().find(|section| section.id == id).unwrap();
+    assert_eq!(section.visible_rows()[0].key.thread.as_str(), "legacy-idle");
+    assert_eq!(section.discovery.as_ref().unwrap().caption_at, None);
 }
 
 #[test]

@@ -2091,7 +2091,12 @@ impl Client {
             c @ (Call::ForgePrs(_) | Call::ForgePrepare(_) | Call::ForgeCreate(_) | Call::ForgeAsk(_)) => self.on_forge_error(c, error),
             Call::SidebarOlder(scope) => {
                 if let Some(page) = self.state.sidebar_older.get_mut(&scope) {
-                    page.finish(Err(error.message.clone()));
+                    let reason = if error.code == ErrorCode::MethodNotFound {
+                        crate::sidebar_discovery::OLDER_UNSUPPORTED.into()
+                    } else {
+                        error.message.clone()
+                    };
+                    page.finish(Err(reason));
                 }
             }
             Call::Find { query } => {

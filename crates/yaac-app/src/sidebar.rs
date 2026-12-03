@@ -47,8 +47,12 @@ fn older_lines(app: &YaacApp, section: &Section) -> Option<(OlderScope, Vec<Olde
     let page = state.sidebar_older.get(&scope);
     let paused = header.project.as_deref().and_then(|id| state.project(id))
         .is_some_and(|project| project.discovery == Some(false));
-    if page.is_none() && !paused && !header.temporary
-        && (section.count == 0 || section.discovery.as_ref().is_none_or(|discovery| discovery.count == 0)) {
+    let discovered_folder = header.temporary && section.visible_rows().iter().any(|row| {
+        state.summary(&row.key).is_some_and(|summary| summary.origin_kind != yaac_protocol::OriginKind::Yaac)
+    });
+    let discovered_sessions = section.count > 0
+        && section.discovery.as_ref().is_some_and(|discovery| discovery.count > 0);
+    if page.is_none() && !paused && !discovered_folder && !discovered_sessions {
         return None;
     }
     let mut lines = Vec::new();
@@ -62,14 +66,14 @@ fn older_lines(app: &YaacApp, section: &Section) -> Option<(OlderScope, Vec<Olde
             })
         }));
         if page.loading {
-            lines.push(OlderLine::Status("Loading older sessions…".into(), false));
+            lines.push(OlderLine::Status(sidebar_discovery::LOADING_OLDER.into(), false));
         } else if let Some(error) = &page.error {
             lines.push(OlderLine::Status(error.clone(), true));
             lines.push(OlderLine::Fetch);
         } else if page.cursor.is_some() {
             lines.push(OlderLine::Fetch);
         } else if page.rows.is_empty() {
-            lines.push(OlderLine::Status("No older sessions".into(), false));
+            lines.push(OlderLine::Status(sidebar_discovery::NO_OLDER.into(), false));
         }
     } else {
         lines.push(OlderLine::Fetch);
@@ -85,8 +89,8 @@ fn older_line(ui: &egui::Ui, app: &mut YaacApp, section: &Section, scope: &Older
         OlderLine::Fetch => {
             let page = app.client.state.sidebar_older.get(scope);
             let label = if page.is_some_and(|p| p.error.is_some()) { "Retry" }
-                else if page.is_some_and(|p| p.cursor.is_some()) { "Load more older sessions" }
-                else { "Show older" };
+                else if page.is_some_and(|p| p.cursor.is_some()) { sidebar_discovery::MORE_OLDER }
+                else { sidebar_discovery::SHOW_OLDER };
             let anchor = format!("{anchor}.fetch");
             let hit = Rect::from_min_size(pos2(a.text_x - control::PAD_X_SMALL, rect.top()),
                 vec2(ux_side::small_size(ui, label).x, ROW));
@@ -103,7 +107,9 @@ fn older_line(ui: &egui::Ui, app: &mut YaacApp, section: &Section, scope: &Older
             let at = pos2(a.text_x, rect.center().y - galley.size().y / 2.0);
             let bounds = Rect::from_min_size(at, galley.size());
             ui.painter().galley(at, galley, p.text2);
-            ui.interact(rect, egui::Id::unique((&anchor, "status")), Sense::hover()).on_hover_text(message);
+            let response = ui.interact(rect, egui::Id::unique((&anchor, "status")), Sense::hover())
+                .on_hover_text(message);
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, message));
             ux_side::record_visible(ui, format!("{anchor}.status"),
                 ux_side::passive(Painted { visual: rect, hit: rect, text: Some(bounds) }));
         }
@@ -147,6 +153,9 @@ fn older_button(ui: &egui::Ui, p: &crate::theme::Palette, anchor: &str, label: &
     let mut state = ux_side::state(&resp, anchor);
     state.disabled = reason.is_some();
     let painted = ux_side::small_button(ui, p, hit, state, label);
+    if state.focused && state.disabled {
+        ux::focus_ring(ui.painter(), hit, p.focus);
+    }
     ux_side::record_visible(ui, anchor, painted);
     reason.is_none() && resp.clicked()
 }
@@ -229,8 +238,10 @@ pub(crate) fn toggle_section(app: &mut YaacApp, section: &Section) {
 }
 
 pub(crate) fn toggle_discovered_sessions(app: &mut YaacApp, section: &str) {
-    if app.ui.sidebar_discovery.toggle_sessions(section) {
-        app.ui.collapsed_groups.remove(section);
+    if app.ui.collapsed_groups.remove(section) {
+        app.ui.sidebar_discovery.revealed_sections.insert(section.to_owned());
+    } else {
+        app.ui.sidebar_discovery.toggle_sessions(section);
     }
     app.persist_prefs();
     app.ctx.request_repaint();
@@ -476,6 +487,7 @@ fn list(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, now: i64, area
     app.ui.header_menu_drawn = false;
     let tint = ui.painter_at(area);
     let drop_fill = tint.add(egui::Shape::Noop);
+    let older_reveal = app.ui.sidebar_older_reveal.take();
     let shown = ui.scope_builder(egui::UiBuilder::new().max_rect(area).id_salt("sidebar-list-scope"), |ui| {
         ui.set_clip_rect(area);
         sa.show_viewport(ui, |ui, view| {
@@ -483,6 +495,14 @@ fn list(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, now: i64, area
             let origin = ui.max_rect().top();
             let left = ui.max_rect().left() + INSET;
             let width = ui.max_rect().width() - INSET * 2.0;
+            if let Some(scope) = older_reveal
+                && let Some((top, height, _)) = lines.iter().find(|(_, _, line)| {
+                    matches!(line, Line::Older(_, current, _) if *current == scope)
+                })
+                && (*top < view.top() || top + height > view.bottom())
+            {
+                ui.scroll_to_rect(Rect::from_min_size(pos2(left, origin + top), vec2(width, *height)), Some(egui::Align::Center));
+            }
             // Rows, only those in view.
             for (ly, h, line) in &lines {
                 if ly + h < view.top() || *ly > view.bottom() {
@@ -1106,7 +1126,7 @@ fn search_field(ui: &mut egui::Ui, app: &mut YaacApp, rect: Rect, enabled: bool)
 fn header(ui: &mut egui::Ui, app: &mut YaacApp, s: &Section, rect: Rect, actions: &mut Vec<Action>) {
     let p = app.p;
     let Some(h) = &s.header else { return };
-    let has_rows = s.count > 0 || s.discovery.as_ref().is_some_and(|d| d.count > 0);
+    let has_rows = s.count > 0 || !s.visible_rows().is_empty();
     let can_toggle = can_toggle_section(app, s) && has_rows;
     let menu = Menu::Header(s.id.clone());
     let discovery = app.client.state.header_discovery(h);
@@ -1213,15 +1233,21 @@ fn header(ui: &mut egui::Ui, app: &mut YaacApp, s: &Section, rect: Rect, actions
             ux_side::set_menu_anchor(ui.ctx(), ux_side::opened_at(&resp));
             app.ui.menu = Some(menu);
         }
-        header_menu(app, s, h, &resp, actions);
+        header_menu(app, s, h, &resp, false, actions);
     }
 }
 
 /// A section header's menu (D138): Archive all (N)…, Mute all… over the rows listed in the
 /// section now (filters and "Show only running" apply), with the same confirmation and
 /// skipping as a selection; a temporary project's starts with Create project… and Dismiss all.
-pub(crate) fn header_menu(app: &mut YaacApp, s: &Section, h: &yaac_core::sidebar::Header, resp: &egui::Response, actions: &mut Vec<Action>) {
-    let menu = Menu::Header(s.id.clone());
+pub(crate) fn strip_has_discovery_actions(app: &YaacApp, s: &Section, h: &yaac_core::sidebar::Header) -> bool {
+    h.temporary || s.discovery.as_ref().is_some_and(|d| d.count > 0)
+        || app.client.state.header_discovery(h).is_some_and(|(_, enable, _)| enable)
+}
+
+pub(crate) fn header_menu(app: &mut YaacApp, s: &Section, h: &yaac_core::sidebar::Header, resp: &egui::Response, strip: bool, actions: &mut Vec<Action>) {
+    let compact = strip && !strip_has_discovery_actions(app, s, h);
+    let menu = Menu::Header(if strip { format!("strip:{}", s.id) } else { s.id.clone() });
     let mut open = app.ui.menu == Some(menu.clone());
     if !open || app.ui.header_menu_drawn {
         return;
@@ -1252,24 +1278,25 @@ pub(crate) fn header_menu(app: &mut YaacApp, s: &Section, h: &yaac_core::sidebar
     if new_thread.is_some() {
         push(Entry::Item(MenuRow::new("New Thread").id("section.newThread")), Some(Do::New));
     }
-    if h.temporary {
-        push(Entry::Item(MenuRow::new("Create project…").id("section.createProject")), Some(Do::Create));
-        // Hide every thread of this folder in the window ("Show dismissed" lists them again).
-        push(Entry::Item(MenuRow::new("Dismiss all").id("section.dismissAll")), Some(Do::Dismiss));
+    if !compact {
+        if h.temporary {
+            push(Entry::Item(MenuRow::new("Create project…").id("section.createProject")), Some(Do::Create));
+            // Hide every thread of this folder in the window ("Show dismissed" lists them again).
+            push(Entry::Item(MenuRow::new("Dismiss all").id("section.dismissAll")), Some(Do::Dismiss));
+            if !keys.is_empty() {
+                push(Entry::Gap, None);
+            }
+        }
         if !keys.is_empty() {
-            push(Entry::Gap, None);
+            push(Entry::Item(MenuRow::new(format!("Archive all ({})…", keys.len())).id("section.archiveAll")), Some(Do::Archive));
+            push(Entry::Item(MenuRow::new("Mute all…").id("section.muteAll")), Some(Do::Mute));
+        }
+        if let Some(sessions) = s.discovery.as_ref().filter(|d| d.count > 0) {
+            let label = sidebar_discovery::session_label(sessions.count, sessions.revealed);
+            push(Entry::Item(MenuRow::new(label).id("section.discovered")), Some(Do::DiscoveredSessions));
         }
     }
-    if !keys.is_empty() {
-        push(Entry::Item(MenuRow::new(format!("Archive all ({})…", keys.len())).id("section.archiveAll")), Some(Do::Archive));
-        push(Entry::Item(MenuRow::new("Mute all…").id("section.muteAll")), Some(Do::Mute));
-    }
-    if let Some(sessions) = s.discovery.as_ref().filter(|d| d.count > 0) {
-        let label = sidebar_discovery::session_label(sessions.count, sessions.revealed);
-        push(Entry::Item(MenuRow::new(label).id("section.discovered")), Some(Do::DiscoveredSessions));
-    }
     let older = OlderScope::from_header(&app.client.state, h);
-    let strip = app.ui.sidebar.collapsed || resp.ctx.content_rect().width() < crate::shell::NARROW;
     if let Some(scope) = &older {
         let page = app.client.state.sidebar_older.get(scope);
         if strip && let Some(page) = page {
@@ -1279,11 +1306,11 @@ pub(crate) fn header_menu(app: &mut YaacApp, s: &Section, h: &yaac_core::sidebar
                 push(Entry::Item(MenuRow::new(label).id(format!("section.older.{key}"))), Some(Do::OlderResult(key)));
             }
             let (status, reason) = if page.loading {
-                (Some("Loading older sessions…"), None)
+                (Some(sidebar_discovery::LOADING_OLDER), None)
             } else if let Some(error) = &page.error {
-                (Some("Could not load older sessions"), Some(error.clone()))
+                (Some(sidebar_discovery::OLDER_FAILED), Some(error.clone()))
             } else if page.rows.is_empty() {
-                (Some("No older sessions"), None)
+                (Some(sidebar_discovery::NO_OLDER), None)
             } else { (None, None) };
             if let Some(label) = status {
                 let item = MenuRow { disabled: true, reason, ..MenuRow::new(label).id("section.olderStatus") };
@@ -1292,7 +1319,7 @@ pub(crate) fn header_menu(app: &mut YaacApp, s: &Section, h: &yaac_core::sidebar
         }
         if page.is_none_or(|page| !page.loading && (page.cursor.is_some() || page.error.is_some())) {
             let label = if page.is_some_and(|page| page.error.is_some()) { "Retry older sessions" }
-                else if page.is_some() { "Load more older sessions" } else { "Show older" };
+                else if page.is_some() { sidebar_discovery::MORE_OLDER } else { sidebar_discovery::SHOW_OLDER };
             let mut item = MenuRow::new(label).id("section.showOlder");
             if let Some(reason) = sidebar_discovery::older_unavailable(&app.client.state, scope) {
                 item.disabled = true;
@@ -1302,7 +1329,7 @@ pub(crate) fn header_menu(app: &mut YaacApp, s: &Section, h: &yaac_core::sidebar
         }
     }
     // A user project's thread discovery (P428), last.
-    if let Some((label, _, _)) = &discovery {
+    if !compact && let Some((label, _, _)) = &discovery {
         if !keys.is_empty() || new_thread.is_some() {
             push(Entry::Gap, None);
         }
@@ -1315,7 +1342,9 @@ pub(crate) fn header_menu(app: &mut YaacApp, s: &Section, h: &yaac_core::sidebar
         .open_bool(&mut open)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
         .show(|ui| {
-            picked = ux_side::menu_body(ui, &p, egui::Id::unique(("header-menu", s.id.as_str())), &entries, 200.0, resp.id);
+            let id = if strip { "strip-group-menu" } else { "header-menu" };
+            let width = if compact { 180.0 } else { 200.0 };
+            picked = ux_side::menu_body(ui, &p, egui::Id::unique((id, s.id.as_str())), &entries, width, resp.id);
         });
     let mut create = None;
     match picked.and_then(|i| does[i].as_ref()) {
@@ -1328,6 +1357,9 @@ pub(crate) fn header_menu(app: &mut YaacApp, s: &Section, h: &yaac_core::sidebar
         Some(Do::Older) => {
             if let Some(scope) = older {
                 app.ui.collapsed_groups.remove(&s.id);
+                if !strip {
+                    app.ui.sidebar_older_reveal = Some(scope.clone());
+                }
                 app.client.fetch_sidebar_older(scope);
                 app.persist_prefs();
                 if strip {
