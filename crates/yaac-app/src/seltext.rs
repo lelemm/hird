@@ -294,12 +294,12 @@ impl SelCx<'_> {
     }
 
     /// A code block's text: a triple click selects one line of it.
-    pub(crate) fn code(&mut self, ui: &mut Ui, mut job: egui::text::LayoutJob, fallback: Color32) -> Response {
+    pub(crate) fn code(&mut self, ui: &mut Ui, mut job: egui::text::LayoutJob, fallback: Color32) -> (Response, Arc<Galley>) {
         if job.wrap.max_width.is_infinite() {
             job.wrap.max_width = ui.available_width();
         }
         let g = ui.fonts_mut(|f| f.layout_job(job));
-        self.label_as(ui, g, fallback, Block::Line)
+        (self.label_as(ui, g.clone(), fallback, Block::Line), g)
     }
 
     /// A layout job as a selectable label, wrapped to the available width.

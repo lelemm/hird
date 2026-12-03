@@ -52,6 +52,7 @@ eframe = { version = "0.37.0", default-features = false, features = ["default_fo
 # egui's `Context` without a window, so it is needed in every build.
 egui = { version = "0.37.0", default-features = false, features = ["default_fonts"] }
 pulldown-cmark = { version = "0.13.0", default-features = false }
+unicode-ident = "1"
 png = "0.17"
 # The host's local UTC offset (D91: every time shown is in the local zone). Only the `clock`
 # feature: chrono plus iana-time-zone; no serde, no formatting tables.

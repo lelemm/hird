@@ -76,6 +76,8 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("feedback-960-composer-fence", "composer-fence"),
     ("feedback-1280-composer-fence", "composer-fence"),
     ("feedback-1280-composer-fence-long", "composer-fence-scrolled"),
+    ("feedback-1280-code-prose", "user-code-prose"),
+    ("feedback-1280-code-languages", "agent-code-languages"),
     ("feedback-1280-live-pill", "worker-states"),
     ("feedback-1920-request", "chat-width"),
     ("feedback-2560-request", "chat-width"),
@@ -1003,6 +1005,36 @@ pub(crate) fn setup(app: &mut YaacApp, id: &str) {
         return;
     }
 
+    if matches!(id, "feedback-1280-code-prose" | "feedback-1280-code-languages") {
+        use yaac_protocol::{AgentMessageItem, InputPart, Item, ItemBody, ItemStatus, UserMessageItem};
+        setup(app, "03");
+        let key = threads::billing();
+        let body = if id.ends_with("prose") {
+            ItemBody::UserMessage(UserMessageItem { parts: vec![InputPart::text(concat!(
+                "```quote\nAções do aviso de budget (Edit budget, Review turn usage, padrão em Settings)\n",
+                "Construção\nNão iniciou (spec aprovada)\nDesktop aceitar hub mais velho\n",
+                "Construção\nNão iniciou (spec aprovada)\nÍcones de projeto + Settings → Projects\n",
+                "Construção\nNão iniciou (spec aprovada)\nAba Housekeeping\nConstrução\nNão iniciou (spec aprovada)\n```",
+            ))], op_id: None })
+        } else {
+            ItemBody::AgentMessage(AgentMessageItem { text: concat!(
+                "```rust\nlet Ações = \"construção\";\n```\n\n",
+                "```ts\nconst Construção = 'Ações';\n```\n\n",
+                "```bash\necho \"Não iniciou\" # revisão\n```\n\n",
+                "```\nAções Construção Não\n```",
+            ).into() })
+        };
+        let transcript = app.client.state.transcripts.get_mut(&key).expect("billing fixture");
+        transcript.replace_all(vec![Item {
+            id: "feedback-code".into(), turn_id: "feedback-code".into(), status: ItemStatus::Completed,
+            started_at: None, completed_at: None, body,
+        }], transcript.revision + 1);
+        transcript.prompts = None;
+        app.ui.scroll_to = None;
+        app.ui.scroll_end = true;
+        app.ui.layout_size = scene_size(id).map(Into::into);
+        return;
+    }
     if id.contains("-composer-fence") {
         setup(app, "03");
         let key = threads::billing();

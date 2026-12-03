@@ -435,55 +435,71 @@ const KEYWORDS: &[&str] = &[
     "let", "mut", "fn", "if", "else", "return", "while", "for", "in", "match", "struct", "enum", "impl", "pub", "use",
     "as", "const", "async", "await", "def", "class", "import", "from", "function", "var", "true", "false", "None",
     "Some", "Ok", "Err", "self", "Self", "loop", "break", "continue", "type", "interface", "export",
+    "then", "elif", "fi", "do", "done", "case", "esac", "local",
 ];
 
-/// A small, language-agnostic highlighter: comments, strings, numbers, keywords, types.
-fn highlight(line: &str, p: &Palette, font: &FontId) -> LayoutJob {
-    let (kw, string, comment, num, ty) = if p.dark {
-        (Color32::from_rgb(0xC6, 0x8C, 0xFF), Color32::from_rgb(0x9E, 0xCE, 0x6A), Color32::from_rgb(0x7E, 0x9C, 0x6E), Color32::from_rgb(0xF0, 0x9A, 0x5C), Color32::from_rgb(0x6C, 0xC4, 0xFF))
-    } else {
-        (Color32::from_rgb(0x8A, 0x2B, 0xC2), Color32::from_rgb(0x2E, 0x7D, 0x32), Color32::from_rgb(0x4E, 0x7A, 0x3A), Color32::from_rgb(0xB3, 0x50, 0x00), Color32::from_rgb(0x1A, 0x5F, 0xB4))
+/// Languages recognized by the lightweight transcript highlighter and their line comments.
+fn fence_syntax(lang: &str) -> Option<&'static [&'static str]> {
+    let tag = lang.split_whitespace().next()?.to_ascii_lowercase();
+    match tag.as_str() {
+        "rust" | "rs" | "ts" | "typescript" | "tsx" | "js" | "javascript" | "jsx"
+        | "c" | "cpp" | "c++" | "cs" | "csharp" | "java" | "go" | "swift" | "kotlin" => Some(&["//"]),
+        "bash" | "sh" | "shell" | "zsh" | "fish" | "python" | "py" | "ruby" | "rb"
+        | "powershell" | "ps1" | "toml" | "yaml" | "yml" => Some(&["#"]),
+        "sql" | "lua" => Some(&["--"]),
+        "json" | "css" | "html" | "xml" => Some(&[]),
+        _ => None,
+    }
+}
+
+fn quoted_end(text: &str, quote: char) -> usize {
+    let mut escaped = false;
+    for (i, ch) in text.char_indices().skip(1) {
+        if !escaped && ch == quote {
+            return i + ch.len_utf8();
+        }
+        escaped = !escaped && ch == '\\';
+    }
+    text.len()
+}
+
+/// Highlight a recognized fence with the regular code face and the active palette.
+fn code_job(lang: &str, text: &str, p: &Palette) -> LayoutJob {
+    let mono = yaac_core::design::text::MONO;
+    let fmt = |color| egui::TextFormat { font_id: theme::mono(mono.size), color, line_height: Some(mono.line), ..Default::default() };
+    let Some(comments) = fence_syntax(lang) else {
+        return LayoutJob::single_section(text.to_owned(), fmt(p.text));
     };
     let mut job = LayoutJob::default();
-    let fmt = |c: Color32| egui::TextFormat { font_id: font.clone(), color: c, ..Default::default() };
-    let b = line.as_bytes();
-    let mut i = 0;
-    while i < b.len() {
-        let rest = &line[i..];
-        if rest.starts_with("//") || rest.starts_with('#') {
-            job.append(rest, 0.0, fmt(comment));
-            break;
-        }
-        let c = b[i];
-        if c == b'"' || c == b'\'' {
-            let end = rest[1..].find(c as char).map_or(rest.len(), |e| e + 2);
-            job.append(&rest[..end], 0.0, fmt(string));
-            i += end;
-            continue;
-        }
-        if c.is_ascii_digit() {
-            let end = rest.find(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_' && ch != '.').unwrap_or(rest.len());
-            job.append(&rest[..end], 0.0, fmt(num));
-            i += end;
-            continue;
-        }
-        if c.is_ascii_alphabetic() || c == b'_' {
-            let end = rest.find(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_').unwrap_or(rest.len());
-            let word = &rest[..end];
-            let color = if KEYWORDS.contains(&word) {
-                kw
-            } else if word.chars().next().is_some_and(char::is_uppercase) || ["u32", "usize", "i32", "u8", "str", "String"].contains(&word) {
-                ty
+    for line in text.split_inclusive('\n') {
+        let mut rest = line;
+        while let Some(ch) = rest.chars().next() {
+            let (len, color) = if comments.iter().any(|prefix| rest.starts_with(*prefix)) {
+                (rest.len(), p.code_comment)
+            } else if matches!(ch, '"' | '\'') {
+                (quoted_end(rest, ch), p.code_string)
+            } else if ch.is_ascii_digit() {
+                let end = rest.find(|ch| !unicode_ident::is_xid_continue(ch) && ch != '.').unwrap_or(rest.len());
+                (end, p.code_number)
+            } else if unicode_ident::is_xid_start(ch) || ch == '_' || ch == '$' {
+                let end = rest.char_indices().skip(1)
+                    .find(|(_, ch)| !unicode_ident::is_xid_continue(*ch) && *ch != '$')
+                    .map_or(rest.len(), |(i, _)| i);
+                let word = &rest[..end];
+                let ink = if KEYWORDS.contains(&word) {
+                    p.code_keyword
+                } else if ch.is_uppercase() || ["u32", "usize", "i32", "u8", "str", "String"].contains(&word) {
+                    p.code_type
+                } else {
+                    p.text
+                };
+                (end, ink)
             } else {
-                p.text
+                (ch.len_utf8(), p.text)
             };
-            job.append(word, 0.0, fmt(color));
-            i += end;
-            continue;
+            job.append(&rest[..len], 0.0, fmt(color));
+            rest = &rest[len..];
         }
-        let ch_len = rest.chars().next().map_or(1, char::len_utf8);
-        job.append(&rest[..ch_len], 0.0, fmt(p.text));
-        i += ch_len;
     }
     job
 }
@@ -665,7 +681,7 @@ fn show_blocks(ui: &mut egui::Ui, sc: &mut SelCx<'_>, blocks: &[&Block], p: &Pal
                 sc.diagram(text);
                 crate::mermaid::show(ui, text, p.dark);
             }
-            Block::Code { text, .. } => code_block(ui, sc, text, p),
+            Block::Code { lang, text } => code_block(ui, sc, lang, text, p),
             Block::Table { head, rows } => table(ui, sc, head, rows, p, color, &font, width, n),
         }
     }
@@ -758,11 +774,9 @@ fn table(ui: &mut egui::Ui, sc: &mut SelCx<'_>, head: &[Vec<Span>], rows: &[Vec<
 /// A code block (spec-shell §4): the code fill, radius 8, padding 12, mono 13/20, line numbers
 /// in caption secondary beside it (not part of the selectable or copied text), and `Copy` — a
 /// small quiet button in a slot reserved at the top right, shown on hover or focus.
-pub(crate) fn code_block(ui: &mut egui::Ui, sc: &mut SelCx<'_>, text: &str, p: &Palette) {
+pub(crate) fn code_block(ui: &mut egui::Ui, sc: &mut SelCx<'_>, lang: &str, text: &str, p: &Palette) {
     use yaac_core::design::{radius, space, text as tx};
-    let font = theme::mono(tx::MONO.size);
     let line_h = tx::MONO.line;
-    let fmt = |c: Color32| egui::TextFormat { font_id: font.clone(), color: c, line_height: Some(line_h), ..Default::default() };
     let num_fmt = egui::TextFormat { font_id: theme::ui(tx::CAPTION.size), color: p.text2, line_height: Some(line_h), valign: egui::Align::Center, ..Default::default() };
     #[allow(clippy::cast_possible_truncation, reason = "a token")]
     let pad = space::M as i8;
@@ -770,28 +784,25 @@ pub(crate) fn code_block(ui: &mut egui::Ui, sc: &mut SelCx<'_>, text: &str, p: &
     let slot = (copy_width(ui) + space::S) as i8;
     let frame = egui::Frame::NONE.fill(p.code_bg).corner_radius(radius::CARD).inner_margin(egui::Margin { left: pad, right: pad + slot, top: pad, bottom: pad }).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        let lines: Vec<&str> = text.split('\n').collect();
-        let digits = lines.len().to_string().len();
-        let mut numbers = LayoutJob::default();
-        let mut code = LayoutJob::default();
-        for (i, line) in lines.iter().enumerate() {
-            let last = i + 1 == lines.len();
-            numbers.append(&format!("{:>digits$}{}", i + 1, if last { "" } else { "\n" }), 0.0, num_fmt.clone());
-            let hl = highlight(line, p, &font);
-            for mut sec in hl.sections {
-                sec.format.line_height = Some(line_h);
-                code.append(&hl.text[sec.byte_range.start.0..sec.byte_range.end.0], 0.0, sec.format);
-            }
-            if !last {
-                code.append("\n", 0.0, fmt(p.text));
-            }
-        }
+        let digits = text.split('\n').count().to_string().len();
+        let digit_width = ui.fonts_mut(|fonts| ('0'..='9')
+            .map(|digit| fonts.glyph_width(&num_fmt.font_id, digit)).fold(0.0, f32::max));
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = space::M;
-            let ng = ui.fonts_mut(|f| f.layout_job(numbers));
-            let (r, _) = ui.allocate_exact_size(ng.size(), egui::Sense::hover());
-            ui.painter().galley(r.min, ng, p.text2);
-            sc.code(ui, code, p.text);
+            let (gutter, _) = ui.allocate_exact_size(egui::vec2((digit_width * digits as f32).ceil(), line_h), egui::Sense::hover());
+            let (code, galley) = sc.code(ui, code_job(lang, text, p), p.text);
+            let mut starts_line = true;
+            let mut number = 1;
+            for row in &galley.rows {
+                if starts_line {
+                    let job = LayoutJob::single_section(number.to_string(), num_fmt.clone());
+                    let label = ui.fonts_mut(|fonts| fonts.layout_job(job));
+                    let at = egui::pos2(gutter.right() - label.size().x, code.rect.top() + row.pos.y);
+                    ui.painter().galley(at, label, p.text2);
+                    number += 1;
+                }
+                starts_line = row.ends_with_newline;
+            }
         });
     });
     let id = ui.scope_id().with(("code-copy", sc.unit, text.len()));
@@ -883,6 +894,40 @@ pub(crate) fn natural_width(ui: &egui::Ui, blocks: &[&Block], p: &Palette, font_
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unknown_language_and_prose_fences_keep_regular_monospace_in_plain_ink() {
+        let text = "Ações do aviso de budget (Edit budget, Review usage)\nConstrução\nNão iniciou";
+        for p in [Palette::DARK, Palette::LIGHT] {
+            for lang in ["", "quote", "text", "plaintext", "unknown-lexer"] {
+                let code = code_job(lang, text, &p);
+                assert_eq!(code.text, text);
+                assert_eq!(code.sections.len(), 1, "{lang:?}");
+                let format = &code.sections[0].format;
+                assert_eq!(format.color, p.text);
+                assert_eq!(format.font_id, theme::mono(yaac_core::design::text::MONO.size));
+                assert!(!format.italics);
+            }
+        }
+    }
+
+    #[test]
+    fn supported_fences_keep_unicode_identifiers_and_strings_intact() {
+        // Also cover a decomposed accent and an escaped quote inside a string.
+        let p = Palette::DARK;
+        for (lang, line, expected) in [
+            ("rust", "let Ações = \"construção\"; // Não", [("let", p.code_keyword), ("Ações", p.code_type), ("\"construção\"", p.code_string), ("// Não", p.code_comment)]),
+            ("ts", "const Construc\u{327}ão = 'Não\\''; // revisão", [("const", p.code_keyword), ("Construc\u{327}ão", p.code_type), ("'Não\\''", p.code_string), ("// revisão", p.code_comment)]),
+            ("bash", "if Ações=\"Não\" # revisão", [("if", p.code_keyword), ("Ações", p.code_type), ("\"Não\"", p.code_string), ("# revisão", p.code_comment)]),
+        ] {
+            let code = code_job(lang, line, &p);
+            assert_eq!(code.text, line);
+            for (token, ink) in expected {
+                assert!(code.sections.iter().any(|s| s.format.color == ink
+                    && &code.text[s.byte_range.start.0..s.byte_range.end.0] == token), "{lang}: {token:?}");
+            }
+        }
+    }
 
     #[test]
     fn what_the_user_typed_keeps_its_line_breaks() {
