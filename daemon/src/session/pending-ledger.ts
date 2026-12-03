@@ -1,5 +1,5 @@
-// Primary arrays stay compatible with earlier daemons. During an outage each
-// change is committed in its own immutable segment beside the unreadable data.
+// Primary arrays stay compatible with earlier daemons. Requests are admitted
+// through immutable recovery segments. Queued writes stage when recovering.
 
 import { closeSync, fsyncSync, readdirSync, unlinkSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
@@ -11,6 +11,7 @@ export class PendingLedger<Entry> {
   private readonly witness: string;
   private readonly prefix: string;
   private sequence = 0;
+  private primarySeen = false;
   private unknown = false;
   private blocked: string | undefined;
 
@@ -79,20 +80,23 @@ export class PendingLedger<Entry> {
     for (const name of names.sort()) {
       if (!name.startsWith(this.prefix)) continue;
       const suffix = name.slice(this.prefix.length);
-      if (!/^\d{16}-[a-zA-Z0-9_-]+\.json$/.test(suffix)) continue;
+      if (!/^\d{16}-[a-zA-Z0-9_-]+(?:\.initial)?\.json$/.test(suffix)) continue;
       this.sequence = Math.max(this.sequence, Number(suffix.slice(0, 16)));
       segments.push(join(dirname(this.file), name));
     }
     return segments;
   }
 
-  private stage(changes: Entry[]): void {
+  private stage(changes: Entry[], initializesPrimary = false): void {
     const sequence = String(++this.sequence).padStart(16, "0");
-    const file = join(dirname(this.file), this.prefix + sequence + "-" + randomId("") + ".json");
+    // This segment can reconstruct a primary whose absence was verified before
+    // its first request. Other segments still depend on the older primary.
+    const suffix = initializesPrimary ? ".initial.json" : ".json";
+    const file = join(dirname(this.file), this.prefix + sequence + "-" + randomId("") + suffix);
     this.write(file, changes);
   }
 
-  private recover(allowWitness: boolean): Entry[] {
+  private recover(allowWitness: boolean, onStaged = (entry: Entry) => entry): Entry[] {
     const confirming = this.unknown;
     this.unknown = true;
     this.blocked = undefined;
@@ -111,6 +115,7 @@ export class PendingLedger<Entry> {
       // existing generations, including one with unreadable bytes.
       const segments = this.segments();
       const base = read(this.file);
+      this.primarySeen ||= base !== undefined;
       const old = read(this.witness);
       if (old !== undefined) files.push(this.witness);
       if (base !== undefined) consistent = this.merge(entries, base) && consistent;
@@ -119,7 +124,7 @@ export class PendingLedger<Entry> {
         const more = read(segment);
         files.push(segment);
         if (more === undefined) this.blocked ??= segment;
-        else consistent = this.merge(entries, more) && consistent;
+        else consistent = this.merge(entries, more.map(onStaged)) && consistent;
       }
       const recovered = [...entries.values()];
       if (this.blocked || !consistent) {
@@ -127,12 +132,15 @@ export class PendingLedger<Entry> {
         return recovered;
       }
       if (files.length) {
-        if (base === undefined) {
-          // A segment is evidence of a ledger whose original contents are owed.
+        const initializesPrimary = !this.primarySeen && old === undefined && segments[0]?.endsWith(".initial.json");
+        if (base === undefined && !initializesPrimary) {
+          // Without recorded evidence of an empty origin, the older primary
+          // must be recovered before we can authorize writes or retention.
           this.blocked = this.file;
           return recovered;
         }
         this.write(this.file, recovered);
+        this.primarySeen = true;
         // Retire an ordered prefix so the tail still replays idempotently if
         // recovery stops between removing two files.
         for (const file of files) {
@@ -149,18 +157,40 @@ export class PendingLedger<Entry> {
     return [...entries.values()];
   }
 
-  load(): Entry[] { return this.recover(true); }
+  load(onStaged?: (entry: Entry) => Entry): Entry[] { return this.recover(true, onStaged); }
+
+  /** A native request has already arrived. Commit the full change before any
+   * primary replacement, so a held file cannot prevent acknowledgement. */
+  record(change: Entry): Entry[] | undefined {
+    let initializesPrimary = false;
+    if (!this.unknown && !this.primarySeen) {
+      try {
+        this.primarySeen = this.read(this.file) !== undefined;
+        initializesPrimary = !this.primarySeen;
+      } catch {
+        this.blocked = this.file;
+      }
+    }
+    this.unknown = true;
+    return this.saveStaged([change], initializesPrimary);
+  }
 
   save(current: Entry[], changes: Entry[]): Entry[] | undefined {
     if (!this.unknown) {
-      try { this.write(this.file, current); }
-      catch (error) {
+      try {
+        this.write(this.file, current);
+        this.primarySeen = true;
+      } catch (error) {
         if (error instanceof PendingWriteUncertain) this.unknown = true;
         throw error;
       }
       return undefined;
     }
-    this.stage(changes);
+    return this.saveStaged(changes);
+  }
+
+  private saveStaged(changes: Entry[], initializesPrimary = false): Entry[] | undefined {
+    this.stage(changes, initializesPrimary);
     // During a long outage, avoid rereading the other segments while a known
     // unreadable component still prevents a complete merge.
     if (this.blocked) {

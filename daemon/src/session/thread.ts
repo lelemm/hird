@@ -199,6 +199,9 @@ export interface RequestRecord {
   };
   /** Repairs a crash between durable provider admission and transcript publication. */
   openingItem?: Extract<Item, { kind: "request" }>;
+  /** A segment survived a restart with the request still unsettled. Only
+   * explicit harness events can settle it. */
+  recoveredPending?: true;
   submittedBy?: Driver | null;
   /** Set while yaacd answers it itself (P342): the never-ask mode that made it automatic. */
   automatic?: AutomaticResolution | null;
@@ -330,7 +333,7 @@ export class ThreadRuntime {
 
   saveRequests(changed: RequestRecord): void {
     if (this.deleted) return;
-    const merged = this.requestLedger.save([...this.requests.values()], [changed]);
+    const merged = this.requestLedger.record(changed);
     for (const record of merged ?? []) {
       // Keep live objects used by the original request's waiter.
       if (!this.requests.has(record.requestId)) this.requests.set(record.requestId, record);
@@ -338,7 +341,10 @@ export class ThreadRuntime {
   }
 
   loadRequests(): void {
-    for (const record of this.requestLedger.load()) this.requests.set(record.requestId, record);
+    const records = this.requestLedger.load((record) =>
+      record.state === "pending" && !record.meshQuestion && record.requestKind !== "meshPermission"
+        ? { ...record, recoveredPending: true } : record);
+    for (const record of records) this.requests.set(record.requestId, record);
   }
 
   saveQueue(prospective = this.userQueue, changes = prospective): void {

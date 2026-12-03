@@ -114,6 +114,110 @@ test("a recovery witness keeps an absent primary unknown and a completed merge i
   assert.equal(fs.existsSync(buffer), false);
 });
 
+test("a native question stays pending when all five healthy primary replacements fail", async (t) => {
+  const home = tmpHome("yaac-request-held-primary-");
+  let daemon = await startDaemon(home);
+  let host = await client(daemon);
+  t.after(async () => {
+    await host.close();
+    await daemon.stop("test");
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+  const { threadId } = await startThread(host, "/fake ask First question? | Yes | No");
+  const runtime = () => daemon.core.thread(threadId)!;
+  await until(() => runtime().pendingRequestCount() === 1);
+  const file = path.join(runtime().dir, "requests.json");
+  const first = read(file)[0]!.requestId as string;
+  await host.request("request/respond", { threadId, opId: opId(), requestId: first,
+    response: { requestKind: "question", answers: { q1: { selected: ["Yes"] } } } });
+  await until(() => runtime().activeTurn === null && runtime().pendingRequestCount() === 0);
+  assert.equal(runtime().requestLedgerUnknown, false);
+  assert.deepEqual(segments(file), []);
+  assert.equal(read(file)[0]!.state, "resolved");
+  const primary = fs.readFileSync(file);
+
+  const rename = fsio.renameSync;
+  const staged: Array<ReturnType<typeof read>> = [];
+  let calls = 0;
+  fsio.renameSync = (from, to) => {
+    if (to === file) {
+      calls++;
+      staged.push(segments(file).flatMap(read));
+      throw Object.assign(new Error("fixture: the existing primary is held"), { code: "EBUSY" });
+    }
+    rename(from, to);
+  };
+  const prompt = "Keep this exact question when the primary is busy?";
+  let late: string;
+  try {
+    const input = `/fake ask ${prompt} | Yes | No`;
+    await fakeOf(daemon).startTurn(runtime().record.native, {
+      parts: [{ type: "text", text: input }],
+      text: input, images: [], files: [], origin: "user",
+    }, {});
+    late = await until(() => [...runtime().requests.keys()].find((id) => id !== first));
+  } finally {
+    fsio.renameSync = rename;
+  }
+  assert.equal(calls, 5);
+  assert.deepEqual(staged.map((entries) => entries.map((entry) => entry.requestId)),
+    Array.from({ length: 5 }, () => [late]));
+  assert.deepEqual(fs.readFileSync(file), primary);
+  assert.equal(runtime().requestLedgerUnknown, true);
+  assert.equal(runtime().requests.get(late)?.state, "pending");
+  const visiblePrompt = async () => (await readAll(host, threadId)).flatMap((page) => page.items)
+    .flatMap((item) => item.kind === "request" && item.requestKind === "question" && item.requestId === late
+      ? item.questions.map(({ text }) => text) : []);
+  assert.deepEqual(await visiblePrompt(), [prompt]);
+
+  const archive = () => host.request("thread/archive", { threadId, opId: opId() });
+  await assert.rejects(archive(), { code: "pending_work_unknown" });
+  assert.notEqual(runtime().record.archived, true);
+  await host.close();
+  await daemon.stop("test");
+  daemon = await startDaemon(home);
+  host = await client(daemon);
+  assert.equal(runtime().requestLedgerUnknown, false);
+  assert.equal(runtime().pendingRequestCount(), 1);
+  assert.equal(runtime().requests.get(first)?.state, "resolved");
+  assert.equal(runtime().requests.get(late)?.state, "pending");
+  assert.deepEqual(await visiblePrompt(), [prompt]);
+  assert.deepEqual(segments(file), []);
+  const sync = await host.request<ThreadSyncResult>("thread/sync", { token: "" });
+  assert.equal(sync.changed?.find((row) => row.id === threadId)?.state, "needsAttention");
+  await assert.rejects(archive(), { code: "awaiting_user" });
+  assert.equal(runtime().requests.get(late)?.state, "pending");
+  assert.notEqual(runtime().record.archived, true);
+  const native = await fakeOf(daemon).lookupThread(runtime().record.native);
+  assert.ok(native);
+  assert.notEqual(native.archived, true);
+});
+
+test("a staged first request rebuilds a verified-empty primary after restart", (t) => {
+  const home = tmpHome("yaac-first-request-segment-");
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const file = path.join(home, "requests.json");
+  const open = () => new PendingLedger(file, (entry): entry is string => typeof entry === "string", (entry) => entry);
+  const ledger = open();
+  const rename = fsio.renameSync;
+  assert.equal(fs.existsSync(file), false);
+  fsio.renameSync = (from, to) => {
+    if (to === file) throw Object.assign(new Error("fixture: primary install failed"), { code: "EIO" });
+    rename(from, to);
+  };
+  try { assert.equal(ledger.record("first"), undefined); }
+  finally { fsio.renameSync = rename; }
+  assert.equal(ledger.isUnknown, true);
+  assert.equal(fs.existsSync(file), false);
+  assert.deepEqual(segments(file).flatMap(read), ["first"]);
+
+  const restarted = open();
+  assert.deepEqual(restarted.load(), ["first"]);
+  assert.equal(restarted.isUnknown, false);
+  assert.deepEqual(read(file), ["first"]);
+  assert.deepEqual(segments(file), []);
+});
+
 for (const primaryReadable of [false, true]) {
   test(`a third native question survives an unreadable recovery segment with the primary ${primaryReadable ? "readable" : "unreadable"}`, { skip: !eaccesSupported }, async (t) => {
     const home = tmpHome("yaac-request-segments-");

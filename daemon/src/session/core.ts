@@ -708,8 +708,9 @@ export class Core {
         delete r.openingItem;
         // An answer handed over but not confirmed: yaacd cannot tell whether it arrived.
         if (r.state === "submitted") this.setRequestState(rt, r, "unknown", null);
+        // An idle turn probe cannot settle a request recovered from staging.
         else if (r.state === "pending" && ended && r.turnId === turn && r.requestKind !== "meshPermission"
-          && !rt.record.nativeDeleteInterrupted) this.setRequestState(rt, r, "expired", null);
+          && !r.recoveredPending && !rt.record.nativeDeleteInterrupted) this.setRequestState(rt, r, "expired", null);
       }
       // A queued message handed over when the previous daemon stopped: yaacd cannot tell
       // whether the harness took it. It is shown, never re-sent.
@@ -4386,7 +4387,7 @@ export class Core {
   private retentionWorkBlockers(rt: ThreadRuntime, unsettledSenders: ReadonlySet<string>): Array<{ code: string; detail: string }> {
     const blockers: Array<{ code: string; detail: string }> = [];
     if (rt.requestLedgerUnknown || rt.queueLedgerUnknown) {
-      blockers.push({ code: "pending_work_unknown", detail: "The thread's pending-work ledger could not be read." });
+      blockers.push({ code: "pending_work_unknown", detail: "YAAC could not reconcile this thread's pending-work ledger." });
     }
     if ([...rt.requests.values()].some((request) => request.state !== "resolved" && request.state !== "expired")
       || this.channels.threadHasPending(rt.id)) {

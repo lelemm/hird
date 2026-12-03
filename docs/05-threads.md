@@ -345,10 +345,13 @@ is still present, removed, or could not be checked. A preserved request remains
 answerable if the native session is still present. Otherwise its history remains
 available and YAAC explains why the harness cannot accept an answer.
 
-An unreadable queue or request ledger blocks retention. YAAC preserves the
-original ledger and saves each new arrival in its own recovery segment.
-It resumes using the complete ledger only after reading and merging the
-original and every outstanding segment. A queued message becomes eligible
+An unreadable queue or request ledger, or a request ledger that cannot be
+replaced, blocks retention. YAAC stages each native request durably before
+replacing the primary. If replacement fails, the staged request remains
+visible and recoverable. A request recovered from staging remains pending
+until YAAC can confirm its settlement with the harness. During an outage,
+new queued work also uses a separate recovery segment. YAAC resumes using the
+complete ledger after reconciling the primary and all outstanding segments. A queued message becomes eligible
 for delivery only after durable admission. If its admission is uncertain,
 checking the original operation ID can reconcile it. Recovery never
 re-sends a message whose delivery is uncertain.
