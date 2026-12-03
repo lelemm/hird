@@ -101,6 +101,15 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("66", "commander-model"),
     ("67", "settings-keyboard"),
     ("68", "settings-about"),
+    ("settings-skills", "settings-skills"),
+    ("settings-approvals", "settings-approvals"),
+    ("settings-appearance", "settings-appearance"),
+    ("settings-android", "settings-android"),
+    ("settings-keyboard", "settings-keyboard-default"),
+    ("settings-terminal", "settings-terminal"),
+    ("settings-notifications", "settings-notifications"),
+    ("settings-hubs", "settings-hubs"),
+    ("settings-advanced", "settings-advanced"),
     ("69", "rows-selected"),
     ("70", "selection-menu"),
     ("71", "bulk-archive-confirm"),
@@ -1240,6 +1249,22 @@ git diff --check
             // renderer this very window runs on (D127, D128).
             app.ui.settings = true;
             app.ui.settings_page = Page::Window;
+        }
+        "settings-skills" | "settings-approvals" | "settings-appearance" | "settings-android"
+        | "settings-keyboard" | "settings-terminal" | "settings-notifications" | "settings-hubs"
+        | "settings-advanced" => {
+            app.ui.settings = true;
+            app.ui.settings_page = match id {
+                "settings-skills" => Page::Skills,
+                "settings-approvals" => Page::Approvals,
+                "settings-appearance" => Page::Appearance,
+                "settings-android" => Page::Android,
+                "settings-keyboard" => Page::Keyboard,
+                "settings-terminal" => Page::Terminal,
+                "settings-notifications" => Page::Notifications,
+                "settings-hubs" => Page::Hubs,
+                _ => Page::Advanced,
+            };
         }
         "64" | "65" | "66" => {
             // The Commander (D130): over the orchestrator, every group (64); typed "agent" (65);
