@@ -23,6 +23,7 @@ mod discovery;
 
 /// The screens, by brief number and file name.
 pub(crate) const SCREENS: &[(&str, &str)] = &[
+    ("feedback-1280-send-ready", "composer-send-ready"),
     ("feedback-1280-live-pill", "worker-states"),
     ("feedback-1920-request", "chat-width"),
     ("feedback-2560-request", "chat-width"),
@@ -793,6 +794,15 @@ impl Shots {
 }
 
 pub(crate) fn setup(app: &mut YaacApp, id: &str) {
+    if id == "feedback-1280-send-ready" {
+        setup(app, "03");
+        let key = threads::billing();
+        app.ui.scroll_to = None;
+        app.ui.scroll_end = true;
+        app.client.state.drafts.entry(key).or_default().text = "Run the billing integration tests.".into();
+        app.ui.layout_size = scene_size(id).map(Into::into);
+        return;
+    }
     if id == "feedback-1280-live-pill" {
         setup(app, "02");
         live_pill_notifications(app);

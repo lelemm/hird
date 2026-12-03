@@ -23,33 +23,6 @@ use yaac_protocol::{
 };
 
 impl Palette {
-    pub(crate) fn custom(theme: &Theme) -> Self {
-        let mut p = if theme.base == Base::Light {
-            Self::LIGHT
-        } else {
-            Self::DARK
-        };
-        macro_rules! overrides { ($($field:ident),*) => {$(
-            if let Some(rgb) = theme.colors.get(stringify!($field)).and_then(|s| s.strip_prefix('#')).and_then(|s| u32::from_str_radix(s,16).ok()) {
-                let [_,r,g,b] = rgb.to_be_bytes(); p.$field = Color32::from_rgb(r,g,b);
-            }
-        )*}; }
-        overrides!(
-            bg, panel, raised, faint, border, text, text2, primary, on_primary, selected, needs,
-            done, failed, user_bg, fast, ultrafast, shell
-        );
-        p.running = p.text;
-        p.code_bg = p.faint;
-        // The pointer states follow the theme's own surfaces: hover between the canvas and
-        // the selected fill, pressed a step past it.
-        let mix = |a: Color32, b: Color32, t: f32| {
-            let ch = |x: u8, y: u8| (f32::from(x) + (f32::from(y) - f32::from(x)) * t).round().clamp(0.0, 255.0) as u8;
-            Color32::from_rgb(ch(a.r(), b.r()), ch(a.g(), b.g()), ch(a.b(), b.b()))
-        };
-        p.hover = mix(p.bg, p.selected, 0.7);
-        p.pressed = mix(p.selected, p.text, 0.06);
-        p.derived()
-    }
     pub(crate) fn wpf_colors(self) -> Value {
         let panel = self.on_panel();
         let raised = self.on_raised();
