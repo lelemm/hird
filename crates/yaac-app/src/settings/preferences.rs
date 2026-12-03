@@ -606,8 +606,8 @@ mod tests {
     #[test]
     fn notifications_toggles_and_sound_send_exact_changes_at_the_minimum_window() {
         let mut screen = Screen::open(Page::Notifications);
-        let mut expected = screen.app.client.state.hub.notifications;
-        assert_eq!(expected, Default::default());
+        let mut expected = yaac_protocol::attach::NotificationSettings::default();
+        assert_eq!(screen.app.client.state.hub.notifications, expected);
         assert!(screen.notification_requests().is_empty());
 
         let toggles: [(
@@ -1032,6 +1032,8 @@ mod tests {
 
     #[test]
     fn approvals_updates_then_clears_both_slots_from_runtime_choices() {
+        use yaac_protocol::{Capability, ExplanationModel, ModelId};
+
         let mut screen = Screen::open(Page::Approvals);
         let targets: Vec<_> = screen
             .app
@@ -1048,10 +1050,22 @@ mod tests {
         for _ in 0..3 {
             screen.frame(vec![]);
         }
-        let (first, _) = yaac_core::settings::explanation_choices(&screen.app.client.state)
-            .into_iter()
-            .next()
-            .expect("demo exposes an explanation-capable instance");
+        let mut providers = screen.app.client.state.targets.iter_mut()
+            .flat_map(|target| target.providers.iter_mut());
+        let provider = providers.next().expect("the local demo instance");
+        assert!(provider.capabilities.contains(&Capability::CommandExplanations));
+        let instance = provider.instance.clone();
+        let main_model = ModelId::new("approval-main-fixture");
+        let fallback_model = ModelId::new("approval-fallback-fixture");
+        provider.models.truncate(2);
+        for (model, id) in provider.models.iter_mut().zip([&main_model, &fallback_model]) {
+            model.id = id.clone();
+            model.hidden = false;
+        }
+        for other in providers {
+            other.capabilities.retain(|cap| *cap != Capability::CommandExplanations);
+        }
+        screen.frame(vec![]);
 
         let requests = |screen: &Screen| -> Vec<yaac_protocol::ExplanationModels> {
             screen
@@ -1074,15 +1088,16 @@ mod tests {
         let fallback = Id::unique("settings.row.approvalFallback.choice");
         let mut wanted = yaac_protocol::ExplanationModels::default();
         let mut sent = Vec::new();
-        for (row, slot, select) in [
-            (main, SettingId::ApprovalMain, true),
-            (fallback, SettingId::ApprovalFallback, true),
-            (main, SettingId::ApprovalMain, false),
-            (fallback, SettingId::ApprovalFallback, false),
+        for (row, slot, index, model) in [
+            (main, SettingId::ApprovalMain, 1, Some(&main_model)),
+            (fallback, SettingId::ApprovalFallback, 2, Some(&fallback_model)),
+            (main, SettingId::ApprovalMain, 0, None),
+            (fallback, SettingId::ApprovalFallback, 0, None),
         ] {
+            let value = model.map(|model| ExplanationModel { instance: instance.clone(), model: model.clone() });
             match slot {
-                SettingId::ApprovalMain => wanted.main = select.then(|| first.clone()),
-                SettingId::ApprovalFallback => wanted.fallback = select.then(|| first.clone()),
+                SettingId::ApprovalMain => wanted.main = value,
+                SettingId::ApprovalFallback => wanted.fallback = value,
                 _ => unreachable!(),
             }
             assert_ne!(screen.app.client.state.hub.explanations, wanted);
@@ -1091,7 +1106,7 @@ mod tests {
             assert_eq!(screen.app.ui.menu, Some(Menu::Preference(slot)));
             assert_eq!(requests(&screen), sent);
             screen.key(Key::Home);
-            if select {
+            for _ in 0..index {
                 screen.key(Key::ArrowDown);
             }
             screen.key(Key::Enter);
@@ -1268,37 +1283,46 @@ mod tests {
 
     #[test]
     fn appearance_theme_mode_and_imported_rows_apply_the_selected_theme() {
+        use yaac_core::prefs::ThemePref;
+
         let mut screen = Screen::open(Page::Appearance);
-        let theme = yaac_core::themes::Theme::parse(
-            br##"{"name":"Fixture palette","colors":{"primary":"#558899"}}"##,
-        )
-        .unwrap();
-        std::sync::Arc::make_mut(&mut screen.app.ui.themes)
-            .import(theme, false)
-            .unwrap();
-        screen.app.ui.theme = yaac_core::prefs::ThemePref::System;
+        for data in [
+            br##"{"name":"Original palette","colors":{"primary":"#446088"}}"##.as_slice(),
+            br##"{"name":"Fixture palette","colors":{"primary":"#558899"}}"##.as_slice(),
+        ] {
+            let theme = yaac_core::themes::Theme::parse(data).unwrap();
+            std::sync::Arc::make_mut(&mut screen.app.ui.themes)
+                .import(theme, false)
+                .unwrap();
+        }
+        screen.app.ui.theme = ThemePref::System;
         screen.frame(vec![]);
-        assert_eq!(screen.app.ui.theme, yaac_core::prefs::ThemePref::System);
         let mode = Id::unique("settings.row.themeMode.choice");
-        screen.tab_to(mode);
-        screen.key(Key::Enter);
-        screen.key(Key::ArrowDown);
-        screen.key(Key::Enter);
-        assert_eq!(
-            screen.app.ui.prefs().theme,
-            yaac_core::prefs::ThemePref::Light
-        );
-        assert!(
-            screen
-                .ctx
-                .read_response(Id::unique("settings.action.importTheme"))
-                .is_some()
-        );
+        for (index, expected) in [
+            (1, ThemePref::Light),
+            (2, ThemePref::Dark),
+            (3, ThemePref::Custom),
+            (0, ThemePref::System),
+        ] {
+            assert_ne!(screen.app.ui.prefs().theme, expected);
+            screen.tab_to(mode);
+            screen.key(Key::Enter);
+            screen.key(Key::Home);
+            for _ in 0..index {
+                screen.key(Key::ArrowDown);
+            }
+            screen.key(Key::Enter);
+            assert_eq!(screen.app.ui.prefs().theme, expected);
+            assert!(
+                screen
+                    .ctx
+                    .read_response(Id::unique("settings.action.importTheme"))
+                    .is_some()
+            );
+        }
+        assert_eq!(screen.app.ui.prefs().themes.selected, "Original palette");
         screen.click(Id::unique("settings.row.theme.Fixture palette"));
-        assert_eq!(
-            screen.app.ui.prefs().theme,
-            yaac_core::prefs::ThemePref::Custom
-        );
+        assert_eq!(screen.app.ui.prefs().theme, ThemePref::Custom);
         assert_eq!(screen.app.ui.prefs().themes.selected, "Fixture palette");
         assert!(
             screen
@@ -1318,6 +1342,13 @@ mod tests {
         let command = Cmd::Commander;
         let original = screen.app.ui.bindings.chords(command);
         screen.tab_to(slot);
+        assert!(screen.app.ui.set.keys.recording.is_none());
+        screen.key(Key::Space);
+        assert_eq!(screen.app.ui.set.keys.recording, Some(command));
+        screen.key(Key::Escape);
+        assert!(screen.app.ui.set.keys.recording.is_none());
+        assert_eq!(screen.app.ui.bindings.chords(command), original);
+        assert!(screen.ctx.memory(|memory| memory.has_focus(slot)));
         let event = |key, pressed, repeat| Event::Key {
             key,
             pressed,
@@ -1384,7 +1415,12 @@ mod tests {
         let replace = base.with("action.replace");
 
         for apply in [false, true] {
-            crate::keyboard::record(&mut screen.app, command, chord.clone());
+            screen.tab_to(opener);
+            assert!(screen.app.ui.set.keys.conflict.is_none());
+            assert_eq!(screen.app.ui.bindings.resolve(&chord), Some(other));
+            screen.key(Key::Enter);
+            assert_eq!(screen.app.ui.set.keys.recording, Some(command));
+            screen.key_with(Key::K, Modifiers::CTRL);
             for _ in 0..4 {
                 screen.frame(vec![]);
             }

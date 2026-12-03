@@ -577,13 +577,30 @@ fn local_retirement_opens_on_cancel_and_rejects_a_destination_removed_after_open
 #[test]
 fn providers_add_and_edit_forms_dispatch_to_the_selected_target_and_instance() {
     use yaac_core::settings::providers_view;
-    use yaac_protocol::{TargetId, methods::names};
+    use yaac_protocol::{ProviderKind, TargetId, methods::names};
     let mut screen = Screen::open(Page::Providers);
     let target = TargetId::new("devbox");
     screen.app.ui.set.providers_target = Some(target.clone());
     screen.app.client.list_instances(&target);
     screen.frame(vec![]);
+    let record = screen
+        .app
+        .client
+        .state
+        .targets
+        .iter_mut()
+        .find(|record| record.entry.id == target)
+        .unwrap();
+    record
+        .providers
+        .sort_by_key(|provider| provider.kind.as_str() != "claude");
     let view = providers_view(&screen.app.client.state, &target).unwrap();
+    let expected_kind = ProviderKind::new("codex");
+    assert_eq!(
+        view.kinds,
+        [ProviderKind::new("claude"), expected_kind.clone()]
+    );
+    assert!(view.home_kinds.contains(&expected_kind));
     let row = view.rows.into_iter().find(|row| row.editable).unwrap();
 
     let requests = |screen: &Screen, method: &str| {
@@ -602,24 +619,36 @@ fn providers_add_and_edit_forms_dispatch_to_the_selected_target_and_instance() {
     assert!(!screen.app.ui.set.providers_add_open);
     screen.key(Key::Enter);
     assert!(screen.app.ui.set.providers_add_open);
+    screen.tab_to(Id::unique("settings.flow.addInstance.field.name"));
+    screen.frame(vec![Event::Text("canceled instance".into())]);
+    screen.tab_to(Id::unique("settings.flow.addInstance.action.cancel"));
+    assert!(requests(&screen, names::PROVIDER_INSTANCE_ADD).is_empty());
+    screen.key(Key::Space);
+    assert!(!screen.app.ui.set.providers_add_open);
+    assert!(requests(&screen, names::PROVIDER_INSTANCE_ADD).is_empty());
+
+    screen.tab_to(add);
+    screen.key(Key::Enter);
     let choice = Id::unique("settings.row.providerKind.choice");
     assert!(screen.ctx.memory(|m| m.has_focus(choice)));
+    assert_eq!(
+        screen.app.ui.set.add_kind.as_ref().unwrap().as_str(),
+        "claude"
+    );
     screen.key(Key::Enter);
-    screen.key(Key::Home);
+    screen.key(Key::End);
     screen.key(Key::Enter);
     assert!(screen.app.ui.menu.is_none());
-    let kind = screen.app.ui.set.add_kind.clone().unwrap();
+    assert_eq!(screen.app.ui.set.add_kind.as_ref(), Some(&expected_kind));
     for (field, value) in [("name", "review-instance"), ("socket", "/tmp/review.sock")] {
         screen.tab_to(Id::unique(format!(
             "settings.flow.addInstance.field.{field}"
         )));
+        screen.key_with(Key::A, Modifiers::COMMAND);
         screen.frame(vec![Event::Text(value.into())]);
     }
-    let home = view.home_kinds.contains(&kind);
-    if home {
-        screen.tab_to(Id::unique("settings.flow.addInstance.field.home"));
-        screen.frame(vec![Event::Text("/tmp/review-home".into())]);
-    }
+    screen.tab_to(Id::unique("settings.flow.addInstance.field.home"));
+    screen.frame(vec![Event::Text("/tmp/review-home".into())]);
     screen.tab_to(Id::unique("settings.flow.addInstance.action.submit"));
     assert!(requests(&screen, names::PROVIDER_INSTANCE_ADD).is_empty());
     screen.key(Key::Space);
@@ -627,24 +656,26 @@ fn providers_add_and_edit_forms_dispatch_to_the_selected_target_and_instance() {
     let created = requests(&screen, names::PROVIDER_INSTANCE_ADD);
     assert_eq!(created.len(), 1);
     assert_eq!(created[0].0.as_ref(), Some(&target));
-    assert_eq!(created[0].2["kind"], kind.as_str());
+    assert_eq!(created[0].2["kind"], "codex");
     assert_eq!(created[0].2["name"], "review-instance");
     assert_eq!(created[0].2["endpoint"]["socket"], "/tmp/review.sock");
-    if home {
-        assert_eq!(created[0].2["home"], "/tmp/review-home");
-    }
+    assert_eq!(created[0].2["home"], "/tmp/review-home");
 
     let id = format!("settings.row.provider.{target}.{}", row.instance);
     let edit = Id::unique(format!("{id}.action.edit"));
     screen.tab_to(edit);
     screen.key(Key::Enter);
     assert!(screen.app.ui.set.edit.is_some());
+    screen.tab_to(Id::unique("settings.flow.editInstance.field.name"));
+    screen.key_with(Key::A, Modifiers::COMMAND);
+    screen.frame(vec![Event::Text("discarded edit".into())]);
     screen.tab_to(Id::unique("settings.flow.editInstance.action.cancel"));
     screen.key(Key::Space);
     assert!(screen.app.ui.set.edit.is_none());
     assert!(requests(&screen, names::PROVIDER_INSTANCE_UPDATE).is_empty());
     screen.tab_to(edit);
     screen.key(Key::Enter);
+    assert_eq!(screen.app.ui.set.edit.as_ref().unwrap().2, row.config_name);
     for (field, value) in [
         ("name", "renamed-for-review"),
         ("socket", "/tmp/renamed.sock"),
@@ -678,6 +709,7 @@ fn hub_rename_cancel_keeps_the_old_label_and_save_updates_only_the_chosen_entry(
     let remote = SavedHub {
         address: Some("127.0.0.1:9".into()),
         label: Some("Lab".into()),
+        host_name: Some("Lab PC".into()),
         ..Default::default()
     };
     let key = remote.key();
@@ -706,10 +738,24 @@ fn hub_rename_cancel_keeps_the_old_label_and_save_updates_only_the_chosen_entry(
         assert_eq!(rows[1].key, key);
         assert_eq!(rows[1].label, if save { "Downstairs lab" } else { "Lab" });
     }
+    screen.tab_to(opener);
+    screen.key(Key::Enter);
+    assert!(screen.ctx.memory(|m| m.has_focus(field)));
+    screen.key_with(Key::A, Modifiers::COMMAND);
+    screen.key(Key::Backspace);
+    screen.tab_to(Id::unique("settings.flow.renameHub.action.submit"));
+    assert_eq!(screen.app.hub_rows()[1].label, "Downstairs lab");
+    screen.key(Key::Space);
+    let rows = screen.app.hub_rows();
+    assert_eq!(rows[1].key, key);
+    assert_eq!(rows[1].label, "");
+    assert_eq!(rows[1].name, "Lab PC");
 }
 
 #[test]
 fn advanced_always_and_diagnostic_selection_change_only_the_named_setting() {
+    use yaac_protocol::TargetId;
+
     let mut screen = Screen::open(Page::Advanced);
     screen.app.client.state.hub.always = Some(true);
     screen.frame(vec![]);
@@ -729,17 +775,10 @@ fn advanced_always_and_diagnostic_selection_change_only_the_named_setting() {
     );
     assert_eq!(screen.app.client.state.hub.always, Some(false));
 
-    let expected = screen
-        .app
-        .client
-        .state
-        .targets
-        .last()
-        .unwrap()
-        .entry
-        .id
-        .clone();
-    assert!(screen.app.ui.set.diag_target.is_none());
+    let expected = TargetId::new("wsl-ubuntu");
+    screen.app.ui.set.diag_target = Some(TargetId::new("local"));
+    screen.frame(vec![]);
+    assert_ne!(screen.app.ui.set.diag_target.as_ref(), Some(&expected));
     screen.tab_to(Id::unique("settings.row.diagnosticTarget.choice"));
     screen.key(Key::Enter);
     screen.key(Key::End);
@@ -808,6 +847,12 @@ fn provider_home_editor_saves_defaults_and_only_confirms_on_explicit_activation(
                 .memory(|m| m.has_focus(modal.with("action.cancel")))
         );
         assert_eq!(requests(&screen).len(), before + 1);
+        let first = requests(&screen);
+        let (to, _, data) = &first[before];
+        assert_eq!(to.as_ref(), Some(&target));
+        assert_eq!(data["id"], row.instance.as_str());
+        assert_eq!(data["home"], "/tmp/settings-home");
+        assert_ne!(data["confirmStoreChange"], true);
         if accept {
             screen.tab_to(modal.with("action.change"));
             screen.key(Key::Enter);
@@ -1005,7 +1050,7 @@ Second line"
         + "
 ")
     .repeat(27);
-    screen.frame(vec![Event::Paste(markdown)]);
+    screen.frame(vec![Event::Paste(markdown.clone())]);
     screen.key_with(Key::End, Modifiers::COMMAND);
     screen.frame(vec![Event::Text("END TEST".into())]);
     screen.frame(vec![]);
@@ -1034,7 +1079,10 @@ Second line"
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(data)
         .unwrap();
-    assert!(bytes.ends_with(b"END TEST"));
+    let expected = format!(
+        "---\nname: release-notes\ndescription: \"First line Second line\"\n---\n\n{markdown}END TEST"
+    );
+    assert_eq!(bytes, expected.as_bytes());
 }
 
 #[test]
@@ -1346,32 +1394,42 @@ fn skills_new_refresh_save_and_close_apply_the_form_values() {
         )));
         screen.frame(vec![Event::Text(value.into())]);
     }
-    screen.tab_to(Id::unique("settings.row.skillActivation.choice"));
-    screen.key(Key::Enter);
-    screen.key(Key::End);
-    screen.key(Key::Enter);
-    screen.tab_to(Id::unique("settings.flow.skillEditor.action.save"));
-    assert_eq!(method_count(&screen, names::CATALOG_SKILL_SAVE), 0);
-    screen.key(Key::Space);
-    for _ in 0..4 {
-        screen.frame(vec![]);
+    let save = Id::unique("settings.flow.skillEditor.action.save");
+    for (before, automatic) in [false, true].into_iter().enumerate() {
+        if automatic {
+            screen.tab_to(Id::unique("settings.row.skillActivation.choice"));
+            screen.key(Key::Enter);
+            screen.key(Key::End);
+            screen.key(Key::Enter);
+        }
+        screen.tab_to(save);
+        assert_eq!(method_count(&screen, names::CATALOG_SKILL_SAVE), before);
+        screen.key(Key::Space);
+        for _ in 0..4 {
+            screen.frame(vec![]);
+        }
+        let requests = screen.app.demo.as_ref().unwrap().requests();
+        let saves: Vec<_> = requests
+            .iter()
+            .filter(|(_, name, _)| name == names::CATALOG_SKILL_SAVE)
+            .collect();
+        assert_eq!(saves.len(), before + 1);
+        let bundle = &saves[before].2["skill"];
+        assert_eq!(bundle["info"]["id"], "yaac.reviewed-skill");
+        assert_eq!(bundle["info"]["description"], "Wrap the description");
+        assert_eq!(bundle["info"]["automatic"], automatic);
+        use base64::Engine;
+        let body = base64::engine::general_purpose::STANDARD
+            .decode(bundle["files"][0]["dataBase64"].as_str().unwrap())
+            .unwrap();
+        assert_eq!(body, b"---\nname: reviewed-skill\ndescription: \"Wrap the description\"\n---\n\nInstructions from the editor.");
     }
-    let requests = screen.app.demo.as_ref().unwrap().requests();
-    let saves: Vec<_> = requests
-        .iter()
-        .filter(|(_, name, _)| name == names::CATALOG_SKILL_SAVE)
-        .collect();
-    assert_eq!(saves.len(), 1);
-    let info = &saves[0].2["skill"]["info"];
-    assert_eq!(info["id"], "yaac.reviewed-skill");
-    assert_eq!(info["description"], "Wrap the description");
-    assert_eq!(info["automatic"], true);
     screen.tab_to(Id::unique("settings.flow.skillEditor.action.close"));
     assert!(crate::anchors::snapshot(&screen.ctx).contains_key("settings.flow.skillEditor.title"));
     screen.key(Key::Space);
     screen.frame(vec![]);
     assert!(!crate::anchors::snapshot(&screen.ctx).contains_key("settings.flow.skillEditor.title"));
-    assert_eq!(method_count(&screen, names::CATALOG_SKILL_SAVE), 1);
+    assert_eq!(method_count(&screen, names::CATALOG_SKILL_SAVE), 2);
 }
 
 #[test]
