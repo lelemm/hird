@@ -894,9 +894,9 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
     }
     let jumping = app.ui.scroll_to.is_some() || app.ui.timeline.go_to.is_some()
         || app.ui.timeline.force_inset.is_some() || app.ui.restore.is_some();
-    let at_end = app.ui.scroll_end || app.ui.at_end.as_ref() == Some(key);
+    let following_end = app.ui.scroll_end || app.ui.at_end.as_ref() == Some(key);
     let was_away = app.ui.away_from_end.as_ref().is_some_and(|(thread, _)| thread == key);
-    let away = t.history_away || jumping || (!at_end && was_away);
+    let away = t.history_away || jumping || (!following_end && was_away);
     let band_height = control::HEIGHT_SMALL + space::M;
     let can_show_jump = available >= band_height + control::HEIGHT && (t.history_away || total > available);
     let jump_band = if !preview && can_show_jump && away {
@@ -912,10 +912,11 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
         .animated(false)
         .auto_shrink([false, false])
         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-        .stick_to_bottom(!t.history_away);
+        .stick_to_bottom(!t.history_away && following_end && !jumping);
     let drag_id = egui::Id::unique(("transcript-scroll-drag", key.to_string()));
     // An item gone to, kept in place while the heights around it are measured.
     let mut pinned: Option<(yaac_protocol::ItemId, usize, f32, f32)> = None;
+    let mut jumped_to_end = false;
     let dragged_to = ui.ctx().data_mut(|d| d.remove_temp::<f32>(drag_id));
     let layout_changed = !preview && ui.ctx().data_mut(|d| {
         let id = egui::Id::unique("transcript-layout");
@@ -989,7 +990,8 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
         // only moves the offset when a pass ends, so content that grew would be drawn one pass
         // late, below the view. A jump to the end goes to the end itself, not past it.
         let was_at_end = app.ui.at_end.as_ref() == Some(key);
-        if (t.is_loaded() && std::mem::take(&mut app.ui.scroll_end)) || was_at_end {
+        jumped_to_end = t.is_loaded() && std::mem::take(&mut app.ui.scroll_end);
+        if jumped_to_end || was_at_end {
             sa = sa.vertical_scroll_offset((total - available).max(0.0));
         } else if let Some((_, id, off)) = app.ui.scroll_anchor.as_ref().filter(|(k, ..)| k == key)
             && let Some(i) = idents.iter().position(|x| x == id)
@@ -1194,6 +1196,9 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
     }
     // Re-measure changed blocks before showing the frame.
     if changed {
+        if jumped_to_end {
+            app.ui.scroll_end = true;
+        }
         ui.ctx().request_discard("a transcript block changed height");
         if !ui.ctx().will_discard() {
             ui.ctx().request_repaint();
@@ -1287,9 +1292,21 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
     }
     // Away from the newest message (D142): remember how many messages there were when the
     // view left the bottom, and offer a way back above the composer.
-    let at_end = !t.history_away && out.state.clamped_offset().y + out.inner_rect.height() >= out.content_size.y - 8.0;
+    // An extra pass can reach the end of an estimated extent while an item is being
+    // revealed. Wait for a frame without remeasurement before following new messages.
+    let frame = ui.ctx().cumulative_frame_nr();
+    let measured_id = egui::Id::unique("transcript-measured-frame");
+    let measured = ui.ctx().data_mut(|data| {
+        if changed {
+            data.insert_temp(measured_id, (key.clone(), frame));
+        }
+        data.get_temp::<(ThreadKey, u64)>(measured_id)
+            .is_some_and(|(thread, measured_frame)| &thread == key && measured_frame == frame)
+    });
+    let can_follow = !t.history_away && (!measured || (following_end && !jumping));
+    let at_end = can_follow && out.state.clamped_offset().y + out.inner_rect.height() >= out.content_size.y - 8.0;
     // Exactly at the end: egui's own test for sticking to it.
-    let stuck = !t.history_away && out.state.unclamped_offset().y + out.inner_rect.height() >= out.content_size.y - 0.5;
+    let stuck = can_follow && out.state.unclamped_offset().y + out.inner_rect.height() >= out.content_size.y - 0.5;
     app.ui.at_end = stuck.then(|| key.clone());
     // What the next pass keeps in place (D163): the block reaching into the top of the view,
     // as a browser's scroll anchoring does. Its own growth (a reply streaming into it) is

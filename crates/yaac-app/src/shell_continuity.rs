@@ -2434,6 +2434,21 @@ fn narrow_usage_surface_fits_below_the_caption_at_short_height() {
 }
 
 #[test]
+fn extra_layout_passes_keep_a_navigated_request_in_view() {
+    let ctx = egui::Context::default();
+    let app = narrow_fixture(&ctx, "25@budget");
+    let thread = threads::orchestrator();
+
+    assert_eq!(ctx.options(|options| options.max_passes.get()), 4);
+    assert_eq!(app.client.state.selected_thread(), Some(&thread));
+    assert_ne!(app.ui.at_end.as_ref(), Some(&thread));
+    assert_eq!(
+        narrow_hit(&ctx, "transcript.card.r-perm.permission:allow").height(),
+        yaac_core::design::control::HEIGHT,
+    );
+}
+
+#[test]
 fn shell_permission_actions_take_their_own_centres_in_the_split() {
     for (scene, button, decision, always) in [
         ("25@budget", "deny", "deny", false),
@@ -2475,13 +2490,18 @@ fn shell_wide_split_permission_origin_link_opens_its_exact_worker_item() {
     let worker = threads::index();
     assert_eq!(app.client.state.selected_thread(), Some(&threads::orchestrator()));
     // Leave the end with ordinary scrolling so the link and the jump button are both active.
+    app.apply(vec![Action::JumpToEnd(threads::orchestrator())]);
+    settle(&ctx, &mut app);
     let viewport = anchors::snapshot(&ctx)["thread.transcript"].visual;
     frame(&ctx, &mut app, vec![Event::PointerMoved(viewport.center())]);
     frame(&ctx, &mut app, vec![Event::MouseWheel {
         unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, 96.0), modifiers: Modifiers::NONE,
         phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Wheel,
     }]);
-    settle(&ctx, &mut app);
+    // The queued press and release use the current hit, so let wheel inertia finish.
+    for _ in 0..36 {
+        frame(&ctx, &mut app, vec![]);
+    }
     let snapshot = anchors::snapshot(&ctx);
     let origin = snapshot["transcript.card.r-index.originLink"].hit.unwrap();
     assert!(!origin.intersect(snapshot["transcript.jump"].visual).is_positive());
