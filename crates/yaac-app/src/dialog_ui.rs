@@ -267,7 +267,7 @@ fn node(ui: &mut egui::Ui, p: &Palette, n: &DialogNode, draft: &mut DialogDraft,
         DialogNode::Button(b) => {
             let r = ui.add_enabled_ui(enabled, |ui| match dialogs::button_style(b) {
                 ButtonStyle::Primary => widgets::primary(ui, p, &b.label, None),
-                ButtonStyle::Danger => crate::dialogs::danger(ui, p, &b.label),
+                ButtonStyle::Danger => crate::ux::button(ui, p, &crate::ux::ButtonText { variant: yaac_core::design::sheet::ButtonVariant::Destructive, label: &b.label, hint: None }, true),
                 ButtonStyle::Normal => widgets::plain(ui, p, &b.label, None),
             });
             if r.inner.clicked() {

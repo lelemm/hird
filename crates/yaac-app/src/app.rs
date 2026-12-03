@@ -172,6 +172,8 @@ pub(crate) struct UiState {
     pub delete: Option<yaac_core::thread_menu::DeleteDialog>,
     /// The mode confirmation's worker list is shown (30a).
     pub mode_workers_open: bool,
+    /// "Open in browser…": the thread, the address typed, and why it could not open.
+    pub open_address: Option<(ThreadKey, String, Option<String>)>,
     /// The Archive confirmation (D111).
     pub archive: Option<yaac_core::thread_menu::ArchiveDialog>,
     /// **Update now**'s confirmation, while turns would be interrupted.
@@ -403,6 +405,7 @@ impl UiState {
             needs_cycle: yaac_core::sidebar::NeedsCycle::default(),
             delete: None,
             mode_workers_open: false,
+            open_address: None,
             archive: None,
             update_now: None,
             bulk_archive: None,
@@ -3280,6 +3283,7 @@ impl YaacApp {
         crate::dialogs::mute(ui.ctx(), self, &mut actions);
         crate::pr_ui::create_dialog(ui.ctx(), self, &mut actions);
         crate::dialogs::quit(ui.ctx(), self);
+        crate::dialogs::open_address(ui.ctx(), self);
         // A dialog that closed this pass gives the focus back to what opened it.
         crate::ux_dialog::end_pass(ui.ctx());
         crate::commander::show(ui.ctx(), self, &mut actions);
@@ -3726,6 +3730,169 @@ pub(crate) mod tests {
         app.client.choose_mode(yaac_core::mode_confirm::ModeTarget::Thread(root), "bypass".into());
         assert!(app.client.state.mode_confirm.as_ref().is_some_and(|p| !p.workers.is_empty()));
         app
+    }
+
+    fn requests(app: &YaacApp, method: &str) -> usize {
+        app.demo.as_ref().unwrap().requests().iter().filter(|(_, m, _)| m == method).count()
+    }
+
+    fn dialog_focus(ctx: &egui::Context, dialog: &str, part: &str) -> bool {
+        ctx.memory(|m| m.focused()) == Some(egui::Id::unique(("ux-dialog", dialog)).with(part))
+    }
+
+    /// Review 2, item 2: while a dialog is open the window's own keys do nothing under it.
+    #[test]
+    fn a_dialog_owns_the_keyboard() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        app.apply(vec![Action::Open(threads::fix())]);
+        keys(&ctx, &mut app, vec![]);
+        // Without a dialog Ctrl+B does toggle the sidebar.
+        let before = app.ui.sidebar.collapsed;
+        keys(&ctx, &mut app, vec![press(Key::B, CTRL)]);
+        assert_ne!(app.ui.sidebar.collapsed, before);
+        let collapsed = app.ui.sidebar.collapsed;
+        app.apply(vec![Action::OpenDelete(threads::billing())]);
+        keys(&ctx, &mut app, vec![]);
+        keys(&ctx, &mut app, vec![]);
+        keys(&ctx, &mut app, vec![press(Key::B, CTRL)]);
+        keys(&ctx, &mut app, vec![press(Key::Space, CTRL)]);
+        assert_eq!(app.ui.sidebar.collapsed, collapsed, "Ctrl+B under the dialog does nothing");
+        assert!(app.ui.commander.is_none(), "Ctrl+Space under the dialog does nothing");
+        assert!(app.ui.delete.is_some());
+    }
+
+    /// Review 2, item 2: one terminal action per dialog: Esc and Space on the focused Delete in
+    /// one batch cancel; Enter and a click on Archive in one batch archive once.
+    #[test]
+    fn a_dialog_ends_with_one_action_and_cancel_wins() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        app.apply(vec![Action::Open(threads::fix()), Action::OpenDelete(threads::billing())]);
+        keys(&ctx, &mut app, vec![]);
+        keys(&ctx, &mut app, vec![]);
+        keys(&ctx, &mut app, vec![press(Key::Tab, Modifiers::SHIFT)]);
+        assert!(dialog_focus(&ctx, "delete", "action.delete"));
+        keys(&ctx, &mut app, vec![press(Key::Escape, Modifiers::NONE), press(Key::Space, Modifiers::NONE)]);
+        assert!(app.ui.delete.is_none());
+        assert_eq!(requests(&app, "thread/delete"), 0, "cancel wins the batch");
+
+        app.apply(vec![Action::OpenArchive(threads::billing())]);
+        keys(&ctx, &mut app, vec![]);
+        keys(&ctx, &mut app, vec![]);
+        let at = crate::ux_dialog::part_rect(&ctx, "archive", "action.archive").expect("drawn").center();
+        let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        window_frame(&ctx, &mut app, egui::RawInput { screen_rect: screen(), events: vec![egui::Event::PointerMoved(at), button(true)], ..Default::default() });
+        keys(&ctx, &mut app, vec![egui::Event::PointerMoved(at), button(false), press(Key::Enter, Modifiers::NONE)]);
+        keys(&ctx, &mut app, vec![]);
+        assert_eq!(requests(&app, "thread/archive"), 1, "archived once");
+    }
+
+    /// Review 2, item 3: on a focused explicit or keyless button no Enter, with or without
+    /// modifiers, presses it; Space does.
+    #[test]
+    fn explicit_buttons_take_no_enter_in_any_combination() {
+        let enters = [Modifiers::NONE, CTRL, Modifiers::SHIFT];
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        app.apply(vec![Action::Open(threads::fix()), Action::OpenDelete(threads::billing())]);
+        keys(&ctx, &mut app, vec![]);
+        keys(&ctx, &mut app, vec![]);
+        keys(&ctx, &mut app, vec![press(Key::Tab, Modifiers::SHIFT)]);
+        for m in enters {
+            keys(&ctx, &mut app, vec![press(Key::Enter, m)]);
+        }
+        assert_eq!(requests(&app, "thread/delete"), 0);
+        keys(&ctx, &mut app, vec![press(Key::Space, Modifiers::NONE)]);
+        assert_eq!(requests(&app, "thread/delete"), 1);
+
+        // A handoff fork: Send and fork focused.
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        let fix = threads::fix();
+        app.apply(vec![Action::Open(fix.clone())]);
+        let dest = yaac_core::fork::ForkChoice { instance: "claude".into(), model: None };
+        app.client.fork_preview(&fix, &dest.instance);
+        app.pump_demo();
+        app.ui.fork = Some(ForkDialog { key: fix, choice: dest, preview_open: true, keep_children: false, message: "Add the regression test.".into() });
+        keys(&ctx, &mut app, vec![]);
+        keys(&ctx, &mut app, vec![]);
+        for _ in 0..12 {
+            if dialog_focus(&ctx, "fork", "action.fork") {
+                break;
+            }
+            keys(&ctx, &mut app, vec![press(Key::Tab, Modifiers::NONE)]);
+        }
+        assert!(dialog_focus(&ctx, "fork", "action.fork"));
+        for m in enters {
+            keys(&ctx, &mut app, vec![press(Key::Enter, m)]);
+        }
+        assert!(app.ui.fork.is_some(), "no Enter sends a handoff");
+        keys(&ctx, &mut app, vec![press(Key::Space, Modifiers::NONE)]);
+        assert!(app.ui.fork.is_none(), "Space on its button does");
+
+        // Bypass for one thread: its button focused.
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        app.apply(vec![Action::Open(threads::fix())]);
+        app.client.choose_mode(yaac_core::mode_confirm::ModeTarget::Thread(threads::fix()), "bypass".into());
+        keys(&ctx, &mut app, vec![]);
+        keys(&ctx, &mut app, vec![]);
+        keys(&ctx, &mut app, vec![press(Key::Tab, Modifiers::SHIFT)]);
+        assert!(dialog_focus(&ctx, "mode", "action.confirm"));
+        for m in enters {
+            keys(&ctx, &mut app, vec![press(Key::Enter, m)]);
+        }
+        assert_eq!(requests(&app, "thread/setMode"), 0);
+        assert!(app.client.state.mode_confirm.is_some());
+    }
+
+    /// Review 2, item 5: what is confirmed is in the accessibility tree — the dialog's name and
+    /// description, and a field labelled by its group.
+    #[test]
+    fn a_dialog_names_and_describes_itself_to_assistive_technology() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = demo_app(&ctx);
+        app.apply(vec![Action::Open(threads::fix()), Action::OpenDelete(threads::billing())]);
+        keys(&ctx, &mut app, vec![]);
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: screen(), ..Default::default() }, |ui| eframe::App::ui(&mut app, ui, &mut frame));
+        out.textures_delta.clear();
+        let update = out.platform_output.accesskit_update.expect("a tree");
+        let dialog = update.nodes.iter().map(|(_, n)| n).find(|n| n.role() == egui::accesskit::Role::Dialog).expect("a dialog node");
+        assert_eq!(dialog.label(), Some("Delete “billing-service”?"));
+        assert!(dialog.is_modal());
+        assert!(dialog.description().is_some_and(|d| d.contains("cannot be undone")), "{:?}", dialog.description());
+    }
+
+    /// Review 2, item 5: a dialog opened from a row's menu gives the focus back to the row (the
+    /// menu's row is gone).
+    #[test]
+    fn closing_a_dialog_opened_from_a_row_menu_focuses_the_row() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        app.apply(vec![Action::Open(threads::fix())]);
+        keys(&ctx, &mut app, vec![]);
+        let parser = threads::parser();
+        let section = crate::commander::sidebar_sections(&app).into_iter().find(|s| s.rows.iter().any(|r| r.key == parser)).expect("listed").id;
+        let row = egui::Id::unique(("row", section.as_str(), parser.to_string()));
+        ctx.memory_mut(|m| m.request_focus(row));
+        keys(&ctx, &mut app, vec![]);
+        assert_eq!(ctx.memory(|m| m.focused()), Some(row));
+        // Shift+F10 opens its menu; End goes to its last row (Delete…), Enter chooses it.
+        keys(&ctx, &mut app, vec![press(Key::F10, Modifiers::SHIFT)]);
+        keys(&ctx, &mut app, vec![]);
+        keys(&ctx, &mut app, vec![press(Key::End, Modifiers::NONE)]);
+        keys(&ctx, &mut app, vec![press(Key::Enter, Modifiers::NONE)]);
+        keys(&ctx, &mut app, vec![]);
+        keys(&ctx, &mut app, vec![]);
+        assert!(app.ui.delete.is_some(), "Delete… opened its confirmation");
+        keys(&ctx, &mut app, vec![press(Key::Escape, Modifiers::NONE)]);
+        keys(&ctx, &mut app, vec![]);
+        keys(&ctx, &mut app, vec![]);
+        assert!(app.ui.delete.is_none());
+        assert_eq!(ctx.memory(|m| m.focused()), Some(row), "the focus is back on the row");
     }
 
     /// Granting a never-ask mode is explicit in both scopes (review 2, item 1): the dialog opens

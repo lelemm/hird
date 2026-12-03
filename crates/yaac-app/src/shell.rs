@@ -262,82 +262,67 @@ pub(crate) fn empty_workspace(app: &YaacApp) -> String {
 }
 
 
-/// Create project (screen 29): machine (read-only), folder, name; one filled button.
+/// Create project (screen 29) on the dialog host (`yaac_core::projects::create_dialog`): the
+/// machine shown, the folder with Browse… and its folder browser (the target's `fs/list`),
+/// the repository root, the name; Create project (Enter) or Cancel.
 fn create_project_dialog(ctx: &egui::Context, app: &mut YaacApp, actions: &mut Vec<Action>) {
+    use yaac_core::state::FsListingState;
     let p = app.p;
     let Some(mut cp) = app.ui.create_project.take() else { return };
     let machine = app.client.state.target_name(&cp.target);
     let moving = project_thread_count(app, &cp.target, &cp.folder);
+    let browse = cp.browse.clone().map(|path| match app.client.state.fs_listings.get(&(cp.target.clone(), path.clone())) {
+        Some(FsListingState::Ready(l)) => yaac_core::projects::Browse {
+            path: l.path.to_string(),
+            parent: l.parent.as_ref().map(ToString::to_string),
+            folders: l.entries.iter().filter(|e| e.kind == yaac_protocol::FsEntryKind::Directory).map(|e| (e.path.to_string(), e.name.clone())).collect(),
+            note: None,
+            truncated: l.truncated,
+        },
+        Some(FsListingState::Failed(e)) => yaac_core::projects::Browse { path, note: Some(e.clone()), ..Default::default() },
+        _ => yaac_core::projects::Browse { path, note: Some("Reading the folder…".into()), ..Default::default() },
+    });
+    let view = yaac_core::projects::create_dialog(&machine, &cp.folder, &cp.name, cp.repo_root.as_deref(), moving, browse.as_ref());
     let mut keep = true;
-    // The scrim dims the shell behind the dialog.
-    crate::dialogs::scrim(ctx, &p, "create-project");
-    egui::Window::new("Create project")
-        .title_bar(false)
-        .collapsible(false)
-        .resizable(false)
-        .order(egui::Order::Foreground)
-        .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
-        .frame(egui::Frame::popup(&ctx.global_style()).fill(p.raised).inner_margin(Margin::same(18)))
-        .show(ctx, |ui| {
-            ui.set_width(420.0);
-            ui.label(egui::RichText::new("Create project").font(theme::bold(size::SECTION + 1.0)));
-            let field = |ui: &mut egui::Ui, label: &str| {
-                ui.add_space(6.0);
-                ui.label(widgets::secondary(label, &p));
-            };
-            field(ui, "Machine");
-            ui.label(&machine);
-            field(ui, "Folder");
-            ui.horizontal(|ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut cp.folder)
-                        .font(theme::mono(size::MONO))
-                        .frame(egui::Frame::NONE.fill(p.faint).corner_radius(5).inner_margin(Margin::symmetric(8, 5)))
-                        .desired_width(ui.available_width() - 90.0),
-                );
-                if widgets::plain(ui, &p, "Browse…", None).clicked() {
+    for e in crate::ux_dialog::show(ctx, &p, &view) {
+        use crate::ux_dialog::Event;
+        match e {
+            Event::Edit(name, text) if name == "name" => cp.name = text,
+            Event::Edit(_, text) => cp.folder = text,
+            Event::Press(name, _) => match name.as_str() {
+                "browse" => {
                     let start = cp.folder.trim().trim_end_matches('/').to_owned();
                     actions.push(Action::FsList(cp.target.clone(), start.clone()));
                     cp.browse = if cp.browse.is_some() { None } else { Some(start) };
                 }
-            });
-            if cp.browse.is_some() {
-                folder_browser(ui, app, &mut cp, actions);
-            }
-            ui.label(widgets::secondary("Prefilled from the thread's folder. Shorten it if the project is a parent folder.", &p));
-            if let Some(root) = cp.repo_root.clone()
-                && root != cp.folder
-            {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    if widgets::link(ui, &p, "Use the repository root:", theme::ui(size::SMALL)).clicked() {
-                        cp.folder = root.clone();
+                "use" => {
+                    if let Some(b) = &browse {
+                        cp.folder = format!("{}/", b.path.trim_end_matches('/'));
+                        cp.name = yaac_core::projects::suggested_name(&b.path);
                     }
-                    ui.label(egui::RichText::new(&root).font(theme::mono(size::SMALL)).color(p.text2));
-                });
+                    cp.browse = None;
+                }
+                _ => {
+                    if let Some(root) = cp.repo_root.clone() {
+                        cp.folder = root;
+                    }
+                }
+            },
+            Event::Choose(_, item) => {
+                let to = if item == yaac_core::projects::BROWSE_PARENT { browse.as_ref().and_then(|b| b.parent.clone()) } else { item.strip_prefix("browse.").map(str::to_owned) };
+                if let Some(g) = to {
+                    actions.push(Action::FsList(cp.target.clone(), g.clone()));
+                    cp.browse = Some(g);
+                }
             }
-            field(ui, "Name");
-            ui.add(
-                egui::TextEdit::singleline(&mut cp.name)
-                    .frame(egui::Frame::NONE.fill(p.faint).corner_radius(5).inner_margin(Margin::symmetric(8, 5)))
-                    .desired_width(f32::INFINITY),
-            );
-            ui.add_space(8.0);
-            let noun = if moving == 1 { "thread" } else { "threads" };
-            ui.label(widgets::secondary(format!("{moving} {noun} in this folder will move into the project."), &p));
-            ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                let ok = !cp.name.trim().is_empty() && !cp.folder.trim().is_empty();
-                let create = widgets::primary(ui, &p, "Create project", Some("Enter"));
-                if ok && (create.clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter))) {
-                    actions.push(Action::CreateProject(cp.clone()));
-                    keep = false;
-                }
-                if widgets::plain(ui, &p, "Cancel", Some("Esc")).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                    keep = false;
-                }
-            });
-        });
+            Event::Action(a) if a == "create" => {
+                actions.push(Action::CreateProject(cp.clone()));
+                keep = false;
+            }
+            Event::Action(_) => keep = false,
+            _ => {}
+        }
+    }
     if keep {
         app.ui.create_project = Some(cp);
     }
@@ -350,87 +335,22 @@ pub(crate) fn project_thread_count(app: &YaacApp, target: &yaac_protocol::Target
     }).count()
 }
 
-/// The folder browser in the Create project dialog, backed by the target's `fs/list`.
-fn folder_browser(ui: &mut egui::Ui, app: &YaacApp, cp: &mut crate::app::CreateProject, actions: &mut Vec<Action>) {
-    use yaac_core::state::FsListingState;
-    let p = app.p;
-    let Some(path) = cp.browse.clone() else { return };
-    egui::Frame::NONE.fill(p.faint).corner_radius(5).inner_margin(Margin::same(8)).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        match app.client.state.fs_listings.get(&(cp.target.clone(), path.clone())) {
-            None | Some(FsListingState::Loading) => {
-                ui.label(widgets::secondary("Reading the folder…", &p));
-            }
-            Some(FsListingState::Failed(e)) => {
-                ui.label(egui::RichText::new(e).color(p.failed));
-            }
-            Some(FsListingState::Ready(l)) => {
-                ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new(l.path.as_str()).font(theme::mono(size::SMALL)));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if widgets::link(ui, &p, "Use this folder", theme::ui(size::SMALL)).clicked() {
-                            cp.folder = format!("{}/", l.path.as_str().trim_end_matches('/'));
-                            cp.name = yaac_core::projects::suggested_name(l.path.as_str());
-                            cp.browse = None;
-                        }
-                    });
-                });
-                egui::ScrollArea::vertical().max_height(160.0).show(ui, |ui| {
-                    let mut go: Option<String> = None;
-                    if let Some(parent) = &l.parent
-                        && ui.selectable_label(false, "Parent folder").clicked()
-                    {
-                        go = Some(parent.to_string());
-                    }
-                    for e in l.entries.iter().filter(|e| e.kind == yaac_protocol::FsEntryKind::Directory) {
-                        if ui.selectable_label(false, &e.name).clicked() {
-                            go = Some(e.path.to_string());
-                        }
-                    }
-                    if l.truncated {
-                        ui.label(widgets::secondary("Only the first entries are shown.", &p));
-                    }
-                    if let Some(g) = go {
-                        actions.push(Action::FsList(cp.target.clone(), g.clone()));
-                        cp.browse = Some(g);
-                    }
-                });
-            }
-        }
-    });
-}
-
 /// Rename (from a row's context menu): `thread/rename`, under `threadRename`.
 fn rename_dialog(ctx: &egui::Context, app: &mut YaacApp, actions: &mut Vec<Action>) {
     let p = app.p;
     let Some((key, mut title)) = app.ui.rename.take() else { return };
     let mut keep = true;
-    egui::Window::new("Rename thread")
-        .title_bar(false)
-        .collapsible(false)
-        .resizable(false)
-        .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
-        .frame(egui::Frame::popup(&ctx.global_style()).fill(p.raised).inner_margin(Margin::same(16)))
-        .show(ctx, |ui| {
-            ui.label(egui::RichText::new("Rename thread").font(theme::bold(size::SECTION + 1.0)));
-            ui.add_space(6.0);
-            let te = egui::TextEdit::singleline(&mut title)
-                .frame(egui::Frame::NONE.fill(p.faint).corner_radius(5).inner_margin(Margin::symmetric(8, 5)))
-                .desired_width(320.0);
-            let r = ui.add(te);
-            r.request_focus();
-            let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                if widgets::primary(ui, &p, "Rename", Some("Enter")).clicked() || enter {
-                    actions.push(Action::Rename(key.clone(), title.clone()));
-                    keep = false;
-                }
-                if widgets::plain(ui, &p, "Cancel", Some("Esc")).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                    keep = false;
-                }
-            });
-        });
+    for e in crate::ux_dialog::show(ctx, &p, &yaac_core::dialog_view::rename(&title)) {
+        match e {
+            crate::ux_dialog::Event::Edit(_, t) => title = t,
+            crate::ux_dialog::Event::Action(a) if a == "rename" => {
+                actions.push(Action::Rename(key.clone(), title.clone()));
+                keep = false;
+            }
+            crate::ux_dialog::Event::Action(_) => keep = false,
+            _ => {}
+        }
+    }
     if keep {
         app.ui.rename = Some((key, title));
     }
@@ -549,4 +469,95 @@ fn resize_edge(ui: &mut egui::Ui, app: &mut YaacApp, side: egui::Rect) {
     if resp.hovered() || resp.dragged() {
         ui.painter().vline(side.right(), side.y_range(), egui::Stroke::new(2.0, app.p.focus));
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pass(ctx: &egui::Context, app: &mut YaacApp, keys: &[(egui::Key, egui::Modifiers)]) -> Vec<Action> {
+        let mut acts = Vec::new();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 800.0))),
+            events: keys.iter().map(|(k, m)| egui::Event::Key { key: *k, physical_key: None, pressed: true, repeat: false, modifiers: *m }).collect(),
+            ..Default::default()
+        };
+        ctx.run_ui(input, |ui| {
+            create_project_dialog(ui.ctx(), app, &mut acts);
+            crate::ux_dialog::end_pass(ui.ctx());
+        })
+        .textures_delta
+        .clear();
+        acts
+    }
+
+    fn at(ctx: &egui::Context, part: &str) -> bool {
+        ctx.memory(|m| m.focused()) == Some(egui::Id::unique(("ux-dialog", "create-project")).with(part))
+    }
+
+    const N: egui::Modifiers = egui::Modifiers::NONE;
+
+    /// Create project by keyboard: it opens in the folder; Tab to Browse…, Space opens the
+    /// browser; in the list Down and Enter go into a subfolder; Enter in the name creates.
+    #[test]
+    fn create_project_by_keyboard() {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::demo_app(&ctx);
+        app.ui.create_project = Some(crate::sidebar::create_project_for(&app, &"devbox".into(), "~/scratch/spike-7"));
+        for _ in 0..2 {
+            pass(&ctx, &mut app, &[]);
+        }
+        assert!(at(&ctx, "field.folder"), "it opens in the folder");
+        pass(&ctx, &mut app, &[(egui::Key::Tab, N)]);
+        assert!(at(&ctx, "field.browse"));
+        let acts = pass(&ctx, &mut app, &[(egui::Key::Space, N)]);
+        assert!(matches!(acts.as_slice(), [Action::FsList(..)]), "{acts:?}");
+        let start = app.ui.create_project.as_ref().and_then(|c| c.browse.clone()).expect("the browser is open");
+        app.apply(acts);
+        app.pump_demo();
+        pass(&ctx, &mut app, &[]);
+        // Browse… → Use this folder → the list.
+        pass(&ctx, &mut app, &[(egui::Key::Tab, N)]);
+        pass(&ctx, &mut app, &[(egui::Key::Tab, N)]);
+        assert!(at(&ctx, "field.folders"));
+        pass(&ctx, &mut app, &[(egui::Key::ArrowDown, N)]);
+        pass(&ctx, &mut app, &[(egui::Key::ArrowDown, N)]);
+        let acts = pass(&ctx, &mut app, &[(egui::Key::Enter, N)]);
+        assert!(matches!(acts.as_slice(), [Action::FsList(_, to)] if *to != start), "{acts:?}");
+        assert!(app.ui.create_project.is_some(), "Enter in the list does not create");
+        // Tab: the name, after the list.
+        pass(&ctx, &mut app, &[(egui::Key::Tab, N)]);
+        assert!(at(&ctx, "field.name"));
+        let acts = pass(&ctx, &mut app, &[(egui::Key::Enter, N)]);
+        assert!(matches!(acts.as_slice(), [Action::CreateProject(_)]), "{acts:?}");
+    }
+
+    #[test]
+    fn rename_by_keyboard() {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::demo_app(&ctx);
+        let key = yaac_core::demo::threads::parser();
+        app.ui.rename = Some((key.clone(), "Try the new parser".into()));
+        let mut run = |app: &mut YaacApp, k: Option<egui::Key>| {
+            let mut acts = Vec::new();
+            let events = k.map(|k| egui::Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: N }).into_iter().collect();
+            ctx.run_ui(egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 800.0))), events, ..Default::default() }, |ui| {
+                rename_dialog(ui.ctx(), app, &mut acts);
+                crate::ux_dialog::end_pass(ui.ctx());
+            })
+            .textures_delta
+            .clear();
+            acts
+        };
+        run(&mut app, None);
+        run(&mut app, None);
+        let acts = run(&mut app, Some(egui::Key::Enter));
+        assert!(matches!(acts.as_slice(), [Action::Rename(k, t)] if *k == key && t == "Try the new parser"), "{acts:?}");
+        app.ui.rename = Some((key, "x".into()));
+        run(&mut app, None);
+        run(&mut app, None);
+        let acts = run(&mut app, Some(egui::Key::Escape));
+        assert!(acts.is_empty() && app.ui.rename.is_none());
+    }
+
 }

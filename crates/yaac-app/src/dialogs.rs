@@ -1,11 +1,10 @@
 //! Dialogs over the shell: the fork dialog (screen 11) and the confirmation of a mode that
 //! bypasses approvals (screen 30). Each dims the shell with the scrim and has one filled button.
 
-use egui::{self, Align2, Margin, RichText, vec2};
+use egui::{self, Align2};
 
 use crate::app::{Action, Menu, YaacApp};
-use crate::theme::{self, Palette, size};
-use crate::widgets;
+use crate::theme::Palette;
 use crate::ux_dialog::{self, Event};
 
 /// The scrim behind a dialog: dims the shell and swallows clicks.
@@ -17,45 +16,20 @@ pub(crate) fn scrim(ctx: &egui::Context, p: &Palette, id: &str) {
     });
 }
 
-fn window(title: &str, p: &Palette, ctx: &egui::Context) -> egui::Window<'static> {
-    egui::Window::new(title.to_owned())
-        .title_bar(false)
-        .collapsible(false)
-        .resizable(false)
-        .order(egui::Order::Foreground)
-        .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
-        .frame(egui::Frame::popup(&ctx.global_style()).fill(p.raised).inner_margin(Margin::same(20)))
-}
-
 pub(crate) fn ultrafast_confirm(ctx: &egui::Context, app: &mut YaacApp, actions: &mut Vec<Action>) {
-    use yaac_core::controls::{ULTRAFAST_CONFIRM_BODY, ULTRAFAST_CONFIRM_TITLE};
     let Some(draft) = &app.ui.ultrafast_confirm else { return };
     if !app.composer_speed(draft).is_some_and(|control| control.offers_ultrafast) {
         app.ui.ultrafast_confirm = None;
         return;
     }
     let p = app.p;
-    scrim(ctx, &p, "ultrafast");
-    window("ultrafast-confirm", &p, ctx).show(ctx, |ui| {
-        ui.set_width(420.0);
-        ui.label(RichText::new(ULTRAFAST_CONFIRM_TITLE).font(theme::bold(size::SECTION + 1.5)));
-        ui.add_space(8.0);
-        ui.label(ULTRAFAST_CONFIRM_BODY);
-        ui.add_space(14.0);
-        ui.horizontal(|ui| {
-            let cancel = widgets::plain(ui, &p, "Cancel", Some("Esc"));
-            if cancel.clicked() {
-                app.ui.ultrafast_confirm = None;
-            }
-            let confirm = danger(ui, &p, "Enable Ultrafast");
-            if confirm.clicked() {
-                actions.push(Action::ConfirmUltrafast);
-            }
-            if !confirm.has_focus() && !cancel.has_focus() {
-                cancel.request_focus();
-            }
-        });
-    });
+    for e in ux_dialog::show(ctx, &p, &yaac_core::dialog_view::ultrafast_consent()) {
+        match e {
+            Event::Action(a) if a == "enable" => actions.push(Action::ConfirmUltrafast),
+            Event::Action(_) => app.ui.ultrafast_confirm = None,
+            _ => {}
+        }
+    }
 }
 
 /// Screens 30 and 30a on the dialog host (`yaac_core::mode_confirm::dialog`): for one thread
@@ -90,20 +64,6 @@ pub(crate) fn mode_confirm(ctx: &egui::Context, app: &mut YaacApp, actions: &mut
     }
 }
 
-/// The filled button in the failed colour.
-pub(crate) fn danger(ui: &mut egui::Ui, p: &Palette, label: &str) -> egui::Response {
-    let font = theme::bold(size::UI);
-    let g = ui.fonts_mut(|f| f.layout_no_wrap(label.to_owned(), font, p.on_primary));
-    let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x + 24.0, 28.0), egui::Sense::click());
-    let fill = if resp.hovered() { p.failed.gamma_multiply(0.9) } else { p.failed };
-    ui.painter().rect_filled(rect, 5.0, fill);
-    ui.painter().galley(egui::pos2(rect.left() + 12.0, rect.center().y - g.size().y / 2.0), g, p.on_primary);
-    if resp.has_focus() {
-        widgets::focus_ring(ui, rect, p);
-    }
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-}
-
 /// Screen 11: fork this thread — on the dialog host, from `yaac_core::fork::dialog`.
 pub(crate) fn fork(ctx: &egui::Context, app: &mut YaacApp, actions: &mut Vec<Action>) {
     use yaac_core::fork::{self, DialogDraft};
@@ -130,7 +90,7 @@ pub(crate) fn fork(ctx: &egui::Context, app: &mut YaacApp, actions: &mut Vec<Act
                 keep = false;
             }
             Event::Action(_) => keep = false,
-            Event::Icon(..) => {}
+            Event::Press(..) => {}
         }
     }
     if keep {
@@ -164,7 +124,7 @@ pub(crate) fn mute(ctx: &egui::Context, app: &mut YaacApp, actions: &mut Vec<Act
                 }
                 _ => d.time = text,
             },
-            Event::Icon(..) => d.toggle_calendar(),
+            Event::Press(..) => d.toggle_calendar(),
             Event::Action(a) if a == "mute" => {
                 if let yaac_core::mute::MuteOutcome::Mute(until) = d.outcome_in(now, zone) {
                     actions.push(if d.many.is_empty() { Action::MuteUntil(d.key.clone(), until) } else { Action::MuteMany(d.many.clone(), until) });
@@ -188,6 +148,12 @@ pub(crate) fn mute(ctx: &egui::Context, app: &mut YaacApp, actions: &mut Vec<Act
         if clicked_out {
             d.calendar_open = false;
         }
+    }
+    // While the calendar is open it holds the focus (also when it was open as the dialog
+    // opened).
+    if keep && d.calendar_open && ctx.memory(|m| m.focused()) != Some(calendar_focus()) {
+        ux_dialog::yield_focus(ctx, "mute");
+        ctx.memory_mut(|m| m.request_focus(calendar_focus()));
     }
     if keep && d.calendar_open != was_open {
         let icon = egui::Id::unique(("ux-dialog", "mute")).with("field.calendar");
@@ -217,6 +183,8 @@ const CALENDAR: egui::Vec2 = egui::Vec2::new(
 fn calendar_keys(ctx: &egui::Context, d: &mut yaac_core::mute::MuteDialog, now: i64, zone: yaac_core::time::Zone) {
     use egui::Key;
     let n = egui::Modifiers::NONE;
+    // egui's own focus move for this pass's Tab or arrows: the calendar has the keys.
+    ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
     let (left, right, up, down, pgup, pgdn, enter, esc) = ctx.input_mut(|i| {
         // Tab stays in the calendar while it is open.
         i.consume_key(egui::Modifiers::SHIFT, Key::Tab);
@@ -365,32 +333,21 @@ pub(crate) fn archive(ctx: &egui::Context, app: &mut YaacApp, actions: &mut Vec<
 }
 
 /// "Update yaacd on <target> now?" — shown by **Update now** only while turns there would be
-/// interrupted, with how many. Update now (Enter) or Cancel (Esc).
+/// interrupted, with how many: the filled danger Update now (it opens on Cancel) or Cancel.
 pub(crate) fn update_now(ctx: &egui::Context, app: &mut YaacApp, actions: &mut Vec<Action>) {
     let p = app.p;
     let Some(d) = app.ui.update_now.take() else { return };
-    scrim(ctx, &p, "update-now");
-    if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
-        return;
-    }
-    let enter = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
     let mut keep = true;
-    window("update-now", &p, ctx).show(ctx, |ui| {
-        ui.set_width(420.0);
-        ui.label(RichText::new(&d.title).font(theme::bold(size::SECTION + 1.5)));
-        ui.add_space(10.0);
-        ui.label(widgets::secondary(d.body.clone(), &p));
-        ui.add_space(14.0);
-        ui.horizontal(|ui| {
-            if danger(ui, &p, "Update now").clicked() || enter {
+    for e in ux_dialog::show(ctx, &p, &d.view()) {
+        match e {
+            Event::Action(a) if a == "update" => {
                 actions.push(Action::ConfirmUpdateDaemon(d.target.clone()));
                 keep = false;
             }
-            if widgets::plain(ui, &p, "Cancel", Some("Esc")).clicked() {
-                keep = false;
-            }
-        });
-    });
+            Event::Action(_) => keep = false,
+            _ => {}
+        }
+    }
     if keep {
         app.ui.update_now = Some(d);
     }
@@ -403,102 +360,74 @@ pub(crate) fn quit(ctx: &egui::Context, app: &mut YaacApp) {
         return;
     }
     let p = app.p;
-    scrim(ctx, &p, "quit");
-    let esc = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
-    let enter = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
-    if esc {
-        app.ui.quit_confirm = false;
-        return;
+    let mut quit = false;
+    for e in ux_dialog::show(ctx, &p, &yaac_core::dialog_view::quit()) {
+        if let Event::Action(a) = e {
+            app.ui.quit_confirm = false;
+            quit = a == "quit";
+        }
     }
-    let mut quit = enter;
-    window("quit-confirm", &p, ctx).show(ctx, |ui| {
-        ui.set_width(400.0);
-        ui.label(RichText::new("Quit YAAC?").font(theme::bold(size::SECTION + 1.5)));
-        ui.add_space(8.0);
-        ui.label("The window closes. The hub keeps running, and so do the agents' turns; open YAAC again to see them.");
-        ui.add_space(14.0);
-        ui.horizontal(|ui| {
-            if widgets::plain(ui, &p, "Cancel", Some("Esc")).clicked() {
-                app.ui.quit_confirm = false;
-            }
-            ui.add_space(8.0);
-            if widgets::primary(ui, &p, "Quit", Some("Enter")).clicked() {
-                quit = true;
-            }
-        });
-    });
     if quit {
-        app.ui.quit_confirm = false;
         app.shell.quit(ctx);
     }
 }
 
 /// An update that did not install (D136), said once as the window starts: the installer ran
-/// and this is still the older build, or it could not be started. One button closes it.
+/// and this is still the older build, or it could not be started. One OK closes it.
 pub(crate) fn update_notice(ctx: &egui::Context, app: &mut YaacApp) {
     let Some(message) = app.updater.notice.clone() else { return };
     let p = app.p;
-    scrim(ctx, &p, "update-notice");
-    let close = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape) || i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
-    let mut ok = close;
-    window("update-notice", &p, ctx).show(ctx, |ui| {
-        ui.set_width(420.0);
-        ui.label(RichText::new("The update was not installed").font(theme::bold(size::SECTION + 1.5)));
-        ui.add_space(8.0);
-        ui.label(&message);
-        ui.add_space(14.0);
-        if widgets::primary(ui, &p, "OK", Some("Enter")).clicked() {
-            ok = true;
-        }
-    });
-    if ok {
+    if ux_dialog::show(ctx, &p, &yaac_core::dialog_view::update_failed(&message)).iter().any(|e| matches!(e, Event::Action(_))) {
         app.updater.notice = None;
     }
 }
 
-/// D138: one confirmation for a bulk Archive — "Archive 3 threads?", and, when some of the
-/// chosen threads cannot be archived, which and why ("3 of 5 can be archived; 2 are
-/// running"). Archive (Enter) or Cancel (Esc); with nothing to archive only Close.
+/// D138: one confirmation for a bulk Archive (screen 71) — "Archive 3 threads?", and, when
+/// some of the chosen threads cannot be archived, which and why. Archive (Enter) or Cancel;
+/// with nothing to archive only Close.
 pub(crate) fn bulk_archive(ctx: &egui::Context, app: &mut YaacApp, actions: &mut Vec<Action>) {
     let p = app.p;
     let Some(d) = app.ui.bulk_archive.take() else { return };
-    scrim(ctx, &p, "bulk-archive");
-    if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
-        return;
-    }
-    let enter = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
     let mut keep = true;
-    window("bulk-archive", &p, ctx).show(ctx, |ui| {
-        ui.set_width(440.0);
-        ui.label(RichText::new(&d.title).font(theme::bold(size::SECTION + 1.5)));
-        ui.add_space(10.0);
-        if d.can_archive() {
-            ui.label(widgets::secondary(d.body, &p));
-        }
-        if let Some(why) = &d.skipped {
-            ui.add_space(8.0);
-            ui.horizontal_wrapped(|ui| {
-                crate::widgets::icon(ui, 14.0, |pa, c, dd| crate::icons::info(pa, c, dd, p.text2));
-                ui.add(egui::Label::new(RichText::new(format!("{why}.")).font(theme::ui(size::SMALL)).color(p.text)).wrap());
-            });
-        }
-        ui.add_space(14.0);
-        ui.horizontal(|ui| {
-            if d.can_archive() {
-                if widgets::primary(ui, &p, "Archive", Some("Enter")).clicked() || enter {
-                    actions.push(Action::BulkArchive(d.plan.eligible.clone()));
-                    keep = false;
-                }
-                if widgets::plain(ui, &p, "Cancel", Some("Esc")).clicked() {
-                    keep = false;
-                }
-            } else if widgets::primary(ui, &p, "Close", Some("Esc")).clicked() || enter {
+    for e in ux_dialog::show(ctx, &p, &d.view()) {
+        match e {
+            Event::Action(a) if a == "archive" => {
+                actions.push(Action::BulkArchive(d.plan.eligible.clone()));
                 keep = false;
             }
-        });
-    });
+            Event::Action(_) => keep = false,
+            _ => {}
+        }
+    }
     if keep {
         app.ui.bulk_archive = Some(d);
+    }
+}
+
+/// "Open in browser…" (the side pane's `+` menu): an address on the thread's machine, opened
+/// outside YAAC. Open in browser (Enter) or Cancel; a failure stays in the dialog with the
+/// address as typed.
+pub(crate) fn open_address(ctx: &egui::Context, app: &mut YaacApp) {
+    let p = app.p;
+    let Some((key, mut address, error)) = app.ui.open_address.take() else { return };
+    let mut keep = Some(error.clone());
+    for e in ux_dialog::show(ctx, &p, &yaac_core::dialog_view::open_address(&address, error.as_deref())) {
+        match e {
+            Event::Edit(_, t) => {
+                address = t;
+                keep = Some(None);
+            }
+            Event::Action(a) if a == "open" => match app.browsers.external_address(&mut app.client, &key, &address) {
+                Ok(()) => keep = None,
+                Err(why) => keep = Some(Some(why)),
+            },
+            Event::Action(_) => keep = None,
+            _ => {}
+        }
+    }
+    app.preview_ui.external_address.clone_from(&address);
+    if let Some(error) = keep {
+        app.ui.open_address = Some((key, address, error));
     }
 }
 
@@ -535,6 +464,7 @@ pub(crate) fn move_dialog(ctx: &egui::Context, app: &mut YaacApp, actions: &mut 
 mod tests {
     //! Keyboard only: each dialog opened, Tab through it, Esc, and Enter where it may confirm.
     use super::*;
+    use egui::vec2;
     use yaac_core::demo::threads;
     use yaac_core::fork::ForkChoice;
 
@@ -770,6 +700,114 @@ mod tests {
         let acts = pass(&ctx, &mut app, &[(egui::Key::Escape, N)], mute);
         assert!(acts.is_empty());
         assert!(app.ui.mute.as_ref().is_some_and(|d| !d.calendar_open));
+    }
+
+
+    #[test]
+    fn the_calendar_keeps_tab_and_enter_on_its_icon_opens_it() {
+        let (ctx, mut app) = setup();
+        app.apply(vec![Action::OpenMute(threads::billing(), false)]);
+        if let Some(d) = app.ui.mute.as_mut() {
+            d.choose("kind", yaac_core::mute::KIND_UNTIL);
+        }
+        for _ in 0..2 {
+            pass(&ctx, &mut app, &[], mute);
+        }
+        // date → calendar icon; Enter there opens the calendar, it does not mute.
+        pass(&ctx, &mut app, &[(egui::Key::Tab, N)], mute);
+        assert!(focused(&ctx, "mute", "field.calendar"));
+        let acts = pass(&ctx, &mut app, &[(egui::Key::Enter, N)], mute);
+        pass(&ctx, &mut app, &[], mute);
+        assert!(acts.is_empty() && app.ui.mute.as_ref().is_some_and(|d| d.calendar_open), "{acts:?}");
+        assert!(ctx.memory(|m| m.focused()) == Some(egui::Id::unique("mute-calendar-grid")), "the calendar has the focus");
+        // Tab stays in the calendar.
+        pass(&ctx, &mut app, &[(egui::Key::Tab, N)], mute);
+        assert!(app.ui.mute.as_ref().is_some_and(|d| d.calendar_open));
+        assert!(ctx.memory(|m| m.focused()) == Some(egui::Id::unique("mute-calendar-grid")));
+        // Esc closes it; the focus is back on its icon.
+        pass(&ctx, &mut app, &[(egui::Key::Escape, N)], mute);
+        pass(&ctx, &mut app, &[], mute);
+        assert!(app.ui.mute.as_ref().is_some_and(|d| !d.calendar_open));
+        assert!(focused(&ctx, "mute", "field.calendar"));
+    }
+
+
+    #[test]
+    fn update_now_opens_on_cancel_and_enter_never_updates() {
+        let (ctx, mut app) = setup();
+        app.ui.update_now = Some(yaac_core::components::UpdateNowDialog { target: "devbox".into(), title: "Update yaacd on devbox now?".into(), body: "2 turns there are interrupted.".into() });
+        for _ in 0..2 {
+            pass(&ctx, &mut app, &[], update_now);
+        }
+        assert!(focused(&ctx, "update-now", "action.cancel"));
+        pass(&ctx, &mut app, &[(egui::Key::Tab, egui::Modifiers::SHIFT)], update_now);
+        let acts = pass(&ctx, &mut app, &[(egui::Key::Enter, N)], update_now);
+        assert!(acts.is_empty() && app.ui.update_now.is_some());
+        let acts = pass(&ctx, &mut app, &[(egui::Key::Space, N)], update_now);
+        assert!(matches!(acts.as_slice(), [Action::ConfirmUpdateDaemon(_)]), "{acts:?}");
+    }
+
+    #[test]
+    fn quit_cancels_with_esc_and_the_update_notice_closes_with_either_key() {
+        let (ctx, mut app) = setup();
+        app.ui.quit_confirm = true;
+        for _ in 0..2 {
+            pass(&ctx, &mut app, &[], |c, a, _| quit(c, a));
+        }
+        assert!(focused(&ctx, "quit", "action.quit"));
+        pass(&ctx, &mut app, &[(egui::Key::Escape, N)], |c, a, _| quit(c, a));
+        assert!(!app.ui.quit_confirm);
+        for key in [egui::Key::Escape, egui::Key::Enter] {
+            app.updater.notice = Some("The installer could not be started.".into());
+            pass(&ctx, &mut app, &[], |_, _, _| {});
+            for _ in 0..2 {
+                pass(&ctx, &mut app, &[], |c, a, _| update_notice(c, a));
+            }
+            pass(&ctx, &mut app, &[(key, N)], |c, a, _| update_notice(c, a));
+            assert!(app.updater.notice.is_none(), "{key:?} closes it");
+        }
+    }
+
+    #[test]
+    fn bulk_archive_confirms_with_enter() {
+        let (ctx, mut app) = setup();
+        app.ui.bulk_archive = Some(yaac_core::bulk::BulkArchiveDialog::new(&app.client.state, &[threads::parser(), threads::notes()], app.now()));
+        assert!(app.ui.bulk_archive.as_ref().is_some_and(yaac_core::bulk::BulkArchiveDialog::can_archive));
+        for _ in 0..2 {
+            pass(&ctx, &mut app, &[], bulk_archive);
+        }
+        let acts = pass(&ctx, &mut app, &[(egui::Key::Enter, N)], bulk_archive);
+        assert!(matches!(acts.as_slice(), [Action::BulkArchive(keys)] if !keys.is_empty()), "{acts:?}");
+    }
+
+
+    #[test]
+    fn open_in_browser_takes_an_address_and_keeps_it_on_failure() {
+        let (ctx, mut app) = setup();
+        let fix = threads::fix();
+        app.open(&fix, None);
+        app.ui.open_address = Some((fix, String::new(), None));
+        for _ in 0..2 {
+            pass(&ctx, &mut app, &[], |c, a, _| open_address(c, a));
+        }
+        assert!(focused(&ctx, "open-address", "field.address"), "it opens in the address");
+        // Nothing typed: Enter does nothing.
+        pass(&ctx, &mut app, &[(egui::Key::Enter, N)], |c, a, _| open_address(c, a));
+        assert!(app.ui.open_address.is_some());
+        // (Typed: the field's text is the draft's.)
+        if let Some(o) = app.ui.open_address.as_mut() {
+            o.1 = "5173".into();
+        }
+        pass(&ctx, &mut app, &[], |c, a, _| open_address(c, a));
+        assert_eq!(app.ui.open_address.as_ref().map(|o| o.1.as_str()), Some("5173"));
+        pass(&ctx, &mut app, &[(egui::Key::Enter, N)], |c, a, _| open_address(c, a));
+        // Opened, or the reason shown with the address kept.
+        if let Some((_, address, error)) = &app.ui.open_address {
+            assert_eq!(address, "5173");
+            assert!(error.is_some(), "a dialog left open says why");
+        }
+        pass(&ctx, &mut app, &[(egui::Key::Escape, N)], |c, a, _| open_address(c, a));
+        assert!(app.ui.open_address.is_none());
     }
 
 }

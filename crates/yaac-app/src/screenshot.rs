@@ -71,6 +71,7 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("27", "agents-pill"),
     ("28", "agents-card"),
     ("29", "create-project"),
+    ("29@browse", "create-project-browse"),
     ("30", "bypass-confirm"),
     ("30a", "worker-mode-confirm"),
     ("31", "history-list"),
@@ -175,6 +176,12 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("69", "rows-selected"),
     ("70", "selection-menu"),
     ("71", "bulk-archive-confirm"),
+    // The window's own confirmations on the dialog host (stage 3 B).
+    ("d-quit", "quit-confirm"),
+    ("d-update-now", "update-now-confirm"),
+    ("d-update-notice", "update-not-installed"),
+    ("d-paste", "terminal-paste"),
+    ("d-open-address", "open-in-browser"),
     ("72", "group-header-menu"),
     ("73", "bulk-archive-report"),
     ("74", "take-over-blocked"),
@@ -521,6 +528,7 @@ fn setup(app: &mut YaacApp, id: &str) {
         "02@dock-menu" => "02",
         "28@card-menu" => "28",
         "36@usage" | "36@usage-hover" => "36",
+        "29@browse" => "29",
         "131h" => "131",
         "41@keyboard" => "41",
         other => other,
@@ -565,6 +573,16 @@ fn setup(app: &mut YaacApp, id: &str) {
         }
         // The Usage and hub popover open.
         "36@usage" => app.ui.limits_tip_force = Some("usage".into()),
+        // Create project with its folder browser open at the home folder.
+        "29@browse" => {
+            if let Some(cp) = app.ui.create_project.as_mut() {
+                let start = "/home/dev".to_owned();
+                cp.browse = Some(start.clone());
+                let target = cp.target.clone();
+                app.apply(vec![crate::app::Action::FsList(target, start)]);
+                app.pump_demo();
+            }
+        }
         // The same with a row under the pointer: the raised hover fill on the popover.
         "36@usage-hover" => {
             app.ui.limits_tip_force = Some("usage".into());
@@ -1288,6 +1306,36 @@ git diff --check
             }
             app.ui.scroll_to = Some("um1".into());
             app.ui.scroll_end = false;
+        }
+        "d-paste" => {
+            // The terminal panel open, a three-line paste waiting for the user.
+            terminal(app, "panel-open");
+            let key = app.client.state.selected_thread().cloned();
+            if let Some(id) = key.and_then(|k| app.browsers.terms.panels.get(&k).map(|p| p.active))
+                && let Some(s) = app.browsers.terms.get_mut(id)
+            {
+                s.paste_confirm = Some("cargo build\ncargo test -p auth\nrm -rf target/tmp\n".into());
+            }
+        }
+        "d-open-address" => {
+            app.open(&threads::fix(), None);
+            app.ui.open_address = Some((threads::fix(), "5173".into(), None));
+        }
+        "d-quit" => {
+            app.open(&threads::fix(), None);
+            app.ui.quit_confirm = true;
+        }
+        "d-update-now" => {
+            app.open(&threads::fix(), None);
+            app.ui.update_now = Some(yaac_core::components::UpdateNowDialog {
+                target: threads::fix().target.clone(),
+                title: "Update yaacd on devbox now?".into(),
+                body: "2 turns running there are interrupted while it restarts; they continue when it is back.".into(),
+            });
+        }
+        "d-update-notice" => {
+            app.open(&threads::fix(), None);
+            app.updater.notice = Some("The installer ran, but this is still build 1064. Run it again from Settings → About.".into());
         }
         "71" => {
             // The bulk Archive confirmation (D111, D138): five chosen, two can be archived;

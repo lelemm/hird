@@ -170,6 +170,14 @@ pub(crate) fn with_ctx<R>(app: &YaacApp, card: Option<&ItemId>, f: impl FnOnce(&
     f(&ctx)
 }
 
+/// The sidebar's sections as listed now (tests: a row's id).
+#[cfg(test)]
+pub(crate) fn sidebar_sections(app: &YaacApp) -> Vec<yaac_core::sidebar::Section> {
+    let map = yaac_core::attention::AttentionMap::compute(&app.client.state);
+    let open = yaac_core::sidebar::Open { muted: app.ui.muted_open, archived: app.ui.archived_open };
+    yaac_core::sidebar::sections(&app.client.state, &map, app.ui.grouping, app.ui.ordering, &app.ui.search, open, app.now(), app.zone)
+}
+
 /// The threads in the sidebar's order, as listed now.
 pub(crate) fn sidebar_order(app: &YaacApp) -> Vec<yaac_core::ThreadKey> {
     let map = yaac_core::attention::AttentionMap::compute(&app.client.state);

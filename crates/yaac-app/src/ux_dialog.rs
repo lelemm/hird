@@ -49,8 +49,9 @@ pub(crate) enum Event {
     Choose(String, String),
     /// A disclosure was opened or closed.
     Disclose(String),
-    /// An icon action was pressed, with its box (a calendar opens under it).
-    Icon(String, Rect),
+    /// A control that is not an action was pressed (an icon action, Browse…, a button in the
+    /// body, a list's own action), with its box (a calendar opens under it).
+    Press(String, Rect),
 }
 
 /// Which states a sheet forces on the parts of a dialog (by part: `action.cancel`), beyond
@@ -95,7 +96,7 @@ fn controls_h(controls: &[Control]) -> (f32, bool) {
                 error |= e.is_some();
                 field_h(*lines)
             }
-            Control::Selector(_) | Control::Icon { .. } => control::HEIGHT,
+            Control::Selector(_) | Control::Icon { .. } | Control::Button { .. } => control::HEIGHT,
         });
     }
     (h, error)
@@ -142,7 +143,16 @@ fn block_h(ui: &Ui, b: &Block, w: f32) -> f32 {
         Block::Disclosure { is_open, body, waiting, .. } => {
             control::HEIGHT_SMALL + if *is_open { space::S + reveal_h(ui, body.as_deref(), waiting, w) } else { 0.0 }
         }
+        Block::Button { .. } => control::HEIGHT_SMALL,
+        Block::List(l) => row::ONE + list_h(l),
     }
+}
+
+/// A list's surface: its rows (and note) inside the menu's padding, never taller than the
+/// revealed block's max height.
+fn list_h(l: &yaac_core::dialog_view::ListView) -> f32 {
+    let rows = l.items.len() + usize::from(l.note.is_some());
+    (rows.max(1) as f32 * row::ONE + yaac_core::design::menu::PAD * 2.0).min(depth::DIALOG_REVEAL)
 }
 
 /// The gap above block `i` (none above the first): 12 between two paragraphs, else 16.
@@ -285,6 +295,7 @@ pub(crate) fn card(ui: &mut Ui, p: &Palette, rect: Rect, v: &DialogView, sz: &Si
     let tr = Rect::from_min_size(pos2(left, rect.top() + PAD), g.size());
     ui.painter().galley(tr.min, g, p.text);
     crate::anchors::record(ui.ctx(), cx.anchor("title"), crate::anchors::Anchor { visual: tr, hit: None, text: Some(tr) });
+    ui.data_mut(|d| d.insert_temp(base.with("title").with("rect"), tr));
     // Body.
     let body_top = rect.top() + PAD + sz.title + if v.body.is_empty() { 0.0 } else { GAP };
     let body = Rect::from_min_size(pos2(left, body_top), vec2(inner_w, sz.body_view));
@@ -299,6 +310,17 @@ pub(crate) fn card(ui: &mut Ui, p: &Palette, rect: Rect, v: &DialogView, sz: &Si
             sa = sa.vertical_scroll_offset(y);
         }
         let out = ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| sa.show(ui, |ui| blocks(ui, &mut cx, v, inner_w))).inner;
+        // A control that took the focus out of view: the body scrolls to it next pass.
+        if let Some(want) = ui.data_mut(|d| {
+            let w = d.get_temp::<Rect>(reveal_key());
+            d.remove::<Rect>(reveal_key());
+            w
+        }) {
+            let to = reveal_offset(out.inner_rect, out.state.clamped_offset().y, want).clamp(0.0, (sz.body - sz.body_view).max(0.0));
+            if (to - out.state.clamped_offset().y).abs() > 0.5 {
+                ux_side::request_scroll(ui.ctx(), &anchor, to);
+            }
+        }
         // The thumb in the card's right padding, beside the body.
         let area = Rect::from_min_max(body.min, pos2(rect.right(), body.bottom()));
         ux_side::scrollbar(ui, p, area, &out, &anchor);
@@ -311,11 +333,29 @@ pub(crate) fn card(ui: &mut Ui, p: &Palette, rect: Rect, v: &DialogView, sz: &Si
     cx.events
 }
 
+fn reveal_key() -> Id {
+    Id::unique("ux-dialog-reveal")
+}
+
+/// The offset that brings `want` into a view `view` scrolled to `offset`: the least move, none
+/// when it shows already.
+fn reveal_offset(view: Rect, offset: f32, want: Rect) -> f32 {
+    if want.top() < view.top() {
+        offset - (view.top() - want.top())
+    } else if want.bottom() > view.bottom() {
+        offset + (want.bottom() - view.bottom()).min(want.top() - view.top())
+    } else {
+        offset
+    }
+}
+
 /// A control that has just taken the focus (as the dialog opens, or by Tab) is scrolled into
 /// the body's view with 24 around it.
 fn keep_in_view(ui: &Ui, resp: &egui::Response, rect: Rect) {
     if resp.gained_focus() {
-        ui.scroll_to_rect(rect.expand(space::XL), None);
+        // The card scrolls its body to it after drawing it (`card`), the same way in every
+        // renderer: egui's own scroll target does not reach the body past a nested area.
+        ui.data_mut(|d| d.insert_temp(reveal_key(), rect.expand(space::XL)));
     }
 }
 
@@ -421,7 +461,127 @@ fn block(ui: &mut Ui, cx: &mut Ctx<'_>, b: &Block, rect: Rect) {
                 reveal(ui, cx, block, body.as_deref(), waiting, name);
             }
         }
+        Block::Button { name, label, caption } => {
+            let size = ux_side::small_size(ui, label);
+            let r = Rect::from_min_size(pos2(rect.left() - control::PAD_X_SMALL, rect.top()), size);
+            let part = format!("field.{name}");
+            let resp = ui.interact(r, cx.id(&part), Sense::click());
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+            keep_in_view(ui, &resp, r);
+            let st = cx.state(&resp, &part);
+            let painted = ux_side::small_button(ui, p, r, st, label);
+            cx.record(ui, &part, painted);
+            if let Some(c) = caption {
+                let x = r.right() + space::XS;
+                let g = ux_side::elided(ui, c, &font(text::CAPTION), p.text2, rect.right() - x);
+                ux_side::put(ui.painter(), g, x, r.top(), r.height(), p.text2);
+            }
+            if resp.clicked() {
+                cx.events.push(Event::Press(name.clone(), r));
+            }
+        }
+        Block::List(l) => list(ui, cx, l, rect),
     }
+}
+
+/// A list inside the dialog: its header line (where it is, mono; its action as a small button
+/// at the end), then its rows on a code surface that scrolls. One Tab stop: with the focus on
+/// it, Up and Down move its cursor (the hover fill and the ring), Enter chooses the row.
+fn list(ui: &mut Ui, cx: &mut Ctx<'_>, l: &yaac_core::dialog_view::ListView, rect: Rect) {
+    use yaac_core::design::menu;
+    let p = cx.p;
+    let head = Rect::from_min_size(rect.min, vec2(rect.width(), row::ONE));
+    let mut right = head.right();
+    if let Some((name, label)) = &l.action {
+        let size = ux_side::small_size(ui, label);
+        let r = Rect::from_min_size(pos2(head.right() - size.x + control::PAD_X_SMALL, head.center().y - size.y / 2.0), size);
+        let part = format!("field.{name}");
+        let resp = ui.interact(r, cx.id(&part), Sense::click());
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+        keep_in_view(ui, &resp, r);
+        let st = cx.state(&resp, &part);
+        let painted = ux_side::small_button(ui, p, r, st, label);
+        cx.record(ui, &part, painted);
+        if resp.clicked() {
+            cx.events.push(Event::Press(name.clone(), r));
+        }
+        right = r.left() - space::S;
+    }
+    let g = ux_side::elided(ui, &l.header, &ux::mono(), p.text, right - head.left());
+    ux_side::put(ui.painter(), g, head.left(), head.top(), head.height(), p.text);
+    // The surface and its rows.
+    let surface = Rect::from_min_max(pos2(rect.left(), head.bottom()), rect.max);
+    ui.painter().rect_filled(surface, radius::CARD, p.code_bg);
+    let part = format!("field.{}", l.name);
+    let focus = ui.interact(surface, cx.id(&part), Sense::focusable_noninteractive());
+    focus.widget_info(|| egui::WidgetInfo::labeled(egui::Role::List, true, &l.header));
+    let cursor_id = cx.id(&part).with("cursor");
+    let mut cursor: Option<usize> = ui.data(|d| d.get_temp(cursor_id)).filter(|c: &usize| *c < l.items.len());
+    let mut chosen = None;
+    if focus.has_focus() && !l.items.is_empty() {
+        let (up, down, enter) = ui.input_mut(|i| {
+            (i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp), i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown), i.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
+        });
+        if up || down {
+            // egui's own focus move for the arrow: the list has it.
+            ui.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+            let n = l.items.len();
+            cursor = Some(match cursor {
+                None => 0,
+                Some(c) if down => (c + 1) % n,
+                Some(c) => (c + n - 1) % n,
+            });
+        }
+        if enter {
+            chosen = cursor.or(Some(0));
+        }
+    }
+    let inner = surface.shrink(menu::PAD);
+    let anchor = cx.anchor(&format!("{part}.scroll"));
+    let mut sa = egui::ScrollArea::vertical()
+        .id_salt(cx.id(&anchor))
+        .max_height(inner.height())
+        .auto_shrink([false, false])
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
+    if let Some(y) = ux_side::take_scroll(ui.ctx(), &anchor) {
+        sa = sa.vertical_scroll_offset(y);
+    }
+    let rows = l.items.len() + usize::from(l.note.is_some());
+    let out = ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
+        sa.show(ui, |ui| {
+            let (area, _) = ui.allocate_exact_size(vec2(inner.width(), rows.max(1) as f32 * row::ONE), Sense::hover());
+            for (i, (id, label)) in l.items.iter().enumerate() {
+                let r = Rect::from_min_size(pos2(area.left(), area.top() + row::ONE * i as f32), vec2(area.width(), row::ONE));
+                let resp = ui.interact(r, cx.id(&format!("{part}.{id}")), Sense::click());
+                if resp.hovered() {
+                    cursor = Some(i);
+                }
+                let st = Interaction { hovered: resp.hovered() || cursor == Some(i), pressed: resp.is_pointer_button_down_on(), focused: focus.has_focus() && cursor == Some(i), ..Interaction::default() };
+                ux::line_row(ui, p, r, st, &ux::LineRow { lead: ux::Lead::None, label, trailing: None, depth: 0 });
+                if cursor == Some(i) && focus.has_focus() {
+                    ui.scroll_to_rect_animation(r, None, egui::style::ScrollAnimation::none());
+                }
+                if resp.clicked() {
+                    chosen = Some(i);
+                }
+            }
+            if let Some(note) = &l.note {
+                let r = Rect::from_min_size(pos2(area.left(), area.top() + row::ONE * l.items.len() as f32), vec2(area.width(), row::ONE));
+                let g = ux_side::elided(ui, note, &font(text::UI), p.text2, r.width() - row::PAD_X * 2.0);
+                ux_side::put(ui.painter(), g, r.left() + row::PAD_X, r.top(), r.height(), p.text2);
+            }
+        })
+    });
+    if out.inner.content_size.y > inner.height() + 0.5 {
+        let area = Rect::from_min_max(inner.min, pos2(surface.right(), inner.bottom()));
+        ux_side::scrollbar(ui, p, area, &out.inner, &anchor);
+    }
+    ui.data_mut(|d| d.insert_temp(cursor_id, cursor.unwrap_or(usize::MAX)));
+    if let Some(i) = chosen {
+        cx.events.push(Event::Choose(l.name.clone(), l.items[i].0.clone()));
+        ui.data_mut(|d| d.remove::<usize>(cursor_id));
+    }
+    cx.record(ui, &part, Painted { visual: surface, hit: surface, text: None });
 }
 
 /// Status text stays primary. A secondary detail is aligned with the text, beyond the glyph.
@@ -522,6 +682,7 @@ fn controls_line(ui: &mut Ui, cx: &mut Ctx<'_>, controls: &[Control], rect: Rect
             Control::Field { width: None, .. } => 0.0,
             Control::Selector(s) => ux::selector_size(ui, &s.label, &s.value).x,
             Control::Icon { .. } => row::ICON_HIT,
+            Control::Button { label, .. } => ux_side::quiet_size(ui, label).x,
         })
         .sum();
     let flexible = controls.iter().filter(|c| matches!(c, Control::Field { width: None, .. })).count().max(1);
@@ -552,9 +713,24 @@ fn controls_line(ui: &mut Ui, cx: &mut Ctx<'_>, controls: &[Control], rect: Rect
                 let painted = ux_side::icon_action(ui.painter(), cx.p, r, st, *code);
                 cx.record(ui, &part, painted);
                 if resp.on_hover_text(tip).clicked() {
-                    cx.events.push(Event::Icon(name.clone(), r));
+                    cx.events.push(Event::Press(name.clone(), r));
                 }
                 x += row::ICON_HIT;
+            }
+            Control::Button { name, label } => {
+                let size = ux_side::quiet_size(ui, label);
+                let r = Rect::from_min_size(pos2(x, rect.top()), size);
+                let part = format!("field.{name}");
+                let resp = ui.interact(r, cx.id(&part), Sense::click());
+                resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+                keep_in_view(ui, &resp, r);
+                let st = cx.state(&resp, &part);
+                let painted = ux_side::quiet(ui, cx.p, r, st, label);
+                cx.record(ui, &part, painted);
+                if resp.clicked() {
+                    cx.events.push(Event::Press(name.clone(), r));
+                }
+                x += size.x;
             }
         }
         x += space::S;
@@ -745,6 +921,16 @@ fn actions(ui: &mut Ui, cx: &mut Ctx<'_>, v: &DialogView, at: Pos2, w: f32) {
 
 // ── The host ─────────────────────────────────────────────────────────────────────────────────
 
+/// A floating surface of the dialog `dialog` (its calendar) holds the focus: the dialog stops
+/// giving the focus it opens with.
+pub(crate) fn yield_focus(ctx: &egui::Context, dialog: &str) {
+    ctx.data_mut(|d| {
+        if let Some(o) = d.get_temp_mut_or_default::<Open>(open_key()).iter_mut().find(|o| o.id == dialog) {
+            o.want = None;
+        }
+    });
+}
+
 /// Where the part (`field.calendar`) of the live dialog `dialog` was drawn last pass.
 pub(crate) fn part_rect(ctx: &egui::Context, dialog: &str, part: &str) -> Option<Rect> {
     ctx.data(|d| d.get_temp::<Rect>(Id::unique(("ux-dialog", dialog)).with(part).with("rect")))
@@ -864,6 +1050,11 @@ pub(crate) fn show(ctx: &egui::Context, p: &Palette, v: &DialogView) -> Vec<Even
     if explicit_focused {
         ctx.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Key { key: egui::Key::Enter, pressed: true, .. })));
     }
+    // Space with Ctrl, Alt or Cmd is a chord, not a press: it presses no button of the dialog
+    // (and, the dialog owning the keyboard, does nothing else either).
+    ctx.input_mut(|i| {
+        i.events.retain(|e| !matches!(e, egui::Event::Key { key: egui::Key::Space, pressed: true, modifiers, .. } if modifiers.ctrl || modifiers.alt || modifiers.command || modifiers.mac_cmd));
+    });
     // Enter: the non-destructive primary — unless a menu has it, a multi-line field takes it as
     // a new line, or another control has the focus (Enter presses that one).
     if !menu_open && ctx.input(|i| i.key_pressed(egui::Key::Enter) && i.modifiers.is_none()) {
@@ -1123,6 +1314,7 @@ mod tests {
         let mut v = DialogView::new("t-scroll", "Fork this thread", DialogWidth::Form);
         let preview: String = (1..=30).map(|i| format!("line {i}\n")).collect();
         v.body.push(Block::Disclosure { name: "preview".into(), closed: "Show".into(), open: "Hide".into(), is_open: true, body: Some(preview), waiting: String::new() });
+        v.body.push(Block::field("Next", "next", "", ""));
         for i in 0..30 {
             v.body.push(Block::prose(format!("Paragraph {i} of a body long enough to scroll inside the card.")));
         }
@@ -1142,6 +1334,7 @@ mod tests {
         }
         let verb = || part_rect(&ctx, "t-scroll", "field.preview").expect("drawn").top();
         let start = verb();
+        let (title, ok) = (part_rect(&ctx, "t-scroll", "title"), part_rect(&ctx, "t-scroll", "action.ok"));
         // The pointer over the preview's block, under its verb.
         let at = pos2(640.0, start + control::HEIGHT_SMALL + space::S + 40.0);
         let wheel = || egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, -40.0), phase: egui::TouchPhase::Move, modifiers: egui::Modifiers::NONE, source: egui::MouseWheelSource::Wheel };
@@ -1160,6 +1353,22 @@ mod tests {
             frame(vec![egui::Event::PointerMoved(at)]);
         }
         assert!(verb() < start - 1.0, "the body scrolled once the preview was at its end: {} -> {}", start, verb());
+        // The title and the actions held still; the field under the preview (it had the focus
+        // as the dialog opened, now scrolled out of view) comes back into view when the focus
+        // returns to it: Tab to OK, Shift+Tab back.
+        assert_eq!(part_rect(&ctx, "t-scroll", "title"), title);
+        assert_eq!(part_rect(&ctx, "t-scroll", "action.ok"), ok);
+        let tab = |modifiers| egui::Event::Key { key: egui::Key::Tab, physical_key: None, pressed: true, repeat: false, modifiers };
+        frame(vec![tab(egui::Modifiers::NONE)]);
+        frame(vec![]);
+        frame(vec![tab(egui::Modifiers::SHIFT)]);
+        for _ in 0..10 {
+            frame(vec![]);
+        }
+        let field = part_rect(&ctx, "t-scroll", "field.next").expect("drawn");
+        let body_bottom = ok.expect("drawn").top() - yaac_core::design::depth::DIALOG_ACTIONS_GAP;
+        assert!(field.bottom() <= body_bottom + 0.5 && field.top() >= title.expect("drawn").bottom(), "the focused field is in view: {field:?}");
+        assert_eq!(part_rect(&ctx, "t-scroll", "title"), title);
     }
 
 }
