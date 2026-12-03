@@ -6275,6 +6275,8 @@ pub(crate) mod tests {
         assert_eq!(calls(), 1);
         assert!(crate::anchors::snapshot(&ctx).contains_key(&status));
         assert!(!crate::anchors::snapshot(&ctx).contains_key(&fetch));
+        assert!(!crate::anchors::snapshot(&ctx).contains_key(
+            "sidebar.group.g|p:devbox/portal-api|m:devbox.older.status"));
         click_at(&ctx, &mut app, old_hit, Primary, Modifiers::NONE);
         app.client.fetch_sidebar_older(warehouse);
         app.client.fetch_sidebar_older(api);

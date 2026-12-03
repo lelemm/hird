@@ -53,7 +53,7 @@ fn older_lines(app: &YaacApp, section: &Section) -> Option<(OlderScope, Vec<Olde
     });
     let discovered_sessions = section.count > 0
         && section.discovery.as_ref().is_some_and(|discovery| discovery.count > 0);
-    if page.is_none() && !paused && !discovered_folder && !discovered_sessions {
+    if page.is_none() && (unsupported || (!paused && !discovered_folder && !discovered_sessions)) {
         return None;
     }
     let mut lines = Vec::new();
@@ -80,8 +80,6 @@ fn older_lines(app: &YaacApp, section: &Section) -> Option<(OlderScope, Vec<Olde
         } else if page.rows.is_empty() {
             lines.push(OlderLine::Status(sidebar_discovery::NO_OLDER.into(), false));
         }
-    } else if unsupported {
-        lines.push(OlderLine::Status(sidebar_discovery::OLDER_UNSUPPORTED.into(), true));
     } else {
         lines.push(OlderLine::Fetch);
     }
@@ -1364,7 +1362,10 @@ pub(crate) fn header_menu(app: &mut YaacApp, s: &Section, h: &yaac_core::sidebar
             push(Entry::Gap, None);
         }
         if *resumes {
-            push(Entry::Item(MenuRow { disabled: true, ..MenuRow::new(yaac_core::projects::DISCOVERY_PAUSED).id("section.discoveryStatus") }), None);
+            push(Entry::Section {
+                id: "discovery-paused".into(),
+                label: yaac_core::projects::DISCOVERY_PAUSED.into(),
+            }, None);
         }
         push(Entry::Item(MenuRow::new(*label).id("section.discovery")), Some(Do::Discovery));
     }
