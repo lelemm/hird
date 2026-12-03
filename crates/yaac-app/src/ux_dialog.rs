@@ -1014,6 +1014,8 @@ pub(crate) fn show(ctx: &egui::Context, p: &Palette, v: &DialogView) -> Vec<Even
 
 /// As [`show`], drawing the dialog's embedded regions with `embed`.
 pub(crate) fn show_with(ctx: &egui::Context, p: &Palette, v: &DialogView, mut embed: Option<Embed<'_>>) -> Vec<Event> {
+    // The keyboard the gate held for the open dialog.
+    claim_keys(ctx);
     let base = Id::unique(("ux-dialog", v.id.as_str()));
     let pass = ctx.cumulative_pass_nr();
     let win = ctx.content_rect();
@@ -1195,6 +1197,64 @@ pub(crate) fn any_open(ctx: &egui::Context) -> bool {
     let pass = ctx.cumulative_pass_nr();
     ctx.data(|d| d.get_temp::<Open>(open_key())).is_some_and(|o| o.iter().any(|o| o.last + 1 >= pass))
 }
+
+// ── The keyboard gate ────────────────────────────────────────────────────────────────────────
+
+fn held_key() -> Id {
+    Id::unique("ux-dialog-held-keys")
+}
+
+/// Whether `e` is keyboard input: a key, text, a paste, a copy or cut, IME composition.
+fn is_keyboard(e: &egui::Event) -> bool {
+    matches!(e, egui::Event::Key { .. } | egui::Event::Text(_) | egui::Event::Paste(_) | egui::Event::Copy | egui::Event::Cut | egui::Event::Ime(_))
+}
+
+/// The paste chord: it still reaches the window's dispatcher, which reads the clipboard; the
+/// text then arrives as a paste event — held, and handed to the dialog's field.
+fn is_paste_chord(e: &egui::Event) -> bool {
+    matches!(e, egui::Event::Key { key: egui::Key::V, modifiers, .. } if modifiers.command && !modifiers.alt)
+        || matches!(e, egui::Event::Key { key: egui::Key::Paste, .. })
+        || matches!(e, egui::Event::Key { key: egui::Key::Insert, modifiers, .. } if modifiers.shift)
+}
+
+/// **The one gate for the keyboard while a dialog is open.** Called once, first thing in the
+/// window's frame: if a dialog is open, every keyboard event leaves the input, held for the
+/// dialog. Nothing drawn before or around the dialog can read or consume a key it never sees —
+/// no shortcut, no selection, no shell handler, whether or not it checks for a dialog. The
+/// host gives them back ([`claim_keys`]) when it draws the open dialog.
+pub(crate) fn hold_keys(ctx: &egui::Context) {
+    if !any_open(ctx) {
+        return;
+    }
+    let held: Vec<egui::Event> = ctx.input_mut(|i| {
+        let (held, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut i.events).into_iter().partition(|e| is_keyboard(e) && !is_paste_chord(e));
+        i.events = rest;
+        held
+    });
+    if !held.is_empty() {
+        ctx.data_mut(|d| d.insert_temp(held_key(), held));
+    }
+}
+
+/// Gives the held keyboard events back (to the open dialog, about to read them). The host
+/// calls it as it draws a dialog; a dialog that reads keys before it is drawn (the calendar)
+/// calls it first.
+pub(crate) fn claim_keys(ctx: &egui::Context) {
+    let held = ctx.data_mut(|d| {
+        let h = d.get_temp::<Vec<egui::Event>>(held_key());
+        d.remove::<Vec<egui::Event>>(held_key());
+        h
+    });
+    if let Some(mut held) = held {
+        ctx.input_mut(|i| {
+            held.append(&mut i.events);
+            i.events = held;
+        });
+        // The menus learn whether the last input was a key from what they can see.
+        ux_side::note_input(ctx);
+    }
+}
+
 
 /// Notes that the menu of `trigger` (a row, a button) is open this pass: a dialog one of its
 /// rows opens gives the focus back to the trigger, the menu's row being gone.

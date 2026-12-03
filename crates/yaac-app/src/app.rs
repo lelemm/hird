@@ -3202,6 +3202,8 @@ impl YaacApp {
             crate::ux_sheet::show(ui, &p, ui.max_rect().min, &page);
             return;
         }
+        // The keyboard gate: while a dialog is open, nothing but the dialog gets the keyboard.
+        crate::ux_dialog::hold_keys(&ctx);
         crate::ux_side::note_input(&ctx);
         let mut actions = Vec::new();
         // The Ultrafast consent is on the dialog host, which owns its keys.
@@ -4018,6 +4020,61 @@ pub(crate) mod tests {
         let d = app.ui.mute.as_ref().expect("the dialog stays");
         assert!(!d.calendar_open);
         assert_eq!(Some(d.date), date, "the date is unchanged");
+    }
+
+    /// Review 2, round 3, item 3: a transcript selection under a dialog neither hears Esc nor
+    /// copies on Copy (the keyboard gate holds every key for the dialog): Esc closes the dialog
+    /// and the selection is still there; Copy in a dialog's field never exports the transcript.
+    #[test]
+    fn a_transcript_selection_under_a_dialog_hears_no_keys() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        if let Some(h) = &app.demo {
+            h.play(yaac_core::demo::Scene::HarnessMarkup);
+            h.drain();
+        }
+        app.pump_demo();
+        let key = threads::users();
+        app.apply(vec![Action::Open(key.clone())]);
+        let frame = |app: &mut YaacApp, events: Vec<egui::Event>| -> Vec<String> {
+            let mut f = eframe::Frame::_new_kittest();
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: screen(), events, ..Default::default() }, |ui| eframe::App::ui(app, ui, &mut f));
+            out.textures_delta.clear();
+            out.platform_output.commands.iter().filter_map(|c| match c {
+                egui::OutputCommand::CopyText(s) => Some(s.clone()),
+                _ => None,
+            }).collect()
+        };
+        for _ in 0..3 {
+            frame(&mut app, vec![]);
+        }
+        // Select part of a message by dragging over it.
+        let t = &app.client.state.transcripts[&key];
+        let index = t.items().iter().position(|i| i.id.as_str() == "um1").expect("um1");
+        let unit = yaac_core::selection::Unit::new(index, 0);
+        let r = app.ui.textsel.drawn(unit).expect("um1 is drawn");
+        let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        let (a, b) = (egui::pos2(r.left() + 1.0, r.top() + 6.0), egui::pos2(r.left() + 80.0, r.top() + 6.0));
+        frame(&mut app, vec![egui::Event::PointerMoved(a), button(a, true)]);
+        frame(&mut app, vec![egui::Event::PointerMoved(b)]);
+        frame(&mut app, vec![button(b, false)]);
+        let selected = app.ui.textsel.selection().expect("a selection");
+        // A dialog over it: Esc with a Copy in one batch.
+        app.apply(vec![Action::OpenDelete(threads::parser())]);
+        frame(&mut app, vec![]);
+        frame(&mut app, vec![]);
+        let copied = frame(&mut app, vec![press(Key::Escape, Modifiers::NONE), egui::Event::Copy]);
+        assert!(copied.is_empty(), "the transcript was not copied: {copied:?}");
+        assert!(app.ui.delete.is_none(), "Esc closed the dialog");
+        assert_eq!(app.ui.textsel.selection(), Some(selected), "the selection is kept");
+        // Copy in a dialog's field: never the transcript's text.
+        let text = app.ui.textsel.copy(|_| Vec::new());
+        app.ui.rename = Some((threads::parser(), "Try the new parser".into()));
+        frame(&mut app, vec![]);
+        frame(&mut app, vec![]);
+        let copied = frame(&mut app, vec![egui::Event::Copy]);
+        assert!(!copied.iter().any(|c| *c == text), "Copy in the field did not export the transcript: {copied:?}");
+        assert_eq!(app.ui.textsel.selection(), Some(selected));
     }
 
     /// Granting a never-ask mode is explicit in both scopes (review 2, item 1): the dialog opens
