@@ -512,6 +512,17 @@ pub fn update_failed(message: &str) -> DialogView {
     v
 }
 
+/// The terminal's multi-line paste question: the lines run as they arrive, so Paste is
+/// explicit (the dialog opens on Cancel), with "Don't ask again" (`dont_ask`).
+pub fn paste_confirm(lines: usize, dont_ask: bool) -> DialogView {
+    let title = if lines == 1 { "Paste 1 line?".to_owned() } else { format!("Paste {lines} lines?") };
+    let mut v = DialogView::new("paste", title, DialogWidth::Confirm);
+    v.body.push(Block::warning("Without bracketed paste each line runs in the terminal as it arrives."));
+    v.body.push(Block::Check { name: "dont_ask".into(), label: "Don't ask again".into(), checked: dont_ask, tip: Some("Settings → Terminal can turn the question back on.".into()) });
+    v.actions = vec![Action::destructive("paste", "Paste"), Action::cancel()];
+    v
+}
+
 /// Ultrafast's consent for the session: the filled danger "Enable Ultrafast" (no key; it opens
 /// on Cancel) and Cancel.
 pub fn ultrafast_consent() -> DialogView {
