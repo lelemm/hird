@@ -250,6 +250,8 @@ fn request(ui: &mut egui::Ui, v: &mut View<'_>, viewing: &ThreadKey, key: &Threa
                         // One caption line: the folder and who started it.
                         let agent = started_by_agent(t, &item.turn_id);
                         if a.cwd.is_some() || agent {
+                            // 8 above it (the card's 4 between lines, and 4 more).
+                            ui.add_space(yaac_core::design::space::XS);
                             // One 16 line: a wrapped row's height comes from interact_size.
                             let interact = ui.spacing().interact_size.y;
                             ui.spacing_mut().interact_size.y = yaac_core::design::text::CAPTION.line;
@@ -383,15 +385,20 @@ fn command_details(ui: &mut egui::Ui, v: &View<'_>, approval: &yaac_protocol::Ap
     let p = v.p;
     if let Some(command) = &approval.command {
         if let Some(warning) = requests::command_warning(command, approval.cwd.as_ref().map(|p| p.as_str()), project) {
+            // One caption line, 16 high: a row takes its height from interact_size.
+            let interact = ui.spacing().interact_size.y;
+            ui.spacing_mut().interact_size.y = text::CAPTION.line;
             ui.horizontal(|ui| {
-                // One caption line, 16 high.
-                ui.set_height(text::CAPTION.line);
+                ui.spacing_mut().interact_size.y = interact;
                 ui.spacing_mut().item_spacing.x = space::XS;
                 let (slot, _) = ui.allocate_exact_size(egui::Vec2::splat(row::SLOT), egui::Sense::hover());
                 crate::ux::glyph(ui.painter(), slot.center(), text::CAPTION.size, icon::WARNING, p.needs);
                 ui.label(egui::RichText::new(warning).font(theme::ui(text::CAPTION.size)).color(p.text));
             });
+            ui.spacing_mut().interact_size.y = interact;
         }
+        // 8 above the command surface (the card's 4 between lines, and 4 more).
+        ui.add_space(space::XS);
         let lines: Vec<&str> = command.lines().collect();
         let long = lines.len() > 3;
         let toggle = egui::Id::unique(("approval-command", id));
@@ -430,9 +437,13 @@ fn command_details(ui: &mut egui::Ui, v: &View<'_>, approval: &yaac_protocol::Ap
         crate::markdown::copy_button(ui, &p, fr.response.rect, command, egui::Id::unique(("approval-copy", id)));
     }
     if let Some(explanation) = &approval.command_explanation {
-        // Its label on a caption 16 line, then the explanation on UI 20 lines.
-        role_label(ui, requests::EXPLANATION_LABEL, text::CAPTION, p.text2);
-        role_label(ui, explanation, text::UI, p.text);
+        // 4 under the surface, its label on a caption 16 line and right under it the
+        // explanation on UI 20 lines.
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            role_label(ui, requests::EXPLANATION_LABEL, text::CAPTION, p.text2);
+            role_label(ui, explanation, text::UI, p.text);
+        });
     }
 }
 

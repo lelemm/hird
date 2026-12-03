@@ -1905,13 +1905,16 @@ fn activity_line(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, t: &Trans
     {
         let raw_open = v.ui.expansion.raw.contains(&(key.clone(), l.id.clone()));
         let mut toggle_raw = false;
-        egui::Frame::NONE.fill(fill).corner_radius(4).inner_margin(BODY_MARGIN).show(ui, |ui| {
+        let body = egui::Frame::NONE.fill(fill).corner_radius(4).inner_margin(BODY_MARGIN).show(ui, |ui| {
             ui.set_width(ui.available_width());
             toggle_raw = call_detail(ui, v, unit, t, item, tc, ac, call, raw_open, actions);
             tool_images(ui, v.images, key, &tc.images, actions);
         });
         if toggle_raw {
             v.ui.expansion.toggle_raw(key, &l.id);
+        }
+        if body_guide(ui, &p, body.response.rect, &l.id) {
+            v.ui.expansion.toggle_line(key, &l.id);
         }
         return;
     }
@@ -2044,19 +2047,24 @@ fn activity_line(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, t: &Trans
     });
     // A guide down the open body, 12 left of its text: clicking it (or the line) closes it,
     // so the way back is in reach however long the output is (D158).
-    let r = body.response.rect;
-    let x = r.left() + f32::from(BODY_MARGIN.left) - yaac_core::design::space::M;
-    let guide = egui::Rect::from_min_max(pos2(x - yaac_core::design::space::S, r.top()), pos2(x + yaac_core::design::space::S, r.bottom() - 4.0));
-    let g = ui.interact(guide, ui.scope_id().with(("collapse-guide", &l.id)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Collapse");
-    let stroke = egui::Stroke::new(if g.hovered() { yaac_core::design::line::FOCUS } else { yaac_core::design::line::HAIRLINE }, if g.hovered() { p.text2 } else { p.border });
-    ui.painter().vline(x, (r.top() + 2.0)..=(r.bottom() - 6.0), stroke);
-    if g.clicked() {
+    if body_guide(ui, &p, body.response.rect, &l.id) {
         if thought.is_some() {
             v.ui.expansion.toggle_thought(key, &l.id);
         } else {
             v.ui.expansion.toggle_line(key, &l.id);
         }
     }
+}
+
+/// The guide down an open body, 12 left of its text: clicking it (or the line) closes it, so
+/// the way back is in reach however long the body is (D158). True when clicked.
+fn body_guide(ui: &mut egui::Ui, p: &Palette, r: Rect, id: &yaac_protocol::ItemId) -> bool {
+    let x = r.left() + f32::from(BODY_MARGIN.left) - yaac_core::design::space::M;
+    let guide = egui::Rect::from_min_max(pos2(x - yaac_core::design::space::S, r.top()), pos2(x + yaac_core::design::space::S, r.bottom() - 4.0));
+    let g = ui.interact(guide, ui.scope_id().with(("collapse-guide", id)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Collapse");
+    let stroke = egui::Stroke::new(if g.hovered() { yaac_core::design::line::FOCUS } else { yaac_core::design::line::HAIRLINE }, if g.hovered() { p.text2 } else { p.border });
+    ui.painter().vline(x, (r.top() + 2.0)..=(r.bottom() - 6.0), stroke);
+    g.clicked()
 }
 
 /// One line of an open body, `h` tall (its role's line), its parts centred on it and a word
@@ -2099,41 +2107,50 @@ fn call_detail(
 ) -> bool {
     let p = v.p;
     let d = yaac_core::agentcall::detail(Some(t), tc, ac);
-    let small = theme::ui(size::SMALL + 0.5);
-    ui.spacing_mut().item_spacing.y = 4.0;
+    use yaac_core::design::text::{CAPTION, UI};
+    // Like a message's body: the agents' line and the text in UI 14/20, the status and meta in
+    // caption 12/16 lines, nothing between them.
+    let small = theme::ui(CAPTION.size);
+    let ui_font = theme::ui(UI.size);
+    ui.spacing_mut().item_spacing.y = 0.0;
     // The agents (what the pills carried): each a link with its machine, then the model.
     if !call.pills.is_empty() {
+        let interact = ui.spacing().interact_size.y;
+        ui.spacing_mut().interact_size.y = UI.line;
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            v.sel(unit).text(ui, &d.heading, small.clone(), p.text2);
+            v.sel(unit).text(ui, &d.heading, ui_font.clone(), p.text2);
             for (n, pill) in call.pills.iter().enumerate() {
                 if n > 0 {
                     ui.label(widgets::secondary(",", &p));
                 }
                 match &pill.key {
                     Some(k) => {
-                        if crate::ux::quiet_link(ui, &p, &pill.label, small.size).clicked() {
+                        if crate::ux::quiet_link(ui, &p, &pill.label, UI.size).clicked() {
                             actions.push(Action::OpenAt(k.clone(), pill.at.clone()));
                         }
                     }
                     None => {
-                        ui.label(egui::RichText::new(&pill.label).font(small.clone()).color(p.text));
+                        ui.label(egui::RichText::new(&pill.label).font(ui_font.clone()).color(p.text));
                     }
                 }
                 if let Some(m) = &pill.machine {
-                    ui.label(widgets::secondary(format!("· {m}"), &p));
+                    ui.label(egui::RichText::new(format!("· {m}")).font(ui_font.clone()).color(p.text2));
                 }
             }
         });
+        ui.spacing_mut().interact_size.y = interact;
     }
     if let Some(meta) = &call.meta {
-        v.sel(unit).text(ui, meta, small.clone(), p.text2);
+        body_line(ui, CAPTION.line, |ui| {
+            v.sel(unit).text(ui, meta, small.clone(), p.text2);
+        });
     }
     let md = |v: &mut View<'_>, ui: &mut egui::Ui, suffix: &str, text: &str, color: egui::Color32| {
         let id = yaac_protocol::ItemId::new(format!("{}#{suffix}", item.id));
         let parsed = v.md.get(&id, text, true).clone();
         let refs: Vec<&markdown::Block> = parsed.blocks().collect();
-        markdown::show(ui, &mut v.sel(unit), &refs, &p, color, size::SMALL + 1.0);
+        markdown::show(ui, &mut v.sel(unit), &refs, &p, color, UI.size);
     };
     if let Some(text) = &d.text {
         md(v, ui, "call-text", text, p.text);
@@ -2143,18 +2160,20 @@ fn call_detail(
         .or_else(|| failed.then(|| first_nonempty_line(&d.raw_output)).flatten());
     if let Some(status) = status {
         let c = if failed { p.failed } else { p.text2 };
-        v.sel(unit).text(ui, status, small.clone(), c);
+        body_line(ui, CAPTION.line, |ui| {
+            v.sel(unit).text(ui, status, small.clone(), c);
+        });
     }
     if let Some(result) = &d.result
         && !(failed && status.is_some_and(|status| {
             result.trim() == status || (result.trim() == d.raw_output.trim() && first_nonempty_line(result) == Some(status))
         }))
     {
-        ui.add_space(2.0);
-        v.sel(unit).text(ui, "Result", theme::bold(size::SMALL), p.text2);
+        body_line(ui, CAPTION.line, |ui| {
+            v.sel(unit).text(ui, "Result", theme::bold(CAPTION.size), p.text2);
+        });
         md(v, ui, "call-result", &bounded(result), p.text);
     }
-    ui.add_space(2.0);
     let clicked = widgets::disclosure_row(ui, &p, if raw_open { "Hide raw call" } else { "Show raw call" }, raw_open, ui.scope_id().with(("raw", &item.id)));
     if raw_open {
         for (label, body) in [("Input", &d.raw_input), ("Output", &d.raw_output)] {
