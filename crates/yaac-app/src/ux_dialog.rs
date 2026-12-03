@@ -19,6 +19,7 @@
 //! Every size and gap is a token; every colour a [`Palette`] role. Parts are anchored
 //! `dialog.<id>.title`, `.field.<name>`, `.action.<name>`.
 
+use crate::anchors::PopupSurface as _;
 use std::sync::Arc;
 
 use egui::text::{LayoutJob, TextFormat};
@@ -977,7 +978,7 @@ fn selector(ui: &mut Ui, cx: &mut Ctx<'_, '_>, s: &Selector, rect: Rect) {
     let entries = entries(cx, s);
     let mut chosen = None;
     let min_w = rect.width().max(yaac_core::design::menu::WIDTH);
-    ux_side::placed(ux_side::popup(egui::Popup::menu(&resp)), rect).show(|ui| {
+    ux_side::placed(ux_side::popup(egui::Popup::menu(&resp)), rect).show_surface("dialog", |ui| {
         chosen = ux_side::menu_body(ui, p, cx.id(&format!("{part}.menu")), &entries, min_w, resp.id);
     });
     if let Some(i) = chosen
@@ -1341,6 +1342,7 @@ pub(crate) fn show_with(ctx: &egui::Context, p: &Palette, v: &DialogView, mut em
     let area = egui::Area::new(base).order(egui::Order::Foreground).fixed_pos(win.min).interactable(true).kind(egui::UiKind::Modal);
     ctx.memory_mut(|m| m.set_modal_layer(area.layer()));
     area.show(ctx, |ui| {
+        crate::anchors::surface(ctx, ui.layer_id(), format!("dialog.{}.scrim", v.id), "dialog", win, crate::anchors::OverlayPolicy::Transient);
         ui.painter().rect_filled(win, 0.0, p.scrim);
         // The scrim takes the pointer (never the focus).
         let _ = ui.interact(win, base.with("scrim"), Sense::CLICK | Sense::DRAG);

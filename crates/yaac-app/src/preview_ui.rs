@@ -1,4 +1,5 @@
 //! egui presentation of the controller's currently visible tab.
+use crate::anchors::PopupSurface as _;
 use crate::{
     app::YaacApp,
     file_pane::TabKind,
@@ -215,7 +216,7 @@ fn tab_switch_overlay(ctx: &egui::Context, app: &YaacApp, key: &ThreadKey) {
     let Some(selected) = app.browsers.switch_tab_index(key) else { return };
     let area = &app.browsers.areas[key];
     let titles = std::iter::once("Chat".to_owned()).chain(area.tabs.iter().map(|tab| tab_info(app, area, tab).title));
-    egui::Area::new(egui::Id::unique("full-screen-tab-switcher"))
+    let shown = egui::Area::new(egui::Id::unique("full-screen-tab-switcher"))
         .order(egui::Order::Foreground)
         .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
         .show(ctx, |ui| {
@@ -233,6 +234,7 @@ fn tab_switch_overlay(ctx: &egui::Context, app: &YaacApp, key: &ThreadKey) {
                 });
             });
         });
+    crate::anchors::surface(ctx, shown.response.layer_id, "pane.tab-switcher", "pane", shown.response.rect, crate::anchors::OverlayPolicy::Transient);
 }
 
 /// What of the selected thread's panes is drawn this pass — the one rule [`layout`] and
@@ -280,13 +282,13 @@ pub(crate) fn page_on_screen(app: &YaacApp, id: u64) -> bool {
 
 /// Draw the side pane and return the chat rectangle: the left of the split, the area under
 /// the strip when the full-screen **Chat** tab is shown, or None when another tab fills it.
-pub(crate) fn layout(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, key: &ThreadKey, split_at: Option<f32>) -> Option<egui::Rect> {
+pub(crate) fn layout(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, key: &ThreadKey, split_at: Option<f32>, pane_bottom: Option<f32>) -> Option<egui::Rect> {
     let full = ui.available_rect_before_wrap();
     let Some(area) = app.browsers.areas.get_mut(key) else {
         return Some(full);
     };
     let full_screen = area.tabs_full_screen();
-    let (pane, chat) = if full_screen {
+    let (mut pane, chat) = if full_screen {
         (full, None)
     } else {
         let x = split_at.unwrap_or_else(|| {
@@ -318,6 +320,9 @@ pub(crate) fn layout(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, k
         chat.max.x = x;
         (page, Some(chat))
     };
+    if let Some(bottom) = pane_bottom {
+        pane.max.y = pane.bottom().min(bottom);
+    }
     let strip = egui::Rect::from_min_size(pane.min, egui::vec2(pane.width(), STRIP_H));
     ui.scope_builder(
         egui::UiBuilder::new().id_salt(("preview", key)).max_rect(strip),
@@ -618,7 +623,7 @@ fn strip_ui(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, key: &Thre
         egui::Popup::menu(&out.plus)
     };
     if let Some(Some(choice)) = ux_side::placed(widgets::menu_popup(add_popup, &p), out.plus.rect)
-        .show(|ui| pane_menu(ui, app, Some(key), out.plus.id))
+        .show_surface("pane", |ui| pane_menu(ui, app, Some(key), out.plus.id))
         .map(|r| r.inner)
     {
         action = Some(StripAction::Add(choice));
@@ -642,7 +647,7 @@ pub(crate) fn terminal_tab_menu(
     shells: Option<&[yaac_protocol::TerminalShell]>,
 ) -> Option<pane_view::TerminalTabChoice> {
     let popup = ux_side::popup(egui::Popup::context_menu(resp));
-    ux_side::placed(popup, ux_side::menu_anchor(ui.ctx(), resp.rect)).show(|ui| {
+    ux_side::placed(popup, ux_side::menu_anchor(ui.ctx(), resp.rect)).show_surface("pane", |ui| {
         let rows = pane_view::terminal_tab_rows(shells);
         let mut entries: Vec<_> = rows.iter().map(|row| match row {
             pane_view::TerminalTabRow::Heading { label } => ux_side::Entry::Header(label.clone()),
@@ -1187,7 +1192,7 @@ fn browser_overflow(ui: &mut Ui, p: &Palette, rect: egui::Rect, external: bool, 
         egui::Popup::menu(&more)
     };
     ux_side::placed(ux_side::popup(popup), more.rect)
-        .show(|ui| ux_side::menu_body(ui, p, more.id.with("list"), &entries, pane::MENU_W, more.id))
+        .show_surface("pane", |ui| ux_side::menu_body(ui, p, more.id.with("list"), &entries, pane::MENU_W, more.id))
         .and_then(|shown| shown.inner).map(|i| tools[i].0)
 }
 

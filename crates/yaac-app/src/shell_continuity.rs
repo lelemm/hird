@@ -736,14 +736,20 @@ fn narrow_pane_cards_notices_and_attachments_stay_in_their_own_regions() {
             let regions = anchors::regions(&ctx);
             assert!(regions.contains_key("pane"), "{scene} does not paint a pane");
             let snapshot = anchors::snapshot(&ctx);
+            let foreground = anchors::foreground(&ctx);
+            violations.extend(foreground.unregistered.iter().map(|(layer, rect)| {
+                format!("{scene} has an unregistered foreground layer {layer} over chat at {rect:?}")
+            }));
             for (id, anchor) in &snapshot {
-                if anchors::overlay_policy(id, &regions) == Some("paint-only") && anchor.hit.is_some() {
+                if foreground.surfaces.get(id).is_some_and(|surface| {
+                    surface.policy == anchors::OverlayPolicy::PaintOnly && anchor.hit.is_some()
+                }) {
                     violations.push(format!("{scene} {id} registers a hit"));
                 }
-                if anchors::chat_control(id) && anchor.hit.is_some() && anchors::overlay_policy(id, &regions).is_none() {
-                    for (overlay, surface) in &snapshot {
-                        if anchors::overlay_policy(overlay, &regions) == Some("clear")
-                            && [anchor.hit, anchor.text].into_iter().flatten().any(|rect| surface.visual.shrink(0.05).intersect(rect).is_positive())
+                if anchors::chat_control(id) && anchor.hit.is_some() && !foreground.surfaces.contains_key(id) {
+                    for (overlay, surface) in &foreground.surfaces {
+                        if surface.policy == anchors::OverlayPolicy::Clear
+                            && [anchor.hit, anchor.text].into_iter().flatten().any(|rect| surface.rect.shrink(0.05).intersect(rect).is_positive())
                         {
                             violations.push(format!("{scene} {id} is covered by {overlay}"));
                         }
@@ -888,6 +894,130 @@ fn shell_composer_send_run_and_stop_dispatch_from_their_own_buttons() {
             "run" => assert_eq!(calls[0].2["command"], "cargo test -p users -- --nocapture"),
             _ => assert_eq!(calls[0].2["turnId"], "b-run"),
         }
+    }
+}
+
+#[cfg(feature = "desktop")]
+#[test]
+fn shell_stopped_wsl_notice_leaves_stop_picker_and_fork_reachable() {
+    use yaac_core::attachments::{DraftRef, Source};
+    use yaac_protocol::TargetId;
+
+    let target = TargetId::new("wsl-ubuntu");
+    let thread = threads::fix();
+    let path = "/home/dev/yaac/stopped-wsl-regression.txt";
+    for (scene, minimum) in [("19", false), ("19@e-min", true), ("19@e-pane", true), ("19@e-wide-pane", false)] {
+        for id in ["composer.action.stop", "composer.attach.pick", "composer.controls.fork", "wsl.notice.wsl-ubuntu.start"] {
+            let ctx = egui::Context::default();
+            let mut app = app(&ctx);
+            crate::screenshot::setup(&mut app, scene);
+            let advance = if minimum { narrow_frame } else { frame };
+            for _ in 0..7 {
+                app.pump_demo();
+                advance(&ctx, &mut app, vec![]);
+            }
+            assert_eq!(app.client.state.selected_thread(), Some(&thread));
+            assert_eq!(app.client.state.stopped_distro(&target).as_deref(), Some("Ubuntu"));
+            assert_eq!(app.client.state.transcripts[&thread].active_turn.as_ref().map(|id| id.as_str()), Some("f-t1"));
+            assert!(app.ui.fork.is_none());
+            assert!(!app.client.state.drafts[&thread].attachments.iter().any(|a| a.name == "stopped-wsl-regression.txt"));
+
+            let layers = anchors::foreground(&ctx);
+            assert!(layers.unregistered.is_empty(), "{:?}", layers.unregistered);
+            let notice = &layers.surfaces["wsl.notices"];
+            assert_eq!(notice.policy, anchors::OverlayPolicy::Clear);
+            let regions = anchors::regions(&ctx);
+            assert!(regions["window-notices"].contains_rect(notice.rect));
+            assert!(!regions["chat"].intersect(notice.rect).is_positive());
+            if let Some(pane) = regions.get("pane") {
+                assert!(!pane.intersect(notice.rect).is_positive());
+            }
+            let at = hit(&ctx, id).center();
+            if id.starts_with("composer.") {
+                assert!(!hit(&ctx, id).intersect(notice.rect).is_positive(), "{id} is covered");
+            } else {
+                assert!(notice.rect.contains(at));
+            }
+            if id == "composer.attach.pick" {
+                app.files.test_pick_paths = Some(vec![path.into()]);
+            }
+            let hub = app.demo.clone().unwrap();
+            let before_requests = hub.requests().len();
+            let before_actions = app.ui.applied.len();
+            if minimum {
+                narrow_click(&ctx, &mut app, at);
+            } else {
+                click(&ctx, &mut app, at, PointerButton::Primary);
+            }
+            let actions = since(&app, before_actions);
+            let requests = hub.requests();
+            let relevant: Vec<_> = requests.iter().skip(before_requests).filter(|(_, method, _)| {
+                matches!(method.as_str(), "turn/interrupt" | "hub/targets/start")
+            }).collect();
+            match id {
+                "composer.action.stop" => {
+                    assert_eq!(actions.iter().filter(|a| matches!(a, Action::Stop(k) if k == &thread)).count(), 1);
+                    assert!(matches!(relevant.as_slice(), [(Some(actual), method, params)]
+                        if actual == &thread.target && method == "turn/interrupt"
+                            && params["threadId"] == thread.thread.as_str() && params["turnId"] == "f-t1"), "{relevant:?}");
+                }
+                "composer.attach.pick" => {
+                    assert_eq!(actions.iter().filter(|a| matches!(a, Action::AttachPick(DraftRef::Thread(k)) if k == &thread)).count(), 1);
+                    assert!(relevant.is_empty());
+                    app.upkeep(&ctx);
+                    assert_eq!(app.client.state.drafts[&thread].attachments.iter().filter(|a| {
+                        matches!(&a.source, Some(Source::Path { path: source }) if source == path)
+                    }).count(), 1);
+                }
+                "composer.controls.fork" => {
+                    assert_eq!(actions.iter().filter(|a| matches!(a, Action::OpenFork(k) if k == &thread)).count(), 1);
+                    assert_eq!(app.ui.fork.as_ref().map(|dialog| &dialog.key), Some(&thread));
+                    assert!(relevant.is_empty());
+                }
+                _ => assert!(matches!(relevant.as_slice(), [(None, method, params)]
+                    if method == "hub/targets/start" && params["id"] == "wsl-ubuntu"), "{relevant:?}"),
+            }
+            if id.starts_with("composer.") {
+                assert_eq!(app.client.state.stopped_distro(&target).as_deref(), Some("Ubuntu"));
+                assert!(drawn(&ctx, "wsl.notice.wsl-ubuntu.start"), "the notice remains while acting on {id}");
+            }
+        }
+    }
+}
+
+#[test]
+fn shell_two_stopped_wsl_notices_offer_separate_target_actions() {
+    use yaac_protocol::{TargetId, attach::{ConnectionStatus, TargetTransport}};
+
+    // Use a real second demo WSL target so the request can be inspected at the hub boundary.
+    for selected in ["wsl-ubuntu", "wsl-ubuntu-deploy"] {
+        let ctx = egui::Context::default();
+        let mut app = app(&ctx);
+        crate::screenshot::setup(&mut app, "19@e-min");
+        let hub = app.demo.clone().unwrap();
+        hub.play(Scene::WslConnections);
+        hub.drain();
+        for _ in 0..6 { app.pump_demo(); }
+        for id in ["wsl-ubuntu", "wsl-ubuntu-deploy"] {
+            let target = app.client.state.targets.iter_mut().find(|t| t.entry.id.as_str() == id).unwrap();
+            assert!(matches!(target.entry.transport, TargetTransport::Wsl(_)) && target.entry.enabled);
+            target.entry.state.status = ConnectionStatus::Stopped;
+        }
+        for _ in 0..5 { narrow_frame(&ctx, &mut app, vec![]); }
+        let ubuntu = hit(&ctx, "wsl.notice.wsl-ubuntu.start");
+        let deploy = hit(&ctx, "wsl.notice.wsl-ubuntu-deploy.start");
+        let notice = anchors::foreground(&ctx).surfaces["wsl.notices"].rect;
+        assert!(notice.contains_rect(ubuntu) && notice.contains_rect(deploy));
+        assert!(!ubuntu.intersect(deploy).is_positive());
+        assert!(!notice.intersect(hit(&ctx, "composer.action.stop")).is_positive());
+        let before = hub.requests().len();
+        narrow_click(&ctx, &mut app, if selected == "wsl-ubuntu" { ubuntu.center() } else { deploy.center() });
+        let starts: Vec<_> = hub.requests().into_iter().skip(before).filter(|(_, m, _)| m == "hub/targets/start").collect();
+        assert_eq!(starts.len(), 1);
+        assert_eq!(starts[0].2["id"], selected);
+        let other = if selected == "wsl-ubuntu" { "wsl-ubuntu-deploy" } else { "wsl-ubuntu" };
+        assert!(app.client.state.stopped_distro(&TargetId::new(other)).is_some());
+        assert!(drawn(&ctx, &format!("wsl.notice.{other}.start")));
     }
 }
 

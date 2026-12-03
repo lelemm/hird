@@ -6,6 +6,7 @@
 //!
 //! What to draw comes from `yaac_core::timeline`; this module only paints and hit-tests.
 
+use crate::anchors::PopupSurface as _;
 use egui::{self, Rect, Sense, pos2, vec2};
 use yaac_core::ThreadKey;
 use yaac_core::time::Zone;
@@ -166,6 +167,7 @@ pub(crate) fn show(ui: &mut egui::Ui, state: &mut TimelineUi, p: &Palette, key: 
         let part = prompt(cell.prompts.start).map_or("", |(item, _, _)| item.as_str());
         ux_side::record_visible(ui, format!("timeline.cell.{part}"), crate::anchors::Anchor { visual: r, hit: Some(r), text: None });
     }
+    crate::anchors::surface(ui.ctx(), ui.layer_id(), "timeline", "chat", col, crate::anchors::OverlayPolicy::Clear);
     ux_side::record_visible(ui, "timeline", crate::anchors::Anchor { visual: col, hit: None, text: None });
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tl::LABEL));
     #[cfg(feature = "desktop")]
@@ -201,7 +203,7 @@ pub(crate) fn show(ui: &mut egui::Ui, state: &mut TimelineUi, p: &Palette, key: 
         let mut open = true;
         ux_side::placed(ux_side::popup(egui::Popup::from_response(&resp)), anchor.translate(vec2(tl::COLUMN, -row::ICON_HIT)))
             .kind(egui::PopupKind::Menu).open_bool(&mut open).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-            .show(|ui| {
+            .show_surface("timeline", |ui| {
                 if let Some(n) = ux_side::menu_body(ui, p, id.with("group"), &entries, menu::WIDTH, id)
                     && let Some(i) = n.checked_sub(1).and_then(|n| range.clone().nth(n))
                     && let Some((item, _, _)) = prompt(i)
@@ -254,6 +256,7 @@ fn card(ui: &egui::Ui, p: &Palette, at: egui::Pos2, title: &str, stamp: Option<i
         let sub = ux_side::elided(ui, &sub, &ux::font(text::CAPTION), p.text2, inner.width());
         title.union(ux_side::put(&pnt, sub, inner.left(), inner.top() + text::UI.line, text::CAPTION.line, p.text2))
     };
+    crate::anchors::surface(ui.ctx(), pnt.layer_id(), "timeline.tooltip", "timeline", rect, crate::anchors::OverlayPolicy::PaintOnly);
     crate::anchors::record_visible(ui.ctx(), win, "timeline.tooltip", crate::anchors::Anchor { visual: rect, hit: None, text: Some(text_rect) });
 }
 

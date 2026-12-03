@@ -791,6 +791,7 @@ pub(crate) fn show(ctx: &egui::Context, app: &mut YaacApp, actions: &mut Vec<Act
             (rows, picked.and_then(|i| result_index(&view, i)), back_clicked)
         });
     let (rows, picked, back_clicked) = modal.inner;
+    crate::anchors::surface(ctx, modal.response.layer_id, "commander.scrim", "window", screen, crate::anchors::OverlayPolicy::Transient);
     crate::anchors::record(ctx, "commander", crate::anchors::Anchor { visual: modal.response.rect, hit: None, text: None });
     if back_clicked {
         ctx.memory_mut(|m| m.request_focus(query_id()));

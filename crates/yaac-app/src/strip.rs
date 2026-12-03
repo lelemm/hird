@@ -9,6 +9,7 @@
 //! shows a card with everything its full row shows, with the agents card's no-flicker rule
 //! (`yaac_core::hover`).
 
+use crate::anchors::PopupSurface as _;
 use egui::{self, Rect, Sense, pos2, vec2};
 use yaac_core::attention::{AttentionMap, Mark};
 use yaac_core::commands::Cmd;
@@ -222,7 +223,7 @@ fn label(ui: &mut egui::Ui, app: &mut YaacApp, s: &Section, width: f32, actions:
         .kind(egui::PopupKind::Menu)
         .open_bool(&mut open)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
-        .show(|ui| picked = ux_side::menu_body(ui, &p, egui::Id::unique(("strip-group-menu", s.id.as_str())), &entries, 180.0, resp.id).is_some());
+        .show_surface("sidebar", |ui| picked = ux_side::menu_body(ui, &p, egui::Id::unique(("strip-group-menu", s.id.as_str())), &entries, 180.0, resp.id).is_some());
     if picked {
         actions.push(new);
     }
@@ -323,6 +324,7 @@ fn hover_card(ui: &mut egui::Ui, app: &mut YaacApp, secs: &[Section], hovered: O
             crate::sidebar::row(ui, app, &secs[si], ri, r, None, now, actions);
         });
     });
+    crate::anchors::surface(&ctx, shown.response.layer_id, "sidebar.rail-preview", "sidebar", shown.response.rect, crate::anchors::OverlayPolicy::Transient);
     // The card is a surface; its row records its own hit.
     crate::anchors::record(&ctx, "sidebar.rail-preview", crate::anchors::Anchor { visual: shown.response.rect, hit: None, text: None });
 }

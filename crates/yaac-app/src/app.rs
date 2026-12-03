@@ -3453,7 +3453,9 @@ impl YaacApp {
         } else {
             crate::shell::show(ui, self, &map, now, &mut actions)
         };
-        crate::shell::window_error_notice(&ctx, self, window.width(), &mut actions);
+        if surface != Surface::Shell {
+            crate::shell::window_error_notice(&ctx, self, window, &mut actions);
+        }
         crate::titlebar::panes(ui, window, self);
         crate::titlebar::buttons(ui, window, &p);
         #[cfg(all(target_os = "linux", feature = "desktop", feature = "hub"))]
@@ -3484,6 +3486,7 @@ impl YaacApp {
         crate::ux_dialog::end_pass(ui.ctx());
         crate::commander::show(ui.ctx(), self, &mut actions);
         self.images.show(ui.ctx());
+        crate::anchors::audit_foreground(&ctx, ui.layer_id());
         if previewing {
             ctx.set_cursor_icon(egui::CursorIcon::ZoomIn);
         }

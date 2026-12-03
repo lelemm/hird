@@ -11,6 +11,7 @@
 //! the tree is the body of a [`DialogView`] on the dialog host ([`inbox_modal`]): the host owns
 //! the frame, the keys and the focus, and the tree's buttons are its action row.
 
+use crate::anchors::PopupSurface as _;
 use egui::{Rect, Sense, Ui, pos2, vec2};
 use yaac_core::design::{Interaction, depth, icon, line, menu, row, space, text};
 use yaac_core::dialog_view::{Action as DAction, Block, DialogView, DialogWidth};
@@ -412,7 +413,7 @@ fn select(ui: &mut Ui, w: &mut Walk<'_>, s: &yaac_protocol::DialogSelect, draft:
         .map(|o| Entry::Item(MenuRow { detail: o.detail.clone(), ..MenuRow::new(o.label.clone()).checked(draft.choice(&id) == Some(o.value.as_str())).id(format!("dialog.select.{}.{}", id, o.value)) }))
         .collect();
     let mut chosen = None;
-    ux_side::placed(ux_side::popup(egui::Popup::menu(&resp)), rect).show(|ui| {
+    ux_side::placed(ux_side::popup(egui::Popup::menu(&resp)), rect).show_surface("dialog", |ui| {
         chosen = ux_side::menu_body(ui, w.p, resp.id.with("menu"), &entries, rect.width().max(menu::WIDTH), resp.id);
     });
     if let Some(o) = chosen.and_then(|i| s.options.get(i)) {

@@ -1,6 +1,7 @@
 //! The composer (markdown styled in place), the control row, the fork menu, and the
 //! new-thread draft.
 
+use crate::anchors::PopupSurface as _;
 use std::sync::Arc;
 
 use egui::{self, Key, KeyboardShortcut, Modifiers, Margin, text::LayoutJob};
@@ -271,7 +272,7 @@ fn file_text_box(ui: &mut egui::Ui, app: &mut YaacApp, draft: &DraftRef, text: &
             widgets::menu_popup(egui::Popup::new(state_id, ui.ctx().clone(), anchor, ui.layer_id()), &p)
                 .align(egui::RectAlign::TOP_START)
                 .open(true)
-                .show(|ui| {
+                .show_surface("composer", |ui| {
                     ui.set_width(340.0_f32.min(anchor.width()));
                     if entries.is_empty() {
                         let message = match (search, result) {
@@ -1565,7 +1566,7 @@ fn choice_menu<T: Clone + PartialEq>(
         .kind(egui::PopupKind::Menu)
         .open_bool(&mut open)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
-        .show(|ui| {
+        .show_surface("composer", |ui| {
             let mut scope = crate::ux_side::MenuScope::begin(ui, r.id.with("menu-keys"), r.id);
             ui.set_width(MENU_INNER);
             let rows: Vec<_> = choice
@@ -1644,7 +1645,7 @@ fn control_row(ui: &mut egui::Ui, app: &mut YaacApp, row: &ControlRow, target: &
                 .kind(egui::PopupKind::Menu)
                 .open_bool(&mut open)
                 .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
-                .show(|ui| {
+                .show_surface("composer", |ui| {
                     let mut scope = crate::ux_side::MenuScope::begin(ui, r.id.with("menu-keys"), r.id);
                     ui.set_width(MENU_INNER);
                     for g in &m.groups {
@@ -1706,7 +1707,7 @@ fn control_row(ui: &mut egui::Ui, app: &mut YaacApp, row: &ControlRow, target: &
                 let mut open = app.ui.menu == Some(Menu::Speed);
                 if let Some(shown) = crate::ux_side::placed(crate::widgets::menu_popup(egui::Popup::from_response(&trigger), &p).frame(crate::ux_side::surface_frame(&p, yaac_core::design::menu::PAD)), trigger.rect)
                     .kind(egui::PopupKind::Menu).open_bool(&mut open).close_behavior(egui::PopupCloseBehavior::CloseOnClick)
-                    .show(|ui| {
+                    .show_surface("composer", |ui| {
                         let mut scope = crate::ux_side::MenuScope::begin(ui, trigger.id.with("menu-keys"), trigger.id);
                         ui.set_width(MENU_INNER);
                         let options: Vec<_> = speed.options().collect();
@@ -1860,7 +1861,7 @@ pub(crate) fn draft_view(ui: &mut egui::Ui, app: &mut YaacApp, id: u64, actions:
                 }
                 let mut open = app.ui.menu == Some(Menu::Project);
                 let groups = yaac_core::first_run::project_picker(&app.client.state, d.project.as_deref());
-                if let Some(shown) = crate::ux_side::placed(crate::widgets::menu_popup(egui::Popup::from_response(&r), &p).frame(crate::ux_side::surface_frame(&p, yaac_core::design::menu::PAD)), r.rect).kind(egui::PopupKind::Menu).open_bool(&mut open).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+                if let Some(shown) = crate::ux_side::placed(crate::widgets::menu_popup(egui::Popup::from_response(&r), &p).frame(crate::ux_side::surface_frame(&p, yaac_core::design::menu::PAD)), r.rect).kind(egui::PopupKind::Menu).open_bool(&mut open).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show_surface("composer", |ui| {
                     let mut scope = crate::ux_side::MenuScope::begin(ui, r.id.with("menu-keys"), r.id);
                     ui.set_width(MENU_INNER);
                     for g in &groups {
@@ -1908,7 +1909,7 @@ pub(crate) fn draft_view(ui: &mut egui::Ui, app: &mut YaacApp, id: u64, actions:
                     let mut open = app.ui.menu == Some(Menu::DraftWorktree);
                     if let Some(shown) = crate::ux_side::placed(crate::widgets::menu_popup(egui::Popup::from_response(&r), &p).frame(crate::ux_side::surface_frame(&p, yaac_core::design::menu::PAD)), r.rect)
                         .kind(egui::PopupKind::Menu).open_bool(&mut open)
-                        .close_behavior(egui::PopupCloseBehavior::CloseOnClick).show(|ui| {
+                        .close_behavior(egui::PopupCloseBehavior::CloseOnClick).show_surface("composer", |ui| {
                             let mut scope = crate::ux_side::MenuScope::begin(ui, r.id.with("menu-keys"), r.id);
                             ui.set_width(MENU_INNER);
                             let rows: Vec<_> = worktrees.iter().map(|(w, sel)| (w.label.clone(), *sel, None, true, format!("worktree:{}", w.root))).collect();

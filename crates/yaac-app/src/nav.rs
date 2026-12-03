@@ -150,6 +150,8 @@ fn menu(ui: &mut egui::Ui, app: &mut YaacApp, button: egui::Rect, forward: bool,
                 actions.push(Action::Nav(rows[i].0));
             }
         });
+    crate::anchors::surface(&ctx, area.response.layer_id, if forward { "navigation.forward" } else { "navigation.back" },
+        "titlebar", area.response.rect, crate::anchors::OverlayPolicy::Transient);
     let pressed_outside = ctx.input(|i| i.pointer.any_pressed())
         && ctx.pointer_interact_pos().is_some_and(|pos| !area.response.rect.contains(pos) && !button.contains(pos));
     if pressed_outside || actions.iter().any(|a| matches!(a, Action::Nav(_))) {

@@ -581,7 +581,7 @@ impl Shots {
                         Some(sz) => [sz.x, sz.y],
                         None => [ctx.content_rect().width(), ctx.content_rect().height()],
                     };
-                    let json = crate::anchors::to_json(id, theme, viewport, egui::Pos2::ZERO, &found, &crate::anchors::regions(ctx));
+                    let json = crate::anchors::to_json(id, theme, viewport, egui::Pos2::ZERO, &found, &crate::anchors::regions(ctx), &crate::anchors::foreground(ctx));
                     let path = file.with_extension("anchors.json");
                     match serde_json::to_string_pretty(&json).map_err(|e| e.to_string()).and_then(|t| std::fs::write(&path, t).map_err(|e| e.to_string())) {
                         Ok(()) => eprintln!("wrote {} ({} anchors)", path.display(), found.len()),

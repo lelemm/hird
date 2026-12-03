@@ -186,6 +186,7 @@ fn popup(ctx: &egui::Context, id: egui::Id, origin: egui::Pos2, p: &Palette, add
                 .inner_margin(egui::Margin::symmetric(8, 6))
                 .show(ui, add);
         });
+    crate::anchors::surface(ctx, out.response.layer_id, "composer.skills-picker", "composer", out.response.rect, crate::anchors::OverlayPolicy::Transient);
     out.response.rect
 }
 

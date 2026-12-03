@@ -1052,7 +1052,7 @@ mod tests {
                 },
                 |ui| {
                     let map = yaac_core::attention::AttentionMap::compute(&app.client.state);
-                    chat = crate::preview_ui::layout(ui, app, &map, &key, None);
+                    chat = crate::preview_ui::layout(ui, app, &map, &key, None, None);
                 },
             );
             output.textures_delta.clear();

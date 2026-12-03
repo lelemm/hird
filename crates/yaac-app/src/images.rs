@@ -451,6 +451,7 @@ impl Images {
         };
         let mut close = false;
         let modal = egui::Modal::new(egui::Id::unique("image-viewer")).show(ctx, |ui| {
+            crate::anchors::surface(ctx, ui.layer_id(), "image-viewer.scrim", "window", ctx.content_rect(), crate::anchors::OverlayPolicy::Transient);
             let size = ctx.content_rect().size();
             ui.set_width((size.x - 72.0).max(240.0));
             ui.horizontal(|ui| {

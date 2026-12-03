@@ -1,6 +1,6 @@
 //! The one shell: sidebar | thread (header, transcript, composer, control row) | agents.
 
-use egui::{self, Align2, Margin, vec2};
+use egui::{self, Align2, vec2};
 use yaac_core::agents::{PanelMode, agents_panel};
 use yaac_core::attention::AttentionMap;
 use yaac_core::state::Selection;
@@ -111,6 +111,9 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, now
     // The window's top row is its title bar (D104): the sidebar's and the thread's first rows
     // sit in it. Only the docked agents panel starts below it (the window buttons are above).
     let below = |r: egui::Rect| egui::Rect::from_min_max(egui::pos2(r.left(), r.top() + crate::titlebar::HEIGHT), r.max);
+    if !full_browser {
+        crate::anchors::region(ui.ctx(), "chat-surface", below(text_region));
+    }
     app.ui.threads_overlay = false;
     // What this window shows, for the hub's unseen mark (D114): the open thread, while the
     // thread view is on screen.
@@ -135,6 +138,32 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, now
     if let Some(notice) = notice.filter(|_| !full_browser) {
         text_region.max.y = text_region.bottom().min(notice.top() - space::S);
     }
+    // Put persistent notices in a reserved band. When there is a split, use the pane's
+    // foot so a notice does not consume the smaller transcript's remaining action rows.
+    let notice_in_pane = full_browser || split.right() < center.right();
+    let notice_bounds = if full_browser {
+        center
+    } else if notice_in_pane {
+        center.with_min_x(split.right())
+    } else {
+        text_region
+    };
+    let mut notice_room = notice_bounds;
+    if let Some(notice) = wsl_notification(ui.ctx(), app, notice_room, actions) {
+        notice_room.max.y = notice.top() - space::S;
+    }
+    if let Some(notice) = window_error_notice(ui.ctx(), app, notice_room, actions) {
+        notice_room.max.y = notice.top() - space::S;
+    }
+    if notice_room.bottom() < notice_bounds.bottom() {
+        crate::anchors::region(ui.ctx(), "window-notices", notice_bounds.with_min_y(notice_room.bottom()));
+    }
+    let pane_bottom = if notice_in_pane {
+        (notice_room.bottom() < notice_bounds.bottom()).then_some(notice_room.bottom())
+    } else {
+        text_region.max.y = notice_room.bottom();
+        None
+    };
     let draw_dock = |ui: &mut egui::Ui, app: &mut YaacApp, panel: &yaac_core::agents::AgentsPanel, rect: egui::Rect, content: egui::Rect, actions: &mut Vec<Action>| {
         ui.painter().rect_filled(rect, 0.0, p.panel);
         crate::anchors::record(ui.ctx(), "agents.dock", crate::ux_side::passive(crate::ux::Painted { visual: rect, hit: rect, text: None }));
@@ -183,7 +212,7 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, now
     let previewing = ui.scope_builder(egui::UiBuilder::new().max_rect(content).id_salt("center"), |ui| {
         ui.set_clip_rect(content);
         match app.client.state.selection.clone() {
-            Selection::Thread(key) => return crate::thread::show(ui, app, map, &key, header.as_ref(), column, now, actions),
+            Selection::Thread(key) => return crate::thread::show(ui, app, map, &key, header.as_ref(), column, pane_bottom, now, actions),
             Selection::NewThread(id) => crate::composer::draft_view(ui, app, id, actions),
             _ if yaac_core::first_run::is_first_run(&app.client.state) => crate::first_run::show(ui, app, actions),
             // The hub in this PC's WSL could not be brought to this build (P423): say why, Retry.
@@ -275,7 +304,6 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, now
         ui.ctx().request_repaint();
     }
 
-    wsl_notification(ui.ctx(), app, actions);
     rename_dialog(ui.ctx(), app, actions);
     create_project_dialog(ui.ctx(), app, actions);
     crate::dialogs::fork(ui.ctx(), app, actions);
@@ -291,15 +319,21 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, now
     previewing
 }
 
-pub(crate) fn window_error_notice(ctx: &egui::Context, app: &YaacApp, width: f32, actions: &mut Vec<Action>) {
-    let Some(error) = app.client.errors.iter().rfind(|e| e.key.is_none()) else { return };
-    egui::Area::new(egui::Id::unique("window-error")).order(egui::Order::Foreground)
-        .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -5.0)).show(ctx, |ui| {
-            crate::ux_side::surface_frame(&app.p, yaac_core::design::space::M).show(ui, |ui| {
-                ui.set_max_width(600.0_f32.min(width));
+pub(crate) fn window_error_notice(ctx: &egui::Context, app: &YaacApp, room: egui::Rect, actions: &mut Vec<Action>) -> Option<egui::Rect> {
+    use yaac_core::design::{depth, space};
+    let error = app.client.errors.iter().rfind(|e| e.key.is_none())?;
+    let width = depth::DIALOG_FORM.min((room.width() - space::M * 2.0 - space::S * 2.0).max(space::XL));
+    let shown = egui::Area::new(egui::Id::unique("window-error")).order(egui::Order::Foreground)
+        .pivot(Align2::CENTER_BOTTOM).fixed_pos(egui::pos2(room.center().x, room.bottom() - space::S)).show(ctx, |ui| {
+            crate::ux_side::surface_frame(&app.p, space::M).show(ui, |ui| {
+                ui.set_max_width(width);
                 error_notice(ui, app, error, actions);
-            });
+            }).response.rect
         });
+    let id = format!("window.notice.{}", error.id);
+    crate::anchors::record(ctx, &id, crate::anchors::Anchor { visual: shown.inner, hit: None, text: None });
+    crate::anchors::surface(ctx, shown.response.layer_id, id, "window", shown.inner, crate::anchors::OverlayPolicy::Clear);
+    Some(shown.inner)
 }
 
 pub(crate) fn error_notice(ui: &mut egui::Ui, app: &YaacApp, error: &yaac_core::client::ClientError, actions: &mut Vec<Action>) {
@@ -448,36 +482,57 @@ pub(crate) fn stopped_wsl_notifications(app: &YaacApp) -> Vec<(yaac_protocol::Ta
         .collect()
 }
 
-fn wsl_notification(ctx: &egui::Context, app: &mut YaacApp, actions: &mut Vec<Action>) {
+fn wsl_notification(ctx: &egui::Context, app: &mut YaacApp, room: egui::Rect, actions: &mut Vec<Action>) -> Option<egui::Rect> {
     use crate::ux::{self, ButtonText};
-    use yaac_core::design::{depth, icon, radius, row, sheet::ButtonVariant::Quiet, space, text};
+    use yaac_core::design::{depth, icon, menu, radius, row, sheet::ButtonVariant::Quiet, space, text};
 
+    let notices: Vec<_> = stopped_wsl_notifications(app).into_iter().filter(|(id, _)| {
+        !app.client.state.selected_thread().is_some_and(|key| key.target == *id && app.browsers.chat_visible(key))
+    }).collect();
+    if notices.is_empty() { return None; }
     let p = app.p.on_raised();
-    for (id, notice) in stopped_wsl_notifications(app) {
-        if app.client.state.selected_thread().is_some_and(|key| key.target == id && app.browsers.chat_visible(key)) {
-            continue;
-        }
-        egui::Area::new(egui::Id::unique(("wsl", id.as_str()))).order(egui::Order::Foreground)
-            .anchor(Align2::RIGHT_BOTTOM, vec2(-space::L, -space::L)).show(ctx, |ui| {
+    let width = (room.width() - space::M * 2.0 - space::S * 2.0).min(menu::WIDTH).max(space::XL);
+    let shown = egui::Area::new(egui::Id::unique("wsl-notices")).order(egui::Order::Foreground)
+        .pivot(Align2::RIGHT_BOTTOM).fixed_pos(room.right_bottom() - vec2(space::S, space::S))
+        .show(ctx, |ui| {
             egui::Frame::NONE.fill(p.raised).corner_radius(radius::CARD).shadow(ux::shadow(&p, depth::MENU))
-                .inner_margin(Margin::same(space::M as i8)).show(ui, |ui| {
-                    ui.set_width(yaac_core::design::menu::WIDTH);
-                    ui.horizontal_top(|ui| {
-                        ui.spacing_mut().item_spacing.x = space::S;
-                        ux::status_glyph(ui, icon::WARNING, p.needs, row::SLOT);
-                        crate::cards::role_label(ui, &notice, text::UI, p.text);
-                    });
-                    ui.add_space(space::S);
-                    let spec = ButtonText { variant: Quiet, label: yaac_core::header::START_STOPPED_TARGET, hint: None };
-                    let start = ux::button(ui, &p, &spec, true);
-                    crate::ux_side::record_visible(ui, format!("wsl.notice.{id}.start"), ux::Painted::same(start.rect));
-                    if start.clicked() {
-                        actions.push(Action::StartTarget(id.clone()));
-                        app.ui.dismissed.insert(id.clone());
+                .inner_margin(egui::Margin::same(space::M as i8)).show(ui, |ui| {
+                ui.set_width(width);
+                ui.spacing_mut().item_spacing.y = space::S;
+                let mut draw = |ui: &mut egui::Ui| {
+                    for (id, notice) in &notices {
+                        ui.push_id(id, |ui| {
+                            let group = ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = space::S;
+                                ux::status_glyph(ui, icon::WARNING, p.needs, row::SLOT);
+                                let spec = ButtonText { variant: Quiet, label: yaac_core::header::START_STOPPED_TARGET, hint: None };
+                                let action_width = crate::ux_side::quiet_size(ui, spec.label).x;
+                                ui.scope(|ui| {
+                                    ui.set_width((ui.available_width() - action_width - space::S).max(space::XL));
+                                    crate::cards::role_label(ui, notice, text::UI, p.text);
+                                });
+                                let start = ux::button(ui, &p, &spec, true);
+                                crate::ux_side::record_visible(ui, format!("wsl.notice.{id}.start"), ux::Painted::same(start.rect));
+                                if start.clicked() {
+                                    actions.push(Action::StartTarget(id.clone()));
+                                    app.ui.dismissed.insert(id.clone());
+                                }
+                            });
+                            crate::anchors::record_visible(ui.ctx(), ui.clip_rect(), format!("wsl.notice.{id}"),
+                                crate::anchors::Anchor { visual: group.response.rect, hit: None, text: None });
+                        });
                     }
-                });
+                };
+                if notices.len() > 1 {
+                    egui::ScrollArea::vertical().max_height(row::ONE * 3.0 + space::S * 2.0).auto_shrink([false, true]).show(ui, draw);
+                } else {
+                    draw(ui);
+                }
+            }).response.rect
         });
-    }
+    crate::anchors::record(ctx, "wsl.notices", crate::anchors::Anchor { visual: shown.inner, hit: None, text: None });
+    crate::anchors::surface(ctx, shown.response.layer_id, "wsl.notices", "window", shown.inner, crate::anchors::OverlayPolicy::Clear);
+    Some(shown.inner)
 }
 
 /// Files dragged over the window attach to the open composer (docs/06-attachments.md): while
@@ -511,7 +566,8 @@ fn drop_target(ui: &mut egui::Ui, app: &mut YaacApp, area: egui::Rect, actions: 
     crate::ux::glyph(&painter, egui::pos2(left + row::SLOT / 2.0, inner.center().y), row::ICON, icon::ATTACH, p.text2);
     let top = inner.center().y - text::SECTION.line / 2.0;
     let ink = crate::ux_side::put(&painter, g, left + row::SLOT + space::S, top, text::SECTION.line, p.text);
-    crate::anchors::record_visible(ui.ctx(), area, "composer.attach.drop", crate::anchors::Anchor { visual: inner, hit: Some(area), text: Some(ink) });
+    crate::anchors::surface(ui.ctx(), painter.layer_id(), "composer.attach.drop", "composer", area, crate::anchors::OverlayPolicy::PaintOnly);
+    crate::anchors::record_visible(ui.ctx(), area, "composer.attach.drop", crate::anchors::Anchor { visual: inner, hit: None, text: Some(ink) });
 }
 
 /// The hairline beside the docked agents panel resizes it (D105), between its minimum and

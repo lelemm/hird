@@ -6,6 +6,7 @@
 //! The link is bare: `#33290` in bold caption text, no box (the border policy); its state
 //! words after it in the secondary colour (`draft · checks running`, `merged`, `+1`).
 
+use crate::anchors::PopupSurface as _;
 use egui::{self, Rect, Sense, Stroke};
 use yaac_core::ThreadKey;
 use yaac_core::pr::{BadgeAction, BadgeClick, PrBadge, badge_menu, click, describe};
@@ -67,7 +68,7 @@ pub(crate) fn link(ui: &mut egui::Ui, app: &mut YaacApp, key: &ThreadKey, b: &Pr
             .kind(egui::PopupKind::Menu)
             .open_bool(&mut open)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
-            .show(|ui| {
+            .show_surface("sidebar", |ui| {
                 picked = crate::ux_side::menu_body(ui, &p, id.with("menu"), &entries, 160.0, resp.id).map(|i| items[i].action);
             });
         match picked {
@@ -168,6 +169,7 @@ fn more_list(ctx: &egui::Context, p: &Palette, others: &[yaac_protocol::PrSummar
         }
         ui.should_close()
     });
+    crate::anchors::surface(ctx, area.response.layer_id, "pr.others", "sidebar", area.response.rect, crate::anchors::OverlayPolicy::Transient);
     (area.response.rect, area.inner)
 }
 

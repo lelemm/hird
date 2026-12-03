@@ -8,6 +8,7 @@
 //! meshes are cached and rebuilt only for the rows [`yaac_term::Frame::damaged`] lists; box
 //! drawing and block characters are drawn as rectangles so they join exactly.
 #![allow(clippy::cast_possible_truncation, clippy::type_complexity, clippy::needless_range_loop, clippy::chunks_exact_to_as_chunks, reason = "cell and vertex counts are small; cache keys are tuples; quads are read in fours")]
+use crate::anchors::PopupSurface as _;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -1032,7 +1033,7 @@ pub(crate) fn grid(ui: &mut egui::Ui, app: &mut YaacApp, session: u64, area: Rec
         }
         let popup = ux_side::popup(egui::Popup::context_menu(&resp));
         if let Some(context_pick) = ux_side::placed(popup, ux_side::menu_anchor(&ctx, resp.rect))
-            .show(|ui| {
+            .show_surface("terminal", |ui| {
                 let actions = pane_view::terminal_menu(s.frame.selection.is_some(), !s.live());
                 let mut entries: Vec<_> = actions.iter().map(|action| {
                     let (id, label, shortcut) = action.menu();

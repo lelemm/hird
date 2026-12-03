@@ -1,5 +1,6 @@
 //! Targets layout and its bindings to the desktop controller.
 
+use crate::anchors::PopupSurface as _;
 use std::sync::mpsc;
 
 use egui::{Id, Rect, Response, Sense, Ui, pos2, vec2};
@@ -777,7 +778,7 @@ fn distro_choice(
     .kind(egui::PopupKind::Menu)
     .open_bool(&mut open)
     .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-    .show(|ui| {
+    .show_surface("settings", |ui| {
         picked = ux_side::menu_body(
             ui,
             &p,
@@ -1775,6 +1776,7 @@ mod tests {
                     egui::Pos2::ZERO,
                     &crate::anchors::snapshot(&self.ctx),
                     &crate::anchors::regions(&self.ctx),
+                    &crate::anchors::foreground(&self.ctx),
                 )
                 .to_string();
                 for secret in &self.canaries {

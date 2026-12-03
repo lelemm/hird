@@ -1,5 +1,6 @@
 //! The thread view: header, banners, and the virtualised transcript.
 
+use crate::anchors::PopupSurface as _;
 use std::hash::{Hash, Hasher};
 
 use egui::{self, Margin, Panel, Rect, Sense, UiBuilder, pos2, vec2};
@@ -90,7 +91,7 @@ pub(crate) fn composer_column(ui: &mut egui::Ui, preferred: f32, p: &Palette, co
     }
 }
 
-pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, key: &ThreadKey, header: Option<&HeaderView>, column: Rect, now: i64, actions: &mut Vec<Action>) -> bool {
+pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, key: &ThreadKey, header: Option<&HeaderView>, column: Rect, pane_bottom: Option<f32>, now: i64, actions: &mut Vec<Action>) -> bool {
     let p = app.p;
     set_column_margin(ui.ctx(), app.ui.chat_gutter);
     if let Some(header) = header {
@@ -108,7 +109,7 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, key
     }
     if app.browsers.areas.contains_key(key) {
         let split_at = app.ui.chat_column.map(|r| r.right());
-        if let Some(chat) = crate::preview_ui::layout(ui, app, map, key, split_at) {
+        if let Some(chat) = crate::preview_ui::layout(ui, app, map, key, split_at, pane_bottom) {
             app.ui.chat_column = Some(chat);
             let mut text = chat.with_max_y(chat.bottom().min(column.bottom()));
             if let Some(dock) = app.ui.chat_dock {
@@ -928,7 +929,7 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
                 let bg = ui.interact(rect, ui.scope_id().with(("message-menu", idents[i])), Sense::click());
                 let has_sel = app.ui.textsel.selection().is_some();
                 let mut copy_sel = false;
-                if let Some(shown) = crate::widgets::menu_popup(egui::Popup::context_menu(&bg), &p).show(|ui| {
+                if let Some(shown) = crate::widgets::menu_popup(egui::Popup::context_menu(&bg), &p).show_surface("transcript", |ui| {
                     if has_sel && crate::widgets::menu_item(ui, &p, "Copy", Some("Ctrl+C"), crate::widgets::ItemKind::Normal).clicked() {
                         copy_sel = true;
                         ui.close();
@@ -1207,6 +1208,7 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
         if st.focused {
             crate::ux::focus_ring(ui.painter(), r, p.focus);
         }
+        crate::anchors::surface(ui.ctx(), ui.layer_id(), "transcript.jump", "chat", r, crate::anchors::OverlayPolicy::Clear);
         crate::anchors::record(ui.ctx(), "transcript.jump", crate::anchors::Anchor { visual: r, hit: Some(r), text: Some(line) });
         if resp.clicked() {
             actions.push(if t.history_away {

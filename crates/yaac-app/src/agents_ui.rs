@@ -4,6 +4,7 @@
 //! in core. The card and docked panel add Siblings. Arrows show only while a message is in flight,
 //! and are static: an idle fleet costs no CPU.
 
+use crate::anchors::PopupSurface as _;
 use egui::{self, Align2, Rect, Sense, Stroke, pos2, vec2};
 use yaac_core::agents::{AgentRow, AgentsPanel, BudgetLine, DockEntry, RanOut, Flow, Overflow, PanelInput, PanelMode, PillLayout, Relation, card_groups, clusters, docked_clusters, docked_entries, pill, pill_cap, sibling_rows};
 use yaac_core::attention::Mark;
@@ -475,8 +476,10 @@ fn floating_at(ctx: &egui::Context, app: &mut YaacApp, thread: Rect, panel: &Age
             }
         });
     });
+    let id = if compact.is_some() { "agents.compact.card" } else if card { "agents.floating.card" } else { "agents.floating.pill" };
+    let policy = if card { crate::anchors::OverlayPolicy::Transient } else { crate::anchors::OverlayPolicy::Clear };
+    crate::anchors::surface(ctx, resp.response.layer_id, id, "agents", resp.response.rect, policy);
     if compact.is_none() {
-        let id = if card { "agents.floating.card" } else { "agents.floating.pill" };
         crate::anchors::record_visible(ctx, ctx.content_rect(), id, crate::anchors::Anchor {
             visual: resp.response.rect, hit: None, text: None,
         });
@@ -830,7 +833,7 @@ fn time_limit_menu(ui: &egui::Ui, trigger: &egui::Response, p: &Palette, b: &Bud
         .kind(egui::PopupKind::Menu)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .open_memory(None);
-    ux_side::placed(popup, anchor).show(|ui| {
+    ux_side::placed(popup, anchor).show_surface("agents", |ui| {
         let mut entries = vec![
             Entry::Scope("agents.budget.time".into()),
             Entry::Section { id: "limit".into(), label: menu.title.into() },

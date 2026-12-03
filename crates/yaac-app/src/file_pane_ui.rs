@@ -1,4 +1,5 @@
 //! egui presentation of the shared thread worktree pane.
+use crate::anchors::PopupSurface as _;
 use crate::{
     app::YaacApp,
     file_pane::{Document, TabKind},
@@ -932,7 +933,7 @@ fn document_menu(
     } else {
         (popup.open_memory(None), ux_side::menu_anchor(ui.ctx(), document.rect))
     };
-    ux_side::placed(popup, anchor).show(|ui| {
+    ux_side::placed(popup, anchor).show_surface("pane", |ui| {
         let selected = has_selection();
         let mut entries: Vec<_> = DocumentAction::MENU.iter().map(|action| {
             let (id, label, shortcut) = action.view();

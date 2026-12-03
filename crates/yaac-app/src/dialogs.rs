@@ -144,6 +144,7 @@ pub(crate) fn mute(ctx: &egui::Context, app: &mut YaacApp, actions: &mut Vec<Act
             let (rect, _) = ui.allocate_exact_size(CALENDAR, egui::Sense::hover());
             month_grid(ui, &rp, rect, &mut d, now, zone);
         });
+        crate::anchors::surface(ctx, shown.response.layer_id, "dialog.mute.calendar", "dialog", shown.response.rect, crate::anchors::OverlayPolicy::Transient);
         let clicked_out = ctx.input(|i| i.pointer.any_click()) && ctx.pointer_interact_pos().is_some_and(|pt| !shown.response.rect.contains(pt) && !at.contains(pt));
         if clicked_out || acted_out {
             d.calendar_open = false;

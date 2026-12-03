@@ -1,6 +1,7 @@
 //! The sidebar: a flat list under sticky G1 headers (no tree), virtualised; every item a row
 //! whose content starts at x = 20 (the UX refresh's shell spec, §2).
 
+use crate::anchors::PopupSurface as _;
 use egui::{self, Rect, Sense, pos2, vec2};
 use yaac_core::attention::{AttentionMap, Mark};
 use yaac_core::commands::Cmd;
@@ -125,7 +126,7 @@ fn hub_switcher(ui: &mut egui::Ui, app: &mut YaacApp, rect: Rect, actions: &mut 
     entries.push(Entry::Gap);
     entries.push(Entry::Item(MenuRow::new("Hubs…").id("hub.settings")));
     entries.push(Entry::Scope("sidebar.hub".into()));
-    ux_side::placed(ux_side::popup(egui::Popup::from_response(&resp)), resp.rect).kind(egui::PopupKind::Menu).open_bool(&mut open).close_behavior(egui::PopupCloseBehavior::CloseOnClick).show(|ui| {
+    ux_side::placed(ux_side::popup(egui::Popup::from_response(&resp)), resp.rect).kind(egui::PopupKind::Menu).open_bool(&mut open).close_behavior(egui::PopupCloseBehavior::CloseOnClick).show_surface("sidebar", |ui| {
         match ux_side::menu_body(ui, &p, egui::Id::unique("hub-switcher-menu"), &entries, 280.0, resp.id) {
             Some(i) if i < rows.len() => {
                 if !rows[i].selected {
@@ -258,7 +259,7 @@ fn overflow(ui: &mut egui::Ui, app: &mut YaacApp, rect: Rect, needs: usize, acti
         Entry::Item(MenuRow { disabled: needs == 0, ..MenuRow::new(NeedsCycle::tooltip(needs.max(1))).trailing(key(Cmd::NeedsNext)).id("nav.needsNext") }),
         Entry::Scope("sidebar.overflow".into()),
     ];
-    ux_side::placed(ux_side::popup(egui::Popup::menu(&resp)), resp.rect).show(|ui| match ux_side::menu_body(ui, &p, egui::Id::unique("sidebar-overflow-menu"), &entries, 220.0, resp.id) {
+    ux_side::placed(ux_side::popup(egui::Popup::menu(&resp)), resp.rect).show_surface("sidebar", |ui| match ux_side::menu_body(ui, &p, egui::Id::unique("sidebar-overflow-menu"), &entries, 220.0, resp.id) {
         Some(0) => actions.push(Action::Nav(-1)),
         Some(1) => actions.push(Action::Nav(1)),
         Some(2) => actions.push(Action::NeedsNext),
@@ -443,6 +444,7 @@ pub(crate) fn floating_notice(ui: &egui::Ui, app: &mut YaacApp, at: egui::Pos2, 
         ux_side::record_visible(ui, "sidebar.notice", crate::anchors::Anchor { visual: rect, hit: None, text: Some(message_rect) });
         rect
     });
+    crate::anchors::surface(ui.ctx(), shown.response.layer_id, "sidebar.notice", "sidebar", shown.inner, crate::anchors::OverlayPolicy::Clear);
     Some(shown.inner)
 }
 
@@ -616,7 +618,7 @@ pub(crate) fn row_menu(ui: &egui::Ui, app: &mut YaacApp, key: &yaac_core::Thread
         .kind(egui::PopupKind::Menu)
         .open_bool(&mut open)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
-        .show(|ui| {
+        .show_surface("sidebar", |ui| {
             picked = ux_side::menu_body(ui, &p, egui::Id::unique(("thread-menu", salt, key.to_string())), &entries, 200.0, resp.id).and_then(|i| acts[i]);
         });
     if let Some(a) = picked {
@@ -737,7 +739,7 @@ pub(crate) fn show_status_popover(ui: &egui::Ui, app: &YaacApp, panel: &yaac_cor
         popup = popup.open(true);
     }
     let mut demo = false;
-    if let Some(shown) = popup.show(|ui| {
+    if let Some(shown) = popup.show_surface("sidebar", |ui| {
         ux_side::surface_frame(&app.p, space::S).show(ui, |ui| {
             demo = status_popover(ui, app, panel, resp.id, actions);
         });
@@ -912,7 +914,7 @@ fn search_field(ui: &mut egui::Ui, app: &mut YaacApp, rect: Rect, enabled: bool)
     let mut open = app.ui.menu == Some(Menu::Grouping);
     // The menu's copy, order and ids come from core (yaac_core::sidebar_menus).
     let entries = ux_side::entries_from(&yaac_core::sidebar_menus::group_menu(&app.ui.grouping));
-    ux_side::placed(ux_side::popup(egui::Popup::from_response(&resp)), resp.rect).kind(egui::PopupKind::Menu).open_bool(&mut open).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+    ux_side::placed(ux_side::popup(egui::Popup::from_response(&resp)), resp.rect).kind(egui::PopupKind::Menu).open_bool(&mut open).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show_surface("sidebar", |ui| {
         if let Some(id) = ux_side::menu_body(ui, &p, egui::Id::unique("grouping-menu"), &entries, 200.0, resp.id).and_then(|i| ux_side::chosen_id(&entries, i)) {
             yaac_core::sidebar_menus::apply_group(&mut app.ui.grouping, id);
         }
@@ -931,7 +933,7 @@ fn search_field(ui: &mut egui::Ui, app: &mut YaacApp, rect: Rect, enabled: bool)
     }
     let mut open = app.ui.menu == Some(Menu::Ordering);
     let entries = ux_side::entries_from(&yaac_core::sidebar_menus::order_menu(&app.ui.ordering, &app.ui.bindings.label(Cmd::RunningOnly)));
-    ux_side::placed(ux_side::popup(egui::Popup::from_response(&resp)), resp.rect).kind(egui::PopupKind::Menu).open_bool(&mut open).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+    ux_side::placed(ux_side::popup(egui::Popup::from_response(&resp)), resp.rect).kind(egui::PopupKind::Menu).open_bool(&mut open).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show_surface("sidebar", |ui| {
         if let Some(id) = ux_side::menu_body(ui, &p, egui::Id::unique("ordering-menu"), &entries, 290.0, resp.id).and_then(|i| ux_side::chosen_id(&entries, i)) {
             yaac_core::sidebar_menus::apply_order(&mut app.ui.ordering, id);
         }
@@ -1086,7 +1088,7 @@ fn header_menu(app: &mut YaacApp, s: &Section, h: &yaac_core::sidebar::Header, r
         .kind(egui::PopupKind::Menu)
         .open_bool(&mut open)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
-        .show(|ui| {
+        .show_surface("sidebar", |ui| {
             picked = ux_side::menu_body(ui, &p, egui::Id::unique(("header-menu", s.id.as_str())), &entries, 200.0, resp.id);
         });
     let mut create = None;
@@ -1184,6 +1186,7 @@ fn drag_overlay(ui: &egui::Ui, app: &mut YaacApp, secs: &[Section], tint: &egui:
         hit: (!ghost.hit_test_transparent).then_some(card),
         text: Some(text_rect),
     });
+    crate::anchors::surface(&ctx, painter.layer_id(), "sidebar.move.ghost", "sidebar", card, crate::anchors::OverlayPolicy::PaintOnly);
     if forced {
         return;
     }
@@ -1418,7 +1421,7 @@ fn selection_menu(ui: &egui::Ui, app: &mut YaacApp, key: &yaac_core::ThreadKey, 
         .kind(egui::PopupKind::Menu)
         .open_bool(&mut open)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
-        .show(|ui| {
+        .show_surface("sidebar", |ui| {
             picked = ux_side::menu_body(ui, &p, egui::Id::unique(("selection-menu", key.to_string())), &entries, 200.0, resp.id);
         });
     let unmute = usize::from(any_muted);
@@ -1469,7 +1472,7 @@ pub(crate) fn demo_menu(ui: &mut egui::Ui, app: &mut YaacApp, resp: &egui::Respo
         .kind(egui::PopupKind::Menu)
         .open_bool(&mut open)
         .close_behavior(close)
-        .show(|ui| match ux_side::menu_body(ui, &p, egui::Id::unique("demo-menu"), &entries, 320.0, resp.id) {
+        .show_surface("sidebar", |ui| match ux_side::menu_body(ui, &p, egui::Id::unique("demo-menu"), &entries, 320.0, resp.id) {
             Some(i) if (1..=n).contains(&i) => actions.push(Action::Scene(yaac_core::demo::Scene::ALL[i - 1])),
             Some(i) if i == n + 2 => actions.push(Action::StreamReply),
             Some(i) if i == n + 3 => actions.push(Action::DemoReset),
