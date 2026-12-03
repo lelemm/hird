@@ -5,9 +5,11 @@ use crate::{
     icons,
     preview_controller::Browsers,
     theme::{self, Palette, size},
-    widgets,
+    ux, ux_side, widgets,
 };
-use yaac_core::{ThreadKey, attention::AttentionMap};
+use yaac_core::{ThreadKey, attention::AttentionMap, pane_view::{self, TabGlyph, TabScope, TabStripView, TabView, Tool}};
+use yaac_core::design::{control, icon, line, radius, row, scroll, shell, space, text};
+use egui::Ui;
 use yaac_protocol::GitFileStatus;
 
 #[derive(Default)]
@@ -132,10 +134,9 @@ impl crate::preview_agent::Driver for Renderer {
 }
 
 /// The tab strip's height (docs/12-files.md#tab-strip).
-pub(crate) const STRIP_H: f32 = 36.;
+pub(crate) const STRIP_H: f32 = shell::TITLEBAR;
 /// A toolbar's height under the strip.
 pub(crate) const BAR_H: f32 = 36.;
-const TAB_H: f32 = 32.;
 const TAB_MIN: f32 = 110.;
 const TAB_MAX: f32 = 200.;
 /// The chat column's minimum width beside the pane (P314), and the pane's.
@@ -295,36 +296,7 @@ pub(crate) fn layout(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, k
     chat
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Entry {
-    Chat,
-    Tab(u64),
-}
-
-enum Icon {
-    Harness(Option<String>),
-    #[cfg(feature = "preview")]
-    Favicon(egui::TextureId),
-    Globe,
-    Spinner,
-    Folder,
-    File,
-    Diff(String, egui::Color32),
-    /// A terminal: `>_`.
-    Prompt,
-}
-
-pub(crate) struct TabInfo {
-    entry: Entry,
-    title: String,
-    hover: String,
-    icon: Icon,
-    agent: Option<String>,
-    /// New output while not shown (terminals).
-    dot: bool,
-    /// The bell rang: the tab flashes.
-    flash: bool,
-}
+pub(crate) use pane_view::TabId as Entry;
 
 /// The git mark of a worktree path from the loaded tree, if its folder is loaded.
 fn git_status(tree: &crate::file_pane::FileTree, path: &str) -> Option<GitFileStatus> {
@@ -346,7 +318,7 @@ pub(crate) fn git_color(p: &Palette, g: &GitFileStatus) -> egui::Color32 {
     }
 }
 
-fn tab_info(app: &YaacApp, area: &crate::preview_controller::BrowserArea, tab: &crate::preview_controller::BrowserTab) -> TabInfo {
+fn tab_info(app: &YaacApp, area: &crate::preview_controller::BrowserArea, tab: &crate::preview_controller::BrowserTab) -> TabView {
     if let TabKind::Terminal(sid) = tab.kind {
         return terminal_info(app, Entry::Tab(tab.id), sid);
     }
@@ -355,40 +327,27 @@ fn tab_info(app: &YaacApp, area: &crate::preview_controller::BrowserArea, tab: &
     } else if !tab.display_address().is_empty() {
         tab.display_address().to_owned()
     } else {
-        "New tab".to_owned()
+        pane_view::NEW_TAB.to_owned()
     };
-    let hover = tab
-        .kind
-        .path()
-        .map(str::to_owned)
+    let tooltip = tab.kind.path().map(str::to_owned)
         .or_else(|| (!tab.display_address().is_empty()).then(|| format!("{title}\n{}", tab.display_address())))
         .unwrap_or_else(|| title.clone());
-    let icon = match &tab.kind {
-        _ if tab.loading => Icon::Spinner,
-        TabKind::Browser if tab.artifact_name().is_some() => Icon::File,
-        TabKind::Browser => {
-            #[cfg(feature = "preview")]
-            if let Some(tex) = app.preview_ui.favicons.get(&tab.id) {
-                return TabInfo { entry: Entry::Tab(tab.id), title, hover, icon: Icon::Favicon(tex.id()), agent: tab.agent.clone(), dot: false, flash: false };
-            }
-            Icon::Globe
-        }
-        TabKind::Files => Icon::Folder,
-        TabKind::File(_) => Icon::File,
-        TabKind::Diff(path) => {
-            let g = git_status(&area.tree, path).unwrap_or(GitFileStatus::Modified);
-            Icon::Diff(g.as_str().to_owned(), git_color(&app.p, &g))
-        }
-        TabKind::Terminal(_) => Icon::Prompt,
+    let glyph = match &tab.kind {
+        _ if tab.loading => TabGlyph::Loading,
+        TabKind::Browser if tab.artifact_name().is_some() => TabGlyph::File,
+        TabKind::Browser => TabGlyph::Browser,
+        TabKind::Files => TabGlyph::Folder,
+        TabKind::File(_) => TabGlyph::File,
+        TabKind::Diff(path) => TabGlyph::Diff(git_status(&area.tree, path).unwrap_or(GitFileStatus::Modified)),
+        TabKind::Terminal(_) => TabGlyph::Terminal,
     };
-    let _ = app;
-    TabInfo { entry: Entry::Tab(tab.id), title, hover, icon, agent: tab.agent.clone(), dot: false, flash: false }
+    TabView { id: Entry::Tab(tab.id), title, tooltip, glyph, agent: tab.agent.clone(), unseen: false, bell: false, renamable: false }
 }
 
 /// A terminal session's tab: the program's title or the shell's name; the folder on hover.
-pub(crate) fn terminal_info(app: &YaacApp, entry: Entry, sid: u64) -> TabInfo {
+pub(crate) fn terminal_info(app: &YaacApp, id: Entry, sid: u64) -> TabView {
     let now = std::time::Instant::now();
-    let (title, hover, dot, flash) = match app.browsers.terms.get(sid) {
+    let (title, tooltip, unseen, bell) = match app.browsers.terms.get(sid) {
         Some(s) => {
             let title = s.title();
             let state = match &s.state {
@@ -399,46 +358,40 @@ pub(crate) fn terminal_info(app: &YaacApp, entry: Entry, sid: u64) -> TabInfo {
             };
             (title.clone(), format!("{title}\n{} in {}{state}", s.shell_name(), s.cwd), s.unseen, s.bell(now))
         }
-        None => ("Terminal".to_owned(), "Terminal".to_owned(), false, false),
+        None => (pane_view::TERMINAL.to_owned(), pane_view::TERMINAL.to_owned(), false, false),
     };
-    TabInfo { entry, title, hover, icon: Icon::Prompt, agent: None, dot, flash }
+    TabView { id, title, tooltip, glyph: TabGlyph::Terminal, agent: None, unseen, bell, renamable: true }
 }
 
-/// Points of a rectangle's left, top and right edges with rounded top corners, open at the
-/// bottom (the active tab joins the page under it).
-fn tab_outline(r: egui::Rect, radius: f32) -> Vec<egui::Pos2> {
-    let mut pts = vec![r.left_bottom()];
-    let arc = |c: egui::Pos2, from: f32, pts: &mut Vec<egui::Pos2>| {
-        for i in 0..=6 {
-            let a = from + i as f32 / 6. * std::f32::consts::FRAC_PI_2;
-            pts.push(c + radius * egui::vec2(a.cos(), a.sin()));
+fn draw_tab_glyph(painter: &egui::Painter, c: egui::Pos2, tab: &TabView, ink: egui::Color32, p: &Palette, favicon: Option<egui::TextureId>) {
+    let code = match &tab.glyph {
+        TabGlyph::Provider(kind) => {
+            crate::agents_ui::harness_mark(painter, c, row::ICON, kind.as_deref(), None, false, p);
+            return;
         }
-    };
-    arc(egui::pos2(r.left() + radius, r.top() + radius), std::f32::consts::PI, &mut pts);
-    arc(egui::pos2(r.right() - radius, r.top() + radius), -std::f32::consts::FRAC_PI_2, &mut pts);
-    pts.push(r.right_bottom());
-    pts
-}
-
-fn draw_icon(painter: &egui::Painter, c: egui::Pos2, icon: &Icon, ink: egui::Color32, p: &Palette) {
-    match icon {
-        Icon::Harness(kind) => crate::agents_ui::harness_mark(painter, c, 16., kind.as_deref(), None, false, p),
-        #[cfg(feature = "preview")]
-        Icon::Favicon(tex) => {
+        TabGlyph::Browser if favicon.is_some() => {
             painter.image(
-                *tex,
-                egui::Rect::from_center_size(c, egui::Vec2::splat(16.)),
-                egui::Rect::from_min_max(egui::pos2(0., 0.), egui::pos2(1., 1.)),
+                favicon.unwrap(),
+                egui::Rect::from_center_size(c, egui::Vec2::splat(row::ICON)),
+                egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
                 egui::Color32::WHITE,
             );
+            return;
         }
-        Icon::Globe => icons::globe(painter, c, 16., ink),
-        Icon::Spinner => icons::spinner(painter, c, 16., ink),
-        Icon::Folder => icons::folder(painter, c, 17., ink),
-        Icon::File => icons::file(painter, c, 17., ink, false),
-        Icon::Diff(letter, col) => icons::git_letter(painter, c, 16., *col, letter),
-        Icon::Prompt => icons::prompt(painter, c, 16., ink),
-    }
+        TabGlyph::Browser => icon::GLOBE,
+        TabGlyph::Loading => {
+            icons::spinner(painter, c, row::ICON, ink);
+            return;
+        }
+        TabGlyph::Folder => icon::FOLDER,
+        TabGlyph::File => icon::FILE,
+        TabGlyph::Diff(status) => {
+            painter.text(c, egui::Align2::CENTER_CENTER, status.as_str(), ux::font(text::ROW_TITLE), git_color(p, status));
+            return;
+        }
+        TabGlyph::Terminal => icon::TERMINAL,
+    };
+    ux::glyph(painter, c, row::ICON, code, ink);
 }
 
 /// The Chat tab's corner mark: the sidebar's attention marks (needs you, running, new).
@@ -600,13 +553,19 @@ fn strip_ui(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, key: &Thre
             .filter(|t| !t.is_empty())
             .unwrap_or_else(|| "Chat".to_owned());
         let kind = app.client.state.provider_of(key).map(|d| d.kind.as_str().to_owned());
-        infos.push(TabInfo { entry: Entry::Chat, hover: format!("{title}\nThe chat"), title, icon: Icon::Harness(kind), agent: None, dot: false, flash: false });
+        infos.push(TabView { id: Entry::Chat, tooltip: format!("{title}\nThe chat"), title, glyph: TabGlyph::Provider(kind), agent: None, unseen: false, bell: false, renamable: false });
     }
     infos.extend(area.tabs.iter().map(|t| tab_info(app, area, t)));
     let current = if full && area.chat { Entry::Chat } else { Entry::Tab(area.active) };
     let marked = full && app.browsers.chat_marked(&app.client, map, key);
-    let hover = if full { "Restore" } else { "Full screen" };
-    let right: [StripButton<'_>; 1] = [(hover, &move |pa: &egui::Painter, c, d, col| icons::maximize(pa, c, d, col, full), false)];
+    let right = [(if full { Tool::RestoreSplit } else { Tool::FullScreen }, None)];
+    let view = TabStripView { scope: TabScope::Pane, tabs: infos, active: current };
+    let favicon = |id| {
+        #[cfg(feature = "preview")]
+        { app.preview_ui.favicons.get(&id).map(egui::TextureHandle::id) }
+        #[cfg(not(feature = "preview"))]
+        { let _ = id; None }
+    };
     // A terminal tab being renamed in place (P343): its entry here, and the edit itself.
     let terminal_tabs: Vec<(u64, u64)> = area.tabs.iter().filter_map(|t| if let TabKind::Terminal(s) = t.kind { Some((t.id, s)) } else { None }).collect();
     let mut renaming = app.browsers.terms.renaming.take();
@@ -616,11 +575,11 @@ fn strip_ui(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, key: &Thre
         ui,
         &p,
         strip,
-        &infos,
-        current,
+        &view,
         marked.then_some(&chat_mark_fn as &dyn Fn(&egui::Painter, egui::Pos2, egui::Color32)),
         &right,
-        "New tab",
+        Tool::NewTab,
+        &favicon,
         rename_entry.zip(renaming.as_mut()),
     );
     app.browsers.terms.renaming = renaming;
@@ -643,7 +602,7 @@ fn strip_ui(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, key: &Thre
         let mut pick = None;
         widgets::menu_popup(egui::Popup::context_menu(resp), &p).show(|ui| {
             ui.set_min_width(180.);
-            for (label, n) in [("Rename", 0), ("Close tab", 1)] {
+            for (label, n) in [(pane_view::RENAME_TAB, 0), (pane_view::CLOSE_TAB, 1)] {
                 let (row, rr) = widgets::menu_row(ui, &p, false, true);
                 let g = ui.fonts_mut(|f| f.layout_no_wrap(label.to_owned(), theme::ui(size::UI), p.text));
                 ui.painter().galley(egui::pos2(rr.left() + 12., rr.center().y - g.size().y / 2.), g, p.text);
@@ -686,11 +645,10 @@ fn strip_ui(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, key: &Thre
     ui.ctx().request_repaint();
 }
 
-/// A button at the strip's right end: hover text, icon, selected.
 /// The Chat tab's attention mark painter.
 pub(crate) type ChatMark<'a> = &'a dyn Fn(&egui::Painter, egui::Pos2, egui::Color32);
 
-pub(crate) type StripButton<'a> = (&'a str, &'a dyn Fn(&egui::Painter, egui::Pos2, f32, egui::Color32), bool);
+pub(crate) type StripButton<'a> = (Tool, Option<&'a str>);
 
 /// What happened on a tab strip this frame.
 pub(crate) struct StripOut {
@@ -708,26 +666,71 @@ pub(crate) struct StripOut {
     pub(crate) rename_done: Option<bool>,
 }
 
-/// The tab strip shared by the side pane and the terminal panel: equal-width tabs that shrink
-/// together and then scroll, + after the last tab, buttons at the right end
-/// (docs/12-files.md#tab-strip).
+/// One of the pane's icon controls, with the same action metadata on both desktops.
+pub(crate) fn pane_tool(ui: &mut egui::Ui, p: &Palette, tool: Tool, enabled: bool) -> egui::Response {
+    let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(row::ICON_HIT), egui::Sense::hover());
+    tool_at(ui, p, rect, tool, None, enabled)
+}
+
+fn tool_at(ui: &Ui, p: &Palette, rect: egui::Rect, tool: Tool, tip: Option<&str>, enabled: bool) -> egui::Response {
+    let (anchor, label, glyph) = tool.view();
+    let sense = if enabled { egui::Sense::click() } else { egui::Sense::hover() };
+    let resp = ui.interact(rect, ui.scope_id().with(anchor), sense);
+    let mut state = ux::interaction(&resp);
+    state.disabled = !enabled;
+    state.focused &= ux_side::last_input_was_key(ui.ctx());
+    let state = ux_side::or(state, ux_side::forced(anchor));
+    let painted = ux_side::icon_action(ui.painter(), p, rect, state, glyph);
+    ux_side::record_visible(ui, anchor, painted);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
+    resp.on_hover_text(tip.unwrap_or(label))
+}
+
+fn tab_focus(ui: &Ui, tabs: &[TabView], renaming: bool) -> Option<usize> {
+    if renaming {
+        return None;
+    }
+    let scope = ui.scope_id();
+    let current = tabs.iter().position(|tab| ui.memory(|m| m.has_focus(scope.with(("tab", tab.id)))))?;
+    let next = ui.input_mut(|input| {
+        let mut take = |key| input.consume_key(egui::Modifiers::NONE, key);
+        if take(egui::Key::ArrowLeft) {
+            current.checked_sub(1).unwrap_or(tabs.len() - 1)
+        } else if take(egui::Key::ArrowRight) {
+            (current + 1) % tabs.len()
+        } else if take(egui::Key::Home) {
+            0
+        } else if take(egui::Key::End) {
+            tabs.len() - 1
+        } else {
+            current
+        }
+    });
+    if next != current {
+        ui.memory_mut(|m| m.request_focus(scope.with(("tab", tabs[next].id))));
+    }
+    Some(next)
+}
+
+/// Shared by the side pane and the terminal panel.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn tab_strip(
     ui: &mut egui::Ui,
     p: &Palette,
     strip: egui::Rect,
-    infos: &[TabInfo],
-    current: Entry,
+    view: &TabStripView,
     chat_mark: Option<ChatMark<'_>>,
     right: &[StripButton<'_>],
-    plus_hover: &str,
+    plus_tool: Tool,
+    favicon: &dyn Fn(u64) -> Option<egui::TextureId>,
     mut renaming: Option<(Entry, &mut crate::terminal::Rename)>,
 ) -> StripOut {
-    let p = *p;
+    let tabs = &view.tabs;
+    let current = view.active;
+    let prefix = view.scope.anchor();
+    let scope = ui.scope_id();
     ui.painter().rect_filled(strip, 0., p.panel);
-    let rule_y = ui.painter().round_to_pixel_center(strip.bottom() - 0.5);
-    ui.painter()
-        .hline(strip.x_range(), rule_y, egui::Stroke::new(1., p.border));
+    ux_side::record_visible(ui, format!("{prefix}.strip"), crate::anchors::Anchor { visual: strip, hit: None, text: None });
     let mut out_select = None;
     let mut out_close = None;
     let mut out_right = None;
@@ -735,218 +738,277 @@ pub(crate) fn tab_strip(
     let mut out_rename = None;
     let mut out_rename_done = None;
 
-    // Buttons at the right end, always visible.
-    let mut right_edge = strip.right() - 8.;
-    for (i, (hover, icon, on)) in right.iter().enumerate() {
-        let r = egui::Rect::from_center_size(egui::pos2(right_edge - 14., strip.center().y), egui::Vec2::splat(28.));
-        if ui.put(r, |ui: &mut egui::Ui| widgets::tool_button(ui, &p, p.panel, hover, true, *on, |pa, c, d, col| icon(pa, c, d, col))).clicked() {
+    let mut right_edge = strip.right() - space::S;
+    for (i, (tool, tip)) in right.iter().enumerate() {
+        let rect = egui::Rect::from_center_size(
+            egui::pos2(right_edge - row::ICON_HIT / 2., strip.center().y),
+            egui::Vec2::splat(row::ICON_HIT),
+        );
+        if tool_at(ui, p, rect, *tool, *tip, true).clicked() {
             out_right = Some(i);
         }
-        right_edge = r.left() - 2.;
+        right_edge = rect.left() - space::XS;
     }
-    let fs = egui::Rect::from_min_max(egui::pos2(right_edge, strip.top()), egui::pos2(right_edge + 1., strip.bottom()));
-    let left = strip.left() + 6.;
-    let room = (fs.left() - 8. - 28. - 4. - left).max(TAB_MIN);
-    let n = infos.len().max(1) as f32;
-    let font = theme::ui(size::UI);
-    // The active tab never loses its title: it widens (up to the preferred width) when the
-    // others shrink.
-    let active_i = infos.iter().position(|t| t.entry == current);
-    let active_need = active_i.map_or(0., |i| {
-        let title = ui.fonts_mut(|f| f.layout_no_wrap(infos[i].title.clone(), font.clone(), p.text)).size().x;
-        (title + 34. + 30. + 2.).min(TAB_MAX)
-    });
-    let w = (room / n).clamp(TAB_MIN, TAB_MAX).floor();
-    let w = if active_need > w && n > 1. { ((room - active_need) / (n - 1.)).clamp(TAB_MIN, TAB_MAX).floor() } else { w };
-    let widths: Vec<f32> = (0..infos.len()).map(|i| if Some(i) == active_i { active_need.max(w) } else { w }).collect();
-    let starts: Vec<f32> = widths.iter().scan(0., |x, w| { let s = *x; *x += w; Some(s) }).collect();
-    let total: f32 = widths.iter().sum();
-    let view_w = total.min(room);
-    let view = egui::Rect::from_min_max(egui::pos2(left, strip.top()), egui::pos2(left + view_w, strip.bottom()));
-    let sid = ui.scope_id().with("tab-scroll");
-    let (mut offset, seen): (f32, Option<Entry>) = ui.data(|d| d.get_temp(sid)).unwrap_or((0., None));
-    let max_off = (total - view_w).max(0.);
-    if max_off > 0. && ui.rect_contains_pointer(view) {
-        // The wheel scrolls the strip sideways.
-        let delta = ui.input(|i| i.smooth_scroll_delta);
-        if delta != egui::Vec2::ZERO {
-            offset -= delta.x + delta.y;
-            ui.input_mut(|i| i.smooth_scroll_delta = egui::Vec2::ZERO);
+
+    let left = strip.left() + space::S;
+    let room = (right_edge - row::ICON_HIT - space::XS - left).max(0.);
+    let active = tabs.iter().position(|tab| tab.id == current);
+    let selected_font = ux::font(text::ROW_TITLE);
+    let mut widths = vec![(room / tabs.len().max(1) as f32).clamp(TAB_MIN, TAB_MAX).floor(); tabs.len()];
+    if let Some(i) = active {
+        let padding = row::PAD_X * 2. + row::SLOT + row::GAP
+            + if tabs[i].closable() { row::ICON_HIT } else { 0. };
+        let need = (ux_side::width(ui, &tabs[i].title, selected_font) + padding).min(TAB_MAX);
+        if need > widths[i] {
+            let remaining = ((room - need) / tabs.len().saturating_sub(1).max(1) as f32)
+                .clamp(TAB_MIN, TAB_MAX).floor();
+            widths.fill(remaining);
+            widths[i] = need;
         }
     }
-    if seen != Some(current)
-        && let Some(i) = active_i
-    {
-        // The active tab is kept in view.
+    let mut total = 0.;
+    let starts: Vec<_> = widths.iter().map(|&w| {
+        let x = total;
+        total += w;
+        x
+    }).collect();
+    let view_w = total.min(room);
+    let tab_area = egui::Rect::from_min_size(egui::pos2(left, strip.top()), egui::vec2(view_w, STRIP_H));
+    let state_id = scope.with("tab-scroll");
+    let (mut offset, seen, last_focus): (f32, Option<Entry>, Option<usize>) = ui.data(|d| d.get_temp(state_id)).unwrap_or_default();
+    let max_off = (total - view_w).max(0.);
+    let focused = tab_focus(ui, tabs, renaming.is_some());
+    let now = ui.input(|input| input.time);
+    let scroll_time = state_id.with("motion");
+    let mut scrolling = false;
+    if max_off > 0. && ui.rect_contains_pointer(tab_area) {
+        let delta = ui.input(|input| input.smooth_scroll_delta);
+        if delta != egui::Vec2::ZERO {
+            offset -= delta.x + delta.y;
+            scrolling = true;
+            ui.input_mut(|input| input.smooth_scroll_delta = egui::Vec2::ZERO);
+        }
+    }
+    let reveal = focused.filter(|_| focused != last_focus).or_else(|| active.filter(|_| seen != Some(current)));
+    if let Some(i) = reveal {
         let (a, b) = (starts[i], starts[i] + widths[i]);
-        if a < offset {
+        if a < offset || widths[i] >= view_w {
             offset = a;
         } else if b > offset + view_w {
             offset = b - view_w;
         }
     }
-    offset = offset.clamp(0., max_off);
-    ui.data_mut(|d| d.insert_temp(sid, (offset, Some(current))));
 
-    // Interactions first, then paint (inactive tabs, then the active one on top).
-    let mut drawn = Vec::new();
-    for (i, info) in infos.iter().enumerate() {
-        let x = view.left() + starts[i] - offset;
-        let w = widths[i];
-        let rect = egui::Rect::from_min_max(egui::pos2(x, strip.bottom() - TAB_H), egui::pos2(x + w, strip.bottom()));
-        if rect.right() < view.left() || rect.left() > view.right() {
-            continue;
-        }
-        let hit = rect.intersect(view);
-        let id = ui.scope_id().with(("tab", info.entry_id()));
-        let resp = ui.interact(hit, id, egui::Sense::click());
-        let active = info.entry == current;
-        let closable = info.entry != Entry::Chat;
-        let close_room = closable;
-        let close_rect = egui::Rect::from_center_size(egui::pos2(rect.right() - 17., rect.center().y), egui::Vec2::splat(20.));
-        let close = close_room.then(|| {
-            ui.interact(close_rect.intersect(view), id.with("close"), egui::Sense::click())
-                .on_hover_text("Close tab (middle-click)")
-        });
-        let hovered = resp.hovered() || close.as_ref().is_some_and(|c| c.hovered());
-        if close.as_ref().is_some_and(|c| c.clicked()) || (closable && resp.middle_clicked()) {
-            if let Entry::Tab(id) = info.entry {
-                out_close = Some(id);
-            }
-        } else if resp.clicked() {
-            out_select = Some(info.entry);
-        }
-        if resp.secondary_clicked() || resp.context_menu_opened() {
-            out_context = Some((info.entry, resp.clone()));
-        }
-        if resp.double_clicked() || (resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::F2))) {
-            out_rename = Some(info.entry);
-        }
-        let focused = resp.has_focus();
-        let resp = resp.on_hover_text(&info.hover);
-        drawn.push((info, rect, active, hovered, focused, close.filter(|_| active || hovered)));
-        let _ = resp;
-    }
-    let painter = ui.painter_at(egui::Rect::from_min_max(view.min, egui::pos2(view.right(), strip.bottom() + 1.)));
-    let hover_fill = widgets::hover_fill(&p, p.panel);
-    for (i, (info, rect, active, hovered, focused, close)) in drawn.iter().enumerate() {
-        let under = if *active {
-            p.bg
-        } else if *hovered {
-            hover_fill
-        } else {
-            p.panel
-        };
-        if *active {
-            let r = egui::Rect::from_min_max(
-                egui::pos2(painter.round_to_pixel_center(rect.left()), painter.round_to_pixel_center(rect.top())),
-                egui::pos2(painter.round_to_pixel_center(rect.right()), strip.bottom() + 1.),
-            );
-            painter.rect_filled(r, egui::CornerRadius { nw: 7, ne: 7, sw: 0, se: 0 }, p.bg);
-            painter.add(egui::Shape::line(tab_outline(r, 7.), egui::Stroke::new(1., p.border)));
-        } else if *hovered {
-            painter.rect_filled(rect.shrink2(egui::vec2(2., 0.)).with_max_y(rect.bottom() - 3.), 6., hover_fill);
-        } else {
-            // A short divider between two resting tabs.
-            let next = drawn.get(i + 1);
-            if next.is_some_and(|n| !n.2 && !n.3) {
-                let x = painter.round_to_pixel_center(rect.right());
-                painter.vline(x, (rect.center().y - 8.)..=(rect.center().y + 7.), egui::Stroke::new(1., p.border));
-            }
-        }
-        if info.flash {
-            painter.rect_filled(rect.shrink2(egui::vec2(2., 0.)).with_max_y(rect.bottom() - 3.), 6., p.wash(p.needs));
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
-        }
-        let c = egui::pos2(rect.left() + 18., rect.center().y - 1.);
-        let ink = if *active || *hovered { p.text } else { p.text2 };
-        draw_icon(&painter, c, &info.icon, ink, &p);
-        if info.dot && !*active {
-            painter.circle_filled(c + egui::vec2(7., -6.), 4., under);
-            painter.circle_filled(c + egui::vec2(7., -6.), 2.8, p.unseen);
-        }
-        if let Some(kind) = &info.agent {
-            // An agent drives this tab: its harness mark on the icon's corner.
-            let corner = c + egui::vec2(6., 6.);
-            painter.circle_filled(corner, 6., under);
-            crate::agents_ui::harness_mark(&painter, corner, 10., Some(kind.as_str()).filter(|k| !k.is_empty()), None, false, &p);
-        }
-        if info.entry == Entry::Chat
-            && let Some(mark) = chat_mark
-        {
-            mark(&painter, c + egui::vec2(6., -6.), under);
-        }
-        let text_left = rect.left() + 34.;
-        // Room for the × only where it shows (the active tab, a hovered one).
-        let text_right = if close.is_some() { rect.right() - 30. } else { rect.right() - 10. };
-        if let Some((_, r)) = renaming.as_mut().filter(|(e, _)| *e == info.entry) {
-            // The title becomes a text field in place, all of it selected at first.
-            let field = egui::Rect::from_min_max(egui::pos2(text_left - 4., rect.top() + 4.), egui::pos2(text_right.max(text_left + 40.), rect.bottom() - 4.));
-            let id = ui.scope_id().with(("tab-rename", info.entry_id()));
-            let (enter, esc) = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
-            let resp = ui.put(field, egui::TextEdit::singleline(&mut r.text).id(id).font(font.clone()).margin(egui::Margin::symmetric(4, 2)));
-            if r.fresh {
-                r.fresh = false;
-                resp.request_focus();
-                if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), id) {
-                    let n = r.text.chars().count();
-                    state.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(n))));
-                    state.store(ui.ctx(), id);
-                }
-            } else if resp.lost_focus() {
-                out_rename_done = Some(enter && !esc);
-            }
-        } else if text_right > text_left + 8. {
-            let g = widgets::elided(ui, &info.title, &font, ink, text_right - text_left);
-            painter.galley(egui::pos2(text_left, rect.center().y - g.size().y / 2. - 1.), g, ink);
-        }
-        if let Some(close) = close {
-            let r = close.rect;
-            if close.hovered() {
-                painter.rect_filled(r, 4., widgets::hover_fill(&p, under));
-            }
-            icons::close(&painter, r.center(), 14., if close.hovered() { p.text } else { p.text2 });
-        }
-        if *focused {
-            painter.rect_stroke(rect.shrink(3.), 5., egui::Stroke::new(2., p.focus), egui::StrokeKind::Inside);
-        }
-    }
-
-    // Soft edges where the strip scrolls: more tabs that way.
-    let fade = |x0: f32, x1: f32, left_solid: bool| {
-        let mut mesh = egui::Mesh::default();
-        let (a, b) = if left_solid { (p.panel, egui::Color32::TRANSPARENT) } else { (egui::Color32::TRANSPARENT, p.panel) };
-        let r = egui::Rect::from_min_max(egui::pos2(x0, strip.top()), egui::pos2(x1, strip.bottom() - 1.));
-        mesh.colored_vertex(r.left_top(), a);
-        mesh.colored_vertex(r.right_top(), b);
-        mesh.colored_vertex(r.right_bottom(), b);
-        mesh.colored_vertex(r.left_bottom(), a);
-        mesh.add_triangle(0, 1, 2);
-        mesh.add_triangle(0, 2, 3);
-        ui.painter().add(egui::Shape::mesh(mesh));
-    };
-    if offset > 0.5 {
-        fade(view.left(), view.left() + 24., true);
-    }
-    if offset < max_off - 0.5 {
-        fade(view.right() - 24., view.right(), false);
-    }
-
-    // + right after the last tab.
-    let plus = egui::Rect::from_center_size(egui::pos2(view.right() + 4. + 14., strip.center().y), egui::Vec2::splat(28.));
-    let plus = ui.put(plus, |ui: &mut egui::Ui| {
-        widgets::tool_button(ui, &p, p.panel, plus_hover, true, false, icons::plus)
+    let scroll_anchor = format!("{prefix}.strip.scrollbar");
+    let forced_scroll = ux_side::forced(&scroll_anchor);
+    let scroll_hit = tab_area.with_min_y(tab_area.bottom() - scroll::THUMB_DRAG);
+    let thumb = (max_off > 0. && view_w > 0.).then(|| {
+        ui.interact(scroll_hit, state_id.with("thumb"), egui::Sense::click_and_drag())
     });
+    if let Some(thumb) = &thumb
+        && (thumb.dragged() || thumb.clicked())
+        && let Some(at) = thumb.interact_pointer_pos()
+    {
+        let len = (view_w * view_w / total).clamp(scroll::THUMB_MIN.min(view_w), view_w);
+        offset = (at.x - tab_area.left() - len / 2.) / (view_w - len).max(1.) * max_off;
+        scrolling = true;
+    }
+    if scrolling {
+        ui.data_mut(|d| d.insert_temp(scroll_time, now));
+    }
+    offset = offset.clamp(0., max_off);
+    ui.data_mut(|d| d.insert_temp(state_id, (offset, Some(current), focused)));
+
+    ui.scope_builder(egui::UiBuilder::new().max_rect(tab_area), |ui| {
+        ui.set_clip_rect(ui.clip_rect().intersect(tab_area));
+        for (i, tab) in tabs.iter().enumerate() {
+            let x = left + starts[i] - offset;
+            let rect = egui::Rect::from_min_size(egui::pos2(x, strip.center().y - row::ONE / 2.), egui::vec2(widths[i], row::ONE));
+            if !rect.intersect(tab_area).is_positive() {
+                continue;
+            }
+            let anchor = tab.id.anchor(view.scope);
+            let close_anchor = format!("{anchor}.close");
+            let id = scope.with(("tab", tab.id));
+            let close_rect = rect.with_min_x(rect.right() - row::ICON_HIT);
+            let title_hit = if tab.closable() { rect.with_max_x(close_rect.left()) } else { rect };
+            let resp = ui.interact(title_hit.intersect(tab_area), id, egui::Sense::click());
+            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, tab.id == current, &tab.title));
+            let close = tab.closable().then(|| ui.interact(close_rect.intersect(tab_area), id.with("close"), egui::Sense::click()));
+            let mut st = ux::interaction(&resp);
+            st.selected = tab.id == current;
+            st.focused &= ux_side::last_input_was_key(ui.ctx());
+            st.hovered |= close.as_ref().is_some_and(egui::Response::contains_pointer);
+            let st = ux_side::or(st, ux_side::forced(&anchor));
+            let editing = renaming.as_ref().is_some_and(|(entry, _)| *entry == tab.id);
+            if close.as_ref().is_some_and(|r| r.clicked() || r.middle_clicked()) || (tab.closable() && resp.middle_clicked()) {
+                if let Entry::Tab(tab_id) = tab.id {
+                    out_close = Some(tab_id);
+                    if resp.has_focus() || close.as_ref().is_some_and(egui::Response::has_focus) {
+                        if let Some(next) = tabs.get(i + 1).or_else(|| i.checked_sub(1).and_then(|i| tabs.get(i))) {
+                            ui.memory_mut(|m| m.request_focus(scope.with(("tab", next.id))));
+                        }
+                    }
+                }
+            } else if resp.clicked() && !editing {
+                out_select = Some(tab.id);
+            }
+            if tab.renamable {
+                if (resp.secondary_clicked() || resp.context_menu_opened()) && !editing {
+                    out_context = Some((tab.id, resp.clone()));
+                }
+                if !editing && (resp.double_clicked() || (resp.has_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F2)))) {
+                    out_rename = Some(tab.id);
+                }
+            }
+            resp.on_hover_text(&tab.tooltip);
+
+            ux::paint_tab_surface(ui.painter(), p, rect, st);
+            let under = if st.selected { p.bg } else if st.hovered { p.hover } else { p.panel };
+            if tab.bell {
+                ui.painter().rect_filled(rect, radius::CONTROL, p.wash(p.needs));
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+            }
+            let c = egui::pos2(rect.left() + row::PAD_X + row::SLOT / 2., rect.center().y);
+            let ink = if st.selected { p.text } else { p.text2 };
+            let image = match tab.id {
+                Entry::Tab(id) => favicon(id),
+                Entry::Chat => None,
+            };
+            draw_tab_glyph(ui.painter(), c, tab, ink, p, image);
+            if tab.unseen && !st.selected {
+                let dot = c + egui::vec2(row::SLOT / 2., -row::SLOT / 2.);
+                ui.painter().circle_filled(dot, row::UNREAD_DOT / 2. + space::HAIR, under);
+                ui.painter().circle_filled(dot, row::UNREAD_DOT / 2., p.unseen);
+            }
+            if let Some(kind) = &tab.agent {
+                let corner = c + egui::Vec2::splat(row::SLOT / 2.);
+                ui.painter().circle_filled(corner, text::CAPTION.size / 2., under);
+                crate::agents_ui::harness_mark(ui.painter(), corner, text::CAPTION.size, Some(kind.as_str()).filter(|k| !k.is_empty()), None, false, p);
+            }
+            if tab.id == Entry::Chat && let Some(mark) = chat_mark {
+                mark(ui.painter(), c + egui::vec2(row::SLOT / 2., -row::SLOT / 2.), under);
+            }
+
+            let title_left = rect.left() + row::PAD_X + row::SLOT + row::GAP;
+            let title_right = title_hit.right() - space::S;
+            let title_rect = title_hit.with_min_x(title_left).with_max_x(title_right);
+            let title = if let Some((_, rename)) = renaming.as_mut().filter(|(entry, _)| *entry == tab.id) {
+                let edit_id = id.with("rename");
+                let field = title_rect.expand2(egui::vec2(space::XS, 0.));
+                out_rename_done = rename_tab(ui, p, field, edit_id, id, rename);
+                ux_side::record_visible(ui, format!("{anchor}.rename"), ux::Painted { visual: field, hit: field, text: Some(title_rect) });
+                None
+            } else {
+                let font = if st.selected { ux::font(text::ROW_TITLE) } else { ux::font(text::UI) };
+                let galley = ux_side::elided(ui, &tab.title, &font, ink, title_rect.width().max(0.));
+                Some(ux_side::put(ui.painter(), galley, title_left, rect.center().y - text::UI.line / 2., text::UI.line, ink))
+            };
+            ux_side::record_visible(ui, anchor, ux::Painted { visual: rect, hit: title_hit, text: title });
+
+            if let Some(close) = close {
+                let mut close_st = ux::interaction(&close);
+                close_st.focused &= ux_side::last_input_was_key(ui.ctx());
+                let close_st = ux_side::or(close_st, ux_side::forced(&close_anchor));
+                if st.selected || st.hovered || st.focused || close.has_focus() || close_st.hovered || close_st.focused {
+                    let painted = ux_side::icon_action(ui.painter(), p, close_rect, close_st, icon::CLOSE);
+                    ux_side::record_visible(ui, close_anchor, painted);
+                }
+                close.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, pane_view::CLOSE_TAB));
+                close.on_hover_text(pane_view::CLOSE_TAB_HELP);
+            }
+            if st.focused && !editing {
+                ux::focus_ring(ui.painter(), rect, p.focus);
+            }
+        }
+    });
+
+    if let Some(thumb) = thumb {
+        let recent = ui.data(|d| d.get_temp::<f64>(scroll_time)).is_some_and(|time| now - time < 0.6);
+        if ui.rect_contains_pointer(tab_area) || thumb.dragged() || recent || forced_scroll.hovered || forced_scroll.selected {
+            let state = yaac_core::design::Interaction {
+                hovered: thumb.contains_pointer() || thumb.dragged() || forced_scroll.hovered,
+                ..Default::default()
+            };
+            let painted = ux::paint_scrollbar(ui.painter(), p, tab_area, ux::Axis::Horizontal, view_w, total, offset / max_off, state);
+            ux_side::record_visible(ui, scroll_anchor, ux::Painted { hit: scroll_hit, ..painted });
+            if recent {
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(600));
+            }
+        }
+    }
+
+    let plus_rect = egui::Rect::from_center_size(
+        egui::pos2(tab_area.right() + space::XS + row::ICON_HIT / 2., strip.center().y), egui::Vec2::splat(row::ICON_HIT),
+    );
+    let plus = tool_at(ui, p, plus_rect, plus_tool, None, true);
     StripOut { select: out_select, close: out_close, right: out_right, context: out_context, plus, rename: out_rename, rename_done: out_rename_done }
 }
 
-impl TabInfo {
-    fn entry_id(&self) -> u64 {
-        match self.entry {
-            Entry::Chat => 0,
-            Entry::Tab(id) => id,
-        }
+fn rename_tab(
+    ui: &mut Ui,
+    p: &Palette,
+    field: egui::Rect,
+    id: egui::Id,
+    tab: egui::Id,
+    rename: &mut crate::terminal::Rename,
+) -> Option<bool> {
+    let fresh = rename.fresh;
+    if fresh {
+        rename.fresh = false;
+        ui.memory_mut(|m| m.request_focus(id));
     }
+    let (enter, esc) = if ui.memory(|m| m.has_focus(id)) {
+        ui.input_mut(|i| (
+            i.consume_key(egui::Modifiers::NONE, egui::Key::Enter),
+            i.consume_key(egui::Modifiers::NONE, egui::Key::Escape),
+        ))
+    } else {
+        (false, false)
+    };
+    let resp = pane_field(ui, p, field, id, &mut rename.text, pane_view::RENAME_TAB, "", space::XS, false, true);
+    if fresh && let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), id) {
+        let n = rename.text.chars().count();
+        state.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(n))));
+        state.store(ui.ctx(), id);
+    }
+    if enter || esc {
+        ui.memory_mut(|m| m.request_focus(tab));
+        Some(enter)
+    } else if !fresh && resp.lost_focus() {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn pane_field(
+    ui: &mut Ui,
+    p: &Palette,
+    rect: egui::Rect,
+    id: egui::Id,
+    value: &mut String,
+    label: &str,
+    hint: &str,
+    pad: f32,
+    invalid: bool,
+    interactive: bool,
+) -> egui::Response {
+    ui.painter().rect_filled(rect, radius::CONTROL, p.faint);
+    if invalid {
+        ui.painter().rect_stroke(rect, radius::CONTROL, egui::Stroke::new(line::HAIRLINE, p.failed), egui::StrokeKind::Inside);
+    }
+    let edit = rect.shrink2(egui::vec2(pad, control::INPUT_PAD_Y));
+    let widget = egui::TextEdit::singleline(value)
+        .id(id).font(ux::font(text::UI)).frame(egui::Frame::NONE).margin(egui::Margin::ZERO)
+        .text_color(p.text).hint_text(egui::RichText::new(hint).color(p.text2))
+        .desired_width(edit.width()).min_size(edit.size()).interactive(interactive);
+    let resp = ui.put(edit, widget).on_hover_text(label);
+    if resp.has_focus() {
+        ux::focus_ring(ui.painter(), rect, p.focus);
+    }
+    resp
 }
 
 /// A toolbar row under the strip, on the content's background (so the active tab joins it)
@@ -1377,4 +1439,51 @@ fn favicon(bytes: &[u8]) -> Option<egui::ColorImage> {
         [img.width() as usize, img.height() as usize],
         img.as_raw(),
     ))
+}
+
+#[cfg(all(test, feature = "desktop"))]
+mod pane_tests {
+    use super::*;
+    use egui::{Event, Key, Modifiers};
+
+    fn key(key: Key) -> Vec<Event> {
+        [true, false].into_iter().map(|pressed| Event::Key {
+            key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE,
+        }).collect()
+    }
+
+    #[test]
+    fn pane_tabs_move_keyboard_focus_then_activate_the_focused_tab() {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::demo_app(&ctx);
+        let thread = yaac_core::demo::threads::orchestrator();
+        let first = app.browsers.insert(&thread);
+        let middle = app.browsers.insert(&thread);
+        let last = app.browsers.insert(&thread);
+        app.browsers.select(&thread, first);
+        let frame = |app: &mut YaacApp, events, focus: Option<u64>| {
+            let mut scope = egui::Id::NULL;
+            let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+                scope = ui.scope_id();
+                if let Some(id) = focus {
+                    ui.memory_mut(|m| m.request_focus(scope.with(("tab", Entry::Tab(id)))));
+                }
+                ux_side::note_input(ui.ctx());
+                let rect = egui::Rect::from_min_size(ui.min_rect().min, egui::vec2(320., STRIP_H));
+                let map = AttentionMap::default();
+                strip_ui(ui, app, &map, &thread, rect);
+            });
+            out.textures_delta.clear();
+            scope
+        };
+        let scope = frame(&mut app, vec![], Some(first));
+        for (key, wanted) in [(Key::ArrowRight, middle), (Key::End, last), (Key::Home, first), (Key::ArrowLeft, last)] {
+            frame(&mut app, self::key(key), None);
+            assert!(ctx.memory(|m| m.has_focus(scope.with(("tab", Entry::Tab(wanted))))), "{key:?}");
+            assert_eq!(app.browsers.areas[&thread].active, first, "navigation alone does not activate a tab");
+        }
+        assert_ne!(app.browsers.areas[&thread].active, last);
+        frame(&mut app, key(Key::Enter), None);
+        assert_eq!(app.browsers.areas[&thread].active, last);
+    }
 }

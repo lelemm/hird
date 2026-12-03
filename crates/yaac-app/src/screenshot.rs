@@ -161,6 +161,8 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     // The side pane (docs/12-files.md#visual-design-of-the-side-pane), with the WPF
     // renderer's fixture: written as <theme>-<width>-<scene>.png.
     ("pane-wide-browser", "pane"),
+    ("pane-wide-browser@hover", "pane"),
+    ("pane-wide-browser@keyboard", "pane"),
     ("pane-wide-servers", "pane"),
     ("pane-wide-empty", "pane"),
     ("pane-wide-files", "pane"),
@@ -174,6 +176,7 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("pane-narrow-files", "pane"),
     ("pane-narrow-diff", "pane"),
     ("pane-narrow-many-tabs", "pane"),
+    ("pane-narrow-many-tabs@scroll", "pane"),
     ("pane-narrow-full-chat", "pane"),
     ("pane-narrow-full-browser", "pane"),
     ("pane-docked-split", "pane"),
@@ -191,6 +194,7 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("term-htop-full", "term"),
     // The terminal panel under the composer (P338).
     ("term-panel-open", "term"),
+    ("term-panel-open@hover", "term"),
     ("term-panel-maximised", "term"),
     ("term-panel-fullchat", "term"),
     ("term-panel-rename", "term"),
@@ -435,6 +439,7 @@ fn setup(app: &mut YaacApp, id: &str) {
         "28@card-menu" => "28",
         "36@usage" => "36",
         "41@keyboard" => "41",
+        _ if id.starts_with("pane-") || id.starts_with("term-") => id.split_once('@').map_or(id, |(base, _)| base),
         other => other,
     };
     // Menus open as from the pointer, except where a scene says the keyboard opened them.
@@ -480,6 +485,19 @@ fn setup(app: &mut YaacApp, id: &str) {
         // The same row menu opened with Shift+F10: the cursor on its first row with the focus
         // ring as well as the fill.
         "41@keyboard" => {}
+        "pane-wide-browser@hover" | "pane-wide-browser@keyboard" => {
+            let key = threads::orchestrator();
+            let tab = &app.browsers.areas[&key].tabs[1];
+            let anchor = yaac_core::pane_view::TabId::Tab(tab.id).anchor(yaac_core::pane_view::TabScope::Pane);
+            let hovered = variant.ends_with("@hover");
+            let state = yaac_core::design::Interaction { hovered, focused: !hovered, ..Default::default() };
+            crate::ux_side::set_forced(vec![(anchor, state)]);
+        }
+        "pane-narrow-many-tabs@scroll" | "term-panel-open@hover" => {
+            let anchor = if variant.starts_with("pane-") { "pane.strip.scrollbar" } else { "terminal.panel.add" };
+            let state = yaac_core::design::Interaction { hovered: true, ..Default::default() };
+            crate::ux_side::set_forced(vec![(anchor.to_owned(), state)]);
+        }
         _ => {}
     }
 }

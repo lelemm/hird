@@ -528,15 +528,6 @@ pub(crate) fn nav(p: &Painter, c: Pos2, d: f32, forward: bool, col: Color32) {
     p.line(vec![pos2(c.x - s * dir * 0.6, c.y - s * 1.4), pos2(c.x + s * dir * 0.8, c.y), pos2(c.x - s * dir * 0.6, c.y + s * 1.4)], stroke(col, w));
 }
 
-/// Plus: a new thread.
-pub(crate) fn plus(p: &Painter, c: Pos2, d: f32, col: Color32) {
-    let p = &soft(p);
-    let w = (d * 0.1).max(1.4);
-    let s = d * 0.34;
-    p.line_segment([pos2(c.x - s, c.y), pos2(c.x + s, c.y)], stroke(col, w));
-    p.line_segment([pos2(c.x, c.y - s), pos2(c.x, c.y + s)], stroke(col, w));
-}
-
 /// The sidebar toggle: a frame with a narrow left column.
 #[allow(dead_code, reason = "retired from the sidebar, strip, dock and title bar by the icon table; the other screens migrate scene by scene")]
 pub(crate) fn sidebar(p: &Painter, c: Pos2, d: f32, col: Color32) {
@@ -623,22 +614,6 @@ pub(crate) fn minimize(p: &Painter, c: Pos2, d: f32, col: Color32) {
     let p = &soft(p);
     let s = d * 0.32;
     p.line_segment([pos2(c.x - s, c.y), pos2(c.x + s, c.y)], stroke(col, (d * 0.08).max(1.1)));
-}
-
-/// Maximize: a square; restore: two overlapping squares.
-pub(crate) fn maximize(p: &Painter, c: Pos2, d: f32, col: Color32, restore: bool) {
-    let p = &soft(p);
-    let w = (d * 0.08).max(1.1);
-    let s = d * 0.56;
-    if restore {
-        let o = d * 0.1;
-        let front = Rect::from_center_size(pos2(c.x - o, c.y + o), Vec2::splat(s * 0.85));
-        p.rect_stroke(front, 1.0, stroke(col, w), egui::StrokeKind::Middle);
-        let back = front.translate(vec2(2.0 * o, -2.0 * o));
-        p.line(vec![pos2(back.left(), front.top()), back.left_top(), back.right_top(), back.right_bottom(), pos2(front.right(), back.bottom())], stroke(col, w));
-    } else {
-        p.rect_stroke(Rect::from_center_size(c, Vec2::splat(s)), 1.0, stroke(col, w), egui::StrokeKind::Middle);
-    }
 }
 
 /// A push pin, tilted: the Pinned section in the strip.
@@ -799,15 +774,6 @@ pub(crate) fn folder_open(p: &Painter, c: Pos2, d: f32, col: Color32) {
         ],
         stroke(col, w),
     );
-}
-
-/// A file's git change: a small rounded square in the mark's colour with its letter
-/// (`M`, `A`, `D`, `R`, `U`, `!`), the icon of a Diff tab.
-pub(crate) fn git_letter(p: &Painter, c: Pos2, d: f32, col: Color32, letter: &str) {
-    let p = &soft(p);
-    let r = Rect::from_center_size(c, Vec2::splat(d * 0.8));
-    p.rect_stroke(r, 3.0, stroke(col, (d * 0.07).max(1.1)), egui::StrokeKind::Inside);
-    p.text(c + vec2(0.0, 0.5), egui::Align2::CENTER_CENTER, letter, crate::theme::bold(d * 0.56), col);
 }
 
 #[cfg(test)]

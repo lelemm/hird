@@ -847,10 +847,8 @@ pub(crate) fn tab_size(ui: &Ui, title: &str, closable: bool) -> Vec2 {
     vec2(w, row::ONE)
 }
 
-/// A tab: a quiet title and a close slot; the selected one takes the content's surface and is
-/// bold. No rule on any side.
-pub(crate) fn paint_tab(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, title: &str, closable: bool) -> Painted {
-    let painter = ui.painter();
+/// The rest, hover, pressed and selected surfaces shared by the sheet and tab strips.
+pub(crate) fn paint_tab_surface(painter: &Painter, p: &Palette, rect: Rect, st: Interaction) {
     let fill = if st.selected {
         Some(p.bg)
     } else if st.pressed {
@@ -863,6 +861,13 @@ pub(crate) fn paint_tab(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, title
     if let Some(f) = fill {
         painter.rect_filled(rect, radius::CONTROL, f);
     }
+}
+
+/// A tab: a quiet title and a close slot; the selected one takes the content's surface and is
+/// bold. No rule on any side.
+pub(crate) fn paint_tab(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, title: &str, closable: bool) -> Painted {
+    let painter = ui.painter();
+    paint_tab_surface(painter, p, rect, st);
     let (t, c) = if st.selected { (BOLD_UI, ink(p, st)) } else { (text::UI, ink2(p, st)) };
     let top = rect.center().y - text::UI.line / 2.0;
     let tr = put(painter, galley(ui, title, font(t), c), rect.left() + row::PAD_X, top, text::UI.line, c);

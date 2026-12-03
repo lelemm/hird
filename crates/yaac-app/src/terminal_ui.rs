@@ -1361,19 +1361,21 @@ pub(crate) fn panel(ui: &mut egui::Ui, app: &mut YaacApp, key: &ThreadKey, rect:
     let strip = Rect::from_min_size(rect.min, vec2(rect.width(), crate::preview_ui::STRIP_H));
     let infos: Vec<_> = panel.tabs.iter().map(|id| crate::preview_ui::terminal_info(app, crate::preview_ui::Entry::Tab(*id), *id)).collect();
     let max = panel.maximised;
-    let close_icon = |pa: &egui::Painter, c: Pos2, d: f32, col: Color32| icons::close(pa, c, d, col);
-    let max_icon = move |pa: &egui::Painter, c: Pos2, d: f32, col: Color32| icons::maximize(pa, c, d, col, max);
+    use yaac_core::pane_view::{TabScope, TabStripView, Tool};
     let close_hover = {
         let keys = app.ui.bindings.label(yaac_core::commands::Cmd::ToggleTerminalPanel);
-        if keys.is_empty() { "Close panel".to_owned() } else { format!("Close panel ({keys})") }
+        let (_, label, _) = Tool::CloseTerminalPanel.view();
+        if keys.is_empty() { label.to_owned() } else { format!("{label} ({keys})") }
     };
-    let right: [crate::preview_ui::StripButton<'_>; 2] = [(&close_hover, &close_icon, false), (if max { "Restore panel" } else { "Maximise panel" }, &max_icon, false)];
+    let right = [(Tool::CloseTerminalPanel, Some(close_hover.as_str())),
+        (if max { Tool::RestoreTerminalPanel } else { Tool::MaximiseTerminalPanel }, None)];
+    let view = TabStripView { scope: TabScope::Terminal, tabs: infos, active: crate::preview_ui::Entry::Tab(panel.active) };
     let mut renaming = app.browsers.terms.renaming.take();
     let rename_entry = renaming.as_ref().filter(|r| panel.tabs.contains(&r.session)).map(|r| crate::preview_ui::Entry::Tab(r.session));
     let out = ui
         .scope_builder(egui::UiBuilder::new().id_salt(("terminal-panel-strip", key)).max_rect(strip), |ui| {
             ui.set_clip_rect(strip.expand2(vec2(0., 1.)));
-            crate::preview_ui::tab_strip(ui, &p, strip, &infos, crate::preview_ui::Entry::Tab(panel.active), None, &right, "New terminal", rename_entry.zip(renaming.as_mut()))
+            crate::preview_ui::tab_strip(ui, &p, strip, &view, None, &right, Tool::NewTerminal, &|_| None, rename_entry.zip(renaming.as_mut()))
         })
         .inner;
     app.browsers.terms.renaming = renaming;
