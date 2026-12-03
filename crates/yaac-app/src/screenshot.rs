@@ -166,6 +166,9 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("pane-wide-servers", "pane"),
     ("pane-wide-empty", "pane"),
     ("pane-wide-files", "pane"),
+    ("pane-wide-files@selected", "pane"),
+    ("pane-wide-files@keyboard", "pane"),
+    ("pane-wide-files@git-hover", "pane"),
     ("pane-wide-diff", "pane"),
     ("pane-wide-many-tabs", "pane"),
     ("pane-wide-full-chat", "pane"),
@@ -492,6 +495,20 @@ fn setup(app: &mut YaacApp, id: &str) {
             let hovered = variant.ends_with("@hover");
             let state = yaac_core::design::Interaction { hovered, focused: !hovered, ..Default::default() };
             crate::ux_side::set_forced(vec![(anchor, state)]);
+        }
+        "pane-wide-files@selected" | "pane-wide-files@keyboard" | "pane-wide-files@git-hover" => {
+            let anchor = match variant {
+                "pane-wide-files@keyboard" => "pane.files.row.src",
+                "pane-wide-files@git-hover" => "pane.files.row.src/app.rs.git",
+                _ => "pane.files.row.src/app.rs",
+            };
+            let state = yaac_core::design::Interaction {
+                selected: variant.ends_with("@selected"),
+                focused: variant.ends_with("@keyboard"),
+                hovered: variant.ends_with("@git-hover"),
+                ..Default::default()
+            };
+            crate::ux_side::set_forced(vec![(anchor.to_owned(), state)]);
         }
         "pane-narrow-many-tabs@scroll" | "term-panel-open@hover" => {
             let anchor = if variant.starts_with("pane-") { "pane.strip.scrollbar" } else { "terminal.panel.add" };
@@ -1403,7 +1420,7 @@ fn bang(app: &mut YaacApp, id: &str, play: &dyn Fn(&mut YaacApp, Scene)) {
 
 /// The side pane on Migrate auth module · orchestrator: New tab, Files, the app.rs diff and
 /// a page; `scene` is `<wide|narrow>-<browser|servers|empty|files|diff|many-tabs|full-chat|full-browser>`.
-fn pane(app: &mut YaacApp, scene: &str) {
+pub(crate) fn pane(app: &mut YaacApp, scene: &str) {
     use crate::file_pane::TabKind;
     use yaac_protocol::{FsTreeEntry, FsTreeEntryKind, FsTreeResult, GitFileStatus, PreviewPort};
     let (width, name) = scene.split_once('-').unwrap_or((scene, ""));

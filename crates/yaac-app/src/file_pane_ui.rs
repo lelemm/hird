@@ -1,16 +1,18 @@
 //! egui presentation of the shared thread worktree pane.
 use crate::{
     app::YaacApp,
-    file_pane::{Document, FileTree, TabKind},
+    file_pane::{Document, TabKind},
     icons,
     theme::{self, Palette, size},
-    widgets,
+    ux, ux_side, widgets,
 };
 use egui::{self, Color32, RichText, Ui};
 use std::{collections::BTreeMap, ops::Range};
 use yaac_code::{DiffLineKind as Kind, DiffRow, DiffView, Highlighted, ScopeClass};
 use yaac_core::{ThreadKey, attachments::DraftRef};
-use yaac_protocol::{FsTreeEntry, FsTreeEntryKind};
+use yaac_core::design::{icon, radius, row, scroll, space, text};
+use yaac_core::pane_view::{self, Tool, TreeRow};
+use crate::preview_ui::pane_tool;
 
 pub(crate) fn draw(ui: &mut Ui, app: &mut YaacApp, key: &ThreadKey, id: u64) {
     let p = app.p;
@@ -28,8 +30,11 @@ pub(crate) fn draw(ui: &mut Ui, app: &mut YaacApp, key: &ThreadKey, id: u64) {
         .data_mut(|d| d.get_temp::<Viewer>(state_id))
         .unwrap_or_default();
     let mut jump = None;
+    let tree_root = ui.scope_id().with("files-tree");
     // Shortcuts while nothing else holds the keyboard, or the viewer does.
-    let free = ui.memory(|m| m.focused().is_none_or(|f| Some(f) == app.preview_ui.file_focus));
+    let free = ui.memory(|m| m.focused().is_none_or(|f| {
+        Some(f) == app.preview_ui.file_focus || kind == TabKind::Files && Some(f) == state.tree_focus
+    }));
     let (mut reload, mut next, mut prev) = (false, false, false);
     if free {
         ui.input_mut(|i| {
@@ -45,14 +50,14 @@ pub(crate) fn draw(ui: &mut Ui, app: &mut YaacApp, key: &ThreadKey, id: u64) {
         match &kind {
             TabKind::Files => {
                 let on = area.tree.show_ignored;
-                if widgets::tool_button(ui, &p, p.bg, if on { "Hide ignored files" } else { "Show ignored files" }, true, on, icons::eye).clicked() {
+                if pane_tool(ui, &p, if on { Tool::HideIgnored } else { Tool::ShowIgnored }, true).clicked() {
                     area.tree.show_ignored = !on;
                 }
-                if widgets::tool_button(ui, &p, p.bg, "Refresh (F5)", true, false, icons::reload).clicked() || reload {
+                if pane_tool(ui, &p, Tool::RefreshTree, true).clicked() || reload {
                     area.tree.refresh();
                     ui.ctx().request_repaint();
                 }
-                if widgets::tool_button(ui, &p, p.bg, "Collapse all", !area.tree.expanded.is_empty(), false, icons::collapse_all).clicked() {
+                if pane_tool(ui, &p, Tool::CollapseTree, !area.tree.expanded.is_empty()).clicked() {
                     area.tree.collapse_all();
                 }
                 reload = false;
@@ -131,7 +136,7 @@ pub(crate) fn draw(ui: &mut Ui, app: &mut YaacApp, key: &ThreadKey, id: u64) {
         return;
     }
     ui.scope_builder(egui::UiBuilder::new().max_rect(rest.shrink2(egui::vec2(0., 2.))), |ui| {
-        body(ui, app, key, &kind, doc, error.as_deref(), &mut state, jump);
+        body(ui, app, key, &kind, doc, error.as_deref(), tree_root, &mut state, jump);
     });
     ui.data_mut(|d| d.insert_temp(state_id, state));
 }
@@ -182,71 +187,15 @@ fn segmented(ui: &mut Ui, p: &Palette, left: &str, right: &str, on_right: bool) 
 }
 
 #[allow(clippy::too_many_arguments)]
-fn body(ui: &mut Ui, app: &mut YaacApp, key: &ThreadKey, kind: &TabKind, doc: Option<std::sync::Arc<Document>>, error: Option<&str>, state: &mut Viewer, jump: Option<usize>) {
+fn body(ui: &mut Ui, app: &mut YaacApp, key: &ThreadKey, kind: &TabKind, doc: Option<std::sync::Arc<Document>>, error: Option<&str>, tree_root: egui::Id, state: &mut Viewer, jump: Option<usize>) {
     let p = app.p;
     if *kind == TabKind::Files {
-        let mut open = None;
-        let mut changes = vec![];
-        let area = app.browsers.areas.get(key).unwrap();
-        let mut rows = Vec::new();
-        flatten(&area.tree, "", 0, &mut rows);
-        let notes: Vec<(String, Color32)> = area
-            .tree
-            .errors
-            .iter()
-            .map(|(path, e)| (format!("{path} {e}"), p.failed))
-            .chain(
-                area.tree
-                    .folders
-                    .values()
-                    .any(|f| f.truncated)
-                    .then(|| ("Listing limited to 5,000 entries per folder.".to_owned(), p.text2)),
-            )
-            .collect();
-        if rows.is_empty() && area.tree.folders.is_empty() && notes.is_empty() {
-            ui.add_space(12.);
-            ui.horizontal(|ui| {
-                ui.add_space(14.);
-                widgets::icon(ui, 14., |pa, c, d| icons::spinner(pa, c, d, p.text2));
-                ui.label(widgets::secondary("Loading files…", &p));
-            });
-            return;
-        }
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show_rows(ui, ROW_H, rows.len() + notes.len(), |ui, range| {
-                ui.spacing_mut().item_spacing.y = 0.;
-                for i in range {
-                    if let Some(row) = rows.get(i) {
-                        tree_row(ui, &p, &area.tree, row, state, &mut changes, &mut open);
-                    } else if let Some((text, color)) = notes.get(i - rows.len()) {
-                        ui.add_sized([ui.available_width(), ROW_H], egui::Label::new(RichText::new(text).font(theme::ui(size::SMALL)).color(*color)).truncate());
-                    }
-                }
-            });
-        for (path, on) in changes {
-            app.browsers.areas.get_mut(key).unwrap().tree.expand(&path, on);
-            ui.ctx().request_repaint();
-        }
-        if let Some((kind, duplicate)) = open {
-            let _ = app
-                .browsers
-                .open_file_tab(&mut app.client, key, kind, duplicate);
-            ui.ctx().request_repaint();
-        }
+        file_tree(ui, app, key, tree_root, state);
     } else if let Some(e) = error {
-        ui.add_space(12.);
-        ui.horizontal(|ui| {
-            ui.add_space(14.);
-            ui.colored_label(p.failed, e);
-        });
+        empty_document(ui, &p, "pane.document.error", e, false, true);
     } else if let Some(doc) = doc {
         if let Document::Notice(s) = doc.as_ref() {
-            ui.add_space(12.);
-            ui.horizontal(|ui| {
-                ui.add_space(14.);
-                ui.label(widgets::secondary(s.clone(), &p));
-            });
+            empty_document(ui, &p, "pane.document.empty", s, false, false);
         } else {
             let path = kind.path().unwrap();
             app.preview_ui.file_focus = Some(ui.scope_id().with(("selection", path)));
@@ -289,126 +238,241 @@ fn body(ui: &mut Ui, app: &mut YaacApp, key: &ThreadKey, kind: &TabKind, doc: Op
             }
         }
     } else {
-        ui.add_space(12.);
-        ui.horizontal(|ui| {
-            ui.add_space(14.);
-            widgets::icon(ui, 14., |pa, c, d| icons::spinner(pa, c, d, p.text2));
-            ui.label(widgets::secondary("Loading…", &p));
+        empty_document(ui, &p, "pane.document.empty", pane_view::LOADING, true, false);
+    }
+}
+
+const TREE_SCROLL: &str = "pane.files.scrollbar";
+
+fn tree_row_id(root: egui::Id, path: &str) -> egui::Id {
+    root.with(path)
+}
+
+enum TreeAction {
+    Expand(String, bool),
+    Open(TabKind, bool),
+}
+
+fn tree_navigation(ui: &Ui, root: egui::Id, rows: &[TreeRow]) -> (Option<usize>, Option<TreeAction>) {
+    let Some(i) = rows.iter().position(|r| ui.memory(|m| m.has_focus(tree_row_id(root, &r.path)))) else {
+        return (None, None);
+    };
+    let r = &rows[i];
+    let key = ui.input_mut(|input| {
+        [egui::Key::ArrowUp, egui::Key::ArrowDown, egui::Key::Home, egui::Key::End, egui::Key::ArrowRight, egui::Key::ArrowLeft]
+            .into_iter().find(|key| input.consume_key(egui::Modifiers::NONE, *key))
+    });
+    let mut action = None;
+    let target = match key {
+        Some(egui::Key::ArrowUp) => i.saturating_sub(1),
+        Some(egui::Key::ArrowDown) => (i + 1).min(rows.len() - 1),
+        Some(egui::Key::Home) => 0,
+        Some(egui::Key::End) => rows.len() - 1,
+        Some(egui::Key::ArrowRight) if r.expanded && rows.get(i + 1).is_some_and(|child| child.parent == r.path) => i + 1,
+        Some(egui::Key::ArrowRight) if r.expandable && !r.expanded => {
+            action = Some(TreeAction::Expand(r.path.clone(), true));
+            i
+        }
+        Some(egui::Key::ArrowLeft) if r.expanded => {
+            action = Some(TreeAction::Expand(r.path.clone(), false));
+            i
+        }
+        Some(egui::Key::ArrowLeft) => rows[..i].iter().rposition(|parent| parent.path == r.parent).unwrap_or(i),
+        _ => i,
+    };
+    if key.is_some() {
+        ui.memory_mut(|m| {
+            m.move_focus(egui::FocusDirection::None);
+            if target != i {
+                m.request_focus(tree_row_id(root, &rows[target].path));
+            }
         });
     }
+    (key.map(|_| target), action)
 }
 
-const ROW_H: f32 = 24.;
-const INDENT: f32 = 16.;
-
-struct TreeRow<'a> {
-    depth: usize,
-    path: String,
-    entry: &'a FsTreeEntry,
-}
-
-/// The visible rows: folders first then files (as listed), expanded folders' children under
-/// them, ignored entries only when shown.
-fn flatten<'a>(tree: &'a FileTree, dir: &str, depth: usize, out: &mut Vec<TreeRow<'a>>) {
-    let Some(f) = tree.folders.get(dir) else {
-        return;
-    };
-    for e in &f.entries {
-        if e.ignored && !tree.show_ignored {
-            continue;
-        }
-        let path = if dir.is_empty() {
-            e.name.clone()
-        } else {
-            format!("{dir}/{}", e.name)
-        };
-        let open = e.kind == FsTreeEntryKind::Dir && tree.expanded.contains(&path);
-        out.push(TreeRow { depth, path: path.clone(), entry: e });
-        if open {
-            flatten(tree, &path, depth + 1, out);
-        }
-    }
-}
-
-/// One tree row: a closed or open folder, or a file; the name; the git mark after it (a
-/// click on the mark opens the Diff tab) or a folder's change dot.
-fn tree_row(
-    ui: &mut Ui,
-    p: &Palette,
-    tree: &FileTree,
-    row: &TreeRow<'_>,
-    state: &mut Viewer,
-    changes: &mut Vec<(String, bool)>,
-    open: &mut Option<(TabKind, bool)>,
-) {
-    let e = row.entry;
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW_H), egui::Sense::click());
-    let row_rect = rect.shrink2(egui::vec2(4., 1.));
-    let selected = state.selected.as_deref() == Some(row.path.as_str());
-    if selected {
-        ui.painter().rect_filled(row_rect, 4., p.selected);
-    } else if resp.hovered() {
-        ui.painter().rect_filled(row_rect, 4., widgets::hover_fill(p, p.bg));
-    }
-    if resp.has_focus() {
-        ui.painter().rect_stroke(row_rect, 4., egui::Stroke::new(2., p.focus), egui::StrokeKind::Inside);
-    }
-    let ink = if e.ignored { p.unavailable } else { p.text };
-    let icon_ink = if e.ignored { p.unavailable } else { p.text2 };
-    let x = rect.left() + 14. + row.depth as f32 * INDENT;
-    let c = egui::pos2(x + 8., rect.center().y);
-    let dir = e.kind == FsTreeEntryKind::Dir;
-    let expanded = dir && tree.expanded.contains(&row.path);
-    if expanded {
-        icons::folder_open(ui.painter(), c, 17., icon_ink);
-    } else if dir {
-        icons::folder(ui.painter(), c, 17., icon_ink);
-    } else {
-        icons::file(ui.painter(), c, 16., icon_ink, false);
-    }
-    let mark = e.git.as_ref().map(|g| (g, crate::preview_ui::git_color(p, g)));
-    let mark_w = if mark.is_some() || e.changed { 22. } else { 0. };
-    let name_x = x + 24.;
-    let font = theme::ui(size::UI);
-    let g = widgets::elided(ui, &e.name, &font, ink, (rect.right() - 8. - mark_w - name_x).max(10.));
-    let name_w = g.size().x;
-    ui.painter().galley(egui::pos2(name_x, rect.center().y - g.size().y / 2.), g, ink);
-    let mut on_mark = false;
-    if let Some((g, col)) = mark {
-        let r = egui::Rect::from_center_size(egui::pos2(name_x + name_w + 14., rect.center().y), egui::vec2(18., 18.));
-        let m = ui.interact(r, resp.id.with("mark"), egui::Sense::click()).on_hover_text("Show the diff");
-        if m.hovered() {
-            ui.painter().rect_filled(r, 4., widgets::hover_fill(p, p.bg));
-        }
-        ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, g.as_str(), theme::bold(size::SMALL), col);
-        if m.clicked() || m.middle_clicked() {
-            *open = Some((TabKind::Diff(row.path.clone()), m.middle_clicked()));
-            state.selected = Some(row.path.clone());
-            on_mark = true;
-        }
-    } else if e.changed {
-        ui.painter().circle_filled(egui::pos2(name_x + name_w + 10., rect.center().y), 3., p.git_modified);
-    }
-    if on_mark {
+fn file_tree(ui: &mut Ui, app: &mut YaacApp, key: &ThreadKey, root: egui::Id, state: &mut Viewer) {
+    let p = app.p;
+    let area = &app.browsers.areas[key];
+    let tree = &area.tree;
+    let rows = pane_view::worktree_rows(&tree.folders, &tree.expanded, tree.show_ignored);
+    let notes: Vec<_> = tree.errors.iter()
+        .map(|(path, error)| (format!("{path} {error}"), p.failed))
+        .chain(tree.folders.values().any(|f| f.truncated).then(|| (pane_view::TREE_LIMIT.to_owned(), p.text2)))
+        .collect();
+    if rows.is_empty() && notes.is_empty() {
+        let loading = tree.folders.is_empty();
+        let label = if loading { pane_view::LOADING_FILES } else { pane_view::NO_FILES };
+        empty_document(ui, &p, "pane.files.empty", label, loading, false);
         return;
     }
-    if resp.clicked() || resp.middle_clicked() {
-        state.selected = Some(row.path.clone());
-        if dir {
-            if resp.clicked() {
-                changes.push((row.path.clone(), !expanded));
+    let (reveal, mut action) = tree_navigation(ui, root, &rows);
+    let outer = ui.available_rect_before_wrap();
+    let mut list = outer.with_max_x(outer.right() - scroll::GUTTER);
+    list.min.y += space::XS;
+    let mut scroll = egui::ScrollArea::vertical().id_salt(root)
+        .animated(false).auto_shrink([false, false])
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
+    if let Some(offset) = ux_side::take_scroll(ui.ctx(), TREE_SCROLL) {
+        scroll = scroll.vertical_scroll_offset(offset);
+    }
+    if let Some(i) = reveal {
+        let top = i as f32 * row::ONE;
+        let bottom = top + row::ONE;
+        if top < state.tree_scroll {
+            scroll = scroll.vertical_scroll_offset(top);
+        } else if bottom > state.tree_scroll + list.height() {
+            scroll = scroll.vertical_scroll_offset(bottom - list.height());
+        }
+    }
+    let response = ui.scope_builder(egui::UiBuilder::new().max_rect(list), |ui| {
+        ui.set_clip_rect(ui.clip_rect().intersect(list));
+        ui.spacing_mut().item_spacing.y = 0.;
+        scroll.show_rows(ui, row::ONE, rows.len() + notes.len(), |ui, range| {
+            ui.spacing_mut().item_spacing.y = 0.;
+            for i in range {
+                if let Some(item) = rows.get(i) {
+                    if let Some(clicked) = tree_row(ui, &p, root, item, state) {
+                        action = Some(clicked);
+                    }
+                } else if let Some((label, ink)) = notes.get(i - rows.len()) {
+                    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), row::ONE), egui::Sense::hover());
+                    let text = ux_side::elided(ui, label, &ux::font(text::CAPTION), *ink, rect.width() - space::L * 2.);
+                    ux_side::put(ui.painter(), text, rect.left() + space::L, rect.top(), row::ONE, *ink);
+                }
             }
-        } else {
-            *open = Some((TabKind::File(row.path.clone()), resp.middle_clicked()));
+        })
+    }).inner;
+    state.tree_scroll = response.state.clamped_offset().y;
+    state.tree_focus = ui.memory(|m| m.focused()).filter(|focus| {
+        rows.iter().any(|r| {
+            let id = tree_row_id(root, &r.path);
+            *focus == id || *focus == id.with("git")
+        })
+    });
+    ux_side::scrollbar(ui, &p, outer.with_min_y(list.top()), &response, TREE_SCROLL);
+    match action {
+        Some(TreeAction::Expand(path, on)) => app.browsers.areas.get_mut(key).unwrap().tree.expand(&path, on),
+        Some(TreeAction::Open(kind, duplicate)) => {
+            let _ = app.browsers.open_file_tab(&mut app.client, key, kind, duplicate);
         }
+        None => return,
     }
-    resp.on_hover_text(&row.path);
+    ui.ctx().request_repaint();
+}
+
+fn tree_row(ui: &mut Ui, p: &Palette, root: egui::Id, item: &TreeRow, state: &mut Viewer) -> Option<TreeAction> {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), row::ONE), egui::Sense::hover());
+    let rect = rect.shrink2(egui::vec2(row::INSET, 0.));
+    let id = tree_row_id(root, &item.path);
+    let anchor = item.anchor();
+    let git_hit = rect.with_min_x(rect.right() - row::ICON_HIT);
+    let hit = if item.git.is_some() { rect.with_max_x(git_hit.left()) } else { rect };
+    let live = !item.is_folder() || item.expandable;
+    let sense = if live { egui::Sense::click() } else { egui::Sense::focusable_noninteractive() };
+    let response = ui.interact(hit, id, sense);
+    #[cfg(feature = "desktop")]
+    ui.ctx().accesskit_node_builder(id, |node| {
+        node.set_role(egui::Role::TreeItem);
+        node.set_label(&item.name);
+        node.set_level(item.depth + 1);
+        if item.expandable {
+            node.set_expanded(item.expanded);
+        }
+        if !item.is_folder() {
+            node.set_selected(state.selected.as_deref() == Some(&item.path));
+        }
+    });
+    let mark = item.git.as_ref().map(|_| ui.interact(git_hit, id.with("git"), egui::Sense::click()));
+    let mut st = ux::interaction(&response);
+    st.focused &= ux_side::last_input_was_key(ui.ctx());
+    st.hovered |= mark.as_ref().is_some_and(egui::Response::contains_pointer);
+    st.selected = !item.is_folder() && state.selected.as_deref() == Some(item.path.as_str());
+    let st = ux_side::or(st, ux_side::forced(&anchor));
+    if let Some(fill) = if st.selected { Some(p.selected) } else if st.pressed { Some(p.pressed) } else if st.hovered { Some(p.hover) } else { None } {
+        ui.painter().rect_filled(rect, radius::CONTROL, fill);
+    }
+    let x = rect.left() + row::PAD_X + item.depth as f32 * row::INDENT;
+    let (glyph, glyph_ink) = if item.expanded { (icon::FOLDER_OPEN, p.text) }
+        else if item.is_folder() { (icon::FOLDER, p.text2) } else { (icon::FILE, p.text2) };
+    let ink = if item.ignored { p.unavailable } else { p.text };
+    let name_x = x + row::SLOT + row::GAP;
+    let name_right = if item.git.is_some() || item.descendants_changed { git_hit.left() } else { rect.right() - row::PAD_X };
+    let mut name = None;
+    if name_x < name_right {
+        ux::glyph(ui.painter(), egui::pos2(x + row::SLOT / 2., rect.center().y), row::ICON, glyph,
+            if item.ignored { p.unavailable } else { glyph_ink });
+        let g = ux_side::elided(ui, &item.name, &ux::font(text::UI), ink, name_right - name_x);
+        name = Some(ux_side::put(ui.painter(), g, name_x, rect.top(), row::ONE, ink));
+    }
+    if st.focused {
+        ux::focus_ring(ui.painter(), rect, p.focus);
+    }
+    ux_side::record_visible(ui, anchor.clone(), ux::Painted { visual: rect, hit, text: name });
+
+    if let Some((status, mark)) = item.git.as_ref().zip(mark) {
+        let anchor = format!("{anchor}.git");
+        let mut git_state = ux::interaction(&mark);
+        git_state.focused &= ux_side::last_input_was_key(ui.ctx());
+        let git_state = ux_side::or(git_state, ux_side::forced(&anchor));
+        if git_state.hovered || git_state.pressed {
+            ui.painter().rect_filled(git_hit, radius::CONTROL, p.pressed);
+        }
+        let ink = crate::preview_ui::git_color(p, status);
+        let g = ux_side::galley(ui, status.as_str(), ux::font(text::CAPTION), ink);
+        let label = ux_side::put(ui.painter(), g.clone(), git_hit.center().x - g.size().x / 2., git_hit.top(), row::ONE, ink);
+        if git_state.focused {
+            ux::focus_ring(ui.painter(), git_hit, p.focus);
+        }
+        let tip = pane_view::git_mark_tooltip(status);
+        mark.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &tip));
+        let mark = mark.on_hover_text(tip);
+        ux_side::record_visible(ui, anchor, ux::Painted { visual: git_hit, hit: git_hit, text: Some(label) });
+        if mark.clicked() || mark.middle_clicked() {
+            state.selected = Some(item.path.clone());
+            return Some(TreeAction::Open(TabKind::Diff(item.path.clone()), mark.middle_clicked()));
+        }
+    } else if item.descendants_changed {
+        ui.painter().circle_filled(git_hit.center(), row::UNREAD_DOT / 2., p.git_modified);
+    }
+    let response = response.on_hover_text(&item.path);
+    if item.is_folder() {
+        (response.clicked() && item.expandable).then(|| TreeAction::Expand(item.path.clone(), !item.expanded))
+    } else if response.clicked() || response.middle_clicked() {
+        state.selected = Some(item.path.clone());
+        Some(TreeAction::Open(TabKind::File(item.path.clone()), response.middle_clicked()))
+    } else {
+        None
+    }
+}
+
+fn empty_document(ui: &mut Ui, p: &Palette, id: &str, label: &str, loading: bool, error: bool) {
+    ui.add_space(space::M);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), row::ONE), egui::Sense::hover());
+    let left = rect.left() + space::L;
+    let ink = if error { p.failed } else { p.text2 };
+    let x = if loading || error {
+        let c = egui::pos2(left + row::SLOT / 2., rect.center().y);
+        if loading {
+            icons::spinner(ui.painter(), c, row::ICON, ink);
+        } else {
+            ux::glyph(ui.painter(), c, row::ICON, icon::WARNING, ink);
+        }
+        left + row::SLOT + row::GAP
+    } else {
+        left
+    };
+    let g = ux_side::elided(ui, label, &ux::font(text::UI), ink, (rect.right() - x - space::L).max(0.));
+    let text = ux_side::put(ui.painter(), g, x, rect.top(), row::ONE, ink);
+    ux_side::record_visible(ui, id, crate::anchors::Anchor { visual: rect, hit: None, text: Some(text) });
 }
 
 #[derive(Default, Clone)]
 struct Viewer {
     /// The tree's selected row (the last one clicked).
     selected: Option<String>,
+    tree_scroll: f32,
+    tree_focus: Option<egui::Id>,
     change: Option<usize>,
     // Original folded row -> number of extra displayed rows.
     expanded: BTreeMap<usize, usize>,
@@ -792,6 +856,60 @@ fn viewer(
 mod tests {
     use super::*;
     use egui::{Event, Key, Modifiers, PointerButton, Pos2};
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn pane_files_keyboard_expands_moves_and_opens_a_file_or_diff() {
+        for git in [false, true] {
+            let ctx = egui::Context::default();
+            let mut app = crate::app::tests::demo_app(&ctx);
+            crate::screenshot::pane(&mut app, "wide-files");
+            let thread = yaac_core::demo::threads::orchestrator();
+            let root = egui::Id::unique("test-files-tree");
+            app.browsers.areas.get_mut(&thread).unwrap().tree.collapse_all();
+            let selected = app.browsers.areas[&thread].active;
+            let mut state = Viewer::default();
+            let mut frame = |app: &mut YaacApp, key: Option<Key>, focus: Option<egui::Id>| {
+                let events = key.map_or_else(Vec::new, |key| [true, false].into_iter().map(|pressed| Event::Key {
+                    key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE,
+                }).collect());
+                let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+                    if let Some(id) = focus {
+                        ui.memory_mut(|m| m.request_focus(id));
+                    }
+                    ux_side::note_input(ui.ctx());
+                    file_tree(ui, app, &thread, root, &mut state);
+                });
+                out.textures_delta.clear();
+            };
+            let folder = tree_row_id(root, "src");
+            let child = tree_row_id(root, "src/app.rs");
+            frame(&mut app, None, Some(folder));
+            assert!(!app.browsers.areas[&thread].tree.expanded.contains("src"));
+            frame(&mut app, Some(Key::ArrowRight), None);
+            assert!(app.browsers.areas[&thread].tree.expanded.contains("src"));
+            frame(&mut app, Some(Key::ArrowRight), None);
+            assert!(ctx.memory(|m| m.has_focus(child)));
+            frame(&mut app, Some(Key::ArrowLeft), None);
+            assert!(ctx.memory(|m| m.has_focus(folder)));
+            frame(&mut app, Some(Key::Space), None);
+            assert!(!app.browsers.areas[&thread].tree.expanded.contains("src"));
+            frame(&mut app, Some(Key::ArrowRight), None);
+            frame(&mut app, Some(Key::ArrowDown), None);
+            assert!(ctx.memory(|m| m.has_focus(child)));
+            if git {
+                frame(&mut app, None, Some(child.with("git")));
+            }
+            assert_eq!(app.browsers.areas[&thread].active, selected);
+            let kind = if git { TabKind::Diff("src/app.rs".into()) } else { TabKind::File("src/app.rs".into()) };
+            // The fixture already has a diff tab, so the Git mark must select it. The file
+            // path must instead open a new tab.
+            frame(&mut app, Some(Key::Enter), None);
+            let area = &app.browsers.areas[&thread];
+            assert_ne!(area.active, selected);
+            assert!(area.tabs.iter().any(|tab| tab.id == area.active && tab.kind == kind));
+        }
+    }
 
     #[test]
     fn drag_then_shortcut_in_virtual_file_view_adds_exact_selection() {

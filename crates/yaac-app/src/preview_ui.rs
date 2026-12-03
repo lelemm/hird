@@ -136,7 +136,7 @@ impl crate::preview_agent::Driver for Renderer {
 /// The tab strip's height (docs/12-files.md#tab-strip).
 pub(crate) const STRIP_H: f32 = shell::TITLEBAR;
 /// A toolbar's height under the strip.
-pub(crate) const BAR_H: f32 = 36.;
+pub(crate) const BAR_H: f32 = shell::TITLEBAR;
 const TAB_MIN: f32 = 110.;
 const TAB_MAX: f32 = 200.;
 /// The chat column's minimum width beside the pane (P314), and the pane's.
@@ -694,7 +694,7 @@ fn tab_focus(ui: &Ui, tabs: &[TabView], renaming: bool) -> Option<usize> {
     let current = tabs.iter().position(|tab| ui.memory(|m| m.has_focus(scope.with(("tab", tab.id)))))?;
     let next = ui.input_mut(|input| {
         let mut take = |key| input.consume_key(egui::Modifiers::NONE, key);
-        if take(egui::Key::ArrowLeft) {
+        Some(if take(egui::Key::ArrowLeft) {
             current.checked_sub(1).unwrap_or(tabs.len() - 1)
         } else if take(egui::Key::ArrowRight) {
             (current + 1) % tabs.len()
@@ -703,13 +703,16 @@ fn tab_focus(ui: &Ui, tabs: &[TabView], renaming: bool) -> Option<usize> {
         } else if take(egui::Key::End) {
             tabs.len() - 1
         } else {
-            current
-        }
+            return None;
+        })
     });
-    if next != current {
-        ui.memory_mut(|m| m.request_focus(scope.with(("tab", tabs[next].id))));
+    if let Some(next) = next {
+        ui.memory_mut(|m| {
+            m.move_focus(egui::FocusDirection::None);
+            m.request_focus(scope.with(("tab", tabs[next].id)));
+        });
     }
-    Some(next)
+    Some(next.unwrap_or(current))
 }
 
 /// Shared by the side pane and the terminal panel.
@@ -1011,21 +1014,18 @@ pub(crate) fn pane_field(
     resp
 }
 
-/// A toolbar row under the strip, on the content's background (so the active tab joins it)
-/// with a rule under it; one line, never wrapping. Returns what `add` returned and the rest.
+/// A toolbar row on the content's background. Returns what `add` returned and the rest.
 pub(crate) fn toolbar<R>(ui: &mut egui::Ui, p: &Palette, add: impl FnOnce(&mut egui::Ui) -> R) -> (R, egui::Rect) {
     let all = ui.max_rect();
     let bar = egui::Rect::from_min_size(all.min, egui::vec2(all.width(), BAR_H));
     ui.painter().rect_filled(bar, 0., p.bg);
-    let y = ui.painter().round_to_pixel_center(bar.bottom() - 0.5);
-    ui.painter().hline(bar.x_range(), y, egui::Stroke::new(1., p.border));
     let inner = ui
         .scope_builder(
             egui::UiBuilder::new()
-                .max_rect(bar.shrink2(egui::vec2(6., 0.)))
+                .max_rect(bar.shrink2(egui::vec2(space::S, 0.)))
                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
             |ui| {
-                ui.spacing_mut().item_spacing.x = 2.;
+                ui.spacing_mut().item_spacing.x = space::XS;
                 add(ui)
             },
         )
