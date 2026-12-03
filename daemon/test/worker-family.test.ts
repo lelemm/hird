@@ -367,6 +367,69 @@ test("a running, waiting, or user-blocked member invalidates an idle family revi
   }
 });
 
+test("legacy archive, restore and both deletes refuse work before calling the harness even without negotiated family support", async (t) => {
+  const home = tmpHome("yaac-legacy-retention-");
+  const daemon = await startDaemon(home);
+  // The same initialize as a 1083 hub reaches the legacy methods.
+  const host = await client(daemon);
+  t.after(async () => {
+    await host.close();
+    await daemon.stop("test");
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+  const fixture = async (input: string) => {
+    const started = await startThread(host, input);
+    return { ...started, runtime: daemon.core.thread(started.threadId)! };
+  };
+  const running = await fixture("/fake ask The running fixture can wait here. | Continue");
+  await until(() => running.runtime.pendingRequestCount() === 1, "the running fixture to be created");
+  const request = [...running.runtime.requests.values()][0]!;
+  running.runtime.requests.clear(); // Isolate the running-turn gate from the pending-request gate.
+  assert.ok(running.runtime.activeTurn);
+  const waiting = await fixture("/fake say The waiting fixture was idle.");
+  await host.request("thread/subscribe", { threadId: waiting.threadId });
+  await waitTurnDone(host, waiting.threadId, waiting.turnId);
+  await host.request("thread/unsubscribe", { threadId: waiting.threadId });
+  waiting.runtime.waiting.add("fixture-waiting-worker");
+  const question = await fixture("/fake ask Preserve this question? | Yes | No");
+  const approval = await fixture("/fake approve echo preserve-this-approval");
+  await until(() => question.runtime.pendingRequestCount() === 1 && approval.runtime.pendingRequestCount() === 1,
+    "the question and approval to be journaled");
+
+  const effects: string[] = [];
+  const harness = fakeOf(daemon);
+  const archive = harness.archive.bind(harness);
+  const restore = harness.unarchive.bind(harness);
+  const remove = harness.remove.bind(harness);
+  harness.archive = async (native) => { effects.push(`archive:${native}`); await archive(native); };
+  harness.unarchive = async (native) => { effects.push(`restore:${native}`); await restore(native); };
+  harness.remove = async (native) => { effects.push(`delete:${native}`); await remove(native); };
+  try {
+    for (const [thread, code] of [[running, "turn_in_progress"], [waiting, "worker_waiting"],
+      [question, "awaiting_user"], [approval, "awaiting_user"]] as const) {
+      const common = { threadId: thread.threadId };
+      assert.equal(thread.runtime.record.archived ?? false, false);
+      await assert.rejects(host.request("thread/archive", { ...common, opId: opId() }), { code });
+      assert.equal(thread.runtime.record.archived ?? false, false);
+      // Set up a separately archived session to prove Restore does not change
+      // it when work arrived after the archive.
+      thread.runtime.record.archived = true;
+      await assert.rejects(host.request("thread/unarchive", { ...common, opId: opId() }), { code });
+      assert.equal(thread.runtime.record.archived, true);
+      thread.runtime.record.archived = false;
+      for (const alsoInHarness of [false, true]) {
+        await assert.rejects(host.request("thread/delete", { ...common, opId: opId(), alsoInHarness }), { code });
+        assert.equal(daemon.core.thread(thread.threadId), thread.runtime);
+      }
+    }
+    assert.equal(question.runtime.pendingRequestCount(), 1);
+    assert.equal(approval.runtime.pendingRequestCount(), 1);
+    assert.deepEqual(effects, []);
+  } finally {
+    running.runtime.requests.set(request.requestId, request);
+  }
+});
+
 test("a lost native acknowledgement reconciles from the target journal without another invocation", async (t) => {
   const home = tmpHome("yaac-retention-journal-");
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));

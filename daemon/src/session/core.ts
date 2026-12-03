@@ -426,6 +426,7 @@ export class Core {
   mesh: CoreMeshHooks | null = null;
   private threads = new Map<string, ThreadRuntime>();
   private readonly retentionAdmissions = new Map<string, number>();
+  private readonly legacyRetention = new Set<string>();
   private readonly questionWaiters = new Map<RequestRecord, (answer: RequestResponse | null) => void>();
   private byNative = new NativeIndex();
   /** Harness sub-agents (D151) of each parent, by `nativeKey(instance, parent native)`: thread ids. */
@@ -4311,7 +4312,7 @@ export class Core {
 
   retentionFencesThread(threadId: string): boolean {
     const address = this.mesh?.addressOf?.(threadId);
-    return !!address && this.retention.fenced(address);
+    return this.legacyRetention.has(threadId) || (!!address && this.retention.fenced(address));
   }
 
   async admitRetentionWork<T>(threadId: string, work: () => Promise<T>): Promise<T> {
@@ -4326,6 +4327,45 @@ export class Core {
     }
   }
 
+  private retentionWorkBlockers(rt: ThreadRuntime, unsettledSenders: ReadonlySet<string>): Array<{ code: string; detail: string }> {
+    const blockers: Array<{ code: string; detail: string }> = [];
+    if ([...rt.requests.values()].some((request) => ["pending", "submitted", "outcomeUnknown"].includes(request.state))
+      || this.channels.threadHasPending(rt.id)) {
+      blockers.push({ code: "awaiting_user", detail: "This thread has a request waiting for you or still being settled." });
+    }
+    if (rt.waiting.size) blockers.push({ code: "worker_waiting", detail: "This thread is waiting for another agent." });
+    if (rt.activeTurn || rt.expectTurn || rt.dispatching || rt.claimed || rt.compactDriver) {
+      blockers.push({ code: "turn_in_progress", detail: "This thread is running." });
+    }
+    if (rt.queue.length || rt.userQueue.length) blockers.push({ code: "queued_work", detail: "This thread has queued work." });
+    const meshReason = this.mesh?.retentionBlocker?.(rt, unsettledSenders);
+    if (meshReason) blockers.push({ code: "queued_work", detail: meshReason });
+    return blockers;
+  }
+
+  private assertRetentionWorkSettled(rt: ThreadRuntime): void {
+    const unsettled = this.mesh?.retentionUnsettledSenders?.() ?? new Set<string>();
+    const blocker = this.retentionWorkBlockers(rt, unsettled)[0];
+    if (blocker) throw notActed(blocker.code, blocker.detail);
+  }
+
+  private async withLegacyRetention<T>(rt: ThreadRuntime, work: () => Promise<T>): Promise<T> {
+    if (this.retentionFencesThread(rt.id) || (this.retentionAdmissions.get(rt.id) ?? 0) > 1) {
+      throw notActed("thread_in_use", "This thread is already being changed.");
+    }
+    this.assertRetentionWorkSettled(rt);
+    this.legacyRetention.add(rt.id);
+    try {
+      return await work();
+    } finally {
+      this.legacyRetention.delete(rt.id);
+      if (!rt.deleted) {
+        this.pump(rt);
+        this.mesh?.holdReleased?.(rt);
+      }
+    }
+  }
+
   private familyArchiveHooks(): FamilyArchiveHooks {
     return {
       home: this.opts.home,
@@ -4336,7 +4376,7 @@ export class Core {
       },
       isOpen: (address) => {
         const id = address.slice(address.indexOf("/") + 1);
-        return this.retentionAdmissions.has(id) || [...this.clients].some((client) => client.isSubscribed?.(id));
+        return this.legacyRetention.has(id) || this.retentionAdmissions.has(id) || [...this.clients].some((client) => client.isSubscribed?.(id));
       },
       publish: (member) => {
         const rt = this.thread(member.address.slice(member.address.indexOf("/") + 1));
@@ -4478,15 +4518,7 @@ export class Core {
           blockers: [],
         };
         const protect = (code: string, detail: string) => member.blockers.push({ address: memberAddress, code, detail });
-        if (current?.pendingRequestCount() || (current && this.channels.threadHasPending(current.id))) {
-          protect("awaiting_user", "This worker has a request waiting for you.");
-        }
-        if (current?.waiting.size) protect("worker_waiting", "This worker is waiting for another agent.");
-        if (current?.activeTurn || current?.dispatching || current?.claimed || current?.compactDriver
-          || info.subagent?.status === "running") {
-          protect("turn_in_progress", "This worker is running.");
-        }
-        if (current?.queue.length || current?.userQueue.length) protect("queued_work", "This worker has queued work.");
+        if (info.subagent?.status === "running") protect("turn_in_progress", "This worker is running in its harness.");
         if (current) locals.set(memberAddress, current);
         if (openReason) protect("native_view", openReason);
         if (!canChange && info.archived !== (p.action === "archive")) {
@@ -4503,8 +4535,11 @@ export class Core {
     // and outgoing relay state, without scanning the journal once per member.
     const unsettledSenders = mesh.retentionUnsettledSenders();
     for (const [address, runtime] of locals) {
-      const reason = mesh.retentionBlocker(runtime, unsettledSenders);
-      if (reason) members.get(address)!.blockers.push({ address, code: "queued_work", detail: reason });
+      const member = members.get(address)!;
+      member.blockers = [
+        ...this.retentionWorkBlockers(runtime, unsettledSenders).map((blocker) => ({ address, ...blocker })),
+        ...member.blockers,
+      ];
     }
     result.members = [...members.values()].sort((a, b) => a.address.localeCompare(b.address));
     result.remoteBranches.sort((a, b) => a.worker.localeCompare(b.worker));
@@ -4543,14 +4578,17 @@ export class Core {
     await this.ops.run("thread/archive", p.opId, async () => {
       const rt = this.findThread(p.threadId);
       if (!rt || rt.deleted) throw notActed("thread_not_found", `no thread ${String(p.threadId)}`);
-      await this.requireArchiveSingleton(rt, "archive");
-      const provider = await this.gated(rt, "threadArchive", "archive");
-      await provider.archive!(rt.record.native);
-      rt.record.archived = true;
-      rt.record.userArchived = true;
-      rt.saveRecord();
-      this.updateIndex(rt);
-      return {};
+      return this.withLegacyRetention(rt, async () => {
+        await this.requireRetentionSingleton(rt, "archive");
+        const provider = await this.gated(rt, "threadArchive", "archive");
+        this.assertRetentionWorkSettled(rt);
+        await provider.archive!(rt.record.native);
+        rt.record.archived = true;
+        rt.record.userArchived = true;
+        rt.saveRecord();
+        this.updateIndex(rt);
+        return {};
+      });
     });
   }
 
@@ -4559,29 +4597,37 @@ export class Core {
     await this.ops.run("thread/unarchive", p.opId, async () => {
       const rt = this.findThread(p.threadId);
       if (!rt || rt.deleted) throw notActed("thread_not_found", `no thread ${String(p.threadId)}`);
-      await this.requireArchiveSingleton(rt, "restore");
-      const away = this.storeAway(rt);
-      if (away) throw notActed("provider_unavailable", away);
-      const inst = this.registry.get(rt.record.instance);
-      const provider = inst?.provider;
-      if (!provider || typeof provider.unarchive !== "function" || !(inst!.descriptor.capabilities ?? []).includes("threadArchive")) {
-        throw notActed("capability_missing", "this thread's provider cannot unarchive threads");
-      }
-      await provider.unarchive(rt.record.native);
-      rt.record.archived = false;
-      rt.record.userArchived = false;
-      rt.saveRecord();
-      this.updateIndex(rt);
-      return {};
+      return this.withLegacyRetention(rt, async () => {
+        await this.requireRetentionSingleton(rt, "restore");
+        const away = this.storeAway(rt);
+        if (away) throw notActed("provider_unavailable", away);
+        const inst = this.registry.get(rt.record.instance);
+        const provider = inst?.provider;
+        if (!provider || typeof provider.unarchive !== "function" || !(inst!.descriptor.capabilities ?? []).includes("threadArchive")) {
+          throw notActed("capability_missing", "this thread's provider cannot unarchive threads");
+        }
+        this.assertRetentionWorkSettled(rt);
+        await provider.unarchive(rt.record.native);
+        rt.record.archived = false;
+        rt.record.userArchived = false;
+        rt.saveRecord();
+        this.updateIndex(rt);
+        return {};
+      });
     });
   }
 
-  private async requireArchiveSingleton(rt: ThreadRuntime, action: "archive" | "restore"): Promise<void> {
+  private async requireRetentionSingleton(rt: ThreadRuntime, action: "archive" | "restore" | "delete"): Promise<void> {
     const root = this.mesh?.addressOf?.(rt.id);
     if (!root) throw notActed("family_confirmation_required", "YAAC could not verify that this thread has no workers.");
-    const reviewed = await this.familyForecast({ root, action });
-    if (reviewed.blockers.length || reviewed.remoteBranches.length || reviewed.members.length !== 1 || reviewed.members[0]?.address !== root) {
-      throw notActed("family_confirmation_required", "Verify and confirm the entire family before archiving or restoring it.");
+    const reviewed = await this.familyForecast({ root, action: action === "delete" ? "archive" : action });
+    const blocker = reviewed.blockers[0] ?? reviewed.members.flatMap((member) => member.blockers)
+      .find((blocker) => action !== "delete" || blocker.code !== "capability_missing");
+    if (blocker) throw notActed(blocker.code, blocker.detail);
+    if (reviewed.remoteBranches.length || reviewed.members.length !== 1 || reviewed.members[0]?.address !== root) {
+      const reason = action === "delete" ? "Deleting the harness session may affect its workers."
+        : "Verify and confirm the entire family before archiving or restoring it.";
+      throw notActed("family_confirmation_required", reason);
     }
   }
 
@@ -4595,18 +4641,22 @@ export class Core {
     await this.ops.run("thread/delete", p.opId, async () => {
       const rt = this.findThread(p.threadId);
       if (!rt || rt.deleted) throw notActed("thread_not_found", `no thread ${String(p.threadId)}`);
-      await this.refreshExternal(rt);
-      this.checkWriter(rt, client, true);
-      if (rt.activeTurn || rt.compactDriver) throw notActed("turn_in_progress", "stop the running turn before deleting the thread");
-      if (p.alsoInHarness === true) {
-        const provider = await this.gated(rt, "threadDelete", "remove");
-        await provider.remove!(rt.record.native);
-      } else {
-        this.forgotten.add(this.nativeKey(rt.record.instance, rt.record.native));
-        writeJsonAtomic(this.forgottenFile, { natives: [...this.forgotten] });
-      }
-      this.forget(rt);
-      return {};
+      return this.withLegacyRetention(rt, async () => {
+        await this.refreshExternal(rt);
+        this.checkWriter(rt, client, true);
+        if (p.alsoInHarness === true) {
+          const provider = await this.gated(rt, "threadDelete", "remove");
+          await this.requireRetentionSingleton(rt, "delete");
+          this.assertRetentionWorkSettled(rt);
+          await provider.remove!(rt.record.native);
+        } else {
+          this.assertRetentionWorkSettled(rt);
+          this.forgotten.add(this.nativeKey(rt.record.instance, rt.record.native));
+          writeJsonAtomic(this.forgottenFile, { natives: [...this.forgotten] });
+        }
+        this.forget(rt);
+        return {};
+      });
     });
   }
 
