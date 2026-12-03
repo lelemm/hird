@@ -625,7 +625,9 @@ See [load diagnostics](02-architecture.md#load-diagnostics).
 a client is attached. A journal position is a pair:
 
 - **`epoch`** identifies one continuous journal. It changes only if the journal has to be
-  started afresh (corruption, or a state-format change that cannot be migrated).
+  started afresh or its continuity cannot be proved. An unclean daemon restart preserves
+  surviving entries and assigns a new epoch. Windows also assigns a new epoch on clean
+  restart because its Node filesystem interface cannot sync the directory entries.
 - **`seq`** increases by one per event within an epoch and is never reused.
 
 ```

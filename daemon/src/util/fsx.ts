@@ -71,6 +71,17 @@ export function fsyncMeasuredSync(fd: number, kind: string): void {
   }
 }
 
+/** Makes a published file name durable on platforms that can sync a directory. */
+export function syncDirectory(file: string): void {
+  if (process.platform === "win32") return;
+  const fd = fs.openSync(path.dirname(file), "r");
+  try {
+    fsyncMeasuredSync(fd, "directory");
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 /** Writes a file atomically: temp file, fsync, rename. A failed rename leaves no temp file behind. */
 export function writeAtomic(file: string, data: string | Buffer, mode = 0o600): void {
   const started = performance.now();

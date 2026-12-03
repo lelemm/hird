@@ -11,12 +11,13 @@
 // optimisations: a rewrite that fails is logged and leaves the journal whole and as it was, and
 // it never throws into the caller (a turn's completion, an acknowledgement, an append).
 
+import { randomBytes } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { Item, ThreadEvent } from "../protocol/generated/types.js";
 import { applyDelta, clone, eventItemId } from "./items.js";
 import { recordBytes, recordTime } from "../util/load.js";
-import { ensureDir, fsio, fsyncMeasuredSync, randomId, readJson, removeQuietly, renameReplacing, writeJsonAtomic } from "../util/fsx.js";
+import { ensureDir, fsio, fsyncMeasuredSync, randomId, readJson, removeQuietly, renameReplacing, syncDirectory, writeJsonAtomic } from "../util/fsx.js";
 
 /** Who the event concerns for per-client rendering (control is relative to the receiver). */
 export interface EntryMeta {
@@ -44,7 +45,9 @@ interface MetaFile {
   trimmedThrough: number;
   /** The journal holds the thread's whole life (nothing trimmed, started at creation). */
   complete: boolean;
-  /** Saved here by older versions. */
+  /** A crash may have hidden an uncheckpointed retention lease until this time. */
+  retentionFenceUntil?: number;
+  /** Saved on a clean close, also present in older versions. */
   acks?: AckPositions;
 }
 
@@ -61,6 +64,10 @@ export interface JournalOptions {
   ackRetentionMs: number;
   /** Minimum delay before saving newly received acknowledgement positions. */
   ackCheckpointMs?: number;
+  /** When this daemon started without proof of a clean stop. */
+  uncleanStartAt?: number;
+  /** This platform cannot sync directory entries and needs a fresh epoch on open. */
+  fenceEpochOnOpen?: boolean;
   /** After a rewrite fails, the next one is not tried for this long. */
   rewriteRetryMs?: number;
   /** Where a failed rewrite is reported (once until one succeeds again). */
@@ -95,6 +102,7 @@ export class Journal {
   private rewriteRetryAt = 0;
   private rewriteFailing = false;
   private closed = false;
+  private unsyncedEvents = false;
 
   private constructor(
     readonly dir: string,
@@ -138,12 +146,35 @@ export class Journal {
       }
       writeJsonAtomic(metaFile, meta);
     }
-    const legacyAcks = meta.acks;
+    const shutdownAcks = meta.acks;
     delete meta.acks;
     const j = new Journal(dir, opts, meta);
     j.load();
-    if (j.epoch === meta.epoch) j.loadAcks(legacyAcks);
+    if (!fresh && (opts.uncleanStartAt !== undefined || opts.fenceEpochOnOpen)) {
+      // A remote cache can have ordinary events that the target's disk lost. Keep the contents
+      // that survived and force the remote cache to reset, even if the new seqs overlap the old.
+      // Preserve a clean shutdown's known leases even when the platform requires a new
+      // epoch. A dirty shutdown may have acquired leases missing from *any* checkpoint.
+      if (opts.uncleanStartAt === undefined && j.epoch === meta.epoch) j.loadAcks(shutdownAcks);
+      j.fenceEpoch(opts.uncleanStartAt);
+    } else if (j.epoch === meta.epoch) {
+      j.loadAcks(shutdownAcks);
+    }
     return j;
+  }
+
+  private fenceEpoch(uncleanStartAt: number | undefined): void {
+    const old = this.epoch;
+    do {
+      this.meta.epoch = randomBytes(6).readUIntBE(0, 6);
+    } while (this.meta.epoch === old || this.meta.epoch === 0);
+    if (uncleanStartAt !== undefined) {
+      this.meta.retentionFenceUntil = Math.max(this.meta.retentionFenceUntil ?? 0, uncleanStartAt + this.opts.ackRetentionMs);
+    }
+    const last = this.list.at(-1);
+    if (last) this.meta.headSeq = lastSeqOf(last);
+    this.writeMeta();
+    syncDirectory(this.metaFile);
   }
 
   private static setAside(file: string): void {
@@ -260,7 +291,11 @@ export class Journal {
     const line = `${JSON.stringify(entry)}\n`;
     if (this.fd === null) throw new Error("journal is closed");
     fs.writeFileSync(this.fd, line);
-    if (durable || this.usingFallback) fsyncMeasuredSync(this.fd, "journal/events.jsonl");
+    this.unsyncedEvents = true;
+    if (durable || this.usingFallback) {
+      fsyncMeasuredSync(this.fd, "journal/events.jsonl");
+      this.unsyncedEvents = false;
+    }
     this.meta.headSeq = entry.seq;
     this.list.push(entry);
     const size = Buffer.byteLength(line, "utf8");
@@ -312,13 +347,13 @@ export class Journal {
    * one `itemUpdated` snapshot covering the run. Returns how many events were folded away
    * (0 when the rewrite failed: the journal is then left as it was).
    */
-  compact(): number {
+  compact(now = Date.now()): number {
     if (this.usingFallback) return 0;
     const completed = new Set<string>();
     for (const e of this.list) if (e.event.type === "itemCompleted") completed.add(e.event.item.id);
     const out: JournalEntry[] = [];
     let folded = 0;
-    const drop = this.compactionTrimIndex();
+    const drop = this.compactionTrimIndex(now);
     const trimThrough = drop ? lastSeqOf(this.list[drop - 1]!) : this.trimmedThrough;
     for (let i = drop; i < this.list.length; ) {
       const e = this.list[i]!;
@@ -369,8 +404,13 @@ export class Journal {
     if (prev) prev.at = now;
   }
 
-  private loadAcks(legacy: AckPositions | undefined): void {
-    Object.assign(this.acks, legacy);
+  private loadAcks(atShutdown: AckPositions | undefined): void {
+    // The clean-close snapshot is authoritative. A background replace may have taken its
+    // snapshot before a later ack arrived at the same journal.
+    if (atShutdown) {
+      Object.assign(this.acks, atShutdown);
+      return;
+    }
     try {
       const saved = readJson<AckCheckpoint>(this.ackFile);
       if (saved?.epoch === this.epoch) Object.assign(this.acks, saved.acks);
@@ -385,11 +425,12 @@ export class Journal {
       if (now - ack.at > this.opts.ackRetentionMs) delete this.acks[key];
       else lowest = Math.min(lowest, ack.seq);
     }
+    if (now < (this.meta.retentionFenceUntil ?? 0)) return this.trimmedThrough;
     return Number.isFinite(lowest) ? lowest : this.trimmedThrough;
   }
 
-  private compactionTrimIndex(): number {
-    const drop = this.indexAfter(this.lowestAck(Date.now()));
+  private compactionTrimIndex(now: number): number {
+    const drop = this.indexAfter(this.lowestAck(now));
     let bytes = 0;
     for (let i = 0; i < drop; i++) {
       bytes += this.sizes[i]!;
@@ -501,6 +542,7 @@ export class Journal {
       this.rewriteFailed(e);
     }
     if (swapped) {
+      this.unsyncedEvents = false;
       this.list = entries;
       this.sizes = lines.map((l) => Buffer.byteLength(l, "utf8"));
       this.bytes = this.sizes.reduce((a, b) => a + b, 0);
@@ -558,17 +600,24 @@ export class Journal {
     writeJsonAtomic(this.metaFile, this.meta);
   }
 
-  close(): void {
-    if (this.closed) return;
+  /** Returns whether this journal can be reopened under its current epoch after clean exit. */
+  close(): boolean {
+    if (this.closed) return false;
     this.closed = true;
     clearTimeout(this.retryAppend);
     clearTimeout(this.ackTimer);
     try {
-      this.writeMeta();
-    } catch {
-      /* the directory may be gone (thread deleted) */
+      if (this.unsyncedEvents && this.fd !== null) fsyncMeasuredSync(this.fd, "journal/events.jsonl");
+      this.lowestAck(Date.now());
+      writeJsonAtomic(this.metaFile, { ...this.meta, acks: this.acks });
+      syncDirectory(this.metaFile);
+      return true;
+    } catch (error) {
+      this.opts.log?.(`journal ${this.dir}: could not seal the journal for clean restart: ${(error as Error).message}`);
+      return false;
+    } finally {
+      this.closeFd();
     }
-    this.closeFd();
   }
 
   /** Deletes the journal's files (thread deleted). */

@@ -17,7 +17,7 @@ import type { ProviderFactory } from "../providers/types.js";
 import { fakeProviderFactory } from "../providers/fake/index.js";
 import { codexProviderFactory } from "../providers/codex/index.js";
 import { claudeProviderFactory } from "../providers/claude/index.js";
-import { ensureDir, readJson, writeJsonAtomic } from "../util/fsx.js";
+import { ensureDir, readJson, syncDirectory, writeJsonAtomic } from "../util/fsx.js";
 import { Core } from "./core.js";
 import { ClientSession, DEFAULT_CLIENT_OPTIONS, type ClientOptions, type MethodHandler } from "./client.js";
 import { DEFAULT_JOURNAL_OPTIONS, type JournalOptions } from "./journal.js";
@@ -117,7 +117,7 @@ export class Daemon implements FrozenCoreHost {
   private readonly logFile: string;
   private readonly startedAt = Date.now();
   private readonly load: ReturnType<typeof monitorLoad>;
-  private loadDumpPending = false;
+  private loadDumpPending: Promise<void> | undefined;
   private readonly clientOptions: ClientOptions;
   private readonly hubHost?: HubHost;
   private markReady!: () => void;
@@ -133,7 +133,7 @@ export class Daemon implements FrozenCoreHost {
     ensureDir(config.home);
     ensureDir(path.join(config.home, "logs"));
     this.logFile = path.join(config.home, "logs", "yaacd.log");
-    this.load = monitorLoad((line) => this.log(line), (lines) => this.dumpLoad(lines));
+    this.load = monitorLoad((line) => this.log(line), (lines) => { void this.dumpLoad(lines); });
     this.socketPath = config.socketPath ?? socketPathFor(config.home, config.env);
     this.clientOptions = { ...DEFAULT_CLIENT_OPTIONS, ...config.client };
     this.core = new Core({
@@ -143,7 +143,13 @@ export class Daemon implements FrozenCoreHost {
       log: (l) => this.log(l),
       coalesceMs: config.coalesceMs ?? 25,
       coalesceBytes: config.coalesceBytes ?? 8 * 1024,
-      journal: { ...DEFAULT_JOURNAL_OPTIONS, log: (l) => this.log(l), ...config.journal },
+      journal: {
+        ...DEFAULT_JOURNAL_OPTIONS, log: (l) => this.log(l), ...config.journal,
+        // Windows does not expose directory fsync through Node. Fence the journal epoch
+        // whenever the durability of the previous process's published names cannot be proved.
+        ...(!cleanStart ? { uncleanStartAt: this.startedAt } : {}),
+        fenceEpochOnOpen: process.platform === "win32",
+      },
       cleanStart,
       ...(config.tempDir ? { tempDir: config.tempDir } : {}),
       ...(config.controlRefreshMs !== undefined ? { controlRefreshMs: config.controlRefreshMs } : {}),
@@ -209,14 +215,16 @@ export class Daemon implements FrozenCoreHost {
       if (state && state.stateFormat > STATE_FORMAT) {
         throw new Error(`the state in ${config.home} was written by a newer yaacd (state format ${state.stateFormat}); daemons only move forward`);
       }
-      daemon = new Daemon(config, state?.clean ?? true);
+      daemon = new Daemon(config, state?.clean === true);
       daemon.server = server;
       if (server && process.platform !== "win32") daemon.socketId = fileId(socket);
       writeJsonAtomic(stateFile, { stateFormat: STATE_FORMAT, clean: false } satisfies StateFile);
+      syncDirectory(stateFile);
       await daemon.core.start();
       daemon.mesh.start();
       if (server) await daemon.startChannels();
       daemon.markReady();
+      void daemon.dumpLoad(daemon.load.lines());
       daemon.log(`serving build ${config.build} on ${socket}`);
       daemon.checkIdle();
       return daemon;
@@ -358,19 +366,25 @@ export class Daemon implements FrozenCoreHost {
       }
     }
     return [
+      "mesh downgrade: stop this build cleanly before starting an older daemon",
       `running turns=${b.runningTurns} pending requests=${b.pendingRequests} open journals=${openJournals} journal bytes=${journalBytes} acknowledged bytes retained=${acknowledgedBytes} mesh records=${this.mesh.store.size}`,
       ...[...this.hosts].slice(0, 32).map((host, i) => `connection ${i + 1}: ${JSON.stringify(host.transportLoad())}`),
     ];
   }
 
-  private dumpLoad(lines: string[]): void {
-    if (this.loadDumpPending || this.stopping) return;
-    this.loadDumpPending = true;
+  private async dumpLoad(lines: string[], stoppedCleanly?: boolean): Promise<void> {
+    if (stoppedCleanly !== undefined) await this.loadDumpPending;
+    else if (this.loadDumpPending || this.stopping) return;
     const dump = path.join(this.config.home, "logs", "yaacd-load.txt");
     const index = path.join(this.config.home, "index.json");
     const context = this.loadContext();
+    if (stoppedCleanly !== undefined) {
+      context[0] = stoppedCleanly
+        ? "mesh downgrade: this daemon stopped cleanly and saved legacy pair sequences"
+        : "mesh downgrade: start and cleanly stop this build once before using an older daemon";
+    }
     const tmp = `${dump}.${process.pid}.tmp`;
-    void (async () => {
+    this.loadDumpPending = (async () => {
       try {
         const size = await fs.promises.stat(index).then((stat) => stat.size, () => 0);
         const body = [new Date().toISOString(), ...context, `index bytes=${size}`, ...lines, ""].join("\n");
@@ -379,9 +393,10 @@ export class Daemon implements FrozenCoreHost {
       } catch {
         await fs.promises.rm(tmp, { force: true }).catch(() => {});
       } finally {
-        this.loadDumpPending = false;
+        this.loadDumpPending = undefined;
       }
     })();
+    await this.loadDumpPending;
   }
 
   // ── Idle and stopping ──────────────────────────────────────────────────────────────────
@@ -450,14 +465,18 @@ export class Daemon implements FrozenCoreHost {
         ),
       );
       await this.hubHost?.waitForLaunch();
-      this.mesh.close();
+      const meshSealed = this.mesh.close();
       this.forge.close();
       this.rateLimits.close();
-      await this.core.close();
+      const journalsSealed = await this.core.close();
+      const clean = meshSealed && journalsSealed;
       // Closing a Unix listener can remove its socket before the state is flushed.
       // Keep the pid file as the ownership marker until all writes are complete.
       if (!this.server || this.ownsPidFile()) {
-        writeJsonAtomic(path.join(this.config.home, "state.json"), { stateFormat: STATE_FORMAT, clean: true } satisfies StateFile);
+        const stateFile = path.join(this.config.home, "state.json");
+        writeJsonAtomic(stateFile, { stateFormat: STATE_FORMAT, clean } satisfies StateFile);
+        syncDirectory(stateFile);
+        await this.dumpLoad(this.load.lines(), clean);
         if (this.server) {
           if (process.platform === "win32") removePipeKey(this.socketPath);
           else if (this.ownsSocket()) fs.rmSync(this.socketPath, { force: true });

@@ -673,7 +673,7 @@ test("a budget has no time limit by default, and says when a person last acted (
   }
 });
 
-test("a durable put advances the pair even when state.json was not saved", () => {
+test("a dirty mesh stop recovers the pair and a clean stop checkpoints it for the legacy reader", async () => {
   const home = tmpHome("ym-");
   try {
     const from = "local/a";
@@ -690,15 +690,22 @@ test("a durable put advances the pair even when state.json was not saved", () =>
         recipient: "b", sender: "a", storedAt: Date.now(),
       }), true);
     }
-    store.close();
-    const recovered = new MeshStore(home);
+    store.close(); // Take the dirty image without writing state.json.
+    fs.writeFileSync(path.join(home, "state.json"), JSON.stringify({ clean: false, stateFormat: 1 }));
+    const legacySeq = () => JSON.parse(fs.readFileSync(path.join(home, "mesh", "state.json"), "utf8")).seqs[`${from}\u0000${to}`] ?? 0;
+    assert.equal(legacySeq(), 0);
+    const daemon = await startDaemon(home, { mesh: MESH_OPTS });
+    const recovered = daemon.mesh.store;
     try {
       assert.deepEqual(recovered.inbox("b", ["pending"]).map(({ message }) => message.seq), [1, 2]);
-      assert.equal(recovered.nextSeq(from, to), 3);
-      assert.equal(recovered.nextSeq(to, from), 1);
+      assert.equal(recovered.state.seqs[`${from}\u0000${to}`], 2);
+      assert.equal(recovered.state.seqs[`${to}\u0000${from}`], undefined);
     } finally {
-      recovered.close();
+      await daemon.stop("test");
     }
+    assert.equal(legacySeq() + 1, 3, "the old reader only consults state.json");
+    assert.equal(JSON.parse(fs.readFileSync(path.join(home, "state.json"), "utf8")).clean, true);
+    assert.match(fs.readFileSync(path.join(home, "logs", "yaacd-load.txt"), "utf8"), /stopped cleanly and saved legacy pair sequences/);
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
   }

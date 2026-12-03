@@ -15,7 +15,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import type { Address, MeshBudget, MeshLimits, MeshMessage, MeshPeer, Receipt, RosterEntry, SpawnedThread, ThreadState, TurnId } from "../protocol/generated/types.js";
 import { recordBytes, recordTime } from "../util/load.js";
-import { ensureDir, fsyncMeasuredSync, readJson, removeQuietly, renameReplacing, writeJsonAtomic } from "../util/fsx.js";
+import { ensureDir, fsyncMeasuredSync, readJson, removeQuietly, renameReplacing, syncDirectory, writeJsonAtomic } from "../util/fsx.js";
 
 /** A message's life on this target. */
 export interface MessageRecord {
@@ -311,7 +311,13 @@ export class MeshStore {
   }
 
   save(): void {
-    writeJsonAtomic(path.join(this.dir, "state.json"), this.state);
+    writeJsonAtomic(this.stateFile, this.state);
+  }
+
+  /** Publish recovered pair sequences before allowing a return to a pre-log-recovery build. */
+  saveForDowngrade(): void {
+    this.save();
+    syncDirectory(this.stateFile);
   }
 
   thread(id: string): ThreadMesh {

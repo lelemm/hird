@@ -240,6 +240,11 @@ targets. This keeps the attach and target messages unchanged.
 **Proposed.** Include local window pump and frame aggregates in the existing Troubleshoot
 report.
 
+**Proposed.** After an unclean restart, fence old journal epochs and retain the existing
+prefix until potentially missing acknowledgement leases expire. Sync ordinary appends
+and checkpoint all known cursors at clean exit. Return to an older daemon after a clean
+stop of the new build, which checkpoints recovered mesh pair sequences.
+
 ## Proposed
 
 How the decisions above are carried out, plus choices nobody has been asked about yet. The docs

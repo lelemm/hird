@@ -295,13 +295,20 @@ export class Mesh implements CoreMeshHooks {
     }
   }
 
-  close(): void {
+  close(): boolean {
     this.closed = true;
     if (this.timer) clearInterval(this.timer);
     if (this.workerTimer) clearInterval(this.workerTimer);
     for (const w of this.waiters.values()) w.finish("yaacd is stopping; call wait again.");
-    this.store.save();
-    this.store.close();
+    try {
+      this.store.saveForDowngrade();
+      return true;
+    } catch (error) {
+      this.opts.log(`mesh: could not save pair sequences for downgrade: ${(error as Error).message}`);
+      return false;
+    } finally {
+      this.store.close();
+    }
   }
 
   // ── Identity: addresses and labels ─────────────────────────────────────────────────

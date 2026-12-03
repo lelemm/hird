@@ -320,6 +320,92 @@ test("compaction reclaims a large acknowledged prefix in a single rewrite", asyn
   }
 });
 
+test("an unclean resume fences a sequence the hub kept but the target lost", () => {
+  const home = tmpHome();
+  const dir = path.join(home, "journal");
+  const file = path.join(dir, "events.jsonl");
+  const original = journalIn(dir);
+  original.append({ type: "itemStarted", item: item("a", "", "inProgress") }, undefined, true);
+  original.close();
+  try {
+    const durable = fs.readFileSync(file);
+    const module = new URL("../src/session/journal.js", import.meta.url).href;
+    const crashed = spawnSync(process.execPath, ["--input-type=module", "-e", `
+      import { Journal, DEFAULT_JOURNAL_OPTIONS } from ${JSON.stringify(module)};
+      const journal = Journal.open(process.argv[1], DEFAULT_JOURNAL_OPTIONS, false);
+      journal.append({ type: "itemDelta", itemId: "a", field: "text", delta: "lost tail" });
+      journal.ack("hub", journal.epoch, journal.headSeq);
+      process.kill(process.pid, "SIGKILL");
+    `, dir], { encoding: "utf8" });
+    assert.equal(crashed.signal, "SIGKILL", crashed.stderr);
+    assert.equal(onDisk(dir).at(-1)?.seq, 2);
+
+    // A process kill leaves OS cache intact. Construct the narrower power-loss image:
+    // the durable prefix survived, along with the metadata from before the ordinary append.
+    fs.writeFileSync(file, durable);
+    const reopened = Journal.open(dir, { ...DEFAULT_JOURNAL_OPTIONS, uncleanStartAt: Date.now() }, false);
+    try {
+      assert.notEqual(reopened.epoch, original.epoch);
+      assert.equal(reopened.append({ type: "itemDelta", itemId: "a", field: "text", delta: "replacement tail" }).seq, 2);
+      assert.equal(reopened.canReplay(original.epoch, 2), false, "the hub must rebuild its old cached position");
+      assert.equal(reopened.canReplay(reopened.epoch, 1), true);
+      const state = reopened.itemStateAt("a", 2);
+      assert.ok(state?.kind === "agentMessage" && state.text === "replacement tail");
+    } finally {
+      reopened.close();
+    }
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("an unclean resume retains a slow client's uncheckpointed lease", () => {
+  const home = tmpHome();
+  const dir = path.join(home, "journal");
+  const j = journalIn(dir);
+  j.append({ type: "itemStarted", item: item("large", "x".repeat(1024 * 1024), "completed") });
+  fill(j);
+  j.close();
+  try {
+    const module = new URL("../src/session/journal.js", import.meta.url).href;
+    const crashed = spawnSync(process.execPath, ["--input-type=module", "-e", `
+      import { Journal, DEFAULT_JOURNAL_OPTIONS } from ${JSON.stringify(module)};
+      const journal = Journal.open(process.argv[1], DEFAULT_JOURNAL_OPTIONS, false);
+      journal.ack("slow", journal.epoch, 0);
+      journal.ack("fast", journal.epoch, 5);
+      process.kill(process.pid, "SIGKILL");
+    `, dir], { encoding: "utf8" });
+    assert.equal(crashed.signal, "SIGKILL", crashed.stderr);
+    assert.equal(fs.existsSync(path.join(dir, "acks.json")), false);
+    const start = Date.now();
+    const retention = 7000;
+    const reopened = Journal.open(dir, { ...DEFAULT_JOURNAL_OPTIONS, uncleanStartAt: start, ackRetentionMs: retention }, false);
+    const epoch = reopened.epoch;
+    try {
+      reopened.ack("fast", epoch, 5, start);
+      reopened.compact(start);
+      assert.equal(reopened.trimmedThrough, 0);
+      assert.equal(reopened.canReplay(epoch, 0), true);
+    } finally {
+      reopened.close();
+    }
+    // A subsequent clean restart does not erase the still-live retention fence.
+    const again = journalIn(dir, { ackRetentionMs: retention });
+    try {
+      again.compact(start + retention - 1);
+      assert.equal(again.trimmedThrough, 0);
+      again.ack("fast", epoch, 5, start + retention + 1);
+      again.compact(start + retention + 1);
+      assert.ok(again.trimmedThrough >= 1);
+      assert.ok(again.trimmedThrough <= 5);
+    } finally {
+      again.close();
+    }
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test("a crash before an ack checkpoint preserves the original journal positions and replay", () => {
   const home = tmpHome();
   const dir = path.join(home, "journal");

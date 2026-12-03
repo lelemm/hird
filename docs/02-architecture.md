@@ -618,7 +618,9 @@ that was already running keeps the umask it started with until Codex restarts it
   unloaded because nobody is connected.
 - Every event is appended to that thread's **journal** — an on-disk, per-thread log with
   sequence numbers ([protocol: journal and replay](03-protocol.md#journal-and-replay)). The
-  journal is what makes "nothing is lost" true even if `yaacd` itself restarts.
+  journal is what makes "nothing is lost" true even if `yaacd` itself restarts. An unclean
+  restart keeps surviving entries and issues a new journal epoch, so the host rebuilds
+  a transcript whose old positions could be ambiguous.
 - Approvals and questions stay **pending**. The agent waits; `yaacd` never answers for the user
   and never times a request out on its own — the one exception is a tool approval in a thread
   whose mode never asks, which `yaacd` approves and records as automatic

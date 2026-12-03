@@ -4790,7 +4790,7 @@ export class Core {
    * disk before the waits that can be cut short — git status is only a cache, and a provider
    * that does not finish disposing has nothing yaacd still needs.
    */
-  async close(): Promise<void> {
+  async close(): Promise<boolean> {
     if (this.gitTimer) clearInterval(this.gitTimer);
     this.gitTimer = null;
     if (this.controlTimer) clearInterval(this.controlTimer);
@@ -4802,15 +4802,17 @@ export class Core {
     this.voice.shutdown();
     this.calls.shutdown();
     this.gitStatus.close();
+    let journalsSealed = true;
     for (const rt of this.threads.values()) {
       this.flushDeltas(rt);
-      rt.journal?.close();
+      if (rt.journal && !rt.journal.close()) journalsSealed = false;
     }
     this.index.save();
     this.ops.close();
     if (!(await within(this.registry.dispose().catch(() => {}), CLOSE_DISPOSE_WAIT_MS))) {
       this.opts.log(`stop: a provider had not finished closing after ${CLOSE_DISPOSE_WAIT_MS} ms; not waiting for it`);
     }
+    return journalsSealed;
   }
 
   /** Expose for tests: the last journal sequence of a thread. */

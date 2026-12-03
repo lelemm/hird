@@ -308,6 +308,33 @@ test("whole-turn history extends the item limit and flags byte-sized fragments",
   }
 });
 
+test("a daemon marked unclean forces a reset while preserving the transcript", async () => {
+  const home = tmpHome();
+  let daemon = await startDaemon(home);
+  let c = await client(daemon);
+  try {
+    const { threadId, turnId } = await startThread(c, "/fake say kept on disk");
+    await c.request("thread/subscribe", { threadId, epoch: 1, afterSeq: 0 });
+    await waitTurnDone(c, threadId, turnId);
+    const before = daemon.core.position(threadId);
+    await c.close();
+    await daemon.stop("test");
+    fs.writeFileSync(path.join(home, "state.json"), JSON.stringify({ clean: false, stateFormat: 1 }));
+
+    daemon = await startDaemon(home);
+    c = await client(daemon);
+    const resumed = await c.request("thread/subscribe", { threadId, epoch: before.epoch, afterSeq: before.seq });
+    assert.equal(resumed.mode, "reset");
+    assert.notEqual(resumed.epoch, before.epoch);
+    const items = (await readAll(c, threadId)).flatMap((page) => page.items);
+    assert.ok(items.some((item) => item.kind === "agentMessage" && item.text.includes("kept on disk")));
+  } finally {
+    await c.close();
+    await daemon.stop("test");
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test("the journal survives a daemon restart", async () => {
   const home = tmpHome();
   let daemon = await startDaemon(home);
@@ -330,13 +357,15 @@ test("the journal survives a daemon restart", async () => {
     assert.deepEqual(found.threads.map((thread: { id: string; nativeId: string }) => [thread.id, thread.nativeId]), [[threadId, native]]);
   }
   const sub: any = await c.request("thread/subscribe", { threadId, epoch: head.epoch, afterSeq: 0 });
-  assert.equal(sub.mode, "replay");
+  assert.equal(sub.mode, process.platform === "win32" ? "reset" : "replay");
   assert.equal(sub.headSeq, head.seq);
-  await waitTurnDone(c, threadId, turnId);
-  const model = new ClientModel();
-  model.epoch = head.epoch;
-  for (const e of c.events(threadId)) model.apply(e);
-  assert.deepEqual(norm(model.list()), norm([...items].reverse()));
+  if (sub.mode === "replay") {
+    await waitTurnDone(c, threadId, turnId);
+    const model = new ClientModel();
+    model.epoch = head.epoch;
+    for (const e of c.events(threadId)) model.apply(e);
+    assert.deepEqual(norm(model.list()), norm([...items].reverse()));
+  }
   assert.deepEqual(norm((await readAll(c, threadId)).flatMap((p) => p.items)), norm(items));
   // A new turn continues the same journal.
   const next: any = await c.request("turn/start", { opId: opId(), threadId, input: text("/fake say again") });
