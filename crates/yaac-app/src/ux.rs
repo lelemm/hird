@@ -668,7 +668,8 @@ fn paint_button_wrapped(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, b: &B
         } else {
             Some(rest)
         };
-        let fg = if st.disabled { p.unavailable } else { p.on_primary };
+        let ink = if b.variant == ButtonVariant::Destructive { p.on_failed } else { p.on_primary };
+        let fg = if st.disabled { p.unavailable } else { ink };
         (fill, fg, fg)
     } else {
         let fill = if st.disabled {
@@ -714,7 +715,7 @@ fn paint_button_wrapped(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, b: &B
         // On a filled button the ring takes the button's ink, one step inside its edge, so it
         // shows against the fill.
         if filled {
-            painter.rect_stroke(rect.shrink(line::FOCUS), radius::CONTROL - line::FOCUS, Stroke::new(line::FOCUS, p.on_primary), StrokeKind::Inside);
+            painter.rect_stroke(rect.shrink(line::FOCUS), radius::CONTROL - line::FOCUS, Stroke::new(line::FOCUS, fg), StrokeKind::Inside);
         } else {
             focus_ring(painter, rect, p.focus);
         }

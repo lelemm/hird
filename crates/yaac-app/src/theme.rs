@@ -35,9 +35,12 @@ pub(crate) struct Palette {
     pub primary_hover: Color32,
     pub primary_pressed: Color32,
     /// The filled danger button (a confirmation's destructive primary) under the pointer and
-    /// pressed: `failed` 12 % and 24 % towards `bg`. Derived.
+    /// pressed: `failed` 12 % and 24 % towards `text`, so its ink keeps its contrast. Derived.
     pub failed_hover: Color32,
     pub failed_pressed: Color32,
+    /// The ink on the filled danger button: `on_primary` (both are the ink on a filled
+    /// control). Derived.
+    pub on_failed: Color32,
     /// Selected row fill, and selected text: a neutral tint.
     pub selected: Color32,
     /// A row in the sidebar's multi-selection (D138): a neutral tint at least as strong as
@@ -125,6 +128,7 @@ impl Palette {
         primary_pressed: Color32::TRANSPARENT,
         failed_hover: Color32::TRANSPARENT,
         failed_pressed: Color32::TRANSPARENT,
+        on_failed: Color32::TRANSPARENT,
         selected: hex(0x2A2E37),
         multi: hex(0x30353F),
         focus: hex(0xC9CED6),
@@ -173,6 +177,7 @@ impl Palette {
         primary_pressed: Color32::TRANSPARENT,
         failed_hover: Color32::TRANSPARENT,
         failed_pressed: Color32::TRANSPARENT,
+        on_failed: Color32::TRANSPARENT,
         selected: hex(0xE6E8EC),
         multi: hex(0xE6E8EC),
         focus: hex(0x3A4050),
@@ -207,8 +212,9 @@ impl Palette {
         self.selected_hover = mix(self.selected, self.pressed, 1, 2);
         self.primary_hover = mix(self.primary, self.bg, 12, 100);
         self.primary_pressed = mix(self.primary, self.bg, 24, 100);
-        self.failed_hover = mix(self.failed, self.bg, 12, 100);
-        self.failed_pressed = mix(self.failed, self.bg, 24, 100);
+        self.failed_hover = mix(self.failed, self.text, 12, 100);
+        self.failed_pressed = mix(self.failed, self.text, 24, 100);
+        self.on_failed = self.on_primary;
         self
     }
 
@@ -417,6 +423,16 @@ pub(crate) fn contrast(a: Color32, b: Color32) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_filled_danger_button_reads_in_every_state() {
+        for p in [Palette::DARK, Palette::LIGHT] {
+            for fill in [p.failed, p.failed_hover, p.failed_pressed] {
+                let c = contrast(p.on_failed, fill);
+                assert!(c >= 4.5, "{} theme: {c:.2}:1 on {fill:?}", if p.dark { "dark" } else { "light" });
+            }
+        }
+    }
 
     #[test]
     fn state_blends_are_derived_roles() {
