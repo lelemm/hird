@@ -441,6 +441,9 @@ fn wsl_notification(ctx: &egui::Context, app: &mut YaacApp, actions: &mut Vec<Ac
 
     let p = app.p.on_raised();
     for (id, notice) in stopped_wsl_notifications(app) {
+        if app.client.state.selected_thread().is_some_and(|key| key.target == id && app.browsers.chat_visible(key)) {
+            continue;
+        }
         egui::Area::new(egui::Id::unique(("wsl", id.as_str()))).order(egui::Order::Foreground)
             .anchor(Align2::RIGHT_BOTTOM, vec2(-space::L, -space::L)).show(ctx, |ui| {
             egui::Frame::NONE.fill(p.raised).corner_radius(radius::CARD).shadow(ux::shadow(&p, depth::MENU))

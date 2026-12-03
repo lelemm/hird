@@ -5574,6 +5574,9 @@ pub(crate) mod tests {
             let calls = |app: &YaacApp| app.demo.as_ref().unwrap().requests().into_iter().filter(|(_, method, _)| method == name).collect::<Vec<_>>();
             assert!(calls(&app).is_empty());
             assert!(app.ui.update_now.is_none());
+            if start {
+                assert!(!crate::anchors::snapshot(&ctx).contains_key("wsl.notice.devbox.start"), "the current thread already shows Start it");
+            }
             let at = crate::anchors::snapshot(&ctx)[anchor].hit.unwrap().center();
             click_at(&ctx, &mut app, at, PointerButton::Primary, Modifiers::NONE);
             let requests = calls(&app);
