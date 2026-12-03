@@ -294,7 +294,13 @@ export class Mesh implements CoreMeshHooks {
     for (const id of this.threadsWithMail()) this.kick(id);
     const tick = this.opts.tickMs ?? 30_000;
     if (tick > 0) {
-      this.timer = setInterval(() => this.tick(), tick);
+      this.timer = setInterval(() => {
+        try { this.tick(); }
+        catch (error) {
+          this.backgroundFailure = true;
+          this.opts.log(`mesh maintenance: ${error}`);
+        }
+      }, tick);
       this.timer.unref();
     }
     const poll = this.opts.workerPollMs ?? 10_000;
@@ -588,7 +594,8 @@ export class Mesh implements CoreMeshHooks {
   callWithTicket(ticket: string, call: MeshToolCall): Promise<MeshToolResult> {
     if (this.stopping.signal.aborted) return Promise.resolve({ text: "yaacd is stopping", isError: true });
     const signal = call.signal ? AbortSignal.any([call.signal, this.stopping.signal]) : this.stopping.signal;
-    return this.track(this.runTicketedCall(ticket, { ...call, signal }));
+    const work = this.core.admitMeshInput(call.args, () => this.runTicketedCall(ticket, { ...call, signal }));
+    return this.track(work.catch((error) => ({ text: (error as Error).message, isError: true })));
   }
 
   private async runTicketedCall(ticket: string, call: MeshToolCall): Promise<MeshToolResult> {
@@ -2928,8 +2935,8 @@ export class Mesh implements CoreMeshHooks {
   methods(): Map<string, MethodHandler> {
     const m = new Map<string, MethodHandler>();
     m.set("mesh/roster", (client, p) => this.onRoster(client, p));
-    m.set("mesh/deliver", (client, p) => this.onDeliver(client, p));
-    m.set("mesh/receipt", (_c, p) => this.onReceipt(p));
+    m.set("mesh/deliver", (client, p) => this.core.admitMeshInput(p, () => this.onDeliver(client, p)));
+    m.set("mesh/receipt", (_c, p) => this.core.admitMeshInput(p, () => this.onReceipt(p)));
     m.set("mesh/query", (_c, p) => this.onQuery(p as unknown as MeshQueryParams));
     m.set("mesh/usage", (_c, p) => this.onUsage(p));
     m.set("mesh/policy", (_c, p) => this.onPolicy(p));

@@ -174,7 +174,8 @@ export class ThreadIndex {
     if (this.closed || this.saveTimer) return;
     this.saveTimer = setTimeout(() => {
       this.saveTimer = null;
-      this.save();
+      try { this.save(); }
+      catch (error) { this.persistence.failed("thread index checkpoint", error); }
     }, 50);
   }
 

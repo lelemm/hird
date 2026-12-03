@@ -938,6 +938,13 @@ reference. Closing journals drains pending barriers and seals modified replay fi
 Output maintenance reclaims versioned spools after replay names and metadata are durably
 published, preserving referenced versions and work in flight. The daemon load report samples
 the retained bytes.
+The owner accounts for incoming provider and mesh payloads before they enter a queue. Its
+64 MiB input allowance includes up to 8 MiB already decoded by an adapter while it stops
+pulling. This allowance is separate from the 64 MiB writer budget. The journal can retain
+the credit for a coalesced delta until the file's barrier releases it. Providers that pull
+their input pause at the input watermark. If Codex saturates admission, yaacd detaches only
+its connection and uses the verified store and thread subscription to recover native items
+and pending requests. The load report shows current and peak input bytes and admission refusals.
 Operation-log compaction at startup uses that writer's replacement path and completes the
 directory barrier before the daemon opens the log for new operations. A repaired tail also
 crosses a recovery barrier. The dispatcher bounds batch copies and rotates between files.

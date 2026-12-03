@@ -1,6 +1,6 @@
-import { recordTime } from "../util/load.js";
+import { recordCount, recordTime } from "../util/load.js";
 import { recoveryJson, RecoveryError, recoveryObject } from "../util/recovery.js";
-import type { Persistence } from "../util/persist.js";
+import { incomingBytes, StorageBackpressure, type Persistence } from "../util/persist.js";
 import { Troubleshooter } from "./troubleshoot.js";
 import { chooseWorkerMode, exceeds, neverAsks } from "../mesh/modes.js";
 import { BRIDGE_DISCONNECTED } from "../mesh/link.js";
@@ -189,6 +189,11 @@ interface CommittedThreadView {
   takeOverBlocked?: string;
   effective: ThreadEffective | null;
   queued: QueuedMessage[];
+}
+
+interface EventAdmission {
+  bytes: number;
+  retained: boolean;
 }
 
 // ── Agent mesh wiring (WP7) ──────────────────────────────────────────────────────────────
@@ -450,7 +455,8 @@ export class Core {
   private subagentKids = new Map<string, Set<string>>();
   private snapshots = new Map<string, Snapshot>();
   private pendingStarts = new Map<string, number>();
-  private buffered = new Map<string, ProviderEvent[]>();
+  private buffered = new Map<string, Array<{ event: ProviderEvent; admission: EventAdmission }>>();
+  private readonly pressureReported = new Set<string>();
   private metadataReads = new WeakMap<ThreadRuntime, { pending: Promise<void> | null; failedAt?: number }>();
   private readonly threadsDir: string;
   private readonly git: GitRunner;
@@ -1833,7 +1839,9 @@ export class Core {
           this.scheduledIndex.add(rt);
           setImmediate(() => {
             this.scheduledIndex.delete(rt);
-            if (this.deferredIndex.has(rt) && !this.closing) this.updateIndex(rt);
+            if (!this.deferredIndex.has(rt) || this.closing) return;
+            try { this.updateIndex(rt); }
+            catch (error) { this.threadBackgroundFailure(rt, "publishing the thread index", error); }
           });
         }
       });
@@ -1880,12 +1888,18 @@ export class Core {
   }
 
   private append(rt: ThreadRuntime, event: ThreadEvent, meta?: JournalEntry["meta"]): JournalEntry {
-    if (event.type !== "itemDelta") this.flushDeltas(rt);
+    if (event.type !== "itemDelta" && !this.flushDeltas(rt)) {
+      throw rt.deltaWriteFailure?.error ?? new StorageBackpressure("earlier journal deltas are waiting for storage");
+    }
     return this.journalOf(rt).append(event, meta);
   }
 
   private appendDurable(rt: ThreadRuntime, event: ThreadEvent, prerequisite?: Promise<void>, meta?: JournalEntry["meta"], beforePublish?: () => Promise<void>): Promise<JournalEntry> {
-    this.flushDeltas(rt);
+    if (!this.flushDeltas(rt)) {
+      void prerequisite?.catch(() => {});
+      if (rt.deltaWriteFailure) return Promise.reject(rt.deltaWriteFailure.error);
+      return rt.deltaWaiting!.then(() => this.appendDurable(rt, event, prerequisite, meta, beforePublish));
+    }
     const journal = this.journalOf(rt);
     if (!this.threadViews.has(rt)) this.threadViews.set(rt, this.committedThreadView(rt));
     return journal.appendDurable(event, meta, prerequisite, beforePublish);
@@ -1935,31 +1949,62 @@ export class Core {
   }
 
   /** Coalesces a delta; sequence numbers are assigned only when it is flushed. */
-  private delta(rt: ThreadRuntime, itemId: string, field: "text" | "reasoning" | "output", delta: string): void {
+  private delta(rt: ThreadRuntime, itemId: string, field: "text" | "reasoning" | "output", delta: string, admission?: EventAdmission): void {
     if (delta.length === 0) return;
+    if (admission) admission.retained = true;
+    const inputBytes = admission?.bytes ?? 0;
     const key = `${itemId}\u0000${field}`;
     const prev = rt.pendingDeltas.get(key);
-    if (prev) prev.delta += delta;
-    else rt.pendingDeltas.set(key, { itemId, field, delta });
+    if (prev) {
+      prev.delta += delta;
+      prev.inputBytes += inputBytes;
+    } else rt.pendingDeltas.set(key, { itemId, field, delta, inputBytes });
     rt.pendingDeltaBytes += delta.length;
     if (rt.pendingDeltaBytes >= this.opts.coalesceBytes) this.flushDeltas(rt);
     else if (!rt.flushTimer) rt.flushTimer = setTimeout(() => this.flushDeltas(rt), this.opts.coalesceMs);
   }
 
-  flushDeltas(rt: ThreadRuntime): void {
+  flushDeltas(rt: ThreadRuntime): boolean {
     if (rt.flushTimer) {
       clearTimeout(rt.flushTimer);
       rt.flushTimer = null;
     }
-    if (rt.pendingDeltas.size === 0) return;
-    const pending = [...rt.pendingDeltas.values()];
-    rt.pendingDeltas.clear();
-    rt.pendingDeltaBytes = 0;
-    const journal = this.journalOf(rt);
-    for (const d of pending) {
-      const ev: ThreadEvent = { type: "itemDelta", itemId: d.itemId, field: d.field, delta: d.delta };
-      journal.append(ev);
+    if (rt.pendingDeltas.size === 0) return true;
+    if (rt.deltaWriteFailure) return false;
+    try {
+      const journal = this.journalOf(rt);
+      for (const [key, d] of rt.pendingDeltas) {
+        const ev: ThreadEvent = { type: "itemDelta", itemId: d.itemId, field: d.field, delta: d.delta };
+        journal.append(ev, undefined, false, d.inputBytes);
+        rt.pendingDeltas.delete(key);
+        rt.pendingDeltaBytes -= d.delta.length;
+      }
+      return true;
+    } catch (error) {
+      if (error instanceof StorageBackpressure) {
+        if (!rt.deltaWaiting) {
+          recordCount("journal delta waits for storage");
+          rt.deltaWaiting = this.opts.persistence.waitForCapacity().then(() => {
+            rt.deltaWaiting = undefined;
+            if (!rt.deleted && !this.closing) this.flushDeltas(rt);
+          }, (failure: unknown) => {
+            rt.deltaWaiting = undefined;
+            rt.deltaWriteFailure = { error: failure };
+          });
+        }
+      } else {
+        // An uncertain file failure must stay visible. Do not retry it or discard the delta.
+        rt.deltaWriteFailure = { error };
+        this.threadBackgroundFailure(rt, "writing a journal delta", error);
+      }
+      return false;
     }
+  }
+
+  private threadBackgroundFailure(rt: ThreadRuntime, operation: string, error: unknown): void {
+    this.providerInputFailed = true;
+    recordCount("thread background storage fault");
+    this.opts.log(`thread ${rt.id}: ${operation}: ${error}`);
   }
 
   // ── Projection and snapshots ───────────────────────────────────────────────────────────
@@ -2793,7 +2838,9 @@ export class Core {
     else this.pendingStarts.delete(instance);
     const events = this.buffered.get(instance) ?? [];
     this.buffered.delete(instance);
-    for (const ev of events) this.onProviderEvent(instance, ev);
+    for (const { event, admission } of events) {
+      this.onProviderEvent(instance, event, { bytes: admission.bytes, retained: false });
+    }
   }
 
   /** Journals the start of a turn yaacd asked for: `turnStarted`, then the user's message. */
@@ -3721,7 +3768,18 @@ export class Core {
   /** Journals an item yaacd itself produced (mesh items), through the provider-item path. */
   injectItem(threadId: string, type: "itemStarted" | "itemUpdated" | "itemCompleted", item: Item): void {
     const rt = this.requireThread(threadId);
-    this.onProviderEvent(rt.record.instance, { type, thread: rt.record.native, item });
+    if (this.onProviderEvent(rt.record.instance, { type, thread: rt.record.native, item }) === false) {
+      throw new StorageBackpressure("storage is behind on incoming transcript items");
+    }
+  }
+
+  async admitMeshInput<T>(body: unknown, work: () => T | Promise<T>): Promise<T> {
+    const bytes = incomingBytes(body);
+    if (!this.opts.persistence.reserveInput(bytes)) {
+      throw rpc("storage_error", "storage is behind on incoming mesh work; this input was not admitted");
+    }
+    try { return await work(); }
+    finally { this.opts.persistence.releaseInput(bytes); }
   }
 
   /** Records a passive mesh notice in the transcript before acknowledging its receipt. */
@@ -4711,6 +4769,8 @@ export class Core {
     this.spoolSizes.delete(rt.id);
     for (const w of rt.queue.splice(0)) w.reject(rpc("thread_not_found", "the thread was deleted"));
     if (rt.flushTimer) clearTimeout(rt.flushTimer);
+    for (const { inputBytes } of rt.pendingDeltas.values()) if (inputBytes) this.opts.persistence.releaseInput(inputBytes);
+    rt.pendingDeltas.clear();
     await this.requestWrites.get(rt)?.catch(() => {});
     await rt.journal?.drain();
     rt.journal?.destroy();
@@ -4769,20 +4829,42 @@ export class Core {
     return state.pending;
   }
 
-  private onProviderEvent(instanceId: string, ev: ProviderEvent): void | Promise<void> {
+  private onProviderEvent(instanceId: string, ev: ProviderEvent, reserved?: EventAdmission): void | Promise<void> | false {
+    if (ev.type === "descriptorChanged" || ev.type === "rateLimitsChanged") return;
+    let admission: EventAdmission;
+    try { admission = reserved ?? { bytes: incomingBytes(ev), retained: false }; }
+    catch (error) {
+      this.providerInputFailed = true;
+      this.opts.log(`[${instanceId}] could not account for ${ev.type} input: ${error}`);
+      return false;
+    }
+    if (!reserved && !this.opts.persistence.reserveInput(admission.bytes)) {
+      if (!this.pressureReported.has(instanceId)) {
+        this.pressureReported.add(instanceId);
+        this.opts.log(`[${instanceId}] storage is behind on provider input; the source must pause or recover its stream`);
+      }
+      recordCount("provider input backpressure");
+      return false;
+    }
+    if (!this.opts.persistence.inputIsSlow) this.pressureReported.delete(instanceId);
+    const finish = () => { if (!admission.retained) this.opts.persistence.releaseInput(admission.bytes); };
     const native = "thread" in ev ? ev.thread : ev.type === "threadChanged" ? ev.info.native : undefined;
     const key = native === undefined ? undefined : this.nativeKey(instanceId, native);
     const rt = native === undefined ? undefined : this.threadByNative(instanceId, native);
     const starting = rt && this.turnBegins.get(rt);
     const previous = (key === undefined ? undefined : this.providerTails.get(key)) ?? (starting && !starting.settled ? starting.committed : undefined);
     try {
-      const work = previous ? previous.then(() => this.handleProviderEvent(instanceId, ev)) : this.handleProviderEvent(instanceId, ev);
-      if (!work) return;
+      const handle = () => this.handleProviderEvent(instanceId, ev, admission);
+      const work = previous ? previous.then(handle) : handle();
+      if (!work) {
+        finish();
+        return;
+      }
       if (ev.type === "requestResolved") {
         const rec = rt?.requests.get(ev.requestId);
         if (rec && !this.requestConfirmations.has(rec)) this.requestConfirmations.set(rec, work);
       }
-      const pending = this.trackProviderEvent(`provider event ${ev.type} from ${instanceId} failed`, work);
+      const pending = this.trackProviderEvent(`provider event ${ev.type} from ${instanceId} failed`, work.finally(finish));
       if (key !== undefined) {
         this.providerTails.set(key, pending);
         void pending.then(() => {
@@ -4793,6 +4875,7 @@ export class Core {
       }
       return pending;
     } catch (e) {
+      finish();
       this.providerInputFailed = true;
       this.opts.log(`provider event ${ev.type} from ${instanceId} failed: ${(e as Error).stack ?? e}`);
     }
@@ -4808,7 +4891,7 @@ export class Core {
     return pending;
   }
 
-  private handleProviderEvent(instanceId: string, ev: ProviderEvent): void | Promise<void> {
+  private handleProviderEvent(instanceId: string, ev: ProviderEvent, admission?: EventAdmission): void | Promise<void> {
     if (this.closing) return;
     const instance = this.registry.get(instanceId);
     if (!instance) return;
@@ -4816,7 +4899,7 @@ export class Core {
     if (ev.type === "descriptorChanged" || ev.type === "rateLimitsChanged") return;
     if (ev.type === "threadChanged") {
       if (this.pendingStarts.has(instanceId) && !this.byNative.has(instanceId, ev.info.native, this.storeNow(instanceId))) {
-        this.bufferEvent(instanceId, ev);
+        this.bufferEvent(instanceId, ev, admission);
         return;
       }
       const known = this.threadByNative(instanceId, ev.info.native);
@@ -4836,7 +4919,7 @@ export class Core {
     let rt = id ? this.threads.get(id) : undefined;
     if (!rt) {
       if (this.pendingStarts.has(instanceId)) {
-        this.bufferEvent(instanceId, ev);
+        this.bufferEvent(instanceId, ev, admission);
         return;
       }
       // An observation alone does not import new external sessions when discovery is off.
@@ -4905,10 +4988,10 @@ export class Core {
       case "itemDelta": {
         if (ev.field === "output") {
           const kept = this.trackOutput(rt, ev.itemId, ev.delta);
-          if (kept) this.delta(rt, ev.itemId, "output", kept);
+          if (kept) this.delta(rt, ev.itemId, "output", kept, admission);
           return;
         }
-        if (ev.field === "text" || ev.field === "reasoning") this.delta(rt, ev.itemId, ev.field, ev.delta);
+        if (ev.field === "text" || ev.field === "reasoning") this.delta(rt, ev.itemId, ev.field, ev.delta, admission);
         return;
       }
       case "requestRaised":
@@ -5078,9 +5161,11 @@ export class Core {
     }
   }
 
-  private bufferEvent(instanceId: string, ev: ProviderEvent): void {
+  private bufferEvent(instanceId: string, event: ProviderEvent, admission?: EventAdmission): void {
+    if (!admission) throw new Error("provider event must hold admission before buffering");
+    admission.retained = true;
     const list = this.buffered.get(instanceId) ?? [];
-    list.push(ev);
+    list.push({ event, admission });
     this.buffered.set(instanceId, list);
   }
 
@@ -5449,8 +5534,9 @@ export class Core {
     const ackCheckpoints: Promise<void>[] = [];
     const toSeal: Array<{ rt: ThreadRuntime; inherited: boolean }> = [];
     for (const rt of this.threads.values()) {
-      this.flushDeltas(rt);
+      if (!this.flushDeltas(rt)) journalsSealed = false;
     }
+    if (this.buffered.size) journalsSealed = false;
     await Promise.all([...this.threads.values()].map((rt) => rt.journal?.drain()));
     for (const rt of this.threads.values()) {
       if (rt.journal && !rt.journal.legacyReplaySafe) legacyReplaySafe = false;

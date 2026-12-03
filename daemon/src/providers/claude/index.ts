@@ -44,7 +44,7 @@ import { RpcError } from "../../protocol/rpc.js";
 import { ClaudeCommands, claudeCommandLogs } from "./commands.js";
 import { Emitter } from "../../util/emitter.js";
 import { sha256Hex } from "../../util/fsx.js";
-import { Persistence } from "../../util/persist.js";
+import { incomingBytes, Persistence } from "../../util/persist.js";
 import { recoveryJson, recoveryObject, RecoveryError } from "../../util/recovery.js";
 import type {
   ExternalControl,
@@ -467,6 +467,11 @@ export const ORPHAN_NOTICE =
 
 export class ClaudeProvider implements HarnessProvider {
   readonly events = new Emitter<ProviderEvent>();
+  private readonly inputStop = new AbortController();
+  private readonly decodedInput: Array<{ event: ProviderEvent; bytes: number }> = [];
+  private decodedInputWork?: Promise<void>;
+  private readonly criticalInput = new Set<Promise<void>>();
+  private inputFailure?: Error;
   private sdkPromise: Promise<ClaudeSdk> | null = null;
   private readonly cli: ClaudeCli | null;
   private readonly live = new Map<NativeId, Live>();
@@ -593,8 +598,59 @@ export class ClaudeProvider implements HarnessProvider {
     return this.sdkPromise;
   }
 
-  private emit(event: ProviderEvent): void {
-    if (!this.disposed) this.events.emit(event);
+  private emit(event: ProviderEvent, producerKeepsEvent = false): boolean {
+    if (this.disposed) return true;
+    if (this.decodedInput.length === 0 && this.events.emit(event)) return true;
+    const bytes = incomingBytes(event);
+    if (!this.persistence.reserveReadAhead(bytes)) {
+      if (producerKeepsEvent) return false;
+      // The bound includes output decoded from the current SDK message. A carrier that
+      // exceeds it must not be mistaken for a clean transcript or a confirmed request.
+      this.inputFailure ??= new Error(`Claude Code ${event.type} exceeded storage input capacity`);
+      this.log(this.inputFailure.message);
+      return false;
+    }
+    this.decodedInput.push({ event, bytes });
+    this.scheduleDecodedInput();
+    return true;
+  }
+
+  private publishCritical(event: ProviderEvent): Promise<void> | undefined {
+    if (this.emit(event, true)) return undefined;
+    const publish = (async () => {
+      do { await this.persistence.waitForCapacity(); }
+      while (!this.emit(event, true));
+    })();
+    this.criticalInput.add(publish);
+    const finish = () => this.criticalInput.delete(publish);
+    void publish.then(finish, (error: Error) => {
+      finish();
+      this.inputFailure ??= error;
+      this.log(`could not preserve Claude Code ${event.type}: ${error.message}`);
+    });
+    return publish;
+  }
+
+  private scheduleDecodedInput(): void {
+    this.decodedInputWork ??= this.drainDecodedInput().catch((error: Error) => {
+      this.inputFailure ??= error;
+      this.log(`could not drain Claude Code input: ${error.message}`);
+    }).finally(() => {
+      this.decodedInputWork = undefined;
+      if (this.decodedInput.length && !this.inputFailure) this.scheduleDecodedInput();
+    });
+  }
+
+  private async drainDecodedInput(): Promise<void> {
+    for (let entry = this.decodedInput[0]; entry; entry = this.decodedInput[0]) {
+      await this.persistence.waitForInput();
+      if (this.events.emit(entry.event)) {
+        this.decodedInput.shift();
+        this.persistence.releaseReadAhead(entry.bytes);
+      } else {
+        await this.persistence.waitForCapacity();
+      }
+    }
   }
 
   private save(): void {
@@ -1178,7 +1234,11 @@ export class ClaudeProvider implements HarnessProvider {
   private async consume(live: Live): Promise<void> {
     let failure: string | null = null;
     try {
-      for await (const m of live.query) this.onMessage(live, m);
+      for await (const m of live.query) {
+        this.onMessage(live, m);
+        if (this.decodedInputWork) await this.decodedInputWork;
+        if (this.persistence.inputIsSlow) await this.persistence.waitForInput(this.inputStop.signal);
+      }
     } catch (e) {
       failure = (e as Error).message;
     }
@@ -1650,6 +1710,7 @@ export class ClaudeProvider implements HarnessProvider {
   private raise(live: Live, agentId: string | undefined, requestId: string, request: RaisedRequest, signal: AbortSignal, settle: (response: RequestResponse | null) => void, userRule: string | null = null): void {
     const home = this.requestHome(live, agentId);
     let open = true;
+    let announcing: Promise<void> | undefined;
     const close = () => {
       open = false;
       live.requests.delete(requestId);
@@ -1669,7 +1730,13 @@ export class ClaudeProvider implements HarnessProvider {
       expire: () => {
         if (!open) return;
         close();
-        this.emit({ type: "requestExpired", thread: home.thread, requestId });
+        const expired = { type: "requestExpired", thread: home.thread, requestId } as const;
+        if (announcing) {
+          const expiry = announcing.then(() => this.publishCritical(expired)).then(() => {});
+          this.criticalInput.add(expiry);
+          const settled = () => this.criticalInput.delete(expiry);
+          void expiry.then(settled, settled);
+        } else this.publishCritical(expired);
         settle(null);
       },
     };
@@ -1680,16 +1747,17 @@ export class ClaudeProvider implements HarnessProvider {
     signal.addEventListener("abort", onAbort, { once: true });
     // Raised at once, with the mode the query is in: yaacd answers a tool approval itself only
     // in a mode that never asks (P342); anything else stays pending for as long as the user takes.
-    this.emit({ type: "requestRaised", thread: home.thread, turnId: home.turnId, requestId, request, blocking: true, mode: live.mode, ...(userRule ? { userRule } : {}) });
+    announcing = this.publishCritical({ type: "requestRaised", thread: home.thread, turnId: home.turnId, requestId, request, blocking: true, mode: live.mode, ...(userRule ? { userRule } : {}) });
     if (signal.aborted) pending.expire();
   }
 
-  private canUseTool(
+  private async canUseTool(
     live: Live,
     toolName: string,
     input: Record<string, unknown>,
     opts: Parameters<NonNullable<Options["canUseTool"]>>[2],
   ): Promise<PermissionResult> {
+    if (this.persistence.inputIsSlow) await this.persistence.waitForInput(opts.signal);
     const extra = (opts as { decisionReasonType?: unknown }).decisionReasonType;
     const reasonType = typeof extra === "string" ? extra : null;
     const ctx: ToolPermissionContext = {
@@ -1742,11 +1810,12 @@ export class ClaudeProvider implements HarnessProvider {
   private askQuestion(live: Live, agentId: string | undefined, requestId: string, input: Record<string, unknown>, signal: AbortSignal): Promise<Record<string, unknown> | null> {
     const inFlight = live.asking.get(requestId);
     if (inFlight) return inFlight;
-    const answer = new Promise<Record<string, unknown> | null>((resolve) => {
+    const raise = () => new Promise<Record<string, unknown> | null>((resolve) => {
       this.raise(live, agentId, requestId, { requestKind: "question", questions: normaliseQuestions(input) }, signal, (response) => {
         resolve(response ? answeredInput(input, response) : null);
       });
     });
+    const answer = this.persistence.inputIsSlow ? this.persistence.waitForInput(signal).then(raise) : raise();
     live.asking.set(requestId, answer);
     return answer;
   }
@@ -1764,7 +1833,8 @@ export class ClaudeProvider implements HarnessProvider {
     return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "allow", updatedInput: answered } };
   }
 
-  private onElicitation(live: Live, request: ElicitationRequest, signal: AbortSignal): Promise<ElicitationResult> {
+  private async onElicitation(live: Live, request: ElicitationRequest, signal: AbortSignal): Promise<ElicitationResult> {
+    if (this.persistence.inputIsSlow) await this.persistence.waitForInput(signal);
     const raised: RaisedRequest = {
       requestKind: "form",
       message: request.message,
@@ -1790,7 +1860,7 @@ export class ClaudeProvider implements HarnessProvider {
       throw new Error(`request ${requestId} is a ${pending.request.requestKind}, not a ${response.requestKind}`);
     }
     pending.answer(response);
-    this.emit({ type: "requestResolved", thread, requestId, by: "client", answer: response });
+    await this.publishCritical({ type: "requestResolved", thread, requestId, by: "client", answer: response });
   }
 
   // ── Turns ──────────────────────────────────────────────────────────────────────────────
@@ -2550,6 +2620,7 @@ export class ClaudeProvider implements HarnessProvider {
   }
 
   async dispose(): Promise<void> {
+    this.inputStop.abort();
     this.disposing = true;
     this.dictation.dispose();
     for (const stream of this.directDictations) stream.cancel();
@@ -2559,6 +2630,9 @@ export class ClaudeProvider implements HarnessProvider {
     try {
       sdk?.dispose?.();
       await Promise.all(this.consumers);
+      while (this.decodedInputWork) await this.decodedInputWork;
+      while (this.criticalInput.size) await Promise.allSettled(this.criticalInput);
+      if (this.inputFailure) throw this.inputFailure;
     } finally {
       this.disposed = true;
     }

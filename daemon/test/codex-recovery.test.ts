@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { codexProviderFactory, type CodexProvider } from "../src/providers/codex/index.js";
+import type { Persistence } from "../src/util/persist.js";
 import { FakeCodex } from "./fixtures/codex/fake-codex.js";
 import { client, opId, readAll, startDaemon, text, tmpHome, until } from "./helpers.js";
 
@@ -137,6 +138,57 @@ test("two Codex instances can recover the same native id against independent sto
     await c?.close();
     await d?.stop("test cleanup");
     await Promise.all([a.close(), b.close()]);
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("Codex reissues a refused approval after bounded input detaches and rejoins the native turn", async () => {
+  const home = tmpHome("cxpressure-");
+  const fake = await FakeCodex.start(path.join(home, "cc.sock"));
+  let d: Awaited<ReturnType<typeof startDaemon>> | undefined;
+  let c: Awaited<ReturnType<typeof client>> | undefined;
+  let release = () => {};
+  try {
+    backend(fake, home, path.join(home, "native-store"));
+    fake.handlers.set("thread/resume", () => {
+      setImmediate(() => approval(fake, home, 82));
+      return { thread: { id: native, cwd: home, status: { type: "active" } } };
+    });
+    fake.handlers.set("thread/turns/list", () => ({ data: [{ id: turn, status: "inProgress", items: [
+      { id: "native-missed", type: "agentMessage", text: "Retained in the native turn" },
+    ] }], nextCursor: null }));
+    d = await startDaemon(home, options);
+    c = await client(d);
+    const { instance } = await c.request("providerInstance/add", { opId: opId(), kind: "codex", endpoint: { socket: fake.socket } });
+    const { threadId } = await c.request("thread/start", { opId: opId(), instance: instance.id, cwd: home, input: text("go") });
+    const rt = d.core.thread(threadId)!;
+    const storage = (d.core as unknown as { opts: { persistence: Persistence } }).opts.persistence;
+    const capacity = 64 * 1024;
+    Object.defineProperty(storage, "maxInputBytes", { value: capacity });
+    const all = capacity - capacity / 8;
+    assert.ok(storage.reserveInput(all));
+    release = () => { storage.releaseInput(all); release = () => {}; };
+    const prior = fake.requests("thread/resume").length;
+    approval(fake, home, 81);
+    await until(() => storage.inputLoad.refusals > 0, "saturated admission to refuse the inbound request");
+    await c.request("ping");
+    assert.equal(rt.requests.size, 0);
+    assert.equal(fake.requests("thread/resume").length, prior);
+    assert.equal(fake.replies.size, 0);
+
+    release();
+    const request = await until(() => [...rt.requests.values()][0], "Codex to reissue the unadmitted approval");
+    assert.equal(request.state, "pending");
+    await until(() => rt.journal?.entries().some(({ event }) => event.type === "itemUpdated" && event.item.id === "native-missed"), "native item to be restored");
+    assert.equal(rt.requests.size, 1);
+    assert.equal(fake.requests("thread/resume").length, prior + 1);
+    assert.equal(fake.requests("turn/start").length, 1);
+    assert.equal(fake.replies.size, 0);
+  } finally {
+    release();
+    await c?.close();
+    await d?.stop("test cleanup");
+    await fake.close();
     fs.rmSync(home, { recursive: true, force: true });
   }
 });

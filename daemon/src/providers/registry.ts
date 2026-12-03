@@ -281,7 +281,12 @@ export class ProviderRegistry {
           const remove = () => this.backgroundProbes.delete(probe);
           void probe.then(remove, remove);
         }
-        for (const l of [...this.eventListeners]) l(config.id, event);
+        let accepted = true;
+        for (const l of [...this.eventListeners]) {
+          const result: unknown = l(config.id, event);
+          if (result === false) accepted = false;
+        }
+        return accepted;
       });
     }
     this.byId.set(config.id, instance);

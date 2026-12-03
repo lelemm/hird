@@ -315,6 +315,10 @@ Serialize mesh permission decisions per root. A prepared request snapshot carrie
 for recovery, and the journal resolution authorizes applying its root update once.
 Keep complete tool-output revisions until the published journal and its trim checkpoint no
 longer reference them and no publication or reader can still use them.
+Use separate allowances under one persistence owner for incoming work and scheduled writes.
+Pause pull-based providers before the input allowance fills. Detach and resubscribe Codex if
+the daemon cannot admit a received frame. A full writer queue keeps coalesced deltas accounted
+and does not let their timer discard them or terminate the daemon.
 
 **Proposed.** Include local window pump and frame aggregates in the existing Troubleshoot
 report.

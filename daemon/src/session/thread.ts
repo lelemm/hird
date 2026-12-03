@@ -264,9 +264,11 @@ export class ThreadRuntime {
   compactDriver: Driver | null = null;
   /** Set while yaacd waits for the harness to start a turn it asked for. */
   expectTurn: { origin: TurnOrigin; parts: InputPart[]; driver: Driver | null; items?: Item[]; opId?: string } | null = null;
-  pendingDeltas = new Map<string, { itemId: string; field: "text" | "reasoning" | "output"; delta: string }>();
+  pendingDeltas = new Map<string, { itemId: string; field: "text" | "reasoning" | "output"; delta: string; inputBytes: number }>();
   pendingDeltaBytes = 0;
   flushTimer: NodeJS.Timeout | null = null;
+  deltaWaiting?: Promise<void>;
+  deltaWriteFailure?: { error: unknown };
   outputs = new Map<string, OutputTrack>();
   nativeOutputVersions = new Map<string, string>();
   interruptReason: "update" | null = null;

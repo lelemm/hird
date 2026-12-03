@@ -19,7 +19,7 @@ import { applyDelta, clone, eventItemId } from "./items.js";
 import { recordBytes, recordTime } from "../util/load.js";
 import { ensureDir, fsio, randomId, removeQuietly, renameReplacing, syncDirectory, writeCompleteSync, writeJsonAtomic } from "../util/fsx.js";
 import { natural, recoverLines, recoveryBytes, recoveryJson, RecoveryError, recoveryObject } from "../util/recovery.js";
-import type { Persistence } from "../util/persist.js";
+import { StorageBackpressure, type Persistence } from "../util/persist.js";
 
 /** Who the event concerns for per-client rendering (control is relative to the receiver). */
 export interface EntryMeta {
@@ -106,6 +106,8 @@ export interface JournalOptions {
 interface PendingEntry {
   entry: JournalEntry;
   bytes: number;
+  /** An incoming record may retain its credit here while the writer queue is full. */
+  inputCharge: number;
   line?: string;
   prerequisite?: Promise<void>;
   beforePublish?: () => Promise<void>;
@@ -458,9 +460,9 @@ export class Journal {
    * Appends one event. `durable`: fsync before returning (requests are journaled before any
    * client sees them, and must survive a crash).
    */
-  append(event: ThreadEvent, meta?: EntryMeta, durable = false): JournalEntry {
+  append(event: ThreadEvent, meta?: EntryMeta, durable = false, incomingBytes = 0): JournalEntry {
     if (durable && this.pending.length) throw new Error("the journal has a pending asynchronous barrier");
-    return this.writeEntry(event, meta, durable).entry;
+    return this.writeEntry(event, meta, durable, undefined, incomingBytes).entry;
   }
 
   /** Reserves a position now. A prerequisite delays the write and its dependent suffix. */
@@ -479,27 +481,36 @@ export class Journal {
 
   private writeEntry(event: ThreadEvent, meta: EntryMeta | undefined, durable: boolean,
     deferred?: Required<Pick<PendingEntry, "resolve" | "reject">> & Pick<PendingEntry, "prerequisite" | "beforePublish">,
+    incomingBytes = 0,
   ): PendingEntry {
     this.assertOpen();
     const entry: JournalEntry = { seq: (this.pending.at(-1)?.entry.seq ?? this.meta.headSeq) + 1, event };
     if (meta) entry.meta = meta;
     const line = `${JSON.stringify(entry)}\n`;
     if (this.appendFailure) throw this.appendFailure.error;
-    const writer = this.writer ?? this.openReplayWriter(false);
     const bytes = Buffer.byteLength(line, "utf8");
     const queued = deferred !== undefined || this.pending.length > 0;
-    if (queued && !this.opts.persistence!.reserve(bytes)) throw new Error("journal persistence queue is full or stopping");
+    const persistence = this.opts.persistence;
+    let inputCharge = 0;
+    let transferred = false;
+    if (queued && !persistence!.reserve(bytes)) {
+      transferred = incomingBytes >= bytes;
+      inputCharge = transferred ? incomingBytes : bytes + 128;
+      if (!transferred && !persistence!.reserveInput(inputCharge)) throw new StorageBackpressure("journal persistence queue is full");
+    }
     const previous = this.pending.at(-1);
     const waiting = deferred?.prerequisite !== undefined || previous?.line !== undefined || previous?.beforePublish !== undefined;
     try {
+      const writer = this.writer ?? this.openReplayWriter(false);
       if (!waiting) this.writeLine(writer, line);
       if (!queued && (durable || this.usingFallback)) this.syncData(writer.file, writer.fd);
     } catch (error) {
-      if (queued) this.opts.persistence!.release(bytes);
+      if (queued && !transferred) this.releasePending({ bytes, inputCharge });
       this.fence(error);
       throw error;
     }
-    const written = { entry, bytes, ...(waiting ? { line } : {}), ...deferred };
+    const written = { entry, bytes, inputCharge, ...(waiting ? { line } : {}), ...deferred };
+    if (incomingBytes && !transferred) persistence!.releaseInput(incomingBytes);
     if (queued) {
       this.pending.push(written);
       this.scheduleSync();
@@ -583,7 +594,7 @@ export class Journal {
         if (this.writes === writes) this.unsyncedFiles.delete(writer.file);
         this.unpublishedName = false;
         this.pending.splice(0, batch.length);
-        for (const record of batch) persistence.release(record.bytes);
+        for (const record of batch) this.releasePending(record);
         this.publish(batch);
         for (const record of batch) record.resolve?.(record.entry);
       } catch (error) {
@@ -596,13 +607,18 @@ export class Journal {
     });
   }
 
+  private releasePending({ bytes, inputCharge }: Pick<PendingEntry, "bytes" | "inputCharge">): void {
+    if (inputCharge) this.opts.persistence!.releaseInput(inputCharge);
+    else this.opts.persistence!.release(bytes);
+  }
+
   private fence(error: unknown): void {
     if (this.appendFailure) return;
     this.appendFailure = { error };
     const persistence = this.opts.persistence;
     persistence?.failed("journal/events.jsonl", error, this.writer?.file);
     for (const record of this.pending.splice(0)) {
-      persistence!.release(record.bytes);
+      this.releasePending(record);
       record.reject?.(error);
     }
   }

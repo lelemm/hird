@@ -10,6 +10,7 @@ import { syncDirectory, writeAtomic } from "./fsx.js";
 import { Generation } from "./generation.js";
 
 const MAX_PENDING_BYTES = 64 * 1024 * 1024;
+const MAX_INCOMING_BYTES = 64 * 1024 * 1024;
 const MAX_RUNNING = 2;
 const MAX_BATCH_BYTES = 256 * 1024;
 const MAX_BATCH_RECORDS = 512;
@@ -20,6 +21,14 @@ export class UnknownPublication extends Error {
   constructor(file: string, cause: unknown) {
     super(`could not confirm durable publication of ${file}: ${(cause as Error).message}`, { cause });
   }
+}
+
+/** Refused before any file write. A producer that still owns the record may wait. */
+export class StorageBackpressure extends Error {}
+
+export function incomingBytes(value: unknown): number {
+  // Include the envelope and per-record bookkeeping in the admission charge.
+  return Buffer.byteLength(JSON.stringify(value) ?? "") + 256;
 }
 
 function append(fd: number, bytes: Buffer): Promise<number> {
@@ -59,6 +68,11 @@ interface AppendOptions {
 /** One dispatcher for this daemon's persistence jobs, leaving room for ordinary libuv I/O. */
 export class Persistence {
   private bytes = 0;
+  private inputBytes = 0;
+  private readAheadBytes = 0;
+  private peakInputBytes = 0;
+  private inputRefusals = 0;
+  private capacity?: { wait: Promise<void>; resume: () => void };
   private active = 0;
   private pending: Task[] = [];
   private replacements = new Map<string, Promise<boolean>>();
@@ -75,6 +89,7 @@ export class Persistence {
     private readonly log: (line: string) => void,
     private readonly io: AppendIo = fileIo,
     private readonly maxPendingBytes = MAX_PENDING_BYTES,
+    private readonly maxInputBytes = MAX_INCOMING_BYTES,
   ) {}
 
   /** Validates a recovered append log and removes only an interrupted final record. */
@@ -125,6 +140,75 @@ export class Persistence {
 
   release(bytes: number): void {
     this.bytes -= bytes + WRITE_OVERHEAD;
+    this.capacityChanged();
+  }
+
+  /** Input waiting for a writer has separate headroom so it cannot starve that writer. */
+  reserveInput(bytes: number): boolean {
+    if (this.stopping || this.inputBytes + bytes > this.maxInputBytes - this.readAheadLimit) {
+      this.inputRefusals++;
+      return false;
+    }
+    this.inputBytes += bytes;
+    this.peakInputBytes = Math.max(this.peakInputBytes, this.inputBytes + this.readAheadBytes);
+    return true;
+  }
+
+  releaseInput(bytes: number): void {
+    this.inputBytes -= bytes;
+    this.capacityChanged();
+  }
+
+  private get readAheadLimit(): number {
+    return Math.floor(this.maxInputBytes / 8);
+  }
+
+  /** Covers events already decoded by a producer when the input gate tells it to pause. */
+  reserveReadAhead(bytes: number): boolean {
+    if (this.stopping || this.readAheadBytes + bytes > this.readAheadLimit) return false;
+    this.readAheadBytes += bytes;
+    this.peakInputBytes = Math.max(this.peakInputBytes, this.inputBytes + this.readAheadBytes);
+    return true;
+  }
+
+  releaseReadAhead(bytes: number): void {
+    this.readAheadBytes -= bytes;
+    this.capacityChanged();
+  }
+
+  get inputLoad(): { queued: number; writers: number; peak: number; refusals: number; slow: boolean } {
+    return { queued: this.inputBytes + this.readAheadBytes, writers: this.bytes, peak: this.peakInputBytes,
+      refusals: this.inputRefusals, slow: this.inputIsSlow || this.bytes >= this.maxPendingBytes };
+  }
+
+  get inputIsSlow(): boolean {
+    return this.inputBytes + this.readAheadBytes >= this.maxInputBytes / 2;
+  }
+
+  async waitForInput(signal?: AbortSignal): Promise<void> {
+    while (this.inputIsSlow && !this.stopping && !signal?.aborted) await this.waitForCapacity(signal);
+  }
+
+  waitForCapacity(signal?: AbortSignal): Promise<void> {
+    if (this.stopping) return Promise.reject(new StorageBackpressure("persistence is stopping"));
+    if (signal?.aborted) return Promise.resolve();
+    if (!this.capacity) {
+      let resume!: () => void;
+      const wait = new Promise<void>((resolve) => { resume = resolve; });
+      this.capacity = { wait, resume };
+    }
+    const pending = this.capacity.wait;
+    if (!signal) return pending;
+    return new Promise<void>((resolve) => {
+      const done = () => { signal.removeEventListener("abort", done); resolve(); };
+      signal.addEventListener("abort", done, { once: true });
+      void pending.then(done);
+    });
+  }
+
+  private capacityChanged(): void {
+    this.capacity?.resume();
+    this.capacity = undefined;
   }
 
   perform<T>(run: () => Promise<T>): Promise<T> {
@@ -240,7 +324,8 @@ export class Persistence {
       this.failed(kind, new Error("startup prune deferred while the persistence queue is full or stopping"));
       return Promise.resolve(false);
     }
-    if (!maintenance && !this.reserve(bytes)) return this.queueFull(kind);
+    const inputCharge = !maintenance && !this.reserve(bytes) ? bytes + WRITE_OVERHEAD : 0;
+    if (inputCharge && !this.reserveInput(inputCharge)) return this.queueFull(kind);
     const previous = this.replacements.get(file) ?? Promise.resolve();
     const generation = this.generation;
     const done = previous.catch(() => {}).then(() => this.perform(async () => {
@@ -280,7 +365,8 @@ export class Persistence {
         recordTime(`async replace ${kind}`, started);
       }
     })).finally(() => {
-      this.release(bytes);
+      if (inputCharge) this.releaseInput(inputCharge);
+      else this.release(bytes);
       if (this.replacements.get(file) === done) this.replacements.delete(file);
     });
     this.replacements.set(file, done);
@@ -289,11 +375,12 @@ export class Persistence {
 
   queueFull(kind: string): Promise<never> {
     recordCount(`storage queue rejected ${kind}`);
-    return Promise.reject(new Error(`${kind}: persistence queue is full or stopping`));
+    return Promise.reject(new StorageBackpressure(`${kind}: persistence queue is full or stopping`));
   }
 
   close(): Promise<boolean> {
     this.stopping = true;
+    this.capacityChanged();
     return this.closed ??= (async () => {
       const logs = Promise.all([...this.logs.values()].map((log) => log.close()));
       const replacements = Promise.allSettled(this.replacements.values());

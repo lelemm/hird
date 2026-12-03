@@ -12,7 +12,12 @@ export class Emitter<T> implements EventSource<T> {
     return () => this.listeners.delete(listener);
   }
 
-  emit(event: T): void {
-    for (const l of [...this.listeners]) l(event);
+  emit(event: T): boolean {
+    let accepted = true;
+    for (const l of [...this.listeners]) {
+      const result: unknown = l(event);
+      if (result === false) accepted = false;
+    }
+    return accepted;
   }
 }

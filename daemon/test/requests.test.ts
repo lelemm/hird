@@ -182,6 +182,104 @@ test("lookup, sync, subscription and mesh observers share the head behind a manu
   }
 });
 
+test("a held journal accounts for provider backpressure and survives a full writer queue", async (t) => {
+  const home = tmpHome();
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const d = await startDaemon(home);
+  const c = await client(d);
+  const sync = Persistence.prototype.syncOpenFile;
+  const disk = (d.core as unknown as { opts: { persistence: Persistence } }).opts.persistence;
+  const inputLimit = 256 * 1024;
+  Object.defineProperty(disk, "maxInputBytes", { value: inputLimit });
+  let filled = 0;
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  let enter!: () => void;
+  const entered = new Promise<void>((resolve) => { enter = resolve; });
+  let producer: Promise<void> | undefined;
+  try {
+    const { threadId, turnId } = await startThread(c, "/fake say ready");
+    const rt = d.core.thread(threadId)!;
+    await until(() => !rt.activeTurn);
+    const native = rt.record.native;
+    const provider = fakeOf(d);
+    provider.respond = async () => {};
+    const requestId = "held-capacity";
+    const question = { requestKind: "question", questions: [{ id: "q", text: "Continue?", options: [] }] } as const;
+    const questionEvent = (id: string) => ({ type: "requestRaised" as const, thread: native, turnId, requestId: id,
+      request: { ...question, questions: [...question.questions].map((q) => ({ ...q, options: [] })) } });
+    assert.equal(provider.events.emit(questionEvent(requestId)), true);
+    await until(() => rt.requests.has(requestId));
+    const journal = rt.journal!;
+    const log = path.join(journal.dir, "events.jsonl");
+    const inode = fs.statSync(log);
+    const head = journal.headSeq;
+    let intercepted = false;
+    Persistence.prototype.syncOpenFile = async function(fd, kind, directory) {
+      const opened = fs.fstatSync(fd);
+      if (!intercepted && kind === "journal/events.jsonl" && opened.ino === inode.ino && opened.dev === inode.dev) {
+        intercepted = true;
+        enter();
+        await held;
+      }
+      return sync.call(this, fd, kind, directory);
+    };
+    const answer = c.request("request/respond", { opId: opId(), threadId, requestId,
+      response: { requestKind: "question", answers: {} } });
+    await entered;
+    const writer = disk as unknown as { maxPendingBytes: number; bytes: number };
+    filled = writer.maxPendingBytes - writer.bytes - 128;
+    assert.ok(disk.reserve(filled));
+    assert.equal(provider.events.emit({ type: "itemDelta", thread: native, itemId: "timer-delta", field: "text", delta: "small timer input" }), true);
+    await until(() => fs.readFileSync(log, "utf8").includes("small timer input"), "coalescing timer to admit its delta");
+    assert.equal(journal.headSeq, head);
+    await c.request("ping");
+
+    assert.equal(provider.events.emit(questionEvent("next-question")), true);
+    assert.equal(provider.events.emit({ type: "itemCompleted", thread: native, item: { id: "pressure-tool", turnId, kind: "toolCall", status: "completed", tool: "command", title: "fixture", output: "T".repeat(40000) } }), true);
+    const mesh = await c.request("mesh/deliver", { message: { id: "queued-under-pressure", from: "peer/origin", to: d.mesh.addressOf(threadId), kind: "notice", seq: 1, sentAt: new Date().toISOString(), text: "stored" } });
+    assert.ok(mesh.receipt);
+
+    const chunks = Array.from({ length: 2048 }, (_, index) => String(index).padEnd(1024, "x"));
+    let produced = 0;
+    producer = (async () => {
+      for (const delta of chunks) {
+        if (disk.inputIsSlow) await disk.waitForInput();
+        assert.equal(provider.events.emit({ type: "itemDelta", thread: native, itemId: "firehose", field: "text", delta }), true);
+        produced++;
+      }
+    })();
+    await until(() => disk.inputIsSlow, "provider to pause for input credit");
+    assert.ok(produced < chunks.length);
+    assert.ok(disk.inputLoad.queued <= inputLimit);
+    assert.match(JSON.stringify((await c.request("diagnostics/get")).sections), /storage input behind/);
+    assert.equal(journal.headSeq, head);
+    const oversized = "y".repeat(inputLimit);
+    assert.equal(provider.events.emit({ type: "itemDelta", thread: native, itemId: "refused", field: "text", delta: oversized }), false);
+    assert.ok(disk.inputLoad.queued <= inputLimit);
+
+    disk.release(filled);
+    filled = 0;
+    release();
+    await answer;
+    await producer;
+    await until(() => rt.requests.has("next-question") && journal.outputReference("pressure-tool")?.bytes === 40000, "admitted request and spool to commit");
+    await until(() => disk.inputLoad.queued === 0, "all input credit to drain");
+    const consumed = journal.entries().flatMap(({ event }) => event.type === "itemDelta" && event.itemId === "firehose" ? [event.delta] : []);
+    assert.equal(consumed.join(""), chunks.join(""));
+    assert.ok(journal.entries().some(({ event }) => event.type === "itemDelta" && event.itemId === "timer-delta"));
+    assert.ok(d.mesh.store.get("queued-under-pressure"));
+    assert.ok(disk.inputLoad.peak <= inputLimit);
+  } finally {
+    if (filled) disk.release(filled);
+    release();
+    await producer?.catch(() => {});
+    Persistence.prototype.syncOpenFile = sync;
+    await c.close();
+    await d.stop("test cleanup");
+  }
+});
+
 function grepTree(dir: string, needle: string): string[] {
   const hits: string[] = [];
   const walk = (d: string) => {

@@ -300,8 +300,17 @@ export class FakeProvider implements HarnessProvider {
     return t;
   }
 
-  private emit(event: ProviderEvent): void {
-    if (!this.disposed) this.events.emit(event);
+  private emit(event: ProviderEvent): boolean {
+    return this.disposed || this.events.emit(event);
+  }
+
+  private async emitWithCredit(event: ProviderEvent, signal: AbortSignal): Promise<void> {
+    do {
+      const persistence = this.ctx.persistence;
+      if (!persistence || signal.aborted) throw new Aborted();
+      await persistence.waitForCapacity(signal);
+      if (signal.aborted) throw new Aborted();
+    } while (!this.emit(event));
   }
 
   private later(ms: number, fn: () => void): void {
@@ -563,6 +572,7 @@ export class FakeProvider implements HarnessProvider {
     try {
       for (const step of steps) {
         if (signal.aborted) throw new Aborted();
+        if (this.ctx.persistence?.inputIsSlow) await this.ctx.persistence.waitForInput(signal);
         switch (step.k) {
           case "say":
             await this.stream(native, turnId, id("msg"), "agentMessage", step.text, pace, signal);
@@ -787,12 +797,15 @@ export class FakeProvider implements HarnessProvider {
     for (const piece of chunks(text)) {
       if (pace > 0) await sleep(pace, signal);
       else if (signal.aborted) throw new Aborted();
+      if (this.ctx.persistence?.inputIsSlow) await this.ctx.persistence.waitForInput(signal);
       acc += piece;
-      this.emit({ type: "itemDelta", thread: native, itemId, field, delta: piece });
+      const event = { type: "itemDelta", thread: native, itemId, field, delta: piece } as const;
+      if (!this.emit(event)) await this.emitWithCredit(event, signal);
     }
     const done: Item = { ...start, status: "completed", ...(kind === "agentMessage" ? { text: acc } : { reasoning: acc }) } as Item;
     this.record(native, done);
-    this.emit({ type: "itemCompleted", thread: native, item: done });
+    const completed = { type: "itemCompleted", thread: native, item: done } as const;
+    if (!this.emit(completed)) await this.emitWithCredit(completed, signal);
   }
 
   private async tool(
@@ -814,12 +827,15 @@ export class FakeProvider implements HarnessProvider {
     for (const piece of pieces) {
       if (pace > 0) await sleep(pace, signal);
       else if (signal.aborted) throw new Aborted();
-      this.emit({ type: "itemDelta", thread: native, itemId, field: "output", delta: piece });
+      if (this.ctx.persistence?.inputIsSlow) await this.ctx.persistence.waitForInput(signal);
+      const event = { type: "itemDelta", thread: native, itemId, field: "output", delta: piece } as const;
+      if (!this.emit(event)) await this.emitWithCredit(event, signal);
     }
     const done: Item = { ...start, status: exitCode === 0 ? "completed" : "failed", output, exitCode, outputBytes: Buffer.byteLength(output) } as Item;
     // The harness's own store keeps the output; a 2 MB string in the fake's JSON store is fine.
     this.record(native, done);
-    this.emit({ type: "itemCompleted", thread: native, item: done });
+    const completed = { type: "itemCompleted", thread: native, item: done } as const;
+    if (!this.emit(completed)) await this.emitWithCredit(completed, signal);
   }
 
   private commandApproval(native: NativeId, command: string): RaisedRequest {
@@ -866,9 +882,13 @@ export class FakeProvider implements HarnessProvider {
           resolve(answer);
         },
       });
-      this.emit({ type: "requestRaised", thread: native, turnId, requestId, request, blocking: true, mode: this.thread(native).settings.mode ?? this.defaultMode });
-      if (mods.elsewhereMs !== null) this.later(mods.elsewhereMs, () => this.resolveElsewhere(native, requestId));
-      if (mods.expireMs !== null) this.later(mods.expireMs, () => this.expireRequest(native, requestId));
+      const event = { type: "requestRaised", thread: native, turnId, requestId, request, blocking: true, mode: this.thread(native).settings.mode ?? this.defaultMode } as const;
+      const startTimers = () => {
+        if (mods.elsewhereMs !== null) this.later(mods.elsewhereMs, () => this.resolveElsewhere(native, requestId));
+        if (mods.expireMs !== null) this.later(mods.expireMs, () => this.expireRequest(native, requestId));
+      };
+      if (this.emit(event)) startTimers();
+      else void this.emitWithCredit(event, signal).then(startTimers, reject);
     });
   }
 
@@ -900,7 +920,8 @@ export class FakeProvider implements HarnessProvider {
       process.kill(process.pid, "SIGKILL");
     }
     this.markRequest(thread, requestId, "resolved");
-    this.emit({ type: "requestResolved", thread, requestId, by: "client", answer: response });
+    const confirmation = { type: "requestResolved", thread, requestId, by: "client", answer: response } as const;
+    if (!this.emit(confirmation)) await this.emitWithCredit(confirmation, this.live.get(thread)?.abort.signal ?? new AbortController().signal);
     pending.resolve(response);
   }
 
