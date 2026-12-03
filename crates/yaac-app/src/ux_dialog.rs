@@ -301,7 +301,7 @@ pub(crate) fn card(ui: &mut Ui, p: &Palette, rect: Rect, v: &DialogView, sz: &Si
         .body
         .iter()
         .flat_map(|b| b.controls())
-        .filter_map(|n| v.field_label(n).map(|l| (n.to_owned(), l.to_owned())))
+        .filter_map(|n| v.field_label(n).map(|l| (n.to_owned(), l)))
         .collect();
     let mut cx = Ctx { p, embed, base, prefix: prefix.to_owned(), forced, events: Vec::new(), labels };
     crate::anchors::record(ui.ctx(), prefix.to_owned(), crate::anchors::Anchor { visual: rect, hit: None, text: None });
@@ -1152,17 +1152,20 @@ pub(crate) fn show_with(ctx: &egui::Context, p: &Palette, v: &DialogView, mut em
         let ppp = ui.ctx().pixels_per_point();
         let min = win.center() - sz.card / 2.0;
         let rect = Rect::from_min_size(pos2((min.x * ppp).round() / ppp, (min.y * ppp).round() / ppp), sz.card);
-        events.extend(card(ui, p, rect, v, &sz, base, &format!("dialog.{}", v.id), &[], embed.take()));
-        // What is being confirmed, for assistive technology: the dialog's name and description.
-        let node = ui.interact(rect, base.with("dialog"), Sense::hover());
-        let (name, description) = (v.accessible_name().to_owned(), v.accessible_description());
-        ui.ctx().accesskit_node_builder(node.id, |b| {
-            b.set_role(egui::accesskit::Role::Dialog);
-            b.set_modal();
-            b.set_label(name);
-            if !description.is_empty() {
-                b.set_description(description);
-            }
+        // The card is drawn in its own Ui, whose node is the modal dialog — named, described —
+        // and owns every control of the card (egui parents a widget's node to its Ui's).
+        ui.scope_builder(egui::UiBuilder::new().max_rect(rect).id_salt("dialog-node"), |ui| {
+            let node = ui.unique_id();
+            let (name, description) = (v.accessible_name().to_owned(), v.accessible_description());
+            ui.ctx().accesskit_node_builder(node, |b| {
+                b.set_role(egui::accesskit::Role::Dialog);
+                b.set_modal();
+                b.set_label(name);
+                if !description.is_empty() {
+                    b.set_description(description);
+                }
+            });
+            events.extend(card(ui, p, rect, v, &sz, base, &format!("dialog.{}", v.id), &[], embed.take()));
         });
     });
     settle(v, events)

@@ -446,10 +446,14 @@ impl DialogView {
         out.join(" ")
     }
 
-    /// The accessible label of a field: its group's label.
-    pub fn field_label(&self, name: &str) -> Option<&str> {
+    /// The accessible label of a field: its group's label; in a group of several fields, the
+    /// group's label and the field's name ("Until date", "Until time").
+    pub fn field_label(&self, name: &str) -> Option<String> {
         self.body.iter().find_map(|b| match b {
-            Block::Group { label, value: Value::Controls { controls }, .. } => controls.iter().any(|c| matches!(c, Control::Field { name: n, .. } if n == name)).then_some(label.as_str()),
+            Block::Group { label, value: Value::Controls { controls }, .. } => {
+                let fields = controls.iter().filter(|c| matches!(c, Control::Field { .. })).count();
+                controls.iter().any(|c| matches!(c, Control::Field { name: n, .. } if n == name)).then(|| if fields > 1 { format!("{label} {name}") } else { label.clone() })
+            }
             _ => None,
         })
     }
@@ -729,7 +733,7 @@ mod tests {
         v.body.push(Block::field("Name", "name", "", ""));
         assert_eq!(v.accessible_name(), "Delete “Fix frame decoder”?");
         assert_eq!(v.accessible_description(), "It leaves the sidebar and its history is removed. Machine: devbox");
-        assert_eq!(v.field_label("name"), Some("Name"));
+        assert_eq!(v.field_label("name").as_deref(), Some("Name"));
     }
 
 
@@ -743,7 +747,7 @@ mod tests {
         assert_eq!((confirm.enter_action(), confirm.esc_action()), (Some("ok"), Some("cancel")));
         let prompt = page_dialog(2, "localhost:5173", "Your name?", "Ana");
         assert_eq!(prompt.initial_focus().as_deref(), Some("field.answer"));
-        assert_eq!(prompt.field_label("answer"), Some("Answer"));
+        assert_eq!(prompt.field_label("answer").as_deref(), Some("Answer"));
     }
 
 }
