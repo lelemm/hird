@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { codexProviderFactory, type CodexProvider } from "../src/providers/codex/index.js";
-import type { Persistence } from "../src/util/persist.js";
+import { Persistence } from "../src/util/persist.js";
 import { FakeCodex } from "./fixtures/codex/fake-codex.js";
 import { client, opId, readAll, startDaemon, text, tmpHome, until } from "./helpers.js";
 
@@ -192,3 +192,96 @@ test("Codex reissues a refused approval after bounded input detaches and rejoins
     fs.rmSync(home, { recursive: true, force: true });
   }
 });
+
+for (const [terminal, stopWhileWaiting] of [["turn", false], ["request", false], ["request", true]] as const) {
+  test(`Codex journals a refused terminal ${terminal} observation across ${stopWhileWaiting ? "stop" : "rejoin"}`, async () => {
+    const home = tmpHome("cx-terminal-");
+    const fake = await FakeCodex.start(path.join(home, "cc.sock"));
+    let d: Awaited<ReturnType<typeof startDaemon>> | undefined;
+    let c: Awaited<ReturnType<typeof client>> | undefined;
+    let releaseInput = () => {};
+    const normalSync = Persistence.prototype.syncOpenFile;
+    let releaseJournal!: () => void;
+    const journalHeld = new Promise<void>((resolve) => { releaseJournal = resolve; });
+    try {
+      const store = path.join(home, "native-store");
+      backend(fake, home, store);
+      d = await startDaemon(home, options);
+      c = await client(d);
+      const { instance } = await c.request("providerInstance/add", { opId: opId(), kind: "codex", endpoint: { socket: fake.socket } });
+      const { threadId } = await c.request("thread/start", { opId: opId(), instance: instance.id, cwd: home, input: text("go") });
+      const rt = d.core.thread(threadId)!;
+      const ownership = path.join(home, "providers", instance.id, "codex-state.json");
+      const owner = () => JSON.parse(fs.readFileSync(ownership, "utf8")).ownTurns[native];
+      assert.equal(owner(), turn);
+      let requestId: string | undefined;
+      if (terminal === "request") {
+        approval(fake, home, 81);
+        const request = await until(() => [...rt.requests.values()][0]);
+        assert.equal(request.state, "pending");
+        requestId = request.requestId;
+      }
+
+      const storage = (d.core as unknown as { opts: { persistence: Persistence } }).opts.persistence;
+      const capacity = 64 * 1024;
+      Object.defineProperty(storage, "maxInputBytes", { value: capacity });
+      const fill = capacity - capacity / 8 - storage.inputLoad.queued;
+      assert.ok(storage.reserveInput(fill));
+      releaseInput = () => { storage.releaseInput(fill); releaseInput = () => {}; };
+      const resumed = fake.requests("thread/resume").length;
+      const refusals = storage.inputLoad.refusals;
+      if (terminal === "turn") {
+        backend(fake, home, store, "idle");
+        fake.handlers.set("thread/turns/list", () => ({ data: [{ id: turn, status: "completed", items: [] }], nextCursor: null }));
+        fake.push({ method: "turn/completed", params: { threadId: native, turn: { id: turn, status: "completed", items: [] } } });
+      } else fake.push({ method: "serverRequest/resolved", params: { threadId: native, requestId: 81 } });
+      await until(() => storage.inputLoad.refusals > refusals, "the terminal notification to first hit full admission");
+      assert.equal(owner(), turn);
+      assert.ok(storage.inputLoad.queued > fill && storage.inputLoad.queued <= capacity);
+      assert.equal(fake.requests("thread/resume").length, resumed);
+
+      let entered = false;
+      Persistence.prototype.syncOpenFile = async function(fd, kind, directory) {
+        if (kind === "journal/events.jsonl" && !entered) {
+          entered = true;
+          await journalHeld;
+        }
+        return normalSync.call(this, fd, kind, directory);
+      };
+      const stopped = stopWhileWaiting ? d.stop("drain terminal input") : undefined;
+      releaseInput();
+      await until(() => entered, "the retained event to reach the journal barrier");
+      if (!stopWhileWaiting) assert.equal(fake.requests("thread/resume").length, resumed + 1);
+      assert.equal(owner(), turn);
+      const ending = () => rt.journal!.entries().filter(({ event }) => terminal === "turn"
+        ? event.type === "turnCompleted" && event.turnId === turn
+        : event.type === "requestChanged" && event.requestId === requestId && event.state === "resolved");
+      assert.equal(ending().length, 0);
+      if (requestId) assert.equal(rt.requests.get(requestId)?.state, "pending");
+      if (stopWhileWaiting) assert.equal(JSON.parse(fs.readFileSync(path.join(home, "state.json"), "utf8")).clean, false);
+      releaseJournal();
+      await until(() => ending().length === 1 && (requestId ? rt.requests.get(requestId)?.state === "resolved" : !rt.activeTurn), "the terminal event to commit");
+      if (stopped) {
+        await stopped;
+        assert.equal(JSON.parse(fs.readFileSync(path.join(home, "state.json"), "utf8")).clean, true);
+        d = await startDaemon(home, options);
+        c = await client(d);
+        assert.equal(d.core.thread(threadId)?.requests.get(requestId!)?.state, "resolved");
+      }
+      const { threads } = await c.request("thread/lookup", { id: threadId });
+      assert.equal(threads[0].turnActive, terminal === "request");
+      assert.notEqual(threads[0].state, "needsAttention");
+      assert.equal(owner(), terminal === "request" ? turn : undefined);
+      assert.equal(fake.requests("turn/start").length, 1);
+      assert.equal(fake.replies.size, 0);
+    } finally {
+      releaseInput();
+      releaseJournal();
+      Persistence.prototype.syncOpenFile = normalSync;
+      await c?.close();
+      await d?.stop("test cleanup");
+      await fake.close();
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+}

@@ -4893,7 +4893,12 @@ export class Core {
         const rec = rt?.requests.get(ev.requestId);
         if (rec && !this.requestConfirmations.has(rec)) this.requestConfirmations.set(rec, work);
       }
-      const pending = this.trackProviderEvent(`provider event ${ev.type} from ${instanceId} failed`, work.finally(finish));
+      const confirm = "persisted" in ev ? ev.persisted : undefined;
+      const handled = confirm ? work.catch((error: unknown) => {
+        confirm(error);
+        throw error;
+      }) : work;
+      const pending = this.trackProviderEvent(`provider event ${ev.type} from ${instanceId} failed`, handled.finally(finish));
       if (key !== undefined) {
         this.providerTails.set(key, pending);
         void pending.then(() => {
@@ -4905,6 +4910,7 @@ export class Core {
       return pending;
     } catch (e) {
       finish();
+      if ("persisted" in ev) ev.persisted?.(e);
       this.providerInputFailed = true;
       this.opts.log(`provider event ${ev.type} from ${instanceId} failed: ${(e as Error).stack ?? e}`);
     }
@@ -4921,9 +4927,15 @@ export class Core {
   }
 
   private handleProviderEvent(instanceId: string, ev: ProviderEvent, admission?: InputAdmission): void | Promise<void> {
-    if (this.closing) return;
+    if (this.closing) {
+      if ("persisted" in ev) ev.persisted?.(new Error("provider input arrived after shutdown drain"));
+      return;
+    }
     const instance = this.registry.get(instanceId);
-    if (!instance) return;
+    if (!instance) {
+      if ("persisted" in ev) ev.persisted?.(new Error("provider instance is no longer registered"));
+      return;
+    }
     // Not about a thread: the registry's listeners (re-probe; rate limits, session/ratelimits.ts) take these.
     if (ev.type === "descriptorChanged" || ev.type === "rateLimitsChanged") return;
     if (ev.type === "threadChanged") {
@@ -4954,7 +4966,10 @@ export class Core {
       // An observation alone does not import new external sessions when discovery is off.
       if (ev.type === "threadObserved" && this.caps.autoDiscover === false) return;
       // A conversation the user deleted from YAAC only stays out.
-      if (this.isForgotten(instanceId, ev.thread)) return;
+      if (this.isForgotten(instanceId, ev.thread)) {
+        if ("persisted" in ev) ev.persisted?.();
+        return;
+      }
       if (instance.config.kind === "codex") {
         // Events and approvals must reach the journal even if we do not yet know how to file
         // the conversation. In particular an externally spawned sub-agent can arrive here.
@@ -4963,7 +4978,10 @@ export class Core {
         rt = this.discovered(instance, { native: ev.thread, cwd: this.opts.home, createdAt: nowIso(), updatedAt: nowIso(), originKind: "interactive" });
       }
     }
-    if (rt.deleted) return;
+    if (rt.deleted) {
+      if ("persisted" in ev) ev.persisted?.();
+      return;
+    }
     if (this.needsMetadata(rt)) void this.recoverMetadata(instance, rt);
     switch (ev.type) {
       case "threadObserved":
@@ -5041,7 +5059,10 @@ export class Core {
         return this.recordProviderRequest(rt, ev, admission);
       case "requestResolved": {
         const rec = rt.requests.get(ev.requestId);
-        if (!rec || rec.state === "resolved") return;
+        if (!rec || rec.state === "resolved") {
+          ev.persisted?.();
+          return;
+        }
         const invoked = this.approvalTimings.get(rec);
         if (invoked !== undefined) {
           this.approvalTimings.delete(rec);
@@ -5058,12 +5079,15 @@ export class Core {
         }
         const answer = this.redact(rec, ev.answer);
         if (answer) resolution.answer = answer;
-        return this.setRequestState(rt, rec, "resolved", resolution, undefined, false, admission);
+        return this.setRequestState(rt, rec, "resolved", resolution, undefined, false, admission).then(() => ev.persisted?.());
       }
       case "requestExpired": {
         const rec = rt.requests.get(ev.requestId);
         if (rec) this.approvalTimings.delete(rec);
-        if (rec && (rec.state === "pending" || rec.state === "submitted")) return this.setRequestState(rt, rec, "expired", null, undefined, false, admission);
+        if (rec && (rec.state === "pending" || rec.state === "submitted")) {
+          return this.setRequestState(rt, rec, "expired", null, undefined, false, admission).then(() => ev.persisted?.());
+        }
+        ev.persisted?.();
         return;
       }
       case "controlChanged":
@@ -5159,6 +5183,7 @@ export class Core {
     if (ev.error) done.error = ev.error;
     if (ev.usage) done.usage = ev.usage;
     await this.appendDurable(rt, done, undefined, undefined, undefined, admission);
+    ev.persisted?.();
     await this.mesh?.turnFinishing(rt, ev.turnId, status, ev.error ?? null);
     const hadDriver = !!rt.driver;
     if (rt.activeTurn === ev.turnId) {
@@ -5541,6 +5566,12 @@ export class Core {
       await this.ops.drain();
       await this.channels.drain();
       await Promise.allSettled(this.dispatches);
+      // All admitted starts have settled. Give any buffered observation its thread's
+      // recovery route before an adapter waits for its terminal journal receipt.
+      for (const instance of this.buffered.keys()) {
+        this.pendingStarts.delete(instance);
+        this.finishPendingStart(instance);
+      }
       try {
         await this.registry.dispose();
         return true;

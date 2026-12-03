@@ -75,6 +75,7 @@ export class Persistence {
   private bytes = 0;
   private inputBytes = 0;
   private readAheadBytes = 0;
+  private terminalBytes = 0;
   private peakInputBytes = 0;
   private inputRefusals = 0;
   private capacity?: { wait: Promise<void>; resume: () => void };
@@ -155,7 +156,7 @@ export class Persistence {
       return false;
     }
     this.inputBytes += bytes;
-    this.peakInputBytes = Math.max(this.peakInputBytes, this.inputBytes + this.readAheadBytes);
+    this.measureInput();
     return true;
   }
 
@@ -168,26 +169,41 @@ export class Persistence {
     return Math.floor(this.maxInputBytes / 8);
   }
 
+  private get terminalLimit(): number {
+    return Math.floor(this.readAheadLimit / 8);
+  }
+
   /** Covers events already decoded by a producer when the input gate tells it to pause. */
-  reserveReadAhead(bytes: number): boolean {
-    if (this.stopping || this.readAheadBytes + bytes > this.readAheadLimit) return false;
-    this.readAheadBytes += bytes;
-    this.peakInputBytes = Math.max(this.peakInputBytes, this.inputBytes + this.readAheadBytes);
+  reserveReadAhead(bytes: number, terminal = false): boolean {
+    if (this.stopping) return false;
+    if (terminal) {
+      if (this.terminalBytes + bytes > this.terminalLimit) return false;
+      this.terminalBytes += bytes;
+    } else {
+      if (this.readAheadBytes + bytes > this.readAheadLimit - this.terminalLimit) return false;
+      this.readAheadBytes += bytes;
+    }
+    this.measureInput();
     return true;
   }
 
-  releaseReadAhead(bytes: number): void {
-    this.readAheadBytes -= bytes;
+  releaseReadAhead(bytes: number, terminal = false): void {
+    if (terminal) this.terminalBytes -= bytes;
+    else this.readAheadBytes -= bytes;
     this.capacityChanged();
   }
 
+  private get incomingTotal(): number { return this.inputBytes + this.readAheadBytes + this.terminalBytes; }
+
+  private measureInput(): void { this.peakInputBytes = Math.max(this.peakInputBytes, this.incomingTotal); }
+
   get inputLoad(): { queued: number; writers: number; peak: number; refusals: number; slow: boolean } {
-    return { queued: this.inputBytes + this.readAheadBytes, writers: this.bytes, peak: this.peakInputBytes,
+    return { queued: this.incomingTotal, writers: this.bytes, peak: this.peakInputBytes,
       refusals: this.inputRefusals, slow: this.inputIsSlow || this.bytes >= this.maxPendingBytes };
   }
 
   get inputIsSlow(): boolean {
-    return this.inputBytes + this.readAheadBytes >= this.maxInputBytes / 2;
+    return this.incomingTotal >= this.maxInputBytes / 2;
   }
 
   async waitForInput(signal?: AbortSignal): Promise<void> {

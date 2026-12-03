@@ -355,6 +355,7 @@ export type ProviderEvent =
       error?: string | null;
       usage?: TokenUsage | null;
       at?: Timestamp;
+      persisted?: (error?: unknown) => void;
     }
   | { type: "itemStarted"; thread: NativeId; item: Item }
   | { type: "itemDelta"; thread: NativeId; itemId: ItemId; field: DeltaField; delta: string }
@@ -385,8 +386,9 @@ export type ProviderEvent =
       /** `client`: the answer yaacd handed over took effect. `elsewhere`: someone else answered. */
       by: "client" | "elsewhere";
       answer?: RequestResponse | null;
+      persisted?: (error?: unknown) => void;
     }
-  | { type: "requestExpired"; thread: NativeId; requestId: RequestId }
+  | { type: "requestExpired"; thread: NativeId; requestId: RequestId; persisted?: (error?: unknown) => void }
   | { type: "controlChanged"; thread: NativeId; control: ExternalControl }
   | { type: "settingsChanged"; thread: NativeId; applied: AppliedSettings }
   /** The harness refused fast mode for this conversation (e.g. the account cannot have it):

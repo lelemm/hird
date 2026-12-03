@@ -460,8 +460,7 @@ test("a queued Codex turn whose start reply is lost is shown as uncertain and ne
     const uncertain = () => rt.journal!.entries().some(({ event }) => event.type === "itemCompleted" &&
       event.item.kind === "notice" && event.item.text.includes("Delivery of a queued message is uncertain") &&
       event.item.text.includes("Exactly once"));
-    await until(uncertain, "the uncertain-delivery notice");
-    assert.equal(rt.userQueue.length, 0);
+    await until(() => uncertain() && rt.userQueue.length === 0, "the uncertain-delivery notice and retired queue entry");
     await c.close();
     await daemon.stop("test restart");
 

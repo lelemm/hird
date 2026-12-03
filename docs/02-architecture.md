@@ -947,8 +947,11 @@ it. The active persistence workers use fixed-size encoding buffers for streamed 
 a snapshot can supply the prerequisite for a journal entry even when both queues are full.
 Providers that pull their input pause at the input watermark. If Codex saturates admission,
 yaacd detaches only its connection and uses the verified store and thread subscription to
-recover native items and pending requests. The load report shows current and peak input bytes
-and admission refusals.
+recover native items and pending requests. A separate part of the read-ahead allowance keeps
+closed-turn and resolved-request observations through the detach. Their native identities
+remain owned until the session journal confirms the transition. Shutdown drains this handoff
+while the journal is open. The load report shows current and peak input bytes and admission
+refusals.
 Operation-log compaction at startup uses that writer's replacement path and completes the
 directory barrier before the daemon opens the log for new operations. A repaired tail also
 crosses a recovery barrier. The dispatcher bounds batch copies and rotates between files.

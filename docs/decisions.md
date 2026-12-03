@@ -319,7 +319,10 @@ Retire the previous streaming writer only after a replacement body's journal eve
 Pick up the next delta from that committed body, including from a legacy unversioned spool.
 Use separate allowances under one persistence owner for incoming work and scheduled writes.
 Pause pull-based providers before the input allowance fills. Detach and resubscribe Codex if
-the daemon cannot admit a received frame. An admitted provider event transfers its reservation
+the daemon cannot admit a received frame. Reserve part of read-ahead for terminal observations
+that the native subscription may never reissue. Release native turn or request identities on
+the journal's confirmation and drain accepted observations during provider detachment.
+An admitted provider event transfers its reservation
 to the journal or stays accounted in the provider lane while waiting for writable capacity.
 Streamed snapshots allocate their fixed-size buffers only on active persistence workers,
 allowing a snapshot and its dependent journal event to make progress when both queues are full.

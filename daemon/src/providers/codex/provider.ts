@@ -241,6 +241,8 @@ interface ThreadState {
   ownOrigin: TurnOrigin;
   /** A running turn yaacd did not start. */
   foreignTurn: TurnId | null;
+  /** Its ending is known and still waiting for the session journal. */
+  finishing: Set<TurnId>;
   /** Another client drove this thread; cleared only when Codex unloads it. */
   foreignSeen: boolean;
   /** A voice call YAAC started is live in this thread: turns that start meanwhile are its. */
@@ -286,7 +288,10 @@ interface LiveRequest {
   gen: number;
   mapped: MappedRequest;
   answered: RequestResponse | null;
+  finishing?: boolean;
 }
+
+type TerminalInput = Extract<ProviderEvent, { type: "turnCompleted" | "requestResolved" | "requestExpired" }>;
 
 interface PersistedState {
   /** Running turns yaacd started, by thread: lets `runningTurn` adopt a turn after a restart. */
@@ -412,6 +417,9 @@ export class CodexProvider implements HarnessProvider {
 
   private inputInterrupted = false;
   private readonly inputStop = new AbortController();
+  private readonly terminalInput: Array<{ event: TerminalInput; bytes: number }> = [];
+  private readonly terminalWrites = new Set<Promise<void>>();
+  private terminalDrain?: Promise<void>;
 
   private emit(ev: ProviderEvent): boolean {
     if (this.disposed) return true;
@@ -424,6 +432,49 @@ export class CodexProvider implements HarnessProvider {
     if (!this.inputInterrupted) this.ctx.log("storage is behind on Codex input; rejoining the retained native turns when capacity returns");
     this.inputInterrupted = true;
     this.conn?.close();
+  }
+
+  private emitTerminal(event: TerminalInput, committed: () => void): void {
+    let resolve!: () => void;
+    const barrier = new Promise<void>((finish) => { resolve = finish; });
+    this.terminalWrites.add(barrier);
+    const persisted = (error?: unknown) => {
+      if (!this.terminalWrites.delete(barrier)) return;
+      try {
+        if (error !== undefined) {
+          this.backgroundSaveFailed ??= error;
+          this.ctx.log(`could not journal Codex ${event.type}: ${error}`);
+        } else committed();
+      } finally {
+        resolve();
+      }
+    };
+    const input = { ...this.shellAlias(event), persisted } as TerminalInput;
+    if (this.terminalInput.length === 0 && this.sendTerminal(input)) return;
+    const bytes = incomingBytes(input);
+    if (this.persistence.reserveReadAhead(bytes, true)) this.terminalInput.push({ event: input, bytes });
+    else persisted(new Error("Codex terminal input reserve is full"));
+    this.recoverInputOnReconnect();
+  }
+
+  private sendTerminal(event: TerminalInput): boolean {
+    const accepted = this.events.emit(event);
+    // A standalone adapter has no owning session journal.
+    if (accepted && !this.ctx.persistence) event.persisted?.();
+    return accepted;
+  }
+
+  private drainTerminalInput(): Promise<void> {
+    return this.terminalDrain ??= (async () => {
+      while (this.terminalInput.length) {
+        const { event, bytes } = this.terminalInput[0]!;
+        if (!this.sendTerminal(event)) await this.persistence.waitForCapacity();
+        else {
+          this.terminalInput.shift();
+          this.persistence.releaseReadAhead(bytes, true);
+        }
+      }
+    })().finally(() => { this.terminalDrain = undefined; });
   }
 
   /** The answer turn of a `!command` is reported as the command's own turn (P344). */
@@ -530,7 +581,10 @@ export class CodexProvider implements HarnessProvider {
     conn.requests.on((r) => this.onServerRequest(conn, r));
     conn.closed.on(() => this.onClosed(conn));
     if (before && (before.codexHome !== init.codexHome || before.userAgent !== init.userAgent)) this.emit({ type: "descriptorChanged" });
-    if (before) void this.afterReconnect();
+    if (before) void this.afterReconnect().catch((error: unknown) => {
+      this.backgroundSaveFailed ??= error;
+      this.ctx.log(`could not recover Codex input: ${error}`);
+    });
     return conn;
   }
 
@@ -590,6 +644,7 @@ export class CodexProvider implements HarnessProvider {
       }
       this.publishControl(st);
     }
+    if (this.terminalInput.length) await this.drainTerminalInput();
     for (const st of this.threads.values()) this.publishControl(st);
   }
 
@@ -611,11 +666,12 @@ export class CodexProvider implements HarnessProvider {
   private async reconcileFinishedTurn(st: ThreadState, turnId: TurnId): Promise<void> {
     const conn = await this.ensure();
     const page = (await conn.request("thread/turns/list", { threadId: st.native, limit: 5, sortDirection: "desc", itemsView: "full" })) as Paged<Turn>;
+    this.connectionStore(conn);
     const turn = page.data.find((t) => t.id === turnId);
     if (!turn || turn.status === "inProgress") return;
     for (const raw of turn.items ?? []) {
       if (raw.type === "userMessage" || isYaacPeerOutput(raw)) continue;
-      this.emit({ type: "itemCompleted", thread: st.native, item: mapItem(raw, turnId, "completed", this.skillPaths, this.ctx.storeToolImage) });
+      if (!this.emit({ type: "itemCompleted", thread: st.native, item: mapItem(raw, turnId, "completed", this.skillPaths, this.ctx.storeToolImage) })) return;
     }
     this.finishTurn(st, turn, "own");
   }
@@ -632,6 +688,7 @@ export class CodexProvider implements HarnessProvider {
         ownTurn: null,
         ownOrigin: "user",
         foreignTurn: null,
+        finishing: new Set(),
         foreignSeen: false,
         lastForeignTurn: null,
         starting: false,
@@ -1513,6 +1570,7 @@ export class CodexProvider implements HarnessProvider {
     this.connectionStore(conn, scope?.storeKey);
     const status = meta.status?.type;
     if (status === "idle" || status === "notLoaded") {
+      if (recorded && this.threads.get(thread)?.finishing.has(recorded)) throw new Error("the Codex turn's ending is waiting for its journal");
       if (recorded) {
         delete this.persisted.ownTurns[thread];
         this.save();
@@ -1571,6 +1629,7 @@ export class CodexProvider implements HarnessProvider {
     const requestId = `codex-${sha256Hex(`${mapped.threadId}\u0000${stable}`).slice(0, 24)}`;
     const existing = this.requests.get(requestId);
     if (existing) {
+      if (existing.finishing) return;
       // The same request re-sent after a reconnect or a new subscription: same request, new id.
       existing.rpcId = r.id;
       existing.gen = this.gen;
@@ -1588,8 +1647,9 @@ export class CodexProvider implements HarnessProvider {
 
   async respond(thread: NativeId, requestId: string, response: RequestResponse): Promise<void> {
     const live = this.requests.get(requestId);
-    if (!live || live.mapped.threadId !== thread) throw new Error(`request ${requestId} is not pending in this Codex thread`);
+    if (!live || live.finishing || live.mapped.threadId !== thread) throw new Error(`request ${requestId} is not pending in this Codex thread`);
     const conn = await this.ensure();
+    if (live.finishing || this.requests.get(requestId) !== live) throw new Error(`request ${requestId} is no longer pending in Codex`);
     if (live.gen !== this.gen) throw new Error("the request has not been re-delivered since the Codex connection was re-established");
     const body = live.mapped.encode(response);
     live.answered = response;
@@ -1598,14 +1658,15 @@ export class CodexProvider implements HarnessProvider {
   }
 
   private resolveRequest(live: LiveRequest): void {
-    this.requests.delete(live.requestId);
-    this.emit({
+    if (live.finishing) return;
+    live.finishing = true;
+    this.emitTerminal({
       type: "requestResolved",
       thread: live.mapped.threadId,
       requestId: live.requestId,
       by: live.answered ? "client" : "elsewhere",
       ...(live.answered ? { answer: live.answered } : {}),
-    });
+    }, () => this.requests.delete(live.requestId));
   }
 
   /**
@@ -1836,6 +1897,8 @@ export class CodexProvider implements HarnessProvider {
     // Closing our connection unsubscribes us; it never stops the Codex daemon.
     this.conn?.close();
     this.conn = null;
+    await this.drainTerminalInput();
+    while (this.terminalWrites.size) await Promise.all(this.terminalWrites);
     if (this.backgroundSaveFailed !== undefined) throw this.backgroundSaveFailed;
   }
 
@@ -2188,50 +2251,55 @@ export class CodexProvider implements HarnessProvider {
 
   private finishTurn(st: ThreadState, turn: Turn, whose: "own" | "foreign"): void {
     const native = st.native;
-    if (st.plan && st.plan.turnId === turn.id) {
-      this.emit({ type: "itemCompleted", thread: native, item: { ...st.plan, status: "completed" } as Item });
-      st.plan = null;
+    const turnId = turn.id;
+    if (st.finishing.has(turnId)) return;
+    st.finishing.add(turnId);
+    if (st.plan?.turnId === turnId) {
+      if (this.emit({ type: "itemCompleted", thread: native, item: { ...st.plan, status: "completed" } as Item })) st.plan = null;
     }
     for (const live of [...this.requests.values()]) {
-      if (live.mapped.threadId !== native || (live.mapped.turnId && live.mapped.turnId !== turn.id)) continue;
+      if (live.finishing || live.mapped.threadId !== native || (live.mapped.turnId && live.mapped.turnId !== turnId)) continue;
       if (live.answered) this.resolveRequest(live);
       else {
-        this.requests.delete(live.requestId);
-        this.emit({ type: "requestExpired", thread: native, requestId: live.requestId });
+        live.finishing = true;
+        this.emitTerminal({ type: "requestExpired", thread: native, requestId: live.requestId }, () => this.requests.delete(live.requestId));
       }
     }
     const status = turnStatus(turn.status);
     const error = turn.error?.message ?? null;
     const usage = usageDelta(st.lastUsage, st.usageAtStart);
-    if (whose === "own") {
-      if (st.compact) {
-        const raw = turn.items?.find((item) => item.type === "contextCompaction");
-        const item = st.compact.item ?? (raw ? mapItem(raw, turn.id, "completed") : null)
-          ?? (st.compact.legacy === turn.id ? this.legacyCompactionNotice(turn.id) : null);
-        if (status === "completed" && item) {
-          this.emit({ type: "itemCompleted", thread: native, item });
-          st.compact.finish(null);
-        } else {
-          st.compact.finish(new Error(error ?? "Codex did not confirm compaction"));
+    if (whose === "own" && st.compact) {
+      const raw = turn.items?.find((item) => item.type === "contextCompaction");
+      const item = st.compact.item ?? (raw ? mapItem(raw, turnId, "completed") : null)
+        ?? (st.compact.legacy === turnId ? this.legacyCompactionNotice(turnId) : null);
+      if (status === "completed" && item) {
+        this.emit({ type: "itemCompleted", thread: native, item });
+        st.compact.finish(null);
+      } else {
+        st.compact.finish(new Error(error ?? "Codex did not confirm compaction"));
+      }
+    }
+    this.emitTerminal({ type: "turnCompleted", thread: native, turnId, status, error, usage, at: new Date().toISOString() }, () => {
+      st.finishing.delete(turnId);
+      if (whose === "own" && st.ownTurn === turnId) {
+        st.ownTurn = null;
+        st.ownInputsPending = 0;
+        st.sentClientIds.clear();
+        if (this.persisted.ownTurns[native] === turnId) {
+          delete this.persisted.ownTurns[native];
+          this.saveInNotification();
+        }
+      } else if (whose === "foreign" && st.foreignTurn === turnId) {
+        st.foreignTurn = null;
+        if (st.subscribed && this.conn?.isOpen) {
+          // Let Codex unload the foreign conversation when its other driver lets go.
+          st.subscribed = false;
+          void this.conn.request("thread/unsubscribe", { threadId: native }).catch(() => {});
         }
       }
-      st.ownTurn = null;
-      st.ownInputsPending = 0;
-      st.sentClientIds.clear();
-      delete this.persisted.ownTurns[native];
-      this.saveInNotification();
-    } else {
-      st.foreignTurn = null;
-    }
-    this.emit({ type: "turnCompleted", thread: native, turnId: turn.id, status, error, usage, at: new Date().toISOString() });
-    if (st.shell && (st.shell.turn === turn.id || st.shell.answer === turn.id)) delete st.shell;
-    if (whose === "foreign" && st.subscribed && this.conn?.isOpen) {
-      // Someone else has this thread open. Let go of it, so that Codex can unload it once they
-      // do too; until then it is loaded-but-not-ours, which reads as in use.
-      st.subscribed = false;
-      void this.conn.request("thread/unsubscribe", { threadId: native }).catch(() => {});
-    }
-    this.publishControl(st);
+      if (st.shell && (st.shell.turn === turnId || st.shell.answer === turnId)) delete st.shell;
+      this.publishControl(st);
+    });
   }
 }
 

@@ -541,9 +541,9 @@ export class ProviderRegistry {
       instance.config = config;
       return config;
     }
+    await instance.provider?.dispose().catch(() => {});
     instance.off?.();
     this.providerRemoved?.(instance.config.id);
-    await instance.provider?.dispose().catch(() => {});
     const next = this.materialise(this.stored.find((c) => c.id === config.id) ?? config);
     next.descriptor = { ...next.descriptor, revision: instance.descriptor.revision };
     await this.probeOne(next);
@@ -556,9 +556,9 @@ export class ProviderRegistry {
     if (instance.config.implicit) {
       throw new RpcError("invalid_params", "an implicit default instance cannot be removed; disable it instead");
     }
+    await instance.provider?.dispose().catch(() => {});
     instance.off?.();
     this.providerRemoved?.(instance.config.id);
-    await instance.provider?.dispose().catch(() => {});
     this.byId.delete(id);
     this.stored = this.stored.filter((c) => c.id !== id);
     this.save();
