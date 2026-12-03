@@ -466,6 +466,7 @@ export class ClaudeProvider implements HarnessProvider {
   private sdkPromise: Promise<ClaudeSdk> | null = null;
   private readonly cli: ClaudeCli | null;
   private readonly live = new Map<NativeId, Live>();
+  private readonly consumers = new Set<Promise<void>>();
   private settings: Record<NativeId, ThreadSettings>;
   private readonly stateFile: string;
   private readonly idleMs: number;
@@ -1150,7 +1151,11 @@ export class ClaudeProvider implements HarnessProvider {
         }
       })
       .catch(() => {});
-    void this.consume(live);
+    const consuming = this.consume(live);
+    this.consumers.add(consuming);
+    void consuming.then(() => this.consumers.delete(consuming), (error) => {
+      this.log(`could not finish query ${live.native}: ${error}`);
+    });
     return live;
   }
 
@@ -2497,6 +2502,7 @@ export class ClaudeProvider implements HarnessProvider {
     this.disposed = true;
     const sdk = await this.sdkPromise?.catch(() => null);
     sdk?.dispose?.();
+    await Promise.all(this.consumers);
   }
 }
 

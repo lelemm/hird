@@ -33,6 +33,7 @@ export const DEFAULT_CLIENT_OPTIONS: ClientOptions = { highWaterBytes: 256 * 102
 export type MethodHandler = (client: ClientSession, params: Record<string, unknown>) => Promise<unknown> | unknown;
 
 export interface DaemonHooks {
+  isStopping(): boolean;
   diagnostics(): Array<{ title: string; lines: string[] }>;
   extraMethods: Map<string, MethodHandler>;
   log(line: string): void;
@@ -101,6 +102,7 @@ export class ClientSession implements SessionHandler, ClientLink {
   }
 
   async handle(method: string, raw: unknown): Promise<unknown> {
+    if (this.hooks.isStopping()) throw new RpcError("internal_error", "yaacd is stopping");
     const p = obj(raw);
     const core = this.core;
     switch (method) {

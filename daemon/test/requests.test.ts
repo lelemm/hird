@@ -152,12 +152,14 @@ test("unknown: yaacd stopped between handing over an answer and its confirmation
   const raised = await c.waitEvent((e) => e.event.type === "itemStarted" && (e.event as any).item.kind === "request", "request");
   const requestId = (raised.event as any).item.requestId;
   const fake = fakeOf(daemon);
-  fake.respond = () => new Promise(() => {}); // the answer is in flight forever
+  let finishResponse!: () => void;
+  fake.respond = () => new Promise<void>((resolve) => { finishResponse = resolve; });
   void c.call("request/respond", { opId: opId(), threadId, requestId, response: { requestKind: "approval", decision: "allow" } });
   await c.waitEvent((e) => (e.event as any).state === "submitted", "submitted");
   // The crash: state on disk as it is now.
   const crashed = tmpHome();
   fs.cpSync(home, crashed, { recursive: true, filter: (src) => src !== path.join(home, "run") });
+  finishResponse();
   await c.close();
   await daemon.stop("test");
   const d2 = await startDaemon(crashed);

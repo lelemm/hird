@@ -911,6 +911,13 @@ Operation-log compaction at startup uses that writer's replacement path and comp
 directory barrier before the daemon opens the log for new operations. A repaired tail also
 crosses a recovery barrier. The dispatcher bounds batch copies and rotates between files.
 
+On shutdown the daemon closes admission, stops scheduling new deliveries and drains accepted
+operations through their outcome. It keeps provider listeners and journals active through
+provider teardown, so requests and final output delivered in that interval reach the journal.
+Codex teardown detaches the YAAC connection. Claude Code teardown closes YAAC-owned queries
+and waits for their final events. The clean marker follows the journal and store barriers,
+and the writer claim is released last. The load report includes the serving Node version.
+
 ## Footprint budget
 
 Targets to hold ourselves to, measured from the first milestone onward. These are goals, not

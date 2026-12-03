@@ -34,6 +34,7 @@ export class OpLog {
   private records = new Map<string, OpRecord>();
   private inflight = new Map<string, { method: string; result: Promise<unknown> }>();
   private readonly writer: Promise<DurableLog>;
+  private closing = false;
 
   constructor(
     private readonly file: string,
@@ -104,6 +105,7 @@ export class OpLog {
    * harness may be marked `retryable` (via `forget`), so a corrected request is not stuck.
    */
   async run<T>(method: string, opId: unknown, act: () => Promise<T>): Promise<T> {
+    if (this.closing) throw new RpcError("internal_error", "the operation log is stopping");
     if (typeof opId !== "string" || opId.length === 0) throw new RpcError("invalid_params", "opId is required");
     const pending = this.inflight.get(opId);
     const rec = this.records.get(opId);
@@ -170,7 +172,17 @@ export class OpLog {
     return this.writer.then(() => {});
   }
 
+  stopAdmission(): void {
+    this.closing = true;
+  }
+
+  async drain(): Promise<void> {
+    await Promise.allSettled([...this.inflight.values()].map(({ result }) => result));
+  }
+
   async close(): Promise<boolean> {
+    this.stopAdmission();
+    await this.drain();
     return this.writer.then((writer) => writer.close(), () => false);
   }
 }

@@ -9,7 +9,101 @@ import { listenExclusive, socketPathFor, WriterBusy } from "../src/session/serve
 import { threadDirName } from "../src/session/thread.js";
 import { writeAtomic } from "../src/util/fsx.js";
 import { recoveryBytes } from "../src/util/recovery.js";
-import { client, startDaemon, startThread, tmpHome, waitTurnDone } from "./helpers.js";
+import { client, fakeOf, startDaemon, startThread, tmpHome, waitTurnDone } from "./helpers.js";
+
+function gate(): { promise: Promise<void>; resolve: () => void } {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => { resolve = done; });
+  return { promise, resolve };
+}
+
+test("a disconnected client's admitted operation retains ownership through its durable outcome", async (t) => {
+  const home = tmpHome();
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const dir = path.join(home, "project");
+  fs.mkdirSync(dir);
+  const daemon = await startDaemon(home);
+  const c = await client(daemon);
+  const reached = gate();
+  const release = gate();
+  Object.defineProperty(daemon.core, "repoOf", { value: async () => {
+    reached.resolve();
+    await release.promise;
+    return null;
+  } });
+  const marker = () => JSON.parse(fs.readFileSync(path.join(home, "state.json"), "utf8")).clean;
+  try {
+    void c.call("project/create", { opId: "admitted", name: "Admitted", folder: dir });
+    await reached.promise;
+    await c.close();
+    const stopping = daemon.stop("test");
+    assert.equal(marker(), false);
+    await assert.rejects(daemon.core.projectCreate({ opId: "late", name: "Late", folder: dir }), /stopping/);
+    if (process.platform === "linux") {
+      await assert.rejects(async () => {
+        const unwanted = await listenExclusive(daemon.socketPath, path.join(home, "run"), () => {}, 0);
+        unwanted.server.close();
+        await unwanted.release();
+      }, WriterBusy);
+    }
+    release.resolve();
+    await stopping;
+    assert.equal(marker(), true);
+    const records = fs.readFileSync(path.join(home, "ops.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
+    assert.deepEqual(records.filter((record) => record.op === "admitted").map((record) => record.phase), ["begin", "end"]);
+    assert.equal(daemon.core.listProjects().projects[0]?.name, "Admitted");
+  } finally {
+    release.resolve();
+    await c.close();
+    await daemon.stop("test cleanup");
+  }
+});
+
+test("a provider question and subsequent output reach the journal while shutdown drains the op log", async (t) => {
+  const home = tmpHome();
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const daemon = await startDaemon(home);
+  const c = await client(daemon);
+  const reached = gate();
+  const release = gate();
+  const fsync = fs.fsync;
+  const file = fs.statSync(path.join(home, "ops.jsonl"));
+  try {
+    const { threadId, turnId } = await startThread(c, "/fake say ready");
+    await c.request("thread/subscribe", { threadId, epoch: 1, afterSeq: 0 });
+    await waitTurnDone(c, threadId, turnId);
+    fs.fsync = ((fd: number, callback: Parameters<typeof fsync>[1]) => {
+      const target = fs.fstatSync(fd);
+      if (target.ino !== file.ino || target.dev !== file.dev) return fsync(fd, callback);
+      reached.resolve();
+      void release.promise.then(() => fsync(fd, callback));
+    }) as typeof fsync;
+    syncBuiltinESMExports();
+    const op = daemon.core.ops.run("test", "held", async () => ({}));
+    await reached.promise;
+    const stop = daemon.stop("held writer");
+    const rt = daemon.core.thread(threadId)!;
+    const provider = fakeOf(daemon);
+    provider.events.emit({ type: "requestRaised", thread: rt.record.native, turnId, requestId: "during-stop",
+      request: { requestKind: "question", questions: [] }, blocking: true });
+    provider.events.emit({ type: "itemCompleted", thread: rt.record.native,
+      item: { id: "during-stop-output", kind: "agentMessage", status: "completed", turnId, text: "final output" } });
+    assert.ok(rt.requests.has("during-stop"));
+    release.resolve();
+    await Promise.all([op, stop]);
+    assert.match(fs.readFileSync(path.join(rt.dir, "requests.json"), "utf8"), /during-stop/);
+    const events = fs.readFileSync(path.join(rt.journal!.dir, "events.jsonl"), "utf8");
+    assert.match(events, /request:during-stop/);
+    assert.match(events, /during-stop-output/);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(home, "state.json"), "utf8")).clean, true);
+  } finally {
+    release.resolve();
+    fs.fsync = fsync;
+    syncBuiltinESMExports();
+    await c.close();
+    await daemon.stop("test cleanup");
+  }
+});
 
 type Fault = "EIO" | "EACCES" | "EMFILE" | "short" | "changed";
 

@@ -46,6 +46,8 @@ function kindDisplayName(kind: string): string {
 }
 
 export class ProviderRegistry {
+  private disposing = false;
+  private readonly backgroundProbes = new Set<Promise<void>>();
   private factories = new Map<string, ProviderFactory>();
   private byId = new Map<string, Instance>();
   private stored: ProviderInstanceConfig[] = [];
@@ -237,7 +239,12 @@ export class ProviderRegistry {
     const instance: Instance = { config, provider, descriptor, catalog: [] };
     if (provider) {
       instance.off = provider.events.on((event) => {
-        if (event.type === "descriptorChanged") void this.probe(config.id);
+        if (event.type === "descriptorChanged" && !this.disposing) {
+          const probe = this.probe(config.id);
+          this.backgroundProbes.add(probe);
+          const remove = () => this.backgroundProbes.delete(probe);
+          void probe.then(remove, remove);
+        }
         for (const l of [...this.eventListeners]) l(config.id, event);
       });
     }
@@ -517,9 +524,16 @@ export class ProviderRegistry {
   }
 
   async dispose(): Promise<void> {
-    for (const i of this.byId.values()) {
-      i.off?.();
-      await i.provider?.dispose().catch(() => {});
-    }
+    this.disposing = true;
+    await Promise.allSettled(this.backgroundProbes);
+    const settled = await Promise.allSettled([...this.byId.values()].map(async (instance) => {
+      try {
+        await instance.provider?.dispose();
+      } finally {
+        instance.off?.();
+      }
+    }));
+    const failed = settled.find((result): result is PromiseRejectedResult => result.status === "rejected");
+    if (failed) throw failed.reason;
   }
 }

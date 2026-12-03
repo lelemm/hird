@@ -104,6 +104,7 @@ export class ServerConnection implements ConnectionView {
   /** Requests this daemon originated, by id (their own id space). */
   private outgoing = new Map<number, { method: string; resolve: (v: unknown) => void; reject: (e: Error) => void; timer: NodeJS.Timeout | null }>();
   private nextOutgoingId = 1;
+  private readonly incoming = new Set<Promise<void>>();
 
   constructor(
     private readonly transport: Duplex,
@@ -139,6 +140,10 @@ export class ServerConnection implements ConnectionView {
 
   get isClosed(): boolean {
     return this.closed;
+  }
+
+  async waitForRequests(): Promise<void> {
+    await Promise.allSettled([...this.incoming]);
   }
 
   onClose(listener: () => void): void {
@@ -221,9 +226,15 @@ export class ServerConnection implements ConnectionView {
 
   private onMessage(message: Message): void {
     switch (message.type) {
-      case "request":
-        void this.onRequest(message.id, message.method, message.params);
+      case "request": {
+        const task = this.onRequest(message.id, message.method, message.params);
+        this.incoming.add(task);
+        void task.then(() => this.incoming.delete(task), (error: Error) => {
+          this.incoming.delete(task);
+          this.log(`request ${message.method} failed: ${error.message}`);
+        });
         return;
+      }
       case "notification":
         if (message.method === NOTIFICATIONS.STREAM_CREDIT) {
           const p = message.params as { stream?: unknown; bytes?: unknown };

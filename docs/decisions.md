@@ -261,6 +261,10 @@ authoritative replacements cross a directory barrier where supported. An uncerta
 fences that path until recovery. Bound outstanding writes and leave room in the I/O pool for
 unrelated work.
 
+**Proposed.** Keep admitted work attached to a daemon's writer claim even after its transport
+disconnects. At shutdown, drain it and keep receiving provider events through detachment.
+Leave new approvals pending while stopping. Seal the stores after their sources quiesce.
+
 **Proposed.** Include local window pump and frame aggregates in the existing Troubleshoot
 report.
 

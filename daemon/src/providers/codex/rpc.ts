@@ -161,6 +161,7 @@ export class CodexConnection {
   }
 
   private onMessage(text: string): void {
+    if (this.isClosed) return;
     let msg: RpcMessage;
     try {
       msg = JSON.parse(text) as RpcMessage;

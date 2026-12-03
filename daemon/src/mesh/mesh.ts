@@ -58,6 +58,7 @@ import { nowIso, randomId, sha256Hex } from "../util/fsx.js";
 import { clip, frameMessages } from "./format.js";
 import { BROWSER_TOOLS, inspectBrowser } from "./browser.js";
 import { createMeshServer, readable } from "./mcp.js";
+import { BRIDGE_DISCONNECTED } from "./link.js";
 import { MeshStore, NO_TIME_LIMIT, type MessageRecord, type RootState } from "./store.js";
 import { chooseWorkerMode, ModeRefused, neverAsks, tierLabel, type ParentMode } from "./modes.js";
 import { answersByQuestion, ASK_USER_QUESTIONS, parseQuestions } from "./user-questions.js";
@@ -242,6 +243,8 @@ export class Mesh implements CoreMeshHooks {
   private readonly eachPrompt = new Map<string, string>();
   private readonly stopWaitMs: number;
   private closed = false;
+  private readonly stopping = new AbortController();
+  private readonly pendingWork = new Set<Promise<unknown>>();
   private readonly waitMaxMs: number;
   private readonly permissionWaitMs: number;
   private readonly remotePollMs: number;
@@ -296,11 +299,29 @@ export class Mesh implements CoreMeshHooks {
     }
   }
 
-  close(): boolean {
-    this.closed = true;
+  stopDispatching(): void {
+    this.stopping.abort(BRIDGE_DISCONNECTED);
     if (this.timer) clearInterval(this.timer);
     if (this.workerTimer) clearInterval(this.workerTimer);
     for (const w of this.waiters.values()) w.finish("yaacd is stopping; call wait again.");
+    for (const waiters of this.permissionWaiters.values()) for (const finish of waiters) finish(null);
+    this.permissionWaiters.clear();
+  }
+
+  async drainDispatches(): Promise<void> {
+    await Promise.allSettled(this.pendingWork);
+  }
+
+  private track<T>(promise: Promise<T>): Promise<T> {
+    this.pendingWork.add(promise);
+    const remove = () => this.pendingWork.delete(promise);
+    void promise.then(remove, remove);
+    return promise;
+  }
+
+  close(): boolean {
+    this.stopDispatching();
+    this.closed = true;
     try {
       this.store.saveForDowngrade();
       return true;
@@ -552,7 +573,13 @@ export class Mesh implements CoreMeshHooks {
   }
 
   /** A tool call from a bridge or an in-process server: the ticket says who is calling. */
-  async callWithTicket(ticket: string, call: MeshToolCall): Promise<MeshToolResult> {
+  callWithTicket(ticket: string, call: MeshToolCall): Promise<MeshToolResult> {
+    if (this.stopping.signal.aborted) return Promise.resolve({ text: "yaacd is stopping", isError: true });
+    const signal = call.signal ? AbortSignal.any([call.signal, this.stopping.signal]) : this.stopping.signal;
+    return this.track(this.runTicketedCall(ticket, { ...call, signal }));
+  }
+
+  private async runTicketedCall(ticket: string, call: MeshToolCall): Promise<MeshToolResult> {
     try {
       const rec = this.store.state.tickets[ticket];
       if (!rec) throw new ToolError("This yaac tool attachment is not recognised by yaacd.");
@@ -1320,10 +1347,11 @@ export class Mesh implements CoreMeshHooks {
   private async reportUsage(root: Address): Promise<void> {
     const r = this.store.state.remoteRoots[root];
     const hub = this.hub;
-    if (!r || !hub || hub.isClosed || !this.store.state.self) return;
+    if (this.stopping.signal.aborted || !r || !hub || hub.isClosed || !this.store.state.self) return;
     r.reportedAt = Date.now();
     try {
       const res = (await hub.requestHost("mesh/usage", { root, source: this.selfId(), agentTurns: r.agentTurns, threadsSpawned: r.threadsSpawned }, 15000)) as { exhausted?: boolean };
+      if (this.stopping.signal.aborted) return;
       const was = r.paused;
       r.paused = !!res.exhausted;
       this.store.save();
@@ -1372,6 +1400,7 @@ export class Mesh implements CoreMeshHooks {
 
   /** Raises (or reuses) a permission prompt in `rt` and waits for the user's answer. */
   private async promptFor(rt: ThreadRuntime, action: MeshPermissionAction, root: Address, rs: RootState | null, each: boolean): Promise<void> {
+    if (this.stopping.signal.aborted) throw new ToolError("yaacd is stopping");
     let requestId = (each ? this.eachPrompt.get(rt.id) : rs?.pendingRequest) ?? null;
     if (!requestId || rt.requests.get(requestId)?.state !== "pending") {
       const budget = rs ? { ...rs.allowance } : { ...this.store.state.policy.budget };
@@ -1935,7 +1964,7 @@ export class Mesh implements CoreMeshHooks {
     this.receiptsInFlight.add(id);
     try {
       await hub.requestHost("mesh/deliveryReceipt", { messageId: id, receipt }, 30_000);
-      if (!this.closed && rec.receipt === receipt) this.store.update(id, { receiptPending: false });
+      if (!this.stopping.signal.aborted && rec.receipt === receipt) this.store.update(id, { receiptPending: false });
     } catch (e) {
       // An older hub only returns the original mailbox receipt. Other failures retry this
       // idempotent, durable receipt on the next tick or connection. Never resend the mail.
@@ -1947,18 +1976,20 @@ export class Mesh implements CoreMeshHooks {
 
   private async relay(rec: MessageRecord): Promise<void> {
     const hub = this.hub;
-    if (!hub || hub.isClosed || !this.store.state.self || !this.store.writable) return;
+    if (this.stopping.signal.aborted || !hub || hub.isClosed || !this.store.state.self || !this.store.writable) return;
     // An address made before the hub named this target is rewritten to its id now.
     const m = rec.message;
     const fixed: MeshMessage = { ...m, from: this.normalise(m.from), ...(m.root ? { root: this.normalise(m.root) } : {}) };
     try {
       if (fixed.from !== m.from || fixed.root !== m.root) this.store.update(m.id, { message: fixed });
       const r = (await hub.requestHost("mesh/relay", { message: fixed }, 30_000)) as { receipt?: Receipt };
+      if (this.stopping.signal.aborted) return;
       const current = this.store.get(m.id);
       if (!current || current.outState !== "relayPending") return;
       this.store.update(m.id, { outState: "relayed" });
       if (r.receipt) this.updateReceipt(current, r.receipt);
     } catch (e) {
+      if (this.stopping.signal.aborted) return;
       if (!this.store.writable) {
         this.opts.log(`mesh: could not persist relay state: ${(e as Error).message}`);
         return;
@@ -1987,11 +2018,11 @@ export class Mesh implements CoreMeshHooks {
   }
 
   kick(threadId: string): void {
-    if (!this.started || !this.store.writable || this.kickScheduled.has(threadId)) return;
+    if (!this.started || this.stopping.signal.aborted || !this.store.writable || this.kickScheduled.has(threadId)) return;
     this.kickScheduled.add(threadId);
     setImmediate(() => {
       this.kickScheduled.delete(threadId);
-      if (!this.store.writable) return;
+      if (this.stopping.signal.aborted || !this.store.writable) return;
       try {
         this.deliver(threadId);
       } catch (e) {
@@ -2052,7 +2083,7 @@ export class Mesh implements CoreMeshHooks {
     if (hold?.by && pending.some((r) => r.message.kind === "message" && this.normalise(r.message.from) === this.normalise(hold.by!))) this.core.releaseHold(rt, false);
     if (this.nowInFlight.has(threadId) || this.peerInFlight.has(threadId)) return;
     if (pending.some((r) => r.message.delivery === "now" && !r.nowHandled) && (rt.activeTurn || rt.dispatching)) {
-      void this.tryNow(rt).catch((error: Error) => {
+      void this.track(this.tryNow(rt)).catch((error: Error) => {
         this.opts.log(`mesh: delivery to ${rt.id} failed: ${error.message}`);
       });
       return;
@@ -2071,7 +2102,9 @@ export class Mesh implements CoreMeshHooks {
     if (rt.activeTurn && !rt.dispatching && !rt.claimed && !rt.record.hold && !rt.external.external && rt.pendingRequestCount() === 0) {
       const first = pending.find((r) => wakes(r.message));
       if (first && !this.exhaustedReason(first.message.root ?? null)) {
-        void this.deliverPeer(rt, first, rt.activeTurn);
+        void this.track(this.deliverPeer(rt, first, rt.activeTurn)).catch((error: Error) => {
+          this.opts.log(`mesh: peer delivery to ${rt.id} failed: ${error.message}`);
+        });
         return;
       }
     }
@@ -2224,7 +2257,7 @@ export class Mesh implements CoreMeshHooks {
    * message is delivered as `queue`, and its receipt says why.
    */
   async tryNow(rt: ThreadRuntime): Promise<void> {
-    if (this.nowInFlight.has(rt.id) || this.peerInFlight.has(rt.id) || rt.deleted) return;
+    if (this.stopping.signal.aborted || this.nowInFlight.has(rt.id) || this.peerInFlight.has(rt.id) || rt.deleted) return;
     const pending = this.store.inbox(rt.id, ["pending"]);
     const asked = pending.filter((r) => r.message.delivery === "now" && !r.nowHandled);
     if (asked.length === 0) return this.kick(rt.id);
@@ -2575,7 +2608,7 @@ export class Mesh implements CoreMeshHooks {
 
   /** Asks other targets for the state of this target's threads' remote workers (the live workers item). */
   async pollRemoteWorkers(): Promise<void> {
-    if (this.closed || this.workerPolling || !this.hub || this.hub.isClosed) return;
+    if (this.stopping.signal.aborted || this.workerPolling || !this.hub || this.hub.isClosed) return;
     this.workerPolling = true;
     try {
       for (const parent of this.core.allThreads()) {
@@ -2590,8 +2623,10 @@ export class Mesh implements CoreMeshHooks {
           }
         }
         for (const [target, threads] of byTarget) {
+          if (this.stopping.signal.aborted) return;
           try {
             const reply = (await this.hubQuery(this.addressOf(parent.id), target, { tool: "threadStates", threads })) as { states?: Array<{ thread: Address; state?: ThreadState | null }> };
+            if (this.stopping.signal.aborted) return;
             for (const st of reply.states ?? []) if (st.state) this.updateSpawnItems(st.thread, st.state);
           } catch (e) {
             // That target is away: the next poll tries again.
@@ -2810,7 +2845,7 @@ export class Mesh implements CoreMeshHooks {
   // ── Housekeeping ───────────────────────────────────────────────────────────────────
 
   tick(): void {
-    if (!this.store.writable) return;
+    if (this.stopping.signal.aborted || !this.store.writable) return;
     const limit = this.store.state.policy.limits.undeliveredNoticeSecs * 1000;
     const now = Date.now();
     for (const r of this.store.all()) {

@@ -103,8 +103,6 @@ export const ITEM_READ_MAX = 512 * 1024;
 const SNAPSHOT_TTL_MS = 10 * 60 * 1000;
 /** The longest a stop waits for git status computations in flight. */
 const CLOSE_GIT_WAIT_MS = 2000;
-/** The longest a stop waits for the providers to close. */
-const CLOSE_DISPOSE_WAIT_MS = 5000;
 
 /** Whether `p` settled within `ms` (it is not cancelled either way). */
 async function within(p: Promise<unknown>, ms: number): Promise<boolean> {
@@ -387,7 +385,12 @@ function notActed(code: string, message: string, data?: unknown): NotActed {
 }
 
 export class Core {
+  private admissionStopped = false;
   private closing = false;
+  private readonly dispatches = new Set<Promise<void>>();
+  private readonly providerEvents = new Set<Promise<void>>();
+  private quiescing?: Promise<boolean>;
+  private providerInputFailed = false;
   readonly troubleshooter: Troubleshooter;
   readonly terminals = new Terminals(() => this.uploads.allocateStream(), () => this.activity.emit());
   /** Voice input streams (docs/plan/voice.md). */
@@ -481,7 +484,7 @@ export class Core {
           || (rt.record.metadataPending || this.subagentReadOnly(rt))
           || (rt.effective.capabilities ?? []).includes("voiceCall") === hasCall) continue;
         void this.computeEffective(rt).then((effective) => {
-          if (!rt.deleted) this.append(rt, { type: "settingsChanged", effective });
+          if (!this.closing && !rt.deleted) this.append(rt, { type: "settingsChanged", effective });
         });
       }
     });
@@ -544,7 +547,7 @@ export class Core {
    * answers them from one look at the harness (Claude Code: one `claude agents`).
    */
   async refreshHeldThreads(): Promise<void> {
-    if (this.controlTicking) return;
+    if (this.admissionStopped || this.controlTicking) return;
     this.controlTicking = true;
     try {
       const due = this.allThreads().filter((rt) => {
@@ -722,7 +725,7 @@ export class Core {
    */
   async scanInstance(instance: Instance): Promise<void> {
     const provider = instance.provider;
-    if (this.caps.autoDiscover === false || !provider || instance.descriptor.status !== "ready") return;
+    if (this.closing || this.caps.autoDiscover === false || !provider || instance.descriptor.status !== "ready") return;
     if (!(instance.descriptor.capabilities ?? []).includes("threadList")) return;
     const id = instance.config.id;
     const caps = this.caps;
@@ -740,7 +743,7 @@ export class Core {
     try {
       for (let pages = 0; pages < 10000; pages++) {
         const page = await provider.scanThreads({ cursor, limit: 100, ...(ageCap ? { activeSince: ageCap } : {}), ...(numCap && !someOff ? { max: numCap + kept } : {}) });
-        if (this.caps !== caps) return;
+        if (this.closing || this.caps !== caps) return;
         seen.push(...page.threads);
         if (page.complete === false) complete = false;
         cursor = page.cursor;
@@ -750,7 +753,7 @@ export class Core {
       this.opts.log(`scan of ${id} failed: ${(e as Error).message}`);
       complete = false;
     }
-    if (this.caps !== caps) return;
+    if (this.closing || this.caps !== caps) return;
     // Which of the listed conversations are within the caps (yaacd applies them itself too).
     const keptNow = (info: NativeThreadInfo) => {
       const rt = this.threadByNative(id, info.native);
@@ -771,7 +774,7 @@ export class Core {
           continue;
         }
         const repo = info.cwd && fs.existsSync(info.cwd) ? await this.repoOf(info.cwd) : null;
-        if (this.caps !== caps) return;
+        if (this.closing || this.caps !== caps) return;
         if (this.folderDiscoveryOff(info.cwd, repo)) off.add(info.native);
       }
     }
@@ -1187,7 +1190,7 @@ export class Core {
     const cwd = rt.record.cwd;
     if (!fs.existsSync(cwd)) return;
     const repo = await this.repoOf(cwd, urgent);
-    if (rt.deleted || rt.record.cwd !== cwd) return;
+    if (this.closing || rt.deleted || rt.record.cwd !== cwd) return;
     if (!repo) return;
     rt.record.repo = repo;
     rt.record.repoResolved = true;
@@ -1218,6 +1221,7 @@ export class Core {
     for (const p of this.projects.list()) {
       if (!fs.existsSync(p.folder)) continue;
       const repo = await this.repoOf(p.folder);
+      if (this.closing) return;
       if (this.projects.setRepo(p.id, repo)) changed = true;
     }
     if (changed) this.projectsChanged();
@@ -2250,7 +2254,7 @@ export class Core {
     } catch {
       ext = { external: false, uncertain: true, holder: "unknown (the harness did not say)" };
     }
-    this.setExternal(rt, ext);
+    if (!this.closing) this.setExternal(rt, ext);
     return ext;
   }
 
@@ -3144,7 +3148,7 @@ export class Core {
       resolve: () => {},
       reject: () => {},
     };
-    void this.execute(rt, work);
+    this.dispatchWork(rt, work);
   }
 
   private uncertainQueued(rt: ThreadRuntime, entry: QueuedEntry, reason: string): void {
@@ -3297,7 +3301,7 @@ export class Core {
           return;
         }
         // Straight to the harness: queued input (the user's or agents') waits behind it.
-        void this.execute(rt, full);
+        this.dispatchWork(rt, full);
         return;
       } else {
         rt.queue.push(full);
@@ -3307,14 +3311,24 @@ export class Core {
   }
 
   private pump(rt: ThreadRuntime): void {
-    if (!rt.canDispatch()) return;
+    if (this.admissionStopped || !rt.canDispatch()) return;
     if (rt.userQueue.length > 0 && !rt.queuePaused) {
       this.dispatchQueued(rt);
       return;
     }
     if (rt.queue.length === 0) return;
     const work = rt.queue.shift()!;
-    void this.execute(rt, work);
+    this.dispatchWork(rt, work);
+  }
+
+  private dispatchWork(rt: ThreadRuntime, work: Work): void {
+    const running = this.execute(rt, work);
+    this.dispatches.add(running);
+    void running.then(() => this.dispatches.delete(running), (error) => {
+      this.dispatches.delete(running);
+      this.providerInputFailed = true;
+      this.opts.log(`dispatch for ${rt.id} failed: ${error}`);
+    });
   }
 
   private async execute(rt: ThreadRuntime, work: Work): Promise<void> {
@@ -3664,7 +3678,8 @@ export class Core {
       this.automaticFailed(rt, rec, (e as Error).message);
       return;
     }
-    void provider.respond(rt.record.native, rec.requestId, answer).catch((e: Error) => this.automaticFailed(rt, rec, e.message));
+    this.trackProviderEvent(`automatic approval of ${rec.requestId}`, provider.respond(rt.record.native, rec.requestId, answer)
+      .catch((e: Error) => this.automaticFailed(rt, rec, e.message)));
   }
 
   private automaticFailed(rt: ThreadRuntime, rec: RequestRecord, why: string): void {
@@ -3849,9 +3864,9 @@ export class Core {
   private async endIfLost(rt: ThreadRuntime, turn: TurnId): Promise<void> {
     const deadline = Date.now() + NOW_INTERRUPT_WAIT_MS;
     while (rt.activeTurn === turn && Date.now() < deadline) await sleepMs(50);
-    if (rt.activeTurn !== turn) return;
+    if (this.closing || rt.activeTurn !== turn) return;
     await this.endLostTurn(rt, turn, NOW_INTERRUPT_WAIT_MS).catch(() => false);
-    if (rt.activeTurn === turn && !rt.deleted) this.noticeItem(rt, "warning", "YAAC could not confirm that the turn ended after Stop. It remains open.");
+    if (!this.closing && rt.activeTurn === turn && !rt.deleted) this.noticeItem(rt, "warning", "YAAC could not confirm that the turn ended after Stop. It remains open.");
   }
 
   async turnSteer(client: ClientLink, p: TurnSteerParams): Promise<void> {
@@ -4443,7 +4458,7 @@ export class Core {
     if (!force && state.failedAt !== undefined && Date.now() - state.failedAt < 1000) return;
     const store = instance.descriptor.store.key;
     const native = rt.record.native;
-    const stillPending = () => !rt.deleted && instance.provider === provider && instance.descriptor.store.key === store && this.needsMetadata(rt);
+    const stillPending = () => !this.closing && !rt.deleted && instance.provider === provider && instance.descriptor.store.key === store && this.needsMetadata(rt);
     state.pending = Promise.resolve().then(async () => {
       if (!stillPending()) return;
       const info = await provider.lookupThread!(native);
@@ -4470,8 +4485,18 @@ export class Core {
     try {
       this.handleProviderEvent(instanceId, ev);
     } catch (e) {
+      this.providerInputFailed = true;
       this.opts.log(`provider event ${ev.type} from ${instanceId} failed: ${(e as Error).stack ?? e}`);
     }
+  }
+
+  private trackProviderEvent(label: string, settled: Promise<void>): void {
+    const pending = settled.catch((error) => {
+      this.providerInputFailed = true;
+      this.opts.log(`${label}: ${error}`);
+    });
+    this.providerEvents.add(pending);
+    void pending.then(() => this.providerEvents.delete(pending));
   }
 
   private handleProviderEvent(instanceId: string, ev: ProviderEvent): void {
@@ -4636,7 +4661,7 @@ export class Core {
         const secret = req.requestKind === "question" ? (req.questions ?? []).filter((q) => q.secret).map((q) => q.id) : [];
         const rec: RequestRecord = { requestId: ev.requestId, itemId, turnId: ev.turnId, requestKind: req.requestKind, state: "pending", secretQuestions: secret };
         if (req.requestKind === "approval" && !ev.userRule) rec.approval = req;
-        const auto = this.automaticApproval(rt, req, ev.mode ?? null, ev.userRule ?? null);
+        const auto = this.admissionStopped ? null : this.automaticApproval(rt, req, ev.mode ?? null, ev.userRule ?? null);
         if (auto) {
           // A tool approval in a never-ask thread (P342): yaacd answers it. The hand-over is
           // journaled (`submitted`, by yaacd) before it is made, and the item enters the
@@ -4699,11 +4724,12 @@ export class Core {
       }
       case "settingsChanged": {
         if (ev.applied.model) rt.record.model = ev.applied.model;
-        void this.computeEffective(rt).then((effective) => {
+        const settled = this.computeEffective(rt).then((effective) => {
           if (rt.deleted) return;
           this.append(rt, { type: "settingsChanged", effective: { ...effective, applied: { ...effective.applied, ...ev.applied } } });
           this.updateIndex(rt);
         });
+        this.trackProviderEvent(`provider settings for ${rt.id}`, settled);
         return;
       }
       case "usageUpdated": {
@@ -4842,17 +4868,39 @@ export class Core {
     await this.ops.close();
   }
 
-  /**
-   * Stops: journals flushed and closed, the index saved, providers disposed. Bounded: nothing
-   * here may keep the process from exiting (idle exit, a signal). What must not be lost is on
-   * disk before the waits that can be cut short — git status is only a cache, and a provider
-   * that does not finish disposing has nothing yaacd still needs.
-   */
-  async close(): Promise<{ clean: boolean; legacyReplaySafe: boolean }> {
+  stopAdmission(): void {
+    this.admissionStopped = true;
+    this.ops.stopAdmission();
     if (this.gitTimer) clearInterval(this.gitTimer);
     this.gitTimer = null;
     if (this.controlTimer) clearInterval(this.controlTimer);
     this.controlTimer = null;
+  }
+
+  /** Drain effects first, then detach the providers while their journal sinks still exist. */
+  quiesce(): Promise<boolean> {
+    this.stopAdmission();
+    return this.quiescing ??= (async () => {
+      await this.ops.drain();
+      await Promise.allSettled(this.dispatches);
+      try {
+        await this.registry.dispose();
+        return true;
+      } catch (error) {
+        this.opts.log(`stop: could not confirm provider separation: ${(error as Error).message}`);
+        return false;
+      } finally {
+        await Promise.allSettled(this.providerEvents);
+        this.closing = true;
+      }
+    })();
+  }
+
+  /**
+   * Seals the stores after their sources have stopped. Git status is a cache.
+   */
+  async close(): Promise<{ clean: boolean; legacyReplaySafe: boolean }> {
+    const providersQuiesced = await this.quiesce();
     if (!(await within(this.gitStatus.idle().catch(() => {}), CLOSE_GIT_WAIT_MS))) {
       this.opts.log(`stop: git status still computing after ${CLOSE_GIT_WAIT_MS} ms; not waiting for it`);
     }
@@ -4860,10 +4908,7 @@ export class Core {
     this.voice.shutdown();
     this.calls.shutdown();
     this.gitStatus.close();
-    // The async drains below can yield after journals are sealed. In-flight provider events
-    // must stop adding deltas before that final flush, while the harness keeps its own log.
-    this.closing = true;
-    let journalsSealed = true;
+    let journalsSealed = providersQuiesced && !this.providerInputFailed;
     let legacyReplaySafe = true;
     const ackCheckpoints: Promise<void>[] = [];
     for (const rt of this.threads.values()) {
@@ -4889,9 +4934,6 @@ export class Core {
     if (!await this.ops.close()) {
       this.opts.log("stop: an incomplete operation-log write prevented a clean checkpoint");
       journalsSealed = false;
-    }
-    if (!(await within(this.registry.dispose().catch(() => {}), CLOSE_DISPOSE_WAIT_MS))) {
-      this.opts.log(`stop: a provider had not finished closing after ${CLOSE_DISPOSE_WAIT_MS} ms; not waiting for it`);
     }
     const persistenceSealed = await this.opts.persistence.close();
     return { clean: journalsSealed && persistenceSealed, legacyReplaySafe };

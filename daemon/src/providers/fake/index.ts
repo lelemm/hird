@@ -209,7 +209,7 @@ export class FakeProvider implements HarnessProvider {
   private external = new Map<NativeId, ExternalControl>();
   private timers = new Set<NodeJS.Timeout>();
   /** Background sub-agents still running (`/fake subagent … | background`), stopped on dispose. */
-  private backgroundRuns = new Set<AbortController>();
+  private backgroundRuns = new Map<AbortController, Promise<void>>();
   private disposed = false;
   /** Conversations deleted here (a shared store must not bring them back). */
   private removed = new Set<NativeId>();
@@ -1027,8 +1027,10 @@ export class FakeProvider implements HarnessProvider {
     this.disposed = true;
     for (const t of this.timers) clearTimeout(t);
     this.timers.clear();
-    for (const live of this.live.values()) live.abort.abort();
-    for (const a of this.backgroundRuns) a.abort();
+    const active = [...this.live.values()];
+    for (const live of active) live.abort.abort();
+    for (const a of this.backgroundRuns.keys()) a.abort();
+    await Promise.all([...active.map((live) => live.done), ...this.backgroundRuns.values()]);
   }
 
   // ── The agent mesh ─────────────────────────────────────────────────────────────────────
@@ -1231,8 +1233,7 @@ export class FakeProvider implements HarnessProvider {
    */
   private runBackgroundSubagent(parent: NativeId, step: Extract<Step, { k: "subagent" }>, pace: number): void {
     const abort = new AbortController();
-    this.backgroundRuns.add(abort);
-    void this.runSubagent(parent, step, pace, abort.signal)
+    const task = this.runSubagent(parent, step, pace, abort.signal)
       .then(
         () => {
           if (this.disposed || this.live.has(parent)) return;
@@ -1247,6 +1248,7 @@ export class FakeProvider implements HarnessProvider {
         () => {},
       )
       .finally(() => this.backgroundRuns.delete(abort));
+    this.backgroundRuns.set(abort, task.then(() => {}));
   }
 
   /** A fake sub-agent's description; its agent id is the part of its native id after the parent's (`agent-N`). */

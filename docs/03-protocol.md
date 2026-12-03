@@ -739,6 +739,9 @@ A dropped connection after `thread/start` must not create two threads or pay for
   uses `requestId` for the lifetime of its channel. Reopening an accepted ID is refused.
 - `yaacd` records each `opId` and its outcome on disk before acting and after. Re-sending an
   `opId` returns the recorded outcome instead of acting again.
+- A request received after the daemon closes admission gets a stopping refusal if its
+  connection can still carry the reply. Accepted work can finish after a disconnect; its
+  outcome remains available under the same `opId`.
 - If `yaacd` crashed between handing the operation to the harness and recording the result, it
   first tries to reconcile from harness evidence (did a thread or turn appear?). If it cannot
   tell, the outcome is **`outcome_unknown`**: shown to the user, never retried automatically.

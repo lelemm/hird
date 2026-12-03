@@ -159,6 +159,7 @@ export class Daemon implements FrozenCoreHost {
   /** The socket file this daemon bound (device and inode), to remove only that one on stop. */
   private socketId: { dev: number; ino: number } | null = null;
   private connections = new Set<ServerConnection>();
+  private disconnecting = new Set<Promise<void>>();
   private localLinks = new Set<net.Socket>();
   /** The connections that finished `initialize`: the hosts, which alone hold off an idle exit. */
   private hosts = new Set<ServerConnection>();
@@ -360,6 +361,7 @@ export class Daemon implements FrozenCoreHost {
         if (!conn.isClosed) this.hosts.add(conn);
         setImmediate(() => this.checkIdle());
         return new ClientSession(this.core, view, n, {
+          isStopping: () => this.isStopping,
           diagnostics: () => this.diagnostics(),
           extraMethods: this.extraMethods,
           log: (l) => this.log(l),
@@ -373,6 +375,9 @@ export class Daemon implements FrozenCoreHost {
     this.acceptedAt.set(conn, Date.now());
     conn.onClose(() => {
       this.connections.delete(conn);
+      const pending = conn.waitForRequests();
+      this.disconnecting.add(pending);
+      void pending.then(() => this.disconnecting.delete(pending));
       const wasHost = this.hosts.delete(conn);
       // A connection that never initialized neither held the idle period nor ends it.
       if (wasHost) this.checkIdle();
@@ -449,6 +454,7 @@ export class Daemon implements FrozenCoreHost {
       }
     }
     return [
+      `runtime: Node ${process.versions.node}`,
       "mesh downgrade: stop this build cleanly before starting an older daemon",
       `running turns=${b.runningTurns} pending requests=${b.pendingRequests} open journals=${openJournals} journal bytes=${journalBytes} acknowledged bytes retained=${acknowledgedBytes} mesh records=${this.mesh.store.size}`,
       ...[...this.hosts].slice(0, 32).map((host, i) => `connection ${i + 1}: ${JSON.stringify(host.transportLoad())}`),
@@ -521,16 +527,27 @@ export class Daemon implements FrozenCoreHost {
     if (this.stopping) return this.stopping;
     this.stopping = (async () => {
       this.log(`stopping: ${reason}`);
+      this.core.stopAdmission();
+      this.mesh.stopDispatching();
+      const connections = [...this.connections];
+      let interrupted = true;
       if (this.idleTimer) clearTimeout(this.idleTimer);
       this.server?.close();
       this.channelServer?.close();
-      if (interrupt) await this.core.interruptAllForUpdate();
+      if (interrupt) {
+        try {
+          await this.core.interruptAllForUpdate();
+        } catch (error) {
+          interrupted = false;
+          this.log(`stop: update interruption failed: ${(error as Error).message}`);
+        }
+      }
       await Promise.all([...this.localLinks].map((socket) => new Promise<void>((resolve) => {
         socket.once("close", resolve);
         socket.destroy();
       })));
       await Promise.all(
-        [...this.connections].map(
+        connections.map(
           (c) =>
             new Promise<void>((resolve) => {
               if (c.isClosed) return resolve();
@@ -543,12 +560,16 @@ export class Daemon implements FrozenCoreHost {
             }),
         ),
       );
+      await Promise.all(connections.map((connection) => connection.waitForRequests()));
+      await Promise.all(this.disconnecting);
       await this.hubHost?.waitForLaunch();
+      await this.mesh.drainDispatches();
+      await this.core.quiesce();
       const meshSealed = this.mesh.close();
       this.forge.close();
       this.rateLimits.close();
       const journals = await this.core.close();
-      const clean = meshSealed && journals.clean;
+      const clean = interrupted && meshSealed && journals.clean;
       // Closing a Unix listener can remove its socket before the state is flushed.
       // Keep the pid file as the ownership marker until all writes are complete.
       if (!this.server || this.ownsPidFile()) {
