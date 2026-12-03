@@ -651,9 +651,9 @@ daemon and are re-attached to (`runningTurn`) instead. See
 
 ### One serving daemon per user
 
-On a target there is at most **one** `yaacd serve` per user, enforced by a start-up lock —
-regardless of how many hosts or YAAC versions connect. Two daemons would otherwise both own the
-same registry, journal, and live harness sessions.
+On a target there is at most **one** writer for a user's daemon state directory. A kernel-held
+claim covers startup, serving, and shutdown regardless of how many hosts connect. The daemon
+uses the existing startup lock when checking or replacing the transport socket.
 
 **Decided:** a newer UI never forces out an older daemon. It attaches to whatever is serving,
 speaks that daemon's protocol version, shows a warning that the target is on an older version
@@ -691,8 +691,11 @@ connections (invariant #14).
   flushes its journals and marks its state clean first. The hub sees the stream end and
   reconnects through its normal path — the same one connection, never a side channel
   (invariant #1) — and stage 0 starts the newest build, which migrates the state. A starting
-  `yaacd` waits (at most 8 s) for the process named in `run/yaacd.pid` to exit, so the new
-  daemon never opens state the old one is still writing.
+  `yaacd` waits up to 8 s for the writer to release the state directory. The running daemon
+  holds a local kernel claim through its final writes, including after its transport stops
+  accepting connections. The lock carries no traffic. A legacy daemon can also hold the
+  directory through its live PID. If the writer stays busy, the target and update screens
+  show the reason and the hub waits for an explicit reconnect.
 - **The loop guard** (invariant #10). The hub remembers, per target, the pair of builds it
   asked for. It asks a pair at most once per hub run. If after the reconnect the same older
   build serves again (the new build did not start, or the connector started the old one), or

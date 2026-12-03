@@ -2083,11 +2083,14 @@ impl Core {
                 }
                 self.flush(id);
             }
-            ConnEvent::Closed(reason) => {
+            ConnEvent::Closed { reason, startup_blocked } => {
                 if t.conn.as_ref().is_some_and(|c| c.generation == generation) {
                     log(format!("{id}: connection closed: {reason}"));
                     if let Some(h) = self.handovers.get_mut(id) {
                         h.closed = true;
+                        if startup_blocked {
+                            h.stuck = Some(reason.clone());
+                        }
                     }
                     self.step(id, "closed", Some(reason.clone()));
                     self.on_closed(id, reason.clone());

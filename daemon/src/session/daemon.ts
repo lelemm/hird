@@ -153,6 +153,7 @@ export class Daemon implements FrozenCoreHost {
   /** Extra request handlers by method name (for later packages, e.g. the mesh). */
   readonly extraMethods = new Map<string, MethodHandler>();
   private server: net.Server | null = null;
+  private releaseWriter?: () => Promise<void>;
   private channelServer: net.Server | null = null;
   /** The socket file this daemon bound (device and inode), to remove only that one on stop. */
   private socketId: { dev: number; ino: number } | null = null;
@@ -238,7 +239,7 @@ export class Daemon implements FrozenCoreHost {
     let daemon: Daemon | undefined;
     let meshStore: MeshStore | undefined;
     // Bind IPC before constructing the thread index or writing any shared daemon state.
-    const server = config.noSocket ? null : await listenExclusive(socket, runDir, (s) => {
+    const listener = config.noSocket ? null : await listenExclusive(socket, runDir, (s) => {
       const serving = daemon;
       if (!serving) {
         s.destroy();
@@ -259,6 +260,7 @@ export class Daemon implements FrozenCoreHost {
         s.resume();
       });
     });
+    const server = listener?.server ?? null;
     try {
       const state = readStopState(stateFile);
       if (state && state.stateFormat > STATE_FORMAT) {
@@ -269,6 +271,7 @@ export class Daemon implements FrozenCoreHost {
       meshStore = new MeshStore(config.home);
       daemon = new Daemon(config, state?.clean === true, meshStore);
       daemon.server = server;
+      daemon.releaseWriter = listener?.release;
       if (server && process.platform !== "win32") daemon.socketId = fileId(socket);
       await daemon.core.start();
       daemon.mesh.start();
@@ -300,7 +303,11 @@ export class Daemon implements FrozenCoreHost {
       daemon?.channelServer?.close();
       for (const link of daemon?.localLinks ?? []) link.destroy();
       server?.close();
-      if (server && reported) fs.rmSync(path.join(runDir, "yaacd.pid"), { force: true });
+      try {
+        if (server && reported) removeOwner(runDir);
+      } finally {
+        await listener?.release();
+      }
       throw error;
     }
   }
@@ -550,12 +557,12 @@ export class Daemon implements FrozenCoreHost {
         if (this.server) {
           if (process.platform === "win32") removePipeKey(this.socketPath);
           else if (this.ownsSocket()) fs.rmSync(this.socketPath, { force: true });
-          fs.rmSync(path.join(this.config.home, "run", "yaacd.pid"), { force: true });
+          removeOwner(path.join(this.config.home, "run"));
         }
       }
-      this.load.stop();
+    })().finally(() => this.load.stop()).then(() => {
       this.config.onExit?.(reason);
-    })();
+    }).finally(() => this.releaseWriter?.());
     return this.stopping;
   }
 
@@ -576,6 +583,11 @@ export class Daemon implements FrozenCoreHost {
   get isStopping(): boolean {
     return this.stopping !== null;
   }
+}
+
+function removeOwner(runDir: string): void {
+  fs.rmSync(path.join(runDir, "yaacd.pid"), { force: true });
+  fs.rmSync(path.join(runDir, "owner.json"), { force: true });
 }
 
 function fileId(file: string): { dev: number; ino: number } | null {

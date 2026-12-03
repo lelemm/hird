@@ -456,6 +456,9 @@ test("a crash between handing over and recording yields outcome_unknown", async 
   assert.match(snapshot, /"op":"op-crash","method":"turn\/start","phase":"begin"/);
   const crashedHome = tmpHome();
   fs.cpSync(home, crashedHome, { recursive: true });
+  // The image represents a dead writer. The source daemon stays live while we copy it.
+  fs.rmSync(path.join(crashedHome, "run", "yaacd.pid"), { force: true });
+  fs.rmSync(path.join(crashedHome, "run", "owner.json"), { force: true });
   fs.writeFileSync(path.join(crashedHome, "ops.jsonl"), snapshot);
   release();
   await pending;

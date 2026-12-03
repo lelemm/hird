@@ -277,25 +277,11 @@ pub(crate) async fn bootstrap_child(
     timeouts: Stage0Timeouts,
     explain: fn(&str) -> Option<String>,
 ) -> Result<crate::Stream, ConnectError> {
-    let (Some(mut stdin), Some(stdout), Some(mut stderr)) = (child.stdin.take(), child.stdout.take(), child.stderr.take()) else {
+    let (Some(mut stdin), Some(stdout), Some(stderr)) = (child.stdin.take(), child.stdout.take(), child.stderr.take()) else {
         return Err(ConnectError::Other("the child's standard streams were not captured".into()));
     };
     // Keep the tail of standard error for error messages (and never let it fill up).
-    let tail = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let sink = tail.clone();
-    tokio::spawn(async move {
-        let mut buf = [0u8; 4096];
-        while let Ok(n) = stderr.read(&mut buf).await {
-            if n == 0 {
-                break;
-            }
-            if let Ok(mut t) = sink.lock() {
-                t.extend_from_slice(&buf[..n]);
-                let excess = t.len().saturating_sub(8192);
-                t.drain(..excess);
-            }
-        }
-    });
+    let capture = crate::capture_stderr(stderr, false);
     let started = async {
         if !preamble.is_empty() {
             stdin.write_all(preamble).await.map_err(|e| ConnectError::Other(format!("{what}: sending stage 0: {e}")))?;
@@ -303,12 +289,17 @@ pub(crate) async fn bootstrap_child(
         bootstrap_with(stdout, stdin, bundle, runtime, what, timeouts).await
     };
     match started.await {
-        Ok(done) => Ok(crate::Stream { reader: Box::new(done.reader), writer: Box::new(done.writer), child: crate::ChildGuard::process(child) }),
+        Ok(done) => {
+            let mut child = crate::ChildGuard::process(child);
+            child.stderr = Some(capture);
+            Ok(crate::Stream { reader: Box::new(done.reader), writer: Box::new(done.writer), child })
+        }
         Err(e) => {
             let _ = child.start_kill();
             // Give the drain a moment to collect what the child said on its way out.
             tokio::time::sleep(Duration::from_millis(150)).await;
-            let said = tail.lock().map(|t| crate::wsl::console_text(&t)).unwrap_or_default();
+            let said = capture.tail.lock().map(|t| crate::wsl::console_text(&t)).unwrap_or_default();
+            capture.drain.abort();
             let said = said.trim();
             if let Some(plain) = explain(said) {
                 return Err(ConnectError::Other(format!("{what}: {plain}")));

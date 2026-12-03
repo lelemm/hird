@@ -4833,9 +4833,11 @@ export class Core {
     this.gitStatus.close();
     let journalsSealed = true;
     let legacyReplaySafe = true;
+    const ackCheckpoints: Promise<void>[] = [];
     for (const rt of this.threads.values()) {
       this.flushDeltas(rt);
       if (rt.journal && !rt.journal.close()) journalsSealed = false;
+      if (rt.journal) ackCheckpoints.push(rt.journal.waitForAckCheckpoint());
       if (rt.journal && !rt.journal.legacyReplaySafe) legacyReplaySafe = false;
       try {
         if (!rt.deleted) syncDirectory(rt.dir);
@@ -4844,6 +4846,7 @@ export class Core {
         journalsSealed = false;
       }
     }
+    await Promise.all(ackCheckpoints);
     try {
       syncDirectory(this.threadsDir);
     } catch (error) {

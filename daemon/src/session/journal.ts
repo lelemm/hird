@@ -108,7 +108,7 @@ export class Journal {
   private readonly ackFile: string;
   private acks: AckPositions = Object.create(null);
   private ackTimer?: ReturnType<typeof setTimeout>;
-  private ackWriting = false;
+  private ackWriting?: Promise<void>;
   private ackDirty = false;
   private ackFailing = false;
   private listeners = new Set<(entry: JournalEntry) => void>();
@@ -509,7 +509,10 @@ export class Journal {
     if (this.closed || this.ackTimer || this.ackWriting || !this.ackDirty) return;
     this.ackTimer = setTimeout(() => {
       this.ackTimer = undefined;
-      void this.checkpointAcks();
+      this.ackWriting = this.checkpointAcks().finally(() => {
+        this.ackWriting = undefined;
+        this.scheduleAckCheckpoint();
+      });
     }, this.opts.ackCheckpointMs ?? 30_000);
     this.ackTimer.unref();
   }
@@ -517,7 +520,6 @@ export class Journal {
   private async checkpointAcks(): Promise<void> {
     const started = performance.now();
     this.ackDirty = false;
-    this.ackWriting = true;
     const tmp = path.join(this.dir, randomId("acks.json.tmp-"));
     try {
       this.lowestAck(Date.now());
@@ -530,10 +532,12 @@ export class Journal {
       this.ackFailing = true;
     } finally {
       await fs.promises.rm(tmp, { force: true }).catch(() => {});
-      this.ackWriting = false;
       recordTime("journal ack checkpoint", started);
-      this.scheduleAckCheckpoint();
     }
+  }
+
+  async waitForAckCheckpoint(): Promise<void> {
+    await this.ackWriting;
   }
 
   /** Drops every event at or below `seq`. */

@@ -66,7 +66,7 @@ pub(crate) enum ConnEvent {
     /// A frame of `bytes` bytes was written, taking `elapsed`.
     Written { bytes: usize, elapsed: Duration, bulk: bool },
     /// The stream ended.
-    Closed(String),
+    Closed { reason: String, startup_blocked: bool },
 }
 
 /// Runs until aborted (the target is disabled or removed). Aborting drops the stream, which
@@ -92,6 +92,7 @@ pub(crate) async fn supervise(
         let attempt = connector.connect(&ctx).await;
         // Permission to boot the target covers one attempt: the one the user asked for.
         ctx.allow_start = false;
+        let mut startup_blocked = false;
         match attempt {
             Err(ConnectError::TargetDown(why)) => {
                 if !send(ConnEvent::Down(why)) {
@@ -110,8 +111,9 @@ pub(crate) async fn supervise(
                 if !send(ConnEvent::Opened { writer, kill, writer_load: writer_load.clone() }) {
                     return;
                 }
-                let (reason, got_bytes) = pump(stream, frames, killed, &writer_load, &send).await;
-                if !send(ConnEvent::Closed(reason)) {
+                let (reason, got_bytes, blocked) = pump(stream, frames, killed, &writer_load, &send).await;
+                startup_blocked = blocked;
+                if !send(ConnEvent::Closed { reason, startup_blocked }) {
                     return;
                 }
                 if got_bytes {
@@ -120,7 +122,7 @@ pub(crate) async fn supervise(
             }
         }
         tokio::select! {
-            () = tokio::time::sleep(delay) => {}
+            () = tokio::time::sleep(delay), if !startup_blocked => {}
             () = wake.notify.notified() => {
                 delay = backoff.initial;
                 // Only **Start it** may boot the target's machine, for this one attempt.
@@ -139,8 +141,8 @@ async fn pump(
     killed: oneshot::Receiver<()>,
     load: &WriterLoad,
     on_event: impl Fn(ConnEvent) -> bool,
-) -> (String, bool) {
-    let Stream { mut reader, mut writer, child } = stream;
+) -> (String, bool, bool) {
+    let Stream { mut reader, mut writer, mut child } = stream;
     let mut got_bytes = false;
     let read = async {
         let mut buf = vec![0u8; 64 * 1024];
@@ -183,6 +185,39 @@ async fn pump(
         reason = write => reason,
         _ = killed => "the connection was dropped".to_owned(),
     };
-    drop(child);
-    (reason, got_bytes)
+    let startup_error = if got_bytes { None } else { child.daemon_startup_error().await };
+    match startup_error {
+        Some(detail) => (detail, false, true),
+        None => (reason, got_bytes, false),
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::process::Stdio;
+    use yaac_transport::ChildGuard;
+
+    #[tokio::test]
+    async fn refused_startup_reports_its_reason_without_protocol_bytes() {
+        let mut process = tokio::process::Command::new("sh")
+            .args(["-c", "printf '%s\\n' 'yaacd startup blocked: previous writer is still stopping' >&2; exit 1"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let stream = Stream {
+            reader: Box::new(process.stdout.take().unwrap()),
+            writer: Box::new(process.stdin.take().unwrap()),
+            child: ChildGuard::process_with_stderr(process, false),
+        };
+        let (_frames, pending) = mpsc::unbounded_channel();
+        let (_kill, killed) = oneshot::channel();
+        let (reason, got_bytes, blocked) = pump(stream, pending, killed, &WriterLoad::default(), |_| true).await;
+        assert_eq!(reason, "previous writer is still stopping");
+        assert!(!got_bytes);
+        assert!(blocked);
+    }
 }

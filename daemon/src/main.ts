@@ -20,6 +20,7 @@ import { isMainThread } from "node:worker_threads";
 
 declare const __YAAC_BUILD__: string | undefined;
 export const BUILD: string = typeof __YAAC_BUILD__ === "string" ? __YAAC_BUILD__ : "0.1.0+dev";
+const STARTUP_BLOCKED = "yaacd startup blocked: ";
 
 function flag(args: string[], name: string): string | undefined {
   const i = args.indexOf(name);
@@ -51,7 +52,9 @@ async function serve(args: string[]): Promise<void> {
       process.stderr.write(`yaacd: ${e.message}\n`);
       process.exit(0);
     }
-    throw e;
+    const detail = (e as Error).message.replace(/[\r\n]+/g, " ");
+    process.stderr.write(`${STARTUP_BLOCKED}${detail}\n`, () => process.exit(1));
+    return;
   }
   for (const sig of ["SIGTERM", "SIGINT", "SIGHUP"] as const) {
     process.on(sig, () => void daemon.stop(`signal ${sig}`));
@@ -72,24 +75,31 @@ async function connect(channel?: { name: string; description?: string }): Promis
       return (error as Error).message;
     }
   };
+  let childError = "";
+  const blocked = (): string | undefined => childError.split("\n")
+    .find((line) => line.startsWith(STARTUP_BLOCKED))?.slice(STARTUP_BLOCKED.length);
   let sock = await dial(socket);
   if (!sock) {
     // Nothing is serving: start the daemon, detached, so it outlives this bridge.
     const child = spawn(process.execPath, [...process.execArgv, process.argv[1]!, "serve"], {
       detached: true,
       windowsHide: true,
-      stdio: "ignore",
+      stdio: ["ignore", "ignore", "pipe"],
       env,
     });
+    child.stderr?.setEncoding("utf8").on("data", (text: string) => { childError = (childError + text).slice(-8192); });
+    child.on("error", (error) => { childError = `${STARTUP_BLOCKED}${error.message}`; });
     child.unref();
     const deadline = Date.now() + 15000;
-    while (!sock && Date.now() < deadline) {
+    while (!sock && !blocked() && Date.now() < deadline) {
       await new Promise((r) => setTimeout(r, 50));
       sock = await dial(socket);
     }
     if (!sock) {
-      process.stderr.write(`yaacd ${channel ? "channel" : "connect"}: ${startupError() ?? `no daemon is serving on ${socket}`}\n`);
-      process.exit(1);
+      const error = blocked() ?? startupError();
+      const line = error ? `${STARTUP_BLOCKED}${error}` : `yaacd ${channel ? "channel" : "connect"}: no daemon is serving on ${socket}`;
+      process.stderr.write(`${line}\n`, () => process.exit(1));
+      return;
     }
   }
   const s = sock;
@@ -105,9 +115,12 @@ async function connect(channel?: { name: string; description?: string }): Promis
   s.once("data", () => { receivedData = true; });
   process.stdin.on("end", () => s.end());
   s.on("close", () => {
-    const error = receivedData ? undefined : startupError();
-    if (error) process.stderr.write(`yaacd ${channel ? "channel" : "connect"}: ${error}\n`);
-    process.stdout.end(() => process.exit(error || socketFailed ? 1 : 0));
+    const error = receivedData ? undefined : blocked() ?? startupError();
+    if (error) {
+      process.stderr.write(`${STARTUP_BLOCKED}${error}\n`, () => process.stdout.end(() => process.exit(1)));
+    } else {
+      process.stdout.end(() => process.exit(socketFailed ? 1 : 0));
+    }
   });
   s.on("error", () => { socketFailed = true; });
 }

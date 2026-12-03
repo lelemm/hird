@@ -219,6 +219,9 @@ All dated entries are from 2026-11-20.
   behavior. Negotiate strict acknowledgement verification in stage 1.
 - Qualify stage 0 at 300 workers on the owner's project and stage 1 at 1,000 workers per
   target. Run fleets of 3,000 workers across several targets.
+- Before the owner's 300-worker run, verify that target startup refuses uncertain recovery,
+  receipts require the complete record in a durably named file, and shutdown keeps exclusive
+  ownership until the final write.
 
 **Proposed.** The hub checks for changed transcript cursors every five seconds and when a
 window unsubscribes or detaches. The store worker verifies these cursors after an SQLite WAL
@@ -231,6 +234,11 @@ first added. See [journal and replay](03-protocol.md#journal-and-replay) and
 **Proposed.** Refuse to serve or certify a target when recovery cannot read its authoritative
 files. Report the path through the connection bridge and target diagnostics. Discard only an
 unterminated final log record when recovering an interrupted append.
+
+**Proposed.** Use the kernel's local address reservation to hold one writer claim per target
+state directory. Hold it across transport shutdown and keep the numeric PID for older builds.
+Report a busy writer through the connection bridge's standard error. The hub waits for an
+explicit reconnect after a refused startup.
 
 **Proposed.** Keep bounded daemon load measurements in the server's existing diagnostics
 and a replaceable local dump. Update the dump at ten-second intervals and log sustained

@@ -271,11 +271,11 @@ impl SshConnector {
         let auth = config.identity.as_deref().map_or(SshAuth::Default, SshAuth::Key);
         if let Some(SshHop::Windows { exe, .. }) = &config.hop {
             let mut child = config.target.command(auth, &remote_exec(&[exe.clone(), "local-daemon".into()]))
-                .stderr(Stdio::inherit()).spawn().map_err(|source| ConnectError::Spawn { what: self.describe(), source })?;
+                .stderr(Stdio::piped()).spawn().map_err(|source| ConnectError::Spawn { what: self.describe(), source })?;
             let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
                 return Err(ConnectError::Other("the child's standard streams were not captured".into()));
             };
-            return Ok(Stream { reader: Box::new(stdout), writer: Box::new(stdin), child: crate::ChildGuard::process(child) });
+            return Ok(Stream { reader: Box::new(stdout), writer: Box::new(stdin), child: crate::ChildGuard::process_with_stderr(child, true) });
         }
         let Some(bundle) = &config.bundle else {
             return Err(ConnectError::NotInstalled(

@@ -6,6 +6,7 @@ import { test } from "node:test";
 import { MeshStore, type MessageRecord } from "../src/mesh/store.js";
 import { readLoadReport } from "../src/session/daemon.js";
 import { OpLog } from "../src/session/ops.js";
+import { listenExclusive, socketPathFor, WriterBusy } from "../src/session/server.js";
 import { threadDirName } from "../src/session/thread.js";
 import { writeAtomic } from "../src/util/fsx.js";
 import { recoveryBytes } from "../src/util/recovery.js";
@@ -331,5 +332,31 @@ test("existing recovery files are never treated as missing after EIO or corrupti
       assert.equal(fs.readFileSync(file, "utf8"), "{ invalid\n");
       fs.writeFileSync(file, good);
     });
+  }
+});
+
+test("a closed transport still holds the home until the writer releases it", async (t) => {
+  const home = tmpHome();
+  const run = path.join(home, "run");
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const endpoint = socketPathFor(home, {});
+  const ignore = (socket: import("node:net").Socket) => socket.destroy();
+  const first = await listenExclusive(endpoint, run, ignore, 0);
+  try {
+    await new Promise<void>((resolve) => first.server.close(() => resolve()));
+    const alternate = socketPathFor(home, { YAAC_SOCKET: process.platform === "win32" ? `${endpoint}-next` : path.join(run, "next.sock") });
+    await assert.rejects(listenExclusive(alternate, run, ignore, 0), WriterBusy);
+  } finally {
+    await first.release();
+  }
+  // A left-behind claim-aware PID may still refer to a live, unrelated process.
+  // Holding the kernel claim proves that the previous owner has released the state.
+  assert.equal(Number(fs.readFileSync(path.join(run, "yaacd.pid"), "utf8")), process.pid);
+  const next = await listenExclusive(endpoint, run, ignore, 0);
+  try {
+    assert.equal(next.server.listening, true);
+  } finally {
+    await new Promise<void>((resolve) => next.server.close(() => resolve()));
+    await next.release();
   }
 });
