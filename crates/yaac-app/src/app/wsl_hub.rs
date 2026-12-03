@@ -65,6 +65,7 @@ impl YaacApp {
     fn detach_hub(&mut self, line: String) {
         self.client.flush_drafts();
         self.keep_device_drafts(true);
+        self.close_thread_views();
         let mut c = Client::new(Box::new(yaac_core::link::DetachedLink), crate::BUILD, ClientId::new("window"));
         c.state.hub.last_error = Some(line);
         self.client = c;

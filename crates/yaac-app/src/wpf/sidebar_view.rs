@@ -97,7 +97,7 @@ fn search_rows(app: &YaacApp, map: &AttentionMap, find: &yaac_core::state::FindS
 
 #[cfg(test)]
 #[test]
-fn wpf_archive_confirmation_sends_every_selected_thread() {
+fn wpf_bulk_archive_requires_family_capability() {
     let ctx = egui::Context::default();
     let mut app = crate::app::tests::demo_app(&ctx);
     let keys = [yaac_core::demo::threads::users(), yaac_core::demo::threads::billing()];
@@ -106,14 +106,15 @@ fn wpf_archive_confirmation_sends_every_selected_thread() {
     }
     let ids = keys.iter().map(ThreadKey::address).collect::<Vec<_>>();
     command(&mut app, &ctx, "sidebar.action", &json!({ "action": "bulk.archive", "ids": ids })).unwrap();
-    assert_eq!(app.ui.bulk_archive.as_ref().unwrap().title, "Archive 2 threads?");
-    assert!(app.ui.archive.is_none());
-    super::dialogs::command(&mut app, "dialog.submit", &json!({ "id": "bulkArchive" })).unwrap();
-    let requests: std::collections::BTreeSet<_> = app.demo.as_ref().unwrap().requests().into_iter()
-        .filter(|(_, method, _)| method == yaac_protocol::methods::names::THREAD_ARCHIVE)
-        .map(|(target, _, params)| (target.unwrap(), params["threadId"].as_str().unwrap().to_owned()))
-        .collect();
-    assert_eq!(requests, keys.into_iter().map(|key| (key.target, key.thread.to_string())).collect());
+    let review = app.client.family_archive_review.as_ref().unwrap().dialog(|_| String::new());
+    assert_eq!(review.title, "Cannot archive the selected families yet");
+    assert_eq!(review.confirm, None);
+    assert!(review.body().contains("Update the hub"));
+    super::dialogs::command(&mut app, "dialog.submit", &json!({ "id": "familyArchiveBlocked" })).unwrap();
+    assert!(app.client.family_archive_review.is_none());
+    assert!(app.demo.as_ref().unwrap().requests().iter().all(|(_, method, _)|
+        method != yaac_protocol::methods::names::THREAD_ARCHIVE));
+    assert!(keys.iter().all(|key| !app.client.state.summary(key).unwrap().archived));
 }
 
 #[cfg(test)]

@@ -257,13 +257,118 @@ when the mark arrives. A thread gone from its target loses it. It is not *Needs 
 
 ### Archive and delete follow the family
 
-P498 is **Confirmed (owner, 2026-12-03)**. The family-wide actions and confirmations
-are pending implementation. The rule covers the parent and all verified descendants,
+P498 is **Confirmed (owner, 2026-12-03)**. Archive and Restore review and apply
+the family when the hub and all its targets support the operation. Coordinated
+Delete is a later cut. The rule covers the parent and all verified descendants,
 including harness subagents. The confirmation names the worker count. A running or
 waiting member, or a question or approval that needs the user, blocks the family.
 A reference in a fork is not an ownership edge. Restoring the parent restores the
 whole reviewed family, including separately archived workers (P514). If a participant
 cannot be coordinated, show it and leave the family unchanged (P515).
+
+P545 and P546 are **Confirmed** by the owner (2026-12-03). For a manual family action the initiating window
+releases its view before reservation. A view in another window or on a phone still
+protects the family and is named in the confirmation. Housekeeping keeps its full
+open-view guard. If a member cannot make a required archive or restore transition,
+show which member and why, and leave the family unchanged. A bulk archive can
+continue with independent, eligible families. Members already in the requested
+state are recorded as such after identity, state and reservation are verified.
+
+For P547, check the entire reserved native scope for idle state, pending work
+and observable outside opens immediately before each archive or restore call.
+Read back identity, ancestry and archive state for each member afterwards. An
+unexpected or uncertain observation stops the family and leaves its journaled
+partial result. A terminal or another app can still open a session outside
+YAAC's reservation between the check and the call. If work arrives while the
+harness is archiving, the operation stops and reports the observed native state.
+YAAC keeps the affected session visible and answerable. Its pending requests
+continue to appear in **Needs you**, including when an older daemon reports it
+as archived. The hub finishes the operation
+if the confirming window closes. A later window can see the latest durable result,
+including a stopped or unresolved operation. Checking its status never repeats a
+native action. If the hub stops between saving a command and sending it, it checks
+that command's original ID on the target. The target can record that it never
+admitted the action, close the old command and leave the member untouched. The
+window names any disconnected target that must reconnect for read-back.
+
+The hub saves an accepted view before acknowledging its subscription. A
+refused open creates no claim. Transfer settles any accepted grant already
+being written before copying the journal. Under **P555**, a view protects
+its thread while connected and for one hour after disconnect. It continues
+to protect through a hub restart or transfer for the remainder of that hour.
+If a crash prevents recording the disconnect, the hour starts at recovery.
+The blocker shows how long ago the viewer disconnected and when its
+protection expires. The original window or phone can reconnect with the same
+window-run identity to renew the view or explicitly release it. Deliberate
+Quit on a connected client closes its views.
+
+The other members' target reservations close admission until explicit release
+even if their 120-second allowances for starting a native step expire. The hub checks
+every participant together before moving on and again after the final native
+call.
+
+For **P549** (Confirmed by the owner, 2026-12-03), a loaded Codex session that reports idle is eligible
+after YAAC releases its own subscription and fences its views and work. An
+active or unknown state blocks. The supported native loaded-session listing
+does not distinguish a cached session with no subscriber from an idle session
+another native client has subscribed to.
+
+For **P550** (Confirmed by the owner, 2026-12-03), a family or bulk archive checks the store and journal
+volumes before each native step. Only a direct manual action on one verified singleton is exempt. Stores
+outside the harness's measured write envelope and unidentified required volumes
+block the plan. After a call the target checks both the step and cumulative
+store growth against the allowances. Results report observed growth and explain
+that the native files may need compaction to shrink.
+
+P552 and P553 are **Confirmed (owner, 2026-12-03)**. On WSL, the guard checks
+guest volumes only. For a recognized Windows drive mount, YAAC measures the
+identified Linux guest root and reports the backing volume as unmeasured. If
+mount information can't identify the required Linux volume, the plan stops.
+YAAC never queries
+the mounted Windows disk or launches a Windows command for this check. It says
+**Windows host disk not measured** and uses a guest floor of
+`max(1 GiB, min(8 GiB, 4% of guest capacity))` plus the usual write allowances.
+The missing Windows measurement alone does not block the operation.
+
+**P554 (Confirmed, owner 2026-12-03).** An older daemon can still perform a
+single-thread archive, restore or delete. Immediately before routing it, a newer
+hub checks the current index for a known idle thread, pending question or
+approval, running turn, waiting agent and known children. A named blocker
+prevents the write. The full protection requires the newer `yaacd` on that
+target. A request can arrive between the hub's check and the old daemon's
+action. Archive and Restore update the row and its view preferences after
+acknowledgement. Family archive and multi-select require the negotiated feature.
+The new daemon enforces its own guards even for calls sent from an older hub.
+If work arrives during a singleton native Delete, YAAC stops and preserves the
+thread's journal and pending work. The result says whether the harness session
+is still present, removed, or could not be checked. A preserved request remains
+answerable if the native session is still present. Otherwise its history remains
+available and YAAC explains why the harness cannot accept an answer.
+
+An unreadable queue or request ledger, or a request ledger that cannot be
+replaced, blocks retention. YAAC normally stages each native request before
+replacing the primary. If staging fails, it tries the verified primary
+directly. If both paths fail, YAAC reports a storage stall, preserves the
+request in the thread's separate recovery directory when writable, and
+retries storage. While all destinations are unavailable, the running daemon
+retains the request in memory and waits for a durable write before publishing
+it. A request recovered this way remains pending until the harness confirms
+its settlement. During an outage, new queued work also uses a separate
+recovery segment. YAAC resumes using the complete ledger after reconciling
+the primary and all outstanding segments. An older snapshot cannot reopen a
+settled request, even if the daemon stopped before retiring that snapshot.
+Unsettled updates use their recorded order, so a refused automatic approval
+can still return to the user. A queued message becomes eligible
+for delivery only after durable admission. If its admission is uncertain,
+checking the original operation ID can reconcile it. Recovery never
+re-sends a message whose delivery is uncertain.
+
+P548 applies the same observable protections before each native Delete, with
+durable admission closure and one member at a time where the harness allows it.
+The confirmation explains that a session opened outside YAAC cannot always be
+detected. Check and read back every member of an unavoidable native cascade as
+one scope. Stop the whole operation on any changed or uncertain observation and
+retain the per-member result. This Delete flow remains pending implementation.
 
 ### Workers whose parent is unavailable
 

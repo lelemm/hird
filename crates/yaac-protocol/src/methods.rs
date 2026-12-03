@@ -337,6 +337,24 @@ catalogue! {
         /// Archive a thread (under `threadArchive`).
         ThreadArchive = "thread/archive" as THREAD_ARCHIVE:
             t::ThreadArchiveParams => t::Empty, HostToDaemon, request Control, response Control, op;
+        /// Read a target's verified branch for a family retention review.
+        ThreadFamilyForecast = "thread/familyForecast" as THREAD_FAMILY_FORECAST:
+            t::ThreadFamilyForecastParams => t::ThreadFamilyForecastResult, HostToDaemon, request Control, response Bulk;
+        /// Durably reserve the verified target branches before the first mutation.
+        HousekeepingReserve = "housekeeping/reserve" as HOUSEKEEPING_RESERVE:
+            t::HousekeepingReserveParams => t::Empty, HostToDaemon, request Control, response Control, op;
+        /// Renew the same fenced lease.
+        HousekeepingRenew = "housekeeping/renew" as HOUSEKEEPING_RENEW:
+            t::HousekeepingRenewParams => t::Empty, HostToDaemon, request Control, response Control, op;
+        /// Release a settled or unused target reservation.
+        HousekeepingRelease = "housekeeping/release" as HOUSEKEEPING_RELEASE:
+            t::HousekeepingReleaseParams => t::Empty, HostToDaemon, request Control, response Control, op;
+        /// Apply one native scope of the reserved family.
+        ThreadFamilyApply = "thread/familyApply" as THREAD_FAMILY_APPLY:
+            t::ThreadFamilyApplyParams => t::ThreadFamilyApplyResult, HostToDaemon, request Control, response Bulk, op;
+        /// Read the outcome of an existing retention operation or command.
+        HousekeepingStatus = "housekeeping/status" as HOUSEKEEPING_STATUS:
+            t::HousekeepingStatusParams => t::HousekeepingStatusResult, HostToDaemon, request Control, response Bulk;
         /// Delete a thread (under `threadDelete`).
         ThreadDelete = "thread/delete" as THREAD_DELETE:
             t::ThreadDeleteParams => t::Empty, HostToDaemon, request Control, response Control, op;

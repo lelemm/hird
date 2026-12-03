@@ -4,7 +4,7 @@
 //! ticked composes the header text, and with nothing ticked there are no headers, newest
 //! first (docs/05-threads.md#sidebar-grouping, flattened).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use yaac_protocol::attach::ConnectionStatus;
 use yaac_protocol::{TargetId, ThreadSummary};
@@ -308,14 +308,13 @@ fn updated(state: &AppState, key: &ThreadKey) -> i64 {
 }
 
 /// Every thread waiting on the user, from all machines, ignoring grouping; most recent first.
-/// A blocked thread stays listed when muted or dismissed. A worker's request also stays
-/// here while that worker is archived.
+/// A blocked thread stays listed when muted, dismissed, or archived.
 pub fn needs_you(state: &AppState, map: &AttentionMap, now: i64) -> Vec<NeedsYouEntry> {
     let mut out: Vec<NeedsYouEntry> = map
         .own
         .iter()
         .filter_map(|(key, a)| {
-            let s = state.summary(key).filter(|s| !s.archived || worker_family::is_worker(s))?;
+            let s = state.summary(key)?;
             Some(NeedsYouEntry {
                 key: key.clone(),
                 title: s.title.clone(),
@@ -504,6 +503,21 @@ pub fn sections(state: &AppState, map: &AttentionMap, grouping: Grouping, orderi
     let needle = filter.trim().to_lowercase();
     let selected = state.selected_thread();
     let text_matches = |s: &ThreadSummary| needle.is_empty() || s.title.to_lowercase().contains(&needle) || s.preview.to_lowercase().contains(&needle);
+    // A native archive may settle while a worker gains a request on another
+    // target. Keep the path to that worker visible even if YAAC already saw
+    // an archive update for an ancestor.
+    let mut request_ancestors = BTreeSet::new();
+    for (key, attention) in &map.own {
+        if *attention == Attention::BudgetReached { continue; }
+        let mut current = key.clone();
+        while let Some(parent) = state.summary(&current).and_then(|s| s.spawned_by.as_ref()).and_then(ThreadKey::from_address) {
+            if !request_ancestors.insert(parent.clone()) { break; }
+            current = parent;
+        }
+    }
+    let protected_root = |key: &ThreadKey| {
+        request_ancestors.contains(key) || map.own.get(key).is_some_and(|a| *a != Attention::BudgetReached)
+    };
     let matches = |key: &ThreadKey, s: &ThreadSummary| !s.archived && (grouping.show_dismissed || !state.is_dismissed(key)) && text_matches(s);
     let age = |key: &ThreadKey| {
         RowRight::Age(state.summary(key).and_then(|s| time::secs(&s.updated_at)).map(|u| time::short_age(now - u)).unwrap_or_default())
@@ -521,7 +535,7 @@ pub fn sections(state: &AppState, map: &AttentionMap, grouping: Grouping, orderi
             line2,
             selected: selected == Some(key),
             muted: state.is_muted(key, now),
-            archived: s.is_some_and(|s| s.archived),
+            archived: s.is_some_and(|s| s.archived && (worker_family::is_worker(s) || !protected_root(key))),
             dismissed: state.is_dismissed(key),
         }
     };
@@ -572,16 +586,18 @@ pub fn sections(state: &AppState, map: &AttentionMap, grouping: Grouping, orderi
             // Both mesh workers and harness subagents with a listed parent live in its panel.
             continue;
         }
-        if s.archived {
+        let retain = s.archived && protected_root(key);
+        if s.archived && !retain {
             if text_matches(s) && !ordering.running_only {
                 archived.push(key.clone());
             }
             continue;
         }
-        if !matches(key, s) && !(map.of(key).is_some() && text_matches(s)) {
+        if !(matches(key, s) || (retain || map.of(key).is_some()) && text_matches(s)) {
             continue;
         }
         if ordering.running_only
+            && !retain
             && selected != Some(key)
             && !shown_when_running_only(state, map, key, ordering)
             && !(s.origin_kind != yaac_protocol::OriginKind::Yaac && map.of(key).is_some())
@@ -590,7 +606,7 @@ pub fn sections(state: &AppState, map: &AttentionMap, grouping: Grouping, orderi
         }
         // A blocked thread is never hidden: a muted (or dismissed) one that needs the user is
         // listed in its group until answered.
-        if state.is_muted(key, now) && map.of(key).is_none() {
+        if state.is_muted(key, now) && !retain && map.of(key).is_none() {
             muted.push(key.clone());
             continue;
         }

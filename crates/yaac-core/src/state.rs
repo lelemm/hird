@@ -303,6 +303,8 @@ pub enum HelloOutcome {
 pub struct HubState {
     /// `hub/hello` completed with the same build.
     pub attached: bool,
+    /// The attached hub supports reviewed family archive and restore.
+    pub thread_family_retention: bool,
     /// A lost attach is being replaced. The last target and transcript state stays visible.
     pub reconnecting: bool,
     /// How `hub/hello` ended.

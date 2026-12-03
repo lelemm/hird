@@ -26,6 +26,43 @@ fn list(c: &yaac_core::client::Client) -> Vec<yaac_core::sidebar::Section> {
 }
 
 #[test]
+fn needs_you_cycles_to_an_archived_root_and_worker_with_pending_requests() {
+    let (mut c, _) = common::boot();
+    let root = threads::fix();
+    let worker = threads::index();
+    let ancestor = threads::orchestrator();
+    c.state.threads.get_mut(&ancestor).unwrap().summary.archived = true;
+    assert!(c.state.summary(&worker).unwrap().spawned_by.is_some());
+    assert!(c.state.summary(&root).unwrap().spawned_by.is_none());
+    for key in [&root, &worker] {
+        let summary = &mut c.state.threads.get_mut(key).unwrap().summary;
+        summary.archived = true;
+        summary.state = yaac_protocol::ThreadState::Idle;
+        c.state.hints.remove(key);
+    }
+    let waiters = |client: &yaac_core::client::Client| needs_you(&client.state, &AttentionMap::compute(&client.state), common::NOW);
+    assert!(waiters(&c).iter().all(|row| row.key != root && row.key != worker));
+    let listed = |c: &yaac_core::client::Client, key: &yaac_core::ThreadKey| {
+        sections(&c.state, &AttentionMap::compute(&c.state), Grouping::default(), Ordering::default(),
+            "", Open::default(), common::NOW, Zone::UTC).into_iter().any(|s| {
+            s.visible_rows().iter().any(|row| &row.key == key && !row.archived)
+        })
+    };
+    assert!(!listed(&c, &root) && !listed(&c, &ancestor));
+    for key in [&root, &worker] {
+        c.state.threads.get_mut(key).unwrap().summary.state = yaac_protocol::ThreadState::NeedsAttention;
+    }
+    assert!(listed(&c, &root) && listed(&c, &ancestor));
+    let waiting = waiters(&c);
+    for key in [&root, &worker] {
+        assert_eq!(waiting.iter().filter(|row| &row.key == key).count(), 1);
+    }
+    let mut cycle = NeedsCycle::default();
+    let visited: std::collections::BTreeSet<_> = (0..waiting.len()).filter_map(|_| cycle.next(&waiting)).collect();
+    assert!(visited.contains(&root) && visited.contains(&worker));
+}
+
+#[test]
 fn a_worker_whose_parent_is_archived_stays_under_that_parent() {
     let (mut c, _) = common::boot();
     let parent = threads::orchestrator();
@@ -36,6 +73,11 @@ fn a_worker_whose_parent_is_archived_stays_under_that_parent() {
         Some(Parent::Active)
     );
 
+    // This is the idle-family case. A pending worker intentionally exposes
+    // its path through an already archived ancestor.
+    let index = threads::index();
+    c.state.threads.get_mut(&index).unwrap().summary.state = yaac_protocol::ThreadState::Done;
+    c.state.hints.remove(&index);
     c.state.threads.get_mut(&parent).unwrap().summary.archived = true;
     assert_eq!(
         worker_family::parent(&c.state, c.state.summary(&worker).unwrap()),
@@ -482,10 +524,8 @@ fn routed_index_reconnect_classifies_two_parent_targets_and_preserves_pending_re
         "the idle worker follows the archived parent"
     );
     assert!(list(&client).iter().any(|s| {
-        s.kind == SectionKind::Archived
-            && s.rows
-                .iter()
-                .any(|r| r.key.address().as_str() == "parent-box/root")
+        s.kind == SectionKind::Group && s.visible_rows().iter()
+            .any(|r| r.key.address().as_str() == "parent-box/root" && !r.archived)
     }));
     client.open(&active_worker);
     assert!(

@@ -1,0 +1,704 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import * as path from "node:path";
+import { test } from "node:test";
+import { fsio } from "../src/util/fsx.js";
+import { PendingLedger } from "../src/session/pending-ledger.js";
+import { ThreadRuntime, type RequestRecord, type ThreadRecord } from "../src/session/thread.js";
+import type { RequestResponse, ThreadSyncResult, TurnStartResult } from "../src/protocol/generated/types.js";
+import { client, fakeOf, opId, readAll, startDaemon, startThread, tmpHome, until, waitTurnDone } from "./helpers.js";
+
+const text = (value: string) => [{ type: "text", text: value }];
+const eaccesSupported = process.platform !== "win32" && process.getuid?.() !== 0;
+
+const read = (file: string) => JSON.parse(fs.readFileSync(file, "utf8")) as Array<Record<string, unknown>>;
+function segments(file: string): string[] {
+  const prefix = path.basename(file) + ".pending-recovery.";
+  return fs.readdirSync(path.dirname(file)).filter((name) => name.startsWith(prefix)).sort()
+    .map((name) => path.join(path.dirname(file), name));
+}
+
+test("a startup EACCES preserves both primary ledgers across new work, permission recovery and another restart", { skip: !eaccesSupported }, async (t) => {
+  const home = tmpHome("yaac-pending-ledger-");
+  let daemon = await startDaemon(home);
+  let host = await client(daemon);
+  t.after(async () => {
+    await host.close();
+    await daemon.stop("test");
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+  const queued = await startThread(host, "/fake stall");
+  const asking = await startThread(host, "/fake ask The original question? | Yes | No");
+  const queue = () => daemon.core.thread(queued.threadId)!;
+  const questions = () => daemon.core.thread(asking.threadId)!;
+  const enqueue = (message: string) => host.request<TurnStartResult>("turn/start", {
+    threadId: queued.threadId, opId: opId(), input: text(message), delivery: "queue",
+  });
+  await until(() => queue().activeTurn, "the first fixture turn");
+  const first = await enqueue("/fake say first acknowledged message");
+  assert.equal(first.outcome, "queued");
+  await until(() => questions().pendingRequestCount() === 1, "the first durable question");
+  const qFile = path.join(queue().dir, "queue.json");
+  const rFile = path.join(questions().dir, "requests.json");
+  const questionId = read(rFile)[0]!.requestId;
+  assert.ok(questionId);
+  assert.deepEqual(read(qFile).map((entry) => entry.queueId), [first.queueId]);
+  await host.close();
+  await daemon.stop("test");
+  const oldQueue = fs.readFileSync(qFile);
+  const oldRequests = fs.readFileSync(rFile);
+  for (const file of [qFile, rFile]) fs.chmodSync(file, 0);
+  t.after(() => {
+    for (const file of [qFile, rFile]) if (fs.existsSync(file)) fs.chmodSync(file, 0o600);
+  });
+
+  daemon = await startDaemon(home);
+  host = await client(daemon);
+  assert.equal(queue().queueLedgerUnknown, true);
+  assert.equal(questions().requestLedgerUnknown, true);
+  await host.request("turn/start", { threadId: queued.threadId, opId: opId(), input: text("/fake stall") });
+  const buffered = await enqueue("/fake say buffered while permissions were missing");
+  await host.request("turn/start", { threadId: asking.threadId, opId: opId(),
+    input: text("/fake ask The buffered question? | Now | Later") });
+  const secondId = await until(() => [...questions().requests.keys()].find((id) => id !== questionId),
+    "a distinct question while the primary is unreadable");
+  assert.equal(questions().requestLedgerUnknown, true);
+  assert.deepEqual(segments(qFile).flatMap(read).map((entry) => entry.queueId), [buffered.queueId]);
+  assert.deepEqual(segments(rFile).flatMap(read).map((entry) => entry.requestId), [secondId]);
+
+  for (const file of [qFile, rFile]) fs.chmodSync(file, 0o600);
+  assert.deepEqual(fs.readFileSync(qFile), oldQueue);
+  assert.deepEqual(fs.readFileSync(rFile), oldRequests);
+  const merged = await enqueue("/fake say queued after permissions were restored");
+  const expected = [first.queueId, buffered.queueId, merged.queueId];
+  assert.deepEqual(queue().userQueue.map((entry) => entry.queueId), expected);
+  assert.equal(queue().queueLedgerUnknown, false);
+  await host.request("request/respond", { threadId: asking.threadId, opId: opId(), requestId: secondId,
+    response: { requestKind: "question", answers: { q1: { selected: ["Now"] } } } });
+  assert.deepEqual(new Set(read(rFile).map((entry) => entry.requestId)), new Set([questionId, secondId]));
+  assert.equal(questions().requestLedgerUnknown, false);
+  assert.deepEqual([...segments(qFile), ...segments(rFile)], []);
+
+  // Keep the verified old queue around for the second startup inspection.
+  await host.request("turn/interrupt", { threadId: queued.threadId, turnId: queue().activeTurn, hold: true });
+  await host.close();
+  await daemon.stop("test");
+  daemon = await startDaemon(home);
+  host = await client(daemon);
+  assert.deepEqual(queue().userQueue.map((entry) => entry.queueId), expected);
+  assert.deepEqual(new Set(questions().requests.keys()), new Set([questionId, secondId]));
+  assert.equal(queue().queueLedgerUnknown || questions().requestLedgerUnknown, false);
+});
+
+test("a recovery witness keeps an absent primary unknown and a completed merge is idempotent", (t) => {
+  const home = tmpHome("yaac-ledger-witness-");
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const file = path.join(home, "pending.json");
+  const buffer = file + ".pending-recovery";
+  const write = (destination: string, entries: string[]) => fs.writeFileSync(destination, JSON.stringify(entries));
+  const open = () => new PendingLedger(file, (entry): entry is string => typeof entry === "string", (entry) => entry);
+  write(buffer, ["buffered"]);
+  const recovering = open();
+  assert.deepEqual(recovering.load(), ["buffered"]);
+  assert.equal(recovering.isUnknown, true);
+  assert.equal(recovering.save(["buffered", "new"], ["new"]), undefined);
+  assert.equal(fs.existsSync(file), false);
+  assert.deepEqual(JSON.parse(fs.readFileSync(buffer, "utf8")), ["buffered"]);
+  assert.deepEqual(segments(file).flatMap(read), ["new"]);
+
+  // The primary has returned. Simulate a stop after publishing a complete
+  // merge but before the recovery buffer could be retired.
+  write(file, ["old", "buffered", "new"]);
+  const restarted = open();
+  assert.deepEqual(restarted.load(), ["old", "buffered", "new"]);
+  assert.equal(restarted.isUnknown, false);
+  assert.equal(fs.existsSync(buffer), false);
+});
+
+test("a native question stays pending when all five healthy primary replacements fail", async (t) => {
+  const home = tmpHome("yaac-request-held-primary-");
+  let daemon = await startDaemon(home);
+  let host = await client(daemon);
+  t.after(async () => {
+    await host.close();
+    await daemon.stop("test");
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+  const { threadId } = await startThread(host, "/fake ask First question? | Yes | No");
+  const runtime = () => daemon.core.thread(threadId)!;
+  await until(() => runtime().pendingRequestCount() === 1);
+  const file = path.join(runtime().dir, "requests.json");
+  const first = read(file)[0]!.requestId as string;
+  await host.request("request/respond", { threadId, opId: opId(), requestId: first,
+    response: { requestKind: "question", answers: { q1: { selected: ["Yes"] } } } });
+  await until(() => runtime().activeTurn === null && runtime().pendingRequestCount() === 0);
+  assert.equal(runtime().requestLedgerUnknown, false);
+  assert.deepEqual(segments(file), []);
+  assert.equal(read(file)[0]!.state, "resolved");
+  const primary = fs.readFileSync(file);
+
+  const rename = fsio.renameSync;
+  const staged: Array<ReturnType<typeof read>> = [];
+  let calls = 0;
+  fsio.renameSync = (from, to) => {
+    if (to === file) {
+      calls++;
+      staged.push(segments(file).flatMap(read));
+      throw Object.assign(new Error("fixture: the existing primary is held"), { code: "EBUSY" });
+    }
+    rename(from, to);
+  };
+  const prompt = "Keep this exact question when the primary is busy?";
+  let late: string;
+  try {
+    const input = `/fake ask ${prompt} | Yes | No`;
+    await fakeOf(daemon).startTurn(runtime().record.native, {
+      parts: [{ type: "text", text: input }],
+      text: input, images: [], files: [], origin: "user",
+    }, {});
+    late = await until(() => [...runtime().requests.keys()].find((id) => id !== first));
+  } finally {
+    fsio.renameSync = rename;
+  }
+  assert.equal(calls, 5);
+  assert.deepEqual(staged.map((entries) => entries.map((entry) => entry.requestId)),
+    Array.from({ length: 5 }, () => [late]));
+  assert.deepEqual(fs.readFileSync(file), primary);
+  assert.equal(runtime().requestLedgerUnknown, true);
+  assert.equal(runtime().requests.get(late)?.state, "pending");
+  const visiblePrompt = async () => (await readAll(host, threadId)).flatMap((page) => page.items)
+    .flatMap((item) => item.kind === "request" && item.requestKind === "question" && item.requestId === late
+      ? item.questions.map(({ text }) => text) : []);
+  assert.deepEqual(await visiblePrompt(), [prompt]);
+
+  const archive = () => host.request("thread/archive", { threadId, opId: opId() });
+  await assert.rejects(archive(), { code: "pending_work_unknown" });
+  assert.notEqual(runtime().record.archived, true);
+  await host.close();
+  await daemon.stop("test");
+  daemon = await startDaemon(home);
+  host = await client(daemon);
+  assert.equal(runtime().requestLedgerUnknown, false);
+  assert.equal(runtime().pendingRequestCount(), 1);
+  assert.equal(runtime().requests.get(first)?.state, "resolved");
+  assert.equal(runtime().requests.get(late)?.state, "pending");
+  assert.deepEqual(await visiblePrompt(), [prompt]);
+  assert.deepEqual(segments(file), []);
+  const sync = await host.request<ThreadSyncResult>("thread/sync", { token: "" });
+  assert.equal(sync.changed?.find((row) => row.id === threadId)?.state, "needsAttention");
+  await assert.rejects(archive(), { code: "awaiting_user" });
+  assert.equal(runtime().requests.get(late)?.state, "pending");
+  assert.notEqual(runtime().record.archived, true);
+  const native = await fakeOf(daemon).lookupThread(runtime().record.native);
+  assert.ok(native);
+  assert.notEqual(native.archived, true);
+});
+
+for (const fault of ["first segment", "both ledger paths", "all request paths"] as const) {
+  test(`native request admission recovers from EIO on ${fault}`, async (t) => {
+    const home = tmpHome("yaac-request-admission-");
+    let daemon = await startDaemon(home);
+    let host = await client(daemon);
+    const rename = fsio.renameSync;
+    t.after(async () => {
+      fsio.renameSync = rename;
+      await host.close();
+      await daemon.stop("test");
+      fs.rmSync(home, { recursive: true, force: true });
+    });
+    const { threadId } = await startThread(host, "/fake ask Original? | Yes | No");
+    const runtime = () => daemon.core.thread(threadId)!;
+    await until(() => runtime().pendingRequestCount() === 1);
+    const file = path.join(runtime().dir, "requests.json");
+    const spill = path.join(runtime().dir, "journal", "requests.json");
+    const first = read(file)[0]!.requestId as string;
+    const answer = (requestId: string) => host.request("request/respond", { threadId, opId: opId(), requestId,
+      response: { requestKind: "question", answers: { q1: { selected: ["Yes"] } } } });
+    await answer(first);
+    await until(() => runtime().activeTurn === null && runtime().pendingRequestCount() === 0);
+    assert.equal(runtime().requestLedgerUnknown, false);
+    assert.deepEqual([...segments(file), ...segments(spill)], []);
+    const original = fs.readFileSync(file);
+    let segmentFailures = 0;
+    let primaryFailures = 0;
+    let spillFailures = 0;
+    fsio.renameSync = (from, to) => {
+      const fail = (message: string) => { throw Object.assign(new Error(message), { code: "EIO" }); };
+      if (to.startsWith(file + ".pending-recovery.") && (fault !== "first segment" || !segmentFailures)) {
+        segmentFailures++;
+        fail("fixture: cannot commit the normal segment");
+      }
+      if (to === file && fault !== "first segment") {
+        primaryFailures++;
+        fail("fixture: cannot replace the primary either");
+      }
+      if (to.startsWith(spill + ".pending-recovery.") && fault === "all request paths") {
+        spillFailures++;
+        fail("fixture: cannot commit emergency recovery data");
+      }
+      rename(from, to);
+    };
+    const prompt = "Keep this exact question if admission storage fails?";
+    const input = `/fake ask ${prompt} | Yes | No`;
+    await fakeOf(daemon).startTurn(runtime().record.native, {
+      parts: [{ type: "text", text: input }], text: input, images: [], files: [], origin: "user",
+    }, {});
+    const late = await until(() => [...runtime().requests.keys()].find((id) => id !== first));
+    const archive = () => host.request("thread/archive", { threadId, opId: opId() });
+    const items = async () => (await readAll(host, threadId)).flatMap((page) => page.items);
+    const prompts = async () => (await items()).flatMap((item) =>
+      item.kind === "request" && item.requestKind === "question" && item.requestId === late ? item.questions.map(({ text }) => text) : []);
+    if (fault === "first segment") {
+      assert.equal(segmentFailures, 1);
+      assert.equal(runtime().requestLedgerUnknown, false);
+      assert.deepEqual(read(file).map((entry) => entry.requestId), [first, late]);
+      assert.deepEqual(await prompts(), [prompt]);
+    } else {
+      assert.ok(segmentFailures > 0 && primaryFailures > 0);
+      assert.equal(runtime().requestLedgerUnknown, true);
+      assert.deepEqual(fs.readFileSync(file), original);
+      assert.ok((await items()).some((item) => item.kind === "notice" && item.text.includes("Request storage is stalled")));
+      await assert.rejects(archive(), { code: "pending_work_unknown" });
+      await assert.rejects(answer(late), { code: "pending_work_unknown" });
+      if (fault === "all request paths") {
+        assert.ok(spillFailures > 0);
+        assert.deepEqual(await prompts(), []);
+        assert.deepEqual(segments(spill), []);
+      } else {
+        assert.deepEqual(await prompts(), [prompt]);
+        assert.deepEqual(segments(spill).flatMap(read).map((entry) => entry.requestId), [late]);
+        // The separate durable copy preserves the question even if yaacd
+        // restarts while both original destinations still fail.
+        await host.close();
+        await daemon.stop("test");
+        daemon = await startDaemon(home);
+        host = await client(daemon);
+        assert.equal(runtime().requestLedgerUnknown, true);
+        assert.deepEqual(await prompts(), [prompt]);
+        await assert.rejects(archive(), { code: "pending_work_unknown" });
+      }
+      fsio.renameSync = rename;
+      await until(async () => !runtime().requestLedgerUnknown &&
+        (await items()).some((item) => item.kind === "notice" && item.text === "Request storage recovered."));
+      assert.deepEqual(await prompts(), [prompt]);
+      assert.deepEqual(segments(spill), []);
+    }
+
+    await host.close();
+    await daemon.stop("test");
+    daemon = await startDaemon(home);
+    host = await client(daemon);
+    assert.equal(runtime().requestLedgerUnknown, false);
+    assert.equal(runtime().requests.get(first)?.state, "resolved");
+    assert.equal(runtime().requests.get(late)?.state, "pending");
+    assert.equal(runtime().pendingRequestCount(), 1);
+    assert.deepEqual(await prompts(), [prompt]);
+    await assert.rejects(archive(), { code: "awaiting_user" });
+    assert.notEqual(runtime().record.archived, true);
+    const native = await fakeOf(daemon).lookupThread(runtime().record.native);
+    assert.ok(native && !native.archived);
+  });
+}
+
+for (const settlementFile of ["primary", "segment"] as const) {
+  test(`a settled question in the ${settlementFile} survives restart with older pending evidence`, async (t) => {
+    const home = tmpHome("yaac-settled-question-");
+    let daemon = await startDaemon(home);
+    let host = await client(daemon);
+    t.after(async () => {
+      await host.close();
+      await daemon.stop("test");
+      fs.rmSync(home, { recursive: true, force: true });
+    });
+    const { threadId } = await startThread(host, "/fake ask Original? | Yes | No");
+    const runtime = () => daemon.core.thread(threadId)!;
+    await until(() => runtime().pendingRequestCount() === 1);
+    const file = path.join(runtime().dir, "requests.json");
+    const first = read(file)[0]!.requestId as string;
+    await host.request("request/respond", { threadId, opId: opId(), requestId: first,
+      response: { requestKind: "question", answers: { q1: { selected: ["Yes"] } } } });
+    await until(() => !runtime().activeTurn && runtime().pendingRequestCount() === 0);
+    assert.equal(read(file)[0]!.state, "resolved");
+    assert.deepEqual(segments(file), []);
+
+    const rename = fsio.renameSync;
+    const unlink = fs.unlinkSync;
+    let settling = false;
+    let missedStage = 0;
+    let missedCleanup = 0;
+    let oldSegment: string | undefined;
+    fsio.renameSync = (from, to) => {
+      const stage = to.startsWith(file + ".pending-recovery.");
+      if (settlementFile === "primary" && settling && stage) {
+        missedStage++;
+        throw Object.assign(new Error("fixture: settlement segment could not be committed"), { code: "EIO" });
+      }
+      if (to === file && (settlementFile === "segment" ? settling : !settling)) {
+        throw Object.assign(new Error("fixture: primary replacement failed"), { code: "EIO" });
+      }
+      rename(from, to);
+    };
+    fs.unlinkSync = (destination) => {
+      if (oldSegment && destination === oldSegment) {
+        missedCleanup++;
+        throw Object.assign(new Error("fixture: crash before retiring the pending segment"), { code: "EBUSY" });
+      }
+      unlink(destination);
+    };
+    syncBuiltinESMExports();
+    const prompt = "Which settlement survives recovery?";
+    let late: string;
+    const nextState = (source: string) => read(source).find((entry) => entry.requestId === late)?.state;
+    try {
+      const input = `/fake ask ${prompt} | Yes | No`;
+      await fakeOf(daemon).startTurn(runtime().record.native, {
+        parts: [{ type: "text", text: input }], text: input, images: [], files: [], origin: "user",
+      }, {});
+      late = await until(() => [...runtime().requests.keys()].find((id) => id !== first));
+      if (settlementFile === "primary") {
+        [oldSegment] = segments(file);
+        assert.ok(oldSegment);
+        assert.equal(nextState(oldSegment), "pending");
+        assert.equal(nextState(file), undefined);
+      } else {
+        assert.equal(nextState(file), "pending");
+        assert.deepEqual(segments(file), []);
+      }
+      settling = true;
+      fakeOf(daemon).resolveElsewhere(runtime().record.native, late);
+      await until(() => !runtime().activeTurn && runtime().requests.get(late)?.state === "resolved");
+      const retained = segments(file);
+      assert.equal(retained.length, 1);
+      assert.equal(nextState(retained[0]!), settlementFile === "primary" ? "pending" : "resolved");
+      assert.equal(nextState(file), settlementFile === "primary" ? "resolved" : "pending");
+      assert.equal(missedStage, settlementFile === "primary" ? 1 : 0);
+      assert.equal(missedCleanup, settlementFile === "primary" ? 1 : 0);
+    } finally {
+      fsio.renameSync = rename;
+      fs.unlinkSync = unlink;
+      syncBuiltinESMExports();
+    }
+
+    for (let restart = 0; restart < 2; restart++) {
+      await host.close();
+      await daemon.stop("test");
+      daemon = await startDaemon(home);
+      host = await client(daemon);
+      assert.equal(nextState(file), "resolved");
+      assert.equal(runtime().requests.get(late)?.state, "resolved");
+      assert.equal(runtime().pendingRequestCount(), 0);
+      assert.equal(runtime().requestLedgerUnknown, false);
+      assert.deepEqual(segments(file), []);
+      const cards = (await readAll(host, threadId)).flatMap((page) => page.items).flatMap((item) =>
+        item.kind === "request" && item.requestKind === "question" && item.requestId === late
+          ? [{ state: item.state, prompt: item.questions[0]?.text }] : []);
+      assert.deepEqual(cards, [{ state: "resolved", prompt }]);
+    }
+    const native = await fakeOf(daemon).lookupThread(runtime().record.native);
+    assert.ok(native && !native.archived);
+    await host.request("thread/archive", { threadId, opId: opId() });
+    assert.equal((await fakeOf(daemon).lookupThread(runtime().record.native))?.archived, true);
+  });
+}
+
+test("request recovery keeps the last committed lifecycle state across crash images", (t) => {
+  const dir = tmpHome("yaac-request-order-");
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const journal = path.join(dir, "journal");
+  fs.mkdirSync(journal);
+  const file = path.join(dir, "requests.json");
+  const record: ThreadRecord = { id: "thread", instance: "fake", storeKey: null, kind: "fake", native: "native",
+    cwd: dir, createdAt: "2026-12-03T00:00:00Z", updatedAt: "2026-12-03T00:00:00Z", originKind: "yaac" };
+  const write = (destination: string, entry: RequestRecord) => fs.writeFileSync(destination, JSON.stringify([entry]));
+  function* permutations<T>(entries: T[]): Generator<T[]> {
+    if (!entries.length) { yield []; return; }
+    for (const [i, entry] of entries.entries()) {
+      for (const rest of permutations(entries.filter((_, j) => i !== j))) yield [entry, ...rest];
+    }
+  }
+  const lifecycles: RequestRecord["state"][][] = [
+    ["pending", "submitted", "resolved"],
+    ["pending", "expired"],
+    ["pending", "submitted", "unknown", "resolved"],
+    ["pending", "submitted", "pending", "resolved"],
+  ];
+  for (const states of lifecycles) {
+    const writer = new ThreadRuntime(record, dir);
+    const history = states.map((state) => {
+      const entry: RequestRecord = { requestId: "request", itemId: "item", turnId: "turn", requestKind: "approval",
+        state, secretQuestions: [] };
+      writer.saveRequests(entry);
+      return entry;
+    });
+    for (const removeRevisions of [false, true]) {
+      for (let committed = 1; committed <= history.length; committed++) {
+        const prefix = history.slice(0, committed).map((entry) => ({ ...entry }));
+        const expected = states[committed - 1]!;
+        // Legacy files have no evidence of the confirmed return to pending.
+        if (removeRevisions && expected === "pending" && committed > 1) continue;
+        if (removeRevisions) for (const entry of prefix) delete entry.ledgerRevision;
+        for (const [primary, ...staged] of permutations(prefix)) {
+          write(file, primary!);
+          for (const [i, entry] of staged.entries()) {
+            const destinationDir = i % 2 ? journal : dir;
+            const sequence = String(i + 1).padStart(16, "0");
+            write(path.join(destinationDir, `requests.json.pending-recovery.${sequence}-fixture.json`), entry);
+          }
+          const reader = new ThreadRuntime(record, dir);
+          reader.loadRequests();
+          assert.equal(reader.requestLedgerUnknown, false);
+          assert.equal(reader.requests.size, 1);
+          assert.equal(reader.requests.get("request")?.state, expected,
+            `crash after ${states.slice(0, committed).join(" → ")}: primary ${primary!.state}, staged ${staged.map((entry) => entry.state)}`);
+          assert.equal(read(file)[0]!.state, expected);
+          assert.deepEqual(segments(file), []);
+          assert.deepEqual(segments(path.join(journal, "requests.json")), []);
+        }
+      }
+    }
+  }
+
+  const pending: RequestRecord = { requestId: "request", itemId: "item", turnId: "turn", requestKind: "approval",
+    state: "pending", secretQuestions: [] };
+  const wrongTurn = path.join(dir, "requests.json.pending-recovery.0000000000000001-foreign.json");
+  write(file, pending);
+  write(wrongTurn, { ...pending, turnId: "different turn", state: "resolved" });
+  const conflicting = new ThreadRuntime(record, dir);
+  conflicting.loadRequests();
+  assert.equal(conflicting.requestLedgerUnknown, true);
+  assert.equal(conflicting.requests.get(pending.requestId)?.state, "pending");
+  assert.deepEqual(segments(file), [wrongTurn]);
+});
+
+test("a staged first request rebuilds a verified-empty primary after restart", (t) => {
+  const home = tmpHome("yaac-first-request-segment-");
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const file = path.join(home, "requests.json");
+  const open = () => new PendingLedger(file, (entry): entry is string => typeof entry === "string", (entry) => entry);
+  const ledger = open();
+  const rename = fsio.renameSync;
+  assert.equal(fs.existsSync(file), false);
+  fsio.renameSync = (from, to) => {
+    if (to === file) throw Object.assign(new Error("fixture: primary install failed"), { code: "EIO" });
+    rename(from, to);
+  };
+  try { assert.equal(ledger.record("first"), undefined); }
+  finally { fsio.renameSync = rename; }
+  assert.equal(ledger.isUnknown, true);
+  assert.equal(fs.existsSync(file), false);
+  assert.deepEqual(segments(file).flatMap(read), ["first"]);
+
+  const restarted = open();
+  assert.deepEqual(restarted.load(), ["first"]);
+  assert.equal(restarted.isUnknown, false);
+  assert.deepEqual(read(file), ["first"]);
+  assert.deepEqual(segments(file), []);
+});
+
+for (const primaryReadable of [false, true]) {
+  test(`a third native question survives an unreadable recovery segment with the primary ${primaryReadable ? "readable" : "unreadable"}`, { skip: !eaccesSupported }, async (t) => {
+    const home = tmpHome("yaac-request-segments-");
+    let daemon = await startDaemon(home);
+    let host = await client(daemon);
+    t.after(async () => {
+      await host.close();
+      await daemon.stop("test");
+      fs.rmSync(home, { recursive: true, force: true });
+    });
+    const { threadId } = await startThread(host, "/fake ask First question? | Yes | No");
+    const runtime = () => daemon.core.thread(threadId)!;
+    await until(() => runtime().pendingRequestCount() === 1);
+    const file = path.join(runtime().dir, "requests.json");
+    const first = read(file)[0]!.requestId as string;
+    await host.close();
+    await daemon.stop("test");
+    const original = fs.readFileSync(file);
+    fs.chmodSync(file, 0);
+    daemon = await startDaemon(home);
+    host = await client(daemon);
+    await host.request("turn/start", { threadId, opId: opId(), input: text("/fake ask Second question? | Yes | No") });
+    const second = await until(() => [...runtime().requests.keys()].find((id) => id !== first));
+    const recovery = segments(file).find((segment) => read(segment)[0]?.requestId === second)!;
+    const recoveryBytes = fs.readFileSync(recovery);
+    fs.chmodSync(recovery, 0);
+    if (primaryReadable) fs.chmodSync(file, 0o600);
+    await host.request("request/respond", { threadId, opId: opId(), requestId: second,
+      response: { requestKind: "question", answers: { q1: { selected: ["Yes"] } } } });
+    await until(() => runtime().activeTurn === null);
+    await host.request("turn/start", { threadId, opId: opId(), input: text("/fake ask Third question? | Yes | No") });
+    const third = await until(() => [...runtime().requests.keys()].find((id) => id !== first && id !== second));
+    const includesQuestion = async () => (await readAll(host, threadId)).flatMap((page) => page.items)
+      .some((item) => item.kind === "request" && item.requestId === third);
+    assert.equal(await includesQuestion(), true);
+    assert.equal(runtime().requestLedgerUnknown, true);
+    assert.ok(segments(file).filter((segment) => segment !== recovery).flatMap(read)
+      .some((entry) => entry.requestId === third));
+    for (const unreadable of [file, recovery]) fs.chmodSync(unreadable, 0o600);
+    assert.deepEqual(fs.readFileSync(file), original);
+    assert.deepEqual(fs.readFileSync(recovery), recoveryBytes);
+    await host.close();
+    await daemon.stop("test");
+    for (let restart = 0; restart < 2; restart++) {
+      daemon = await startDaemon(home);
+      host = await client(daemon);
+      assert.deepEqual(new Set(runtime().requests.keys()), new Set([first, second, third]));
+      assert.equal(await includesQuestion(), true);
+      assert.equal(runtime().requestLedgerUnknown, false);
+      assert.deepEqual(segments(file), []);
+      await host.close();
+      await daemon.stop("test");
+    }
+  });
+}
+
+test("recovery segments write only each arrival during a prolonged outage", { skip: !eaccesSupported }, (t) => {
+  const home = tmpHome("yaac-linear-recovery-");
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const file = path.join(home, "queue.json");
+  fs.writeFileSync(file, JSON.stringify(["original"]));
+  fs.chmodSync(file, 0);
+  const ledger = new PendingLedger(file, (entry): entry is string => typeof entry === "string", (entry) => entry);
+  ledger.load();
+  const work: string[] = [];
+  for (let i = 0; i < 128; i++) {
+    const entry = `${i}: ${"x".repeat(256)}`;
+    work.push(entry);
+    assert.equal(ledger.save(work, [entry]), undefined);
+  }
+  const bytes = segments(file).map((file) => fs.statSync(file).size).reduce((a, b) => a + b, 0);
+  assert.ok(bytes < 36_000, `segment bytes: ${bytes}`);
+  fs.chmodSync(file, 0o600);
+  assert.deepEqual(ledger.load(), ["original", ...work]);
+  assert.deepEqual(segments(file), []);
+});
+
+for (const uncertain of [false, true]) {
+  test(`queue admission ${uncertain ? "reconciles a committed write by operation ID" : "never dispatches a refused write"}`, async (t) => {
+    const home = tmpHome("yaac-queue-admission-");
+    const daemon = await startDaemon(home);
+    const host = await client(daemon);
+    t.after(async () => {
+      await host.close();
+      await daemon.stop("test");
+      fs.rmSync(home, { recursive: true, force: true });
+    });
+    const { threadId, turnId } = await startThread(host, "/fake stall");
+    const runtime = daemon.core.thread(threadId)!;
+    const file = path.join(runtime.dir, "queue.json");
+    const attempt = { threadId, opId: opId(), input: text("/fake say banked message"), delivery: "queue" };
+    assert.equal(runtime.userQueue.length, 0);
+    let injected = false;
+    const originalRename = fsio.renameSync;
+    const originalOpen = fsio.openSync;
+    fsio.renameSync = (from, to) => {
+      if (!injected && !uncertain && to === file) {
+        injected = true;
+        throw Object.assign(new Error("fixture: prior bytes still intact"), { code: "EIO" });
+      }
+      originalRename(from, to);
+    };
+    fsio.openSync = (place, flags, mode) => {
+      if (!injected && uncertain && place === runtime.dir && fs.existsSync(file)) {
+        injected = true;
+        throw Object.assign(new Error("fixture: candidate renamed before directory acknowledgement"), { code: "EIO" });
+      }
+      return originalOpen(place, flags, mode);
+    };
+    try {
+      await assert.rejects(host.request("turn/start", attempt), { code: uncertain ? "outcome_unknown" : "queue_not_saved" });
+    } finally {
+      fsio.renameSync = originalRename;
+      fsio.openSync = originalOpen;
+    }
+    assert.equal(injected, true);
+    assert.equal(runtime.userQueue.length, 0);
+    if (uncertain) {
+      assert.equal(read(file)[0]?.opId, attempt.opId);
+      const recovered = await host.request<TurnStartResult>("turn/start", attempt);
+      assert.equal(recovered.outcome, "queued");
+      assert.equal(recovered.queueId, read(file)[0]?.queueId);
+      assert.deepEqual(runtime.userQueue.map((entry) => entry.queueId), [recovered.queueId]);
+    } else {
+      assert.equal(fs.existsSync(file), false);
+      await assert.rejects(host.request("turn/start", attempt), { code: "queue_not_saved" });
+    }
+    await host.request("turn/start", { ...attempt, opId: opId(), input: text("/fake say later message") });
+    await host.request("turn/interrupt", { threadId, turnId });
+    const output = async () => (await readAll(host, threadId)).flatMap((page) => page.items)
+      .flatMap((item) => item.kind === "agentMessage" ? [item.text] : []);
+    await until(async () => (await output()).includes("later message"));
+    assert.equal((await output()).filter((body) => body === "banked message").length, uncertain ? 1 : 0);
+  });
+}
+
+for (const result of ["present", "removed", "removed before the native error", "removed after a late request settles"] as const) {
+  const nativeGone = result !== "present";
+  const externallyAnswered = result === "removed after a late request settles";
+  const response: RequestResponse = { requestKind: "question", answers: { q1: { selected: ["Yes"] } } };
+  test(`legacy native delete keeps a late question and its journal when the native session is ${result}`, async (t) => {
+    const home = tmpHome("yaac-late-delete-");
+    let daemon = await startDaemon(home);
+    let host = await client(daemon);
+    t.after(async () => {
+      await host.close();
+      await daemon.stop("test");
+      fs.rmSync(home, { recursive: true, force: true });
+    });
+    const { threadId, turnId } = await startThread(host, "/fake say Finished before verification.");
+    await host.request("thread/subscribe", { threadId });
+    await waitTurnDone(host, threadId, turnId);
+    await host.request("thread/unsubscribe", { threadId });
+    const runtime = daemon.core.thread(threadId)!;
+    const provider = fakeOf(daemon);
+    const native = runtime.record.native;
+    const remove = provider.remove.bind(provider);
+    const calls: string[] = [];
+    const requestFile = path.join(runtime.dir, "requests.json");
+    assert.equal(runtime.pendingRequestCount(), 0);
+    assert.ok(await provider.lookupThread(native));
+    provider.remove = async (id) => {
+      calls.push(id);
+      const prompt = "/fake ask A question during delete? | Yes | No";
+      await provider.startTurn(id, { parts: [{ type: "text", text: prompt }], text: prompt, images: [], files: [], origin: "user" }, {});
+      await until(() => runtime.pendingRequestCount() === 1, "the native question arrived during Delete");
+      const recorded = JSON.parse(fs.readFileSync(requestFile, "utf8"))[0];
+      assert.equal(recorded.state, "pending");
+      if (externallyAnswered) {
+        await provider.respond(id, recorded.requestId as string, structuredClone(response));
+        await until(() => runtime.activeTurn === null && runtime.requests.get(recorded.requestId)?.state === "resolved",
+          "the question settled outside YAAC before the native call returned");
+      }
+      if (nativeGone) await remove(id);
+      if (result === "removed before the native error") throw new Error("The native reply was lost.");
+    };
+    const params = { threadId, opId: opId(), alsoInHarness: true };
+    const reason = nativeGone ? /harness session was removed/ : /harness session is still present/;
+    await assert.rejects(host.request("thread/delete", params), { code: "retention_stopped", message: reason });
+    await assert.rejects(host.request("thread/delete", params), { code: "retention_stopped", message: reason });
+    assert.deepEqual(calls, [native], "the same operation cannot invoke native Delete again");
+    assert.equal(daemon.core.thread(threadId), runtime);
+    assert.equal(await provider.lookupThread(native) === null, nativeGone);
+    const pending = JSON.parse(fs.readFileSync(requestFile, "utf8"))[0].requestId as string;
+    const page = await host.request<ThreadSyncResult>("thread/sync", { token: "" });
+    if (!externallyAnswered) assert.equal(page.changed?.find((row) => row.id === threadId)?.state, "needsAttention");
+    const history = () => readAll(host, threadId);
+    assert.ok((await history()).some((p) => p.items.some((item) => item.kind === "request" && item.requestId === pending)));
+    const answer = { threadId, opId: opId(), requestId: pending,
+      response };
+    if (externallyAnswered) {
+      assert.equal(runtime.requests.get(pending)?.state, "resolved");
+    } else if (!nativeGone) {
+      await host.request("request/respond", answer);
+      await until(() => runtime.requests.get(pending)?.state === "resolved", "the actual native answer");
+    } else {
+      await assert.rejects(host.request("request/respond", answer), { code: "provider_unavailable", message: /request is preserved/ });
+      await host.close();
+      await daemon.stop("test");
+      daemon = await startDaemon(home);
+      host = await client(daemon);
+      assert.equal(daemon.core.thread(threadId)?.requests.get(pending)?.state, "pending");
+      assert.ok((await history()).some((p) => p.items.some((item) => item.kind === "request" && item.requestId === pending)));
+    }
+  });
+}

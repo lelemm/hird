@@ -28,7 +28,6 @@ import { METHODS, NOTIFICATIONS } from "./generated/constants.js";
 export class FeatureSet {
   constructor(private readonly withheld: readonly Capability[] = []) {}
   static readonly FULL = new FeatureSet();
-  static readonly WITHOUT_WORKFLOW_CARDS = new FeatureSet(["workflowCards"]);
 
   fold(capabilities: readonly Capability[]): Capability[] {
     return capabilities.filter((c) => !this.withheld.includes(c));
@@ -43,11 +42,16 @@ type Json = Record<string, unknown>;
 
 export class Dialect {
   private workflowCards = false;
+  private threadFamilyRetention = false;
 
   constructor(private readonly hash: string) {}
 
   setWorkflowCards(supported: boolean): void {
     this.workflowCards = supported;
+  }
+
+  setThreadFamilyRetention(supported: boolean): void {
+    this.threadFamilyRetention = supported;
   }
 
   /** Hash of this version's frozen baseline schema (the `schemaHash` of `initialize`). */
@@ -57,7 +61,10 @@ export class Dialect {
 
   /** The wire-level features of this version. The current one has them all. */
   features(): FeatureSet {
-    return this.workflowCards ? FeatureSet.FULL : FeatureSet.WITHOUT_WORKFLOW_CARDS;
+    const withheld: Capability[] = [];
+    if (!this.workflowCards) withheld.push("workflowCards");
+    if (!this.threadFamilyRetention) withheld.push("threadFamilyRetention");
+    return withheld.length ? new FeatureSet(withheld) : FeatureSet.FULL;
   }
 
   // ── Inbound ────────────────────────────────────────────────────────────────────────────

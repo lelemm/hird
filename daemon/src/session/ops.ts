@@ -26,7 +26,7 @@ type Line =
   | { op: string; phase: "forget"; at: number };
 
 /** Reconciles an operation cut off by a crash; `null` when the outcome cannot be told. */
-export type Reconciler = (method: string, opId: string) => Promise<Outcome | null>;
+export type Reconciler = (method: string, opId: string, previous?: ErrorObject) => Promise<Outcome | null>;
 
 export const OP_RETENTION_MS = 14 * 24 * 3600 * 1000;
 
@@ -108,9 +108,10 @@ export class OpLog {
     const rec = this.records.get(opId);
     if (rec) {
       if (rec.method !== method) throw new RpcError("invalid_params", `opId ${opId} was used for ${rec.method}`);
-      if (!rec.outcome) {
-        const reconciled = await this.reconcile(method, opId);
-        rec.outcome = reconciled ?? {
+      if (!rec.outcome || (!rec.outcome.ok && rec.outcome.error.code === "outcome_unknown")) {
+        const previous = rec.outcome;
+        const reconciled = await this.reconcile(method, opId, previous?.ok === false ? previous.error : undefined);
+        rec.outcome = reconciled ?? previous ?? {
           ok: false,
           error: new RpcError(
             "outcome_unknown",
@@ -118,7 +119,10 @@ export class OpLog {
             { opId },
           ).toObject(),
         };
-        this.write({ op: opId, phase: "end", outcome: rec.outcome, at: Date.now() });
+        if (rec.outcome !== previous) {
+          try { this.write({ op: opId, phase: "end", outcome: rec.outcome, at: Date.now() }); }
+          catch { throw new RpcError("outcome_unknown", `Could not record the reconciled outcome of ${method}.`, { opId }); }
+        }
       }
       if (rec.outcome.ok) return rec.outcome.result as T;
       const e = rec.outcome.error;
@@ -144,7 +148,10 @@ export class OpLog {
         throw err;
       } finally {
         this.inflight.delete(opId);
-        if (record.outcome) this.write({ op: opId, phase: "end", outcome: record.outcome, at: Date.now() });
+        if (record.outcome) {
+          try { this.write({ op: opId, phase: "end", outcome: record.outcome, at: Date.now() }); }
+          catch { throw new RpcError("outcome_unknown", `Could not save the outcome of ${method}. Check the original operation before trying again.`, { opId }); }
+        }
       }
     })();
     this.inflight.set(opId, p);

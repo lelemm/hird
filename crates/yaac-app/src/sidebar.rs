@@ -1697,6 +1697,8 @@ fn drag_overlay(ui: &egui::Ui, app: &mut YaacApp, secs: &[Section], tint: &egui:
 fn modal_open(app: &YaacApp) -> bool {
     let u = &app.ui;
     u.commander.is_some()
+        || app.client.family_archive_review.is_some()
+        || app.client.family_archive_report.is_some()
         || u.mute.is_some()
         || u.archive.is_some()
         || u.bulk_archive.is_some()
