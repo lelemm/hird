@@ -5,7 +5,9 @@ use std::sync::mpsc;
 use egui::{Id, Rect, Response, Sense, Ui, pos2, vec2};
 use yaac_core::attention::Mark;
 use yaac_core::design::sheet::{ButtonVariant, SelectorStyle};
-use yaac_core::design::{Type, control, depth, icon, line, menu, radius, row, space, text};
+use yaac_core::design::{
+    Type, control, depth, icon, line, menu, radius, row, settings as metrics, space, text,
+};
 use yaac_core::settings::targets_page::{
     self as model, ActionId, ActionStyle, ActionView, Confirmation, DistroControl, Field, FieldId,
     Flow, Row, RowKind, Section, SectionId, Status, Step, Tone,
@@ -29,13 +31,6 @@ pub(super) struct PendingConfirmation {
 pub(super) fn show(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
     poll_import(app);
     record_ready(app, actions);
-    if app.ui.set.wsl_add_open
-        && app.ui.menu.is_none()
-        && app.ui.set.target_confirmation.is_none()
-        && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
-    {
-        close_distro(ui, app);
-    }
     if !app.ui.set.wsl_add_open {
         ui.data_mut(|data| data.remove::<bool>(Id::unique("settings.distroFocused")));
     }
@@ -188,8 +183,16 @@ fn section_header(ui: &mut Ui, app: &mut YaacApp, section: &Section) {
     } else {
         heading(ui, &p, &section.title, text::SECTION, id);
         ui.horizontal_wrapped(|ui| {
-            for action in &section.actions {
-                if action_button(ui, &p, action, id).clicked() && action.enabled {
+            for (index, action) in section.actions.iter().enumerate() {
+                let size = ux::button_size(ui, &button_text(action));
+                let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+                let hit = if index == 0 {
+                    rect.translate(vec2(-control::PAD_X, 0.0))
+                } else {
+                    rect
+                };
+                let anchor = format!("{id}.action.{}", action.id.as_str());
+                if action_at(ui, &p, action, &anchor, hit).clicked() && action.enabled {
                     open_header_action(ui, app, action.id);
                 }
             }
@@ -306,9 +309,10 @@ impl Columns {
             .map(|s| ux_side::width(ui, &s.text, ux::font(text::UI)))
             .fold(0.0, f32::max)
             .ceil();
-        let controls: f32 =
-            actions.iter().map(|(_, width)| width).sum::<f32>() + control::TOGGLE_W + space::L;
-        let stacked = ui.available_width() < controls + status + space::L * 2.0 + space::XXL * 4.0;
+        let controls = actions.iter().map(|(_, width)| width).sum::<f32>() + control::TOGGLE_W;
+        let cluster = controls + status + space::L * 2.0;
+        let width = ui.available_width();
+        let stacked = width - cluster < metrics::NAME_COLUMN_MIN;
         Self {
             status,
             actions,
@@ -335,7 +339,7 @@ fn target_row(
     } else {
         actions_x - space::L
     };
-    let name_width = (status_x - columns.status - space::L).max(space::XXL);
+    let name_width = status_x - columns.status - space::L;
     let name_font = if row.kind == RowKind::WslIntegration {
         text::UI
     } else {
@@ -391,7 +395,11 @@ fn target_row(
         },
     );
     if let Some(status) = &row.status {
-        let top = name_top;
+        let top = if columns.stacked {
+            name_top
+        } else {
+            control_y - text::UI.line / 2.0
+        };
         let ink = if status.tone == Tone::Muted {
             p.text2
         } else {
@@ -504,6 +512,14 @@ fn target_action(
     }
 }
 
+fn focus_in(ui: &Ui, focused: Option<Id>, rect: Rect) -> bool {
+    focused
+        .and_then(|id| ui.ctx().read_response(id))
+        .is_some_and(|response| {
+            response.layer_id == ui.layer_id() && rect.contains(response.rect.center())
+        })
+}
+
 fn close_distro(ui: &Ui, app: &mut YaacApp) {
     app.ui.set.wsl_add_open = false;
     app.ui.set.wsl_distro.clear();
@@ -523,6 +539,7 @@ fn add_distro(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>, view: &
             focus
         });
     let top = ui.next_widget_position();
+    let focused = ui.memory(|mem| mem.focused());
     let mut submitted = false;
     let mut field_enter = false;
     let width = ((ui.available_width() - space::S) / 2.0).min(space::XXL * 7.0);
@@ -568,17 +585,28 @@ fn add_distro(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>, view: &
             }
         }
     });
+    let rect = Rect::from_min_max(
+        top,
+        ui.next_widget_position() + vec2(ui.available_width(), 0.0),
+    );
     if focus {
         if app.ui.menu != Some(Menu::WslDistro) {
-            ui.memory_mut(|mem| {
-                mem.request_focus(Id::unique("settings.flow.addDistro.field.distro"))
-            });
+            let field = if view.user.invalid.is_some() {
+                "settings.flow.addDistro.field.user"
+            } else {
+                "settings.flow.addDistro.field.distro"
+            };
+            ui.memory_mut(|mem| mem.request_focus(Id::unique(field)));
         }
-        let form = Rect::from_min_max(
-            top,
-            ui.next_widget_position() + vec2(ui.available_width(), 0.0),
-        );
-        ui.scroll_to_rect(form, None);
+        ui.scroll_to_rect(rect.expand2(vec2(0.0, space::XL)), None);
+    }
+    if app.ui.menu.is_none()
+        && app.ui.set.target_confirmation.is_none()
+        && focus_in(ui, focused, rect)
+        && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+    {
+        close_distro(ui, app);
+        return;
     }
     if submitted {
         let distro = match &view.picker {
@@ -850,6 +878,7 @@ fn inline_flow(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>, flow: 
         data.insert_temp(step_key, flow.step);
         old != Some(flow.step)
     });
+    let focused = ui.memory(|mem| mem.focused());
     let mut activated = None;
     let frame =
         egui::Frame::NONE
@@ -857,19 +886,19 @@ fn inline_flow(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>, flow: 
             .corner_radius(radius::CARD)
             .inner_margin(egui::Margin::same(space::L as i8))
             .show(ui, |ui| {
-                heading(ui, &p, &flow.title, text::SECTION, &id);
+                heading(ui, &p, &flow.title, text::SECTION, &format!("{id}.title"));
                 if let Some(summary) = &flow.summary {
                     paragraph(ui, &p, summary, text::CAPTION);
                 }
                 let mut focus = focus_new && app.ui.set.target_confirmation.is_none();
                 if !flow.statuses.is_empty() {
-                    ui.add_space(space::S);
+                    ui.add_space(depth::DIALOG_GROUP_GAP);
                     for status in &flow.statuses {
                         status_row(ui, &p, status);
                     }
                 }
                 if !flow.choices.is_empty() {
-                    ui.add_space(space::S);
+                    ui.add_space(depth::DIALOG_GROUP_GAP);
                     ui.horizontal_wrapped(|ui| {
                         for choice in &flow.choices {
                             let mut action_id = format!("{id}.action.{}", choice.id.as_str());
@@ -956,29 +985,37 @@ fn inline_flow(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>, flow: 
                             if action.enabled && response.clicked() {
                                 activated = Some((action, response.id));
                             }
-                            if action.key_hint.as_deref() == Some("Esc")
-                                && app.ui.set.target_confirmation.is_none()
-                                && ui.input_mut(|i| {
-                                    i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)
-                                })
-                            {
-                                activated = Some((action, response.id));
-                            }
                         }
                     });
                 }
             });
-    if focus_new && !ui.clip_rect().contains_rect(frame.response.rect) {
-        frame.response.scroll_to_me(Some(egui::Align::Min));
+    ux_side::record_visible(
+        ui,
+        &id,
+        Anchor {
+            visual: frame.response.rect,
+            hit: None,
+            text: None,
+        },
+    );
+    if focus_new {
+        let rect = frame.response.rect.expand2(vec2(0.0, space::XL));
+        if rect.height() <= ui.clip_rect().height() {
+            ui.scroll_to_rect(rect, None);
+        } else {
+            let target =
+                Rect::from_min_size(rect.min, vec2(rect.width(), text::SECTION.line + space::XL));
+            ui.scroll_to_rect(target, Some(egui::Align::Min));
+        }
     }
-    if flow.step == Step::Ready
-        && app.ui.set.target_confirmation.is_none()
+    if app.ui.set.target_confirmation.is_none()
+        && focus_in(ui, focused, frame.response.rect)
         && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
     {
         activated = flow
             .actions
             .iter()
-            .find(|action| action.id == ActionId::Done)
+            .find(|action| action.key_hint.as_deref() == Some("Esc") || action.id == ActionId::Done)
             .map(|action| (action, frame.response.id));
     }
     if let Some((action, opener)) = activated {
@@ -1597,6 +1634,75 @@ mod tests {
         keys.activate("settings.flow.couldNotRevoke.action.removedByHand");
         assert!(keys.app.ui.applied.iter().any(|action| matches!(action,
             Action::SetRecord(target, SetupRecord::RemovedByHand { .. }) if target == &id)));
+    }
+
+    #[test]
+    fn every_targets_action_fits_the_minimum_window_when_focused() {
+        let mut keys = Keyboard::new(SshScript::Happy);
+        let min = egui::Vec2::from(crate::DESKTOP_MIN_INNER_SIZE);
+        keys.app.ui.layout_size = Some(min);
+        keys.app.host_windows = true;
+        if let Some(hub) = &keys.app.demo {
+            hub.play(yaac_core::demo::Scene::WslConnections);
+            hub.drain();
+        }
+        keys.app.apply(vec![Action::WslOn(true)]);
+        keys.frame(Vec::new());
+        let view = model::targets_page(&keys.app.client.state, true, None, None);
+        let viewport = Rect::from_min_size(egui::Pos2::ZERO, min);
+        let check = |keys: &mut Keyboard, anchor: &str| {
+            let id = Id::unique(anchor);
+            keys.tab_to(id);
+            for _ in 0..20 {
+                keys.frame(Vec::new());
+            }
+            let rect = keys.ctx.read_response(id).expect(anchor).rect;
+            assert!(
+                viewport.contains_rect(rect),
+                "{anchor} outside {viewport:?}: {rect:?}"
+            );
+        };
+        for section in &view.sections {
+            for action in &section.actions {
+                check(
+                    &mut keys,
+                    &format!(
+                        "settings.section.{}.action.{}",
+                        section.id.as_str(),
+                        action.id.as_str()
+                    ),
+                );
+            }
+            for row in &section.rows {
+                if row.toggle.is_some() {
+                    check(&mut keys, &format!("settings.row.{}.toggle", row.id));
+                }
+                for action in &row.actions {
+                    check(
+                        &mut keys,
+                        &format!("settings.row.{}.action.{}", row.id, action.id.as_str()),
+                    );
+                }
+            }
+        }
+        keys.activate("settings.section.wsl.action.openDistro");
+        let controls = model::targets_page(
+            &keys.app.client.state,
+            true,
+            Some(model::DistroInput {
+                distro: "",
+                user: "",
+            }),
+            None,
+        )
+        .add_distro
+        .unwrap();
+        for action in &controls.actions {
+            check(
+                &mut keys,
+                &format!("settings.flow.addDistro.action.{}", action.id.as_str()),
+            );
+        }
     }
 
     #[test]

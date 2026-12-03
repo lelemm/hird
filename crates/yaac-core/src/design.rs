@@ -218,6 +218,7 @@ pub mod control {
 pub mod settings {
     pub const NAV_WIDTH: f32 = 220.0;
     pub const NAV_CONTENT_EDGE: f32 = 20.0;
+    pub const NAME_COLUMN_MIN: f32 = 200.0;
 }
 
 pub mod shell {

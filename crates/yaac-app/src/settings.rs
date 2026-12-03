@@ -212,7 +212,7 @@ pub(crate) fn show(ui: &mut egui::Ui, full: egui::Rect, app: &mut YaacApp, actio
             }
         });
     });
-    let content = egui::Rect::from_min_max(pos2(nav.right() + line::HAIRLINE, full.top() + shell::TITLEBAR), full.max);
+    let content = egui::Rect::from_min_max(pos2(nav.right(), full.top() + shell::TITLEBAR), full.max);
     let body = content.with_max_x(content.right() - scroll::GUTTER);
     let shown = ui.scope_builder(egui::UiBuilder::new().max_rect(body).id_salt("settings-content"), |ui| {
         let mut area = egui::ScrollArea::vertical()
@@ -223,7 +223,8 @@ pub(crate) fn show(ui: &mut egui::Ui, full: egui::Rect, app: &mut YaacApp, actio
             area = area.vertical_scroll_offset(offset);
         }
         area.show(ui, |ui| {
-            egui::Frame::NONE.inner_margin(Margin::same(space::XL as i8)).show(ui, |ui| {
+            let padding = Margin { right: (space::XL - scroll::GUTTER) as i8, ..Margin::same(space::XL as i8) };
+            egui::Frame::NONE.inner_margin(padding).show(ui, |ui| {
                 let width = shell::COLUMN_MAX.min(ui.available_width());
                 ui.set_max_width(width);
                 ui.set_min_width(width);
@@ -272,14 +273,8 @@ pub(crate) fn show(ui: &mut egui::Ui, full: egui::Rect, app: &mut YaacApp, actio
         })
     }).inner;
     ux_side::scrollbar(ui, &p, content, &shown, "settings.scroll");
-    let target_flow_open = app.ui.settings_page == Page::Targets && (
-        app.ui.set.target_confirmation.is_some()
-        || app.ui.set.ssh_import.is_some()
-        || app.ui.set.ssh_config_hosts.is_some()
-        || app.ui.set.ssh.is_some()
-        || app.ui.set.revoke.is_some()
-    );
-    let busy = target_flow_open || app.ui.menu.is_some() || app.ui.set.keys.conflict.is_some() || app.ui.commander.is_some();
+    let busy = app.ui.set.target_confirmation.is_some() || app.ui.menu.is_some()
+        || app.ui.set.keys.conflict.is_some() || app.ui.commander.is_some();
     if !busy && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
         actions.push(Action::Settings(false));
     }

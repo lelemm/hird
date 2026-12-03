@@ -43,7 +43,8 @@ pub(crate) const SCREENS: &[(&str, &str)] = &[
     ("13r", "settings-disabled-reason"),
     ("13t", "settings-toggle-focus"),
     ("13i", "settings-distro-invalid"),
-    ("13n", "settings-column-min"),
+    ("13n", "settings-window-min"),
+    ("13c", "settings-column-min"),
     ("14", "ssh-confirm"),
     ("15", "ssh-ready"),
     ("16", "ssh-fail-revoke"),
@@ -230,8 +231,8 @@ const PANE_SIZE: [f32; 2] = [960.0, 587.0];
 const PANE_ZOOM: f32 = 1.5;
 /// The docked Related agents panel needs a window wider than [`crate::shell::NARROW`].
 const SETTINGS_NARROW_SIZE: [f32; 2] = [{
-    use yaac_core::design::{line, scroll, settings, shell, space};
-    settings::NAV_WIDTH + line::HAIRLINE + scroll::GUTTER + 2.0 * space::XL + shell::COLUMN_MIN
+    use yaac_core::design::{settings, shell, space};
+    settings::NAV_WIDTH + 2.0 * space::XL + shell::COLUMN_MIN
 }, 800.0];
 const DOCKED_SIZE: [f32; 2] = [1280.0, 800.0];
 
@@ -309,6 +310,9 @@ impl Shots {
                 } else if id == "21" {
                     crop(&img, NARROW_SIZE[0] * zoom(), NARROW_SIZE[1] * zoom())
                 } else if id == "13n" {
+                    let [w, h] = crate::DESKTOP_MIN_INNER_SIZE;
+                    crop(&img, w * zoom(), h * zoom())
+                } else if id == "13c" {
                     crop(&img, SETTINGS_NARROW_SIZE[0] * zoom(), SETTINGS_NARROW_SIZE[1] * zoom())
                 } else if id.starts_with("pane-docked") {
                     crop(&img, DOCKED_SIZE[0] * zoom(), DOCKED_SIZE[1] * zoom())
@@ -382,7 +386,9 @@ impl Shots {
             } else if id == "21" {
                 Some(egui::vec2(NARROW_SIZE[0], NARROW_SIZE[1]))
             } else if id == "13n" {
-                Some(egui::vec2(SETTINGS_NARROW_SIZE[0], SETTINGS_NARROW_SIZE[1]))
+                Some(egui::Vec2::from(crate::DESKTOP_MIN_INNER_SIZE))
+            } else if id == "13c" {
+                Some(egui::Vec2::from(SETTINGS_NARROW_SIZE))
             } else if id.starts_with("pane-docked") {
                 Some(egui::vec2(DOCKED_SIZE[0], DOCKED_SIZE[1]))
             } else if id.starts_with("pane-") || id.starts_with("term-") {
@@ -692,7 +698,7 @@ git diff --check
                 app.open(&k, None);
             }
         }
-        "13" | "13d" | "13h" | "13f" | "13r" | "13t" | "13i" | "13n" | "34s" => {
+        "13" | "13d" | "13h" | "13f" | "13r" | "13t" | "13i" | "13n" | "13c" | "34s" => {
             play(app, Scene::WslConnections);
             app.host_windows = true;
             app.client.state.wsl_on = id != "34s";
