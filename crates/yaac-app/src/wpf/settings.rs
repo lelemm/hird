@@ -1043,7 +1043,7 @@ fn voice_language_row(app: &YaacApp) -> Value {
         None => SAME_AS_DEVICE.to_owned(),
     };
     let mut options = vec![action(SAME_AS_DEVICE_ID, &same, true)];
-    options.extend(CHOICES.iter().map(|(tag, name, native)| with(action(tag, name, true), json!({"detail": native}))));
+    options.extend(CHOICES.iter().map(|(tag, name, native)| with(action(tag, name, true), json!({"nativeLabel": native}))));
     let chosen = &app.ui.voice_language;
     if !chosen.is_empty() && !CHOICES.iter().any(|(tag, _, _)| tag == chosen) {
         options.push(action(chosen, chosen, true));
@@ -2407,6 +2407,25 @@ fn ssh_config_hosts() -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn voice_language_options_display_english_and_keep_native_names_as_metadata() {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::demo_app(&ctx);
+        app.ui.voice_language = "ja-JP".into();
+        let row = voice_language_row(&app);
+        let field = &row["fields"][0];
+        let options = field["options"].as_array().unwrap();
+        assert_eq!(field["value"], "ja-JP");
+        assert_eq!(options[0]["id"], SAME_AS_DEVICE_ID);
+        for (&(tag, english, native), option) in yaac_core::voice_language::CHOICES.iter().zip(&options[1..]) {
+            assert_eq!(option["id"], tag);
+            assert_eq!(option["label"], english);
+            assert_eq!(option["nativeLabel"], native);
+            assert!(option.get("detail").is_none(), "the ComboBox displays detail as part of its caption");
+        }
+        assert_eq!(options.len(), yaac_core::voice_language::CHOICES.len() + 1);
+    }
 
     #[test]
     fn the_pcs_windows_target_is_listed_with_its_yaacd_and_update_now() {
