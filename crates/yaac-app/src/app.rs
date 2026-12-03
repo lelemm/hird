@@ -230,7 +230,7 @@ pub(crate) struct UiState {
     /// The open thread's transcript ended its last pass scrolled to the very end: which
     /// thread, and the height of its view. The next pass starts at the end of its own layout
     /// (D152) instead of where egui's stick-to-bottom left it one pass ago.
-    pub at_end: Option<(ThreadKey, f32)>,
+    pub at_end: Option<ThreadKey>,
     /// The open thread's transcript ended its last pass scrolled up: which thread, the block
     /// at the top of its view (by identity) and the view's top relative to that block's. The
     /// next pass keeps that block where it was on screen, whatever was measured above it
@@ -6248,7 +6248,9 @@ pub(crate) mod tests {
         frame(&mut app, 1280.0, vec![]);
         let text = app.client.move_notice.as_ref().unwrap().text.clone();
         assert!(!crate::anchors::snapshot(&ctx).contains_key("sidebar.notice"));
-        frame(&mut app, 960.0, vec![]);
+        for _ in 0..8 {
+            frame(&mut app, 960.0, vec![]);
+        }
         let anchors = crate::anchors::snapshot(&ctx);
         assert_eq!(anchors["sidebar.notice"].visual.left() - anchors["shell.sidebar"].visual.right(), 8.0);
         assert_eq!(anchors["sidebar.move.undo"].hit.unwrap().height(), 32.0);
@@ -6257,6 +6259,7 @@ pub(crate) mod tests {
         assert!(!ctx.memory(|m| m.has_focus(undo)));
         ctx.memory_mut(|m| m.request_focus(undo));
         frame(&mut app, 960.0, vec![]);
+        assert!(ctx.memory(|m| m.has_focus(undo)), "Undo has keyboard focus");
         frame(&mut app, 960.0, vec![press(Key::Tab, Modifiers::NONE)]);
         let close = egui::Id::unique("selection-bar-close");
         assert!(ctx.memory(|m| m.has_focus(close)), "Tab moves from Undo to Dismiss");

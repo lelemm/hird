@@ -718,10 +718,8 @@ pub(crate) fn setup(app: &mut YaacApp, id: &str) {
                 app.ui.worked.toggle(&threads::fix(), &"f-t1".into());
             }
             if variant == "25@budget" {
-                app.ui.timeline.force_inset = Some(yaac_core::history::Anchor {
-                    item: item.into(),
-                    offset: -yaac_core::timeline::MARGIN,
-                });
+                app.ui.scroll_to = Some(item.into());
+                app.ui.focus_card = Some(item.into());
             } else if variant == "25@actions" {
                 app.ui.timeline.force_inset = Some(yaac_core::history::Anchor {
                     item: item.into(),
@@ -739,6 +737,12 @@ pub(crate) fn setup(app: &mut YaacApp, id: &str) {
             draft.selected.insert("scope".into(), ["yaac-core".to_owned()].into_iter().collect());
             app.ui.focus_card = Some("q1".into());
             crate::ux_side::set_last_input_keys(&app.ctx, true);
+        }
+        if id == "25@e-wide-pane" {
+            // The mirrored request's origin link, reached through the normal item jump.
+            app.ui.scroll_to = Some(yaac_core::copies::copy_id(&threads::index(), &"i3".into()));
+            app.ui.focus_card = None;
+            app.ui.scroll_end = false;
         }
         if pane && let Some(key) = app.client.state.selected_thread().cloned() {
             let b = &mut app.browsers;

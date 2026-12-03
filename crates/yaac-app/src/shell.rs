@@ -119,8 +119,8 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, now
         _ => Vec::new(),
     };
     app.client.set_showing(showing);
-    if strip {
-        crate::strip::show(ui, app, map, now, side, actions);
+    let notice = if strip {
+        crate::strip::show(ui, app, map, now, side, !full_browser, actions)
     } else {
         // The sidebar lays out its own rows in the whole column: the bar in the title-bar row,
         // every item's content at x = 20 (row inset 8 + pad 12).
@@ -128,6 +128,12 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, now
             ui.set_clip_rect(side);
             crate::sidebar::show(ui, app, map, now, side, actions);
         });
+        None
+    };
+    // The strip and the pane keep their full height. A strip notice shares the chat's
+    // background at its foot, with its own band clear of the composer and transcript.
+    if let Some(notice) = notice.filter(|_| !full_browser) {
+        text_region.max.y = text_region.bottom().min(notice.top() - space::S);
     }
     let draw_dock = |ui: &mut egui::Ui, app: &mut YaacApp, panel: &yaac_core::agents::AgentsPanel, rect: egui::Rect, content: egui::Rect, actions: &mut Vec<Action>| {
         ui.painter().rect_filled(rect, 0.0, p.panel);
@@ -168,7 +174,11 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, now
     });
     let preview_target = |app: &YaacApp| selected.as_ref().and_then(|key| app.ui.dock_preview.target(key)).cloned();
     let drawn_target = preview_target(app);
-    let content = if selected.is_some() { below(center) } else { center };
+    let content = if selected.is_some() {
+        below(center)
+    } else {
+        center.with_max_y(text_region.bottom())
+    };
     crate::anchors::region(ui.ctx(), "chat", below(text_region));
     let previewing = ui.scope_builder(egui::UiBuilder::new().max_rect(content).id_salt("center"), |ui| {
         ui.set_clip_rect(content);
@@ -240,6 +250,7 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, now
         let column = if pane { app.ui.chat_column } else { Some(below(center)) };
         // Above the terminal panel under the composer, never over it.
         let column = column.map(|mut c| {
+            c.max.y = c.max.y.min(text_region.bottom());
             if let Some(top) = app.ui.terminal_top.filter(|t| *t > c.top()) {
                 c.max.y = c.max.y.min(top);
             }

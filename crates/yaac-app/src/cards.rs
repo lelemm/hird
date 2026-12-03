@@ -114,13 +114,13 @@ fn budget(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, text: &str, item
                     GroupButton::new(Quiet, yaac_core::agents::REVIEW_WORKERS, None),
                     GroupButton::new(Quiet, yaac_core::agents::CHANGE_BUDGETS, None),
                 ];
-                for (index, button) in ux::action_group(ui, &p, &buttons, None, None).decisions {
+                let group = ux::action_group(ui, &p, &buttons, None, None);
+                if focus && focus_actions(ui, &group.decisions) {
+                    v.ui.focus_card = None;
+                }
+                for (index, button) in group.decisions {
                     let action = ["continue", "review", "change"][index];
                     ux_side::record_visible(ui, format!("transcript.budget.{}.{}", item.id, action), ux::Painted::same(button.rect));
-                    if index == 0 && focus {
-                        button.request_focus();
-                        v.ui.focus_card = None;
-                    }
                     if button.clicked() {
                         match index {
                             0 => {
@@ -530,13 +530,12 @@ fn approval_buttons(
     let pair = keys.iter().position(|key| *key == Some("Enter"))
         .zip(keys.iter().position(|key| *key == Some("Esc")));
     let group = ux::action_group(ui, &p, &buttons, pair, helper.then_some(requests::CHOOSE_EXPLANATION));
+    if v.ui.focus_card.as_ref() == Some(&item.id) && focus_actions(ui, &group.decisions) {
+        v.ui.focus_card = None;
+    }
     for (i, resp) in &group.decisions {
         let d = &decisions[*i];
         crate::anchors::record_visible(ui.ctx(), ui.clip_rect(), format!("transcript.card.{}.approval:{}", r.request_id, d.id), crate::anchors::Anchor { visual: resp.rect, hit: Some(resp.rect), text: None });
-        if *i == 0 && v.ui.focus_card.as_ref() == Some(&item.id) {
-            resp.request_focus();
-            v.ui.focus_card = None;
-        }
         card_focused |= resp.has_focus();
         if resp.has_focus() {
             ui.memory_mut(|m| m.set_focus_lock_filter(resp.id, egui::EventFilter { escape: true, ..Default::default() }));
@@ -608,7 +607,7 @@ fn question_body(
             let response = crate::ux_dialog::edit_text_with(ui, &p, rect, input_id, other, placeholder, 1, st, question.secret);
             ui.ctx().accesskit_node_builder(response.id, |node| node.set_label(label));
             if response.gained_focus() && !ui.clip_rect().contains_rect(rect) {
-                ui.scroll_to_rect(rect, None);
+                crate::thread::reveal_control(ui, rect);
             }
             crate::ux_side::record_visible(ui, format!("{prefix}.other"), crate::anchors::Anchor { visual: rect, hit: Some(rect), text: None });
             other_focus.get_or_insert(input_id);
@@ -703,7 +702,7 @@ fn question_choices(
             let active = focused && i == cursor && crate::ux_side::last_input_was_key(ui.ctx());
             let (r, text) = crate::dialog_ui::choice_row(ui, p, row_id, &option.label, option.description.as_deref(), marked, true, question.multi_select, active, sense);
             if (active || r.gained_focus()) && !ui.clip_rect().contains_rect(r.rect) {
-                ui.scroll_to_rect(r.rect, None);
+                crate::thread::reveal_control(ui, r.rect);
             }
             crate::ux_side::record_visible(ui, format!("{anchor}.option.{i}"), crate::anchors::Anchor { visual: r.rect, hit: Some(r.rect), text: Some(text) });
             if r.clicked() {
@@ -737,6 +736,21 @@ fn question_choices(
     ui.data_mut(|d| d.insert_temp(cursor_id, cursor));
 }
 
+/// Focus a card's first action once the action group has been scrolled clear of the clip.
+fn focus_actions(ui: &egui::Ui, buttons: &[(usize, egui::Response)]) -> bool {
+    let Some((_, first)) = buttons.first() else { return true };
+    let clip = ui.clip_rect();
+    let bounds = buttons.iter().fold(first.rect, |rect, (_, button)| rect.union(button.rect));
+    let target = if bounds.height() <= clip.height() { bounds } else { first.rect };
+    if clip.expand(0.5).contains_rect(target) || target.height() > clip.height() {
+        first.request_focus();
+        true
+    } else {
+        crate::thread::reveal_control(ui, target.expand2(egui::vec2(0.0, yaac_core::design::space::XS)));
+        false
+    }
+}
+
 fn permission_body(
     ui: &mut egui::Ui,
     v: &mut View<'_>,
@@ -768,20 +782,13 @@ fn permission_body(
         GroupButton::new(Quiet, "Always allow in this chat", None),
     ];
     let group = ux::action_group(ui, &p, &buttons, Some((0, 1)), None);
-    if v.ui.focus_card.as_ref() == Some(&item.id) {
-        let rect = group.decisions.iter().fold(egui::Rect::NOTHING, |rect, (_, button)| rect.union(button.rect));
-        if !ui.clip_rect().contains_rect(rect) {
-            ui.scroll_to_rect(rect, Some(egui::Align::Center));
-        }
+    if v.ui.focus_card.as_ref() == Some(&item.id) && focus_actions(ui, &group.decisions) {
+        v.ui.focus_card = None;
     }
     for (index, button) in group.decisions {
         let id = ["allow", "deny", "always"][index];
         crate::anchors::record_visible(ui.ctx(), ui.clip_rect(), format!("transcript.card.{}.permission:{id}", r.request_id),
             crate::anchors::Anchor { visual: button.rect, hit: Some(button.rect), text: None });
-        if index == 0 && v.ui.focus_card.as_ref() == Some(&item.id) {
-            button.request_focus();
-            v.ui.focus_card = None;
-        }
         if button.has_focus() {
             focused = true;
             ui.memory_mut(|m| m.set_focus_lock_filter(button.id, egui::EventFilter { escape: true, ..Default::default() }));

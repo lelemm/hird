@@ -27,7 +27,7 @@ const CARD_W: f32 = 300.0;
 const USAGE_H: f32 = 24.0;
 
 /// Draw the strip in `side`.
-pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, now: i64, side: Rect, actions: &mut Vec<Action>) {
+pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, now: i64, side: Rect, notice_in_chat: bool, actions: &mut Vec<Action>) -> Option<Rect> {
     let p = app.p;
     let cx = side.center().x;
     crate::anchors::record(ui.ctx(), "shell.sidebar", ux_side::passive(ux::Painted { visual: side, hit: side, text: None }));
@@ -66,8 +66,12 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, now
     let usage = crate::limits_ui::usage(&panel);
     let needs = needs_you(&app.client.state, map, now).len();
     let status_height = CELL + USAGE_H * usage.len() as f32;
-    let notice_bottom = foot - status_height - if needs > 0 { CELL } else { 0.0 } - space::S;
-    crate::sidebar::floating_notice(ui, app, pos2(side.right() + space::S, notice_bottom), actions);
+    let notice_bottom = if notice_in_chat {
+        side.bottom() - row::INSET
+    } else {
+        foot - status_height - if needs > 0 { CELL } else { 0.0 } - space::S
+    };
+    let notice = crate::sidebar::floating_notice(ui, app, pos2(side.right() + space::S, notice_bottom), actions);
     if button(ui, cell(foot), "settings", &crate::commander::tip(app, "Settings", Cmd::Settings), icon::GEAR).clicked() {
         actions.push(Action::Settings(true));
     }
@@ -119,6 +123,7 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, now
         });
     });
     hover_card(ui, app, &secs, hovered.as_ref(), now, actions);
+    notice
 }
 
 /// A thread's cell: its provider's glyph, its state on the glyph's corner (the needs-you mark

@@ -376,11 +376,11 @@ fn list(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, now: i64, area
 }
 
 /// A sidebar report stays reachable when the sidebar folds to its strip.
-pub(crate) fn floating_notice(ui: &egui::Ui, app: &mut YaacApp, at: egui::Pos2, actions: &mut Vec<Action>) {
+pub(crate) fn floating_notice(ui: &egui::Ui, app: &mut YaacApp, at: egui::Pos2, actions: &mut Vec<Action>) -> Option<egui::Rect> {
     use yaac_core::moving::{UNDO, UNDO_HINT};
     let report = app.client.bulk_report.as_ref().map(|report| (report.text.clone(), report.detail.join("\n")));
     let moved = report.is_none();
-    let Some((message, reason)) = report.or_else(|| app.client.move_notice.as_ref().map(|notice| (notice.text.clone(), String::new()))) else { return };
+    let (message, reason) = report.or_else(|| app.client.move_notice.as_ref().map(|notice| (notice.text.clone(), String::new())))?;
     let p = app.p.on_raised();
     let undo_width = if moved { ux_side::quiet_size(ui, UNDO).x + space::S } else { 0.0 };
     let slots = row::ICON_HIT + space::S + undo_width;
@@ -390,7 +390,7 @@ pub(crate) fn floating_notice(ui: &egui::Ui, app: &mut YaacApp, at: egui::Pos2, 
     let g = crate::ux_dialog::wrapped(ui, &message, text::CAPTION, p.text2, (width - slots - space::M * 2.0).max(1.0));
     let height = g.size().y.max(row::ONE) + space::M * 2.0;
     let top = pos2(at.x, (at.y - height).max(ui.ctx().content_rect().top() + space::S));
-    egui::Area::new(egui::Id::unique("sidebar-foot-notice")).order(egui::Order::Foreground).fixed_pos(top).show(ui.ctx(), |ui| {
+    let shown = egui::Area::new(egui::Id::unique("sidebar-foot-notice")).order(egui::Order::Foreground).fixed_pos(top).show(ui.ctx(), |ui| {
         let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
         ui.painter().add(ux::shadow(&p, yaac_core::design::depth::MENU).as_shape(rect, egui::CornerRadius::from(radius::CARD)));
         ui.painter().rect_filled(rect, radius::CARD, p.raised);
@@ -441,7 +441,9 @@ pub(crate) fn floating_notice(ui: &egui::Ui, app: &mut YaacApp, at: egui::Pos2, 
         ui.painter().galley(pos, g, p.text2);
         crate::anchors::region(ui.ctx(), "sidebar-notice", rect);
         ux_side::record_visible(ui, "sidebar.notice", crate::anchors::Anchor { visual: rect, hit: None, text: Some(message_rect) });
+        rect
     });
+    Some(shown.inner)
 }
 
 /// The bar under the list, if it shows: one line for a selection, up to three for a report.
