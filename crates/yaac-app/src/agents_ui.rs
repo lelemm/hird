@@ -533,7 +533,7 @@ pub(crate) fn agent_row_at(ui: &mut egui::Ui, app: &mut YaacApp, row: &AgentRow,
     }
     if let Some(k) = &link {
         if let (Some(b), Some(r)) = (&badge, painted.pr) {
-            crate::pr_ui::link(ui, app, k, b, r, salt, actions);
+            crate::pr_ui::link(ui, app, k, b, r, painted.pr_more, salt, actions);
         }
         if !row.is_self {
             let more = ui.interact(painted.more, egui::Id::unique(("agent-more", salt, k.to_string())), Sense::click());
@@ -618,7 +618,7 @@ fn floating_regions(thread: Rect, pill_h: f32, card_h: f32, fraction: f32) -> (R
 /// and what ran out with Continue, P352).
 fn budget_extra(panel: &AgentsPanel) -> (f32, f32) {
     let Some(b) = &panel.budget else { return (0.0, 0.0) };
-    if b.exhausted { (BUDGET_H, 3.0 * BUDGET_H + 4.0) } else { (0.0, 2.0 * BUDGET_H + 4.0) }
+    if b.exhausted { (BUDGET_H, BUDGET_H + rowm::ONE * 2.0 + space::XS) } else { (0.0, BUDGET_H * 2.0 + space::XS) }
 }
 
 /// The budget in the card and the docked panel (P352): both limits — "41 of 100 agent turns",
@@ -639,27 +639,48 @@ fn budget_lines(ui: &mut egui::Ui, p: &Palette, b: &BudgetLine, now: i64, docked
     }
     // The limit that ran out in the needs-you colour, the other one quiet.
     let ran_out = b.ran_out();
-    let ink = |limit: RanOut| if ran_out.is_some_and(|r| r == limit || r == RanOut::Unknown) { p.needs } else { p.text2 };
+    let reached = |limit: RanOut| ran_out.is_some_and(|r| r == limit || r == RanOut::Unknown);
     let font = theme::ui(size::SMALL);
     let mut focus = false;
     ui.horizontal(|ui| {
-        ui.add(egui::Label::new(egui::RichText::new(b.turns_text()).font(font.clone()).color(ink(RanOut::Turns))).truncate().selectable(false));
+        if reached(RanOut::Turns) {
+            crate::ux::status_glyph(ui, yaac_core::design::icon::PAUSED, p.needs, text::CAPTION.line);
+        }
+        ui.add(egui::Label::new(egui::RichText::new(b.turns_text()).font(font.clone()).color(p.text2)).truncate().selectable(false));
     });
-    ui.horizontal(|ui| {
-        let menu = b.time_menu(now);
-        let resp = ui
-            .add(egui::Label::new(egui::RichText::new(b.time_text(now)).font(font.clone()).color(ink(RanOut::Time))).truncate().selectable(false).sense(Sense::click()))
-            .on_hover_text(format!("Right-click: {}", menu.title.trim_end_matches('…')));
-        focus |= resp.has_focus();
-        time_limit_menu(&resp, p, b, &menu, now, std::mem::take(open_menu), actions);
-    });
+    let menu = b.time_menu(now);
+    let title = b.time_text(now);
+    let slot = if reached(RanOut::Time) { rowm::SLOT + space::S } else { 0.0 };
+    let width = (ux_side::width(ui, &title, font) + space::S + slot).min(ui.available_width()).max(0.0);
+    let line_h = if b.exhausted { rowm::ONE } else { BUDGET_H };
+    let (_, line_rect) = ui.allocate_space(vec2(width, line_h));
+    // An unpaused budget retains the dock's two caption baselines. The time hit extends
+    // into the preceding passive row and the gap below, away from Mark all as read.
+    let rect = Rect::from_center_size(line_rect.center(), vec2(width, rowm::ONE));
+    let trigger = ui.interact(rect, ui.scope_id().with("budget-time"), Sense::click());
+    let st = ux_side::state(&trigger, "agents.budget.time");
+    crate::ux::row_back(ui.painter(), p, rect, st);
+    crate::ux::row_front(ui.painter(), p, rect, st);
+    if reached(RanOut::Time) {
+        crate::ux::glyph(ui.painter(), pos2(rect.left() + rowm::SLOT / 2.0, rect.center().y), rowm::ICON, yaac_core::design::icon::PAUSED, p.needs);
+    }
+    let g = ux_side::elided(ui, &title, &crate::ux::font(text::CAPTION), p.text2, rect.width() - slot);
+    let label = ux_side::put(ui.painter(), g, rect.left() + slot, rect.top(), rowm::ONE, p.text2);
+    ux_side::record_visible(ui, "agents.budget.time", Painted { visual: rect, hit: rect, text: Some(label) });
+    trigger.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &title));
+    focus |= trigger.has_focus();
+    focus |= time_limit_menu(ui, &trigger.on_hover_text(menu.title), p, b, &menu, now, std::mem::take(open_menu), actions);
     if let Some(reached) = b.reached() {
-        ui.horizontal(|ui| {
+        use yaac_core::design::icon;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = space::S;
             if docked {
-                widgets::mark(ui, p, Mark::Paused, 14.0);
+                crate::ux::status_glyph(ui, icon::PAUSED, p.needs, rowm::ONE);
             }
-            ui.label(egui::RichText::new(format!("{reached} ·")).font(font.clone()).color(p.needs));
-            let r = widgets::link(ui, p, "Continue", font.clone()).on_hover_text("Another allowance, and the clock starts again");
+            ui.label(egui::RichText::new(format!("{reached} ·")).font(crate::ux::font(text::CAPTION)).color(p.text2));
+            let r = quiet_button(ui, p, yaac_core::agents::CONTINUE, "agents.budget.continue")
+                .on_hover_text(yaac_core::agents::CONTINUE_HINT);
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, yaac_core::agents::CONTINUE));
             focus |= r.has_focus();
             if r.clicked() {
                 actions.push(Action::ContinueBudget(b.root.clone()));
@@ -669,58 +690,87 @@ fn budget_lines(ui: &mut egui::Ui, p: &Palette, b: &BudgetLine, now: i64, docked
     focus
 }
 
-/// The duration's right-click menu (P352): add hours (from a list, or any number), or remove
-/// the limit. Not a person acting: only **Continue** starts the clock again.
-fn time_limit_menu(resp: &egui::Response, p: &Palette, b: &BudgetLine, menu: &yaac_core::agents::TimeLimitMenu, now: i64, open: bool, actions: &mut Vec<Action>) {
-    let mut popup = egui::Popup::context_menu(resp);
-    if open {
-        // Opened without a right-click (screenshots).
-        popup = popup.open_memory(egui::SetOpenCommand::from(true));
+/// The time limit menu changes the allowance without resuming the orchestration.
+#[allow(clippy::too_many_arguments, reason = "the popup binds the trigger to the root and its current clock")]
+fn time_limit_menu(ui: &egui::Ui, trigger: &egui::Response, p: &Palette, b: &BudgetLine, menu: &yaac_core::agents::TimeLimitMenu, now: i64, open: bool, actions: &mut Vec<Action>) -> bool {
+    use crate::ux::{self, ButtonText};
+    use crate::ux_side::{Entry, MenuRow};
+    use yaac_core::design::{control, menu as dm, sheet::ButtonVariant::Quiet};
+    let id = egui::Popup::default_response_id(trigger);
+    let keyboard = trigger.has_focus()
+        && ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::F10));
+    if open || trigger.clicked() || trigger.secondary_clicked() || keyboard {
+        let anchor = if trigger.secondary_clicked() { ux_side::opened_at(trigger) } else { trigger.rect };
+        ux_side::set_menu_anchor(ui.ctx(), anchor);
+        egui::Popup::open_id(ui.ctx(), id);
     }
-    if egui::Popup::position_of_id(&resp.ctx, egui::Popup::default_response_id(resp)).is_none() {
-        // No pointer to open at: under the duration.
-        popup = popup.at_position(resp.rect.left_bottom());
-    }
-    widgets::menu_popup(popup, p).show(|ui| {
-        ui.set_min_width(210.0);
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            ui.add_space(10.0);
-            ui.label(egui::RichText::new(menu.title).font(theme::bold(size::UI)).color(p.text));
-        });
-        ui.add_space(4.0);
+    let popup = ux_side::popup(egui::Popup::from_response(trigger))
+        .kind(egui::PopupKind::Menu)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .open_memory(None);
+    ux_side::placed(popup, ux_side::menu_anchor(ui.ctx(), trigger.rect)).show(|ui| {
+        let mut entries = vec![
+            Entry::Scope("agents.budget.time".into()),
+            Entry::Section { id: "limit".into(), label: menu.title.into() },
+        ];
         if let Some(why) = menu.unavailable {
-            ui.add(egui::Label::new(widgets::secondary(why, p)).wrap());
+            entries.push(Entry::Item(MenuRow { disabled: true, reason: Some(why.into()), ..MenuRow::new(menu.title).id("agents.budget.unavailable") }));
+            entries.push(Entry::Width(dm::WIDTH));
+            ux_side::menu_body(ui, p, id.with("rows"), &entries, dm::WIDTH, trigger.id);
             return;
         }
-        for choice in menu.choices.iter().filter(|c| c.wall_clock_secs.is_some()) {
-            if widgets::menu_item(ui, p, &choice.label, Some(&choice.detail), widgets::ItemKind::Normal).clicked() {
+        entries.extend(menu.choices.iter().enumerate().map(|(i, choice)| {
+            Entry::Item(MenuRow::new(&choice.label).trailing(&choice.detail).id(format!("agents.budget.choice.{i}")))
+        }));
+        let height = ux_side::menu_rows_height(&entries) + 2.0 * dm::PAD + space::S + control::HEIGHT;
+        let (rect, _) = ui.allocate_exact_size(vec2(dm::WIDTH, height), Sense::hover());
+        ux::popup_surface(ui.painter(), p, rect);
+        ux_side::record_visible(ui, "menu.surface.agents.budget.time", crate::anchors::Anchor { visual: rect, hit: None, text: None });
+        let inner = rect.shrink(dm::PAD);
+        let p = p.on_raised();
+        let dismiss = |ui: &mut egui::Ui| {
+            ui.close();
+            ui.memory_mut(|m| m.request_focus(trigger.id));
+        };
+        ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+                dismiss(ui);
+                return;
+            }
+            let field = id.with("hours");
+            let add = id.with("add");
+            let add_key = ui.memory(|m| m.has_focus(add))
+                && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter) || i.consume_key(egui::Modifiers::NONE, egui::Key::Space));
+            if let Some(i) = ux_side::menu_list(ui, &p, id.with("rows"), &entries, inner.width(), trigger.id)
+                && let Some(choice) = i.checked_sub(2).and_then(|i| menu.choices.get(i))
+            {
                 actions.push(Action::SetTimeLimit(b.root.clone(), choice.wall_clock_secs));
-                ui.close();
+                dismiss(ui);
+                return;
             }
-        }
-        // Any number of hours.
-        let id = egui::Id::unique(("budget-custom-hours", &b.root));
-        let mut hours = ui.data_mut(|d| *d.get_temp_mut_or(id, 2_u32));
-        ui.horizontal(|ui| {
-            ui.add_space(10.0);
-            ui.label(egui::RichText::new("+").color(p.text));
-            ui.add(egui::DragValue::new(&mut hours).range(1..=10_000).suffix(" h"));
-            let secs = b.added(now, hours);
-            if ui.add(egui::Button::new(egui::RichText::new(format!("Add · limit {}", yaac_core::agents::span(secs))).color(p.text))).clicked() {
-                actions.push(Action::SetTimeLimit(b.root.clone(), Some(secs)));
-                ui.close();
-            }
+            ui.add_space(space::S);
+            let mut hours = ui.data(|d| d.get_temp::<String>(field)).unwrap_or_else(|| "2".into());
+            let value = hours.trim().parse::<u32>().ok().filter(|h| (1..=10_000).contains(h));
+            let spec = ButtonText { variant: Quiet, label: yaac_core::agents::ADD_HOURS, hint: None };
+            let w = ux::button_size(ui, &spec).x;
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = space::S;
+                let (field_rect, _) = ui.allocate_exact_size(vec2((inner.width() - space::S - w).max(0.0), control::HEIGHT), Sense::hover());
+                let st = yaac_core::design::Interaction { invalid: value.is_none(), ..Default::default() };
+                let edit = crate::ux_dialog::edit_text(ui, &p, field_rect, field, &mut hours, yaac_core::agents::HOURS, 1, st);
+                edit.widget_info(|| egui::WidgetInfo::text_edit(true, &hours, &hours, yaac_core::agents::HOURS));
+                ux_side::record_visible(ui, "agents.budget.hours", crate::anchors::Anchor { visual: field_rect, hit: Some(edit.rect), text: None });
+                let submit = ux::button_with_id(ui, &p, &spec, value.is_some(), Some(add));
+                ux_side::record_visible(ui, "agents.budget.add", crate::anchors::Anchor { visual: submit.rect, hit: value.map(|_| submit.rect), text: None });
+                if (submit.clicked() || add_key) && let Some(hours) = value {
+                    actions.push(Action::SetTimeLimit(b.root.clone(), Some(b.added(now, hours))));
+                    dismiss(ui);
+                }
+            });
+            ui.data_mut(|d| d.insert_temp(field, hours));
         });
-        ui.data_mut(|d| d.insert_temp(id, hours));
-        if let Some(remove) = menu.choices.iter().find(|c| c.wall_clock_secs.is_none()) {
-            ui.separator();
-            if widgets::menu_item(ui, p, &remove.label, None, widgets::ItemKind::Normal).clicked() {
-                actions.push(Action::SetTimeLimit(b.root.clone(), None));
-                ui.close();
-            }
-        }
-    });
+    }).is_some()
 }
 
 fn mark_all_as_read<'a>(ui: &mut egui::Ui, p: &Palette, rows: impl Iterator<Item = &'a AgentRow>, actions: &mut Vec<Action>) -> bool {

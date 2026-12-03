@@ -6,7 +6,6 @@ use yaac_core::attention::AttentionMap;
 use yaac_core::state::Selection;
 
 use crate::app::{Action, YaacApp};
-use crate::theme::{self, size};
 use crate::widgets;
 
 /// Below this width (in points) the sidebar folds to the strip and a docked agents panel
@@ -243,11 +242,14 @@ pub(crate) fn window_error_notice(ctx: &egui::Context, app: &YaacApp, width: f32
 pub(crate) fn error_notice(ui: &mut egui::Ui, app: &YaacApp, error: &yaac_core::client::ClientError, actions: &mut Vec<Action>) {
     let p = app.p;
     ui.push_id(error.id, |ui| {
-        ui.horizontal(|ui| {
-            if widgets::icon_button(ui, &p, 12.0, "Dismiss notice", crate::icons::close).clicked() {
+        use yaac_core::design::{icon, row, space, text};
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = space::S;
+            crate::ux::status_glyph(ui, icon::ERROR, p.failed, row::ONE);
+            ui.label(egui::RichText::new(&error.text).font(crate::ux::font(text::UI)).color(p.text2));
+            if crate::ux::icon_action(ui, &p, icon::CLOSE, "Dismiss notice", true).clicked() {
                 actions.push(Action::DismissError(error.id, error.key.clone()));
             }
-            ui.label(egui::RichText::new(&error.text).font(theme::ui(size::SMALL)).color(p.failed));
         });
     });
 }
@@ -381,25 +383,30 @@ pub(crate) fn stopped_wsl_notifications(app: &YaacApp) -> Vec<(yaac_protocol::Ta
 }
 
 fn wsl_notification(ctx: &egui::Context, app: &mut YaacApp, actions: &mut Vec<Action>) {
-    let p = app.p;
+    use crate::ux::{self, ButtonText};
+    use yaac_core::design::{depth, icon, radius, row, sheet::ButtonVariant::Quiet, space, text};
+
+    let p = app.p.on_raised();
     for (id, notice) in stopped_wsl_notifications(app) {
-        egui::Area::new(egui::Id::unique(("wsl", id.as_str()))).order(egui::Order::Foreground).anchor(Align2::RIGHT_BOTTOM, vec2(-16.0, -16.0)).show(ctx, |ui| {
-            egui::Frame::popup(ui.style()).fill(p.raised).inner_margin(Margin::same(14)).show(ui, |ui| {
-                ui.set_width(300.0);
-                ui.horizontal(|ui| {
-                    widgets::icon(ui, 16.0, |pa, c, d| crate::icons::warning(pa, c, d, p.needs, p.raised));
-                    ui.label(notice);
-                });
-                ui.add_space(8.0);
-                // One action (D96): starting it asks the hub to connect, which boots the distro.
-                // Turning the connection off lives only in Settings → Targets.
-                ui.horizontal(|ui| {
-                    if widgets::plain(ui, &p, "Start it", None).clicked() {
+        egui::Area::new(egui::Id::unique(("wsl", id.as_str()))).order(egui::Order::Foreground)
+            .anchor(Align2::RIGHT_BOTTOM, vec2(-space::L, -space::L)).show(ctx, |ui| {
+            egui::Frame::NONE.fill(p.raised).corner_radius(radius::CARD).shadow(ux::shadow(&p, depth::MENU))
+                .inner_margin(Margin::same(space::M as i8)).show(ui, |ui| {
+                    ui.set_width(yaac_core::design::menu::WIDTH);
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = space::S;
+                        ux::status_glyph(ui, icon::WARNING, p.needs, row::SLOT);
+                        crate::cards::role_label(ui, &notice, text::UI, p.text);
+                    });
+                    ui.add_space(space::S);
+                    let spec = ButtonText { variant: Quiet, label: yaac_core::header::START_STOPPED_TARGET, hint: None };
+                    let start = ux::button(ui, &p, &spec, true);
+                    crate::ux_side::record_visible(ui, format!("wsl.notice.{id}.start"), ux::Painted::same(start.rect));
+                    if start.clicked() {
                         actions.push(Action::StartTarget(id.clone()));
                         app.ui.dismissed.insert(id.clone());
                     }
                 });
-            });
         });
     }
 }

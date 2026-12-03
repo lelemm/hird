@@ -1251,7 +1251,7 @@ pub(crate) fn row(ui: &mut egui::Ui, app: &mut YaacApp, s: &Section, r: usize, r
     mark_tip(ui, &app.client.state, &row.key, &row.display, painted.lead);
     let key = row.key.clone();
     if let (Some(b), Some(pr)) = (&badge, painted.pr) {
-        crate::pr_ui::link(ui, app, &key, b, pr, "side", actions);
+        crate::pr_ui::link(ui, app, &key, b, pr, painted.pr_more, "side", actions);
     }
     // `⋯` in the trailing slot (hover or focus): the row's menu, as a right-click would.
     let more = ui.interact(painted.more, id.with("more"), Sense::click());

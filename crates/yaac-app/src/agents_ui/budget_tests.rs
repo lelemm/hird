@@ -24,6 +24,7 @@ fn app(ctx: &egui::Context, scene: Option<Scene>) -> YaacApp {
 /// rectangles) and what it asked for.
 fn frame(ctx: &egui::Context, app: &mut YaacApp, events: Vec<Event>, t: f64) -> (Vec<(String, Rect)>, Vec<Action>) {
     ctx.enable_accesskit();
+    crate::anchors::clear(ctx);
     let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 1000.0))), events, time: Some(t), ..Default::default() };
     let mut actions = Vec::new();
     let thread = Rect::from_min_max(pos2(280.0, 40.0), pos2(1600.0, 900.0));
@@ -94,26 +95,51 @@ fn out_of_turns_says_so_in_the_docked_panel() {
 }
 
 #[test]
-fn right_click_on_the_duration_extends_the_limit() {
-    let ctx = egui::Context::default();
-    let mut app = app(&ctx, Some(Scene::BudgetTimeLimit));
-    app.ui.panel = PanelMode::Docked;
-    let mut said = Vec::new();
-    for i in 0..3 {
-        said = frame(&ctx, &mut app, vec![], f64::from(i) / 10.0).0;
+fn the_time_limit_menu_extends_the_allowance_without_resuming_by_pointer_or_keyboard() {
+    use egui::{Key, Modifiers, PointerButton};
+    let key = |key, modifiers| [true, false].into_iter().map(|pressed| Event::Key {
+        key, physical_key: None, pressed, repeat: false, modifiers,
+    }).collect::<Vec<_>>();
+
+    for opener in [0, 1, 2, 3, 4] {
+        let ctx = egui::Context::default();
+        let mut app = app(&ctx, Some(Scene::BudgetOutOfTime));
+        app.ui.panel = PanelMode::Docked;
+        crate::anchors::enable(true);
+        let root = threads::orchestrator().address();
+        assert_eq!(app.client.state.budgets[&root].allowance.wall_clock_secs, 12 * 3600);
+        let expect = 18 * 3600;
+        for i in 0..3 {
+            frame(&ctx, &mut app, vec![], f64::from(i) / 10.0);
+        }
+        let anchors = || crate::anchors::snapshot(&ctx);
+        let trigger = anchors()["agents.budget.time"].hit.unwrap();
+        assert!(!anchors().contains_key("menu.surface.agents.budget.time"));
+        if opener >= 2 {
+            // The duration is the only clickable budget caption. Pointer focus on it uses
+            // the same control as Tab, then Escape returns to that control.
+            frame(&ctx, &mut app, click(trigger.center(), PointerButton::Primary), 0.21);
+            frame(&ctx, &mut app, key(Key::Escape, Modifiers::NONE), 0.25);
+            assert!(!anchors().contains_key("menu.item.agents.budget.choice.1"));
+            assert!(ctx.memory(|m| m.focused()).is_some());
+        }
+        let open = match opener {
+            0 => click(trigger.center(), PointerButton::Primary),
+            1 => click(trigger.center(), PointerButton::Secondary),
+            2 => key(Key::F10, Modifiers::SHIFT),
+            3 => key(Key::Enter, Modifiers::NONE),
+            _ => key(Key::Space, Modifiers::NONE),
+        };
+        let (_, actions) = frame(&ctx, &mut app, open, 0.4);
+        assert!(!actions.iter().any(|a| matches!(a, Action::SetTimeLimit(..))), "opening the menu must not change the limit");
+        frame(&ctx, &mut app, vec![], 0.5);
+        let add = anchors()["menu.item.agents.budget.choice.1"].hit.unwrap();
+        let (_, actions) = if opener <= 1 {
+            frame(&ctx, &mut app, click(add.center(), PointerButton::Primary), 0.6)
+        } else {
+            frame(&ctx, &mut app, key(Key::ArrowDown, Modifiers::NONE), 0.6);
+            frame(&ctx, &mut app, key(Key::Enter, Modifiers::NONE), 0.7)
+        };
+        assert!(matches!(actions.as_slice(), [Action::SetTimeLimit(r, Some(secs))] if *r == root && *secs == expect), "opener {opener}: {actions:?}");
     }
-    let duration = *find(&said, "3 h since you acted (limit 12 h)").unwrap_or_else(|| panic!("{:?}", texts(&said)));
-    frame(&ctx, &mut app, click(duration.center(), egui::PointerButton::Secondary), 0.5);
-    said = frame(&ctx, &mut app, vec![], 0.6).0;
-    assert!(find(&said, "Extend time limit…").is_some(), "the menu opened: {:?}", texts(&said));
-    assert!(find(&said, "Remove time limit").is_some());
-    let plus4 = *said.iter().find(|(t, _)| t.starts_with("+4 h")).map(|(_, r)| r).unwrap_or_else(|| panic!("{:?}", texts(&said)));
-    let (_, actions) = frame(&ctx, &mut app, click(plus4.center(), egui::PointerButton::Primary), 0.7);
-    let root = threads::orchestrator().address();
-    assert!(
-        actions.iter().any(|a| matches!(a, Action::SetTimeLimit(r, Some(secs)) if *r == root && *secs == 16 * 3600)),
-        "+4 h on top of 12 h: {actions:?}"
-    );
-    // Not a person acting: Continue is not what it sends.
-    assert!(!actions.iter().any(|a| matches!(a, Action::ContinueBudget(_))));
 }

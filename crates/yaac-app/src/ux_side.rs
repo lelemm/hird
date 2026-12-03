@@ -433,10 +433,12 @@ fn branch_min(ui: &Ui, items: &[MetaItem]) -> f32 {
 /// priority, then the branch ellipsizes (never below six characters), then it leaves. A
 /// pull request's state words sit 4 after its link. Returns the link's box, when shown.
 #[allow(clippy::too_many_arguments, reason = "a line's place, its items and the row's state")]
-fn meta_line(ui: &Ui, p: &Palette, x0: f32, right: f32, top: f32, items: &[MetaItem], st: Interaction) -> Option<Rect> {
+fn meta_line(ui: &Ui, p: &Palette, x0: f32, right: f32, top: f32, items: &[MetaItem], st: Interaction) -> (Option<Rect>, Option<Rect>) {
     let f = row_view::fit(items, right - x0, space::S, |it| meta_width(ui, it), branch_min(ui, items));
     let mut x = x0;
     let mut pr = None;
+    let mut pr_more = None;
+    let mut count = None;
     for (it, keep) in items.iter().zip(&f.keep) {
         if !keep {
             continue;
@@ -450,12 +452,20 @@ fn meta_line(ui: &Ui, p: &Palette, x0: f32, right: f32, top: f32, items: &[MetaI
             _ => (None, meta_width(ui, it)),
         };
         let r = meta_item(ui, p, x, top, it, cut, st);
-        if matches!(it.kind, MetaKind::Pr(_)) {
-            pr = Some(r);
+        match &it.kind {
+            MetaKind::Pr(badge) => {
+                pr = Some(r);
+                count = (badge.more > 0).then_some(badge.more);
+            }
+            MetaKind::PrState { .. } if let Some(count) = count => {
+                let w = width(ui, &format!("+{count}"), font(text::CAPTION));
+                pr_more = Some(Rect::from_min_max(pos2(r.right() - w, top), pos2(r.right(), top + text::CAPTION.line)));
+            }
+            _ => {}
         }
         x += w + space::S;
     }
-    pr
+    (pr, pr_more)
 }
 
 /// The `⋯` slot of a row's first line, which also takes the pointer: an icon action's hit
@@ -487,6 +497,7 @@ pub(crate) struct RowPainted {
     pub row: Painted,
     pub more: Rect,
     pub pr: Option<Rect>,
+    pub pr_more: Option<Rect>,
     pub lead: Rect,
 }
 
@@ -555,9 +566,9 @@ pub(crate) fn view_row(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, v: &Ro
         meta_item(ui, p, a.right - w, top, t, None, st);
         right -= w + row::GAP;
     }
-    let pr = if v.meta.is_empty() { None } else { meta_line(ui, p, a.text_x, right, top, &v.meta, st) };
+    let (pr, pr_more) = meta_line(ui, p, a.text_x, right, top, &v.meta, st);
     ux::row_front(painter, p, rect, Interaction { unread: false, ..st });
-    RowPainted { row: painted(rect, rect, Some(title_r)), more, pr, lead: a.lead }
+    RowPainted { row: painted(rect, rect, Some(title_r)), more, pr, pr_more, lead: a.lead }
 }
 
 /// A two-line row with a plain caption line (an inbox dialog: title, then `deployer · devbox`).

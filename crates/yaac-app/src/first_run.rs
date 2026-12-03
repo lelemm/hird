@@ -1,123 +1,144 @@
 //! First run (screen 07), and the page shown when this window is older than the hub.
 
 use egui::{self, Margin, RichText};
-use yaac_core::attention::Mark;
 use yaac_core::settings::Page;
 
 use crate::app::{Action, YaacApp};
-use crate::theme::{self, Palette, size};
+use crate::theme::{self, size};
 use crate::widgets;
-
-fn card<R>(ui: &mut egui::Ui, p: &Palette, width: f32, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    egui::Frame::NONE
-        .fill(p.panel)
-        .corner_radius(6)
-        .inner_margin(Margin::same(18))
-        .show(ui, |ui| {
-            ui.vertical(|ui| {
-                ui.set_width(width);
-                ui.set_min_height(190.0);
-                add(ui)
-            })
-            .inner
-        })
-        .inner
-}
 
 /// The centre of a fresh install: what YAAC is, this computer's providers, and the one next
 /// step.
 pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
-    let p = app.p;
-    let v = yaac_core::first_run::first_run(&app.client.state);
+    use crate::{ux, ux_side};
+    use yaac_core::design::{first_run, icon, radius, space, text};
+    use yaac_core::design::sheet::ButtonVariant::{Primary, Quiet};
+    use yaac_core::first_run as copy;
+
+    let p = app.p.on_panel();
+    let v = copy::first_run(&app.client.state);
     if ui.input(|i| i.key_pressed(egui::Key::Enter)) && v.can_start && ui.memory(|m| m.focused().is_none()) && !crate::ux_dialog::any_open(ui.ctx()) {
         actions.push(Action::StartFirstThread);
     }
-    let avail = ui.available_size();
-    let card_w = ((avail.x - 200.0) / 3.0).clamp(200.0, 280.0);
-    let total_w = card_w * 3.0 + 2.0 * 16.0 + 3.0 * 36.0;
-    ui.add_space((avail.y * 0.16).max(24.0));
-    ui.vertical_centered(|ui| {
-        ui.label(RichText::new("YAAC").font(theme::bold(30.0)));
-        ui.add_space(6.0);
-        ui.label(RichText::new("Run your coding agents on any machine, and let them work together.").font(theme::ui(size::PROSE)).color(p.text2));
-    });
-    ui.add_space(30.0);
-    ui.horizontal(|ui| {
-        ui.add_space(((avail.x - total_w) / 2.0).max(0.0));
-        ui.spacing_mut().item_spacing.x = 16.0;
-        ui.style_mut().spacing.item_spacing.y = 6.0;
-        card(ui, &p, card_w, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(v.name.as_deref().unwrap_or("This computer")).font(theme::bold(size::SECTION)));
-                if v.hub_here {
-                    ui.label(widgets::secondary(yaac_core::settings::HUB_HERE, &p));
-                }
-            });
-            ui.add_space(8.0);
-            if v.checking {
-                ui.label(widgets::secondary("Checking what is installed…", &p));
-            }
-            for line in &v.providers {
-                ui.horizontal(|ui| {
-                    widgets::mark(ui, &p, if line.ready { Mark::Done } else { Mark::NeedsYou }, 15.0);
-                    ui.label(format!("{} · {}", line.name, line.word));
-                });
-                if let Some(h) = &line.hint {
-                    ui.horizontal(|ui| {
-                        ui.add_space(20.0);
-                        widgets::rich_inline(ui, &p, h, p.text2, size::SMALL);
-                    });
-                }
-            }
-            if !v.providers.is_empty() {
-                ui.horizontal(|ui| {
-                    ui.add_space(14.0);
-                    if widgets::plain(ui, &p, "Refresh", None).on_hover_text("Check this computer again").clicked()
-                        && let Some(t) = &v.target
-                    {
-                        actions.push(Action::RefreshProviders(t.clone(), None));
+    let room = ui.available_width();
+    let width = (room - space::L * 2.0).clamp(0.0, first_run::MAX_WIDTH);
+    let columns = if width >= first_run::GRID_MIN_WIDTH { 3.0 } else { 1.0 };
+    let plate_width = (width - space::L * (columns - 1.0)) / columns;
+    egui::ScrollArea::vertical().id_salt("first-run").show(ui, |ui| {
+        ui.add_space(space::XL);
+        ui.vertical_centered(|ui| {
+            ui.label(RichText::new(copy::TITLE).font(ux::font(text::TITLE)));
+            ui.add_space(space::S);
+            ui.label(RichText::new(copy::INTRO).font(ux::font(text::UI)).color(p.text2));
+        });
+        ui.add_space(space::XL);
+        let layout = if columns == 3.0 { egui::Layout::left_to_right(egui::Align::Min) } else { egui::Layout::top_down(egui::Align::Min) };
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            ui.add_space((room - width) / 2.0);
+            ui.with_layout(layout, |ui| {
+                ui.spacing_mut().item_spacing = egui::Vec2::splat(space::L);
+                let mut grounds = Vec::new();
+                let mut plate = |key: &str, glyph: char, title: &str, body: &mut dyn FnMut(&mut egui::Ui)| {
+                    let shape = ui.painter().add(egui::Shape::Noop);
+                    let result = egui::Frame::NONE
+                        .inner_margin(Margin::same(space::L as i8))
+                        .show(ui, |ui| {
+                            ui.vertical(|ui| {
+                                ui.set_width((plate_width - space::L * 2.0).max(0.0));
+                                ui.spacing_mut().item_spacing.y = space::S;
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = space::S;
+                                    ux::status_glyph(ui, glyph, p.text2, text::SECTION.line);
+                                    ui.label(RichText::new(title).font(ux::font(text::SECTION)));
+                                });
+                                body(ui);
+                            });
+                        });
+                    grounds.push((key.to_owned(), shape, result.response.rect));
+                };
+                let button = |ui: &mut egui::Ui, key: &str, label, variant, hint, disabled_reason: Option<&str>| {
+                    let enabled = disabled_reason.is_none();
+                    let b = ux::ButtonText { variant, label, hint };
+                    let resp = ux::button_with_id(ui, &p, &b, enabled, Some(egui::Id::unique(("firstRun", key))));
+                    ux_side::record_visible(ui, format!("firstRun.{key}"), crate::anchors::Anchor { visual: resp.rect, hit: enabled.then_some(resp.rect), text: None });
+                    match disabled_reason {
+                        Some(reason) => {
+                            let _ = resp.on_hover_text(reason);
+                            ui.label(widgets::secondary(reason, &p));
+                            false
+                        }
+                        None => resp.clicked(),
+                    }
+                };
+                plate("computer", icon::TERMINAL, v.name.as_deref().unwrap_or(copy::THIS_COMPUTER), &mut |ui| {
+                    if v.hub_here {
+                        ui.label(widgets::secondary(yaac_core::settings::HUB_HERE, &p));
+                    }
+                    if v.checking {
+                        ui.label(widgets::secondary(copy::CHECKING, &p));
+                    }
+                    for line in &v.providers {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = space::S;
+                            ux::status_glyph(ui, if line.ready { icon::CHECK } else { icon::WARNING }, if line.ready { p.done } else { p.needs }, text::UI.line);
+                            ui.label(format!("{} · {}", line.name, line.word));
+                        });
+                        if let Some(hint) = &line.hint {
+                            widgets::rich_inline(ui, &p, hint, p.text2, text::CAPTION.size);
+                        }
+                    }
+                    let refresh = ux::ButtonText { variant: Quiet, label: copy::REFRESH, hint: None };
+                    if let Some(target) = v.target.as_ref().filter(|_| !v.providers.is_empty()) {
+                        let resp = ux::button_with_id(ui, &p, &refresh, true, Some(egui::Id::unique(("firstRun", "refresh"))));
+                        ux_side::record_visible(ui, "firstRun.refresh", ux::Painted::same(resp.rect));
+                        if resp.on_hover_text(copy::REFRESH_HINT).clicked() {
+                            actions.push(Action::RefreshProviders(target.clone(), None));
+                        }
+                    }
+                    if button(ui, "start", copy::START, Primary, Some("Enter"), (!v.can_start).then_some(copy::NO_PROVIDER)) {
+                        actions.push(Action::StartFirstThread);
                     }
                 });
-            }
-            ui.add_space(8.0);
-            if v.can_start {
-                let r = widgets::primary(ui, &p, "Start a thread", Some("Enter"));
-                if r.clicked() {
-                    actions.push(Action::StartFirstThread);
+                plate("server", icon::GLOBE, copy::SERVER_TITLE, &mut |ui| {
+                    ui.label(RichText::new(copy::SERVER_INTRO).color(p.text2).font(ux::font(text::UI)));
+                    if button(ui, "addServer", copy::SERVER_ACTION, Quiet, None, None) {
+                        actions.push(Action::SettingsPage(Page::Targets));
+                        app.ui.set.ssh = Some(crate::settings::SshPanel::new(app.now(), None));
+                    }
+                });
+                plate("wsl", icon::TERMINAL, copy::WSL_TITLE, &mut |ui| {
+                    ui.label(RichText::new(copy::WSL_INTRO).color(p.text2).font(ux::font(text::UI)));
+                    if button(ui, "enableWsl", copy::WSL_ACTION, Quiet, None, (!app.host_windows).then_some(copy::WINDOWS_ONLY)) {
+                        actions.push(Action::WslOn(true));
+                        actions.push(Action::SettingsPage(Page::Targets));
+                    }
+                });
+                let bottom = grounds.iter().map(|(_, _, rect)| rect.bottom()).fold(0.0, f32::max);
+                for (key, shape, rect) in grounds {
+                    let rect = if columns == 3.0 { rect.with_max_y(bottom) } else { rect };
+                    ui.painter().set(shape, egui::Shape::rect_filled(rect, radius::CARD, p.panel));
+                    ux_side::record_visible(ui, format!("firstRun.{key}"), crate::anchors::Anchor { visual: rect, hit: None, text: None });
                 }
-            } else {
-                widgets::unavailable(ui, &p, "Start a thread", "no provider is ready yet");
-            }
+            });
         });
-        card(ui, &p, card_w, |ui| {
-            ui.label(RichText::new("Add a server").font(theme::bold(size::SECTION)));
-            ui.add_space(8.0);
-            ui.label(RichText::new("Run agents on another machine over SSH.").color(p.text2));
-            ui.add_space(12.0);
-            if widgets::plain(ui, &p, "Add server…", None).clicked() {
-                actions.push(Action::SettingsPage(Page::Targets));
-                app.ui.set.ssh = Some(crate::settings::SshPanel::new(app.now(), None));
-            }
+        ui.add_space(space::L);
+        ui.vertical_centered(|ui| {
+            ui.label(widgets::secondary(copy::FOOTER, &p));
         });
-        card(ui, &p, card_w, |ui| {
-            ui.label(RichText::new("Turn on WSL").font(theme::bold(size::SECTION)));
-            ui.add_space(8.0);
-            ui.label(RichText::new("Run agents inside a Linux distro on this PC.").color(p.text2));
-            ui.add_space(12.0);
-            if app.host_windows {
-                if widgets::plain(ui, &p, "Turn on…", None).clicked() {
-                    actions.push(Action::WslOn(true));
-                    actions.push(Action::SettingsPage(Page::Targets));
-                }
-            } else {
-                widgets::unavailable(ui, &p, "Turn on…", "Windows only");
-            }
-        });
+        ui.add_space(space::L);
     });
-    ui.add_space(26.0);
-    ui.vertical_centered(|ui| {
-        ui.label(widgets::secondary("Agents keep running when you close this window.", &p));
-    });
+}
+
+#[cfg(feature = "hub")]
+fn card<R>(ui: &mut egui::Ui, p: &crate::theme::Palette, width: f32, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    egui::Frame::NONE.fill(p.panel).corner_radius(6).inner_margin(Margin::same(18)).show(ui, |ui| {
+        ui.vertical(|ui| {
+            ui.set_width(width);
+            ui.set_min_height(190.0);
+            add(ui)
+        }).inner
+    }).inner
 }
 
 /// Where the hub runs, before any connection is made (P435): a fresh install on Windows and

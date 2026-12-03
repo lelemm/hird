@@ -4586,6 +4586,26 @@ pub(crate) mod tests {
         }
     }
 
+    #[test]
+    fn shell_first_run_keyboard_starts_a_draft_on_the_ready_local_target() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        crate::screenshot::setup(&mut app, "07");
+        crate::anchors::enable(true);
+        let frame = |app: &mut YaacApp, events| window_frame(&ctx, app, egui::RawInput { screen_rect: screen(), events, ..Default::default() });
+        for _ in 0..3 {
+            app.pump_demo();
+            frame(&mut app, vec![]);
+        }
+        assert!(app.client.state.new_threads.is_empty());
+        assert!(crate::anchors::snapshot(&ctx)["firstRun.start"].hit.is_some());
+        ctx.memory_mut(|m| m.request_focus(egui::Id::unique(("firstRun", "start"))));
+        frame(&mut app, vec![press(egui::Key::Enter, Modifiers::NONE)]);
+        assert_eq!(app.client.state.new_threads.len(), 1);
+        assert_eq!(app.client.state.new_threads[0].target.as_ref().map(|id| id.as_str()), Some("local"));
+        assert!(matches!(app.client.state.selection, yaac_core::state::Selection::NewThread(_)));
+    }
+
     /// D140: the banner's **Take over** sends `thread/takeOver` with an operation id, once;
     /// when it is answered the banner goes and the composer unlocks.
     #[test]

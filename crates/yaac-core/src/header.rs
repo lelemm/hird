@@ -1,5 +1,7 @@
 //! The thread header, its banners, and the composer's state.
 
+pub const START_STOPPED_TARGET: &str = "Start it";
+
 use serde::{Deserialize, Serialize};
 use yaac_protocol::attach::{ConnectionState, ConnectionStatus, DaemonUpdatePhase};
 use yaac_protocol::{Capability, Control, ItemBody, ReceiptReason, Support, TargetId, ThreadId, has_capability};

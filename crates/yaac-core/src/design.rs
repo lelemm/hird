@@ -272,6 +272,11 @@ pub mod menu {
 }
 
 /// The in-window Commander overlay.
+pub mod first_run {
+    pub const MAX_WIDTH: f32 = 800.0;
+    pub const GRID_MIN_WIDTH: f32 = 720.0;
+}
+
 pub mod commander {
     /// Maximum width of the palette.
     pub const WIDTH: f32 = 600.0;

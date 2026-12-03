@@ -19,7 +19,7 @@ use crate::theme::Palette;
 /// and asks for the list again; while the pointer is on it, the branch's other pull requests
 /// are listed under it, each clickable.
 #[allow(clippy::too_many_arguments, reason = "a row's link needs the row's place")]
-pub(crate) fn link(ui: &mut egui::Ui, app: &mut YaacApp, key: &ThreadKey, b: &PrBadge, rect: Rect, salt: &str, actions: &mut Vec<Action>) {
+pub(crate) fn link(ui: &mut egui::Ui, app: &mut YaacApp, key: &ThreadKey, b: &PrBadge, rect: Rect, more: Option<Rect>, salt: &str, actions: &mut Vec<Action>) {
     let p = app.p;
     let id = egui::Id::unique(("pr-link", salt, key.to_string()));
     let resp = ui.interact(rect, id, Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -79,28 +79,58 @@ pub(crate) fn link(ui: &mut egui::Ui, app: &mut YaacApp, key: &ThreadKey, b: &Pr
             app.ui.menu = None;
         }
     }
-    // The others from this branch while the pointer is on the link or on their list.
-    if !b.others.is_empty() {
+    if !b.others.is_empty() && app.ui.menu != Some(Menu::PrBadge(key.clone())) {
         let slot = (key.clone(), salt.to_owned());
         let pointer = ui.ctx().pointer_hover_pos();
-        let over_list = app.ui.pr_more.as_ref().is_some_and(|(s, r)| *s == slot && pointer.is_some_and(|pt| r.expand(4.0).contains(pt)));
-        let forced = app.ui.pr_more_force.as_ref() == Some(key);
-        if resp.hovered() || over_list || forced {
-            let r = more_list(ui.ctx(), &p, &b.others, rect, &salt_id(key, salt), actions);
-            app.ui.pr_more = Some((slot, r));
-        } else if app.ui.pr_more.as_ref().is_some_and(|(s, _)| *s == slot) {
-            app.ui.pr_more = None;
+        let existing = app.ui.pr_more.as_ref().filter(|(s, _)| *s == slot).map(|(_, r)| *r);
+        let over_list = existing.is_some_and(|r| pointer.is_some_and(|pt| r.expand(yaac_core::design::space::XS).contains(pt)));
+        let force = app.ui.pr_more_force.as_ref() == Some(key);
+        let trigger = id.with("others");
+        let keyboard_open = id.with("others-open");
+        let mut pinned = ui.data(|d| d.get_temp::<bool>(keyboard_open)).unwrap_or(false);
+        let mut on_more = false;
+        if let Some(more) = more {
+            let extra = ui.interact(more, trigger, Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            extra.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Other pull requests ({})", b.others.len())));
+            if extra.has_focus() {
+                crate::ux::focus_ring(ui.painter(), more.expand(yaac_core::design::space::HAIR * 2.0), p.focus);
+            }
+            on_more = extra.hovered();
+            if extra.clicked() {
+                pinned = !pinned;
+            }
         }
+        if pinned && ui.input(|i| i.pointer.any_pressed()) && !on_more && !over_list {
+            pinned = false;
+        }
+        let opened = force || pinned || on_more || resp.hovered() || over_list;
+        let suppressed = id.with("others-suppressed");
+        let dismissed = ui.data(|d| d.get_temp::<bool>(suppressed)).unwrap_or(false);
+        if opened && (!dismissed || pinned) {
+            let return_to = more.map_or(id, |_| trigger);
+            let (r, closed) = more_list(ui.ctx(), &p, &b.others, rect, id.with("more"), return_to, actions);
+            if closed {
+                app.ui.pr_more = None;
+                ui.data_mut(|d| d.insert_temp(suppressed, true));
+                pinned = false;
+            } else {
+                app.ui.pr_more = Some((slot, r));
+            }
+        } else {
+            if existing.is_some() {
+                app.ui.pr_more = None;
+            }
+            if !opened {
+                ui.data_mut(|d| d.remove::<bool>(suppressed));
+            }
+        }
+        ui.data_mut(|d| d.insert_temp(keyboard_open, pinned));
     }
-}
-
-fn salt_id(key: &ThreadKey, salt: &str) -> String {
-    format!("{salt}:{key}")
 }
 
 /// The `+N` list: one row per other pull request, `#n · state · checks — title`; clicking
 /// opens it. Returns the list's rectangle.
-fn more_list(ctx: &egui::Context, p: &Palette, others: &[yaac_protocol::PrSummary], link: Rect, id: &str, actions: &mut Vec<Action>) -> Rect {
+fn more_list(ctx: &egui::Context, p: &Palette, others: &[yaac_protocol::PrSummary], link: Rect, id: egui::Id, trigger: egui::Id, actions: &mut Vec<Action>) -> (Rect, bool) {
     use crate::ux_side::{Entry, MenuRow};
     use yaac_core::design::{menu, row};
     // A flat menu 280 wide (the model picker's): each title cut with "…", whole in its tooltip.
@@ -113,14 +143,17 @@ fn more_list(ctx: &egui::Context, p: &Palette, others: &[yaac_protocol::PrSummar
     entries.push(Entry::Scope("pr.others".into()));
     let size = egui::vec2(menu::WIDTH, menu::HEADER + row::ONE * others.len() as f32 + menu::PAD * 2.0);
     let at = crate::ux_side::place(ctx.content_rect(), link, size);
-    let area = egui::Area::new(egui::Id::unique(("pr-more", id))).order(egui::Order::Foreground).fixed_pos(at).show(ctx, |ui| {
-        if let Some(i) = crate::ux_side::menu_body(ui, p, egui::Id::unique(("pr-more-rows", id)), &entries, menu::WIDTH, egui::Id::unique(("pr-link-more", id))) {
+    let area = egui::Area::new(id).order(egui::Order::Foreground).fixed_pos(at).show(ctx, |ui| {
+        if let Some(i) = crate::ux_side::menu_body(ui, p, id.with("rows"), &entries, menu::WIDTH, trigger) {
             if let Some(pr) = others.get(i - 1) {
                 actions.push(Action::OpenUrl(pr.url.clone()));
+                ui.close();
+                ui.memory_mut(|m| m.request_focus(trigger));
             }
         }
+        ui.should_close()
     });
-    area.response.rect
+    (area.response.rect, area.inner)
 }
 
 // ── The Create PR modal (D120) ─────────────────────────────────────────────────────────
@@ -183,6 +216,45 @@ mod tests {
         .textures_delta
         .clear();
         acts
+    }
+
+    #[test]
+    fn alternate_pull_request_opens_by_keyboard_and_escape_returns_to_the_count() {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::tests::demo_app(&ctx);
+        crate::screenshot::setup(&mut app, "61");
+        app.ui.pr_more_force = None;
+        let key = threads::billing();
+        let badge = yaac_core::pr::badge_of(&app.client.state, &key).unwrap();
+        let trigger = egui::Id::unique(("pr-link", "test", key.to_string())).with("others");
+        let frame = |app: &mut YaacApp, keypress: Option<egui::Key>| {
+            let events = keypress.into_iter().flat_map(|key| [true, false].map(|pressed| egui::Event::Key {
+                key, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE,
+            })).collect();
+            let mut actions = Vec::new();
+            ctx.run_ui(egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0))),
+                events, ..Default::default()
+            }, |ui| {
+                crate::ux_side::note_input(ui.ctx());
+                let primary = Rect::from_min_size(egui::pos2(100.0, 100.0), egui::vec2(40.0, 16.0));
+                let more = Rect::from_min_size(egui::pos2(176.0, 100.0), egui::vec2(20.0, 16.0));
+                link(ui, app, &key, &badge, primary, Some(more), "test", &mut actions);
+            }).textures_delta.clear();
+            actions
+        };
+        frame(&mut app, None::<egui::Key>);
+        assert!(app.ui.pr_more.is_none());
+        ctx.memory_mut(|m| m.request_focus(trigger));
+        assert!(frame(&mut app, Some(egui::Key::Enter)).is_empty());
+        assert!(app.ui.pr_more.is_some());
+        assert!(frame(&mut app, Some(egui::Key::Escape)).is_empty());
+        assert!(app.ui.pr_more.is_none());
+        assert!(ctx.memory(|m| m.has_focus(trigger)));
+        frame(&mut app, Some(egui::Key::Enter));
+        let actions = frame(&mut app, Some(egui::Key::Enter));
+        assert!(matches!(actions.as_slice(), [Action::OpenUrl(url)] if url == "https://github.com/acme/platform/pull/33301"), "{actions:?}");
+        assert!(app.ui.pr_more.is_none());
     }
 
     /// Create PR by keyboard: it opens in the title; Enter there creates; the description

@@ -375,8 +375,10 @@ fn chips(ui: &mut egui::Ui, app: &mut YaacApp, d: &DraftRef, chips: &[ChipView],
     }
     if let Some(n) = app.files.notice.clone() {
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new(n).font(theme::ui(size::SMALL)).color(p.failed));
-            if widgets::icon_button(ui, &p, 12.0, "Dismiss", icons::close).clicked() {
+            use yaac_core::design::{icon, row};
+            crate::ux::status_glyph(ui, icon::ERROR, p.failed, row::ONE);
+            ui.label(widgets::secondary(n, &p));
+            if crate::ux::icon_action(ui, &p, icon::CLOSE, "Dismiss", true).clicked() {
                 app.files.notice = None;
             }
         });
@@ -428,13 +430,14 @@ fn attachment_plate(
     let caption = status.caption().or_else(|| (chip.route == ImageRoute::AsFileCannotSee).then(|| attachments::CANNOT_SEE_IMAGE.into()));
     let label_width = ux_side::width(ui, &chip.name, ux::font(text::UI));
     let track_w = if progress.is_some() { control::METER_W + space::S } else { 0.0 };
-    let caption_width = caption.as_ref().map_or(0.0, |caption| ux_side::width(ui, caption, ux::font(text::CAPTION)) + track_w);
+    let caption_width = caption.as_ref().map_or(0.0, |caption| ux_side::width(ui, caption, ux::font(text::CAPTION)) + track_w + if failed { text::CAPTION.size + space::XS } else { 0.0 });
     let choice_widths = choices.map(|choice| ux::button_size(ui, &choice.text).x);
     let choice_width = if route { choice_widths.iter().sum::<f32>() + space::XS } else { 0.0 };
     let width = (label_width.max(caption_width).max(choice_width) + chrome).ceil().min(room);
     let body_width = (width - chrome).max(1.0);
-    let caption_ink = if failed { p.failed } else { p.text2 };
-    let caption = caption.map(|caption| crate::ux_dialog::wrapped(ui, &caption, text::CAPTION, caption_ink, (body_width - track_w).max(1.0)));
+    let caption_ink = p.text2;
+    let error_w = if failed { text::CAPTION.size + space::XS } else { 0.0 };
+    let caption = caption.map(|caption| crate::ux_dialog::wrapped(ui, &caption, text::CAPTION, caption_ink, (body_width - track_w - error_w).max(1.0)));
     let detail_h = caption.as_ref().map_or(0.0, |g| g.size().y);
     let route_h = if route {
         let rows = yaac_core::shell_layout::action_rows(body_width, &choice_widths, None, None).rows.len();
@@ -477,7 +480,10 @@ fn attachment_plate(
             ui.painter().rect_filled(track, control::METER_H / 2.0, p.pressed);
             ui.painter().rect_filled(track.with_max_x(track.left() + track.width() * fraction), control::METER_H / 2.0, p.text2);
         }
-        ui.painter().galley(egui::pos2(body_left + track_w, y), caption, caption_ink);
+        if failed {
+            ux::glyph(ui.painter(), egui::pos2(body_left + text::CAPTION.size / 2.0, y + text::CAPTION.line / 2.0), text::CAPTION.size, icon::ERROR, p.failed);
+        }
+        ui.painter().galley(egui::pos2(body_left + track_w + error_w, y), caption, caption_ink);
     }
     if route {
         let at = egui::pos2(body_left, first_line_y + text::UI.line);

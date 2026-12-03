@@ -389,8 +389,13 @@ fn paint_banner(ui: &mut egui::Ui, p: &Palette, key: &ThreadKey, banner: &Banner
                 let body = crate::cards::role_label(ui, &banner.body, text::UI, p.text);
                 crate::ux_side::record_visible(ui, format!("{prefix}.body"), crate::anchors::Anchor { visual: body.rect, hit: None, text: Some(body.rect) });
                 if let Some(caption) = &banner.caption {
-                    let ink = if banner.caption_failed { p.failed } else { p.text2 };
-                    let line = crate::cards::role_label(ui, caption, text::CAPTION, ink);
+                    let line = ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = space::S;
+                        if banner.caption_failed {
+                            ux::status_glyph(ui, icon::ERROR, p.failed, text::CAPTION.line);
+                        }
+                        crate::cards::role_label(ui, caption, text::CAPTION, p.text2)
+                    }).inner;
                     crate::ux_side::record_visible(ui, format!("{prefix}.caption"), crate::anchors::Anchor { visual: line.rect, hit: None, text: Some(line.rect) });
                 }
                 if banner.buttons.is_empty() {
@@ -1090,13 +1095,15 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
             (_, 1) => "1 new message".to_owned(),
             (_, n) => format!("{n} new messages"),
         };
-        // "3 new messages (Ctrl+End)", with the key as bound now (D131).
-        let label = crate::commander::tip(app, &text, yaac_core::commands::Cmd::JumpToBottom);
+        let binding = app.ui.bindings.label(yaac_core::commands::Cmd::JumpToBottom);
         // A quiet pill (popup fill, menu shadow) centred over the transcript's bottom edge, 12
         // above the composer (spec-shell §4).
         use yaac_core::design::{control, depth, space, text as tx};
-        let g = ui.fonts_mut(|f| f.layout_no_wrap(label, theme::ui(tx::CAPTION.size), p.text));
-        let size = vec2(g.size().x + control::PAD_X * 2.0, control::HEIGHT_SMALL);
+        let font = theme::ui(tx::CAPTION.size);
+        let label = ui.fonts_mut(|f| f.layout_no_wrap(text.clone(), font.clone(), p.text));
+        let hint = (!binding.is_empty()).then(|| ui.fonts_mut(|f| f.layout_no_wrap(binding.clone(), font, p.text2)));
+        let width_hint = hint.as_ref().map_or(0.0, |g| g.size().x + space::S);
+        let size = vec2(label.size().x + width_hint + control::PAD_X * 2.0, control::HEIGHT_SMALL);
         let r = Rect::from_center_size(pos2(x0 + width / 2.0, area.bottom() + space::S - space::M - size.y / 2.0), size);
         let resp = ui.interact(r, ui.scope_id().with(("jump-to-bottom", key.to_string())), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
         let st = crate::ux::interaction(&resp);
@@ -1105,13 +1112,21 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "small positive token values")]
         let shadow = egui::epaint::Shadow { offset: [0, d.y as i8], blur: d.blur as u8, spread: 0, color: egui::Color32::from_black_alpha((alpha * 255.0) as u8) };
         ui.painter().add(shadow.as_shape(r, egui::CornerRadius::from(size.y / 2.0)));
-        let fill = if st.pressed { p.pressed } else if st.hovered { p.hover } else { p.raised };
+        let raised = p.on_raised();
+        let fill = if st.pressed { raised.pressed } else if st.hovered { raised.hover } else { raised.raised };
         ui.painter().rect_filled(r, size.y / 2.0, fill);
-        ui.painter().galley(r.center() - g.size() / 2.0, g, p.text);
+        let left = r.left() + control::PAD_X;
+        let name = crate::ux_side::put(ui.painter(), label, left, r.top(), r.height(), p.text);
+        let line = hint.map_or(name, |g| name.union(crate::ux_side::put(ui.painter(), g, name.right() + space::S, r.top(), r.height(), p.text2)));
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &text));
+        #[cfg(feature = "desktop")]
+        if !binding.is_empty() {
+            ui.ctx().accesskit_node_builder(resp.id, |node| node.set_keyboard_shortcut(binding));
+        }
         if st.focused {
             crate::ux::focus_ring(ui.painter(), r, p.focus);
         }
-        crate::anchors::record(ui.ctx(), "transcript.jump", crate::anchors::Anchor { visual: r, hit: Some(r), text: None });
+        crate::anchors::record(ui.ctx(), "transcript.jump", crate::anchors::Anchor { visual: r, hit: Some(r), text: Some(line) });
         if resp.clicked() {
             if t.history_away {
                 actions.push(Action::LatestHistory(key.clone()));
@@ -1470,10 +1485,14 @@ fn send_state(ui: &mut egui::Ui, p: &Palette, key: &ThreadKey, pending: &yaac_co
         ui.painter().galley(at, g, p.text2);
         return;
     }
-    let color = if pending.can_retry() { p.failed } else { p.text2 };
     ui.add_space(4.0);
     ui.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
-        ui.label(egui::RichText::new(note).font(theme::ui(size::SMALL + 0.5)).color(color));
+        ui.horizontal(|ui| {
+            use yaac_core::design::{icon, space, text};
+            ui.spacing_mut().item_spacing.x = space::S;
+            crate::ux::status_glyph(ui, if pending.can_retry() { icon::ERROR } else { icon::QUESTION }, if pending.can_retry() { p.failed } else { p.text2 }, text::CAPTION.line);
+            ui.label(widgets::secondary(note, p));
+        });
         ui.add_space(2.0);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if pending.can_retry() {
@@ -1524,7 +1543,7 @@ fn command_block(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, t: &Trans
     let output = fold(&cb.output, open);
     let expandable = fold(&cb.output, false).hidden > 0;
     let id = ui.scope_id().with(("command-block", anchor));
-    egui::Frame::NONE.fill(p.code_bg).corner_radius(radius::CARD)
+    let block = egui::Frame::NONE.fill(v.p.code_bg).corner_radius(radius::CARD)
         .inner_margin(Margin::symmetric(row::PAD_X as i8, space::S as i8))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -1547,7 +1566,7 @@ fn command_block(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, t: &Trans
                         widgets::icon(ui, row::ICON, |pa, c, d| icons::spinner(pa, c, d, p.running));
                     } else {
                         if let Some(badge) = cb.badge() {
-                            ui.label(egui::RichText::new(badge).font(ux::font(text::CAPTION)).color(if cb.ok() == Some(false) { p.failed } else { p.text2 }));
+                            ui.label(egui::RichText::new(badge).font(ux::font(text::CAPTION)).color(p.text2));
                         }
                         if let Some(ok) = cb.ok() {
                             ux::status_glyph(ui, if ok { icon::CHECK } else { icon::CLOSE }, if ok { p.done } else { p.failed }, control::HEIGHT);
@@ -1600,6 +1619,7 @@ fn command_block(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, t: &Trans
                 ui.label(widgets::secondary(TRUNCATED, &p));
             }
         });
+    ux_side::record_visible(ui, format!("transcript.command.{anchor}"), crate::anchors::Anchor { visual: block.response.rect, hit: None, text: None });
 }
 
 /// Monospace command and output use the same line grid.

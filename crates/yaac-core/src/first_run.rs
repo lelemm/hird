@@ -5,6 +5,23 @@ use yaac_protocol::{ProviderStatus, TargetId};
 
 use crate::state::AppState;
 
+pub const TITLE: &str = "YAAC";
+pub const INTRO: &str = "Run your coding agents on any machine, and let them work together.";
+pub const THIS_COMPUTER: &str = "This computer";
+pub const CHECKING: &str = "Checking what is installed…";
+pub const REFRESH: &str = "Refresh";
+pub const REFRESH_HINT: &str = "Check this computer again";
+pub const START: &str = "Start a thread";
+pub const NO_PROVIDER: &str = "No provider is ready yet.";
+pub const SERVER_TITLE: &str = "Add a server";
+pub const SERVER_INTRO: &str = "Run agents on another machine over SSH.";
+pub const SERVER_ACTION: &str = "Add server…";
+pub const WSL_TITLE: &str = "Turn on WSL";
+pub const WSL_INTRO: &str = "Run agents inside a Linux distro on this PC.";
+pub const WSL_ACTION: &str = "Turn on…";
+pub const WINDOWS_ONLY: &str = "Windows only";
+pub const FOOTER: &str = "Agents keep running when you close this window.";
+
 /// One provider line in the "This computer" card.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProviderLine {

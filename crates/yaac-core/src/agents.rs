@@ -482,6 +482,11 @@ pub struct TimeLimitMenu {
     pub unavailable: Option<&'static str>,
 }
 
+pub const CONTINUE: &str = "Continue";
+pub const CONTINUE_HINT: &str = "Another allowance, and the clock starts again";
+pub const ADD_HOURS: &str = "Add hours";
+pub const HOURS: &str = "Hours";
+
 /// The hours the duration's menu offers to add (P352).
 pub const TIME_LIMIT_STEPS: [u32; 4] = [1, 4, 12, 24];
 

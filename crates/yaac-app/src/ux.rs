@@ -1460,7 +1460,7 @@ pub(crate) fn control_row(ui: &Ui, p: &Palette, rect: Rect, r: &sheet::ControlRo
     out
 }
 
-fn shadow(p: &Palette, d: yaac_core::design::Shadow) -> egui::epaint::Shadow {
+pub(crate) fn shadow(p: &Palette, d: yaac_core::design::Shadow) -> egui::epaint::Shadow {
     let alpha = if p.dark { d.dark } else { d.light };
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "small positive token values")]
     egui::epaint::Shadow { offset: [0, d.y as i8], blur: d.blur as u8, spread: 0, color: Color32::from_black_alpha((alpha * 255.0) as u8) }
