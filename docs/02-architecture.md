@@ -899,7 +899,9 @@ daemon cannot enforce the newer replay boundary. The periodic sample is historic
 After restoring a backup, keep the hub disconnected and run `yaacd restore --fence` on
 the stopped target. The command takes the home writer claim and durably records a pending
 reset. Running it again before startup keeps the same request. `yaacd load` shows when the
-reset was requested or applied. Start a build that understands the fence before reconnecting
+reset was requested or applied. If the command dies while holding its startup lock, the
+next holder of the kernel claim clears that lock and reports it in `yaacd load`.
+Start a build that understands the fence before reconnecting
 the hub. If returning to a legacy reader, stop that build cleanly and verify the current
 marker before starting the legacy daemon.
 

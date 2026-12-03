@@ -84,6 +84,7 @@ interface StateFile {
   legacyJournalGap?: true;
   journalSeal?: 1;
   restoreFence?: RestoreFence;
+  restoreLockRecoveredAt?: string;
 }
 
 interface RestoreFence {
@@ -97,6 +98,7 @@ function readStopState(file: string): StateFile | undefined {
     || (state.legacyCheckpoint !== undefined && state.legacyCheckpoint !== true)
     || (state.legacyJournalGap !== undefined && state.legacyJournalGap !== true)
     || (state.journalSeal !== undefined && state.journalSeal !== 1)
+    || (state.restoreLockRecoveredAt !== undefined && (typeof state.restoreLockRecoveredAt !== "string" || !Number.isFinite(Date.parse(state.restoreLockRecoveredAt))))
     || (state.restoreFence !== undefined && (!recoveryObject(state.restoreFence)
       || typeof state.restoreFence.requestedAt !== "string" || !Number.isFinite(Date.parse(state.restoreFence.requestedAt))
       || (state.restoreFence.appliedAt === undefined ? state.clean : typeof state.restoreFence.appliedAt !== "string" || !Number.isFinite(Date.parse(state.restoreFence.appliedAt))))))) {
@@ -121,14 +123,16 @@ export function defaultHome(env: NodeJS.ProcessEnv = process.env): string {
 export function fenceRestoredHome(home: string, env: NodeJS.ProcessEnv = process.env): Promise<string> {
   const file = path.join(home, "state.json");
   if (!fs.statSync(home, { throwIfNoEntry: false })?.isDirectory()) throw new Error(`no restored state directory at ${home}`);
-  return withOfflineWriter(socketPathFor(home, env), path.join(home, "run"), () => {
+  return withOfflineWriter(socketPathFor(home, env), path.join(home, "run"), (recoveredRestoreLock) => {
     const state = readStopState(file);
     if (!state) throw new RecoveryError(file, "restore fencing requires an existing stop marker");
     if (state.stateFormat > STATE_FORMAT) throw new Error(`state format ${state.stateFormat} requires a newer yaacd`);
     const pending = state.restoreFence && !state.restoreFence.appliedAt;
-    if (!pending) {
-      const restoreFence = { requestedAt: new Date().toISOString() };
-      writeJsonAtomic(file, { stateFormat: state.stateFormat, clean: false, restoreFence } satisfies StateFile);
+    if (!pending || recoveredRestoreLock) {
+      const now = new Date().toISOString();
+      const restoreFence = pending ? state.restoreFence : { requestedAt: now };
+      const restoreLockRecoveredAt = recoveredRestoreLock ? now : state.restoreLockRecoveredAt;
+      writeJsonAtomic(file, { stateFormat: state.stateFormat, clean: false, restoreFence, restoreLockRecoveredAt } satisfies StateFile);
     }
     syncDirectory(home);
     return `restore fence pending for ${home}; start this build to replace the restored journal epochs`;
@@ -155,8 +159,11 @@ export function readLoadReport(home: string): string {
       const { requestedAt, appliedAt } = state.restoreFence;
       restore = appliedAt ? `restore fence: applied at ${appliedAt}\n` : `restore fence: pending since ${requestedAt}\n`;
     }
+    const restoreLock = fs.lstatSync(path.join(home, "run", "startup.lock"), { throwIfNoEntry: false })?.isFile();
+    if (restoreLock) restore += "restore lock: pending verification of the exclusive writer claim\n";
+    else if (state?.restoreLockRecoveredAt) restore += `restore lock: cleared after an interrupted offline fence at ${state.restoreLockRecoveredAt}\n`;
     const stopped = state?.stateFormat === STATE_FORMAT && state.clean === true
-      && error === undefined && !recoveryBytes(path.join(home, "run", "yaacd.pid"));
+      && error === undefined && !restoreLock && !recoveryBytes(path.join(home, "run", "yaacd.pid"));
     stoppedSafely = stopped && state?.legacyCheckpoint === true && state.journalSeal === 1;
     legacyJournalGap = stopped && state?.legacyJournalGap === true;
   } catch (cause) {
@@ -216,6 +223,7 @@ export class Daemon implements FrozenCoreHost {
   private readonly hubHost?: HubHost;
   private reportSealing?: (progress: SealProgress) => void;
   private restoreFence?: RestoreFence;
+  private restoreLockRecoveredAt?: string;
   private markReady!: () => void;
   /** Resolves once state is loaded and providers are probed; connections wait for it. */
   readonly ready = new Promise<void>((resolve) => {
@@ -316,12 +324,14 @@ export class Daemon implements FrozenCoreHost {
       if (state && state.stateFormat > STATE_FORMAT) {
         throw new Error(`the state in ${config.home} was written by a newer yaacd (state format ${state.stateFormat}); daemons only move forward`);
       }
-      const opening: StateFile = { stateFormat: STATE_FORMAT, clean: false, restoreFence: state?.restoreFence };
+      const restoreLockRecoveredAt = listener?.recoveredRestoreLock ? new Date().toISOString() : state?.restoreLockRecoveredAt;
+      const opening: StateFile = { stateFormat: STATE_FORMAT, clean: false, restoreFence: state?.restoreFence, restoreLockRecoveredAt };
       writeJsonAtomic(stateFile, opening);
       syncDirectory(config.home);
       meshStore = new MeshStore(config.home, persistence);
       daemon = new Daemon(config, state?.clean === true, state?.journalSeal === 1, meshStore, persistence);
       daemon.restoreFence = state?.restoreFence;
+      daemon.restoreLockRecoveredAt = restoreLockRecoveredAt;
       daemon.server = server;
       daemon.releaseWriter = listener?.release;
       daemon.reportSealing = listener?.reportSealing;
@@ -653,7 +663,7 @@ export class Daemon implements FrozenCoreHost {
       // Keep the pid file as the ownership marker until all writes are complete.
       if (!this.server || this.ownsPidFile()) {
         const stateFile = path.join(this.config.home, "state.json");
-        const state: StateFile = { stateFormat: STATE_FORMAT, clean, restoreFence: this.restoreFence };
+        const state: StateFile = { stateFormat: STATE_FORMAT, clean, restoreFence: this.restoreFence, restoreLockRecoveredAt: this.restoreLockRecoveredAt };
         if (clean) state.journalSeal = 1;
         if (clean && journals.legacyReplaySafe) state.legacyCheckpoint = true;
         if (clean && !journals.legacyReplaySafe) state.legacyJournalGap = true;

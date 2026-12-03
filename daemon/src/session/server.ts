@@ -259,53 +259,74 @@ async function claimWriter(runDir: string, waitMs: number, onSealing?: (progress
   }
 }
 
-async function withStartupLock<T>(runDir: string, fn: () => Promise<T>): Promise<T> {
+async function withStartupLock<T>(runDir: string, fn: (recoveredRestoreLock: boolean) => Promise<T>, mode: "legacy" | "home" | "restore" = "legacy"): Promise<T> {
   const lock = path.join(runDir, "startup.lock");
   const deadline = Date.now() + 10000;
+  let recoveredRestoreLock = false;
   for (;;) {
     try {
-      fs.mkdirSync(lock, { mode: 0o700 });
+      // A file tags an offline fence atomically. Legacy writers still see EEXIST. The
+      // next holder of our kernel claim knows the fence process no longer owns the home.
+      if (mode === "restore") fs.closeSync(fs.openSync(lock, "wx", 0o600));
+      else fs.mkdirSync(lock, { mode: 0o700 });
       break;
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
       try {
-        // A lock left by a process that died during start-up.
-        if (Date.now() - fs.statSync(lock).mtimeMs > 15000) fs.rmSync(lock, { recursive: true, force: true });
-      } catch {
-        /* raced with its owner */
+        const info = fs.lstatSync(lock);
+        if (info.isFile() && mode !== "legacy") {
+          // Unlink cannot remove a directory newly acquired by a legacy writer.
+          fs.unlinkSync(lock);
+          recoveredRestoreLock = true;
+          continue;
+        }
+        // A directory left by an earlier or legacy process that died during startup.
+        if (Date.now() - info.mtimeMs > 15000) fs.rmSync(lock, { recursive: true, force: true });
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code !== "ENOENT" && code !== "EISDIR") throw error;
       }
       if (Date.now() > deadline) throw new Error(`could not take the start-up lock ${lock}`);
       await new Promise((r) => setTimeout(r, 50));
     }
   }
   try {
-    return await fn();
+    return await fn(recoveredRestoreLock);
   } finally {
-    fs.rmSync(lock, { recursive: true, force: true });
+    if (mode === "restore") {
+      try {
+        fs.unlinkSync(lock);
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code !== "ENOENT" && code !== "EISDIR") throw error;
+      }
+    } else {
+      fs.rmSync(lock, { recursive: true, force: true });
+    }
   }
 }
 
 /** Serializes an offline state change against both current and pre-claim daemons. */
-export async function withOfflineWriter<T>(socket: string, runDir: string, apply: () => T): Promise<T> {
+export async function withOfflineWriter<T>(socket: string, runDir: string, apply: (recoveredRestoreLock: boolean) => T): Promise<T> {
   ensurePrivateDir(runDir);
-  return withStartupLock(runDir, async () => {
-    let claim: net.Server;
-    try {
-      claim = await claimWriter(runDir, 0);
-    } catch (error) {
-      if (!(error instanceof WriterBusy)) throw error;
-      const pid = recoveryBytes(path.join(runDir, "yaacd.pid"))?.toString("ascii").trim();
-      const owner = pid && /^\d+$/.test(pid) ? `yaacd PID ${pid}` : "a daemon taking the writer claim";
-      throw new WriterBusy(`${owner} still owns ${path.dirname(runDir)}; stop it before fencing restored state`);
-    }
-    try {
+  let claim: net.Server;
+  try {
+    claim = await claimWriter(runDir, 0);
+  } catch (error) {
+    if (!(error instanceof WriterBusy)) throw error;
+    const pid = recoveryBytes(path.join(runDir, "yaacd.pid"))?.toString("ascii").trim();
+    const owner = pid && /^\d+$/.test(pid) ? `yaacd PID ${pid}` : "a daemon taking the writer claim";
+    throw new WriterBusy(`${owner} still owns ${path.dirname(runDir)}; stop it before fencing restored state`);
+  }
+  try {
+    return await withStartupLock(runDir, async (recovered) => {
       await waitForLegacyWriter(runDir, Date.now());
       if (await isServing(socket)) throw new AlreadyServing(`a yaacd is serving on ${socket}; stop it before fencing restored state`);
-      return apply();
-    } finally {
-      await closeServer(claim);
-    }
-  });
+      return apply(recovered);
+    }, "restore");
+  } finally {
+    await closeServer(claim);
+  }
 }
 
 /**
@@ -315,7 +336,7 @@ export async function withOfflineWriter<T>(socket: string, runDir: string, apply
 export async function listenExclusive(
   socket: string, runDir: string, onConnection: (s: net.Socket) => void, waitMs = PREVIOUS_EXIT_WAIT_MS,
   onSealing?: (progress: SealProgress) => void, sealWaitMs = UPGRADE_SEAL_WAIT_MS,
-): Promise<{ server: net.Server; release: () => Promise<void>; reportSealing: (progress: SealProgress) => void }> {
+): Promise<{ server: net.Server; release: () => Promise<void>; reportSealing: (progress: SealProgress) => void; recoveredRestoreLock: boolean }> {
   const windows = process.platform === "win32";
   ensurePrivateDir(path.dirname(runDir));
   ensurePrivateDir(runDir);
@@ -325,7 +346,7 @@ export async function listenExclusive(
   // startup lock across a multi-second seal, which can outlive its stale-lock threshold.
   const claim = await claimWriter(runDir, waitMs, onSealing, sealWaitMs);
   try {
-    return await withStartupLock(runDir, async () => {
+    return await withStartupLock(runDir, async (recoveredRestoreLock) => {
       if (await isServing(socket)) throw new AlreadyServing(`a yaacd is already serving on ${socket}`);
       await waitForLegacyWriter(runDir, Date.now() + waitMs);
       if (!windows) await removeStaleSocket(socket);
@@ -337,12 +358,12 @@ export async function listenExclusive(
       try {
         if (!windows) fs.chmodSync(socket, 0o600);
         const reportSealing = publishOwner(runDir);
-        return { server, release: () => closeServer(claim), reportSealing };
+        return { server, release: () => closeServer(claim), reportSealing, recoveredRestoreLock };
       } catch (error) {
         server.close();
         throw error;
       }
-    });
+    }, "home");
   } catch (error) {
     await closeServer(claim);
     throw error;

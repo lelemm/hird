@@ -355,6 +355,43 @@ test("an offline restore fence is idempotent and resets an unchanged journal bef
   }
 });
 
+test("a killed offline restore leaves a tagged lock the next writer can clear", { skip: process.platform !== "linux" }, async (t) => {
+  const home = tmpHome();
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const stateFile = path.join(home, "state.json");
+  fs.writeFileSync(stateFile, '{"stateFormat":1,"clean":true}\n');
+  const preload = path.join(home, "kill-after-restore.mjs");
+  fs.writeFileSync(preload, `
+    import fs from 'node:fs';
+    import { syncBuiltinESMExports } from 'node:module';
+    const sync = fs.fsyncSync;
+    fs.fsyncSync = (fd) => {
+      sync(fd);
+      if (fs.readlinkSync('/proc/self/fd/' + fd) === ${JSON.stringify(home)}) process.kill(process.pid, 'SIGKILL');
+    };
+    syncBuiltinESMExports();
+  `);
+  const command = new URL("../src/main.js", import.meta.url);
+  const killed = spawnSync(process.execPath, ["--no-turbofan", "--import", preload, command.pathname, "restore", "--fence"], {
+    env: { ...process.env, YAAC_HOME: home, YAAC_SOCKET: path.join(home, "run", "yaacd.sock") }, encoding: "utf8", timeout: 30_000,
+  });
+  assert.equal(killed.signal, "SIGKILL", killed.stderr);
+  const lock = path.join(home, "run", "startup.lock");
+  assert.ok(fs.lstatSync(lock).isFile());
+  const pending = JSON.parse(fs.readFileSync(stateFile, "utf8"));
+  assert.ok(pending.restoreFence.requestedAt);
+  assert.equal(pending.clean, false);
+  assert.match(readLoadReport(home), /restore lock: pending verification/);
+  const d = await startDaemon(home);
+  try {
+    assert.equal(fs.existsSync(lock), false);
+    assert.match(readLoadReport(home), /restore lock: cleared after an interrupted offline fence/);
+    assert.match(readLoadReport(home), /restore fence: applied/);
+  } finally {
+    await d.stop("test cleanup");
+  }
+});
+
 test("either same-epoch cursor ahead of a contiguous replay head forces a fresh epoch", async (t) => {
   const home = tmpHome();
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
