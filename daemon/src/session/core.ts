@@ -82,7 +82,7 @@ import { CompactionUnconfirmed } from "../providers/types.js";
 import { ProviderRegistry, type Instance } from "../providers/registry.js";
 import { restoreGeneratedImage } from "../providers/codex/mapping.js";
 import { Emitter } from "../util/emitter.js";
-import { ensureDir, nowIso, randomId, readJson, sha256Hex, syncDirectory } from "../util/fsx.js";
+import { ensureDir, nowIso, randomId, sha256Hex, syncDirectory } from "../util/fsx.js";
 import { OUTPUT_HEAD_BYTES, Projection, applyDelta, clone, utf8Head } from "./items.js";
 import { CommandExplanations } from "./command-explanations.js";
 import { lastSeqOf, type JournalEntry, type JournalOptions } from "./journal.js";
@@ -490,13 +490,11 @@ export class Core {
       }
     });
     this.capsFile = path.join(opts.home, "discovery.json");
-    let stored: Partial<DiscoveryCaps> | undefined;
-    try {
-      stored = readJson<{ caps?: Partial<DiscoveryCaps> }>(this.capsFile)?.caps;
-    } catch {
-      stored = undefined;
+    const discovery = recoveryJson<{ caps?: Partial<DiscoveryCaps> }>(this.capsFile);
+    if (discovery !== undefined && (!recoveryObject(discovery) || (discovery.caps !== undefined && !recoveryObject(discovery.caps)))) {
+      throw new RecoveryError(this.capsFile, "invalid discovery settings");
     }
-    this.caps = { ...DEFAULT_CAPS, ...(stored ?? {}) };
+    this.caps = { ...DEFAULT_CAPS, ...discovery?.caps };
     this.forgottenFile = path.join(opts.home, "forgotten.json");
     const forgotten = recoveryJson<{ natives?: string[] }>(this.forgottenFile);
     if (forgotten !== undefined && (!recoveryObject(forgotten) || (forgotten.natives !== undefined
@@ -505,11 +503,11 @@ export class Core {
     }
     this.forgotten = new Set(forgotten?.natives);
     this.keepFile = path.join(opts.home, "keep.json");
-    try {
-      this.kept = new Set(readJson<{ threadIds?: string[] }>(this.keepFile)?.threadIds ?? []);
-    } catch {
-      this.kept = new Set();
+    const keep = recoveryJson<{ threadIds: string[] }>(this.keepFile);
+    if (keep !== undefined && (!recoveryObject(keep) || !Array.isArray(keep.threadIds) || keep.threadIds.some((id) => typeof id !== "string"))) {
+      throw new RecoveryError(this.keepFile, "invalid retained thread list");
     }
+    this.kept = new Set(keep?.threadIds);
     this.ops = new OpLog(path.join(opts.home, "ops.jsonl"), opts.persistence, undefined, !opts.cleanStart);
   }
 
@@ -567,7 +565,12 @@ export class Core {
       const dir = path.join(this.threadsDir, name);
       const file = path.join(dir, "thread.json");
       const record = recoveryJson<ThreadRecord>(file);
-      if (record === undefined) continue;
+      if (record === undefined) {
+        if (["runtime.json", "requests.json", "queue.json", "journal"].some((name) => fs.lstatSync(path.join(dir, name), { throwIfNoEntry: false }))) {
+          throw new RecoveryError(file, "thread recovery data exists without its binding record");
+        }
+        continue;
+      }
       if (!recoveryObject(record) || typeof record.id !== "string" || typeof record.instance !== "string"
         || typeof record.native !== "string" || typeof record.cwd !== "string") {
         throw new RecoveryError(file, "invalid thread record");

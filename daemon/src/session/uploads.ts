@@ -17,8 +17,9 @@ import { createHash, type Hash } from "node:crypto";
 import type { UploadBeginParams, UploadBeginResult, UploadEndResult, UploadReadResult } from "../protocol/generated/types.js";
 import { RpcError } from "../protocol/rpc.js";
 import { ReceiveWindow } from "../protocol/scheduler.js";
-import { fsyncMeasuredSync, randomId, readJson, sha256Hex, syncDirectory, writeCompleteSync } from "../util/fsx.js";
+import { fsyncMeasuredSync, randomId, sha256Hex, syncDirectory, writeCompleteSync } from "../util/fsx.js";
 import { Persistence } from "../util/persist.js";
+import { natural, recoveryJson, recoveryObject, RecoveryError } from "../util/recovery.js";
 
 export const UPLOAD_WINDOW = 256 * 1024;
 export const UPLOAD_MAX_FILE = 512 * 1024 * 1024;
@@ -112,6 +113,12 @@ export class UploadStore {
     return path.join(this.root, "blobs", sha);
   }
 
+  private blobStat(file: string): fs.Stats | undefined {
+    const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (stat && !stat.isFile()) throw new RecoveryError(file, "expected a regular upload blob");
+    return stat;
+  }
+
   private metaPath(uploadId: string): string {
     return path.join(this.root, "meta", `${uploadId}.json`);
   }
@@ -136,10 +143,10 @@ export class UploadStore {
     accept?.(uploadId);
     this.prepare();
     const blob = this.blobPath(sha256);
-    if (!fs.existsSync(blob)) {
+    if (!this.blobStat(blob)) {
       this.persistence.replaceSync(blob, "upload blob", bytes);
     }
-    if (!fs.existsSync(this.metaPath(uploadId))) {
+    if (!this.meta(uploadId)) {
       this.publishUpload(blob, { uploadId, sha256, size: bytes.length, name: sanitiseName(label), mediaType });
     }
     return { uploadId, name: label };
@@ -165,7 +172,7 @@ export class UploadStore {
       mediaType: params.mediaType ?? null,
     };
     const blob = this.blobPath(params.sha256);
-    if (fs.existsSync(blob) && fs.statSync(blob).size === params.size) {
+    if (this.blobStat(blob)?.size === params.size) {
       this.publishUpload(blob, meta);
       return { uploadId, exists: true };
     }
@@ -289,29 +296,35 @@ export class UploadStore {
 
   meta(uploadId: string): UploadMeta | null {
     if (!/^u_[A-Za-z0-9_-]+$/.test(uploadId)) return null;
-    try {
-      return readJson<UploadMeta>(this.metaPath(uploadId)) ?? null;
-    } catch {
-      return null;
-    }
+    const file = this.metaPath(uploadId);
+    const record = recoveryJson<UploadMeta>(file);
+    if (record === undefined) return null;
+    if (!recoveryObject(record) || record.uploadId !== uploadId || typeof record.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(record.sha256) ||
+      !natural(record.size) || typeof record.name !== "string" || sanitiseName(record.name) !== record.name ||
+      (record.mediaType != null && typeof record.mediaType !== "string")) throw new RecoveryError(file, "invalid upload metadata");
+    return { ...record, mediaType: record.mediaType ?? null };
   }
 
   present(uploadId: string): boolean {
     const m = this.meta(uploadId);
-    return !!m && fs.existsSync(this.blobPath(m.sha256));
+    return !!m && !!this.blobStat(this.blobPath(m.sha256));
   }
 
   read(uploadId: string, offset: number, maxBytes: number): UploadReadResult {
     const m = this.meta(uploadId);
     const blob = m ? this.blobPath(m.sha256) : null;
-    if (!m || !blob || !fs.existsSync(blob)) return { present: false };
-    const size = fs.statSync(blob).size;
+    const stat = blob ? this.blobStat(blob) : undefined;
+    if (!m || !blob || !stat) return { present: false };
+    const size = stat.size;
     const start = Math.max(0, Math.min(offset, size));
     const n = Math.max(0, Math.min(maxBytes, UPLOAD_READ_MAX, size - start));
     const buf = Buffer.alloc(n);
     const fd = fs.openSync(blob, "r");
     try {
-      fs.readSync(fd, buf, 0, n, start);
+      const opened = fs.fstatSync(fd);
+      if (opened.dev !== stat.dev || opened.ino !== stat.ino || opened.size !== size || fs.readSync(fd, buf, 0, n, start) !== n) {
+        throw new RecoveryError(blob, "upload blob changed or ended during read");
+      }
     } finally {
       fs.closeSync(fd);
     }
@@ -332,9 +345,10 @@ export class UploadStore {
     const m = this.meta(uploadId);
     if (!m) throw new RpcError("upload_not_found", `no upload ${uploadId} on this target`);
     const blob = this.blobPath(m.sha256);
-    if (!fs.existsSync(blob)) throw new RpcError("upload_not_found", `${m.name} is no longer on the target; attach it again`);
+    const stat = this.blobStat(blob);
+    if (!stat) throw new RpcError("upload_not_found", `${m.name} is no longer on the target; attach it again`);
     const existing = fs.readdirSync(dir);
-    const same = existing.find((f) => f.endsWith(`-${m.name}`) && fs.statSync(path.join(dir, f)).ino === fs.statSync(blob).ino);
+    const same = existing.find((f) => f.endsWith(`-${m.name}`) && fs.statSync(path.join(dir, f)).ino === stat.ino);
     if (same) return { path: path.join(dir, same), meta: m };
     const target = path.join(dir, `${existing.length + 1}-${m.name}`);
     try {

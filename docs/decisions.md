@@ -272,6 +272,9 @@ Codex ownership only when its bound store and the backend's live turn identity b
 Verify the binding before querying a recovered turn. Keep turns unclassified and approvals
 pending while ownership or store identity is uncertain. Scope persisted ownership to its
 verified store and deduplicate restart subscriptions on each connection.
+Treat an absent recovery file and an uncertain read separately. For Claude child pruning,
+confirm exit or PID reuse before rewriting the ledger. Keep derived index and status caches
+eligible for rebuilding.
 
 **Proposed.** Keep admitted work attached to a daemon's writer claim even after its transport
 disconnects. At shutdown, drain it and keep receiving provider events through detachment.

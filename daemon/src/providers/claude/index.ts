@@ -43,8 +43,9 @@ import type {
 import { RpcError } from "../../protocol/rpc.js";
 import { ClaudeCommands, claudeCommandLogs } from "./commands.js";
 import { Emitter } from "../../util/emitter.js";
-import { readJson, sha256Hex } from "../../util/fsx.js";
+import { sha256Hex } from "../../util/fsx.js";
 import { Persistence } from "../../util/persist.js";
+import { recoveryJson, recoveryObject, RecoveryError } from "../../util/recovery.js";
 import type {
   ExternalControl,
   ForkOptions,
@@ -514,7 +515,11 @@ export class ClaudeProvider implements HarnessProvider {
     this.persistence = options.persistence ?? new Persistence(this.log);
     fs.mkdirSync(options.stateDir, { recursive: true, mode: 0o700 });
     this.stateFile = path.join(options.stateDir, "threads.json");
-    this.settings = readJson<Record<NativeId, ThreadSettings>>(this.stateFile) ?? {};
+    const settings = recoveryJson<Record<NativeId, ThreadSettings>>(this.stateFile);
+    if (settings !== undefined && (!recoveryObject(settings) || !Object.values(settings).every(recoveryObject))) {
+      throw new RecoveryError(this.stateFile, "invalid Claude thread settings");
+    }
+    this.settings = settings ?? {};
     this.configDir = options.env.CLAUDE_CONFIG_DIR ?? path.join(options.env.HOME ?? os.homedir(), ".claude");
     this.dictation = new ClaudeDictationHost({
       sdk: () => this.sdk(),

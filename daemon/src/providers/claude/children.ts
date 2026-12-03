@@ -11,6 +11,7 @@
 import * as fs from "node:fs";
 import { execFileSync } from "node:child_process";
 import { Persistence } from "../../util/persist.js";
+import { recoveryJson, recoveryObject, RecoveryError } from "../../util/recovery.js";
 
 /** One Claude Code process yaacd started. */
 export interface ChildEntry {
@@ -28,12 +29,12 @@ export interface ChildEntry {
 /** How yaacd looks at and signals processes. Tests pass a fake process table. */
 export interface ProcessTable {
   /** The process's start time, or null when no such process is running. */
-  startTime(pid: number): string | null;
+  startTime(pid: number, verify?: boolean): string | null;
   kill(pid: number, signal: NodeJS.Signals): void;
 }
 
 /** The start time of a running process: `/proc` on Linux, `ps` elsewhere; null when it is gone. */
-export function systemStartTime(pid: number): string | null {
+export function systemStartTime(pid: number, verify = false): string | null {
   if (!Number.isInteger(pid) || pid <= 0) return null;
   if (process.platform === "linux") {
     try {
@@ -42,15 +43,21 @@ export function systemStartTime(pid: number): string | null {
       const rest = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
       // rest[0] is field 3 (state); field 22 (starttime) is rest[19]. A zombie has ended.
       if (rest[0] === "Z") return null;
-      return rest[19] ?? null;
-    } catch {
+      const started = rest[19];
+      if (verify && !started?.match(/^\d+$/)) throw new Error(`could not verify process ${pid}'s start time`);
+      return started ?? null;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (verify && code !== "ENOENT" && code !== "ESRCH") throw error;
       return null;
     }
   }
   try {
     const out = execFileSync("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 2000 }).trim();
     return out || null;
-  } catch {
+  } catch (error) {
+    const status = (error as { status?: number }).status;
+    if (verify && status !== 1) throw error;
     return null;
   }
 }
@@ -75,22 +82,25 @@ export class ChildrenFile {
    * time are returned (its orphans) and kept; the rest are dropped.
    */
   load(): ChildEntry[] {
-    let raw: unknown;
-    try {
-      raw = JSON.parse(fs.readFileSync(this.file, "utf8"));
-    } catch {
-      raw = null;
+    const saved = recoveryJson<{ children: ChildEntry[] }>(this.file);
+    if (saved === undefined) return [];
+    if (!recoveryObject(saved) || !Array.isArray(saved.children) || !saved.children.every(isEntry) ||
+      new Set(saved.children.map((entry) => entry.pid)).size !== saved.children.length) {
+      throw new RecoveryError(this.file, "invalid Claude child ownership records");
     }
-    const list = raw && typeof raw === "object" && Array.isArray((raw as { children?: unknown }).children) ? ((raw as { children: unknown[] }).children) : [];
     const alive: ChildEntry[] = [];
-    for (const e of list) {
-      if (!isEntry(e)) continue;
-      const start = this.procs.startTime(e.pid);
+    for (const e of saved.children) {
+      let start: string | null;
+      try {
+        start = this.procs.startTime(e.pid, true);
+      } catch (error) {
+        throw new RecoveryError(this.file, `could not verify Claude child PID ${e.pid}: ${(error as Error).message}`, error);
+      }
       if (start === null || start !== e.start) continue; // gone, or the pid is someone else's now
-      this.entries.set(e.pid, e);
       alive.push(e);
     }
-    this.save();
+    this.entries = new Map(alive.map((entry) => [entry.pid, entry]));
+    if (alive.length !== saved.children.length) this.save();
     return alive;
   }
 
@@ -136,5 +146,6 @@ export class ChildrenFile {
 function isEntry(e: unknown): e is ChildEntry {
   if (!e || typeof e !== "object") return false;
   const r = e as Record<string, unknown>;
-  return typeof r.pid === "number" && typeof r.start === "string" && typeof r.native === "string" && (r.turnId === null || typeof r.turnId === "string");
+  return typeof r.pid === "number" && Number.isSafeInteger(r.pid) && r.pid > 0 && typeof r.start === "string" &&
+    typeof r.native === "string" && (r.turnId === null || typeof r.turnId === "string");
 }

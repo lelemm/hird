@@ -16,8 +16,9 @@ import type {
 } from "../protocol/generated/types.js";
 import { METHODS, NOTIFICATIONS } from "../protocol/generated/constants.js";
 import { RpcError } from "../protocol/rpc.js";
-import { ensureDir, nowIso, randomId, readJson } from "../util/fsx.js";
+import { ensureDir, nowIso, randomId } from "../util/fsx.js";
 import type { Persistence } from "../util/persist.js";
+import { recoveryJson, RecoveryError } from "../util/recovery.js";
 import type { ClientLink } from "./core.js";
 import { CHANNEL_LINE_BYTES, parse, parseAnswer, parseOpen, registration, withdrawal } from "./dialog-layout.js";
 
@@ -94,6 +95,26 @@ export class Channels {
     this.persistence.replaceSync(this.file(id), "dialogs", JSON.stringify(item));
   }
 
+  private readDialog(id: string): StoredDialog | undefined {
+    const file = this.file(id);
+    const record = recoveryJson<StoredDialog>(file);
+    if (record === undefined) return;
+    if (!isObject(record)) throw new RecoveryError(file, "invalid dialog record");
+    if ("item" in record) {
+      const item = record.item;
+      if (!isObject(item) || item.requestId !== id || typeof record.integratorId !== "string" || item.requestKind !== "dialog" ||
+        typeof item.state !== "string" || !isObject(item.layout) || !isObject(item.source) || typeof item.source.channelId !== "string") {
+        throw new RecoveryError(file, "invalid dialog item");
+      }
+    } else if (typeof record.channelId !== "string" || !isObject(record.result) || typeof record.result.requestId !== "string") {
+      throw new RecoveryError(file, "invalid dialog receipt");
+    }
+    if (record.result !== undefined && (!isObject(record.result) || typeof record.result.requestId !== "string")) {
+      throw new RecoveryError(file, "invalid dialog result");
+    }
+    return record;
+  }
+
   get connected(): number {
     return this.channels.size;
   }
@@ -117,13 +138,18 @@ export class Channels {
     const files = fs.readdirSync(this.dir);
     for (const file of files) {
       if (!/^channel-[A-Za-z0-9_-]+\.json$/.test(file)) continue;
-      const info = readJson<ChannelRegisteredParams>(path.join(this.dir, file));
-      if (info) this.remember(info);
+      const name = path.join(this.dir, file);
+      const info = recoveryJson<ChannelRegisteredParams>(name);
+      if (info === undefined) continue;
+      if (!isObject(info) || info.channelId !== file.slice(0, -".json".length) || typeof info.name !== "string") {
+        throw new RecoveryError(name, "invalid integrator channel identity");
+      }
+      this.remember(info);
     }
     for (const file of files) {
       if (!/^dialog-[A-Za-z0-9_-]+\.json$/.test(file)) continue;
       const id = file.slice(0, -".json".length);
-      const stored = readJson<StoredDialog>(this.file(id));
+      const stored = this.readDialog(id);
       if (!stored) continue;
       if (!("item" in stored)) {
         const channel = this.identities.get(stored.channelId);
@@ -289,7 +315,7 @@ export class Channels {
     try {
       for (const id of outbox) {
         if (channel.sent.has(id)) continue;
-        const receipt = readJson<StoredDialog>(this.file(id));
+        const receipt = this.readDialog(id);
         if (!receipt?.result || receipt.delivered) continue;
         channel.sent.add(id);
         channel.writing = channel.writeResult(this.takeResult(id, receipt.result), (error) => {
@@ -374,7 +400,7 @@ export class Channels {
     const { requestId } = parse(withdrawal, raw);
     const id = this.scopedId(channel, requestId);
     if (this.pending.has(id)) return { state: "pending" };
-    const result = readJson<StoredDialog>(this.file(id))?.result;
+    const result = this.readDialog(id)?.result;
     if (!result) return { state: "unknown" };
     const { outcome, action, values } = this.takeResult(id, result);
     return { state: outcome, action, values };

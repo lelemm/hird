@@ -923,6 +923,9 @@ YAAC journaled turn when the bound store and live harness both confirm that iden
 Cold Codex recovery verifies the store binding and a journaled YAAC turn before probing.
 It checks the returned native thread id and joins an owned turn once per connection.
 A mismatched or unreachable backend leaves the original turn and pending requests open.
+Recovery treats a missing file as first use or an absent optional snapshot. Uncertain reads
+of authoritative files stop recovery before serving or rewriting them. Claude also requires
+verified process-exit or PID-reuse evidence before removing a child from its ledger.
 
 On shutdown the daemon closes admission, stops scheduling new deliveries and drains accepted
 operations through their outcome. It keeps provider listeners and journals active through

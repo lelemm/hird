@@ -104,9 +104,11 @@ export class ProviderRegistry {
 
   /** Reads the stored configuration and creates every instance (not yet probed). */
   load(): void {
-    const file = recoveryJson<InstancesFile>(this.file) ?? { instances: [] };
+    const recovered = recoveryJson<InstancesFile>(this.file);
+    const file = recovered === undefined ? { instances: [] } : recovered;
     if (!recoveryObject(file) || !Array.isArray(file.instances) || file.instances.some((instance) => !recoveryObject(instance) ||
-      typeof instance.id !== "string" || typeof instance.kind !== "string")) {
+      typeof instance.id !== "string" || typeof instance.kind !== "string") ||
+      (file.revisions !== undefined && (!recoveryObject(file.revisions) || Object.values(file.revisions).some((value) => !Number.isSafeInteger(value))))) {
       throw new RecoveryError(this.file, "invalid provider instance snapshot");
     }
     this.stored = file.instances ?? [];

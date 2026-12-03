@@ -4,10 +4,14 @@ import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 import { test } from "node:test";
 import { MeshStore, type MessageRecord } from "../src/mesh/store.js";
+import { ChildrenFile } from "../src/providers/claude/children.js";
+import { ClaudeProvider } from "../src/providers/claude/index.js";
+import { CodexProvider } from "../src/providers/codex/index.js";
 import { readLoadReport } from "../src/session/daemon.js";
 import { Core } from "../src/session/core.js";
 import { listenExclusive, socketPathFor, WriterBusy } from "../src/session/server.js";
 import { threadDirName } from "../src/session/thread.js";
+import { UploadStore } from "../src/session/uploads.js";
 import { writeAtomic } from "../src/util/fsx.js";
 import { recoveryBytes } from "../src/util/recovery.js";
 import { client, fakeOf, startDaemon, startThread, tmpHome, waitTurnDone } from "./helpers.js";
@@ -291,6 +295,62 @@ test("absence is distinct from short, changing and unreadable recovery data", as
   }
 });
 
+test("an unreadable Claude child ledger is never replaced by an empty ledger", async (t) => {
+  const dir = tmpHome();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, "children.json");
+  const procs = { startTime: () => "42", kill: () => assert.fail("recovery cannot signal processes") };
+  const read = () => new ChildrenFile(file, procs).load();
+  assert.deepEqual(read(), []);
+  assert.equal(fs.existsSync(file), false);
+  const record = { pid: 17, native: "thread", turnId: "turn", start: "42", at: new Date().toISOString() };
+  const original = JSON.stringify({ children: [record] });
+  fs.writeFileSync(file, original);
+  for (const failure of ["EIO", "short"] as const) {
+    await withReadFault(file, failure, async () => {
+      assert.throws(read, /cannot recover .*children\.json/);
+    });
+    assert.equal(fs.readFileSync(file, "utf8"), original);
+  }
+  for (const invalid of ["{", "null", '{"children":[{}]}']) {
+    fs.writeFileSync(file, invalid);
+    assert.throws(read, /cannot recover .*children\.json/);
+    assert.equal(fs.readFileSync(file, "utf8"), invalid);
+  }
+  fs.writeFileSync(file, original);
+  assert.deepEqual(read(), [record]);
+});
+
+test("provider and upload recovery withhold unreadable metadata", async (t) => {
+  const dir = tmpHome();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const upload = new UploadStore(dir);
+  assert.equal(upload.meta("u_absent"), null);
+  const image = upload.storeToolImage(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), "pixel.png")!;
+  const dirs = [path.join(dir, "codex"), path.join(dir, "claude")];
+  for (const cwd of dirs) fs.mkdirSync(cwd);
+  const codex = () => new CodexProvider({ config: { id: "test", kind: "codex", enabled: true, backend: "auto" }, stateDir: dirs[0]!, home: dir, env: {}, log: () => {} });
+  const claude = () => new ClaudeProvider({ executable: null, stateDir: dirs[1]!, env: {} });
+  await codex().dispose();
+  await claude().dispose();
+  const fixtures = [
+    [path.join(dirs[0]!, "codex-state.json"), '{"ownTurns":{}}', codex],
+    [path.join(dirs[1]!, "threads.json"), '{}', claude],
+    [path.join(upload.root, "meta", `${image.uploadId}.json`), JSON.stringify(upload.meta(image.uploadId)), () => upload.meta(image.uploadId)],
+  ] as const;
+  for (const [file, contents, read] of fixtures) {
+    fs.writeFileSync(file, contents);
+    for (const fault of ["EIO", "short"] as const) {
+      await withReadFault(file, fault, async () => { assert.throws(read, /cannot recover/); });
+    }
+    for (const invalid of ["{", "null"]) {
+      fs.writeFileSync(file, invalid);
+      assert.throws(read, /cannot recover/);
+      assert.equal(fs.readFileSync(file, "utf8"), invalid);
+    }
+  }
+});
+
 test("recovery refuses an unreadable mailbox and does not certify a stale pair sequence", async (t) => {
   const home = tmpHome();
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
@@ -516,7 +576,19 @@ test("existing recovery files are never treated as missing after EIO or corrupti
   fs.writeFileSync(path.join(thread, "queue.json"), "[]\n");
   fs.writeFileSync(path.join(thread, "requests.json"), "[]\n");
   fs.writeFileSync(path.join(home, "forgotten.json"), "{}\n");
+  const extra = {
+    "projects.json": { projects: [] },
+    "instances.json": { instances: [] },
+    "discovery.json": { caps: {} },
+    "keep.json": { threadIds: [] },
+    "folder-trust.json": { folders: {} },
+    "model-best-use.json": {},
+    "dialogs/channel-test.json": { channelId: "channel-test", name: "test" },
+    "dialogs/dialog-test.json": { channelId: "channel-test", result: { requestId: "finished", outcome: "cancelled" } },
+  };
+  for (const [file, contents] of Object.entries(extra)) fs.writeFileSync(path.join(home, file), JSON.stringify(contents));
   for (const file of [state, snapshot, path.join(home, "ops.jsonl"), path.join(home, "forgotten.json"),
+    ...Object.keys(extra).map((file) => path.join(home, file)),
     ...["thread.json", "runtime.json", "requests.json", "queue.json"].map((name) => path.join(thread, name)),
     meta, path.join(journal, "events.jsonl"), fallback, cursors]) {
     await t.test(path.relative(home, file), async () => {
