@@ -1,0 +1,905 @@
+//! The UX refresh's primitives for the sidebar, the strip, the title bar and the Related agents
+//! panel, beyond [`crate::ux`]: icon actions, the sidebar's and the dock's production rows (the
+//! component rows plus what a real thread carries: the lock, the fork glyph, the pull request
+//! as a bare link), the G1 group header with its menu slot, flat interactive menus, and the
+//! usage-and-hub cluster.
+//!
+//! Same rules as `ux`: every size, gap and radius from [`yaac_core::design`], every colour a
+//! [`Palette`] role, each painter takes its rect and an explicit [`Interaction`]. Forced states
+//! for the screenshot scenes come in through [`forced`], keyed by anchor id, and are OR-ed into
+//! what the response says — the same `Interaction` the state sheets force.
+
+use std::sync::{Arc, Mutex};
+
+use egui::{Color32, Galley, Painter, Pos2, Rect, Stroke, Ui, Vec2, pos2, vec2};
+use yaac_core::attention::{Mark, ThreadDisplay};
+use yaac_core::design::sheet::ButtonVariant;
+use yaac_core::row_view::{self, MetaItem, MetaKind, RowView};
+use yaac_core::design::{Interaction, control, icon, line, menu, radius, row, space, text};
+
+use crate::theme::Palette;
+use crate::ux::{self, Painted, font};
+
+// ── Forced states (screenshot scenes) ────────────────────────────────────────────────────────
+
+static FORCED: Mutex<Vec<(String, Interaction)>> = Mutex::new(Vec::new());
+
+/// Sets the states the next scene forces, by anchor id (screenshot mode only).
+pub(crate) fn set_forced(states: Vec<(String, Interaction)>) {
+    if let Ok(mut f) = FORCED.lock() {
+        *f = states;
+    }
+}
+
+/// The state forced on `id` in this scene; the default (nothing) outside screenshot mode.
+pub(crate) fn forced(id: &str) -> Interaction {
+    if !crate::anchors::enabled() {
+        return Interaction::default();
+    }
+    FORCED.lock().ok().and_then(|f| f.iter().find(|(k, _)| k == id).map(|(_, s)| *s)).unwrap_or_default()
+}
+
+/// Both states at once: each flag set in either.
+pub(crate) fn or(a: Interaction, b: Interaction) -> Interaction {
+    Interaction {
+        hovered: a.hovered || b.hovered,
+        pressed: a.pressed || b.pressed,
+        selected: a.selected || b.selected,
+        focused: a.focused || b.focused,
+        disabled: a.disabled || b.disabled,
+        multi: a.multi || b.multi,
+        unread: a.unread || b.unread,
+        open: a.open || b.open,
+        invalid: a.invalid || b.invalid,
+    }
+}
+
+/// The state of a control from its response, with the scene's forced state for `id`.
+pub(crate) fn state(resp: &egui::Response, id: &str) -> Interaction {
+    or(ux::interaction(resp), forced(id))
+}
+
+fn painted(visual: Rect, hit: Rect, text: Option<Rect>) -> Painted {
+    Painted { visual, hit, text }
+}
+
+// ── Text ─────────────────────────────────────────────────────────────────────────────────────
+
+pub(crate) fn galley(ui: &Ui, s: &str, f: egui::FontId, c: Color32) -> Arc<Galley> {
+    ui.fonts_mut(|fo| fo.layout_no_wrap(s.to_owned(), f, c))
+}
+
+pub(crate) fn width(ui: &Ui, s: &str, f: egui::FontId) -> f32 {
+    galley(ui, s, f, Color32::WHITE).size().x
+}
+
+pub(crate) fn elided(ui: &Ui, s: &str, f: &egui::FontId, c: Color32, w: f32) -> Arc<Galley> {
+    crate::widgets::elided(ui, s, f, c, w)
+}
+
+/// Draws `g` from `x`, centred in the line box that starts at `top` and is `h` high.
+pub(crate) fn put(painter: &Painter, g: Arc<Galley>, x: f32, top: f32, h: f32, c: Color32) -> Rect {
+    let r = Rect::from_min_size(pos2(x, top + (h - g.size().y) / 2.0), g.size());
+    painter.galley(r.min, g, c);
+    r
+}
+
+pub(crate) fn put_right(painter: &Painter, g: Arc<Galley>, right: f32, top: f32, h: f32, c: Color32) -> Rect {
+    let x = right - g.size().x;
+    put(painter, g, x, top, h, c)
+}
+
+const BOLD_CAPTION: yaac_core::design::Type = yaac_core::design::Type { bold: true, ..text::CAPTION };
+
+fn ink(p: &Palette, st: Interaction) -> Color32 {
+    if st.disabled { p.unavailable } else { p.text }
+}
+
+fn ink2(p: &Palette, st: Interaction) -> Color32 {
+    if st.disabled { p.unavailable } else { p.text2 }
+}
+
+/// The meta lines' glyph size.
+const META_GLYPH: f32 = text::CAPTION.size;
+
+/// The spinner in a 16 slot (its ring matches the glyphs' ink).
+const SPINNER: f32 = text::CAPTION.size;
+
+/// A thread's state mark in a 16 slot centred at `c`: a glyph of the icon table, or the
+/// spinner (in its speed's colour).
+pub(crate) fn thread_mark(painter: &Painter, p: &Palette, c: Pos2, d: &ThreadDisplay, dim: bool) {
+    let col = |m: Mark| if dim { p.unavailable } else { p.mark(m) };
+    match ux::mark_glyph(d.mark) {
+        Some(g) => {
+            ux::glyph(painter, c, row::ICON, g, col(d.mark));
+        }
+        None => crate::icons::thread_mark(painter, c, SPINNER, d, p),
+    }
+}
+
+// ── Icon actions and small controls ──────────────────────────────────────────────────────────
+
+/// An icon-only action: `row::ICON_HIT` square (or `rect`), the glyph at 16 in its centre,
+/// a hover/pressed plate, the focus ring; disabled, the glyph in the unavailable colour.
+pub(crate) fn icon_action(painter: &Painter, p: &Palette, rect: Rect, st: Interaction, code: char) -> Painted {
+    if !st.disabled {
+        let fill = if st.pressed || st.open {
+            Some(p.pressed)
+        } else if st.hovered {
+            Some(p.hover)
+        } else {
+            None
+        };
+        if let Some(f) = fill {
+            painter.rect_filled(rect, radius::CONTROL, f);
+        }
+    }
+    let c = if st.disabled {
+        p.unavailable
+    } else if st.hovered || st.pressed || st.open {
+        p.text
+    } else {
+        p.text2
+    };
+    let g = ux::glyph(painter, rect.center(), row::ICON, code, c);
+    if st.focused && !st.disabled {
+        ux::focus_ring(painter, rect, p.focus);
+    }
+    Painted { visual: g, hit: rect, text: None }
+}
+
+/// An `ICON_HIT` square whose left edge is `x`, centred in the line box at `cy`.
+pub(crate) fn icon_hit(x: f32, cy: f32) -> Rect {
+    Rect::from_min_size(pos2(x, cy - row::ICON_HIT / 2.0), Vec2::splat(row::ICON_HIT))
+}
+
+/// The wordmark: `YAAC` in the section style.
+pub(crate) fn wordmark(ui: &Ui, p: &Palette, x: f32, cy: f32) -> Rect {
+    let g = galley(ui, "YAAC", font(text::SECTION), p.text);
+    put(ui.painter(), g, x, cy - text::SECTION.line / 2.0, text::SECTION.line, p.text)
+}
+
+/// The needs-you count: the `!` mark and the number (caption bold, failed colour), in a
+/// control as wide as an icon action plus the number.
+pub(crate) fn needs_width(ui: &Ui, n: usize) -> f32 {
+    (row::ICON_HIT - row::ICON) / 2.0 + row::ICON + space::XS + width(ui, &n.to_string(), font(BOLD_CAPTION)) + (row::ICON_HIT - row::ICON) / 2.0
+}
+
+pub(crate) fn needs_count(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, n: usize) -> Painted {
+    let painter = ui.painter();
+    if st.pressed {
+        painter.rect_filled(rect, radius::CONTROL, p.pressed);
+    } else if st.hovered {
+        painter.rect_filled(rect, radius::CONTROL, p.hover);
+    }
+    let gx = rect.left() + (row::ICON_HIT - row::ICON) / 2.0;
+    ux::glyph(painter, pos2(gx + row::ICON / 2.0, rect.center().y), row::ICON, icon::NEEDS_YOU, p.failed);
+    let t = put(painter, galley(ui, &n.to_string(), font(BOLD_CAPTION), p.failed), gx + row::ICON + space::XS, rect.center().y - text::CAPTION.line / 2.0, text::CAPTION.line, p.failed);
+    if st.focused {
+        ux::focus_ring(painter, rect, p.focus);
+    }
+    Painted { visual: rect, hit: rect, text: Some(t) }
+}
+
+/// A quiet button sized to its label, `right`-aligned or from `left`.
+pub(crate) fn quiet_size(ui: &Ui, label: &str) -> Vec2 {
+    ux::button_size(ui, &ux::ButtonText { variant: ButtonVariant::Quiet, label, hint: None })
+}
+
+pub(crate) fn quiet(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, label: &str) -> Painted {
+    ux::paint_button(ui, p, rect, st, &ux::ButtonText { variant: ButtonVariant::Quiet, label, hint: None })
+}
+
+/// A small quiet button (caption text, 24 high): `Retry`.
+pub(crate) fn small_size(ui: &Ui, label: &str) -> Vec2 {
+    vec2(control::PAD_X_SMALL * 2.0 + width(ui, label, font(text::CAPTION)), control::HEIGHT_SMALL)
+}
+
+pub(crate) fn small_button(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, label: &str) -> Painted {
+    let painter = ui.painter();
+    if st.pressed {
+        painter.rect_filled(rect, radius::CONTROL, p.pressed);
+    } else if st.hovered {
+        painter.rect_filled(rect, radius::CONTROL, p.hover);
+    }
+    let t = put(painter, galley(ui, label, font(text::CAPTION), ink(p, st)), rect.left() + control::PAD_X_SMALL, rect.top(), rect.height(), ink(p, st));
+    if st.focused {
+        ux::focus_ring(painter, rect, p.focus);
+    }
+    painted(rect, rect, Some(t))
+}
+
+// ── Rows from the shared projection (yaac_core::row_view) ────────────────────────────────────
+
+fn git_color(p: &Palette, kind: &str) -> Color32 {
+    match kind {
+        "added" => p.git_added,
+        "modified" => p.git_modified,
+        "deleted" => p.git_deleted,
+        _ => p.text2,
+    }
+}
+
+/// A meta item's width as painted.
+fn meta_width(ui: &Ui, it: &MetaItem) -> f32 {
+    let f = font(text::CAPTION);
+    match &it.kind {
+        MetaKind::Provider { .. } => META_GLYPH,
+        MetaKind::Branch { name } => META_GLYPH + space::XS + width(ui, name, f),
+        MetaKind::Git { parts } => parts.iter().map(|g| width(ui, &g.text, f.clone())).sum::<f32>() + space::XS * parts.len().saturating_sub(1) as f32,
+        MetaKind::Workers { count } => META_GLYPH + space::XS + width(ui, &count.to_string(), f),
+        MetaKind::Pr(pr) => width(ui, &pr.text, font(BOLD_CAPTION)),
+        MetaKind::PrState { text: t } | MetaKind::Model { name: t } | MetaKind::Target { name: t } => width(ui, t, f),
+    }
+}
+
+/// Paints one meta item from `x` in the caption line at `top`; `room` cuts the branch.
+/// Returns its box; for a pull request, the link's own box (what takes the pointer).
+#[allow(clippy::too_many_arguments, reason = "an item, its place and the row's state")]
+fn meta_item(ui: &Ui, p: &Palette, x: f32, top: f32, it: &MetaItem, room: Option<f32>, st: Interaction) -> Rect {
+    let painter = ui.painter();
+    let f = font(text::CAPTION);
+    let h = text::CAPTION.line;
+    let mid = top + h / 2.0;
+    let c2 = ink2(p, st);
+    let start = Rect::from_min_size(pos2(x, top), vec2(0.0, h));
+    match &it.kind {
+        MetaKind::Provider { kind, name } => {
+            let c = pos2(x + META_GLYPH / 2.0, mid);
+            match kind {
+                Some(kind) => ux::provider_glyph(painter, c, META_GLYPH, kind, st.disabled, p),
+                None => crate::agents_ui::harness_mark(painter, c, META_GLYPH, None, name.as_deref(), st.disabled, p),
+            }
+            Rect::from_min_size(pos2(x, top), vec2(META_GLYPH, h))
+        }
+        MetaKind::Branch { name } => {
+            ux::glyph(painter, pos2(x + META_GLYPH / 2.0, mid), META_GLYPH, icon::BRANCH, c2);
+            let tx = x + META_GLYPH + space::XS;
+            let w = room.unwrap_or_else(|| width(ui, name, f.clone()));
+            if w > META_GLYPH {
+                start.union(put(painter, elided(ui, name, &f, c2, w), tx, top, h, c2))
+            } else {
+                Rect::from_min_size(pos2(x, top), vec2(META_GLYPH, h))
+            }
+        }
+        MetaKind::Git { parts } => {
+            let mut r = start;
+            let mut cx = x;
+            for (n, g) in parts.iter().enumerate() {
+                if n > 0 {
+                    cx += space::XS;
+                }
+                let c = if st.disabled { p.unavailable } else { git_color(p, g.kind) };
+                let b = put(painter, galley(ui, &g.text, f.clone(), c), cx, top, h, c);
+                cx = b.right();
+                r = r.union(b);
+            }
+            r
+        }
+        MetaKind::Workers { count } => {
+            ux::glyph(painter, pos2(x + META_GLYPH / 2.0, mid), META_GLYPH, icon::PEOPLE, c2);
+            start.union(put(painter, galley(ui, &count.to_string(), f, c2), x + META_GLYPH + space::XS, top, h, c2))
+        }
+        MetaKind::Pr(pr) => {
+            let c = if pr.enabled { ink(p, st) } else { p.unavailable };
+            put(painter, galley(ui, &pr.text, font(BOLD_CAPTION), c), x, top, h, c)
+        }
+        MetaKind::PrState { text: t } | MetaKind::Model { name: t } | MetaKind::Target { name: t } => put(painter, galley(ui, t, f, c2), x, top, h, c2),
+    }
+}
+
+/// The narrowest a branch may be: its glyph, the gap, six characters and `…`.
+fn branch_min(ui: &Ui, items: &[MetaItem]) -> f32 {
+    items
+        .iter()
+        .find_map(|it| match &it.kind {
+            MetaKind::Branch { name } => {
+                let short: String = name.chars().take(row_view::BRANCH_MIN_CHARS).collect();
+                Some(META_GLYPH + space::XS + width(ui, &format!("{short}…"), font(text::CAPTION)))
+            }
+            _ => None,
+        })
+        .unwrap_or(0.0)
+}
+
+/// A meta line from `x0` to `right`, fitted by [`row_view::fit`]: items leave by their drop
+/// priority, then the branch ellipsizes (never below six characters), then it leaves. A
+/// pull request's state words sit 4 after its link. Returns the link's box, when shown.
+#[allow(clippy::too_many_arguments, reason = "a line's place, its items and the row's state")]
+fn meta_line(ui: &Ui, p: &Palette, x0: f32, right: f32, top: f32, items: &[MetaItem], st: Interaction) -> Option<Rect> {
+    let f = row_view::fit(items, right - x0, space::S, |it| meta_width(ui, it), branch_min(ui, items));
+    let mut x = x0;
+    let mut pr = None;
+    for (it, keep) in items.iter().zip(&f.keep) {
+        if !keep {
+            continue;
+        }
+        if matches!(it.kind, MetaKind::PrState { .. }) && pr.is_some() {
+            // Right after its link.
+            x -= space::S - space::XS;
+        }
+        let (cut, w) = match &it.kind {
+            MetaKind::Branch { name } => (Some(width(ui, name, font(text::CAPTION)) - f.branch_cut), meta_width(ui, it) - f.branch_cut),
+            _ => (None, meta_width(ui, it)),
+        };
+        let r = meta_item(ui, p, x, top, it, cut, st);
+        if matches!(it.kind, MetaKind::Pr(_)) {
+            pr = Some(r);
+        }
+        x += w + space::S;
+    }
+    pr
+}
+
+/// The `⋯` slot of a row's first line, which also takes the pointer: an icon action's hit
+/// square centred on the glyph, inside the row.
+fn more_hit(right: f32, line_top: f32, lh: f32, rect: Rect) -> Rect {
+    let c = pos2(right - row::ICON / 2.0, line_top + lh / 2.0);
+    Rect::from_center_size(c, Vec2::splat(row::ICON_HIT - space::S)).intersect(rect)
+}
+
+/// The trailing slot of a first line: `text` at rest, `⋯` in its place on hover or focus
+/// (when `action`). Returns (slot, ⋯ hit).
+#[allow(clippy::too_many_arguments, reason = "a line's place, its text and the row's state")]
+fn trailing(ui: &Ui, p: &Palette, rect: Rect, right: f32, top: f32, h: f32, text: &str, action: bool, st: Interaction) -> (Rect, Rect) {
+    let painter = ui.painter();
+    let g = galley(ui, text, font(text::CAPTION), ink2(p, st));
+    let w = if action { g.size().x.max(row::ICON) } else { g.size().x };
+    let slot = Rect::from_min_size(pos2(right - w, top), vec2(w, h));
+    if action && (st.hovered || st.focused || st.open) && !st.disabled {
+        ux::glyph(painter, pos2(right - row::ICON / 2.0, top + h / 2.0), row::ICON, icon::MORE, if st.open { p.text } else { p.text2 });
+    } else if !text.is_empty() {
+        put_right(painter, g, right, top, h, ink2(p, st));
+    }
+    (slot, more_hit(right, top, h, rect))
+}
+
+/// What a production row drew: the row, its `⋯` hit, the pull-request link's box, its slot.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct RowPainted {
+    pub row: Painted,
+    pub more: Rect,
+    pub pr: Option<Rect>,
+    pub lead: Rect,
+}
+
+/// The display a lead mark draws (the spinner needs its speed).
+fn display_of(v: &RowView) -> ThreadDisplay {
+    ThreadDisplay { mark: v.lead.mark, attention: None, read_only: v.locked, unseen: v.unread, fast: v.lead.fast, ultrafast: v.lead.ultrafast }
+}
+
+/// A row from the shared projection: the sidebar's (48 with a meta line, 32 without; its
+/// worker count right-aligned at the end of the meta line) and the dock's (68: the state word
+/// and age, what it is doing, the meta line). Line 1: the state mark in the slot · the lock ·
+/// title (bold only while unread) · the fork glyph · the unread dot in its own slot · the
+/// mesh arrow and the state word · the trailing text (`⋯` in its place on hover or focus).
+pub(crate) fn view_row(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, v: &RowView, depth: u32) -> RowPainted {
+    let painter = ui.painter();
+    let st = Interaction { unread: v.unread || st.unread, ..st };
+    ux::row_back(painter, p, rect, st);
+    let a = ux::anatomy(rect, true, depth);
+    thread_mark(painter, p, a.lead.center(), &display_of(v), st.disabled);
+    let lh = text::ROW_TITLE.line;
+    let (slot, more) = trailing(ui, p, rect, a.right, a.line_top, lh, &v.trailing, v.menu, st);
+    let mut end = if slot.width() > 0.0 { slot.left() - row::GAP } else { a.right };
+    if let Some(s) = &v.state {
+        let c = match s.tone {
+            Some(m) if !st.disabled => p.mark(m),
+            _ => ink2(p, st),
+        };
+        end = put_right(painter, galley(ui, &s.text, font(text::CAPTION), c), end, a.line_top, lh, c).left() - space::XS;
+    }
+    if let Some(f) = v.flow {
+        let g = if f == "out" { icon::MESH_OUT } else { icon::MESH_IN };
+        ux::glyph(painter, pos2(end - META_GLYPH / 2.0, a.line_top + lh / 2.0), META_GLYPH, g, ink(p, st));
+        end -= META_GLYPH + space::XS;
+    }
+    if v.state.is_some() || v.flow.is_some() {
+        end -= row::GAP - space::XS;
+    }
+    // The unread dot (U2): its own slot, reserved on every row, so titles end at one place.
+    let dot = Rect::from_min_size(pos2(end - row::UNREAD_DOT, a.line_top + (lh - row::UNREAD_DOT) / 2.0), Vec2::splat(row::UNREAD_DOT));
+    if st.unread && !st.disabled {
+        painter.circle_filled(dot.center(), row::UNREAD_DOT / 2.0, p.unseen);
+    }
+    let mut x = a.text_x;
+    if v.locked {
+        ux::glyph(painter, pos2(x + META_GLYPH / 2.0, a.line_top + lh / 2.0), META_GLYPH, icon::LOCK, ink2(p, st));
+        x += META_GLYPH + space::XS;
+    }
+    let fork_w = if v.forked { space::XS + META_GLYPH } else { 0.0 };
+    let c = if v.quiet { ink2(p, st) } else { ink(p, st) };
+    let tf = font(if st.unread { text::ROW_TITLE } else { text::UI });
+    let title_r = put(painter, elided(ui, &v.title, &tf, c, dot.left() - row::GAP - x - fork_w), x, a.line_top, lh, c);
+    if v.forked {
+        ux::glyph(painter, pos2(title_r.right() + space::XS + META_GLYPH / 2.0, a.line_top + lh / 2.0), META_GLYPH, icon::FORK, ink2(p, st));
+    }
+    let mut top = a.line_top + lh;
+    if let Some(d) = &v.doing {
+        put(painter, elided(ui, d, &font(text::UI), ink2(p, st), a.right - a.text_x), a.text_x, top, text::UI.line, ink2(p, st));
+        top += text::UI.line;
+    }
+    let mut right = a.right;
+    if let Some(t) = &v.meta_trailing {
+        let w = meta_width(ui, t);
+        meta_item(ui, p, a.right - w, top, t, None, st);
+        right -= w + row::GAP;
+    }
+    let pr = if v.meta.is_empty() { None } else { meta_line(ui, p, a.text_x, right, top, &v.meta, st) };
+    ux::row_front(painter, p, rect, Interaction { unread: false, ..st });
+    RowPainted { row: painted(rect, rect, Some(title_r)), more, pr, lead: a.lead }
+}
+
+/// A two-line row with a plain caption line (an inbox dialog: title, then `deployer · devbox`).
+pub(crate) fn caption_row(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, mark: Mark, title: &str, caption: &str) -> Painted {
+    let painter = ui.painter();
+    ux::row_back(painter, p, rect, st);
+    let a = ux::anatomy(rect, true, 0);
+    if let Some(g) = ux::mark_glyph(mark) {
+        ux::glyph(painter, a.lead.center(), row::ICON, g, p.mark(mark));
+    }
+    let lh = text::UI.line;
+    let t = put(painter, elided(ui, title, &font(text::UI), ink(p, st), a.right - a.text_x), a.text_x, a.line_top, lh, ink(p, st));
+    put(painter, elided(ui, caption, &font(text::CAPTION), ink2(p, st), a.right - a.text_x), a.text_x, a.line_top + lh, text::CAPTION.line, ink2(p, st));
+    ux::row_front(painter, p, rect, st);
+    painted(rect, rect, Some(t))
+}
+
+/// A caption row (32): a section label in the dock (`Workers 3`), caption secondary at the
+/// content edge.
+pub(crate) fn caption_label(ui: &Ui, p: &Palette, rect: Rect, label: &str) -> Painted {
+    let a = ux::anatomy(rect, false, 0);
+    let t = put(ui.painter(), elided(ui, label, &font(text::CAPTION), p.text2, a.right - a.text_x), a.text_x, rect.top(), rect.height(), p.text2);
+    painted(rect, rect, Some(t))
+}
+
+// ── The group header (G1) ────────────────────────────────────────────────────────────────────
+
+/// A sidebar group header (G1): the name (` · n` after it while folded), a temporary
+/// project's dashed mark after it; trailing, the target (`staging · offline`), the older-daemon
+/// warning before it, and `Retry`. `⋯` takes the target's place on hover or focus when the
+/// header has a menu. The whole header toggles; an empty group has no toggle.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct GroupHead<'a> {
+    pub name: &'a str,
+    pub count: usize,
+    pub toggles: bool,
+    /// Open: its rows show (the count is then not written).
+    pub expanded: bool,
+    pub temporary: bool,
+    pub target: &'a str,
+    pub connection: Option<&'a str>,
+    pub older: bool,
+    pub retry: bool,
+    pub menu: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct HeadPainted {
+    pub whole: Painted,
+    pub retry: Option<Rect>,
+    pub more: Option<Rect>,
+}
+
+pub(crate) fn group_head(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, h: &GroupHead<'_>) -> HeadPainted {
+    let painter = ui.painter();
+    let live = h.toggles || h.menu;
+    let st = if live { st } else { Interaction { hovered: false, pressed: false, focused: false, ..st } };
+    ux::row_back(painter, p, rect, Interaction { selected: false, multi: false, ..st });
+    let a = ux::anatomy(rect, false, 0);
+    let lh = text::UI.line;
+    let cap = font(text::CAPTION);
+    let mut right = a.right;
+    let mut retry = None;
+    if h.retry {
+        let size = small_size(ui, "Retry");
+        // The text ends at the content edge; the plate reaches 8 beyond it.
+        let b = Rect::from_min_size(pos2(right + control::PAD_X_SMALL - size.x, rect.center().y - size.y / 2.0), size);
+        retry = Some(b);
+        right = b.left() + control::PAD_X_SMALL - row::GAP;
+    }
+    let show_more = h.menu && (st.hovered || st.focused || st.open);
+    let mut more = None;
+    if show_more {
+        let c = pos2(right - row::ICON / 2.0, a.line_top + lh / 2.0);
+        ux::glyph(painter, c, row::ICON, icon::MORE, if st.open { p.text } else { p.text2 });
+        more = Some(Rect::from_center_size(c, Vec2::splat(row::ICON_HIT - space::S)).intersect(rect));
+        right -= row::ICON + row::GAP;
+    } else {
+        let target = match h.connection {
+            Some(c) if !h.target.is_empty() => format!("{} · {c}", h.target),
+            Some(c) => c.to_owned(),
+            None => h.target.to_owned(),
+        };
+        if !target.is_empty() {
+            right = put_right(painter, galley(ui, &target, cap.clone(), p.text2), right, a.line_top, lh, p.text2).left() - row::GAP;
+        }
+        if h.older {
+            ux::glyph(painter, pos2(right - META_GLYPH / 2.0, a.line_top + lh / 2.0), META_GLYPH, icon::WARNING, p.needs);
+            right -= META_GLYPH + row::GAP;
+        }
+    }
+    let count = (h.toggles && !h.expanded).then(|| format!(" · {}", h.count));
+    let count_w = count.as_ref().map_or(0.0, |c| width(ui, c, cap.clone()));
+    let mark_w = if h.temporary { space::XS + META_GLYPH } else { 0.0 };
+    let nr = put(painter, elided(ui, h.name, &cap, p.text2, right - a.text_x - count_w - mark_w), a.text_x, a.line_top, lh, p.text2);
+    let mut x = nr.right();
+    if let Some(c) = count {
+        x = put(painter, galley(ui, &c, cap, p.text2), x, a.line_top, lh, p.text2).right();
+    }
+    if h.temporary {
+        crate::icons::dashed_circle(painter, pos2(x + space::XS + META_GLYPH / 2.0, a.line_top + lh / 2.0), META_GLYPH * yaac_core::design::drawn::dashed_circle::RADIUS, Stroke::new(1.0, p.text2));
+    }
+    if let Some(b) = retry {
+        small_button(ui, p, b, forced("retry"), "Retry");
+    }
+    if st.focused {
+        ux::focus_ring(painter, rect, p.focus);
+    }
+    HeadPainted { whole: painted(rect, rect, Some(nr)), retry, more }
+}
+
+// ── Menus ────────────────────────────────────────────────────────────────────────────────────
+
+/// One entry of a flat menu.
+#[derive(Clone, Debug)]
+pub(crate) enum Entry {
+    /// A group's caption header.
+    Header(String),
+    /// Between two groups with no header: space, never a rule.
+    Gap,
+    Item(MenuRow),
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct MenuRow {
+    pub label: String,
+    /// A caption at the end: a shortcut, a note.
+    pub trailing: Option<String>,
+    pub checked: bool,
+    pub disabled: bool,
+    pub danger: bool,
+    /// Why it is disabled (tooltip).
+    pub reason: Option<String>,
+    /// A two-line row: a caption under the label (a machine, an address).
+    pub detail: Option<String>,
+    /// Drawn with the hover fill: the keyboard's place in the list.
+    pub cursor: bool,
+}
+
+impl MenuRow {
+    pub(crate) fn new(label: impl Into<String>) -> Self {
+        Self { label: label.into(), ..Self::default() }
+    }
+
+    pub(crate) fn trailing(mut self, t: impl Into<String>) -> Self {
+        self.trailing = Some(t.into());
+        self
+    }
+
+    pub(crate) fn checked(mut self, on: bool) -> Self {
+        self.checked = on;
+        self
+    }
+}
+
+fn entry_h(e: &Entry) -> f32 {
+    match e {
+        Entry::Header(_) => menu::HEADER,
+        Entry::Gap => space::S,
+        Entry::Item(r) if r.detail.is_some() => row::TWO,
+        Entry::Item(_) => row::ONE,
+    }
+}
+
+/// The menu's size for these entries, at least `min_w` wide.
+pub(crate) fn menu_size(ui: &Ui, entries: &[Entry], min_w: f32) -> Vec2 {
+    let checks = entries.iter().any(|e| matches!(e, Entry::Item(r) if r.checked));
+    let w = entries
+        .iter()
+        .map(|e| match e {
+            Entry::Header(t) => row::PAD_X * 2.0 + width(ui, t, font(text::CAPTION)),
+            Entry::Gap => 0.0,
+            Entry::Item(r) => {
+                let lead = if checks { row::SLOT + row::GAP } else { 0.0 };
+                let t = r.trailing.as_ref().map_or(0.0, |t| row::GAP * 2.0 + width(ui, t, font(text::CAPTION)));
+                let d = r.detail.as_ref().map_or(0.0, |d| width(ui, d, font(text::CAPTION)));
+                row::PAD_X * 2.0 + lead + width(ui, &r.label, font(text::UI)).max(d) + t
+            }
+        })
+        .fold(min_w, f32::max);
+    let h: f32 = entries.iter().map(entry_h).sum();
+    vec2(w + menu::PAD * 2.0, h + menu::PAD * 2.0)
+}
+
+/// A flat menu laid out in `ui` (an empty frame): the popup surface, its headers and rows.
+/// Returns the index (into `entries`) of the row clicked.
+pub(crate) fn menu_body(ui: &mut Ui, p: &Palette, id: egui::Id, entries: &[Entry], min_w: f32) -> Option<usize> {
+    let size = menu_size(ui, entries, min_w);
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    ux::popup_surface(ui.painter(), p, rect);
+    let checks = entries.iter().any(|e| matches!(e, Entry::Item(r) if r.checked));
+    let inner = rect.shrink(menu::PAD);
+    let mut y = inner.top();
+    let mut picked = None;
+    for (i, e) in entries.iter().enumerate() {
+        let h = entry_h(e);
+        let r = Rect::from_min_size(pos2(inner.left(), y), vec2(inner.width(), h));
+        y += h;
+        match e {
+            Entry::Gap => {}
+            Entry::Header(t) => {
+                put(ui.painter(), galley(ui, t, font(text::CAPTION), p.text2), r.left() + row::PAD_X, r.top(), r.height(), p.text2);
+            }
+            Entry::Item(m) => {
+                let sense = if m.disabled { egui::Sense::hover() } else { egui::Sense::click() };
+                let mut resp = ui.interact(r, id.with(i), sense);
+                let mut st = ux::interaction(&resp);
+                st.disabled = m.disabled;
+                st.hovered |= m.cursor;
+                menu_row(ui, p, r, st, m, checks);
+                if let Some(why) = &m.reason {
+                    resp = resp.on_hover_text(why);
+                }
+                if resp.clicked() {
+                    picked = Some(i);
+                }
+            }
+        }
+    }
+    picked
+}
+
+/// A menu row: a check in the leading slot when chosen (the slot only when some row of the
+/// menu can be checked), the label (danger in the failed colour), a caption at the end.
+pub(crate) fn menu_row(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, m: &MenuRow, checks: bool) -> Painted {
+    let painter = ui.painter();
+    ux::row_back(painter, p, rect, st);
+    let a = ux::anatomy(rect, checks, 0);
+    if m.checked {
+        ux::glyph(painter, a.lead.center(), row::ICON, icon::CHECK, ink(p, st));
+    }
+    let lh = text::UI.line;
+    let mut end = a.right;
+    if let Some(t) = &m.trailing {
+        end = put_right(painter, galley(ui, t, font(text::CAPTION), ink2(p, st)), a.right, a.line_top, lh, ink2(p, st)).left() - row::GAP * 2.0;
+    }
+    let c = if st.disabled {
+        p.unavailable
+    } else if m.danger {
+        p.failed
+    } else {
+        p.text
+    };
+    let top = if m.detail.is_some() { a.line_top } else { rect.center().y - lh / 2.0 };
+    let t = put(painter, elided(ui, &m.label, &font(text::UI), c, end - a.text_x), a.text_x, top, lh, c);
+    if let Some(d) = &m.detail {
+        put(painter, elided(ui, d, &font(text::CAPTION), ink2(p, st), a.right - a.text_x), a.text_x, top + lh, text::CAPTION.line, ink2(p, st));
+    }
+    if st.focused && !st.disabled {
+        ux::focus_ring(painter, rect, p.focus);
+    }
+    painted(rect, rect, Some(t))
+}
+
+/// A popup with no frame of its own: [`menu_body`] paints the surface and its shadow.
+pub(crate) fn popup(popup: egui::Popup<'_>) -> egui::Popup<'_> {
+    popup.frame(egui::Frame::NONE).gap(space::XS)
+}
+
+/// A popup surface's frame for free content (the usage popover, the floating card).
+pub(crate) fn surface_frame(p: &Palette, pad: f32) -> egui::Frame {
+    let d = yaac_core::design::depth::MENU;
+    let alpha = if p.dark { d.dark } else { d.light };
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "small positive token values")]
+    let shadow = egui::epaint::Shadow { offset: [0, d.y as i8], blur: d.blur as u8, spread: 0, color: Color32::from_black_alpha((alpha * 255.0) as u8) };
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "small positive token values")]
+    let m = pad as i8;
+    egui::Frame::NONE
+        .fill(p.raised)
+        .stroke(Stroke::new(line::HAIRLINE, p.border))
+        .corner_radius(radius::CARD)
+        .shadow(shadow)
+        .inner_margin(egui::Margin::same(m))
+}
+
+// ── Usage and hub ────────────────────────────────────────────────────────────────────────────
+
+/// One provider account in the footer: its glyph and its tightest window.
+#[derive(Clone, Debug)]
+pub(crate) struct Usage<'a> {
+    pub kind: &'a str,
+    pub percent: u32,
+    pub segments: [yaac_core::limits::Segment; 5],
+    /// `100% · 53m`: shown beside the bar only from [`USAGE_TEXT_FROM`] consumed.
+    pub text: &'a str,
+    pub stale: bool,
+}
+
+/// From this share consumed, a bar has its text beside it.
+pub(crate) const USAGE_TEXT_FROM: u32 = 80;
+
+/// The usage bar: five segments in a 32 × 4 box, 2 apart.
+const SEG_W: f32 = 5.0;
+const SEG_GAP: f32 = 1.75;
+const BAR_W: f32 = SEG_W * 5.0 + SEG_GAP * 4.0;
+const BAR_H: f32 = control::METER_H;
+
+/// The hub's part of the cluster.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Hub {
+    pub reachable: bool,
+    pub up: usize,
+    pub down: usize,
+}
+
+fn usage_tone(kind: &str, p: &Palette, stale: bool) -> Color32 {
+    let c = crate::limits_ui::colour(kind, p);
+    if stale { c.gamma_multiply(0.55) } else { c }
+}
+
+/// The segments of one bar, from `left`, centred on `cy`.
+pub(crate) fn usage_bar(painter: &Painter, p: &Palette, left: f32, cy: f32, u: &Usage<'_>) -> Rect {
+    use yaac_core::limits::Segment;
+    let tone = usage_tone(u.kind, p, u.stale);
+    for (i, s) in u.segments.iter().enumerate() {
+        let r = Rect::from_min_size(pos2(left + i as f32 * (SEG_W + SEG_GAP), cy - BAR_H / 2.0), vec2(SEG_W, BAR_H));
+        let fill = match s {
+            Segment::Full => tone,
+            Segment::Partial => tone.gamma_multiply(0.45),
+            Segment::Empty => p.pressed,
+        };
+        painter.rect_filled(r, 1.0, fill);
+    }
+    Rect::from_min_size(pos2(left, cy - BAR_H / 2.0), vec2(BAR_W, BAR_H))
+}
+
+fn usage_text<'a>(u: &Usage<'a>) -> Option<&'a str> {
+    (u.percent >= USAGE_TEXT_FROM).then_some(u.text)
+}
+
+/// What the footer's cluster shows in its room, by priority, stopping before it overflows:
+/// (1) the hub mark; (2) the tightest limit's glyph and bar; (3) that bar's text, from 80 %
+/// consumed; (4) the other providers' glyph and bar; (5) the sync counts.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Plan {
+    /// Per usage entry (in the panel's order): shown.
+    pub shown: Vec<bool>,
+    /// The entry whose text is beside its bar.
+    pub text: Option<usize>,
+    pub sync: bool,
+    pub width: f32,
+}
+
+fn sync_text(hub: Hub) -> Vec<String> {
+    let mut out = vec![format!("↑{}", hub.up)];
+    if hub.down > 0 {
+        out.push(format!("↓{}", hub.down));
+    }
+    out
+}
+
+/// The plan for a cluster at most `room` wide.
+pub(crate) fn plan(ui: &Ui, usage: &[Usage<'_>], hub: Hub, room: f32) -> Plan {
+    let cap = font(text::CAPTION);
+    let unit = META_GLYPH + space::XS + BAR_W + space::S;
+    // Its content starts 8 inside the plate and ends 12 inside it (at width − 20).
+    let mut p = Plan { shown: vec![false; usage.len()], text: None, sync: false, width: control::PAD_X_SMALL + control::PAD_X + row::ICON };
+    let tight = usage.iter().enumerate().max_by_key(|(_, u)| u.percent).map(|(i, _)| i);
+    let mut order: Vec<usize> = Vec::new();
+    if let Some(t) = tight {
+        order.push(t);
+    }
+    let try_add = |p: &mut Plan, w: f32| -> bool {
+        if p.width + w <= room {
+            p.width += w;
+            true
+        } else {
+            false
+        }
+    };
+    if let Some(t) = tight {
+        if !try_add(&mut p, unit) {
+            return p;
+        }
+        p.shown[t] = true;
+        if let Some(text) = usage_text(&usage[t]) {
+            if try_add(&mut p, space::XS + width(ui, text, cap.clone())) {
+                p.text = Some(t);
+            } else {
+                return p;
+            }
+        }
+    }
+    order.extend((0..usage.len()).filter(|i| Some(*i) != tight));
+    for i in order.into_iter().skip(1) {
+        if !try_add(&mut p, unit) {
+            return p;
+        }
+        p.shown[i] = true;
+    }
+    let sync_w: f32 = sync_text(hub).iter().map(|s| space::XS + width(ui, s, cap.clone())).sum();
+    p.sync = try_add(&mut p, sync_w);
+    p
+}
+
+/// The Usage and hub button, as [`plan`] says: per provider shown its glyph and one bar (one
+/// with its text), then the hub mark and the sync counts. One control: a plate on hover and
+/// press, the ring on focus, open while its popover shows.
+pub(crate) fn usage_cluster(ui: &Ui, p: &Palette, rect: Rect, st: Interaction, usage: &[Usage<'_>], hub: Hub, plan: &Plan) -> Painted {
+    let painter = ui.painter();
+    if st.pressed || st.open {
+        painter.rect_filled(rect, radius::CONTROL, p.pressed);
+    } else if st.hovered {
+        painter.rect_filled(rect, radius::CONTROL, p.hover);
+    }
+    let cy = rect.center().y;
+    let cap = font(text::CAPTION);
+    let lh = text::CAPTION.line;
+    let mut x = rect.left() + control::PAD_X_SMALL;
+    for (i, u) in usage.iter().enumerate() {
+        if !plan.shown[i] {
+            continue;
+        }
+        ux::provider_glyph(painter, pos2(x + META_GLYPH / 2.0, cy), META_GLYPH, u.kind, u.stale, p);
+        x += META_GLYPH + space::XS;
+        usage_bar(painter, p, x, cy, u);
+        x += BAR_W;
+        if plan.text == Some(i)
+            && let Some(t) = usage_text(u)
+        {
+            x = put(painter, galley(ui, t, cap.clone(), p.failed), x + space::XS, cy - lh / 2.0, lh, p.failed).right();
+        }
+        x += space::S;
+    }
+    let hub_c = if hub.reachable { p.text2 } else { p.failed };
+    ux::glyph(painter, pos2(x + row::ICON / 2.0, cy), row::ICON, if hub.reachable { icon::CONNECTED } else { icon::DISCONNECTED }, hub_c);
+    x += row::ICON;
+    if plan.sync {
+        for s in sync_text(hub) {
+            x = put(painter, galley(ui, &s, cap.clone(), p.text2), x + space::XS, cy - lh / 2.0, lh, p.text2).right();
+        }
+    }
+    if st.focused {
+        ux::focus_ring(painter, rect, p.focus);
+    }
+    painted(rect, rect, None)
+}
+
+// ── The scrollbar of a scroll area ───────────────────────────────────────────────────────────
+
+/// The painted scrollbar of the vertical scroll area shown in `area` (its own bars hidden):
+/// the thumb in the area's rightmost 12, 4 at rest, 6 with the pointer in the gutter, 8 while
+/// dragged; dragging it scrolls (the offset wanted is kept under `key` for the area's next
+/// frame: [`take_scroll`]). Nothing while the content fits.
+pub(crate) fn scrollbar<R>(ui: &mut Ui, p: &Palette, area: Rect, out: &egui::scroll_area::ScrollAreaOutput<R>, anchor: &str) {
+    let key = egui::Id::unique(("ux-scroll-want", anchor));
+    let view = out.inner_rect.height();
+    let content = out.content_size.y;
+    if content <= view + 0.5 {
+        return;
+    }
+    let gutter = ux::gutter(area, ux::Axis::Vertical);
+    let resp = ui.interact(gutter, out.id.with("thumb"), egui::Sense::click_and_drag());
+    let max = content - view;
+    if (resp.dragged() || resp.clicked())
+        && let Some(pt) = resp.interact_pointer_pos()
+    {
+        let len = (gutter.height() * view / content).max(yaac_core::design::scroll::THUMB_MIN).min(gutter.height());
+        let frac = ((pt.y - gutter.top() - len / 2.0) / (gutter.height() - len).max(1.0)).clamp(0.0, 1.0);
+        ui.ctx().data_mut(|d| d.insert_temp(key, frac * max));
+        ui.ctx().request_repaint();
+    }
+    let mut st = state(&resp, anchor);
+    st.hovered |= resp.contains_pointer();
+    st.pressed = resp.dragged() || st.pressed;
+    let offset = if max > 0.0 { out.state.clamped_offset().y / max } else { 0.0 };
+    let painted = ux::paint_scrollbar(ui.painter(), p, area, ux::Axis::Vertical, view, content, offset, st);
+    crate::anchors::record(ui.ctx(), anchor.to_owned(), painted);
+}
+
+/// The offset the scrollbar `anchor` was dragged to, once: the scroll area applies it with
+/// `vertical_scroll_offset`.
+pub(crate) fn take_scroll(ctx: &egui::Context, anchor: &str) -> Option<f32> {
+    ctx.data_mut(|d| d.remove_temp::<f32>(egui::Id::unique(("ux-scroll-want", anchor))))
+}

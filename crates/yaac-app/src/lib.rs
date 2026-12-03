@@ -103,6 +103,7 @@ mod desktop_call;
 mod widgets;
 mod ux;
 mod ux_sheet;
+mod ux_side;
 mod anchors;
 #[cfg(feature = "wgpu")]
 mod offscreen;
