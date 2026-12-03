@@ -375,43 +375,60 @@ fn select(ui: &mut Ui, w: &mut Walk<'_>, s: &yaac_protocol::DialogSelect, draft:
     }
 }
 
-/// A radio choice as a list: rows at least 32 high, the check in the leading slot on the chosen
-/// one, the label (and a detail in caption under it) wrapping in the room there is. One Tab
-/// stop per row.
+/// The integrator's choice row, also used by request cards. Its focus/activation policy
+/// comes from the parent so a group can own one keyboard stop or expose its rows individually.
+#[allow(clippy::too_many_arguments, reason = "the choice's appearance, state and interaction")]
+pub(crate) fn choice_row(
+    ui: &mut Ui, p: &Palette, id: egui::Id, label: &str, detail: Option<&str>,
+    chosen: bool, enabled: bool, multi: bool, active: bool, sense: Sense,
+) -> (egui::Response, egui::Rect) {
+    let room = ui.available_width();
+    let left = ui.cursor().left() - row::INSET;
+    let text_x = left + row::PAD_X + row::SLOT + row::GAP;
+    let tw = (left + room + row::INSET - row::PAD_X - text_x).max(row::SLOT);
+    let c = if enabled { p.text } else { p.unavailable };
+    let lg = ux_dialog::wrapped(ui, label, text::UI, c, tw);
+    let dg = detail.map(|d| ux_dialog::wrapped(ui, d, text::CAPTION, p.text2, tw));
+    let lh = lg.size().y.max(text::UI.line);
+    let content = lh + dg.as_ref().map_or(0.0, |g| g.size().y);
+    let h = (content + row::PAD_Y * 2.0).max(if dg.is_some() { row::TWO } else { row::ONE });
+    let (alloc, _) = ui.allocate_exact_size(vec2(room, h), Sense::hover());
+    let rect = Rect::from_min_max(pos2(left, alloc.top()), pos2(alloc.right(), alloc.bottom()));
+    let resp = ui.interact(rect, id, if enabled { sense } else { Sense::hover() });
+    resp.widget_info(|| egui::WidgetInfo::selected(if multi { egui::Role::CheckBox } else { egui::Role::RadioButton }, enabled, chosen, label));
+    if let Some(detail) = detail {
+        ui.ctx().accesskit_node_builder(resp.id, |b| b.set_description(detail));
+    }
+    let mut st = ux::interaction(&resp);
+    st.disabled = !enabled;
+    st.focused |= active;
+    ux::row_back(ui.painter(), p, rect, st);
+    let top = rect.top() + row::PAD_Y;
+    if multi {
+        let center = top + text::UI.line / 2.0;
+        let hit = Rect::from_center_size(pos2(left + row::PAD_X - space::XS + row::SLOT / 2.0, center), vec2(row::SLOT, row::ONE));
+        ux::paint_checkbox(ui, p, hit, yaac_core::design::Interaction { focused: false, ..st }, chosen, "");
+    } else if chosen {
+        ux::glyph(ui.painter(), pos2(left + row::PAD_X + row::SLOT / 2.0, top + text::UI.line / 2.0), row::ICON, icon::CHECK, c);
+    }
+    let ink = Rect::from_min_size(pos2(text_x, top), lg.size());
+    ui.painter().galley(ink.min, lg, c);
+    if let Some(g) = dg {
+        ui.painter().galley(pos2(text_x, top + lh), g, p.text2);
+    }
+    ux::row_front(ui.painter(), p, rect, st);
+    (resp, ink)
+}
+
 fn choice_list(ui: &mut Ui, w: &mut Walk<'_>, s: &yaac_protocol::DialogSelect, draft: &mut DialogDraft, enabled: bool) {
     let id = s.input.id.clone();
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         for o in &s.options {
-            let room = ui.available_width();
-            // The row's fill reaches 8 into the gutter, so the slot and label keep their places.
-            let left = ui.cursor().left() - row::INSET;
-            let text_x = left + row::PAD_X + row::SLOT + row::GAP;
-            let tw = (left + room + row::INSET - row::PAD_X - text_x).max(row::SLOT);
-            let c = if enabled { w.p.text } else { w.p.unavailable };
-            let lg = ux_dialog::wrapped(ui, &o.label, text::UI, c, tw);
-            let dg = o.detail.as_ref().map(|d| ux_dialog::wrapped(ui, d, text::CAPTION, w.p.text2, tw));
-            let content = lg.size().y.max(text::UI.line) + dg.as_ref().map_or(0.0, |g| g.size().y);
-            let h = (content + row::PAD_Y * 2.0).max(if dg.is_some() { row::TWO } else { row::ONE });
-            let (alloc, _) = ui.allocate_exact_size(vec2(room, h), Sense::hover());
-            let rect = Rect::from_min_max(pos2(left, alloc.top()), pos2(alloc.right(), alloc.bottom()));
-            let resp = ui.interact(rect, ui.scope_id().with(("choice", &id, &o.value)), if enabled { Sense::click() } else { Sense::hover() });
+            let row = ui.scope_id().with(("choice", &id, &o.value));
             let chosen = draft.choice(&id) == Some(o.value.as_str());
-            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, enabled, chosen, &o.label));
+            let (resp, _) = choice_row(ui, w.p, row, &o.label, o.detail.as_deref(), chosen, enabled, false, false, Sense::click());
             w.focus.push(resp.id);
-            let mut st = ux::interaction(&resp);
-            st.disabled = !enabled;
-            ux::row_back(ui.painter(), w.p, rect, st);
-            let top = rect.top() + row::PAD_Y;
-            if chosen {
-                ux::glyph(ui.painter(), pos2(left + row::PAD_X + row::SLOT / 2.0, top + text::UI.line / 2.0), row::ICON, icon::CHECK, c);
-            }
-            let lh = lg.size().y.max(text::UI.line);
-            ui.painter().galley(pos2(text_x, top), lg, c);
-            if let Some(g) = dg {
-                ui.painter().galley(pos2(text_x, top + lh), g, w.p.text2);
-            }
-            ux::row_front(ui.painter(), w.p, rect, st);
             if enabled && resp.clicked() {
                 draft.set(&id, DraftValue::Choice(Some(o.value.clone())));
             }

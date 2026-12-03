@@ -15,7 +15,6 @@ use yaac_protocol::{
 };
 
 use crate::app::Action;
-use crate::icons;
 use crate::theme::{self, size};
 use crate::thread::View;
 use crate::ux::{self, GroupButton};
@@ -135,6 +134,8 @@ fn budget(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, text: &str, item
 
 #[allow(clippy::too_many_arguments)]
 fn request(ui: &mut egui::Ui, v: &mut View<'_>, viewing: &ThreadKey, key: &ThreadKey, t: &Transcript, item: &yaac_protocol::Item, r: &RequestItem, now: i64, actions: &mut Vec<Action>) {
+    use yaac_core::design::{row, space, text};
+
     let p = v.p;
     let may_act = v.state.may_answer(key);
     let local = t.local_answers.get(&r.request_id).map(|l| l.summary.as_str());
@@ -198,7 +199,7 @@ fn request(ui: &mut egui::Ui, v: &mut View<'_>, viewing: &ThreadKey, key: &Threa
         let title = match (&r.body, &perm) {
             (_, Some(_)) => "This agent wants to work with other agents".to_owned(),
             (RequestBody::Approval(a), _) => requests::approval_title(a).to_owned(),
-            (RequestBody::Question(_), _) => "Question".to_owned(),
+            (RequestBody::Question(_), _) => requests::QUESTION_TITLE.to_owned(),
             (RequestBody::Form(_), _) => "Form".to_owned(),
             (RequestBody::Dialog(d), _) => d.title.clone(),
             _ => "Request".to_owned(),
@@ -304,20 +305,21 @@ fn request(ui: &mut egui::Ui, v: &mut View<'_>, viewing: &ThreadKey, key: &Threa
                 }
             }
             CardState::Submitted { summary } => {
-                header_line(ui, &p, "Submitted", None);
+                header_line(ui, &p, requests::SUBMITTED_TITLE, None);
                 if let RequestBody::Dialog(d) = &r.body {
                     ui.label(egui::RichText::new(&d.title).font(theme::bold(size::UI)));
                 }
                 ui.label(format!("You chose: {summary}"));
-                ui.horizontal(|ui| {
-                    widgets::icon(ui, 14.0, |pa, c, d| icons::dashed_circle(pa, c, d * 0.4, egui::Stroke::new(1.4, p.text2)));
-                    ui.label(widgets::secondary("Sent · waiting for the agent to confirm", &p));
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = space::S;
+                    widgets::mark(ui, &p, Mark::Running, row::SLOT);
+                    role_label(ui, requests::SUBMITTED_DETAIL, text::CAPTION, p.text2);
                 });
             }
             CardState::Confirmed { summary, when } => {
-                header_line(ui, &p, "Confirmed", Some(Mark::Done));
+                header_line(ui, &p, requests::CONFIRMED_TITLE, Some(Mark::Done));
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(egui::RichText::new("Answered by you").font(theme::bold(size::UI)));
+                    ui.label(egui::RichText::new(requests::CONFIRMED_BY_YOU).font(theme::bold(size::UI)));
                     ui.label(format!("· {summary}"));
                     if let Some(w) = when {
                         ui.label(widgets::secondary(format!("· {w}"), &p));
@@ -325,27 +327,27 @@ fn request(ui: &mut egui::Ui, v: &mut View<'_>, viewing: &ThreadKey, key: &Threa
                 });
             }
             CardState::ResolvedElsewhere { text } => {
-                header_line(ui, &p, "Resolved elsewhere", None);
+                header_line(ui, &p, requests::ELSEWHERE_TITLE, None);
                 ui.label(text);
             }
             CardState::Expired => {
-                header_line(ui, &p, "Expired", Some(Mark::Failed));
+                header_line(ui, &p, requests::EXPIRED_TITLE, Some(Mark::Failed));
                 match &r.body {
                     RequestBody::Dialog(d) => ui.label(format!("{} · withdrawn by {}.", d.title, d.source.name)),
-                    _ => ui.label("No longer needed · the turn ended before this was answered."),
+                    _ => ui.label(requests::EXPIRED_DETAIL),
                 };
             }
             CardState::OutcomeUnknown => {
                 ui.horizontal(|ui| {
                     widgets::icon(ui, yaac_core::design::row::SLOT, |pa, c, d| { crate::ux::glyph(pa, c, d, yaac_core::design::icon::QUESTION, p.text2); });
-                    ui.label(egui::RichText::new("Outcome unknown").font(crate::ux::font(yaac_core::design::text::ROW_TITLE)));
+                    ui.label(egui::RichText::new(requests::UNKNOWN_TITLE).font(crate::ux::font(yaac_core::design::text::ROW_TITLE)));
                 });
-                ui.label("YAAC lost contact while sending your answer. It may or may not have arrived.");
+                ui.label(requests::UNKNOWN_DETAIL);
                 ui.add_space(4.0);
-                if crate::ux::button(ui, &p, &crate::ux::ButtonText { variant: yaac_core::design::sheet::ButtonVariant::Quiet, label: "Check latest status", hint: None }, true).clicked() {
+                if crate::ux::button(ui, &p, &crate::ux::ButtonText { variant: yaac_core::design::sheet::ButtonVariant::Quiet, label: requests::UNKNOWN_CHECK, hint: None }, true).clicked() {
                     actions.push(Action::CheckLatest(key.clone()));
                 }
-                ui.label(widgets::secondary("Your answer will not be sent again.", &p));
+                ui.label(widgets::secondary(requests::UNKNOWN_NO_RETRY, &p));
             }
             CardState::Other(s) => {
                 header_line(ui, &p, s, None);
