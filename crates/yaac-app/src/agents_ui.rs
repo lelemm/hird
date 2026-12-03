@@ -440,7 +440,7 @@ pub(crate) fn agent_row_at(ui: &mut egui::Ui, app: &mut YaacApp, row: &AgentRow,
     let sense = if row.is_self || link.is_none() { Sense::hover() } else { Sense::click() };
     let id_part = link.as_ref().map_or_else(|| row.title.clone(), ToString::to_string);
     let resp = ui.interact(rect, egui::Id::unique(("agent-row", salt, id_part.as_str())), sense);
-    let menu_open = link.as_ref().is_some_and(|k| app.ui.menu == Some(Menu::Context(k.clone())));
+    let menu_open = link.as_ref().is_some_and(|k| app.ui.menu == Some(Menu::Context(k.clone()))) && ux_side::holds_menu(salt);
     let anchor = format!("agents.row.{id_part}");
     let mut st = ux_side::state(&resp, &anchor);
     if link.is_none() || row.is_self {
@@ -468,11 +468,12 @@ pub(crate) fn agent_row_at(ui: &mut egui::Ui, app: &mut YaacApp, row: &AgentRow,
             let more = ui.interact(painted.more, egui::Id::unique(("agent-more", salt, k.to_string())), Sense::click());
             if more.clicked() {
                 ux_side::set_menu_anchor(ui.ctx(), painted.more);
+                ux_side::set_menu_owner(Some(salt));
                 app.ui.toggle_menu(Menu::Context(k.clone()));
             } else if resp.clicked() {
                 actions.push(Action::Open(k.clone()));
             }
-            crate::sidebar::row_menu(ui, app, k, &resp, now, "sidebar.thread", actions);
+            crate::sidebar::row_menu(ui, app, k, &resp, now, "sidebar.thread", salt, actions);
         }
     }
     resp

@@ -1455,10 +1455,12 @@ fn control_row(ui: &mut egui::Ui, app: &mut YaacApp, row: &ControlRow, target: &
                     }
                     if let Some(f) = &footer {
                         ui.add_space(space::XS);
-                        ui.horizontal(|ui| {
+                        let line = ui.horizontal(|ui| {
                             ui.add_space(yaac_core::design::row::PAD_X);
-                            ui.label(widgets::secondary(f, &p));
+                            ui.label(widgets::secondary(f, &p)).rect
                         });
+                        // A passive caption: where the list was read from.
+                        crate::anchors::record(ui.ctx(), "menu.footer.composer.model.source", crate::anchors::Anchor { visual: line.response.rect, hit: None, text: Some(line.inner) });
                         ui.add_space(space::XS);
                     }
                     scope.finish(ui);

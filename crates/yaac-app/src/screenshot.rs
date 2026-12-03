@@ -433,7 +433,10 @@ fn setup(app: &mut YaacApp, id: &str) {
         "08@mode" => app.ui.menu = Some(Menu::Mode),
         "101@agents" => app.ui.menu = Some(Menu::Agents),
         // CI integration's row menu in the docked panel and in the floating card.
-        "02@dock-menu" | "28@card-menu" => app.ui.menu = Some(Menu::Context(threads::ci())),
+        "02@dock-menu" | "28@card-menu" => {
+            crate::ux_side::set_menu_owner(Some(if variant == "02@dock-menu" { "dock" } else { "card" }));
+            app.ui.menu = Some(Menu::Context(threads::ci()));
+        }
         // The Usage and hub popover open.
         "36@usage" => app.ui.limits_tip_force = Some("usage".into()),
         _ => {}
@@ -455,6 +458,7 @@ fn setup_scene(app: &mut YaacApp, id: &str) {
         app.pump_demo();
     };
     crate::ux_side::set_forced(Vec::new());
+    crate::ux_side::set_menu_owner(None);
     app.ui.ux_sheet = id.strip_prefix("ux-states-").map(str::to_owned);
     if app.ui.ux_sheet.is_some() {
         return;

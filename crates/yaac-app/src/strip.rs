@@ -108,7 +108,7 @@ pub(crate) fn show(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMap, now
                     if resp.clicked() {
                         actions.push(if r.display.attention.is_some() { Action::OpenRequest(r.key.clone()) } else { Action::Open(r.key.clone()) });
                     }
-                    crate::sidebar::row_menu(ui, app, &r.key, &resp, now, "sidebar.thread", actions);
+                    crate::sidebar::row_menu(ui, app, &r.key, &resp, now, "sidebar.thread", "strip", actions);
                 }
             }
         });

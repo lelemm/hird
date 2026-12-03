@@ -31,6 +31,34 @@ pub(crate) fn set_forced(states: Vec<(String, Interaction)>) {
     }
 }
 
+static MENU_OWNER: Mutex<Option<String>> = Mutex::new(None);
+
+/// Which surface opened the thread's row menu (`app.ui.menu` names the thread, and its row can
+/// be on screen in the sidebar, the strip, the dock and the card at once): only that one shows
+/// it. `None` clears it; the first surface to draw the open menu then takes it.
+pub(crate) fn set_menu_owner(salt: Option<&str>) {
+    if let Ok(mut o) = MENU_OWNER.lock() {
+        *o = salt.map(str::to_owned);
+    }
+}
+
+/// Whether `salt`'s row shows the open row menu (claiming it when nobody has).
+pub(crate) fn owns_menu(salt: &str) -> bool {
+    let Ok(mut o) = MENU_OWNER.lock() else { return true };
+    match o.as_deref() {
+        Some(s) => s == salt,
+        None => {
+            *o = Some(salt.to_owned());
+            true
+        }
+    }
+}
+
+/// Whether `salt` holds the open row menu (without claiming it).
+pub(crate) fn holds_menu(salt: &str) -> bool {
+    MENU_OWNER.lock().map_or(true, |o| o.as_deref().is_none_or(|s| s == salt))
+}
+
 /// The state forced on `id` in this scene; the default (nothing) outside screenshot mode.
 pub(crate) fn forced(id: &str) -> Interaction {
     if !crate::anchors::enabled() {

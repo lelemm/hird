@@ -515,14 +515,18 @@ pub(crate) fn menu_action_id(a: MenuAction) -> String {
 /// (the row then keeps its hover colour, D108).
 /// `scope` names it for the anchors (`sidebar.thread` wherever a thread row opens it: the
 /// sidebar, the strip, the dock, the card).
-pub(crate) fn row_menu(ui: &egui::Ui, app: &mut YaacApp, key: &yaac_core::ThreadKey, resp: &egui::Response, now: i64, scope: &str, actions: &mut Vec<Action>) -> bool {
+/// `salt` names the surface the row is on (`side`, `strip`, `dock`, `card`): only the one that
+/// opened the menu shows it.
+#[allow(clippy::too_many_arguments, reason = "a row's menu needs the row and its surface")]
+pub(crate) fn row_menu(ui: &egui::Ui, app: &mut YaacApp, key: &yaac_core::ThreadKey, resp: &egui::Response, now: i64, scope: &str, salt: &str, actions: &mut Vec<Action>) -> bool {
     let shift_f10 = resp.has_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::F10));
     if resp.secondary_clicked() || shift_f10 {
         ux_side::set_menu_anchor(ui.ctx(), ux_side::opened_at(resp));
+        ux_side::set_menu_owner(Some(salt));
         app.ui.menu = Some(Menu::Context(key.clone()));
     }
     let mut open = app.ui.menu == Some(Menu::Context(key.clone()));
-    if !open {
+    if !open || !ux_side::owns_menu(salt) {
         return false;
     }
     let p = app.p;
@@ -533,13 +537,14 @@ pub(crate) fn row_menu(ui: &egui::Ui, app: &mut YaacApp, key: &yaac_core::Thread
         .open_bool(&mut open)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
         .show(|ui| {
-            picked = ux_side::menu_body(ui, &p, egui::Id::unique(("thread-menu", key.to_string())), &entries, 200.0, resp.id).and_then(|i| acts[i]);
+            picked = ux_side::menu_body(ui, &p, egui::Id::unique(("thread-menu", salt, key.to_string())), &entries, 200.0, resp.id).and_then(|i| acts[i]);
         });
     if let Some(a) = picked {
         run_menu_action(app, ui.ctx(), key, a, actions);
     }
     if !open && app.ui.menu == Some(Menu::Context(key.clone())) {
         app.ui.menu = None;
+        ux_side::set_menu_owner(None);
     }
     open
 }
@@ -1215,7 +1220,7 @@ pub(crate) fn row(ui: &mut egui::Ui, app: &mut YaacApp, s: &Section, r: usize, r
     let multi = app.ui.list_sel.contains(&row.key);
     app.ui.list_rows.push((row.key.clone(), rect));
     // While its menu is open the row keeps its hover colour (D108).
-    let menu_open = app.ui.menu == Some(Menu::Context(row.key.clone())) || app.ui.menu == Some(Menu::Selection(row.key.clone()));
+    let menu_open = (app.ui.menu == Some(Menu::Context(row.key.clone())) || app.ui.menu == Some(Menu::Selection(row.key.clone()))) && ux_side::holds_menu("side");
     let anchor = format!("sidebar.row.{}", row.key);
     let mut st = ux_side::state(&resp, &anchor);
     st.selected = is_sel;
@@ -1238,6 +1243,7 @@ pub(crate) fn row(ui: &mut egui::Ui, app: &mut YaacApp, s: &Section, r: usize, r
     let more = ui.interact(painted.more, id.with("more"), Sense::click());
     if more.clicked() {
         ux_side::set_menu_anchor(ui.ctx(), painted.more);
+        ux_side::set_menu_owner(Some("side"));
         let menu = if app.ui.list_sel.len() >= 2 && app.ui.list_sel.contains(&key) { Menu::Selection(key.clone()) } else { Menu::Context(key.clone()) };
         app.ui.toggle_menu(menu);
     } else if resp.clicked() {
@@ -1264,7 +1270,7 @@ pub(crate) fn row(ui: &mut egui::Ui, app: &mut YaacApp, s: &Section, r: usize, r
     if app.ui.list_sel.len() >= 2 && app.ui.list_sel.contains(&key) {
         selection_menu(ui, app, &key, &resp, now, actions);
     } else {
-        row_menu(ui, app, &key, &resp, now, "sidebar.thread", actions);
+        row_menu(ui, app, &key, &resp, now, "sidebar.thread", "side", actions);
     }
 }
 
@@ -1286,6 +1292,7 @@ fn selection_menu(ui: &egui::Ui, app: &mut YaacApp, key: &yaac_core::ThreadKey, 
     let shift_f10 = resp.has_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::F10));
     if resp.secondary_clicked() || shift_f10 {
         ux_side::set_menu_anchor(ui.ctx(), ux_side::opened_at(resp));
+        ux_side::set_menu_owner(Some("side"));
         app.ui.menu = Some(Menu::Selection(key.clone()));
     }
     let mut open = app.ui.menu == Some(Menu::Selection(key.clone()));
