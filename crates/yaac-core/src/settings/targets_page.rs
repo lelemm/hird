@@ -1,0 +1,994 @@
+//! Renderer-neutral settings sections and the Targets flow. Draft bindings and SSH effects
+//! belong to the controller. The view never receives a password or passphrase.
+
+use serde::{Deserialize, Serialize};
+use yaac_protocol::TargetId;
+use yaac_protocol::attach::ConnectionStatus;
+
+use super::{DistroPicker, SshAction, TargetAction, distro_picker, targets_view};
+use crate::attention::Mark;
+use crate::ssh_setup::{Phase, Revoke, RevokePhase, SetupRecord, SignInMethod, SshSetup, StepMark};
+use crate::state::AppState;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ActionId {
+    AddSsh,
+    Import,
+    ImportHost,
+    Retry,
+    UpdateDaemon,
+    SetUp,
+    Remove,
+    RemoveOnly,
+    RevokeFirst,
+    Revoke,
+    Refresh,
+    AddDistro,
+    Probe,
+    ConfirmHost,
+    Password,
+    KeyFile,
+    Reveal,
+    Browse,
+    Connect,
+    Done,
+    RevokeReady,
+    TryAgain,
+    Copy,
+    RetryRevoke,
+    RemovedByHand,
+    Close,
+}
+
+impl ActionId {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::AddSsh => "addSsh",
+            Self::Import => "import",
+            Self::ImportHost => "importHost",
+            Self::Retry => "retry",
+            Self::UpdateDaemon => "updateDaemon",
+            Self::SetUp => "setUp",
+            Self::Remove => "remove",
+            Self::RemoveOnly => "removeOnly",
+            Self::RevokeFirst => "revokeFirst",
+            Self::Revoke => "revoke",
+            Self::Refresh => "refresh",
+            Self::AddDistro => "addDistro",
+            Self::Probe => "probe",
+            Self::ConfirmHost => "confirmHost",
+            Self::Password => "password",
+            Self::KeyFile => "keyFile",
+            Self::Reveal => "reveal",
+            Self::Browse => "browse",
+            Self::Connect => "connect",
+            Self::Done => "done",
+            Self::RevokeReady => "revokeReady",
+            Self::TryAgain => "tryAgain",
+            Self::Copy => "copy",
+            Self::RetryRevoke => "retryRevoke",
+            Self::RemovedByHand => "removedByHand",
+            Self::Close => "close",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ActionStyle {
+    #[default]
+    Quiet,
+    Primary,
+    Danger,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Confirmation {
+    pub title: String,
+    pub body: String,
+    pub actions: Vec<ActionView>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActionView {
+    pub id: ActionId,
+    pub label: String,
+    pub enabled: bool,
+    pub reason: Option<String>,
+    pub confirm: Option<Box<Confirmation>>,
+    pub style: ActionStyle,
+    pub key_hint: Option<String>,
+    /// The selected SSH config alias for ImportHost.
+    pub argument: Option<String>,
+}
+
+impl ActionView {
+    fn new(id: ActionId, label: impl Into<String>) -> Self {
+        Self {
+            id,
+            label: label.into(),
+            enabled: true,
+            reason: None,
+            confirm: None,
+            style: ActionStyle::Quiet,
+            key_hint: None,
+            argument: None,
+        }
+    }
+
+    fn unavailable(mut self, reason: impl Into<String>) -> Self {
+        self.enabled = false;
+        self.reason = Some(reason.into());
+        self
+    }
+
+    fn styled(mut self, style: ActionStyle) -> Self {
+        self.style = style;
+        self
+    }
+
+    fn key(mut self, key: &str) -> Self {
+        self.key_hint = Some(key.into());
+        self
+    }
+
+    fn confirm(mut self, title: &str, body: String, actions: Vec<Self>) -> Self {
+        self.confirm = Some(Box::new(Confirmation {
+            title: title.into(),
+            body,
+            actions,
+        }));
+        self
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Tone {
+    Neutral,
+    Connected,
+    Working,
+    Warning,
+    Failed,
+    Muted,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Status {
+    pub text: String,
+    pub tone: Tone,
+    pub detail: Option<String>,
+}
+
+impl Status {
+    fn new(text: impl Into<String>, tone: Tone) -> Self {
+        Self {
+            text: text.into(),
+            tone,
+            detail: None,
+        }
+    }
+    fn from_line(line: String, mark: Mark) -> Self {
+        let tone = match mark {
+            Mark::Done => Tone::Connected,
+            Mark::Running => Tone::Working,
+            Mark::Failed => Tone::Failed,
+            Mark::Off | Mark::Offline => Tone::Muted,
+            _ => Tone::Neutral,
+        };
+        let mut parts = line.splitn(2, " · ");
+        let mut status = Self::new(parts.next().unwrap_or_default(), tone);
+        status.detail = parts.next().map(str::to_owned);
+        status
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RowKind {
+    Local,
+    Windows,
+    Ssh,
+    Wsl,
+    WslIntegration,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Row {
+    pub id: String,
+    pub target: Option<TargetId>,
+    pub kind: RowKind,
+    pub name: String,
+    pub caption: Option<String>,
+    pub status: Option<Status>,
+    pub toggle: Option<bool>,
+    pub actions: Vec<ActionView>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SectionId {
+    Local,
+    Windows,
+    Ssh,
+    Wsl,
+}
+
+impl SectionId {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Local => "local",
+            Self::Windows => "windows",
+            Self::Ssh => "ssh",
+            Self::Wsl => "wsl",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Section {
+    pub id: SectionId,
+    pub title: String,
+    pub rows: Vec<Row>,
+    pub actions: Vec<ActionView>,
+    pub note: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FieldId {
+    Name,
+    User,
+    Host,
+    Port,
+    Distro,
+    Password,
+    KeyPath,
+    Passphrase,
+}
+
+impl FieldId {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Name => "name",
+            Self::User => "user",
+            Self::Host => "host",
+            Self::Port => "port",
+            Self::Distro => "distro",
+            Self::Password => "password",
+            Self::KeyPath => "keyPath",
+            Self::Passphrase => "passphrase",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Field {
+    pub id: FieldId,
+    pub label: String,
+    pub placeholder: String,
+    pub detail: Option<String>,
+    pub invalid: Option<String>,
+}
+
+impl Field {
+    fn new(id: FieldId, label: &str, placeholder: &str) -> Self {
+        Self {
+            id,
+            label: label.into(),
+            placeholder: placeholder.into(),
+            detail: None,
+            invalid: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Choice {
+    pub value: String,
+    pub label: String,
+    pub detail: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum DistroControl {
+    Loading,
+    Choose {
+        options: Vec<Choice>,
+        selected: Option<String>,
+    },
+    Typed {
+        message: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AddDistro {
+    pub distro: Field,
+    pub picker: DistroControl,
+    pub user: Field,
+    pub actions: Vec<ActionView>,
+    pub note: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Step {
+    Import,
+    Form,
+    ConfirmHost,
+    Probe,
+    SignIn,
+    Progress,
+    Ready,
+    Failed,
+    Revoke,
+    Revoked,
+    CouldNotRevoke,
+}
+
+impl Step {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Import => "import",
+            Self::Form => "form",
+            Self::ConfirmHost => "confirmHost",
+            Self::Probe => "probe",
+            Self::SignIn => "signIn",
+            Self::Progress => "progress",
+            Self::Ready => "ready",
+            Self::Failed => "failed",
+            Self::Revoke => "revoke",
+            Self::Revoked => "revoked",
+            Self::CouldNotRevoke => "couldNotRevoke",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Code {
+    pub label: String,
+    pub text: String,
+    pub action: Option<ActionView>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Flow {
+    pub step: Step,
+    pub title: String,
+    pub summary: Option<String>,
+    pub statuses: Vec<Status>,
+    pub fields: Vec<Field>,
+    pub choices: Vec<ActionView>,
+    pub selected: Option<ActionId>,
+    pub code: Option<Code>,
+    pub note: Option<String>,
+    pub actions: Vec<ActionView>,
+}
+
+impl Flow {
+    fn new(step: Step, title: &str) -> Self {
+        Self {
+            step,
+            title: title.into(),
+            summary: None,
+            statuses: Vec::new(),
+            fields: Vec::new(),
+            choices: Vec::new(),
+            selected: None,
+            code: None,
+            note: None,
+            actions: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TargetsPage {
+    pub title: String,
+    pub sections: Vec<Section>,
+    pub add_distro: Option<AddDistro>,
+    pub ssh_flow: Option<Flow>,
+}
+
+pub fn targets_page(
+    state: &AppState,
+    wsl_available: bool,
+    typed_distro: &str,
+    ssh_flow: Option<Flow>,
+) -> TargetsPage {
+    use ActionId as A;
+    let view = targets_view(state);
+    let mut sections = Vec::new();
+    let rows = view
+        .local
+        .and_then(|(id, on)| {
+            state.target(&id).map(|target| {
+                let (word, tone) = match target.entry.state.status {
+                    ConnectionStatus::Connected => ("Connected", Tone::Connected),
+                    ConnectionStatus::Connecting => ("Connecting…", Tone::Working),
+                    ConnectionStatus::Disabled => ("Off", Tone::Muted),
+                    _ => ("Offline", Tone::Muted),
+                };
+                let mut status = Status::new(word, tone);
+                status.detail = target.entry.state.detail.clone();
+                Row {
+                    id: id.to_string(),
+                    target: Some(id),
+                    kind: RowKind::Local,
+                    name: target.entry.name.to_string(),
+                    caption: Some(super::HUB_HERE.into()),
+                    status: Some(status),
+                    toggle: Some(on),
+                    actions: vec![],
+                }
+            })
+        })
+        .into_iter()
+        .collect();
+    sections.push(Section {
+        id: SectionId::Local,
+        title: super::HUB_HEADING.into(),
+        rows,
+        actions: vec![],
+        note: None,
+    });
+
+    if !view.windows.is_empty() {
+        let rows = view
+            .windows
+            .into_iter()
+            .map(|row| {
+                let actions = row
+                    .actions
+                    .into_iter()
+                    .map(|action| match action {
+                        TargetAction::Retry => ActionView::new(A::Retry, "Retry"),
+                        TargetAction::UpdateNow => ActionView::new(A::UpdateDaemon, "Update now"),
+                        TargetAction::UpdateUnavailable(reason) => {
+                            ActionView::new(A::UpdateDaemon, "Update now").unavailable(reason)
+                        }
+                    })
+                    .collect();
+                let caption = row
+                    .daemon
+                    .into_iter()
+                    .chain([row.exe])
+                    .collect::<Vec<_>>()
+                    .join(" · ");
+                Row {
+                    id: format!("windows:{}", row.id),
+                    target: Some(row.id),
+                    kind: RowKind::Windows,
+                    name: row.name,
+                    caption: Some(caption),
+                    status: Some(Status::from_line(row.line, row.mark)),
+                    toggle: Some(row.enabled),
+                    actions,
+                }
+            })
+            .collect();
+        sections.push(Section {
+            id: SectionId::Windows,
+            title: super::WINDOWS_HEADING.into(),
+            rows,
+            actions: vec![],
+            note: None,
+        });
+    }
+
+    let rows = view
+        .ssh
+        .into_iter()
+        .map(|row| {
+            let installed = state
+                .ssh_records
+                .get(&row.id)
+                .and_then(SetupRecord::installed)
+                .is_some();
+            let actions = row
+                .actions
+                .into_iter()
+                .map(|action| match action {
+                    SshAction::Retry => ActionView::new(A::Retry, "Retry"),
+                    SshAction::SetUp => ActionView::new(A::SetUp, "Set up…"),
+                    SshAction::Revoke => revoke_action(A::Revoke, &row.name),
+                    SshAction::RevokeUnavailable(reason) => {
+                        ActionView::new(A::Revoke, "Revoke").unavailable(reason)
+                    }
+                    SshAction::Remove => remove_action(&row.name, installed),
+                })
+                .collect();
+            Row {
+                id: format!("ssh:{}", row.id),
+                target: Some(row.id),
+                kind: RowKind::Ssh,
+                name: row.name,
+                caption: Some(row.address),
+                status: Some(Status::from_line(row.line, row.mark)),
+                toggle: row.switch,
+                actions,
+            }
+        })
+        .collect::<Vec<_>>();
+    let note = if rows.is_empty() {
+        "No SSH servers yet."
+    } else {
+        super::LEGEND
+    };
+    let add = ActionView::new(A::AddSsh, "Add SSH server");
+    let add = if ssh_flow.is_none() {
+        add.styled(ActionStyle::Primary)
+    } else {
+        add
+    };
+    let mut ssh_actions = vec![add, ActionView::new(A::Import, "Import from SSH config")];
+    if ssh_flow
+        .as_ref()
+        .is_some_and(|flow| matches!(flow.step, Step::Probe | Step::Progress | Step::Revoke))
+    {
+        ssh_actions = ssh_actions
+            .into_iter()
+            .map(|a| a.unavailable("Wait for the current SSH operation to finish."))
+            .collect();
+    }
+    sections.push(Section {
+        id: SectionId::Ssh,
+        title: "SSH".into(),
+        rows,
+        actions: ssh_actions,
+        note: Some(note.into()),
+    });
+
+    let mut add_distro = None;
+    if wsl_available {
+        let mut rows = vec![Row {
+            id: "wsl".into(),
+            target: None,
+            kind: RowKind::WslIntegration,
+            name: "Run agents inside Linux distros on this PC".into(),
+            caption: None,
+            status: None,
+            toggle: Some(state.wsl_on),
+            actions: vec![],
+        }];
+        let note = if state.wsl_on {
+            rows.extend(view.wsl.into_iter().map(|row| {
+                let status = if row.enabled {
+                    row.note.map(|note| Status::new(note, Tone::Neutral))
+                } else {
+                    Some(Status::new("Off", Tone::Muted))
+                };
+                let name = state
+                    .target(&row.id)
+                    .map_or(row.distro, |target| target.entry.name.to_string());
+                let action = remove_action(&name, false);
+                Row {
+                    id: format!("wsl:{}", row.id),
+                    target: Some(row.id),
+                    kind: RowKind::Wsl,
+                    name,
+                    caption: Some(row.user),
+                    status,
+                    toggle: Some(row.enabled),
+                    actions: vec![action],
+                }
+            }));
+            add_distro = Some(distro_controls(state, typed_distro));
+            None
+        } else {
+            Some("Off. Turn it on to run agents inside a Linux distro on this PC.".into())
+        };
+        sections.push(Section {
+            id: SectionId::Wsl,
+            title: "WSL".into(),
+            rows,
+            actions: vec![],
+            note,
+        });
+    }
+
+    TargetsPage {
+        title: super::Page::Targets.label().into(),
+        sections,
+        add_distro,
+        ssh_flow,
+    }
+}
+
+fn remove_action(name: &str, installed: bool) -> ActionView {
+    use ActionId as A;
+    let (body, choices) = if installed {
+        (
+            format!("YAAC installed a key on {name}. Revoke it before removing?"),
+            vec![
+                ActionView::new(A::RevokeFirst, "Revoke first"),
+                ActionView::new(A::RemoveOnly, "Remove only").styled(ActionStyle::Danger),
+            ],
+        )
+    } else {
+        (
+            format!("YAAC will forget the connection to {name}."),
+            vec![ActionView::new(A::RemoveOnly, "Remove").styled(ActionStyle::Danger)],
+        )
+    };
+    ActionView::new(A::Remove, "Remove").confirm(
+        "Remove target",
+        body,
+        choices.into_iter().chain([cancel("Cancel")]).collect(),
+    )
+}
+
+fn revoke_action(id: ActionId, name: &str) -> ActionView {
+    ActionView::new(id, "Revoke").confirm(
+        "Revoke SSH access",
+        format!("YAAC will remove the key it installed on {name}."),
+        vec![
+            ActionView::new(id, "Revoke").styled(ActionStyle::Danger),
+            cancel("Cancel"),
+        ],
+    )
+}
+
+fn distro_controls(state: &AppState, typed_distro: &str) -> AddDistro {
+    let mut field = Field::new(FieldId::Distro, "Distro", super::CHOOSE_DISTRO);
+    let (picker, reason) = match distro_picker(state) {
+        DistroPicker::Loading => {
+            field.placeholder = "Loading…".into();
+            (
+                DistroControl::Loading,
+                Some("Wait for the installed distros to load"),
+            )
+        }
+        DistroPicker::Choose { options, selected } => {
+            let reason = selected.is_none().then_some("Choose a distro first");
+            let options = options
+                .into_iter()
+                .map(|o| Choice {
+                    value: o.name,
+                    label: o.label,
+                    detail: if o.added {
+                        format!("{} · already added", o.state)
+                    } else {
+                        o.state.into()
+                    },
+                })
+                .collect();
+            (DistroControl::Choose { options, selected }, reason)
+        }
+        DistroPicker::Typed { message } => {
+            field.placeholder = "Type the distro's name".into();
+            let reason = typed_distro
+                .trim()
+                .is_empty()
+                .then_some("Type a distro's name");
+            let message = format!(
+                "The installed distros could not be listed ({message}). Type the distro's name."
+            );
+            (DistroControl::Typed { message }, reason)
+        }
+    };
+    let add = ActionView::new(ActionId::AddDistro, "Add");
+    let add = match reason {
+        Some(reason) => add.unavailable(reason),
+        None => add,
+    };
+    AddDistro {
+        distro: field,
+        picker,
+        user: Field::new(FieldId::User, "User (optional)", "Distro default"),
+        actions: vec![ActionView::new(ActionId::Refresh, "Refresh"), add],
+        note: "Adding a distro again with another user opens a second session to it.".into(),
+    }
+}
+
+fn primary(id: ActionId, label: &str) -> ActionView {
+    ActionView::new(id, label)
+        .styled(ActionStyle::Primary)
+        .key("Enter")
+}
+
+fn cancel(label: &str) -> ActionView {
+    ActionView::new(ActionId::Close, label).key("Esc")
+}
+
+pub fn import_flow(hosts: &[String]) -> Flow {
+    let mut flow = Flow::new(Step::Import, "Import from SSH config");
+    flow.note = Some(
+        if hosts.is_empty() {
+            "No hosts were found in ~/.ssh/config."
+        } else {
+            "Choose a host to fill in the form."
+        }
+        .into(),
+    );
+    flow.choices = hosts
+        .iter()
+        .map(|host| {
+            let mut action = ActionView::new(ActionId::ImportHost, host);
+            action.argument = Some(host.clone());
+            action
+        })
+        .collect();
+    flow.actions = vec![cancel("Cancel")];
+    flow
+}
+
+/// The transient facts that affect presentation. Values typed into the fields are bound
+/// directly to the app's draft. The public host fingerprint and removal line are display data.
+pub struct SetupInput<'a> {
+    pub host: &'a str,
+    pub port: &'a str,
+    pub method: SignInMethod,
+    pub password_revealed: bool,
+    pub local_key_picker: bool,
+}
+
+pub fn setup_flow(setup: &SshSetup, input: SetupInput<'_>) -> Flow {
+    use ActionId as A;
+    use FieldId as F;
+    let mut flow = match &setup.phase {
+        Phase::Form | Phase::Unreached(_) => {
+            let mut flow = Flow::new(Step::Form, "Add SSH server");
+            let mut port = Field::new(F::Port, "Port", "22");
+            let valid_port = input.port.trim().parse::<u16>().is_ok_and(|p| p > 0);
+            if !valid_port && !input.port.trim().is_empty() {
+                port.invalid = Some("Enter a port from 1 to 65535.".into());
+            }
+            flow.fields = vec![
+                Field::new(F::Name, "Name", "devbox"),
+                Field::new(F::User, "User", "user"),
+                Field::new(F::Host, "Host", "host.example.com"),
+                port,
+            ];
+            let mut probe = primary(A::Probe, "Setup");
+            if !crate::ssh_setup::form_ready(input.host, input.port) {
+                probe = probe.unavailable("Fill in the host and a valid port.");
+            }
+            flow.actions = vec![probe, cancel("Cancel")];
+            if let Phase::Unreached(message) = &setup.phase {
+                flow.statuses.push(Status::new(message, Tone::Failed));
+            }
+            flow
+        }
+        Phase::Working => {
+            let probing = setup
+                .steps
+                .last()
+                .is_some_and(|step| step.text == "Server confirmed");
+            Flow::new(
+                if probing { Step::Probe } else { Step::Progress },
+                "Add SSH server",
+            )
+        }
+        Phase::ConfirmHost(key) => {
+            let mut flow = Flow::new(Step::ConfirmHost, "Confirm the server");
+            flow.code = Some(Code {
+                label: format!("This server's key fingerprint · {}", key.algorithm),
+                text: key.fingerprint.clone(),
+                action: None,
+            });
+            flow.note = Some("Check it against what your server administrator gave you.".into());
+            flow.actions = vec![
+                primary(A::ConfirmHost, "This is the right server"),
+                cancel("Cancel"),
+            ];
+            flow
+        }
+        Phase::SignIn { error } => {
+            let mut flow = Flow::new(Step::SignIn, "Sign in");
+            flow.choices = vec![
+                ActionView::new(A::Password, "Password"),
+                ActionView::new(A::KeyFile, "Key file"),
+            ];
+            match input.method {
+                SignInMethod::Password => {
+                    flow.selected = Some(A::Password);
+                    let mut field = Field::new(F::Password, "Password", "");
+                    field.detail = Some("Used once. YAAC does not save it.".into());
+                    flow.fields = vec![field];
+                    flow.actions.push(ActionView::new(
+                        A::Reveal,
+                        if input.password_revealed {
+                            "Hide"
+                        } else {
+                            "Show"
+                        },
+                    ));
+                }
+                SignInMethod::KeyFile => {
+                    flow.selected = Some(A::KeyFile);
+                    let mut key = Field::new(F::KeyPath, "Key file", "/path/to/key.pem");
+                    if input.local_key_picker {
+                        flow.actions.push(ActionView::new(A::Browse, "Browse…"));
+                    } else {
+                        key.detail = Some("Use a path on the hub's computer.".into());
+                    }
+                    let mut passphrase = Field::new(F::Passphrase, "Passphrase (optional)", "");
+                    passphrase.detail = Some(
+                        "YAAC uses the file and passphrase once to install its own key.".into(),
+                    );
+                    flow.fields = vec![key, passphrase];
+                }
+            }
+            if let Some(error) = error {
+                let mut status = Status::new(error, Tone::Failed);
+                status.detail = Some("Nothing was changed on the server.".into());
+                flow.statuses.push(status);
+            }
+            flow.note = Some(setup.next_preview());
+            flow.actions
+                .extend([primary(A::Connect, "Connect"), cancel("Cancel")]);
+            flow
+        }
+        Phase::Ready(record) => {
+            let mut flow = Flow::new(Step::Ready, "SSH setup complete");
+            let name = &setup.conn.name;
+            let detail = if let Some(key) = record.installed() {
+                flow.actions.push(revoke_action(A::RevokeReady, name));
+                flow.note = Some(format!(
+                    "YAAC added one line marked {} to ~/.ssh/authorized_keys. Revoke removes that line.",
+                    key.comment
+                ));
+                format!("YAAC can now connect to {name} without a password.")
+            } else {
+                format!(
+                    "Password-less access to {name} was already in place. YAAC installed nothing."
+                )
+            };
+            flow.statuses.push(Status::new(detail, Tone::Connected));
+            flow.actions.insert(0, primary(A::Done, "Done"));
+            flow
+        }
+        Phase::Failed { cleaned_up } => {
+            let mut flow = Flow::new(Step::Failed, "Could not finish");
+            if !cleaned_up && let Some(key) = setup.leftover() {
+                flow.code = Some(removal_line("YAAC's key may still be on the server. Delete this line from ~/.ssh/authorized_keys:".into(), &key.line));
+            }
+            flow.actions = vec![primary(A::TryAgain, "Try again"), cancel("Close")];
+            flow
+        }
+    };
+    if flow.step != Step::Form {
+        let conn = &setup.conn;
+        flow.summary = Some(format!(
+            "{} · {}@{}:{}",
+            conn.name, conn.user, conn.host, conn.port
+        ));
+    }
+    let steps = setup
+        .steps
+        .iter()
+        .cloned()
+        .chain(setup.current())
+        .map(|step| Status {
+            text: step.text,
+            detail: step.detail,
+            tone: match step.mark {
+                StepMark::Done => Tone::Connected,
+                StepMark::Current => Tone::Working,
+                StepMark::Failed => Tone::Failed,
+                StepMark::Hollow => Tone::Neutral,
+            },
+        });
+    flow.statuses.splice(0..0, steps);
+    flow
+}
+
+fn removal_line(label: String, line: &str) -> Code {
+    Code {
+        label,
+        text: line.into(),
+        action: Some(ActionView::new(ActionId::Copy, "Copy")),
+    }
+}
+
+pub fn revoke_flow(revoke: &Revoke, record: Option<&SetupRecord>) -> Flow {
+    use ActionId as A;
+    let name = &revoke.conn.name;
+    match &revoke.phase {
+        RevokePhase::Working => {
+            let mut flow = Flow::new(Step::Revoke, "Revoke SSH access");
+            flow.statuses.push(Status::new(
+                format!("Removing YAAC's key from {name}…"),
+                Tone::Working,
+            ));
+            flow
+        }
+        RevokePhase::Revoked => {
+            let mut flow = Flow::new(Step::Revoked, "Revoked");
+            let detail = match record {
+                Some(SetupRecord::RemovedByHand { date }) => {
+                    format!("Not set up · removed by hand on {date}")
+                }
+                Some(SetupRecord::Revoked { date }) => {
+                    format!("Not set up · YAAC's key was removed on {date}")
+                }
+                _ => "Not set up".into(),
+            };
+            flow.summary = Some(name.clone());
+            flow.statuses.push(Status::new(detail, Tone::Connected));
+            flow.note = Some("Only YAAC's own key was removed.".into());
+            flow.actions = vec![cancel("Close")];
+            flow
+        }
+        RevokePhase::CouldNotRevoke { reason } => {
+            let mut flow = Flow::new(Step::CouldNotRevoke, "Could not revoke");
+            let mut status = Status::new(reason, Tone::Warning);
+            status.detail = Some(format!(
+                "YAAC's key remains on {name}. YAAC has kept its copy so it can finish this later."
+            ));
+            flow.statuses.push(status);
+            flow.code = Some(removal_line(
+                format!(
+                    "To remove it by hand, delete this line from ~/.ssh/authorized_keys on {name}:"
+                ),
+                &revoke.key.line,
+            ));
+            flow.actions = vec![
+                primary(A::RetryRevoke, "Try again"),
+                ActionView::new(A::RemovedByHand, "I removed it myself"),
+                cancel("Close"),
+            ];
+            flow
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ssh_setup::SshConn;
+
+    #[test]
+    fn form_and_sign_in_serialize_bindings_without_credential_values() {
+        let conn = SshConn {
+            name: "devbox".into(),
+            user: "dev".into(),
+            host: "dev.example".into(),
+            port: 22,
+        };
+        let mut setup = SshSetup::new(conn, 0);
+        let input = || SetupInput {
+            host: "dev.example",
+            port: "0",
+            method: SignInMethod::Password,
+            password_revealed: false,
+            local_key_picker: false,
+        };
+        let form = setup_flow(&setup, input());
+        assert_eq!(form.step, Step::Form);
+        assert_eq!(form.fields[3].id, FieldId::Port);
+        assert!(form.fields[3].invalid.is_some());
+        assert!(!form.actions[0].enabled);
+        assert!(form.actions[0].reason.is_some());
+
+        setup.phase = Phase::SignIn { error: None };
+        let flow = setup_flow(&setup, input());
+        let wire = serde_json::to_value(&flow).unwrap();
+        assert_eq!(wire["step"], "signIn");
+        assert_eq!(wire["fields"][0]["id"], "password");
+        assert!(wire["fields"][0].get("value").is_none());
+        assert_eq!(serde_json::from_value::<Flow>(wire).unwrap(), flow);
+    }
+
+    #[test]
+    fn aliases_are_action_arguments_and_the_picker_is_cancellable() {
+        let flow = import_flow(&["devbox".into()]);
+        assert_eq!(flow.choices[0].argument.as_deref(), Some("devbox"));
+        assert_eq!(flow.actions[0].id, ActionId::Close);
+    }
+}
