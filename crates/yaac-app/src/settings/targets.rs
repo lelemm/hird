@@ -1400,7 +1400,9 @@ fn restore_ssh_focus(ui: &Ui, app: &mut YaacApp) {
         .flat_map(|row| {
             row.actions
                 .iter()
-                .filter(|action| action.enabled)
+                .filter(|action| {
+                    action.enabled && !matches!(action.id, ActionId::Retry | ActionId::UpdateDaemon)
+                })
                 .map(|action| {
                     Id::unique(format!(
                         "settings.row.{}.action.{}",
@@ -2031,24 +2033,11 @@ mod tests {
         keys.tab_to(Id::unique("settings.flow.signIn.field.password"));
         keys.type_text("scripted value");
         keys.activate("settings.flow.signIn.action.connect");
-        let expected = model::targets_page(&keys.app.client.state, false, None, None)
-            .sections
-            .into_iter()
-            .flat_map(|section| section.rows)
-            .find(|row| row.id == "ssh:legacy")
-            .unwrap()
-            .actions[0]
-            .id;
         keys.tab_to(Id::unique("settings.flow.ready.action.done"));
-        assert!(!keys.focused(&format!(
-            "settings.row.ssh:legacy.action.{}",
-            expected.as_str()
-        )));
+        let fallback = "settings.row.ssh:legacy.action.revoke";
+        assert!(!keys.focused(fallback));
         keys.key(Key::Enter);
-        assert!(keys.focused(&format!(
-            "settings.row.ssh:legacy.action.{}",
-            expected.as_str()
-        )));
+        assert!(keys.focused(fallback));
 
         let mut keys = Keyboard::new(SshScript::Unreachable);
         keys.activate("settings.row.ssh:devbox.action.revoke");
