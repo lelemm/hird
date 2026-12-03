@@ -22,6 +22,8 @@ pub enum SettingId {
     CopyOnSelect,
     CtrlVToShell,
     ConfirmMultilinePaste,
+    ApprovalMain,
+    ApprovalFallback,
 }
 
 impl SettingId {
@@ -39,6 +41,8 @@ impl SettingId {
             Self::CopyOnSelect => "copyOnSelect",
             Self::CtrlVToShell => "ctrlVToShell",
             Self::ConfirmMultilinePaste => "confirmMultilinePaste",
+            Self::ApprovalMain => "approvalMain",
+            Self::ApprovalFallback => "approvalFallback",
         }
     }
 }
@@ -367,6 +371,84 @@ pub fn terminal(prefs: TerminalPrefs) -> PreferencesPage {
                     prefs.confirm_multiline_paste,
                 )
                 .with_caption("Applies when the shell runs each pasted line as it arrives."),
+            ],
+        }],
+    }
+}
+
+/// Stable option ID for a configured explanation model, including the explicit None choice.
+pub fn explanation_option_id(value: Option<&yaac_protocol::ExplanationModel>) -> String {
+    serde_json::to_string(&value).expect("explanation model identifiers are strings")
+}
+
+pub fn approvals(state: &crate::state::AppState) -> PreferencesPage {
+    let live = super::explanation_choices(state);
+    let mut names = std::collections::BTreeMap::new();
+    for (_, label) in &live {
+        *names.entry(label.as_str()).or_insert(0) += 1;
+    }
+    let options = || {
+        std::iter::once(ChoiceOption::new(explanation_option_id(None), "None"))
+            .chain(live.iter().map(|(value, label)| {
+                let name = if names[label.as_str()] == 1 {
+                    label.clone()
+                } else {
+                    format!("{label} · {} / {}", value.instance, value.model)
+                };
+                ChoiceOption::new(explanation_option_id(Some(value)), name)
+            }))
+            .collect::<Vec<_>>()
+    };
+    let row = |id, name, current: Option<&yaac_protocol::ExplanationModel>| {
+        let options = options();
+        let selected = explanation_option_id(current);
+        let present = options.iter().find(|option| option.id == selected);
+        let label = present
+            .map(|option| option.label.clone())
+            .unwrap_or_else(|| {
+                let value = current.expect("None is always offered");
+                state
+                    .targets
+                    .iter()
+                    .flat_map(|target| &target.providers)
+                    .find_map(|provider| {
+                        if provider.instance != value.instance {
+                            return None;
+                        }
+                        provider
+                            .models
+                            .iter()
+                            .find(|model| model.id == value.model)
+                            .map(|model| {
+                                format!("{} · {}", provider.display_name, model.display_name)
+                            })
+                    })
+                    .unwrap_or_else(|| format!("{} · {}", value.instance, value.model))
+            });
+        let stale = present.is_none();
+        let mut row = Row::choice(id, name, Choice::new(selected, label, options));
+        if stale {
+            row = row.with_caption("This model is no longer offered by a connected target.");
+        }
+        row
+    };
+    let selected = &state.hub.explanations;
+    PreferencesPage {
+        title: "Approvals",
+        sections: vec![Section {
+            id: "approvalExplanations",
+            title: "Explain commands with",
+            rows: vec![
+                row(
+                    SettingId::ApprovalMain,
+                    "Main model",
+                    selected.main.as_ref(),
+                ),
+                row(
+                    SettingId::ApprovalFallback,
+                    "Fallback model",
+                    selected.fallback.as_ref(),
+                ),
             ],
         }],
     }
