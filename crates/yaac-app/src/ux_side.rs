@@ -1418,7 +1418,7 @@ mod tests {
             let mut open = false;
             let mut frame = |events, focus| {
                 let mut picked = None;
-                let _ = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+                let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
                     let (rect, _) = ui.allocate_exact_size(vec2(200.0, row::ONE), egui::Sense::hover());
                     let opener = ui.interact(rect, trigger, egui::Sense::click());
                     if focus {
@@ -1429,6 +1429,7 @@ mod tests {
                         picked = menu_body(ui, &Palette::DARK, menu, &entries, 200.0, trigger);
                     }
                 });
+                out.textures_delta.clear();
                 picked
             };
             assert_eq!(frame(vec![], true), None);

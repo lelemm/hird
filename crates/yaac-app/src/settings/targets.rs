@@ -75,6 +75,8 @@ pub(super) fn show(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
             ui.add_space(space::SECTION_GAP);
         }
     }
+    let focus = ui.memory(|mem| mem.focused());
+    ui.data_mut(|data| data.insert_temp(Id::unique("settings.lastTargetFocus"), focus));
     confirmation(ui, app, actions);
 }
 
@@ -512,6 +514,17 @@ fn target_action(
     }
 }
 
+fn focus_before_escape(ui: &Ui) -> Option<Id> {
+    ui.memory(|mem| mem.focused()).or_else(|| {
+        // Egui clears its focused widget before dispatching Escape to the frame.
+        let previous = ui.data(|data| {
+            data.get_temp::<Option<Id>>(Id::unique("settings.lastTargetFocus"))
+                .flatten()
+        });
+        previous.filter(|&id| ui.memory(|mem| mem.had_focus_last_frame(id)))
+    })
+}
+
 fn focus_in(ui: &Ui, focused: Option<Id>, rect: Rect) -> bool {
     focused
         .and_then(|id| ui.ctx().read_response(id))
@@ -539,7 +552,7 @@ fn add_distro(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>, view: &
             focus
         });
     let top = ui.next_widget_position();
-    let focused = ui.memory(|mem| mem.focused());
+    let focused = focus_before_escape(ui);
     let mut submitted = false;
     let mut field_enter = false;
     let width = ((ui.available_width() - space::S) / 2.0).min(space::XXL * 7.0);
@@ -878,7 +891,7 @@ fn inline_flow(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>, flow: 
         data.insert_temp(step_key, flow.step);
         old != Some(flow.step)
     });
-    let focused = ui.memory(|mem| mem.focused());
+    let focused = focus_before_escape(ui);
     let mut activated = None;
     let frame =
         egui::Frame::NONE
