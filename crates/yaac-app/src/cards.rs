@@ -64,7 +64,7 @@ fn workflow(ui: &mut egui::Ui, v: &View<'_>, key: &ThreadKey, item: &yaac_protoc
             if v.ui.workflow_stop_confirm.as_ref().is_some_and(|(thread, id)| thread == key && id == &item.id) {
                 ui.label("Stop this workflow and its running agents?");
                 ui.horizontal_wrapped(|ui| {
-                    if crate::ux_dialog::genuine_click(&card_button(ui, &p, true, "Stop workflow", None)) {
+                    if card_button(ui, &p, true, "Stop workflow", None).clicked() {
                         actions.push(Action::WorkflowStop(key.clone(), item.id.clone()));
                     }
                     if card_button(ui, &p, false, "Cancel", None).clicked() {
@@ -105,7 +105,7 @@ fn budget(ui: &mut egui::Ui, v: &mut View<'_>, key: &ThreadKey, text: &str, item
                         c.request_focus();
                         v.ui.focus_card = None;
                     }
-                    if crate::ux_dialog::genuine_click(&c)
+                    if c.clicked()
                         && let Some(r) = &root
                     {
                         actions.push(Action::ContinueBudget(r.clone()));
@@ -510,7 +510,7 @@ fn approval_buttons(
                 v.ui.focus_card = None;
             }
             card_focused |= resp.has_focus();
-            responses.push((crate::ux_dialog::genuine_click(&resp), d.clone()));
+            responses.push((resp.clicked(), d.clone()));
             if resp.has_focus() {
                 // The Commander's Allow and Deny act on this card only (D130).
                 v.ui.card_focus = Some(item.id.clone());
@@ -612,7 +612,7 @@ fn question_body(
             v.ui.focus_card = None;
         }
         widgets::link(ui, &p, "Answer in my own words", theme::ui(size::UI));
-        if crate::ux_dialog::genuine_click(&send) {
+        if send.clicked() {
             let draft = v.ui.questions.get(&(key.clone(), r.request_id.clone())).cloned().unwrap_or_default();
             let mut answers = std::collections::BTreeMap::new();
             let mut parts = Vec::new();
@@ -677,17 +677,17 @@ fn permission_body(
             v.ui.focus_card = None;
         }
         focused |= allow.has_focus();
-        if crate::ux_dialog::genuine_click(&allow) {
+        if allow.clicked() {
             decision = Some(PermissionDecision::Allow);
         }
         let deny = card_button(ui, &p, false, "Deny", Some("Esc"));
         focused |= deny.has_focus();
-        if crate::ux_dialog::genuine_click(&deny) {
+        if deny.clicked() {
             decision = Some(PermissionDecision::Deny);
         }
         let always = widgets::link(ui, &p, "Always allow in this chat", theme::ui(size::UI));
         focused |= always.has_focus();
-        if crate::ux_dialog::genuine_click(&always) {
+        if always.clicked() {
             decision = Some(PermissionDecision::AlwaysAllow);
         }
     });
@@ -723,7 +723,7 @@ fn dialog_body(
         answer = crate::dialog_ui::press(d, draft, &button);
     }
     ui.add_space(6.0);
-    if crate::ux_dialog::genuine_click(&widgets::link(ui, &p, "Dismiss", theme::ui(size::UI)).on_hover_text(format!("{} is told you cancelled", d.source.name))) {
+    if widgets::link(ui, &p, "Dismiss", theme::ui(size::UI)).on_hover_text(format!("{} is told you cancelled", d.source.name)).clicked() {
         answer = Some(yaac_core::dialogs::cancel());
     }
     if let Some(a) = answer {

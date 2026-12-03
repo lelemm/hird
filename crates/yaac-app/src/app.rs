@@ -179,13 +179,6 @@ pub(crate) struct UiState {
     /// Screenshots only: a production dialog view shown on the host as it is (one whose real
     /// trigger needs what the demo has not: a browser engine, an Ultrafast offer).
     pub scene_dialog: Option<yaac_core::dialog_view::DialogView>,
-    /// This frame's input that follows its first click (keys, text, IME, clipboard events and
-    /// the modifier changes after its last pointer event): set aside by the input hook and
-    /// delivered at the start of the frame's next pass, once the click has taken effect
-    /// ([`YaacApp::split_after_click`]). It never outlives the frame.
-    pub after_click: Vec<(egui::Event, Option<crate::files::PasteTarget>)>,
-    /// Where the primary button was last pressed, and the dialog opening on top then.
-    pub press_origin: Option<(egui::Pos2, Option<(String, u64)>)>,
     /// The commands the window's shortcuts matched this pass, run at its end
     /// ([`YaacApp::run_shortcuts`]): each with whether it may put the caret in a composer, and
     /// the request card that had the focus.
@@ -427,8 +420,6 @@ impl UiState {
             mode_workers_open: false,
             open_address: None,
             scene_dialog: None,
-            after_click: Vec::new(),
-            press_origin: None,
             pending_commands: Vec::new(),
             os_pastes: std::collections::VecDeque::new(),
             paste_pending: false,
@@ -1346,114 +1337,9 @@ pub(crate) enum Modal {
 }
 
 impl YaacApp {
-    /// Records the frame's complete primary gestures from its raw input — where each was
-    /// pressed and released, and which dialog opening was on top at the press (a press from an
-    /// earlier frame keeps its recorded origin) — for the controls that bind a pointer click to
-    /// them (`ux_dialog::pointer_bound`). Pointer moves are not recorded: egui hit-tests a
-    /// frame's click at the pointer's final position, which proves nothing about the gesture.
-    fn record_gestures(&mut self, ctx: &egui::Context, events: &[(egui::Event, Option<crate::files::PasteTarget>)]) {
-        let top = crate::ux_dialog::top_open(ctx);
-        let mut gestures = Vec::new();
-        for (e, _) in events {
-            let egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, .. } = e else { continue };
-            if *pressed {
-                self.ui.press_origin = Some((*pos, top.clone()));
-            } else if let Some((press, opening)) = self.ui.press_origin.take() {
-                gestures.push(crate::ux_dialog::Gesture { press, release: *pos, opening });
-            }
-        }
-        crate::ux_dialog::note_gestures(ctx, gestures);
-    }
-
-    /// **A click takes effect before the input that follows it, within the frame.** A frame's
-    /// input is split at its first pointer button (or wheel): what follows it and is not the
-    /// pointer's — keys and key-ups, text, IME, clipboard and assistive events, and the
-    /// modifier changes after the frame's last pointer event — is set aside and delivered at the
-    /// start of the frame's next pass (`deliver_after_click`), in its original order. The first
-    /// pass applies the pointer events (a click focuses a field or the terminal, closes the
-    /// Commander or a menu, selects a thread, opens or reveals a dialog, scrolls the recorder
-    /// away); the next routes the keys from the state they made — the dialog that owns the
-    /// window, else the focused widget, else the shortcut dispatcher — as if typed after the
-    /// click. Nothing crosses a frame, nothing is reordered; a click is handled with the
-    /// modifiers it was made with (a Shift released after it is applied after it).
-    pub(crate) fn split_after_click(&mut self, ctx: &egui::Context, events: Vec<(egui::Event, Option<crate::files::PasteTarget>)>, raw: &mut egui::RawInput) {
-        debug_assert!(self.ui.after_click.is_empty(), "the input set aside after a click never outlives its frame");
-        self.ui.after_click.clear();
-        let owner = self.paste_owner(ctx);
-        // Pointer input reaches egui untouched (double- and triple-clicks, drags: as on main).
-        // Its gestures are recorded for the controls that bind a click to its press and
-        // release (`ux_dialog::pointer_bound`).
-        self.record_gestures(ctx, &events);
-        let first = events.iter().position(|(e, _)| matches!(e, egui::Event::PointerButton { .. } | egui::Event::MouseWheel { .. }));
-        let last_pointer = events.iter().rposition(|(e, _)| pointer_event(e)).unwrap_or(0);
-        let (mut now, mut after) = (Vec::new(), Vec::new());
-        for (i, (e, target)) in events.into_iter().enumerate() {
-            let modifier_for_a_click = matches!(e, egui::Event::ModifiersChanged(_)) && i < last_pointer;
-            if first.is_some_and(|f| i > f) && !pointer_event(&e) && !modifier_for_a_click {
-                after.push((e, target));
-            } else if target.as_ref().is_none_or(|t| *t == owner) {
-                // Before the click: a clipboard reply is checked against who holds the keyboard
-                // as the frame starts, and dropped if that is not its destination.
-                now.push(e);
-            }
-        }
-        raw.events = now;
-        self.ui.after_click = after;
-    }
-
-    /// At the start of each pass: the input set aside after this frame's click. In the first
-    /// pass the frame is asked to run again (the click takes effect in this one); in the next,
-    /// the input goes first, in order, with the modifier and key state it carries. If egui
-    /// grants no further pass, it is delivered in this one — it never waits for a frame.
-    fn deliver_after_click(&mut self, ctx: &egui::Context) {
-        // Until the set-aside input is delivered, no dialog settles its outcome (`ux_dialog`).
-        crate::ux_dialog::note_input_pending(ctx, false);
-        if self.ui.after_click.is_empty() {
-            return;
-        }
-        if ctx.current_pass_index() == 0 {
-            ctx.request_discard("the input after a click is routed once the click has taken effect");
-            if ctx.will_discard() {
-                crate::ux_dialog::note_input_pending(ctx, true);
-            } else {
-                // No further pass: the input cannot follow the click's effects, so it is dropped
-                // (and the window drawn again) — never routed from the state before the click.
-                self.ui.after_click.clear();
-                ctx.request_repaint();
-            }
-            return;
-        }
-        let events = std::mem::take(&mut self.ui.after_click);
-        // The closing batch is its dialog's: a dialog shown in the frame's first pass that the
-        // click closed takes the rest of the frame's input with it — nothing is typed behind.
-        if crate::ux_dialog::any_open(ctx) && self.requested_dialogs().is_empty() {
-            return;
-        }
-        // A clipboard reply among it goes only to its destination, checked now — after the click.
-        let owner = self.paste_owner(ctx);
-        let events: Vec<egui::Event> = events.into_iter().filter(|(_, t)| t.as_ref().is_none_or(|t| *t == owner)).map(|(e, _)| e).collect();
-        ctx.input_mut(|i| {
-            for e in &events {
-                match e {
-                    egui::Event::ModifiersChanged(m) => i.modifiers = *m,
-                    egui::Event::Key { key, pressed: true, .. } => {
-                        i.keys_down.insert(*key);
-                    }
-                    egui::Event::Key { key, pressed: false, .. } => {
-                        i.keys_down.remove(key);
-                    }
-                    _ => {}
-                }
-            }
-            let mut all = events;
-            all.append(&mut i.events);
-            i.events = all;
-        });
-    }
-
     /// The window's shortcuts (the Commander's dispatcher, the tab switcher, the paste chord)
-    /// act on what they took this pass, each resolving its target as it is now. A click in the
-    /// same frame has already taken effect (`split_after_click`).
+    /// act on what they took this pass, each resolving its target as it is now (the input
+    /// queue gives a pass at most one ownership change, so a click has already taken effect).
     pub(crate) fn run_shortcuts(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
         let owned = !self.requested_dialogs().is_empty() || crate::ux_dialog::shown_this_pass(ctx);
         // The recorder, off screen, takes nothing (capture ends).
@@ -1467,21 +1353,6 @@ impl YaacApp {
         crate::preview_ui::switch_apply(self, ctx, owned);
         crate::commander::run_pending(self, ctx, owned, actions);
     }
-}
-
-/// Whether `e` is the pointer's.
-fn pointer_event(e: &egui::Event) -> bool {
-    matches!(
-        e,
-        egui::Event::PointerMoved(_)
-            | egui::Event::MouseMoved(_)
-            | egui::Event::PointerButton { .. }
-            | egui::Event::PointerGone
-            | egui::Event::Zoom(_)
-            | egui::Event::Rotate(_)
-            | egui::Event::Touch { .. }
-            | egui::Event::MouseWheel { .. }
-    )
 }
 
 impl Modal {
@@ -3491,7 +3362,7 @@ impl eframe::App for YaacApp {
             }
         }
         // The OS's answers to the RequestPastes the window sent, each paired with the destination
-        // queued then (validated where it is delivered: `split_after_click`).
+        // queued then (validated where it is delivered: `input_queue`).
         let os = &mut self.ui.os_pastes;
         let mut tagged: Vec<(egui::Event, Option<crate::files::PasteTarget>)> =
             std::mem::take(&mut raw.events).into_iter().map(|e| {
@@ -3550,8 +3421,6 @@ impl eframe::App for YaacApp {
 impl YaacApp {
     pub(crate) fn paint_window(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
-        // The input after this frame's click, once the click has taken effect.
-        self.deliver_after_click(&ctx);
         crate::icons::set_spinner_window_hidden(&ctx, self.shell.hidden);
         let p = self.palette_for(&ctx);
         if self.applied != Some(p) {
@@ -5045,8 +4914,8 @@ pub(crate) mod tests {
     /// Review 2, rounds 11 and 13: the original three batches, each a whole click and a letter
     /// in one frame (move, press, release, text), alternating composer, Search, composer. On
     /// `main` (plain egui order) and on 91016cc both fields end empty: egui does not give a
-    /// letter to a field a click focused in the same pass. Here the letter is routed in the
-    /// frame's next pass, after the click (`split_after_click`): composer "ac", Search "b".
+    /// letter to a field a click focused in the same pass. Here the input queue delivers the
+    /// letter after the click has taken effect (`input_queue`): composer "ac", Search "b".
     #[test]
     fn a_whole_click_and_a_letter_in_one_frame_reach_the_clicked_field() {
         let ctx = egui::Context::default();
@@ -5628,7 +5497,6 @@ pub(crate) mod tests {
         let mut want = b"\x1b[1;5B".to_vec();
         want.extend_from_slice("b日".as_bytes());
         assert_eq!(app.browsers.terms.get(sid).unwrap().typed_log, want, "in order, in the release frame");
-        assert!(app.ui.after_click.is_empty(), "nothing waits for another frame");
         let search = ctx.read_response(crate::sidebar::search_field_id()).map(|r| r.rect.center()).expect("Search");
         click(&ctx, &mut app, search);
         raw(&ctx, &mut app, vec![]);
@@ -5675,7 +5543,6 @@ pub(crate) mod tests {
                 events.push(press(Key::ArrowDown, Modifiers::NONE));
             }
             raw(&ctx, &mut app, events);
-            assert!(app.ui.after_click.is_empty(), "frame {n}: nothing waits for the next frame");
             assert!(app.ui.commander.is_some(), "frame {n}: the Commander stays open");
             moved.push(app.ui.commander.as_ref().and_then(crate::commander::CommanderUi::cursor));
         }
@@ -5879,7 +5746,7 @@ pub(crate) mod tests {
                 raw(&ctx, &mut app, vec![]);
                 raw(&ctx, &mut app, vec![]);
                 assert_eq!(observe(&app, sid), settled, "{cell}: no second effect a frame later");
-                assert!(app.ui.after_click.is_empty(), "{cell}: nothing carried over");
+                assert!(crate::input_queue::on(&ctx).lock().expect("the input queue").is_empty(), "{cell}: nothing carried over");
             }
         }
     }
@@ -6080,11 +5947,12 @@ pub(crate) mod tests {
         assert!(!focus.is_disabled());
     }
 
-    /// Review 2, round 14, finding 5: when egui grants no further pass, the input after a
-    /// click fails closed. One pass a frame; parser's menu → Delete… released with Ctrl+Down
-    /// and F2: Delete opens; the keys are dropped — fix stays selected, Rename stays closed.
+    /// Review 2, round 14, finding 5, and after round 18: with one pass a frame, the input after
+    /// a click waits for frames of its own and reaches what the click left — parser's menu →
+    /// Delete… released with Ctrl+Down and F2: Delete opens and owns them; fix stays selected,
+    /// Rename stays closed.
     #[test]
-    fn without_a_second_pass_the_input_after_a_click_is_dropped() {
+    fn with_one_pass_a_frame_the_input_after_a_click_reaches_what_it_opened() {
         let ctx = egui::Context::default();
         crate::anchors::enable(true);
         let mut app = demo_app(&ctx);
@@ -6097,7 +5965,6 @@ pub(crate) mod tests {
         raw(&ctx, &mut app, vec![egui::Event::PointerMoved(at), button(at, true)]);
         ctx.options_mut(|o| o.max_passes = std::num::NonZeroUsize::new(1).expect("one"));
         raw(&ctx, &mut app, vec![button(at, false), press(Key::ArrowDown, CTRL), press(Key::F2, Modifiers::NONE)]);
-        assert!(app.ui.after_click.is_empty(), "nothing waits for the next frame");
         raw(&ctx, &mut app, vec![]);
         assert!(app.ui.delete.is_some(), "Delete opened");
         assert_eq!(app.client.state.selected_thread(), Some(&fix), "Ctrl+Down did not act");
