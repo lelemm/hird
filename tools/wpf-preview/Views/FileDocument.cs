@@ -7,8 +7,9 @@ namespace Yaac.WpfPreview.Views;
 internal sealed record CodeSpan(int Start, int End, string Scope);
 internal sealed record CodeStyle(CodeSpan[] Spans, int[][]? Words);
 internal sealed record CodeSource(string Text, Dictionary<int, CodeStyle> Styles);
+internal sealed record FileDiffFold(string Anchor, string Show, string Hide);
 internal sealed record FileDocument(CodeSource? File, CodeSource? Old, CodeSource? New, int?[][]? Rows,
-    bool SideBySide, int? LineNumberDigits)
+    bool SideBySide, int? LineNumberDigits, Dictionary<int, FileDiffFold>? Folds)
 {
     private static readonly JsonSerializerOptions Wire = new(JsonSerializerDefaults.Web);
 
@@ -31,35 +32,35 @@ internal sealed record FileDocument(CodeSource? File, CodeSource? Old, CodeSourc
             var old = Rows[i][0] ?? -1;
             var @new = Rows[i][1] ?? -1;
             var count = Rows[i][2] ?? 0;
-            if (count > 0 && !expanded.Contains(i))
+            bool open = expanded.Contains(i);
+            if (count > 0)
             {
-                var marker = new DiffLine(i, 0, -1, -1, "", count, true);
-                first.Add($"⋯ {count} unchanged lines", marker);
-                second?.Add($"⋯ {count} unchanged lines", marker);
-                continue;
+                var marker = new DiffLine(i, 0, -1, -1, "", count, open);
+                first.Add("", marker);
+                second?.Add("", marker);
+                if (!open) continue;
             }
             for (var offset = 0; offset < Math.Max(count, 1); offset++)
             {
                 cancel.ThrowIfCancellationRequested();
                 var a = old < 0 ? -1 : old + offset;
                 var b = @new < 0 ? -1 : @new + offset;
-                var fold = count > 0 && offset == 0;
                 Old.Styles.TryGetValue(a, out var oldStyle);
                 New.Styles.TryGetValue(b, out var newStyle);
 
                 if (second is null)
                 {
                     var sign = a < 0 ? "+" : b < 0 ? "−" : "";
-                    var line = new DiffLine(i, offset, a, b, sign, 0, fold);
+                    var line = new DiffLine(i, offset, a, b, sign, 0, false);
                     first.Add(b < 0 ? oldLines[a] : newLines[b], line, b < 0 ? oldStyle : newStyle);
                 }
                 else
                 {
                     var changed = a < 0 || b < 0 || oldStyle?.Words is not null || newStyle?.Words is not null;
                     first.Add(a < 0 ? "" : oldLines[a],
-                        new DiffLine(i, offset, a, -1, a >= 0 && changed ? "−" : "", 0, fold), oldStyle);
+                        new DiffLine(i, offset, a, -1, a >= 0 && changed ? "−" : "", 0, false), oldStyle);
                     second.Add(b < 0 ? "" : newLines[b],
-                        new DiffLine(i, offset, -1, b, b >= 0 && changed ? "+" : "", 0, fold), newStyle);
+                        new DiffLine(i, offset, -1, b, b >= 0 && changed ? "+" : "", 0, false), newStyle);
                 }
             }
         }
@@ -93,7 +94,7 @@ internal sealed record FileDocument(CodeSource? File, CodeSource? Old, CodeSourc
     }
 }
 
-internal readonly record struct DiffLine(int Row, int Offset, int Old, int New, string Sign, int FoldCount, bool FoldButton);
+internal readonly record struct DiffLine(int Row, int Offset, int Old, int New, string Sign, int FoldCount, bool Expanded);
 internal sealed record EditorDocument(TextDocument Text, Dictionary<int, CodeStyle> Styles, List<DiffLine>? Rows);
 internal sealed record FileLayout(EditorDocument Left, EditorDocument? Right);
 internal sealed record IncomingFileDocument(ulong Id, FileDocument Data, FileLayout Layout);

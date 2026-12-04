@@ -578,6 +578,14 @@ struct WireDocument {
     rows: Option<Vec<(Option<usize>, Option<usize>, usize)>>,
     side_by_side: bool,
     line_number_digits: Option<u32>,
+    folds: BTreeMap<usize, WireDiffFold>,
+}
+
+#[derive(Serialize)]
+struct WireDiffFold {
+    anchor: String,
+    show: String,
+    hide: String,
 }
 
 #[derive(Serialize)]
@@ -607,10 +615,12 @@ fn encode(document: &Document, side_by_side: bool) -> io::Result<String> {
         rows: None,
         side_by_side,
         line_number_digits: None,
+        folds: BTreeMap::new(),
     };
     match document {
         Document::File(file) => data.file = Some(source(file, None)),
         Document::Diff(diff) => {
+            use yaac_core::pane_view::{DiffFold, DiffFoldId};
             data.line_number_digits = Some(yaac_core::pane_view::line_number_digits(diff.old.lines.len().max(diff.new.lines.len())));
             data.old = Some(source(&diff.old, Some(&diff.old_inline)));
             data.new = Some(source(&diff.new, Some(&diff.new_inline)));
@@ -618,13 +628,21 @@ fn encode(document: &Document, side_by_side: bool) -> io::Result<String> {
                 diff_rows(diff, side_by_side)
                     .rows
                     .iter()
-                    .map(|row| match *row {
+                    .enumerate()
+                    .map(|(index, row)| match *row {
                         DiffRow::Line { old, new } => (old, new, 0),
                         DiffRow::Fold {
                             old_start,
                             new_start,
                             count,
-                        } => (Some(old_start), Some(new_start), count),
+                        } => {
+                            let fold = DiffFold { id: DiffFoldId { old_start, new_start }, count, expanded: false };
+                            data.folds.insert(index, WireDiffFold {
+                                anchor: fold.anchor(), show: fold.label(),
+                                hide: DiffFold { expanded: true, ..fold }.label(),
+                            });
+                            (Some(old_start), Some(new_start), count)
+                        }
                     })
                     .collect(),
             );

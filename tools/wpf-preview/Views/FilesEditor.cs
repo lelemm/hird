@@ -17,6 +17,8 @@ internal sealed class FilesEditor : Grid
 {
     private readonly TextEditor left;
     private readonly TextEditor right;
+    private readonly Canvas foldOverlay = new() { ClipToBounds = true };
+    private readonly Dictionary<int, Button> foldButtons = new();
     private readonly HashSet<int> expanded = new();
     private CancellationTokenSource? pending;
     private FileDocument? document;
@@ -42,8 +44,16 @@ internal sealed class FilesEditor : Grid
         SetColumnSpan(right, 2);
         Children.Add(left);
         Children.Add(right);
-        left.TextArea.TextView.ScrollOffsetChanged += (_, _) => Sync(left, right);
+        SetColumnSpan(foldOverlay, ColumnDefinitions.Count);
+        Children.Add(foldOverlay);
+        left.TextArea.TextView.VisualLinesChanged += (_, _) => UpdateFolds();
+        left.TextArea.TextView.ScrollOffsetChanged += (_, _) =>
+        {
+            Sync(left, right);
+            UpdateFolds();
+        };
         right.TextArea.TextView.ScrollOffsetChanged += (_, _) => Sync(right, left);
+        SizeChanged += (_, _) => UpdateFolds();
         IsVisibleChanged += (_, _) => { if (!IsVisible) CloseDocumentMenu(); };
     }
 
@@ -54,6 +64,8 @@ internal sealed class FilesEditor : Grid
         expanded.Clear();
         document = null;
         layout = null;
+        foldOverlay.Children.Clear();
+        foldButtons.Clear();
         left.Document = null;
         right.Document = null;
     }
@@ -140,15 +152,7 @@ internal sealed class FilesEditor : Grid
             if (!e.IsRepeat) AddSelection(editor, second);
             e.Handled = true;
         };
-        editor.PreviewMouseLeftButtonDown += (_, e) =>
-        {
-            navigationRow = null;
-            if (editor.GetPositionFromPoint(e.GetPosition(editor)) is not { } position
-                || View(second)?.Rows is not { } rows || position.Line > rows.Count
-                || rows[position.Line - 1] is not { FoldCount: > 0 } row) return;
-            ToggleFold(row.Row);
-            e.Handled = true;
-        };
+        editor.PreviewMouseLeftButtonDown += (_, _) => navigationRow = null;
         return editor;
     }
 
@@ -200,6 +204,51 @@ internal sealed class FilesEditor : Grid
     }
 
     private EditorDocument? View(bool second) => second ? layout?.Right : layout?.Left;
+
+    private void UpdateFolds()
+    {
+        var view = left.TextArea.TextView;
+        if (!view.VisualLinesValid) return;
+        var visible = new HashSet<int>();
+        if (layout?.Left is { Rows: { } rows } documentView && left.Document == documentView.Text &&
+            document?.Folds is { Count: > 0 } folds)
+        {
+            var inset = DesignResources.Number("row.inset");
+            var width = Math.Max(0, ActualWidth - 2 * inset - DesignResources.Number("scroll.gutter"));
+            foreach (var line in view.VisualLines)
+            {
+                var index = line.FirstDocumentLine.LineNumber - 1;
+                if (index >= rows.Count || rows[index] is not { FoldCount: > 0 } row ||
+                    !folds.TryGetValue(row.Row, out var fold)) continue;
+                visible.Add(row.Row);
+                if (!foldButtons.TryGetValue(row.Row, out var button))
+                {
+                    var label = new TextBlock { TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
+                    label.SetResourceReference(TextBlock.FontSizeProperty, "Design.type.ui.size");
+                    button = new Button { Content = label, HorizontalContentAlignment = HorizontalAlignment.Left };
+                    button.SetResourceReference(StyleProperty, "YaacQuietButton");
+                    button.SetResourceReference(Control.ForegroundProperty, "YaacMuted");
+                    button.SetResourceReference(Control.PaddingProperty, "Design.row.padX.horizontal");
+                    button.Click += (_, _) => ToggleFold(row.Row);
+                    foldOverlay.Children.Add(button);
+                    foldButtons.Add(row.Row, button);
+                }
+                var text = row.Expanded ? fold.Hide : fold.Show;
+                ((TextBlock)button.Content).Text = text;
+                AutomationProperties.SetAutomationId(button, fold.Anchor);
+                AutomationProperties.SetName(button, text);
+                button.Height = line.Height;
+                button.Width = width;
+                Canvas.SetLeft(button, inset);
+                Canvas.SetTop(button, view.TranslatePoint(new Point(0, line.VisualTop - view.VerticalOffset), this).Y);
+            }
+        }
+        foreach (var row in foldButtons.Keys.Where(row => !visible.Contains(row)).ToArray())
+        {
+            foldOverlay.Children.Remove(foldButtons[row]);
+            foldButtons.Remove(row);
+        }
+    }
 
     private async void ToggleFold(int row)
     {
@@ -292,7 +341,7 @@ internal sealed class FilesEditor : Grid
         if (last != finish.LineNumber - 1) lastColumn = null;
         List<int> folded = [];
         for (var i = first; i <= last; i++)
-            if (rows[i].FoldCount > 0) folded.Add(rows[i].Row);
+            if (rows[i] is { FoldCount: > 0, Expanded: false }) folded.Add(rows[i].Row);
         Command?.Invoke("add", new
         {
             document = revision, side,
@@ -311,9 +360,6 @@ internal sealed class FilesEditor : Grid
             var view = state();
             var index = line.LineNumber - 1;
             if (view is null) return;
-            if (view.Rows is { } rows && index < rows.Count && rows[index].FoldCount > 0)
-                ChangeLinePart(line.Offset, line.EndOffset,
-                    part => part.TextRunProperties.SetForegroundBrush(Palette.Brush("YaacMuted")));
             if (!view.Styles.TryGetValue(index, out var style)) return;
             foreach (var span in style.Spans)
             {
@@ -384,7 +430,6 @@ internal sealed class FilesEditor : Grid
                 {
                     "+" => "YaacDiffAdded",
                     "−" => "YaacDiffRemoved",
-                    _ when rows[index].FoldCount > 0 => "YaacPanel",
                     _ => null,
                 };
                 if (resource is null) continue;
@@ -464,11 +509,10 @@ internal sealed class FilesEditor : Grid
                 if (!Paired || !second) DrawNumber(row.Old, 0, "old");
                 if (!Paired || second) DrawNumber(row.New, Paired ? 0 : numberWidth, "new");
                 FormattedText? marker = null;
-                if (row.Sign.Length > 0 || row.FoldButton)
+                if (row.Sign.Length > 0)
                 {
-                    var sign = row.Sign.Length > 0 ? row.Sign : row.FoldCount > 0 ? "▸" : "▾";
-                    var color = row.Sign switch { "+" => "YaacGitAdded", "−" => "YaacGitDeleted", _ => "YaacMuted" };
-                    marker = Format(sign, YaacFonts.Mono, DesignResources.Number("type.mono.size"), color);
+                    var color = row.Sign == "+" ? "YaacGitAdded" : "YaacGitDeleted";
+                    marker = Format(row.Sign, YaacFonts.Mono, DesignResources.Number("type.mono.size"), color);
                 }
                 DrawCell("sign", signStart, SignWidth, marker, centered: true);
 
@@ -492,14 +536,5 @@ internal sealed class FilesEditor : Grid
 
         private static string LineId(int line) => line < 0 ? "_" : (line + 1).ToString(CultureInfo.InvariantCulture);
 
-        protected override void OnMouseLeftButtonDown(MouseButtonEventArgs e)
-        {
-            if (TextView is not { } view || owner.View(second)?.Rows is not { } rows) return;
-            var y = e.GetPosition(this).Y;
-            var position = view.GetPosition(new Point(0, y + view.VerticalOffset));
-            if (position is not { } line || line.Line > rows.Count || !rows[line.Line - 1].FoldButton) return;
-            owner.ToggleFold(rows[line.Line - 1].Row);
-            e.Handled = true;
-        }
     }
 }
