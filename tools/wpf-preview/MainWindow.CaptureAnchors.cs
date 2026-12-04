@@ -71,7 +71,7 @@ public partial class MainWindow
         if (IsIncludedInCapture(TranscriptPane.Latest, root))
         {
             var text = TextBounds(TranscriptPane.LatestLabel, root);
-            if (TranscriptPane.LatestHint.IsVisible) text.Union(TextBounds(TranscriptPane.LatestHint, root));
+            if (TranscriptPane.LatestHint.Visibility == Visibility.Visible) text.Union(TextBounds(TranscriptPane.LatestHint, root));
             Record("transcript.jump", BoundsIn(TranscriptPane.Latest, root), true, text);
         }
         if (TranscriptPane.Timeline.Children.Count > 0) Surface("timeline", TranscriptPane.Timeline);

@@ -107,7 +107,6 @@ public partial class TranscriptView : UserControl
 
     internal void PrepareCapture()
     {
-        if (!IsVisible) return;
         AttachViewport();
         UpdateLayout();
         ApplyPin();
@@ -750,7 +749,7 @@ public partial class TranscriptView : UserControl
         var width = Math.Max(0, right - left);
         Latest.Visibility = Visibility.Visible;
         Latest.Measure(new Size(width, double.PositiveInfinity));
-        if (LatestHint.IsVisible && Latest.DesiredSize.Width >= width)
+        if (LatestHint.Visibility == Visibility.Visible && Latest.DesiredSize.Width >= width)
         {
             LatestHint.Visibility = Visibility.Collapsed;
             Latest.Measure(new Size(width, double.PositiveInfinity));
@@ -793,7 +792,7 @@ public partial class TranscriptView : UserControl
 
     private IEnumerable<Rect> JumpControls(DependencyObject element, Rect band)
     {
-        if (element is UIElement { IsVisible: false } or UIElement { IsHitTestVisible: false }) yield break;
+        if (element is UIElement ui && (ui.Visibility != Visibility.Visible || !ui.IsHitTestVisible)) yield break;
         if (element is FrameworkElement control && (control is ButtonBase or Selector or Thumb ||
             control is TextBoxBase { IsReadOnly: false }))
         {

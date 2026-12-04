@@ -207,8 +207,8 @@ public partial class MainWindow : Window
             if (captureCalendarOpen) captureCalendar?.Invoke();
             if (captureBrowserTools) BrowserPane.ShowCaptureToolMenu();
             root.UpdateLayout();
-            TranscriptPane.PrepareCapture();
-            TranscriptPreviewPane.PrepareCapture();
+            if (IsIncludedInCapture(TranscriptPane, root)) TranscriptPane.PrepareCapture();
+            if (IsIncludedInCapture(TranscriptPreviewPane, root)) TranscriptPreviewPane.PrepareCapture();
             root.UpdateLayout();
             var bitmap = new RenderTargetBitmap((int)dimensions.Width, (int)dimensions.Height, 96, 96, PixelFormats.Pbgra32);
             bitmap.Render(root);
