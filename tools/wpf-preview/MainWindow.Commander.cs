@@ -182,6 +182,7 @@ public partial class MainWindow
         var detail = Text(row, "detail");
         var trailing = Text(row, "trailing");
         var reason = Text(row, "reason");
+        var disabled = reason.Length > 0;
         var current = Flag(row, "checked");
         var title = CommanderText(name);
         title.Name = "Title";
@@ -206,7 +207,7 @@ public partial class MainWindow
         var headline = new DockPanel();
         if (trailing.Length > 0)
         {
-            var suffix = CommanderText("", caption: true);
+            var suffix = CommanderText("", caption: true, disabled: disabled);
             suffix.UseLayoutRounding = false;
             int start = 0;
             for (int i = 0; i < trailing.Length; ++i)
@@ -225,15 +226,15 @@ public partial class MainWindow
         var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
         text.Children.Add(headline);
         if (detail.Length > 0)
-            text.Children.Add(CommanderText(detail, caption: true));
+            text.Children.Add(CommanderText(detail, caption: true, disabled: disabled));
         face.Children.Add(text);
-        var item = new ListBoxItem { Content = face, Tag = Text(row, "id"), IsEnabled = reason.Length == 0 };
+        var item = new ListBoxItem { Content = face, Tag = Text(row, "id"), IsEnabled = !disabled };
         item.SetResourceReference(FrameworkElement.HeightProperty, "Design.row.two");
         AutomationProperties.SetAutomationId(item, "menu.item." + item.Tag);
         AutomationProperties.SetName(item, name);
         AutomationProperties.SetHelpText(item, detail);
         if (current) AutomationProperties.SetItemStatus(item, "Current");
-        if (reason.Length > 0)
+        if (disabled)
         {
             item.ToolTip = reason;
             ToolTipService.SetShowOnDisabled(item, true);
@@ -241,7 +242,7 @@ public partial class MainWindow
         return item;
     }
 
-    private static TextBlock CommanderText(string text, bool caption = false)
+    private static TextBlock CommanderText(string text, bool caption = false, bool disabled = false)
     {
         var label = new TextBlock { Text = text, VerticalAlignment = VerticalAlignment.Center,
             TextTrimming = TextTrimming.CharacterEllipsis };
@@ -249,7 +250,10 @@ public partial class MainWindow
         label.SetResourceReference(TextBlock.FontSizeProperty, $"Design.type.{style}.size");
         label.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
         label.SetResourceReference(TextBlock.LineHeightProperty, $"Design.type.{style}.line");
-        if (caption) label.SetResourceReference(TextBlock.ForegroundProperty, "YaacMuted");
+        if (disabled)
+            label.SetResourceReference(TextBlock.ForegroundProperty, "CommanderDisabled");
+        else if (caption)
+            label.SetResourceReference(TextBlock.ForegroundProperty, "YaacMuted");
         return label;
     }
 
