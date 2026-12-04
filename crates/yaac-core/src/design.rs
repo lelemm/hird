@@ -368,6 +368,7 @@ pub fn metrics() -> Value {
             "jumpRadius": control::HEIGHT_SMALL / 2.0,
             "dash": crate::timeline::DASH, "dashLit": crate::timeline::DASH_LIT,
             "boundaryWidth": crate::timeline::BOUNDARY_WIDTH, "boundaryHeight": crate::timeline::BOUNDARY_HEIGHT },
+        "composer": { "editorMinHeight": crate::compose::MIN_ROWS as f32 * text::MESSAGE.line },
         "settings": { "navWidth": settings::NAV_WIDTH, "navContentEdge": settings::NAV_CONTENT_EDGE,
             "nameColumnMin": settings::NAME_COLUMN_MIN, "choiceMax": settings::CHOICE_MAX },
         "shell": { "windowMinWidth": shell::WINDOW_MIN_WIDTH, "windowMinHeight": shell::WINDOW_MIN_HEIGHT,

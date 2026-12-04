@@ -35,7 +35,8 @@
       </Setter>
     </Style>
     <Style x:Key="ComposerIconButton" TargetType="Button" BasedOn="{StaticResource ComposerButton}">
-      <Setter Property="Width" Value="28" />
+      <Setter Property="Width" Value="{DynamicResource Design.row.iconHit}" />
+      <Setter Property="Height" Value="{DynamicResource Design.control.height}" />
       <Setter Property="Padding" Value="4,2" />
       <Setter Property="Foreground" Value="{DynamicResource YaacMuted}" />
     </Style>
@@ -87,7 +88,7 @@
     </Style>
   </UserControl.Resources>
 
-  <Border Padding="0,6,0,0">
+  <Border>
     <Grid>
       <StackPanel>
         <StackPanel x:Name="Notices" />
@@ -151,7 +152,7 @@
         <TextBlock x:Name="UltrafastWarning" Visibility="Collapsed" TextWrapping="Wrap" FontSize="12"
                    Foreground="{DynamicResource YaacWarning}" Margin="0,0,0,5" />
         <Border x:Name="EditorPlate" Visibility="Collapsed" Background="{DynamicResource YaacInput}" BorderThickness="1"
-                CornerRadius="6" Padding="14,10">
+                CornerRadius="{DynamicResource Design.radius.card.corners}" Padding="{DynamicResource Design.space.m.thickness}">
           <Border.Style>
             <Style TargetType="Border">
               <Setter Property="BorderBrush" Value="Transparent" />
@@ -187,8 +188,9 @@
                 <RowDefinition Height="Auto" />
               </Grid.RowDefinitions>
               <Grid TextOptions.TextRenderingMode="Grayscale">
-                <TextBox x:Name="Editor" FontSize="14.5" AcceptsReturn="True" TextWrapping="Wrap"
-                         MinLines="2" MaxLines="5" Padding="0,3" BorderThickness="0"
+                <TextBox x:Name="Editor" FontSize="{DynamicResource Design.type.message.size}" AcceptsReturn="True" TextWrapping="Wrap"
+                         MinLines="3" MaxLines="5" MinHeight="{DynamicResource Design.composer.editorMinHeight}"
+                         Padding="0" BorderThickness="0"
                          Background="Transparent" Foreground="{DynamicResource YaacText}"
                          VerticalScrollBarVisibility="Auto"
                          HorizontalScrollBarVisibility="Disabled" InputMethod.IsInputMethodEnabled="True"
@@ -243,20 +245,20 @@
                 </Popup>
                 <TextBlock x:Name="Placeholder" Foreground="{DynamicResource YaacMuted}"
                            FontSize="{Binding FontSize, ElementName=Editor}"
-                           IsHitTestVisible="False" TextTrimming="CharacterEllipsis" Margin="1,4,6,0" />
+                           IsHitTestVisible="False" TextTrimming="CharacterEllipsis" />
               </Grid>
-              <WrapPanel x:Name="EditorActions" Grid.Row="1" Margin="{DynamicResource Design.space.xs.top}"
+              <WrapPanel x:Name="EditorActions" Grid.Row="1" Margin="{DynamicResource Design.space.s.top}"
                          HorizontalAlignment="Right" VerticalAlignment="Center">
+                <Button x:Name="AttachButton" Style="{StaticResource ComposerIconButton}" Click="AttachClicked"
+                        ContentTemplate="{StaticResource ComposerAttachIcon}" />
+                <Button x:Name="VoiceButton" Style="{StaticResource ComposerIconButton}" Click="VoiceClicked"
+                        ContentTemplate="{StaticResource ComposerVoiceIcon}" Visibility="Collapsed" />
                 <Button x:Name="CallButton" Style="{StaticResource ComposerIconButton}" Click="CallClicked"
                         ToolTip="Start voice call" AutomationProperties.Name="Start voice call" Visibility="Collapsed">
                   <Path Width="16" Height="16" Stretch="Uniform" StrokeThickness="1.4" StrokeLineJoin="Round"
                         Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
                         Data="M 3,2 L 7,2 8.5,6.5 6.5,8 9,11 12,13.5 13.5,11.5 18,13 18,17 16,18 11.5,17 8,15 4.5,11.5 2.5,8 2,4 Z" />
                 </Button>
-                <Button x:Name="VoiceButton" Style="{StaticResource ComposerIconButton}" Click="VoiceClicked"
-                        ContentTemplate="{StaticResource ComposerVoiceIcon}" Visibility="Collapsed" />
-                <Button x:Name="AttachButton" Style="{StaticResource ComposerIconButton}" Click="AttachClicked"
-                        ContentTemplate="{StaticResource ComposerAttachIcon}" />
                 <Button x:Name="CancelEditButton" Style="{StaticResource ComposerButton}" Click="CancelEditClicked" />
                 <Button x:Name="SendButton" Style="{StaticResource ComposerPrimaryButton}" Click="SendClicked" />
                 <Button x:Name="SendNowButton" Style="{StaticResource ComposerButton}" Click="SendNowClicked" />

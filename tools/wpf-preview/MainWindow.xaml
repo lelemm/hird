@@ -244,7 +244,7 @@
                       Click="BrowserExternalClicked" />
               <StackPanel x:Name="HeaderBanners" />
             </StackPanel>
-            <Grid Grid.Row="1" x:Name="ChatSurface" Background="Transparent">
+            <Grid Grid.Row="1" x:Name="ChatSurface" Background="Transparent" Margin="{DynamicResource Design.space.s.bottom}">
               <views:TranscriptView x:Name="TranscriptPane" HorizontalAlignment="Center" />
               <DockPanel x:Name="TranscriptPreview" Background="{DynamicResource YaacCanvas}"
                          Visibility="Collapsed" IsHitTestVisible="False" KeyboardNavigation.TabNavigation="None">
