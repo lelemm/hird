@@ -258,6 +258,7 @@ internal sealed class SidebarItemState
     public string HeaderGlyph { get; } = "";
     public string TemporaryGlyph { get; } = "";
     public bool HasToggle => Toggle is not null;
+    public bool HasHeaderKeyboardMenu => !HasToggle && Actions.Any(action => action.Enabled && !action.IsSeparator);
     public SidebarAction? Toggle { get; }
     public SidebarAction? Primary { get; }
     public SidebarAction? Secondary { get; }

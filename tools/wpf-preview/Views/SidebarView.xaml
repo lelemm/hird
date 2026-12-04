@@ -309,8 +309,17 @@
           <ControlTemplate TargetType="ListBoxItem">
             <Grid Background="Transparent">
               <ContentPresenter x:Name="Content" VerticalAlignment="Stretch" HorizontalAlignment="Stretch" />
+              <Border x:Name="FocusPlate" IsHitTestVisible="False" BorderThickness="{DynamicResource Design.line.focus.thickness}"
+                      CornerRadius="{DynamicResource Design.radius.control.corners}" />
             </Grid>
             <ControlTemplate.Triggers>
+              <MultiDataTrigger>
+                <MultiDataTrigger.Conditions>
+                  <Condition Binding="{Binding Kind}" Value="Header" />
+                  <Condition Binding="{Binding IsKeyboardFocused, RelativeSource={RelativeSource TemplatedParent}}" Value="True" />
+                </MultiDataTrigger.Conditions>
+                <Setter TargetName="FocusPlate" Property="BorderBrush" Value="{DynamicResource YaacFocus}" />
+              </MultiDataTrigger>
               <DataTrigger Binding="{Binding GappedHeader}" Value="True">
                 <Setter TargetName="Content" Property="Margin" Value="{DynamicResource Design.space.s.top}" />
               </DataTrigger>
@@ -321,7 +330,7 @@
       <Style.Triggers>
         <DataTrigger Binding="{Binding Kind}" Value="Header">
           <Setter Property="ContentTemplate" Value="{StaticResource SidebarHeaderTemplate}" />
-          <Setter Property="Focusable" Value="False" />
+          <Setter Property="Focusable" Value="{Binding State.HasHeaderKeyboardMenu}" />
         </DataTrigger>
         <DataTrigger Binding="{Binding Kind}" Value="More">
           <Setter Property="ContentTemplate" Value="{StaticResource SidebarMoreTemplate}" />

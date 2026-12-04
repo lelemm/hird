@@ -765,7 +765,8 @@ public partial class SidebarView : UserControl
 
     private void OpenItemMenu(SidebarItem row, FrameworkElement anchor, PlacementMode placement, bool keyboard = false)
     {
-        if (row.Kind == SidebarItemKind.Header && OpenSectionMenu(row, anchor, placement))
+        if (row.Kind == SidebarItemKind.Header && OpenSectionMenu(row, anchor, placement,
+            keyboard ? Keyboard.FocusedElement : null))
             return;
         bool forBulk = row.Kind == SidebarItemKind.Row && selected.Count >= 2 && selected.Contains(row);
         ShowMenu(anchor,
@@ -781,7 +782,8 @@ public partial class SidebarView : UserControl
             }, placement, row, keyboard: keyboard);
     }
 
-    private bool OpenSectionMenu(SidebarItem row, FrameworkElement anchor, PlacementMode placement)
+    private bool OpenSectionMenu(SidebarItem row, FrameworkElement anchor, PlacementMode placement,
+        IInputElement? keyboardOpener = null)
     {
         var actions = row.State.Actions;
         if (actions.Count == 0 || actions.Any(action => action.Children.Count > 0) ||
@@ -808,6 +810,7 @@ public partial class SidebarView : UserControl
             row.SetMenuOpen(false);
             menuHoldsLayout = false;
             if (!HoldLayout) ApplyLayout(false);
+            if (keyboardOpener is UIElement { IsVisible: true, IsEnabled: true } opener) Keyboard.Focus(opener);
         });
         return true;
     }
