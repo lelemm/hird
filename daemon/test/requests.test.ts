@@ -10,11 +10,65 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { client, fakeOf, opId, readAll, sleep, startDaemon, startThread, tmpHome, until, waitTurnDone, RpcFailure, text } from "./helpers.js";
-import type { Item, RequestResponse, ThreadLookupResult, ThreadSubscribeResult, ThreadSyncResult } from "../src/protocol/generated/types.js";
+import type { Item, RequestResponse, ThreadLookupResult, ThreadReadResult, ThreadSubscribeResult, ThreadSyncResult } from "../src/protocol/generated/types.js";
 import { incomingBytes, Persistence } from "../src/util/persist.js";
 
 function requests(items: Item[]): any[] {
   return items.filter((i) => i.kind === "request");
+}
+
+for (const legacyLedger of [false, true]) {
+  test(`a fresh read keeps a pending question across active journal trimming (${legacyLedger ? "journal-only body" : "saved body"})`, async (t) => {
+    const home = tmpHome();
+    const daemon = await startDaemon(home);
+    const sender = await client(daemon);
+    const fresh = await client(daemon, "c_trim_reader");
+    t.after(async () => {
+      await fresh.close();
+      await sender.close();
+      await daemon.stop("test");
+      fs.rmSync(home, { recursive: true, force: true });
+    });
+    const question = "Keep the pending question?";
+    const { threadId, turnId } = await startThread(sender, `/fake ask ${question} | Yes | No`);
+    const rt = daemon.core.thread(threadId)!;
+    const request = await until(() => [...rt.requests.values()].find(r => r.state === "pending"));
+    const journal = rt.journal!;
+    const opening = journal.entries().find(({ event }) => event.type === "itemStarted" && event.item.id === request.itemId);
+    assert.ok(opening);
+    assert.equal(rt.activeTurn, turnId);
+    assert.equal(rt.projection, null);
+    if (legacyLedger) {
+      const old = { ...request };
+      delete old.raised;
+      await rt.saveRequests(old);
+      delete request.raised;
+    }
+    for (let i = 0; i < 18; i++) {
+      const item: Item = { kind: "agentMessage", id: `post-question-${i}`, status: "completed", turnId, text: "x".repeat(512 * 1024) };
+      await new Promise<void>((resolve, reject) => fakeOf(daemon).events.emit({
+        type: "itemCompleted", thread: rt.record.native, item, persisted: error => error ? reject(error) : resolve(),
+      }));
+    }
+    await journal.drain();
+    if (legacyLedger) {
+      assert.ok(journal.trimmedThrough < opening.seq);
+    } else {
+      await until(() => journal.trimmedThrough >= opening.seq);
+      assert.ok(!journal.entries().some(({ seq }) => seq === opening.seq));
+    }
+    assert.equal(rt.activeTurn, turnId);
+    const all = (await readAll(fresh, threadId)).flatMap(page => page.items);
+    const requestItems = all.filter(item => item.id === request.itemId && item.kind === "request");
+    assert.equal(requestItems.length, 1);
+    const card = requestItems[0]!;
+    assert.equal(card.kind, "request");
+    assert.equal(card.requestKind, "question");
+    assert.equal(card.questions[0]?.text, question);
+    assert.equal(card.state, "pending");
+    const latest = await fresh.request<ThreadReadResult>("thread/read", { threadId, maxItems: 1 });
+    assert.deepEqual(latest.requiredItems?.filter(item => item.id === request.itemId), [card]);
+  });
 }
 
 test("a raised request crosses both files before it is visible or answerable", async (t) => {

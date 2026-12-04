@@ -1401,7 +1401,7 @@ export class Core {
       await rt.saveRecord();
       const [name, journal] = await Promise.allSettled([
         this.opts.persistence.syncDirectory(this.threadsDir),
-        Journal.createIfAbsent(path.join(dir, "journal"), this.opts.journal, fresh, this.opts.persistence),
+        Journal.createIfAbsent(path.join(dir, "journal"), rt.journalOptions(this.opts.journal), fresh, this.opts.persistence),
       ]);
       if (name.status === "rejected") throw name.reason;
       if (journal.status === "rejected") throw journal.reason;
@@ -2379,6 +2379,13 @@ export class Core {
         const meshItems = this.mesh?.transcriptItems(rt, !journal.complete) ?? [];
         for (const item of meshItems) {
           if (!inJournal.has(item.id)) p.upsert(item);
+        }
+        // A trimmed opening can still be an active request. Its durable ledger
+        // owns the body, and request changes in the retained suffix can overlay it.
+        for (const r of rt.requests.values()) {
+          if ((r.state !== "pending" && r.state !== "submitted") || inJournal.has(r.itemId) || p.get(r.itemId)) continue;
+          if (r.meshQuestion) p.upsert(this.meshQuestionItem(r));
+          else if (r.raised || r.openingItem) p.upsert(this.raisedRequestItem(r));
         }
         for (const e of journal.entries()) p.apply(this.restoreJournalEvent(e.event));
         for (const item of meshItems) {
@@ -4424,13 +4431,16 @@ export class Core {
     return work;
   }
 
-  private journalQuestion(rt: ThreadRuntime, rec: RequestRecord, prerequisite?: Promise<void>): Promise<JournalEntry> {
+  private meshQuestionItem(rec: RequestRecord): Item {
     const { body, openedAt } = rec.meshQuestion!;
-    const item: Item = {
+    return {
       id: rec.itemId, turnId: rec.turnId, kind: "request", status: "inProgress", startedAt: openedAt,
-      requestId: rec.requestId, requestKind: "question", state: "pending", blocking: true, ...body,
+      requestId: rec.requestId, requestKind: "question", state: rec.state, blocking: true, ...body,
     };
-    return this.appendDurable(rt, { type: "itemStarted", item }, prerequisite);
+  }
+
+  private journalQuestion(rt: ThreadRuntime, rec: RequestRecord, prerequisite?: Promise<void>): Promise<JournalEntry> {
+    return this.appendDurable(rt, { type: "itemStarted", item: this.meshQuestionItem(rec) }, prerequisite);
   }
 
   private async endMeshQuestion(rt: ThreadRuntime, rec: RequestRecord, interrupted: boolean): Promise<void> {

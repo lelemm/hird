@@ -89,6 +89,8 @@ export interface JournalOptions {
   persistence?: Persistence;
   /** The ingress cursor that has crossed its own publication barrier. */
   appliedIngress?: () => number;
+  /** A legacy pending request may lack a body in the durable request ledger. */
+  journalOnlyRequests?: () => ReadonlySet<string> | "all";
   /** Per-thread size cap in bytes; the oldest events are trimmed beyond it. */
   ceilingBytes: number;
   /** Drop cursors of clients not seen for this long. */
@@ -851,7 +853,7 @@ export class Journal {
     this.assertOpen();
     this.foldRequested = false;
     const fallback = this.usingFallback;
-    const forced = this.limitIngressTrim(Math.max(this.ceilingTrim(), this.requestedTrim));
+    const forced = this.limitTrim(Math.max(this.ceilingTrim(), this.requestedTrim));
     const now = Date.now();
     const drop = fallback ? 0 : Math.max(this.indexAfter(forced), this.compactionTrimIndex(now));
     const { entries, folded } = fallback ? { entries: this.list, folded: 0 } : this.foldPrefix(drop);
@@ -1012,7 +1014,7 @@ export class Journal {
   }
 
   private compactionTrimIndex(now: number): number {
-    const drop = this.indexAfter(this.limitIngressTrim(this.lowestAck(now)));
+    const drop = this.indexAfter(this.limitTrim(this.lowestAck(now)));
     return (this.byteOffsets[drop - 1] ?? 0) >= RECLAIM_BYTES ? drop : 0;
   }
 
@@ -1020,11 +1022,21 @@ export class Journal {
     return entry.meta?.ingress !== undefined && entry.meta.ingress.position > (this.opts.appliedIngress?.() ?? 0);
   }
 
-  private limitIngressTrim(seq: number): number {
-    if (!this.ingressEntries.size) return seq;
+  private limitTrim(seq: number): number {
+    if (seq <= this.trimmedThrough) return seq;
     for (const entry of this.ingressEntries.values()) {
       if (entry.seq > seq) break;
-      if (this.ingressPinned(entry)) return entry.seq - 1;
+      if (this.ingressPinned(entry)) {
+        seq = entry.seq - 1;
+        break;
+      }
+    }
+    const requests = this.opts.journalOnlyRequests?.();
+    if (requests === "all" || requests?.size) {
+      for (const { seq: start, event } of this.list) {
+        if (start > seq) break;
+        if ("item" in event && event.item.kind === "request" && (requests === "all" || requests.has(event.item.id))) return start - 1;
+      }
     }
     return seq;
   }
@@ -1086,7 +1098,7 @@ export class Journal {
       return;
     }
     if (this.usingFallback) return;
-    seq = this.limitIngressTrim(seq);
+    seq = this.limitTrim(seq);
     const idx = this.indexAfter(seq);
     // A compacted entry straddling `seq` is kept whole; the trim point is what is really gone.
     const kept = this.list.slice(idx);
