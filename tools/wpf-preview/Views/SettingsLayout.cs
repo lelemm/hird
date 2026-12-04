@@ -72,6 +72,7 @@ public partial class SettingsView
         private readonly Row header;
         private string? preferencesSignature;
         private KeyboardPage? keyboard;
+        private UIElement? panelOpener;
 
         public StackPanel Root { get; }
         public string Mode { get; }
@@ -173,9 +174,28 @@ public partial class SettingsView
                 }
                 return;
             }
+            var oldPanel = InlinePanel;
+            var previousFocus = Keyboard.FocusedElement as UIElement;
+            var focusedInPanel = oldPanel?.Root.IsKeyboardFocusWithin == true;
             Arrange(sectionHost, sections, Items(view, "sections"), item => Str(item, "id"),
                 _ => new Section(owner, Mode == "firstRun"), (section, item) => section.Apply(item),
                 section => section.Root, section => section.Detach());
+            if (InlinePanel is not null)
+            {
+                if (oldPanel is null && previousFocus is not null && Root.IsAncestorOf(previousFocus))
+                    panelOpener = previousFocus;
+            }
+            else if (oldPanel is not null)
+            {
+                var opener = panelOpener;
+                panelOpener = null;
+                if (focusedInPanel && opener is not null)
+                    Root.Dispatcher.BeginInvoke(DispatcherPriority.Input, () =>
+                    {
+                        if (owner.current == this && InlinePanel is null && opener.IsVisible && opener.IsEnabled)
+                            opener.Focus();
+                    });
+            }
 
             if (Mode == "firstRun")
                 SizeCards();
@@ -188,6 +208,8 @@ public partial class SettingsView
             var section = sections.Values.FirstOrDefault(item => item.RevealOnOpen);
             if (section is not null) owner.RevealSection(section.Root);
         }
+
+        private Section? InlinePanel => sections.Values.FirstOrDefault(item => item.IsPanel && item.RevealOnOpen);
 
         private void SizeCards()
         {
