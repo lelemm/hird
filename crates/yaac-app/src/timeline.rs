@@ -307,7 +307,11 @@ mod tests {
     /// One frame of the transcript in a 1000 × 800 window; returns every text drawn, with
     /// where.
     fn draw(app: &mut YaacApp, ctx: &egui::Context, events: Vec<Event>) -> egui::FullOutput {
-        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 800.0))), events, ..Default::default() };
+        draw_at(app, ctx, events, None)
+    }
+
+    fn draw_at(app: &mut YaacApp, ctx: &egui::Context, events: Vec<Event>, time: Option<f64>) -> egui::FullOutput {
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 800.0))), events, time, ..Default::default() };
         let key = threads::parser();
         let mut actions = Vec::new();
         let mut out = ctx.run_ui(input, |ui| {
@@ -323,7 +327,10 @@ mod tests {
     }
 
     fn frame(app: &mut YaacApp, ctx: &egui::Context, events: Vec<Event>) -> Vec<(String, Rect)> {
-        let mut out = draw(app, ctx, events);
+        painted_text(draw(app, ctx, events))
+    }
+
+    fn painted_text(mut out: egui::FullOutput) -> Vec<(String, Rect)> {
         let mut texts = Vec::new();
         for c in std::mem::take(&mut out.shapes) {
             if let egui::epaint::Shape::Text(t) = c.shape {
@@ -501,15 +508,55 @@ mod tests {
         let tops = view_tops(&app);
         let hover = frame(&mut app, &ctx, vec![Event::PointerMoved(bubble.center())]);
         assert!(hover.iter().any(|(s, _)| s.ends_with("Sent from workstation")));
+        let past_click_window = |app: &mut YaacApp| {
+            let now = ctx.input(|i| i.time);
+            let delay = ctx.options(|o| o.input_options.max_double_click_delay);
+            painted_text(draw_at(app, &ctx, vec![], Some(now + delay + 0.01)))
+        };
+        let short = |texts: &[(String, Rect)]| texts.iter().any(|(s, _)| s.ends_with("Sent from workstation"));
+        let long = |texts: &[(String, Rect)]| texts.iter().any(|(s, _)| s.ends_with("Sent from workstation (egui)"));
+        ctx.enable_accesskit();
         click(&mut app, &ctx, bubble.center());
-        let expanded = frame(&mut app, &ctx, vec![Event::PointerMoved(pos2(500.0, 5.0))]);
-        assert!(expanded.iter().any(|(s, _)| s.ends_with("Sent from workstation (egui)")));
+        assert!(short(&frame(&mut app, &ctx, vec![])));
+        assert!(long(&past_click_window(&mut app)));
+        assert!(long(&frame(&mut app, &ctx, vec![Event::PointerMoved(pos2(500.0, 5.0))])));
+        let bubble_focus = ctx.memory(|m| m.focused()).unwrap();
         let space = |pressed| Event::Key {
             key: egui::Key::Space, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE,
         };
         frame(&mut app, &ctx, vec![space(true), space(false)]);
-        let collapsed = frame(&mut app, &ctx, vec![Event::PointerMoved(bubble.center())]);
-        assert!(collapsed.iter().any(|(s, _)| s.ends_with("Sent from workstation")));
+        assert!(short(&frame(&mut app, &ctx, vec![Event::PointerMoved(bubble.center())])));
+
+        let word = pos2(bubble.left() + 20.0, bubble.center().y);
+        for _ in 0..2 {
+            click(&mut app, &ctx, word);
+        }
+        assert!(short(&past_click_window(&mut app)), "selecting a word keeps the source collapsed");
+        let (start, end) = app.ui.textsel.selection().unwrap().ordered();
+        assert!(end.ch - start.ch < "Merge it when CI is green.".len());
+
+        #[cfg(feature = "desktop")]
+        {
+            use egui::accesskit::{Action, ActionRequest, TreeId};
+            let activate = Event::AccessKitActionRequest(ActionRequest {
+                action: Action::Click, target_tree: TreeId::ROOT, target_node: bubble_focus.accesskit_id(), data: None,
+            });
+            assert!(long(&frame(&mut app, &ctx, vec![activate])));
+        }
+        #[cfg(not(feature = "desktop"))]
+        {
+            ctx.memory_mut(|m| m.request_focus(bubble_focus));
+            assert!(long(&frame(&mut app, &ctx, vec![space(true), space(false)])));
+        }
+
+        for _ in 0..3 {
+            click(&mut app, &ctx, word);
+        }
+        assert!(long(&past_click_window(&mut app)), "selecting the paragraph keeps the source expanded");
+        let (start, end) = app.ui.textsel.selection().unwrap().ordered();
+        assert_eq!(end.ch - start.ch, "Merge it when CI is green.".len());
+        ctx.memory_mut(|m| m.request_focus(bubble_focus));
+        assert!(short(&frame(&mut app, &ctx, vec![space(true), space(false)])));
 
         let start = pos2(bubble.left() + 4.0, bubble.center().y);
         let end = pos2(bubble.right() - 4.0, bubble.center().y);

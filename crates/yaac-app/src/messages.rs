@@ -90,29 +90,11 @@ pub(crate) fn source_stamp(
     response.interact_rect = bubble.intersect(ui.clip_rect());
     let response = crate::ux::scroll_control(ui, response);
     let id = response.id;
-    let press_id = id.with("source-press");
     let hit = response.interact_rect;
-    let (pressed, released, pos) = ui.input(|i| (
-        i.pointer.primary_pressed(), i.pointer.primary_released(), i.pointer.interact_pos(),
-    ));
-    if pressed {
-        ui.data_mut(|data| data.insert_temp(press_id, pos.is_some_and(|pos| hit.contains(pos))));
-    }
     let mut expanded = force_expanded || ui.data(|data| data.get_temp(id).unwrap_or(false));
-    let primary = egui::PointerButton::Primary;
-    let click = response.clicked_by(primary);
-    let simple_click = click && !selecting
-        && ui.data(|data| data.get_temp(press_id).unwrap_or(false))
-        && response.interact_pointer_pos().is_some_and(|pos| hit.contains(pos))
-        && !response.double_clicked_by(primary) && !response.triple_clicked_by(primary)
-        && ui.input(|i| i.modifiers.is_none());
-    if simple_click || (response.clicked() && !click) {
-        response.request_focus();
+    if source_clicked(ui, &response, selecting) {
         expanded = !expanded;
         ui.data_mut(|data| data.insert_temp(id, expanded));
-    }
-    if released {
-        ui.data_mut(|data| data.remove::<bool>(press_id));
     }
     let time = yaac_core::time::message_time(now, at, zone);
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, expanded, source.caption(&time, true)));
@@ -131,6 +113,69 @@ pub(crate) fn source_stamp(
     }
     crate::anchors::record_visible(ui.ctx(), ui.clip_rect(), format!("transcript.source.{}", item.id),
         crate::anchors::Anchor { visual: bubble.union(area), hit: Some(hit), text: None });
+}
+
+/// A second press in the selection system's click window can select by word or line.
+/// Wait out that window before opening details from a pointer click.
+fn source_clicked(ui: &egui::Ui, response: &egui::Response, selecting: bool) -> bool {
+    use std::time::Duration;
+
+    let press_id = response.id.with("source-press");
+    let pending_id = response.id.with("source-pending");
+    let hit = response.interact_rect;
+    let (pressed, down, released, pos, now, unmodified) = ui.input(|i| (
+        i.pointer.primary_pressed(), i.pointer.primary_down(), i.pointer.primary_released(),
+        i.pointer.interact_pos(), i.time, i.modifiers.is_none(),
+    ));
+    let (delay, slop) = ui.ctx().options(|o| (o.input_options.max_double_click_delay, o.input_options.max_click_dist));
+    let primary = egui::PointerButton::Primary;
+    let click = response.clicked_by(primary);
+    let explicit = response.clicked() && !click;
+    let single = click && unmodified
+        && !response.double_clicked_by(primary) && !response.triple_clicked_by(primary);
+    let click_pos = response.interact_pointer_pos().filter(|pos| hit.contains(*pos));
+    let (confirmed, queued, next) = ui.data_mut(|data| {
+        let mut pending = data.remove_temp::<Vec<(f64, egui::Pos2)>>(pending_id).unwrap_or_default();
+        if selecting || explicit {
+            pending.clear();
+        }
+        if pressed {
+            data.insert_temp(press_id, pos.is_some_and(|pos| hit.contains(pos)));
+        }
+        let count = pending.len();
+        pending.retain(|(deadline, original)| {
+            !(pressed && now < *deadline && pos.is_some_and(|pos| original.distance(pos) <= slop))
+        });
+        let repeated_press = count != pending.len();
+        let count = pending.len();
+        if !down {
+            pending.retain(|(deadline, _)| now < *deadline);
+        }
+        let confirmed = (count - pending.len()) % 2 != 0;
+        let queued = single && !selecting && !explicit && !repeated_press
+            && data.get_temp(press_id).unwrap_or(false) && click_pos.is_some();
+        if let Some(pos) = click_pos.filter(|_| queued) {
+            pending.push((now + delay, pos));
+        }
+        if released {
+            data.remove::<bool>(press_id);
+        }
+        let next = pending.iter().find_map(|(deadline, _)| (*deadline > now).then_some(*deadline));
+        if !pending.is_empty() {
+            data.insert_temp(pending_id, pending);
+        }
+        (confirmed, queued, next)
+    });
+    if let Some(deadline) = next {
+        ui.ctx().request_repaint_after(Duration::from_secs_f64(deadline - now));
+    }
+    if queued {
+        response.request_focus();
+    }
+    if explicit {
+        response.request_focus();
+    }
+    explicit || confirmed
 }
 
 /// `Worked for 3m 18s · 3 steps`: the folded work of a finished turn, a 28-high row whose text
