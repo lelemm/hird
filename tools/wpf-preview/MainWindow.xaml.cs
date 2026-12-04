@@ -708,7 +708,8 @@ public partial class MainWindow : Window
 
     private void RenderScenes(JsonElement shell)
     {
-        SidebarPane.ScenesButton.Visibility = Flag(shell, "demo") ? Visibility.Visible : Visibility.Collapsed;
+        SidebarPane.ScenesButton.Visibility = captureFile is null && Flag(shell, "demo")
+            ? Visibility.Visible : Visibility.Collapsed;
         if (SidebarPane.ScenesButton.Visibility != Visibility.Visible) return;
         if (SidebarPane.ScenesButton.ContextMenu != null || !shell.TryGetProperty("scenes", out var scenes)) return;
         var menu = new ContextMenu { PlacementTarget = SidebarPane.ScenesButton, Placement = PlacementMode.Bottom };
