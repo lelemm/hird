@@ -170,7 +170,7 @@ fn native_preferences(app: &YaacApp, page: Page) -> Option<model::preferences::P
         Page::Window => preferences::window(preferences::WindowInput {
             host: host(app), built: crate::display::built(), tray_supported: app.shell.has_tray(),
             tray_on_close: app.ui.tray_on_close, voice_language: &app.ui.voice_language,
-            device_language: crate::voice_language::device().as_deref(),
+            device_language: crate::voice_language::settings_device_language(app).as_deref(),
             display: &app.display.file, in_use: &app.display.in_use, started_with: app.display.started_with,
         }),
         _ => return None,

@@ -44,7 +44,7 @@ pub(super) fn window(ui: &mut Ui, app: &mut YaacApp) {
 }
 
 fn window_for_host(ui: &mut Ui, app: &mut YaacApp, tray_supported: bool) {
-    let device = crate::voice_language::device();
+    let device = crate::voice_language::settings_device_language(app);
     let view = model::window(model::WindowInput {
         host: Host::current(),
         built: crate::display::built(),

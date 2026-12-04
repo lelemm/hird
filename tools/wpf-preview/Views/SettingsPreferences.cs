@@ -40,12 +40,13 @@ public partial class SettingsView
             foreach (var row in section)
             {
                 var moveControl = stacked && row.Control is not TextBlock;
+                var valueOnly = row.Control is TextBlock;
                 var widthForName = stacked ? column - row.ColumnWidth - gap : nameWidth;
                 row.Frame.ColumnDefinitions[0].Width = new GridLength(Math.Max(0, widthForName));
                 row.Frame.RowDefinitions[1].Height = new GridLength(moveControl ? Metric("row.one") : 0);
                 Grid.SetRow(row.Control, moveControl ? 1 : 0);
-                Grid.SetColumn(row.Control, moveControl ? 0 : 1);
-                Grid.SetColumnSpan(row.Control, moveControl ? 2 : 1);
+                Grid.SetColumn(row.Control, valueOnly ? 1 : 0);
+                Grid.SetColumnSpan(row.Control, valueOnly ? 1 : 2);
                 Grid.SetColumnSpan(row.Name, moveControl ? 2 : 1);
             }
         }
