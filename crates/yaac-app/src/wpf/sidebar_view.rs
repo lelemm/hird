@@ -841,3 +841,24 @@ fn section_action(app: &mut YaacApp, id: &str, p: &Value) -> Option<Action> {
     }
     None
 }
+
+pub(super) fn usage_surface(payload: &Value) -> Option<[f32; 4]> {
+    use yaac_core::sidebar::SurfaceRect;
+    fn point(value: &Value) -> Option<f32> {
+        let point = value.as_f64()?;
+        (-100_000.0..100_000.0).contains(&point).then_some(point as f32)
+    }
+
+    let window = SurfaceRect { left: 0.0, top: 0.0,
+        width: point(&payload["width"])?,
+        height: point(&payload["height"])?,
+    };
+    let anchor = &payload["anchor"];
+    let anchor = SurfaceRect {
+        left: point(&anchor["left"])?,
+        top: point(&anchor["top"])?,
+        width: point(&anchor["width"])?,
+        height: point(&anchor["height"])?,
+    };
+    Some(yaac_core::sidebar::usage_surface(window, anchor, point(&payload["contentHeight"])?, payload["compact"] == true))
+}

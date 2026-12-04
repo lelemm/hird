@@ -13,6 +13,8 @@ public partial class MainWindow
 {
     private JsonElement sidebarFooter;
     private FloatingPlate? sidebarUsagePlate;
+    private ulong sidebarUsageRequest;
+    private TaskCompletionSource<Rect?>? sidebarUsageLayout;
 
     private void InitializeSidebarFooter()
     {
@@ -27,11 +29,11 @@ public partial class MainWindow
         }
         SizeChanged += (_, _) =>
         {
-            if (sidebarUsagePlate is not null) DismissDialogMenu();
+            if (sidebarUsageLayout is not null || sidebarUsagePlate is not null) DismissDialogMenu();
         };
     }
 
-    private void RenderSidebarFooter(JsonElement footer)
+    private async void RenderSidebarFooter(JsonElement footer)
     {
         if (TranscriptJson.Same(sidebarFooter, footer)) return;
         sidebarFooter = footer.Snapshot();
@@ -48,27 +50,31 @@ public partial class MainWindow
         {
             string? focus = (Keyboard.FocusedElement as DependencyObject) is { } element
                 ? AutomationProperties.GetAutomationId(element) : null;
-            OpenSidebarUsage(opener, focus);
+            await OpenSidebarUsage(opener, focus);
         }
     }
 
-    private void SidebarUsageClicked(object sender, RoutedEventArgs args) =>
-        OpenSidebarUsage((UsageMeter)sender);
+    private async void SidebarUsageClicked(object sender, RoutedEventArgs args) =>
+        await OpenSidebarUsage((UsageMeter)sender);
 
-    private void OpenSidebarUsage(UsageMeter opener, string? focus = null)
+    private void ReceiveSidebarUsageLayout(JsonElement reply)
+    {
+        if (sidebarUsageLayout is null || !reply.Get("request").TryGetUInt64(out var request)
+            || request != sidebarUsageRequest) return;
+        var bounds = reply.Get("bounds");
+        sidebarUsageLayout.TrySetResult(bounds.ValueKind == JsonValueKind.Array && bounds.GetArrayLength() == 4
+            ? new Rect(bounds[0].GetDouble(), bounds[1].GetDouble(), bounds[2].GetDouble(), bounds[3].GetDouble())
+            : null);
+    }
+
+    private async Task OpenSidebarUsage(UsageMeter opener, string? focus = null)
     {
         DismissDialogMenu();
         var root = (FrameworkElement)Content;
         if (!IsIncludedInCapture(opener, root)) return;
         var inset = Metric("space.s");
-        var window = new Rect(root.RenderSize);
-        bool compactWindow = opener.Compact && NarrowWorkspace;
-        var bodyTop = compactWindow ? Metric("shell.titlebar") : 0;
-        var room = 2 * (compactWindow ? Metric("usage.popoverBodyInset") : inset);
-        var width = Math.Min(Metric("usage.popover") + 2 * inset, window.Width - room);
-        var height = window.Height - bodyTop - room;
-        if (width <= 2 * inset || height <= 2 * inset) return;
-
+        var window = root.RenderSize;
+        var anchor = BoundsIn(opener, root);
         var contents = new StackPanel { Margin = new Thickness(inset) };
         var actions = new List<Button>();
         var accounts = sidebarFooter.Get("accounts").Elements().ToArray();
@@ -135,26 +141,72 @@ public partial class MainWindow
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             Template = (ControlTemplate)FindResource("YaacVerticalViewport"),
             Tag = "sidebar",
-            Width = width,
-            MaxHeight = height,
             Focusable = actions.Count == 0,
         };
         KeyboardNavigation.SetTabNavigation(menu, KeyboardNavigationMode.Cycle);
         AutomationProperties.SetAutomationId(menu, "menu.surface.sidebar.usage");
-        var plate = FloatingPlate.Menu(menu);
-        plate.Measure(new Size(width, height));
-        var location = compactWindow ? new Point(inset, bodyTop + inset) :
-            FloatingPlate.MenuPosition(window, BoundsIn(opener, root), plate.DesiredSize, rightAligned: false);
-        Canvas.SetTop(plate, location.Y);
-        Canvas.SetLeft(plate, location.X);
-        sidebarUsagePlate = plate;
+        menu.PreviewKeyDown += (_, args) =>
+        {
+            if (actions.Count == 0 || args.Handled || Keyboard.Modifiers != ModifierKeys.None) return;
+            int current = actions.FindIndex(button => button.IsKeyboardFocusWithin);
+            int count = actions.Count;
+            int next = args.Key switch
+            {
+                Key.Up => current <= 0 ? count - 1 : current - 1,
+                Key.Down => (current + 1) % count,
+                Key.Home => 0,
+                Key.End => count - 1,
+                _ => -1,
+            };
+            if (next >= 0)
+            {
+                actions[next].Focus();
+                actions[next].BringIntoView();
+                args.Handled = true;
+            }
+            else if (args.Key == Key.Enter && current >= 0)
+            {
+                actions[current].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                args.Handled = true;
+            }
+        };
+        // Measure the fixed-height rows locally. The shared controller fits and places the surface.
+        contents.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        var request = ++sidebarUsageRequest;
+        var pending = new TaskCompletionSource<Rect?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        sidebarUsageLayout = pending;
         dialogMenu = menu;
         dialogMenuOpener = opener;
         dialogMenuClosed = () =>
         {
+            sidebarUsageLayout = null;
+            pending.TrySetResult(null);
             sidebarUsagePlate = null;
             opener.ClearValue(BackgroundProperty);
         };
+        Send("sidebar.usageLayout", new
+        {
+            request, width = window.Width, height = window.Height, compact = opener.Compact,
+            anchor = new { left = anchor.Left, top = anchor.Top, width = anchor.Width, height = anchor.Height },
+            contentHeight = contents.DesiredSize.Height - 2 * inset,
+        });
+        Rect? result;
+        try { result = await pending.Task.WaitAsync(TimeSpan.FromSeconds(3)); }
+        catch (TimeoutException) { result = null; }
+        if (!ReferenceEquals(dialogMenu, menu)) return;
+        sidebarUsageLayout = null;
+        if (result is not { Width: > 0, Height: > 0 } bounds)
+        {
+            DismissDialogMenu();
+            if (captureFile is not null) throw new InvalidOperationException("The controller did not place the sidebar Usage and hub popover.");
+            return;
+        }
+        menu.Width = bounds.Width;
+        menu.MaxHeight = bounds.Height;
+        var plate = FloatingPlate.Menu(menu);
+        Canvas.SetTop(plate, bounds.Top);
+        Canvas.SetLeft(plate, bounds.Left);
+        sidebarUsagePlate = plate;
         if (ColorOf(Text(sidebarFooter, "pressedColor")) is Color pressed)
             opener.Background = new SolidColorBrush(pressed);
         DialogMenuCanvas.Children.Add(plate);

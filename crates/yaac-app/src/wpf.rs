@@ -526,6 +526,14 @@ fn serve_scene(launch: crate::Launch, commands: Connection, mut stdout: impl Wri
                     }
                     continue;
                 }
+                if command == "sidebar.usageLayout" {
+                    if let Some(request) = payload["request"].as_u64() {
+                        write_frame(&mut stdout, &json!({ "sidebarUsageLayout": {
+                            "request": request, "bounds": sidebar_view::usage_surface(payload),
+                        } }))?;
+                    }
+                    continue;
+                }
                 if command == "shell.viewport" {
                     if let (Some(width), Some(height)) = (payload["width"].as_f64(), payload["height"].as_f64())
                         && (0.0..100_000.0).contains(&width) && (0.0..100_000.0).contains(&height)

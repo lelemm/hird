@@ -1368,19 +1368,14 @@ pub(crate) enum AnchorEdge {
 
 /// The same policy with a choice of the aligned edge and the surface's allowed bounds.
 pub(crate) fn place_on_edge(win: Rect, anchor: Rect, size: Vec2, edge: AnchorEdge) -> Pos2 {
-    let gap = if anchor.width() == 0.0 && anchor.height() == 0.0 { 0.0 } else { space::XS };
-    let mut y = anchor.bottom() + gap;
-    if y + size.y > win.bottom() - space::S {
-        y = anchor.top() - gap - size.y;
-    }
-    let x = match edge {
-        AnchorEdge::Left => anchor.left(),
-        AnchorEdge::Right => anchor.right() - size.x,
-    };
-    pos2(
-        x.min(win.right() - space::S - size.x).max(win.left() + space::S),
-        y.min(win.bottom() - space::S - size.y).max(win.top() + space::S),
-    )
+    let [x, y] = yaac_core::sidebar::anchored_surface(
+        surface_rect(win), surface_rect(anchor), [size.x, size.y], matches!(edge, AnchorEdge::Right),
+    );
+    pos2(x, y)
+}
+
+pub(crate) fn surface_rect(rect: Rect) -> yaac_core::sidebar::SurfaceRect {
+    yaac_core::sidebar::SurfaceRect { left: rect.left(), top: rect.top(), width: rect.width(), height: rect.height() }
 }
 
 /// A selector menu measured before opening, with its full width capped and kept below the caption.

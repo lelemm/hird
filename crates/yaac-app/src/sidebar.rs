@@ -1027,11 +1027,9 @@ pub(crate) fn show_status_popover(ui: &egui::Ui, app: &YaacApp, panel: &yaac_cor
     let forced = app.ui.limits_tip_force.is_some();
     let mut popup = ux_side::popup(egui::Popup::from_toggle_button_response(resp))
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
-    use yaac_core::design::usage;
-    let width = body.map_or(usage::POPOVER, |rect| (rect.width() - 2.0 * usage::POPOVER_BODY_INSET).clamp(1.0, usage::POPOVER));
-    let max_height = body.map_or(f32::INFINITY, |rect| (rect.height() - 2.0 * usage::POPOVER_BODY_INSET).max(1.0));
-    popup = if let Some(body) = body {
-        popup.at_position(body.min + vec2(space::S, space::S))
+    let layout = yaac_core::sidebar::usage_popover(body.map(ux_side::surface_rect));
+    popup = if let Some([x, y]) = layout.body_position {
+        popup.at_position(pos2(x, y))
             .align(egui::RectAlign::BOTTOM_START).align_alternatives(&[]).gap(0.0)
     } else {
         ux_side::placed(popup, resp.rect)
@@ -1042,8 +1040,9 @@ pub(crate) fn show_status_popover(ui: &egui::Ui, app: &YaacApp, panel: &yaac_cor
     let mut demo = false;
     if let Some(shown) = popup.show_surface("sidebar", |ui| {
         ux_side::surface_frame(&app.p, space::S).show(ui, |ui| {
-            ui.set_width(width);
+            ui.set_width(layout.content_width);
             if body.is_some() {
+                let max_height = layout.max_content_height;
                 ui.set_max_height(max_height);
                 let shown = egui::ScrollArea::vertical().max_height(max_height).animated(false)
                     .min_scrolled_height(0.0).auto_shrink([false, true])

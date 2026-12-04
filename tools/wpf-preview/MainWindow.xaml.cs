@@ -226,7 +226,7 @@ public partial class MainWindow : Window
             if (capturePaneAdd) BrowserPane.ShowCaptureAddMenu();
             if (captureDocumentMenu is bool selected) BrowserPane.ShowCaptureDocumentMenu(selected);
             if (Flag(sidebarFooter, "captureOpen") && !settingsOpen)
-                OpenSidebarUsage(sidebarCollapsed && !narrowSidebarOpen ? RailUsage : SidebarPane.Usage);
+                await OpenSidebarUsage(sidebarCollapsed && !narrowSidebarOpen ? RailUsage : SidebarPane.Usage);
             if (captureSectionMenu.Length > 0 && IsIncludedInCapture(SidebarPane, root))
                 SidebarPane.ShowCaptureHeaderMenu(captureSectionMenu);
             root.UpdateLayout();
@@ -368,6 +368,7 @@ public partial class MainWindow : Window
             else SetLocalStatus(error.GetString());
         }
         if (frame.TryGetProperty("copy", out var copy)) Send("shell.copy", copy.GetString());
+        if (frame.TryGetProperty("sidebarUsageLayout", out var usageLayout)) ReceiveSidebarUsageLayout(usageLayout);
         if (frame.TryGetProperty("windowGeometry", out var geometry)) ApplyWindowGeometry(geometry);
         DesignResources.Apply(frame.Value("designMetrics"));
         Palette.SetDesignColors(frame.Value("designPalettes"));
