@@ -430,7 +430,7 @@ pub(crate) fn wpf_view(app: &YaacApp) -> Value {
             action("catalog.close", "Close editor", enabled),
         ];
         if !d.bundled && d.revision.is_some() {
-            if settings.confirmation {
+            if settings.confirmation && app.ui.platform == yaac_core::input::Platform::Android {
                 actions.push(action("catalog.remove", "Confirm removal", enabled));
                 actions.push(action("catalog.keep", "Cancel", enabled));
             } else {
@@ -451,6 +451,17 @@ pub(crate) fn wpf_view(app: &YaacApp) -> Value {
         }] }));
     }
     json!({ "sections": sections })
+}
+
+pub(crate) fn removal_dialog(app: &YaacApp) -> Option<yaac_core::dialog_view::DialogView> {
+    use yaac_core::settings::skills as model;
+    let settings = &app.catalog_settings;
+    let draft = settings.draft.as_ref().filter(|d| settings.confirmation && !d.bundled && d.revision.is_some())?;
+    Some(model::remove_dialog(&draft.id, model::unavailable(app.client.state.hub.attached, settings.busy())))
+}
+
+pub(crate) fn cancel_removal(app: &mut YaacApp) {
+    app.catalog_settings.confirmation = false;
 }
 
 pub(crate) fn wpf_command(app: &mut YaacApp, id: &str, values: &Value) -> Result<(), String> {

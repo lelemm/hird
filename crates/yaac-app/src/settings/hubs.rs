@@ -62,7 +62,7 @@ pub(super) fn show(ui: &mut Ui, app: &mut YaacApp, actions: &mut Vec<Action>) {
                 &p,
                 Confirmation::RemoveSaved,
                 title,
-                "Forgets this saved hub on this device. The hub and its data are kept.",
+                yaac_core::settings::hubs::SAVED_HUB_REMOVAL,
             ) {
                 app.ui.hub_remove_confirm = None;
                 if confirm {

@@ -834,7 +834,8 @@ fn providers(app: &YaacApp, target: Option<&TargetId>) -> Value {
                     "detail": home.line(),
                     "actions": [args(action("provider.homeEdit", "Change", !v.offline), context.clone())] }));
             }
-            if let Some(c) = state.home_confirm.as_ref().filter(|c| &c.target == target && c.instance == row.instance) {
+            if app.ui.platform == yaac_core::input::Platform::Android
+                && let Some(c) = state.home_confirm.as_ref().filter(|c| &c.target == target && c.instance == row.instance) {
                 rows.push(json!({ "id": format!("home-confirm:{}:{}", target, row.instance), "label": "Another store",
                     "status": c.text(), "tone": "warning",
                     "actions": [primary(action("provider.homeConfirm", "Change home", !v.offline)), action("provider.homeKeep", "Keep current", true)] }));
@@ -1459,10 +1460,14 @@ fn hubs_page(app: &YaacApp) -> Value {
                 // This PC: its hub is retired; the panel below says what that means (P435).
                 actions.push(action("hubs.removeLocal", "Remove", app.local_hub_busy().is_none()));
             } else {
-                actions.push(args(with(action("hubs.remove", "Remove", h.removable), json!({
+                let mut remove = with(action("hubs.remove", "Remove", h.removable), json!({
                     "detail": if h.selected { "Switch to another hub first." } else { "" },
-                    "confirm": { "title": format!("Remove {}?", h.name), "text": "This window forgets the hub. The hub itself, its threads and its targets are not touched.", "ok": "Remove" }
-                })), json!({ "index": h.index })));
+                }));
+                if app.ui.platform == yaac_core::input::Platform::Android {
+                    remove["confirm"] = json!({ "title": format!("Remove {}?", h.name),
+                        "text": "This window forgets the hub. The hub itself, its threads and its targets are not touched.", "ok": "Remove" });
+                }
+                actions.push(args(remove, json!({ "index": h.index })));
             }
             json!({ "id": format!("hub-{}", h.index), "label": if h.selected { format!("✓ {}", h.name) } else { h.name.clone() },
                 "detail": h.detail, "status": h.status, "tone": if h.retry { "warning" } else { "" }, "actions": actions })
@@ -2039,6 +2044,13 @@ pub(super) fn command(
         "advanced.always" => Action::SetAlways(checked(values)?),
         "hubs.select" => Action::SelectHub(index(values)?),
         "hubs.manage" => Action::SettingsPage(Page::Hubs),
+        #[cfg(feature = "hub")]
+        "hubs.remove" if app.ui.platform != yaac_core::input::Platform::Android => {
+            let index = index(values)?;
+            app.ui.hub_remove_confirm = app.hub_rows().into_iter().find(|h| h.index == index && h.removable && !h.local)
+                .map(|h| h.key);
+            return Ok(());
+        }
         "hubs.remove" => Action::RemoveHub(index(values)?),
         "hubs.rename" => {
             #[cfg(feature = "hub")]

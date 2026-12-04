@@ -40,20 +40,43 @@ pub(super) fn upkeep(app: &mut YaacApp) {
     }
 }
 
+fn settings_dialog(app: &YaacApp) -> Option<Value> {
+    use yaac_core::settings::{self, Page};
+    let u = &app.ui;
+    if u.platform == yaac_core::input::Platform::Android || !u.settings { return None; }
+    let view = match u.settings_page {
+        Page::Keyboard => {
+            let (command, chord, other) = u.set.keys.conflict.as_ref()?;
+            settings::keyboard::conflict(*command, chord, *other)
+        }
+        Page::Advanced if u.set.clear_cache_confirm => settings::auxiliary::clear_cache_confirmation(),
+        Page::Providers => {
+            let change = app.client.state.home_confirm.as_ref()?;
+            let unavailable = settings::providers_view(&app.client.state, &change.target).map_or_else(
+                || Some("The target is no longer configured.".into()), |target| target.offline_reason());
+            change.dialog(unavailable)
+        }
+        Page::Skills => crate::catalog_settings::removal_dialog(app)?,
+        #[cfg(feature = "hub")]
+        Page::Hubs => {
+            let key = u.hub_remove_confirm.as_ref()?;
+            let row = app.hub_rows().into_iter().find(|h| &h.key == key && h.removable && !h.local)?;
+            settings::hubs::Confirmation::RemoveSaved.dialog(
+                format!("Remove {}?", row.name), settings::hubs::SAVED_HUB_REMOVAL)
+        }
+        _ => return None,
+    };
+    let id = view.id.clone();
+    Some(described(&id, view))
+}
+
 pub(super) fn view(app: &YaacApp) -> Value {
     let u = &app.ui;
     let state = &app.client.state;
-    if u.platform != yaac_core::input::Platform::Android && u.settings
-        && u.settings_page == yaac_core::settings::Page::Keyboard
-        && let Some((command, chord, other)) = &u.set.keys.conflict
-    {
-        described("keyboardConflict", yaac_core::settings::keyboard::conflict(*command, chord, *other))
-    } else if u.platform != yaac_core::input::Platform::Android && u.settings
-        && u.settings_page == yaac_core::settings::Page::Advanced && u.set.clear_cache_confirm
-    {
-        described("clearCache", yaac_core::settings::auxiliary::clear_cache_confirmation())
-    } else if let Some(scene) = &u.scene_dialog {
+    if let Some(scene) = &u.scene_dialog {
         described("scene", scene.clone())
+    } else if let Some(dialog) = settings_dialog(app) {
+        dialog
     } else if let Some(notice) = &app.updater.notice {
         described("updateNotice", dialog_view::update_failed(notice))
     } else if u.quit_confirm {
@@ -496,6 +519,10 @@ pub(super) fn command(app: &mut YaacApp, name: &str, p: &Value) -> Result<(), St
             "updateNotice" => app.updater.notice = None,
             "keyboardConflict" => u.set.keys.conflict = None,
             "clearCache" => u.set.clear_cache_confirm = false,
+            "providerHome" => app.apply(vec![Action::CancelInstanceHome]),
+            "removeSkill" => crate::catalog_settings::cancel_removal(app),
+            #[cfg(feature = "hub")]
+            "hubRemoveSaved" => u.hub_remove_confirm = None,
             _ => {}
         }
         return Ok(());
@@ -611,6 +638,19 @@ pub(super) fn command(app: &mut YaacApp, name: &str, p: &Value) -> Result<(), St
         "clearCache" => {
             app.ui.set.clear_cache_confirm = false;
             Some(Action::ClearCache)
+        }
+        "providerHome" => current["submitBlocked"].is_null().then_some(Action::ConfirmInstanceHome),
+        "removeSkill" => {
+            if current["submitBlocked"].is_null() {
+                crate::catalog_settings::wpf_command(app, "catalog.remove", &Value::Null)?;
+            }
+            None
+        }
+        #[cfg(feature = "hub")]
+        "hubRemoveSaved" => {
+            let key = app.ui.hub_remove_confirm.take();
+            key.and_then(|key| app.hub_rows().into_iter().find(|h| h.key == key && h.removable && !h.local))
+                .map(|h| Action::RemoveHub(h.index))
         }
         "rename" => {
             let value = string(v, "title").trim();

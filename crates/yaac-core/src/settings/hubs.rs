@@ -227,6 +227,8 @@ pub enum Confirmation {
     UpdatePc,
 }
 
+pub const SAVED_HUB_REMOVAL: &str = "Forgets this saved hub on this device. The hub and its data are kept.";
+
 impl Confirmation {
     pub fn dialog(self, title: impl Into<String>, body: impl Into<String>) -> DialogView {
         let (id, action) = match self {
