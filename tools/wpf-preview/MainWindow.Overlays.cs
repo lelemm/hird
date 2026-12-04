@@ -104,8 +104,22 @@ public partial class MainWindow
         }
         ((TextBlock)text.Children[0]).Text = label;
         var shortcut = (TextBlock)text.Children[1];
-        shortcut.Text = hint;
-        shortcut.Visibility = hint.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        if (!Equals(shortcut.Tag, hint))
+        {
+            shortcut.Tag = hint;
+            shortcut.Inlines.Clear();
+            const string enter = "Enter";
+            if (hint.EndsWith(enter, StringComparison.Ordinal) &&
+                Application.Current.TryFindResource("Design.icons.return") is string glyph)
+            {
+                if (hint.Length > enter.Length)
+                    shortcut.Inlines.Add(new System.Windows.Documents.Run(hint[..^enter.Length]));
+                shortcut.Inlines.Add(new System.Windows.Documents.Run(glyph) { FontFamily = YaacFonts.Icons });
+            }
+            else shortcut.Text = hint;
+            shortcut.Visibility = hint.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+            AutomationProperties.SetAcceleratorKey(button, hint);
+        }
         AutomationProperties.SetName(button, label);
     }
 
