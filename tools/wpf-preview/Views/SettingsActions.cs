@@ -73,11 +73,18 @@ public partial class SettingsView
             var hint = Str(action, "keyHint");
             var text = kind == "menu" ? label + "  ▾" : label;
             if (hint.Length > 0) text += "  " + hint;
+            var anchor = Str(action, "anchor");
             object? content = Flag(action, "iconOnly") ? null : text;
+            if (anchor.Length > 0 && control is Button && content is string value)
+            {
+                var caption = control.Content as TextBlock ?? new TextBlock { Name = "SettingName" };
+                caption.Text = value;
+                caption.SetResourceReference(TextBlock.FontSizeProperty, "Design.type.ui.size");
+                content = caption;
+            }
             if (!Equals(control.Content, content))
                 control.Content = content;
 
-            var anchor = Str(action, "anchor");
             AutomationProperties.SetAutomationId(control, anchor);
             if (anchor.Length > 0)
             {

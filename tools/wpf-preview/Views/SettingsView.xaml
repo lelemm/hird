@@ -21,7 +21,7 @@
                         AutomationProperties.Name="Back to threads" AutomationProperties.AutomationId="settings.back" ToolTip="Esc">
                     <StackPanel Orientation="Horizontal">
                         <TextBlock x:Name="WideBackGlyph" Text="{DynamicResource Design.icons.back}"
-                                   Width="{DynamicResource Design.row.slot}" />
+                                   Width="{DynamicResource Design.row.slot}" Margin="{DynamicResource Design.row.gap.right}"/>
                         <TextBlock x:Name="WideBackLabel" Text="Back to threads" FontSize="{DynamicResource Design.type.ui.size}" />
                         <TextBlock Text="Esc" Foreground="{DynamicResource YaacMuted}"
                                    Margin="{DynamicResource Design.space.s.left}" FontSize="{DynamicResource Design.type.caption.size}" />
@@ -42,7 +42,7 @@
                     shell:WindowChrome.IsHitTestVisibleInChrome="True">
                 <StackPanel Orientation="Horizontal">
                     <TextBlock x:Name="CompactBackGlyph" Text="{DynamicResource Design.icons.back}"
-                               Width="{DynamicResource Design.row.slot}" />
+                               Width="{DynamicResource Design.row.slot}" Margin="{DynamicResource Design.row.gap.right}"/>
                     <TextBlock x:Name="CompactBackLabel" Text="Back to threads" />
                     <TextBlock Text="Esc" Foreground="{DynamicResource YaacMuted}"
                                Margin="{DynamicResource Design.space.s.left}" FontSize="{DynamicResource Design.type.caption.size}" />

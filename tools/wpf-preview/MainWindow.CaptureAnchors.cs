@@ -165,6 +165,7 @@ public partial class MainWindow
         void Pane(Views.BrowserView pane, bool terminal)
         {
             if (!IsIncludedInCapture(pane, root)) return;
+            Region(terminal ? "terminal-panel" : "side-pane", pane);
             var scope = terminal ? "terminal.panel" : "pane";
             Surface(scope + ".strip", pane.TabsBar);
             Surface(scope + ".add", pane.AddTabButton, true);
@@ -208,6 +209,9 @@ public partial class MainWindow
 
         if (settingsOpen)
         {
+            Region("settings", SettingsPane);
+            var scroller = SettingsPane.Scroller;
+            var viewport = scroller.Template?.FindName("PART_ScrollContentPresenter", scroller) as FrameworkElement;
             foreach (var control in CaptureControls(SettingsPane))
             {
                 var id = AutomationProperties.GetAutomationId(control);
@@ -219,12 +223,14 @@ public partial class MainWindow
                     ?? CaptureDescendant<TextBlock>(control, "WideBackLabel")
                     ?? CaptureDescendant<TextBlock>(control, "SettingName");
                 var clip = new Rect(size);
+                if (viewport is not null && viewport.IsAncestorOf(control))
+                    clip = Rect.Intersect(clip, BoundsIn(viewport, root));
                 var bounds = Rect.Intersect(BoundsIn(control, root), clip);
                 var visual = control is CheckBox && CaptureDescendant<Border>(control, "Track") is { } track
                     ? Rect.Intersect(BoundsIn(track, root), clip) : bounds;
                 var labelButton = CaptureDescendant<Button>(control, "SettingNameAction");
                 Record(id, visual, control is ButtonBase or ListBoxItem || labelButton is not null,
-                    label is null ? null : TextBounds(label, root),
+                    label is null ? null : Rect.Intersect(clip, TextBounds(label, root)),
                     hitBounds: labelButton is null ? bounds : Rect.Intersect(BoundsIn(labelButton, root), clip));
             }
         }
