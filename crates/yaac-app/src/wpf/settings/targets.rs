@@ -51,6 +51,11 @@ fn status_tone(tone: Tone) -> &'static str {
 
 pub(super) fn view(app: &YaacApp) -> Value {
     let page = model(app);
+    let ssh_focus_return = page.ssh_flow.as_ref().map(|_| {
+        let target = app.ui.set.revoke.as_ref().map(|panel| &panel.target)
+            .or_else(|| app.ui.set.ssh.as_ref().and_then(|panel| panel.existing.as_ref()));
+        shared::ssh_focus_fallbacks(&page, target)
+    });
     let mut sections = Vec::new();
     for group in page.sections {
         let note_gap = group.note_gap();
@@ -99,7 +104,9 @@ pub(super) fn view(app: &YaacApp) -> Value {
             "actions": group.actions.iter().map(|item| section_action(group.id, item)).collect::<Vec<_>>(),
         })));
         if group.id == SectionId::Ssh && let Some(flow) = &page.ssh_flow {
-            sections.push(ssh_flow(app, flow));
+            let mut panel = ssh_flow(app, flow);
+            panel["focusReturn"] = json!(ssh_focus_return);
+            sections.push(panel);
         }
         if group.id == SectionId::Wsl && let Some(add) = &page.add_distro {
             sections.push(distro(app, add));
@@ -164,7 +171,7 @@ fn ssh_flow(app: &YaacApp, flow: &shared::Flow) -> Value {
             let mut input = with(field(descriptor.id.as_str(), &descriptor.label, draft, &descriptor.placeholder), json!({
                 "anchor": format!("{base}.field.{}", descriptor.id.as_str()),
                 "detail": descriptor.invalid.as_ref().or(descriptor.detail.as_ref()),
-                "required": matches!(descriptor.id, FieldId::Host | FieldId::Port | FieldId::KeyPath),
+                "required": matches!(descriptor.id, FieldId::Host | FieldId::Port),
             }));
             match descriptor.id {
                 FieldId::Port => input["validation"] = json!("port"),

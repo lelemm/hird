@@ -2436,9 +2436,6 @@ fn ssh_command(app: &mut YaacApp, id: &str, values: &Value) -> Result<(), String
                     }
                     SignInMethod::KeyFile => {
                         let path = string(values, "keyPath").trim();
-                        if path.is_empty() {
-                            return Err("Choose a key file.".into());
-                        }
                         s.key_path = path.to_owned();
                         let passphrase = string(values, "passphrase");
                         Credential::KeyFile {

@@ -1305,44 +1305,13 @@ fn restore_ssh_focus(ui: &Ui, app: &mut YaacApp) {
         .map(|p| &p.target)
         .or_else(|| app.ui.set.ssh.as_ref().and_then(|p| p.existing.as_ref()));
     let page = model::targets_page(&app.client.state, app.host_windows, None, None);
-    let ssh = page
-        .sections
-        .iter()
-        .find(|s| s.id == SectionId::Ssh)
-        .expect("Targets has an SSH section");
-    let header = |id: ActionId| Id::unique(format!("settings.section.ssh.action.{}", id.as_str()));
-    let row_controls = ssh
-        .rows
-        .iter()
-        .find(|row| row.target.as_ref() == target)
-        .into_iter()
-        .flat_map(|row| {
-            row.actions
-                .iter()
-                .filter(|action| {
-                    action.enabled && !matches!(action.id, ActionId::Retry | ActionId::UpdateDaemon)
-                })
-                .map(|action| {
-                    Id::unique(format!(
-                        "settings.row.{}.action.{}",
-                        row.id,
-                        action.id.as_str()
-                    ))
-                })
-                .chain(
-                    row.toggle
-                        .map(|_| Id::unique(format!("settings.row.{}.toggle", row.id))),
-                )
-        })
-        .collect::<Vec<_>>();
+    let fallbacks = model::ssh_focus_fallbacks(&page, target);
     let focus = opener
         .filter(|id| {
-            *id == header(ActionId::AddSsh)
-                || *id == header(ActionId::Import)
-                || row_controls.contains(id)
+            *id == Id::unique(model::ssh_header_action_anchor(ActionId::Import))
+                || fallbacks.iter().any(|anchor| *id == Id::unique(anchor))
         })
-        .or_else(|| row_controls.first().copied())
-        .unwrap_or_else(|| header(ActionId::AddSsh));
+        .unwrap_or_else(|| Id::unique(&fallbacks[0]));
     ui.memory_mut(|mem| mem.request_focus(focus));
 }
 
@@ -1976,6 +1945,19 @@ mod tests {
         assert!(!keys.focused("settings.row.ssh:devbox.action.revoke"));
         keys.key(Key::Enter);
         assert!(keys.focused("settings.row.ssh:devbox.action.revoke"));
+    }
+
+    #[test]
+    fn connecting_without_a_key_path_shows_validation_and_stays_in_sign_in() {
+        let mut keys = Keyboard::new(SshScript::Happy);
+        keys.enter_ssh_form();
+        keys.activate("settings.flow.confirmHost.action.confirmHost");
+        keys.activate("settings.flow.signIn.action.keyFile");
+        keys.activate("settings.flow.signIn.action.connect");
+        let panel = keys.app.ui.set.ssh.as_ref().unwrap();
+        assert!(matches!(&panel.setup.phase, Phase::SignIn { error: Some(error) }
+            if error == yaac_core::ssh_setup::MISSING_KEY_PATH));
+        assert!(keys.calls.borrow().key_paths.is_empty());
     }
 
     #[test]

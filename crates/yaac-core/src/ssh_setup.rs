@@ -348,6 +348,8 @@ pub struct SshSetup {
     today: String,
 }
 
+pub const MISSING_KEY_PATH: &str = "Choose a key file.";
+
 /// Whether the Setup button can be pressed: host and a valid port are present.
 pub fn form_ready(host: &str, port: &str) -> bool {
     !host.trim().is_empty() && port.trim().parse::<u16>().is_ok_and(|p| p > 0)
@@ -429,6 +431,10 @@ impl SshSetup {
             Credential::Password(_) => SignInMethod::Password,
             Credential::KeyFile { .. } => SignInMethod::KeyFile,
         };
+        if matches!(&credential, Credential::KeyFile { path, .. } if path.trim().is_empty()) {
+            self.phase = Phase::SignIn { error: Some(MISSING_KEY_PATH.into()) };
+            return;
+        }
         self.phase = Phase::Working;
         self.work = Work::SignIn;
         backend.sign_in(&self.conn, credential);

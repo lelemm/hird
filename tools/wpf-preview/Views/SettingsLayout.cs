@@ -189,11 +189,16 @@ public partial class SettingsView
             {
                 var opener = panelOpener;
                 panelOpener = null;
-                if (focusedInPanel && opener is not null)
+                if (focusedInPanel && (opener is not null || oldPanel.FocusReturn.Length > 0))
                     Root.Dispatcher.BeginInvoke(DispatcherPriority.Input, () =>
                     {
-                        if (owner.current == this && InlinePanel is null && opener.IsVisible && opener.IsEnabled)
-                            opener.Focus();
+                        if (owner.current != this || InlinePanel is not null) return;
+                        if (opener is { IsVisible: true, IsEnabled: true } && Root.IsAncestorOf(opener) && opener.Focus())
+                            return;
+                        if (opener is not null && FocusAction(AutomationProperties.GetAutomationId(opener)))
+                            return;
+                        foreach (var anchor in oldPanel.FocusReturn)
+                            if (FocusAction(anchor)) break;
                     });
             }
 
@@ -212,6 +217,12 @@ public partial class SettingsView
         }
 
         private Section? InlinePanel => sections.Values.FirstOrDefault(item => item.IsPanel && item.RevealOnOpen);
+
+        private bool FocusAction(string anchor) =>
+            anchor.Length > 0 && sections.Values.SelectMany(section => section.Rows)
+                .SelectMany(row => row.ActionFocusTargets)
+                .Any(control => control.IsVisible && control.IsEnabled &&
+                    AutomationProperties.GetAutomationId(control) == anchor && control.Focus());
 
         private void SizeCards()
         {
@@ -282,6 +293,7 @@ public partial class SettingsView
         public Border Root { get; }
         public bool IsPanel { get; private set; }
         public bool RevealOnOpen { get; private set; }
+        public string[] FocusReturn { get; private set; } = [];
         public double? RevealBottomInset { get; private set; }
         public IEnumerable<Row> Rows => rows.Values.Prepend(header);
 
@@ -449,6 +461,9 @@ public partial class SettingsView
                 : [];
             ResizeRows(Root.ActualWidth);
             RevealOnOpen = Flag(section, "focus");
+            FocusReturn = section.Value("focusReturn") is { ValueKind: JsonValueKind.Array } focusReturn
+                ? focusReturn.EnumerateArray().Select(item => item.String()).ToArray()
+                : [];
             if (!presented && RevealOnOpen)
             {
                 Root.Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
@@ -1131,6 +1146,8 @@ public partial class SettingsView
 
         public bool Contains(DependencyObject? element) => Root == Ancestor<Grid>(element) ||
             (element is Visual visual && Root.IsAncestorOf(visual));
+
+        public IEnumerable<UIElement> ActionFocusTargets => actions.Values.Select(action => action.FormFocusTarget);
 
         public ActionControl? FindAction(bool isCancel) =>
             actions.Values.FirstOrDefault(control => control.Root.IsEnabled &&
