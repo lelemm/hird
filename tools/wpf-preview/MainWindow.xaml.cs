@@ -828,7 +828,7 @@ public partial class MainWindow : Window
             {
                 if (TranscriptView.FindAncestor<ComboBox>(Keyboard.FocusedElement as DependencyObject) is { IsDropDownOpen: true } combo)
                     combo.IsDropDownOpen = false;
-                else
+                else if (!inboxPending)
                     CloseInboxDialog();
                 args.Handled = true;
             }
