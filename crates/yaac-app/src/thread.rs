@@ -2,6 +2,7 @@
 
 use crate::anchors::PopupSurface as _;
 use std::hash::{Hash, Hasher};
+use std::sync::LazyLock;
 
 use egui::{self, Margin, Panel, Rect, Sense, UiBuilder, pos2, vec2};
 use yaac_core::agentcall::{CallLine, InlineAgent, InlineName};
@@ -21,6 +22,10 @@ use crate::markdown;
 use crate::seltext::SelCx;
 use crate::theme::{self, Palette, size};
 use crate::widgets;
+
+static DEBUG_LAYOUT: LazyLock<bool> = LazyLock::new(|| {
+    matches!(std::env::var("YAAC_DEBUG_LAYOUT").as_deref(), Ok("1" | "true"))
+});
 
 /// Title, subtitle, transcript, cards, composer and control row share this column.
 pub(crate) fn column(region: Rect, preferred: ChatWidth) -> Rect {
@@ -823,7 +828,7 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
     let (bl, step_counts) = yaac_core::turns::collapse_with_step_counts(t, key, &bl, &app.ui.worked, &app.ui.expansion, focus);
     let bl = yaac_core::copies::with_copies(state, key, bl);
     let bl = yaac_core::activity::with_open_run_headers(state, map, key, &app.ui.expansion, bl);
-    if std::env::var_os("YAAC_DEBUG_LAYOUT").is_some() {
+    if *DEBUG_LAYOUT {
         eprintln!("transcript rect {:?} avail {}", ui.max_rect(), ui.available_width());
     }
     let column = column_with(ui.available_rect_before_wrap(), app.ui.chat_width, column_margin(ui.ctx()));
@@ -1360,7 +1365,7 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
         geom.view = out.inner_rect.height();
         app.ui.geom.push(geom);
     }
-    if std::env::var_os("YAAC_DEBUG_LAYOUT").is_some() {
+    if *DEBUG_LAYOUT {
         eprintln!("transcript offset {} view {} content {}", out.state.clamped_offset().y, out.inner_rect.height(), out.content_size.y);
     }
     let messages = t.items().iter().filter(|i| matches!(i.body, ItemBody::UserMessage(_) | ItemBody::AgentMessage(_))).count();
