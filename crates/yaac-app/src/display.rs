@@ -262,72 +262,10 @@ fn mesa_candidate(choice: Renderer) -> bool {
     })
 }
 
-#[cfg(feature = "desktop")]
-pub(crate) struct MesaPreload<'a> {
-    settings: Option<eframe::SoftwareGl>,
-    store: &'a Store,
-    reset: DisplayFile,
-}
-
-#[cfg(feature = "desktop")]
-impl Drop for MesaPreload<'_> {
-    fn drop(&mut self) {
-        if self.settings.is_some() {
-            // Startup exited normally before reaching the renderer (for example an update).
-            self.store.save(&self.reset);
-        }
-    }
-}
-
-#[cfg(feature = "desktop")]
-pub(crate) fn preload_mesa<'a>(choice: Renderer, file: &DisplayFile, store: &'a Store) -> Option<MesaPreload<'a>> {
-    #[cfg(all(windows, feature = "glow", feature = "wgpu"))]
-    {
-        if file.crashed == Some(Renderer::Mesa) || !mesa_candidate(choice) {
-            return None;
-        }
-        let mut settings = mesa_settings().ok()?;
-        let mut starting = file.clone();
-        starting.starting = Some(Renderer::Mesa);
-        store.save(&starting);
-        settings.prepared = match eframe::PreparedWglDriver::start(settings.driver.clone()) {
-            Ok(prepared) => Some(prepared),
-            Err(error) => {
-                eprintln!("yaac: could not start the Mesa loader: {error}");
-                None
-            }
-        };
-        Some(MesaPreload { settings: Some(settings), store, reset: file.clone() })
-    }
-    #[cfg(not(all(windows, feature = "glow", feature = "wgpu")))]
-    {
-        let _ = (choice, file, store);
-        None
-    }
-}
-
-#[cfg(feature = "desktop")]
-fn mesa_settings() -> std::io::Result<eframe::SoftwareGl> {
-    use yaac_core::display::software_gl::{FRAME, INPUT_BURST_GAP};
-
-    let exe = std::env::current_exe()?;
-    let dir = exe.parent().ok_or_else(|| std::io::Error::other("YAAC executable directory is unavailable"))?;
-    let driver = dir.join("renderers").join("mesa-26.3.1").join("opengl32.dll");
-    Ok(eframe::SoftwareGl {
-        driver,
-        #[cfg(all(windows, feature = "glow"))]
-        prepared: None,
-        frame_interval: FRAME,
-        input_burst_gap: INPUT_BURST_GAP,
-        startup_observer: None,
-        synthetic_input: None,
-    })
-}
-
 /// Runs the window to its end on the planned renderer, falling back once. `base` builds the
 /// options every attempt shares.
 #[cfg(feature = "desktop")]
-pub(crate) fn run_window(base: &dyn Fn() -> eframe::NativeOptions, plan: &Plan, choice: Renderer, mut file: DisplayFile, store: &Store, launch: crate::Launch, mut preload: Option<MesaPreload<'_>>) -> ExitCode {
+pub(crate) fn run_window(base: &dyn Fn() -> eframe::NativeOptions, plan: &Plan, choice: Renderer, mut file: DisplayFile, store: &Store, launch: crate::Launch) -> ExitCode {
     #[cfg(all(windows, feature = "glow", feature = "wgpu"))]
     let software_session = mesa_candidate(choice);
     #[cfg(not(all(windows, feature = "glow", feature = "wgpu")))]
@@ -344,9 +282,7 @@ pub(crate) fn run_window(base: &dyn Fn() -> eframe::NativeOptions, plan: &Plan, 
         let label = r.label(host);
         let fail = fail_first && i == 0;
         file.starting = Some(r);
-        if !mesa || preload.is_none() {
-            store.save(&file);
-        }
+        store.save(&file);
         #[cfg(windows)]
         if r == Renderer::WindowsWpf {
             let frontend = if fail {
@@ -378,16 +314,25 @@ pub(crate) fn run_window(base: &dyn Fn() -> eframe::NativeOptions, plan: &Plan, 
         let created = std::cell::Cell::new(false);
         let mut options = options_for(r, base, fail);
         if mesa {
-            let settings = preload.as_mut().and_then(|preload| preload.settings.take())
-                .map_or_else(mesa_settings, Ok);
-            match settings {
-                Ok(settings) => options.software_gl = Some(settings),
-                Err(error) => {
-                    eprintln!("yaac: {label} failed to start: {error}");
-                    why = Some(format!("{label} failed to start: {error}"));
+            use yaac_core::display::software_gl::{FRAME, INPUT_BURST_GAP};
+            let driver = std::env::current_exe()
+                .and_then(|exe| exe.parent().map(|dir| dir.join("renderers").join("mesa-26.3.1").join("opengl32.dll"))
+                    .ok_or_else(|| std::io::Error::other("YAAC executable directory is unavailable")));
+            let driver = match driver {
+                Ok(driver) => driver,
+                Err(err) => {
+                    eprintln!("yaac: {label} failed to start: {err}");
+                    why = Some(format!("{label} failed to start: {err}"));
                     continue;
                 }
-            }
+            };
+            options.software_gl = Some(eframe::SoftwareGl {
+                driver,
+                frame_interval: FRAME,
+                input_burst_gap: INPUT_BURST_GAP,
+                startup_observer: None,
+                synthetic_input: None,
+            });
             #[cfg(all(windows, feature = "renderer-benchmark"))]
             if let Some(settings) = &mut options.software_gl {
                 crate::renderer_benchmark::observe(settings);

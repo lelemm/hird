@@ -374,32 +374,6 @@ fn run_window(args: &[String]) -> ExitCode {
         eprintln!("yaac: YAAC is already open; showing it");
         return ExitCode::SUCCESS;
     }
-    // The renderer (D128): read before the window exists. Only a real start keeps a display
-    // file; the demo uses one only in an explicit profile (`YAAC_CONFIG_DIR`).
-    #[cfg(feature = "hub")]
-    let display_path = attach.as_ref().map(|c| c.paths.config_dir.join("display.json"));
-    #[cfg(not(feature = "hub"))]
-    let display_path: Option<std::path::PathBuf> = None;
-    let display_path = display_path.or_else(|| std::env::var_os("YAAC_CONFIG_DIR").filter(|d| !d.is_empty()).map(|d| std::path::PathBuf::from(d).join("display.json")));
-    let store = display::Store::at(display_path);
-    let mut file = store.load();
-    file.note_unfinished_start();
-    let mut choice = display::choice(&file, renderer_arg.as_deref());
-    if shots.is_some() && choice == yaac_core::display::Renderer::WindowsWpf {
-        choice = yaac_core::display::Renderer::Auto;
-    }
-    let built = display::built();
-    let mut plan = yaac_core::display::plan(choice, yaac_core::display::Host::current(), built, file.crashed);
-    if choice == yaac_core::display::Renderer::WindowsWpf && !built.wpf {
-        plan.skipped = Some("the Windows WPF renderer is unavailable in this build".to_owned());
-    }
-    let size = if shots.is_some() { [1600.0, 1000.0] } else { [1440.0, 900.0] };
-    let maximized = shots.is_none() && !titlebar::compositor_managed();
-    #[cfg(all(windows, feature = "renderer-benchmark"))]
-    let (size, maximized) = renderer_benchmark::configure(
-        matches!(demo, Some(Scenario::Fleet)) && shots.is_none(),
-    ).map_or((size, maximized), |size| (size, false));
-    let mesa_preload = display::preload_mesa(choice, &file, &store);
     #[cfg(feature = "hub")]
     let mut desk_hubs = attach.clone().map(app::DeskHubs::new);
     #[cfg(all(feature = "hub", target_os = "linux"))]
@@ -443,6 +417,31 @@ fn run_window(args: &[String]) -> ExitCode {
         None if !updater::ENABLED => updater::Updater::off("updates are offered on Windows and Linux"),
         None => updater::Updater::off("not checked in this window"),
     };
+    // The renderer (D128): read before the window exists. Only a real start keeps a display
+    // file; the demo uses one only in an explicit profile (`YAAC_CONFIG_DIR`).
+    #[cfg(feature = "hub")]
+    let display_path = attach.as_ref().map(|c| c.paths.config_dir.join("display.json"));
+    #[cfg(not(feature = "hub"))]
+    let display_path: Option<std::path::PathBuf> = None;
+    let display_path = display_path.or_else(|| std::env::var_os("YAAC_CONFIG_DIR").filter(|d| !d.is_empty()).map(|d| std::path::PathBuf::from(d).join("display.json")));
+    let store = display::Store::at(display_path);
+    let mut file = store.load();
+    file.note_unfinished_start();
+    let mut choice = display::choice(&file, renderer_arg.as_deref());
+    if shots.is_some() && choice == yaac_core::display::Renderer::WindowsWpf {
+        choice = yaac_core::display::Renderer::Auto;
+    }
+    let built = display::built();
+    let mut plan = yaac_core::display::plan(choice, yaac_core::display::Host::current(), built, file.crashed);
+    if choice == yaac_core::display::Renderer::WindowsWpf && !built.wpf {
+        plan.skipped = Some("the Windows WPF renderer is unavailable in this build".to_owned());
+    }
+    let size = if shots.is_some() { [1600.0, 1000.0] } else { [1440.0, 900.0] };
+    let maximized = shots.is_none() && !titlebar::compositor_managed();
+    #[cfg(all(windows, feature = "renderer-benchmark"))]
+    let (size, maximized) = renderer_benchmark::configure(
+        matches!(demo, Some(Scenario::Fleet)) && shots.is_none(),
+    ).map_or((size, maximized), |size| (size, false));
     let base = move || eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("YAAC")
@@ -478,5 +477,5 @@ fn run_window(args: &[String]) -> ExitCode {
         tray,
         updater,
     };
-    display::run_window(&base, &plan, choice, file, &store, launch, mesa_preload)
+    display::run_window(&base, &plan, choice, file, &store, launch)
 }

@@ -619,7 +619,3 @@ pub type Result<T = (), E = Error> = core::result::Result<T, E>;
 /// Whether the system WGL driver can bind a hardware context to a window.
 #[cfg(all(windows, feature = "glow"))]
 pub use glutin::api::wgl::display::system_hardware_available as windows_hardware_gl_available;
-
-/// A driver module that can be prepared before the native window is created.
-#[cfg(all(windows, feature = "glow"))]
-pub use glutin::api::wgl::display::PreparedDriver as PreparedWglDriver;
