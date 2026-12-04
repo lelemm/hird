@@ -185,7 +185,8 @@ public partial class SettingsView
 
                 selectorScope = Str(field, "menu");
                 selectorMenuLayout = field.Value("menuLayout") is { ValueKind: JsonValueKind.Object } menu
-                    ? new ChoiceMenuLayout(menu.GetProperty("minItemWidth").GetDouble(),
+                    ? new ChoiceMenuLayout(menu.GetProperty("minOuterWidth").GetDouble(),
+                        menu.GetProperty("maxOuterWidth") is { ValueKind: JsonValueKind.Number } maxWidth ? maxWidth.GetDouble() : null,
                         menu.GetProperty("outerFrame").GetDouble(), menu.GetProperty("trailingGap").GetDouble(),
                         menu.GetProperty("rightAligned").GetBoolean())
                     : null;

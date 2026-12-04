@@ -1389,7 +1389,8 @@ pub(crate) fn selector_menu(
     if size.y > max_h {
         size.x += scroll::GUTTER;
     }
-    size.x = size.x.clamp(menu::SELECTOR_MIN, menu::WIDTH);
+    let layout = menu::SETTINGS_SELECTOR;
+    size.x = size.x.clamp(layout.min_outer_width, layout.max_outer_width.unwrap_or(f32::INFINITY));
     let pos = place_on_edge(bounds, response.rect, vec2(size.x, size.y.min(max_h)), edge);
     popup(egui::Popup::from_response(response))
         .at_position(pos).align(egui::RectAlign::BOTTOM_START).align_alternatives(&[]).gap(0.0)

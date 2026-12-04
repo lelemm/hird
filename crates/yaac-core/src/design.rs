@@ -364,6 +364,24 @@ pub mod menu {
     pub const ITEM_HORIZONTAL_PADDING: f32 = 2.0 * super::row::PAD_X;
     pub const CHECK_ITEM_FRAME: f32 = ITEM_HORIZONTAL_PADDING + CHECK_LEAD + 2.0 * PAD;
     pub const TYPE_AHEAD_MS: u32 = 750;
+
+    #[derive(Clone, Copy, Debug, serde::Serialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct CheckedMenuLayout {
+        pub min_outer_width: f32,
+        pub max_outer_width: Option<f32>,
+        pub outer_frame: f32,
+        pub trailing_gap: f32,
+        pub right_aligned: bool,
+    }
+
+    pub const SETTINGS_SELECTOR: CheckedMenuLayout = CheckedMenuLayout {
+        min_outer_width: SELECTOR_MIN,
+        max_outer_width: Some(WIDTH),
+        outer_frame: CHECK_ITEM_FRAME,
+        trailing_gap: TRAILING_GAP,
+        right_aligned: true,
+    };
 }
 
 /// The lift preview for a sidebar drag.

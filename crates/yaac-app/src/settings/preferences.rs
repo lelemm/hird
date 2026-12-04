@@ -443,14 +443,9 @@ pub(crate) fn selector(
                 .id(format!("{scope}.{}", option.id))
         })
     }));
-    let picked = ux_side::selector_menu(
-        ui,
-        &p,
-        &response,
-        &entries,
-        ux_side::AnchorEdge::Right,
-        &mut open,
-    )
+    let layout = yaac_core::design::menu::SETTINGS_SELECTOR;
+    let edge = if layout.right_aligned { ux_side::AnchorEdge::Right } else { ux_side::AnchorEdge::Left };
+    let picked = ux_side::selector_menu(ui, &p, &response, &entries, edge, &mut open)
     .and_then(|index| index.checked_sub(1));
     if picked.is_some() {
         response.request_focus();

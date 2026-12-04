@@ -462,20 +462,11 @@ pub struct AddDistro {
     pub note: String,
 }
 
-#[derive(Clone, Copy, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DistroMenuLayout {
-    pub min_item_width: f32,
-    pub outer_frame: f32,
-    pub trailing_gap: f32,
-    pub right_aligned: bool,
-}
-
-pub const DISTRO_MENU: DistroMenuLayout = DistroMenuLayout {
-    min_item_width: crate::design::menu::WIDTH,
-    outer_frame: crate::design::menu::CHECK_ITEM_FRAME,
-    trailing_gap: crate::design::menu::TRAILING_GAP,
+pub const DISTRO_MENU: crate::design::menu::CheckedMenuLayout = crate::design::menu::CheckedMenuLayout {
+    min_outer_width: crate::design::menu::WIDTH + 2.0 * crate::design::menu::PAD,
+    max_outer_width: None,
     right_aligned: false,
+    ..crate::design::menu::SETTINGS_SELECTOR
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

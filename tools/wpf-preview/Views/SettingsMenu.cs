@@ -8,7 +8,8 @@ namespace Yaac.WpfPreview.Views;
 
 public partial class SettingsView
 {
-    private sealed record ChoiceMenuLayout(double MinItemWidth, double OuterFrame, double TrailingGap, bool RightAligned);
+    private sealed record ChoiceMenuLayout(double MinOuterWidth, double? MaxOuterWidth, double OuterFrame,
+        double TrailingGap, bool RightAligned);
 
     private Button? settingsMenuOpener;
     private Action<string?>? settingsMenuPreview;
@@ -122,12 +123,13 @@ public partial class SettingsView
         DismissSettingsMenu();
         var bounds = opener.TransformToAncestor(SettingsRoot).TransformBounds(new Rect(opener.RenderSize));
         var padding = Metric("menu.pad");
-        var minimum = layout is null ? Metric("menu.selectorMin") : layout.MinItemWidth + 2 * padding;
+        var minimum = layout?.MinOuterWidth ?? Metric("menu.selectorMin");
         var inset = DesignResources.Number("space.s");
         var caption = DesignResources.Number("shell.titlebar");
         var available = new Rect(0, caption, SettingsRoot.ActualWidth, Math.Max(0, SettingsRoot.ActualHeight - caption));
         var maxWidth = available.Width - 2 * inset;
-        if (layout is null) maxWidth = Math.Min(Metric("menu.width"), maxWidth);
+        var maxOuterWidth = layout is null ? Metric("menu.width") : layout.MaxOuterWidth;
+        if (maxOuterWidth is double limit) maxWidth = Math.Min(limit, maxWidth);
         var maxHeight = available.Height - 2 * inset;
         if (maxHeight <= 0 || maxWidth <= 0) return;
         var menu = new ListBox

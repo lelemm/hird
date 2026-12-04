@@ -686,7 +686,7 @@ fn distro_choice(
             &p,
             egui::Id::unique("settings-distros"),
             &entries,
-            menu.min_item_width,
+            menu.min_outer_width - 2.0 * yaac_core::design::menu::PAD,
             response.id,
         );
     });
