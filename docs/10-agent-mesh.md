@@ -827,8 +827,8 @@ value.
 YAAC writes the request durably before notifying the host and uses the existing question
 card, needs-attention state and notification path. The user answers with an operation ID.
 Interrupting a live turn closes its question as cancelled. A daemon crash keeps a
-pending question open under P584. Its local thread stays listed and readable while the
-provider or native metadata is unavailable. If the question's turn ended during the crash, or
+pending question open under P584. A surviving local thread stays listed and readable while
+the provider or native metadata is unavailable. If the question's turn ended during the crash, or
 Codex's MCP deadline ended the call, the user can still answer. The answer is queued
 as a marked user message with the same delivery and uncertain-outcome handling as other
 queued user input.

@@ -711,8 +711,9 @@ UI:     thread/sync { token: "idx3:8841" }
 yaacd:  { changed: [ …summaries… ], removed: [ …ids… ], token: "idx3:8912", more: false }
 ```
 
-- An empty token means a full listing, paged. A thread with a pending request is listed
+- An empty token means a full listing, paged. A surviving thread with a pending request is listed
   and can be read by its YAAC id even while its native metadata is unavailable.
+  The local fallback preserves the existing visibility rules for a completed Delete.
 - To a connected target, `maxBytes` limits the encoded summaries in a page. The reply also
   includes its envelope and any removed IDs, and a single oversized summary can use a page
   of its own. A fresh remote window requests 24 KiB for its first page and uses the normal

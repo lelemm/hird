@@ -105,6 +105,7 @@ export class RetentionJournal {
   private readonly closedDeleteAddresses = new Map<string, string>();
   private readonly removedNatives = new Set<string>();
   private readonly retiredAddresses = new Set<string>();
+  private readonly committedNativeRemovals = new Set<string>();
   private usable = true;
 
   constructor(private readonly home: string, log: (line: string) => void, private readonly now = Date.now) {
@@ -148,6 +149,9 @@ export class RetentionJournal {
       if (operation.commit?.entry.opId !== entry.opId) throw new Error("A Delete commit has no durable intent.");
       operation.commit.committed = true;
       for (const address of operation.deleteAddresses) this.retiredAddresses.add(address);
+      for (const proof of this.verifiedDeletes(entry.cleanupId)) {
+        this.committedNativeRemovals.add(JSON.stringify([proof.instance, proof.storeKey, proof.observation.info.native]));
+      }
       return;
     }
     if (entry.kind === "result" || entry.kind === "deleteObserved") {
@@ -360,6 +364,10 @@ export class RetentionJournal {
 
   retiredAddress(address: string): boolean {
     return this.retiredAddresses.has(address);
+  }
+
+  committedNativeDelete(instance: string, storeKey: string | null | undefined, native: string): boolean {
+    return this.committedNativeRemovals.has(JSON.stringify([instance, storeKey, native]));
   }
 
   private nativeProofKey(instance: string, storeKey: string | null | undefined, native: string, incarnation: string | undefined): string {
