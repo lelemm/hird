@@ -34,6 +34,10 @@ pub struct SizeStepper {
 }
 
 impl SizeStepper {
+    pub fn new(value: f32) -> Self {
+        Self { value, minimum: FONT_SIZE_MIN, maximum: FONT_SIZE_MAX, step: FONT_SIZE_STEP, default: FONT_SIZE_DEFAULT }
+    }
+
     pub fn apply(&self, action: SizeAction) -> f32 {
         match action {
             SizeAction::Smaller => (self.value - self.step).max(self.minimum),
@@ -142,13 +146,7 @@ pub fn appearance(
     };
     AppearanceView {
         mode,
-        size: SizeStepper {
-            value: font_size,
-            minimum: FONT_SIZE_MIN,
-            maximum: FONT_SIZE_MAX,
-            step: FONT_SIZE_STEP,
-            default: FONT_SIZE_DEFAULT,
-        },
+        size: SizeStepper::new(font_size),
         normal: font("Normal font", &fonts.normal, NORMAL_SAMPLE),
         code: font("Code font", &fonts.code, CODE_SAMPLE),
         themes: catalog

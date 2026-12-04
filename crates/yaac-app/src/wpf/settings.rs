@@ -194,6 +194,7 @@ pub(super) fn view(app: &YaacApp, target: Option<&TargetId>) -> Value {
         Page::Targets => targets(app),
         Page::Providers => providers(app, target),
         Page::Skills => crate::catalog_settings::wpf_view(app),
+        Page::Appearance if app.ui.platform != yaac_core::input::Platform::Android => appearance_native(app),
         Page::Appearance => appearance(app),
         Page::Window => window(app),
         Page::Android => android(app),
@@ -953,6 +954,62 @@ fn key_file_field(app: &YaacApp, path: &str) -> Value {
             "detail": format!("A path on {pc}, where the hub reads it. Keys are not sent from this phone: YAAC never copies your own keys.") }));
     }
     with(field("keyPath", "Key file", path, "Choose a key file"), json!({ "type": "file", "required": true }))
+}
+
+fn appearance_native(app: &YaacApp) -> Value {
+    use model::appearance::{FontRow, SizeAction, SYMBOL_SAMPLE};
+    let available = app.fonts.choices.iter().map(|font| (font.id.as_str(), font.label.as_str())).collect::<Vec<_>>();
+    let view = model::appearance::appearance(app.ui.theme, &app.ui.themes, app.ui.font_size, &app.ui.fonts, &available);
+    let mode = choice("theme", "Theme", Some(&view.mode.selected), "appearance.theme",
+        view.mode.options.iter().map(|option| action(&option.id, &option.label, true)).collect());
+    let font = |row: &FontRow, id, set, import, code| {
+        let sample = format!("{}\n{SYMBOL_SAMPLE}", row.sample);
+        let options = row.choice.options.iter().map(|option| {
+            let preview = app.fonts.choices.iter().find(|font| font.id == option.id).map(|font| &font.native);
+            with(action(&option.id, &option.label, option.disabled.is_none()), json!({ "fontPreview": preview }))
+        }).collect::<Vec<_>>();
+        json!({
+            "id": id, "layout": "inline", "detail": row.caption, "fontSample": sample, "codeFontSample": code,
+            "fields": [{ "id": "font", "label": row.name, "type": "choice", "sample": sample,
+                "codeFont": code, "value": row.choice.selected, "action": set, "options": options }],
+            "actions": [action(import, "Import font…", !app.fonts.importing())],
+        })
+    };
+    let size_actions = [
+        (SizeAction::Reset, "appearance.reset", "Reset"),
+        (SizeAction::Smaller, "appearance.smaller", "−"),
+        (SizeAction::Larger, "appearance.larger", "+"),
+    ].map(|(change, id, label)| {
+        let reason = view.size.unavailable(change);
+        with(action(id, label, reason.is_none()), json!({ "detail": reason }))
+    });
+    json!({ "sections": [
+        section("theme", "Color", vec![json!({ "id": "theme", "fields": [mode] })]),
+        { "id": "custom-themes", "title": "Custom themes", "detail": app.theme_import.error,
+          "actions": [action("appearance.importTheme", "Import JSON…", !app.theme_import.importing())],
+          "cards": view.themes.iter().filter_map(|row| {
+            let theme = app.ui.themes.entries.get(&row.name)?;
+            let mut card = app.theme_import.wpf_card(theme, row.selected);
+            // The phone draws the demo with its native components.
+            if app.ui.platform == yaac_core::input::Platform::Android {
+                card["palette"] = json!(crate::theme::Palette::custom(theme).wpf_colors());
+                card["status"] = json!("");
+            }
+            Some(card)
+        }).collect::<Vec<_>>() },
+        section("font", "Size", vec![json!({
+            "id": "font", "label": "Font size", "detail": "Scales the whole window.",
+            "status": format!("{:.1} pt", view.size.value), "actions": size_actions,
+        })]),
+        { "id": "font-families", "title": "Fonts", "detail": (!app.fonts.catalog_ready).then_some("Loading installed fonts…"),
+          "rows": [
+            font(&view.normal, "normal-font", "appearance.normalFont", "appearance.importNormal", false),
+            font(&view.code, "code-font", "appearance.codeFont", "appearance.importCode", true),
+            { "id": "font-error", "label": if app.fonts.importing() {
+                Some("Sending the font to the hub…".to_owned())
+            } else { app.fonts.error.clone() } }
+          ] },
+    ] })
 }
 
 fn appearance(app: &YaacApp) -> Value {
@@ -1870,11 +1927,13 @@ pub(super) fn command(
             return Ok(());
         }
         "appearance.smaller" | "appearance.larger" | "appearance.reset" => {
-            app.ui.font_size = match id {
-                "appearance.smaller" => (app.ui.font_size - 0.5).max(11.0),
-                "appearance.larger" => (app.ui.font_size + 0.5).min(18.0),
-                _ => crate::theme::size::UI,
+            use model::appearance::{SizeAction, SizeStepper};
+            let change = match id {
+                "appearance.smaller" => SizeAction::Smaller,
+                "appearance.larger" => SizeAction::Larger,
+                _ => SizeAction::Reset,
             };
+            app.ui.font_size = SizeStepper::new(app.ui.font_size).apply(change);
             return Ok(());
         }
         "terminal.copyOnSelect" | "terminal.ctrlVToShell" | "terminal.confirmPaste" => {
