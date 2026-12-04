@@ -44,6 +44,7 @@ public partial class SettingsView
                 factValue.SetResourceReference(TemplateProperty, "YaacTranscriptText");
                 factValue.SetResourceReference(TextBox.FontSizeProperty, "Design.type.ui.size");
                 factValue.SetResourceReference(TextBox.FontFamilyProperty, YaacFonts.UiResource);
+                factValue.LayoutUpdated += (_, _) => AlignFactText();
                 factDetail = Text(12);
                 factValues = new StackPanel();
                 factValues.Children.Add(factValue);
@@ -62,6 +63,18 @@ public partial class SettingsView
             owner.SayDetail(factDetail!, Str(row, "detail"));
             if (Str(row, "tone") == "warning")
                 factDetail!.SetResourceReference(TextBlock.ForegroundProperty, "YaacWarning");
+        }
+
+        private void AlignFactText()
+        {
+            if (factValue is not { IsArrangeValid: true, LineCount: 1, Text.Length: > 0 } value) return;
+            var leading = value.GetRectFromCharacterIndex(0);
+            var trailing = value.GetRectFromCharacterIndex(value.Text.Length - 1, trailingEdge: true);
+            if (leading.IsEmpty || trailing.IsEmpty) return;
+            var textWidth = Rect.Union(leading, trailing).Width;
+            var inset = Math.Max(0, value.ActualWidth - textWidth) / 2;
+            var margin = new Thickness(-inset, 0, 0, 0);
+            if (value.Margin != margin) value.Margin = margin;
         }
 
         public void ResizeFact(double width, bool stacked)
