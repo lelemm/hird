@@ -35,7 +35,7 @@ pub use window::{WindowGeometry, WindowRect};
 #[cfg(windows)]
 mod graphics;
 #[cfg(windows)]
-pub use graphics::hardware_d3d_available;
+pub use graphics::{hardware_d3d_available, remote_graphics_session};
 
 /// Process user and kernel CPU time in milliseconds for the offline benchmark.
 #[cfg(all(windows, feature = "renderer-benchmark"))]

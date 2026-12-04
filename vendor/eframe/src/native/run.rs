@@ -9,7 +9,7 @@ use winit::{
 
 use ahash::HashMap;
 
-use super::frame_limit::FrameLimit;
+use super::frame_limit::{FrameLimit, hidden_repaint_deadline};
 use super::winit_integration::{UserEvent, WinitApp};
 use crate::{
     Result, epi,
@@ -276,11 +276,11 @@ impl<T: WinitApp> WinitAppWrapper<T> {
         // the window will simply sleep.
         // See: https://github.com/emilk/egui/issues/7776
         if !invisible_window_ids.is_empty() {
-            let next_paint = Instant::now() + INVISIBLE_WINDOW_REPAINT_INTERVAL;
+            let now = Instant::now();
             for window_id in &invisible_window_ids {
                 self.windows_next_repaint_times
                     .entry(*window_id)
-                    .and_modify(|t| *t = (*t).min(next_paint));
+                    .and_modify(|t| *t = hidden_repaint_deadline(*t, now, INVISIBLE_WINDOW_REPAINT_INTERVAL));
             }
         }
 
@@ -403,7 +403,7 @@ impl<T: WinitApp> ApplicationHandler<UserEvent> for WinitAppWrapper<T> {
                             let when = if let Some(window) = self.winit_app.window(window_id)
                                 && is_invisible_or_minimized(&window)
                             {
-                                when.max(Instant::now() + INVISIBLE_WINDOW_REPAINT_INTERVAL)
+                                hidden_repaint_deadline(when, Instant::now(), INVISIBLE_WINDOW_REPAINT_INTERVAL)
                             } else {
                                 when
                             };
@@ -532,7 +532,7 @@ pub fn run_glow(
     };
     #[cfg(windows)]
     if let Some(driver) = driver {
-        return glutin::api::wgl::display::with_driver(&driver, run);
+        return glutin::api::wgl::display::with_driver(&driver, run)?;
     }
     run()
 }

@@ -41,7 +41,7 @@ use super::{
 use crate::epaint::textures::TexturesDelta;
 use crate::{
     App, AppCreator, CreationContext, NativeOptions, Result, Storage,
-    native::{epi_integration::EpiIntegration, winit_integration::sleep_if_invisible_or_minimized},
+    native::epi_integration::EpiIntegration,
 };
 
 // ----------------------------------------------------------------------------
@@ -348,7 +348,7 @@ impl<'app> GlowWinitApp<'app> {
             let load = display.load_duration();
             observer(LoadDriver, load);
             observer(Preflight, preflight);
-            observer(Context, started.elapsed().saturating_sub(load + preflight));
+            observer(Context, started.elapsed().saturating_sub(preflight));
         }
 
         Ok((glutin_window_context, painter))
@@ -789,14 +789,6 @@ impl GlowWinitRunning<'_> {
                 }
             }
 
-            sleep_if_invisible_or_minimized(
-                self.glutin
-                    .borrow()
-                    .viewports
-                    .get(&viewport_id)
-                    .and_then(|viewport| viewport.window.as_deref()),
-            );
-
             return Ok(if self.integration.should_close() {
                 EventResult::CloseRequested
             } else {
@@ -997,6 +989,9 @@ impl GlowWinitRunning<'_> {
                 // egui-wgpu does the same. A no-op on other platforms.
                 window.pre_present_notify();
                 gl_surface.swap_buffers(context)?;
+                if viewport_id == ViewportId::ROOT {
+                    app.on_root_present();
+                }
                 frame_timer.resume();
             }
 
@@ -1018,7 +1013,6 @@ impl GlowWinitRunning<'_> {
             (viewport_id == ViewportId::ROOT).then_some(&window),
         );
 
-        sleep_if_invisible_or_minimized(Some(&window));
 
         if integration.should_close() {
             Ok(EventResult::CloseRequested)

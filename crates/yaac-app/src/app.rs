@@ -3539,6 +3539,12 @@ impl YaacApp {
 
 #[cfg(feature = "desktop")]
 impl eframe::App for YaacApp {
+    fn on_root_present(&mut self) {
+        if self.display.in_use.renderer == yaac_core::display::Renderer::Mesa {
+            self.display.first_frame();
+        }
+    }
+
     /// Ctrl+C and Ctrl+X become egui's copy and cut again (the clipboard shortcuts are off so
     /// that Ctrl+V reaches the window as a key), and text read from the clipboard by a worker
     /// is pasted into the focused field.
@@ -3652,7 +3658,9 @@ impl YaacApp {
         }
         self.p = p;
         // The renderer reached a frame: it did not crash the start (D128).
-        self.display.first_frame();
+        if self.display.in_use.renderer != yaac_core::display::Renderer::Mesa {
+            self.display.first_frame();
+        }
         // A few frames in, once the window and its clipboard are up.
         if ctx.cumulative_frame_nr() > 5
             && let Some(text) = self.debug_copy.take()
@@ -3834,6 +3842,20 @@ pub(crate) mod tests {
 
     use super::*;
     use egui::Modifiers;
+
+    #[test]
+    fn mesa_startup_marker_survives_ui_until_a_successful_present() {
+        let ctx = egui::Context::default();
+        let mut app = demo_app(&ctx);
+        let mesa = yaac_core::display::Renderer::Mesa;
+        app.display.in_use.renderer = mesa;
+        app.display.file.starting = Some(mesa);
+        window_frame(&ctx, &mut app, egui::RawInput::default());
+        assert_eq!(app.display.file.starting, Some(mesa));
+
+        eframe::App::on_root_present(&mut app);
+        assert_eq!(app.display.file.starting, None);
+    }
 
     pub(crate) fn demo_app(ctx: &egui::Context) -> YaacApp {
         let launch = crate::Launch {

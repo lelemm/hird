@@ -1253,27 +1253,31 @@ D132. A window hidden in the tray used 0 ms of CPU over 15 s while the demo flee
 ### Windows software OpenGL (P595)
 
 On Windows, **Automatic** reads DXGI adapter descriptions and software flags without creating
-a D3D device. If enumeration completes without a hardware adapter, YAAC checks for an
-accelerated system WGL context. The window process caches the result. On a software-only
-session, Automatic first tries the installer's Mesa llvmpipe through egui/glow. Hardware
-sessions keep the normal renderer plan, and explicit renderer choices still take precedence.
-An inconclusive DXGI probe leaves the normal plan in place.
+a D3D device. At the console, available DXGI hardware keeps the D132 renderer plan. With no
+DXGI hardware, YAAC checks a system WGL context on a test window. Remote Desktop also checks
+that context even when DXGI lists hardware, since the session can expose a software GL path
+on a machine with a GPU. A usable hardware WGL context keeps D132, including on hybrid systems.
+Explicit renderer choices take precedence. The process caches the probe result. The GPU-less
+console VM covers software selection. The remote policy still needs hardware-accelerated and
+software-only RDP guest tests.
 
-The executable has no static `opengl32.dll` import. Glutin resolves context operations,
-pixel formats, swaps and procedure lookups through the selected WGL module. Native WGL
-loads System32 OpenGL in both glutin and wgpu's WGL backend. The software path loads `renderers/mesa-26.3.1/opengl32.dll` by absolute
-path, with dependency lookup confined to that directory and System32. It logs GL vendor,
-renderer and version, requires llvmpipe and tests a hidden present before creating the app.
-A driver or context failure goes directly to wgpu/DX12 WARP. The existing first-frame marker
-also lets the next start bypass a Mesa attempt that crashed. Settings reports the fallback
-reason, and the window posts a footer notice when it starts on WARP after a Mesa failure.
+Glutin and wgpu resolve native WGL calls from System32. For software OpenGL, YAAC verifies
+the installed `renderers/mesa-26.3.1/opengl32.dll` against the pinned SHA-256 and prevents
+writes or replacement while the DLL is in use. Glutin resolves WGL operations from that
+module, with dependency search limited to the renderer directory and System32. Verification,
+loading and binding are one-time startup costs before the event loop runs. YAAC logs the GL
+driver identity, requires llvmpipe and tests a hidden present before creating the app.
+A verification, driver or context failure tries DX12 WARP. The first successful application
+swap clears the startup marker. If the first swap fails or startup crashes, the next launch
+starts on WARP and posts a one-time footer notice. Settings retains the fallback reason.
 
 The Mesa event loop schedules follow-up frames at most 30 times a second per window. The
 first key, IME, pointer button or wheel event following 66 ms of input quiet can render
 immediately and consumes a frame slot so the next follow-up waits for the next slot.
 Visible app animations such as the spinner request updates at 15 Hz and use
-elapsed time for their phase. Timed UI labels and deadlines request updates at most once
-a second. With no pending work, input or visible animation, the loop sleeps.
+elapsed time for their phase. Passive age labels and timer updates wake at most once a
+second. Interactive deadlines can wake sooner, including the focused terminal cursor's
+530 ms blink. With no pending work, input or visible animation, the loop sleeps.
 
 ### Windows compatibility
 

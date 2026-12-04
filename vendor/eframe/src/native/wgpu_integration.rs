@@ -31,7 +31,7 @@ use crate::{
     App, AppCreator, CreationContext, NativeOptions, Result, Storage,
     native::{
         epi_integration::EpiIntegration,
-        winit_integration::{EventResult, PassMode, sleep_if_invisible_or_minimized},
+        winit_integration::{EventResult, PassMode},
     },
 };
 
@@ -751,14 +751,6 @@ impl WgpuWinitRunning<'_> {
                 }
             }
 
-            sleep_if_invisible_or_minimized(
-                shared
-                    .borrow()
-                    .viewports
-                    .get(&viewport_id)
-                    .and_then(|viewport| viewport.window.as_deref()),
-            );
-
             return Ok(if integration.should_close() {
                 EventResult::CloseRequested
             } else {
@@ -907,7 +899,6 @@ impl WgpuWinitRunning<'_> {
         };
         integration.maybe_autosave(app.as_mut(), window_for_autosave);
 
-        sleep_if_invisible_or_minimized(window.map(|window| window.as_ref()));
 
         if integration.should_close() {
             Ok(EventResult::CloseRequested)

@@ -242,6 +242,32 @@ pub(crate) fn timer_delay(ctx: &egui::Context, normal: std::time::Duration) -> s
     if software_gl_active(ctx) { normal.max(yaac_core::display::software_gl::TIMER) } else { normal }
 }
 
+#[cfg(any(test, all(windows, feature = "glow")))]
+const MESA_SHA256: &str = "7b3235a70bf390d6b15cd3877fa63d3bd303117f162a329ce48f7af5068a4b3b";
+
+#[cfg(any(test, all(windows, feature = "glow")))]
+fn verify_driver(mut file: impl std::io::Read, expected: &str) -> std::io::Result<()> {
+    use sha2::{Digest, Sha256};
+
+    let mut hash = Sha256::new();
+    std::io::copy(&mut file, &mut hash)?;
+    if format!("{:x}", hash.finalize()) != expected {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "Mesa driver SHA-256 mismatch"));
+    }
+    Ok(())
+}
+
+#[cfg(all(windows, feature = "glow"))]
+fn open_verified_mesa(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    // Hold a read-only share across the load so other processes cannot write or
+    // replace the file between verification and LoadLibraryExW.
+    let file = std::fs::OpenOptions::new().read(true).share_mode(1).open(path)?;
+    verify_driver(&file, MESA_SHA256)?;
+    Ok(file)
+}
+
 #[cfg(all(windows, feature = "glow", feature = "wgpu"))]
 fn mesa_candidate(choice: Renderer) -> bool {
     use yaac_core::display::software_gl::should_try;
@@ -255,17 +281,18 @@ fn mesa_candidate(choice: Renderer) -> bool {
         let d3d = yaac_winsys::hardware_d3d_available();
         #[cfg(feature = "renderer-benchmark")]
         let (dxgi, wgl_started) = (started.elapsed(), std::time::Instant::now());
-        let wgl = d3d == Some(false) && eframe::windows_hardware_gl_available();
+        let remote = yaac_winsys::remote_graphics_session();
+        let wgl = (remote || d3d == Some(false)) && eframe::windows_hardware_gl_available();
         #[cfg(feature = "renderer-benchmark")]
         crate::renderer_benchmark::record_detection(dxgi, wgl_started.elapsed());
-        should_try(true, d3d, wgl)
+        should_try(true, d3d, remote, wgl)
     })
 }
 
 /// Runs the window to its end on the planned renderer, falling back once. `base` builds the
 /// options every attempt shares.
 #[cfg(feature = "desktop")]
-pub(crate) fn run_window(base: &dyn Fn() -> eframe::NativeOptions, plan: &Plan, choice: Renderer, mut file: DisplayFile, store: &Store, launch: crate::Launch) -> ExitCode {
+pub(crate) fn run_window(base: &dyn Fn() -> eframe::NativeOptions, plan: &Plan, choice: Renderer, mut file: DisplayFile, store: &Store, launch: crate::Launch, mesa_recovery: bool) -> ExitCode {
     #[cfg(all(windows, feature = "glow", feature = "wgpu"))]
     let software_session = mesa_candidate(choice);
     #[cfg(not(all(windows, feature = "glow", feature = "wgpu")))]
@@ -313,6 +340,8 @@ pub(crate) fn run_window(base: &dyn Fn() -> eframe::NativeOptions, plan: &Plan, 
         let (ff, reason, f) = (first_frame.clone(), why.clone(), file.clone());
         let created = std::cell::Cell::new(false);
         let mut options = options_for(r, base, fail);
+        #[cfg(all(windows, feature = "glow"))]
+        let _verified_driver;
         if mesa {
             use yaac_core::display::software_gl::{FRAME, INPUT_BURST_GAP};
             let driver = std::env::current_exe()
@@ -326,6 +355,17 @@ pub(crate) fn run_window(base: &dyn Fn() -> eframe::NativeOptions, plan: &Plan, 
                     continue;
                 }
             };
+            #[cfg(all(windows, feature = "glow"))]
+            {
+                _verified_driver = match open_verified_mesa(&driver) {
+                    Ok(file) => file,
+                    Err(error) => {
+                        eprintln!("yaac: {label} verification failed: {error}");
+                        why = Some(format!("{label} verification failed: {error}"));
+                        continue;
+                    }
+                };
+            }
             options.software_gl = Some(eframe::SoftwareGl {
                 driver,
                 frame_interval: FRAME,
@@ -356,7 +396,7 @@ pub(crate) fn run_window(base: &dyn Fn() -> eframe::NativeOptions, plan: &Plan, 
                     in_use.software = true;
                 }
                 in_use.fell_back = reason;
-                if software_session && r == Renderer::Software && in_use.fell_back.is_some() {
+                if software_session && r == Renderer::Software && (mesa_recovery || i > 0) {
                     cc.egui_ctx.data_mut(|data| data.insert_temp(egui::Id::unique("mesa_fell_back"), true));
                 }
                 eprintln!("yaac: renderer {}", yaac_core::display::in_use_line(&in_use, host));
@@ -380,6 +420,12 @@ pub(crate) fn run_window(base: &dyn Fn() -> eframe::NativeOptions, plan: &Plan, 
                 eprintln!("yaac: {label} failed to start: {e}");
                 why = Some(format!("{label} failed to start: {e}"));
             }
+            Err(e) if mesa && !first_frame.load(Ordering::SeqCst) => {
+                // The durable starting marker was written before Mesa initialization.
+                // Preserve it so the next launch skips Mesa and offers recovery once.
+                eprintln!("yaac: Mesa failed before presenting its first application frame: {e}");
+                return ExitCode::FAILURE;
+            }
             Err(e) => {
                 eprintln!("yaac: {e}");
                 return ExitCode::FAILURE;
@@ -398,6 +444,18 @@ pub(crate) fn run_window(base: &dyn Fn() -> eframe::NativeOptions, plan: &Plan, 
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn altered_mesa_bytes_are_rejected_before_loading() {
+        use sha2::{Digest, Sha256};
+
+        let original = b"fixture driver";
+        let expected = format!("{:x}", Sha256::digest(original));
+        assert!(verify_driver(&original[..], &expected).is_ok());
+        let error = verify_driver(&b"altered driver"[..], &expected).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+        assert_eq!(MESA_SHA256.len(), 64);
+    }
 
     #[test]
     fn software_wakeups_use_shared_animation_and_timer_rates() {

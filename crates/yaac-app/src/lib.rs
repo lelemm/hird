@@ -426,6 +426,7 @@ fn run_window(args: &[String]) -> ExitCode {
     let display_path = display_path.or_else(|| std::env::var_os("YAAC_CONFIG_DIR").filter(|d| !d.is_empty()).map(|d| std::path::PathBuf::from(d).join("display.json")));
     let store = display::Store::at(display_path);
     let mut file = store.load();
+    let mesa_recovery = file.starting == Some(yaac_core::display::Renderer::Mesa);
     file.note_unfinished_start();
     let mut choice = display::choice(&file, renderer_arg.as_deref());
     if shots.is_some() && choice == yaac_core::display::Renderer::WindowsWpf {
@@ -477,5 +478,5 @@ fn run_window(args: &[String]) -> ExitCode {
         tray,
         updater,
     };
-    display::run_window(&base, &plan, choice, file, &store, launch)
+    display::run_window(&base, &plan, choice, file, &store, launch, mesa_recovery)
 }

@@ -27,3 +27,36 @@ pub fn hardware_d3d_available() -> Option<bool> {
     }
     None
 }
+
+
+/// Whether Windows reports a Remote Desktop client for the current session.
+pub fn remote_graphics_session() -> bool {
+    use windows_sys::Win32::{
+        System::RemoteDesktop::{
+            WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION, WTSClientProtocolType,
+            WTSFreeMemory, WTSQuerySessionInformationW,
+        },
+        UI::WindowsAndMessaging::{GetSystemMetrics, SM_REMOTESESSION},
+    };
+
+    let mut buffer = std::ptr::null_mut();
+    let mut bytes = 0;
+    // SAFETY: WTS allocates the returned protocol value and writes to both output slots.
+    let queried = unsafe {
+        WTSQuerySessionInformationW(
+            WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION, WTSClientProtocolType,
+            &mut buffer, &mut bytes,
+        )
+    };
+    if queried != 0 && !buffer.is_null() {
+        // SAFETY: WTSClientProtocolType returns a USHORT when successful.
+        let protocol = (bytes >= 2).then(|| unsafe { buffer.read_unaligned() });
+        // SAFETY: This pointer came from the successful WTS query.
+        unsafe { WTSFreeMemory(buffer.cast()) };
+        if let Some(protocol) = protocol {
+            return protocol != 0;
+        }
+    }
+    // SAFETY: SM_REMOTESESSION is a read-only query with no pointer arguments.
+    unsafe { GetSystemMetrics(SM_REMOTESESSION) != 0 }
+}

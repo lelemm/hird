@@ -29,9 +29,22 @@ impl FrameLimit {
     }
 }
 
+pub(super) fn hidden_repaint_deadline(requested: Instant, now: Instant, interval: Duration) -> Instant {
+    requested.max(now + interval)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hidden_repaint_uses_a_deadline_and_preserves_later_updates() {
+        let now = Instant::now();
+        let interval = Duration::from_millis(100);
+        assert_eq!(hidden_repaint_deadline(now, now, interval), now + interval);
+        let later = now + Duration::from_secs(1);
+        assert_eq!(hidden_repaint_deadline(later, now, interval), later);
+    }
 
     #[test]
     fn input_bypasses_a_recent_frame_once_per_burst() {

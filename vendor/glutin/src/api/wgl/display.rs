@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::ffi::{self, CStr};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::fmt;
 use std::time::{Duration, Instant};
@@ -26,19 +26,21 @@ use super::WglExtra;
 use super::dispatch::Wgl;
 
 thread_local! {
-    static DRIVER: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+    static DRIVER: RefCell<Option<(Arc<Wgl>, Duration)>> = const { RefCell::new(None) };
 }
 
 /// Select an absolute WGL driver path for displays created by this closure on its thread.
-pub fn with_driver<T>(path: &Path, run: impl FnOnce() -> T) -> T {
-    struct Restore(Option<PathBuf>);
+pub fn with_driver<T>(path: &Path, run: impl FnOnce() -> T) -> Result<T> {
+    struct Restore(Option<(Arc<Wgl>, Duration)>);
     impl Drop for Restore {
         fn drop(&mut self) {
             DRIVER.with(|driver| driver.replace(self.0.take()));
         }
     }
-    let _restore = Restore(DRIVER.with(|driver| driver.replace(Some(path.to_owned()))));
-    run()
+    let started = Instant::now();
+    let wgl = Arc::new(Wgl::load(Some(path))?);
+    let _restore = Restore(DRIVER.with(|driver| driver.replace(Some((wgl, started.elapsed())))));
+    Ok(run())
 }
 
 pub(crate) fn explicit_driver() -> bool {
@@ -72,9 +74,13 @@ impl Display {
             return Err(ErrorKind::NotSupported("provided native display is not supported").into());
         }
 
-        let load_started = Instant::now();
-        let wgl = DRIVER.with(|driver| Wgl::load(driver.borrow().as_deref()))?;
-        let load_duration = load_started.elapsed();
+        let (wgl, load_duration) = match DRIVER.with(|driver| driver.borrow().clone()) {
+            Some(bound) => bound,
+            None => {
+                let started = Instant::now();
+                (Arc::new(Wgl::load(None)?), started.elapsed())
+            }
+        };
 
         // In case native window was provided init extra functions.
         let (wgl_extra, client_extensions) =
@@ -225,7 +231,7 @@ impl Sealed for Display {}
 
 pub(crate) struct DisplayInner {
     /// Client WGL extensions.
-    pub(super) wgl: Wgl,
+    pub(super) wgl: Arc<Wgl>,
 
     /// Extra functions used by the impl.
     pub(crate) wgl_extra: Option<WglExtra>,

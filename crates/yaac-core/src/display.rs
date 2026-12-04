@@ -291,7 +291,9 @@ impl DisplayFile {
 
     /// At start: a marker left by the previous start becomes a crash record.
     pub fn note_unfinished_start(&mut self) {
-        if let Some(s) = self.starting.take() {
+        if let Some(s) = self.starting.take()
+            && self.crashed != Some(Renderer::Mesa)
+        {
             self.crashed = Some(s);
         }
     }
@@ -449,10 +451,10 @@ pub mod software_gl {
     /// Minimum interval between timed UI updates.
     pub const TIMER: Duration = Duration::from_secs(1);
 
-    /// Whether Auto should try Mesa first. Unknown D3D availability leaves the normal path
-    /// in place because the probe could not establish that hardware is absent.
-    pub fn should_try(auto: bool, d3d: Option<bool>, hardware_gl: bool) -> bool {
-        auto && d3d == Some(false) && !hardware_gl
+    /// Whether Auto should try Mesa first. Remote sessions use the window WGL probe
+    /// because DXGI can list hardware that the remote desktop cannot use.
+    pub fn should_try(auto: bool, d3d: Option<bool>, remote: bool, hardware_gl: bool) -> bool {
+        auto && !hardware_gl && (remote || d3d == Some(false))
     }
 
     /// A specialized startup plan for the software-only Windows session.
@@ -474,11 +476,33 @@ pub mod software_gl {
 
         #[test]
         fn only_auto_on_a_conclusively_software_session_uses_mesa() {
-            assert!(should_try(true, Some(false), false));
-            assert!(!should_try(true, Some(true), false));
-            assert!(!should_try(true, Some(false), true));
-            assert!(!should_try(true, None, false));
-            assert!(!should_try(false, Some(false), false));
+            assert!(should_try(true, Some(false), false, false));
+            assert!(!should_try(true, Some(true), false, false));
+            assert!(!should_try(true, Some(false), false, true));
+            assert!(!should_try(true, None, false, false));
+            assert!(!should_try(false, Some(false), false, false));
+        }
+
+        #[test]
+        fn remote_session_needs_a_usable_window_gl_context_even_with_enumerated_hardware() {
+            assert!(should_try(true, Some(true), true, false));
+            assert!(!should_try(true, Some(true), true, true));
+            assert!(!should_try(true, Some(true), false, false));
+        }
+
+        #[test]
+        fn failed_warp_recovery_keeps_mesa_disabled() {
+            let mut file = crate::display::DisplayFile {
+                starting: Some(Renderer::Mesa),
+                ..Default::default()
+            };
+            file.note_unfinished_start();
+            assert_eq!(plan(file.crashed).first, Renderer::Software);
+            file.starting = Some(Renderer::Software);
+            file.note_unfinished_start();
+            assert_eq!(plan(file.crashed).first, Renderer::Software);
+            file.choose(Renderer::Auto);
+            assert_eq!(plan(file.crashed).first, Renderer::Mesa);
         }
 
         #[test]
