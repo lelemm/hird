@@ -88,6 +88,7 @@ public partial class MainWindow : Window
         Workspace.SizeChanged += (_, e) =>
         {
             if (e.WidthChanged) UpdatePaneLayout();
+            if (paneSizingReady && e.HeightChanged) ComposerPane.ApplyViewport(ComposerColumn.Width, e.NewSize.Height);
             if (e.WidthChanged || e.HeightChanged) ReportViewport();
         };
         Workspace.GotKeyboardFocus += (_, _) => ReportPaneFocus();
@@ -661,6 +662,7 @@ public partial class MainWindow : Window
         var padding = Math.Max(0, (viewport - width) / 2);
         var edge = Math.Min(rail, padding);
         ComposerColumn.Width = width;
+        ComposerPane.ApplyViewport(width, Workspace.ActualHeight);
         TranscriptPane.Width = width + edge * 2;
         TranscriptPane.SetChatGutter(edge);
         TranscriptPreviewPane.Width = TranscriptPane.Width;

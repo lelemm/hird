@@ -63,6 +63,17 @@ public partial class ComposerView : UserControl
     internal event Action<bool>? DropOverlayChanged;
     internal int CaretIndex => Editor.CaretIndex;
 
+    internal void ApplyViewport(double width, double height)
+    {
+        var reflow = width < DesignResources.Number("composer.chatReflowWidth");
+        var shortEditor = reflow || height > 0 && height < DesignResources.Number("shell.windowMinHeight");
+        var padding = DesignResources.Number(reflow ? "space.xs" : "space.m");
+        EditorPlate.Padding = new Thickness(padding);
+        EditorOutline.Margin = new Thickness(-padding);
+        Editor.MinHeight = DesignResources.Number(shortEditor ? "type.message.line" : "composer.editorMinHeight");
+        Editor.MaxLines = shortEditor ? 1 : Math.Max(1, (int)DesignResources.Number("composer.editorMaxLines"));
+    }
+
     // Each render describes the composer for a selection. The editor keeps its own text and
     // Markdown when those fields are omitted. Action ids are opaque to WPF. Picker and clipboard
     // work run in the controller, which returns a single-use insert token for a text paste.

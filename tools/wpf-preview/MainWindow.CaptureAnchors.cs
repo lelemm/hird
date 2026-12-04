@@ -106,7 +106,7 @@ public partial class MainWindow
                 !id.EndsWith(".raw-trigger", StringComparison.Ordinal))
                 Surface(id, element, !id.EndsWith(".raw", StringComparison.Ordinal));
         }
-        Surface("composer", ComposerColumn);
+        Surface("composer", ComposerPane.EditorPlate);
         Surface("composer.editor", ComposerPane.Editor, true);
         Surface("composer.actions", ComposerPane.EditorActions);
         Surface("composer.action.stop", ComposerPane.StopButton, true);
