@@ -594,6 +594,8 @@ public partial class MainWindow : Window
     }
 
     private void RailNewClicked(object sender, RoutedEventArgs args) => Send("shell.new");
+
+    private void RailSearchClicked(object sender, RoutedEventArgs args) => Send("shell.focusSearch");
     private double? preferredChatWidth;
     private bool draggingComposer;
     private double draggedComposerWidth;

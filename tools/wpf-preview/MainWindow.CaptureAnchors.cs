@@ -45,12 +45,15 @@ public partial class MainWindow
         var sidebar = sidebarCollapsed ? (FrameworkElement)SidebarRail : SidebarPane;
         Surface("shell.sidebar", sidebar);
         Region("sidebar", sidebar);
+        Surface("sidebar.bar.wordmark", RailWordmark, false, RailWordmark);
+        Surface("sidebar.bar.expand", RailExpand, true);
+        Surface("sidebar.bar.search", RailSearch, true);
         Surface("sidebar.bar.back", sidebarCollapsed ? RailBack : SidebarPane.BackButton, true);
         Surface("sidebar.bar.forward", sidebarCollapsed ? RailForward : SidebarPane.ForwardButton, true);
         Surface("sidebar.bar.needs", sidebarCollapsed ? RailNeeds : SidebarPane.NeedsButton, true);
         Surface("sidebar.bar.new", sidebarCollapsed ? RailNew : SidebarPane.NewButton, true);
         Surface("sidebar.search", SidebarPane.SearchBox, true);
-        Surface("sidebar.footer.settings", SidebarPane.SettingsButton, true);
+        Surface("sidebar.footer.settings", sidebarCollapsed ? RailSettings : SidebarPane.SettingsButton, true);
         if (IsIncludedInCapture(SidebarPane, root))
         {
             var clip = BoundsIn(SidebarPane.ListHost, root);

@@ -66,9 +66,13 @@ public partial class MainWindow
         };
     }
 
+    private void UpdateRailSearch() =>
+        RailSearch.Visibility = NarrowWorkspace && SidebarPane.SearchEnabled ? Visibility.Visible : Visibility.Collapsed;
+
     private void SetRailData(JsonElement sidebar)
     {
         RailExpand.IsEnabled = SidebarPane.SearchEnabled;
+        UpdateRailSearch();
         var sections = sidebar.Get("railSections");
         if (sections.ValueKind != JsonValueKind.Array)
             sections = sidebar.Get("sections");

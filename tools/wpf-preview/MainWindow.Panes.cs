@@ -64,6 +64,7 @@ public partial class MainWindow
         SidebarDrawer.Visibility = narrowSidebarOpen ? Visibility.Visible : Visibility.Collapsed;
         SidebarPane.Visibility = !collapsed || narrowSidebarOpen ? Visibility.Visible : Visibility.Collapsed;
         SidebarRail.Visibility = collapsed ? Visibility.Visible : Visibility.Collapsed;
+        UpdateRailSearch();
         if (collapsed != sidebarCollapsed)
         {
             sidebarCollapsed = collapsed;
