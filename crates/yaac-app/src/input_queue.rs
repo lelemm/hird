@@ -120,6 +120,9 @@ pub(crate) struct InputQueue {
     wall: Option<f64>,
     /// When this frame's first pass started (the catch-up budget).
     started: Option<std::time::Instant>,
+    /// Trace tests drive the capture clock and pass limit explicitly.
+    #[cfg(test)]
+    pub(crate) disregard_wall_budget: bool,
     /// The widgets that held the pointer when a press was delivered: the one it is down on is
     /// the pressed control (`is_pointer_button_down_on`).
     pressed_under: Vec<Id>,
@@ -657,6 +660,8 @@ impl egui::Plugin for Deliver {
         };
         let passes = ctx.options(|o| o.max_passes.get());
         let in_budget = q.started.is_some_and(|s| s.elapsed() < CATCH_UP_BUDGET);
+        #[cfg(test)]
+        let in_budget = in_budget || q.disregard_wall_budget;
         let more = ctx.current_pass_index() + 1 < passes;
         if q.must_settle() {
             // One pass without input, so the next segment meets what this one did.

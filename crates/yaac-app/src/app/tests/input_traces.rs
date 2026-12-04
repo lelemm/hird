@@ -283,6 +283,7 @@ impl Window {
         crate::anchors::enable(true);
         let mut app = demo_app(&ctx);
         reveal_dialog_rows(&mut app);
+        crate::input_queue::on(&ctx).lock().expect("the input queue").disregard_wall_budget = true;
         (trace.setup)(&ctx, &mut app);
         if let Some(n) = trace.passes {
             ctx.options_mut(|o| o.max_passes = std::num::NonZeroUsize::new(n).expect("a pass"));
@@ -1229,7 +1230,15 @@ fn generated_batches_end_as_one_event_per_frame() {
                 Part::Row => at(|_, app| app.ui.list_rows.iter().find(|(k, _)| *k == threads::parser()).map_or(egui::pos2(1390.0, 890.0), |(_, r)| r.center())),
                 Part::Scrim => p_(1390.0, 890.0),
                 p if id.is_empty() => p_(1390.0, 890.0).or_part(p),
-                p => at(move |ctx, _| part_at(ctx, id, p)),
+                // An earlier generated action can close this dialog. Its remembered
+                // rectangles then point into the shell, whose layout may still be settling.
+                p => at(move |ctx, _| {
+                    if crate::ux_dialog::top_open(ctx).is_some_and(|(top, _)| top == id) {
+                        part_at(ctx, id, p)
+                    } else {
+                        egui::pos2(1390.0, 890.0)
+                    }
+                }),
             }
         };
         let mut steps: Steps = Vec::new();
