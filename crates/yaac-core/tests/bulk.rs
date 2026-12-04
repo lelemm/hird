@@ -224,5 +224,5 @@ fn the_archive_report_names_failed_and_uncertain_threads_and_is_silent_when_all_
     assert!(r.detail[0].contains("target offline"));
     assert!(r.detail[2].contains("not asked again"));
     let only = archive_report(&[("x".into(), Outcome::Uncertain)]).unwrap();
-    assert_eq!(only.text, "uncertain: x");
+    assert_eq!(only.text, "Uncertain: x");
 }
