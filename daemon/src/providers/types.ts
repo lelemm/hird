@@ -235,6 +235,8 @@ export interface ProviderInput {
    * for harnesses that cannot take agent input in a non-user role.
    */
   mesh?: MeshInputMessage[];
+  /** For a queued input, check eligibility and commit its intent synchronously before the first transport send. May throw. */
+  beforeSend?: () => void;
 }
 
 /** One agent message handed to a harness (docs/10-agent-mesh.md#how-the-agent-sees-it). */

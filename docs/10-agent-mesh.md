@@ -205,15 +205,17 @@ separate `yaac_questions` MCP entry so it can wait with its own tool-call deadli
 `wake_me_in(duration, quantity?)` schedules a system message to the calling thread.
 `duration` is a whole number of seconds from 60 through 86,400 (24 hours). `quantity`
 is a whole number from 1 through 100 and defaults to 1. A new call replaces the
-thread's entire outstanding schedule. After the tool returns, the agent can end its
-turn to let the wake run.
+thread's outstanding schedule. While the harness is confirming receipt of a wake
+already handed over, YAAC reports the handoff and refuses the replacement. After
+the tool returns, the agent can end its turn to let the wake run.
 
 The first delay starts when YAAC accepts the call. A due wake waits for the next
 available turn if the thread is running, waiting for the user, or open elsewhere.
-User input already accepted into the composer queue takes precedence. Wake turns count
-toward the originating orchestration’s agent-turn budget and wait while it is exhausted.
-Each subsequent delay starts at the recorded end of the turn that received the previous wake. This
-keeps at most one wake due at a time.
+Delivery-ready composer messages take precedence, including messages queued while
+the harness prepares to start the wake. A paused composer queue leaves the wake eligible.
+Wake turns count toward the originating orchestration’s agent-turn budget and wait
+while it is exhausted. Each subsequent delay starts at the recorded end of the turn
+that received the previous wake. This keeps at most one wake due at a time.
 
 `yaacd` saves the schedule on the target before confirming the call and stays alive
 while a wake is pending. If it restarts with an overdue deadline, it delivers one

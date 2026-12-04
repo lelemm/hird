@@ -496,6 +496,7 @@ export class FakeProvider implements HarnessProvider {
       t.info.cwd = overrides.cwd;
     }
     if (!this.attachments.has(thread)) this.attachMeshTo(thread, t.info.cwd, "resume");
+    input.beforeSend?.();
     return this.beginTurn(thread, input, input.origin, overrides.fast ?? null, overrides.cwd ?? null);
   }
 

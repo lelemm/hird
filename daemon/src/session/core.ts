@@ -95,7 +95,7 @@ import { ensureDir, nowIso, randomId, readJson, sha256Hex, syncDirectory, writeJ
 import { OUTPUT_HEAD_BYTES, Projection, applyDelta, clone, utf8Head } from "./items.js";
 import { generateThreadTitle } from "./thread-title.js";
 import { CommandExplanations } from "./command-explanations.js";
-import { lastSeqOf, type JournalEntry, type JournalOptions } from "./journal.js";
+import { lastSeqOf, type JournalEntry, type JournalOptions, type WakeNotice } from "./journal.js";
 import { NotActed, OpLog, type Reconciler } from "./ops.js";
 import { PendingWriteUncertain } from "./pending-ledger.js";
 import { ThreadIndex, type Holder } from "./thread-index.js";
@@ -766,7 +766,7 @@ export class Core {
         const status = end?.type === "turnCompleted" ? end.status : "interrupted";
         const error = end?.type === "turnCompleted" ? end.error ?? null : "yaacd stopped while the turn was running";
         this.mesh?.turnFinishing(rt, turnId, status, error);
-        const at = end?.type === "turnCompleted" ? end.at ?? nowIso() : nowIso();
+        const at = end?.type === "turnCompleted" && end.at ? end.at : new Date().toISOString();
         if (!end) journal.append({ type: "turnCompleted", turnId, status, error, at }, undefined, true);
         rt.activeTurn = null;
         rt.turnOrigin = null;
@@ -1961,7 +1961,12 @@ export class Core {
       rt.projectionLoading = (async () => {
         const journal = this.journalOf(rt);
         let base: Item[] = [];
-        if (!journal.complete) {
+        const wakeHistory = journal.wakeHistory();
+        const openingIds = wakeHistory.size
+          ? new Set(journal.entries().flatMap(({ event }) => event.type === "itemCompleted" ? [event.item.id] : []))
+          : new Set<string>();
+        const wakeWithoutOpening = [...wakeHistory.values()].some(({ item }) => !item.turnId && !openingIds.has(item.id));
+        if (!journal.complete || wakeWithoutOpening) {
           const inst = this.registry.get(rt.record.instance);
           const provider = inst?.provider;
           // Not from another store than the thread's (P10, P300): what the journal has is shown.
@@ -1982,25 +1987,44 @@ export class Core {
         this.flushDeltas(rt);
         const p = new Projection();
         const inJournal = new Set<string>();
-        const wakes = new Map<string, Extract<Item, { kind: "notice" }>>();
-        if (!journal.complete) {
-          for (const wake of journal.archivedWakes()) {
-            if (wake.kind === "notice" && wake.noticeKind === "wake") wakes.set(wake.turnId, wake);
+        const wakes = new Map<string, WakeNotice>();
+        const unconfirmedWakes = new Map<string, WakeNotice>();
+        if (!journal.complete || wakeWithoutOpening) {
+          for (const { item } of journal.wakeHistory().values()) {
+            if (item.turnId) wakes.set(item.turnId, item);
+            else unconfirmedWakes.set(item.id, item);
           }
         }
         for (const e of journal.entries()) {
           const ev = e.event as unknown as { item?: Item; itemId?: string };
           if (ev.item?.id) inJournal.add(ev.item.id);
-          if (ev.item?.kind === "notice" && ev.item.noticeKind === "wake") wakes.set(ev.item.turnId, ev.item);
+          if (ev.item?.kind === "notice" && ev.item.noticeKind === "wake") {
+            wakes.set(ev.item.turnId, ev.item);
+            unconfirmedWakes.delete(ev.item.id);
+          }
+        }
+        const wakeEchoes = new Set<string>();
+        for (const item of base) {
+          if (item.kind !== "userMessage") continue;
+          const known = wakes.get(item.turnId);
+          for (const part of item.parts) {
+            if (part.type !== "text") continue;
+            const marker = /\[YAAC scheduled wake: (m_wake_[0-9a-f-]+_\d+)\]/.exec(part.text);
+            const wake = known ?? (marker && unconfirmedWakes.get(marker[1]!));
+            if (!wake || !part.text.includes(scheduledWakeFrame(wake.id, wake.text))) continue;
+            if (!known) {
+              wakes.set(item.turnId, { ...wake, turnId: item.turnId, startedAt: item.startedAt, completedAt: item.completedAt });
+              unconfirmedWakes.delete(wake.id);
+            }
+            wakeEchoes.add(item.id);
+            break;
+          }
         }
         for (const item of base) {
           const wake = wakes.get(item.turnId);
           if (wake && !p.has(wake.id)) p.upsert(wake);
-          if (wake && item.kind === "userMessage") {
-            const frame = scheduledWakeFrame(wake.id, wake.text);
-            if (item.parts.some(part => part.type === "text" && part.text.includes(frame))) continue;
-          }
-          if (!inJournal.has(item.id)) p.upsert(this.boundItem(rt, clone(item), false));
+          if (wakeEchoes.has(item.id) || (!wake && journal.complete) || inJournal.has(item.id)) continue;
+          p.upsert(this.boundItem(rt, clone(item), false));
         }
         for (const wake of wakes.values()) if (!inJournal.has(wake.id) && !p.has(wake.id)) p.upsert(wake);
         if (!journal.complete) {
@@ -3582,6 +3606,16 @@ export class Core {
       if (work.overrides.model !== this.modelOf(rt)) this.checkModelEnabled(instance, work.overrides.model);
       const input = await this.buildInput(rt.uploadsKey, work.parts, work.origin);
       if (work.mesh) input.mesh = work.mesh;
+      const beforeHandoff = work.beforeHandoff;
+      if (beforeHandoff) input.beforeSend = () => {
+        if (rt.userQueue.length > 0 && !rt.queuePaused) {
+          throw notActed("composer_queue_pending", "A queued composer message has priority over the scheduled wake.");
+        }
+        if (rt.activeTurn || rt.claimed || rt.external.external || rt.pendingRequestCount() > 0) {
+          throw notActed("thread_in_use", "The recipient became unavailable before handoff.");
+        }
+        beforeHandoff();
+      };
       rt.expectTurn = { origin: work.origin, parts: work.parts, driver: work.driver, ...(work.journalItems ? { items: work.journalItems } : {}), ...(work.opId ? { opId: work.opId } : {}) };
       const expected = rt.expectTurn;
       // A queued turn keeps its explicit choice; otherwise use the session's current speed.
@@ -3600,7 +3634,6 @@ export class Core {
       if (note) input.text = movedNote(note.from, note.to) + input.text;
       let turnId: TurnId;
       try {
-        work.beforeHandoff?.();
         if (work.shellCommand !== undefined) {
           if (work.origin !== "user" || !provider.shellCommand) throw notActed("capability_missing", "this thread cannot run shell commands from the composer");
           turnId = await provider.shellCommand(rt.record.native, work.shellCommand, overrides, work.opId ?? randomId("op_", 12));
@@ -3735,16 +3768,22 @@ export class Core {
     this.append(rt, { type: "itemCompleted", item }, undefined, true);
   }
 
+  /** Reserve the transport identity so native history can recover attribution after a crash. */
+  reserveWake(rt: ThreadRuntime, item: WakeNotice): void {
+    this.journalOf(rt).reserveWake(item);
+  }
+
   /** Recover a wake's opening and completion from the durable thread journal. */
   journalWake(rt: ThreadRuntime, id: string, knownTurn?: string): { turnId: string; endedAt?: string } | undefined {
     const journal = this.journalOf(rt);
     const entries = journal.entries();
+    const archived = journal.wakeHistory().get(id);
     const opened = knownTurn ? undefined : entries.findLast(({ event }) =>
       event.type === "itemCompleted" && event.item.id === id);
-    const turnId = knownTurn ?? (opened?.event.type === "itemCompleted" ? opened.event.item.turnId : journal.archivedWakes().find(item => item.id === id)?.turnId);
+    const turnId = knownTurn ?? (opened?.event.type === "itemCompleted" ? opened.event.item.turnId : archived?.item.turnId);
     if (!turnId) return;
     const done = entries.findLast(({ event }) => event.type === "turnCompleted" && event.turnId === turnId);
-    return { turnId, ...(done?.event.type === "turnCompleted" && done.event.at ? { endedAt: done.event.at } : {}) };
+    return { turnId, endedAt: done?.event.type === "turnCompleted" ? done.event.at ?? archived?.endedAt : archived?.endedAt };
   }
 
   /** Recovers opening attribution for a turn started before the mesh saved it explicitly. */
@@ -4300,8 +4339,9 @@ export class Core {
   }
 
   /** Whether the thread is idle and not known to be held elsewhere (no harness round trip). */
-  dispatchableNow(rt: ThreadRuntime): boolean {
-    return rt.canDispatch() && rt.queue.length === 0 && rt.userQueue.length === 0 && rt.pendingRequestCount() === 0;
+  dispatchableNow(rt: ThreadRuntime, allowPausedQueue = false): boolean {
+    const queueAvailable = rt.userQueue.length === 0 || (allowPausedQueue && rt.queuePaused);
+    return rt.canDispatch() && rt.queue.length === 0 && queueAvailable && rt.pendingRequestCount() === 0;
   }
 
   /** Asks the provider who holds the thread (public for the mesh). */
@@ -5770,7 +5810,8 @@ export class Core {
           this.append(rt, { type: "itemStarted", item: notice });
           this.append(rt, { type: "itemCompleted", item: notice });
         }
-        const at = ev.at ?? nowIso();
+        // Mesh repeats anchor to the daemon's observation at millisecond precision.
+        const at = rt.turnOrigin === "mesh" ? new Date().toISOString() : ev.at ?? nowIso();
         const done: ThreadEvent = { type: "turnCompleted", turnId: ev.turnId, status, at };
         if (ev.error) done.error = ev.error;
         if (ev.usage) done.usage = ev.usage;

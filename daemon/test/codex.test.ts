@@ -212,6 +212,11 @@ test("codex peer output keeps a busy turn, wakes an idle thread, and distinguish
     r.fake.push({ method: "turn/completed", params: { threadId: started.thread, turn: { id: started.turn, status: "completed" } } });
     await until(() => r.events.some((e) => e.type === "turnCompleted"));
     r.fake.handlers.set("turn/start", () => ({ turn: { id: "idle-peer-turn", status: "inProgress" } }));
+    const calls = r.fake.requests("turn/start").length;
+    await assert.rejects(r.provider.startTurn(started.thread, {
+      ...peer, beforeSend: () => { throw new Error("Scheduled wake was cancelled"); },
+    }, {}), /Scheduled wake was cancelled/);
+    assert.equal(r.fake.requests("turn/start").length, calls);
     assert.equal(await r.provider.startTurn(started.thread, peer, {}), "idle-peer-turn");
     assert.deepEqual(r.fake.requests("turn/start").at(-1)?.params.toolOutput, active.toolOutput);
     assert.ok(r.events.some((e) => e.type === "turnStarted" && e.turnId === "idle-peer-turn" && e.origin === "mesh"));

@@ -33,6 +33,13 @@ export interface JournalEntry {
   meta?: EntryMeta;
 }
 
+export type WakeNotice = Extract<Item, { kind: "notice" }>;
+
+interface WakeHistory {
+  item: WakeNotice;
+  endedAt?: string;
+}
+
 export function lastSeqOf(e: JournalEntry): number {
   return e.through ?? e.seq;
 }
@@ -74,6 +81,8 @@ export class Journal {
   private usingFallback = false;
   private retryAppend: ReturnType<typeof setTimeout> | undefined;
   private readonly metaFile: string;
+  private readonly wakeFile: string;
+  private wakes?: Map<string, WakeHistory>;
   private listeners = new Set<(entry: JournalEntry) => void>();
   /** No rewrite is tried before this time (one failed recently). */
   private rewriteRetryAt = 0;
@@ -89,6 +98,7 @@ export class Journal {
     this.eventsFile = path.join(dir, "events.jsonl");
     this.fallbackFile = path.join(dir, "events.append.jsonl");
     this.metaFile = path.join(dir, "meta.json");
+    this.wakeFile = path.join(dir, "wakes.json");
   }
 
   /** Opens (or creates) the journal in `dir`. `fresh`: a newly created thread. */
@@ -347,9 +357,30 @@ export class Journal {
     if (low > this.meta.trimmedThrough) this.trimThrough(low);
   }
 
-  /** The non-native wake items saved before trimming their journal events. */
-  archivedWakes(): Item[] {
-    return readJson<Item[]>(path.join(this.dir, "wakes.json")) ?? [];
+  /** Wake identities survive handoff, and their known turns and endings survive trimming. */
+  wakeHistory(): ReadonlyMap<string, WakeHistory> {
+    if (!this.wakes) {
+      const rows = readJson<Array<WakeHistory | WakeNotice>>(this.wakeFile) ?? [];
+      this.wakes = new Map(rows.map(row => {
+        const record = "item" in row ? row : { item: row };
+        return [record.item.id, record];
+      }));
+    }
+    return this.wakes;
+  }
+
+  private saveWakeHistory(next: Map<string, WakeHistory>): void {
+    writeJsonAtomic(this.wakeFile, [...next.values()]);
+    syncDirectory(this.dir);
+    this.wakes = next;
+  }
+
+  reserveWake(item: WakeNotice): void {
+    const next = new Map(this.wakeHistory());
+    // A refused handoff can be attempted again with the same transport identity.
+    if (next.has(item.id)) return;
+    next.set(item.id, { item });
+    this.saveWakeHistory(next);
   }
 
   /** Drops every event at or below `seq`. */
@@ -361,20 +392,27 @@ export class Journal {
     const firstKept = kept[0];
     const trimmed = firstKept ? Math.min(seq, firstKept.seq - 1) : Math.min(seq, this.meta.headSeq);
     if (trimmed <= this.meta.trimmedThrough && idx === 0) return;
-    // A harness may retain the transport text as a user-role input. Retain the
-    // attributed YAAC item before dropping the only other record of it.
-    const wakes = this.list.slice(0, idx).flatMap(({ event }) =>
-      event.type === "itemCompleted" && event.item.kind === "notice" && event.item.noticeKind === "wake" ? [event.item] : []);
-    if (wakes.length) {
-      try {
-        const archived = new Map(this.archivedWakes().map(item => [item.id, item]));
-        for (const item of wakes) archived.set(item.id, item);
-        writeJsonAtomic(path.join(this.dir, "wakes.json"), [...archived.values()]);
-        syncDirectory(this.dir);
-      } catch (error) {
-        this.opts.log?.(`Could not preserve scheduled wake history: ${(error as Error).message}`);
-        return;
+    // An ack can arrive while the scheduler is recovering from a failed advance
+    // write. Preserve both facts, even if the opening was trimmed on an earlier ack.
+    try {
+      const history = this.wakeHistory();
+      const byTurn = new Map([...history.values()].filter(row => row.item.turnId).map(row => [row.item.turnId, row.item.id]));
+      const updates = new Map<string, WakeHistory>();
+      for (let i = 0; i < idx; i++) {
+        const event = this.list[i]!.event;
+        if (event.type === "itemCompleted" && event.item.kind === "notice" && event.item.noticeKind === "wake") {
+          byTurn.set(event.item.turnId, event.item.id);
+          updates.set(event.item.id, { ...history.get(event.item.id), item: event.item });
+        } else if (event.type === "turnCompleted" && event.at) {
+          const id = byTurn.get(event.turnId);
+          const row = id ? updates.get(id) ?? history.get(id) : undefined;
+          if (id && row) updates.set(id, { ...row, endedAt: event.at });
+        }
       }
+      if (updates.size) this.saveWakeHistory(new Map([...history, ...updates]));
+    } catch (error) {
+      this.opts.log?.(`Could not preserve scheduled wake history: ${(error as Error).message}`);
+      return;
     }
     if (this.rewrite(kept)) {
       this.meta.trimmedThrough = Math.max(this.meta.trimmedThrough, trimmed);

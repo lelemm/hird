@@ -1186,6 +1186,7 @@ export class CodexProvider implements HarnessProvider {
     let peer = this.peerOutput(input);
     const effort = o.effort ?? st.pendingEffort;
     const tier = this.serviceTierFor(o.model ?? st.model, o.fast ?? null, o.ultrafast === true);
+    input.beforeSend?.();
     st.sentClientIds.add(clientId);
     st.starting = true;
     st.held = [];

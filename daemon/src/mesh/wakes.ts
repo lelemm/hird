@@ -4,8 +4,9 @@
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import type { Core, DispatchHandle } from "../session/core.js";
+import type { WakeNotice } from "../session/journal.js";
 import type { ThreadRuntime } from "../session/thread.js";
-import type { Item, ThreadWake } from "../protocol/generated/types.js";
+import type { ThreadWake } from "../protocol/generated/types.js";
 import type { MeshInputMessage } from "../providers/types.js";
 import { scheduledWakeFrame } from "./format.js";
 import { RpcError } from "../protocol/rpc.js";
@@ -88,6 +89,7 @@ export class Wakes {
   }
 
   schedule(rt: ThreadRuntime, root: string, intervalMs: number, total: number): ThreadWake {
+    this.checkHandoff(rt.id, this.schedules.get(rt.id));
     const wake = { id: randomUUID(), root, intervalMs, due: this.clock.now() + intervalMs, total, remaining: total };
     this.save(rt.id, wake);
     this.dispatches.get(rt.id)?.cancel();
@@ -99,11 +101,18 @@ export class Wakes {
   stop(rt: ThreadRuntime, id?: string, publish = true): void {
     const wake = this.schedules.get(rt.id);
     if (wake && (id === undefined || wake.id === id)) {
+      if (id !== undefined) this.checkHandoff(rt.id, wake);
       this.save(rt.id);
       this.disarm(rt.id);
       this.dispatches.get(rt.id)?.cancel();
       if (publish) this.publish(rt);
       else this.core.activity.emit();
+    }
+  }
+
+  private checkHandoff(id: string, wake: Schedule | undefined): void {
+    if (wake?.handoff && !wake.turnId && this.dispatches.has(id)) {
+      throw new RpcError("wake_handoff_in_progress", "YAAC has handed this wake to the harness and is waiting for it to confirm the turn.");
     }
   }
 
@@ -228,7 +237,7 @@ export class Wakes {
         return;
       }
       this.publish(rt);
-      if (rt.record.nativeDeleteInterrupted || !this.core.dispatchableNow(rt)
+      if (rt.record.nativeDeleteInterrupted || !this.core.dispatchableNow(rt, true)
         || this.core.retentionFencesThread(id) || !this.budget.allows(wake.root)) {
         this.arm(id, RETRY_MS);
         return;
@@ -253,7 +262,7 @@ export class Wakes {
     const id = rt.id;
     const k = wake.total - wake.remaining + 1;
     const text = `Scheduled wake ${k} of ${wake.total} requested by this thread.`;
-    const item: Item = {
+    const item: WakeNotice = {
       id: itemId(wake), turnId: "", status: "completed", kind: "notice", noticeKind: "wake",
       text: `YAAC: ${text}`,
     };
@@ -264,14 +273,15 @@ export class Wakes {
       mesh: [source],
       journalItems: [item],
       beforeHandoff: () => {
-        // This runs immediately before calling the provider. A queued or preparing
-        // dispatch can be cancelled or replaced right up to this point.
+        // The provider calls this after preparation, immediately before its transport
+        // send. Stop or replacement can win up to this point.
         if (!this.serving || this.schedules.get(id) !== wake || unavailable(rt) || this.core.retentionFencesThread(id)) {
           throw new RpcError("thread_in_use", "The scheduled wake is no longer eligible for delivery.");
         }
         if (!this.budget.allows(wake.root)) {
           throw new RpcError("thread_in_use", "The scheduled wake is waiting for its orchestration budget.");
         }
+        this.core.reserveWake(rt, item);
         this.save(id, intent);
         this.budget.beforeStart(id, wake.root);
       },

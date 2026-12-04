@@ -215,7 +215,7 @@ pub struct HeaderView {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WakeView {
     pub id: String,
-    pub remaining: u32,
+    pub next_ordinal: u32,
     pub total: u32,
     pub next_fire_at: Option<yaac_protocol::Timestamp>,
     pub queued: bool,
@@ -227,7 +227,7 @@ pub const WAKE_STOP_HELP: &str = "Stop scheduled wakes";
 
 impl WakeView {
     fn new(wake: &yaac_protocol::ThreadWake, can_stop: bool) -> Self {
-        Self { id: wake.id.clone(), remaining: wake.remaining, total: wake.total,
+        Self { id: wake.id.clone(), next_ordinal: wake.total.saturating_sub(wake.remaining) + 1, total: wake.total,
             next_fire_at: wake.next_fire_at.clone(), queued: wake.queued, can_stop }
     }
 
@@ -240,7 +240,7 @@ impl WakeView {
             (false, Some(at)) => format!("next {at}"),
             (false, None) => "next delay starts when this turn ends".to_owned(),
         };
-        format!("Scheduled wakes · {} of {} left · {timing}", self.remaining, self.total)
+        format!("Scheduled wake · {} of {} · {timing}", self.next_ordinal, self.total)
     }
 }
 
@@ -697,24 +697,25 @@ mod tests {
     }
 
     #[test]
-    fn wake_caption_shows_local_due_time_remaining_wakes_and_stop_state() {
+    fn wake_caption_shows_local_due_time_next_ordinal_and_stop_state() {
         let mut wake = yaac_protocol::ThreadWake {
-            id: "wake-1".into(), remaining: 2, total: 3, queued: false,
+            id: "wake-1".into(), remaining: 3, total: 3, queued: false,
             next_fire_at: Some("2026-11-20T23:30:00.000Z".into()),
         };
         let zone = crate::time::Zone::new(-3 * 3600);
         let view = super::WakeView::new(&wake, true);
         assert_eq!(view.id, "wake-1");
         assert!(view.can_stop);
-        assert_eq!(view.label(zone), "Scheduled wakes · 2 of 3 left · next Fri 20 Nov, 20:30");
+        assert_eq!(view.label(zone), "Scheduled wake · 1 of 3 · next Fri 20 Nov, 20:30");
+        wake.remaining = 2;
         wake.queued = true;
         assert_eq!(super::WakeView::new(&wake, false).label(zone),
-            "Scheduled wakes · 2 of 3 left · due Fri 20 Nov, 20:30 · waiting for the next available turn");
+            "Scheduled wake · 2 of 3 · due Fri 20 Nov, 20:30 · waiting for the next available turn");
         wake.queued = false;
         wake.next_fire_at = None;
         let view = super::WakeView::new(&wake, false);
         assert!(!view.can_stop);
-        assert_eq!(view.label(zone), "Scheduled wakes · 2 of 3 left · next delay starts when this turn ends");
+        assert_eq!(view.label(zone), "Scheduled wake · 2 of 3 · next delay starts when this turn ends");
     }
 
     fn banner(state: serde_json::Value) -> Option<Banner> {

@@ -1,10 +1,12 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { rmSync } from "node:fs";
+import path from "node:path";
 import { SERVER_INSTRUCTIONS, TOOL_NAMES } from "../src/mesh/tools.js";
 import type { WakeClock } from "../src/mesh/wakes.js";
 import type { InputPart, Item } from "../src/protocol/generated/types.js";
-import type { ProviderInput } from "../src/providers/types.js";
+import { InputOutcomeUnknown, type ProviderInput } from "../src/providers/types.js";
+import { fsio } from "../src/util/fsx.js";
 import { fakeOf, opId, sleep, startDaemon, startThread, TestClient, text, tmpHome, until } from "./helpers.js";
 import { itemsOf, untilIdle } from "./mesh-helpers.js";
 
@@ -25,6 +27,12 @@ class Clock implements WakeClock {
       if (time >= due && this.timers.delete(fn)) fn();
     }
   }
+}
+
+function signal() {
+  let resolve!: () => void;
+  const promise = new Promise<void>(done => { resolve = done; });
+  return { promise, resolve };
 }
 
 const isWake = (item: Item) => item.kind === "notice" && item.noticeKind === "wake";
@@ -66,7 +74,7 @@ async function setup(t: TestContext, message = "/fake say Ready", idleTimeoutMs 
   };
   const wakes = async () => (await itemsOf(c, threadId)).filter(isWake);
   return {
-    clock, threadId, turnId, rt, current, tool, schedule, wakes, connect,
+    home, clock, threadId, turnId, rt, current, tool, schedule, wakes, connect,
     get d() { return d; },
     get c() { return c; },
     async restart(whileDown?: () => void) {
@@ -142,11 +150,16 @@ test("an overdue wake waits out the current turn and the next delay starts at wa
   }, "the queued wake turn");
   await until(() => s.current()?.remaining === 1, "active wake status");
   assert.equal(s.current()!.nextFireAt, undefined);
+  const emit = fake.events.emit.bind(fake.events);
+  fake.events.emit = event => emit(event.type === "turnCompleted" && event.turnId === firstWakeTurn
+    ? { ...event, at: new Date(Date.now() - 1000).toISOString().replace(/\.\d{3}Z$/, "Z") } : event);
+  const earliestEnd = Date.now();
   await fake.interrupt(s.rt().record.native, firstWakeTurn);
   const completion = await s.c.waitEvent(e => e.event.type === "turnCompleted" && e.event.turnId === firstWakeTurn);
   const finished = completion.event.type === "turnCompleted" ? at(completion.event.at) : NaN;
   const next = at(s.current()!.nextFireAt);
   assert.equal(next, finished + 60_000);
+  assert.ok(next >= earliestEnd + 60_000, "a whole-second provider timestamp cannot shorten the delay");
   assert.ok(next > first);
   s.clock.advanceTo(next - 1);
   assert.equal((await s.wakes()).length, 1);
@@ -294,4 +307,167 @@ test("a scheduled wake counts toward the mesh budget and waits for Continue when
   await until(async () => (await s.wakes()).length === 2, "wake after Continue");
   await untilIdle(s.d, s.threadId);
   assert.equal((await s.c.request("mesh/budget", { root })).used.agentTurns, 2);
+});
+
+test("native history attributes a wake when yaacd restarts before recording its opening", async t => {
+  const s = await setup(t);
+  await untilIdle(s.d, s.threadId);
+  const reached = signal();
+  const release = signal();
+  const fake = fakeOf(s.d);
+  fake.afterAccept = async () => {
+    reached.resolve();
+    await release.promise;
+    throw new InputOutcomeUnknown("The acknowledgement was lost");
+  };
+
+  const wake = await s.schedule({ duration: 60, quantity: 2 });
+  s.clock.advanceTo(at(wake.nextFireAt));
+  try {
+    await reached.promise;
+    const page = await fake.readThread(s.rt().record.native, {});
+    assert.ok(page.items.some(item => item.kind === "userMessage" && item.turnId !== s.turnId));
+    assert.ok(!s.rt().journal!.entries().some(({ event }) => event.type === "itemCompleted" && isWake(event.item)));
+    await s.restart();
+    assert.equal(s.current(), undefined);
+    const items = await itemsOf(s.c, s.threadId);
+    assert.equal(items.filter(isWake).length, 1);
+    assert.equal(items.filter(i => i.kind === "userMessage").length, 1);
+    assert.ok(items.some(i => i.kind === "notice" && i.noticeKind === "warning" && /could not confirm/.test(i.text)));
+  } finally {
+    release.resolve();
+  }
+});
+
+test("a completed wake keeps its next anchor after advance-write failure and separate journal acknowledgements", async t => {
+  const s = await setup(t);
+  await untilIdle(s.d, s.threadId);
+  const fake = fakeOf(s.d);
+  const start = fake.startTurn.bind(fake);
+  fake.startTurn = (id, input, overrides) => start(id, { ...input, text: "/fake sleep 60000" }, overrides);
+  const wake = await s.schedule({ duration: 60, quantity: 2 });
+  s.clock.advanceTo(at(wake.nextFireAt));
+  const active = await until(() => s.rt().activeTurn, "wake in progress");
+  await until(() => s.current()?.remaining === 1, "confirmed wake");
+  const journal = s.rt().journal!;
+  const ack = () => s.c.request("thread/ack", { threadId: s.threadId, epoch: journal.epoch, seq: journal.headSeq });
+  await ack();
+  assert.ok([...journal.wakeHistory().values()].some(row => row.item.turnId === active));
+
+  const rename = fsio.renameSync;
+  const fault = t.mock.method(fsio, "renameSync", (from: string, to: string) => {
+    if (to === path.join(s.home, "wakes.json")) throw new Error("injected failure saving the schedule advance");
+    return rename(from, to);
+  });
+  const endedAt = await (async () => {
+    try {
+      await fake.interrupt(s.rt().record.native, active);
+      await untilIdle(s.d, s.threadId);
+      const ended = journal.entries().find(({ event }) => event.type === "turnCompleted" && event.turnId === active)?.event;
+      assert.ok(ended?.type === "turnCompleted");
+      assert.equal(s.current()?.nextFireAt, undefined, "the advance write failed");
+      await ack();
+      assert.ok(!journal.entries().some(({ event }) => event.type === "turnCompleted"));
+      return at(ended.at);
+    } finally {
+      fault.mock.restore();
+    }
+  })();
+  await s.restart();
+  assert.equal(s.current()?.remaining, 1);
+  assert.equal(at(s.current()?.nextFireAt), endedAt + 60_000);
+});
+
+test("Stop and replacement fence a preparing wake and report a handoff already in progress", async t => {
+  const s = await setup(t);
+  await untilIdle(s.d, s.threadId);
+  const fake = fakeOf(s.d);
+  const start = fake.startTurn.bind(fake);
+  for (const action of ["Stop", "replace"] as const) {
+    const reached = signal();
+    const release = signal();
+    fake.startTurn = async (id, input, overrides) => {
+      reached.resolve();
+      await release.promise;
+      return start(id, input, overrides);
+    };
+    const wake = await s.schedule();
+    s.clock.advanceTo(at(wake.nextFireAt));
+    try {
+      await reached.promise;
+      if (action === "Stop") {
+        await s.stop(wake.id);
+        assert.equal(s.current(), undefined);
+      } else {
+        const replacement = await s.schedule({ duration: 120 });
+        assert.notEqual(replacement.id, wake.id);
+      }
+    } finally {
+      release.resolve();
+    }
+    await untilIdle(s.d, s.threadId);
+    assert.equal((await s.wakes()).length, 0);
+  }
+
+  fake.startTurn = start;
+  const reached = signal();
+  const release = signal();
+  fake.afterAccept = async () => { reached.resolve(); await release.promise; };
+  const wake = await s.schedule();
+  s.clock.advanceTo(at(wake.nextFireAt));
+  try {
+    await reached.promise;
+    await assert.rejects(s.stop(wake.id), { code: "wake_handoff_in_progress" });
+    const replacement = await s.tool({ duration: 120 });
+    assert.equal(replacement.isError, true);
+    assert.match(replacement.text, /waiting for it to confirm the turn/);
+  } finally {
+    release.resolve();
+  }
+  await until(async () => (await s.wakes()).length === 1, "the wake already handed to the harness");
+});
+
+test("a due wake can run behind a paused composer queue", async t => {
+  const s = await setup(t, "/fake sleep 60000");
+  const fake = fakeOf(s.d);
+  const start = fake.startTurn.bind(fake);
+  fake.startTurn = (id, input, overrides) => input.origin === "user"
+    ? Promise.reject(new Error("refused queued message")) : start(id, input, overrides);
+  await s.c.request("turn/start", { opId: opId(), threadId: s.threadId, input: text("/fake say queued"), delivery: "queue" });
+  const wake = await s.schedule();
+  await fake.interrupt(s.rt().record.native, s.turnId);
+  await until(() => s.rt().queuePaused, "queue paused after refusal");
+  s.clock.advanceTo(at(wake.nextFireAt));
+  await until(async () => (await s.wakes()).length === 1, "wake despite paused queue");
+  assert.equal(s.rt().queuePaused, true);
+  assert.equal(s.rt().userQueue.length, 1);
+});
+
+test("a message queued during wake preparation is dispatched before the wake", async t => {
+  const s = await setup(t);
+  await untilIdle(s.d, s.threadId);
+  const fake = fakeOf(s.d);
+  const start = fake.startTurn.bind(fake);
+  const reached = signal();
+  const release = signal();
+  fake.startTurn = async (id, input, overrides) => {
+    if (input.origin === "mesh") {
+      reached.resolve();
+      await release.promise;
+    }
+    return start(id, input, overrides);
+  };
+  const wake = await s.schedule();
+  s.clock.advanceTo(at(wake.nextFireAt));
+  try {
+    await reached.promise;
+    const result = await s.c.request("turn/start", {
+      opId: opId(), threadId: s.threadId, input: text("/fake say composer first"), delivery: "queue",
+    });
+    assert.equal(result.outcome, "queued");
+  } finally {
+    release.resolve();
+  }
+  await until(async () => (await s.wakes()).length === 1, "wake after composer message");
+  assert.deepEqual(fake.received.map(({ input }) => input.origin), ["user", "user", "mesh"]);
 });
