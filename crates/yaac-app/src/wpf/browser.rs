@@ -87,6 +87,9 @@ impl BrowserPipe {
         )?;
         let mut current = self.view(&app.browsers, &app.client, thread.as_ref(), &app.ui.terminal);
         current["splitChatWidth"] = json!(split_chat_width);
+        if app.preview_ui.demo_page {
+            current["demoPage"] = json!(yaac_core::pane_view::BROWSER_DEMO_PAGE);
+        }
         if current != self.previous {
             write_frame(stdout, &json!({ "views": { "browser": current } }))?;
             self.previous = current;

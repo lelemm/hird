@@ -1411,7 +1411,7 @@ pub(crate) fn setup(app: &mut YaacApp, id: &str) {
             let id = b.insert(&key);
             if let Some(tab) = b.tab_mut(&key, id) {
                 tab.url = "http://localhost:5173/".into();
-                tab.title = "Project documentation".into();
+                tab.title = yaac_core::pane_view::BROWSER_DEMO_TITLE.into();
             }
             b.areas.get_mut(&key).expect("pane just inserted").ratio = 0.32;
             b.hold_requests(&app.client, &key);
@@ -3394,7 +3394,7 @@ pub(crate) fn pane(app: &mut YaacApp, scene: &str) {
         tab.loading = true;
         let tab = b.tab_mut(&key, page).unwrap();
         tab.url = "http://localhost:5173/".into();
-        tab.title = "Project documentation".into();
+        tab.title = yaac_core::pane_view::BROWSER_DEMO_TITLE.into();
         tab.back = true;
     }
     let mut active = match name {
@@ -3560,7 +3560,7 @@ pub(crate) fn terminal(app: &mut YaacApp, scene: &str) {
             let tab = b.insert(&key);
             if let Some(t) = b.tab_mut(&key, tab) {
                 t.url = "http://localhost:5173/".into();
-                t.title = "Project documentation".into();
+                t.title = yaac_core::pane_view::BROWSER_DEMO_TITLE.into();
             }
             b.set_full_screen(&key, true);
             b.select_chat(&key);

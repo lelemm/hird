@@ -270,6 +270,7 @@ public partial class BrowserView : UserControl
         var kind = Text(current, "kind");
         browserActive = !chat && active is not null && (kind is "" or "browser");
         BrowserToolbar.Visibility = browserActive ? Visibility.Visible : Visibility.Collapsed;
+        DemoPage.Visibility = Visibility.Collapsed;
         bool isTerminal = !chat && kind == "terminal";
         TerminalContent.Visibility = isTerminal ? Visibility.Visible : Visibility.Collapsed;
         if (isTerminal)
@@ -306,14 +307,18 @@ public partial class BrowserView : UserControl
         displayedUrl = url;
         busy = Flag(current, "loading");
         var error = Text(current, "error");
-        var hasSurface = Flag(current, "surface");
+        var demo = state.Value("demoPage");
+        var showDemo = !newTab && demo.ValueKind == JsonValueKind.Object;
+        var hasSurface = !showDemo && Flag(current, "surface");
+        if (showDemo) DemoPage.Show(demo);
         if (ErrorBanner.Text != error) dismissedError = "";
         ErrorBanner.Text = error;
         ErrorRow.Visibility = error != dismissedError && error.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         Surface.Visibility = hasSurface ? Visibility.Visible : Visibility.Collapsed;
         Landing.Visibility = newTab ? Visibility.Visible : Visibility.Collapsed;
-        ConnectingStatus.Visibility = !newTab && !hasSurface && error.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
-        Reload.IsEnabled = hasSurface;
+        ConnectingStatus.Visibility = !newTab && !showDemo && !hasSurface && error.Length == 0
+            ? Visibility.Visible : Visibility.Collapsed;
+        Reload.IsEnabled = hasSurface || showDemo;
         var reloadTool = busy ? "pane.browser.stop" : "pane.browser.reload";
         var reloadHint = busy ? "Stop (F5 or Ctrl+R)" : "Reload (F5 or Ctrl+R)";
         var refreshIcon = sharedTools.ValueKind == JsonValueKind.Object
@@ -337,7 +342,7 @@ public partial class BrowserView : UserControl
         Back.IsEnabled = Flag(current, "back");
         Forward.IsEnabled = Flag(current, "forward");
         External.IsEnabled = !artifact && url.Length > 0;
-        Inspect.IsEnabled = hasSurface;
+        Inspect.IsEnabled = hasSurface || showDemo;
 
         if (newTab) RenderPorts(state.Value("serverList"));
         if (switched && hasSurface && hadPageFocus) SendInput(new { Focus = true });

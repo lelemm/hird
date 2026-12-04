@@ -1518,19 +1518,20 @@ fn draw(ui: &mut egui::Ui, app: &mut YaacApp, key: &ThreadKey) {
     }
 }
 
-/// The demo's stand-in page (the same as the WPF renderer's screenshots).
 fn demo_page(ui: &egui::Ui, rect: egui::Rect) {
+    let view = yaac_core::pane_view::BROWSER_DEMO_PAGE;
     let painter = ui.painter_at(rect);
-    let ink = egui::Color32::from_rgb(0x27, 0x33, 0x45);
-    painter.rect_filled(rect, 0., egui::Color32::from_rgb(0xFC, 0xFC, 0xFD));
-    painter.rect_filled(egui::Rect::from_min_size(rect.min, egui::vec2(rect.width(), 38.)), 0., egui::Color32::from_rgb(0xEE, 0xF1, 0xF5));
-    let at = |x: f32, y: f32| rect.min + egui::vec2(x, y);
-    painter.text(at(16., 19.), egui::Align2::LEFT_CENTER, "Project documentation", egui::FontId::proportional(12.), ink);
-    painter.text(at(22., 86.), egui::Align2::LEFT_CENTER, "Authentication", theme::bold(20.), ink);
-    painter.text(at(22., 117.), egui::Align2::LEFT_CENTER, "Development environment", egui::FontId::proportional(11.), ink);
-    painter.hline((rect.left() + 22.)..=(rect.right() - 22.), rect.top() + 146., egui::Stroke::new(1., egui::Color32::from_rgb(0xD5, 0xDA, 0xE0)));
-    painter.text(at(22., 180.), egui::Align2::LEFT_CENTER, "Getting started", egui::FontId::proportional(15.), ink);
-    painter.text(at(22., 208.), egui::Align2::LEFT_CENTER, "Run the project and open the local preview.", egui::FontId::proportional(11.), ink);
+    let color = |[r, g, b]: [u8; 3]| egui::Color32::from_rgb(r, g, b);
+    painter.rect_filled(rect, 0., color(view.background));
+    let header = egui::Rect::from_min_size(rect.min, egui::vec2(rect.width(), view.header_height));
+    painter.rect_filled(header, 0., color(view.header_fill));
+    painter.hline((rect.left() + view.rule_inset)..=(rect.right() - view.rule_inset), rect.top() + view.rule_y,
+        egui::Stroke::new(view.rule_width, color(view.rule_ink)));
+    for label in view.text {
+        let font = if label.bold { theme::bold(label.size) } else { egui::FontId::proportional(label.size) };
+        painter.text(rect.min + egui::vec2(label.left, label.center_y), egui::Align2::LEFT_CENTER,
+            label.label, font, color(view.ink));
+    }
 }
 
 /// The browser's one address field is above this list on a new tab.

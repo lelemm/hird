@@ -354,3 +354,51 @@ public partial class BrowserView
     }
 
 }
+
+public sealed class BrowserDemoPage : FrameworkElement
+{
+    private JsonElement page;
+
+    internal void Show(JsonElement descriptor)
+    {
+        page = descriptor.Clone();
+        Visibility = Visibility.Visible;
+        InvalidateVisual();
+    }
+
+    protected override void OnRender(DrawingContext drawing)
+    {
+        if (page.ValueKind != JsonValueKind.Object) return;
+
+        var bounds = new Rect(RenderSize);
+        drawing.DrawRectangle(Brush("background"), null, bounds);
+        drawing.DrawRectangle(Brush("headerFill"), null,
+            new Rect(0, 0, bounds.Width, Number("headerHeight")));
+        var inset = Number("ruleInset");
+        var y = Number("ruleY");
+        if (bounds.Width > 2 * inset)
+            drawing.DrawLine(new Pen(Brush("ruleInk"), Number("ruleWidth")),
+                new Point(inset, y), new Point(bounds.Width - inset, y));
+
+        var ink = Brush("ink");
+        var pixelsPerDip = VisualTreeHelper.GetDpi(this).PixelsPerDip;
+        foreach (var label in page.GetProperty("text").EnumerateArray())
+        {
+            var font = new Typeface(YaacFonts.Ui, FontStyles.Normal,
+                label.GetProperty("bold").GetBoolean() ? FontWeights.Bold : FontWeights.Normal, FontStretches.Normal);
+            var text = new FormattedText(label.GetProperty("label").GetString()!,
+                System.Globalization.CultureInfo.InvariantCulture, FlowDirection.LeftToRight, font,
+                label.GetProperty("size").GetDouble(), ink, pixelsPerDip);
+            drawing.DrawText(text, new Point(label.GetProperty("left").GetDouble(),
+                label.GetProperty("centerY").GetDouble() - text.Height / 2));
+        }
+    }
+
+    private double Number(string key) => page.GetProperty(key).GetDouble();
+
+    private SolidColorBrush Brush(string key)
+    {
+        var value = page.GetProperty(key);
+        return new SolidColorBrush(Color.FromRgb(value[0].GetByte(), value[1].GetByte(), value[2].GetByte()));
+    }
+}
