@@ -203,6 +203,8 @@ internal sealed class FilesEditor : Grid
         }
     }
 
+    internal bool IsRightColumn(DependencyObject control) => right.IsAncestorOf(control);
+
     private EditorDocument? View(bool second) => second ? layout?.Right : layout?.Left;
 
     private void UpdateFolds()

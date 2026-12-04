@@ -260,8 +260,19 @@ public partial class MainWindow
             else
             {
                 foreach (var editor in CaptureControls(pane).OfType<Views.FilesEditor>())
+                {
                     if (IsIncludedInCapture(editor, root))
                         editor.CaptureDiffAnchors(root, (id, visual, text) => Record(id, visual, text: text));
+                    foreach (var bar in CaptureControls(editor).OfType<ScrollBar>())
+                    {
+                        if (bar.Maximum <= bar.Minimum || !IsIncludedInCapture(bar, root) ||
+                            bar.Template?.FindName("PART_Track", bar) is not Track track ||
+                            CaptureDescendant<Border>(track.Thumb, "Grip") is not { } grip) continue;
+                        var id = bar.Orientation == Orientation.Vertical ? "pane.document.scrollbar"
+                            : editor.IsRightColumn(bar) ? "pane.document.scrollbar.right" : "pane.document.scrollbar.left";
+                        Record(id, BoundsIn(grip, root), true, hitBounds: BoundsIn(bar, root));
+                    }
+                }
                 foreach (var control in new[] { pane.Back, pane.Forward, pane.Reload, pane.External, pane.Inspect, pane.MoreTools })
                 {
                     var id = AutomationProperties.GetAutomationId(control);
