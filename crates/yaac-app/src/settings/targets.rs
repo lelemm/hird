@@ -9,7 +9,7 @@ use egui::{Id, Rect, Response, Sense, Ui, pos2, vec2};
 use yaac_core::attention::Mark;
 use yaac_core::design::sheet::{ButtonVariant, SelectorStyle};
 use yaac_core::design::{
-    control, depth, line, menu, radius, row, settings as metrics, space, text,
+    control, depth, line, radius, row, settings as metrics, space, text,
 };
 use yaac_core::settings::targets_page::{
     self as model, ActionId, ActionStyle, ActionView, Confirmation, DistroControl, Field, FieldId,
@@ -670,9 +670,12 @@ fn distro_choice(
         })
         .collect();
     let mut picked = None;
-    ux_side::placed(
+    let menu = model::DISTRO_MENU;
+    let edge = if menu.right_aligned { ux_side::AnchorEdge::Right } else { ux_side::AnchorEdge::Left };
+    ux_side::placed_on_edge(
         ux_side::popup(egui::Popup::from_response(&response)),
         response.rect,
+        edge,
     )
     .kind(egui::PopupKind::Menu)
     .open_bool(&mut open)
@@ -683,7 +686,7 @@ fn distro_choice(
             &p,
             egui::Id::unique("settings-distros"),
             &entries,
-            menu::WIDTH,
+            menu.min_item_width,
             response.id,
         );
     });

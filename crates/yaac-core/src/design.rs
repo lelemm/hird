@@ -360,6 +360,7 @@ pub mod menu {
     /// Minimum outer width of a selector menu.
     pub const SELECTOR_MIN: f32 = 160.0;
     pub const CHECK_LEAD: f32 = super::row::SLOT + super::row::GAP;
+    pub const TRAILING_GAP: f32 = 2.0 * super::row::GAP;
     pub const ITEM_HORIZONTAL_PADDING: f32 = 2.0 * super::row::PAD_X;
     pub const CHECK_ITEM_FRAME: f32 = ITEM_HORIZONTAL_PADDING + CHECK_LEAD + 2.0 * PAD;
     pub const TYPE_AHEAD_MS: u32 = 750;

@@ -462,6 +462,22 @@ pub struct AddDistro {
     pub note: String,
 }
 
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DistroMenuLayout {
+    pub min_item_width: f32,
+    pub outer_frame: f32,
+    pub trailing_gap: f32,
+    pub right_aligned: bool,
+}
+
+pub const DISTRO_MENU: DistroMenuLayout = DistroMenuLayout {
+    min_item_width: crate::design::menu::WIDTH,
+    outer_frame: crate::design::menu::CHECK_ITEM_FRAME,
+    trailing_gap: crate::design::menu::TRAILING_GAP,
+    right_aligned: false,
+};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Step {

@@ -848,7 +848,7 @@ pub(crate) fn menu_size(ui: &Ui, entries: &[Entry], min_w: f32) -> Vec2 {
             Entry::Gap | Entry::Scope(_) | Entry::Width(_) => 0.0,
             Entry::Item(r) => {
                 let lead = if checks { menu::CHECK_LEAD } else { 0.0 };
-                let t = r.trailing.as_ref().map_or(0.0, |t| row::GAP * 2.0 + symbols_width(ui, t, &font(text::CAPTION)));
+                let t = r.trailing.as_ref().map_or(0.0, |t| menu::TRAILING_GAP + symbols_width(ui, t, &font(text::CAPTION)));
                 let d = r.detail.as_ref().map_or(0.0, |d| width(ui, d, font(text::CAPTION)));
                 menu::ITEM_HORIZONTAL_PADDING + lead + symbols_width(ui, &r.label, &font(text::UI)).max(d) + t
             }
@@ -1401,9 +1401,13 @@ pub(crate) fn selector_menu(
 
 /// `popup` placed for `anchor` by [`place`], from its size last frame.
 pub(crate) fn placed<'a>(popup: egui::Popup<'a>, anchor: Rect) -> egui::Popup<'a> {
+    placed_on_edge(popup, anchor, AnchorEdge::Left)
+}
+
+pub(crate) fn placed_on_edge<'a>(popup: egui::Popup<'a>, anchor: Rect, edge: AnchorEdge) -> egui::Popup<'a> {
     let size = popup.get_expected_size().unwrap_or_default();
     let win = popup.ctx().content_rect();
-    popup.at_position(place(win, anchor, size)).align(egui::RectAlign::BOTTOM_START).align_alternatives(&[]).gap(0.0)
+    popup.at_position(place_on_edge(win, anchor, size, edge)).align(egui::RectAlign::BOTTOM_START).align_alternatives(&[]).gap(0.0)
 }
 
 /// What the next menu opened by `app.ui.menu` is anchored to: the click point after a

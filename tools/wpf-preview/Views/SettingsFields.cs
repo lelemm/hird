@@ -44,6 +44,7 @@ public partial class SettingsView
         private string validation = "";
         private string? selection;
         private string selectorScope = "";
+        private ChoiceMenuLayout? selectorMenuLayout;
         private string selectorPlaceholder = "";
         private Button? selector;
         private TextBox? text;
@@ -183,6 +184,11 @@ public partial class SettingsView
                 }
 
                 selectorScope = Str(field, "menu");
+                selectorMenuLayout = field.Value("menuLayout") is { ValueKind: JsonValueKind.Object } menu
+                    ? new ChoiceMenuLayout(menu.GetProperty("minItemWidth").GetDouble(),
+                        menu.GetProperty("outerFrame").GetDouble(), menu.GetProperty("trailingGap").GetDouble(),
+                        menu.GetProperty("rightAligned").GetBoolean())
+                    : null;
                 selectorPlaceholder = hint;
                 if (browseButton is not null)
                 {
@@ -468,7 +474,8 @@ public partial class SettingsView
             var trailing = options.Where(pair => pair.Value.IsEnabled && pair.Value.ToolTip is string)
                 .ToDictionary(pair => pair.Key, pair => (string)pair.Value.ToolTip);
             owner.OpenSettingsMenu(button, choices, Choose, selectorScope, trailing: trailing,
-                preview: fontSample.Length == 0 ? null : id => previewFont(id is null ? null : options.GetValueOrDefault(id)?.Tag as FontFamily));
+                preview: fontSample.Length == 0 ? null : id => previewFont(id is null ? null : options.GetValueOrDefault(id)?.Tag as FontFamily),
+                layout: selectorMenuLayout);
         }
 
         public bool ShowCaptureChoice(string scope)
