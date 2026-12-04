@@ -437,13 +437,16 @@ public partial class SettingsView
                 HorizontalContentAlignment = HorizontalAlignment.Right };
             button.SetResourceReference(HeightProperty, "Design.control.height");
             button.SetResourceReference(MaxWidthProperty, "Design.settings.choiceMax");
-            button.Click += (_, _) => OpenSelector();
+            button.Click += (_, _) =>
+            {
+                if (button.IsVisible) OpenSelector();
+            };
             return button;
         }
 
         private void OpenSelector()
         {
-            if (selector is not { IsEnabled: true } button || !button.IsVisible || selectorScope.Length == 0) return;
+            if (selector is not { IsEnabled: true } button || selectorScope.Length == 0) return;
             var choices = options.Select(pair => (pair.Key, (string)pair.Value.Content, pair.Key == selection,
                 pair.Value.IsEnabled ? null : (string?)pair.Value.ToolTip ?? "Unavailable")).ToArray();
             var trailing = options.Where(pair => pair.Value.IsEnabled && pair.Value.ToolTip is string)
@@ -454,7 +457,9 @@ public partial class SettingsView
 
         public bool ShowCaptureChoice(string scope)
         {
-            if (selector is not { IsEnabled: true, IsVisible: true } || selectorScope != scope)
+            // Capture arranges the Settings tree without showing the window.
+            if (selector is not { IsEnabled: true, Visibility: Visibility.Visible, IsArrangeValid: true } button ||
+                button.RenderSize.Width <= 0 || button.RenderSize.Height <= 0 || selectorScope != scope)
                 return false;
             OpenSelector();
             return true;
