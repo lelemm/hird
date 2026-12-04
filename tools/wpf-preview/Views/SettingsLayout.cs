@@ -183,6 +183,12 @@ public partial class SettingsView
 
         public void ResizeKeyboard() => keyboard?.Resize(Root.Width);
 
+        public void RevealInitialSection()
+        {
+            var section = sections.Values.FirstOrDefault(item => item.RevealOnOpen);
+            if (section is not null) owner.RevealSection(section.Root);
+        }
+
         private void SizeCards()
         {
             var width = Root.ActualWidth;
@@ -249,6 +255,7 @@ public partial class SettingsView
 
         public Border Root { get; }
         public bool IsPanel { get; private set; }
+        public bool RevealOnOpen { get; private set; }
         public IEnumerable<Row> Rows => rows.Values.Prepend(header);
 
         public Section(SettingsView owner, bool card)
@@ -373,13 +380,14 @@ public partial class SettingsView
                 ? slots.EnumerateArray().Select(item => item.String()).ToArray()
                 : [];
             ResizeTargetRows(Root.ActualWidth);
-            if (!presented && Flag(section, "focus"))
+            RevealOnOpen = Flag(section, "focus");
+            if (!presented && RevealOnOpen)
             {
                 Root.Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
                 {
                     if (!Root.IsVisible || owner.IsVisible && Keyboard.FocusedElement is DependencyObject focused &&
                         Window.GetWindow(owner)?.IsActive == true && !owner.IsAncestorOf(focused)) return;
-                    Root.BringIntoView();
+                    owner.RevealSection(Root);
                     Root.MoveFocus(new TraversalRequest(FocusNavigationDirection.First));
                 });
             }
