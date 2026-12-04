@@ -1272,7 +1272,8 @@ reason, and the window posts a footer notice when it starts on WARP after a Mesa
 
 The Mesa event loop schedules follow-up frames at most 30 times a second per window. The
 first key, IME, pointer button or wheel event following 66 ms of input quiet can render
-immediately. Visible app animations such as the spinner request updates at 15 Hz and use
+immediately and consumes a frame slot so the next follow-up waits for the next slot.
+Visible app animations such as the spinner request updates at 15 Hz and use
 elapsed time for their phase. Timed UI labels and deadlines request updates at most once
 a second. With no pending work, input or visible animation, the loop sleeps.
 

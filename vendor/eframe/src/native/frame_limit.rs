@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 /// Per-window scheduling state. No deadline exists until an event requests a frame.
 #[derive(Default)]
 pub(super) struct FrameLimit {
-    last_frame: Option<Instant>,
+    next_frame: Option<Instant>,
     last_input: Option<Instant>,
     immediate: bool,
 }
@@ -17,14 +17,14 @@ impl FrameLimit {
     }
 
     pub(super) fn admit(&mut self, now: Instant, interval: Duration) -> Result<(), Instant> {
-        if !self.immediate
-            && let Some(last) = self.last_frame
-            && now < last + interval
-        {
-            return Err(last + interval);
+        let next = self.next_frame.unwrap_or(now);
+        if !self.immediate && now < next {
+            return Err(next);
         }
         self.immediate = false;
-        self.last_frame = Some(now);
+        // An early input frame consumes a slot. Delay the next follow-up by the
+        // borrowed time so spaced input bursts cannot accumulate extra frames.
+        self.next_frame = Some(now.max(next) + interval);
         Ok(())
     }
 }
@@ -44,10 +44,10 @@ mod tests {
         assert!(limit.input(at(1), gap));
         assert_eq!(limit.admit(at(1), interval), Ok(()));
         assert!(!limit.input(at(8), gap));
-        assert_eq!(limit.admit(at(8), interval), Err(at(1) + interval));
-        assert_eq!(limit.admit(at(35), interval), Ok(()));
-        assert_eq!(limit.admit(at(70), interval), Ok(()));
+        assert_eq!(limit.admit(at(8), interval), Err(at(0) + interval * 2));
+        assert_eq!(limit.admit(at(67), interval), Ok(()));
         assert!(limit.input(at(74), gap));
         assert_eq!(limit.admit(at(74), interval), Ok(()));
+        assert_eq!(limit.admit(at(107), interval), Err(at(67) + interval * 2));
     }
 }
