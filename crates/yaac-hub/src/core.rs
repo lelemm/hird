@@ -218,6 +218,7 @@ struct Client {
     /// Attached over Tailscale (admitted as this host's login), not the local socket.
     remote: bool,
     view_lease: Option<String>,
+    message_device: Option<yaac_protocol::MessageDevice>,
     viewer_connection: String,
     pending_views: HashMap<Key, retention_views::PendingView>,
     subs: HashSet<Key>,
@@ -768,6 +769,7 @@ impl Core {
                         hello: Hello::None,
                         remote,
                         view_lease: None,
+                        message_device: None,
                         viewer_connection: new_id("view"),
                         pending_views: HashMap::new(),
                         subs: HashSet::new(),
@@ -1568,6 +1570,12 @@ impl Core {
         };
         if let Some(c) = self.clients.get_mut(&client) {
             if c.hello == Hello::None && state == Hello::Attached {
+                c.message_device = hello.message_device.filter(|device| {
+                    let name = &device.hostname;
+                    !name.is_empty() && name.len() <= 253 && name.trim() == name
+                        && !name.chars().any(char::is_control)
+                        && matches!(device.kind, yaac_protocol::MessageClientKind::Egui | yaac_protocol::MessageClientKind::Wpf | yaac_protocol::MessageClientKind::Android)
+                });
                 c.view_lease = hello.view_lease.filter(|lease| !lease.is_empty() && lease.len() <= 128 && !lease.chars().any(char::is_control));
             }
             c.hello = state;
@@ -1589,6 +1597,7 @@ impl Core {
             hub_kind: self.cfg.hub_kind,
             thread_family_retention: Some(true),
             thread_family_delete: Some(true),
+            message_source: Some(true),
             latest_family_retention: self.retention.latest_report().cloned(),
         }))
     }
@@ -3391,7 +3400,20 @@ impl Core {
             && let (Some(newer), Some(thread)) = (conn.modes_during_reconnect.as_mut(), thread.as_ref()) {
             newer.insert(thread.clone());
         }
-        match conn.session.request_value(info.name, request.params) {
+        let mut params = request.params;
+        if let Some(fields) = params.as_object_mut() {
+            // Routed requests cannot supply their own attribution. This reserved extension
+            // comes from the attach socket that submitted the request.
+            fields.remove("messageDevice");
+            if matches!(method, names::THREAD_START | names::THREAD_FORK | names::TURN_START
+                | names::TURN_STEER | names::TURN_SHELL_COMMAND | names::REQUEST_RESPOND)
+                && conn.session.features().is_some_and(|f| f.allows(&yaac_protocol::Capability::MessageSource))
+                && let Some(device) = self.clients.get(&client).and_then(|c| c.message_device.as_ref())
+            {
+                fields.insert("messageDevice".into(), to_value(device));
+            }
+        }
+        match conn.session.request_value(info.name, params) {
             Ok(id) => {
                 conn.pending.insert(id, Pending::Routed { client, id: rid.clone(), method: info.name, op: op.clone() });
                 if let Some(op) = op {

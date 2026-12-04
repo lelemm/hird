@@ -422,6 +422,17 @@ The card holds a name, optional description, workflow state, phases containing a
 labels and optional durations, optional terminal result or error, and `canStop`.
 Peers that omit the extension receive an ordinary tool call at the same item ID.
 
+For P586, `hub/hello` accepts an optional `messageDevice` (hostname and client kind) and
+advertises `messageSource`. The hub holds the device on the attach connection. It strips
+`messageDevice` from window-routed params and supplies the connection's value only on input
+methods and only when the target negotiated `messageSource` in `initialize`. The value is
+device-reported metadata. The target associates it with the hub login from the negotiated
+connection, journals the `userMessage.sentFrom` alongside its input, and retains it through
+queue edits, promotion, and restart. Android uses the device name from system Settings when
+available. Live user input reported by the harness is marked `outsideYaac`.
+Items with no reliable source omit the field. The dialect omits sources for peers without
+the extension and omits device metadata for other hub logins.
+
 Every item has an `id`, a `turnId`, and a `status` (`inProgress`, `completed`, `failed`,
 `declined`). Unknown kinds must round-trip and render as a collapsed generic block.
 

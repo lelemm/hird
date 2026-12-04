@@ -280,7 +280,7 @@ object YaacRuntime {
         val native = c.mode != "tcp" && NativeController.packaged()
         val transport = when {
             c.mode == "tcp" || !native -> TcpTransport(c.tcpHost ?: BuildConfig.DEV_HOST, c.tcpPort)
-            c.mode == "hub" -> NativeTransport(controllerConfig(c, dataDir(hub!!), hub.hubId))
+            c.mode == "hub" -> NativeTransport(controllerConfig(c, dataDir(hub!!), hub.hubId, PlatformBridge.deviceName))
             // `crates/yaac-android`: demo runs a scenario without a hub.
             else -> NativeTransport(controllerConfig(c, null))
         }
@@ -341,7 +341,7 @@ val LocalHubKey = androidx.compose.runtime.staticCompositionLocalOf { "" }
  * `customFonts: false`: the controller lists the hub's imported fonts and never copies their
  * files to the phone (P445).
  */
-internal fun controllerConfig(c: Connection, dataDir: String?, hubId: String? = null): String = when (c.mode) {
-    "hub" -> jsonOf("mode" to "hub", "hubAddress" to c.hub, "dataDir" to dataDir, "expectedHubId" to hubId, "theme" to (c.theme ?: "system"), "customFonts" to false)
+internal fun controllerConfig(c: Connection, dataDir: String?, hubId: String? = null, clientHostname: String? = null): String = when (c.mode) {
+    "hub" -> jsonOf("mode" to "hub", "hubAddress" to c.hub, "dataDir" to dataDir, "expectedHubId" to hubId, "clientHostname" to clientHostname, "theme" to (c.theme ?: "system"), "customFonts" to false)
     else -> jsonOf("mode" to "demo", "scenario" to c.scenario, "theme" to (c.theme ?: "dark"), "customFonts" to false)
 }.toString()

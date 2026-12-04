@@ -353,7 +353,7 @@ mod tests {
     }
 
     fn user(id: &str, turn: &str, parts: Vec<InputPart>) -> Item {
-        item(id, turn, ItemStatus::Completed, ItemBody::UserMessage(UserMessageItem { parts, op_id: None }))
+        item(id, turn, ItemStatus::Completed, ItemBody::UserMessage(UserMessageItem { parts, op_id: None, sent_from: None }))
     }
 
     fn call(id: &str, turn: &str, status: ItemStatus, title: &str, output: &str, exit: Option<i32>) -> Item {

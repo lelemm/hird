@@ -78,6 +78,42 @@ pub(crate) fn stamp(ui: &egui::Ui, p: &Palette, drawn: Rect, at: i64, now: i64, 
     r
 }
 
+/// The timestamp line doubles as a details disclosure and leaves the message body selectable.
+#[allow(clippy::too_many_arguments, reason = "timestamp layout and source state")]
+pub(crate) fn source_stamp(
+    ui: &egui::Ui, p: &Palette, drawn: Rect, at: i64, now: i64, zone: Zone, item: &Item,
+    key: &yaac_core::ThreadKey, source: &yaac_core::message::SourceDetails, hovered: bool, force_expanded: bool,
+) {
+    let id = ui.scope_id().with((key, &item.id, "source-details"));
+    let mut expanded = force_expanded || ui.data(|data| data.get_temp(id).unwrap_or(false));
+    let area = Rect::from_min_max(pos2(drawn.left(), drawn.bottom()), pos2(drawn.right() - 2.0, drawn.bottom() + STAMP_LINE));
+    let hit = Rect::from_min_max(pos2((area.right() - yaac_core::design::row::ICON_HIT).max(area.left()), area.top()), area.right_bottom());
+    let resp = crate::ux::interact(ui, hit, id, Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    if resp.clicked() {
+        resp.request_focus();
+        expanded = !expanded;
+        ui.data_mut(|data| data.insert_temp(id, expanded));
+    }
+    let time = yaac_core::time::message_time(now, at, zone);
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, expanded, source.caption(&time, true)));
+    if expanded || hovered || resp.hovered() || resp.has_focus() {
+        let text = source.caption(&time, expanded);
+        let galley = crate::widgets::elided(ui, &text, &theme::ui(size::SMALL - 0.5), p.text2, area.width() - hit.width());
+        if galley.elided {
+            resp.clone().on_hover_text(text);
+        }
+        let pos = pos2(hit.left() - galley.size().x, area.center().y - galley.size().y / 2.0);
+        ui.painter().galley(pos, galley, p.text2);
+    }
+    let glyph = if expanded { "−" } else { "…" };
+    ui.painter().text(hit.center(), egui::Align2::CENTER_CENTER, glyph, theme::ui(size::SMALL), p.text2);
+    if resp.has_focus() {
+        crate::ux::focus_ring(ui.painter(), hit, p.focus);
+    }
+    crate::anchors::record_visible(ui.ctx(), ui.clip_rect(), format!("transcript.source.{}", item.id),
+        crate::anchors::Anchor { visual: area, hit: Some(hit), text: None });
+}
+
 /// `Worked for 3m 18s · 3 steps`: the folded work of a finished turn, a 28-high row whose text
 /// sits on the column's edge (its fill reaches 8 beyond it); the whole row is the toggle, no
 /// glyph. A failed turn's line is in the failed colour and its error stays under it.

@@ -432,3 +432,22 @@ fn browser_inspection_wire_shapes() {
     }
     exact::<rpc::ErrorCode>(json!("no_window"));
 }
+
+#[test]
+fn user_message_source_round_trips_and_is_optional() {
+    let mut wire = serde_json::json!({
+        "kind": "userMessage", "id": "msg", "turnId": "turn", "status": "completed",
+        "parts": [{ "type": "text", "text": "Hello" }]
+    });
+    let (_, ordinary) = roundtrip::<yaac_protocol::Item>(wire.clone());
+    assert_eq!(ordinary, wire);
+    for source in [
+        serde_json::json!({ "type": "device", "clientId": "owner", "device": { "hostname": "desk", "kind": "egui" } }),
+        serde_json::json!({ "type": "outsideYaac" }),
+    ] {
+        wire["sentFrom"] = source;
+        let (item, stamped) = roundtrip::<yaac_protocol::Item>(wire.clone());
+        assert!(matches!(item.body, yaac_protocol::ItemBody::UserMessage(message) if message.sent_from.is_some()));
+        assert_eq!(stamped, wire);
+    }
+}

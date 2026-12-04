@@ -107,6 +107,7 @@ pub(super) fn decode_event(_: &Dialect, wire: Value) -> Result<ThreadEventParams
 /// `thread/start` is one combined call: create the thread and send its first message.
 pub(super) fn build_start(_: &Dialect, command: &StartThread) -> Result<Value, DialectError> {
     let params = ThreadStartParams {
+        message_device: None,
         op_id: command.op_id.clone(),
         instance: command.instance.clone(),
         cwd: command.cwd.clone(),

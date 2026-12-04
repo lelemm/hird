@@ -35,6 +35,8 @@ pub(crate) struct TimelineUi {
     pub force_cursor: Option<usize>,
     /// Screenshots and tests: show this message's time as if it were hovered.
     pub force_stamp: Option<ItemId>,
+    /// Screenshots: show this message with its source disclosed.
+    pub force_source: Option<ItemId>,
     /// A screenshot pin inside an item, past the upper half of a long card.
     pub force_inset: Option<yaac_core::history::Anchor>,
     /// The dashes as last drawn, in screen coordinates (tests click them).
@@ -470,6 +472,46 @@ mod tests {
         assert_eq!(view_tops(&app), tops);
         let (_, again) = shown.iter().find(|(s, _)| s == "Merge it when CI is green.").expect("still there");
         assert_eq!(*again, bubble);
+    }
+
+    #[test]
+    fn message_source_discloses_the_renderer_without_moving_the_message() {
+        use yaac_protocol::{ItemBody, ItemId, MessageClientKind, MessageDevice, MessageSource};
+
+        let ctx = egui::Context::default();
+        let mut app = app(&ctx);
+        settle(&mut app, &ctx);
+        let key = threads::parser();
+        let id = ItemId::new("pl31-u");
+        let state = &mut app.client.state;
+        let client_id = state.client_id.clone().unwrap();
+        let t = state.transcripts.get_mut(&key).unwrap();
+        let mut item = t.item(&id).unwrap().clone();
+        let ItemBody::UserMessage(message) = &mut item.body else { panic!("expected a prompt") };
+        message.sent_from = Some(MessageSource::Device {
+            device: MessageDevice { hostname: "workstation".into(), kind: MessageClientKind::Egui },
+            client_id,
+        });
+        t.upsert(item, t.revision + 1);
+        let texts = settle(&mut app, &ctx);
+        assert!(!texts.iter().any(|(s, _)| s.contains("Sent from")), "older hub");
+        app.client.state.hub.message_source = true;
+        let texts = settle(&mut app, &ctx);
+        let bubble = texts.iter().find(|(s, _)| s == "Merge it when CI is green.").unwrap().1;
+        let tops = view_tops(&app);
+        let hover = frame(&mut app, &ctx, vec![Event::PointerMoved(bubble.center())]);
+        assert!(hover.iter().any(|(s, _)| s.ends_with("Sent from workstation")));
+        let details = hover.iter().find(|(s, r)| s == "…" && r.top() >= bubble.bottom()).unwrap().1;
+        click(&mut app, &ctx, details.center());
+        let expanded = frame(&mut app, &ctx, vec![Event::PointerMoved(pos2(500.0, 5.0))]);
+        assert!(expanded.iter().any(|(s, _)| s.ends_with("Sent from workstation (egui)")));
+        let space = |pressed| Event::Key {
+            key: egui::Key::Space, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE,
+        };
+        frame(&mut app, &ctx, vec![space(true), space(false)]);
+        let collapsed = frame(&mut app, &ctx, vec![Event::PointerMoved(bubble.center())]);
+        assert!(collapsed.iter().any(|(s, _)| s.ends_with("Sent from workstation")));
+        assert_eq!(view_tops(&app), tops);
     }
 
     #[test]

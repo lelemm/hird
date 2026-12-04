@@ -2311,6 +2311,7 @@ mod tests {
             let body = yaac_protocol::ItemBody::UserMessage(yaac_protocol::UserMessageItem {
                 parts: vec![yaac_protocol::InputPart::Text(yaac_protocol::TextPart { text: format!("!{c}"), role: Some(yaac_protocol::TextRole::Command), label: None })],
                 op_id: None,
+                sent_from: None,
             });
             let item = yaac_protocol::Item { id: format!("h{n}").into(), turn_id: format!("ht{n}").into(), status: yaac_protocol::ItemStatus::Completed, started_at: None, completed_at: None, body };
             t.upsert(item, 1_000_000 + n as u64);

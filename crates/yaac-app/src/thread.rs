@@ -1122,10 +1122,17 @@ pub(crate) fn transcript(ui: &mut egui::Ui, app: &mut YaacApp, map: &AttentionMa
                 let reach = Rect::from_min_max(drawn.min, pos2(drawn.right(), drawn.bottom() + space));
                 let forced = block_items(b).first().and_then(|&n| t.items().get(n)).is_some_and(|it| app.ui.timeline.force_stamp.as_ref() == Some(&it.id));
                 // Screenshots show a time only where asked, not wherever the pointer rests.
-                if (forced || (app.shots.is_none() && ui.rect_contains_pointer(reach)))
-                    && let Some(at) = crate::messages::message_time(b, t)
-                {
-                    crate::messages::stamp(ui, &p, drawn, at, now, app.zone, matches!(b, Block::User { .. }));
+                let hovered = forced || (app.shots.is_none() && ui.rect_contains_pointer(reach));
+                if let Some(at) = crate::messages::message_time(b, t) {
+                    if let Block::User { index } = b
+                        && let Some(item) = t.items().get(*index)
+                        && let Some(source) = yaac_core::message::source_details(&app.client.state, key, item)
+                    {
+                        let expanded = app.ui.timeline.force_source.as_ref() == Some(&item.id);
+                        crate::messages::source_stamp(ui, &p, drawn, at, now, app.zone, item, key, &source, hovered, expanded);
+                    } else if hovered {
+                        crate::messages::stamp(ui, &p, drawn, at, now, app.zone, matches!(b, Block::User { .. }));
+                    }
                 }
             }
             #[cfg(test)]

@@ -184,6 +184,7 @@ export interface RuntimeFile {
 }
 
 export interface Driver {
+  source?: import("../protocol/generated/types.js").MessageSource;
   key: string;
   host: string | null;
 }

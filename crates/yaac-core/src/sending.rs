@@ -73,7 +73,7 @@ impl Pending {
             id: self.item.clone(),
             turn_id: TurnId::new(self.item.as_str()),
             status: ItemStatus::InProgress,
-            body: ItemBody::UserMessage(UserMessageItem { parts: self.parts.clone(), op_id: Some(self.op.clone()) }),
+            body: ItemBody::UserMessage(UserMessageItem { parts: self.parts.clone(), op_id: Some(self.op.clone()), sent_from: None }),
             started_at: None,
             completed_at: None,
         }

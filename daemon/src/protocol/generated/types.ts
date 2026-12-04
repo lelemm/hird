@@ -686,7 +686,7 @@ export interface BrowserTypeParams {
  *
  * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
  */
-export type Capability = "channels" | "portForward" | "hubHost" | "hubHostRoutes" | "terminal" | "fileView" | "budgetTimeLimit" | "transcription" | "voiceCall" | "voiceCallLanguage" | "modeChangeLive" | "threadList" | "threadRead" | "threadResume" | "threadFork" | "forkKeepChildren" | "threadForkAtTurn" | "threadRename" | "threadArchive" | "threadFamilyRetention" | "threadFamilyDelete" | "threadDelete" | "threadTakeOver" | "threadTakeOverInterrupt" | "threadCheckControl" | "threadMove" | "threadMoveWorkingDirectory" | "followExternal" | "folderTrust" | "configurableHome" | "modelBestUse" | "modelAvailability" | "commandExplanations" | "streamText" | "streamReasoning" | "interrupt" | "steer" | "compact" | "userShellCommand" | "rewindConversation" | "rewindFiles" | "approvals" | "userQuestions" | "userForms" | "modes" | "modelSwitch" | "effortSwitch" | "imageInput" | "documentInput" | "nativeFileMentions" | "audioInput" | "reasoning" | "reasoningSummary" | "fastMode" | "ultrafastMode" | "tokenUsage" | "contextUsage" | "rateLimits" | "modelList" | "meshTools" | "troubleshoot" | "plan" | "slashCommands" | "skills" | "inlineSkills" | "subagents" | "subagentThreads" | "workflowCards" | "webSearch" | "fileDiffs";
+export type Capability = "channels" | "portForward" | "hubHost" | "hubHostRoutes" | "terminal" | "fileView" | "budgetTimeLimit" | "transcription" | "voiceCall" | "voiceCallLanguage" | "modeChangeLive" | "threadList" | "threadRead" | "threadResume" | "threadFork" | "forkKeepChildren" | "threadForkAtTurn" | "threadRename" | "threadArchive" | "messageSource" | "threadFamilyRetention" | "threadFamilyDelete" | "threadDelete" | "threadTakeOver" | "threadTakeOverInterrupt" | "threadCheckControl" | "threadMove" | "threadMoveWorkingDirectory" | "followExternal" | "folderTrust" | "configurableHome" | "modelBestUse" | "modelAvailability" | "commandExplanations" | "streamText" | "streamReasoning" | "interrupt" | "steer" | "compact" | "userShellCommand" | "rewindConversation" | "rewindFiles" | "approvals" | "userQuestions" | "userForms" | "modes" | "modelSwitch" | "effortSwitch" | "imageInput" | "documentInput" | "nativeFileMentions" | "audioInput" | "reasoning" | "reasoningSummary" | "fastMode" | "ultrafastMode" | "tokenUsage" | "contextUsage" | "rateLimits" | "modelList" | "meshTools" | "troubleshoot" | "plan" | "slashCommands" | "skills" | "inlineSkills" | "subagents" | "subagentThreads" | "workflowCards" | "webSearch" | "fileDiffs";
 
 /**
  * Complete bundle staged on a target on demand.
@@ -3865,9 +3865,35 @@ export interface MeshWaitItem {
 }
 
 /**
+ * Renderer on the device that submitted a message.
+ *
+ * Open: a newer peer may send values not listed here. Keep them and treat them as unknown; never reject them.
+ */
+export type MessageClientKind = "egui" | "wpf" | "android";
+
+/**
+ * Device identity advertised on an attach connection.
+ */
+export interface MessageDevice {
+  hostname: string;
+  kind: MessageClientKind;
+}
+
+/**
  * A mesh message id. Unique; makes delivery idempotent at every hop.
  */
 export type MessageId = string;
+
+/**
+ * Sending device and the hub login that submitted the message.
+ */
+export type MessageSource = {
+  clientId: ClientId;
+  device: MessageDevice;
+  type: "device";
+} | {
+  type: "outsideYaac";
+};
 
 /**
  * What a mode lets the agent do without asking the user, least first. The order is the
@@ -5301,6 +5327,10 @@ export interface RequestResolution {
  */
 export interface RequestRespondParams {
   /**
+   * Sending device stamped by the hub after negotiating `messageSource`.
+   */
+  messageDevice?: MessageDevice | null;
+  /**
    * Operation id.
    */
   opId: OpId;
@@ -6669,6 +6699,10 @@ export interface ThreadForkParams {
    */
   keepChildren?: boolean | null;
   /**
+   * Sending device stamped by the hub after negotiating `messageSource`.
+   */
+  messageDevice?: MessageDevice | null;
+  /**
    * Mode.
    */
   mode?: ModeId | null;
@@ -7098,6 +7132,10 @@ export interface ThreadStartParams {
    * The provider instance. Fixed for the life of the thread.
    */
   instance: InstanceId;
+  /**
+   * Sending device stamped by the hub after negotiating `messageSource`.
+   */
+  messageDevice?: MessageDevice | null;
   /**
    * Mode.
    */
@@ -7898,6 +7936,10 @@ export interface TurnShellCommandParams {
    */
   delivery?: Delivery | null;
   /**
+   * Sending device stamped by the hub after negotiating `messageSource`.
+   */
+  messageDevice?: MessageDevice | null;
+  /**
    * Operation id.
    */
   opId: OpId;
@@ -7939,6 +7981,10 @@ export interface TurnStartParams {
    * The message.
    */
   input: InputPart[];
+  /**
+   * Sending device stamped by the hub after negotiating `messageSource`.
+   */
+  messageDevice?: MessageDevice | null;
   /**
    * Mode override (under `modes`).
    */
@@ -8012,6 +8058,10 @@ export interface TurnSteerParams {
    * The input to add.
    */
   input: InputPart[];
+  /**
+   * Sending device stamped by the hub after negotiating `messageSource`.
+   */
+  messageDevice?: MessageDevice | null;
   /**
    * Operation id.
    */
@@ -8196,6 +8246,10 @@ export interface UserMessageItem {
    * The parts. For a message sent from outside YAAC, the text as the harness stored it.
    */
   parts: InputPart[];
+  /**
+   * A durable stamp from the accepting YAAC connection.
+   */
+  sentFrom?: MessageSource | null;
 }
 
 /**

@@ -998,7 +998,7 @@ impl DeskHubs {
     /// Saved hubs on a local hub that is never attached (renderer tests).
     pub(crate) fn for_test(saved: hubs::SavedHubs) -> Self {
         let paths = yaac_hub::HubPaths { config_dir: "c".into(), data_dir: "d".into(), runtime_dir: "r".into() };
-        let local = AttachConfig { paths, exe: std::path::PathBuf::new(), autostart: None, start_timeout: std::time::Duration::from_secs(1), remote: None, bridge: None, expected_hub_id: None };
+        let local = AttachConfig { paths, exe: std::path::PathBuf::new(), autostart: None, start_timeout: std::time::Duration::from_secs(1), remote: None, bridge: None, expected_hub_id: None, client_hostname: None };
         Self { saved, build_probes: None, next_build_probe: None, local, moved_here: None, startup_move: None, add_error: None, reclaiming: None, wsl_update: None, wsl_ops: None, wsl_build: crate::BUILD, wsl_checked: false, wsl_tried: false, wsl_note: None,
             local_ops: None, local_job: None, local_error: None, usage: None, usage_rx: None, local_update: None }
     }
@@ -1151,7 +1151,7 @@ fn hub_connection(config: AttachConfig, ctx: &egui::Context) -> (HubConn, crate:
 #[cfg(feature = "hub")]
 fn connect_hub(config: AttachConfig, ctx: &egui::Context) -> (HubConn, Client, crate::ssh_hub::HubSsh) {
     let (conn, backend) = hub_connection(config, ctx);
-    let mut client = hub_client(&conn.attach, conn.config.is_remote());
+    let mut client = hub_client(&conn.attach, &conn.config, ctx);
     client.expect_hub(conn.config.expected_hub_id.clone());
     // Remote drafts stay on this device, even while the store is being read (P393).
     if conn.config.is_remote() {
@@ -1319,10 +1319,16 @@ const REATTACH_FIRST: std::time::Duration = std::time::Duration::from_secs(1);
 #[cfg(feature = "hub")]
 const REATTACH_MAX: std::time::Duration = std::time::Duration::from_secs(30);
 
-fn hub_client(attach: &Arc<Mutex<HubAttach>>, remote: bool) -> Client {
+fn hub_client(attach: &Arc<Mutex<HubAttach>>, config: &AttachConfig, ctx: &egui::Context) -> Client {
+    use yaac_protocol::{MessageClientKind, MessageDevice};
+    let kind = ctx.data(|d| d.get_temp(egui::Id::unique("message-client-kind"))).unwrap_or(MessageClientKind::Egui);
+    let hostname = config.client_hostname.clone().or_else(|| {
+        (kind != MessageClientKind::Android).then(yaac_hub::config::machine_hostname).flatten()
+    });
+    let device = hostname.map(|hostname| MessageDevice { hostname, kind });
     // The client id is a placeholder until `hub/hello` returns this host's own.
-    let mut c = Client::new_for_run(Box::new(SharedAttach(attach.clone())), crate::BUILD, ClientId::new("window"), window_run());
-    if remote {
+    let mut c = Client::new_for_device(Box::new(SharedAttach(attach.clone())), crate::BUILD, ClientId::new("window"), window_run(), device);
+    if config.is_remote() {
         c.state.transcript_capacity = 3;
     }
     c

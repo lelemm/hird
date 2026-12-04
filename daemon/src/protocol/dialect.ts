@@ -42,6 +42,7 @@ type Json = Record<string, unknown>;
 
 export class Dialect {
   private workflowCards = false;
+  messageSourceClient?: string;
   private threadFamilyRetention = false;
   private threadFamilyDelete = false;
 
@@ -64,6 +65,7 @@ export class Dialect {
   /** The wire-level features of this version. The current one has them all. */
   features(): FeatureSet {
     const withheld: Capability[] = [];
+    if (!this.messageSourceClient) withheld.push("messageSource");
     if (!this.workflowCards) withheld.push("workflowCards");
     if (!this.threadFamilyRetention) withheld.push("threadFamilyRetention");
     if (!this.threadFamilyDelete) withheld.push("threadFamilyDelete");
@@ -74,6 +76,10 @@ export class Dialect {
 
   /** Wire request params → current-shape params. Current shapes are the wire shapes. */
   decodeParams(_method: string, wire: unknown): unknown {
+    if (!this.messageSourceClient && wire && typeof wire === "object" && "messageDevice" in wire) {
+      const { messageDevice: _, ...plain } = wire as Json;
+      return plain;
+    }
     return wire;
   }
 
@@ -146,6 +152,11 @@ export class Dialect {
   // ── Shared encoders ────────────────────────────────────────────────────────────────────
 
   encodeItem(item: Item): unknown {
+    if (item.kind === "userMessage" && item.sentFrom
+      && (!this.messageSourceClient || (item.sentFrom.type === "device" && item.sentFrom.clientId !== this.messageSourceClient))) {
+      const { sentFrom: _, ...plain } = item;
+      return plain;
+    }
     if (!this.features().allows("workflowCards") && item.kind === "toolCall" && item.workflow) {
       const { workflow: _, ...ordinary } = item;
       return ordinary;

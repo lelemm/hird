@@ -96,6 +96,7 @@ import { lastSeqOf, type JournalEntry, type JournalOptions } from "./journal.js"
 import { NotActed, OpLog, type Reconciler } from "./ops.js";
 import { PendingWriteUncertain } from "./pending-ledger.js";
 import { ThreadIndex, type Holder } from "./thread-index.js";
+import type { MessageSource } from "../protocol/generated/types.js";
 import { ThreadRuntime, threadDirName, type Driver, type PlacementRecord, type QueuedEntry, type RequestRecord, type ThreadRecord, type Work } from "./thread.js";
 import { UploadStore } from "./uploads.js";
 import { HANDOFF_ITEM_BYTES, boundTranscript, cutoffTurn, itemsThrough, preamble, previewOf, renderTranscript, type AttachmentLookup, type RenderedTranscript } from "./handoff.js";
@@ -2608,7 +2609,7 @@ export class Core {
 
   // ── Starting work: thread/start and the per-thread dispatcher ─────────────────────────
 
-  async threadStart(client: ClientLink, p: ThreadStartParams): Promise<ThreadStartResult> {
+  async threadStart(client: ClientLink, p: ThreadStartParams, source?: MessageSource): Promise<ThreadStartResult> {
     return this.ops.run("thread/start", p.opId, async () => {
       if (typeof p.instance !== "string") throw notActed("invalid_params", "instance is required");
       let usable;
@@ -2674,7 +2675,7 @@ export class Core {
         true,
         launchStoreKey,
       );
-      const driver: Driver = { key: client.key, host: client.host };
+      const driver: Driver = { key: client.key, host: client.host, ...(source ? { source } : {}) };
       this.turnBegan(rt, started.turn, "user", parts, driver, undefined, p.opId);
       this.trustNotice(rt, trusted);
       this.finishPendingStart(key);
@@ -2729,7 +2730,7 @@ export class Core {
       });
     } else {
       // The op id lets the window put this in place of its "Sending…" echo (D165).
-      const user: Item = { id: `user:${turnId}`, turnId, status: "completed", kind: "userMessage", parts, ...(opId ? { opId } : {}), startedAt: at, completedAt: at };
+      const user: Item = { id: `user:${turnId}`, turnId, status: "completed", kind: "userMessage", parts, ...(driver?.source ? { sentFrom: driver.source } : {}), ...(opId ? { opId } : {}), startedAt: at, completedAt: at };
       this.append(rt, { type: "itemStarted", item: user });
       this.append(rt, { type: "itemCompleted", item: user }, undefined, true);
     }
@@ -2861,7 +2862,7 @@ export class Core {
    * `turn/start`: a client's message. With no turn running it starts one. With one running:
    * refused (no `delivery`, as before), queued (`queue`), or delivered now (`now`).
    */
-  async turnStart(client: ClientLink, p: TurnStartParams): Promise<TurnStartResult> {
+  async turnStart(client: ClientLink, p: TurnStartParams, source?: MessageSource): Promise<TurnStartResult> {
     return this.ops.run("turn/start", p.opId, async () => {
       const rt = this.findThread(p.threadId);
       if (!rt || rt.deleted) throw notActed("thread_not_found", `no thread ${String(p.threadId)} on this target`);
@@ -2887,7 +2888,7 @@ export class Core {
       const imageSupport = p.model ? this.modelImageSupport(inst.descriptor, p.model) : eff.imageInput;
       const parts = this.validateParts(p.input, imageSupport);
       const overrides = { model: p.model ?? null, effort: p.effort ?? null, mode: p.mode ?? null, fast: p.fast ?? null, ultrafast: p.ultrafast ?? null };
-      const driver: Driver = { key: client.key, host: client.host };
+      const driver: Driver = { key: client.key, host: client.host, ...(source ? { source } : {}) };
       const busy = !!rt.activeTurn || rt.dispatching || rt.claimed;
       if (!busy || delivery !== null) this.mesh?.humanInput?.(rt);
       if (!busy) {
@@ -2916,7 +2917,7 @@ export class Core {
    * there is no `now` for a command. Only a client reaches this: no agent tool or mesh
    * message can run a command, and an agent's message that starts with `!` is plain text.
    */
-  async turnShellCommand(client: ClientLink, p: { opId: string; threadId: string; command: string; delivery?: string | null }): Promise<TurnStartResult> {
+  async turnShellCommand(client: ClientLink, p: { opId: string; threadId: string; command: string; delivery?: string | null }, source?: MessageSource): Promise<TurnStartResult> {
     return this.ops.run("turn/shellCommand", p.opId, async () => {
       const rt = this.findThread(p.threadId);
       if (!rt || rt.deleted) throw notActed("thread_not_found", `no thread ${String(p.threadId)} on this target`);
@@ -2939,7 +2940,7 @@ export class Core {
       this.checkWriter(rt, client, true);
       if (rt.compactDriver && delivery !== "queue") throw notActed("turn_in_progress", "context is being compacted");
       const parts = shellParts(command);
-      const driver: Driver = { key: client.key, host: client.host };
+      const driver: Driver = { key: client.key, host: client.host, ...(source ? { source } : {}) };
       const busy = !!rt.activeTurn || rt.dispatching || rt.claimed;
       this.mesh?.humanInput?.(rt);
       if (!busy) {
@@ -3159,7 +3160,7 @@ export class Core {
       rt.queuePaused = false;
       if (rt.record.hold) this.releaseHold(rt, false);
       const overrides = { model: e.model ?? null, effort: e.effort ?? null, mode: this.queuedMode(rt, e), fast: e.fast ?? null, ultrafast: e.ultrafast ?? null };
-      const driver: Driver = { key: client.key, host: client.host };
+      const driver: Driver = { key: client.key, host: client.host, ...(e.driver?.source ? { source: e.driver.source } : {}) };
       if (e.shellCommand) {
         const turnId = await this.submit(rt, { origin: "user", parts: e.input, overrides, driver, shellCommand: e.shellCommand, ...(e.opId ? { opId: e.opId } : {}) }, "now");
         return { turnId, outcome: "started" as TurnStartOutcome };
@@ -3209,11 +3210,11 @@ export class Core {
       }
       // What was added is in the transcript, as what it is.
       const at = nowIso();
-      const items: Item[] = extra.journalItems ?? [{ id: `user:steer:${randomId("", 8)}`, turnId: turn, status: "completed", kind: "userMessage", parts, ...(extra.opId ? { opId: extra.opId } : {}) } as Item];
+      const items = extra.journalItems ?? [this.steeredMessage(turn, parts, extra.opId, driver?.source)];
       for (const raw of items) {
         const item = { ...raw, turnId: turn, startedAt: raw.startedAt ?? at, completedAt: raw.completedAt ?? at } as Item;
         this.append(rt, { type: "itemStarted", item });
-        this.append(rt, { type: "itemCompleted", item });
+        this.append(rt, { type: "itemCompleted", item }, undefined, item.kind === "userMessage");
       }
       await extra.onStarted?.(turn);
       return { turnId: turn, outcome: "steered" as TurnStartOutcome };
@@ -3845,7 +3846,7 @@ export class Core {
     if (rt.requestLedgerUnknown || this.requestStorage.has(rt)) return storage;
 
     const clientId = intent.resolution.clientId;
-    const driver = clientId ? { key: clientId, host: intent.resolution.clientHost ?? null } : null;
+    const driver = rec.submittedBy ?? (clientId ? { key: clientId, host: intent.resolution.clientHost ?? null } : null);
     const waiter = !question.detached && rt.activeTurn === rec.turnId ? this.questionWaiters.get(rec) : undefined;
     if (waiter) {
       const writer = this.subagentReadOnly(rt) ? this.subagentParent(rt) : rt;
@@ -3990,7 +3991,7 @@ export class Core {
     if (!rt.userQueue.some(q => q.queueId === id)) {
       const answers = answersByQuestion(question.body, resolution.answer);
       const reply = Object.entries(answers).map(([text, answer]) => `${text}\n${answer}`).join("\n\n");
-      const driver = resolution.clientId ? { key: resolution.clientId, host: resolution.clientHost ?? null } : null;
+      const driver = rec.submittedBy ?? (resolution.clientId ? { key: resolution.clientId, host: resolution.clientHost ?? null } : null);
       this.enqueueUser(rt, [{ type: "text", text: `Answers to your questions:\n\n${reply}` }], {}, driver, opId, undefined, id);
     }
     // The queue owns delivery only after this recovery marker is cleared.
@@ -4019,7 +4020,7 @@ export class Core {
             const content = [...(answer.selected ?? []), ...(answer.other ? [answer.other] : [])].join(", ");
             return `${text}\n${content}`;
           }).join("\n\n");
-          const driver = resolution.clientId ? { key: resolution.clientId, host: resolution.clientHost ?? null } : null;
+          const driver = rec.submittedBy ?? (resolution.clientId ? { key: resolution.clientId, host: resolution.clientHost ?? null } : null);
           const text = `Answer to the question from the previous turn:\n\n${lines}`;
           this.enqueueUser(rt, [{ type: "text", text }], {}, driver, followup.opId, undefined, queueId);
         }
@@ -4255,7 +4256,15 @@ export class Core {
     if (rt.activeTurn === turn && !rt.deleted) this.noticeItem(rt, "warning", "YAAC could not confirm that the turn ended after Stop. It remains open.");
   }
 
-  async turnSteer(client: ClientLink, p: TurnSteerParams): Promise<void> {
+  private steeredMessage(turnId: TurnId, parts: InputPart[], opId?: string, source?: MessageSource): Item {
+    const at = nowIso();
+    return {
+      id: `user:steer:${randomId("", 8)}`, turnId, status: "completed", kind: "userMessage", parts,
+      startedAt: at, completedAt: at, ...(opId ? { opId } : {}), ...(source ? { sentFrom: source } : {}),
+    };
+  }
+
+  async turnSteer(client: ClientLink, p: TurnSteerParams, source?: MessageSource): Promise<void> {
     await this.ops.run("turn/steer", p.opId, async () => {
       const rt = this.findThread(p.threadId);
       if (!rt || rt.deleted) throw notActed("thread_not_found", `no thread ${String(p.threadId)} on this target`);
@@ -4275,6 +4284,9 @@ export class Core {
       const input = await this.buildInput(rt.uploadsKey, parts, "user", true);
       if (rt.activeTurn !== p.turnId) throw notActed("turn_mismatch", `turn ${String(p.turnId)} is not the running turn`);
       await provider.steer(rt.record.native, p.turnId, input);
+      const item = this.steeredMessage(p.turnId, parts, p.opId, source);
+      this.append(rt, { type: "itemStarted", item });
+      this.append(rt, { type: "itemCompleted", item }, undefined, true);
       return {};
     });
   }
@@ -4405,7 +4417,7 @@ export class Core {
     return true;
   }
 
-  async requestRespond(client: ClientLink, p: RequestRespondParams): Promise<void> {
+  async requestRespond(client: ClientLink, p: RequestRespondParams, source?: MessageSource): Promise<void> {
     await this.ops.run("request/respond", p.opId, async () => {
       if (this.channels.isDialogId(p.requestId)) {
         if (typeof p.threadId !== "string") throw notActed("invalid_params", "threadId is required");
@@ -4453,6 +4465,7 @@ export class Core {
         }
         const resolution: RequestResolution = { by: "client", at: nowIso(), answer: questionAnswer, clientId: client.key };
         if (client.host) resolution.clientHost = client.host;
+        rec.submittedBy = { key: client.key, host: client.host, ...(source ? { source } : {}) };
         rec.meshQuestion.answerIntent = { opId: p.opId, resolution };
         const identity = { opId: p.opId, threadId: rt.id };
         if (!this.saveObservedRequest(rt, rec)) {
@@ -4496,7 +4509,7 @@ export class Core {
         if (rec.state !== "pending") throw notActed("request_not_pending", `the request is ${rec.state}`, { state: rec.state });
         const live = pendingInHarness();
         if (rec.recoveredQuestion.detached && live !== true) {
-          await this.answerRecoveredQuestion(rt, rec, client, p, provider);
+          await this.answerRecoveredQuestion(rt, rec, client, p, provider, source);
           return {};
         }
         if (live === false) {
@@ -4517,7 +4530,7 @@ export class Core {
   }
 
   private async answerRecoveredQuestion(
-    rt: ThreadRuntime, rec: RequestRecord, client: ClientLink, p: RequestRespondParams, provider: HarnessProvider,
+    rt: ThreadRuntime, rec: RequestRecord, client: ClientLink, p: RequestRespondParams, provider: HarnessProvider, source?: MessageSource,
   ): Promise<void> {
     if (rec.secretQuestions.length) {
       throw notActed("provider_unavailable", "This secret question needs the original harness prompt. Its answer cannot be sent in a new turn.");
@@ -4551,6 +4564,7 @@ export class Core {
     catch (error) { throw new NotActed(error as RpcError); }
     const resolution: RequestResolution = { by: "client", at: nowIso(), answer, clientId: client.key };
     if (client.host) resolution.clientHost = client.host;
+    rec.submittedBy = { key: client.key, host: client.host, ...(source ? { source } : {}) };
     rec.recoveredQuestion = { detached: true, body, followup: { opId: p.opId } };
     try {
       if (this.setRequestState(rt, rec, "resolved", resolution, true) && this.queueRecoveredAnswers(rt)) this.pump(rt);
@@ -4677,7 +4691,7 @@ export class Core {
     return out;
   }
 
-  async threadFork(client: ClientLink, p: ThreadForkParams): Promise<ThreadForkResult> {
+  async threadFork(client: ClientLink, p: ThreadForkParams, source?: MessageSource): Promise<ThreadForkResult> {
     return this.ops.run("thread/fork", p.opId, async () => {
       const src = this.findThread(p.source);
       if (!src || src.deleted) throw notActed("thread_not_found", `no thread ${String(p.source)} on this target`);
@@ -4687,13 +4701,13 @@ export class Core {
       } catch (e) {
         throw new NotActed(e as RpcError);
       }
-      if (plan.kind === "handoff") return this.handoffFork(client, p, src, plan.dest, plan.unavailable);
+      if (plan.kind === "handoff") return this.handoffFork(client, p, src, plan.dest, plan.unavailable, source);
       const { rt, parts } = await this.forkInto(p, true);
       const turnId = await this.submit(rt, {
         origin: "user",
         parts: parts!,
         overrides: { model: p.model ?? null, effort: p.effort ?? null, mode: p.mode ?? null },
-        driver: { key: client.key, host: client.host },
+        driver: { key: client.key, host: client.host, ...(source ? { source } : {}) },
       }, "now");
       return { threadId: rt.id, turnId, forkKind: "native" as const };
     });
@@ -4801,7 +4815,7 @@ export class Core {
    * the fixed preamble in front of the user's first message; the new thread journals the
    * `handoff` item (the frozen transcript) before its first turn.
    */
-  private async handoffFork(client: ClientLink, p: ThreadForkParams, src: ThreadRuntime, dest: Instance, unavailable: string | null): Promise<ThreadForkResult> {
+  private async handoffFork(client: ClientLink, p: ThreadForkParams, src: ThreadRuntime, dest: Instance, unavailable: string | null, source?: MessageSource): Promise<ThreadForkResult> {
     if (unavailable) throw notActed("capability_missing", unavailable);
     const { provider } = this.registry.usable(dest.config.id);
     const parts = this.validateParts(p.input, this.modelImageSupport(dest.descriptor, this.newThreadModel(dest, p.model)));
@@ -4872,7 +4886,7 @@ export class Core {
     };
     this.append(rt, { type: "itemStarted", item: handoff });
     this.append(rt, { type: "itemCompleted", item: handoff });
-    this.turnBegan(rt, started.turn, "user", parts, { key: client.key, host: client.host }, undefined, p.opId);
+    this.turnBegan(rt, started.turn, "user", parts, { key: client.key, host: client.host, ...(source ? { source } : {}) }, undefined, p.opId);
     this.trustNotice(rt, trusted);
     this.finishPendingStart(key);
     if (typeof provider.rename === "function" && (dest.descriptor.capabilities ?? []).includes("threadRename")) {
@@ -5650,11 +5664,15 @@ export class Core {
         if (item.kind === "agentMessage" && ev.type === "itemCompleted" && item.text) {
           rt.record.preview = item.text.slice(0, 120);
         }
+        // Providers emit live userMessage items only for input that came from elsewhere.
+        // YAAC's own input is journaled directly when accepted, including when steered.
+        if (item.kind === "userMessage") item.sentFrom = { type: "outsideYaac" };
         this.stampItem(rt, item, ev.type === "itemCompleted");
         const wasWaiting = rt.waiting.size > 0;
         if (item.kind === "meshWait" && item.status === "inProgress" && ev.type !== "itemCompleted") rt.waiting.add(item.id);
         else rt.waiting.delete(item.id);
-        const durable = (item.kind === "toolCall" && item.workflow !== undefined) ||
+        const durable = (item.kind === "userMessage" && item.status === "completed") ||
+          (item.kind === "toolCall" && item.workflow !== undefined) ||
           (item.kind === "notice" && item.id.startsWith("notice:command:")) ||
           (ev.type === "itemCompleted" && item.kind === "agentMessage" && !!rt.record.spawnedBy);
         this.append(rt, { type: ev.type, item }, undefined, durable);
