@@ -20,6 +20,11 @@
       <Setter Property="VerticalAlignment" Value="Center" />
       <Setter Property="ToolTipService.ShowOnDisabled" Value="True" />
     </Style>
+    <Style x:Key="CommandStripButton" TargetType="Button" BasedOn="{StaticResource YaacQuietButton}">
+      <Setter Property="FontSize" Value="{DynamicResource Design.type.ui.size}" />
+      <Setter Property="Height" Value="{DynamicResource Design.control.height}" />
+      <Setter Property="Padding" Value="{DynamicResource Design.control.padX.horizontal}" />
+    </Style>
     <Style x:Key="ComposerResizeEdge" TargetType="Thumb">
       <Setter Property="Width" Value="10" />
       <Setter Property="Cursor" Value="SizeWE" />
@@ -118,26 +123,27 @@
           </ScrollViewer>
         </StackPanel>
 
-        <StackPanel x:Name="CommandArea" Visibility="Collapsed" Margin="0,0,0,6">
-          <Button x:Name="CommandTitle" HorizontalAlignment="Left" Style="{StaticResource ComposerButton}"
-                  FontSize="11" Foreground="{DynamicResource YaacMuted}"
-                  Click="ToggleCommandsClicked" />
-          <ScrollViewer x:Name="CommandScroller" MaxHeight="112" VerticalScrollBarVisibility="Auto"
+        <StackPanel x:Name="CommandArea" Visibility="Collapsed">
+          <Button x:Name="CommandTitle" HorizontalAlignment="Left" Style="{StaticResource CommandStripButton}"
+                  AutomationProperties.AutomationId="composer.commands.toggle" Click="ToggleCommandsClicked" />
+          <ScrollViewer x:Name="CommandScroller" MaxHeight="{DynamicResource Design.runningCommands.listHeight}"
+                        Margin="{DynamicResource Design.space.xs.top}" VerticalScrollBarVisibility="Auto"
                         HorizontalScrollBarVisibility="Disabled" Focusable="False">
             <StackPanel x:Name="CommandRows" />
           </ScrollViewer>
-          <StackPanel x:Name="CommandLogArea" Margin="0,4,0,0">
+          <StackPanel x:Name="CommandLogArea" Margin="{DynamicResource Design.space.s.top}">
             <DockPanel>
-              <Button x:Name="CommandLogClose" DockPanel.Dock="Right" Style="{StaticResource ComposerButton}"
-                      Click="CloseCommandLogsClicked" />
+              <Button x:Name="CommandLogClose" DockPanel.Dock="Left" Style="{StaticResource CommandStripButton}"
+                      AutomationProperties.AutomationId="composer.commands.logs.close" Click="CloseCommandLogsClicked" />
               <TextBlock x:Name="CommandLogTitle" Style="{StaticResource ComposerQuietText}" />
             </DockPanel>
             <TextBlock x:Name="CommandLogStatus" Style="{StaticResource ComposerQuietText}" />
-            <TextBox x:Name="CommandOutput" MaxHeight="145" VerticalScrollBarVisibility="Auto"
+            <TextBox x:Name="CommandOutput" MaxHeight="{DynamicResource Design.runningCommands.logHeight}" VerticalScrollBarVisibility="Auto"
                      HorizontalScrollBarVisibility="Auto" IsReadOnly="True" FontFamily="{DynamicResource YaacCodeFont}"
                      Background="{DynamicResource YaacInput}" Foreground="{DynamicResource YaacMuted}" FontSize="11"
                      AutomationProperties.Name="Command output" />
           </StackPanel>
+          <Border x:Name="CommandBottomGap" Height="{DynamicResource Design.space.xs}" />
         </StackPanel>
 
         <StackPanel x:Name="QueueArea" Visibility="Collapsed" Margin="0,0,0,6">
@@ -283,7 +289,8 @@
                    Style="{StaticResource ComposerResizeEdge}" />
           </Grid>
         </Border>
-        <WrapPanel x:Name="ControlActions" Visibility="Collapsed" Margin="0,6,0,0">
+        <WrapPanel x:Name="ControlActions" Visibility="Collapsed" Margin="{DynamicResource Design.space.xs.top}"
+                   MinHeight="{DynamicResource Design.control.height}">
           <StackPanel x:Name="ContextMeter" Orientation="Horizontal" VerticalAlignment="Center" Margin="6,0,4,3"
                       ToolTip="How full the context window is" Visibility="Collapsed">
             <ProgressBar x:Name="ContextProgress" Width="64" Foreground="{DynamicResource YaacMuted}" Height="4" Maximum="100"

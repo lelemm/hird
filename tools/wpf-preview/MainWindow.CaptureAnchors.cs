@@ -138,6 +138,12 @@ public partial class MainWindow
         Surface("composer.actions", ComposerPane.EditorActions);
         Surface("composer.action.stop", ComposerPane.StopButton, true);
         Surface("composer.attach.pick", ComposerPane.AttachButton, true);
+        foreach (var button in CaptureControls(ComposerPane.CommandArea).OfType<Button>())
+        {
+            var id = AutomationProperties.GetAutomationId(button);
+            if (id.StartsWith("composer.commands.", StringComparison.Ordinal))
+                Surface(id, button, button.IsEnabled);
+        }
         Surface("agents.floating.pill", AgentsPane.Pill, true);
         Surface("agents.dock", AgentsPane.Docked);
         Surface("agents.dock.resize", DockSplitter, true);
