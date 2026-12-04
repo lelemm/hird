@@ -432,6 +432,9 @@ export class Core {
   private providerDetachIssue?: string;
   private readonly providerTails = new Map<string, Promise<void>>();
   private readonly attachedJournals = new WeakSet<ThreadRuntime>();
+  private readonly journalsDue = new Set<ThreadRuntime>();
+  private journalMaintenance?: Promise<void>;
+  private journalMaintenanceReady = false;
   private readonly threadViews = new WeakMap<ThreadRuntime, CommittedThreadView>();
   private readonly journalPreviews = new WeakMap<ThreadRuntime, { text: string }>();
   private readonly deferredIndex = new WeakSet<ThreadRuntime>();
@@ -612,7 +615,7 @@ export class Core {
     this.providerIngress = ingress;
     this.opts.journal.appliedIngress = () => ingress.storage.progress.applied;
     this.loadThreads();
-    for (const rt of this.threads.values()) rt.openJournal(this.opts.journal, false);
+    for (const rt of this.threads.values()) this.enableJournalMaintenance(rt);
     if (![...this.threads.values()].some(rt => rt.journal?.needsInheritedSeal)) {
       await this.index.restore(this.opts.indexCheckpoint);
     }
@@ -626,6 +629,8 @@ export class Core {
     await this.channels.restore();
     await this.scanAll();
     await this.index.publish();
+    this.journalMaintenanceReady = true;
+    this.runJournalMaintenance();
     for (const rt of this.threads.values()) this.scheduleOutputSweep(rt);
     // Queued user messages are delivered with no window attached.
     for (const rt of this.allThreads()) {
@@ -2048,6 +2053,7 @@ export class Core {
   private journalOf(rt: ThreadRuntime) {
     const journal = rt.openJournal(this.opts.journal, false);
     if (!this.attachedJournals.has(rt)) {
+      journal.enableMaintenance(() => this.scheduleJournalMaintenance(rt));
       journal.onAppend(({ event, meta }) => {
         rt.projection?.apply(event);
         this.applyJournalView(rt, event);
@@ -2101,13 +2107,37 @@ export class Core {
     }
   }
 
-  /** Folds completed items' delta runs; a failure is logged, never thrown. */
-  private compactJournal(rt: ThreadRuntime): void {
-    try {
-      this.journalOf(rt).compact();
-    } catch (e) {
-      this.opts.log(`thread ${rt.id}: journal compaction failed, journal kept whole: ${(e as Error)?.message ?? e}`);
-    }
+  private enableJournalMaintenance(rt: ThreadRuntime): Journal {
+    const journal = rt.openJournal(this.opts.journal, false);
+    journal.enableMaintenance(() => this.scheduleJournalMaintenance(rt));
+    return journal;
+  }
+
+  private scheduleJournalMaintenance(rt: ThreadRuntime): void {
+    if (this.admissionStopped || rt.deleted) return;
+    this.journalsDue.add(rt);
+    this.runJournalMaintenance();
+  }
+
+  private runJournalMaintenance(): void {
+    if (this.admissionStopped || !this.journalMaintenanceReady || !this.journalsDue.size || this.journalMaintenance) return;
+    this.journalMaintenance = (async () => {
+      while (this.journalsDue.size && !this.admissionStopped) {
+        await new Promise<void>(resume => setImmediate(resume));
+        const thread = this.journalsDue.values().next().value;
+        if (!thread || this.admissionStopped) break;
+        this.journalsDue.delete(thread);
+        if (thread.deleted || this.legacyRetention.has(thread.id) || this.requestProtectedByDelete(thread.id)) continue;
+        try {
+          await thread.journal?.maintain(!thread.activeTurn && !thread.opening && !thread.dispatching);
+        } catch (error) {
+          this.opts.log(`thread ${thread.id}: journal maintenance failed: ${(error as Error).message}`);
+        }
+      }
+    })().finally(() => {
+      this.journalMaintenance = undefined;
+      this.runJournalMaintenance();
+    });
   }
 
   private append(rt: ThreadRuntime, event: ThreadEvent, meta?: JournalEntry["meta"], admission?: InputAdmission): JournalEntry {
@@ -6760,9 +6790,7 @@ export class Core {
       await runtime;
     }
     this.updateIndex(rt);
-    // Last of the bookkeeping, and never fatal: compaction is an optimisation, and a failed
-    // one leaves the journal whole (on Windows it once aborted the turn's completion here).
-    this.compactJournal(rt);
+    this.journalOf(rt).requestCompaction();
     this.activity.emit();
     await this.mesh?.turnCompleted(rt, ev.turnId);
     this.resumeMeshAnswers(rt);
@@ -7135,6 +7163,7 @@ export class Core {
   /** Release files opened before recovery failed, without writing a clean checkpoint. */
   async abandonRecovery(): Promise<void> {
     await this.quiesce();
+    await this.journalMaintenance;
     await this.spoolSweep;
     this.terminals.shutdown();
     this.voice.shutdown();
@@ -7150,6 +7179,7 @@ export class Core {
 
   stopAdmission(): void {
     this.admissionStopped = true;
+    this.journalsDue.clear();
     this.ops.stopAdmission();
     this.channels.stopAdmission();
     this.titleJobs.abort();
@@ -7207,6 +7237,7 @@ export class Core {
     clean: boolean; legacyReplaySafe: boolean; unmergedPendingWork: boolean; indexCheckpoint?: IndexCheckpoint;
   }> {
     const providersQuiesced = await this.quiesce();
+    await this.journalMaintenance;
     await this.spoolSweep;
     if (!(await within(this.gitStatus.idle().catch(() => {}), CLOSE_GIT_WAIT_MS))) {
       this.opts.log(`stop: git status still computing after ${CLOSE_GIT_WAIT_MS} ms; not waiting for it`);

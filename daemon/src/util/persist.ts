@@ -362,8 +362,13 @@ export class Persistence {
     return this.submitReplacement(file, kind, parts, true, true);
   }
 
+  /** A replay writer yields its old descriptor only after the replacement inode is synced. */
+  replaceReplay(file: string, parts: Iterable<string>, beforeRename: () => boolean): Promise<boolean> {
+    return this.submitReplacement(file, "journal/rewrite", parts, true, false, true, beforeRename);
+  }
+
   private submitReplacement(file: string, kind: string, data: Replacement, durable: boolean, maintenance: boolean,
-    recoverable = false): Promise<boolean> {
+    recoverable = false, beforeRename?: () => boolean): Promise<boolean> {
     file = path.resolve(file);
     if (this.stopping) return this.queueFull(kind);
     if (this.logs.has(file)) return Promise.reject(new Error(`${kind}: file already has an append writer`));
@@ -384,7 +389,7 @@ export class Persistence {
     if (inputCharge && !this.reserveInput(inputCharge)) return this.queueFull(kind);
     const previous = this.replacements.get(file) ?? Promise.resolve();
     const done = previous.catch(() => {}).then(() => this.perform(() =>
-      this.writeReplacement(file, kind, data, bytes, durable, maintenance, recoverable))).finally(() => {
+      this.writeReplacement(file, kind, data, bytes, durable, maintenance, recoverable, beforeRename))).finally(() => {
       if (inputCharge) this.releaseInput(inputCharge);
       else if (materialized || maintenance) this.release(bytes);
       if (this.replacements.get(file) === done) this.replacements.delete(file);
@@ -394,12 +399,13 @@ export class Persistence {
   }
 
   private async writeReplacement(file: string, kind: string, data: Replacement, bytes: number,
-    durable: boolean, maintenance: boolean, recoverable: boolean): Promise<boolean> {
+    durable: boolean, maintenance: boolean, recoverable: boolean, beforeRename?: () => boolean): Promise<boolean> {
     this.generation.check(kind);
     if (this.failures.has(file)) throw this.failures.get(file);
     const started = performance.now();
     const dir = path.dirname(file);
-    const temp = `${file}.tmp-${process.pid}-${randomBytes(4).toString("hex")}`;
+    // Replay recovery already removes this reserved name under the home claim.
+    const temp = beforeRename ? `${file}.tmp` : `${file}.tmp-${process.pid}-${randomBytes(4).toString("hex")}`;
     let installed = false;
     try {
       const handle = await fs.promises.open(temp, "wx", 0o600);
@@ -411,6 +417,10 @@ export class Persistence {
         if (durable) await measuredSync(kind, () => handle.sync());
       } finally {
         await handle.close();
+      }
+      if (beforeRename) {
+        this.generation.check(kind);
+        if (!beforeRename()) return false;
       }
       try {
         await renameReplacing(temp, file);

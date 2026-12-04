@@ -755,7 +755,7 @@ yaacd:  { mode: "replay", epoch: 3, fromSeq: 399, headSeq: 431, control: "free" 
 
 ### Keeping the journal bounded
 
-- **Compaction.** Once an item completes, its run of `itemDelta` events is replaced by one
+- **Compaction.** Idle maintenance can replace a completed item's run of `itemDelta` events with one
   `itemUpdated` snapshot marked as covering that range of sequence numbers. A client replaying
   across it sees the finished item instead of the deltas — same result, fewer bytes.
 - **Trimming.** Arrival of an ack performs no disk I/O. Maintenance can drop a prefix that
@@ -776,11 +776,14 @@ yaacd:  { mode: "replay", epoch: 3, fromSeq: 399, headSeq: 431, control: "free" 
   replayed in sequence across both files. The daemon retries merging them back into the primary
   file, including after restart. Compaction and trimming wait while the fallback is active.
   A failed rewrite leaves the previous events file whole and logs once, with a 10 s backoff.
-  The replay boundary moves only when a trim commits. Maintenance or a later compaction can
-  retry it. A temporary failure to save the advisory cursor does not fail the
-  acknowledgement. A turn's completion saves the thread record and the index before
-  compaction. Opening the journal removes leftover rewrite temp files. The rename is the
-  commit point.
+  Maintenance also runs when a busy journal passes the reclaim or size threshold.
+  The daemon drains the older append group and writes its committed prefix to a synced
+  temporary file. New events keep their order and byte reservations while the file is
+  installed. The directory barrier publishes the replacement, then pending appends use
+  the selected replay inode. A slow lease accepted before installation can defer a trim.
+  An uncertain rename or directory sync stalls the journal and withholds pending
+  acknowledgements. Opening the journal removes leftover rewrite temp files. A temporary
+  failure to save the advisory cursor leaves its in-memory position in place.
 
 ## The thread index
 

@@ -4,14 +4,15 @@
 
 import { test, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { Journal, DEFAULT_JOURNAL_OPTIONS, type JournalOptions } from "../src/session/journal.js";
 import { fsio } from "../src/util/fsx.js";
 import { Persistence } from "../src/util/persist.js";
 import { fenceRestoredHome, readLoadReport } from "../src/session/daemon.js";
-import { client, opId, startDaemon, text, startThread, tmpHome, until, waitTurnDone } from "./helpers.js";
+import { client, fakeOf, opId, startDaemon, text, startThread, tmpHome, until, waitTurnDone } from "./helpers.js";
 import { threadDirName } from "../src/session/thread.js";
 import type { Item, ThreadEvent } from "../src/protocol/generated/types.js";
 
@@ -520,6 +521,13 @@ function failEventsRenames(): { attempts: number } {
     }
     real.renameSync(from, to);
   };
+  fsio.rename = async (from, to) => {
+    if (to.endsWith("events.jsonl")) {
+      n.attempts++;
+      throw eperm(from, to);
+    }
+    await real.rename(from, to);
+  };
   return n;
 }
 
@@ -539,6 +547,196 @@ function onDisk(dir: string, file = "events.jsonl"): Array<{ seq: number }> {
 
 function journalIn(dir: string, extra: Partial<JournalOptions> = {}): Journal {
   return Journal.open(dir, { ...DEFAULT_JOURNAL_OPTIONS, rewriteRetryMs: 0, ...extra }, true);
+}
+
+test("a held maintenance swap completes the turn and preserves a later question, ack and trim", async () => {
+  const home = tmpHome("yaac-journal-maintenance-");
+  const daemon = await startDaemon(home, { coalesceMs: 0, coalesceBytes: 1 });
+  const c = await client(daemon);
+  let enter!: () => void;
+  const installing = new Promise<void>(resolve => { enter = resolve; });
+  let release!: () => void;
+  const hold = new Promise<void>(resolve => { release = resolve; });
+  let blocked = false;
+  fsio.rename = async (from, to) => {
+    if (!blocked && path.basename(to) === "events.jsonl") {
+      blocked = true;
+      enter();
+      await hold;
+    }
+    await real.rename(from, to);
+  };
+  try {
+    const { threadId, turnId } = await startThread(c, "/fake say One two three four five six seven eight.");
+    await c.request("thread/subscribe", { threadId, epoch: 1, afterSeq: 0 });
+    await waitTurnDone(c, threadId, turnId);
+    await installing;
+    await c.request("ping", {});
+    const rt = daemon.core.thread(threadId)!;
+    const journal = rt.journal!;
+    assert.equal(rt.activeTurn, null);
+    assert.ok(journal.entries().some(({ event }) => event.type === "turnCompleted" && event.turnId === turnId));
+    const head = journal.headSeq;
+    const trim = journal.entries()[0]!.seq;
+    await c.request("thread/ack", { threadId, epoch: journal.epoch, seq: trim });
+    journal.trimThrough(trim);
+    let acknowledged = false;
+    const requestId = "during-compaction";
+    const receipt = new Promise<void>((resolve, reject) => {
+      fakeOf(daemon).events.emit({ type: "requestRaised", thread: rt.record.native, turnId, requestId, blocking: true,
+        request: { requestKind: "question", questions: [{ id: "q", text: "Keep this?", options: [] }] },
+        persisted: error => { acknowledged = true; if (error) reject(error); else resolve(); } });
+    });
+    void receipt.catch(() => {});
+    await until(() => fs.existsSync(path.join(rt.dir, "requests.json")) &&
+      fs.readFileSync(path.join(rt.dir, "requests.json"), "utf8").includes(requestId));
+    assert.equal(journal.headSeq, head);
+    assert.equal(acknowledged, false);
+    release();
+    await receipt;
+    await until(() => journal.trimmedThrough >= trim, "the queued trim");
+    const run = journal.entries().find(entry => entry.through !== undefined)!;
+    assert.equal(run.event.type, "itemUpdated");
+    assert.equal(journal.indexAfter(run.seq - 1), journal.indexAfter(run.through! - 1));
+    assert.ok(journal.indexAfter(run.through!) > journal.indexAfter(run.seq - 1));
+    assert.equal(journal.headSeq, head + 1);
+    assert.equal(journal.itemStateAt(`request:${requestId}`, journal.headSeq)?.kind, "request");
+    assert.deepEqual(onDisk(journal.dir), JSON.parse(JSON.stringify(journal.entries())));
+  } finally {
+    release();
+    await c.close();
+    await daemon.stop("test");
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("maintenance retains a newly arrived slower lease before selecting the replacement name", async () => {
+  const dir = tmpHome("yaac-journal-lease-");
+  const persistence = new Persistence(() => {});
+  const journal = journalIn(dir, { persistence });
+  journal.enableMaintenance(() => {});
+  const open = fs.promises.open;
+  let ready!: () => void;
+  const staging = new Promise<void>(resolve => { ready = resolve; });
+  let release!: () => void;
+  const hold = new Promise<void>(resolve => { release = resolve; });
+  try {
+    const large = item("large", "L".repeat(1024 * 1024), "completed");
+    journal.append({ type: "itemCompleted", item: large });
+    fill(journal);
+    journal.ack("fast", journal.epoch, 1);
+    const before = journal.entries().length;
+    fs.promises.open = (async (...args: Parameters<typeof open>) => {
+      const handle = await open(...args);
+      if (args[0] === path.join(dir, "events.jsonl.tmp")) {
+        const sync = handle.sync.bind(handle);
+        handle.sync = async () => { ready(); await hold; return sync(); };
+      }
+      return handle;
+    }) as typeof open;
+    const folding = journal.maintain(true);
+    await staging;
+    journal.ack("slow", journal.epoch, 0);
+    release();
+    await folding;
+    assert.equal(journal.trimmedThrough, 0);
+    assert.equal(journal.canReplay(journal.epoch, 0), true);
+    assert.equal(onDisk(dir).length, before);
+    assert.equal(journal.itemStateAt(large.id, 1)?.id, large.id);
+  } finally {
+    release();
+    fs.promises.open = open;
+    await journal.drain();
+    await journal.closeDurably(persistence);
+    await persistence.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the ceiling schedules a committed trim even while the turn remains active", async () => {
+  const dir = tmpHome("yaac-journal-active-ceiling-");
+  const persistence = new Persistence(() => {});
+  const journal = journalIn(dir, { persistence, ceilingBytes: 1024 });
+  let scheduled = false;
+  journal.enableMaintenance(() => { scheduled = true; });
+  try {
+    journal.append({ type: "itemStarted", item: item("active", "", "inProgress") });
+    for (let index = 0; index < 6; index++) journal.append({ type: "itemDelta", itemId: "active", field: "text", delta: "x".repeat(200) });
+    assert.equal(scheduled, true);
+    const head = journal.headSeq;
+    await journal.maintain(false);
+    assert.ok(journal.trimmedThrough > 0 && journal.trimmedThrough < head);
+    assert.equal(journal.headSeq, head);
+    assert.ok(journal.sizeBytes <= 1024);
+    assert.equal(journal.canReplay(journal.epoch, journal.trimmedThrough), true);
+    assert.deepEqual(onDisk(dir), JSON.parse(JSON.stringify(journal.entries())));
+  } finally {
+    await journal.drain();
+    await journal.closeDurably(persistence);
+    await persistence.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+for (const cut of ["before rename", "after rename", "directory rollback"] as const) {
+  test(`a journal maintenance crash leaves complete replay ${cut}`, { skip: process.platform === "win32" }, async () => {
+    const dir = tmpHome("yaac-journal-held-swap-");
+    const original = journalIn(dir);
+    fill(original);
+    assert.equal(original.close(), true);
+    const file = path.join(dir, "events.jsonl");
+    const oldInode = fs.readFileSync(file);
+    const runner = `
+      import { Journal, DEFAULT_JOURNAL_OPTIONS } from ${JSON.stringify(new URL("../src/session/journal.js", import.meta.url).href)};
+      import { Persistence } from ${JSON.stringify(new URL("../src/util/persist.js", import.meta.url).href)};
+      import { fsio } from ${JSON.stringify(new URL("../src/util/fsx.js", import.meta.url).href)};
+      const journal = Journal.open(process.argv[1], { ...DEFAULT_JOURNAL_OPTIONS, persistence: new Persistence(() => {}) }, false);
+      journal.enableMaintenance(() => {});
+      const rename = fsio.rename;
+      fsio.rename = async (from, to) => {
+        if (!to.endsWith("events.jsonl")) return rename(from, to);
+        if (process.argv[2] !== "before rename") await rename(from, to);
+        void journal.appendDurable({ type: "itemStarted", item: {
+          kind: "request", id: "request:held", requestId: "held", status: "inProgress", state: "pending",
+          requestKind: "question", blocking: true, turnId: "t1", questions: []
+        } }).then(() => process.stdout.write("acknowledged\\n"));
+        process.stdout.write("parked\\n");
+        await new Promise(() => setInterval(() => {}, 1000));
+      };
+      journal.requestCompaction();
+      await journal.maintain(true);`;
+    const child = spawn(process.execPath, ["--input-type=module", "-e", runner, dir, cut], { stdio: ["ignore", "pipe", "pipe"] });
+    const exited = once(child, "exit");
+    let stderr = "";
+    child.stderr.on("data", bytes => { stderr += String(bytes); });
+    try {
+      const atCut = await Promise.race([once(child.stdout, "data").then(([data]) => String(data)), exited.then(() => stderr)]);
+      assert.equal(atCut, "parked\n");
+      child.kill("SIGKILL");
+      assert.deepEqual(await exited, [null, "SIGKILL"]);
+      if (cut === "directory rollback") fs.writeFileSync(file, oldInode);
+      const recovered = Journal.open(dir, { ...DEFAULT_JOURNAL_OPTIONS, uncleanStartAt: Date.now() }, false);
+      try {
+        assert.equal(recovered.headSeq, 6);
+        assert.equal(recovered.canReplay(recovered.epoch, 0), true);
+        assert.equal(recovered.canReplay(original.epoch, 0), false);
+        let expected = 1;
+        for (const entry of recovered.entries()) {
+          assert.equal(entry.seq, expected);
+          expected = (entry.through ?? entry.seq) + 1;
+        }
+        assert.equal(expected, 7);
+        assert.equal(recovered.itemStateAt("request:held", 6), null);
+        assert.equal(recovered.itemStateAt("a", 6)?.status, "completed");
+      } finally {
+        recovered.close();
+      }
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+      await exited;
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 }
 
 test("compaction works under Windows rename semantics (own append handle closed for the swap)", () => {
@@ -644,7 +842,7 @@ test("a turn completes (thread record and index updated) when the journal cannot
   // Acknowledgements do not depend on the events file swap.
   const head = daemon.core.position(threadId);
   await c.request("thread/ack", { threadId, epoch: head.epoch, seq: 1 });
-  assert.ok(n.attempts > 0, "compaction was attempted");
+  await until(() => n.attempts > 0, "the idle maintenance attempt");
   const summary = await until(() => {
     const s = daemon.core.index.get(threadId)?.summary;
     return s && s.state !== "running" && !s.turnActive ? s : null;

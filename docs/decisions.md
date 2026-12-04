@@ -312,6 +312,12 @@ Keep the thread index as a derived cache. Delay routine writes by two seconds an
 stream them without fsync. Seal the final snapshot's data and name at shutdown and
 keep its checksum and inode in the clean-stop marker. An unverifiable snapshot or
 inherited journal lineage starts a new generation rebuilt from durable records.
+Fold and trim one journal at a time after the turn, or when growth
+or a newly eligible acknowledgement crosses 1 MiB. The existing size ceiling still
+applies. Stream the committed prefix through the persistence service. Events received
+during installation keep their input credit and sequence order. A known failed swap
+keeps the old replay inode and its P426 fallback. An uncertain publication fences
+the affected journal until recovery.
 
 **P564. Proposed.** Bound the wait for provider disposal during shutdown to five seconds.
 On failure or timeout, fence both the registry and native ingress, drain accepted storage

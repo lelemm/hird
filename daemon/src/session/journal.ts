@@ -19,7 +19,7 @@ import { applyDelta, clone, eventItemId } from "./items.js";
 import { recordBytes, recordTime } from "../util/load.js";
 import { ensureDir, fsio, randomId, removeQuietly, renameReplacing, syncDirectory, writeCompleteSync, writeJsonAtomic } from "../util/fsx.js";
 import { natural, recoverLines, recoveryBytes, recoveryJson, RecoveryError, recoveryObject } from "../util/recovery.js";
-import { StorageBackpressure, type InputAdmission, type Persistence } from "../util/persist.js";
+import { StorageBackpressure, UnknownPublication, type InputAdmission, type Persistence } from "../util/persist.js";
 
 /** Who the event concerns for per-client rendering (control is relative to the receiver). */
 export interface EntryMeta {
@@ -127,6 +127,8 @@ export const DEFAULT_JOURNAL_OPTIONS: JournalOptions = {
   rewriteRetryMs: 10_000,
 };
 
+const RECLAIM_BYTES = 1024 * 1024;
+
 export class Journal {
   private meta: MetaFile;
   private list: JournalEntry[] = [];
@@ -167,6 +169,14 @@ export class Journal {
   private notifying = false;
   private outputReclaimSafe = false;
   private readonly rewriteListeners = new Set<() => void>();
+  private offerMaintenance?: () => void;
+  private maintenanceTask?: Promise<void>;
+  /** The older group drains before installation. New reservations wait for the next writer. */
+  private maintenanceCut?: number;
+  private installingTrim?: number;
+  private foldRequested = false;
+  private nextFoldCheck = RECLAIM_BYTES;
+  private requestedTrim = 0;
 
   private constructor(
     readonly dir: string,
@@ -473,7 +483,7 @@ export class Journal {
   }
 
   get mayReclaimOutputs(): boolean {
-    return this.outputReclaimSafe && !this.hasUncommittedEntries && !this.unpublishedName && this.unsyncedFiles.size === 0;
+    return this.outputReclaimSafe && this.maintenanceCut === undefined && !this.hasUncommittedEntries && !this.unpublishedName && this.unsyncedFiles.size === 0;
   }
 
   *outputReferences(): IterableIterator<[string, OutputReference]> {
@@ -498,7 +508,7 @@ export class Journal {
    * client sees them, and must survive a crash).
    */
   append(event: ThreadEvent, meta?: EntryMeta, durable = false, incomingBytes = 0): JournalEntry {
-    if (durable && this.pending.length) throw new Error("the journal has a pending asynchronous barrier");
+    if (durable && (this.pending.length || this.maintenanceCut !== undefined)) throw new Error("the journal has a pending asynchronous barrier");
     return this.writeEntry(event, meta, durable, undefined, incomingBytes).entry;
   }
 
@@ -549,7 +559,8 @@ export class Journal {
     const line = `${JSON.stringify(entry)}\n`;
     if (this.appendFailure) throw this.appendFailure.error;
     const bytes = Buffer.byteLength(line, "utf8");
-    const queued = deferred !== undefined || this.pending.length > 0;
+    const swapping = this.maintenanceCut !== undefined;
+    const queued = deferred !== undefined || this.pending.length > 0 || swapping;
     const persistence = this.opts.persistence;
     let inputCharge = 0;
     let transferred = false;
@@ -559,11 +570,13 @@ export class Journal {
       if (!transferred && !persistence!.reserveInput(inputCharge)) throw new StorageBackpressure("journal persistence queue is full");
     }
     const previous = this.pending.at(-1);
-    const waiting = deferred?.prerequisite !== undefined || previous?.line !== undefined || previous?.beforePublish !== undefined;
+    const waiting = swapping || deferred?.prerequisite !== undefined || previous?.line !== undefined || previous?.beforePublish !== undefined;
     try {
-      const writer = this.writer ?? this.openReplayWriter(false);
-      if (!waiting) this.writeLine(writer, line);
-      if (!queued && (durable || this.usingFallback)) this.syncData(writer.file, writer.fd);
+      if (!swapping) {
+        const writer = this.writer ?? this.openReplayWriter(false);
+        if (!waiting) this.writeLine(writer, line);
+        if (!queued && (durable || this.usingFallback)) this.syncData(writer.file, writer.fd);
+      }
     } catch (error) {
       if (queued && !transferred) this.releasePending({ bytes, inputCharge });
       this.fence(error);
@@ -620,18 +633,26 @@ export class Journal {
   }
 
   private checkCeiling(): void {
-    if (!this.syncTask && !this.usingFallback && this.bytes > this.opts.ceilingBytes) this.enforceCeiling();
+    if (this.offerMaintenance) {
+      if (!this.maintenanceTask && (this.bytes > this.opts.ceilingBytes || this.bytes >= this.nextFoldCheck)) this.wakeMaintenance();
+    } else if (!this.syncTask && !this.usingFallback && this.bytes > this.opts.ceilingBytes) {
+      this.trimThrough(this.ceilingTrim());
+    }
   }
 
   private scheduleSync(): void {
-    if (this.syncTask) return;
+    if (this.syncTask || !this.pending.length || !this.beforeMaintenanceCut(this.pending[0]!)) return;
     this.syncTask = new Promise<void>((resume) => setImmediate(resume)).then(async () => {
-      const writer = this.writer;
-      if (!writer || this.appendFailure || !this.pending.length) return;
-      const boundary = this.pending.findIndex((record) => record.beforePublish !== undefined);
-      const batch = boundary < 0 ? [...this.pending] : this.pending.slice(0, boundary + 1);
+      if (this.appendFailure) return;
+      const batch: PendingEntry[] = [];
+      for (const record of this.pending) {
+        if (!this.beforeMaintenanceCut(record)) break;
+        batch.push(record);
+        if (record.beforePublish) break;
+      }
       const persistence = this.opts.persistence!;
       try {
+        const writer = this.writer ?? this.openReplayWriter(false);
         this.syncing = true;
         let writes: number;
         try {
@@ -648,9 +669,7 @@ export class Journal {
           if (this.appendFailure) return;
           const publishEffect = batch.at(-1)?.beforePublish;
           if (publishEffect) await publishEffect();
-        } finally {
-          this.syncing = false;
-        }
+        } finally { this.syncing = false; }
         if (this.appendFailure) return;
         if (this.writes === writes) this.unsyncedFiles.delete(writer.file);
         this.unpublishedName = false;
@@ -666,6 +685,10 @@ export class Journal {
       if (this.pending.length) this.scheduleSync();
       else this.checkCeiling();
     });
+  }
+
+  private beforeMaintenanceCut(record: PendingEntry): boolean {
+    return this.maintenanceCut === undefined || record.entry.seq <= this.maintenanceCut;
   }
 
   private releasePending({ bytes, inputCharge }: Pick<PendingEntry, "bytes" | "inputCharge">): void {
@@ -685,6 +708,11 @@ export class Journal {
   }
 
   async drain(): Promise<void> {
+    await this.maintenanceTask;
+    await this.drainAppends();
+  }
+
+  private async drainAppends(): Promise<void> {
     while (this.syncTask) await this.syncTask;
   }
 
@@ -702,7 +730,7 @@ export class Journal {
 
   /** Whether a client at `(epoch, afterSeq)` can be replayed to rather than reset. */
   canReplay(epoch: number, afterSeq: number): boolean {
-    const floor = Math.max(this.trimmedThrough, this.meta.replayAfterGap ?? 0);
+    const floor = Math.max(this.trimmedThrough, this.meta.replayAfterGap ?? 0, this.installingTrim ?? 0);
     return epoch === this.epoch && afterSeq >= floor && afterSeq <= this.headSeq;
   }
 
@@ -737,13 +765,20 @@ export class Journal {
    */
   compact(now = Date.now()): number {
     this.assertOpen();
-    if (this.usingFallback) return 0;
+    if (this.usingFallback || this.maintenanceTask) return 0;
+    const drop = this.compactionTrimIndex(now);
+    const { entries, folded } = this.foldPrefix(drop);
+    if (folded === 0 && drop === 0) return 0;
+    if (!this.rewrite(entries)) return 0;
+    this.markTrimmed(this.trimPoint(entries));
+    return folded;
+  }
+
+  private foldPrefix(drop: number): { entries: JournalEntry[]; folded: number } {
     const completed = new Set<string>();
     for (const e of this.list) if (e.event.type === "itemCompleted") completed.add(e.event.item.id);
     const out: JournalEntry[] = [];
     let folded = 0;
-    const drop = this.compactionTrimIndex(now);
-    const trimThrough = drop ? lastSeqOf(this.list[drop - 1]!) : this.trimmedThrough;
     for (let i = drop; i < this.list.length; ) {
       const e = this.list[i]!;
       const id = eventItemId(e.event);
@@ -767,10 +802,143 @@ export class Journal {
       out.push(e);
       i++;
     }
-    if (folded === 0 && drop === 0) return 0;
-    if (!this.rewrite(out)) return 0;
-    this.markTrimmed(trimThrough);
-    return folded;
+    return { entries: out, folded };
+  }
+
+  /** The daemon schedules one journal at a time. Standalone readers retain synchronous helpers. */
+  enableMaintenance(offer: () => void): void {
+    if (this.offerMaintenance) return;
+    this.offerMaintenance = offer;
+    if (this.usingFallback || this.bytes > this.opts.ceilingBytes) this.wakeMaintenance();
+  }
+
+  requestCompaction(): void {
+    this.foldRequested = true;
+    this.wakeMaintenance();
+  }
+
+  private wakeMaintenance(): void {
+    if (!this.offerMaintenance || this.closed || this.appendFailure) return;
+    const delay = this.rewriteRetryAt - Date.now();
+    if (delay <= 0) this.offerMaintenance();
+    else if (!this.retryAppend) this.scheduleAppendRecovery();
+  }
+
+  maintain(idle: boolean): Promise<void> {
+    this.assertOpen();
+    if (this.maintenanceTask) return this.maintenanceTask;
+    if (this.appendFailure || Date.now() < this.rewriteRetryAt) return Promise.resolve();
+    const acknowledged = this.compactionTrimIndex(Date.now()) > 0;
+    if (!this.usingFallback && this.bytes <= this.opts.ceilingBytes && !this.requestedTrim && !acknowledged &&
+      this.bytes < this.nextFoldCheck && !(idle && this.foldRequested)) return Promise.resolve();
+    this.maintenanceCut = this.pending.at(-1)?.entry.seq ?? this.headSeq;
+    this.maintenanceTask = this.rewriteCommittedPrefix().finally(() => {
+      this.maintenanceCut = undefined;
+      this.installingTrim = undefined;
+      this.maintenanceTask = undefined;
+      this.scheduleSync();
+      if (this.usingFallback) this.scheduleAppendRecovery();
+      else if (this.requestedTrim) this.wakeMaintenance();
+    });
+    return this.maintenanceTask;
+  }
+
+  private async rewriteCommittedPrefix(): Promise<void> {
+    await this.drainAppends();
+    if (this.appendFailure) return;
+    this.assertOpen();
+    this.foldRequested = false;
+    const fallback = this.usingFallback;
+    const forced = this.limitIngressTrim(Math.max(this.ceilingTrim(), this.requestedTrim));
+    const now = Date.now();
+    const drop = fallback ? 0 : Math.max(this.indexAfter(forced), this.compactionTrimIndex(now));
+    const { entries, folded } = fallback ? { entries: this.list, folded: 0 } : this.foldPrefix(drop);
+    this.nextFoldCheck = this.bytes + RECLAIM_BYTES;
+    if (!fallback && drop === 0 && folded === 0) {
+      this.requestedTrim = 0;
+      return;
+    }
+    const trim = this.trimPoint(entries);
+    const offsets: number[] = [];
+    let bytes = 0;
+    const parts = function* () {
+      for (const entry of entries) {
+        const line = `${JSON.stringify(entry)}\n`;
+        bytes += Buffer.byteLength(line);
+        offsets.push(bytes);
+        yield line;
+      }
+    };
+    const persistence = this.opts.persistence!;
+    let openedFallback = false;
+    let installed = false;
+    try {
+      // Metadata keeps the head for an empty journal and outputs whose last reference is trimmed.
+      if (this.retainTrimmedOutputs(drop) || entries.length === 0) {
+        await persistence.replaceStream(this.metaFile, "journal/meta.json", [JSON.stringify(this.meta)]);
+      }
+      // A denied rename and primary reopen can leave this inode in the replay set.
+      if (!fallback && this.unsyncedFiles.has(this.eventsFile)) {
+        const handle = await fs.promises.open(this.eventsFile, "r+");
+        try {
+          await persistence.syncOpenFile(handle.fd, "journal/events.jsonl", this.unpublishedName ? this.dir : undefined);
+          this.unsyncedFiles.delete(this.eventsFile);
+          this.unpublishedName = false;
+        } finally {
+          await handle.close();
+        }
+      }
+      installed = await persistence.replaceReplay(this.eventsFile, parts(), () => {
+        this.assertOpen();
+        // Respect a slower lease that arrived while the temp inode was being prepared.
+        if (trim > Math.max(this.trimmedThrough, forced, this.lowestAck(Date.now()))) return false;
+        if (!fallback) {
+          this.removeFallback();
+          const writer = this.openWriter(this.fallbackFile);
+          this.closeFd();
+          this.writer = writer;
+          openedFallback = true;
+        }
+        this.installingTrim = trim;
+        return true;
+      });
+      if (installed) {
+        this.unpublishedName = false;
+        this.installRewrite(entries, offsets, bytes);
+        this.markTrimmed(trim);
+        if (trim >= this.requestedTrim) this.requestedTrim = 0;
+        this.nextFoldCheck = bytes + RECLAIM_BYTES;
+      }
+    } catch (error) {
+      this.rewriteFailed(error);
+      if (error instanceof UnknownPublication) {
+        this.unpublishedName = true;
+        this.fence(error);
+        return;
+      }
+    }
+    if (openedFallback || installed) {
+      try {
+        const primary = this.openWriter(this.eventsFile);
+        this.closeFd();
+        this.writer = primary;
+        this.removeFallback();
+      } catch (error) {
+        this.rewriteFailed(error);
+      }
+    }
+    if (installed && !this.usingFallback) {
+      this.rewriteRecovered();
+      this.announceRewrite();
+    }
+    if (Date.now() < this.rewriteRetryAt && (drop || folded || fallback)) {
+      this.foldRequested = true;
+      this.wakeMaintenance();
+    }
+  }
+
+  private trimPoint(entries: readonly JournalEntry[]): number {
+    return entries.length ? entries[0]!.seq - 1 : this.headSeq;
   }
 
   /** Records the already committed client position without doing disk I/O. */
@@ -788,6 +956,7 @@ export class Journal {
     this.checkpointDirty = true;
     this.ackDirty = true;
     this.scheduleAckCheckpoint();
+    if (!this.maintenanceTask && this.offerMaintenance && this.compactionTrimIndex(now) > 0) this.wakeMaintenance();
   }
 
   /** Marks a client as seen, without moving its position. */
@@ -842,7 +1011,7 @@ export class Journal {
 
   private compactionTrimIndex(now: number): number {
     const drop = this.indexAfter(this.limitIngressTrim(this.lowestAck(now)));
-    return (this.byteOffsets[drop - 1] ?? 0) >= 1024 * 1024 ? drop : 0;
+    return (this.byteOffsets[drop - 1] ?? 0) >= RECLAIM_BYTES ? drop : 0;
   }
 
   private ingressPinned(entry: JournalEntry): boolean {
@@ -910,6 +1079,10 @@ export class Journal {
   /** Drops every event at or below `seq`. */
   trimThrough(seq: number): void {
     this.assertOpen();
+    if (this.maintenanceTask) {
+      this.requestedTrim = Math.max(seq, this.requestedTrim);
+      return;
+    }
     if (this.usingFallback) return;
     seq = this.limitIngressTrim(seq);
     const idx = this.indexAfter(seq);
@@ -930,15 +1103,14 @@ export class Journal {
     this.checkpointDirty = true;
   }
 
-  private enforceCeiling(): void {
+  private ceilingTrim(): number {
+    if (this.bytes <= this.opts.ceilingBytes) return this.trimmedThrough;
     let drop = 0;
     const reclaim = this.bytes - (this.opts.ceilingBytes * 3) / 4;
     while (drop < this.list.length - 1 && (this.byteOffsets[drop - 1] ?? 0) < reclaim) {
       drop++;
     }
-    if (drop === 0) return;
-    const through = lastSeqOf(this.list[drop - 1]!);
-    this.trimThrough(through);
+    return drop ? lastSeqOf(this.list[drop - 1]!) : this.trimmedThrough;
   }
 
   /**
@@ -947,7 +1119,7 @@ export class Journal {
    */
   private rewrite(entries: JournalEntry[]): boolean {
     this.assertOpen();
-    if (this.syncing || this.pending.length || this.appendFailure || Date.now() < this.rewriteRetryAt) return false;
+    if (this.maintenanceTask || this.syncing || this.pending.length || this.appendFailure || Date.now() < this.rewriteRetryAt) return false;
     const lines = entries.map((e) => `${JSON.stringify(e)}\n`);
     const tmp = `${this.eventsFile}.tmp`;
     try {
@@ -992,16 +1164,12 @@ export class Journal {
     if (swapped) {
       // A synced temporary inode replaced the old primary. The fallback still has its own
       // separate durability obligation until it is synced or actually removed.
-      this.unsyncedFiles.delete(this.eventsFile);
-      this.list = entries;
-      this.ingressEntries.clear();
-      for (const entry of entries) if (entry.meta?.ingress) this.ingressEntries.set(entry.meta.ingress.id, entry);
       let bytes = 0;
-      this.byteOffsets = lines.map((line) => {
+      const offsets = lines.map((line) => {
         bytes += Buffer.byteLength(line, "utf8");
         return bytes;
       });
-      this.bytes = bytes;
+      this.installRewrite(entries, offsets, bytes);
     }
     // After a failed recovery swap the fallback may still hold the only copy of events.
     try {
@@ -1017,15 +1185,24 @@ export class Journal {
       this.rewriteFailed(e);
     }
     if (this.usingFallback) this.scheduleAppendRecovery();
-    else if (swapped && this.rewriteFailing) {
-      this.rewriteFailing = false;
-      this.opts.log?.(`journal ${this.dir}: rewriting works again`);
-    }
-    if (published && !this.usingFallback && !this.unpublishedName) {
-      this.outputReclaimSafe = true;
-      for (const listener of this.rewriteListeners) listener();
-    }
+    else if (swapped) this.rewriteRecovered();
+    if (published && !this.usingFallback && !this.unpublishedName) this.announceRewrite();
     return swapped;
+  }
+
+  private installRewrite(entries: JournalEntry[], offsets: number[], bytes: number): void {
+    this.unsyncedFiles.delete(this.eventsFile);
+    this.list = entries;
+    this.ingressEntries.clear();
+    for (const entry of entries) if (entry.meta?.ingress) this.ingressEntries.set(entry.meta.ingress.id, entry);
+    this.byteOffsets = offsets;
+    this.bytes = bytes;
+    this.checkpointDirty = true;
+  }
+
+  private announceRewrite(): void {
+    this.outputReclaimSafe = true;
+    for (const listener of this.rewriteListeners) listener();
   }
 
   private retainTrimmedOutputs(trim: number): boolean {
@@ -1049,11 +1226,16 @@ export class Journal {
     if (this.retryAppend || this.closed || this.appendFailure) return;
     this.retryAppend = setTimeout(() => {
       this.retryAppend = undefined;
-      if (this.closed || !this.usingFallback) return;
+      if (this.closed) return;
+      if (this.offerMaintenance) {
+        this.wakeMaintenance();
+        return;
+      }
+      if (!this.usingFallback) return;
       try {
         this.rewrite(this.list);
         if (this.usingFallback) this.scheduleAppendRecovery();
-        else if (this.bytes > this.opts.ceilingBytes) this.enforceCeiling();
+        else if (this.bytes > this.opts.ceilingBytes) this.trimThrough(this.ceilingTrim());
       } catch (error) {
         this.opts.log?.(`journal ${this.dir}: could not run append recovery: ${error}`);
       }
@@ -1066,6 +1248,12 @@ export class Journal {
     if (this.rewriteFailing) return;
     this.rewriteFailing = true;
     this.opts.log?.(`journal ${this.dir}: could not rewrite the events file, kept it whole: ${(e as Error)?.message ?? e}`);
+  }
+
+  private rewriteRecovered(): void {
+    if (!this.rewriteFailing) return;
+    this.rewriteFailing = false;
+    this.opts.log?.(`journal ${this.dir}: rewriting works again`);
   }
 
   private closeFd(): void {
@@ -1115,7 +1303,7 @@ export class Journal {
   /** An inherited legacy journal owes every replay inode and its metadata name a barrier. */
   async closeDurably(persistence: Persistence): Promise<boolean> {
     if (!this.needsSeal) return this.close();
-    if (this.syncTask) throw new Error("drain journal barriers before closing");
+    if (this.syncTask || this.maintenanceTask) throw new Error("drain journal barriers before closing");
     this.closed = true;
     clearTimeout(this.retryAppend);
     clearTimeout(this.ackTimer);
@@ -1148,7 +1336,7 @@ export class Journal {
 
   /** Returns whether this journal can be reopened under its current epoch after clean exit. */
   close(): boolean {
-    if (this.syncTask) throw new Error("drain journal barriers before closing");
+    if (this.syncTask || this.maintenanceTask) throw new Error("drain journal barriers before closing");
     if (this.closed) return false;
     this.closed = true;
     clearTimeout(this.retryAppend);
@@ -1172,7 +1360,7 @@ export class Journal {
 
   /** Recovery failed elsewhere. Release handles without writing a clean checkpoint. */
   abandon(): void {
-    if (this.syncTask) throw new Error("drain journal barriers before closing");
+    if (this.syncTask || this.maintenanceTask) throw new Error("drain journal barriers before closing");
     this.closed = true;
     clearTimeout(this.retryAppend);
     clearTimeout(this.ackTimer);

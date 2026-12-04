@@ -914,6 +914,10 @@ The thread index writes a coalesced cache asynchronously at most every two secon
 A clean stop syncs its final file before certifying its checksum and inode. When
 that checkpoint cannot be verified, the next daemon builds a fresh generation
 from the durable thread records and pending work before clients can sync.
+The journal maintenance worker processes one thread at a time, after a turn or when a
+busy journal crosses a byte threshold. It streams a committed prefix through the same
+ordered writer, then publishes the replacement name before removing any replay data from
+the in-memory view. New events wait in the accounted append queue during that swap.
 
 Run `yaacd load` on a target to print its latest sample with the current downgrade status.
 The command reads the current durable stop marker and checks that the daemon has released
