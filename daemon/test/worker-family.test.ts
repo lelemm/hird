@@ -747,11 +747,11 @@ test("a lost target Delete result reads back the original intent without replay 
     await daemon.stop("test");
     fs.rmSync(home, { recursive: true, force: true });
   });
-  const { threadId, turnId } = await startThread(host, "/fake say Original history");
-  await host.request("thread/subscribe", { threadId });
-  await waitTurnDone(host, threadId, turnId);
-  await host.request("thread/unsubscribe", { threadId });
+  const { threadId } = await startThread(host, "/fake say Original history");
   const bound = daemon.core.thread(threadId)!;
+  await host.request("thread/subscribe", { threadId });
+  await until(() => !bound.activeTurn && bound.lastStatus === "completed", "the original turn to be recorded");
+  await host.request("thread/unsubscribe", { threadId });
   const family = daemon.mesh.addressOf(threadId);
   const branch = await host.request<ThreadFamilyForecastResult>("thread/familyForecast", { root: family, action: "delete" });
   const common = { cleanupId: "reconcile-native-delete", family, action: "delete", coordinatorEpoch: 1, planDigest: "b".repeat(64) };
