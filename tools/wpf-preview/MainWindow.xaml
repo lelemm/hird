@@ -299,7 +299,8 @@
             <GridSplitter.Template>
               <ControlTemplate TargetType="GridSplitter">
                 <Grid Background="Transparent">
-                  <Border Width="1" HorizontalAlignment="Right" Margin="0,0,0.5,0" Background="{DynamicResource YaacRule}" />
+                  <Border x:Name="DividerRule" Width="1" HorizontalAlignment="Right" Margin="0,0,2,0"
+                          Background="{DynamicResource YaacRule}" />
                 </Grid>
               </ControlTemplate>
             </GridSplitter.Template>

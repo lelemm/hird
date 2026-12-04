@@ -50,11 +50,8 @@ public partial class MainWindow
         var workspaceBounds = BoundsIn(Workspace, root);
         var sidebarBounds = BoundsIn(sidebar, root);
         Record("shell.divider.sidebar", Rect.Intersect(new Rect(sidebarBounds.Right - 1, workspaceBounds.Top, 1, workspaceBounds.Height), new Rect(size)));
-        if (IsIncludedInCapture(BrowserDivider, root))
-        {
-            var dividerBounds = BoundsIn(BrowserDivider, root);
-            Record("shell.divider.pane", Rect.Intersect(new Rect(dividerBounds.Right - 1.5, workspaceBounds.Top, 1, workspaceBounds.Height), new Rect(size)));
-        }
+        if (IsIncludedInCapture(BrowserDivider, root) && CaptureDescendant<Border>(BrowserDivider, "DividerRule") is { } dividerRule)
+            Surface("shell.divider.pane", dividerRule);
         bool useRailControls = sidebarCollapsed && !narrowSidebarOpen;
         if (narrowSidebarOpen)
         {
@@ -173,6 +170,11 @@ public partial class MainWindow
                 id.StartsWith("transcript.row.", StringComparison.Ordinal) && id.Contains(".agent.", StringComparison.Ordinal))
                 Surface(id, element, element is Button, id.EndsWith(".logo", StringComparison.Ordinal)
                     ? null : CaptureDescendant<TextBlock>(element, "AgentLabel"));
+            else if (element is Views.TranscriptRowView && id.StartsWith("transcript.row.", StringComparison.Ordinal))
+            {
+                var viewport = Rect.Intersect(BoundsIn(TranscriptPane.Rows, root), new Rect(size));
+                Record(id, Rect.Intersect(BoundsIn(element, root), viewport));
+            }
             else if (id.StartsWith("transcript.row.", StringComparison.Ordinal) &&
                 !id.EndsWith(".raw-trigger", StringComparison.Ordinal))
                 Surface(id, element, !id.EndsWith(".raw", StringComparison.Ordinal));
