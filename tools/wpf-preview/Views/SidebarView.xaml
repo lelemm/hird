@@ -45,7 +45,8 @@
     </ItemsPanelTemplate>
 
     <DataTemplate x:Key="SidebarHeaderTemplate">
-      <Grid x:Name="Header" Height="26" Margin="2,0" Background="Transparent"
+      <Grid x:Name="Header" Height="{DynamicResource Design.row.one}" Background="Transparent"
+            AutomationProperties.AutomationId="{Binding AutomationId}"
             ToolTip="{Binding State.ToolTip}">
         <Grid.ColumnDefinitions>
           <ColumnDefinition Width="*" />
@@ -108,7 +109,8 @@
 
     <DataTemplate x:Key="SidebarRowTemplate">
       <Border x:Name="Plate" Cursor="Hand" CornerRadius="5" BorderThickness="1" Background="Transparent"
-              BorderBrush="Transparent" Margin="1" ToolTip="{Binding State.ToolTip}">
+              BorderBrush="Transparent" ToolTip="{Binding State.ToolTip}"
+              AutomationProperties.AutomationId="{Binding AutomationId}">
         <Grid>
           <Border x:Name="MultiBar" Width="3" CornerRadius="1.5" Margin="1,4,0,4"
                   HorizontalAlignment="Left" Background="{DynamicResource YaacText}" Visibility="Collapsed" />
@@ -280,7 +282,7 @@
             </Grid>
             <ControlTemplate.Triggers>
               <DataTrigger Binding="{Binding GappedHeader}" Value="True">
-                <Setter TargetName="Content" Property="Margin" Value="0,12,0,0" />
+                <Setter TargetName="Content" Property="Margin" Value="{DynamicResource Design.space.s.top}" />
               </DataTrigger>
             </ControlTemplate.Triggers>
           </ControlTemplate>
@@ -303,9 +305,9 @@
     </Style>
   </UserControl.Resources>
 
-  <Grid Margin="12,0,12,6">
+  <Grid Margin="{DynamicResource Design.row.inset.horizontal}">
     <Grid.RowDefinitions>
-      <RowDefinition Height="42" />
+      <RowDefinition Height="{DynamicResource Design.shell.titlebar.grid}" />
       <RowDefinition Height="Auto" />
       <RowDefinition Height="Auto" />
       <RowDefinition Height="*" />
@@ -390,7 +392,7 @@
     <!-- External dialogs without a thread (P418): one row each, above every thread. -->
     <StackPanel x:Name="InboxRows" Grid.Row="2" Visibility="Collapsed" Margin="0,0,0,6" />
 
-    <Grid x:Name="ListHost" Grid.Row="3" Margin="0,0,-12,0" ClipToBounds="True" Background="Transparent"
+    <Grid x:Name="ListHost" Grid.Row="3" ClipToBounds="True" Background="Transparent"
           AllowDrop="True" PreviewDragOver="OnDragOver" PreviewDrop="OnDrop" DragLeave="OnDragLeave"
           MouseLeave="OnListLeave" PreviewMouseLeftButtonDown="OnListDown"
           PreviewMouseLeftButtonUp="OnListUp" PreviewMouseMove="OnListMove"
@@ -398,13 +400,13 @@
           PreviewKeyDown="OnListKeyDown">
       <ListBox x:Name="Threads" AutomationProperties.Name="Threads"
                Style="{StaticResource YaacVerticalList}"
-               Background="Transparent" BorderThickness="0" Padding="0,0,6,0" SelectionMode="Multiple"
+               Background="Transparent" BorderThickness="0" Padding="0" SelectionMode="Multiple"
                ScrollViewer.CanContentScroll="True" ScrollViewer.VerticalScrollBarVisibility="Auto"
                ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.ScrollChanged="OnScrolled"
                VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
                VirtualizingPanel.ScrollUnit="Pixel" ItemContainerStyle="{StaticResource SidebarContainer}" />
       <ContentControl x:Name="StickyHeader" Visibility="Collapsed"
-                      Height="26" VerticalAlignment="Top" HorizontalAlignment="Left"
+                      Height="{DynamicResource Design.row.one}" VerticalAlignment="Top" HorizontalAlignment="Left"
                       HorizontalContentAlignment="Stretch" Focusable="False"
                       Background="{DynamicResource YaacPanel}" ContentTemplate="{StaticResource SidebarHeaderTemplate}"
                       PreviewMouseWheel="OnStickyWheel">

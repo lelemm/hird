@@ -50,7 +50,23 @@ public partial class MainWindow
         Surface("sidebar.bar.needs", sidebarCollapsed ? RailNeeds : SidebarPane.NeedsButton, true);
         Surface("sidebar.bar.new", sidebarCollapsed ? RailNew : SidebarPane.NewButton, true);
         Surface("sidebar.search", SidebarPane.SearchBox, true);
+        Surface("sidebar.footer.settings", SidebarPane.SettingsButton, true);
+        if (IsIncludedInCapture(SidebarPane, root))
+        {
+            var clip = BoundsIn(SidebarPane.ListHost, root);
+            foreach (var element in CaptureControls(SidebarPane.ListHost))
+            {
+                var id = AutomationProperties.GetAutomationId(element);
+                if ((!id.StartsWith("sidebar.row.", StringComparison.Ordinal) &&
+                     !id.StartsWith("sidebar.group.", StringComparison.Ordinal)) || !IsIncludedInCapture(element, root))
+                    continue;
+                var label = CaptureDescendant<TextBlock>(element, id.StartsWith("sidebar.row.", StringComparison.Ordinal) ? "Title" : "HeaderTitle");
+                Record(id, Rect.Intersect(BoundsIn(element, root), clip), true,
+                    label is null ? null : Rect.Intersect(TextBounds(label, root), clip));
+            }
+        }
         Surface("thread.title", ThreadTitle, label: ThreadTitle);
+        Surface("thread.subtitle", ThreadSubtitle, label: ThreadLocation);
         Surface("thread.transcript", TranscriptPane);
         Surface("composer", ComposerColumn);
         Surface("composer.editor", ComposerPane.Editor, true);

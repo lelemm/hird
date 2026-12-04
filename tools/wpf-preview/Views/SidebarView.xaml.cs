@@ -13,7 +13,7 @@ namespace Yaac.WpfPreview.Views;
 public partial class SidebarView : UserControl
 {
     private const string DragFormat = "Yaac.WpfPreview.SidebarThreads";
-    private const double HeaderHeight = 26;
+    private static double HeaderHeight => DesignResources.Number("row.one");
     private readonly ObservableCollection<SidebarItem> items = [];
     private readonly Dictionary<(SidebarItemKind, string), SidebarItem> models = [];
     private readonly HashSet<SidebarItem> selected = [];
@@ -486,7 +486,7 @@ public partial class SidebarView : UserControl
         double next = header + 1 < headerIndices.Length ? HeaderTop(header + 1) : double.PositiveInfinity;
         StickyHeader.Content = items[headerIndices[header]];
         StickyHeader.Width = Math.Max(0, scrollContent.ActualWidth - Threads.Padding.Right);
-        StickyOffset.Y = Math.Min(0, next - offset - HeaderHeight);
+        StickyOffset.Y = Math.Min(0, next - offset - DesignResources.Number("space.s") - HeaderHeight);
         StickyHeader.Visibility = Visibility.Visible;
     }
 

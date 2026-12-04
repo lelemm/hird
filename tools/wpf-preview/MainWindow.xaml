@@ -192,23 +192,15 @@
                   Height="{Binding ActualHeight, ElementName=CaptionRules}" />
         </Canvas>
         <DockPanel x:Name="CaptionThreadHeader" Margin="28,0,176,0" HorizontalAlignment="Left">
-          <Grid x:Name="ThreadMarkSlot" DockPanel.Dock="Left" Width="{DynamicResource Design.row.slot}" Margin="0,0,4,0" VerticalAlignment="Center">
-            <TextBlock x:Name="ThreadMark" FontSize="21" VerticalAlignment="Center" />
-            <preview:RunningSpinner x:Name="ThreadSpinner" Width="20" Height="20" Visibility="Collapsed" />
+          <Grid x:Name="ThreadMarkSlot" DockPanel.Dock="Left" Width="{DynamicResource Design.row.slot}"
+                Margin="{DynamicResource Design.row.gap.right}" VerticalAlignment="Center">
+            <TextBlock x:Name="ThreadMark" FontSize="{DynamicResource Design.row.icon}"
+                       HorizontalAlignment="Center" VerticalAlignment="Center" />
+            <preview:RunningSpinner x:Name="ThreadSpinner" Width="{DynamicResource Design.row.icon}"
+                                    Height="{DynamicResource Design.row.icon}" Visibility="Collapsed" />
           </Grid>
-          <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-            <Border x:Name="ThreadTag" Visibility="Collapsed" Background="{DynamicResource YaacRaised}"
-                    CornerRadius="4" Padding="7,3" Margin="8,0,0,0" VerticalAlignment="Center">
-              <TextBlock x:Name="ThreadTagText" />
-            </Border>
-            <StackPanel x:Name="HeaderBudget" Visibility="Collapsed" Orientation="Horizontal"
-                        VerticalAlignment="Center" Margin="8,0,0,0">
-              <TextBlock Text="Agent budget reached" VerticalAlignment="Center" Foreground="{DynamicResource YaacMuted}" />
-              <Button Content="Continue" Click="ContinueClicked" shell:WindowChrome.IsHitTestVisibleInChrome="True" />
-            </StackPanel>
-          </StackPanel>
           <TextBlock x:Name="ThreadTitle" VerticalAlignment="Center"
-                     FontSize="19" FontWeight="Bold" TextTrimming="CharacterEllipsis" />
+                     FontSize="{DynamicResource Design.type.title.size}" FontWeight="Bold" TextTrimming="CharacterEllipsis" />
         </DockPanel>
         <Grid Grid.Row="1" x:Name="ThreadColumns" SizeChanged="ChatRegionSizeChanged">
           <Grid.ColumnDefinitions>
@@ -233,8 +225,17 @@
               <RowDefinition Height="*" />
               <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
-            <StackPanel x:Name="HeaderDetails" Margin="60,3,26,6">
-              <TextBlock x:Name="ThreadLocation" Foreground="{DynamicResource YaacMuted}" TextTrimming="CharacterEllipsis" />
+            <StackPanel x:Name="HeaderDetails">
+              <WrapPanel x:Name="ThreadSubtitle" Orientation="Horizontal" MinHeight="{DynamicResource Design.type.caption.line}">
+                <TextBlock x:Name="ThreadLocation" Foreground="{DynamicResource YaacMuted}" TextTrimming="CharacterEllipsis"
+                           FontSize="{DynamicResource Design.type.caption.size}" VerticalAlignment="Center" />
+                <StackPanel x:Name="HeaderBudget" Visibility="Collapsed" Orientation="Horizontal">
+                  <TextBlock x:Name="HeaderBudgetNote" VerticalAlignment="Center" Foreground="{DynamicResource YaacMuted}"
+                             FontSize="{DynamicResource Design.type.caption.size}" />
+                  <Button x:Name="HeaderBudgetContinue" Click="ContinueClicked" Style="{StaticResource YaacQuietButton}"
+                          FontSize="{DynamicResource Design.type.caption.size}" Padding="0" MinHeight="0" />
+                </StackPanel>
+              </WrapPanel>
               <StackPanel x:Name="HeaderLinks" Orientation="Horizontal" />
               <Button x:Name="BrowserExternalFallback" HorizontalAlignment="Left" Visibility="Collapsed"
                       Style="{StaticResource YaacQuietButton}" Content="Open in browser"

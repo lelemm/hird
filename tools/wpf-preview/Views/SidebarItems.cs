@@ -78,9 +78,15 @@ internal sealed class SidebarItem(SidebarItemKind kind, string id) : INotifyProp
     public SidebarItemKind Kind { get; } = kind;
     public string SectionId { get; private set; } = "";
     public bool GappedHeader { get; private set; }
-    public double Height => Kind == SidebarItemKind.Header ? (GappedHeader ? 38 : 26)
-        : Kind == SidebarItemKind.More && SectionId.Length > 0 ? DesignResources.Number("row.one")
-        : State.HasLine2 ? 44 : 28;
+    public string AutomationId => Kind switch
+    {
+        SidebarItemKind.Header => "sidebar.group." + Id,
+        SidebarItemKind.Row => "sidebar.row." + Id,
+        _ => "",
+    };
+    public double Height => Kind == SidebarItemKind.Header
+        ? DesignResources.Number("row.one") + (GappedHeader ? DesignResources.Number("space.s") : 0)
+        : DesignResources.Number(State.HasLine2 ? "row.two" : "row.one");
     public SidebarItemState State { get; private set; } = new();
     public bool IsMulti => multi;
     public bool IsMenuOpen => menuOpen;
